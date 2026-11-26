@@ -1,0 +1,25 @@
+[package]
+name = "qicut-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "QiCut transactional project operations and storage"
+
+[package.metadata.qicut]
+product_name = "QiCut"
+domain_api = 1
+
+[lib]
+path = "src/qicut_core.rs"
+
+[dependencies]
+qicut-project.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"
+

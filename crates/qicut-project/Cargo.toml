@@ -1,0 +1,22 @@
+[package]
+name = "qicut-project"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "QiCut versioned project format and validation"
+
+[package.metadata.qicut]
+product_name = "QiCut"
+project_format = "qicut.project"
+
+[lib]
+path = "src/qicut_project.rs"
+
+[dependencies]
+schemars.workspace = true
+serde.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"
+

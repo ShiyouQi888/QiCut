@@ -1,0 +1,25 @@
+[package]
+name = "qicut-openfilm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "QiCut static OpenFilm project importer and migration diagnostics"
+
+[package.metadata.qicut]
+product_name = "QiCut"
+domain_api = 1
+
+[lib]
+path = "src/qicut_openfilm.rs"
+
+[dependencies]
+html5ever.workspace = true
+qicut-media.workspace = true
+qicut-project.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"

@@ -1,0 +1,6332 @@
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex, MutexGuard, OnceLock,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{Receiver, SyncSender, TryRecvError, sync_channel},
+    },
+    thread,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use qicut_core::{
+    QICUT_DESKTOP_CONTEXT_FILE_NAME, QiCutEditCommand, QiCutMediaImportRequest, QiCutProjectStore,
+};
+use qicut_media::{QiCutBuiltinSound, QiCutMediaProbe, qicut_builtin_sound};
+use qicut_project::{
+    QiCutAnimatedProperty, QiCutAsset, QiCutAssetKind, QiCutAssetProvenance, QiCutBlendMode,
+    QiCutCanvasAuthor, QiCutCanvasBoard, QiCutCanvasColor, QiCutCanvasEdge, QiCutCanvasEdit,
+    QiCutCanvasGeneration, QiCutCanvasMediaKind, QiCutCanvasNode, QiCutCanvasNodeKind,
+    QiCutCaptionCue, QiCutClip, QiCutClipSource, QiCutClipVisual, QiCutColorAdjust, QiCutEasing,
+    QiCutEffect, QiCutKeyframe, QiCutProject, QiCutRational, QiCutReviewAnnotation,
+    QiCutReviewRegion, QiCutReviewReply, QiCutSequence, QiCutTrack, QiCutTrackKind,
+    QiCutTransformAnchor, QiCutValue, qicut_caption_cue_id, qicut_parse_webvtt,
+    qicut_snap_clip_start,
+};
+use qicut_render::{QiCutRenderEngine, QiCutRenderOptions, QiCutWaveformPoint};
+
+use crate::qicut_window::QICUT_WM_REFRESH;
+use windows_sys::Win32::{
+    Foundation::{HWND, RECT},
+    Graphics::Gdi::InvalidateRect,
+    UI::WindowsAndMessaging::{GetClientRect, PostMessageW},
+};
+
+pub(super) static QICUT_STATE: OnceLock<Mutex<QiCutDesktopState>> = OnceLock::new();
+static QICUT_WAVEFORM_QUEUE: OnceLock<Mutex<QiCutWaveformQueue>> = OnceLock::new();
+static QICUT_CANVAS_THUMBNAIL_QUEUE: OnceLock<Mutex<QiCutCanvasThumbnailQueue>> = OnceLock::new();
+
+const QICUT_CANVAS_THUMBNAIL_WIDTH: u32 = 256;
+const QICUT_CANVAS_THUMBNAIL_HEIGHT: u32 = 144;
+const QICUT_CANVAS_THUMBNAIL_CACHE_LIMIT: usize = 96;
+const QICUT_CANVAS_THUMBNAIL_QUEUE_LIMIT: usize = 64;
+const QICUT_CANVAS_THUMBNAIL_REQUEST_BATCH: usize = 16;
+
+pub(super) const QICUT_INSPECTOR_EFFECTS_TOP: i32 = 444;
+pub(super) const QICUT_INSPECTOR_MODE_TOP: i32 = 414;
+pub(super) const QICUT_INSPECTOR_PANEL_TOP: i32 = 444;
+pub(super) const QICUT_INSPECTOR_COLOR_LIST_TOP: i32 = 468;
+pub(super) const QICUT_INSPECTOR_COLOR_ROW_HEIGHT: i32 = 22;
+pub(super) const QICUT_INSPECTOR_EFFECT_ADD_TOP: i32 = 466;
+pub(super) const QICUT_INSPECTOR_EFFECT_LIST_TOP: i32 = 494;
+pub(super) const QICUT_INSPECTOR_EFFECT_ROW_HEIGHT: i32 = 22;
+pub(super) const QICUT_INSPECTOR_BLEND_LIST_TOP: i32 = 468;
+pub(super) const QICUT_INSPECTOR_BLEND_ROW_HEIGHT: i32 = 22;
+pub(super) const QICUT_INSPECTOR_CROP_LIST_TOP: i32 = 468;
+pub(super) const QICUT_INSPECTOR_CROP_ROW_HEIGHT: i32 = 24;
+pub(super) const QICUT_INSPECTOR_ANCHOR_LIST_TOP: i32 = 468;
+pub(super) const QICUT_INSPECTOR_ANCHOR_ROW_HEIGHT: i32 = 24;
+pub(super) const QICUT_CANVAS_ORIGIN_X: i32 = 236;
+pub(super) const QICUT_CANVAS_ORIGIN_Y: i32 = 96;
+pub(super) const QICUT_CANVAS_CARD_WIDTH: i32 = 224;
+pub(super) const QICUT_CANVAS_CARD_HEIGHT: i32 = 120;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum QiCutDesktopInspectorMode {
+    #[default]
+    Animation,
+    Color,
+    Effects,
+    Blend,
+    Crop,
+    Transform,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum QiCutDesktopCropEdge {
+    Top,
+    Right,
+    Bottom,
+    Left,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum QiCutDesktopAnchorAxis {
+    X,
+    Y,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum QiCutDesktopColorProperty {
+    Temperature,
+    Tint,
+    Exposure,
+    Contrast,
+    Highlights,
+    Shadows,
+    Saturation,
+}
+
+#[derive(Default)]
+pub(super) struct QiCutDesktopState {
+    pub(super) store: Option<QiCutProjectStore>,
+    pub(super) project: Option<QiCutProject>,
+    pub(super) manifest_path: Option<PathBuf>,
+    pub(super) selected_sequence_id: Option<String>,
+    pub(super) selected_track_id: Option<String>,
+    pub(super) selected_clip_id: Option<String>,
+    pub(super) selected_caption_id: Option<String>,
+    pub(super) selected_review_annotation_id: Option<String>,
+    pub(super) selected_review_reply_id: Option<String>,
+    pub(super) review_panel_open: bool,
+    pub(super) canvas_panel_open: bool,
+    pub(super) selected_canvas_board_id: Option<String>,
+    pub(super) selected_canvas_node_ids: Vec<String>,
+    pub(super) canvas_pan_x: i32,
+    pub(super) canvas_pan_y: i32,
+    canvas_drag: Option<QiCutCanvasDrag>,
+    pub(super) review_annotation_scroll: usize,
+    pub(super) review_annotation_wheel_remainder: i32,
+    pub(super) review_reply_scroll: usize,
+    pub(super) review_reply_wheel_remainder: i32,
+    pub(super) review_region_preview: Option<(String, QiCutReviewRegion)>,
+    review_region_drag: Option<QiCutReviewRegionDrag>,
+    pub(super) selected_asset_id: Option<String>,
+    pub(super) sequence_settings_open: bool,
+    pub(super) media_search: String,
+    pub(super) media_asset_scroll: usize,
+    pub(super) media_wheel_remainder: i32,
+    pub(super) timeline_drag: Option<QiCutTimelineDrag>,
+    pub(super) timeline_snap_guide_us: Option<u64>,
+    pub(super) timeline_scrub: Option<QiCutTimelineScrub>,
+    pub(super) timeline_zoom: f64,
+    pub(super) timeline_snap_enabled: bool,
+    pub(super) timeline_scroll_us: u64,
+    pub(super) timeline_track_scroll: usize,
+    pub(super) timeline_vertical_wheel_remainder: i32,
+    pub(super) timeline_horizontal_wheel_remainder: i32,
+    pub(super) inspector_effect_wheel_remainder: i32,
+    pub(super) inspector_effect_scroll: usize,
+    pub(super) inspector_blend_scroll: usize,
+    pub(super) inspector_mode: QiCutDesktopInspectorMode,
+    pub(super) playhead_us: u64,
+    pub(super) preview: Option<QiCutPreviewFrame>,
+    playback: Option<QiCutPlaybackState>,
+    pub(super) canvas_thumbnail_cache: HashMap<(String, String), QiCutPreviewFrame>,
+    canvas_thumbnail_order: VecDeque<(String, String)>,
+    canvas_thumbnail_pending: HashSet<(String, String)>,
+    pub(super) canvas_thumbnail_failed: HashSet<(String, String)>,
+    pub(super) waveform_cache: HashMap<(PathBuf, String, String), Vec<QiCutWaveformPoint>>,
+    waveform_pending: HashSet<(PathBuf, String, String, u64, u64)>,
+    waveform_completed: HashSet<(PathBuf, String, String, u64, u64)>,
+    pub(super) status: String,
+    pub(super) busy: bool,
+    last_external_sync_ms: u128,
+    last_context_json: Option<String>,
+    last_context_write_ms: u128,
+}
+
+struct QiCutWaveformJob {
+    project_path: PathBuf,
+    asset_id: String,
+    relative_path: String,
+    ranges: Vec<(u64, u64)>,
+    store: QiCutProjectStore,
+    project: QiCutProject,
+}
+
+#[derive(Default)]
+struct QiCutWaveformQueue {
+    jobs: VecDeque<QiCutWaveformJob>,
+    worker_running: bool,
+}
+
+struct QiCutCanvasThumbnailJob {
+    project_path: PathBuf,
+    asset_id: String,
+    relative_path: String,
+    store: QiCutProjectStore,
+    project: Arc<QiCutProject>,
+}
+
+#[derive(Default)]
+struct QiCutCanvasThumbnailQueue {
+    jobs: VecDeque<QiCutCanvasThumbnailJob>,
+    worker_running: bool,
+}
+
+struct QiCutCanvasDrag {
+    board_id: String,
+    node_id: String,
+    start_x: i32,
+    start_y: i32,
+    original_x: f64,
+    original_y: f64,
+    member_positions: Vec<(String, f64, f64)>,
+}
+
+pub(super) struct QiCutTimelineDrag {
+    clip_id: String,
+    kind: QiCutTimelineDragKind,
+    start_x: i32,
+    original_start_us: u64,
+    original_source_in_us: u64,
+    original_source_out_us: u64,
+    source_limit_us: Option<u64>,
+    playback_rate: QiCutRational,
+    timeline_duration_us: u64,
+    timeline_width_px: f64,
+    snap_enabled: bool,
+    snap_tolerance_us: u64,
+}
+
+#[derive(Clone)]
+struct QiCutReviewRegionDrag {
+    annotation_id: String,
+    start_x: f64,
+    start_y: f64,
+    image_width: u32,
+    image_height: u32,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum QiCutTimelineDragKind {
+    Move,
+    TrimStart,
+    TrimEnd,
+}
+
+pub(super) struct QiCutTimelineDragStart {
+    pub(super) clip_id: String,
+    pub(super) start_us: u64,
+    pub(super) source_in_us: u64,
+    pub(super) source_out_us: u64,
+    pub(super) playback_rate: QiCutRational,
+    pub(super) kind: QiCutTimelineDragKind,
+    pub(super) start_x: i32,
+    pub(super) timeline_duration_us: u64,
+    pub(super) timeline_width_px: f64,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct QiCutTimelineScrub {
+    timeline_left: i32,
+    timeline_width_px: f64,
+    view_start_us: u64,
+    view_duration_us: u64,
+    sequence_duration_us: u64,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum QiCutDesktopClipProperty {
+    PositionX,
+    PositionY,
+    Opacity,
+    Rotation,
+    Size,
+    AudioGain,
+    AudioFadeIn,
+    AudioFadeOut,
+    Enabled,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum QiCutDesktopTrackState {
+    Enabled,
+    Muted,
+    Locked,
+}
+
+pub(super) struct QiCutPreviewFrame {
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) bgra_pixels: Vec<u8>,
+}
+
+struct QiCutPlaybackState {
+    receiver: Receiver<Result<QiCutPlaybackFrame, String>>,
+    cancel: Arc<AtomicBool>,
+}
+
+struct QiCutPlaybackFrame {
+    time_us: u64,
+    preview: QiCutPreviewFrame,
+}
+
+struct QiCutPlaybackJob {
+    store: QiCutProjectStore,
+    project: QiCutProject,
+    sequence_id: String,
+    start_us: u64,
+    duration_us: u64,
+    frame_rate: QiCutRational,
+    output_name: String,
+    cancel: Arc<AtomicBool>,
+    sender: SyncSender<Result<QiCutPlaybackFrame, String>>,
+}
+
+pub(super) fn qicut_initial_state(
+    manifest_path: Option<PathBuf>,
+) -> Result<QiCutDesktopState, String> {
+    let Some(path) = manifest_path else {
+        return Ok(QiCutDesktopState {
+            status: "Create a project or open a QiCut.project.json file.".to_owned(),
+            ..QiCutDesktopState::default()
+        });
+    };
+    qicut_open_project_state(path)
+}
+
+pub(super) fn qicut_lock_state() -> Option<MutexGuard<'static, QiCutDesktopState>> {
+    QICUT_STATE.get()?.lock().ok()
+}
+
+pub(super) fn qicut_sync_external_project() -> bool {
+    let now_ms = qicut_unix_time_ms();
+    let store = {
+        let Some(mut state) = qicut_lock_state() else {
+            return false;
+        };
+        if now_ms.saturating_sub(state.last_external_sync_ms) < 250 {
+            return false;
+        }
+        state.last_external_sync_ms = now_ms;
+        let Some(store) = state.store.clone() else {
+            return false;
+        };
+        store
+    };
+    let Ok(project) = store.snapshot() else {
+        return false;
+    };
+    let Some(mut state) = qicut_lock_state() else {
+        return false;
+    };
+    if state
+        .project
+        .as_ref()
+        .is_some_and(|current| current.revision == project.revision)
+    {
+        return false;
+    }
+    qicut_stop_playback_locked(&mut state);
+    if !project
+        .sequences
+        .iter()
+        .any(|sequence| Some(&sequence.id) == state.selected_sequence_id.as_ref())
+    {
+        state.selected_sequence_id = project
+            .sequences
+            .first()
+            .map(|sequence| sequence.id.clone());
+    }
+    let sequence = project
+        .sequences
+        .iter()
+        .find(|sequence| Some(&sequence.id) == state.selected_sequence_id.as_ref());
+    if !sequence.is_some_and(|sequence| {
+        sequence
+            .tracks
+            .iter()
+            .any(|track| Some(&track.id) == state.selected_track_id.as_ref())
+    }) {
+        state.selected_track_id = sequence
+            .and_then(|sequence| sequence.tracks.first())
+            .map(|track| track.id.clone());
+    }
+    if state.selected_clip_id.as_ref().is_some_and(|id| {
+        !sequence.is_some_and(|sequence| {
+            sequence
+                .tracks
+                .iter()
+                .any(|track| track.clips.iter().any(|clip| &clip.id == id))
+        })
+    }) {
+        state.selected_clip_id = None;
+    }
+    if state.selected_caption_id.as_ref().is_some_and(|id| {
+        !sequence.is_some_and(|sequence| {
+            sequence
+                .tracks
+                .iter()
+                .any(|track| track.captions.iter().any(|caption| &caption.id == id))
+        })
+    }) {
+        state.selected_caption_id = None;
+    }
+    if state
+        .selected_review_annotation_id
+        .as_ref()
+        .is_some_and(|id| {
+            !project
+                .review_annotations
+                .iter()
+                .any(|annotation| &annotation.id == id)
+        })
+    {
+        state.selected_review_annotation_id = None;
+        state.review_region_preview = None;
+    }
+    if state
+        .selected_asset_id
+        .as_ref()
+        .is_some_and(|id| !project.assets.iter().any(|asset| &asset.id == id))
+    {
+        state.selected_asset_id = None;
+    }
+    if state
+        .selected_canvas_board_id
+        .as_ref()
+        .is_some_and(|id| !project.canvases.iter().any(|board| &board.id == id))
+    {
+        state.selected_canvas_board_id = project.canvases.first().map(|board| board.id.clone());
+    }
+    let selected_board = state
+        .selected_canvas_board_id
+        .as_deref()
+        .and_then(|board_id| project.canvases.iter().find(|board| board.id == board_id));
+    state.selected_canvas_node_ids.retain(|node_id| {
+        selected_board.is_some_and(|board| board.nodes.iter().any(|node| node.id == *node_id))
+    });
+    state.project = Some(project);
+    state.preview = None;
+    state.status = "Project updated by another QiCut client".to_owned();
+    true
+}
+
+pub(super) fn qicut_publish_desktop_context() {
+    let now_ms = qicut_unix_time_ms();
+    let Some(mut state) = qicut_lock_state() else {
+        return;
+    };
+    let (Some(project), Some(manifest_path)) =
+        (state.project.as_ref(), state.manifest_path.as_ref())
+    else {
+        return;
+    };
+    let Some(project_root) = manifest_path.parent() else {
+        return;
+    };
+    let sequence = project
+        .sequences
+        .iter()
+        .find(|sequence| Some(&sequence.id) == state.selected_sequence_id.as_ref());
+    let clip_context = sequence.and_then(|sequence| {
+        sequence.tracks.iter().find_map(|track| {
+            track
+                .clips
+                .iter()
+                .find(|clip| Some(&clip.id) == state.selected_clip_id.as_ref())
+                .map(|clip| {
+                    serde_json::json!({
+                        "id": clip.id,
+                        "track_id": track.id,
+                        "asset_id": match &clip.source {
+                            QiCutClipSource::Asset { asset_id } => Some(asset_id),
+                            QiCutClipSource::Composition { .. } => None,
+                        },
+                        "source": clip.source,
+                        "start_us": clip.start_us,
+                        "end_us": clip.start_us.saturating_add(clip.timeline_duration_us().unwrap_or_default()),
+                        "source_in_us": clip.source_in_us,
+                        "source_out_us": clip.source_out_us,
+                    })
+                })
+        })
+    });
+    let caption_context = sequence.and_then(|sequence| {
+        sequence.tracks.iter().find_map(|track| {
+            track
+                .captions
+                .iter()
+                .find(|caption| Some(&caption.id) == state.selected_caption_id.as_ref())
+                .map(|caption| {
+                    serde_json::json!({
+                        "id": caption.id,
+                        "track_id": track.id,
+                        "start_us": caption.start_us,
+                        "end_us": caption.end_us,
+                        "text": caption.text,
+                    })
+                })
+        })
+    });
+    let annotation_context = project
+        .review_annotations
+        .iter()
+        .find(|annotation| Some(&annotation.id) == state.selected_review_annotation_id.as_ref())
+        .map(|annotation| {
+            serde_json::json!({
+                "id": annotation.id,
+                "sequence_id": annotation.sequence_id,
+                "start_us": annotation.start_us,
+                "end_us": annotation.end_us,
+                "body": annotation.body,
+                "resolved": annotation.resolved,
+                "region": annotation.region,
+            })
+        });
+    let asset_context = project
+        .assets
+        .iter()
+        .find(|asset| Some(&asset.id) == state.selected_asset_id.as_ref())
+        .map(|asset| {
+            serde_json::json!({
+                "id": asset.id,
+                "relative_path": asset.relative_path,
+                "kind": asset.kind,
+                "duration_us": asset.duration_us,
+            })
+        });
+    let sequence_context = sequence.map(|sequence| {
+        serde_json::json!({
+            "id": sequence.id,
+            "name": sequence.name,
+            "width": sequence.width,
+            "height": sequence.height,
+            "frame_rate": sequence.frame_rate,
+        })
+    });
+    let canvas_nodes = state
+        .selected_canvas_node_ids
+        .iter()
+        .take(200)
+        .cloned()
+        .collect::<Vec<_>>();
+    let context = serde_json::json!({
+        "product": "QiCut",
+        "schema_version": 1,
+        "project_id": project.project_id,
+        "project_revision": project.revision,
+        "workspace": if state.canvas_panel_open { "canvas" } else if state.review_panel_open { "review" } else { "edit" },
+        "sequence": sequence_context,
+        "playhead_us": state.playhead_us,
+        "selection": {
+            "track_id": state.selected_track_id,
+            "clip": clip_context,
+            "caption": caption_context,
+            "review_annotation": annotation_context,
+            "asset": asset_context,
+            "canvas": {
+                "board_id": state.selected_canvas_board_id,
+                "node_ids": canvas_nodes,
+            }
+        }
+    });
+    let Ok(fingerprint) = serde_json::to_string(&context) else {
+        return;
+    };
+    let context_unchanged = state.last_context_json.as_deref() == Some(fingerprint.as_str());
+    let elapsed_ms = now_ms.saturating_sub(state.last_context_write_ms);
+    if (context_unchanged && elapsed_ms < 1_000) || (!context_unchanged && elapsed_ms < 250) {
+        return;
+    }
+    let mut context = context;
+    context["updated_at_unix_ms"] = serde_json::json!(now_ms);
+    let Ok(serialized) = serde_json::to_string_pretty(&context) else {
+        return;
+    };
+    let destination = project_root.join(QICUT_DESKTOP_CONTEXT_FILE_NAME);
+    let Ok(mut temporary) = tempfile::Builder::new()
+        .prefix(".qicut_desktop_context_")
+        .tempfile_in(project_root)
+    else {
+        return;
+    };
+    if temporary.write_all(serialized.as_bytes()).is_err()
+        || temporary.write_all(b"\n").is_err()
+        || temporary.as_file().sync_all().is_err()
+        || temporary.persist(destination).is_err()
+    {
+        return;
+    }
+    state.last_context_json = Some(fingerprint);
+    state.last_context_write_ms = now_ms;
+}
+
+fn qicut_unix_time_ms() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+}
+
+pub(super) fn qicut_visible_media_assets() -> Vec<QiCutAsset> {
+    let Some(state) = qicut_lock_state() else {
+        return Vec::new();
+    };
+    let Some(project) = state.project.as_ref() else {
+        return Vec::new();
+    };
+    let filter = state.media_search.trim().to_lowercase();
+    project
+        .assets
+        .iter()
+        .filter(|asset| qicut_asset_matches_search(asset, &filter))
+        .cloned()
+        .collect()
+}
+
+pub(super) fn qicut_request_media_thumbnails(hwnd: HWND) {
+    let mut client = RECT::default();
+    unsafe { GetClientRect(hwnd, &mut client) };
+    let (project_path, mut jobs) = {
+        let Some(mut state) = qicut_lock_state() else {
+            return;
+        };
+        let Some(project_path) = state.manifest_path.clone() else {
+            return;
+        };
+        let Some(store) = state.store.clone() else {
+            return;
+        };
+        let Some(project) = state.project.as_ref() else {
+            return;
+        };
+        let mut seen_assets = HashSet::new();
+        let mut candidates = Vec::new();
+        let media_panel_bottom = if state.canvas_panel_open {
+            client.bottom
+        } else {
+            super::qicut_timeline::qicut_timeline_top(client.bottom)
+        };
+        let media_list_bottom = media_panel_bottom - super::QICUT_MEDIA_BOTTOM_RESERVE;
+        let visible_media_rows = ((media_list_bottom - super::QICUT_MEDIA_LIST_TOP).max(0)
+            / super::QICUT_MEDIA_ROW_HEIGHT) as usize;
+        let media_start = state.media_asset_scroll.min(project.assets.len());
+        let media_filter = state.media_search.trim().to_lowercase();
+        for asset in project
+            .assets
+            .iter()
+            .filter(|asset| qicut_asset_matches_search(asset, &media_filter))
+            .skip(media_start)
+            .take(visible_media_rows)
+        {
+            if matches!(asset.kind, QiCutAssetKind::Image | QiCutAssetKind::Video) {
+                let key = (asset.id.clone(), asset.relative_path.clone());
+                if seen_assets.insert(key.clone()) {
+                    candidates.push(key);
+                }
+            }
+        }
+
+        if state.canvas_panel_open
+            && let Some(board_id) = state.selected_canvas_board_id.as_deref()
+            && let Some(board) = project.canvases.iter().find(|board| board.id == board_id)
+        {
+            let content = RECT {
+                left: 220,
+                top: 46,
+                right: (client.right - 280).max(400),
+                bottom: (client.bottom - 24).max(100),
+            };
+            for node in &board.nodes {
+                let asset_id = match &node.kind {
+                    QiCutCanvasNodeKind::Asset { asset_id, .. } => Some(asset_id.as_str()),
+                    QiCutCanvasNodeKind::Generation { task } => task.active_asset_id.as_deref(),
+                    _ => None,
+                };
+                let Some(asset_id) = asset_id else {
+                    continue;
+                };
+                let left = QICUT_CANVAS_ORIGIN_X
+                    .saturating_add(state.canvas_pan_x)
+                    .saturating_add(node.x_px.round() as i32);
+                let top = QICUT_CANVAS_ORIGIN_Y
+                    .saturating_add(state.canvas_pan_y)
+                    .saturating_add(node.y_px.round() as i32);
+                let width = node
+                    .width_px
+                    .unwrap_or(f64::from(QICUT_CANVAS_CARD_WIDTH))
+                    .round()
+                    .clamp(160.0, 360.0) as i32;
+                let height = node
+                    .height_px
+                    .unwrap_or(f64::from(QICUT_CANVAS_CARD_HEIGHT))
+                    .round()
+                    .clamp(96.0, 240.0) as i32;
+                if left.saturating_add(width) <= content.left
+                    || left >= content.right
+                    || top.saturating_add(height) <= content.top
+                    || top >= content.bottom
+                {
+                    continue;
+                }
+                let Some(asset) = project.assets.iter().find(|asset| asset.id == asset_id) else {
+                    continue;
+                };
+                if !matches!(asset.kind, QiCutAssetKind::Image | QiCutAssetKind::Video) {
+                    continue;
+                }
+                let key = (asset.id.clone(), asset.relative_path.clone());
+                if seen_assets.insert(key.clone()) {
+                    candidates.push(key);
+                }
+            }
+        }
+        let candidates = candidates
+            .into_iter()
+            .filter(|key| {
+                !state.canvas_thumbnail_cache.contains_key(key)
+                    && !state.canvas_thumbnail_pending.contains(key)
+                    && !state.canvas_thumbnail_failed.contains(key)
+            })
+            .take(QICUT_CANVAS_THUMBNAIL_REQUEST_BATCH)
+            .collect::<Vec<_>>();
+        if candidates.is_empty() {
+            return;
+        }
+        let project = Arc::new(project.clone());
+        let jobs = candidates
+            .into_iter()
+            .map(|(asset_id, relative_path)| {
+                state
+                    .canvas_thumbnail_pending
+                    .insert((asset_id.clone(), relative_path.clone()));
+                QiCutCanvasThumbnailJob {
+                    project_path: project_path.clone(),
+                    asset_id,
+                    relative_path,
+                    store: store.clone(),
+                    project: Arc::clone(&project),
+                }
+            })
+            .collect::<Vec<_>>();
+        (project_path, jobs)
+    };
+    if jobs.is_empty() {
+        return;
+    }
+
+    let mut dropped = Vec::new();
+    let start_worker = {
+        let queue = QICUT_CANVAS_THUMBNAIL_QUEUE
+            .get_or_init(|| Mutex::new(QiCutCanvasThumbnailQueue::default()));
+        let Ok(mut queue) = queue.lock() else {
+            if let Some(mut state) = qicut_lock_state() {
+                for job in &jobs {
+                    state
+                        .canvas_thumbnail_pending
+                        .remove(&(job.asset_id.clone(), job.relative_path.clone()));
+                }
+            }
+            return;
+        };
+        queue.jobs.retain(|job| job.project_path == project_path);
+        let room = QICUT_CANVAS_THUMBNAIL_QUEUE_LIMIT.saturating_sub(queue.jobs.len());
+        if jobs.len() > room {
+            dropped = jobs.split_off(room);
+        }
+        queue.jobs.extend(jobs);
+        if queue.worker_running || queue.jobs.is_empty() {
+            false
+        } else {
+            queue.worker_running = true;
+            true
+        }
+    };
+    if !dropped.is_empty()
+        && let Some(mut state) = qicut_lock_state()
+    {
+        for job in dropped {
+            state
+                .canvas_thumbnail_pending
+                .remove(&(job.asset_id, job.relative_path));
+        }
+    }
+    if start_worker {
+        let hwnd_token = hwnd as usize;
+        thread::spawn(move || qicut_run_canvas_thumbnail_worker(hwnd_token));
+    }
+}
+
+pub(super) fn qicut_update_media_search(search: String) {
+    let search: String = search.chars().take(256).collect();
+    if let Some(mut state) = qicut_lock_state() {
+        state.media_search = search;
+        state.media_asset_scroll = 0;
+        let filter = state.media_search.trim().to_lowercase();
+        let selected_is_visible = state
+            .project
+            .as_ref()
+            .and_then(|project| {
+                let selected_id = state.selected_asset_id.as_ref()?;
+                project.assets.iter().find(|asset| &asset.id == selected_id)
+            })
+            .is_some_and(|asset| qicut_asset_matches_search(asset, &filter));
+        if !selected_is_visible {
+            state.selected_asset_id = None;
+        }
+    }
+}
+
+pub(super) fn qicut_select_media_asset(asset_id: String) {
+    if let Some(mut state) = qicut_lock_state() {
+        let filter = state.media_search.trim().to_lowercase();
+        let visible = state.project.as_ref().is_some_and(|project| {
+            project
+                .assets
+                .iter()
+                .any(|asset| asset.id == asset_id && qicut_asset_matches_search(asset, &filter))
+        });
+        if visible {
+            state.selected_asset_id = Some(asset_id);
+        }
+    }
+}
+
+pub(super) fn qicut_scroll_media_assets(steps: i32, visible_rows: usize) {
+    if steps == 0 {
+        return;
+    }
+    let Some(mut state) = qicut_lock_state() else {
+        return;
+    };
+    let filter = state.media_search.trim().to_lowercase();
+    let visible_count = state.project.as_ref().map_or(0, |project| {
+        project
+            .assets
+            .iter()
+            .filter(|asset| qicut_asset_matches_search(asset, &filter))
+            .count()
+    });
+    if steps > 0 {
+        state.media_asset_scroll = state.media_asset_scroll.saturating_add(steps as usize);
+    } else {
+        state.media_asset_scroll = state
+            .media_asset_scroll
+            .saturating_sub(steps.unsigned_abs() as usize);
+    }
+    state.media_asset_scroll = state
+        .media_asset_scroll
+        .min(visible_count.saturating_sub(visible_rows));
+}
+
+pub(super) fn qicut_media_wheel_steps(delta: i32) -> i32 {
+    let Some(mut state) = qicut_lock_state() else {
+        return delta / 120;
+    };
+    let accumulated_delta = state.media_wheel_remainder.saturating_add(delta);
+    let steps = accumulated_delta / 120;
+    state.media_wheel_remainder = accumulated_delta % 120;
+    steps
+}
+
+pub(super) fn qicut_asset_matches_search(asset: &QiCutAsset, filter: &str) -> bool {
+    filter.is_empty()
+        || asset.id.to_lowercase().contains(filter)
+        || asset.relative_path.to_lowercase().contains(filter)
+        || format!("{:?}", asset.kind).to_lowercase().contains(filter)
+}
+
+pub(super) fn qicut_request_audio_waveforms(hwnd: HWND) {
+    const MAX_RANGE_US: u64 = 300_000_000;
+    const MAX_PENDING_RANGES: usize = 64;
+
+    let mut jobs_by_asset: HashMap<(String, String), Vec<(u64, u64)>> = HashMap::new();
+    let mut queued_jobs = Vec::new();
+    {
+        let Some(mut state) = qicut_lock_state() else {
+            return;
+        };
+        let (Some(project), Some(store), Some(project_path), Some(sequence_id)) = (
+            state.project.clone(),
+            state.store.clone(),
+            state.manifest_path.clone(),
+            state.selected_sequence_id.clone(),
+        ) else {
+            return;
+        };
+        let Some(sequence) = project
+            .sequences
+            .iter()
+            .find(|sequence| sequence.id == sequence_id)
+        else {
+            return;
+        };
+        let mut pending_count = state.waveform_pending.len();
+
+        for track in sequence
+            .tracks
+            .iter()
+            .skip(state.timeline_track_scroll)
+            .take(4)
+            .filter(|track| track.kind == QiCutTrackKind::Audio)
+        {
+            for clip in &track.clips {
+                let QiCutClipSource::Asset { asset_id } = &clip.source else {
+                    continue;
+                };
+                if clip.source_in_us >= clip.source_out_us {
+                    continue;
+                }
+                let Some(asset) = project.assets.iter().find(|asset| asset.id == *asset_id) else {
+                    continue;
+                };
+                if asset.kind == QiCutAssetKind::Image {
+                    continue;
+                }
+                jobs_by_asset
+                    .entry((asset.id.clone(), asset.relative_path.clone()))
+                    .or_default()
+                    .push((clip.source_in_us, clip.source_out_us));
+            }
+        }
+
+        for ((asset_id, relative_path), mut ranges) in jobs_by_asset {
+            ranges.sort_unstable();
+            let mut merged_ranges: Vec<(u64, u64)> = Vec::new();
+            for (start_us, end_us) in ranges {
+                if let Some(last) = merged_ranges.last_mut()
+                    && start_us <= last.1
+                {
+                    last.1 = last.1.max(end_us);
+                    continue;
+                }
+                merged_ranges.push((start_us, end_us));
+            }
+
+            let mut missing_ranges = Vec::new();
+            for (range_start_us, range_end_us) in merged_ranges {
+                let mut start_us = range_start_us;
+                while start_us < range_end_us && pending_count < MAX_PENDING_RANGES {
+                    let end_us = start_us.saturating_add(MAX_RANGE_US).min(range_end_us);
+                    let request_key = (
+                        project_path.clone(),
+                        asset_id.clone(),
+                        relative_path.clone(),
+                        start_us,
+                        end_us,
+                    );
+                    if !state.waveform_completed.contains(&request_key)
+                        && state.waveform_pending.insert(request_key)
+                    {
+                        missing_ranges.push((start_us, end_us));
+                        pending_count += 1;
+                    }
+                    start_us = end_us;
+                }
+            }
+            if !missing_ranges.is_empty() {
+                queued_jobs.push(QiCutWaveformJob {
+                    project_path: project_path.clone(),
+                    asset_id,
+                    relative_path,
+                    ranges: missing_ranges,
+                    store: store.clone(),
+                    project: project.clone(),
+                });
+            }
+            if pending_count >= MAX_PENDING_RANGES {
+                break;
+            }
+        }
+    }
+
+    if queued_jobs.is_empty() {
+        return;
+    }
+    let start_worker = {
+        let queue = QICUT_WAVEFORM_QUEUE.get_or_init(|| Mutex::new(QiCutWaveformQueue::default()));
+        let Ok(mut queue) = queue.lock() else {
+            return;
+        };
+        let current_project_path = queued_jobs[0].project_path.clone();
+        queue
+            .jobs
+            .retain(|job| job.project_path == current_project_path);
+        queue.jobs.extend(queued_jobs);
+        if queue.worker_running {
+            false
+        } else {
+            queue.worker_running = true;
+            true
+        }
+    };
+    if start_worker {
+        let hwnd_token = hwnd as usize;
+        thread::spawn(move || qicut_run_waveform_worker(hwnd_token));
+    }
+}
+
+fn qicut_run_waveform_worker(hwnd_token: usize) {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build();
+    let engine = QiCutRenderEngine::from_environment();
+    loop {
+        let job = {
+            let queue =
+                QICUT_WAVEFORM_QUEUE.get_or_init(|| Mutex::new(QiCutWaveformQueue::default()));
+            let Ok(mut queue) = queue.lock() else {
+                return;
+            };
+            let Some(job) = queue.jobs.pop_front() else {
+                queue.worker_running = false;
+                return;
+            };
+            job
+        };
+
+        let is_current_project = qicut_lock_state()
+            .is_some_and(|state| state.manifest_path.as_ref() == Some(&job.project_path));
+        if !is_current_project {
+            continue;
+        }
+
+        let mut analyzed = Vec::new();
+        let mut succeeded = true;
+        for (start_us, end_us) in &job.ranges {
+            let result = match &runtime {
+                Ok(runtime) => runtime.block_on(engine.analyze_asset_waveform(
+                    &job.store,
+                    &job.project,
+                    &job.asset_id,
+                    *start_us,
+                    *end_us,
+                    20,
+                )),
+                Err(_) => {
+                    succeeded = false;
+                    break;
+                }
+            };
+            match result {
+                Ok(result) => analyzed.extend(result.points),
+                Err(_) => succeeded = false,
+            }
+        }
+
+        if let Some(mut state) = qicut_lock_state() {
+            for (start_us, end_us) in &job.ranges {
+                let key = (
+                    job.project_path.clone(),
+                    job.asset_id.clone(),
+                    job.relative_path.clone(),
+                    *start_us,
+                    *end_us,
+                );
+                state.waveform_pending.remove(&key);
+                state.waveform_completed.insert(key);
+            }
+            if succeeded && !analyzed.is_empty() {
+                let points = state
+                    .waveform_cache
+                    .entry((
+                        job.project_path.clone(),
+                        job.asset_id.clone(),
+                        job.relative_path.clone(),
+                    ))
+                    .or_default();
+                points.extend(analyzed);
+                points.sort_by_key(|point| point.start_us);
+                points.dedup_by(|left, right| {
+                    left.start_us == right.start_us && left.end_us == right.end_us
+                });
+            }
+        }
+        // PostMessage is safe here because it only asks the native window to repaint.
+        unsafe {
+            PostMessageW(hwnd_token as HWND, QICUT_WM_REFRESH, 0, 0);
+        }
+    }
+}
+
+fn qicut_run_canvas_thumbnail_worker(hwnd_token: usize) {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build();
+    let engine = QiCutRenderEngine::from_environment();
+    loop {
+        let job = {
+            let queue = QICUT_CANVAS_THUMBNAIL_QUEUE
+                .get_or_init(|| Mutex::new(QiCutCanvasThumbnailQueue::default()));
+            let Ok(mut queue) = queue.lock() else {
+                return;
+            };
+            let Some(job) = queue.jobs.pop_front() else {
+                queue.worker_running = false;
+                return;
+            };
+            job
+        };
+
+        let result = match &runtime {
+            Ok(runtime) => runtime
+                .block_on(engine.render_asset_thumbnail(
+                    &job.store,
+                    &job.project,
+                    &job.asset_id,
+                    0,
+                    QICUT_CANVAS_THUMBNAIL_WIDTH,
+                    QICUT_CANVAS_THUMBNAIL_HEIGHT,
+                ))
+                .map_err(|error| error.to_string())
+                .and_then(|thumbnail| {
+                    let file_name = Path::new(&thumbnail.cache_relative_path)
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .ok_or_else(|| "The thumbnail cache returned an invalid path".to_owned())?;
+                    let path = job
+                        .store
+                        .resolve_thumbnail_cache_path(file_name)
+                        .map_err(|error| error.to_string())?;
+                    qicut_load_thumbnail_preview(&path)
+                }),
+            Err(error) => Err(error.to_string()),
+        };
+
+        if let Some(mut state) = qicut_lock_state()
+            && state.manifest_path.as_ref() == Some(&job.project_path)
+        {
+            let key = (job.asset_id.clone(), job.relative_path.clone());
+            state.canvas_thumbnail_pending.remove(&key);
+            let source_still_matches = state.project.as_ref().is_some_and(|project| {
+                project.assets.iter().any(|asset| {
+                    asset.id == job.asset_id && asset.relative_path == job.relative_path
+                })
+            });
+            if source_still_matches {
+                match result {
+                    Ok(preview) => {
+                        state.canvas_thumbnail_failed.remove(&key);
+                        state.canvas_thumbnail_cache.insert(key.clone(), preview);
+                        state.canvas_thumbnail_order.push_back(key);
+                        while state.canvas_thumbnail_order.len()
+                            > QICUT_CANVAS_THUMBNAIL_CACHE_LIMIT
+                        {
+                            if let Some(expired) = state.canvas_thumbnail_order.pop_front() {
+                                state.canvas_thumbnail_cache.remove(&expired);
+                            }
+                        }
+                    }
+                    Err(_) => {
+                        state.canvas_thumbnail_failed.insert(key);
+                    }
+                }
+            }
+        }
+        // Request a native repaint after a thumbnail becomes ready or fails.
+        unsafe {
+            PostMessageW(hwnd_token as HWND, QICUT_WM_REFRESH, 0, 0);
+        }
+    }
+}
+
+pub(super) fn qicut_open_project(path: PathBuf) -> Result<(), String> {
+    if qicut_lock_state().is_some_and(|state| state.busy) {
+        return Err("Wait for the current render or import to finish".to_owned());
+    }
+    let next_state = qicut_open_project_state(path)?;
+    let Some(mutex) = QICUT_STATE.get() else {
+        return Err("QiCut editor state is not initialized".to_owned());
+    };
+    let mut state = mutex
+        .lock()
+        .map_err(|_| "QiCut editor state is unavailable".to_owned())?;
+    qicut_stop_playback_locked(&mut state);
+    let status = format!(
+        "Opened {}",
+        next_state
+            .project
+            .as_ref()
+            .map_or("QiCut project", |p| p.name.as_str())
+    );
+    *state = next_state;
+    state.status = status;
+    Ok(())
+}
+
+fn qicut_open_project_state(path: PathBuf) -> Result<QiCutDesktopState, String> {
+    let store = QiCutProjectStore::open(&path).map_err(|error| error.to_string())?;
+    let project = store.snapshot().map_err(|error| error.to_string())?;
+    let selected_sequence_id = project
+        .sequences
+        .first()
+        .map(|sequence| sequence.id.clone());
+    let selected_track_id = project
+        .sequences
+        .first()
+        .and_then(|sequence| sequence.tracks.first())
+        .map(|track| track.id.clone());
+    let selected_canvas_board_id = project.canvases.first().map(|board| board.id.clone());
+    Ok(QiCutDesktopState {
+        store: Some(store),
+        project: Some(project),
+        manifest_path: Some(path),
+        selected_sequence_id,
+        selected_track_id,
+        selected_canvas_board_id,
+        timeline_snap_enabled: true,
+        status: "Project opened".to_owned(),
+        ..QiCutDesktopState::default()
+    })
+}
+
+pub(super) fn qicut_create_project(path: PathBuf) -> Result<(), String> {
+    if qicut_lock_state().is_some_and(|state| state.busy) {
+        return Err("Wait for the current render or import to finish".to_owned());
+    }
+    if path.file_name().is_none() {
+        return Err("Choose a file path for QiCut.project.json".to_owned());
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    let stamp = qicut_timestamp();
+    let project = QiCutProject::empty(format!("qicut-{stamp:x}"), "QiCut Project");
+    let store = QiCutProjectStore::create(&path, project).map_err(|error| error.to_string())?;
+    let project = store.snapshot().map_err(|error| error.to_string())?;
+    let selected_sequence_id = project
+        .sequences
+        .first()
+        .map(|sequence| sequence.id.clone());
+    let selected_track_id = project
+        .sequences
+        .first()
+        .and_then(|sequence| sequence.tracks.first())
+        .map(|track| track.id.clone());
+    let selected_canvas_board_id = project.canvases.first().map(|board| board.id.clone());
+    let Some(mutex) = QICUT_STATE.get() else {
+        return Err("QiCut editor state is not initialized".to_owned());
+    };
+    let mut state = mutex
+        .lock()
+        .map_err(|_| "QiCut editor state is unavailable".to_owned())?;
+    qicut_stop_playback_locked(&mut state);
+    *state = QiCutDesktopState {
+        store: Some(store),
+        project: Some(project),
+        manifest_path: Some(path),
+        selected_sequence_id,
+        selected_track_id,
+        selected_canvas_board_id,
+        timeline_snap_enabled: true,
+        status: "Created QiCut project".to_owned(),
+        ..QiCutDesktopState::default()
+    };
+    Ok(())
+}
+
+pub(super) fn qicut_create_sequence() -> Result<(), String> {
+    let (_, project, selected_sequence_id) = qicut_operation_context()?;
+    let template = project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == selected_sequence_id)
+        .or_else(|| project.sequences.first())
+        .ok_or_else(|| "The project has no sequence settings to copy".to_owned())?;
+    let stamp = qicut_timestamp();
+    let sequence_id = format!("sequence_{stamp:x}");
+    let ordinal = project.sequences.len() + 1;
+    let sequence_name = format!("Sequence {ordinal}");
+    let sequence = QiCutSequence {
+        id: sequence_id.clone(),
+        name: sequence_name.clone(),
+        width: template.width,
+        height: template.height,
+        frame_rate: template.frame_rate,
+        audio_sample_rate: template.audio_sample_rate,
+        tracks: vec![
+            QiCutTrack {
+                id: format!("track_video_{stamp:x}"),
+                name: "Video 1".to_owned(),
+                kind: QiCutTrackKind::Video,
+                enabled: true,
+                muted: false,
+                locked: false,
+                clips: Vec::new(),
+                captions: Vec::new(),
+            },
+            QiCutTrack {
+                id: format!("track_audio_{stamp:x}"),
+                name: "Audio 1".to_owned(),
+                kind: QiCutTrackKind::Audio,
+                enabled: true,
+                muted: false,
+                locked: false,
+                clips: Vec::new(),
+                captions: Vec::new(),
+            },
+        ],
+    };
+    qicut_apply_command(
+        QiCutEditCommand::CreateSequence { sequence },
+        format!("Created {sequence_name}"),
+    )?;
+    qicut_switch_sequence_by_id(&sequence_id)
+}
+
+pub(super) fn qicut_switch_sequence(index: usize) -> Result<(), String> {
+    let state = qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    let sequence_id = state
+        .project
+        .as_ref()
+        .and_then(|project| project.sequences.get(index))
+        .map(|sequence| sequence.id.clone())
+        .ok_or_else(|| "The selected sequence no longer exists".to_owned())?;
+    drop(state);
+    qicut_switch_sequence_by_id(&sequence_id)
+}
+
+pub(super) fn qicut_sequence_deletion_summary() -> Result<(String, usize), String> {
+    if qicut_lock_state().is_some_and(|state| state.busy) {
+        return Err("Wait for the current render or import to finish".to_owned());
+    }
+    let (_, project, sequence_id) = qicut_operation_context()?;
+    if project.sequences.len() <= 1 {
+        return Err("A project must retain at least one sequence".to_owned());
+    }
+    let sequence = project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == sequence_id)
+        .ok_or_else(|| "The selected sequence no longer exists".to_owned())?;
+    let item_count = sequence
+        .tracks
+        .iter()
+        .map(|track| track.clips.len() + track.captions.len())
+        .sum();
+    Ok((sequence.name.clone(), item_count))
+}
+
+pub(super) fn qicut_set_sequence_settings_open(open: bool) -> Result<(), String> {
+    let mut state =
+        qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    if state.busy {
+        return Err("Wait for the current render or import to finish".to_owned());
+    }
+    if state.project.is_none() || state.selected_sequence_id.is_none() {
+        return Err("Create or open a project and select a sequence first".to_owned());
+    }
+    state.sequence_settings_open = open;
+    if open {
+        state.review_panel_open = false;
+        state.canvas_panel_open = false;
+    }
+    state.status = if open {
+        "Editing sequence settings".to_owned()
+    } else {
+        "Closed sequence settings".to_owned()
+    };
+    Ok(())
+}
+
+pub(super) fn qicut_toggle_review_panel() {
+    if let Some(mut state) = qicut_lock_state() {
+        state.review_panel_open = !state.review_panel_open;
+        state.sequence_settings_open = false;
+        state.canvas_panel_open = false;
+        if state.review_panel_open {
+            state.selected_clip_id = None;
+            state.selected_caption_id = None;
+            state.review_region_drag = None;
+            state.review_region_preview = None;
+        }
+        state.status = if state.review_panel_open {
+            "Review workspace opened".to_owned()
+        } else {
+            "Review workspace closed".to_owned()
+        };
+    }
+}
+
+pub(super) fn qicut_toggle_canvas_panel() {
+    if let Some(mut state) = qicut_lock_state() {
+        state.canvas_panel_open = !state.canvas_panel_open;
+        state.review_panel_open = false;
+        state.sequence_settings_open = false;
+        state.canvas_drag = None;
+        if state.canvas_panel_open {
+            let selected_exists = state.project.as_ref().is_some_and(|project| {
+                project
+                    .canvases
+                    .iter()
+                    .any(|board| Some(&board.id) == state.selected_canvas_board_id.as_ref())
+            });
+            if !selected_exists {
+                state.selected_canvas_board_id = state
+                    .project
+                    .as_ref()
+                    .and_then(|project| project.canvases.first())
+                    .map(|board| board.id.clone());
+            }
+            state.selected_clip_id = None;
+            state.selected_caption_id = None;
+        }
+        state.status = if state.canvas_panel_open {
+            "Canvas workspace opened".to_owned()
+        } else {
+            "Canvas workspace closed".to_owned()
+        };
+    }
+}
+
+pub(super) fn qicut_switch_canvas_board(index: usize) -> Result<(), String> {
+    let mut state =
+        qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    let (board_id, board_name) = state
+        .project
+        .as_ref()
+        .and_then(|project| project.canvases.get(index))
+        .map(|board| (board.id.clone(), board.name.clone()))
+        .ok_or_else(|| "The selected Canvas board no longer exists".to_owned())?;
+    state.selected_canvas_board_id = Some(board_id);
+    state.selected_canvas_node_ids.clear();
+    state.canvas_drag = None;
+    state.status = format!("Canvas board: {board_name}");
+    Ok(())
+}
+
+pub(super) fn qicut_create_canvas_board() -> Result<(), String> {
+    let (board_id, name) = {
+        let state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        if state.busy {
+            return Err("Wait for the current render or import to finish".to_owned());
+        }
+        let project = state
+            .project
+            .as_ref()
+            .ok_or_else(|| "Create or open a project first".to_owned())?;
+        let board_id = format!("canvas_board_{:x}", qicut_timestamp());
+        let name = format!("Canvas {}", project.canvases.len() + 1);
+        (board_id, name)
+    };
+    qicut_apply_command(
+        QiCutEditCommand::CreateCanvasBoard {
+            board: QiCutCanvasBoard::empty(board_id.clone(), name.clone()),
+        },
+        format!("Created {name}"),
+    )?;
+    if let Some(mut state) = qicut_lock_state() {
+        state.selected_canvas_board_id = Some(board_id);
+        state.selected_canvas_node_ids.clear();
+        state.canvas_pan_x = 0;
+        state.canvas_pan_y = 0;
+    }
+    Ok(())
+}
+
+pub(super) fn qicut_canvas_board_deletion_summary() -> Result<(String, usize), String> {
+    let state = qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    let project = state
+        .project
+        .as_ref()
+        .ok_or_else(|| "Create or open a project first".to_owned())?;
+    if project.canvases.len() <= 1 {
+        return Err("A project must retain at least one Canvas board".to_owned());
+    }
+    let board = project
+        .canvases
+        .iter()
+        .find(|board| Some(&board.id) == state.selected_canvas_board_id.as_ref())
+        .ok_or_else(|| "Select a Canvas board first".to_owned())?;
+    Ok((board.name.clone(), board.nodes.len()))
+}
+
+pub(super) fn qicut_delete_selected_canvas_board() -> Result<(), String> {
+    let board_id = {
+        let state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        if state.busy {
+            return Err("Wait for the current render or import to finish".to_owned());
+        }
+        state
+            .selected_canvas_board_id
+            .clone()
+            .ok_or_else(|| "Select a Canvas board first".to_owned())?
+    };
+    qicut_apply_command(
+        QiCutEditCommand::DeleteCanvasBoard {
+            board_id: board_id.clone(),
+        },
+        "Deleted Canvas board".to_owned(),
+    )?;
+    if let Some(mut state) = qicut_lock_state() {
+        state.selected_canvas_board_id = state
+            .project
+            .as_ref()
+            .and_then(|project| project.canvases.first())
+            .map(|board| board.id.clone());
+        state.selected_canvas_node_ids.clear();
+        state.canvas_pan_x = 0;
+        state.canvas_pan_y = 0;
+    }
+    Ok(())
+}
+
+fn qicut_canvas_edit_position(index: usize) -> (f64, f64) {
+    let column = index % 3;
+    let row = index / 3;
+    (24.0 + column as f64 * 252.0, 24.0 + row as f64 * 148.0)
+}
+
+pub(super) fn qicut_create_canvas_note() -> Result<(), String> {
+    let (board_id, node) = {
+        let state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        if state.busy {
+            return Err("Wait for the current render or import to finish".to_owned());
+        }
+        let project = state
+            .project
+            .as_ref()
+            .ok_or_else(|| "Create or open a project first".to_owned())?;
+        let board_id = state
+            .selected_canvas_board_id
+            .clone()
+            .ok_or_else(|| "Select a Canvas board first".to_owned())?;
+        let board = project
+            .canvases
+            .iter()
+            .find(|board| board.id == board_id)
+            .ok_or_else(|| "The selected Canvas board no longer exists".to_owned())?;
+        let (x_px, y_px) = qicut_canvas_edit_position(board.nodes.len());
+        let stamp = qicut_timestamp();
+        let node = QiCutCanvasNode {
+            id: format!("canvas_note_{stamp:x}"),
+            x_px,
+            y_px,
+            width_px: Some(f64::from(QICUT_CANVAS_CARD_WIDTH)),
+            height_px: Some(f64::from(QICUT_CANVAS_CARD_HEIGHT)),
+            z_index: None,
+            parent_id: None,
+            created_by: Some(QiCutCanvasAuthor {
+                agent: "qicut-desktop".to_owned(),
+                session: None,
+            }),
+            kind: QiCutCanvasNodeKind::Note {
+                title: Some("New note".to_owned()),
+                text: "Write a shot idea, story beat, or editing note.".to_owned(),
+                color: Some(QiCutCanvasColor::Yellow),
+                versions: Vec::new(),
+            },
+        };
+        (board_id, node)
+    };
+    let node_id = node.id.clone();
+    qicut_apply_command(
+        QiCutEditCommand::EditCanvasBoard {
+            board_id,
+            edits: vec![QiCutCanvasEdit::AddNode { node }],
+        },
+        "Added a Canvas note".to_owned(),
+    )?;
+    if let Some(mut state) = qicut_lock_state() {
+        state.selected_canvas_node_ids = vec![node_id];
+    }
+    Ok(())
+}
+
+pub(super) fn qicut_create_canvas_cut() -> Result<(), String> {
+    let (board_id, node) = {
+        let state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        if state.busy {
+            return Err("Wait for the current render or import to finish".to_owned());
+        }
+        let project = state
+            .project
+            .as_ref()
+            .ok_or_else(|| "Create or open a project first".to_owned())?;
+        let board_id = state
+            .selected_canvas_board_id
+            .clone()
+            .ok_or_else(|| "Select a Canvas board first".to_owned())?;
+        let board = project
+            .canvases
+            .iter()
+            .find(|board| board.id == board_id)
+            .ok_or_else(|| "The selected Canvas board no longer exists".to_owned())?;
+        let (x_px, y_px) = qicut_canvas_edit_position(board.nodes.len());
+        let stamp = qicut_timestamp();
+        let node = QiCutCanvasNode {
+            id: format!("canvas_cut_{stamp:x}"),
+            x_px,
+            y_px,
+            width_px: Some(f64::from(QICUT_CANVAS_CARD_WIDTH)),
+            height_px: Some(f64::from(QICUT_CANVAS_CARD_HEIGHT)),
+            z_index: None,
+            parent_id: None,
+            created_by: Some(QiCutCanvasAuthor {
+                agent: "qicut-desktop".to_owned(),
+                session: None,
+            }),
+            kind: QiCutCanvasNodeKind::Cut,
+        };
+        (board_id, node)
+    };
+    let node_id = node.id.clone();
+    qicut_apply_command(
+        QiCutEditCommand::EditCanvasBoard {
+            board_id,
+            edits: vec![QiCutCanvasEdit::AddNode { node }],
+        },
+        "Added a cut-order node".to_owned(),
+    )?;
+    if let Some(mut state) = qicut_lock_state() {
+        state.selected_canvas_node_ids = vec![node_id];
+    }
+    Ok(())
+}
+
+pub(super) fn qicut_create_canvas_generation() -> Result<(), String> {
+    let (board_id, node) = {
+        let state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        if state.busy {
+            return Err("Wait for the current render or import to finish".to_owned());
+        }
+        let project = state
+            .project
+            .as_ref()
+            .ok_or_else(|| "Create or open a project first".to_owned())?;
+        let board_id = state
+            .selected_canvas_board_id
+            .clone()
+            .ok_or_else(|| "Select a Canvas board first".to_owned())?;
+        let board = project
+            .canvases
+            .iter()
+            .find(|board| board.id == board_id)
+            .ok_or_else(|| "The selected Canvas board no longer exists".to_owned())?;
+        let (x_px, y_px) = qicut_canvas_edit_position(board.nodes.len());
+        let stamp = qicut_timestamp();
+        let task = QiCutCanvasGeneration {
+            media_kind: QiCutCanvasMediaKind::Image,
+            prompt: "Describe the image to generate.".to_owned(),
+            title: Some("New image".to_owned()),
+            provider_id: None,
+            model_id: None,
+            options: None,
+            output_asset_ids: Vec::new(),
+            active_asset_id: None,
+        };
+        let node = QiCutCanvasNode {
+            id: format!("canvas_generation_{stamp:x}"),
+            x_px,
+            y_px,
+            width_px: Some(f64::from(QICUT_CANVAS_CARD_WIDTH)),
+            height_px: Some(f64::from(QICUT_CANVAS_CARD_HEIGHT)),
+            z_index: None,
+            parent_id: None,
+            created_by: Some(QiCutCanvasAuthor {
+                agent: "qicut-desktop".to_owned(),
+                session: None,
+            }),
+            kind: QiCutCanvasNodeKind::Generation {
+                task: Box::new(task),
+            },
+        };
+        (board_id, node)
+    };
+    let node_id = node.id.clone();
+    qicut_apply_command(
+        QiCutEditCommand::EditCanvasBoard {
+            board_id,
+            edits: vec![QiCutCanvasEdit::AddNode { node }],
+        },
+        "Added an image generation brief".to_owned(),
+    )?;
+    if let Some(mut state) = qicut_lock_state() {
+        state.selected_canvas_node_ids = vec![node_id];
+    }
+    Ok(())
+}
+
+pub(super) fn qicut_toggle_canvas_group() -> Result<(), String> {
+    let (board_id, edits, status, next_selection) = {
+        let state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        if state.busy {
+            return Err("Wait for the current render or import to finish".to_owned());
+        }
+        let project = state
+            .project
+            .as_ref()
+            .ok_or_else(|| "Create or open a project first".to_owned())?;
+        let board_id = state
+            .selected_canvas_board_id
+            .clone()
+            .ok_or_else(|| "Select a Canvas board first".to_owned())?;
+        let board = project
+            .canvases
+            .iter()
+            .find(|board| board.id == board_id)
+            .ok_or_else(|| "The selected Canvas board no longer exists".to_owned())?;
+        let selected = state
+            .selected_canvas_node_ids
+            .iter()
+            .filter_map(|id| board.nodes.iter().find(|node| &node.id == id))
+            .collect::<Vec<_>>();
+        if selected.len() != state.selected_canvas_node_ids.len() {
+            return Err("Canvas selection changed; select the nodes again".to_owned());
+        }
+
+        if selected.len() == 1 && matches!(&selected[0].kind, QiCutCanvasNodeKind::Group { .. }) {
+            let group_id = selected[0].id.clone();
+            let children = board
+                .nodes
+                .iter()
+                .filter(|node| node.parent_id.as_deref() == Some(group_id.as_str()))
+                .map(|node| node.id.clone())
+                .collect::<Vec<_>>();
+            (
+                board_id,
+                vec![QiCutCanvasEdit::DeleteNode { node_id: group_id }],
+                "Ungrouped Canvas nodes".to_owned(),
+                children,
+            )
+        } else {
+            if selected.len() < 2 {
+                return Err("Select at least two ungrouped nodes to create a group".to_owned());
+            }
+            if selected.iter().any(|node| {
+                node.parent_id.is_some() || matches!(&node.kind, QiCutCanvasNodeKind::Group { .. })
+            }) {
+                return Err(
+                    "Canvas groups cannot be nested; ungroup selected nodes first".to_owned(),
+                );
+            }
+            let min_x = selected
+                .iter()
+                .map(|node| node.x_px)
+                .fold(f64::INFINITY, f64::min);
+            let min_y = selected
+                .iter()
+                .map(|node| node.y_px)
+                .fold(f64::INFINITY, f64::min);
+            let max_x = selected
+                .iter()
+                .map(|node| {
+                    node.x_px
+                        + node
+                            .width_px
+                            .unwrap_or(f64::from(QICUT_CANVAS_CARD_WIDTH))
+                            .clamp(160.0, 360.0)
+                })
+                .fold(f64::NEG_INFINITY, f64::max);
+            let max_y = selected
+                .iter()
+                .map(|node| {
+                    node.y_px
+                        + node
+                            .height_px
+                            .unwrap_or(f64::from(QICUT_CANVAS_CARD_HEIGHT))
+                            .clamp(96.0, 240.0)
+                })
+                .fold(f64::NEG_INFINITY, f64::max);
+            let group_x = min_x - 24.0;
+            let group_y = min_y - 42.0;
+            let group_width = max_x - min_x + 48.0;
+            let group_height = max_y - min_y + 66.0;
+            if group_x < -1_000_000.0
+                || group_y < -1_000_000.0
+                || group_width > 8_000.0
+                || group_height > 8_000.0
+            {
+                return Err("Move these nodes closer together before grouping".to_owned());
+            }
+            let group_count = board
+                .nodes
+                .iter()
+                .filter(|node| matches!(&node.kind, QiCutCanvasNodeKind::Group { .. }))
+                .count();
+            let stamp = qicut_timestamp();
+            let group_id = format!("canvas_group_{stamp:x}");
+            let group = QiCutCanvasNode {
+                id: group_id.clone(),
+                x_px: group_x,
+                y_px: group_y,
+                width_px: Some(group_width.max(200.0)),
+                height_px: Some(group_height.max(112.0)),
+                z_index: None,
+                parent_id: None,
+                created_by: Some(QiCutCanvasAuthor {
+                    agent: "qicut-desktop".to_owned(),
+                    session: None,
+                }),
+                kind: QiCutCanvasNodeKind::Group {
+                    name: format!("Group {}", group_count + 1),
+                    color: QiCutCanvasColor::Gray,
+                },
+            };
+            let mut edits = vec![QiCutCanvasEdit::AddNode { node: group }];
+            edits.extend(selected.into_iter().map(|node| {
+                let mut node = node.clone();
+                node.parent_id = Some(group_id.clone());
+                QiCutCanvasEdit::ReplaceNode { node }
+            }));
+            (
+                board_id,
+                edits,
+                "Grouped selected Canvas nodes".to_owned(),
+                vec![group_id],
+            )
+        }
+    };
+    qicut_apply_command(
+        QiCutEditCommand::EditCanvasBoard { board_id, edits },
+        status,
+    )?;
+    if let Some(mut state) = qicut_lock_state() {
+        state.selected_canvas_node_ids = next_selection;
+    }
+    Ok(())
+}
+
+pub(super) fn qicut_add_selected_asset_to_canvas_at(x_px: f64, y_px: f64) -> Result<(), String> {
+    let (board_id, asset_id, node) = {
+        let state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        if state.busy {
+            return Err("Wait for the current render or import to finish".to_owned());
+        }
+        let project = state
+            .project
+            .as_ref()
+            .ok_or_else(|| "Create or open a project first".to_owned())?;
+        let board_id = state
+            .selected_canvas_board_id
+            .clone()
+            .ok_or_else(|| "Select a Canvas board first".to_owned())?;
+        let asset_id = state
+            .selected_asset_id
+            .clone()
+            .ok_or_else(|| "Select a media item in the left panel first".to_owned())?;
+        if !project.assets.iter().any(|asset| asset.id == asset_id) {
+            return Err("The selected media item is no longer registered".to_owned());
+        }
+        let stamp = qicut_timestamp();
+        let node = QiCutCanvasNode {
+            id: format!("canvas_asset_{stamp:x}"),
+            x_px: x_px.clamp(-1_000_000.0, 1_000_000.0),
+            y_px: y_px.clamp(-1_000_000.0, 1_000_000.0),
+            width_px: Some(f64::from(QICUT_CANVAS_CARD_WIDTH)),
+            height_px: Some(f64::from(QICUT_CANVAS_CARD_HEIGHT)),
+            z_index: None,
+            parent_id: None,
+            created_by: Some(QiCutCanvasAuthor {
+                agent: "qicut-desktop".to_owned(),
+                session: None,
+            }),
+            kind: QiCutCanvasNodeKind::Asset {
+                asset_id: asset_id.clone(),
+                title: None,
+            },
+        };
+        (board_id, asset_id, node)
+    };
+    let node_id = node.id.clone();
+    qicut_apply_command(
+        QiCutEditCommand::EditCanvasBoard {
+            board_id,
+            edits: vec![QiCutCanvasEdit::AddNode { node }],
+        },
+        format!("Added media asset {asset_id} to Canvas"),
+    )?;
+    if let Some(mut state) = qicut_lock_state() {
+        state.selected_canvas_node_ids = vec![node_id];
+    }
+    Ok(())
+}
+
+pub(super) fn qicut_select_canvas_node(node_id: String, extend_selection: bool) {
+    if let Some(mut state) = qicut_lock_state() {
+        if !extend_selection {
+            state.selected_canvas_node_ids.clear();
+        }
+        if let Some(index) = state
+            .selected_canvas_node_ids
+            .iter()
+            .position(|selected| selected == &node_id)
+        {
+            if extend_selection {
+                state.selected_canvas_node_ids.remove(index);
+            }
+        } else {
+            state.selected_canvas_node_ids.push(node_id);
+        }
+    }
+}
+
+pub(super) fn qicut_clear_canvas_selection() {
+    if let Some(mut state) = qicut_lock_state() {
+        state.selected_canvas_node_ids.clear();
+        state.canvas_drag = None;
+    }
+}
+
+pub(super) fn qicut_canvas_node_at(screen_x: i32, screen_y: i32) -> Option<String> {
+    let state = qicut_lock_state()?;
+    if !state.canvas_panel_open {
+        return None;
+    }
+    let project = state.project.as_ref()?;
+    let board = project
+        .canvases
+        .iter()
+        .find(|board| Some(&board.id) == state.selected_canvas_board_id.as_ref())?;
+    board.nodes.iter().rev().find_map(|node| {
+        let left = QICUT_CANVAS_ORIGIN_X + state.canvas_pan_x + node.x_px.round() as i32;
+        let top = QICUT_CANVAS_ORIGIN_Y + state.canvas_pan_y + node.y_px.round() as i32;
+        let is_group = matches!(&node.kind, QiCutCanvasNodeKind::Group { .. });
+        let width = node
+            .width_px
+            .unwrap_or(f64::from(QICUT_CANVAS_CARD_WIDTH))
+            .round()
+            .clamp(160.0, if is_group { 8_000.0 } else { 360.0 }) as i32;
+        let height = node
+            .height_px
+            .unwrap_or(f64::from(QICUT_CANVAS_CARD_HEIGHT))
+            .round()
+            .clamp(96.0, if is_group { 8_000.0 } else { 240.0 }) as i32;
+        let group_header = screen_y >= top && screen_y < top.saturating_add(38);
+        (screen_x >= left
+            && screen_x < left.saturating_add(width)
+            && screen_y >= top
+            && screen_y < top.saturating_add(height)
+            && (!is_group || group_header))
+            .then(|| node.id.clone())
+    })
+}
+
+pub(super) fn qicut_canvas_group_button_label() -> &'static str {
+    let Some(state) = qicut_lock_state() else {
+        return "Group";
+    };
+    let Some(project) = state.project.as_ref() else {
+        return "Group";
+    };
+    if state.selected_canvas_node_ids.len() != 1 {
+        return "Group";
+    }
+    let selected_id = &state.selected_canvas_node_ids[0];
+    let is_group = state
+        .selected_canvas_board_id
+        .as_ref()
+        .and_then(|board_id| project.canvases.iter().find(|board| &board.id == board_id))
+        .and_then(|board| board.nodes.iter().find(|node| &node.id == selected_id))
+        .is_some_and(|node| matches!(&node.kind, QiCutCanvasNodeKind::Group { .. }));
+    if is_group { "Ungroup" } else { "Group" }
+}
+
+pub(super) fn qicut_begin_canvas_drag(node_id: String, screen_x: i32, screen_y: i32) -> bool {
+    let Some(mut state) = qicut_lock_state() else {
+        return false;
+    };
+    let board_id = state.selected_canvas_board_id.clone();
+    let Some((board_id, node, member_positions)) = board_id.and_then(|board_id| {
+        let board = state
+            .project
+            .as_ref()?
+            .canvases
+            .iter()
+            .find(|board| board.id == board_id)?;
+        let node = board.nodes.iter().find(|node| node.id == node_id)?.clone();
+        let member_positions = board
+            .nodes
+            .iter()
+            .filter(|member| member.parent_id.as_deref() == Some(node_id.as_str()))
+            .map(|member| (member.id.clone(), member.x_px, member.y_px))
+            .collect::<Vec<_>>();
+        Some((board_id, node, member_positions))
+    }) else {
+        return false;
+    };
+    state.canvas_drag = Some(QiCutCanvasDrag {
+        board_id,
+        node_id,
+        start_x: screen_x,
+        start_y: screen_y,
+        original_x: node.x_px,
+        original_y: node.y_px,
+        member_positions,
+    });
+    true
+}
+
+pub(super) fn qicut_canvas_drag_active() -> bool {
+    qicut_lock_state().is_some_and(|state| state.canvas_drag.is_some())
+}
+
+pub(super) fn qicut_update_canvas_drag(screen_x: i32, screen_y: i32) {
+    let Some(mut state) = qicut_lock_state() else {
+        return;
+    };
+    let Some(drag) = state.canvas_drag.as_ref() else {
+        return;
+    };
+    let (board_id, node_id) = (drag.board_id.clone(), drag.node_id.clone());
+    let delta_x = f64::from(screen_x.saturating_sub(drag.start_x));
+    let delta_y = f64::from(screen_y.saturating_sub(drag.start_y));
+    let x_px = (drag.original_x + f64::from(screen_x.saturating_sub(drag.start_x)))
+        .clamp(-1_000_000.0, 1_000_000.0);
+    let y_px = (drag.original_y + f64::from(screen_y.saturating_sub(drag.start_y)))
+        .clamp(-1_000_000.0, 1_000_000.0);
+    let members = drag.member_positions.clone();
+    if let Some(board) = state.project.as_mut().and_then(|project| {
+        project
+            .canvases
+            .iter_mut()
+            .find(|board| board.id == board_id)
+    }) {
+        for node in &mut board.nodes {
+            if node.id == node_id {
+                node.x_px = x_px;
+                node.y_px = y_px;
+            } else if let Some((_, original_x, original_y)) = members
+                .iter()
+                .find(|(member_id, _, _)| member_id == &node.id)
+            {
+                node.x_px = (original_x + delta_x).clamp(-1_000_000.0, 1_000_000.0);
+                node.y_px = (original_y + delta_y).clamp(-1_000_000.0, 1_000_000.0);
+            }
+        }
+    }
+}
+
+pub(super) fn qicut_finish_canvas_drag() -> Result<(), String> {
+    let (board_id, nodes) = {
+        let mut state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        let Some(drag) = state.canvas_drag.take() else {
+            return Ok(());
+        };
+        let board = state
+            .project
+            .as_ref()
+            .and_then(|project| {
+                project
+                    .canvases
+                    .iter()
+                    .find(|board| board.id == drag.board_id)
+            })
+            .ok_or_else(|| "The dragged Canvas board no longer exists".to_owned())?;
+        let nodes = board
+            .nodes
+            .iter()
+            .filter(|node| {
+                node.id == drag.node_id
+                    || drag
+                        .member_positions
+                        .iter()
+                        .any(|(member_id, _, _)| member_id == &node.id)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        let Some(node) = nodes.iter().find(|node| node.id == drag.node_id) else {
+            return Err("The dragged Canvas node no longer exists".to_owned());
+        };
+        if (node.x_px - drag.original_x).abs() < f64::EPSILON
+            && (node.y_px - drag.original_y).abs() < f64::EPSILON
+        {
+            return Ok(());
+        }
+        (drag.board_id, nodes)
+    };
+    qicut_apply_command(
+        QiCutEditCommand::EditCanvasBoard {
+            board_id,
+            edits: nodes
+                .into_iter()
+                .map(|node| QiCutCanvasEdit::ReplaceNode { node })
+                .collect(),
+        },
+        "Moved Canvas node group".to_owned(),
+    )
+}
+
+pub(super) fn qicut_scroll_canvas(steps: i32, horizontal: bool) {
+    if let Some(mut state) = qicut_lock_state()
+        && state.canvas_panel_open
+    {
+        let offset = steps.saturating_mul(64);
+        if horizontal {
+            state.canvas_pan_x = state.canvas_pan_x.saturating_sub(offset);
+        } else {
+            state.canvas_pan_y = state.canvas_pan_y.saturating_sub(offset);
+        }
+    }
+}
+
+pub(super) fn qicut_connect_canvas_selection() -> Result<(), String> {
+    let (board_id, cut_id, source_ids, next_order, stamp) = {
+        let state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        if state.busy {
+            return Err("Wait for the current render or import to finish".to_owned());
+        }
+        let project = state
+            .project
+            .as_ref()
+            .ok_or_else(|| "Create or open a project first".to_owned())?;
+        let board_id = state
+            .selected_canvas_board_id
+            .clone()
+            .ok_or_else(|| "Select a Canvas board first".to_owned())?;
+        let board = project
+            .canvases
+            .iter()
+            .find(|board| board.id == board_id)
+            .ok_or_else(|| "The selected Canvas board no longer exists".to_owned())?;
+        let selected = state.selected_canvas_node_ids.clone();
+        if selected.len() < 2 {
+            return Err(
+                "Shift-click one or more nodes and one cut node to connect them".to_owned(),
+            );
+        }
+        let cuts = selected
+            .iter()
+            .filter(|id| {
+                board
+                    .nodes
+                    .iter()
+                    .find(|node| &node.id == *id)
+                    .is_some_and(|node| matches!(&node.kind, QiCutCanvasNodeKind::Cut))
+            })
+            .collect::<Vec<_>>();
+        if cuts.len() != 1 {
+            return Err("Select exactly one cut node and at least one source node".to_owned());
+        }
+        let cut_id = cuts[0].clone();
+        let source_ids = selected
+            .into_iter()
+            .filter(|id| id != &cut_id)
+            .filter(|id| {
+                !board
+                    .edges
+                    .iter()
+                    .any(|edge| edge.from == *id && edge.to == cut_id)
+            })
+            .collect::<Vec<_>>();
+        if source_ids.is_empty() {
+            return Err("The selected source nodes are already connected to this cut".to_owned());
+        }
+        let order = board
+            .edges
+            .iter()
+            .enumerate()
+            .filter(|(_, edge)| edge.to == cut_id)
+            .map(|(index, edge)| edge.order.unwrap_or(index))
+            .max()
+            .map_or(0, |maximum| maximum.saturating_add(1));
+        (board_id, cut_id, source_ids, order, qicut_timestamp())
+    };
+    let edits = source_ids
+        .into_iter()
+        .enumerate()
+        .map(|(ordinal, source_id)| {
+            let edge = QiCutCanvasEdge {
+                id: format!("canvas_edge_{stamp:x}_{ordinal:x}"),
+                from: source_id,
+                to: cut_id.clone(),
+                order: Some(next_order.saturating_add(ordinal)),
+            };
+            QiCutCanvasEdit::AddEdge { edge }
+        })
+        .collect();
+    qicut_apply_command(
+        QiCutEditCommand::EditCanvasBoard { board_id, edits },
+        "Connected Canvas inputs to cut order".to_owned(),
+    )
+}
+
+pub(super) fn qicut_delete_selected_canvas_nodes() -> Result<(), String> {
+    let (board_id, selected) = {
+        let state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        if state.busy {
+            return Err("Wait for the current render or import to finish".to_owned());
+        }
+        let board_id = state
+            .selected_canvas_board_id
+            .clone()
+            .ok_or_else(|| "Select a Canvas board first".to_owned())?;
+        let selected = state.selected_canvas_node_ids.clone();
+        if selected.is_empty() {
+            return Err("Select one or more Canvas nodes first".to_owned());
+        }
+        (board_id, selected)
+    };
+    let edits = selected
+        .iter()
+        .cloned()
+        .map(|node_id| QiCutCanvasEdit::DeleteNode { node_id })
+        .collect();
+    qicut_apply_command(
+        QiCutEditCommand::EditCanvasBoard { board_id, edits },
+        format!("Deleted {} Canvas node(s)", selected.len()),
+    )?;
+    if let Some(mut state) = qicut_lock_state() {
+        state.selected_canvas_node_ids.clear();
+    }
+    Ok(())
+}
+
+pub(super) fn qicut_save_selected_canvas_content(
+    title: String,
+    text: String,
+) -> Result<(), String> {
+    let (board_id, mut node) = {
+        let state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        if state.busy {
+            return Err("Wait for the current render or import to finish".to_owned());
+        }
+        let project = state
+            .project
+            .as_ref()
+            .ok_or_else(|| "Create or open a project first".to_owned())?;
+        let board_id = state
+            .selected_canvas_board_id
+            .clone()
+            .ok_or_else(|| "Select a Canvas board first".to_owned())?;
+        if state.selected_canvas_node_ids.len() != 1 {
+            return Err("Select one note or generation brief to edit".to_owned());
+        }
+        let node_id = &state.selected_canvas_node_ids[0];
+        let node = project
+            .canvases
+            .iter()
+            .find(|board| board.id == board_id)
+            .and_then(|board| board.nodes.iter().find(|node| &node.id == node_id))
+            .cloned()
+            .ok_or_else(|| "The selected Canvas node no longer exists".to_owned())?;
+        (board_id, node)
+    };
+    let title = title.trim().chars().take(120).collect::<String>();
+    let text = text.chars().take(20_000).collect::<String>();
+    let status = match &mut node.kind {
+        QiCutCanvasNodeKind::Note {
+            text: previous_text,
+            title: previous_title,
+            versions,
+            ..
+        } => {
+            let mut note_versions = versions.clone();
+            if *previous_text != text {
+                note_versions.push(previous_text.clone());
+                if note_versions.len() > 50 {
+                    note_versions.remove(0);
+                }
+            }
+            *previous_text = text;
+            *previous_title = (!title.is_empty()).then_some(title.clone());
+            *versions = note_versions;
+            format!(
+                "Saved Canvas note: {}",
+                if title.is_empty() { "Note" } else { &title }
+            )
+        }
+        QiCutCanvasNodeKind::Generation { task } => {
+            task.prompt = text;
+            task.title = (!title.is_empty()).then_some(title.clone());
+            format!(
+                "Saved generation brief: {}",
+                if title.is_empty() {
+                    format!("{:?}", task.media_kind)
+                } else {
+                    title
+                }
+            )
+        }
+        _ => return Err("Select a note or generation brief to edit".to_owned()),
+    };
+    qicut_apply_command(
+        QiCutEditCommand::EditCanvasBoard {
+            board_id,
+            edits: vec![QiCutCanvasEdit::ReplaceNode { node }],
+        },
+        status,
+    )
+}
+
+pub(super) fn qicut_canvas_send_selected_cut_to_timeline() -> Result<(), String> {
+    let (board_id, cut_node_id, sequence_id, track_id, start_us) = {
+        let state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        if state.busy {
+            return Err("Wait for the current render or import to finish".to_owned());
+        }
+        let project = state
+            .project
+            .as_ref()
+            .ok_or_else(|| "Create or open a project first".to_owned())?;
+        let board_id = state
+            .selected_canvas_board_id
+            .clone()
+            .ok_or_else(|| "Select a Canvas board first".to_owned())?;
+        let selected = state
+            .selected_canvas_node_ids
+            .first()
+            .ok_or_else(|| "Select a cut node first".to_owned())?;
+        if state.selected_canvas_node_ids.len() != 1 {
+            return Err("Select one cut node to send to the timeline".to_owned());
+        }
+        let board = project
+            .canvases
+            .iter()
+            .find(|board| board.id == board_id)
+            .ok_or_else(|| "The selected Canvas board no longer exists".to_owned())?;
+        let cut = board
+            .nodes
+            .iter()
+            .find(|node| &node.id == selected)
+            .filter(|node| matches!(&node.kind, QiCutCanvasNodeKind::Cut))
+            .ok_or_else(|| "Select a cut-order node".to_owned())?;
+        let mut media_kinds = Vec::new();
+        for edge in board.edges.iter().filter(|edge| edge.to == cut.id) {
+            let source = board
+                .nodes
+                .iter()
+                .find(|node| node.id == edge.from)
+                .ok_or_else(|| "A Canvas edge references a missing source node".to_owned())?;
+            let asset_id = match &source.kind {
+                QiCutCanvasNodeKind::Asset { asset_id, .. } => asset_id,
+                QiCutCanvasNodeKind::Generation { task } => task
+                    .active_asset_id
+                    .as_ref()
+                    .ok_or_else(|| "A generation node has no active output asset".to_owned())?,
+                _ => {
+                    return Err(
+                        "Only media and completed generation nodes can enter a cut".to_owned()
+                    );
+                }
+            };
+            let asset = project
+                .assets
+                .iter()
+                .find(|asset| asset.id == *asset_id)
+                .ok_or_else(|| format!("Canvas asset is missing: {asset_id}"))?;
+            media_kinds.push(asset.kind);
+        }
+        if media_kinds.is_empty() {
+            return Err("Connect one or more media nodes to the cut first".to_owned());
+        }
+        let audio_only = media_kinds
+            .iter()
+            .all(|kind| *kind == QiCutAssetKind::Audio);
+        if !audio_only && media_kinds.contains(&QiCutAssetKind::Audio) {
+            return Err("An audio-only cut and a video cut must use separate tracks".to_owned());
+        }
+        let sequence_id = state
+            .selected_sequence_id
+            .clone()
+            .ok_or_else(|| "Select a timeline sequence first".to_owned())?;
+        let sequence = project
+            .sequences
+            .iter()
+            .find(|sequence| sequence.id == sequence_id)
+            .ok_or_else(|| "The selected timeline sequence no longer exists".to_owned())?;
+        let compatible = |track: &QiCutTrack| {
+            !track.locked
+                && if audio_only {
+                    track.kind == QiCutTrackKind::Audio
+                } else {
+                    matches!(track.kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay)
+                }
+        };
+        let track_id = state
+            .selected_track_id
+            .as_ref()
+            .and_then(|id| sequence.tracks.iter().find(|track| &track.id == id))
+            .filter(|track| compatible(track))
+            .or_else(|| sequence.tracks.iter().find(|track| compatible(track)))
+            .map(|track| track.id.clone())
+            .ok_or_else(|| {
+                "The selected sequence has no unlocked compatible media track".to_owned()
+            })?;
+        (
+            board_id,
+            cut.id.clone(),
+            sequence_id,
+            track_id,
+            state.playhead_us,
+        )
+    };
+    qicut_apply_command(
+        QiCutEditCommand::AddCanvasCutToTimeline {
+            board_id,
+            cut_node_id,
+            sequence_id: sequence_id.clone(),
+            track_id: track_id.clone(),
+            start_us,
+            still_duration_us: 3_000_000,
+        },
+        "Sent Canvas cut to the timeline".to_owned(),
+    )?;
+    if let Some(mut state) = qicut_lock_state() {
+        state.selected_track_id = Some(track_id.clone());
+        state.selected_clip_id = state.project.as_ref().and_then(|project| {
+            project
+                .sequences
+                .iter()
+                .find(|sequence| sequence.id == sequence_id)
+                .and_then(|sequence| sequence.tracks.iter().find(|track| track.id == track_id))
+                .and_then(|track| track.clips.last())
+                .map(|clip| clip.id.clone())
+        });
+        state.canvas_panel_open = false;
+        state.selected_canvas_node_ids.clear();
+    }
+    Ok(())
+}
+
+pub(super) fn qicut_create_review_annotation() -> Result<(), String> {
+    let (_, _, sequence_id) = qicut_operation_context()?;
+    let start_us = qicut_lock_state()
+        .map(|state| state.playhead_us)
+        .unwrap_or(0);
+    let annotation = QiCutReviewAnnotation {
+        id: format!("review_{:x}", qicut_timestamp()),
+        sequence_id,
+        start_us,
+        end_us: None,
+        region: None,
+        body: "New review note".to_owned(),
+        author: None,
+        resolved: false,
+        replies: Vec::new(),
+    };
+    let annotation_id = annotation.id.clone();
+    qicut_apply_command(
+        QiCutEditCommand::SetReviewAnnotation { annotation },
+        "Added review note at the playhead".to_owned(),
+    )?;
+    if let Some(mut state) = qicut_lock_state() {
+        state.review_panel_open = true;
+        state.selected_review_annotation_id = Some(annotation_id);
+        state.selected_review_reply_id = None;
+        state.review_reply_scroll = 0;
+        state.selected_clip_id = None;
+        state.selected_caption_id = None;
+        let note_count = state.project.as_ref().map_or(0, |project| {
+            project
+                .review_annotations
+                .iter()
+                .filter(|note| Some(&note.sequence_id) == state.selected_sequence_id.as_ref())
+                .count()
+        });
+        state.review_annotation_scroll = note_count.saturating_sub(3);
+    }
+    Ok(())
+}
+
+pub(super) fn qicut_select_review_annotation(annotation_id: String) -> Result<u64, String> {
+    let mut state =
+        qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    let (annotation_sequence_id, start_us) = state
+        .project
+        .as_ref()
+        .and_then(|project| {
+            project
+                .review_annotations
+                .iter()
+                .find(|annotation| annotation.id == annotation_id)
+                .map(|annotation| (annotation.sequence_id.clone(), annotation.start_us))
+        })
+        .ok_or_else(|| "Selected review note no longer exists".to_owned())?;
+    if Some(annotation_sequence_id.as_str()) != state.selected_sequence_id.as_deref() {
+        return Err("Select the note's sequence before opening it".to_owned());
+    }
+    state.selected_review_annotation_id = Some(annotation_id);
+    state.selected_review_reply_id = None;
+    state.review_reply_scroll = 0;
+    state.selected_clip_id = None;
+    state.selected_caption_id = None;
+    state.review_region_drag = None;
+    state.review_region_preview = None;
+    state.playhead_us = start_us;
+    state.preview = None;
+    state.timeline_drag = None;
+    state.status = format!("Review note at {:.3}s", start_us as f64 / 1_000_000.0);
+    Ok(start_us)
+}
+
+pub(super) fn qicut_save_selected_review_annotation(
+    body: String,
+    start_us: u64,
+    end_us: Option<u64>,
+) -> Result<(), String> {
+    let state = qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    let annotation_id = state
+        .selected_review_annotation_id
+        .clone()
+        .ok_or_else(|| "Select a review note before saving".to_owned())?;
+    let annotation = state
+        .project
+        .as_ref()
+        .and_then(|project| {
+            project
+                .review_annotations
+                .iter()
+                .find(|annotation| annotation.id == annotation_id)
+        })
+        .cloned()
+        .ok_or_else(|| "Selected review note no longer exists".to_owned())?;
+    drop(state);
+    let annotation = QiCutReviewAnnotation {
+        body,
+        start_us,
+        end_us,
+        ..annotation
+    };
+    qicut_apply_command(
+        QiCutEditCommand::SetReviewAnnotation { annotation },
+        "Updated review note".to_owned(),
+    )?;
+    if let Some(mut state) = qicut_lock_state() {
+        state.playhead_us = start_us;
+    }
+    Ok(())
+}
+
+pub(super) fn qicut_add_review_reply(body: String) -> Result<(), String> {
+    let annotation_id = qicut_lock_state()
+        .and_then(|state| state.selected_review_annotation_id.clone())
+        .ok_or_else(|| "Select a review note before replying".to_owned())?;
+    let reply = QiCutReviewReply {
+        id: format!("review_reply_{:x}", qicut_timestamp()),
+        body,
+        author: None,
+    };
+    qicut_apply_command(
+        QiCutEditCommand::SetReviewReply {
+            annotation_id: annotation_id.clone(),
+            reply,
+        },
+        "Added review reply".to_owned(),
+    )?;
+    if let Some(mut state) = qicut_lock_state() {
+        state.selected_review_reply_id = None;
+        state.review_reply_scroll = state
+            .project
+            .as_ref()
+            .and_then(|project| {
+                project
+                    .review_annotations
+                    .iter()
+                    .find(|annotation| annotation.id == annotation_id)
+            })
+            .map_or(0, |annotation| annotation.replies.len().saturating_sub(2));
+    }
+    Ok(())
+}
+
+pub(super) fn qicut_select_review_reply(reply_id: String) -> Result<(), String> {
+    let mut state =
+        qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    let annotation_id = state
+        .selected_review_annotation_id
+        .as_ref()
+        .ok_or_else(|| "Select a review note before selecting a reply".to_owned())?;
+    let exists = state.project.as_ref().is_some_and(|project| {
+        project
+            .review_annotations
+            .iter()
+            .find(|annotation| &annotation.id == annotation_id)
+            .is_some_and(|annotation| annotation.replies.iter().any(|reply| reply.id == reply_id))
+    });
+    if !exists {
+        return Err("Selected review reply no longer exists".to_owned());
+    }
+    state.selected_review_reply_id = Some(reply_id);
+    Ok(())
+}
+
+pub(super) fn qicut_selected_review_reply_body() -> Option<String> {
+    let state = qicut_lock_state()?;
+    let annotation_id = state.selected_review_annotation_id.as_ref()?;
+    let reply_id = state.selected_review_reply_id.as_ref()?;
+    state
+        .project
+        .as_ref()?
+        .review_annotations
+        .iter()
+        .find(|annotation| &annotation.id == annotation_id)?
+        .replies
+        .iter()
+        .find(|reply| &reply.id == reply_id)
+        .map(|reply| reply.body.clone())
+}
+
+pub(super) fn qicut_save_selected_review_reply(body: String) -> Result<(), String> {
+    let state = qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    let annotation_id = state
+        .selected_review_annotation_id
+        .clone()
+        .ok_or_else(|| "Select a review note before saving a reply".to_owned())?;
+    let reply_id = state
+        .selected_review_reply_id
+        .clone()
+        .ok_or_else(|| "Select a reply before saving changes".to_owned())?;
+    let reply = state
+        .project
+        .as_ref()
+        .and_then(|project| {
+            project
+                .review_annotations
+                .iter()
+                .find(|annotation| annotation.id == annotation_id)
+        })
+        .and_then(|annotation| annotation.replies.iter().find(|reply| reply.id == reply_id))
+        .cloned()
+        .ok_or_else(|| "Selected review reply no longer exists".to_owned())?;
+    drop(state);
+    qicut_apply_command(
+        QiCutEditCommand::SetReviewReply {
+            annotation_id,
+            reply: QiCutReviewReply { body, ..reply },
+        },
+        "Updated review reply".to_owned(),
+    )?;
+    Ok(())
+}
+
+pub(super) fn qicut_delete_selected_review_reply() -> Result<(), String> {
+    let state = qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    let annotation_id = state
+        .selected_review_annotation_id
+        .clone()
+        .ok_or_else(|| "Select a review note before deleting a reply".to_owned())?;
+    let reply_id = state
+        .selected_review_reply_id
+        .clone()
+        .ok_or_else(|| "Select a reply before deleting it".to_owned())?;
+    drop(state);
+    qicut_apply_command(
+        QiCutEditCommand::DeleteReviewReply {
+            annotation_id: annotation_id.clone(),
+            reply_id,
+        },
+        "Deleted review reply".to_owned(),
+    )?;
+    if let Some(mut state) = qicut_lock_state() {
+        state.selected_review_reply_id = None;
+        state.review_reply_scroll = state
+            .project
+            .as_ref()
+            .and_then(|project| {
+                project
+                    .review_annotations
+                    .iter()
+                    .find(|annotation| annotation.id == annotation_id)
+            })
+            .map_or(0, |annotation| {
+                state
+                    .review_reply_scroll
+                    .min(annotation.replies.len().saturating_sub(2))
+            });
+    }
+    Ok(())
+}
+
+pub(super) fn qicut_toggle_selected_review_resolved() -> Result<(), String> {
+    let state = qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    let annotation_id = state
+        .selected_review_annotation_id
+        .as_deref()
+        .ok_or_else(|| "Select a review note first".to_owned())?;
+    let mut annotation = state
+        .project
+        .as_ref()
+        .and_then(|project| {
+            project
+                .review_annotations
+                .iter()
+                .find(|annotation| annotation.id == annotation_id)
+        })
+        .cloned()
+        .ok_or_else(|| "Selected review note no longer exists".to_owned())?;
+    drop(state);
+    annotation.resolved = !annotation.resolved;
+    let status = if annotation.resolved {
+        "Resolved review note"
+    } else {
+        "Reopened review note"
+    };
+    qicut_apply_command(
+        QiCutEditCommand::SetReviewAnnotation { annotation },
+        status.to_owned(),
+    )
+}
+
+pub(super) fn qicut_delete_selected_review_annotation() -> Result<(), String> {
+    let annotation_id = qicut_lock_state()
+        .and_then(|state| state.selected_review_annotation_id.clone())
+        .ok_or_else(|| "Select a review note first".to_owned())?;
+    qicut_apply_command(
+        QiCutEditCommand::DeleteReviewAnnotation { annotation_id },
+        "Deleted review note".to_owned(),
+    )?;
+    if let Some(mut state) = qicut_lock_state() {
+        state.selected_review_annotation_id = None;
+        state.selected_review_reply_id = None;
+        state.review_reply_scroll = 0;
+    }
+    Ok(())
+}
+
+pub(super) fn qicut_begin_review_region_drag(
+    image_rect: (i32, i32, i32, i32),
+    x: i32,
+    y: i32,
+) -> bool {
+    let (left, top, right, bottom) = image_rect;
+    let image_width = right.saturating_sub(left).max(1) as u32;
+    let image_height = bottom.saturating_sub(top).max(1) as u32;
+    if x < left || x >= right || y < top || y >= bottom {
+        return false;
+    }
+    let Some(mut state) = qicut_lock_state() else {
+        return false;
+    };
+    if state.busy || !state.review_panel_open {
+        return false;
+    }
+    qicut_stop_playback_locked(&mut state);
+    let Some(annotation_id) = state.selected_review_annotation_id.clone() else {
+        return false;
+    };
+    let annotation_exists = state.project.as_ref().is_some_and(|project| {
+        project
+            .review_annotations
+            .iter()
+            .any(|annotation| annotation.id == annotation_id)
+    });
+    if !annotation_exists {
+        return false;
+    }
+    let start_x = (x - left) as f64 / image_width as f64;
+    let start_y = (y - top) as f64 / image_height as f64;
+    state.review_region_drag = Some(QiCutReviewRegionDrag {
+        annotation_id: annotation_id.clone(),
+        start_x,
+        start_y,
+        image_width,
+        image_height,
+    });
+    state.review_region_preview = Some((
+        annotation_id,
+        QiCutReviewRegion {
+            x: start_x,
+            y: start_y,
+            width: 1.0 / image_width as f64,
+            height: 1.0 / image_height as f64,
+        },
+    ));
+    true
+}
+
+pub(super) fn qicut_update_review_region_drag(image_rect: (i32, i32, i32, i32), x: i32, y: i32) {
+    let Some(mut state) = qicut_lock_state() else {
+        return;
+    };
+    let Some(drag) = state.review_region_drag.clone() else {
+        return;
+    };
+    let (left, top, right, bottom) = image_rect;
+    let width = right.saturating_sub(left).max(1) as f64;
+    let height = bottom.saturating_sub(top).max(1) as f64;
+    let end_x = ((x - left) as f64 / width).clamp(0.0, 1.0);
+    let end_y = ((y - top) as f64 / height).clamp(0.0, 1.0);
+    let region_left = drag.start_x.min(end_x);
+    let region_top = drag.start_y.min(end_y);
+    let region_right = drag
+        .start_x
+        .max(end_x)
+        .max(region_left + 1.0 / drag.image_width as f64)
+        .min(1.0);
+    let region_bottom = drag
+        .start_y
+        .max(end_y)
+        .max(region_top + 1.0 / drag.image_height as f64)
+        .min(1.0);
+    state.review_region_preview = Some((
+        drag.annotation_id,
+        QiCutReviewRegion {
+            x: region_left,
+            y: region_top,
+            width: region_right - region_left,
+            height: region_bottom - region_top,
+        },
+    ));
+}
+
+pub(super) fn qicut_review_region_drag_active() -> bool {
+    qicut_lock_state().is_some_and(|state| state.review_region_drag.is_some())
+}
+
+pub(super) fn qicut_finish_review_region_drag() -> Result<bool, String> {
+    let (drag, region, mut annotation) = {
+        let mut state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        let Some(drag) = state.review_region_drag.take() else {
+            return Ok(false);
+        };
+        let region = state
+            .review_region_preview
+            .take()
+            .filter(|(annotation_id, _)| annotation_id == &drag.annotation_id)
+            .map(|(_, region)| region)
+            .ok_or_else(|| "Review region selection was lost".to_owned())?;
+        let annotation = state
+            .project
+            .as_ref()
+            .and_then(|project| {
+                project
+                    .review_annotations
+                    .iter()
+                    .find(|annotation| annotation.id == drag.annotation_id)
+            })
+            .cloned()
+            .ok_or_else(|| "Selected review note no longer exists".to_owned())?;
+        (drag, region, annotation)
+    };
+    if region.width * (drag.image_width as f64) < 4.0
+        || region.height * (drag.image_height as f64) < 4.0
+    {
+        return Err("Drag a slightly larger box to mark a review region".to_owned());
+    }
+    annotation.region = Some(region);
+    qicut_apply_command(
+        QiCutEditCommand::SetReviewAnnotation { annotation },
+        "Marked a review region".to_owned(),
+    )?;
+    Ok(true)
+}
+
+pub(super) fn qicut_scroll_review_annotations(direction: i32, visible_rows: usize) {
+    let Some(mut state) = qicut_lock_state() else {
+        return;
+    };
+    let count = state.project.as_ref().map_or(0, |project| {
+        project
+            .review_annotations
+            .iter()
+            .filter(|annotation| {
+                Some(&annotation.sequence_id) == state.selected_sequence_id.as_ref()
+            })
+            .count()
+    });
+    let max_scroll = count.saturating_sub(visible_rows.max(1));
+    state.review_annotation_scroll = if direction < 0 {
+        state
+            .review_annotation_scroll
+            .saturating_sub(direction.unsigned_abs() as usize)
+    } else {
+        state
+            .review_annotation_scroll
+            .saturating_add(direction as usize)
+            .min(max_scroll)
+    };
+}
+
+pub(super) fn qicut_review_annotation_wheel_steps(delta: i32) -> i32 {
+    let Some(mut state) = qicut_lock_state() else {
+        return delta / 120;
+    };
+    let accumulated_delta = state
+        .review_annotation_wheel_remainder
+        .saturating_add(delta);
+    let steps = accumulated_delta / 120;
+    state.review_annotation_wheel_remainder = accumulated_delta % 120;
+    steps
+}
+
+pub(super) fn qicut_scroll_review_replies(direction: i32, visible_rows: usize) {
+    let Some(mut state) = qicut_lock_state() else {
+        return;
+    };
+    let count = state
+        .project
+        .as_ref()
+        .and_then(|project| {
+            let annotation_id = state.selected_review_annotation_id.as_ref()?;
+            project
+                .review_annotations
+                .iter()
+                .find(|annotation| &annotation.id == annotation_id)
+                .map(|annotation| annotation.replies.len())
+        })
+        .unwrap_or(0);
+    let max_scroll = count.saturating_sub(visible_rows.max(1));
+    state.review_reply_scroll = if direction < 0 {
+        state
+            .review_reply_scroll
+            .saturating_sub(direction.unsigned_abs() as usize)
+    } else {
+        state
+            .review_reply_scroll
+            .saturating_add(direction as usize)
+            .min(max_scroll)
+    };
+}
+
+pub(super) fn qicut_review_reply_wheel_steps(delta: i32) -> i32 {
+    let Some(mut state) = qicut_lock_state() else {
+        return delta / 120;
+    };
+    let accumulated_delta = state.review_reply_wheel_remainder.saturating_add(delta);
+    let steps = accumulated_delta / 120;
+    state.review_reply_wheel_remainder = accumulated_delta % 120;
+    steps
+}
+
+pub(super) fn qicut_update_selected_sequence_settings(
+    name: String,
+    width: u32,
+    height: u32,
+    frame_rate: QiCutRational,
+    audio_sample_rate: u32,
+) -> Result<(), String> {
+    let (_, _, sequence_id) = qicut_operation_context()?;
+    qicut_apply_command(
+        QiCutEditCommand::UpdateSequence {
+            sequence_id,
+            name,
+            width,
+            height,
+            frame_rate,
+            audio_sample_rate,
+        },
+        "Updated sequence settings".to_owned(),
+    )?;
+    if let Some(mut state) = qicut_lock_state() {
+        state.sequence_settings_open = false;
+    }
+    Ok(())
+}
+
+pub(super) fn qicut_delete_selected_sequence() -> Result<(), String> {
+    let (_, project, sequence_id) = qicut_operation_context()?;
+    if project.sequences.len() <= 1 {
+        return Err("A project must retain at least one sequence".to_owned());
+    }
+    let removed_index = project
+        .sequences
+        .iter()
+        .position(|sequence| sequence.id == sequence_id)
+        .ok_or_else(|| "The selected sequence no longer exists".to_owned())?;
+    qicut_apply_command(
+        QiCutEditCommand::DeleteSequence { sequence_id },
+        "Deleted sequence".to_owned(),
+    )?;
+    qicut_switch_sequence(removed_index.min(project.sequences.len() - 2))
+}
+
+fn qicut_switch_sequence_by_id(sequence_id: &str) -> Result<(), String> {
+    let mut state =
+        qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    if state.busy {
+        return Err("Wait for the current render or import to finish".to_owned());
+    }
+    qicut_stop_playback_locked(&mut state);
+    let (track_id, sequence_name) = state
+        .project
+        .as_ref()
+        .and_then(|project| {
+            project
+                .sequences
+                .iter()
+                .find(|sequence| sequence.id == sequence_id)
+        })
+        .map(|sequence| {
+            (
+                sequence.tracks.first().map(|track| track.id.clone()),
+                sequence.name.clone(),
+            )
+        })
+        .ok_or_else(|| "The selected sequence no longer exists".to_owned())?;
+    state.selected_sequence_id = Some(sequence_id.to_owned());
+    state.selected_track_id = track_id;
+    state.selected_clip_id = None;
+    state.selected_caption_id = None;
+    state.selected_review_annotation_id = None;
+    state.review_annotation_scroll = 0;
+    state.review_region_drag = None;
+    state.review_region_preview = None;
+    state.sequence_settings_open = false;
+    state.timeline_drag = None;
+    state.timeline_scrub = None;
+    state.timeline_scroll_us = 0;
+    state.timeline_track_scroll = 0;
+    state.playhead_us = 0;
+    state.preview = None;
+    state.status = format!("Selected sequence: {sequence_name}");
+    Ok(())
+}
+
+pub(super) fn qicut_set_playhead(playhead_us: u64) {
+    if let Some(mut state) = qicut_lock_state() {
+        qicut_stop_playback_locked(&mut state);
+        state.playhead_us = playhead_us;
+        state.timeline_drag = None;
+        state.selected_caption_id = None;
+        state.status = format!("Playhead: {:.3} seconds", playhead_us as f64 / 1_000_000.0);
+    }
+}
+
+pub(super) fn qicut_toggle_timeline_snap() {
+    if let Some(mut state) = qicut_lock_state() {
+        state.timeline_snap_enabled = !state.timeline_snap_enabled;
+        state.status = format!(
+            "Timeline snapping {}",
+            if state.timeline_snap_enabled {
+                "enabled"
+            } else {
+                "disabled"
+            }
+        );
+    }
+}
+
+fn qicut_clamp_timeline_track_scroll(state: &mut QiCutDesktopState) {
+    let track_count = state
+        .project
+        .as_ref()
+        .and_then(|project| {
+            project
+                .sequences
+                .iter()
+                .find(|sequence| Some(&sequence.id) == state.selected_sequence_id.as_ref())
+        })
+        .map_or(0, |sequence| sequence.tracks.len());
+    state.timeline_track_scroll = state
+        .timeline_track_scroll
+        .min(track_count.saturating_sub(4));
+}
+
+pub(super) fn qicut_select_track(track_id: String) {
+    if let Some(mut state) = qicut_lock_state() {
+        state.selected_track_id = Some(track_id);
+        state.selected_clip_id = None;
+        state.selected_caption_id = None;
+    }
+}
+
+pub(super) fn qicut_select_caption(caption_id: String, start_us: u64) {
+    if let Some(mut state) = qicut_lock_state() {
+        state.selected_caption_id = Some(caption_id);
+        state.selected_clip_id = None;
+        state.playhead_us = start_us;
+        state.timeline_drag = None;
+    }
+}
+
+pub(super) fn qicut_create_caption_at_playhead() -> Result<(), String> {
+    let (_, mut project, sequence_id) = qicut_operation_context()?;
+    let selected_track_id = qicut_lock_state().and_then(|state| state.selected_track_id.clone());
+    let mut caption_track_id = project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == sequence_id)
+        .and_then(|sequence| {
+            selected_track_id
+                .as_ref()
+                .and_then(|selected_id| {
+                    sequence.tracks.iter().find(|track| {
+                        track.id == *selected_id && track.kind == QiCutTrackKind::Captions
+                    })
+                })
+                .or_else(|| {
+                    sequence
+                        .tracks
+                        .iter()
+                        .find(|track| track.kind == QiCutTrackKind::Captions)
+                })
+                .map(|track| track.id.clone())
+        });
+    if caption_track_id.is_none() {
+        qicut_create_track(QiCutTrackKind::Captions)?;
+        let (_, refreshed_project, refreshed_sequence_id) = qicut_operation_context()?;
+        project = refreshed_project;
+        caption_track_id = project
+            .sequences
+            .iter()
+            .find(|sequence| sequence.id == refreshed_sequence_id)
+            .and_then(|sequence| {
+                sequence
+                    .tracks
+                    .iter()
+                    .find(|track| track.kind == QiCutTrackKind::Captions)
+                    .map(|track| track.id.clone())
+            });
+    }
+    let track_id =
+        caption_track_id.ok_or_else(|| "Could not create a captions track".to_owned())?;
+    let start_us = qicut_lock_state()
+        .map(|state| state.playhead_us)
+        .unwrap_or(0);
+    let end_us = start_us
+        .checked_add(3_000_000)
+        .ok_or_else(|| "Caption end time overflows the project time range".to_owned())?;
+    let cue = QiCutCaptionCue {
+        id: format!("caption_{:x}", qicut_timestamp()),
+        start_us,
+        end_us,
+        text: "New caption".to_owned(),
+        settings: String::new(),
+    };
+    let caption_id = cue.id.clone();
+    qicut_apply_command(
+        QiCutEditCommand::SetCaptionCue {
+            sequence_id,
+            track_id: track_id.clone(),
+            cue,
+        },
+        "Added caption cue at the playhead".to_owned(),
+    )?;
+    if let Some(mut state) = qicut_lock_state() {
+        state.selected_track_id = Some(track_id);
+        state.selected_clip_id = None;
+        state.selected_caption_id = Some(caption_id);
+    }
+    Ok(())
+}
+
+pub(super) fn qicut_save_selected_caption(
+    text: String,
+    start_us: u64,
+    end_us: u64,
+) -> Result<(), String> {
+    if text.trim().is_empty() {
+        return Err("Caption text cannot be empty".to_owned());
+    }
+    if text.chars().count() > 16_384
+        || text.chars().any(|character| {
+            character == '\0' || (character.is_control() && character != '\n' && character != '\t')
+        })
+    {
+        return Err("Caption text is invalid or exceeds 16384 characters".to_owned());
+    }
+    if end_us <= start_us {
+        return Err("Caption end time must be after its start time".to_owned());
+    }
+    let state = qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    let caption_id = state
+        .selected_caption_id
+        .clone()
+        .ok_or_else(|| "Select a caption cue before saving".to_owned())?;
+    let project = state
+        .project
+        .as_ref()
+        .ok_or_else(|| "Create or open a project first".to_owned())?;
+    let (sequence_id, track_id, settings) = project
+        .sequences
+        .iter()
+        .find_map(|sequence| {
+            sequence.tracks.iter().find_map(|track| {
+                track
+                    .captions
+                    .iter()
+                    .find(|cue| cue.id == caption_id)
+                    .map(|cue| (sequence.id.clone(), track.id.clone(), cue.settings.clone()))
+            })
+        })
+        .ok_or_else(|| "Selected caption cue no longer exists".to_owned())?;
+    drop(state);
+    qicut_apply_command(
+        QiCutEditCommand::SetCaptionCue {
+            sequence_id,
+            track_id,
+            cue: QiCutCaptionCue {
+                id: caption_id,
+                start_us,
+                end_us,
+                text,
+                settings,
+            },
+        },
+        "Updated caption cue".to_owned(),
+    )
+}
+
+pub(super) fn qicut_create_track(kind: QiCutTrackKind) -> Result<(), String> {
+    let (_, project, sequence_id) = qicut_operation_context()?;
+    let sequence = project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == sequence_id)
+        .ok_or_else(|| "The selected sequence no longer exists".to_owned())?;
+    let (kind_name, id_suffix) = match kind {
+        QiCutTrackKind::Video => ("Video", "video"),
+        QiCutTrackKind::Audio => ("Audio", "audio"),
+        QiCutTrackKind::Overlay => ("Overlay", "overlay"),
+        QiCutTrackKind::Captions => ("Captions", "captions"),
+    };
+    let ordinal = sequence
+        .tracks
+        .iter()
+        .filter(|track| track.kind == kind)
+        .count()
+        + 1;
+    let stamp = qicut_timestamp();
+    let track_id = format!("track_{id_suffix}_{stamp:x}");
+    qicut_apply_command(
+        QiCutEditCommand::CreateTrack {
+            sequence_id,
+            track_id: track_id.clone(),
+            name: format!("{kind_name} {ordinal}"),
+            kind,
+            index: None,
+        },
+        format!("Created {kind_name} {ordinal} track"),
+    )?;
+    if let Some(mut state) = qicut_lock_state() {
+        state.selected_track_id = Some(track_id);
+        state.selected_clip_id = None;
+        state.selected_caption_id = None;
+    }
+    Ok(())
+}
+
+pub(super) fn qicut_toggle_visible_track_state(
+    visible_row: usize,
+    property: QiCutDesktopTrackState,
+) -> Result<(), String> {
+    let (track_id, enabled, muted, locked) = {
+        let state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        let project = state
+            .project
+            .as_ref()
+            .ok_or_else(|| "Create or open a project first".to_owned())?;
+        let sequence = project
+            .sequences
+            .iter()
+            .find(|sequence| Some(&sequence.id) == state.selected_sequence_id.as_ref())
+            .ok_or_else(|| "Select a sequence before editing track state".to_owned())?;
+        let track_index = state.timeline_track_scroll.saturating_add(visible_row);
+        let track = sequence
+            .tracks
+            .get(track_index)
+            .ok_or_else(|| "The visible track row no longer exists".to_owned())?;
+        (track.id.clone(), track.enabled, track.muted, track.locked)
+    };
+    let command = match property {
+        QiCutDesktopTrackState::Enabled => QiCutEditCommand::SetTrackState {
+            track_id: track_id.clone(),
+            enabled: Some(!enabled),
+            muted: None,
+            locked: None,
+        },
+        QiCutDesktopTrackState::Muted => QiCutEditCommand::SetTrackState {
+            track_id: track_id.clone(),
+            enabled: None,
+            muted: Some(!muted),
+            locked: None,
+        },
+        QiCutDesktopTrackState::Locked => QiCutEditCommand::SetTrackState {
+            track_id: track_id.clone(),
+            enabled: None,
+            muted: None,
+            locked: Some(!locked),
+        },
+    };
+    let (status, selected_track_id) = match property {
+        QiCutDesktopTrackState::Enabled => (
+            if enabled {
+                "Disabled track"
+            } else {
+                "Enabled track"
+            },
+            track_id,
+        ),
+        QiCutDesktopTrackState::Muted => (
+            if muted {
+                "Unmuted track"
+            } else {
+                "Muted track"
+            },
+            track_id,
+        ),
+        QiCutDesktopTrackState::Locked => (
+            if locked {
+                "Unlocked track"
+            } else {
+                "Locked track"
+            },
+            track_id,
+        ),
+    };
+    qicut_apply_command(command, status.to_owned())?;
+    if let Some(mut state) = qicut_lock_state() {
+        state.selected_track_id = Some(selected_track_id);
+        state.selected_clip_id = None;
+        state.selected_caption_id = None;
+    }
+    Ok(())
+}
+
+pub(super) fn qicut_place_selected_asset() -> Result<(), String> {
+    let (_, project, sequence_id) = qicut_operation_context()?;
+    let (asset_id, selected_track_id, start_us) = {
+        let state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        (
+            state
+                .selected_asset_id
+                .clone()
+                .ok_or_else(|| "Select a media asset first".to_owned())?,
+            state.selected_track_id.clone(),
+            state.playhead_us,
+        )
+    };
+    let asset = project
+        .assets
+        .iter()
+        .find(|asset| asset.id == asset_id)
+        .ok_or_else(|| "Selected media asset no longer exists".to_owned())?;
+    let sequence = project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == sequence_id)
+        .ok_or_else(|| "The selected sequence no longer exists".to_owned())?;
+    let target_kind = if asset.kind == QiCutAssetKind::Audio {
+        QiCutTrackKind::Audio
+    } else {
+        QiCutTrackKind::Video
+    };
+    let editable_track = |track: &&qicut_project::QiCutTrack| {
+        track.enabled
+            && !track.locked
+            && (track.kind == target_kind
+                || (target_kind == QiCutTrackKind::Video && track.kind == QiCutTrackKind::Overlay))
+    };
+    let mut track_id = selected_track_id
+        .as_ref()
+        .and_then(|selected_id| {
+            sequence
+                .tracks
+                .iter()
+                .find(|track| &track.id == selected_id)
+        })
+        .filter(editable_track)
+        .or_else(|| sequence.tracks.iter().find(editable_track))
+        .map(|track| track.id.clone());
+    if track_id.is_none() {
+        qicut_create_track(target_kind)?;
+        track_id = qicut_lock_state().and_then(|state| state.selected_track_id.clone());
+    }
+    let track_id = track_id.ok_or_else(|| "Could not select a destination track".to_owned())?;
+    let duration_us = asset.duration_us.unwrap_or(5_000_000).max(1);
+    start_us
+        .checked_add(duration_us)
+        .ok_or_else(|| "Media clip end time overflows the sequence time range".to_owned())?;
+    let clip_id = format!("clip_{:x}", qicut_timestamp());
+    qicut_apply_command(
+        QiCutEditCommand::AddClip {
+            sequence_id,
+            track_id: track_id.clone(),
+            clip: QiCutClip {
+                id: clip_id.clone(),
+                source: QiCutClipSource::Asset { asset_id },
+                start_us,
+                source_in_us: 0,
+                source_out_us: duration_us,
+                playback_rate: QiCutRational::ONE,
+                enabled: true,
+                audio_gain: 1.0,
+                audio_fade_in_us: 0,
+                audio_fade_out_us: 0,
+                audio_fade_origin_duration_us: 0,
+                audio_fade_offset_us: 0,
+                visual: Default::default(),
+                animations: Vec::new(),
+                animation_offset_us: 0,
+            },
+        },
+        format!("Placed media at {:.3}s", start_us as f64 / 1_000_000.0),
+    )?;
+    if let Some(mut state) = qicut_lock_state() {
+        state.selected_track_id = Some(track_id);
+        state.selected_clip_id = Some(clip_id);
+        state.selected_caption_id = None;
+    }
+    Ok(())
+}
+
+pub(super) fn qicut_undo() -> Result<(), String> {
+    qicut_apply_command(QiCutEditCommand::Undo, "Undid the last edit".to_owned())?;
+    qicut_reset_selection_after_history();
+    Ok(())
+}
+
+pub(super) fn qicut_redo() -> Result<(), String> {
+    qicut_apply_command(QiCutEditCommand::Redo, "Redid the last edit".to_owned())?;
+    qicut_reset_selection_after_history();
+    Ok(())
+}
+
+fn qicut_reset_selection_after_history() {
+    if let Some(mut state) = qicut_lock_state() {
+        let selected_sequence_id = state.project.as_ref().and_then(|project| {
+            state
+                .selected_sequence_id
+                .as_ref()
+                .filter(|selected| {
+                    project
+                        .sequences
+                        .iter()
+                        .any(|sequence| &sequence.id == *selected)
+                })
+                .cloned()
+                .or_else(|| {
+                    project
+                        .sequences
+                        .first()
+                        .map(|sequence| sequence.id.clone())
+                })
+        });
+        state.selected_sequence_id = selected_sequence_id.clone();
+        qicut_clamp_timeline_track_scroll(&mut state);
+        state.selected_track_id = state.project.as_ref().and_then(|project| {
+            project
+                .sequences
+                .iter()
+                .find(|sequence| Some(&sequence.id) == selected_sequence_id.as_ref())
+                .and_then(|sequence| sequence.tracks.first())
+                .map(|track| track.id.clone())
+        });
+        state.selected_clip_id = None;
+        state.selected_caption_id = None;
+        state.timeline_drag = None;
+    }
+}
+
+pub(super) fn qicut_delete_selected_track() -> Result<(), String> {
+    let state = qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    let track_id = state
+        .selected_track_id
+        .clone()
+        .ok_or_else(|| "Select an empty track before deleting it".to_owned())?;
+    let sequence_id = state
+        .selected_sequence_id
+        .clone()
+        .ok_or_else(|| "Select a sequence before deleting a track".to_owned())?;
+    drop(state);
+    qicut_apply_command(
+        QiCutEditCommand::DeleteTrack {
+            sequence_id: sequence_id.clone(),
+            track_id,
+        },
+        "Deleted empty track".to_owned(),
+    )?;
+    if let Some(mut state) = qicut_lock_state() {
+        state.selected_track_id = state
+            .project
+            .as_ref()
+            .and_then(|project| {
+                project
+                    .sequences
+                    .iter()
+                    .find(|sequence| sequence.id == sequence_id)
+            })
+            .and_then(|sequence| sequence.tracks.first())
+            .map(|track| track.id.clone());
+        state.selected_clip_id = None;
+        state.selected_caption_id = None;
+    }
+    Ok(())
+}
+
+pub(super) fn qicut_move_selected_track(delta: isize) -> Result<(), String> {
+    let state = qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    let track_id = state
+        .selected_track_id
+        .clone()
+        .ok_or_else(|| "Select a track before reordering it".to_owned())?;
+    let sequence_id = state
+        .selected_sequence_id
+        .clone()
+        .ok_or_else(|| "Select a sequence before reordering a track".to_owned())?;
+    let track_count = state
+        .project
+        .as_ref()
+        .and_then(|project| {
+            project
+                .sequences
+                .iter()
+                .find(|sequence| sequence.id == sequence_id)
+        })
+        .ok_or_else(|| "The selected sequence no longer exists".to_owned())?
+        .tracks
+        .len();
+    let source_index = state
+        .project
+        .as_ref()
+        .and_then(|project| {
+            project
+                .sequences
+                .iter()
+                .find(|sequence| sequence.id == sequence_id)
+        })
+        .and_then(|sequence| {
+            sequence
+                .tracks
+                .iter()
+                .position(|track| track.id == track_id)
+        })
+        .ok_or_else(|| "The selected track no longer exists".to_owned())?;
+    let destination_index = source_index as isize + delta;
+    if !(0..track_count as isize).contains(&destination_index) {
+        return Err("The selected track is already at that edge".to_owned());
+    }
+    drop(state);
+    qicut_apply_command(
+        QiCutEditCommand::MoveTrack {
+            sequence_id,
+            track_id,
+            destination_index: destination_index as usize,
+        },
+        "Reordered track".to_owned(),
+    )
+}
+
+pub(super) fn qicut_begin_clip_drag(drag_start: QiCutTimelineDragStart) -> bool {
+    if let Some(mut state) = qicut_lock_state() {
+        qicut_stop_playback_locked(&mut state);
+        let source_limit_us = state.project.as_ref().and_then(|project| {
+            project
+                .sequences
+                .iter()
+                .flat_map(|sequence| &sequence.tracks)
+                .flat_map(|track| &track.clips)
+                .find(|clip| clip.id == drag_start.clip_id)
+                .and_then(|clip| match &clip.source {
+                    QiCutClipSource::Asset { asset_id } => project
+                        .assets
+                        .iter()
+                        .find(|asset| asset.id == *asset_id)
+                        .and_then(|asset| asset.duration_us),
+                    QiCutClipSource::Composition { composition_id } => project
+                        .compositions
+                        .iter()
+                        .find(|composition| composition.id == *composition_id)
+                        .map(|composition| composition.duration_us),
+                })
+        });
+        state.selected_clip_id = Some(drag_start.clip_id.clone());
+        state.selected_caption_id = None;
+        state.timeline_scrub = None;
+        state.playhead_us = drag_start.start_us;
+        let snap_enabled = state.timeline_snap_enabled;
+        state.timeline_snap_guide_us = None;
+        state.timeline_drag = Some(QiCutTimelineDrag {
+            clip_id: drag_start.clip_id,
+            kind: drag_start.kind,
+            start_x: drag_start.start_x,
+            original_start_us: drag_start.start_us,
+            original_source_in_us: drag_start.source_in_us,
+            original_source_out_us: drag_start.source_out_us,
+            source_limit_us,
+            playback_rate: drag_start.playback_rate,
+            timeline_duration_us: drag_start.timeline_duration_us,
+            timeline_width_px: drag_start.timeline_width_px,
+            snap_enabled,
+            snap_tolerance_us: if drag_start.timeline_width_px > 0.0 {
+                (drag_start.timeline_duration_us as f64 / drag_start.timeline_width_px * 8.0)
+                    .round() as u64
+            } else {
+                0
+            },
+        });
+        return true;
+    }
+    false
+}
+
+pub(super) fn qicut_update_clip_drag(cursor_x: i32) {
+    if let Some(mut state) = qicut_lock_state() {
+        let update = state.timeline_drag.as_ref().map(|drag| {
+            let (label, delta_us) = match drag.kind {
+                QiCutTimelineDragKind::Move => ("Move", qicut_drag_delta(drag, cursor_x)),
+                QiCutTimelineDragKind::TrimStart => {
+                    ("Trim start", qicut_drag_source_delta(drag, cursor_x))
+                }
+                QiCutTimelineDragKind::TrimEnd => {
+                    ("Trim end", qicut_drag_source_delta(drag, cursor_x))
+                }
+            };
+            if matches!(drag.kind, QiCutTimelineDragKind::Move) && drag.snap_enabled {
+                let requested_start_us = qicut_drag_start_us(drag, cursor_x);
+                let snapped_start_us = state
+                    .project
+                    .as_ref()
+                    .and_then(|project| {
+                        project.sequences.iter().find(|sequence| {
+                            Some(&sequence.id) == state.selected_sequence_id.as_ref()
+                        })
+                    })
+                    .and_then(|sequence| {
+                        qicut_snap_clip_start(
+                            sequence,
+                            &drag.clip_id,
+                            requested_start_us,
+                            drag.snap_tolerance_us,
+                        )
+                    });
+                if let Some(snapped_start_us) = snapped_start_us {
+                    return (
+                        format!(
+                            "Move · snap {:.3}s → {:.3}s",
+                            requested_start_us as f64 / 1_000_000.0,
+                            snapped_start_us as f64 / 1_000_000.0
+                        ),
+                        Some(snapped_start_us),
+                    );
+                }
+            }
+            (
+                format!("{label} by {:.3} seconds", delta_us as f64 / 1_000_000.0),
+                None,
+            )
+        });
+        if let Some((status, guide_us)) = update {
+            state.status = status;
+            state.timeline_snap_guide_us = guide_us;
+        }
+    }
+}
+
+pub(super) fn qicut_finish_clip_drag(cursor_x: i32) -> Result<(), String> {
+    let drag = {
+        let mut state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        let drag = state.timeline_drag.take();
+        state.timeline_snap_guide_us = None;
+        drag
+    };
+    let Some(drag) = drag else {
+        return Ok(());
+    };
+    match drag.kind {
+        QiCutTimelineDragKind::Move => {
+            let requested_start_us = qicut_drag_start_us(&drag, cursor_x);
+            let predicted_start = if drag.snap_enabled {
+                let (_, project, sequence_id) = qicut_operation_context()?;
+                let sequence = project
+                    .sequences
+                    .iter()
+                    .find(|sequence| sequence.id == sequence_id)
+                    .ok_or_else(|| "The selected sequence no longer exists".to_owned())?;
+                qicut_snap_clip_start(
+                    sequence,
+                    &drag.clip_id,
+                    requested_start_us,
+                    drag.snap_tolerance_us,
+                )
+                .unwrap_or(requested_start_us)
+            } else {
+                requested_start_us
+            };
+            if predicted_start == drag.original_start_us {
+                return Ok(());
+            }
+            let command = if drag.snap_enabled {
+                QiCutEditCommand::MoveClipSnapped {
+                    clip_id: drag.clip_id,
+                    start_us: requested_start_us,
+                    tolerance_us: drag.snap_tolerance_us,
+                }
+            } else {
+                QiCutEditCommand::MoveClip {
+                    clip_id: drag.clip_id,
+                    start_us: requested_start_us,
+                }
+            };
+            qicut_apply_command(
+                command,
+                if predicted_start != requested_start_us {
+                    format!(
+                        "Snapped clip to {:.3} seconds",
+                        predicted_start as f64 / 1_000_000.0
+                    )
+                } else {
+                    format!(
+                        "Moved clip to {:.3} seconds",
+                        predicted_start as f64 / 1_000_000.0
+                    )
+                },
+            )
+        }
+        QiCutTimelineDragKind::TrimStart => {
+            let source_delta_us = qicut_drag_source_delta(&drag, cursor_x);
+            let source_in_us = if source_delta_us < 0 {
+                drag.original_source_in_us
+                    .saturating_sub(source_delta_us.unsigned_abs())
+            } else {
+                drag.original_source_in_us
+                    .saturating_add(source_delta_us as u64)
+            }
+            .min(drag.original_source_out_us.saturating_sub(1));
+            if source_in_us == drag.original_source_in_us {
+                return Ok(());
+            }
+            qicut_apply_command(
+                QiCutEditCommand::TrimClipStart {
+                    clip_id: drag.clip_id,
+                    source_in_us,
+                },
+                format!(
+                    "Trimmed clip start to source {:.3} seconds",
+                    source_in_us as f64 / 1_000_000.0
+                ),
+            )
+        }
+        QiCutTimelineDragKind::TrimEnd => {
+            let source_delta_us = qicut_drag_source_delta(&drag, cursor_x);
+            let source_out_us = if source_delta_us < 0 {
+                drag.original_source_out_us
+                    .saturating_sub(source_delta_us.unsigned_abs())
+            } else {
+                drag.original_source_out_us
+                    .saturating_add(source_delta_us as u64)
+            }
+            .max(drag.original_source_in_us.saturating_add(1));
+            let source_out_us = drag
+                .source_limit_us
+                .map_or(source_out_us, |limit| source_out_us.min(limit));
+            if source_out_us <= drag.original_source_in_us
+                || source_out_us == drag.original_source_out_us
+            {
+                return Ok(());
+            }
+            qicut_apply_command(
+                QiCutEditCommand::TrimClip {
+                    clip_id: drag.clip_id,
+                    source_in_us: drag.original_source_in_us,
+                    source_out_us,
+                },
+                format!(
+                    "Trimmed clip end to source {:.3} seconds",
+                    source_out_us as f64 / 1_000_000.0
+                ),
+            )
+        }
+    }
+}
+
+fn qicut_drag_delta(drag: &QiCutTimelineDrag, cursor_x: i32) -> i64 {
+    let pixel_delta = i64::from(cursor_x) - i64::from(drag.start_x);
+    (pixel_delta as f64 * drag.timeline_duration_us as f64 / drag.timeline_width_px)
+        .round()
+        .clamp(i64::MIN as f64, i64::MAX as f64) as i64
+}
+
+fn qicut_drag_start_us(drag: &QiCutTimelineDrag, cursor_x: i32) -> u64 {
+    let delta_us = qicut_drag_delta(drag, cursor_x);
+    if delta_us < 0 {
+        drag.original_start_us
+            .saturating_sub(delta_us.unsigned_abs())
+    } else {
+        drag.original_start_us.saturating_add(delta_us as u64)
+    }
+}
+
+fn qicut_drag_source_delta(drag: &QiCutTimelineDrag, cursor_x: i32) -> i64 {
+    let timeline_delta_us = qicut_drag_delta(drag, cursor_x) as f64;
+    let source_delta_us = timeline_delta_us * f64::from(drag.playback_rate.numerator)
+        / f64::from(drag.playback_rate.denominator);
+    source_delta_us
+        .round()
+        .clamp(i64::MIN as f64, i64::MAX as f64) as i64
+}
+
+pub(super) fn qicut_begin_timeline_scrub(
+    cursor_x: i32,
+    timeline_left: i32,
+    timeline_width_px: f64,
+    view_start_us: u64,
+    view_duration_us: u64,
+    sequence_duration_us: u64,
+) -> bool {
+    if timeline_width_px <= 0.0 || view_duration_us == 0 {
+        return false;
+    }
+    if let Some(mut state) = qicut_lock_state() {
+        qicut_stop_playback_locked(&mut state);
+        state.timeline_drag = None;
+        state.selected_caption_id = None;
+        state.timeline_scrub = Some(QiCutTimelineScrub {
+            timeline_left,
+            timeline_width_px,
+            view_start_us,
+            view_duration_us,
+            sequence_duration_us: sequence_duration_us.max(1),
+        });
+        qicut_update_timeline_scrub_locked(&mut state, cursor_x);
+        true
+    } else {
+        false
+    }
+}
+
+pub(super) fn qicut_update_timeline_scrub(cursor_x: i32) {
+    if let Some(mut state) = qicut_lock_state() {
+        qicut_update_timeline_scrub_locked(&mut state, cursor_x);
+    }
+}
+
+fn qicut_update_timeline_scrub_locked(state: &mut QiCutDesktopState, cursor_x: i32) {
+    let Some(scrub) = state.timeline_scrub else {
+        return;
+    };
+    let elapsed_px = (cursor_x - scrub.timeline_left).clamp(0, scrub.timeline_width_px as i32);
+    let elapsed_fraction = elapsed_px as f64 / scrub.timeline_width_px;
+    state.playhead_us = scrub
+        .view_start_us
+        .saturating_add((elapsed_fraction * scrub.view_duration_us as f64).round() as u64)
+        .min(scrub.sequence_duration_us.saturating_sub(1));
+    state.status = format!(
+        "Playhead: {:.3} seconds",
+        state.playhead_us as f64 / 1_000_000.0
+    );
+}
+
+pub(super) fn qicut_finish_timeline_scrub() {
+    if let Some(mut state) = qicut_lock_state() {
+        state.timeline_scrub = None;
+    }
+}
+
+pub(super) fn qicut_split_selected_clip() -> Result<(), String> {
+    let state = qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    let clip_id = state
+        .selected_clip_id
+        .clone()
+        .ok_or_else(|| "Select a clip before splitting".to_owned())?;
+    let split_at_us = state.playhead_us;
+    drop(state);
+    qicut_apply_command(
+        QiCutEditCommand::SplitClip {
+            clip_id,
+            split_at_us,
+            right_clip_id: format!("clip_{:x}", qicut_timestamp()),
+        },
+        format!(
+            "Split clip at {:.3} seconds",
+            split_at_us as f64 / 1_000_000.0
+        ),
+    )
+}
+
+pub(super) fn qicut_delete_selected_clip() -> Result<(), String> {
+    let state = qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    if let Some(caption_id) = state.selected_caption_id.clone() {
+        let sequence_id = state
+            .selected_sequence_id
+            .clone()
+            .ok_or_else(|| "Select a sequence before deleting a caption".to_owned())?;
+        let track_id = state
+            .selected_track_id
+            .clone()
+            .ok_or_else(|| "Select a caption track before deleting a caption".to_owned())?;
+        drop(state);
+        qicut_apply_command(
+            QiCutEditCommand::DeleteCaptionCue {
+                sequence_id,
+                track_id,
+                caption_id,
+            },
+            "Deleted selected caption".to_owned(),
+        )?;
+        if let Some(mut state) = qicut_lock_state() {
+            state.selected_caption_id = None;
+        }
+        return Ok(());
+    }
+    let clip_id = state
+        .selected_clip_id
+        .clone()
+        .ok_or_else(|| "Select a clip before deleting".to_owned())?;
+    drop(state);
+    qicut_apply_command(
+        QiCutEditCommand::DeleteClip { clip_id },
+        "Deleted selected clip".to_owned(),
+    )?;
+    if let Some(mut state) = qicut_lock_state() {
+        state.selected_clip_id = None;
+        state.selected_caption_id = None;
+    }
+    Ok(())
+}
+
+pub(super) fn qicut_duplicate_selected_clip() -> Result<(), String> {
+    let state = qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    let clip_id = state
+        .selected_clip_id
+        .clone()
+        .ok_or_else(|| "Select a clip before duplicating".to_owned())?;
+    let start_us = state
+        .project
+        .as_ref()
+        .and_then(|project| {
+            project
+                .sequences
+                .iter()
+                .flat_map(|sequence| &sequence.tracks)
+                .flat_map(|track| &track.clips)
+                .find(|clip| clip.id == clip_id)
+                .and_then(|clip| {
+                    clip.timeline_duration_us()
+                        .and_then(|duration| clip.start_us.checked_add(duration))
+                })
+        })
+        .ok_or_else(|| "Selected clip has an invalid or overflowing timeline range".to_owned())?;
+    drop(state);
+    let duplicate_clip_id = format!("clip_dup_{:x}", qicut_timestamp());
+    qicut_apply_command(
+        QiCutEditCommand::DuplicateClip {
+            clip_id,
+            duplicate_clip_id: duplicate_clip_id.clone(),
+            start_us,
+        },
+        format!(
+            "Duplicated clip at {:.3} seconds",
+            start_us as f64 / 1_000_000.0
+        ),
+    )?;
+    if let Some(mut state) = qicut_lock_state() {
+        state.selected_clip_id = Some(duplicate_clip_id);
+        state.playhead_us = start_us;
+    }
+    Ok(())
+}
+
+pub(super) fn qicut_nudge_selected_clip(dx_px: f64, dy_px: f64) -> Result<(), String> {
+    let state = qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    let clip_id = state
+        .selected_clip_id
+        .clone()
+        .ok_or_else(|| "Select a clip before editing its position".to_owned())?;
+    let project = state
+        .project
+        .as_ref()
+        .ok_or_else(|| "Create or open a project first".to_owned())?;
+    let visual = project
+        .sequences
+        .iter()
+        .flat_map(|sequence| &sequence.tracks)
+        .flat_map(|track| &track.clips)
+        .find(|clip| clip.id == clip_id)
+        .map(|clip| QiCutClipVisual {
+            x_px: clip.visual.x_px + dx_px,
+            y_px: clip.visual.y_px + dy_px,
+            ..clip.visual.clone()
+        })
+        .ok_or_else(|| "Selected clip no longer exists".to_owned())?;
+    let position_keyframes = project
+        .sequences
+        .iter()
+        .flat_map(|sequence| &sequence.tracks)
+        .flat_map(|track| &track.clips)
+        .find(|clip| clip.id == clip_id)
+        .and_then(|clip| {
+            clip.animations
+                .iter()
+                .find(|track| track.property == QiCutAnimatedProperty::Position)
+        })
+        .filter(|track| !track.keyframes.is_empty())
+        .map(|track| track.keyframes.clone());
+    drop(state);
+    if let Some(mut keyframes) = position_keyframes {
+        for keyframe in &mut keyframes {
+            if let QiCutValue::Vector2 { x, y } = &mut keyframe.value {
+                *x += dx_px;
+                *y += dy_px;
+            }
+        }
+        return qicut_apply_command(
+            QiCutEditCommand::SetClipKeyframes {
+                clip_id,
+                property: QiCutAnimatedProperty::Position,
+                keyframes,
+            },
+            "Offset clip position keyframes".to_owned(),
+        );
+    }
+    qicut_apply_command(
+        QiCutEditCommand::SetClipVisual { clip_id, visual },
+        "Updated clip position".to_owned(),
+    )
+}
+
+pub(super) fn qicut_adjust_selected_clip_property(
+    property: QiCutDesktopClipProperty,
+    direction: i32,
+) -> Result<(), String> {
+    if direction == 0 {
+        return Ok(());
+    }
+    let direction = f64::from(direction.signum());
+    let (clip, sequence_width, sequence_height, track_kind) = qicut_selected_clip_context()?;
+
+    if matches!(property, QiCutDesktopClipProperty::Enabled) {
+        let enabled = !clip.enabled;
+        return qicut_apply_command(
+            QiCutEditCommand::SetClipState {
+                clip_id: clip.id,
+                enabled: Some(enabled),
+                audio_gain: None,
+            },
+            if enabled {
+                "Enabled clip".to_owned()
+            } else {
+                "Disabled clip".to_owned()
+            },
+        );
+    }
+    if matches!(property, QiCutDesktopClipProperty::AudioGain) {
+        let audio_gain = (clip.audio_gain + direction * 0.1).clamp(0.0, 100.0);
+        if (audio_gain - clip.audio_gain).abs() < f64::EPSILON {
+            return Ok(());
+        }
+        return qicut_apply_command(
+            QiCutEditCommand::SetClipState {
+                clip_id: clip.id,
+                enabled: None,
+                audio_gain: Some(audio_gain),
+            },
+            format!("Set clip audio gain to {audio_gain:.2}×"),
+        );
+    }
+    if matches!(
+        property,
+        QiCutDesktopClipProperty::AudioFadeIn | QiCutDesktopClipProperty::AudioFadeOut
+    ) {
+        let duration_us = clip
+            .timeline_duration_us()
+            .ok_or_else(|| "Selected clip has an invalid source range".to_owned())?;
+        let step_us = 250_000_u64;
+        let (current_us, fade_in_us, fade_out_us, label) = match property {
+            QiCutDesktopClipProperty::AudioFadeIn => {
+                (clip.audio_fade_in_us, Some(0), None, "audio fade in")
+            }
+            QiCutDesktopClipProperty::AudioFadeOut => {
+                (clip.audio_fade_out_us, None, Some(0), "audio fade out")
+            }
+            _ => unreachable!(),
+        };
+        let next_us = if direction > 0.0 {
+            current_us.saturating_add(step_us).min(duration_us)
+        } else {
+            current_us.saturating_sub(step_us)
+        };
+        if next_us == current_us {
+            return Ok(());
+        }
+        let fade_in_us = fade_in_us.map(|_| next_us);
+        let fade_out_us = fade_out_us.map(|_| next_us);
+        return qicut_apply_command(
+            QiCutEditCommand::SetClipAudioFades {
+                clip_id: clip.id,
+                fade_in_us,
+                fade_out_us,
+            },
+            format!("Set {label} to {:.2}s", next_us as f64 / 1_000_000.0),
+        );
+    }
+    if !matches!(track_kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay) {
+        return Err("Visual properties can only be edited on video and overlay tracks".to_owned());
+    }
+
+    let (animated_property, step) = match property {
+        QiCutDesktopClipProperty::PositionX | QiCutDesktopClipProperty::PositionY => {
+            (QiCutAnimatedProperty::Position, 10.0 * direction)
+        }
+        QiCutDesktopClipProperty::Opacity => (QiCutAnimatedProperty::Opacity, 0.05 * direction),
+        QiCutDesktopClipProperty::Rotation => (QiCutAnimatedProperty::RotationDeg, 5.0 * direction),
+        QiCutDesktopClipProperty::Size => (QiCutAnimatedProperty::Scale, direction * 0.1),
+        QiCutDesktopClipProperty::AudioGain
+        | QiCutDesktopClipProperty::AudioFadeIn
+        | QiCutDesktopClipProperty::AudioFadeOut
+        | QiCutDesktopClipProperty::Enabled => unreachable!(),
+    };
+    if let Some(mut keyframes) = clip
+        .animations
+        .iter()
+        .find(|track| track.property == animated_property && !track.keyframes.is_empty())
+        .map(|track| track.keyframes.clone())
+    {
+        let mut changed = false;
+        for keyframe in &mut keyframes {
+            match (property, &mut keyframe.value) {
+                (QiCutDesktopClipProperty::PositionX, QiCutValue::Vector2 { x, .. }) => {
+                    let adjusted = (*x + step).clamp(-65_536.0, 65_536.0);
+                    changed |= (adjusted - *x).abs() >= f64::EPSILON;
+                    *x = adjusted;
+                }
+                (QiCutDesktopClipProperty::PositionY, QiCutValue::Vector2 { y, .. }) => {
+                    let adjusted = (*y + step).clamp(-65_536.0, 65_536.0);
+                    changed |= (adjusted - *y).abs() >= f64::EPSILON;
+                    *y = adjusted;
+                }
+                (QiCutDesktopClipProperty::Opacity, QiCutValue::Scalar { value }) => {
+                    let adjusted = (*value + step).clamp(0.0, 1.0);
+                    changed |= (adjusted - *value).abs() >= f64::EPSILON;
+                    *value = adjusted;
+                }
+                (QiCutDesktopClipProperty::Rotation, QiCutValue::Scalar { value }) => {
+                    let adjusted = (*value + step).clamp(-36_000.0, 36_000.0);
+                    changed |= (adjusted - *value).abs() >= f64::EPSILON;
+                    *value = adjusted;
+                }
+                (QiCutDesktopClipProperty::Size, QiCutValue::Vector2 { x, y }) => {
+                    let factor = 1.0 + step;
+                    let adjusted_x = (*x * factor).clamp(0.01, 32.0);
+                    let adjusted_y = (*y * factor).clamp(0.01, 32.0);
+                    changed |= (adjusted_x - *x).abs() >= f64::EPSILON
+                        || (adjusted_y - *y).abs() >= f64::EPSILON;
+                    *x = adjusted_x;
+                    *y = adjusted_y;
+                }
+                _ => return Err("Selected animation has an incompatible value type".to_owned()),
+            }
+        }
+        if !changed {
+            return Ok(());
+        }
+        return qicut_apply_command(
+            QiCutEditCommand::SetClipKeyframes {
+                clip_id: clip.id,
+                property: animated_property,
+                keyframes,
+            },
+            format!("Adjusted clip {animated_property:?} animation"),
+        );
+    }
+
+    let mut visual = clip.visual.clone();
+    let status = match property {
+        QiCutDesktopClipProperty::PositionX => {
+            visual.x_px = (visual.x_px + step).clamp(-65_536.0, 65_536.0);
+            format!("Set clip X position to {:.1}px", visual.x_px)
+        }
+        QiCutDesktopClipProperty::PositionY => {
+            visual.y_px = (visual.y_px + step).clamp(-65_536.0, 65_536.0);
+            format!("Set clip Y position to {:.1}px", visual.y_px)
+        }
+        QiCutDesktopClipProperty::Opacity => {
+            visual.opacity = (visual.opacity + step).clamp(0.0, 1.0);
+            format!("Set clip opacity to {:.0}%", visual.opacity * 100.0)
+        }
+        QiCutDesktopClipProperty::Rotation => {
+            visual.rotation_deg = (visual.rotation_deg + step).clamp(-36_000.0, 36_000.0);
+            format!("Set clip rotation to {:.1}°", visual.rotation_deg)
+        }
+        QiCutDesktopClipProperty::Size => {
+            let factor = 1.0 + step;
+            let width = f64::from(visual.width_px.unwrap_or(sequence_width)) * factor;
+            let height = f64::from(visual.height_px.unwrap_or(sequence_height)) * factor;
+            let width = width.round().clamp(1.0, 16_384.0) as u32;
+            let height = height.round().clamp(1.0, 16_384.0) as u32;
+            visual.width_px = Some(width);
+            visual.height_px = Some(height);
+            format!("Set clip size to {width} × {height}px")
+        }
+        QiCutDesktopClipProperty::AudioGain
+        | QiCutDesktopClipProperty::AudioFadeIn
+        | QiCutDesktopClipProperty::AudioFadeOut
+        | QiCutDesktopClipProperty::Enabled => unreachable!(),
+    };
+    if visual == clip.visual {
+        return Ok(());
+    }
+    qicut_apply_command(
+        QiCutEditCommand::SetClipVisual {
+            clip_id: clip.id,
+            visual,
+        },
+        status,
+    )
+}
+
+pub(super) fn qicut_selected_clip_animation_value(
+    property: QiCutAnimatedProperty,
+) -> Option<String> {
+    let (clip, _, _, _) = qicut_selected_clip_context().ok()?;
+    let playhead_us = qicut_lock_state()?.playhead_us;
+    let at_us = clip
+        .animation_offset_us
+        .saturating_add(playhead_us.saturating_sub(clip.start_us));
+    let value = clip
+        .animations
+        .iter()
+        .find(|track| track.property == property)
+        .and_then(|track| track.sample(at_us))
+        .or(match property {
+            QiCutAnimatedProperty::Position => Some(QiCutValue::Vector2 {
+                x: clip.visual.x_px,
+                y: clip.visual.y_px,
+            }),
+            QiCutAnimatedProperty::Scale => Some(QiCutValue::Vector2 { x: 1.0, y: 1.0 }),
+            QiCutAnimatedProperty::Anchor => Some(QiCutValue::Vector2 {
+                x: clip.visual.anchor.x_offset_px,
+                y: clip.visual.anchor.y_offset_px,
+            }),
+            QiCutAnimatedProperty::RotationDeg => Some(QiCutValue::Scalar {
+                value: clip.visual.rotation_deg,
+            }),
+            QiCutAnimatedProperty::Opacity => Some(QiCutValue::Scalar {
+                value: clip.visual.opacity,
+            }),
+            QiCutAnimatedProperty::FilterBrightness => Some(QiCutValue::Scalar {
+                value: qicut_clip_filter_effect_value(
+                    &clip.visual.effects,
+                    QiCutAnimatedProperty::FilterBrightness,
+                ),
+            }),
+            QiCutAnimatedProperty::FilterContrast => Some(QiCutValue::Scalar {
+                value: qicut_clip_filter_effect_value(
+                    &clip.visual.effects,
+                    QiCutAnimatedProperty::FilterContrast,
+                ),
+            }),
+            QiCutAnimatedProperty::FilterSaturation => Some(QiCutValue::Scalar {
+                value: qicut_clip_filter_effect_value(
+                    &clip.visual.effects,
+                    QiCutAnimatedProperty::FilterSaturation,
+                ),
+            }),
+            QiCutAnimatedProperty::FilterHueDeg => Some(QiCutValue::Scalar {
+                value: qicut_clip_filter_effect_value(
+                    &clip.visual.effects,
+                    QiCutAnimatedProperty::FilterHueDeg,
+                ),
+            }),
+            QiCutAnimatedProperty::FilterGrayscale => Some(QiCutValue::Scalar {
+                value: qicut_clip_filter_effect_value(
+                    &clip.visual.effects,
+                    QiCutAnimatedProperty::FilterGrayscale,
+                ),
+            }),
+            QiCutAnimatedProperty::FilterInvert => Some(QiCutValue::Scalar {
+                value: qicut_clip_filter_effect_value(
+                    &clip.visual.effects,
+                    QiCutAnimatedProperty::FilterInvert,
+                ),
+            }),
+            QiCutAnimatedProperty::FilterGlowPx => Some(QiCutValue::Scalar {
+                value: qicut_clip_filter_effect_value(
+                    &clip.visual.effects,
+                    QiCutAnimatedProperty::FilterGlowPx,
+                ),
+            }),
+            QiCutAnimatedProperty::FilterBlurPx => Some(QiCutValue::Scalar {
+                value: qicut_clip_filter_effect_value(
+                    &clip.visual.effects,
+                    QiCutAnimatedProperty::FilterBlurPx,
+                ),
+            }),
+            QiCutAnimatedProperty::Text => None,
+        })?;
+    match value {
+        QiCutValue::Vector2 { x, y } => Some(format!("{x:.3}, {y:.3}")),
+        QiCutValue::Scalar { value } => Some(format!("{value:.3}")),
+        QiCutValue::Text { .. } => None,
+    }
+}
+
+pub(super) fn qicut_selected_clip_static_transform_value(
+    property: QiCutAnimatedProperty,
+) -> Option<String> {
+    let (clip, sequence_width, sequence_height, _) = qicut_selected_clip_context().ok()?;
+    match property {
+        QiCutAnimatedProperty::Position => {
+            Some(format!("{:.3}, {:.3}", clip.visual.x_px, clip.visual.y_px))
+        }
+        QiCutAnimatedProperty::Scale => Some(format!(
+            "{:.3}, {:.3}",
+            f64::from(clip.visual.width_px.unwrap_or(sequence_width)) / f64::from(sequence_width),
+            f64::from(clip.visual.height_px.unwrap_or(sequence_height))
+                / f64::from(sequence_height)
+        )),
+        QiCutAnimatedProperty::Anchor => Some(format!(
+            "{:.3}, {:.3}",
+            clip.visual.anchor.x_offset_px, clip.visual.anchor.y_offset_px
+        )),
+        QiCutAnimatedProperty::RotationDeg => Some(format!("{:.3}", clip.visual.rotation_deg)),
+        QiCutAnimatedProperty::Opacity => Some(format!("{:.3}", clip.visual.opacity)),
+        QiCutAnimatedProperty::FilterBrightness
+        | QiCutAnimatedProperty::FilterContrast
+        | QiCutAnimatedProperty::FilterSaturation
+        | QiCutAnimatedProperty::FilterHueDeg
+        | QiCutAnimatedProperty::FilterGrayscale
+        | QiCutAnimatedProperty::FilterInvert
+        | QiCutAnimatedProperty::FilterGlowPx
+        | QiCutAnimatedProperty::FilterBlurPx => Some(format!(
+            "{:.3}",
+            qicut_clip_filter_effect_value(&clip.visual.effects, property)
+        )),
+        QiCutAnimatedProperty::Text => None,
+    }
+}
+
+pub(super) fn qicut_set_selected_clip_static_transform(
+    property: QiCutAnimatedProperty,
+    value_text: &str,
+) -> Result<(), String> {
+    let (clip, sequence_width, sequence_height, track_kind) = qicut_selected_clip_context()?;
+    qicut_require_visual_track(track_kind)?;
+    if clip
+        .animations
+        .iter()
+        .any(|track| track.property == property && !track.keyframes.is_empty())
+    {
+        return Err(format!(
+            "The {property:?} property has keyframes. Use Set to edit the animation or remove its keyframes first"
+        ));
+    }
+    let value = qicut_parse_clip_keyframe_value(property, value_text)?;
+    let mut visual = clip.visual.clone();
+    let status = match (property, value) {
+        (QiCutAnimatedProperty::Position, QiCutValue::Vector2 { x, y }) => {
+            visual.x_px = x;
+            visual.y_px = y;
+            format!("Set clip position to {x:.3}, {y:.3}px")
+        }
+        (QiCutAnimatedProperty::Anchor, QiCutValue::Vector2 { x, y }) => {
+            visual.anchor.x_offset_px = x;
+            visual.anchor.y_offset_px = y;
+            format!("Set clip transform anchor to {x:.3}, {y:.3}px")
+        }
+        (QiCutAnimatedProperty::Scale, QiCutValue::Vector2 { x, y }) => {
+            let width = (f64::from(sequence_width) * x).round();
+            let height = (f64::from(sequence_height) * y).round();
+            if !(1.0..=16_384.0).contains(&width) || !(1.0..=16_384.0).contains(&height) {
+                return Err("Static clip dimensions must be between 1 and 16384 pixels".to_owned());
+            }
+            visual.width_px = Some(width as u32);
+            visual.height_px = Some(height as u32);
+            format!("Set clip size to {} × {}px", width as u32, height as u32)
+        }
+        (QiCutAnimatedProperty::RotationDeg, QiCutValue::Scalar { value }) => {
+            visual.rotation_deg = value;
+            format!("Set clip rotation to {value:.3}°")
+        }
+        (QiCutAnimatedProperty::Opacity, QiCutValue::Scalar { value }) => {
+            visual.opacity = value;
+            format!("Set clip opacity to {:.1}%", value * 100.0)
+        }
+        (property, QiCutValue::Scalar { value })
+            if matches!(
+                property,
+                QiCutAnimatedProperty::FilterBrightness
+                    | QiCutAnimatedProperty::FilterContrast
+                    | QiCutAnimatedProperty::FilterSaturation
+                    | QiCutAnimatedProperty::FilterHueDeg
+                    | QiCutAnimatedProperty::FilterGrayscale
+                    | QiCutAnimatedProperty::FilterInvert
+                    | QiCutAnimatedProperty::FilterBlurPx
+                    | QiCutAnimatedProperty::FilterGlowPx
+            ) =>
+        {
+            qicut_set_clip_filter_effect(&mut visual.effects, property, value)?;
+            format!("Set clip {property:?} filter value to {value:.3}")
+        }
+        _ => return Err("The selected transform value has an incompatible type".to_owned()),
+    };
+    if visual == clip.visual {
+        return Ok(());
+    }
+    qicut_apply_command(
+        QiCutEditCommand::SetClipVisual {
+            clip_id: clip.id,
+            visual,
+        },
+        status,
+    )
+}
+
+pub(super) fn qicut_set_selected_clip_keyframe(
+    property: QiCutAnimatedProperty,
+    value_text: &str,
+    easing: QiCutEasing,
+) -> Result<(), String> {
+    let (clip, _, _, track_kind) = qicut_selected_clip_context()?;
+    qicut_require_visual_track(track_kind)?;
+    let at_us = qicut_selected_clip_keyframe_time(&clip)?;
+    let value = qicut_parse_clip_keyframe_value(property, value_text)?;
+    let mut keyframes = clip
+        .animations
+        .iter()
+        .find(|track| track.property == property)
+        .map_or_else(Vec::new, |track| track.keyframes.clone());
+    if let Some(existing) = keyframes
+        .iter_mut()
+        .find(|keyframe| keyframe.at_us == at_us)
+    {
+        existing.value = value;
+        existing.easing = easing;
+        existing.bezier = if easing == QiCutEasing::Bezier {
+            Some(existing.bezier.unwrap_or_default())
+        } else {
+            None
+        };
+    } else {
+        let insertion = keyframes.partition_point(|keyframe| keyframe.at_us < at_us);
+        keyframes.insert(
+            insertion,
+            QiCutKeyframe {
+                at_us,
+                value,
+                easing,
+                bezier: (easing == QiCutEasing::Bezier)
+                    .then_some(qicut_project::QiCutBezierCurve::default()),
+            },
+        );
+    }
+    qicut_apply_command(
+        QiCutEditCommand::SetClipKeyframes {
+            clip_id: clip.id,
+            property,
+            keyframes,
+        },
+        format!(
+            "Set {property:?} {easing:?} keyframe at {:.3}s",
+            at_us as f64 / 1_000_000.0
+        ),
+    )
+}
+
+pub(super) fn qicut_selected_clip_keyframe_easing(
+    property: QiCutAnimatedProperty,
+) -> Option<QiCutEasing> {
+    let (clip, _, _, _) = qicut_selected_clip_context().ok()?;
+    let at_us = qicut_selected_clip_keyframe_time(&clip).ok()?;
+    clip.animations
+        .iter()
+        .find(|track| track.property == property)?
+        .keyframes
+        .iter()
+        .find(|keyframe| keyframe.at_us == at_us)
+        .map(|keyframe| keyframe.easing)
+}
+
+pub(super) fn qicut_selected_clip_keyframe_bezier(
+    property: QiCutAnimatedProperty,
+) -> Option<qicut_project::QiCutBezierCurve> {
+    let (clip, _, _, _) = qicut_selected_clip_context().ok()?;
+    let at_us = qicut_selected_clip_keyframe_time(&clip).ok()?;
+    let keyframe = clip
+        .animations
+        .iter()
+        .find(|track| track.property == property)?
+        .keyframes
+        .iter()
+        .find(|keyframe| keyframe.at_us == at_us)?;
+    (keyframe.easing == QiCutEasing::Bezier).then(|| keyframe.bezier.unwrap_or_default())
+}
+
+pub(super) fn qicut_set_selected_clip_keyframe_bezier(
+    property: QiCutAnimatedProperty,
+    curve: qicut_project::QiCutBezierCurve,
+) -> Result<(), String> {
+    if [curve.x1, curve.y1, curve.x2, curve.y2]
+        .into_iter()
+        .any(|coordinate| !coordinate.is_finite() || !(0.0..=1.0).contains(&coordinate))
+    {
+        return Err("Bezier control points must be finite values from 0 to 1".to_owned());
+    }
+    let (clip, _, _, track_kind) = qicut_selected_clip_context()?;
+    qicut_require_visual_track(track_kind)?;
+    let at_us = qicut_selected_clip_keyframe_time(&clip)?;
+    let mut keyframes = clip
+        .animations
+        .iter()
+        .find(|track| track.property == property)
+        .map_or_else(Vec::new, |track| track.keyframes.clone());
+    let keyframe = keyframes
+        .iter_mut()
+        .find(|keyframe| keyframe.at_us == at_us)
+        .ok_or_else(|| {
+            "Set a Bezier keyframe at the playhead before editing its curve".to_owned()
+        })?;
+    if keyframe.easing != QiCutEasing::Bezier {
+        return Err("Choose Bezier easing for this keyframe before editing its curve".to_owned());
+    }
+    keyframe.bezier = Some(curve);
+    qicut_apply_command(
+        QiCutEditCommand::SetClipKeyframes {
+            clip_id: clip.id,
+            property,
+            keyframes,
+        },
+        format!(
+            "Updated {property:?} Bezier curve at {:.3}s",
+            at_us as f64 / 1_000_000.0
+        ),
+    )
+}
+
+pub(super) fn qicut_remove_selected_clip_keyframe(
+    property: QiCutAnimatedProperty,
+) -> Result<(), String> {
+    let (clip, _, _, track_kind) = qicut_selected_clip_context()?;
+    qicut_require_visual_track(track_kind)?;
+    let at_us = qicut_selected_clip_keyframe_time(&clip)?;
+    let mut keyframes = clip
+        .animations
+        .iter()
+        .find(|track| track.property == property)
+        .map_or_else(Vec::new, |track| track.keyframes.clone());
+    let previous_count = keyframes.len();
+    keyframes.retain(|keyframe| keyframe.at_us != at_us);
+    if keyframes.len() == previous_count {
+        return Err("There is no keyframe for this property at the playhead".to_owned());
+    }
+    qicut_apply_command(
+        QiCutEditCommand::SetClipKeyframes {
+            clip_id: clip.id,
+            property,
+            keyframes,
+        },
+        format!(
+            "Removed {property:?} keyframe at {:.3}s",
+            at_us as f64 / 1_000_000.0
+        ),
+    )
+}
+
+fn qicut_selected_clip_keyframe_time(clip: &QiCutClip) -> Result<u64, String> {
+    let playhead_us = qicut_lock_state()
+        .ok_or_else(|| "QiCut editor state is unavailable".to_owned())?
+        .playhead_us;
+    let duration_us = clip
+        .timeline_duration_us()
+        .ok_or_else(|| "Selected clip has an invalid timeline range".to_owned())?;
+    let elapsed_us = playhead_us
+        .checked_sub(clip.start_us)
+        .filter(|elapsed_us| *elapsed_us <= duration_us)
+        .ok_or_else(|| "Move the playhead inside the selected clip first".to_owned())?;
+    clip.animation_offset_us
+        .checked_add(elapsed_us)
+        .ok_or_else(|| "Selected clip animation time overflows".to_owned())
+}
+
+fn qicut_parse_clip_keyframe_value(
+    property: QiCutAnimatedProperty,
+    value_text: &str,
+) -> Result<QiCutValue, String> {
+    let parse_number = |field: &str| {
+        field
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|value| value.is_finite())
+            .ok_or_else(|| "Keyframe value must contain finite numbers".to_owned())
+    };
+    match property {
+        QiCutAnimatedProperty::Position
+        | QiCutAnimatedProperty::Scale
+        | QiCutAnimatedProperty::Anchor => {
+            let mut parts = value_text.split(',');
+            let x = parse_number(parts.next().unwrap_or_default())?;
+            let y = parse_number(parts.next().unwrap_or_default())?;
+            if parts.next().is_some() {
+                return Err("Enter a vector as x, y".to_owned());
+            }
+            if property == QiCutAnimatedProperty::Position {
+                if x.abs() > 65_536.0 || y.abs() > 65_536.0 {
+                    return Err("Position keyframes must be within ±65536 px".to_owned());
+                }
+            } else if property == QiCutAnimatedProperty::Anchor {
+                if x.abs() > 65_536.0 || y.abs() > 65_536.0 {
+                    return Err("Anchor keyframes must be within ±65536 px".to_owned());
+                }
+            } else if !(0.01..=32.0).contains(&x) || !(0.01..=32.0).contains(&y) {
+                return Err("Scale keyframes must be between 0.01 and 32".to_owned());
+            }
+            Ok(QiCutValue::Vector2 { x, y })
+        }
+        QiCutAnimatedProperty::RotationDeg => {
+            let value = parse_number(value_text)?;
+            if value.abs() > 36_000.0 {
+                return Err("Rotation keyframes must be within ±36000 degrees".to_owned());
+            }
+            Ok(QiCutValue::Scalar { value })
+        }
+        QiCutAnimatedProperty::Opacity => {
+            let value = parse_number(value_text)?;
+            if !(0.0..=1.0).contains(&value) {
+                return Err("Opacity keyframes must be between 0 and 1".to_owned());
+            }
+            Ok(QiCutValue::Scalar { value })
+        }
+        QiCutAnimatedProperty::FilterBrightness | QiCutAnimatedProperty::FilterContrast => {
+            let value = parse_number(value_text)?;
+            if !(0.0..=4.0).contains(&value) {
+                return Err(
+                    "Brightness and contrast filter values must be between 0 and 4".to_owned(),
+                );
+            }
+            Ok(QiCutValue::Scalar { value })
+        }
+        QiCutAnimatedProperty::FilterSaturation => {
+            let value = parse_number(value_text)?;
+            if !(0.0..=3.0).contains(&value) {
+                return Err("Saturation filter values must be between 0 and 3".to_owned());
+            }
+            Ok(QiCutValue::Scalar { value })
+        }
+        QiCutAnimatedProperty::FilterHueDeg => {
+            let value = parse_number(value_text)?;
+            if value.abs() > 36_000.0 {
+                return Err("Hue filter values must be within ±36000 degrees".to_owned());
+            }
+            Ok(QiCutValue::Scalar { value })
+        }
+        QiCutAnimatedProperty::FilterGrayscale | QiCutAnimatedProperty::FilterInvert => {
+            let value = parse_number(value_text)?;
+            if !(0.0..=1.0).contains(&value) {
+                return Err("Grayscale and invert filter values must be between 0 and 1".to_owned());
+            }
+            Ok(QiCutValue::Scalar { value })
+        }
+        QiCutAnimatedProperty::FilterGlowPx => {
+            let value = parse_number(value_text)?;
+            if !(0.0..=64.0).contains(&value) {
+                return Err("Glow filter values must be between 0 and 64 pixels".to_owned());
+            }
+            Ok(QiCutValue::Scalar { value })
+        }
+        QiCutAnimatedProperty::FilterBlurPx => {
+            let value = parse_number(value_text)?;
+            if !(0.0..=64.0).contains(&value) {
+                return Err("Blur filter values must be between 0 and 64 pixels".to_owned());
+            }
+            Ok(QiCutValue::Scalar { value })
+        }
+        QiCutAnimatedProperty::Text => {
+            Err("Text animation is only available on native composition layers".to_owned())
+        }
+    }
+}
+
+pub(super) fn qicut_add_selected_clip_effect(effect: QiCutEffect) -> Result<(), String> {
+    let (clip, _, _, track_kind) = qicut_selected_clip_context()?;
+    qicut_require_visual_track(track_kind)?;
+    let mut effects = clip.visual.effects.clone();
+    if effects.len() >= 64 {
+        return Err("A clip can contain at most 64 effects".to_owned());
+    }
+    let effect_name = qicut_effect_name(&effect);
+    effects.push(effect);
+    qicut_apply_command(
+        QiCutEditCommand::SetClipEffects {
+            clip_id: clip.id,
+            effects,
+        },
+        format!("Added {effect_name} effect"),
+    )
+}
+
+pub(super) fn qicut_apply_selected_clip_lut(lut_id: String) -> Result<(), String> {
+    qicut_add_selected_clip_effect(QiCutEffect::Lut3d { lut_id })
+}
+
+pub(super) fn qicut_remove_registered_lut(lut_id: String) -> Result<(), String> {
+    qicut_apply_command(
+        QiCutEditCommand::RemoveLut { lut_id },
+        "Removed unused 3D LUT".to_owned(),
+    )
+}
+
+pub(super) fn qicut_spawn_lut_import(hwnd: HWND, path: PathBuf) -> Result<(), String> {
+    let (store, project, _) = qicut_operation_context()?;
+    let (clip, _, _, track_kind) = qicut_selected_clip_context()?;
+    qicut_require_visual_track(track_kind)?;
+    if clip.visual.effects.len() >= 64 {
+        return Err("The selected clip already has the maximum of 64 effects".to_owned());
+    }
+    qicut_mark_busy("Importing and applying 3D LUT…")?;
+    let hwnd_token = hwnd as usize;
+    thread::spawn(move || {
+        let result = qicut_import_and_apply_lut(&store, &project, &clip.id, &path);
+        qicut_finish_operation(hwnd_token as HWND, result);
+    });
+    Ok(())
+}
+
+fn qicut_import_and_apply_lut(
+    store: &QiCutProjectStore,
+    initial_project: &QiCutProject,
+    clip_id: &str,
+    path: &Path,
+) -> Result<QiCutUiOperationResult, String> {
+    let stamp = qicut_timestamp();
+    let mut lut_id = format!("desktop_lut_{stamp:x}");
+    let mut suffix = 0_u32;
+    while initial_project.luts.iter().any(|lut| lut.id == lut_id) {
+        suffix = suffix.saturating_add(1);
+        lut_id = format!("desktop_lut_{stamp:x}_{suffix}");
+    }
+    let (lut, _) = store
+        .import_lut_file(
+            path,
+            &lut_id,
+            initial_project.revision,
+            &format!("desktop_lut_import_{stamp:x}"),
+        )
+        .map_err(|error| error.to_string())?;
+    let project = store.snapshot().map_err(|error| error.to_string())?;
+    let track = project
+        .sequences
+        .iter()
+        .flat_map(|sequence| &sequence.tracks)
+        .find(|track| track.clips.iter().any(|clip| clip.id == clip_id));
+    let Some(track) = track else {
+        return Err(qicut_cleanup_lut_registration(
+            store,
+            &lut.id,
+            stamp,
+            "The selected clip no longer exists",
+        ));
+    };
+    if !matches!(track.kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay) {
+        return Err(qicut_cleanup_lut_registration(
+            store,
+            &lut.id,
+            stamp,
+            "3D LUT effects require a video or overlay clip",
+        ));
+    }
+    let clip = track
+        .clips
+        .iter()
+        .find(|clip| clip.id == clip_id)
+        .ok_or_else(|| "The selected clip no longer exists".to_owned())?;
+    let mut effects = clip.visual.effects.clone();
+    if effects.len() >= 64 {
+        return Err(qicut_cleanup_lut_registration(
+            store,
+            &lut.id,
+            stamp,
+            "The selected clip already has the maximum of 64 effects",
+        ));
+    }
+    effects.push(QiCutEffect::Lut3d {
+        lut_id: lut.id.clone(),
+    });
+    if let Err(error) = store.apply(
+        &format!("desktop_lut_apply_{stamp:x}"),
+        project.revision,
+        QiCutEditCommand::SetClipEffects {
+            clip_id: clip_id.to_owned(),
+            effects,
+        },
+    ) {
+        return Err(qicut_cleanup_lut_registration(
+            store,
+            &lut.id,
+            stamp,
+            &format!("Could not apply LUT: {error}"),
+        ));
+    }
+    let project = store.snapshot().map_err(|error| error.to_string())?;
+    Ok(QiCutUiOperationResult {
+        status: format!(
+            "Imported and applied 3D LUT: {}",
+            lut.title.as_deref().unwrap_or(&lut.id)
+        ),
+        project: Some(project),
+        selected_track_id: None,
+        selected_clip_id: Some(clip_id.to_owned()),
+        playhead_us: None,
+        preview: None,
+    })
+}
+
+fn qicut_cleanup_lut_registration(
+    store: &QiCutProjectStore,
+    lut_id: &str,
+    stamp: u128,
+    operation_error: &str,
+) -> String {
+    let cleanup = store.snapshot().and_then(|current| {
+        store
+            .apply(
+                &format!("desktop_lut_rollback_{stamp:x}"),
+                current.revision,
+                QiCutEditCommand::RemoveLut {
+                    lut_id: lut_id.to_owned(),
+                },
+            )
+            .map(|_| ())
+    });
+    match cleanup {
+        Ok(()) => operation_error.to_owned(),
+        Err(cleanup_error) => format!(
+            "{operation_error}; the LUT remained registered because cleanup failed: {cleanup_error}"
+        ),
+    }
+}
+
+pub(super) fn qicut_set_inspector_mode(mode: QiCutDesktopInspectorMode) {
+    if let Some(mut state) = qicut_lock_state() {
+        state.inspector_mode = mode;
+        state.inspector_effect_scroll = 0;
+        state.inspector_effect_wheel_remainder = 0;
+        state.inspector_blend_scroll = 0;
+    }
+}
+
+pub(super) fn qicut_set_selected_clip_blend_mode(mode: QiCutBlendMode) -> Result<(), String> {
+    let (clip, _, _, track_kind) = qicut_selected_clip_context()?;
+    qicut_require_visual_track(track_kind)?;
+    if clip.visual.blend_mode == mode {
+        return Ok(());
+    }
+    let mut visual = clip.visual;
+    visual.blend_mode = mode;
+    qicut_apply_command(
+        QiCutEditCommand::SetClipVisual {
+            clip_id: clip.id,
+            visual,
+        },
+        format!("Set clip blend mode to {}", mode.as_css_str()),
+    )
+}
+
+pub(super) fn qicut_adjust_selected_clip_crop(
+    edge: QiCutDesktopCropEdge,
+    direction: i32,
+) -> Result<(), String> {
+    if direction == 0 {
+        return Ok(());
+    }
+    let (clip, _, _, track_kind) = qicut_selected_clip_context()?;
+    qicut_require_visual_track(track_kind)?;
+    let mut crop = clip.visual.crop;
+    let value = match edge {
+        QiCutDesktopCropEdge::Top => &mut crop.top_percent,
+        QiCutDesktopCropEdge::Right => &mut crop.right_percent,
+        QiCutDesktopCropEdge::Bottom => &mut crop.bottom_percent,
+        QiCutDesktopCropEdge::Left => &mut crop.left_percent,
+    };
+    let next = (*value + f64::from(direction.signum())).clamp(-100.0, 100.0);
+    if (next - *value).abs() < f64::EPSILON {
+        return Ok(());
+    }
+    *value = next;
+    qicut_apply_command(
+        QiCutEditCommand::SetClipCrop {
+            clip_id: clip.id,
+            crop,
+        },
+        format!("Set clip {edge:?} crop to {next:.1}%"),
+    )
+}
+
+pub(super) fn qicut_reset_selected_clip_crop() -> Result<(), String> {
+    let (clip, _, _, track_kind) = qicut_selected_clip_context()?;
+    qicut_require_visual_track(track_kind)?;
+    let crop = qicut_project::QiCutCrop::default();
+    if clip.visual.crop == crop {
+        return Ok(());
+    }
+    qicut_apply_command(
+        QiCutEditCommand::SetClipCrop {
+            clip_id: clip.id,
+            crop,
+        },
+        "Reset clip crop".to_owned(),
+    )
+}
+
+pub(super) fn qicut_adjust_selected_clip_anchor(
+    axis: QiCutDesktopAnchorAxis,
+    direction: i32,
+) -> Result<(), String> {
+    if direction == 0 {
+        return Ok(());
+    }
+    let (clip, _, _, track_kind) = qicut_selected_clip_context()?;
+    qicut_require_visual_track(track_kind)?;
+    let mut anchor = clip.visual.anchor;
+    let value = match axis {
+        QiCutDesktopAnchorAxis::X => &mut anchor.x_offset_px,
+        QiCutDesktopAnchorAxis::Y => &mut anchor.y_offset_px,
+    };
+    let next = (*value + f64::from(direction.signum()) * 10.0).clamp(-65_536.0, 65_536.0);
+    if (next - *value).abs() < f64::EPSILON {
+        return Ok(());
+    }
+    *value = next;
+    qicut_apply_command(
+        QiCutEditCommand::SetClipAnchor {
+            clip_id: clip.id,
+            anchor,
+        },
+        format!(
+            "Set clip {} anchor to {next:.1}px",
+            match axis {
+                QiCutDesktopAnchorAxis::X => "X",
+                QiCutDesktopAnchorAxis::Y => "Y",
+            }
+        ),
+    )
+}
+
+pub(super) fn qicut_reset_selected_clip_anchor() -> Result<(), String> {
+    let (clip, _, _, track_kind) = qicut_selected_clip_context()?;
+    qicut_require_visual_track(track_kind)?;
+    let anchor = QiCutTransformAnchor::default();
+    if clip.visual.anchor == anchor {
+        return Ok(());
+    }
+    qicut_apply_command(
+        QiCutEditCommand::SetClipAnchor {
+            clip_id: clip.id,
+            anchor,
+        },
+        "Reset clip transform anchor".to_owned(),
+    )
+}
+
+pub(super) fn qicut_scroll_selected_clip_blend_modes(direction: i32, visible_rows: usize) {
+    if direction == 0 {
+        return;
+    }
+    let Some(mut state) = qicut_lock_state() else {
+        return;
+    };
+    let max_scroll = QiCutBlendMode::ALL
+        .len()
+        .saturating_sub(visible_rows.max(1));
+    state.inspector_blend_scroll = if direction < 0 {
+        state
+            .inspector_blend_scroll
+            .saturating_sub(direction.unsigned_abs() as usize)
+    } else {
+        state
+            .inspector_blend_scroll
+            .saturating_add(direction as usize)
+            .min(max_scroll)
+    };
+}
+
+pub(super) fn qicut_adjust_selected_clip_color(
+    property: QiCutDesktopColorProperty,
+    direction: i32,
+) -> Result<(), String> {
+    if direction == 0 {
+        return Ok(());
+    }
+    let (clip, _, _, track_kind) = qicut_selected_clip_context()?;
+    qicut_require_visual_track(track_kind)?;
+    let mut color_adjust = clip.visual.color_adjust;
+    let (current, minimum, maximum, step, label) = match property {
+        QiCutDesktopColorProperty::Temperature => {
+            (color_adjust.temperature, -100.0, 100.0, 1.0, "temperature")
+        }
+        QiCutDesktopColorProperty::Tint => (color_adjust.tint, -100.0, 100.0, 1.0, "tint"),
+        QiCutDesktopColorProperty::Exposure => (color_adjust.exposure, -4.0, 4.0, 0.05, "exposure"),
+        QiCutDesktopColorProperty::Contrast => {
+            (color_adjust.contrast, -100.0, 100.0, 1.0, "contrast")
+        }
+        QiCutDesktopColorProperty::Highlights => {
+            (color_adjust.highlights, -100.0, 100.0, 1.0, "highlights")
+        }
+        QiCutDesktopColorProperty::Shadows => (color_adjust.shadows, -100.0, 100.0, 1.0, "shadows"),
+        QiCutDesktopColorProperty::Saturation => {
+            (color_adjust.saturation, -100.0, 100.0, 1.0, "saturation")
+        }
+    };
+    let next = ((current + f64::from(direction.signum()) * step) / step).round() * step;
+    let next = next.clamp(minimum, maximum);
+    if (next - current).abs() < f64::EPSILON {
+        return Ok(());
+    }
+    match property {
+        QiCutDesktopColorProperty::Temperature => color_adjust.temperature = next,
+        QiCutDesktopColorProperty::Tint => color_adjust.tint = next,
+        QiCutDesktopColorProperty::Exposure => color_adjust.exposure = next,
+        QiCutDesktopColorProperty::Contrast => color_adjust.contrast = next,
+        QiCutDesktopColorProperty::Highlights => color_adjust.highlights = next,
+        QiCutDesktopColorProperty::Shadows => color_adjust.shadows = next,
+        QiCutDesktopColorProperty::Saturation => color_adjust.saturation = next,
+    }
+    let value = if matches!(property, QiCutDesktopColorProperty::Exposure) {
+        format!("{next:.2} EV")
+    } else {
+        format!("{next:.0}")
+    };
+    qicut_apply_command(
+        QiCutEditCommand::SetClipColorAdjust {
+            clip_id: clip.id,
+            color_adjust,
+        },
+        format!("Set clip {label} to {value}"),
+    )
+}
+
+pub(super) fn qicut_reset_selected_clip_color() -> Result<(), String> {
+    let (clip, _, _, track_kind) = qicut_selected_clip_context()?;
+    qicut_require_visual_track(track_kind)?;
+    let neutral = QiCutColorAdjust::default();
+    if clip.visual.color_adjust == neutral {
+        return Ok(());
+    }
+    qicut_apply_command(
+        QiCutEditCommand::SetClipColorAdjust {
+            clip_id: clip.id,
+            color_adjust: neutral,
+        },
+        "Reset clip color adjustments".to_owned(),
+    )
+}
+
+pub(super) fn qicut_adjust_selected_clip_effect(
+    index: usize,
+    direction: i32,
+) -> Result<(), String> {
+    if direction == 0 {
+        return Ok(());
+    }
+    let (clip, _, _, track_kind) = qicut_selected_clip_context()?;
+    qicut_require_visual_track(track_kind)?;
+    let mut effects = clip.visual.effects.clone();
+    let effect = effects
+        .get_mut(index)
+        .ok_or_else(|| "Selected clip effect no longer exists".to_owned())?;
+    let direction = f64::from(direction.signum());
+    let changed = match effect {
+        QiCutEffect::Brightness { value } => {
+            let next = (*value + direction * 0.05).clamp(-1.0, 1.0);
+            let changed = (next - *value).abs() >= f64::EPSILON;
+            *value = next;
+            changed
+        }
+        QiCutEffect::Contrast { value } => {
+            let next = (*value + direction * 0.1).clamp(0.0, 4.0);
+            let changed = (next - *value).abs() >= f64::EPSILON;
+            *value = next;
+            changed
+        }
+        QiCutEffect::Saturation { value } => {
+            let next = (*value + direction * 0.1).clamp(0.0, 3.0);
+            let changed = (next - *value).abs() >= f64::EPSILON;
+            *value = next;
+            changed
+        }
+        QiCutEffect::Gamma { value } => {
+            let next = (*value + direction * 0.1).clamp(0.1, 10.0);
+            let changed = (next - *value).abs() >= f64::EPSILON;
+            *value = next;
+            changed
+        }
+        QiCutEffect::Hue { degrees } => {
+            let next = (*degrees + direction * 5.0).clamp(-360.0, 360.0);
+            let changed = (next - *degrees).abs() >= f64::EPSILON;
+            *degrees = next;
+            changed
+        }
+        QiCutEffect::BoxBlur { radius_px } => {
+            let next = (*radius_px + direction).clamp(0.0, 64.0);
+            let changed = (next - *radius_px).abs() >= f64::EPSILON;
+            *radius_px = next;
+            changed
+        }
+        QiCutEffect::GaussianBlur { sigma_px } => {
+            let next = (*sigma_px + direction).clamp(0.0, 64.0);
+            let changed = (next - *sigma_px).abs() >= f64::EPSILON;
+            *sigma_px = next;
+            changed
+        }
+        QiCutEffect::CssGlow { sigma_px } => {
+            let next = (*sigma_px + direction).clamp(0.0, 64.0);
+            let changed = (next - *sigma_px).abs() >= f64::EPSILON;
+            *sigma_px = next;
+            changed
+        }
+        QiCutEffect::FilterBrightness { factor } | QiCutEffect::FilterContrast { factor } => {
+            let next = (*factor + direction * 0.1).clamp(0.0, 4.0);
+            let changed = (next - *factor).abs() >= f64::EPSILON;
+            *factor = next;
+            changed
+        }
+        QiCutEffect::FilterSaturation { factor } => {
+            let next = (*factor + direction * 0.1).clamp(0.0, 3.0);
+            let changed = (next - *factor).abs() >= f64::EPSILON;
+            *factor = next;
+            changed
+        }
+        QiCutEffect::FilterGrayscale { amount } | QiCutEffect::FilterInvert { amount } => {
+            let next = (*amount + direction * 0.05).clamp(0.0, 1.0);
+            let changed = (next - *amount).abs() >= f64::EPSILON;
+            *amount = next;
+            changed
+        }
+        QiCutEffect::Lut3d { .. } => false,
+    };
+    if !changed {
+        return Ok(());
+    }
+    qicut_apply_command(
+        QiCutEditCommand::SetClipEffects {
+            clip_id: clip.id,
+            effects,
+        },
+        "Adjusted clip effect".to_owned(),
+    )
+}
+
+pub(super) fn qicut_remove_selected_clip_effect(index: usize) -> Result<(), String> {
+    let (clip, _, _, track_kind) = qicut_selected_clip_context()?;
+    qicut_require_visual_track(track_kind)?;
+    let mut effects = clip.visual.effects.clone();
+    if index >= effects.len() {
+        return Err("Selected clip effect no longer exists".to_owned());
+    }
+    effects.remove(index);
+    qicut_apply_command(
+        QiCutEditCommand::SetClipEffects {
+            clip_id: clip.id,
+            effects,
+        },
+        "Removed clip effect".to_owned(),
+    )
+}
+
+pub(super) fn qicut_scroll_selected_clip_effects(direction: i32, visible_rows: usize) {
+    if direction == 0 {
+        return;
+    }
+    if let Some(mut state) = qicut_lock_state() {
+        let effect_count = if state.inspector_mode == QiCutDesktopInspectorMode::Color {
+            7
+        } else {
+            state
+                .project
+                .as_ref()
+                .and_then(|project| {
+                    let clip_id = state.selected_clip_id.as_deref()?;
+                    project
+                        .sequences
+                        .iter()
+                        .flat_map(|sequence| &sequence.tracks)
+                        .flat_map(|track| &track.clips)
+                        .find(|clip| clip.id == clip_id)
+                })
+                .map_or(0, |clip| clip.visual.effects.len())
+        };
+        let max_scroll = effect_count.saturating_sub(visible_rows.max(1));
+        state.inspector_effect_scroll = if direction < 0 {
+            state
+                .inspector_effect_scroll
+                .saturating_sub(direction.unsigned_abs() as usize)
+        } else {
+            state
+                .inspector_effect_scroll
+                .saturating_add(direction as usize)
+                .min(max_scroll)
+        };
+    }
+}
+
+pub(super) fn qicut_inspector_effect_wheel_steps(delta: i32) -> i32 {
+    let Some(mut state) = qicut_lock_state() else {
+        return delta / 120;
+    };
+    let accumulated_delta = state.inspector_effect_wheel_remainder.saturating_add(delta);
+    let steps = accumulated_delta / 120;
+    state.inspector_effect_wheel_remainder = accumulated_delta % 120;
+    steps
+}
+
+fn qicut_selected_clip_context() -> Result<(QiCutClip, u32, u32, QiCutTrackKind), String> {
+    let state = qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    let clip_id = state
+        .selected_clip_id
+        .as_deref()
+        .ok_or_else(|| "Select a clip before editing its properties".to_owned())?;
+    let project = state
+        .project
+        .as_ref()
+        .ok_or_else(|| "Create or open a project first".to_owned())?;
+    let (sequence, track, clip) = project
+        .sequences
+        .iter()
+        .find_map(|sequence| {
+            sequence.tracks.iter().find_map(|track| {
+                track
+                    .clips
+                    .iter()
+                    .find(|clip| clip.id == clip_id)
+                    .map(|clip| (sequence, track, clip))
+            })
+        })
+        .ok_or_else(|| "Selected clip no longer exists".to_owned())?;
+    Ok((clip.clone(), sequence.width, sequence.height, track.kind))
+}
+
+fn qicut_require_visual_track(track_kind: QiCutTrackKind) -> Result<(), String> {
+    if matches!(track_kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay) {
+        Ok(())
+    } else {
+        Err("Visual properties and animation require a video or overlay track".to_owned())
+    }
+}
+
+fn qicut_effect_name(effect: &QiCutEffect) -> &'static str {
+    match effect {
+        QiCutEffect::Brightness { .. } => "brightness",
+        QiCutEffect::Contrast { .. } => "contrast",
+        QiCutEffect::Saturation { .. } => "saturation",
+        QiCutEffect::Gamma { .. } => "gamma",
+        QiCutEffect::Hue { .. } => "hue",
+        QiCutEffect::BoxBlur { .. } => "box blur",
+        QiCutEffect::GaussianBlur { .. } => "Gaussian blur",
+        QiCutEffect::CssGlow { .. } => "OpenFilm glow",
+        QiCutEffect::FilterBrightness { .. } => "CSS brightness",
+        QiCutEffect::FilterContrast { .. } => "CSS contrast",
+        QiCutEffect::FilterSaturation { .. } => "CSS saturate",
+        QiCutEffect::FilterGrayscale { .. } => "CSS grayscale",
+        QiCutEffect::FilterInvert { .. } => "CSS invert",
+        QiCutEffect::Lut3d { .. } => "3D LUT",
+    }
+}
+
+fn qicut_clip_filter_effect_value(effects: &[QiCutEffect], property: QiCutAnimatedProperty) -> f64 {
+    effects
+        .iter()
+        .find_map(|effect| match (property, effect) {
+            (
+                QiCutAnimatedProperty::FilterBrightness,
+                QiCutEffect::FilterBrightness { factor },
+            )
+            | (
+                QiCutAnimatedProperty::FilterContrast,
+                QiCutEffect::FilterContrast { factor },
+            )
+            | (
+                QiCutAnimatedProperty::FilterSaturation,
+                QiCutEffect::FilterSaturation { factor },
+            ) => Some(*factor),
+            (QiCutAnimatedProperty::FilterHueDeg, QiCutEffect::Hue { degrees }) => Some(*degrees),
+            (
+                QiCutAnimatedProperty::FilterGrayscale,
+                QiCutEffect::FilterGrayscale { amount },
+            )
+            | (QiCutAnimatedProperty::FilterInvert, QiCutEffect::FilterInvert { amount }) => {
+                Some(*amount)
+            }
+            (QiCutAnimatedProperty::FilterGlowPx, QiCutEffect::CssGlow { sigma_px }) => {
+                Some(*sigma_px)
+            }
+            (QiCutAnimatedProperty::FilterBlurPx, QiCutEffect::GaussianBlur { sigma_px }) => {
+                Some(*sigma_px)
+            }
+            _ => None,
+        })
+        .unwrap_or(match property {
+            QiCutAnimatedProperty::FilterBrightness
+            | QiCutAnimatedProperty::FilterContrast
+            | QiCutAnimatedProperty::FilterSaturation => 1.0,
+            _ => 0.0,
+        })
+}
+
+fn qicut_set_clip_filter_effect(
+    effects: &mut Vec<QiCutEffect>,
+    property: QiCutAnimatedProperty,
+    value: f64,
+) -> Result<(), String> {
+    let replacement = match property {
+        QiCutAnimatedProperty::FilterBrightness => QiCutEffect::FilterBrightness { factor: value },
+        QiCutAnimatedProperty::FilterContrast => QiCutEffect::FilterContrast { factor: value },
+        QiCutAnimatedProperty::FilterSaturation => QiCutEffect::FilterSaturation { factor: value },
+        QiCutAnimatedProperty::FilterHueDeg => QiCutEffect::Hue { degrees: value },
+        QiCutAnimatedProperty::FilterGrayscale => QiCutEffect::FilterGrayscale { amount: value },
+        QiCutAnimatedProperty::FilterInvert => QiCutEffect::FilterInvert { amount: value },
+        QiCutAnimatedProperty::FilterGlowPx => QiCutEffect::CssGlow { sigma_px: value },
+        QiCutAnimatedProperty::FilterBlurPx => QiCutEffect::GaussianBlur { sigma_px: value },
+        _ => return Err("Selected property is not a CSS filter effect".to_owned()),
+    };
+    let matches = |effect: &QiCutEffect| {
+        matches!(
+            (property, effect),
+            (
+                QiCutAnimatedProperty::FilterBrightness,
+                QiCutEffect::FilterBrightness { .. }
+            ) | (
+                QiCutAnimatedProperty::FilterContrast,
+                QiCutEffect::FilterContrast { .. }
+            ) | (
+                QiCutAnimatedProperty::FilterSaturation,
+                QiCutEffect::FilterSaturation { .. }
+            ) | (QiCutAnimatedProperty::FilterHueDeg, QiCutEffect::Hue { .. })
+                | (
+                    QiCutAnimatedProperty::FilterGrayscale,
+                    QiCutEffect::FilterGrayscale { .. }
+                )
+                | (
+                    QiCutAnimatedProperty::FilterInvert,
+                    QiCutEffect::FilterInvert { .. }
+                )
+                | (
+                    QiCutAnimatedProperty::FilterGlowPx,
+                    QiCutEffect::CssGlow { .. }
+                )
+                | (
+                    QiCutAnimatedProperty::FilterBlurPx,
+                    QiCutEffect::GaussianBlur { .. }
+                )
+        )
+    };
+    if let Some(effect) = effects.iter_mut().find(|effect| matches(effect)) {
+        *effect = replacement;
+    } else if effects.len() < 64 {
+        effects.push(replacement);
+    } else {
+        return Err("A clip can contain at most 64 effects".to_owned());
+    }
+    Ok(())
+}
+
+pub(super) fn qicut_selected_clip_supports_visual_properties() -> bool {
+    let Some(state) = qicut_lock_state() else {
+        return false;
+    };
+    let (Some(project), Some(clip_id)) = (state.project.as_ref(), state.selected_clip_id.as_ref())
+    else {
+        return false;
+    };
+    project.sequences.iter().any(|sequence| {
+        sequence.tracks.iter().any(|track| {
+            matches!(track.kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay)
+                && track.clips.iter().any(|clip| &clip.id == clip_id)
+        })
+    })
+}
+
+fn qicut_apply_command(command: QiCutEditCommand, status: String) -> Result<(), String> {
+    let (store, project) = {
+        let mut state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        if state.busy {
+            return Err("Wait for the current render or import to finish".to_owned());
+        }
+        qicut_stop_playback_locked(&mut state);
+        let store = state
+            .store
+            .clone()
+            .ok_or_else(|| "Create or open a project first".to_owned())?;
+        let project = store.snapshot().map_err(|error| error.to_string())?;
+        (store, project)
+    };
+    store
+        .apply(
+            &format!("desktop_edit_{:x}", qicut_timestamp()),
+            project.revision,
+            command,
+        )
+        .map_err(|error| error.to_string())?;
+    let project = store.snapshot().map_err(|error| error.to_string())?;
+    let mut state =
+        qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    state.project = Some(project);
+    let review_count = state.project.as_ref().map_or(0, |project| {
+        project
+            .review_annotations
+            .iter()
+            .filter(|annotation| {
+                Some(&annotation.sequence_id) == state.selected_sequence_id.as_ref()
+            })
+            .count()
+    });
+    state.review_annotation_scroll = state
+        .review_annotation_scroll
+        .min(review_count.saturating_sub(3));
+    qicut_clamp_timeline_track_scroll(&mut state);
+    state.preview = None;
+    state.status = status;
+    Ok(())
+}
+
+pub(super) fn qicut_spawn_import(hwnd: HWND, path: PathBuf) -> Result<(), String> {
+    let (store, project, sequence_id) = qicut_operation_context()?;
+    qicut_mark_busy("Importing media…")?;
+    let hwnd_token = hwnd as usize;
+    thread::spawn(move || {
+        let result = qicut_import_into_timeline(&store, &project, &sequence_id, &path);
+        qicut_finish_operation(hwnd_token as HWND, result);
+    });
+    Ok(())
+}
+
+pub(super) fn qicut_spawn_asset_relink(hwnd: HWND, path: PathBuf) -> Result<(), String> {
+    let (store, project, asset_id) = {
+        let state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        let store = state
+            .store
+            .clone()
+            .ok_or_else(|| "Create or open a project first".to_owned())?;
+        let asset_id = state
+            .selected_asset_id
+            .clone()
+            .ok_or_else(|| "Select a media asset to relink".to_owned())?;
+        let project = store.snapshot().map_err(|error| error.to_string())?;
+        if !project.assets.iter().any(|asset| asset.id == asset_id) {
+            return Err("Selected media asset no longer exists".to_owned());
+        }
+        (store, project, asset_id)
+    };
+    let path = store
+        .canonicalize_local_media_source(&path)
+        .map_err(|error| error.to_string())?;
+    qicut_mark_busy("Relinking media asset…")?;
+    let hwnd_token = hwnd as usize;
+    thread::spawn(move || {
+        let result = qicut_relink_media_file(&store, &project, &asset_id, &path);
+        qicut_finish_operation(hwnd_token as HWND, result);
+    });
+    Ok(())
+}
+
+fn qicut_relink_media_file(
+    store: &QiCutProjectStore,
+    project: &QiCutProject,
+    asset_id: &str,
+    path: &Path,
+) -> Result<QiCutUiOperationResult, String> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())?;
+    let media = runtime
+        .block_on(QiCutMediaProbe::from_environment().probe_file(path))
+        .map_err(|error| error.to_string())?;
+    let kind = qicut_media_kind(path, &media);
+    let duration_us = if kind == QiCutAssetKind::Image {
+        None
+    } else {
+        media.duration_us.filter(|duration| *duration > 0)
+    };
+    let stamp = qicut_timestamp();
+    store
+        .relink_media_file(
+            path,
+            asset_id,
+            kind,
+            duration_us,
+            project.revision,
+            &format!("desktop_relink_asset_{stamp:x}"),
+        )
+        .map_err(|error| error.to_string())?;
+    let project = store.snapshot().map_err(|error| error.to_string())?;
+    let name = path.file_name().map_or_else(
+        || "replacement media".to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    Ok(QiCutUiOperationResult {
+        status: format!("Relinked asset {asset_id} to {name}"),
+        project: Some(project),
+        selected_track_id: None,
+        selected_clip_id: None,
+        playhead_us: None,
+        preview: None,
+    })
+}
+
+pub(super) fn qicut_spawn_builtin_sound(
+    hwnd: HWND,
+    library_asset_id: String,
+) -> Result<(), String> {
+    let (store, project, sequence_id) = qicut_operation_context()?;
+    let sound = qicut_builtin_sound(&library_asset_id)
+        .copied()
+        .ok_or_else(|| "The selected CC0 library sound no longer exists".to_owned())?;
+    qicut_mark_busy("Adding CC0 sound to the timeline…")?;
+    let hwnd_token = hwnd as usize;
+    thread::spawn(move || {
+        let result = qicut_take_builtin_sound_and_place(&store, &project, &sequence_id, sound);
+        qicut_finish_operation(hwnd_token as HWND, result);
+    });
+    Ok(())
+}
+
+fn qicut_take_builtin_sound_and_place(
+    store: &QiCutProjectStore,
+    project: &QiCutProject,
+    sequence_id: &str,
+    sound: QiCutBuiltinSound,
+) -> Result<QiCutUiOperationResult, String> {
+    let stamp = qicut_timestamp();
+    let asset_id = format!("builtin_sfx_{stamp:x}");
+    let mut temporary = tempfile::Builder::new()
+        .prefix("QiCut-Library-")
+        .suffix(".m4a")
+        .tempfile()
+        .map_err(|error| error.to_string())?;
+    temporary
+        .write_all(sound.data)
+        .map_err(|error| error.to_string())?;
+    temporary
+        .as_file()
+        .sync_all()
+        .map_err(|error| error.to_string())?;
+    store
+        .import_media_file_with_provenance(
+            temporary.path(),
+            QiCutMediaImportRequest {
+                asset_id: asset_id.clone(),
+                kind: QiCutAssetKind::Audio,
+                duration_us: Some(sound.duration_us),
+                expected_revision: project.revision,
+                operation_id: format!("desktop_library_import_{stamp:x}"),
+                provenance: Some(QiCutAssetProvenance {
+                    source: format!("qicut://library/cc0/{}", sound.id),
+                    license: Some(sound.license.to_owned()),
+                    attribution: Some("OpenFilm bundled CC0 sound library".to_owned()),
+                }),
+            },
+        )
+        .map_err(|error| error.to_string())?;
+    qicut_place_imported_media_on_timeline(
+        store,
+        sequence_id,
+        &asset_id,
+        QiCutAssetKind::Audio,
+        sound.duration_us,
+        stamp,
+        format!("{} (CC0)", sound.title),
+    )
+}
+
+fn qicut_import_into_timeline(
+    store: &QiCutProjectStore,
+    initial_project: &QiCutProject,
+    sequence_id: &str,
+    path: &Path,
+) -> Result<QiCutUiOperationResult, String> {
+    if path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("vtt"))
+    {
+        return qicut_import_webvtt(store, initial_project, sequence_id, path);
+    }
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())?;
+    let media = runtime
+        .block_on(QiCutMediaProbe::from_environment().probe_file(path))
+        .map_err(|error| error.to_string())?;
+    let kind = qicut_media_kind(path, &media);
+    let duration_us = media.duration_us.unwrap_or(5_000_000).max(1);
+    let stamp = qicut_timestamp();
+    let asset_id = format!("asset_{stamp:x}");
+    let asset_operation = format!("desktop_import_asset_{stamp:x}");
+    store
+        .import_media_file(
+            path,
+            &asset_id,
+            kind,
+            Some(duration_us),
+            initial_project.revision,
+            &asset_operation,
+        )
+        .map_err(|error| error.to_string())?;
+    let display_name = path.file_name().map_or_else(
+        || "media".to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    qicut_place_imported_media_on_timeline(
+        store,
+        sequence_id,
+        &asset_id,
+        kind,
+        duration_us,
+        stamp,
+        display_name,
+    )
+}
+
+fn qicut_place_imported_media_on_timeline(
+    store: &QiCutProjectStore,
+    sequence_id: &str,
+    asset_id: &str,
+    kind: QiCutAssetKind,
+    duration_us: u64,
+    stamp: u128,
+    display_name: String,
+) -> Result<QiCutUiOperationResult, String> {
+    let project = store.snapshot().map_err(|error| error.to_string())?;
+    let sequence = project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == sequence_id)
+        .ok_or_else(|| "The selected sequence no longer exists".to_owned())?;
+    let target_kind = if kind == QiCutAssetKind::Audio {
+        QiCutTrackKind::Audio
+    } else {
+        QiCutTrackKind::Video
+    };
+    let track = sequence
+        .tracks
+        .iter()
+        .find(|track| track.kind == target_kind && track.enabled && !track.locked)
+        .or_else(|| {
+            sequence.tracks.iter().find(|track| {
+                track.kind == QiCutTrackKind::Overlay && track.enabled && !track.locked
+            })
+        })
+        .ok_or_else(|| format!("No editable {target_kind:?} or overlay track is available"))?;
+    let start_us = track
+        .clips
+        .iter()
+        .filter_map(|clip| {
+            clip.timeline_duration_us()
+                .and_then(|duration| clip.start_us.checked_add(duration))
+        })
+        .max()
+        .unwrap_or(0);
+    let track_id = track.id.clone();
+    let clip_id = format!("clip_{stamp:x}");
+    let clip = QiCutClip {
+        id: clip_id.clone(),
+        source: QiCutClipSource::Asset {
+            asset_id: asset_id.to_owned(),
+        },
+        start_us,
+        source_in_us: 0,
+        source_out_us: duration_us,
+        playback_rate: QiCutRational {
+            numerator: 1,
+            denominator: 1,
+        },
+        enabled: true,
+        audio_gain: 1.0,
+        audio_fade_in_us: 0,
+        audio_fade_out_us: 0,
+        audio_fade_origin_duration_us: 0,
+        audio_fade_offset_us: 0,
+        visual: Default::default(),
+        animations: Vec::new(),
+        animation_offset_us: 0,
+    };
+    store
+        .apply(
+            &format!("desktop_add_clip_{stamp:x}"),
+            project.revision,
+            QiCutEditCommand::AddClip {
+                sequence_id: sequence_id.to_owned(),
+                track_id: track_id.clone(),
+                clip,
+            },
+        )
+        .map_err(|error| error.to_string())?;
+    let project = store.snapshot().map_err(|error| error.to_string())?;
+    Ok(QiCutUiOperationResult {
+        status: format!("Imported {display_name} to the timeline"),
+        project: Some(project),
+        selected_track_id: Some(track_id),
+        selected_clip_id: Some(clip_id),
+        playhead_us: Some(start_us),
+        preview: None,
+    })
+}
+
+fn qicut_import_webvtt(
+    store: &QiCutProjectStore,
+    initial_project: &QiCutProject,
+    sequence_id: &str,
+    path: &Path,
+) -> Result<QiCutUiOperationResult, String> {
+    let mut contents = String::new();
+    std::fs::File::open(path)
+        .map_err(|error| error.to_string())?
+        .take(1_048_577)
+        .read_to_string(&mut contents)
+        .map_err(|error| error.to_string())?;
+    if contents.len() > 1_048_576 {
+        return Err("WebVTT files are limited to 1 MiB".to_owned());
+    }
+    let mut captions = qicut_parse_webvtt(&contents)?;
+    let sequence = initial_project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == sequence_id)
+        .ok_or_else(|| "The selected sequence no longer exists".to_owned())?;
+    let stamp = qicut_timestamp();
+    let (track_id, revision) = if let Some(track) = sequence
+        .tracks
+        .iter()
+        .find(|track| track.kind == QiCutTrackKind::Captions && track.enabled && !track.locked)
+    {
+        (track.id.clone(), initial_project.revision)
+    } else {
+        let track_id = format!("track_captions_{stamp:x}");
+        let receipt = store
+            .apply(
+                &format!("desktop_caption_track_{stamp:x}"),
+                initial_project.revision,
+                QiCutEditCommand::CreateTrack {
+                    sequence_id: sequence_id.to_owned(),
+                    track_id: track_id.clone(),
+                    name: "Captions".to_owned(),
+                    kind: QiCutTrackKind::Captions,
+                    index: None,
+                },
+            )
+            .map_err(|error| error.to_string())?;
+        (track_id, receipt.revision_after)
+    };
+    for (index, cue) in captions.iter_mut().enumerate() {
+        cue.id = qicut_caption_cue_id(&track_id, index + 1);
+    }
+    store
+        .apply(
+            &format!("desktop_caption_import_{stamp:x}"),
+            revision,
+            QiCutEditCommand::ReplaceTrackCaptions {
+                sequence_id: sequence_id.to_owned(),
+                track_id: track_id.clone(),
+                captions,
+            },
+        )
+        .map_err(|error| error.to_string())?;
+    let project = store.snapshot().map_err(|error| error.to_string())?;
+    let cue_count = project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == sequence_id)
+        .and_then(|sequence| sequence.tracks.iter().find(|track| track.id == track_id))
+        .map_or(0, |track| track.captions.len());
+    Ok(QiCutUiOperationResult {
+        status: format!(
+            "Imported {cue_count} captions from {}",
+            path.file_name().map_or_else(
+                || "WebVTT".to_owned(),
+                |name| name.to_string_lossy().into_owned()
+            )
+        ),
+        project: Some(project),
+        selected_track_id: Some(track_id),
+        selected_clip_id: None,
+        playhead_us: None,
+        preview: None,
+    })
+}
+
+fn qicut_media_kind(path: &Path, media: &qicut_media::QiCutMediaInfo) -> QiCutAssetKind {
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if matches!(
+        extension.as_str(),
+        "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif" | "tif" | "tiff" | "avif"
+    ) {
+        QiCutAssetKind::Image
+    } else if !media.video_streams.is_empty() {
+        QiCutAssetKind::Video
+    } else {
+        QiCutAssetKind::Audio
+    }
+}
+
+pub(super) fn qicut_spawn_preview(hwnd: HWND) -> Result<(), String> {
+    qicut_stop_playback();
+    let (store, project, sequence_id) = qicut_operation_context()?;
+    let time_us = qicut_lock_state()
+        .map(|state| state.playhead_us)
+        .unwrap_or(0);
+    qicut_mark_busy("Rendering preview frame…")?;
+    let hwnd_token = hwnd as usize;
+    thread::spawn(move || {
+        let result = qicut_render_preview(&store, &project, &sequence_id, time_us);
+        qicut_finish_operation(hwnd_token as HWND, result);
+    });
+    Ok(())
+}
+
+/// Toggle asynchronous, silent frame-sequence playback in the native preview panel.
+pub(super) fn qicut_toggle_playback() -> Result<bool, String> {
+    {
+        let mut state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        if state.busy {
+            return Err("Wait for the current render or import to finish".to_owned());
+        }
+        if state.playback.is_some() {
+            qicut_stop_playback_locked(&mut state);
+            state.status = "Playback paused".to_owned();
+            return Ok(false);
+        }
+    }
+
+    let (store, project, sequence_id) = qicut_operation_context()?;
+    let sequence = project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == sequence_id)
+        .ok_or_else(|| "The selected sequence no longer exists".to_owned())?;
+    let duration_us = qicut_sequence_duration_us(sequence);
+    if duration_us == 0 {
+        return Err("Add a clip or caption before starting playback".to_owned());
+    }
+    if !sequence.frame_rate.is_valid() {
+        return Err("The selected sequence has an invalid frame rate".to_owned());
+    }
+    let sequence_frame_rate = sequence.frame_rate;
+    let start_us = qicut_lock_state()
+        .map(|state| state.playhead_us.min(duration_us.saturating_sub(1)))
+        .unwrap_or(0);
+    let (sender, receiver) = sync_channel(3);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let playback_token = qicut_timestamp();
+    let output_name = format!("exports/QiCut-Playback-{playback_token:x}.png");
+
+    {
+        let mut state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        if state.busy || state.playback.is_some() {
+            return Err("The editor changed while playback was starting".to_owned());
+        }
+        state.playhead_us = start_us;
+        state.preview = None;
+        state.playback = Some(QiCutPlaybackState {
+            receiver,
+            cancel: Arc::clone(&cancel),
+        });
+        state.status = format!(
+            "Preparing silent preview playback at {:.3} seconds",
+            start_us as f64 / 1_000_000.0
+        );
+    }
+
+    thread::spawn(move || {
+        qicut_playback_worker(QiCutPlaybackJob {
+            store,
+            project,
+            sequence_id,
+            start_us,
+            duration_us,
+            frame_rate: sequence_frame_rate,
+            output_name,
+            cancel,
+            sender,
+        });
+    });
+    Ok(true)
+}
+
+pub(super) fn qicut_playback_active() -> bool {
+    qicut_lock_state().is_some_and(|state| state.playback.is_some())
+}
+
+pub(super) fn qicut_stop_playback() {
+    if let Some(mut state) = qicut_lock_state() {
+        qicut_stop_playback_locked(&mut state);
+    }
+}
+
+fn qicut_stop_playback_locked(state: &mut QiCutDesktopState) {
+    if let Some(playback) = state.playback.take() {
+        playback.cancel.store(true, Ordering::Release);
+    }
+}
+
+/// Drain decoded preview frames on the UI thread. The displayed playhead follows actual decoded
+/// frames, so slow FFmpeg rendering cannot silently move the timeline ahead of the image.
+pub(super) fn qicut_playback_tick() -> bool {
+    let Some(mut state) = qicut_lock_state() else {
+        return false;
+    };
+    let Some(playback) = state.playback.take() else {
+        return false;
+    };
+    let mut changed = false;
+    let mut terminal_status = None;
+    loop {
+        match playback.receiver.try_recv() {
+            Ok(Ok(frame)) => {
+                state.playhead_us = frame.time_us;
+                state.preview = Some(frame.preview);
+                state.status = format!(
+                    "Playing silent preview: {:.3} seconds",
+                    frame.time_us as f64 / 1_000_000.0
+                );
+                changed = true;
+            }
+            Ok(Err(error)) => {
+                terminal_status = Some(format!("Playback stopped: {error}"));
+                break;
+            }
+            Err(TryRecvError::Empty) => break,
+            Err(TryRecvError::Disconnected) => {
+                terminal_status = Some("Playback reached the end of the sequence".to_owned());
+                break;
+            }
+        }
+    }
+    if let Some(status) = terminal_status {
+        playback.cancel.store(true, Ordering::Release);
+        state.status = status;
+        changed = true;
+    } else {
+        state.playback = Some(playback);
+    }
+    changed
+}
+
+fn qicut_sequence_duration_us(sequence: &QiCutSequence) -> u64 {
+    sequence
+        .tracks
+        .iter()
+        .flat_map(|track| {
+            track
+                .clips
+                .iter()
+                .filter_map(|clip| {
+                    clip.timeline_duration_us()
+                        .and_then(|duration_us| clip.start_us.checked_add(duration_us))
+                })
+                .chain(
+                    track
+                        .captions
+                        .iter()
+                        .filter(|_| track.enabled && !track.muted)
+                        .map(|cue| cue.end_us),
+                )
+        })
+        .max()
+        .unwrap_or_default()
+}
+
+fn qicut_playback_worker(job: QiCutPlaybackJob) {
+    let QiCutPlaybackJob {
+        store,
+        project,
+        sequence_id,
+        start_us,
+        duration_us,
+        frame_rate,
+        output_name,
+        cancel,
+        sender,
+    } = job;
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            let _ = sender.send(Err(error.to_string()));
+            return;
+        }
+    };
+    let renderer = QiCutRenderEngine::from_environment();
+    let session =
+        match runtime.block_on(renderer.prepare_render_session(&store, &project, &sequence_id)) {
+            Ok(session) => session,
+            Err(error) => {
+                let _ = sender.send(Err(error.to_string()));
+                return;
+            }
+        };
+    let nominal_frame_us = (1_000_000_u128 * u128::from(frame_rate.denominator)
+        / u128::from(frame_rate.numerator))
+    .clamp(1, u128::from(u64::MAX)) as u64;
+    let preview_step_us = nominal_frame_us.max(33_333);
+    let mut time_us = start_us;
+    while time_us < duration_us && !cancel.load(Ordering::Acquire) {
+        let rendered = runtime.block_on(renderer.render_session_frame(
+            &store,
+            &session,
+            time_us,
+            &output_name,
+            true,
+        ));
+        let result = match rendered {
+            Ok(_) if cancel.load(Ordering::Acquire) => break,
+            Ok(_) => store
+                .resolve_export_path(&output_name)
+                .map_err(|error| error.to_string())
+                .and_then(|path| {
+                    let preview = qicut_load_preview(&path)?;
+                    let _ = std::fs::remove_file(path);
+                    Ok(QiCutPlaybackFrame { time_us, preview })
+                }),
+            Err(error) => Err(error.to_string()),
+        };
+        match result {
+            Ok(frame) => {
+                if sender.send(Ok(frame)).is_err() {
+                    break;
+                }
+            }
+            Err(error) => {
+                let _ = sender.send(Err(error));
+                break;
+            }
+        }
+        let Some(next_time_us) = time_us.checked_add(preview_step_us) else {
+            break;
+        };
+        time_us = next_time_us;
+    }
+    if cancel.load(Ordering::Acquire)
+        && let Ok(path) = store.resolve_export_path(&output_name)
+    {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+fn qicut_render_preview(
+    store: &QiCutProjectStore,
+    project: &QiCutProject,
+    sequence_id: &str,
+    time_us: u64,
+) -> Result<QiCutUiOperationResult, String> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())?;
+    let result = runtime
+        .block_on(QiCutRenderEngine::from_environment().render_frame(
+            store,
+            project,
+            sequence_id,
+            time_us,
+            "exports/qicut-desktop-preview.png",
+            true,
+        ))
+        .map_err(|error| error.to_string())?;
+    let path = store
+        .resolve_export_path(&result.output_relative_path)
+        .map_err(|error| error.to_string())?;
+    let preview = qicut_load_preview(&path)?;
+    Ok(QiCutUiOperationResult {
+        status: format!(
+            "Preview rendered at {:.3} seconds",
+            time_us as f64 / 1_000_000.0
+        ),
+        project: None,
+        selected_track_id: None,
+        selected_clip_id: None,
+        playhead_us: None,
+        preview: Some(preview),
+    })
+}
+
+pub(super) fn qicut_spawn_export(hwnd: HWND) -> Result<(), String> {
+    qicut_spawn_export_mode(hwnd, QiCutRenderOptions::default())
+}
+
+pub(super) fn qicut_spawn_motion_blur_export(hwnd: HWND) -> Result<(), String> {
+    qicut_spawn_export_mode(
+        hwnd,
+        QiCutRenderOptions {
+            motion_blur: true,
+            ..QiCutRenderOptions::default()
+        },
+    )
+}
+
+pub(super) fn qicut_spawn_selected_range_export(hwnd: HWND) -> Result<(), String> {
+    let (store, project, sequence_id) = qicut_operation_context()?;
+    let clip_id = qicut_lock_state()
+        .and_then(|state| state.selected_clip_id.clone())
+        .ok_or_else(|| "Select a timeline clip to export its time range".to_owned())?;
+    let sequence = project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == sequence_id)
+        .ok_or_else(|| "The selected sequence no longer exists".to_owned())?;
+    let clip = sequence
+        .tracks
+        .iter()
+        .flat_map(|track| &track.clips)
+        .find(|clip| clip.id == clip_id)
+        .ok_or_else(|| "The selected clip no longer exists in this sequence".to_owned())?;
+    let duration_us = clip
+        .timeline_duration_us()
+        .ok_or_else(|| "The selected clip has an invalid timeline duration".to_owned())?;
+    let end_us = clip
+        .start_us
+        .checked_add(duration_us)
+        .ok_or_else(|| "The selected clip end exceeds the supported time range".to_owned())?;
+    let start_us = clip.start_us;
+    qicut_spawn_export_with_context(
+        hwnd,
+        store,
+        project,
+        sequence_id,
+        QiCutRenderOptions {
+            from_us: Some(start_us),
+            to_us: Some(end_us),
+            ..QiCutRenderOptions::default()
+        },
+    )
+}
+
+pub(super) fn qicut_spawn_alpha_export(hwnd: HWND) -> Result<(), String> {
+    qicut_spawn_export_mode(
+        hwnd,
+        QiCutRenderOptions {
+            alpha: true,
+            ..QiCutRenderOptions::default()
+        },
+    )
+}
+
+pub(super) fn qicut_spawn_4k_export(hwnd: HWND) -> Result<(), String> {
+    qicut_spawn_export_mode(
+        hwnd,
+        QiCutRenderOptions {
+            four_k: true,
+            ..QiCutRenderOptions::default()
+        },
+    )
+}
+
+fn qicut_spawn_export_mode(hwnd: HWND, render_options: QiCutRenderOptions) -> Result<(), String> {
+    let (store, project, sequence_id) = qicut_operation_context()?;
+    qicut_spawn_export_with_context(hwnd, store, project, sequence_id, render_options)
+}
+
+fn qicut_spawn_export_with_context(
+    hwnd: HWND,
+    store: QiCutProjectStore,
+    project: QiCutProject,
+    sequence_id: String,
+    render_options: QiCutRenderOptions,
+) -> Result<(), String> {
+    qicut_mark_busy(if render_options.alpha {
+        "Exporting transparent QTRLE/ARGB MOV…"
+    } else if render_options.four_k {
+        "Exporting 4K H.264/AAC MP4…"
+    } else if render_options.motion_blur {
+        "Exporting motion-blurred H.264/AAC MP4…"
+    } else if render_options.from_us.is_some() {
+        "Exporting selected timeline range as MP4…"
+    } else {
+        "Exporting H.264/AAC MP4…"
+    })?;
+    let hwnd_token = hwnd as usize;
+    thread::spawn(move || {
+        let result = qicut_export(&store, &project, &sequence_id, render_options);
+        qicut_finish_operation(hwnd_token as HWND, result);
+    });
+    Ok(())
+}
+
+fn qicut_export(
+    store: &QiCutProjectStore,
+    project: &QiCutProject,
+    sequence_id: &str,
+    render_options: QiCutRenderOptions,
+) -> Result<QiCutUiOperationResult, String> {
+    let extension = if render_options.alpha { "mov" } else { "mp4" };
+    let suffix = if render_options.motion_blur {
+        "motion-blur"
+    } else if render_options.four_k {
+        "4k"
+    } else {
+        "export"
+    };
+    let output = format!("exports/qicut-{suffix}-{:x}.{extension}", qicut_timestamp());
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())?;
+    let result = runtime
+        .block_on(
+            QiCutRenderEngine::from_environment().export_sequence_with_options(
+                store,
+                project,
+                sequence_id,
+                &output,
+                false,
+                render_options,
+            ),
+        )
+        .map_err(|error| error.to_string())?;
+    Ok(QiCutUiOperationResult {
+        status: format!("Exported {}", result.output_relative_path),
+        project: None,
+        selected_track_id: None,
+        selected_clip_id: None,
+        playhead_us: None,
+        preview: None,
+    })
+}
+
+fn qicut_load_preview(path: &Path) -> Result<QiCutPreviewFrame, String> {
+    let image = image::ImageReader::open(path)
+        .map_err(|error| error.to_string())?
+        .with_guessed_format()
+        .map_err(|error| error.to_string())?
+        .decode()
+        .map_err(|error| error.to_string())?
+        .to_rgba8();
+    let (width, height) = image.dimensions();
+    let mut bgra_pixels = image.into_raw();
+    for pixel in bgra_pixels.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    Ok(QiCutPreviewFrame {
+        width,
+        height,
+        bgra_pixels,
+    })
+}
+
+fn qicut_load_thumbnail_preview(path: &Path) -> Result<QiCutPreviewFrame, String> {
+    let mut reader = image::ImageReader::open(path)
+        .map_err(|error| error.to_string())?
+        .with_guessed_format()
+        .map_err(|error| error.to_string())?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(QICUT_CANVAS_THUMBNAIL_WIDTH);
+    limits.max_image_height = Some(QICUT_CANVAS_THUMBNAIL_HEIGHT);
+    limits.max_alloc = Some(
+        u64::from(QICUT_CANVAS_THUMBNAIL_WIDTH) * u64::from(QICUT_CANVAS_THUMBNAIL_HEIGHT) * 4,
+    );
+    reader.limits(limits);
+    let image = reader
+        .decode()
+        .map_err(|error| error.to_string())?
+        .to_rgba8();
+    let (width, height) = image.dimensions();
+    if width == 0 || height == 0 {
+        return Err("The thumbnail image has invalid dimensions".to_owned());
+    }
+    let mut bgra_pixels = image.into_raw();
+    for pixel in bgra_pixels.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    Ok(QiCutPreviewFrame {
+        width,
+        height,
+        bgra_pixels,
+    })
+}
+
+pub(super) fn qicut_operation_context() -> Result<(QiCutProjectStore, QiCutProject, String), String>
+{
+    let state = qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    let store = state
+        .store
+        .clone()
+        .ok_or_else(|| "Create or open a project first".to_owned())?;
+    let project = store.snapshot().map_err(|error| error.to_string())?;
+    let sequence_id = state
+        .selected_sequence_id
+        .clone()
+        .or_else(|| {
+            project
+                .sequences
+                .first()
+                .map(|sequence| sequence.id.clone())
+        })
+        .ok_or_else(|| "The project has no sequences".to_owned())?;
+    Ok((store, project, sequence_id))
+}
+
+fn qicut_mark_busy(status: &str) -> Result<(), String> {
+    let mut state =
+        qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    if state.busy {
+        return Err("Another media operation is still running".to_owned());
+    }
+    qicut_stop_playback_locked(&mut state);
+    state.busy = true;
+    state.status = status.to_owned();
+    Ok(())
+}
+
+struct QiCutUiOperationResult {
+    status: String,
+    project: Option<QiCutProject>,
+    selected_track_id: Option<String>,
+    selected_clip_id: Option<String>,
+    playhead_us: Option<u64>,
+    preview: Option<QiCutPreviewFrame>,
+}
+
+fn qicut_finish_operation(hwnd: HWND, result: Result<QiCutUiOperationResult, String>) {
+    if let Some(mut state) = qicut_lock_state() {
+        state.busy = false;
+        match result {
+            Ok(result) => {
+                state.status = result.status;
+                if let Some(project) = result.project {
+                    state.project = Some(project);
+                    qicut_clamp_timeline_track_scroll(&mut state);
+                    state.preview = None;
+                }
+                if let Some(track_id) = result.selected_track_id {
+                    state.selected_track_id = Some(track_id);
+                    state.selected_clip_id = None;
+                    state.selected_caption_id = None;
+                }
+                if let Some(clip_id) = result.selected_clip_id {
+                    state.selected_clip_id = Some(clip_id);
+                }
+                if let Some(playhead_us) = result.playhead_us {
+                    state.playhead_us = playhead_us;
+                }
+                if let Some(preview) = result.preview {
+                    state.preview = Some(preview);
+                }
+            }
+            Err(error) => state.status = format!("Operation failed: {error}"),
+        }
+    }
+    // The HWND is owned by the still-running message loop; this message only requests a repaint.
+    unsafe {
+        PostMessageW(hwnd, QICUT_WM_REFRESH, 0, 0);
+        InvalidateRect(hwnd, std::ptr::null(), 0);
+    }
+}
+
+fn qicut_timestamp() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_micros()
+}

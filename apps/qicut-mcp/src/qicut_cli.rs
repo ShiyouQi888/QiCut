@@ -1,0 +1,809 @@
+//! QiCut command line for environment diagnosis and project inspection.
+
+use std::{
+    env,
+    path::{Path, PathBuf},
+    process::{Command, ExitCode},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use clap::{Parser, Subcommand};
+use image::{DynamicImage, ImageFormat, Rgba, RgbaImage, imageops::FilterType};
+use qicut_core::QiCutProjectStore;
+use qicut_openfilm::QiCutOpenFilmImporter;
+use qicut_project::QiCutSequence;
+use qicut_render::{QiCutRenderEngine, QiCutRenderOptions};
+use serde::Serialize;
+use serde_json::json;
+
+mod qicut_guides;
+
+#[derive(Debug, Parser)]
+#[command(name = "qicut", version, about = "QiCut project and media tools")]
+struct QiCutCli {
+    #[command(subcommand)]
+    command: QiCutCliCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum QiCutCliCommand {
+    /// Report the QiCut, FFmpeg, and FFprobe runtime available on this machine.
+    Doctor,
+    /// Print QiCut's MCP-first system prompt for an AI agent.
+    Prompt,
+    /// List the task-specific QiCut AI skills.
+    Skills,
+    /// Print one built-in AI skill: editing, animation, review, or media-render.
+    Skill { name: String },
+    /// Open a QiCut project in the native desktop editor without starting a browser.
+    Open {
+        /// A QiCut.project.json file or its containing project directory.
+        #[arg(value_name = "PROJECT", default_value = ".")]
+        project: PathBuf,
+    },
+    /// Print a parseable project manifest and its semantic diagnostics as JSON.
+    Inspect {
+        #[arg(long, default_value = "QiCut.project.json")]
+        project: PathBuf,
+    },
+    /// Validate a project manifest and return a nonzero status when it is invalid.
+    Validate {
+        #[arg(long, default_value = "QiCut.project.json")]
+        project: PathBuf,
+    },
+    /// Render one deterministic frame from a sequence to project exports.
+    Preview {
+        #[arg(long, default_value = "QiCut.project.json")]
+        project: PathBuf,
+        #[arg(long)]
+        sequence_id: String,
+        #[arg(long)]
+        time_us: u64,
+        #[arg(long, default_value = "QiCut-preview.png")]
+        output_name: String,
+        #[arg(long)]
+        overwrite: bool,
+    },
+    /// Inspect a sequence as a timestamped contact sheet rendered by the project preview engine.
+    Look {
+        #[arg(long, default_value = "QiCut.project.json")]
+        project: PathBuf,
+        /// Defaults to the first project sequence.
+        #[arg(long)]
+        sequence_id: Option<String>,
+        /// Add one or more exact sample times in integer microseconds.
+        #[arg(long = "time-us")]
+        time_us: Vec<u64>,
+        /// Optional inclusive start of a sampled range, in microseconds.
+        #[arg(long)]
+        from_us: Option<u64>,
+        /// Optional exclusive end of a sampled range, in microseconds.
+        #[arg(long)]
+        to_us: Option<u64>,
+        /// Number of samples for a range or whole-sequence overview (1-200).
+        #[arg(long, default_value_t = 12)]
+        count: usize,
+        #[arg(long, default_value = "QiCut-look.png")]
+        output_name: String,
+        #[arg(long)]
+        overwrite: bool,
+    },
+    /// Export a sequence to MP4, or to alpha-capable MOV when --alpha is set.
+    Render {
+        #[arg(long, default_value = "QiCut.project.json")]
+        project: PathBuf,
+        #[arg(long)]
+        sequence_id: String,
+        /// Defaults to QiCut-export.mp4, or QiCut-export.mov with --alpha.
+        #[arg(long)]
+        output_name: Option<String>,
+        /// Preserve transparency using the lossless QTRLE/ARGB QuickTime codec.
+        #[arg(long)]
+        alpha: bool,
+        /// Output 3840 pixels wide while preserving aspect ratio.
+        #[arg(long = "4k")]
+        four_k: bool,
+        /// Scale output by a factor from 0.1 through 8; overrides --4k.
+        #[arg(long)]
+        scale: Option<f64>,
+        /// Inclusive timeline range start in microseconds; requires --to-us.
+        #[arg(long)]
+        from_us: Option<u64>,
+        /// Exclusive timeline range end in microseconds; requires --from-us.
+        #[arg(long)]
+        to_us: Option<u64>,
+        /// Apply temporal supersampling to video output.
+        #[arg(long)]
+        blur: bool,
+        /// Temporal samples per output frame, from 1 through 64; defaults to 8 with --blur.
+        #[arg(long)]
+        samples: Option<u32>,
+        /// Exposure as a fraction of one frame, from 0 through 1; defaults to 0.5.
+        #[arg(long)]
+        shutter: Option<f64>,
+        #[arg(long)]
+        overwrite: bool,
+    },
+    /// Convert the static media timeline in an OpenFilm film.html to a QiCut project.
+    ImportOpenFilm {
+        #[arg(long, default_value = "film.html")]
+        film: PathBuf,
+        #[arg(long)]
+        project: Option<PathBuf>,
+        #[arg(long)]
+        project_id: Option<String>,
+        #[arg(long)]
+        name: Option<String>,
+    },
+}
+
+#[derive(Debug, Serialize)]
+struct QiCutRuntimeTool {
+    available: bool,
+    version: Option<String>,
+    configured_by: String,
+}
+
+struct QiCutLookRequest<'a> {
+    manifest: &'a Path,
+    sequence_id: Option<&'a str>,
+    requested_times_us: &'a [u64],
+    from_us: Option<u64>,
+    to_us: Option<u64>,
+    count: usize,
+    output_name: &'a str,
+    overwrite: bool,
+}
+
+struct QiCutCliRenderRequest<'a> {
+    manifest: &'a Path,
+    sequence_id: &'a str,
+    output_name: Option<&'a str>,
+    overwrite: bool,
+    options: QiCutRenderOptions,
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    match qicut_run(QiCutCli::parse()).await {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("QiCut CLI failed: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn qicut_run(cli: QiCutCli) -> anyhow::Result<ExitCode> {
+    match cli.command {
+        QiCutCliCommand::Doctor => qicut_doctor(),
+        QiCutCliCommand::Prompt => {
+            print!("{}", qicut_guides::QICUT_SYSTEM_PROMPT);
+            Ok(ExitCode::SUCCESS)
+        }
+        QiCutCliCommand::Skills => {
+            print!("{}", qicut_guides::QICUT_SKILL_INDEX);
+            Ok(ExitCode::SUCCESS)
+        }
+        QiCutCliCommand::Skill { name } => match qicut_guides::qicut_skill(&name) {
+            Some(skill) => {
+                print!("{skill}");
+                Ok(ExitCode::SUCCESS)
+            }
+            None => {
+                eprintln!("Unknown QiCut skill: {name}. Run `qicut skills` to list skills.");
+                Ok(ExitCode::from(2))
+            }
+        },
+        QiCutCliCommand::Open { project } => qicut_open(&project),
+        QiCutCliCommand::Inspect { project } => qicut_inspect(&project),
+        QiCutCliCommand::Validate { project } => qicut_validate(&project),
+        QiCutCliCommand::Preview {
+            project,
+            sequence_id,
+            time_us,
+            output_name,
+            overwrite,
+        } => qicut_preview(&project, &sequence_id, time_us, &output_name, overwrite).await,
+        QiCutCliCommand::Look {
+            project,
+            sequence_id,
+            time_us,
+            from_us,
+            to_us,
+            count,
+            output_name,
+            overwrite,
+        } => {
+            qicut_look(QiCutLookRequest {
+                manifest: &project,
+                sequence_id: sequence_id.as_deref(),
+                requested_times_us: &time_us,
+                from_us,
+                to_us,
+                count,
+                output_name: &output_name,
+                overwrite,
+            })
+            .await
+        }
+        QiCutCliCommand::Render {
+            project,
+            sequence_id,
+            output_name,
+            alpha,
+            four_k,
+            scale,
+            from_us,
+            to_us,
+            blur,
+            samples,
+            shutter,
+            overwrite,
+        } => {
+            qicut_render(QiCutCliRenderRequest {
+                manifest: &project,
+                sequence_id: &sequence_id,
+                output_name: output_name.as_deref(),
+                overwrite,
+                options: QiCutRenderOptions {
+                    alpha,
+                    scale,
+                    four_k,
+                    from_us,
+                    to_us,
+                    motion_blur: blur,
+                    samples,
+                    shutter,
+                },
+            })
+            .await
+        }
+        QiCutCliCommand::ImportOpenFilm {
+            film,
+            project,
+            project_id,
+            name,
+        } => {
+            qicut_import_openfilm(
+                &film,
+                project.as_deref(),
+                project_id.as_deref(),
+                name.as_deref(),
+            )
+            .await
+        }
+    }
+}
+
+fn qicut_open(project: &Path) -> anyhow::Result<ExitCode> {
+    let manifest = if project.is_dir() {
+        project.join(qicut_core::QICUT_MANIFEST_NAME)
+    } else {
+        project.to_path_buf()
+    };
+    let manifest = std::fs::canonicalize(manifest)?;
+    let snapshot = {
+        let store = QiCutProjectStore::open(&manifest)?;
+        store.snapshot()?
+    };
+
+    #[cfg(windows)]
+    {
+        let desktop_program = qicut_desktop_program()?;
+        let child = Command::new(&desktop_program).arg(&manifest).spawn()?;
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "product": "QiCut",
+                "opened": true,
+                "project_id": snapshot.project_id,
+                "project": manifest,
+                "desktop_program": desktop_program,
+                "desktop_process_id": child.id(),
+                "browser_runtime": false
+            }))?
+        );
+        Ok(ExitCode::SUCCESS)
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = snapshot;
+        anyhow::bail!("the QiCut native desktop editor currently targets Windows")
+    }
+}
+
+#[cfg(windows)]
+fn qicut_desktop_program() -> anyhow::Result<PathBuf> {
+    if let Some(configured) = env::var_os("QICUT_DESKTOP") {
+        let configured = PathBuf::from(configured);
+        anyhow::ensure!(
+            configured.is_file(),
+            "QICUT_DESKTOP does not point to a desktop executable: {}",
+            configured.display()
+        );
+        return Ok(configured);
+    }
+    let current_executable = env::current_exe()?;
+    let sibling = current_executable
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("qicut executable has no parent directory"))?
+        .join("qicut-desktop.exe");
+    anyhow::ensure!(
+        sibling.is_file(),
+        "native desktop executable was not found at {}; set QICUT_DESKTOP to its path",
+        sibling.display()
+    );
+    Ok(sibling)
+}
+
+async fn qicut_import_openfilm(
+    film: &Path,
+    project: Option<&Path>,
+    requested_project_id: Option<&str>,
+    requested_name: Option<&str>,
+) -> anyhow::Result<ExitCode> {
+    let film_path = std::fs::canonicalize(film)?;
+    let source_directory = film_path
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("film.html has no parent directory"))?;
+    let manifest = project.map_or_else(
+        || source_directory.join("QiCut.project.json"),
+        Path::to_path_buf,
+    );
+    let manifest_directory = manifest
+        .parent()
+        .filter(|directory| !directory.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let canonical_manifest_directory = std::fs::canonicalize(manifest_directory)?;
+    if canonical_manifest_directory != source_directory {
+        anyhow::bail!(
+            "the QiCut project manifest must be beside film.html so media paths stay portable"
+        );
+    }
+    let manifest_filename = manifest
+        .file_name()
+        .ok_or_else(|| anyhow::anyhow!("project manifest needs a filename"))?;
+    let manifest = canonical_manifest_directory.join(manifest_filename);
+    let default_name = source_directory
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("OpenFilm Import");
+    let name = requested_name.unwrap_or(default_name);
+    let project_id =
+        requested_project_id.map_or_else(|| qicut_safe_project_id(name), str::to_owned);
+    let imported = QiCutOpenFilmImporter::from_environment()
+        .import_file(&film_path, project_id, name)
+        .await?;
+    let _store = QiCutProjectStore::create(&manifest, imported.project.clone())?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&json!({
+            "product": "QiCut",
+            "manifest": manifest,
+            "project": imported.project,
+            "migration": {
+                "imported_clip_count": imported.imported_clip_count,
+                "skipped_element_count": imported.skipped_element_count,
+                "diagnostics": imported.diagnostics
+            }
+        }))?
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+fn qicut_safe_project_id(name: &str) -> String {
+    let normalized = name
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || matches!(character, '_' | '-') {
+                character
+            } else {
+                '_'
+            }
+        })
+        .take(48)
+        .collect::<String>();
+    if normalized.is_empty() {
+        "project_openfilm_import".to_owned()
+    } else {
+        format!("project_{normalized}")
+    }
+}
+
+async fn qicut_preview(
+    manifest: &Path,
+    sequence_id: &str,
+    time_us: u64,
+    output_name: &str,
+    overwrite: bool,
+) -> anyhow::Result<ExitCode> {
+    let store = QiCutProjectStore::open(manifest)?;
+    let project = store.snapshot()?;
+    let engine = QiCutRenderEngine::from_environment();
+    let output_path = format!("exports/{output_name}");
+    let result = engine
+        .render_frame(
+            &store,
+            &project,
+            sequence_id,
+            time_us,
+            &output_path,
+            overwrite,
+        )
+        .await?;
+    println!("{}", serde_json::to_string_pretty(&result)?);
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn qicut_look(request: QiCutLookRequest<'_>) -> anyhow::Result<ExitCode> {
+    anyhow::ensure!(
+        (1..=200).contains(&request.count),
+        "--count must be between 1 and 200"
+    );
+    anyhow::ensure!(
+        request.from_us.is_some() == request.to_us.is_some(),
+        "--from-us and --to-us must be provided together"
+    );
+    let store = QiCutProjectStore::open(request.manifest)?;
+    let project = store.snapshot()?;
+    let sequence = request
+        .sequence_id
+        .and_then(|sequence_id| {
+            project
+                .sequences
+                .iter()
+                .find(|sequence| sequence.id == sequence_id)
+        })
+        .or_else(|| {
+            request
+                .sequence_id
+                .is_none()
+                .then(|| project.sequences.first())
+                .flatten()
+        })
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "the requested sequence was not found; choose a sequence_id from qicut inspect"
+            )
+        })?;
+    let duration_us = qicut_sequence_duration_us(sequence);
+    anyhow::ensure!(
+        duration_us > 0,
+        "the selected sequence has no renderable duration"
+    );
+    let sample_times = qicut_look_sample_times(
+        duration_us,
+        request.requested_times_us,
+        request.from_us,
+        request.to_us,
+        request.count,
+    )?;
+    let output_path = store.resolve_export_path(request.output_name)?;
+    anyhow::ensure!(
+        request.overwrite || !output_path.exists(),
+        "output already exists; pass --overwrite to replace it: {}",
+        output_path.display()
+    );
+    let job_stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let mut temporary_frames = Vec::with_capacity(sample_times.len());
+    let render_result: anyhow::Result<RgbaImage> = async {
+        let columns = 3_u32.min(sample_times.len() as u32).max(1);
+        let rows = (sample_times.len() as u32).div_ceil(columns);
+        let tile_width = 320_u32;
+        let image_height = 180_u32;
+        let label_height = 24_u32;
+        let mut contact_sheet = RgbaImage::from_pixel(
+            columns * tile_width,
+            rows * (image_height + label_height),
+            Rgba([19, 21, 26, 255]),
+        );
+        let engine = QiCutRenderEngine::from_environment();
+        for (index, time_us) in sample_times.iter().enumerate() {
+            let frame_name = format!(".QiCut-look-{job_stamp}-{index:03}.png");
+            let frame_path = store.resolve_export_path(&frame_name)?;
+            temporary_frames.push(frame_path.clone());
+            engine
+                .render_frame(
+                    &store,
+                    &project,
+                    &sequence.id,
+                    *time_us,
+                    &format!("exports/{frame_name}"),
+                    true,
+                )
+                .await?;
+            let frame = image::open(&frame_path)?.to_rgba8();
+            let tile =
+                image::imageops::resize(&frame, tile_width, image_height, FilterType::Lanczos3);
+            let column = index as u32 % columns;
+            let row = index as u32 / columns;
+            let x = column * tile_width;
+            let y = row * (image_height + label_height);
+            image::imageops::overlay(&mut contact_sheet, &tile, i64::from(x), i64::from(y));
+            qicut_draw_time_label(
+                &mut contact_sheet,
+                x + 8,
+                y + image_height + 8,
+                &qicut_format_time_us(*time_us),
+            );
+        }
+        Ok(contact_sheet)
+    }
+    .await;
+    for frame_path in temporary_frames {
+        let _ = std::fs::remove_file(frame_path);
+    }
+    let contact_sheet = render_result?;
+    let output_width = contact_sheet.width();
+    let output_height = contact_sheet.height();
+    let output_parent = output_path
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("resolved output path has no parent directory"))?;
+    let mut temporary = tempfile::Builder::new()
+        .prefix(".QiCut-look-output-")
+        .suffix(".png")
+        .tempfile_in(output_parent)?;
+    DynamicImage::ImageRgba8(contact_sheet).write_to(&mut temporary, ImageFormat::Png)?;
+    temporary.as_file().sync_all()?;
+    if request.overwrite {
+        temporary.persist(&output_path)?;
+    } else {
+        temporary.persist_noclobber(&output_path)?;
+    }
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&json!({
+            "product": "QiCut",
+            "project_revision": project.revision,
+            "sequence_id": sequence.id,
+            "sequence_duration_us": duration_us,
+            "sample_times_us": sample_times,
+            "output": output_path,
+            "width": output_width,
+            "height": output_height,
+            "frames": sample_times.len()
+        }))?
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+fn qicut_sequence_duration_us(sequence: &QiCutSequence) -> u64 {
+    sequence
+        .tracks
+        .iter()
+        .flat_map(|track| {
+            let clip_ends = track.clips.iter().filter_map(|clip| {
+                clip.timeline_duration_us()
+                    .map(|duration| clip.start_us.saturating_add(duration))
+            });
+            let caption_ends = track.captions.iter().map(|caption| caption.end_us);
+            clip_ends.chain(caption_ends)
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+fn qicut_look_sample_times(
+    duration_us: u64,
+    requested_times_us: &[u64],
+    from_us: Option<u64>,
+    to_us: Option<u64>,
+    count: usize,
+) -> anyhow::Result<Vec<u64>> {
+    let mut sample_times = requested_times_us.to_vec();
+    if let (Some(from_us), Some(to_us)) = (from_us, to_us) {
+        anyhow::ensure!(from_us < to_us, "--from-us must be less than --to-us");
+        anyhow::ensure!(
+            to_us <= duration_us,
+            "--to-us exceeds the sequence duration"
+        );
+        let range_duration = to_us - from_us;
+        sample_times.extend((0..count).map(|index| {
+            from_us.saturating_add(
+                ((u128::from(range_duration) * (2 * index as u128 + 1)) / (2 * count as u128))
+                    as u64,
+            )
+        }));
+    }
+    if sample_times.is_empty() {
+        sample_times.extend((0..count).map(|index| {
+            ((u128::from(duration_us) * (2 * index as u128 + 1)) / (2 * count as u128)) as u64
+        }));
+    }
+    anyhow::ensure!(
+        sample_times.iter().all(|time_us| *time_us < duration_us),
+        "a --time-us value must be before the sequence end"
+    );
+    sample_times.sort_unstable();
+    sample_times.dedup();
+    anyhow::ensure!(
+        !sample_times.is_empty(),
+        "at least one look sample is required"
+    );
+    Ok(sample_times)
+}
+
+fn qicut_format_time_us(time_us: u64) -> String {
+    let milliseconds = time_us / 1_000;
+    let hours = milliseconds / 3_600_000;
+    let minutes = (milliseconds / 60_000) % 60;
+    let seconds = (milliseconds / 1_000) % 60;
+    let millis = milliseconds % 1_000;
+    format!("{hours:02}:{minutes:02}:{seconds:02}.{millis:03}")
+}
+
+fn qicut_draw_time_label(image: &mut RgbaImage, x: u32, y: u32, label: &str) {
+    const GLYPHS: [[&str; 5]; 12] = [
+        ["111", "101", "101", "101", "111"],
+        ["010", "110", "010", "010", "111"],
+        ["111", "001", "111", "100", "111"],
+        ["111", "001", "111", "001", "111"],
+        ["101", "101", "111", "001", "001"],
+        ["111", "100", "111", "001", "111"],
+        ["111", "100", "111", "101", "111"],
+        ["111", "001", "010", "010", "010"],
+        ["111", "101", "111", "101", "111"],
+        ["111", "101", "111", "001", "111"],
+        ["000", "010", "000", "010", "000"],
+        ["000", "000", "000", "000", "010"],
+    ];
+    for (character_index, character) in label.chars().enumerate() {
+        let glyph_index = match character {
+            '0'..='9' => character as usize - '0' as usize,
+            ':' => 10,
+            '.' => 11,
+            _ => continue,
+        };
+        let glyph_x = x + character_index as u32 * 5;
+        for (row, pattern) in GLYPHS[glyph_index].iter().enumerate() {
+            for (column, pixel) in pattern.bytes().enumerate() {
+                if pixel == b'1' {
+                    let target_x = glyph_x + column as u32;
+                    let target_y = y + row as u32;
+                    if target_x < image.width() && target_y < image.height() {
+                        image.put_pixel(target_x, target_y, Rgba([235, 238, 245, 255]));
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn qicut_render(request: QiCutCliRenderRequest<'_>) -> anyhow::Result<ExitCode> {
+    anyhow::ensure!(
+        request
+            .options
+            .samples
+            .is_none_or(|samples| (1..=64).contains(&samples)),
+        "--samples must be between 1 and 64"
+    );
+    anyhow::ensure!(
+        request
+            .options
+            .shutter
+            .is_none_or(|shutter| { shutter.is_finite() && (0.0..=1.0).contains(&shutter) }),
+        "--shutter must be between 0 and 1"
+    );
+    let QiCutCliRenderRequest {
+        manifest,
+        sequence_id,
+        output_name,
+        overwrite,
+        options,
+    } = request;
+    let store = QiCutProjectStore::open(manifest)?;
+    let project = store.snapshot()?;
+    let engine = QiCutRenderEngine::from_environment();
+    let default_output_name = if options.alpha {
+        "QiCut-export.mov"
+    } else {
+        "QiCut-export.mp4"
+    };
+    let output_name = output_name.unwrap_or(default_output_name);
+    let output_path = format!("exports/{output_name}");
+    let result = engine
+        .export_sequence_with_options(
+            &store,
+            &project,
+            sequence_id,
+            &output_path,
+            overwrite,
+            options,
+        )
+        .await?;
+    println!("{}", serde_json::to_string_pretty(&result)?);
+    Ok(ExitCode::SUCCESS)
+}
+
+fn qicut_doctor() -> anyhow::Result<ExitCode> {
+    let ffmpeg = qicut_check_tool("QICUT_FFMPEG", "ffmpeg");
+    let ffprobe = qicut_check_tool("QICUT_FFPROBE", "ffprobe");
+    let all_available = ffmpeg.available && ffprobe.available;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&json!({
+            "product": "QiCut",
+            "version": env!("CARGO_PKG_VERSION"),
+            "platform": env::consts::OS,
+            "architecture": env::consts::ARCH,
+            "tools": {
+                "ffmpeg": ffmpeg,
+                "ffprobe": ffprobe
+            }
+        }))?
+    );
+    Ok(if all_available {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(2)
+    })
+}
+
+fn qicut_check_tool(variable: &str, default_program: &str) -> QiCutRuntimeTool {
+    let configured = env::var_os(variable);
+    let program = configured
+        .as_ref()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(default_program));
+    let configured_by = if configured.is_some() {
+        variable.to_owned()
+    } else {
+        "PATH".to_owned()
+    };
+    match Command::new(program).arg("-version").output() {
+        Ok(output) if output.status.success() => QiCutRuntimeTool {
+            available: true,
+            version: String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .next()
+                .map(str::to_owned),
+            configured_by,
+        },
+        _ => QiCutRuntimeTool {
+            available: false,
+            version: None,
+            configured_by,
+        },
+    }
+}
+
+fn qicut_inspect(path: &Path) -> anyhow::Result<ExitCode> {
+    let store = QiCutProjectStore::open(path)?;
+    let project = store.snapshot()?;
+    let diagnostics = project.diagnostics();
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&json!({
+            "project": project,
+            "valid": diagnostics.is_empty(),
+            "diagnostics": diagnostics
+        }))?
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+fn qicut_validate(path: &Path) -> anyhow::Result<ExitCode> {
+    let store = QiCutProjectStore::open(path)?;
+    let project = store.snapshot()?;
+    let diagnostics = project.diagnostics();
+    let valid = diagnostics.is_empty();
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&json!({
+            "project_id": project.project_id,
+            "revision": project.revision,
+            "valid": valid,
+            "diagnostics": diagnostics
+        }))?
+    );
+    Ok(if valid {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(2)
+    })
+}

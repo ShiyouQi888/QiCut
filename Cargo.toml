@@ -1,0 +1,43 @@
+# QiCut workspace manifest; the conventional filename is required by Cargo.
+[workspace]
+members = [
+    "crates/qicut-project",
+    "crates/qicut-core",
+    "crates/qicut-media",
+    "crates/qicut-render",
+    "crates/qicut-openfilm",
+    "apps/qicut-mcp",
+    "apps/qicut-desktop",
+]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT"
+
+[workspace.metadata.qicut]
+product_name = "QiCut"
+project_manifest = "QiCut.project.json"
+source_file_prefix = "qicut_"
+
+[workspace.dependencies]
+anyhow = "1"
+base64 = "0.22"
+clap = { version = "4", features = ["derive", "env"] }
+qicut-core = { path = "crates/qicut-core" }
+qicut-media = { path = "crates/qicut-media" }
+qicut-openfilm = { path = "crates/qicut-openfilm" }
+qicut-render = { path = "crates/qicut-render" }
+qicut-project = { path = "crates/qicut-project" }
+rmcp = { version = "3", default-features = false, features = ["server", "macros", "schemars", "transport-io"] }
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["fs", "macros", "rt-multi-thread"] }
+html5ever = "0.39"
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+

@@ -1,0 +1,5 @@
+# QiCut build output and transient render/cache files.
+/target/
+*.qicut-tmp
+.qicut/
+

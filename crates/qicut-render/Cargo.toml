@@ -1,0 +1,27 @@
+[package]
+name = "qicut-render"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "QiCut deterministic timeline preview and FFmpeg export"
+
+[package.metadata.qicut]
+product_name = "QiCut"
+domain_api = 1
+
+[lib]
+path = "src/qicut_render.rs"
+
+[dependencies]
+qicut-core.workspace = true
+qicut-media.workspace = true
+qicut-project.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["process", "time", "io-util", "sync"] }
+
+[lints.rust]
+unsafe_code = "forbid"
