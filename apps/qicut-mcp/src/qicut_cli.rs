@@ -2,6 +2,7 @@
 
 use std::{
     env,
+    io::Write,
     path::{Path, PathBuf},
     process::{Command, ExitCode},
     time::{SystemTime, UNIX_EPOCH},
@@ -9,9 +10,13 @@ use std::{
 
 use clap::{Parser, Subcommand};
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage, imageops::FilterType};
-use qicut_core::QiCutProjectStore;
+use qicut_core::{QiCutMediaImportRequest, QiCutProjectStore};
+use qicut_media::{
+    QiCutMediaProbe, qicut_analyze_media_import, qicut_builtin_sound, qicut_search_builtin_sounds,
+    qicut_search_local_media,
+};
 use qicut_openfilm::QiCutOpenFilmImporter;
-use qicut_project::QiCutSequence;
+use qicut_project::{QiCutAssetKind, QiCutAssetProvenance, QiCutSequence};
 use qicut_render::{QiCutRenderEngine, QiCutRenderOptions};
 use serde::Serialize;
 use serde_json::json;
@@ -35,6 +40,11 @@ enum QiCutCliCommand {
     Skills,
     /// Print one built-in AI skill: editing, animation, review, or media-render.
     Skill { name: String },
+    /// Search or import media through QiCut's offline media workflow.
+    Get {
+        #[command(subcommand)]
+        command: QiCutGetCommand,
+    },
     /// Open a QiCut project in the native desktop editor without starting a browser.
     Open {
         /// A QiCut.project.json file or its containing project directory.
@@ -50,6 +60,19 @@ enum QiCutCliCommand {
     Validate {
         #[arg(long, default_value = "QiCut.project.json")]
         project: PathBuf,
+    },
+    /// Measure sequence audio loudness without changing the project.
+    AnalyzeAudio {
+        #[arg(long, default_value = "QiCut.project.json")]
+        project: PathBuf,
+        #[arg(long)]
+        sequence_id: String,
+        /// Inclusive timeline range start in microseconds; requires --to-us.
+        #[arg(long)]
+        from_us: Option<u64>,
+        /// Exclusive timeline range end in microseconds; requires --from-us.
+        #[arg(long)]
+        to_us: Option<u64>,
     },
     /// Render one deterministic frame from a sequence to project exports.
     Preview {
@@ -121,6 +144,9 @@ enum QiCutCliCommand {
         /// Exposure as a fraction of one frame, from 0 through 1; defaults to 0.5.
         #[arg(long)]
         shutter: Option<f64>,
+        /// Normalize the mix to an integrated loudness target from -70 through -5 LUFS.
+        #[arg(long = "loudness-lufs")]
+        loudness_lufs: Option<f64>,
         #[arg(long)]
         overwrite: bool,
     },
@@ -135,6 +161,70 @@ enum QiCutCliCommand {
         #[arg(long)]
         name: Option<String>,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum QiCutGetCommand {
+    /// Search a user-selected local folder without network access.
+    LocalSearch {
+        #[arg(long)]
+        root: PathBuf,
+        #[arg(long, default_value = "")]
+        query: String,
+        /// Restrict results to video, audio, or image files.
+        #[arg(long, value_enum)]
+        kind: Option<QiCutCliAssetKind>,
+        #[arg(long, default_value_t = 25)]
+        limit: usize,
+    },
+    /// Search QiCut's bundled offline CC0 sound-effects library.
+    LibrarySearch {
+        #[arg(long, default_value = "")]
+        query: String,
+        #[arg(long, default_value_t = 25)]
+        limit: usize,
+    },
+    /// Copy one bundled CC0 sound effect into a project and register its provenance.
+    LibraryTake {
+        #[arg(long, default_value = "QiCut.project.json")]
+        project: PathBuf,
+        #[arg(long)]
+        library_asset_id: String,
+        #[arg(long)]
+        asset_id: String,
+        /// Stable ID for safe retries; QiCut generates one when omitted.
+        #[arg(long)]
+        operation_id: Option<String>,
+    },
+    /// Copy one explicitly selected local media file into project-managed media.
+    Import {
+        #[arg(long, default_value = "QiCut.project.json")]
+        project: PathBuf,
+        #[arg(long)]
+        path: PathBuf,
+        #[arg(long)]
+        asset_id: String,
+        /// Stable ID for safe retries; QiCut generates one when omitted.
+        #[arg(long)]
+        operation_id: Option<String>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+enum QiCutCliAssetKind {
+    Video,
+    Audio,
+    Image,
+}
+
+impl From<QiCutCliAssetKind> for QiCutAssetKind {
+    fn from(kind: QiCutCliAssetKind) -> Self {
+        match kind {
+            QiCutCliAssetKind::Video => Self::Video,
+            QiCutCliAssetKind::Audio => Self::Audio,
+            QiCutCliAssetKind::Image => Self::Image,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -195,9 +285,16 @@ async fn qicut_run(cli: QiCutCli) -> anyhow::Result<ExitCode> {
                 Ok(ExitCode::from(2))
             }
         },
+        QiCutCliCommand::Get { command } => qicut_get(command).await,
         QiCutCliCommand::Open { project } => qicut_open(&project),
         QiCutCliCommand::Inspect { project } => qicut_inspect(&project),
         QiCutCliCommand::Validate { project } => qicut_validate(&project),
+        QiCutCliCommand::AnalyzeAudio {
+            project,
+            sequence_id,
+            from_us,
+            to_us,
+        } => qicut_audio_loudness(&project, &sequence_id, from_us, to_us).await,
         QiCutCliCommand::Preview {
             project,
             sequence_id,
@@ -239,6 +336,7 @@ async fn qicut_run(cli: QiCutCli) -> anyhow::Result<ExitCode> {
             blur,
             samples,
             shutter,
+            loudness_lufs,
             overwrite,
         } => {
             qicut_render(QiCutCliRenderRequest {
@@ -255,6 +353,7 @@ async fn qicut_run(cli: QiCutCli) -> anyhow::Result<ExitCode> {
                     motion_blur: blur,
                     samples,
                     shutter,
+                    loudness_lufs,
                 },
             })
             .await
@@ -274,6 +373,127 @@ async fn qicut_run(cli: QiCutCli) -> anyhow::Result<ExitCode> {
             .await
         }
     }
+}
+
+async fn qicut_get(command: QiCutGetCommand) -> anyhow::Result<ExitCode> {
+    match command {
+        QiCutGetCommand::LocalSearch {
+            root,
+            query,
+            kind,
+            limit,
+        } => {
+            let results = qicut_search_local_media(root, &query, kind.map(Into::into), limit)?;
+            println!("{}", serde_json::to_string_pretty(&results)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        QiCutGetCommand::LibrarySearch { query, limit } => {
+            let results = qicut_search_builtin_sounds(&query, limit)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({
+                    "library": "qicut://library/cc0",
+                    "result_count": results.len(),
+                    "results": results
+                }))?
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        QiCutGetCommand::LibraryTake {
+            project,
+            library_asset_id,
+            asset_id,
+            operation_id,
+        } => {
+            let Some(sound) = qicut_builtin_sound(&library_asset_id).copied() else {
+                anyhow::bail!("CC0 library asset was not found: {library_asset_id}");
+            };
+            let manifest = qicut_manifest_path(&project)?;
+            let store = QiCutProjectStore::open(&manifest)?;
+            let snapshot = store.snapshot()?;
+            let operation_id = operation_id.unwrap_or_else(qicut_new_operation_id);
+            let mut temporary = tempfile::Builder::new()
+                .prefix("QiCut-Library-")
+                .suffix(".m4a")
+                .tempfile()?;
+            temporary.write_all(sound.data)?;
+            temporary.as_file().sync_all()?;
+            let (asset, mutation) = store.import_media_file_with_provenance(
+                temporary.path(),
+                QiCutMediaImportRequest {
+                    asset_id,
+                    kind: QiCutAssetKind::Audio,
+                    duration_us: Some(sound.duration_us),
+                    expected_revision: snapshot.revision,
+                    operation_id,
+                    provenance: Some(QiCutAssetProvenance {
+                        source: format!("qicut://library/cc0/{}", sound.id),
+                        license: Some(sound.license.to_owned()),
+                        attribution: Some("OpenFilm bundled CC0 sound library".to_owned()),
+                    }),
+                },
+            )?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({
+                    "asset": asset,
+                    "mutation": mutation,
+                    "library_asset_id": sound.id,
+                    "license": sound.license
+                }))?
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        QiCutGetCommand::Import {
+            project,
+            path,
+            asset_id,
+            operation_id,
+        } => {
+            let manifest = qicut_manifest_path(&project)?;
+            let store = QiCutProjectStore::open(&manifest)?;
+            let source_path = store.canonicalize_local_media_source(path)?;
+            let analysis =
+                qicut_analyze_media_import(&QiCutMediaProbe::from_environment(), &source_path)
+                    .await?;
+            let snapshot = store.snapshot()?;
+            let operation_id = operation_id.unwrap_or_else(qicut_new_operation_id);
+            let (asset, mutation) = store.import_media_file(
+                source_path,
+                &asset_id,
+                analysis.kind,
+                analysis.duration_us,
+                snapshot.revision,
+                &operation_id,
+            )?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({
+                    "asset": asset,
+                    "mutation": mutation,
+                    "media_info": analysis.media_info
+                }))?
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+    }
+}
+
+fn qicut_manifest_path(project: &Path) -> anyhow::Result<PathBuf> {
+    let manifest = if project.is_dir() {
+        project.join(qicut_core::QICUT_MANIFEST_NAME)
+    } else {
+        project.to_path_buf()
+    };
+    Ok(std::fs::canonicalize(manifest)?)
+}
+
+fn qicut_new_operation_id() -> String {
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_micros();
+    format!("qicut-cli-{}-{timestamp}", std::process::id())
 }
 
 fn qicut_open(project: &Path) -> anyhow::Result<ExitCode> {
@@ -432,6 +652,29 @@ async fn qicut_preview(
             &output_path,
             overwrite,
         )
+        .await?;
+    println!("{}", serde_json::to_string_pretty(&result)?);
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn qicut_audio_loudness(
+    manifest: &Path,
+    sequence_id: &str,
+    from_us: Option<u64>,
+    to_us: Option<u64>,
+) -> anyhow::Result<ExitCode> {
+    anyhow::ensure!(
+        from_us.is_some() == to_us.is_some(),
+        "--from-us and --to-us must be provided together"
+    );
+    if let (Some(from_us), Some(to_us)) = (from_us, to_us) {
+        anyhow::ensure!(from_us < to_us, "--from-us must be less than --to-us");
+    }
+    let store = QiCutProjectStore::open(manifest)?;
+    let project = store.snapshot()?;
+    let engine = QiCutRenderEngine::from_environment();
+    let result = engine
+        .analyze_sequence_loudness(&store, &project, sequence_id, from_us, to_us)
         .await?;
     println!("{}", serde_json::to_string_pretty(&result)?);
     Ok(ExitCode::SUCCESS)

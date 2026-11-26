@@ -3,6 +3,7 @@
 members = [
     "crates/qicut-project",
     "crates/qicut-core",
+    "crates/qicut-ipc",
     "crates/qicut-media",
     "crates/qicut-render",
     "crates/qicut-openfilm",
@@ -26,6 +27,7 @@ source_file_prefix = "qicut_"
 anyhow = "1"
 base64 = "0.22"
 clap = { version = "4", features = ["derive", "env"] }
+getrandom = "0.4"
 qicut-core = { path = "crates/qicut-core" }
 qicut-media = { path = "crates/qicut-media" }
 qicut-openfilm = { path = "crates/qicut-openfilm" }
@@ -37,7 +39,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
 thiserror = "2"
-tokio = { version = "1", features = ["fs", "macros", "rt-multi-thread"] }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "time"] }
 html5ever = "0.39"
 image = { version = "0.25.10", default-features = false, features = ["png"] }
+fontdb = "0.24.0"
+read-fonts = "0.46.0"
 

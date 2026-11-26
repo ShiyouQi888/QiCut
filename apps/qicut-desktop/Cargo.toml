@@ -17,9 +17,11 @@ path = "src/qicut_desktop.rs"
 
 [dependencies]
 qicut-core.workspace = true
+qicut-ipc = { path = "../../crates/qicut-ipc" }
 qicut-media.workspace = true
 qicut-project.workspace = true
 qicut-render.workspace = true
+getrandom.workspace = true
 image.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
@@ -29,6 +31,8 @@ tokio = { workspace = true, features = ["time"] }
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Media",
+    "Win32_Media_Audio",
     "Win32_System_LibraryLoader",
     "Win32_UI_Controls_Dialogs",
     "Win32_UI_Input_KeyboardAndMouse",

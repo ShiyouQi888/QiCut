@@ -28,6 +28,7 @@ base64.workspace = true
 clap.workspace = true
 image.workspace = true
 qicut-core.workspace = true
+qicut-ipc = { path = "../../crates/qicut-ipc" }
 qicut-media.workspace = true
 qicut-openfilm.workspace = true
 qicut-project.workspace = true

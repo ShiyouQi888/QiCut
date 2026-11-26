@@ -6,14 +6,17 @@
 - 原生素材栏也可选中资产并使用 Relink Selected Asset；替换文件必须与原资产保持相同媒体类别，UI 会异步探测并保留稳定资产 ID。
 - `media.search_local` 仅搜索用户指定的本机目录，结果应交给 `media.import`；它拒绝网络共享路径并限制遍历范围。
 - `media.library_search` 和 `media.library_take` 针对 QiCut 随附 CC0 音效库。保留返回的来源与许可证 provenance。
-- `media.thumbnail` 和 `media.waveform` 用于读取缩略图/波形，不要据此声称完成了人物识别、转录或响度分析。
+- `media.thumbnail` 和 `media.waveform` 用于读取缩略图/波形；整段混音响度使用 `audio.loudness_analysis`，支持 EBU R128 integrated LUFS、LRA 和 true peak，不要把波形 RMS 当作响度。
 
 ## 预览和导出
 
 - 先用 `preview.render_frame` 检查单帧；逐帧浏览时使用 `preview.step_frame`，按序列帧率步进。
-- 导出用 `render.start` 固定 revision，轮询 `render.get` 直至完成/失败/取消。报告实际的百分比、状态、输出路径和错误。
+- 导出用 `render.start` 固定 revision，轮询 `render.get` 直至完成/失败/取消。MCP 重启后先用 `render.list` 查找中断任务，再用 `render.resume` 从固定工程快照重新开始。报告实际的百分比、状态、输出路径和错误。
 - `render.cancel` 只取消对应活动 job。默认导出为 H.264/AAC MP4；需要透明通道时设置 `alpha: true` 并使用 `.mov`，输出为 lossless QTRLE/ARGB，同时保留 AAC。导出需要本机 FFmpeg；字幕渲染还需要支持 libass subtitles filter 的构建。
+- 重复交付时先用 `render.preset.list` 查找项目预设；没有合适配置时用 `render.preset.create`，需要更改时 `render.preset.update`，移除时 `render.preset.delete`。用 `render.start_preset` 启动时，预设渲染选项按原值使用，序列、输出名、revision 和覆盖策略仍由任务提供。预设改变或删除不会改变已经启动的任务。
+- 多版本交付时用 `render.batch.start` 一次提交 1–20 个预设输出；先确认每个输出名、扩展名与 overwrite 策略，并确保同一批次路径唯一。批次整体验证通过后才会入队，最多两个任务同时渲染。轮询 `render.batch.get` 获取聚合和单项状态；`render.batch.cancel` 停止排队/运行中的剩余任务。失败或重启中断的子任务可分别用 `render.resume` 重试。
 - 可设置 `four_k: true` 输出 3840 像素宽的画面，或用 `scale` 指定 0.1–8 的比例；显式 `scale` 优先于 4K 默认值。缩放不会改项目序列尺寸。
 - `render.export` 与 `render.start` 可通过 `from_us` 和 `to_us` 一起导出 `[from_us, to_us)` 时间范围，单位为整数微秒；必须满足 `0 <= from_us < to_us <=` 序列时长。结果中的 `start_us` 是原时间线起点，`duration_us` 是输出长度。
 - `motion_blur: true` 默认使用 8 个居中时间采样和 0.5 帧 shutter；可传 `samples`（1–64）与 `shutter`（0–1 帧）。CLI 对应 `--blur`、`--samples`、`--shutter`。结果返回实际 `motion_blur_samples` 与 `shutter`；`samples: 1` 或 `shutter: 0` 不做时间累积。
-- 当前导出支持能力以 `engine.capabilities` 为准；批量预设和跨重启恢复尚未实现，不要承诺未实现的效果。
+- 所有视频导出均经过 OpenFilm 的 48 kHz gain bus 与 12-tap true-peak lookahead limiter。先调用 `audio.loudness_analysis` 读取完整序列或时间区间的混音响度；需要目标响度时可将 `loudness_lufs` 设为 -70..-5 LUFS，CLI 使用 `--loudness-lufs`。目标导出按源混音测量调节 gain，并在 AAC 编码后最多校正三轮。结果返回归一化前后测量与 `within_target`；报告目标未达成时不要声称成片满足响度规格。
+- `render.resume` 会从头重新执行 FFmpeg 导出，不会从某一帧续跑。当前导出支持能力以 `engine.capabilities` 为准，不要承诺未实现的效果。

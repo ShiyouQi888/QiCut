@@ -33,6 +33,21 @@ pub struct QiCutMediaInfo {
     pub audio_streams: Vec<QiCutAudioStream>,
 }
 
+#[derive(Clone, Debug, Serialize)]
+pub struct QiCutMediaImportAnalysis {
+    pub media_info: QiCutMediaInfo,
+    pub kind: QiCutAssetKind,
+    pub duration_us: Option<u64>,
+}
+
+#[derive(Debug, Error)]
+pub enum QiCutMediaImportAnalysisError {
+    #[error(transparent)]
+    Probe(#[from] QiCutMediaError),
+    #[error("FFprobe did not find a supported audio or video stream")]
+    UnsupportedMedia,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct QiCutVideoStream {
     pub index: u32,
@@ -630,6 +645,43 @@ impl QiCutMediaProbe {
         let raw: QiCutRawProbe = serde_json::from_slice(&output.stdout)?;
         Ok(QiCutMediaInfo::from(raw))
     }
+}
+
+/// Inspect a local import candidate and apply QiCut's shared media-kind and duration rules.
+pub async fn qicut_analyze_media_import(
+    probe: &QiCutMediaProbe,
+    media_path: impl AsRef<Path>,
+) -> Result<QiCutMediaImportAnalysis, QiCutMediaImportAnalysisError> {
+    let media_path = media_path.as_ref();
+    let media_info = probe.probe_file(media_path).await?;
+    let extension = media_path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let is_image = matches!(
+        extension.as_str(),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "avif"
+    );
+    let kind = if is_image && !media_info.video_streams.is_empty() {
+        QiCutAssetKind::Image
+    } else if !media_info.video_streams.is_empty() {
+        QiCutAssetKind::Video
+    } else if !media_info.audio_streams.is_empty() {
+        QiCutAssetKind::Audio
+    } else {
+        return Err(QiCutMediaImportAnalysisError::UnsupportedMedia);
+    };
+    let duration_us = if kind == QiCutAssetKind::Image {
+        None
+    } else {
+        media_info.duration_us.filter(|duration| *duration > 0)
+    };
+    Ok(QiCutMediaImportAnalysis {
+        media_info,
+        kind,
+        duration_us,
+    })
 }
 
 #[derive(Debug, Deserialize)]

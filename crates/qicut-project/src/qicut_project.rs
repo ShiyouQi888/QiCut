@@ -269,6 +269,19 @@ pub struct QiCutTrack {
     /// Timed text cues for a native caption lane. Older manifests omit this field.
     #[serde(default)]
     pub captions: Vec<QiCutCaptionCue>,
+    /// WebVTT header and metadata kept with this caption lane for round-trip export.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption_header: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption_language: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub caption_notes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub caption_regions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub caption_styles: Vec<String>,
 }
 
 fn qicut_track_enabled_default() -> bool {
@@ -291,12 +304,24 @@ pub enum QiCutTrackKind {
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 pub struct QiCutCaptionCue {
     pub id: String,
+    /// Source WebVTT cue identifier used by `::cue(#id)` styles; separate from QiCut's global identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webvtt_id: Option<String>,
     pub start_us: u64,
     pub end_us: u64,
     pub text: String,
     /// WebVTT cue placement settings such as `line`, `position`, `size`, and `align`.
     #[serde(default)]
     pub settings: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+pub struct QiCutWebVttDocument {
+    pub header: Option<String>,
+    pub notes: Vec<String>,
+    pub regions: Vec<String>,
+    pub styles: Vec<String>,
+    pub cues: Vec<QiCutCaptionCue>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
@@ -335,10 +360,16 @@ pub struct QiCutReviewRegion {
 const QICUT_WEBVTT_MAX_BYTES: usize = 1_048_576;
 const QICUT_WEBVTT_MAX_CUES: usize = 20_000;
 const QICUT_CAPTION_MAX_TEXT_CHARS: usize = 16_384;
+const QICUT_WEBVTT_MAX_METADATA_BLOCKS: usize = 256;
+const QICUT_WEBVTT_MAX_STYLE_BYTES: usize = 65_536;
+const QICUT_WEBVTT_MAX_SMALL_BLOCK_BYTES: usize = 4_096;
 
-/// Parse the interoperable WebVTT timing, cue-text, and cue-placement subset used by QiCut.
-/// NOTE, STYLE, and REGION metadata blocks are ignored; cue settings are preserved verbatim.
+/// Parse WebVTT cues and preserve their source identifier and file-level metadata blocks.
 pub fn qicut_parse_webvtt(input: &str) -> Result<Vec<QiCutCaptionCue>, String> {
+    Ok(qicut_parse_webvtt_document(input)?.cues)
+}
+
+pub fn qicut_parse_webvtt_document(input: &str) -> Result<QiCutWebVttDocument, String> {
     if input.len() > QICUT_WEBVTT_MAX_BYTES {
         return Err(format!(
             "WebVTT input exceeds the {} byte limit",
@@ -357,38 +388,88 @@ pub fn qicut_parse_webvtt(input: &str) -> Result<Vec<QiCutCaptionCue>, String> {
         return Err("WebVTT must begin with a WEBVTT header".to_owned());
     }
 
-    let mut cues = Vec::new();
+    let mut header_lines = vec![header.to_owned()];
     let mut line_number = 1_usize;
+    for header_line in lines.by_ref() {
+        line_number += 1;
+        if header_line.trim().is_empty() {
+            break;
+        }
+        header_lines.push(header_line.to_owned());
+    }
+    let header = header_lines.join("\n");
+    if header.len() > 4_096
+        || header.chars().any(|character| {
+            character == '\0' || (character.is_control() && character != '\n' && character != '\t')
+        })
+    {
+        return Err("WebVTT header is invalid or exceeds 4096 bytes".to_owned());
+    }
+    let mut document = QiCutWebVttDocument {
+        header: Some(header),
+        ..QiCutWebVttDocument::default()
+    };
     while let Some(line) = lines.next() {
         line_number += 1;
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
         }
-        if ["NOTE", "STYLE", "REGION"].iter().any(|block| {
+        let metadata_kind = ["NOTE", "STYLE", "REGION"].into_iter().find(|block| {
             trimmed == *block
                 || trimmed
                     .strip_prefix(block)
                     .is_some_and(|rest| rest.chars().next().is_some_and(char::is_whitespace))
-        }) {
+        });
+        if let Some(metadata_kind) = metadata_kind {
+            let mut block_lines = vec![line.to_owned()];
             for metadata_line in lines.by_ref() {
                 line_number += 1;
                 if metadata_line.trim().is_empty() {
                     break;
                 }
+                block_lines.push(metadata_line.to_owned());
+            }
+            match metadata_kind {
+                "NOTE" => document.notes.push(block_lines.join("\n")),
+                "REGION" => document.regions.push(
+                    block_lines
+                        .into_iter()
+                        .skip(1)
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                ),
+                "STYLE" => document.styles.push(
+                    block_lines
+                        .into_iter()
+                        .skip(1)
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                ),
+                _ => return Err("unsupported WebVTT metadata block".to_owned()),
             }
             continue;
         }
 
-        let timing = if trimmed.contains("-->") {
-            trimmed
+        let (webvtt_id, timing) = if trimmed.contains("-->") {
+            (None, trimmed)
         } else {
+            let identifier = trimmed.to_owned();
             line_number += 1;
-            lines
+            let timing = lines
                 .next()
                 .map(str::trim)
                 .filter(|candidate| candidate.contains("-->"))
-                .ok_or_else(|| format!("expected a cue timing line near line {line_number}"))?
+                .ok_or_else(|| format!("expected a cue timing line near line {line_number}"))?;
+            if identifier.is_empty()
+                || identifier.len() > 512
+                || identifier.chars().any(char::is_control)
+            {
+                return Err(format!(
+                    "invalid WebVTT cue identifier near line {line_number}"
+                ));
+            }
+            (Some(identifier), timing)
         };
         let (start, end_and_settings) = timing
             .split_once("-->")
@@ -432,40 +513,115 @@ pub fn qicut_parse_webvtt(input: &str) -> Result<Vec<QiCutCaptionCue>, String> {
                 "caption text is invalid or too long near line {line_number}"
             ));
         }
-        let index = cues.len() + 1;
-        cues.push(QiCutCaptionCue {
+        let index = document.cues.len() + 1;
+        document.cues.push(QiCutCaptionCue {
             id: format!("caption_{index:06}"),
+            webvtt_id,
             start_us,
             end_us,
             text,
             settings,
         });
-        if cues.len() > QICUT_WEBVTT_MAX_CUES {
+        if document.cues.len() > QICUT_WEBVTT_MAX_CUES {
             return Err(format!(
                 "WebVTT contains more than {QICUT_WEBVTT_MAX_CUES} cues"
             ));
         }
     }
-    if cues.is_empty() {
+    if document.cues.is_empty() {
         return Err("WebVTT contains no caption cues".to_owned());
     }
-    Ok(cues)
+    if document.notes.len() > QICUT_WEBVTT_MAX_METADATA_BLOCKS
+        || document.regions.len() > QICUT_WEBVTT_MAX_METADATA_BLOCKS
+        || document.styles.len() > QICUT_WEBVTT_MAX_METADATA_BLOCKS
+    {
+        return Err("WebVTT contains too many metadata blocks".to_owned());
+    }
+    if document
+        .notes
+        .iter()
+        .any(|block| block.len() > QICUT_WEBVTT_MAX_SMALL_BLOCK_BYTES)
+        || document
+            .regions
+            .iter()
+            .any(|block| block.len() > QICUT_WEBVTT_MAX_SMALL_BLOCK_BYTES)
+        || document
+            .styles
+            .iter()
+            .any(|block| block.len() > QICUT_WEBVTT_MAX_STYLE_BYTES)
+    {
+        return Err("WebVTT metadata block exceeds its size limit".to_owned());
+    }
+    Ok(document)
 }
 
 /// Serialize native cues as deterministic WebVTT with millisecond time precision.
 pub fn qicut_format_webvtt(cues: &[QiCutCaptionCue]) -> String {
-    let mut ordered = cues.iter().collect::<Vec<_>>();
+    qicut_format_webvtt_document(&QiCutWebVttDocument {
+        cues: cues.to_vec(),
+        ..QiCutWebVttDocument::default()
+    })
+}
+
+pub fn qicut_format_webvtt_document(document: &QiCutWebVttDocument) -> String {
+    let header = document
+        .header
+        .as_deref()
+        .filter(|header| {
+            header.starts_with("WEBVTT")
+                && header.len() <= 4_096
+                && !header.contains("\n\n")
+                && !header.chars().any(|character| {
+                    character == '\0'
+                        || (character.is_control() && character != '\n' && character != '\t')
+                })
+        })
+        .unwrap_or("WEBVTT");
+    let mut output = String::new();
+    output.push_str(header);
+    output.push_str("\n\n");
+    for (kind, blocks) in [
+        ("", document.notes.as_slice()),
+        ("REGION", document.regions.as_slice()),
+        ("STYLE", document.styles.as_slice()),
+    ] {
+        for block in blocks {
+            if kind.is_empty() {
+                if !block.starts_with("NOTE") || block.contains("\n\n") {
+                    continue;
+                }
+                output.push_str(block);
+            } else {
+                if block.contains("\n\n") {
+                    continue;
+                }
+                output.push_str(kind);
+                output.push('\n');
+                output.push_str(block);
+            }
+            output.push_str("\n\n");
+        }
+    }
+    let mut ordered = document.cues.iter().collect::<Vec<_>>();
     ordered.sort_by(|left, right| {
         (left.start_us, left.end_us, &left.id).cmp(&(right.start_us, right.end_us, &right.id))
     });
-    let mut output = String::from("WEBVTT\n\n");
     for cue in ordered {
         let start_ms = cue.start_us / 1_000;
         let mut end_ms = cue.end_us / 1_000 + u64::from(cue.end_us % 1_000 != 0);
         if end_ms <= start_ms {
             end_ms = start_ms.saturating_add(1);
         }
-        output.push_str(&cue.id);
+        let webvtt_id = cue
+            .webvtt_id
+            .as_deref()
+            .filter(|value| {
+                !value.trim().is_empty()
+                    && value.len() <= 512
+                    && !value.chars().any(char::is_control)
+            })
+            .unwrap_or(&cue.id);
+        output.push_str(webvtt_id);
         output.push('\n');
         output.push_str(&qicut_format_webvtt_timestamp(start_ms));
         output.push_str(" --> ");
@@ -615,6 +771,9 @@ pub struct QiCutClip {
     pub enabled: bool,
     #[serde(default = "qicut_clip_default_audio_gain")]
     pub audio_gain: f64,
+    /// Stereo balance/pan from full left (-1) through center (0) to full right (1).
+    #[serde(default = "qicut_clip_default_audio_pan")]
+    pub audio_pan: f64,
     #[serde(default)]
     pub audio_fade_in_us: u64,
     #[serde(default)]
@@ -625,6 +784,18 @@ pub struct QiCutClip {
     /// Local start of this split segment in the original audio fade envelope.
     #[serde(default)]
     pub audio_fade_offset_us: u64,
+    /// Picture opacity fade-in duration on the original timeline, in microseconds.
+    #[serde(default)]
+    pub visual_fade_in_us: u64,
+    /// Picture opacity fade-out duration on the original timeline, in microseconds.
+    #[serde(default)]
+    pub visual_fade_out_us: u64,
+    /// Original clip-local picture envelope duration retained when a clip is split.
+    #[serde(default)]
+    pub visual_fade_origin_duration_us: u64,
+    /// Local start of this split segment in the original picture fade envelope.
+    #[serde(default)]
+    pub visual_fade_offset_us: u64,
     #[serde(default)]
     pub visual: QiCutClipVisual,
     #[serde(default)]
@@ -640,6 +811,10 @@ fn qicut_clip_enabled_default() -> bool {
 
 fn qicut_clip_default_audio_gain() -> f64 {
     1.0
+}
+
+fn qicut_clip_default_audio_pan() -> f64 {
+    0.0
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
@@ -664,6 +839,9 @@ pub struct QiCutClipVisual {
     /// OpenFilm-style basic clip grade. Older QiCut manifests omit this and load neutral values.
     #[serde(default)]
     pub color_adjust: QiCutColorAdjust,
+    /// OpenFilm ACEScct log wheels for shadows, midtones, and highlights. Older manifests load neutral wheels.
+    #[serde(default)]
+    pub color_wheels: Box<QiCutColorWheels>,
     #[serde(default)]
     pub effects: Vec<QiCutEffect>,
 }
@@ -690,6 +868,35 @@ pub struct QiCutColorAdjust {
     pub saturation: f64,
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[serde(default)]
+pub struct QiCutColorWheel {
+    pub red: f64,
+    pub green: f64,
+    pub blue: f64,
+    /// The OpenFilm wheel ring's shared highlight/shadow amount.
+    pub master: f64,
+}
+
+impl Default for QiCutColorWheel {
+    fn default() -> Self {
+        Self {
+            red: 1.0,
+            green: 1.0,
+            blue: 1.0,
+            master: 1.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[serde(default)]
+pub struct QiCutColorWheels {
+    pub shadows: QiCutColorWheel,
+    pub midtones: QiCutColorWheel,
+    pub highlights: QiCutColorWheel,
+}
+
 impl Default for QiCutColorAdjust {
     fn default() -> Self {
         Self {
@@ -704,23 +911,119 @@ impl Default for QiCutColorAdjust {
     }
 }
 
+/// OpenFilm's eight OpenColorIO grading hue curves. The first five are exposed by its layer adjust API;
+/// the remaining three are retained so project automation can round-trip the complete grading operation.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[serde(default)]
+pub struct QiCutHueCurves {
+    pub hue_hue: Vec<[f64; 2]>,
+    pub hue_sat: Vec<[f64; 2]>,
+    pub hue_lum: Vec<[f64; 2]>,
+    pub lum_sat: Vec<[f64; 2]>,
+    pub sat_sat: Vec<[f64; 2]>,
+    pub lum_lum: Vec<[f64; 2]>,
+    pub sat_lum: Vec<[f64; 2]>,
+    pub hue_fx: Vec<[f64; 2]>,
+}
+
+impl Default for QiCutHueCurves {
+    fn default() -> Self {
+        let sixths = (0..6)
+            .map(|index| f64::from(index as f32 / 6.0))
+            .collect::<Vec<_>>();
+        Self {
+            hue_hue: sixths.iter().map(|value| [*value, *value]).collect(),
+            hue_sat: sixths.iter().map(|value| [*value, 1.0]).collect(),
+            hue_lum: sixths.iter().map(|value| [*value, 1.0]).collect(),
+            lum_sat: vec![[0.0, 1.0], [0.5, 1.0], [1.0, 1.0]],
+            sat_sat: vec![[0.0, 0.0], [0.5, 0.5], [1.0, 1.0]],
+            lum_lum: vec![[0.0, 0.0], [0.5, 0.5], [1.0, 1.0]],
+            sat_lum: vec![[0.0, 1.0], [0.5, 1.0], [1.0, 1.0]],
+            hue_fx: sixths.iter().map(|value| [*value, 0.0]).collect(),
+        }
+    }
+}
+
+impl QiCutHueCurves {
+    pub fn qicut_identity() -> Self {
+        Self::default()
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum QiCutEffect {
-    Brightness { value: f64 },
-    Contrast { value: f64 },
-    Saturation { value: f64 },
-    Gamma { value: f64 },
-    Hue { degrees: f64 },
-    BoxBlur { radius_px: f64 },
-    GaussianBlur { sigma_px: f64 },
-    CssGlow { sigma_px: f64 },
-    FilterBrightness { factor: f64 },
-    FilterContrast { factor: f64 },
-    FilterSaturation { factor: f64 },
-    FilterGrayscale { amount: f64 },
-    FilterInvert { amount: f64 },
-    Lut3d { lut_id: String },
+    Brightness {
+        value: f64,
+    },
+    Contrast {
+        value: f64,
+    },
+    Saturation {
+        value: f64,
+    },
+    Gamma {
+        value: f64,
+    },
+    Hue {
+        degrees: f64,
+    },
+    BoxBlur {
+        radius_px: f64,
+    },
+    GaussianBlur {
+        sigma_px: f64,
+    },
+    CssGlow {
+        sigma_px: f64,
+    },
+    FilterBrightness {
+        factor: f64,
+    },
+    FilterContrast {
+        factor: f64,
+    },
+    FilterSaturation {
+        factor: f64,
+    },
+    FilterGrayscale {
+        amount: f64,
+    },
+    FilterInvert {
+        amount: f64,
+    },
+    /// OpenFilm's four monotone RGB tone curves. Coordinates are normalized to 0..1.
+    RgbCurves {
+        master: Vec<[f64; 2]>,
+        red: Vec<[f64; 2]>,
+        green: Vec<[f64; 2]>,
+        blue: Vec<[f64; 2]>,
+    },
+    /// OpenFilm's eight HSY grading curves, fitted as OpenColorIO hue B-splines in ACEScct.
+    HueCurves {
+        curves: Box<QiCutHueCurves>,
+    },
+    Lut3d {
+        lut_id: String,
+    },
+}
+
+impl QiCutEffect {
+    pub fn qicut_identity_rgb_curves() -> Self {
+        let identity = || vec![[0.0, 0.0], [0.5, 0.5], [1.0, 1.0]];
+        Self::RgbCurves {
+            master: identity(),
+            red: identity(),
+            green: identity(),
+            blue: identity(),
+        }
+    }
+
+    pub fn qicut_identity_hue_curves() -> Self {
+        Self::HueCurves {
+            curves: Box::new(QiCutHueCurves::qicut_identity()),
+        }
+    }
 }
 
 impl Default for QiCutClipVisual {
@@ -737,6 +1040,7 @@ impl Default for QiCutClipVisual {
             crop: QiCutCrop::default(),
             blend_mode: QiCutBlendMode::Normal,
             color_adjust: QiCutColorAdjust::default(),
+            color_wheels: Box::default(),
             effects: Vec::new(),
         }
     }
@@ -945,10 +1249,15 @@ pub enum QiCutLayerContent {
 pub struct QiCutTextAnimation {
     pub split: QiCutTextSplit,
     pub preset: QiCutTextPreset,
+    /// Per-unit animation duration in integer microseconds; zero selects the preset default.
+    #[serde(default)]
+    pub duration_us: u64,
     /// Composition-local start time in integer microseconds.
     pub start_us: u64,
     /// Delay between split units in integer microseconds.
-    pub stagger_us: u64,
+    /// Optional per-unit delay; omission selects the OpenFilm preset default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stagger_us: Option<u64>,
     pub order: QiCutTextOrder,
     pub direction: QiCutTextDirection,
 }
@@ -964,7 +1273,39 @@ pub enum QiCutTextSplit {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum QiCutTextPreset {
+    Fade,
+    Rise,
+    Pop,
+    Blur,
     Typewriter,
+    Drop,
+}
+
+impl QiCutTextPreset {
+    /// Default duration for one animated text part, matching OpenFilm Studio's presets.
+    pub const fn default_duration_us(self) -> u64 {
+        match self {
+            Self::Fade | Self::Rise | Self::Drop => 500_000,
+            Self::Pop => 450_000,
+            Self::Blur => 600_000,
+            Self::Typewriter => 10_000,
+        }
+    }
+
+    /// Default delay between units, matching OpenFilm Studio's presets.
+    pub const fn default_stagger_us(self) -> u64 {
+        match self {
+            Self::Typewriter => 60_000,
+            Self::Fade | Self::Rise | Self::Pop | Self::Blur | Self::Drop => 40_000,
+        }
+    }
+}
+
+/// One text run and, when animated, its stable zero-based split-unit index.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QiCutTextUnit {
+    pub text: String,
+    pub animation_index: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -985,55 +1326,185 @@ pub enum QiCutTextDirection {
 
 /// Maximum number of independently scheduled text units accepted per layer.
 pub const QICUT_TEXT_ANIMATION_UNIT_LIMIT: usize = 2_048;
+pub const QICUT_TEXT_ANIMATION_DURATION_LIMIT_US: u64 = 60_000_000;
 
 impl QiCutTextAnimation {
     /// Return the exact text state at composition-local time.
     pub fn sample(&self, text: &str, layer_id: &str, time_us: u64) -> String {
-        let units = qicut_split_text(text, self.split);
-        if units.is_empty() {
-            return String::new();
-        }
-        let order = qicut_text_animation_order(self.order, units.len(), layer_id);
-        let visible_count = if time_us < self.start_us {
-            0
-        } else {
-            let elapsed = time_us - self.start_us;
-            elapsed
-                .checked_div(self.stagger_us)
-                .map_or(units.len() as u64, |count| count.saturating_add(1))
-                .min(units.len() as u64) as usize
-        };
-        let mut visible = vec![self.direction == QiCutTextDirection::Out; units.len()];
-        for &index in order.iter().take(visible_count) {
-            visible[index] = self.direction == QiCutTextDirection::In;
-        }
-        units
+        let start_times = self.unit_start_times(text, layer_id);
+        self.split_units(text)
             .into_iter()
-            .zip(visible)
-            .filter_map(|(unit, is_visible)| is_visible.then_some(unit))
+            .filter_map(|unit| match unit.animation_index {
+                Some(index) => (start_times.get(index).is_some_and(|start_us| {
+                    self.unit_progress_at_start(*start_us, time_us) >= 1.0
+                }))
+                .then_some(unit.text),
+                None => Some(unit.text),
+            })
             .collect()
     }
 
     /// Return the number of independently scheduled units in the target text.
     pub fn unit_count(&self, text: &str) -> usize {
-        qicut_split_text(text, self.split).len()
+        self.split_units(text)
+            .iter()
+            .filter(|unit| unit.animation_index.is_some())
+            .count()
+    }
+
+    /// Return split runs while preserving unanimated whitespace in the original layout.
+    pub fn split_units(&self, text: &str) -> Vec<QiCutTextUnit> {
+        qicut_split_text(text, self.split)
+    }
+
+    /// Return the scheduled start time for one split-unit index.
+    pub fn unit_start_us(&self, text: &str, layer_id: &str, unit_index: usize) -> Option<u64> {
+        self.unit_start_times(text, layer_id)
+            .get(unit_index)
+            .copied()
+    }
+
+    /// Return one composition-clock start time per split unit in text order.
+    pub fn unit_start_times(&self, text: &str, layer_id: &str) -> Vec<u64> {
+        let unit_count = self.unit_count(text);
+        let order = qicut_text_animation_order(self.order, unit_count, layer_id);
+        let stagger_us = self.resolved_stagger_us();
+        let mut start_times = vec![self.start_us; unit_count];
+        for (turn, unit_index) in order.into_iter().enumerate() {
+            start_times[unit_index] = self
+                .start_us
+                .saturating_add((turn as u64).saturating_mul(stagger_us));
+        }
+        start_times
+    }
+
+    /// Return the defaulted duration for one text part.
+    pub fn resolved_duration_us(&self) -> u64 {
+        if self.duration_us == 0 {
+            self.preset.default_duration_us()
+        } else {
+            self.duration_us
+        }
+    }
+
+    /// Return the configured or preset-default delay between text units.
+    pub fn resolved_stagger_us(&self) -> u64 {
+        self.stagger_us
+            .unwrap_or_else(|| self.preset.default_stagger_us())
+    }
+
+    /// Return the entry visibility for one unit in 0..=1.
+    pub fn unit_progress(
+        &self,
+        text: &str,
+        layer_id: &str,
+        unit_index: usize,
+        time_us: u64,
+    ) -> f64 {
+        let Some(start_us) = self.unit_start_us(text, layer_id, unit_index) else {
+            return 0.0;
+        };
+        self.unit_progress_at_start(start_us, time_us)
+    }
+
+    /// Return the entry visibility for one unit in 0..=1 when its start time is known.
+    pub fn unit_progress_at_start(&self, start_us: u64, time_us: u64) -> f64 {
+        let duration_us = self.resolved_duration_us();
+        let linear_progress = if time_us < start_us {
+            0.0
+        } else if duration_us == 0 || time_us.saturating_sub(start_us) >= duration_us {
+            1.0
+        } else {
+            (time_us - start_us) as f64 / duration_us as f64
+        };
+        if self.preset == QiCutTextPreset::Typewriter {
+            return match self.direction {
+                QiCutTextDirection::In => {
+                    if linear_progress >= 1.0 {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                }
+                QiCutTextDirection::Out => {
+                    if linear_progress < 1.0 {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                }
+            };
+        }
+        match self.direction {
+            QiCutTextDirection::In => qicut_text_ease_out(linear_progress),
+            QiCutTextDirection::Out => qicut_text_ease_out(1.0 - linear_progress),
+        }
     }
 }
 
-fn qicut_split_text(text: &str, split: QiCutTextSplit) -> Vec<String> {
+fn qicut_text_ease_out(progress: f64) -> f64 {
+    let progress = progress.clamp(0.0, 1.0);
+    let mut parameter = progress;
+    for _ in 0..6 {
+        let parameter_squared = parameter * parameter;
+        let x = 1.74 * parameter_squared - 0.74 * parameter_squared * parameter;
+        let derivative = 3.48 * parameter - 2.22 * parameter_squared;
+        if derivative > f64::EPSILON {
+            parameter = (parameter - (x - progress) / derivative).clamp(0.0, 1.0);
+        }
+    }
+    3.0 * parameter * parameter - 2.0 * parameter * parameter * parameter
+}
+
+fn qicut_split_text(text: &str, split: QiCutTextSplit) -> Vec<QiCutTextUnit> {
     match split {
-        QiCutTextSplit::Character => qicut_text_graphemes(text),
-        QiCutTextSplit::Line => text.split_inclusive('\n').map(str::to_owned).collect(),
+        QiCutTextSplit::Character => {
+            let mut units = Vec::new();
+            let mut animation_index = 0;
+            for grapheme in qicut_text_graphemes(text) {
+                if grapheme.chars().all(char::is_whitespace) {
+                    qicut_push_static_text_unit(&mut units, grapheme);
+                } else {
+                    units.push(QiCutTextUnit {
+                        text: grapheme,
+                        animation_index: Some(animation_index),
+                    });
+                    animation_index += 1;
+                }
+            }
+            units
+        }
+        QiCutTextSplit::Line => {
+            let mut units = Vec::new();
+            let mut animation_index = 0;
+            for line in text.split_inclusive('\n') {
+                let (content, newline) = line
+                    .strip_suffix('\n')
+                    .map_or((line, ""), |content| (content, "\n"));
+                if content.chars().any(|character| !character.is_whitespace()) {
+                    units.push(QiCutTextUnit {
+                        text: content.to_owned(),
+                        animation_index: Some(animation_index),
+                    });
+                    animation_index += 1;
+                } else if !content.is_empty() {
+                    qicut_push_static_text_unit(&mut units, content.to_owned());
+                }
+                if !newline.is_empty() {
+                    qicut_push_static_text_unit(&mut units, newline.to_owned());
+                }
+            }
+            units
+        }
         QiCutTextSplit::Word => qicut_text_words(text),
     }
 }
 
-fn qicut_text_words(text: &str) -> Vec<String> {
+fn qicut_text_words(text: &str) -> Vec<QiCutTextUnit> {
     let graphemes = qicut_text_graphemes(text);
     let mut units = Vec::new();
     let mut current = String::new();
-    let mut current_kind = 0_u8;
-    let mut pending_whitespace = String::new();
+    let mut animation_index = 0;
 
     for grapheme in graphemes {
         let Some(first) = grapheme.chars().next() else {
@@ -1041,47 +1512,37 @@ fn qicut_text_words(text: &str) -> Vec<String> {
         };
         if first.is_whitespace() {
             if !current.is_empty() {
-                units.push(std::mem::take(&mut current));
-                current_kind = 0;
+                units.push(QiCutTextUnit {
+                    text: std::mem::take(&mut current),
+                    animation_index: Some(animation_index),
+                });
+                animation_index += 1;
             }
-            pending_whitespace.push_str(&grapheme);
+            qicut_push_static_text_unit(&mut units, grapheme);
             continue;
-        }
-        let kind = if qicut_is_cjk(first) {
-            2
-        } else if first.is_alphanumeric() || qicut_is_combining_mark(first) {
-            1
-        } else {
-            3
-        };
-        if kind == 2 || kind == 3 || (current_kind != 0 && current_kind != kind) {
-            if !current.is_empty() {
-                units.push(std::mem::take(&mut current));
-            }
-            current_kind = 0;
-            let mut unit = std::mem::take(&mut pending_whitespace);
-            unit.push_str(&grapheme);
-            units.push(unit);
-            continue;
-        }
-        if current.is_empty() {
-            current.push_str(&pending_whitespace);
-            pending_whitespace.clear();
-            current_kind = kind;
         }
         current.push_str(&grapheme);
     }
     if !current.is_empty() {
-        units.push(current);
-    }
-    if !pending_whitespace.is_empty() {
-        if let Some(last) = units.last_mut() {
-            last.push_str(&pending_whitespace);
-        } else {
-            units.push(pending_whitespace);
-        }
+        units.push(QiCutTextUnit {
+            text: current,
+            animation_index: Some(animation_index),
+        });
     }
     units
+}
+
+fn qicut_push_static_text_unit(units: &mut Vec<QiCutTextUnit>, text: String) {
+    if let Some(previous) = units.last_mut()
+        && previous.animation_index.is_none()
+    {
+        previous.text.push_str(&text);
+        return;
+    }
+    units.push(QiCutTextUnit {
+        text,
+        animation_index: None,
+    });
 }
 
 fn qicut_text_graphemes(text: &str) -> Vec<String> {
@@ -1109,7 +1570,7 @@ fn qicut_text_graphemes(text: &str) -> Vec<String> {
     graphemes
 }
 
-fn qicut_text_animation_order(order: QiCutTextOrder, count: usize, layer_id: &str) -> Vec<usize> {
+fn qicut_text_animation_order(order: QiCutTextOrder, count: usize, _layer_id: &str) -> Vec<usize> {
     let mut indexes: Vec<usize> = (0..count).collect();
     match order {
         QiCutTextOrder::Forward => {}
@@ -1119,28 +1580,16 @@ fn qicut_text_animation_order(order: QiCutTextOrder, count: usize, layer_id: &st
             indexes.sort_by_key(|index| (index.saturating_mul(2).abs_diff(center_twice), *index));
         }
         QiCutTextOrder::Random => {
-            let mut seed = 0xcbf29ce484222325_u64;
-            for byte in layer_id.bytes() {
-                seed ^= u64::from(byte);
-                seed = seed.wrapping_mul(0x100000001b3);
-            }
+            let mut seed = 0x2545_f491_u32 ^ count as u32;
             for upper in (1..indexes.len()).rev() {
-                seed ^= seed << 13;
-                seed ^= seed >> 7;
-                seed ^= seed << 17;
+                seed = (seed ^ (seed >> 15))
+                    .wrapping_mul(0x2c1b_3c6d)
+                    .wrapping_add(0x297a_2d39);
                 indexes.swap(upper, (seed as usize) % (upper + 1));
             }
         }
     }
     indexes
-}
-
-fn qicut_is_cjk(character: char) -> bool {
-    matches!(character as u32,
-        0x2E80..=0x2FFF | 0x3040..=0x30FF | 0x3100..=0x312F | 0x3130..=0x318F |
-        0x31A0..=0x31BF | 0x31F0..=0x31FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF |
-        0xA960..=0xA97F | 0xAC00..=0xD7FF | 0xF900..=0xFAFF | 0xFF66..=0xFF9D |
-        0x20000..=0x3134F)
 }
 
 fn qicut_is_combining_mark(character: char) -> bool {
@@ -1360,6 +1809,13 @@ impl QiCutRational {
     pub fn is_valid(self) -> bool {
         self.numerator > 0 && self.denominator > 0
     }
+
+    /// OpenFilm video and sound clips allow playback rates from 0.1× through 100×.
+    pub fn is_valid_playback_rate(self) -> bool {
+        self.is_valid()
+            && u64::from(self.numerator) * 10 >= u64::from(self.denominator)
+            && u64::from(self.numerator) <= u64::from(self.denominator) * 100
+    }
 }
 
 /// Move to the adjacent frame on a sequence's rational frame grid.
@@ -1431,7 +1887,7 @@ pub fn qicut_step_frame_time_us(
 impl QiCutClip {
     /// Duration on the sequence timeline, rounded up to the next microsecond.
     pub fn timeline_duration_us(&self) -> Option<u64> {
-        if !self.playback_rate.is_valid() || self.source_out_us <= self.source_in_us {
+        if !self.playback_rate.is_valid_playback_rate() || self.source_out_us <= self.source_in_us {
             return None;
         }
 
@@ -1567,6 +2023,12 @@ impl QiCutProject {
                         locked: false,
                         clips: Vec::new(),
                         captions: Vec::new(),
+                        caption_header: None,
+                        caption_language: None,
+                        caption_label: None,
+                        caption_notes: Vec::new(),
+                        caption_regions: Vec::new(),
+                        caption_styles: Vec::new(),
                     },
                     QiCutTrack {
                         id: "track_audio_1".to_owned(),
@@ -1577,6 +2039,12 @@ impl QiCutProject {
                         locked: false,
                         clips: Vec::new(),
                         captions: Vec::new(),
+                        caption_header: None,
+                        caption_language: None,
+                        caption_label: None,
+                        caption_notes: Vec::new(),
+                        caption_regions: Vec::new(),
+                        caption_styles: Vec::new(),
                     },
                 ],
             }],
@@ -1764,6 +2232,83 @@ impl QiCutProject {
                         "Timed caption cues must belong to a captions track.",
                     );
                 }
+                let has_caption_metadata = track.caption_header.is_some()
+                    || track.caption_language.is_some()
+                    || track.caption_label.is_some()
+                    || !track.caption_notes.is_empty()
+                    || !track.caption_regions.is_empty()
+                    || !track.caption_styles.is_empty();
+                if track.kind != QiCutTrackKind::Captions && has_caption_metadata {
+                    push_diagnostic(
+                        &mut diagnostics,
+                        "caption_metadata_on_non_caption_track",
+                        &format!("{track_path}.caption_header"),
+                        "WebVTT metadata must belong to a captions track.",
+                    );
+                }
+                let metadata_is_valid = track.caption_header.as_ref().is_none_or(|header| {
+                    header.starts_with("WEBVTT")
+                        && header.len() <= 4_096
+                        && !header.contains("\n\n")
+                        && !header.chars().any(|character| {
+                            character == '\0'
+                                || (character.is_control()
+                                    && character != '\n'
+                                    && character != '\t')
+                        })
+                }) && [
+                    track.caption_language.as_deref(),
+                    track.caption_label.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                .all(|value| {
+                    !value.trim().is_empty()
+                        && value.chars().count() <= 256
+                        && !value.chars().any(char::is_control)
+                }) && track.caption_notes.len()
+                    <= QICUT_WEBVTT_MAX_METADATA_BLOCKS
+                    && track.caption_regions.len() <= QICUT_WEBVTT_MAX_METADATA_BLOCKS
+                    && track.caption_styles.len() <= QICUT_WEBVTT_MAX_METADATA_BLOCKS
+                    && track.caption_notes.iter().all(|block| {
+                        block.starts_with("NOTE")
+                            && block.len() <= QICUT_WEBVTT_MAX_SMALL_BLOCK_BYTES
+                            && !block.contains("\n\n")
+                            && !block.chars().any(|character| {
+                                character == '\0'
+                                    || (character.is_control()
+                                        && character != '\n'
+                                        && character != '\t')
+                            })
+                    })
+                    && track.caption_regions.iter().all(|block| {
+                        block.len() <= QICUT_WEBVTT_MAX_SMALL_BLOCK_BYTES
+                            && !block.contains("\n\n")
+                            && !block.chars().any(|character| {
+                                character == '\0'
+                                    || (character.is_control()
+                                        && character != '\n'
+                                        && character != '\t')
+                            })
+                    })
+                    && track.caption_styles.iter().all(|block| {
+                        block.len() <= QICUT_WEBVTT_MAX_STYLE_BYTES
+                            && !block.contains("\n\n")
+                            && !block.chars().any(|character| {
+                                character == '\0'
+                                    || (character.is_control()
+                                        && character != '\n'
+                                        && character != '\t')
+                            })
+                    });
+                if !metadata_is_valid {
+                    push_diagnostic(
+                        &mut diagnostics,
+                        "invalid_caption_metadata",
+                        &format!("{track_path}.caption_metadata"),
+                        "WebVTT metadata must stay within its size limits and cannot contain control characters or injected blocks.",
+                    );
+                }
                 if track.kind == QiCutTrackKind::Captions && !track.clips.is_empty() {
                     push_diagnostic(
                         &mut diagnostics,
@@ -1788,6 +2333,11 @@ impl QiCutProject {
                                 || (character.is_control()
                                     && character != '\n'
                                     && character != '\t')
+                        })
+                        || caption.webvtt_id.as_ref().is_some_and(|identifier| {
+                            identifier.is_empty()
+                                || identifier.len() > 512
+                                || identifier.chars().any(char::is_control)
                         })
                         || qicut_validate_webvtt_cue_settings(&caption.settings).is_err()
                     {
@@ -1827,12 +2377,14 @@ impl QiCutProject {
                         || !qicut_crop_is_valid(clip.visual.crop)
                         || !clip.audio_gain.is_finite()
                         || !(0.0..=100.0).contains(&clip.audio_gain)
+                        || !clip.audio_pan.is_finite()
+                        || !(-1.0..=1.0).contains(&clip.audio_pan)
                     {
                         push_diagnostic(
                             &mut diagnostics,
                             "invalid_clip_visual",
                             &format!("{clip_path}.visual"),
-                            "Clip position, dimensions, rotation, transform anchor, opacity, crop, or audio gain is outside the supported range.",
+                            "Clip position, dimensions, rotation, transform anchor, opacity, crop, audio gain, or audio pan is outside the supported range.",
                         );
                     }
                     if clip.visual.effects.len() > 64 {
@@ -1871,6 +2423,14 @@ impl QiCutProject {
                             "Color adjustment values must be finite and within the documented QiCut/OpenFilm ranges.",
                         );
                     }
+                    if !qicut_color_wheels_are_valid(&clip.visual.color_wheels) {
+                        push_diagnostic(
+                            &mut diagnostics,
+                            "invalid_clip_color_wheels",
+                            &format!("{clip_path}.visual.color_wheels"),
+                            "Color wheel gains must be finite and within the documented OpenFilm zone ranges.",
+                        );
+                    }
                     match clip.timeline_duration_us() {
                         Some(duration) if clip.start_us.checked_add(duration).is_some() => {
                             let fade_origin = if clip.audio_fade_origin_duration_us == 0 {
@@ -1895,6 +2455,28 @@ impl QiCutProject {
                                     "Audio fades and split offsets must remain within the original clip timeline duration.",
                                 );
                             }
+                            let visual_fade_origin = if clip.visual_fade_origin_duration_us == 0 {
+                                duration
+                            } else {
+                                clip.visual_fade_origin_duration_us
+                            };
+                            let visual_fade_end = clip
+                                .visual_fade_offset_us
+                                .checked_add(duration)
+                                .is_some_and(|end| end <= visual_fade_origin);
+                            if clip.visual_fade_in_us > visual_fade_origin
+                                || clip.visual_fade_out_us > visual_fade_origin
+                                || !visual_fade_end
+                                || (clip.visual_fade_origin_duration_us == 0
+                                    && clip.visual_fade_offset_us != 0)
+                            {
+                                push_diagnostic(
+                                    &mut diagnostics,
+                                    "visual_fade_exceeds_clip",
+                                    &clip_path,
+                                    "Picture fades and split offsets must remain within the original clip timeline duration.",
+                                );
+                            }
                         }
                         Some(_) => push_diagnostic(
                             &mut diagnostics,
@@ -1906,7 +2488,7 @@ impl QiCutProject {
                             &mut diagnostics,
                             "invalid_clip_range",
                             &clip_path,
-                            "Source out must be after source in and playback rate must be a positive rational value.",
+                            "Source out must be after source in and playback rate must be between 0.1× and 100×.",
                         ),
                     }
                     match clip
@@ -2112,13 +2694,44 @@ impl QiCutProject {
                             );
                         }
                     }
-                    if text_animation.stagger_us > 60_000_000 {
+                    let stagger_us = text_animation.resolved_stagger_us();
+                    if stagger_us > 60_000_000 {
                         push_diagnostic(
                             &mut diagnostics,
                             "text_animation_stagger_out_of_range",
                             &format!("{animation_path}.stagger_us"),
                             "Text-unit stagger must be no greater than 60 seconds.",
                         );
+                    }
+                    if text_animation.duration_us > QICUT_TEXT_ANIMATION_DURATION_LIMIT_US {
+                        push_diagnostic(
+                            &mut diagnostics,
+                            "text_animation_duration_out_of_range",
+                            &format!("{animation_path}.duration_us"),
+                            "A split text unit must animate for no more than 60 seconds.",
+                        );
+                    }
+                    let unit_count = match &layer.content {
+                        QiCutLayerContent::Text { text, .. } => text_animation.unit_count(text),
+                        _ => 0,
+                    };
+                    if unit_count > 0 {
+                        let last_turn = (unit_count - 1) as u64;
+                        let schedule_fits = last_turn
+                            .checked_mul(stagger_us)
+                            .and_then(|offset| text_animation.start_us.checked_add(offset))
+                            .and_then(|start| {
+                                start.checked_add(text_animation.resolved_duration_us())
+                            })
+                            .is_some();
+                        if !schedule_fits {
+                            push_diagnostic(
+                                &mut diagnostics,
+                                "text_animation_schedule_overflow",
+                                &animation_path,
+                                "Text-unit start, stagger, and duration must fit the integer microsecond timeline.",
+                            );
+                        }
                     }
                 }
             }
@@ -2425,6 +3038,15 @@ fn qicut_effect_is_valid(effect: &QiCutEffect) -> bool {
         QiCutEffect::FilterGrayscale { amount } | QiCutEffect::FilterInvert { amount } => {
             amount.is_finite() && (0.0..=1.0).contains(amount)
         }
+        QiCutEffect::RgbCurves {
+            master,
+            red,
+            green,
+            blue,
+        } => [master, red, green, blue]
+            .into_iter()
+            .all(|curve| qicut_rgb_curve_is_valid(curve)),
+        QiCutEffect::HueCurves { curves } => qicut_hue_curves_are_valid(curves),
         QiCutEffect::Lut3d { lut_id } => {
             !lut_id.is_empty()
                 && lut_id.len() <= 64
@@ -2433,6 +3055,69 @@ fn qicut_effect_is_valid(effect: &QiCutEffect) -> bool {
                 })
         }
     }
+}
+
+fn qicut_hue_curves_are_valid(curves: &QiCutHueCurves) -> bool {
+    let entries = [
+        (&curves.hue_hue, -4.0, 4.0, true),
+        (&curves.hue_sat, 0.0, 4.0, false),
+        (&curves.hue_lum, 0.0, 4.0, false),
+        (&curves.lum_sat, 0.0, 4.0, false),
+        (&curves.sat_sat, 0.0, 4.0, true),
+        (&curves.lum_lum, -4.0, 4.0, true),
+        (&curves.sat_lum, 0.0, 4.0, false),
+        (&curves.hue_fx, -1.0, 1.0, false),
+    ];
+    let total_points = entries
+        .iter()
+        .map(|(points, ..)| points.len())
+        .sum::<usize>();
+    // Four periodic curves gain two seam points before fitting; a 56-point input cap keeps the
+    // worst-case fitted knot count within OpenColorIO's 120-knot grading-op limit.
+    (2 * 8..=56).contains(&total_points)
+        && entries
+            .iter()
+            .all(|(points, minimum_y, maximum_y, monotone)| {
+                (2..=32).contains(&points.len())
+                    && points.iter().enumerate().all(|(index, point)| {
+                        point[0].is_finite()
+                            && (0.0..=1.0).contains(&point[0])
+                            && point[1].is_finite()
+                            && (*minimum_y..=*maximum_y).contains(&point[1])
+                            && (index == 0
+                                || (point[0] > points[index - 1][0]
+                                    && (!monotone || point[1] >= points[index - 1][1])))
+                    })
+            })
+        && curves.hue_hue.first().is_some_and(|point| point[0] >= 0.0)
+        && curves.hue_hue.last().is_some_and(|point| point[0] <= 1.0)
+        && curves.hue_hue.first().is_some_and(|first| {
+            curves
+                .hue_hue
+                .last()
+                .is_some_and(|last| last[1] - 1.0 <= first[1])
+        })
+}
+
+fn qicut_rgb_curve_is_valid(points: &[[f64; 2]]) -> bool {
+    if !(2..=32).contains(&points.len())
+        || points.first().is_none_or(|point| point[0] != 0.0)
+        || points.last().is_none_or(|point| point[0] != 1.0)
+    {
+        return false;
+    }
+    points.iter().enumerate().all(|(index, point)| {
+        point
+            .iter()
+            .all(|coordinate| coordinate.is_finite() && (0.0..=1.0).contains(coordinate))
+            && (index == 0
+                || (point[0] > points[index - 1][0] && point[1] >= points[index - 1][1] && {
+                    let left = points[index - 1][0] as f32;
+                    let right = point[0] as f32;
+                    let midpoint = left + (right - left) * 0.5;
+                    left < midpoint && midpoint < right
+                }))
+    })
 }
 
 fn qicut_color_adjust_is_valid(adjust: &QiCutColorAdjust) -> bool {
@@ -2450,6 +3135,18 @@ fn qicut_color_adjust_is_valid(adjust: &QiCutColorAdjust) -> bool {
         && (-100.0..=100.0).contains(&adjust.shadows)
         && adjust.saturation.is_finite()
         && (-100.0..=100.0).contains(&adjust.saturation)
+}
+
+fn qicut_color_wheels_are_valid(wheels: &QiCutColorWheels) -> bool {
+    qicut_color_wheel_is_valid(wheels.shadows, 0.2, 1.8)
+        && qicut_color_wheel_is_valid(wheels.midtones, 0.1, 1.9)
+        && qicut_color_wheel_is_valid(wheels.highlights, 0.2, 1.8)
+}
+
+fn qicut_color_wheel_is_valid(wheel: QiCutColorWheel, minimum: f64, maximum: f64) -> bool {
+    [wheel.red, wheel.green, wheel.blue, wheel.master]
+        .into_iter()
+        .all(|gain| gain.is_finite() && (minimum..=maximum).contains(&gain))
 }
 
 fn validate_keyframe_value(

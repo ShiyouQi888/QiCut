@@ -1,9 +1,16 @@
 //! QiCut deterministic timeline render plan shared by frame previews and exports.
 
 mod qicut_blend;
+#[path = "QiCutCaption.rs"]
+mod qicut_caption;
+mod qicut_color_wheels;
+mod qicut_curves;
+#[path = "QiCutHueCurves.rs"]
+mod qicut_hue_curves;
+mod qicut_loudness;
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     ffi::OsString,
     fs,
     io::{Read, Seek, SeekFrom, Write},
@@ -16,23 +23,32 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use fontdb::{Database as QiCutFontDatabase, Family as QiCutFontFamily, Query as QiCutFontQuery};
 use qicut_blend::qicut_hsl_blend_component_expression;
+use qicut_caption::qicut_webvtt_to_ass;
+use qicut_color_wheels::qicut_color_wheels_cube;
 use qicut_core::{QiCutCoreError, QiCutProjectStore};
+use qicut_curves::qicut_rgb_curves_cube;
+use qicut_hue_curves::qicut_hue_curves_cube;
+use qicut_loudness::{QiCutAudioPlaybackBus, qicut_process_f32le_file};
 use qicut_media::{QiCutMediaInfo, QiCutMediaProbe};
 use qicut_project::{
     QiCutAnimatedProperty, QiCutAnimationTrack, QiCutAssetKind, QiCutBezierCurve, QiCutBlendMode,
-    QiCutCaptionCue, QiCutClip, QiCutClipSource, QiCutColorAdjust, QiCutComposition, QiCutCrop,
-    QiCutEffect, QiCutLayer, QiCutLayerContent, QiCutObjectFit, QiCutProject, QiCutRational,
-    QiCutSequence, QiCutShape, QiCutTrack, QiCutTrackKind, QiCutTransformAnchor, QiCutValue,
-    qicut_format_webvtt, qicut_parse_cube_lut,
+    QiCutClip, QiCutClipSource, QiCutColorAdjust, QiCutColorWheels, QiCutComposition, QiCutCrop,
+    QiCutEffect, QiCutHueCurves, QiCutLayer, QiCutLayerContent, QiCutObjectFit, QiCutProject,
+    QiCutRational, QiCutSequence, QiCutShape, QiCutTextAnimation, QiCutTextPreset, QiCutTextSplit,
+    QiCutTextUnit, QiCutTrack, QiCutTrackKind, QiCutTransformAnchor, QiCutValue,
+    QiCutWebVttDocument, qicut_parse_cube_lut,
 };
+use read_fonts::{FontRef, TableProvider};
 use serde::{Deserialize, Serialize};
 use tempfile::{Builder, NamedTempFile, TempDir};
 use thiserror::Error;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, BufReader},
-    process::Command,
+    process::{Child, ChildStdout, Command},
     sync::Semaphore,
+    task::JoinHandle,
     time::timeout,
 };
 
@@ -53,12 +69,19 @@ const QICUT_WAVEFORM_MAX_PCM_BYTES: usize = 32 * 1024 * 1024;
 const QICUT_WAVEFORM_MAX_CACHE_RECORD_BYTES: u64 = 8 * 1024 * 1024;
 const QICUT_WAVEFORM_CACHE_MAX_BYTES: u64 = 256 * 1024 * 1024;
 const QICUT_WAVEFORM_TIMEOUT: Duration = Duration::from_secs(120);
-const QICUT_CAPTION_FILE_TOKEN: &str = "QICUT_CAPTION_FILE";
+const QICUT_LOUDNESS_SAMPLE_RATE: u32 = 48_000;
+const QICUT_PLAYBACK_SAMPLE_RATE: u32 = 48_000;
+const QICUT_PLAYBACK_RAW_BUFFER_BYTES: usize = 65_536;
+const QICUT_CAPTION_FILE_TOKEN_PREFIX: &str = "QICUT_CAPTION_FILE_";
 const QICUT_RENDER_MAX_LAYER_DIMENSION: f64 = 16_384.0;
 const QICUT_RENDER_MAX_OUTPUT_DIMENSION: u32 = 16_384;
 const QICUT_RENDER_MAX_ANIMATED_FILTER_COMMANDS: u128 = 1_000_000;
+const QICUT_RENDER_MAX_UNIQUE_RGB_CURVE_LUTS: usize = 128;
+const QICUT_RENDER_MAX_UNIQUE_COLOR_WHEEL_LUTS: usize = 128;
+const QICUT_RENDER_MAX_UNIQUE_HUE_CURVE_LUTS: usize = 16;
 static QICUT_MEDIA_ANALYSIS_SEMAPHORE: OnceLock<Semaphore> = OnceLock::new();
 static QICUT_MEDIA_CACHE_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+static QICUT_SYSTEM_FONT_DATABASE: OnceLock<QiCutFontDatabase> = OnceLock::new();
 
 #[derive(Clone, Debug)]
 pub struct QiCutRenderEngine {
@@ -85,6 +108,8 @@ pub struct QiCutRenderOptions {
     pub samples: Option<u32>,
     /// Exposure as a fraction of one frame, from 0 through 1. Defaults to 0.5.
     pub shutter: Option<f64>,
+    /// Optional integrated loudness target in LUFS, from -70 through -5.
+    pub loudness_lufs: Option<f64>,
 }
 
 /// Render configuration and progress channel for one asynchronous export job.
@@ -94,7 +119,7 @@ pub struct QiCutRenderJobOptions {
     pub progress: Arc<AtomicU8>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct QiCutRenderResult {
     pub project_id: String,
     pub project_revision: u64,
@@ -107,6 +132,150 @@ pub struct QiCutRenderResult {
     pub width: u32,
     pub height: u32,
     pub frame_rate: QiCutRational,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub loudness: Option<QiCutRenderLoudness>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+pub struct QiCutLoudnessMeasurement {
+    pub integrated_lufs: Option<f64>,
+    pub loudness_range_lu: Option<f64>,
+    pub true_peak_dbfs: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+pub struct QiCutRenderLoudness {
+    pub target_lufs: f64,
+    pub before: QiCutLoudnessMeasurement,
+    pub after: QiCutLoudnessMeasurement,
+    pub within_target: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct QiCutSequenceLoudnessResult {
+    pub project_id: String,
+    pub project_revision: u64,
+    pub sequence_id: String,
+    pub start_us: u64,
+    pub duration_us: u64,
+    pub measurement: QiCutLoudnessMeasurement,
+}
+
+/// A cancellable, bounded-memory PCM stream rendered from a prepared QiCut sequence.
+pub struct QiCutAudioPcmStream {
+    child: Child,
+    stdout: ChildStdout,
+    stderr_reader: Option<JoinHandle<std::io::Result<Vec<u8>>>>,
+    _filter_file: NamedTempFile,
+    timeout: Duration,
+    bus: QiCutAudioPlaybackBus,
+    raw_buffer: Vec<u8>,
+    raw_pending: Vec<u8>,
+    pcm_pending: VecDeque<u8>,
+    input_eof: bool,
+    audio_finished: bool,
+    process_finished: bool,
+}
+
+impl QiCutAudioPcmStream {
+    /// Read the next stereo signed 16-bit PCM bytes after the shared QiCut master audio bus.
+    pub async fn read_pcm(&mut self, buffer: &mut [u8]) -> Result<usize, QiCutRenderError> {
+        if buffer.len() < 4 {
+            return Err(QiCutRenderError::Media(
+                "QiCut playback buffer must hold at least one stereo sample frame".to_owned(),
+            ));
+        }
+        while self.pcm_pending.len() < buffer.len() && !self.audio_finished {
+            if self.input_eof {
+                if !self.raw_pending.is_empty() {
+                    return Err(QiCutRenderError::WaveformPcmInvalid);
+                }
+                let processed = self.bus.process(&[], true).map_err(QiCutRenderError::Io)?;
+                self.qicut_append_playback_pcm(&processed);
+                self.audio_finished = true;
+                break;
+            }
+
+            let read = self
+                .stdout
+                .read(&mut self.raw_buffer)
+                .await
+                .map_err(QiCutRenderError::Io)?;
+            if read == 0 {
+                self.input_eof = true;
+                continue;
+            }
+            self.raw_pending.extend_from_slice(&self.raw_buffer[..read]);
+            let complete_bytes = self.raw_pending.len() / 8 * 8;
+            if complete_bytes > 0 {
+                let processed = self
+                    .bus
+                    .process(&self.raw_pending[..complete_bytes], false)
+                    .map_err(QiCutRenderError::Io)?;
+                self.raw_pending.drain(..complete_bytes);
+                self.qicut_append_playback_pcm(&processed);
+            }
+        }
+
+        let output_bytes = buffer.len().min(self.pcm_pending.len()) / 4 * 4;
+        {
+            let pending = self.pcm_pending.make_contiguous();
+            buffer[..output_bytes].copy_from_slice(&pending[..output_bytes]);
+        }
+        self.pcm_pending.drain(..output_bytes);
+        Ok(output_bytes)
+    }
+
+    fn qicut_append_playback_pcm(&mut self, float_pcm: &[u8]) {
+        for sample_bytes in float_pcm.chunks_exact(4) {
+            let sample = f32::from_le_bytes([
+                sample_bytes[0],
+                sample_bytes[1],
+                sample_bytes[2],
+                sample_bytes[3],
+            ])
+            .clamp(-1.0, 1.0);
+            let scale = if sample.is_sign_negative() {
+                32_768.0
+            } else {
+                32_767.0
+            };
+            let sample = (sample * scale).round() as i16;
+            self.pcm_pending.extend(sample.to_le_bytes());
+        }
+    }
+
+    /// Stop FFmpeg promptly when the owning native playback session is cancelled.
+    pub async fn cancel(&mut self) {
+        let _ = self.child.kill().await;
+        if let Some(stderr_reader) = self.stderr_reader.take() {
+            stderr_reader.abort();
+        }
+    }
+
+    /// Collect the process status after the stream reaches EOF.
+    pub async fn finish(&mut self) -> Result<(), QiCutRenderError> {
+        if self.process_finished {
+            return Ok(());
+        }
+        let status = timeout(self.timeout, self.child.wait())
+            .await
+            .map_err(|_| QiCutRenderError::Timeout {
+                timeout_ms: self.timeout.as_millis().try_into().unwrap_or(u64::MAX),
+            })??;
+        self.process_finished = true;
+        let stderr_reader = self.stderr_reader.take().ok_or_else(|| {
+            QiCutRenderError::Media("FFmpeg error stream was already collected".to_owned())
+        })?;
+        let stderr = stderr_reader
+            .await
+            .map_err(|error| QiCutRenderError::Io(std::io::Error::other(error.to_string())))??;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(qicut_process_error(status, &stderr))
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -236,6 +405,8 @@ pub enum QiCutRenderError {
     InvalidRenderScale,
     #[error("motion blur requires 1–64 samples and a finite shutter from 0 through 1")]
     InvalidMotionBlur,
+    #[error("loudness target must be a finite value from -70 through -5 LUFS")]
+    InvalidLoudnessTarget,
     #[error(
         "render output dimensions are outside the supported 1..=16384 pixel bounds ({width}x{height})"
     )]
@@ -325,6 +496,7 @@ impl QiCutRenderError {
             Self::RenderRangeOutOfBounds { .. } => "TIME_OUT_OF_RANGE",
             Self::InvalidRenderScale => "INVALID_RENDER_SCALE",
             Self::InvalidMotionBlur => "INVALID_MOTION_BLUR",
+            Self::InvalidLoudnessTarget => "INVALID_LOUDNESS_TARGET",
             Self::RenderOutputOutOfBounds { .. } => "RENDER_BOUNDS",
             Self::InvalidPreviewOutput => "INVALID_PREVIEW_OUTPUT",
             Self::InvalidThumbnailDimensions => "INVALID_THUMBNAIL_DIMENSIONS",
@@ -354,18 +526,27 @@ impl QiCutRenderError {
 struct QiCutRenderPlan {
     input_args: Vec<OsString>,
     filter_graph: String,
-    caption_vtt: Option<String>,
+    video_filter_graph: String,
+    audio_filter_graph: String,
+    caption_ass: Vec<String>,
     duration_us: u64,
     render_start_us: u64,
     render_duration_us: u64,
     motion_blur_samples: u32,
     shutter: f64,
     alpha_export: bool,
+    loudness_target_lufs: Option<f64>,
     output_width: u32,
     output_height: u32,
     sequence: QiCutSequence,
     _composition_temp_dir: Option<TempDir>,
     _lut_temp_dir: Option<TempDir>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct QiCutRenderPassOptions {
+    video_only: bool,
+    progress_range: (u8, u8),
 }
 
 /// Immutable render inputs prepared once for a sequence preview session.
@@ -391,6 +572,13 @@ struct QiCutRenderVideoLayer {
     x: String,
     y: String,
     blend_mode: QiCutBlendMode,
+}
+
+struct QiCutRenderLutPaths<'a> {
+    lut3d: &'a HashMap<String, PathBuf>,
+    rgb_curves: &'a HashMap<String, PathBuf>,
+    color_wheels: &'a HashMap<String, PathBuf>,
+    hue_curves: &'a HashMap<String, PathBuf>,
 }
 
 struct QiCutVisualGeometry {
@@ -955,6 +1143,40 @@ impl QiCutRenderEngine {
             .await
     }
 
+    pub async fn analyze_sequence_loudness(
+        &self,
+        store: &QiCutProjectStore,
+        project: &QiCutProject,
+        sequence_id: &str,
+        from_us: Option<u64>,
+        to_us: Option<u64>,
+    ) -> Result<QiCutSequenceLoudnessResult, QiCutRenderError> {
+        if !qicut_render_range_input_is_valid(from_us, to_us) {
+            return Err(QiCutRenderError::InvalidRenderRange);
+        }
+        let plan = self
+            .qicut_build_plan(
+                store,
+                project,
+                sequence_id,
+                QiCutRenderOptions {
+                    from_us,
+                    to_us,
+                    ..QiCutRenderOptions::default()
+                },
+            )
+            .await?;
+        let measurement = self.qicut_measure_audio_graph(&plan).await?;
+        Ok(QiCutSequenceLoudnessResult {
+            project_id: project.project_id.clone(),
+            project_revision: project.revision,
+            sequence_id: plan.sequence.id.clone(),
+            start_us: plan.render_start_us,
+            duration_us: plan.render_duration_us,
+            measurement,
+        })
+    }
+
     /// Prepare validated media and composition inputs once for repeated timeline frame sampling.
     pub async fn prepare_render_session(
         &self,
@@ -968,6 +1190,71 @@ impl QiCutRenderEngine {
         Ok(QiCutRenderSession {
             project: project.clone(),
             plan,
+        })
+    }
+
+    /// Stream sequence audio from a prepared session as stereo 48 kHz PCM for native playback.
+    pub async fn render_session_audio_stream(
+        &self,
+        session: &QiCutRenderSession,
+        start_us: u64,
+    ) -> Result<QiCutAudioPcmStream, QiCutRenderError> {
+        if start_us >= session.plan.duration_us {
+            return Err(QiCutRenderError::PreviewOutOfRange {
+                requested_us: start_us,
+                duration_us: session.plan.duration_us,
+            });
+        }
+        let remaining_us = session.plan.duration_us - start_us;
+        let audio_graph = format!(
+            "{};[aout]atrim=start={}:end={},asetpts=PTS-STARTPTS[qicut_audio_playback]",
+            session.plan.audio_filter_graph,
+            qicut_seconds(start_us),
+            qicut_seconds(session.plan.duration_us),
+        );
+        let mut filter_file = NamedTempFile::new()?;
+        filter_file.write_all(audio_graph.as_bytes())?;
+        filter_file.as_file().sync_all()?;
+
+        let mut command = Command::new(&self.ffmpeg_executable);
+        command
+            .args(["-hide_banner", "-loglevel", "error", "-nostats"])
+            .args(&session.plan.input_args)
+            .arg("-filter_complex_script")
+            .arg(filter_file.path())
+            .args(["-map", "[qicut_audio_playback]", "-t"])
+            .arg(qicut_seconds(remaining_us))
+            .args(["-vn", "-ar"])
+            .arg(QICUT_PLAYBACK_SAMPLE_RATE.to_string())
+            .args(["-ac", "2", "-c:a", "pcm_f32le", "-f", "f32le", "pipe:1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let mut child = command.spawn()?;
+        let stdout = child.stdout.take().ok_or_else(|| {
+            QiCutRenderError::Media("FFmpeg audio pipe is unavailable".to_owned())
+        })?;
+        let mut stderr = child.stderr.take().ok_or_else(|| {
+            QiCutRenderError::Media("FFmpeg error pipe is unavailable".to_owned())
+        })?;
+        let stderr_reader = tokio::spawn(async move {
+            let mut output = Vec::new();
+            stderr.read_to_end(&mut output).await.map(|_| output)
+        });
+        Ok(QiCutAudioPcmStream {
+            child,
+            stdout,
+            stderr_reader: Some(stderr_reader),
+            _filter_file: filter_file,
+            timeout: self.timeout,
+            bus: QiCutAudioPlaybackBus::new(),
+            raw_buffer: vec![0; QICUT_PLAYBACK_RAW_BUFFER_BYTES],
+            raw_pending: Vec::with_capacity(8),
+            pcm_pending: VecDeque::with_capacity(QICUT_PLAYBACK_RAW_BUFFER_BYTES),
+            input_eof: false,
+            audio_finished: false,
+            process_finished: false,
         })
     }
 
@@ -992,7 +1279,7 @@ impl QiCutRenderEngine {
         let output = store.resolve_export_path(output_relative_path)?;
         self.qicut_run(&session.plan, &output, overwrite, Some(time_us), None)
             .await?;
-        Ok(self.qicut_result(&session.project, &session.plan, output_relative_path))
+        Ok(self.qicut_result(&session.project, &session.plan, output_relative_path, None))
     }
 
     pub async fn export_sequence(
@@ -1030,9 +1317,10 @@ impl QiCutRenderEngine {
             .qicut_build_plan(store, project, sequence_id, options)
             .await?;
         let output = store.resolve_export_path(output_relative_path)?;
-        self.qicut_run(&plan, &output, overwrite, None, None)
+        let loudness_measurements = self
+            .qicut_export_with_audio_bus(&plan, &output, overwrite, None)
             .await?;
-        Ok(self.qicut_result(project, &plan, output_relative_path))
+        Ok(self.qicut_result(project, &plan, output_relative_path, loudness_measurements))
     }
 
     pub async fn export_sequence_with_progress(
@@ -1075,9 +1363,10 @@ impl QiCutRenderEngine {
             .qicut_build_plan(store, project, sequence_id, job_options.render)
             .await?;
         let output = store.resolve_export_path(output_relative_path)?;
-        self.qicut_run(&plan, &output, overwrite, None, Some(job_options.progress))
+        let loudness_measurements = self
+            .qicut_export_with_audio_bus(&plan, &output, overwrite, Some(job_options.progress))
             .await?;
-        Ok(self.qicut_result(project, &plan, output_relative_path))
+        Ok(self.qicut_result(project, &plan, output_relative_path, loudness_measurements))
     }
 
     async fn qicut_build_plan(
@@ -1087,6 +1376,12 @@ impl QiCutRenderEngine {
         sequence_id: &str,
         options: QiCutRenderOptions,
     ) -> Result<QiCutRenderPlan, QiCutRenderError> {
+        if options
+            .loudness_lufs
+            .is_some_and(|target| !target.is_finite() || !(-70.0..=-5.0).contains(&target))
+        {
+            return Err(QiCutRenderError::InvalidLoudnessTarget);
+        }
         let diagnostics = project.diagnostics();
         if !diagnostics.is_empty() {
             return Err(QiCutRenderError::Media(format!(
@@ -1135,13 +1430,30 @@ impl QiCutRenderEngine {
 
         let mut media_cache = HashMap::<PathBuf, QiCutMediaInfo>::new();
         let mut schedule = Vec::new();
-        let mut caption_cues = Vec::<QiCutCaptionCue>::new();
+        let mut caption_ass = Vec::<String>::new();
         let mut duration_us = 0_u64;
         for (track_index, track) in sequence.tracks.iter().enumerate() {
             if track.kind == QiCutTrackKind::Captions && track.enabled && !track.muted {
                 for cue in &track.captions {
                     duration_us = duration_us.max(cue.end_us);
-                    caption_cues.push(cue.clone());
+                }
+                if !track.captions.is_empty() {
+                    let document = QiCutWebVttDocument {
+                        header: track.caption_header.clone(),
+                        notes: track.caption_notes.clone(),
+                        regions: track.caption_regions.clone(),
+                        styles: track.caption_styles.clone(),
+                        cues: track.captions.clone(),
+                    };
+                    caption_ass.push(
+                        qicut_webvtt_to_ass(
+                            &document,
+                            sequence.width,
+                            sequence.height,
+                            track_index,
+                        )
+                        .map_err(QiCutRenderError::Media)?,
+                    );
                 }
             }
             for clip in &track.clips {
@@ -1201,7 +1513,7 @@ impl QiCutRenderEngine {
                 });
             }
         }
-        if duration_us == 0 || (schedule.is_empty() && caption_cues.is_empty()) {
+        if duration_us == 0 || (schedule.is_empty() && caption_ass.is_empty()) {
             return Err(QiCutRenderError::EmptySequence);
         }
         let (render_start_us, render_duration_us) =
@@ -1211,44 +1523,178 @@ impl QiCutRenderEngine {
 
         let mut lut_temp_dir = None;
         let mut lut_paths = HashMap::<String, PathBuf>::new();
+        let mut rgb_curve_paths = HashMap::<String, PathBuf>::new();
+        let mut color_wheel_paths = HashMap::<String, PathBuf>::new();
+        let mut hue_curve_paths = HashMap::<String, PathBuf>::new();
         for item in &schedule {
+            if *item.clip.visual.color_wheels != QiCutColorWheels::default() {
+                let cache_key = serde_json::to_string(&item.clip.visual.color_wheels)
+                    .map_err(|error| QiCutRenderError::Media(error.to_string()))?;
+                if !color_wheel_paths.contains_key(&cache_key) {
+                    if color_wheel_paths.len() >= QICUT_RENDER_MAX_UNIQUE_COLOR_WHEEL_LUTS {
+                        return Err(QiCutRenderError::InvalidEffect {
+                            clip_id: item.clip.id.clone(),
+                            message: format!(
+                                "render uses more than {QICUT_RENDER_MAX_UNIQUE_COLOR_WHEEL_LUTS} unique color wheel grades"
+                            ),
+                        });
+                    }
+                    if lut_temp_dir.is_none() {
+                        lut_temp_dir = Some(Builder::new().prefix("QiCut-color-luts-").tempdir()?);
+                    }
+                    let directory = lut_temp_dir.as_ref().ok_or_else(|| {
+                        QiCutRenderError::Media(
+                            "color LUT temporary directory is unavailable".to_owned(),
+                        )
+                    })?;
+                    let wheel_directory = directory.path().join("qicut-color-wheels");
+                    tokio::fs::create_dir_all(&wheel_directory)
+                        .await
+                        .map_err(QiCutRenderError::Io)?;
+                    let cached_path =
+                        wheel_directory.join(format!("grade-{}.cube", color_wheel_paths.len()));
+                    let cube_text = qicut_color_wheels_cube(&item.clip.visual.color_wheels);
+                    tokio::fs::write(&cached_path, cube_text.as_bytes())
+                        .await
+                        .map_err(QiCutRenderError::Io)?;
+                    color_wheel_paths.insert(cache_key, cached_path);
+                }
+            }
             for effect in &item.clip.visual.effects {
-                let QiCutEffect::Lut3d { lut_id } = effect else {
-                    continue;
-                };
-                if lut_paths.contains_key(lut_id) {
-                    continue;
+                match effect {
+                    QiCutEffect::Lut3d { lut_id } => {
+                        if lut_paths.contains_key(lut_id) {
+                            continue;
+                        }
+                        let lut = project
+                            .luts
+                            .iter()
+                            .find(|lut| lut.id == *lut_id)
+                            .ok_or_else(|| QiCutRenderError::AssetNotFound(lut_id.clone()))?;
+                        let source_path = store.resolve_asset_path(&lut.relative_path)?;
+                        let cube_text = tokio::fs::read_to_string(&source_path)
+                            .await
+                            .map_err(QiCutRenderError::Io)?;
+                        let metadata =
+                            qicut_parse_cube_lut(&cube_text).map_err(QiCutRenderError::Media)?;
+                        if metadata.size != lut.size {
+                            return Err(QiCutRenderError::Media(format!(
+                                "3D LUT {} changed after it was imported",
+                                lut.id
+                            )));
+                        }
+                        if lut_temp_dir.is_none() {
+                            lut_temp_dir =
+                                Some(Builder::new().prefix("QiCut-color-luts-").tempdir()?);
+                        }
+                        let directory = lut_temp_dir.as_ref().ok_or_else(|| {
+                            QiCutRenderError::Media(
+                                "color LUT temporary directory is unavailable".to_owned(),
+                            )
+                        })?;
+                        let cached_path = directory.path().join(format!("{}.cube", lut.id));
+                        tokio::fs::write(&cached_path, cube_text.as_bytes())
+                            .await
+                            .map_err(QiCutRenderError::Io)?;
+                        lut_paths.insert(lut.id.clone(), cached_path);
+                    }
+                    QiCutEffect::RgbCurves {
+                        master,
+                        red,
+                        green,
+                        blue,
+                    } => {
+                        let cache_key = serde_json::to_string(&(master, red, green, blue))
+                            .map_err(|error| QiCutRenderError::Media(error.to_string()))?;
+                        if rgb_curve_paths.contains_key(&cache_key) {
+                            continue;
+                        }
+                        if rgb_curve_paths.len() >= QICUT_RENDER_MAX_UNIQUE_RGB_CURVE_LUTS {
+                            return Err(QiCutRenderError::InvalidEffect {
+                                clip_id: item.clip.id.clone(),
+                                message: format!(
+                                    "render uses more than {QICUT_RENDER_MAX_UNIQUE_RGB_CURVE_LUTS} unique RGB curve stacks"
+                                ),
+                            });
+                        }
+                        if lut_temp_dir.is_none() {
+                            lut_temp_dir =
+                                Some(Builder::new().prefix("QiCut-color-luts-").tempdir()?);
+                        }
+                        let directory = lut_temp_dir.as_ref().ok_or_else(|| {
+                            QiCutRenderError::Media(
+                                "color LUT temporary directory is unavailable".to_owned(),
+                            )
+                        })?;
+                        let curve_directory = directory.path().join("qicut-rgb-curves");
+                        tokio::fs::create_dir_all(&curve_directory)
+                            .await
+                            .map_err(QiCutRenderError::Io)?;
+                        let cached_path =
+                            curve_directory.join(format!("curve-{}.cube", rgb_curve_paths.len()));
+                        let cube_text = qicut_rgb_curves_cube(master, red, green, blue);
+                        tokio::fs::write(&cached_path, cube_text.as_bytes())
+                            .await
+                            .map_err(QiCutRenderError::Io)?;
+                        rgb_curve_paths.insert(cache_key, cached_path);
+                    }
+                    QiCutEffect::HueCurves { curves } => {
+                        if curves.as_ref() == &QiCutHueCurves::default() {
+                            continue;
+                        }
+                        let cache_key = serde_json::to_string(curves)
+                            .map_err(|error| QiCutRenderError::Media(error.to_string()))?;
+                        if hue_curve_paths.contains_key(&cache_key) {
+                            continue;
+                        }
+                        if hue_curve_paths.len() >= QICUT_RENDER_MAX_UNIQUE_HUE_CURVE_LUTS {
+                            return Err(QiCutRenderError::InvalidEffect {
+                                clip_id: item.clip.id.clone(),
+                                message: format!(
+                                    "render uses more than {QICUT_RENDER_MAX_UNIQUE_HUE_CURVE_LUTS} unique hue curve grades"
+                                ),
+                            });
+                        }
+                        if lut_temp_dir.is_none() {
+                            lut_temp_dir =
+                                Some(Builder::new().prefix("QiCut-color-luts-").tempdir()?);
+                        }
+                        let directory = lut_temp_dir.as_ref().ok_or_else(|| {
+                            QiCutRenderError::Media(
+                                "color LUT temporary directory is unavailable".to_owned(),
+                            )
+                        })?;
+                        let hue_directory = directory.path().join("qicut-hue-curves");
+                        tokio::fs::create_dir_all(&hue_directory)
+                            .await
+                            .map_err(QiCutRenderError::Io)?;
+                        let cached_path =
+                            hue_directory.join(format!("grade-{}.cube", hue_curve_paths.len()));
+                        let curves = curves.clone();
+                        let cube_text =
+                            tokio::task::spawn_blocking(move || qicut_hue_curves_cube(&curves))
+                                .await
+                                .map_err(|error| {
+                                    QiCutRenderError::Media(format!(
+                                        "hue curve LUT worker failed: {error}"
+                                    ))
+                                })?;
+                        tokio::fs::write(&cached_path, cube_text.as_bytes())
+                            .await
+                            .map_err(QiCutRenderError::Io)?;
+                        hue_curve_paths.insert(cache_key, cached_path);
+                    }
+                    _ => {}
                 }
-                let lut = project
-                    .luts
-                    .iter()
-                    .find(|lut| lut.id == *lut_id)
-                    .ok_or_else(|| QiCutRenderError::AssetNotFound(lut_id.clone()))?;
-                let source_path = store.resolve_asset_path(&lut.relative_path)?;
-                let cube_text = tokio::fs::read_to_string(&source_path)
-                    .await
-                    .map_err(QiCutRenderError::Io)?;
-                let metadata = qicut_parse_cube_lut(&cube_text).map_err(QiCutRenderError::Media)?;
-                if metadata.size != lut.size {
-                    return Err(QiCutRenderError::Media(format!(
-                        "3D LUT {} changed after it was imported",
-                        lut.id
-                    )));
-                }
-                if lut_temp_dir.is_none() {
-                    lut_temp_dir = Some(Builder::new().prefix("QiCut-luts-").tempdir()?);
-                }
-                let directory = lut_temp_dir.as_ref().ok_or_else(|| {
-                    QiCutRenderError::Media("3D LUT temporary directory is unavailable".to_owned())
-                })?;
-                let cached_path = directory.path().join(format!("{}.cube", lut.id));
-                tokio::fs::write(&cached_path, cube_text.as_bytes())
-                    .await
-                    .map_err(QiCutRenderError::Io)?;
-                lut_paths.insert(lut.id.clone(), cached_path);
             }
         }
 
+        let render_lut_paths = QiCutRenderLutPaths {
+            lut3d: &lut_paths,
+            rgb_curves: &rgb_curve_paths,
+            color_wheels: &color_wheel_paths,
+            hue_curves: &hue_curve_paths,
+        };
         let rate = qicut_rate(sequence.frame_rate);
         let sampling_rate = qicut_rate(sampling_frame_rate);
         let mut input_args = Vec::new();
@@ -1322,7 +1768,7 @@ impl QiCutRenderEngine {
                         &sequence,
                         source_width,
                         source_height,
-                        &lut_paths,
+                        &render_lut_paths,
                         *sample_offset,
                         QiCutAnimatedFilterTiming {
                             duration_us: item.timeline_duration_us,
@@ -1412,7 +1858,6 @@ impl QiCutRenderEngine {
 
         let duration = qicut_seconds(duration_us);
         let background_color = if options.alpha { "black@0" } else { "black" };
-        let caption_vtt = (!caption_cues.is_empty()).then(|| qicut_format_webvtt(&caption_cues));
         let mut filter_graph = String::new();
         for split in &video_source_splits {
             filter_graph.push_str(split);
@@ -1449,10 +1894,30 @@ impl QiCutRenderEngine {
                 previous_video_label = next;
             }
             let video_before_caption = format!("qicut_video_before_caption_{sample_index}");
-            if caption_vtt.is_some() {
+            if !caption_ass.is_empty() {
+                let offset_label = format!("qicut_caption_offset_{sample_index}");
                 filter_graph.push_str(&format!(
-                    "[{previous_video_label}]setpts=PTS+({sample_offset})/TB,subtitles=filename='{QICUT_CAPTION_FILE_TOKEN}':force_style='FontSize=30,Outline=2,Shadow=0',setpts=PTS-({sample_offset})/TB[{video_before_caption}];"
+                    "[{previous_video_label}]setpts=PTS+({sample_offset})/TB[{offset_label}];"
                 ));
+                let mut caption_input_label = offset_label;
+                for (caption_index, _) in caption_ass.iter().enumerate() {
+                    filter_graph.push_str(&format!(
+                        "[{caption_input_label}]ass=filename='{QICUT_CAPTION_FILE_TOKEN_PREFIX}{caption_index}'"
+                    ));
+                    let is_last_caption = caption_index + 1 == caption_ass.len();
+                    let next_label = if is_last_caption {
+                        video_before_caption.clone()
+                    } else {
+                        format!("qicut_caption_{}_{}", caption_index, sample_index)
+                    };
+                    if is_last_caption {
+                        filter_graph
+                            .push_str(&format!(",setpts=PTS-({sample_offset})/TB[{next_label}];"));
+                    } else {
+                        filter_graph.push_str(&format!("[{next_label}];"));
+                    }
+                    caption_input_label = next_label;
+                }
             } else {
                 filter_graph.push_str(&format!(
                     "[{previous_video_label}]null[{video_before_caption}];"
@@ -1534,44 +1999,50 @@ impl QiCutRenderEngine {
             filter_graph.push_str("[qicut_video_scaled]null[vout];");
         }
 
+        let mut audio_filter_graph = String::new();
         if audio_filters.is_empty() {
-            filter_graph.push_str(&format!(
+            audio_filter_graph.push_str(&format!(
                 "anullsrc=r={}:cl=stereo,atrim=duration={},asetpts=PTS-STARTPTS[qicut_audio_full];",
                 sequence.audio_sample_rate, duration
             ));
         } else {
             for filter in &audio_filters {
-                filter_graph.push_str(filter);
-                filter_graph.push(';');
+                audio_filter_graph.push_str(filter);
+                audio_filter_graph.push(';');
             }
             let labels = (0..audio_filters.len())
                 .map(|index| format!("[a{index}]"))
                 .collect::<String>();
-            filter_graph.push_str(&format!(
+            audio_filter_graph.push_str(&format!(
                 "{labels}amix=inputs={}:duration=longest:dropout_transition=0:normalize=0,atrim=duration={},asetpts=PTS-STARTPTS[qicut_audio_full];",
                 audio_filters.len(), duration
             ));
         }
         if has_render_range {
-            filter_graph.push_str(&format!(
+            audio_filter_graph.push_str(&format!(
                 "[qicut_audio_full]atrim=start={}:end={},asetpts=PTS-STARTPTS[aout]",
                 qicut_seconds(render_start_us),
                 qicut_seconds(render_end_us),
             ));
         } else {
-            filter_graph.push_str("[qicut_audio_full]anull[aout]");
+            audio_filter_graph.push_str("[qicut_audio_full]anull[aout]");
         }
+        let video_filter_graph = filter_graph.clone();
+        filter_graph.push_str(&audio_filter_graph);
 
         Ok(QiCutRenderPlan {
             input_args,
             filter_graph,
-            caption_vtt,
+            video_filter_graph,
+            audio_filter_graph,
+            caption_ass,
             duration_us,
             render_start_us,
             render_duration_us,
             motion_blur_samples,
             shutter,
             alpha_export: options.alpha,
+            loudness_target_lufs: options.loudness_lufs,
             output_width,
             output_height,
             sequence,
@@ -1840,6 +2311,313 @@ impl QiCutRenderEngine {
         Ok(())
     }
 
+    async fn qicut_measure_audio_graph(
+        &self,
+        plan: &QiCutRenderPlan,
+    ) -> Result<QiCutLoudnessMeasurement, QiCutRenderError> {
+        let audio_file = self.qicut_render_audio_graph_to_raw(plan).await?;
+        self.qicut_measure_raw_audio_file(audio_file.as_ref()).await
+    }
+
+    async fn qicut_render_audio_graph_to_raw(
+        &self,
+        plan: &QiCutRenderPlan,
+    ) -> Result<tempfile::TempPath, QiCutRenderError> {
+        let mut filter_file = NamedTempFile::new()?;
+        filter_file.write_all(plan.audio_filter_graph.as_bytes())?;
+        filter_file.as_file().sync_all()?;
+        let audio_file = Builder::new()
+            .prefix("QiCut-loudness-mix-")
+            .suffix(".f32le")
+            .tempfile()?;
+        let mut command = Command::new(&self.ffmpeg_executable);
+        command
+            .args(["-hide_banner", "-loglevel", "error", "-y"])
+            .args(&plan.input_args)
+            .arg("-filter_complex_script")
+            .arg(filter_file.path())
+            .args(["-map", "[aout]", "-t"])
+            .arg(qicut_seconds(plan.render_duration_us))
+            .args(["-vn", "-ar"])
+            .arg(QICUT_LOUDNESS_SAMPLE_RATE.to_string())
+            .args(["-ac", "2", "-c:a", "pcm_f32le", "-f", "f32le"])
+            .arg(audio_file.path())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let result = timeout(self.timeout, command.output())
+            .await
+            .map_err(|_| QiCutRenderError::Timeout {
+                timeout_ms: self.timeout.as_millis().try_into().unwrap_or(u64::MAX),
+            })??;
+        if !result.status.success() {
+            return Err(qicut_process_error(result.status, &result.stderr));
+        }
+        Ok(audio_file.into_temp_path())
+    }
+
+    async fn qicut_measure_raw_audio_file(
+        &self,
+        path: &Path,
+    ) -> Result<QiCutLoudnessMeasurement, QiCutRenderError> {
+        let mut command = Command::new(&self.ffmpeg_executable);
+        command
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "info",
+                "-nostats",
+                "-f",
+                "f32le",
+                "-ar",
+            ])
+            .arg(QICUT_LOUDNESS_SAMPLE_RATE.to_string())
+            .args(["-ac", "2", "-i"])
+            .arg(path)
+            .args(["-vn", "-af", "ebur128=peak=true", "-f", "null", "-"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let result = timeout(self.timeout, command.output())
+            .await
+            .map_err(|_| QiCutRenderError::Timeout {
+                timeout_ms: self.timeout.as_millis().try_into().unwrap_or(u64::MAX),
+            })??;
+        if !result.status.success() {
+            return Err(qicut_process_error(result.status, &result.stderr));
+        }
+        qicut_parse_ebur128_summary(&result.stderr)
+    }
+
+    async fn qicut_measure_loudness_file(
+        &self,
+        path: &Path,
+    ) -> Result<QiCutLoudnessMeasurement, QiCutRenderError> {
+        let mut command = Command::new(&self.ffmpeg_executable);
+        command
+            .args(["-hide_banner", "-loglevel", "info", "-nostats", "-i"])
+            .arg(path)
+            .args(["-vn", "-af", "ebur128=peak=true", "-f", "null", "-"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let result = timeout(self.timeout, command.output())
+            .await
+            .map_err(|_| QiCutRenderError::Timeout {
+                timeout_ms: self.timeout.as_millis().try_into().unwrap_or(u64::MAX),
+            })??;
+        if !result.status.success() {
+            return Err(qicut_process_error(result.status, &result.stderr));
+        }
+        qicut_parse_ebur128_summary(&result.stderr)
+    }
+
+    async fn qicut_export_with_audio_bus(
+        &self,
+        plan: &QiCutRenderPlan,
+        output_path: &PathBuf,
+        overwrite: bool,
+        progress: Option<Arc<AtomicU8>>,
+    ) -> Result<Option<(QiCutLoudnessMeasurement, QiCutLoudnessMeasurement)>, QiCutRenderError>
+    {
+        if output_path.exists() && !overwrite {
+            return Err(QiCutRenderError::OutputExists(
+                output_path.display().to_string(),
+            ));
+        }
+        let requested_target = plan.loudness_target_lufs;
+        let extension = output_path
+            .extension()
+            .and_then(|value| value.to_str())
+            .ok_or(QiCutRenderError::InvalidVideoOutput)?;
+        let output_parent = output_path
+            .parent()
+            .ok_or(QiCutRenderError::InvalidVideoOutput)?;
+        let staged_output = Builder::new()
+            .prefix("QiCut-loudness-export-")
+            .suffix(&format!(".{extension}"))
+            .tempfile_in(output_parent)?
+            .into_temp_path();
+        let raw_mix = self.qicut_render_audio_graph_to_raw(plan).await?;
+        let before = if requested_target.is_some() {
+            Some(self.qicut_measure_raw_audio_file(raw_mix.as_ref()).await?)
+        } else {
+            None
+        };
+        let video_only = Builder::new()
+            .prefix("QiCut-loudness-video-")
+            .suffix(&format!(".{extension}"))
+            .tempfile_in(output_parent)?
+            .into_temp_path();
+        self.qicut_run_internal(
+            plan,
+            &video_only.to_path_buf(),
+            true,
+            None,
+            progress.clone(),
+            QiCutRenderPassOptions {
+                video_only: true,
+                progress_range: (0, 50),
+            },
+        )
+        .await?;
+
+        let mut gain_db = requested_target
+            .zip(before.and_then(|measurement| measurement.integrated_lufs))
+            .map_or(0.0, |(target, integrated_lufs)| target - integrated_lufs);
+        let mut ceiling_db = -2.0;
+        let mut after = None;
+        let pass_count = if requested_target.is_some() { 3 } else { 1 };
+
+        for pass in 0..pass_count {
+            if let Some(progress) = &progress {
+                progress.store(55 + pass * 14, Ordering::Release);
+            }
+            let processed_audio = Builder::new()
+                .prefix("QiCut-loudness-limited-")
+                .suffix(".f32le")
+                .tempfile()?
+                .into_temp_path();
+            let raw_mix_path = raw_mix.to_path_buf();
+            let processed_audio_path = processed_audio.to_path_buf();
+            tokio::task::spawn_blocking(move || {
+                qicut_process_f32le_file(&raw_mix_path, &processed_audio_path, gain_db, ceiling_db)
+            })
+            .await
+            .map_err(|error| QiCutRenderError::Media(error.to_string()))??;
+
+            let measurement = self
+                .qicut_mux_loudness_audio(
+                    &video_only,
+                    &processed_audio,
+                    &staged_output.to_path_buf(),
+                    extension,
+                    plan.render_duration_us,
+                    requested_target.is_some(),
+                )
+                .await?;
+            after = Some(measurement);
+            if let Some(progress) = &progress {
+                progress.store(55 + (pass + 1) * 14, Ordering::Release);
+            }
+            let Some(target) = requested_target else {
+                break;
+            };
+            let before_measurement = before.ok_or_else(|| {
+                QiCutRenderError::Media(
+                    "loudness-target export did not measure its source mix".to_owned(),
+                )
+            })?;
+            let encoded_measurement = measurement.ok_or_else(|| {
+                QiCutRenderError::Media(
+                    "loudness-target export did not measure its AAC output".to_owned(),
+                )
+            })?;
+            if before_measurement.integrated_lufs.is_none()
+                || qicut_loudness_measurement_meets_target(encoded_measurement, target)
+                || pass + 1 == pass_count
+            {
+                break;
+            }
+            if let Some(integrated_lufs) = encoded_measurement.integrated_lufs {
+                gain_db += target - integrated_lufs;
+            }
+            if let Some(true_peak_dbfs) = encoded_measurement.true_peak_dbfs
+                && true_peak_dbfs > -1.0
+            {
+                ceiling_db -= true_peak_dbfs + 1.0 + 0.1;
+            }
+        }
+
+        let loudness_report = match (requested_target, before, after) {
+            (Some(_), Some(before), Some(Some(after))) => Some((before, after)),
+            (Some(_), _, _) => {
+                return Err(QiCutRenderError::Media(
+                    "loudness export completed without an encoded measurement".to_owned(),
+                ));
+            }
+            (None, _, _) => None,
+        };
+        if overwrite {
+            staged_output
+                .persist(output_path)
+                .map_err(|error| QiCutRenderError::Io(error.error))?;
+        } else {
+            staged_output
+                .persist_noclobber(output_path)
+                .map_err(|error| {
+                    if error.error.kind() == std::io::ErrorKind::AlreadyExists {
+                        QiCutRenderError::OutputExists(output_path.display().to_string())
+                    } else {
+                        QiCutRenderError::Io(error.error)
+                    }
+                })?;
+        }
+        if let Some(progress) = progress {
+            progress.store(100, Ordering::Release);
+        }
+        Ok(loudness_report)
+    }
+
+    async fn qicut_mux_loudness_audio(
+        &self,
+        video_path: &Path,
+        pcm_path: &Path,
+        output_path: &PathBuf,
+        extension: &str,
+        duration_us: u64,
+        measure_loudness: bool,
+    ) -> Result<Option<QiCutLoudnessMeasurement>, QiCutRenderError> {
+        let output_temp = Builder::new()
+            .prefix("QiCut-loudness-mux-")
+            .suffix(&format!(".{extension}"))
+            .tempfile_in(
+                output_path
+                    .parent()
+                    .ok_or(QiCutRenderError::InvalidVideoOutput)?,
+            )?;
+        let output_temp_path = output_temp.into_temp_path();
+        let mut command = Command::new(&self.ffmpeg_executable);
+        command
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
+            .arg(video_path)
+            .args(["-f", "f32le", "-ar"])
+            .arg(QICUT_LOUDNESS_SAMPLE_RATE.to_string())
+            .args(["-ac", "2", "-i"])
+            .arg(pcm_path)
+            .args([
+                "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+                "-ar", "48000", "-t",
+            ])
+            .arg(qicut_seconds(duration_us))
+            .args(["-movflags", "+faststart"])
+            .arg(&output_temp_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let result = timeout(self.timeout, command.output())
+            .await
+            .map_err(|_| QiCutRenderError::Timeout {
+                timeout_ms: self.timeout.as_millis().try_into().unwrap_or(u64::MAX),
+            })??;
+        if !result.status.success() {
+            return Err(qicut_process_error(result.status, &result.stderr));
+        }
+        let measurement = if measure_loudness {
+            Some(self.qicut_measure_loudness_file(&output_temp_path).await?)
+        } else {
+            None
+        };
+        output_temp_path
+            .persist(output_path)
+            .map_err(|error| QiCutRenderError::Io(error.error))?;
+        Ok(measurement)
+    }
+
     async fn qicut_run(
         &self,
         plan: &QiCutRenderPlan,
@@ -1847,7 +2625,35 @@ impl QiCutRenderEngine {
         overwrite: bool,
         preview_time_us: Option<u64>,
         progress: Option<Arc<AtomicU8>>,
-    ) -> Result<(), QiCutRenderError> {
+    ) -> Result<Option<QiCutLoudnessMeasurement>, QiCutRenderError> {
+        let result = self
+            .qicut_run_internal(
+                plan,
+                output_path,
+                overwrite,
+                preview_time_us,
+                progress.clone(),
+                QiCutRenderPassOptions {
+                    video_only: false,
+                    progress_range: (0, 99),
+                },
+            )
+            .await?;
+        if let Some(progress) = progress {
+            progress.store(100, Ordering::Release);
+        }
+        Ok(result)
+    }
+
+    async fn qicut_run_internal(
+        &self,
+        plan: &QiCutRenderPlan,
+        output_path: &PathBuf,
+        overwrite: bool,
+        preview_time_us: Option<u64>,
+        progress: Option<Arc<AtomicU8>>,
+        pass_options: QiCutRenderPassOptions,
+    ) -> Result<Option<QiCutLoudnessMeasurement>, QiCutRenderError> {
         if output_path.exists() && !overwrite {
             return Err(QiCutRenderError::OutputExists(
                 output_path.display().to_string(),
@@ -1866,18 +2672,26 @@ impl QiCutRenderEngine {
                     .ok_or(QiCutRenderError::InvalidVideoOutput)?,
             )?;
         let output_temp_path = output_temp.into_temp_path();
-        let caption_file = if let Some(vtt) = &plan.caption_vtt {
-            let mut file = Builder::new()
-                .prefix("QiCut-caption-")
-                .suffix(".vtt")
-                .tempfile()?;
-            file.write_all(vtt.as_bytes())?;
-            file.as_file().sync_all()?;
-            Some(file)
+        let caption_files = plan
+            .caption_ass
+            .iter()
+            .map(|vtt| {
+                let mut file = Builder::new()
+                    .prefix("QiCut-caption-")
+                    .suffix(".ass")
+                    .tempfile()?;
+                file.write_all(vtt.as_bytes())?;
+                file.as_file().sync_all()?;
+                Ok(file)
+            })
+            .collect::<Result<Vec<_>, QiCutRenderError>>()?;
+        let base_filter_graph = if pass_options.video_only {
+            &plan.video_filter_graph
         } else {
-            None
+            &plan.filter_graph
         };
-        let filter_graph = if let Some(caption_file) = &caption_file {
+        let mut filter_graph = base_filter_graph.clone();
+        for (caption_index, caption_file) in caption_files.iter().enumerate() {
             let filename = caption_file
                 .path()
                 .file_name()
@@ -1887,11 +2701,11 @@ impl QiCutRenderEngine {
                         "temporary caption filename is not valid UTF-8".to_owned(),
                     )
                 })?;
-            plan.filter_graph
-                .replace(QICUT_CAPTION_FILE_TOKEN, filename)
-        } else {
-            plan.filter_graph.clone()
-        };
+            filter_graph = filter_graph.replace(
+                &format!("{QICUT_CAPTION_FILE_TOKEN_PREFIX}{caption_index}"),
+                filename,
+            );
+        }
         let mut filter_file = NamedTempFile::new_in(
             output_path
                 .parent()
@@ -1908,7 +2722,10 @@ impl QiCutRenderEngine {
             .arg(filter_file.path())
             .arg("-map")
             .arg("[vout]");
-        if caption_file.is_some() {
+        if !pass_options.video_only && preview_time_us.is_none() {
+            command.arg("-map").arg("[aout]");
+        }
+        if !caption_files.is_empty() {
             // All project inputs and outputs are absolute paths. A plain temporary basename
             // avoids the extra FFmpeg filter-graph escaping required by Windows drive paths.
             command.current_dir(std::env::temp_dir());
@@ -1924,28 +2741,25 @@ impl QiCutRenderEngine {
             ]);
         } else {
             command
-                .arg("-map")
-                .arg("[aout]")
                 .arg("-t")
                 .arg(qicut_seconds(plan.render_duration_us))
                 .args(["-r"])
                 .arg(qicut_rate(plan.sequence.frame_rate));
             if plan.alpha_export {
-                command
-                    .args([
-                        "-c:v", "qtrle", "-pix_fmt", "argb", "-c:a", "aac", "-b:a", "192k", "-ar",
-                    ])
-                    .arg(plan.sequence.audio_sample_rate.to_string())
-                    .args(["-movflags", "+faststart"]);
+                command.args(["-c:v", "qtrle", "-pix_fmt", "argb"]);
+            } else {
+                command.args([
+                    "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
+                ]);
+            }
+            if pass_options.video_only {
+                command.arg("-an");
             } else {
                 command
-                    .args([
-                        "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt",
-                        "yuv420p", "-c:a", "aac", "-b:a", "192k", "-ar",
-                    ])
-                    .arg(plan.sequence.audio_sample_rate.to_string())
-                    .args(["-movflags", "+faststart"]);
+                    .args(["-c:a", "aac", "-b:a", "192k", "-ar"])
+                    .arg(plan.sequence.audio_sample_rate.to_string());
             }
+            command.args(["-movflags", "+faststart"]);
         }
         command
             .arg("-progress")
@@ -1974,8 +2788,17 @@ impl QiCutRenderEngine {
                     line.strip_prefix("out_time_us=")
                         .and_then(|value| value.parse::<u64>().ok()),
                 ) {
-                    let percent = (u128::from(value) * 99 / u128::from(render_duration_us.max(1)))
-                        .min(99) as u8;
+                    let local_percent = (u128::from(value) * 99
+                        / u128::from(render_duration_us.max(1)))
+                    .min(99) as u8;
+                    let span = pass_options
+                        .progress_range
+                        .1
+                        .saturating_sub(pass_options.progress_range.0);
+                    let percent = pass_options
+                        .progress_range
+                        .0
+                        .saturating_add((u16::from(local_percent) * u16::from(span) / 99) as u8);
                     progress.store(percent, Ordering::Release);
                 }
             }
@@ -2000,6 +2823,12 @@ impl QiCutRenderEngine {
             return Err(qicut_process_error(status, &stderr));
         }
 
+        let loudness_after = if plan.loudness_target_lufs.is_some() && !pass_options.video_only {
+            Some(self.qicut_measure_loudness_file(&output_temp_path).await?)
+        } else {
+            None
+        };
+
         if overwrite {
             output_temp_path
                 .persist(output_path)
@@ -2015,10 +2844,7 @@ impl QiCutRenderEngine {
                     }
                 })?;
         }
-        if let Some(progress) = progress {
-            progress.store(100, Ordering::Release);
-        }
-        Ok(())
+        Ok(loudness_after)
     }
 
     fn qicut_result(
@@ -2026,6 +2852,7 @@ impl QiCutRenderEngine {
         project: &QiCutProject,
         plan: &QiCutRenderPlan,
         output_relative_path: &str,
+        loudness_measurements: Option<(QiCutLoudnessMeasurement, QiCutLoudnessMeasurement)>,
     ) -> QiCutRenderResult {
         QiCutRenderResult {
             project_id: project.project_id.clone(),
@@ -2039,6 +2866,17 @@ impl QiCutRenderEngine {
             width: plan.output_width,
             height: plan.output_height,
             frame_rate: plan.sequence.frame_rate,
+            loudness: plan.loudness_target_lufs.zip(loudness_measurements).map(
+                |(target_lufs, (before, after))| QiCutRenderLoudness {
+                    target_lufs,
+                    before,
+                    after,
+                    within_target: after
+                        .integrated_lufs
+                        .is_some_and(|value| (value - target_lufs).abs() <= 0.5)
+                        && after.true_peak_dbfs.is_some_and(|peak| peak <= -1.0),
+                },
+            ),
         }
     }
 }
@@ -2107,6 +2945,22 @@ fn qicut_text_layer_filter(
     };
     let width = layer.visual.width_px.unwrap_or(composition_size.0);
     let height = layer.visual.height_px.unwrap_or(composition_size.1);
+    if let Some(animation) = &layer.text_animation {
+        return qicut_text_split_animation_filter(QiCutTextAnimationRenderContext {
+            layer_id: &layer.id,
+            animation,
+            text,
+            font_family,
+            font_size_px: *font_size_px,
+            color,
+            size: (width, height),
+            duration_us,
+            frame_rate,
+            workspace,
+            text_files,
+            index,
+        });
+    }
     let mut filter = format!(
         "color=c=black@0:s={width}x{height}:r={}:d={},format=rgba",
         qicut_rate(frame_rate),
@@ -2117,20 +2971,7 @@ fn qicut_text_layer_filter(
         .iter()
         .find(|animation| animation.property == QiCutAnimatedProperty::Text);
     let mut boundaries = vec![0, duration_us];
-    if let Some(animation) = &layer.text_animation {
-        let unit_count = animation.unit_count(text);
-        for unit_index in 0..unit_count {
-            let Some(event_us) = (unit_index as u64)
-                .checked_mul(animation.stagger_us)
-                .and_then(|offset| animation.start_us.checked_add(offset))
-            else {
-                continue;
-            };
-            if event_us < duration_us {
-                boundaries.push(event_us);
-            }
-        }
-    } else if let Some(track) = text_track {
+    if let Some(track) = text_track {
         boundaries.extend(
             track
                 .keyframes
@@ -2146,18 +2987,13 @@ fn qicut_text_layer_filter(
         if end_us <= start_us {
             continue;
         }
-        let segment_text = layer.text_animation.as_ref().map_or_else(
-            || {
-                text_track
-                    .and_then(|track| track.sample(start_us))
-                    .and_then(|value| match value {
-                        QiCutValue::Text { value } => Some(value),
-                        _ => None,
-                    })
-                    .unwrap_or_else(|| text.clone())
-            },
-            |animation| animation.sample(text, &layer.id, start_us),
-        );
+        let segment_text = text_track
+            .and_then(|track| track.sample(start_us))
+            .and_then(|value| match value {
+                QiCutValue::Text { value } => Some(value),
+                _ => None,
+            })
+            .unwrap_or_else(|| text.clone());
         if segment_text.is_empty() {
             continue;
         }
@@ -2191,6 +3027,613 @@ fn qicut_text_layer_filter(
     }
     filter.push_str(&format!("[qicut_layer_source_{index}]"));
     Ok(filter)
+}
+
+#[derive(Clone, Debug)]
+struct QiCutTextFontMetrics {
+    font_size_px: f64,
+    advance_by_character: HashMap<char, f64>,
+}
+
+impl QiCutTextFontMetrics {
+    fn measure(&self, text: &str) -> f64 {
+        let characters = text.chars().collect::<Vec<_>>();
+        if characters.contains(&'\u{200d}')
+            || characters
+                .iter()
+                .filter(|character| (0x1f1e6..=0x1f1ff).contains(&(**character as u32)))
+                .count()
+                >= 2
+        {
+            return characters
+                .iter()
+                .map(|character| {
+                    self.advance_by_character
+                        .get(character)
+                        .copied()
+                        .unwrap_or_else(|| {
+                            qicut_text_fallback_advance(*character, self.font_size_px)
+                        })
+                })
+                .fold(0.0_f64, f64::max);
+        }
+        characters
+            .iter()
+            .map(|character| {
+                self.advance_by_character
+                    .get(character)
+                    .copied()
+                    .unwrap_or_else(|| qicut_text_fallback_advance(*character, self.font_size_px))
+            })
+            .sum()
+    }
+}
+
+#[derive(Clone, Debug)]
+struct QiCutTextDrawPart {
+    text: String,
+    x_px: f64,
+    y_px: f64,
+    width_px: f64,
+    animation_index: usize,
+}
+
+struct QiCutTextAnimationRenderContext<'a> {
+    layer_id: &'a str,
+    animation: &'a QiCutTextAnimation,
+    text: &'a str,
+    font_family: &'a str,
+    font_size_px: f64,
+    color: &'a str,
+    size: (u32, u32),
+    duration_us: u64,
+    frame_rate: QiCutRational,
+    workspace: &'a std::path::Path,
+    text_files: &'a mut Vec<NamedTempFile>,
+    index: usize,
+}
+
+fn qicut_text_split_animation_filter(
+    context: QiCutTextAnimationRenderContext<'_>,
+) -> Result<String, QiCutRenderError> {
+    let QiCutTextAnimationRenderContext {
+        layer_id,
+        animation,
+        text,
+        font_family,
+        font_size_px,
+        color,
+        size,
+        duration_us,
+        frame_rate,
+        workspace,
+        text_files,
+        index,
+    } = context;
+    let units = animation.split_units(text);
+    let unit_count = animation.unit_count(text);
+    let output_label = format!("qicut_layer_source_{index}");
+    if unit_count == 0 {
+        return Ok(format!(
+            "color=c=black@0:s={}x{}:r={}:d={},format=rgba[{output_label}]",
+            size.0,
+            size.1,
+            qicut_rate(frame_rate),
+            qicut_seconds(duration_us)
+        ));
+    }
+    let metrics = qicut_text_font_metrics(font_family, text, font_size_px).ok_or_else(|| {
+        QiCutRenderError::InvalidEffect {
+            clip_id: layer_id.to_owned(),
+            message: format!(
+                "the system font database could not measure split text in `{font_family}`"
+            ),
+        }
+    })?;
+    let parts = qicut_layout_text_units(&units, animation.split, &metrics, f64::from(size.0));
+    let unit_start_times = animation.unit_start_times(text, layer_id);
+    let mut remaining_blur_commands = QICUT_RENDER_MAX_ANIMATED_FILTER_COMMANDS;
+    let background_label = format!("qicut_text_canvas_{index}_background");
+    let mut graph = format!(
+        "color=c=black@0:s={}x{}:r={}:d={},format=rgba",
+        size.0,
+        size.1,
+        qicut_rate(frame_rate),
+        qicut_seconds(duration_us)
+    );
+    let mut active_label = None;
+    if matches!(
+        animation.preset,
+        QiCutTextPreset::Pop | QiCutTextPreset::Blur
+    ) {
+        graph.push_str(&format!("[{background_label}]"));
+        active_label = Some(background_label);
+    }
+    for (part_number, part) in parts.iter().enumerate() {
+        let Some(start_us) = unit_start_times.get(part.animation_index).copied() else {
+            continue;
+        };
+        let alpha_expression = qicut_text_entry_expression(animation, start_us, "t");
+        let text_file = qicut_write_text_part(workspace, index, part_number, &part.text)?;
+        let file_name = text_file
+            .path()
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| {
+                QiCutRenderError::Media("temporary text filename is not valid UTF-8".to_owned())
+            })?
+            .to_owned();
+        text_files.push(text_file);
+        let draw_text_base = format!(
+            "drawtext=font='{}':textfile='{}':fontsize={}:fontcolor='{}'",
+            qicut_escape_filter_option(font_family),
+            file_name,
+            qicut_decimal(font_size_px),
+            qicut_escape_filter_option(color),
+        );
+        let escaped_alpha = qicut_escape_filter_expression(&alpha_expression);
+        let draw_text = format!(
+            "{draw_text_base}:x='{}':y='{}':alpha='{escaped_alpha}':fix_bounds=1",
+            qicut_escape_filter_expression(&qicut_decimal(part.x_px)),
+            qicut_escape_filter_expression(&qicut_text_y_expression(
+                animation.preset,
+                part.y_px,
+                font_size_px,
+                &alpha_expression,
+            )),
+        );
+
+        if matches!(
+            animation.preset,
+            QiCutTextPreset::Fade
+                | QiCutTextPreset::Rise
+                | QiCutTextPreset::Drop
+                | QiCutTextPreset::Typewriter
+        ) {
+            let label = format!("qicut_text_canvas_{index}_{part_number}");
+            if let Some(previous) = active_label.replace(label.clone()) {
+                graph.push_str(&format!(";[{previous}]{draw_text}[{label}]"));
+            } else {
+                graph.push_str(&format!(",{draw_text}[{label}]"));
+            }
+            continue;
+        }
+
+        let padding_px = if animation.preset == QiCutTextPreset::Blur {
+            36_u32
+        } else {
+            (font_size_px.mul_add(0.25, part.width_px * 0.08))
+                .ceil()
+                .clamp(2.0, 1024.0) as u32
+        };
+        let local_width_px = part.width_px + f64::from(padding_px.saturating_mul(2));
+        let local_height_px = font_size_px * 1.5 + f64::from(padding_px.saturating_mul(2));
+        if !local_width_px.is_finite()
+            || !local_height_px.is_finite()
+            || local_width_px > f64::from(QICUT_RENDER_MAX_OUTPUT_DIMENSION)
+            || local_height_px > f64::from(QICUT_RENDER_MAX_OUTPUT_DIMENSION)
+        {
+            return Err(QiCutRenderError::InvalidEffect {
+                clip_id: layer_id.to_owned(),
+                message: "split text part exceeds the 16384-pixel local render bound".to_owned(),
+            });
+        }
+        let local_width = local_width_px.ceil().max(1.0) as u32;
+        let local_height = local_height_px.ceil().max(1.0) as u32;
+        let part_label = format!("qicut_text_part_{index}_{part_number}");
+        let local_draw_text = format!(
+            "{draw_text_base}:x={padding_px}:y={padding_px}:alpha='{escaped_alpha}':fix_bounds=1"
+        );
+        graph.push_str(&format!(
+            ";color=c=black@0:s={local_width}x{local_height}:r={}:d={},format=rgba,{local_draw_text}",
+            qicut_rate(frame_rate),
+            qicut_seconds(duration_us)
+        ));
+        if animation.preset == QiCutTextPreset::Blur {
+            let commands = qicut_text_blur_commands(
+                animation,
+                start_us,
+                duration_us,
+                frame_rate,
+                layer_id,
+                &mut remaining_blur_commands,
+            )?;
+            let initial_sigma = if animation.direction == qicut_project::QiCutTextDirection::In {
+                12.0
+            } else {
+                0.0
+            };
+            let blur = qicut_runtime_gblur_filter(
+                &format!("text_{index}_{part_number}"),
+                initial_sigma,
+                &commands,
+            );
+            graph.push_str(&format!(",{blur}"));
+        } else {
+            let zoom_expression = qicut_text_pop_zoom_expression(animation, start_us, frame_rate);
+            let center_x = f64::from(padding_px) + part.width_px / 2.0;
+            let center_y = f64::from(padding_px) + font_size_px / 2.0;
+            let zoom_x = format!("({center_x})-({center_x})/zoom");
+            let zoom_y = format!("({center_y})-({center_y})/zoom");
+            graph.push_str(&format!(
+                ",zoompan=z='{}':x='{}':y='{}':d=1:s={local_width}x{local_height}:fps={},format=rgba",
+                qicut_escape_filter_expression(&zoom_expression),
+                qicut_escape_filter_expression(&zoom_x),
+                qicut_escape_filter_expression(&zoom_y),
+                qicut_rate(frame_rate),
+            ));
+        }
+        graph.push_str(&format!("[{part_label}]"));
+        let previous = active_label
+            .take()
+            .expect("text animation background label is initialized");
+        let composite_label = format!("qicut_text_canvas_{index}_{part_number}");
+        let overlay_x = qicut_decimal(part.x_px - f64::from(padding_px));
+        let overlay_y = qicut_decimal(part.y_px - f64::from(padding_px));
+        graph.push_str(&format!(
+            ";[{previous}][{part_label}]overlay=x={overlay_x}:y={overlay_y}:eof_action=pass:shortest=1:format=auto,format=rgba[{composite_label}]"
+        ));
+        active_label = Some(composite_label);
+    }
+    if let Some(active_label) = active_label {
+        graph.push_str(&format!(";[{active_label}]format=rgba[{output_label}]"));
+    } else {
+        graph.push_str(&format!("[{output_label}]"));
+    }
+    Ok(graph)
+}
+
+fn qicut_write_text_part(
+    workspace: &std::path::Path,
+    layer_index: usize,
+    part_index: usize,
+    text: &str,
+) -> Result<NamedTempFile, QiCutRenderError> {
+    let mut text_file = Builder::new()
+        .prefix(&format!("QiCut-text-{layer_index}-{part_index}-"))
+        .suffix(".txt")
+        .tempfile_in(workspace)?;
+    text_file.write_all(text.as_bytes())?;
+    text_file.as_file().sync_all()?;
+    Ok(text_file)
+}
+
+fn qicut_text_font_metrics(
+    font_family: &str,
+    text: &str,
+    font_size_px: f64,
+) -> Option<QiCutTextFontMetrics> {
+    let database = QICUT_SYSTEM_FONT_DATABASE.get_or_init(|| {
+        let mut database = QiCutFontDatabase::new();
+        database.load_system_fonts();
+        database
+    });
+    let font_names = font_family
+        .split(',')
+        .map(|family| family.trim().trim_matches(['\'', '"']))
+        .filter(|family| !family.is_empty())
+        .collect::<Vec<_>>();
+    let mut families = font_names
+        .iter()
+        .map(|family| match family.to_ascii_lowercase().as_str() {
+            "serif" => QiCutFontFamily::Serif,
+            "sans-serif" | "system-ui" => QiCutFontFamily::SansSerif,
+            "monospace" => QiCutFontFamily::Monospace,
+            "cursive" => QiCutFontFamily::Cursive,
+            "fantasy" => QiCutFontFamily::Fantasy,
+            _ => QiCutFontFamily::Name(family),
+        })
+        .collect::<Vec<_>>();
+    if !families.contains(&QiCutFontFamily::SansSerif) {
+        families.push(QiCutFontFamily::SansSerif);
+    }
+    let face_id = database.query(&QiCutFontQuery {
+        families: &families,
+        weight: fontdb::Weight::NORMAL,
+        stretch: fontdb::Stretch::Normal,
+        style: fontdb::Style::Normal,
+    })?;
+    let characters = text.chars().collect::<HashSet<_>>();
+    database.with_face_data(face_id, |data, face_index| {
+        let font = FontRef::from_index(data, face_index).ok()?;
+        let cmap = font.cmap().ok()?;
+        let horizontal_metrics = font.hmtx().ok()?;
+        let units_per_em = f64::from(font.head().ok()?.units_per_em());
+        if units_per_em <= 0.0 {
+            return None;
+        }
+        let advance_by_character = characters
+            .iter()
+            .map(|character| {
+                let advance = cmap
+                    .map_codepoint(*character as u32)
+                    .and_then(|glyph| horizontal_metrics.advance(glyph))
+                    .map_or_else(
+                        || qicut_text_fallback_advance(*character, font_size_px),
+                        |advance| f64::from(advance) * font_size_px / units_per_em,
+                    );
+                (*character, advance)
+            })
+            .collect();
+        Some(QiCutTextFontMetrics {
+            font_size_px,
+            advance_by_character,
+        })
+    })?
+}
+
+fn qicut_text_fallback_advance(character: char, font_size_px: f64) -> f64 {
+    if character.is_whitespace()
+        || matches!(character as u32, 0x0300..=0x036F | 0x0591..=0x05C7 | 0x064B..=0x065F)
+    {
+        0.0
+    } else if character.is_ascii() {
+        font_size_px * 0.56
+    } else {
+        font_size_px
+    }
+}
+
+fn qicut_layout_text_units(
+    units: &[QiCutTextUnit],
+    split: QiCutTextSplit,
+    metrics: &QiCutTextFontMetrics,
+    max_width_px: f64,
+) -> Vec<QiCutTextDrawPart> {
+    let max_width_px = max_width_px.max(1.0);
+    let line_height_px = metrics.font_size_px * 1.2;
+    let mut parts = Vec::new();
+    let mut x_px = 0.0;
+    let mut y_px = 0.0;
+    for unit in units {
+        if let Some(animation_index) = unit.animation_index {
+            let display_lines = if split == QiCutTextSplit::Line {
+                qicut_wrap_text_line(&unit.text, max_width_px, metrics)
+            } else {
+                vec![unit.text.clone()]
+            };
+            for display_line in display_lines {
+                let width_px = metrics.measure(&display_line);
+                if x_px > 0.0 && x_px + width_px > max_width_px {
+                    x_px = 0.0;
+                    y_px += line_height_px;
+                }
+                parts.push(QiCutTextDrawPart {
+                    text: display_line,
+                    x_px,
+                    y_px,
+                    width_px,
+                    animation_index,
+                });
+                x_px += width_px;
+            }
+            continue;
+        }
+        for character in unit.text.chars() {
+            if character == '\n' || character == '\r' {
+                if character == '\n' {
+                    x_px = 0.0;
+                    y_px += line_height_px;
+                }
+                continue;
+            }
+            let character_width_px = metrics.measure(&character.to_string());
+            if x_px > 0.0 && x_px + character_width_px > max_width_px {
+                x_px = 0.0;
+                y_px += line_height_px;
+            }
+            x_px += character_width_px;
+        }
+    }
+    parts
+}
+
+fn qicut_wrap_text_line(
+    text: &str,
+    max_width_px: f64,
+    metrics: &QiCutTextFontMetrics,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    let mut pending_space = String::new();
+    let mut word = String::new();
+    let mut flush_word = |word: &mut String, pending_space: &mut String, line: &mut String| {
+        if word.is_empty() {
+            return;
+        }
+        let separator = if line.is_empty() {
+            String::new()
+        } else {
+            std::mem::take(pending_space)
+        };
+        let candidate_width =
+            metrics.measure(line) + metrics.measure(&separator) + metrics.measure(word);
+        if !line.is_empty() && candidate_width > max_width_px {
+            lines.push(std::mem::take(line));
+            pending_space.clear();
+            line.push_str(word);
+        } else {
+            line.push_str(&separator);
+            line.push_str(word);
+            pending_space.clear();
+        }
+        word.clear();
+    };
+    for character in text.chars() {
+        if character.is_whitespace() {
+            flush_word(&mut word, &mut pending_space, &mut line);
+            pending_space.push(character);
+        } else {
+            word.push(character);
+        }
+    }
+    flush_word(&mut word, &mut pending_space, &mut line);
+    if !line.is_empty() {
+        line.push_str(&pending_space);
+        lines.push(line);
+    }
+    lines
+}
+
+fn qicut_text_entry_expression(
+    animation: &QiCutTextAnimation,
+    start_us: u64,
+    time_expression: &str,
+) -> String {
+    let duration_us = animation.resolved_duration_us();
+    if animation.preset == QiCutTextPreset::Typewriter {
+        let end = qicut_seconds(start_us.saturating_add(duration_us));
+        return if animation.direction == qicut_project::QiCutTextDirection::In {
+            format!("if(gte({time_expression},{end}),1,0)")
+        } else {
+            format!("if(gte({time_expression},{end}),0,1)")
+        };
+    }
+    let start = qicut_seconds(start_us);
+    let end = qicut_seconds(start_us.saturating_add(duration_us));
+    let linear = format!(
+        "clip(({time_expression}-{start})/{},0,1)",
+        qicut_seconds(duration_us)
+    );
+    let directed_progress = match animation.direction {
+        qicut_project::QiCutTextDirection::In => linear,
+        qicut_project::QiCutTextDirection::Out => format!("(1-({linear}))"),
+    };
+    let eased_progress = qicut_text_ease_out_expression(&directed_progress);
+    match animation.direction {
+        qicut_project::QiCutTextDirection::In => {
+            format!("if(gte({time_expression},{end}),1,({eased_progress}))")
+        }
+        qicut_project::QiCutTextDirection::Out => {
+            format!(
+                "if(lt({time_expression},{start}),1,if(gte({time_expression},{end}),0,({eased_progress})))"
+            )
+        }
+    }
+}
+
+fn qicut_text_ease_out_expression(progress: &str) -> String {
+    let mut effects = vec![format!("st(0,{progress})")];
+    for index in 1..=6 {
+        let previous = format!("ld({})", index - 1);
+        let x = format!("(1.74*pow({previous},2)-0.74*pow({previous},3))");
+        let derivative = format!("max(0.000001,(3.48*{previous}-2.22*pow({previous},2)))");
+        effects.push(format!(
+            "st({index},clip({previous}-(({x}-ld(0))/{derivative}),0,1))"
+        ));
+    }
+    let sequence = effects
+        .into_iter()
+        .map(|effect| format!("0*({effect})"))
+        .collect::<Vec<_>>()
+        .join("+");
+    format!("({sequence}+3*pow(ld(6),2)-2*pow(ld(6),3))")
+}
+
+fn qicut_text_y_expression(
+    preset: QiCutTextPreset,
+    y_px: f64,
+    font_size_px: f64,
+    entry_expression: &str,
+) -> String {
+    match preset {
+        QiCutTextPreset::Rise => format!(
+            "({})+({})*(1-({entry_expression}))",
+            qicut_decimal(y_px),
+            qicut_decimal(font_size_px * 0.6)
+        ),
+        QiCutTextPreset::Drop => format!(
+            "({})-({})*(1-({entry_expression}))",
+            qicut_decimal(y_px),
+            qicut_decimal(font_size_px * 0.8)
+        ),
+        _ => qicut_decimal(y_px),
+    }
+}
+
+fn qicut_text_pop_zoom_expression(
+    animation: &QiCutTextAnimation,
+    start_us: u64,
+    frame_rate: QiCutRational,
+) -> String {
+    let frame_time = format!("(on*{}/{})", frame_rate.denominator, frame_rate.numerator);
+    let start = qicut_seconds(start_us);
+    let duration = qicut_seconds(animation.resolved_duration_us());
+    let progress = format!("clip(({frame_time}-{start})/{duration},0,1)");
+    match animation.direction {
+        qicut_project::QiCutTextDirection::In => {
+            let first_segment = qicut_text_ease_out_expression(&format!("({progress}/0.7)"));
+            let second_segment = qicut_text_ease_out_expression(&format!("(({progress}-0.7)/0.3)"));
+            format!(
+                "if(lte({progress},0.7),0.4+0.72*({first_segment}),1.12-0.12*({second_segment}))"
+            )
+        }
+        qicut_project::QiCutTextDirection::Out => {
+            let first_local = format!("clip({progress}/0.3,0,1)");
+            let first_reverse = qicut_text_ease_out_expression(&format!("(1-{first_local})"));
+            let second_local = format!("clip(({progress}-0.3)/0.7,0,1)");
+            let second_reverse = qicut_text_ease_out_expression(&format!("(1-{second_local})"));
+            format!(
+                "if(lte({progress},0.3),1+0.12*(1-({first_reverse})),1.12-0.72*(1-({second_reverse})))"
+            )
+        }
+    }
+}
+
+fn qicut_text_blur_commands(
+    animation: &QiCutTextAnimation,
+    start_us: u64,
+    composition_duration_us: u64,
+    frame_rate: QiCutRational,
+    layer_id: &str,
+    remaining_commands: &mut u128,
+) -> Result<Vec<(String, f64)>, QiCutRenderError> {
+    if frame_rate.numerator == 0 || frame_rate.denominator == 0 {
+        return Err(QiCutRenderError::InvalidFrameRate);
+    }
+    if start_us >= composition_duration_us {
+        return Ok(Vec::new());
+    }
+    let duration_us = animation.resolved_duration_us();
+    let end_us = start_us
+        .saturating_add(duration_us)
+        .min(composition_duration_us);
+    let frame_denominator = 1_000_000_u128 * u128::from(frame_rate.denominator);
+    let frame_numerator = u128::from(frame_rate.numerator);
+    let first_frame = (u128::from(start_us) * frame_numerator).div_ceil(frame_denominator);
+    let last_frame = (u128::from(end_us) * frame_numerator).div_ceil(frame_denominator);
+    let frame_count = last_frame.saturating_sub(first_frame).saturating_add(1);
+    if frame_count > *remaining_commands {
+        return Err(QiCutRenderError::InvalidEffect {
+            clip_id: layer_id.to_owned(),
+            message: format!(
+                "split text blur exceeds the {QICUT_RENDER_MAX_ANIMATED_FILTER_COMMANDS}-command render budget"
+            ),
+        });
+    }
+    let mut commands = Vec::with_capacity(frame_count as usize);
+    let mut previous = None;
+    for frame_index in first_frame..=last_frame {
+        let frame_time_us = frame_index
+            .saturating_mul(u128::from(frame_rate.denominator))
+            .saturating_mul(1_000_000)
+            / frame_numerator;
+        let Ok(frame_time_us) = u64::try_from(frame_time_us) else {
+            return Err(QiCutRenderError::InvalidEffect {
+                clip_id: layer_id.to_owned(),
+                message: "split text blur frame timestamp exceeds the timeline range".to_owned(),
+            });
+        };
+        let entry = animation.unit_progress_at_start(start_us, frame_time_us);
+        let sigma = 12.0 * (1.0 - entry);
+        let rounded = qicut_decimal(sigma);
+        if previous != Some(rounded.clone()) {
+            commands.push((qicut_seconds(frame_time_us), sigma));
+            previous = Some(rounded);
+        }
+    }
+    *remaining_commands = remaining_commands.saturating_sub(commands.len() as u128);
+    Ok(commands)
 }
 
 fn qicut_shape_layer_filter(
@@ -3009,6 +4452,55 @@ fn qicut_process_error(status: std::process::ExitStatus, stderr: &[u8]) -> QiCut
     }
 }
 
+fn qicut_parse_ebur128_summary(
+    stderr: &[u8],
+) -> Result<QiCutLoudnessMeasurement, QiCutRenderError> {
+    let log = String::from_utf8_lossy(stderr);
+    let summary = log
+        .rsplit_once("Summary:")
+        .map(|(_, summary)| summary)
+        .ok_or_else(|| {
+            QiCutRenderError::Media(
+                "FFmpeg loudness analysis did not return an EBU R128 summary".into(),
+            )
+        })?;
+    let parse_value = |label: &str| -> Result<Option<f64>, QiCutRenderError> {
+        let value = summary
+            .lines()
+            .find_map(|line| {
+                let (field, value) = line.trim().split_once(':')?;
+                (field == label)
+                    .then_some(value.split_whitespace().next())
+                    .flatten()
+            })
+            .ok_or_else(|| {
+                QiCutRenderError::Media(format!("FFmpeg loudness summary is missing {label}"))
+            })?;
+        if value == "-inf" {
+            return Ok(None);
+        }
+        let value = value.parse::<f64>().map_err(|_| {
+            QiCutRenderError::Media(format!(
+                "FFmpeg loudness summary contains an invalid {label} value"
+            ))
+        })?;
+        if !value.is_finite() {
+            return Err(QiCutRenderError::Media(format!(
+                "FFmpeg loudness summary contains a non-finite {label} value"
+            )));
+        }
+        Ok(Some(value))
+    };
+    let integrated_lufs = parse_value("I")?.filter(|value| *value > -70.0);
+    let loudness_range_lu = parse_value("LRA")?;
+    let true_peak_dbfs = parse_value("Peak")?;
+    Ok(QiCutLoudnessMeasurement {
+        integrated_lufs,
+        loudness_range_lu,
+        true_peak_dbfs,
+    })
+}
+
 fn qicut_audio_filter(
     input: usize,
     stream: u32,
@@ -3054,6 +4546,12 @@ fn qicut_audio_filter(
     } else {
         filter.push_str(&format!(",volume={:.6}", clip.audio_gain));
     }
+    if clip.audio_pan.abs() > f64::EPSILON {
+        filter.push_str(&format!(
+            ",aformat=channel_layouts=stereo,stereotools=balance_out={:.6}",
+            clip.audio_pan
+        ));
+    }
     let delay_samples =
         u128::from(schedule.timeline_start_us) * u128::from(schedule.sample_rate_hz) / 1_000_000;
     filter.push_str(&format!(
@@ -3067,7 +4565,7 @@ fn qicut_visual_geometry(
     sequence: &QiCutSequence,
     source_width: u32,
     source_height: u32,
-    lut_paths: &HashMap<String, PathBuf>,
+    lut_paths: &QiCutRenderLutPaths<'_>,
     sample_offset_seconds: f64,
     filter_timing: QiCutAnimatedFilterTiming,
 ) -> Result<QiCutVisualGeometry, QiCutRenderError> {
@@ -3139,6 +4637,20 @@ fn qicut_visual_geometry(
             .into_iter()
             .map(QiCutVisualFilter::Chain),
     );
+    if *visual.color_wheels != QiCutColorWheels::default() {
+        let cache_key = serde_json::to_string(&visual.color_wheels)
+            .map_err(|error| QiCutRenderError::Media(error.to_string()))?;
+        let path = lut_paths.color_wheels.get(&cache_key).ok_or_else(|| {
+            QiCutRenderError::InvalidEffect {
+                clip_id: clip.id.clone(),
+                message: "color wheel LUT was not prepared for rendering".to_owned(),
+            }
+        })?;
+        filters.push(QiCutVisualFilter::Chain(format!(
+            "lut1d=file='{}':interp=linear",
+            qicut_escape_filter_option(&path.to_string_lossy())
+        )));
+    }
     let mut glow_padding_inserted = false;
     let mut glow_effect_seen = false;
     let mut blur_effect_seen = false;
@@ -3274,14 +4786,51 @@ fn qicut_visual_geometry(
                     &qicut_decimal(*amount),
                 )),
                 QiCutEffect::CssGlow { .. } => None,
+                QiCutEffect::RgbCurves {
+                    master,
+                    red,
+                    green,
+                    blue,
+                } => {
+                    let cache_key = serde_json::to_string(&(master, red, green, blue))
+                        .map_err(|error| QiCutRenderError::Media(error.to_string()))?;
+                    let path = lut_paths.rgb_curves.get(&cache_key).ok_or_else(|| {
+                        QiCutRenderError::InvalidEffect {
+                            clip_id: clip.id.clone(),
+                            message: "RGB curve LUT was not prepared for rendering".to_owned(),
+                        }
+                    })?;
+                    Some(format!(
+                        "lut1d=file='{}':interp=linear",
+                        qicut_escape_filter_option(&path.to_string_lossy())
+                    ))
+                }
+                QiCutEffect::HueCurves { curves }
+                    if curves.as_ref() == &QiCutHueCurves::default() =>
+                {
+                    None
+                }
+                QiCutEffect::HueCurves { curves } => {
+                    let cache_key = serde_json::to_string(curves)
+                        .map_err(|error| QiCutRenderError::Media(error.to_string()))?;
+                    let path = lut_paths.hue_curves.get(&cache_key).ok_or_else(|| {
+                        QiCutRenderError::InvalidEffect {
+                            clip_id: clip.id.clone(),
+                            message: "hue curve LUT was not prepared for rendering".to_owned(),
+                        }
+                    })?;
+                    Some(format!(
+                        "lut3d=file='{}':interp=tetrahedral",
+                        qicut_escape_filter_option(&path.to_string_lossy())
+                    ))
+                }
                 QiCutEffect::Lut3d { lut_id } => {
-                    let path =
-                        lut_paths
-                            .get(lut_id)
-                            .ok_or_else(|| QiCutRenderError::InvalidEffect {
-                                clip_id: clip.id.clone(),
-                                message: format!("3D LUT {lut_id} was not prepared for rendering"),
-                            })?;
+                    let path = lut_paths.lut3d.get(lut_id).ok_or_else(|| {
+                        QiCutRenderError::InvalidEffect {
+                            clip_id: clip.id.clone(),
+                            message: format!("3D LUT {lut_id} was not prepared for rendering"),
+                        }
+                    })?;
                     Some(format!(
                         "lut3d=file='{}':interp=tetrahedral",
                         qicut_escape_filter_option(&path.to_string_lossy())
@@ -3438,7 +4987,14 @@ fn qicut_visual_geometry(
             QiCutAnimationComponent::Scalar,
         )
     });
-    if let Some(opacity) = animated_opacity {
+    let fade_expression = qicut_clip_visual_fade_expression(clip)?;
+    let opacity_expression = match (animated_opacity, fade_expression.as_deref()) {
+        (Some(opacity), Some(fade)) => Some(format!("({opacity})*({fade})")),
+        (Some(opacity), None) => Some(opacity),
+        (None, Some(fade)) => Some(format!("{}*({fade})", qicut_decimal(visual.opacity))),
+        (None, None) => None,
+    };
+    if let Some(opacity) = opacity_expression {
         filters.push(QiCutVisualFilter::Chain(qicut_escape_filter_expression(
             &format!("geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*({opacity})'",),
         )));
@@ -3453,6 +5009,38 @@ fn qicut_visual_geometry(
         overlay_x,
         overlay_y,
     })
+}
+
+fn qicut_clip_visual_fade_expression(clip: &QiCutClip) -> Result<Option<String>, QiCutRenderError> {
+    if clip.visual_fade_in_us == 0 && clip.visual_fade_out_us == 0 {
+        return Ok(None);
+    }
+    let origin_duration_us = if clip.visual_fade_origin_duration_us == 0 {
+        clip.timeline_duration_us()
+            .ok_or_else(|| QiCutRenderError::InvalidEffect {
+                clip_id: clip.id.clone(),
+                message: "visual fade has an invalid clip duration".to_owned(),
+            })?
+    } else {
+        clip.visual_fade_origin_duration_us
+    };
+    let local_time = format!("(t+{})", qicut_seconds(clip.visual_fade_offset_us));
+    let mut factors = Vec::with_capacity(2);
+    if clip.visual_fade_in_us > 0 {
+        let fade_in = qicut_seconds(clip.visual_fade_in_us);
+        factors.push(format!(
+            "if(lt({local_time},{fade_in}),max(0,{local_time}/{fade_in}),1)"
+        ));
+    }
+    if clip.visual_fade_out_us > 0 {
+        let fade_out_start = origin_duration_us.saturating_sub(clip.visual_fade_out_us);
+        let fade_out_start = qicut_seconds(fade_out_start);
+        let fade_out = qicut_seconds(clip.visual_fade_out_us);
+        factors.push(format!(
+            "if(gt({local_time},{fade_out_start}),max(0,({fade_out_start}+{fade_out}-{local_time})/{fade_out}),1)"
+        ));
+    }
+    Ok(Some(factors.join("*")))
 }
 
 fn qicut_visual_filter_graph(
@@ -3977,6 +5565,26 @@ fn qicut_resolve_render_range(
         }
         (Some(from_us), Some(to_us)) if from_us < to_us => Ok((from_us, to_us - from_us)),
         _ => Err(QiCutRenderError::InvalidRenderRange),
+    }
+}
+
+fn qicut_loudness_measurement_meets_target(
+    measurement: QiCutLoudnessMeasurement,
+    target_lufs: f64,
+) -> bool {
+    measurement
+        .integrated_lufs
+        .is_some_and(|value| (value - target_lufs).abs() <= 0.5)
+        && measurement
+            .true_peak_dbfs
+            .is_some_and(|value| value <= -1.0)
+}
+
+fn qicut_render_range_input_is_valid(from_us: Option<u64>, to_us: Option<u64>) -> bool {
+    match (from_us, to_us) {
+        (None, None) => true,
+        (Some(from_us), Some(to_us)) => from_us < to_us,
+        _ => false,
     }
 }
 

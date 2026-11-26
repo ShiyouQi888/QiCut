@@ -2,4 +2,5 @@
 /target/
 *.qicut-tmp
 .qicut/
+QiCut-Render-Jobs.lock
 

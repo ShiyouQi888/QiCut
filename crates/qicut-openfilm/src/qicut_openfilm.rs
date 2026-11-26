@@ -1,9 +1,8 @@
 //! OpenFilm film.html migration into a native QiCut sequence.
 //!
-//! This importer intentionally never executes source scripts or page iframes. It converts the
-//! interoperable timeline subset (media elements, timing, basic geometry, supported visual
-//! keyframes, track state, and audio gain) and returns explicit diagnostics for web-only behavior
-//! that needs a native rewrite.
+//! This importer intentionally never executes source scripts or uses a web runtime. It converts
+//! the interoperable timeline subset and a bounded static HTML page subset into native QiCut
+//! clips, compositions, and layers, with explicit diagnostics for behavior that needs a rewrite.
 
 use std::{
     cell::RefCell,
@@ -23,16 +22,22 @@ use html5ever::{
 use qicut_media::{QiCutMediaInfo, QiCutMediaProbe};
 use qicut_project::{
     QiCutAnimatedProperty, QiCutAnimationTrack, QiCutAsset, QiCutAssetKind, QiCutBezierCurve,
-    QiCutBlendMode, QiCutClip, QiCutClipSource, QiCutClipVisual, QiCutCrop, QiCutDiagnostic,
-    QiCutEasing, QiCutEffect, QiCutKeyframe, QiCutObjectFit, QiCutProject, QiCutRational,
-    QiCutTrack, QiCutTrackKind, QiCutValue, qicut_parse_webvtt,
+    QiCutBlendMode, QiCutClip, QiCutClipSource, QiCutClipVisual, QiCutComposition, QiCutCrop,
+    QiCutDiagnostic, QiCutEasing, QiCutEffect, QiCutKeyframe, QiCutLayer, QiCutLayerContent,
+    QiCutLayerVisual, QiCutObjectFit, QiCutProject, QiCutRational, QiCutShape, QiCutTextAnimation,
+    QiCutTextDirection, QiCutTextOrder, QiCutTextPreset, QiCutTextSplit, QiCutTrack,
+    QiCutTrackKind, QiCutValue, qicut_parse_webvtt_document,
 };
 use serde_json::Value;
 use thiserror::Error;
 
 const QICUT_OPENFILM_MAX_BYTES: u64 = 16 * 1024 * 1024;
 const QICUT_OPENFILM_MAX_CSS_BYTES: usize = 1024 * 1024;
+const QICUT_OPENFILM_MAX_CSS_RULES: usize = 1_024;
 const QICUT_OPENFILM_MAX_OVERRIDES_BYTES: usize = 1024 * 1024;
+const QICUT_OPENFILM_MAX_PAGE_LAYERS: usize = 4_096;
+const QICUT_OPENFILM_MAX_PAGE_NODES: usize = 10_000;
+const QICUT_OPENFILM_MAX_SCRIPT_METADATA_BYTES: usize = 1024 * 1024;
 
 #[derive(Clone, Debug)]
 pub struct QiCutOpenFilmImporter {
@@ -69,10 +74,15 @@ enum QiCutRawTextTarget {
 struct QiCutOpenFilmScan {
     sections: Vec<QiCutOpenFilmSection>,
     elements: Vec<QiCutOpenFilmElement>,
+    nodes: Vec<QiCutOpenFilmNode>,
     section_stack: Vec<usize>,
     element_stack: Vec<String>,
+    node_stack: Vec<Option<usize>>,
     style_text: String,
+    script_text: String,
+    script_text_truncated: bool,
     raw_text_target: Option<QiCutRawTextTarget>,
+    capture_nodes: bool,
     width: Option<u32>,
     height: Option<u32>,
     diagnostics: Vec<QiCutDiagnostic>,
@@ -99,6 +109,46 @@ struct QiCutOpenFilmElement {
     attrs: HashMap<String, String>,
     section_index: Option<usize>,
     line: u64,
+}
+
+#[derive(Clone)]
+struct QiCutOpenFilmNode {
+    element: QiCutOpenFilmElement,
+    parent: Option<usize>,
+    text: String,
+    replacement_text: Option<String>,
+    translate_x_px: f64,
+    translate_y_px: f64,
+    scale: f64,
+    rotation_deg: f64,
+    text_animation: Option<QiCutTextAnimation>,
+}
+
+struct QiCutStaticPageSource {
+    relative_path: String,
+    path: PathBuf,
+    scan: QiCutOpenFilmScan,
+}
+
+#[derive(Clone, Copy, Default)]
+struct QiCutStaticPageMetadata {
+    duration_us: Option<u64>,
+    width: Option<u32>,
+    height: Option<u32>,
+}
+
+struct QiCutPageImportContext<'a> {
+    root: &'a Path,
+    page: QiCutStaticPageSource,
+    page_duration_us: u64,
+    clip_duration_us: u64,
+    raw_overrides: Option<&'a str>,
+    fallback_dimensions: (u32, u32),
+    line: u64,
+    used_ids: &'a mut BTreeSet<String>,
+    assets: &'a mut Vec<QiCutAsset>,
+    asset_indices: &'a mut HashMap<String, usize>,
+    media_infos: &'a mut HashMap<String, QiCutMediaInfo>,
 }
 
 struct QiCutOpenFilmTokenSink {
@@ -170,7 +220,7 @@ impl QiCutOpenFilmImporter {
             return Err(QiCutOpenFilmError::FilmTooLarge);
         }
         let html = fs::read_to_string(&film_path)?;
-        let mut scan = qicut_scan_openfilm_html(&html);
+        let mut scan = qicut_scan_openfilm_html(&html, false);
         let project_id = project_id.into();
         let project_name = project_name.into();
         if project_id.trim().is_empty() || project_name.trim().is_empty() {
@@ -198,20 +248,23 @@ impl QiCutOpenFilmImporter {
             .parent()
             .ok_or(QiCutOpenFilmError::InvalidFilmPath)?;
         let mut project = QiCutProject::empty(project_id, project_name);
-        let sequence = project
-            .sequences
-            .first_mut()
-            .expect("QiCutProject::empty always creates a main sequence");
-        sequence.width = scan.width.unwrap_or(1920);
-        sequence.height = scan.height.unwrap_or(1080);
-        sequence.tracks.clear();
+        let (sequence_id, sequence_width, sequence_height) = {
+            let sequence = project
+                .sequences
+                .first_mut()
+                .expect("QiCutProject::empty always creates a main sequence");
+            sequence.width = scan.width.unwrap_or(1920);
+            sequence.height = scan.height.unwrap_or(1080);
+            sequence.tracks.clear();
+            (sequence.id.clone(), sequence.width, sequence.height)
+        };
 
         let mut assets = Vec::<QiCutAsset>::new();
         let mut asset_indices = HashMap::<String, usize>::new();
         let mut media_infos = HashMap::<String, QiCutMediaInfo>::new();
         let mut used_ids = BTreeSet::new();
         used_ids.insert(project.project_id.clone());
-        used_ids.insert(sequence.id.clone());
+        used_ids.insert(sequence_id);
         let mut imported_clip_count = 0_usize;
         let mut skipped_element_count = 0_usize;
 
@@ -220,6 +273,183 @@ impl QiCutOpenFilmImporter {
                 skipped_element_count += 1;
                 continue;
             };
+            if element.tag == "iframe" {
+                let Some(source) = element.attrs.get("src") else {
+                    skipped_element_count += 1;
+                    qicut_push_diagnostic(
+                        &mut scan.diagnostics,
+                        "missing_page_source",
+                        element.line,
+                        "OpenFilm page clip has no src attribute.",
+                    );
+                    continue;
+                };
+                let page = match qicut_load_static_page(root, source) {
+                    Ok(page) => page,
+                    Err(message) => {
+                        skipped_element_count += 1;
+                        qicut_push_diagnostic(
+                            &mut scan.diagnostics,
+                            "static_page_source_unavailable",
+                            element.line,
+                            message,
+                        );
+                        continue;
+                    }
+                };
+                let metadata = qicut_static_page_metadata(
+                    &page.scan.script_text,
+                    page.scan.script_text_truncated,
+                );
+                let (source_in_us, source_out_us) = match qicut_parse_page_media_range(
+                    source,
+                    metadata.duration_us,
+                ) {
+                    Ok(range) => range,
+                    Err(message) => {
+                        skipped_element_count += 1;
+                        qicut_push_diagnostic(
+                            &mut scan.diagnostics,
+                            "page_duration_required",
+                            element.line,
+                            format!(
+                                "Static page import needs #t=in,out or a literal window.film.duration: {message}"
+                            ),
+                        );
+                        continue;
+                    }
+                };
+                let start_us = match qicut_parse_seconds(
+                    element.attrs.get("at").map(String::as_str).unwrap_or("0"),
+                ) {
+                    Ok(time) => time,
+                    Err(message) => {
+                        skipped_element_count += 1;
+                        qicut_push_diagnostic(
+                            &mut scan.diagnostics,
+                            "invalid_clip_start",
+                            element.line,
+                            message,
+                        );
+                        continue;
+                    }
+                };
+                let playback_rate = match qicut_parse_rate(
+                    element
+                        .attrs
+                        .get("speed")
+                        .map(String::as_str)
+                        .unwrap_or("1"),
+                ) {
+                    Ok(rate) => rate,
+                    Err(message) => {
+                        skipped_element_count += 1;
+                        qicut_push_diagnostic(
+                            &mut scan.diagnostics,
+                            "invalid_playback_rate",
+                            element.line,
+                            message,
+                        );
+                        continue;
+                    }
+                };
+                let clip_duration_us = u64::try_from(
+                    (u128::from(source_out_us - source_in_us)
+                        * u128::from(playback_rate.denominator))
+                    .div_ceil(u128::from(playback_rate.numerator)),
+                )
+                .unwrap_or(u64::MAX);
+                let (composition, (page_fades, mut page_diagnostics)) = match self
+                    .qicut_build_static_page_composition(QiCutPageImportContext {
+                        root,
+                        page,
+                        page_duration_us: source_out_us,
+                        clip_duration_us,
+                        raw_overrides: element.attrs.get("overrides").map(String::as_str),
+                        fallback_dimensions: (sequence_width, sequence_height),
+                        line: element.line,
+                        used_ids: &mut used_ids,
+                        assets: &mut assets,
+                        asset_indices: &mut asset_indices,
+                        media_infos: &mut media_infos,
+                    })
+                    .await
+                {
+                    Ok(result) => result,
+                    Err(message) => {
+                        skipped_element_count += 1;
+                        qicut_push_diagnostic(
+                            &mut scan.diagnostics,
+                            "static_page_import_failed",
+                            element.line,
+                            message,
+                        );
+                        continue;
+                    }
+                };
+                scan.diagnostics.append(&mut page_diagnostics);
+                let (visual_fade_in_us, visual_fade_out_us) = page_fades;
+                let visual = qicut_parse_clip_visual(&element, &css_rules, &mut scan.diagnostics);
+                let visual_dimensions = qicut_openfilm_visual_dimensions(
+                    &visual,
+                    sequence_width,
+                    sequence_height,
+                    Some(composition.width),
+                    Some(composition.height),
+                );
+                let animations = qicut_parse_css_visual_animations(
+                    &element,
+                    &css_rules,
+                    &css_keyframes,
+                    clip_duration_us,
+                    visual_dimensions,
+                    &visual,
+                    &mut scan.diagnostics,
+                );
+                let clip_id = qicut_unique_id(
+                    "clip",
+                    element
+                        .attrs
+                        .get("id")
+                        .map(String::as_str)
+                        .unwrap_or("page"),
+                    &mut used_ids,
+                );
+                let clip = QiCutClip {
+                    id: clip_id,
+                    source: QiCutClipSource::Composition {
+                        composition_id: composition.id.clone(),
+                    },
+                    start_us,
+                    source_in_us,
+                    source_out_us,
+                    playback_rate,
+                    enabled: !element.attrs.contains_key("disabled"),
+                    audio_gain: 1.0,
+                    audio_pan: 0.0,
+                    audio_fade_in_us: 0,
+                    audio_fade_out_us: 0,
+                    audio_fade_origin_duration_us: 0,
+                    audio_fade_offset_us: 0,
+                    visual_fade_in_us,
+                    visual_fade_out_us,
+                    visual_fade_origin_duration_us: if visual_fade_in_us > 0
+                        || visual_fade_out_us > 0
+                    {
+                        clip_duration_us
+                    } else {
+                        0
+                    },
+                    visual_fade_offset_us: 0,
+                    visual,
+                    animations,
+                    animation_offset_us: 0,
+                };
+                project.compositions.push(composition);
+                scan.sections[section_index].visual_clips.push(clip);
+                imported_clip_count += 1;
+                continue;
+            }
             if !matches!(element.tag.as_str(), "video" | "img" | "audio") {
                 skipped_element_count += 1;
                 qicut_push_diagnostic(
@@ -408,18 +638,15 @@ impl QiCutOpenFilmImporter {
                 } else {
                     (0, 0)
                 };
-            if asset_kind != QiCutAssetKind::Audio && parsed_fades != (0, 0) {
-                qicut_push_diagnostic(
-                    &mut scan.diagnostics,
-                    "visual_fade_not_imported",
-                    element.line,
-                    "The clip-level fade is applied to available audio; its picture-opacity envelope is not yet represented by QiCut.",
-                );
-            }
+            let (visual_fade_in_us, visual_fade_out_us) = if asset_kind != QiCutAssetKind::Audio {
+                parsed_fades
+            } else {
+                (0, 0)
+            };
             let base_visual_dimensions = qicut_openfilm_visual_dimensions(
                 &visual,
-                sequence.width,
-                sequence.height,
+                sequence_width,
+                sequence_height,
                 info.video_streams.first().and_then(|stream| stream.width),
                 info.video_streams.first().and_then(|stream| stream.height),
             );
@@ -449,6 +676,7 @@ impl QiCutOpenFilmImporter {
                 playback_rate,
                 enabled: !element.attrs.contains_key("disabled"),
                 audio_gain,
+                audio_pan: 0.0,
                 audio_fade_in_us,
                 audio_fade_out_us,
                 audio_fade_origin_duration_us: if audio_fade_in_us > 0 || audio_fade_out_us > 0 {
@@ -457,6 +685,14 @@ impl QiCutOpenFilmImporter {
                     0
                 },
                 audio_fade_offset_us: 0,
+                visual_fade_in_us,
+                visual_fade_out_us,
+                visual_fade_origin_duration_us: if visual_fade_in_us > 0 || visual_fade_out_us > 0 {
+                    clip_duration_us
+                } else {
+                    0
+                },
+                visual_fade_offset_us: 0,
                 visual,
                 animations,
                 animation_offset_us: 0,
@@ -478,6 +714,10 @@ impl QiCutOpenFilmImporter {
             }
         }
 
+        let sequence = project
+            .sequences
+            .first_mut()
+            .expect("QiCutProject::empty always creates a main sequence");
         let mut track_number = 0_usize;
         for (section_index, section) in scan.sections.iter_mut().enumerate() {
             if section.visual_clips.is_empty()
@@ -514,6 +754,12 @@ impl QiCutOpenFilmImporter {
                     locked,
                     clips: std::mem::take(&mut section.visual_clips),
                     captions: Vec::new(),
+                    caption_header: None,
+                    caption_language: None,
+                    caption_label: None,
+                    caption_notes: Vec::new(),
+                    caption_regions: Vec::new(),
+                    caption_styles: Vec::new(),
                 });
             }
             if !section.audio_clips.is_empty() {
@@ -528,6 +774,12 @@ impl QiCutOpenFilmImporter {
                     locked,
                     clips: std::mem::take(&mut section.audio_clips),
                     captions: Vec::new(),
+                    caption_header: None,
+                    caption_language: None,
+                    caption_label: None,
+                    caption_notes: Vec::new(),
+                    caption_regions: Vec::new(),
+                    caption_styles: Vec::new(),
                 });
             }
             for (caption_index, caption_track) in std::mem::take(&mut section.caption_tracks)
@@ -584,8 +836,8 @@ impl QiCutOpenFilmImporter {
                         continue;
                     }
                 };
-                let mut captions = match qicut_parse_webvtt(&webvtt) {
-                    Ok(captions) => captions,
+                let mut document = match qicut_parse_webvtt_document(&webvtt) {
+                    Ok(document) => document,
                     Err(message) => {
                         skipped_element_count += 1;
                         qicut_push_diagnostic(
@@ -597,13 +849,15 @@ impl QiCutOpenFilmImporter {
                         continue;
                     }
                 };
-                for (cue_index, cue) in captions.iter_mut().enumerate() {
+                for (cue_index, cue) in document.cues.iter_mut().enumerate() {
                     cue.id = qicut_unique_id(
                         "caption",
                         &format!("{section_index}_{caption_index}_{cue_index}"),
                         &mut used_ids,
                     );
                 }
+                let caption_language = caption_track.attrs.get("srclang").cloned();
+                let caption_label = caption_track.attrs.get("label").cloned();
                 let id = qicut_unique_id(
                     "track",
                     &format!("{section_index}_captions_{caption_index}"),
@@ -611,13 +865,21 @@ impl QiCutOpenFilmImporter {
                 );
                 sequence.tracks.push(QiCutTrack {
                     id,
-                    name: format!("{base_name} · Captions"),
+                    name: caption_label
+                        .as_ref()
+                        .map_or_else(|| format!("{base_name} · Captions"), |label| label.clone()),
                     kind: QiCutTrackKind::Captions,
                     enabled: !hidden,
                     muted,
                     locked,
                     clips: Vec::new(),
-                    captions,
+                    captions: document.cues,
+                    caption_header: document.header,
+                    caption_language,
+                    caption_label,
+                    caption_notes: document.notes,
+                    caption_regions: document.regions,
+                    caption_styles: document.styles,
                 });
                 track_number += 1;
             }
@@ -639,6 +901,1140 @@ impl QiCutOpenFilmImporter {
             skipped_element_count,
         })
     }
+
+    async fn qicut_build_static_page_composition(
+        &self,
+        context: QiCutPageImportContext<'_>,
+    ) -> Result<(QiCutComposition, ((u64, u64), Vec<QiCutDiagnostic>)), String> {
+        let QiCutPageImportContext {
+            root,
+            page: page_source,
+            page_duration_us,
+            clip_duration_us,
+            raw_overrides,
+            fallback_dimensions,
+            line,
+            used_ids,
+            assets,
+            asset_indices,
+            media_infos,
+        } = context;
+        let (fallback_width, fallback_height) = fallback_dimensions;
+        let page_relative_path = page_source.relative_path;
+        let page_path = page_source.path;
+        let mut page = page_source.scan;
+        let page_metadata =
+            qicut_static_page_metadata(&page.script_text, page.script_text_truncated);
+        let page_width = page.width.or(page_metadata.width).unwrap_or(fallback_width);
+        let page_height = page
+            .height
+            .or(page_metadata.height)
+            .unwrap_or(fallback_height);
+        if page.script_text_truncated {
+            qicut_push_diagnostic(
+                &mut page.diagnostics,
+                "static_page_script_metadata_too_large",
+                1,
+                "Inline scripts exceeded the 1 MiB metadata scan limit; use an explicit #t=in,out page range and meta viewport dimensions.",
+            );
+        }
+        if page.style_text.len() > QICUT_OPENFILM_MAX_CSS_BYTES {
+            qicut_push_diagnostic(
+                &mut page.diagnostics,
+                "css_stylesheet_too_large",
+                1,
+                "The page stylesheet exceeds the 1 MiB native CSS conversion limit; page styles were not imported.",
+            );
+            page.style_text.clear();
+        }
+        let css_text = qicut_strip_css_comments(&page.style_text);
+        let page_elements = page
+            .nodes
+            .iter()
+            .map(|node| node.element.clone())
+            .collect::<Vec<_>>();
+        let css_rules = qicut_parse_css(&css_text, &page_elements, &mut page.diagnostics);
+        let css_keyframes =
+            qicut_parse_css_keyframes(&css_text, page_width, page_height, &mut page.diagnostics);
+        let page_dir = page_path
+            .parent()
+            .ok_or_else(|| "page source has no parent directory".to_owned())?;
+        let composition_id = qicut_unique_id(
+            "composition",
+            &format!("page_{}", page_relative_path),
+            used_ids,
+        );
+        let (fade, mut override_diagnostics) = qicut_apply_page_overrides(
+            raw_overrides,
+            &mut page.nodes,
+            page_duration_us,
+            clip_duration_us,
+            line,
+        );
+        let mut layers = Vec::new();
+        let mut child_count = vec![0_usize; page.nodes.len()];
+        for node in &page.nodes {
+            if let Some(parent) = node.parent
+                && let Some(count) = child_count.get_mut(parent)
+            {
+                *count += 1;
+            }
+        }
+        for (node_index, node) in page.nodes.iter().enumerate() {
+            if layers.len() >= QICUT_OPENFILM_MAX_PAGE_LAYERS {
+                qicut_push_diagnostic(
+                    &mut page.diagnostics,
+                    "page_layer_limit_reached",
+                    node.element.line,
+                    "Static page conversion is limited to 4096 native composition layers.",
+                );
+                break;
+            }
+            let element = &node.element;
+            if matches!(
+                element.tag.as_str(),
+                "html" | "head" | "body" | "style" | "script" | "meta" | "title" | "br"
+            ) {
+                continue;
+            }
+            if element.tag == "link" {
+                if element.attrs.contains_key("href") {
+                    qicut_push_diagnostic(
+                        &mut page.diagnostics,
+                        "external_page_stylesheet_not_imported",
+                        element.line,
+                        "External page stylesheets are not loaded; move required CSS into the page's inline style block.",
+                    );
+                }
+                continue;
+            }
+            if matches!(
+                element.tag.as_str(),
+                "canvas" | "iframe" | "video" | "audio" | "svg" | "object" | "embed"
+            ) {
+                qicut_push_diagnostic(
+                    &mut page.diagnostics,
+                    "dynamic_page_element_not_imported",
+                    element.line,
+                    format!(
+                        "Page <{}> needs runtime or vector drawing and was not converted to a static native layer.",
+                        element.tag
+                    ),
+                );
+                continue;
+            }
+            let declarations = qicut_css_element_declarations(element, &css_rules);
+            let display = qicut_page_css_value(&declarations, "display");
+            let visibility = qicut_page_css_value(&declarations, "visibility");
+            if display.is_some_and(|value| value.eq_ignore_ascii_case("none"))
+                || visibility.is_some_and(|value| value.eq_ignore_ascii_case("hidden"))
+            {
+                continue;
+            }
+            let has_text = node
+                .replacement_text
+                .as_deref()
+                .unwrap_or(node.text.as_str())
+                .trim()
+                .chars()
+                .next()
+                .is_some();
+            let has_background = qicut_page_css_value(&declarations, "background-color")
+                .or_else(|| qicut_page_css_value(&declarations, "background"))
+                .is_some_and(|value| !value.eq_ignore_ascii_case("transparent"));
+            let is_image = element.tag == "img";
+            if !has_text && !has_background && !is_image {
+                continue;
+            }
+            if has_text && child_count[node_index] > 0 {
+                qicut_push_diagnostic(
+                    &mut page.diagnostics,
+                    "nested_page_text_not_imported",
+                    element.line,
+                    "Nested inline page content is outside the static importer subset; put the text on a positioned leaf element.",
+                );
+                continue;
+            }
+            let (mut layer_visual, mut clip_visual) = match qicut_parse_page_layer_visual(
+                element,
+                &declarations,
+                &mut page.diagnostics,
+            ) {
+                Ok(visual) => visual,
+                Err(message) => {
+                    qicut_push_diagnostic(
+                        &mut page.diagnostics,
+                        "page_layout_not_imported",
+                        element.line,
+                        message,
+                    );
+                    continue;
+                }
+            };
+            if qicut_page_has_unsupported_ancestor_effects(node_index, &page.nodes, &css_rules) {
+                qicut_push_diagnostic(
+                    &mut page.diagnostics,
+                    "nested_page_effects_not_imported",
+                    element.line,
+                    "This page layer is inside an offset, transformed, or composited CSS ancestor; its layout needs a native rewrite.",
+                );
+                continue;
+            }
+            layer_visual.x_px += node.translate_x_px;
+            layer_visual.y_px += node.translate_y_px;
+            layer_visual.rotation_deg += node.rotation_deg;
+            if (node.scale - 1.0).abs() > f64::EPSILON {
+                layer_visual.width_px = layer_visual.width_px.map(|value| {
+                    (f64::from(value) * node.scale).round().clamp(1.0, 16_384.0) as u32
+                });
+                layer_visual.height_px = layer_visual.height_px.map(|value| {
+                    (f64::from(value) * node.scale).round().clamp(1.0, 16_384.0) as u32
+                });
+            }
+            clip_visual.x_px = layer_visual.x_px;
+            clip_visual.y_px = layer_visual.y_px;
+            clip_visual.width_px = layer_visual.width_px;
+            clip_visual.height_px = layer_visual.height_px;
+            clip_visual.rotation_deg = layer_visual.rotation_deg;
+            clip_visual.opacity = layer_visual.opacity;
+            if has_background && layer_visual.opacity < 1.0 && (has_text || is_image) {
+                qicut_push_diagnostic(
+                    &mut page.diagnostics,
+                    "page_group_opacity_approximated",
+                    element.line,
+                    "A node with both content and a background is represented by separate native layers; its CSS group opacity can differ where those layers overlap.",
+                );
+            }
+            let layer_animations = qicut_parse_css_visual_animations(
+                element,
+                &css_rules,
+                &css_keyframes,
+                page_duration_us,
+                (
+                    layer_visual.width_px.unwrap_or(page_width),
+                    layer_visual.height_px.unwrap_or(page_height),
+                ),
+                &clip_visual,
+                &mut page.diagnostics,
+            );
+            let content = if is_image {
+                let Some(image_source) = element.attrs.get("src") else {
+                    qicut_push_diagnostic(
+                        &mut page.diagnostics,
+                        "page_image_source_missing",
+                        element.line,
+                        "A static page image has no local src attribute.",
+                    );
+                    continue;
+                };
+                let (page_relative_image, image_path) =
+                    match qicut_resolve_openfilm_media(page_dir, image_source) {
+                        Ok(value) => value,
+                        Err(message) => {
+                            qicut_push_diagnostic(
+                                &mut page.diagnostics,
+                                "page_image_source_unsupported",
+                                element.line,
+                                message,
+                            );
+                            continue;
+                        }
+                    };
+                let project_relative_image = image_path
+                    .strip_prefix(root)
+                    .map_err(|_| "page image resolves outside the OpenFilm project".to_owned())?
+                    .components()
+                    .map(|component| component.as_os_str().to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                let _ = page_relative_image;
+                let asset_key = format!("{project_relative_image}:{:?}", QiCutAssetKind::Image);
+                let asset_index = if let Some(index) = asset_indices.get(&asset_key).copied() {
+                    index
+                } else {
+                    let media = match self.media_probe.probe_file(&image_path).await {
+                        Ok(media) => media,
+                        Err(error) => {
+                            qicut_push_diagnostic(
+                                &mut page.diagnostics,
+                                "page_image_probe_failed",
+                                element.line,
+                                format!("Could not inspect {project_relative_image}: {error}"),
+                            );
+                            continue;
+                        }
+                    };
+                    if media.video_streams.is_empty() {
+                        qicut_push_diagnostic(
+                            &mut page.diagnostics,
+                            "page_image_kind_mismatch",
+                            element.line,
+                            format!("{project_relative_image} is not a supported visual image."),
+                        );
+                        continue;
+                    }
+                    let id = qicut_unique_id(
+                        "asset",
+                        &format!("page_{project_relative_image}"),
+                        used_ids,
+                    );
+                    let index = assets.len();
+                    assets.push(QiCutAsset {
+                        id,
+                        relative_path: project_relative_image,
+                        kind: QiCutAssetKind::Image,
+                        duration_us: media.duration_us.filter(|duration| *duration > 0),
+                        provenance: None,
+                    });
+                    asset_indices.insert(asset_key.clone(), index);
+                    media_infos.insert(asset_key, media);
+                    index
+                };
+                QiCutLayerContent::Asset {
+                    asset_id: assets[asset_index].id.clone(),
+                }
+            } else {
+                let mut text_value = node
+                    .replacement_text
+                    .as_deref()
+                    .unwrap_or(node.text.as_str())
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let replacement_animation = node.text_animation.clone();
+                if has_background {
+                    let fill = qicut_page_css_value(&declarations, "background-color")
+                        .or_else(|| qicut_page_css_value(&declarations, "background"))
+                        .unwrap_or("transparent");
+                    if qicut_page_color_is_valid(fill) {
+                        let id = qicut_unique_id(
+                            "layer",
+                            &format!("page_{node_index}_background"),
+                            used_ids,
+                        );
+                        layers.push(QiCutLayer {
+                            id,
+                            name: format!("{} background", element.tag),
+                            content: QiCutLayerContent::Shape {
+                                shape: QiCutShape::Rectangle,
+                                fill: fill.to_owned(),
+                            },
+                            visual: layer_visual.clone(),
+                            animations: layer_animations.clone(),
+                            text_animation: None,
+                        });
+                    } else {
+                        qicut_push_diagnostic(
+                            &mut page.diagnostics,
+                            "page_background_not_imported",
+                            element.line,
+                            "Only a simple solid CSS color can be converted as a page background.",
+                        );
+                    }
+                }
+                if text_value.len() > 16_384 {
+                    let mut boundary = 16_384;
+                    while !text_value.is_char_boundary(boundary) {
+                        boundary -= 1;
+                    }
+                    text_value.truncate(boundary);
+                    qicut_push_diagnostic(
+                        &mut page.diagnostics,
+                        "page_text_truncated",
+                        element.line,
+                        "Page text exceeded QiCut's 16384-byte layer limit and was truncated.",
+                    );
+                }
+                if !text_value.is_empty() {
+                    let color = qicut_page_inherited_css_value(
+                        node_index,
+                        &page.nodes,
+                        &css_rules,
+                        &declarations,
+                        "color",
+                    )
+                    .unwrap_or_else(|| "black".to_owned());
+                    let font_family = qicut_page_inherited_css_value(
+                        node_index,
+                        &page.nodes,
+                        &css_rules,
+                        &declarations,
+                        "font-family",
+                    )
+                    .as_deref()
+                    .map(qicut_page_font_family)
+                    .unwrap_or_else(|| "Times New Roman".to_owned());
+                    let font_size_px = qicut_page_inherited_css_value(
+                        node_index,
+                        &page.nodes,
+                        &css_rules,
+                        &declarations,
+                        "font-size",
+                    )
+                    .and_then(|value| qicut_parse_css_length(&value).ok())
+                    .filter(|value| (1.0..=16_384.0).contains(value))
+                    .unwrap_or(32.0);
+                    if qicut_page_inherited_css_value(
+                        node_index,
+                        &page.nodes,
+                        &css_rules,
+                        &declarations,
+                        "font-size",
+                    )
+                    .is_some_and(|value| qicut_parse_css_length(&value).is_err())
+                    {
+                        qicut_css_warning(
+                            &mut page.diagnostics,
+                            element,
+                            "font-size",
+                            "relative font sizes are not represented by the static page model",
+                        );
+                    }
+                    if !qicut_page_color_is_valid(&color) {
+                        qicut_push_diagnostic(
+                            &mut page.diagnostics,
+                            "page_text_color_not_imported",
+                            element.line,
+                            "Only standard CSS color names and hexadecimal colors are supported for page text.",
+                        );
+                    } else {
+                        let id =
+                            qicut_unique_id("layer", &format!("page_{node_index}_text"), used_ids);
+                        layers.push(QiCutLayer {
+                            id,
+                            name: element
+                                .attrs
+                                .get("id")
+                                .cloned()
+                                .unwrap_or_else(|| format!("{} text", element.tag)),
+                            content: QiCutLayerContent::Text {
+                                text: std::mem::take(&mut text_value),
+                                font_family,
+                                font_size_px,
+                                color,
+                            },
+                            visual: layer_visual,
+                            animations: layer_animations,
+                            text_animation: replacement_animation,
+                        });
+                    }
+                }
+                continue;
+            };
+            if is_image {
+                if has_background {
+                    let fill = qicut_page_css_value(&declarations, "background-color")
+                        .or_else(|| qicut_page_css_value(&declarations, "background"))
+                        .unwrap_or("transparent");
+                    if qicut_page_color_is_valid(fill) {
+                        let id = qicut_unique_id(
+                            "layer",
+                            &format!("page_{node_index}_background"),
+                            used_ids,
+                        );
+                        layers.push(QiCutLayer {
+                            id,
+                            name: format!("{} background", element.tag),
+                            content: QiCutLayerContent::Shape {
+                                shape: QiCutShape::Rectangle,
+                                fill: fill.to_owned(),
+                            },
+                            visual: layer_visual.clone(),
+                            animations: layer_animations.clone(),
+                            text_animation: None,
+                        });
+                    } else {
+                        qicut_push_diagnostic(
+                            &mut page.diagnostics,
+                            "page_background_not_imported",
+                            element.line,
+                            "Only a simple solid CSS color can be converted as a page background.",
+                        );
+                    }
+                }
+                let id = qicut_unique_id("layer", &format!("page_{node_index}_image"), used_ids);
+                layers.push(QiCutLayer {
+                    id,
+                    name: element
+                        .attrs
+                        .get("id")
+                        .cloned()
+                        .unwrap_or_else(|| "Page image".to_owned()),
+                    content,
+                    visual: layer_visual,
+                    animations: layer_animations,
+                    text_animation: None,
+                });
+            }
+        }
+        if layers.is_empty() {
+            qicut_push_diagnostic(
+                &mut page.diagnostics,
+                "page_has_no_static_layers",
+                1,
+                "No statically positioned text, solid backgrounds, or local images were convertible on this page.",
+            );
+        }
+        let composition = QiCutComposition {
+            id: composition_id,
+            name: page_relative_path.clone(),
+            width: page_width,
+            height: page_height,
+            duration_us: page_duration_us,
+            layers,
+        };
+        let mut diagnostics = page.diagnostics;
+        diagnostics.append(&mut override_diagnostics);
+        let display_path = page_path
+            .strip_prefix(root)
+            .map(|path| {
+                path.components()
+                    .map(|component| component.as_os_str().to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join("/")
+            })
+            .unwrap_or_else(|_| page_relative_path.clone());
+        for diagnostic in &mut diagnostics {
+            diagnostic.path = diagnostic
+                .path
+                .replace("film.html:", &format!("{display_path}:"));
+        }
+        Ok((composition, (fade, diagnostics)))
+    }
+}
+
+fn qicut_apply_page_overrides(
+    raw_overrides: Option<&str>,
+    nodes: &mut [QiCutOpenFilmNode],
+    page_duration_us: u64,
+    clip_duration_us: u64,
+    line: u64,
+) -> ((u64, u64), Vec<QiCutDiagnostic>) {
+    let Some(raw_overrides) = raw_overrides else {
+        return ((0, 0), Vec::new());
+    };
+    let mut diagnostics = Vec::new();
+    if raw_overrides.len() > QICUT_OPENFILM_MAX_OVERRIDES_BYTES {
+        qicut_push_diagnostic(
+            &mut diagnostics,
+            "openfilm_overrides_too_large",
+            line,
+            "Studio overrides exceed QiCut's 1 MiB static page import limit.",
+        );
+        return ((0, 0), diagnostics);
+    }
+    let value: Value = match serde_json::from_str(raw_overrides) {
+        Ok(value) => value,
+        Err(error) => {
+            qicut_push_diagnostic(
+                &mut diagnostics,
+                "invalid_openfilm_overrides_json",
+                line,
+                format!("Studio overrides are not valid JSON: {error}"),
+            );
+            return ((0, 0), diagnostics);
+        }
+    };
+    let Some(entries) = value.as_array() else {
+        qicut_push_diagnostic(
+            &mut diagnostics,
+            "invalid_openfilm_overrides_shape",
+            line,
+            "Studio overrides must be a JSON list.",
+        );
+        return ((0, 0), diagnostics);
+    };
+    if entries.len() > 200 {
+        qicut_push_diagnostic(
+            &mut diagnostics,
+            "openfilm_override_limit_reached",
+            line,
+            "At most 200 Studio override entries can be converted per clip.",
+        );
+    }
+    let mut clip_entries = Vec::new();
+    for (entry_index, entry) in entries.iter().take(200).enumerate() {
+        let Some(object) = entry.as_object() else {
+            qicut_push_diagnostic(
+                &mut diagnostics,
+                "invalid_openfilm_override_entry",
+                line,
+                format!("Studio override {entry_index} is not an object."),
+            );
+            continue;
+        };
+        let Some(selector) = object.get("at") else {
+            clip_entries.push(entry.clone());
+            continue;
+        };
+        let Some(selector) = selector.as_str() else {
+            qicut_push_diagnostic(
+                &mut diagnostics,
+                "invalid_page_override_selector",
+                line,
+                format!("Page override {entry_index} has a non-string selector."),
+            );
+            continue;
+        };
+        if selector.is_empty()
+            || selector.chars().any(|character| {
+                character.is_whitespace() || matches!(character, '>' | '+' | '~' | ':' | '[' | ']')
+            })
+        {
+            qicut_push_diagnostic(
+                &mut diagnostics,
+                "complex_page_override_selector",
+                line,
+                format!(
+                    "Page override selector {selector} is outside QiCut's simple selector subset."
+                ),
+            );
+            continue;
+        }
+        let mut matching = nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| qicut_css_selector_matches(selector, &node.element))
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>();
+        if let Some(number) = object.get("n") {
+            let Some(number) = number
+                .as_u64()
+                .and_then(|value| usize::try_from(value).ok())
+            else {
+                qicut_push_diagnostic(
+                    &mut diagnostics,
+                    "invalid_page_override_index",
+                    line,
+                    format!(
+                        "Page override {entry_index} has an invalid one-based n selector index."
+                    ),
+                );
+                continue;
+            };
+            if number == 0 {
+                qicut_push_diagnostic(
+                    &mut diagnostics,
+                    "invalid_page_override_index",
+                    line,
+                    format!("Page override {entry_index} uses n=0; selector indexes begin at 1."),
+                );
+                continue;
+            }
+            matching = matching.into_iter().nth(number - 1).into_iter().collect();
+        }
+        if matching.is_empty() {
+            qicut_push_diagnostic(
+                &mut diagnostics,
+                "page_override_target_missing",
+                line,
+                format!("Page override selector {selector} did not match a page element."),
+            );
+            continue;
+        }
+        for node_index in matching {
+            let node = &mut nodes[node_index];
+            for (field, field_value) in object {
+                match field.as_str() {
+                    "at" | "n" | "lock" => {}
+                    "style" => {
+                        let Some(styles) = field_value.as_object() else {
+                            qicut_push_diagnostic(
+                                &mut diagnostics,
+                                "invalid_page_override_style",
+                                line,
+                                format!("Page override {entry_index} style must be an object."),
+                            );
+                            continue;
+                        };
+                        let declarations = styles
+                            .iter()
+                            .filter_map(|(property, value)| {
+                                let css_property = qicut_page_css_property_name(property);
+                                let css_value = match value {
+                                    Value::String(value) => value.clone(),
+                                    Value::Number(value) => value.to_string(),
+                                    _ => {
+                                        qicut_push_diagnostic(
+                                            &mut diagnostics,
+                                            "invalid_page_override_style_value",
+                                            line,
+                                            format!("Page style override `{property}` must be a string or number."),
+                                        );
+                                        return None;
+                                    }
+                                };
+                                Some(format!("{css_property}:{css_value}"))
+                            })
+                            .collect::<Vec<_>>()
+                            .join(";");
+                        let style = node.element.attrs.entry("style".to_owned()).or_default();
+                        if !style.is_empty() {
+                            style.push(';');
+                        }
+                        style.push_str(&declarations);
+                    }
+                    "text" => match field_value.as_str() {
+                        Some(text) => node.replacement_text = Some(text.to_owned()),
+                        None => qicut_push_diagnostic(
+                            &mut diagnostics,
+                            "invalid_page_override_text",
+                            line,
+                            format!("Page override {entry_index} text must be a string."),
+                        ),
+                    },
+                    "t" => {
+                        let Some(values) =
+                            field_value.as_array().filter(|values| values.len() == 2)
+                        else {
+                            qicut_push_diagnostic(
+                                &mut diagnostics,
+                                "invalid_page_override_translate",
+                                line,
+                                format!(
+                                    "Page override {entry_index} t must be a [x,y] pixel pair."
+                                ),
+                            );
+                            continue;
+                        };
+                        let values = values.iter().map(Value::as_f64).collect::<Option<Vec<_>>>();
+                        if let Some(values) = values.filter(|values| {
+                            values
+                                .iter()
+                                .all(|value| value.is_finite() && value.abs() <= 65_536.0)
+                        }) {
+                            node.translate_x_px = values[0];
+                            node.translate_y_px = values[1];
+                        } else {
+                            qicut_push_diagnostic(
+                                &mut diagnostics,
+                                "invalid_page_override_translate",
+                                line,
+                                format!(
+                                    "Page override {entry_index} t values must be finite pixels within ±65536."
+                                ),
+                            );
+                        }
+                    }
+                    "s" => match field_value.as_f64() {
+                        Some(scale) if scale.is_finite() && (0.01..=100.0).contains(&scale) => {
+                            node.scale = scale;
+                        }
+                        _ => qicut_push_diagnostic(
+                            &mut diagnostics,
+                            "invalid_page_override_scale",
+                            line,
+                            format!("Page override {entry_index} s must be between 0.01 and 100."),
+                        ),
+                    },
+                    "r" => match field_value.as_f64() {
+                        Some(rotation) if rotation.is_finite() && rotation.abs() <= 36_000.0 => {
+                            node.rotation_deg = rotation;
+                        }
+                        _ => qicut_push_diagnostic(
+                            &mut diagnostics,
+                            "invalid_page_override_rotation",
+                            line,
+                            format!(
+                                "Page override {entry_index} r must be finite degrees within ±36000."
+                            ),
+                        ),
+                    },
+                    "split" => match qicut_parse_page_text_animation(field_value, page_duration_us)
+                    {
+                        Ok(animation) => node.text_animation = Some(animation),
+                        Err(message) => qicut_push_diagnostic(
+                            &mut diagnostics,
+                            "page_text_split_not_imported",
+                            line,
+                            format!(
+                                "Page override {entry_index} split was not converted: {message}"
+                            ),
+                        ),
+                    },
+                    "fade" => qicut_push_diagnostic(
+                        &mut diagnostics,
+                        "page_selector_fade_unsupported",
+                        line,
+                        "OpenFilm fade is a clip-level override; selector-level fades are not defined.",
+                    ),
+                    _ => qicut_push_diagnostic(
+                        &mut diagnostics,
+                        "unsupported_page_override_field",
+                        line,
+                        format!(
+                            "Page selector override field `{field}` is not represented by native layers."
+                        ),
+                    ),
+                }
+            }
+        }
+    }
+    let fade = if clip_entries.is_empty() {
+        (0, 0)
+    } else {
+        match serde_json::to_string(&clip_entries) {
+            Ok(clip_overrides) => qicut_parse_openfilm_clip_fades(
+                &clip_overrides,
+                clip_duration_us,
+                line,
+                &mut diagnostics,
+            ),
+            Err(error) => {
+                qicut_push_diagnostic(
+                    &mut diagnostics,
+                    "invalid_openfilm_overrides_json",
+                    line,
+                    format!("Clip overrides could not be serialized: {error}"),
+                );
+                (0, 0)
+            }
+        }
+    };
+    (fade, diagnostics)
+}
+
+fn qicut_parse_page_text_animation(
+    value: &Value,
+    page_duration_us: u64,
+) -> Result<QiCutTextAnimation, String> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| "split must be an object".to_owned())?;
+    let split = match object.get("by").and_then(Value::as_str) {
+        Some("char") => QiCutTextSplit::Character,
+        Some("word") => QiCutTextSplit::Word,
+        Some("line") => QiCutTextSplit::Line,
+        _ => return Err("by must be char, word, or line".to_owned()),
+    };
+    let animation = object
+        .get("animation")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "animation must name a native text preset".to_owned())?;
+    let mut words = animation.split_ascii_whitespace();
+    let preset_name = words.next().unwrap_or_default().to_ascii_lowercase();
+    let preset = match preset_name.as_str() {
+        "fade" => QiCutTextPreset::Fade,
+        "rise" => QiCutTextPreset::Rise,
+        "pop" => QiCutTextPreset::Pop,
+        "blur" => QiCutTextPreset::Blur,
+        "typewriter" => QiCutTextPreset::Typewriter,
+        "drop" => QiCutTextPreset::Drop,
+        _ => {
+            return Err("animation must use fade, rise, pop, blur, typewriter, or drop".to_owned());
+        }
+    };
+    let duration_us = match words.next() {
+        Some(value) => qicut_parse_page_time(value)?,
+        None => preset.default_duration_us(),
+    };
+    let start_us = object
+        .get("start")
+        .and_then(Value::as_f64)
+        .map(|seconds| qicut_seconds_from_number(seconds, "split start"))
+        .transpose()?
+        .unwrap_or(0);
+    let stagger_us = object
+        .get("stagger")
+        .and_then(Value::as_f64)
+        .map(|seconds| qicut_seconds_from_number(seconds, "split stagger"))
+        .transpose()?
+        .unwrap_or_else(|| preset.default_stagger_us());
+    if duration_us > 60_000_000 || stagger_us > 60_000_000 {
+        return Err("duration and stagger must not exceed 60 seconds".to_owned());
+    }
+    if start_us >= page_duration_us {
+        return Err("start must be before the page clip's composition end".to_owned());
+    }
+    let order = match object.get("order").and_then(Value::as_str) {
+        None | Some("forward") => QiCutTextOrder::Forward,
+        Some("reverse") => QiCutTextOrder::Reverse,
+        Some("center") => QiCutTextOrder::Center,
+        Some("random") => QiCutTextOrder::Random,
+        _ => return Err("order must be forward, reverse, center, or random".to_owned()),
+    };
+    Ok(QiCutTextAnimation {
+        split,
+        preset,
+        duration_us,
+        start_us,
+        stagger_us: Some(stagger_us),
+        order,
+        direction: QiCutTextDirection::In,
+    })
+}
+
+fn qicut_parse_page_time(value: &str) -> Result<u64, String> {
+    let seconds = if let Some(milliseconds) = value.strip_suffix("ms") {
+        milliseconds
+            .trim()
+            .parse::<f64>()
+            .map_err(|_| "animation time must be numeric".to_owned())?
+            / 1_000.0
+    } else if let Some(seconds) = value.strip_suffix('s') {
+        seconds
+            .trim()
+            .parse::<f64>()
+            .map_err(|_| "animation time must be numeric".to_owned())?
+    } else {
+        return Err("animation time must use s or ms".to_owned());
+    };
+    qicut_seconds_from_number(seconds, "animation time")
+}
+
+fn qicut_seconds_from_number(seconds: f64, label: &str) -> Result<u64, String> {
+    if !seconds.is_finite() || seconds < 0.0 || seconds > (u64::MAX / 1_000_000) as f64 {
+        return Err(format!(
+            "{label} must be a bounded non-negative time in seconds"
+        ));
+    }
+    Ok((seconds * 1_000_000.0).round() as u64)
+}
+
+fn qicut_page_css_property_name(property: &str) -> String {
+    let mut result = String::with_capacity(property.len() + 4);
+    for character in property.chars() {
+        if character.is_ascii_uppercase() {
+            result.push('-');
+            result.push(character.to_ascii_lowercase());
+        } else {
+            result.push(character);
+        }
+    }
+    result
+}
+
+fn qicut_page_css_value<'a>(declarations: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    declarations
+        .iter()
+        .rev()
+        .find(|(property, _)| property.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.as_str())
+}
+
+fn qicut_page_inherited_css_value(
+    node_index: usize,
+    nodes: &[QiCutOpenFilmNode],
+    rules: &[QiCutCssRule],
+    declarations: &[(String, String)],
+    property: &str,
+) -> Option<String> {
+    if let Some(value) = qicut_page_css_value(declarations, property) {
+        return Some(value.to_owned());
+    }
+    let mut parent = nodes.get(node_index)?.parent;
+    while let Some(index) = parent {
+        let node = nodes.get(index)?;
+        let inherited = qicut_css_element_declarations(&node.element, rules);
+        if let Some(value) = qicut_page_css_value(&inherited, property) {
+            return Some(value.to_owned());
+        }
+        parent = node.parent;
+    }
+    None
+}
+
+fn qicut_page_has_unsupported_ancestor_effects(
+    node_index: usize,
+    nodes: &[QiCutOpenFilmNode],
+    rules: &[QiCutCssRule],
+) -> bool {
+    let mut parent = nodes.get(node_index).and_then(|node| node.parent);
+    while let Some(index) = parent {
+        let Some(node) = nodes.get(index) else {
+            return true;
+        };
+        let declarations = qicut_css_element_declarations(&node.element, rules);
+        let positioned = qicut_page_css_value(&declarations, "position")
+            .is_some_and(|value| !value.eq_ignore_ascii_case("static"));
+        if positioned {
+            let has_offset = ["left", "top", "right", "bottom"]
+                .into_iter()
+                .filter_map(|property| qicut_page_css_value(&declarations, property))
+                .any(|value| {
+                    qicut_parse_css_length(value).map_or(true, |length| length.abs() > f64::EPSILON)
+                });
+            let has_box_offset = ["padding", "border", "margin", "transform"]
+                .into_iter()
+                .any(|property| {
+                    qicut_page_css_value(&declarations, property)
+                        .is_some_and(|value| !matches!(value.trim(), "0" | "0px" | "none"))
+                });
+            if has_offset || has_box_offset {
+                return true;
+            }
+        }
+        let has_compositing_effect = [
+            ("opacity", "1"),
+            ("transform", "none"),
+            ("filter", "none"),
+            ("clip-path", "none"),
+            ("mix-blend-mode", "normal"),
+        ]
+        .into_iter()
+        .any(|(property, default)| {
+            qicut_page_css_value(&declarations, property)
+                .is_some_and(|value| !value.trim().eq_ignore_ascii_case(default))
+        });
+        if has_compositing_effect {
+            return true;
+        }
+        parent = node.parent;
+    }
+    false
+}
+
+fn qicut_page_color_is_valid(color: &str) -> bool {
+    if let Some(hex) = color.trim().strip_prefix('#') {
+        return matches!(hex.len(), 3 | 4 | 6 | 8)
+            && hex.bytes().all(|byte| byte.is_ascii_hexdigit());
+    }
+    !color.is_empty() && color.len() <= 32 && color.bytes().all(|byte| byte.is_ascii_alphabetic())
+}
+
+fn qicut_page_font_family(value: &str) -> String {
+    let first = value.split(',').next().unwrap_or("Times New Roman").trim();
+    let first = first.trim_matches(['\'', '"']);
+    if first.is_empty() || first.len() > 256 || first.chars().any(char::is_control) {
+        "Times New Roman".to_owned()
+    } else {
+        first.to_owned()
+    }
+}
+
+fn qicut_parse_page_layer_visual(
+    element: &QiCutOpenFilmElement,
+    declarations: &[(String, String)],
+    diagnostics: &mut Vec<QiCutDiagnostic>,
+) -> Result<(QiCutLayerVisual, QiCutClipVisual), String> {
+    let position = qicut_page_css_value(declarations, "position").ok_or_else(|| {
+        "page nodes need position:absolute or position:fixed for static layout conversion"
+            .to_owned()
+    })?;
+    if !matches!(position.to_ascii_lowercase().as_str(), "absolute" | "fixed") {
+        return Err(
+            "page nodes need position:absolute or position:fixed for static layout conversion"
+                .to_owned(),
+        );
+    }
+    let required_length = |property: &str| {
+        qicut_page_css_value(declarations, property)
+            .ok_or_else(|| format!("page node is missing an explicit {property} pixel value"))
+            .and_then(qicut_parse_css_length)
+    };
+    let x_px = required_length("left")?;
+    let y_px = required_length("top")?;
+    let width_px = qicut_parse_css_dimension(
+        qicut_page_css_value(declarations, "width")
+            .ok_or_else(|| "page node is missing an explicit width pixel value".to_owned())?,
+    )?;
+    let height_px = qicut_parse_css_dimension(
+        qicut_page_css_value(declarations, "height")
+            .ok_or_else(|| "page node is missing an explicit height pixel value".to_owned())?,
+    )?;
+    let mut visual = QiCutLayerVisual {
+        x_px,
+        y_px,
+        width_px: Some(width_px),
+        height_px: Some(height_px),
+        ..QiCutLayerVisual::default()
+    };
+    let opacity = qicut_page_css_value(declarations, "opacity").unwrap_or("1");
+    visual.opacity = opacity
+        .parse::<f64>()
+        .ok()
+        .filter(|value| value.is_finite() && (0.0..=1.0).contains(value))
+        .ok_or_else(|| "page opacity must be between 0 and 1".to_owned())?;
+    if let Some(rotation) = qicut_page_css_value(declarations, "rotate") {
+        visual.rotation_deg = qicut_parse_css_rotation(rotation)?;
+    }
+    if let Some(crop) = qicut_page_css_value(declarations, "clip-path") {
+        visual.crop = qicut_parse_css_crop(crop)?;
+    }
+    if let Some(blend_mode) = qicut_page_css_value(declarations, "mix-blend-mode") {
+        visual.blend_mode = qicut_parse_css_blend_mode(blend_mode).ok_or_else(|| {
+            "page mix-blend-mode is outside QiCut's supported CSS blend modes".to_owned()
+        })?;
+    }
+    for (property, anchor) in [
+        ("--fx-ax", &mut visual.anchor.x_offset_px),
+        ("--fx-ay", &mut visual.anchor.y_offset_px),
+    ] {
+        if let Some(value) = qicut_page_css_value(declarations, property) {
+            *anchor = qicut_parse_css_length(value)?;
+            if anchor.abs() > 65_536.0 {
+                return Err(format!("{property} must be within -65536..=65536 px"));
+            }
+        }
+    }
+    if let Some(fit) = qicut_page_css_value(declarations, "object-fit") {
+        visual.fit = match fit.to_ascii_lowercase().as_str() {
+            "contain" => QiCutObjectFit::Contain,
+            "cover" => QiCutObjectFit::Cover,
+            "fill" => QiCutObjectFit::Fill,
+            _ => return Err("page object-fit must be contain, cover, or fill".to_owned()),
+        };
+    }
+    for (property, value) in declarations {
+        let unsupported = match property.as_str() {
+            "position" => !matches!(value.as_str(), "absolute" | "fixed"),
+            "display" => !matches!(value.as_str(), "none" | "block" | "inline" | "inline-block"),
+            "visibility" => !matches!(value.as_str(), "visible" | "hidden"),
+            "z-index" => !value.eq_ignore_ascii_case("auto"),
+            "transform" | "right" | "bottom" | "margin" | "padding" | "border"
+            | "border-radius" | "text-align" | "font-weight" | "font-style" | "line-height"
+            | "letter-spacing" | "text-shadow" | "box-shadow" | "overflow" | "white-space"
+            | "font" | "filter" | "object-position" | "background-image" => true,
+            "left"
+            | "top"
+            | "width"
+            | "height"
+            | "opacity"
+            | "rotate"
+            | "clip-path"
+            | "mix-blend-mode"
+            | "object-fit"
+            | "background"
+            | "background-color"
+            | "color"
+            | "font-family"
+            | "font-size"
+            | "animation"
+            | "animation-name"
+            | "animation-duration"
+            | "animation-timing-function"
+            | "animation-fill-mode"
+            | "animation-delay"
+            | "animation-iteration-count"
+            | "animation-direction"
+            | "animation-play-state"
+            | "--fx-ax"
+            | "--fx-ay" => false,
+            _ => true,
+        };
+        if unsupported {
+            qicut_css_warning(
+                diagnostics,
+                element,
+                property,
+                "this page layout or text styling is not represented by the native layer model",
+            );
+        }
+    }
+    let clip_visual = QiCutClipVisual {
+        x_px: visual.x_px,
+        y_px: visual.y_px,
+        width_px: visual.width_px,
+        height_px: visual.height_px,
+        rotation_deg: visual.rotation_deg,
+        anchor: visual.anchor,
+        opacity: visual.opacity,
+        fit: visual.fit,
+        crop: visual.crop,
+        blend_mode: visual.blend_mode,
+        ..QiCutClipVisual::default()
+    };
+    Ok((visual, clip_visual))
 }
 
 impl TokenSink for QiCutOpenFilmTokenSink {
@@ -650,6 +2046,44 @@ impl TokenSink for QiCutOpenFilmTokenSink {
             Token::TagToken(tag) if tag.kind == TagKind::StartTag => {
                 let name = tag.name.to_string();
                 let attrs = qicut_html_attributes(&tag);
+                let node_index =
+                    if scan.capture_nodes && scan.nodes.len() < QICUT_OPENFILM_MAX_PAGE_NODES {
+                        let node_index = scan.nodes.len();
+                        let parent = scan.node_stack.last().copied().flatten();
+                        scan.nodes.push(QiCutOpenFilmNode {
+                            element: QiCutOpenFilmElement {
+                                tag: name.clone(),
+                                attrs: attrs.clone(),
+                                section_index: None,
+                                line: line_number,
+                            },
+                            parent,
+                            text: String::new(),
+                            replacement_text: None,
+                            translate_x_px: 0.0,
+                            translate_y_px: 0.0,
+                            scale: 1.0,
+                            rotation_deg: 0.0,
+                            text_animation: None,
+                        });
+                        Some(node_index)
+                    } else {
+                        if scan.capture_nodes
+                            && scan.nodes.len() == QICUT_OPENFILM_MAX_PAGE_NODES
+                            && !scan
+                                .diagnostics
+                                .iter()
+                                .any(|diagnostic| diagnostic.code == "page_node_limit_reached")
+                        {
+                            qicut_push_diagnostic(
+                                &mut scan.diagnostics,
+                                "page_node_limit_reached",
+                                line_number,
+                                "Static page conversion is limited to 10000 DOM nodes.",
+                            );
+                        }
+                        None
+                    };
                 if tag.had_duplicate_attributes {
                     qicut_push_diagnostic(
                         &mut scan.diagnostics,
@@ -690,7 +2124,7 @@ impl TokenSink for QiCutOpenFilmTokenSink {
                     }
                 } else if matches!(name.as_str(), "video" | "img" | "audio" | "iframe") {
                     let section_index = scan.section_stack.last().copied();
-                    if section_index.is_none() {
+                    if section_index.is_none() && !scan.capture_nodes {
                         qicut_push_diagnostic(
                             &mut scan.diagnostics,
                             "media_outside_track",
@@ -699,7 +2133,7 @@ impl TokenSink for QiCutOpenFilmTokenSink {
                                 "<{name}> is outside an OpenFilm <section> and was not imported."
                             ),
                         );
-                    } else {
+                    } else if section_index.is_some() {
                         scan.elements.push(QiCutOpenFilmElement {
                             tag: name.clone(),
                             attrs: attrs.clone(),
@@ -732,6 +2166,7 @@ impl TokenSink for QiCutOpenFilmTokenSink {
                 if name == "style" {
                     scan.raw_text_target = Some(QiCutRawTextTarget::Style);
                     scan.element_stack.push(name);
+                    scan.node_stack.push(node_index);
                     return TokenSinkResult::RawData(states::Rawtext);
                 }
                 if name == "script" {
@@ -743,10 +2178,12 @@ impl TokenSink for QiCutOpenFilmTokenSink {
                         "Scripts are never executed during native import; rewrite dynamic page or canvas behavior as QiCut-native layers/animations.",
                     );
                     scan.element_stack.push(name);
+                    scan.node_stack.push(node_index);
                     return TokenSinkResult::RawData(states::ScriptData);
                 }
                 if !tag.self_closing && !qicut_is_html_void(&name) {
                     scan.element_stack.push(name);
+                    scan.node_stack.push(node_index);
                 }
             }
             Token::TagToken(tag) if tag.kind == TagKind::EndTag => {
@@ -759,11 +2196,27 @@ impl TokenSink for QiCutOpenFilmTokenSink {
                 }
                 if let Some(index) = scan.element_stack.iter().rposition(|item| item == &name) {
                     scan.element_stack.truncate(index);
+                    scan.node_stack.truncate(index);
                 }
             }
             Token::CharacterTokens(text) => match scan.raw_text_target {
                 Some(QiCutRawTextTarget::Style) => scan.style_text.push_str(&text),
-                Some(QiCutRawTextTarget::Script) | None => {}
+                Some(QiCutRawTextTarget::Script) => {
+                    if scan.capture_nodes {
+                        let remaining = QICUT_OPENFILM_MAX_SCRIPT_METADATA_BYTES
+                            .saturating_sub(scan.script_text.len());
+                        if text.len() <= remaining {
+                            scan.script_text.push_str(&text);
+                        } else {
+                            scan.script_text_truncated = true;
+                        }
+                    }
+                }
+                None => {
+                    if let Some(node_index) = scan.node_stack.last().copied().flatten() {
+                        scan.nodes[node_index].text.push_str(&text);
+                    }
+                }
             },
             Token::ParseError(message) => {
                 qicut_push_diagnostic(
@@ -783,9 +2236,13 @@ impl TokenSink for QiCutOpenFilmTokenSink {
     }
 }
 
-fn qicut_scan_openfilm_html(html: &str) -> QiCutOpenFilmScan {
+fn qicut_scan_openfilm_html(html: &str, capture_nodes: bool) -> QiCutOpenFilmScan {
+    let scan = QiCutOpenFilmScan {
+        capture_nodes,
+        ..QiCutOpenFilmScan::default()
+    };
     let sink = QiCutOpenFilmTokenSink {
-        scan: RefCell::new(QiCutOpenFilmScan::default()),
+        scan: RefCell::new(scan),
     };
     let tokenizer = Tokenizer::new(
         sink,
@@ -799,6 +2256,253 @@ fn qicut_scan_openfilm_html(html: &str) -> QiCutOpenFilmScan {
     let _ = tokenizer.feed(&input);
     tokenizer.end();
     tokenizer.sink.scan.into_inner()
+}
+
+fn qicut_load_static_page(root: &Path, source: &str) -> Result<QiCutStaticPageSource, String> {
+    let (relative_path, path) = qicut_resolve_openfilm_media(root, source)?;
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default();
+    if !matches!(extension.to_ascii_lowercase().as_str(), "html" | "htm") {
+        return Err("an iframe page source must be a local .html or .htm file".to_owned());
+    }
+    let metadata = fs::metadata(&path).map_err(|error| error.to_string())?;
+    if metadata.len() > QICUT_OPENFILM_MAX_BYTES {
+        return Err("the page exceeds QiCut's 16 MiB static import limit".to_owned());
+    }
+    let html = fs::read_to_string(&path).map_err(|error| error.to_string())?;
+    Ok(QiCutStaticPageSource {
+        relative_path,
+        path,
+        scan: qicut_scan_openfilm_html(&html, true),
+    })
+}
+
+fn qicut_static_page_metadata(script: &str, truncated: bool) -> QiCutStaticPageMetadata {
+    if truncated {
+        return QiCutStaticPageMetadata::default();
+    }
+    let duration =
+        qicut_unique_static_number(qicut_static_film_property_numbers(script, "duration"));
+    let width = qicut_unique_static_number(qicut_static_film_property_numbers(script, "width"))
+        .filter(|value| value.is_finite() && (1.0..=16_384.0).contains(value))
+        .map(|value| value.round() as u32);
+    let height = qicut_unique_static_number(qicut_static_film_property_numbers(script, "height"))
+        .filter(|value| value.is_finite() && (1.0..=16_384.0).contains(value))
+        .map(|value| value.round() as u32);
+    QiCutStaticPageMetadata {
+        duration_us: duration
+            .filter(|value| value.is_finite() && *value > 0.0)
+            .and_then(|value| qicut_parse_seconds(&value.to_string()).ok()),
+        width,
+        height,
+    }
+}
+
+fn qicut_static_film_property_numbers(script: &str, property: &str) -> Vec<f64> {
+    let bytes = script.as_bytes();
+    let mut cursor = 0_usize;
+    let mut values = Vec::new();
+    while cursor < bytes.len() {
+        let Some(relative) = script[cursor..].find("window.film") else {
+            break;
+        };
+        let film_start = cursor + relative;
+        cursor = film_start + "window.film".len();
+        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        if bytes.get(cursor) != Some(&b'=') {
+            continue;
+        }
+        cursor += 1;
+        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        if bytes.get(cursor) != Some(&b'{') {
+            continue;
+        }
+        let mut depth = 0_usize;
+        let mut index = cursor;
+        while index < bytes.len() {
+            match bytes[index] {
+                quote @ (b'\'' | b'"') if depth == 1 => {
+                    if let Some((number, end)) =
+                        qicut_static_object_number(bytes, index + 1, property)
+                    {
+                        values.push(number);
+                        index = end;
+                    } else {
+                        index += 1;
+                        while index < bytes.len() {
+                            if bytes[index] == b'\\' {
+                                index = index.saturating_add(2);
+                            } else if bytes[index] == quote {
+                                index += 1;
+                                break;
+                            } else {
+                                index += 1;
+                            }
+                        }
+                    }
+                }
+                b'\'' | b'"' | b'`' => {
+                    let quote = bytes[index];
+                    index += 1;
+                    while index < bytes.len() {
+                        if bytes[index] == b'\\' {
+                            index = index.saturating_add(2);
+                        } else if bytes[index] == quote {
+                            index += 1;
+                            break;
+                        } else {
+                            index += 1;
+                        }
+                    }
+                }
+                b'/' if bytes.get(index + 1) == Some(&b'/') => {
+                    index += 2;
+                    while index < bytes.len() && bytes[index] != b'\n' {
+                        index += 1;
+                    }
+                }
+                b'/' if bytes.get(index + 1) == Some(&b'*') => {
+                    index += 2;
+                    while index + 1 < bytes.len()
+                        && !(bytes[index] == b'*' && bytes[index + 1] == b'/')
+                    {
+                        index += 1;
+                    }
+                    index = index.saturating_add(2);
+                }
+                b'{' => {
+                    depth += 1;
+                    index += 1;
+                }
+                b'}' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        cursor = index + 1;
+                        break;
+                    }
+                    index += 1;
+                }
+                _ if depth == 1 => {
+                    if let Some((number, end)) = qicut_static_object_number(bytes, index, property)
+                    {
+                        values.push(number);
+                        index = end;
+                    } else {
+                        index += 1;
+                    }
+                }
+                _ => index += 1,
+            }
+        }
+        if depth > 0 {
+            break;
+        }
+    }
+    values
+}
+
+fn qicut_static_object_number(bytes: &[u8], index: usize, property: &str) -> Option<(f64, usize)> {
+    let property_bytes = property.as_bytes();
+    let end = index.checked_add(property_bytes.len())?;
+    if bytes.get(index..end)? != property_bytes
+        || index > 0 && (bytes[index - 1].is_ascii_alphanumeric() || bytes[index - 1] == b'_')
+        || end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_')
+    {
+        return None;
+    }
+    let mut cursor = end;
+    if bytes
+        .get(cursor)
+        .is_some_and(|byte| matches!(byte, b'\'' | b'"'))
+    {
+        cursor += 1;
+    }
+    while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+        cursor += 1;
+    }
+    if bytes.get(cursor) != Some(&b':') {
+        return None;
+    }
+    cursor += 1;
+    while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+        cursor += 1;
+    }
+    let start = cursor;
+    if bytes
+        .get(cursor)
+        .is_some_and(|byte| matches!(byte, b'+' | b'-'))
+    {
+        cursor += 1;
+    }
+    let mut has_numeric = false;
+    while cursor < bytes.len()
+        && (bytes[cursor].is_ascii_digit()
+            || matches!(bytes[cursor], b'.' | b'e' | b'E' | b'+' | b'-'))
+    {
+        has_numeric |= bytes[cursor].is_ascii_digit();
+        cursor += 1;
+    }
+    if !has_numeric {
+        return None;
+    }
+    let token = std::str::from_utf8(bytes.get(start..cursor)?).ok()?;
+    let number = token
+        .parse::<f64>()
+        .ok()
+        .filter(|value| value.is_finite())?;
+    let mut trailing = cursor;
+    while trailing < bytes.len() && bytes[trailing].is_ascii_whitespace() {
+        trailing += 1;
+    }
+    if !matches!(bytes.get(trailing), Some(b',') | Some(b'}')) {
+        return None;
+    }
+    Some((number, cursor))
+}
+
+fn qicut_unique_static_number(values: Vec<f64>) -> Option<f64> {
+    let first = *values.first()?;
+    values
+        .iter()
+        .all(|value| (*value - first).abs() <= f64::EPSILON * first.abs().max(1.0))
+        .then_some(first)
+}
+
+fn qicut_parse_page_media_range(
+    source: &str,
+    declared_duration_us: Option<u64>,
+) -> Result<(u64, u64), String> {
+    let Some((_, fragment)) = source.split_once('#') else {
+        return declared_duration_us
+            .filter(|duration| *duration > 0)
+            .map(|duration| (0, duration))
+            .ok_or_else(|| {
+                "the page has no literal duration; add #t=in,out to the source".to_owned()
+            });
+    };
+    let time_fragment = fragment
+        .split('&')
+        .find_map(|part| part.strip_prefix("t="))
+        .ok_or_else(|| "only OpenFilm #t=in,out page fragments are supported".to_owned())?;
+    let mut values = time_fragment.split(',');
+    let source_in_us = qicut_parse_seconds(values.next().unwrap_or_default())?;
+    let source_out_us = match values.next() {
+        Some(value) if !value.is_empty() => qicut_parse_seconds(value)?,
+        Some(_) | None => declared_duration_us.ok_or_else(|| {
+            "the page fragment has no out point and the page declares no literal duration"
+                .to_owned()
+        })?,
+    };
+    if values.next().is_some() || source_out_us <= source_in_us {
+        return Err("page fragment must have an in point and an out point after it".to_owned());
+    }
+    Ok((source_in_us, source_out_us))
 }
 
 fn qicut_html_attributes(tag: &Tag) -> HashMap<String, String> {
@@ -838,6 +2542,15 @@ fn qicut_parse_css(
 ) -> Vec<QiCutCssRule> {
     let mut rules = Vec::new();
     for (selector_list, declaration_text) in qicut_css_blocks(css) {
+        if rules.len() >= QICUT_OPENFILM_MAX_CSS_RULES {
+            qicut_push_diagnostic(
+                diagnostics,
+                "css_rule_limit_reached",
+                1,
+                "Stylesheets are limited to 1024 native selector rules.",
+            );
+            break;
+        }
         let selector_list = selector_list.trim();
         if selector_list.is_empty() {
             continue;
@@ -858,6 +2571,15 @@ fn qicut_parse_css(
             .into_iter()
             .filter(|value| !value.is_empty())
         {
+            if rules.len() >= QICUT_OPENFILM_MAX_CSS_RULES {
+                qicut_push_diagnostic(
+                    diagnostics,
+                    "css_rule_limit_reached",
+                    1,
+                    "Stylesheets are limited to 1024 native selector rules.",
+                );
+                return rules;
+            }
             if selector.chars().any(|character| {
                 character.is_whitespace() || matches!(character, '>' | '+' | '~' | ':' | '[' | ']')
             }) {
@@ -879,7 +2601,7 @@ fn qicut_parse_css(
                     "css_selector_not_imported",
                     1,
                     format!(
-                        "CSS selector {selector} does not target an imported media clip; its styles were not converted."
+                        "CSS selector {selector} does not target an imported element; its styles were not converted."
                     ),
                 );
             }
@@ -896,6 +2618,9 @@ fn qicut_css_blocks(css: &str) -> Vec<(&str, &str)> {
     let mut blocks = Vec::new();
     let mut cursor = 0;
     while cursor < css.len() {
+        if blocks.len() > QICUT_OPENFILM_MAX_CSS_RULES {
+            break;
+        }
         let Some(relative_open) = css[cursor..].find('{') else {
             break;
         };

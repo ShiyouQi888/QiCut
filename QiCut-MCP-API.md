@@ -21,7 +21,7 @@
 | canvas.delete | Delete a board while retaining at least one board per project. |
 | canvas.edit | Apply a revision-checked, undoable batch of node/edge edits. |
 | canvas.to_timeline | Place ordered media connected to a Canvas cut node onto a compatible timeline track. |
-| project.import_openfilm | Convert root-level film.html media timelines, supported CSS visual keyframes, and clip-level audio fades to the current project with migration diagnostics; scripts and web pages are never executed. Replaces project content under revision checking. |
+| project.import_openfilm | Convert root-level film.html media timelines, supported CSS visual keyframes, and clip-level picture/audio fades to the current project with migration diagnostics; scripts and web pages are never executed. Replaces project content under revision checking. |
 | timeline.inspect | Read a sequence's tracks, clips, and caption cues. |
 | review.inspect | Read review notes by sequence, point/range time, and resolved state. |
 | review.annotation.set | Create or update a time anchored note with an optional normalized frame rectangle. Uses the shared undoable project transaction. |
@@ -34,43 +34,58 @@
 | media.library_take | Copy a selected CC0 sound effect into managed project media and retain source/license provenance. |
 | media.thumbnail | Generate or reuse a bounded, aspect-ratio-preserving PNG for a registered image/video asset at a microsecond timestamp; returns the image to the AI host and stores it in QiCut's project-local thumbnail cache. Each requested edge is 1–4096 pixels; sources above 100 million pixels, render times over 60 seconds, and images over 16 MiB are rejected. |
 | media.waveform | Decode a bounded audio source window and return cached normalized min/max/RMS amplitude bins for registered audio/video assets; requests cover at most 300 seconds and 1–60 bins per second. |
+| audio.loudness_analysis | Measure the rendered sequence mix or timeline range using EBU R128 integrated LUFS, loudness range, and true peak; this does not mutate the project. |
 | media.import | Probe a local audio/video/image file, copy it into the project's managed media folder, and register it; a newly copied file is removed if the manifest mutation fails. |
 | media.lut_import | Validate a local 3D `.cube` LUT (edge 2–33, at most 4 MiB), copy it under `media/luts/`, and register it through the undoable project transaction. |
 | lut.remove | Remove an unused LUT registration. A LUT still referenced by any clip is protected; its managed file remains available for undo. |
 | asset.relink | Probe a local replacement file and reconnect an existing stable asset ID. A content-addressed managed copy is committed under revision checking; earlier media files remain available for undo. The replacement kind must match the existing asset, and a duration change that invalidates clip ranges is rejected. |
 | preview.render_frame | Render one frame through the sequence render graph and return PNG image content plus project-relative output metadata. |
 | preview.step_frame | Render the previous or next frame on the sequence's rational frame-rate grid from a supplied timestamp. |
-| render.export | Export one sequence to H.264/AAC MP4, or set `alpha: true` and use `.mov` for lossless QTRLE/ARGB with transparency; `four_k: true` renders 3840 pixels wide and `scale` accepts 0.1–8. Set both `from_us` and `to_us` to export the half-open timeline range `[from_us, to_us)` in integer microseconds. Set `motion_blur: true` for 8 temporal samples by default; `samples` accepts 1–64 and `shutter` accepts 0–1 frames (default 0.5). The result includes effective `motion_blur_samples` and `shutter`. Output stays inside the project exports directory. |
-| render.start | Start an asynchronous MP4 or alpha-capable MOV export, optionally scaled, ranged, 3840 pixels wide, or with temporal motion blur (`motion_blur`, `samples`, `shutter`), pinned to the supplied project revision and return its job ID. |
-| render.get | Read a render job's state, percentage, result, or error. |
-| render.cancel | Cancel a queued/running job and discard its temporary output. |
+| render.preset.create | Save a durable project-scoped export preset for alpha mode, size, range, motion blur, and loudness options. |
+| render.preset.list | List saved export presets and their settings. |
+| render.preset.update | Replace an existing preset's name and complete render settings. |
+| render.preset.delete | Delete a preset without affecting queued jobs. |
+| render.export | Export one sequence to H.264/AAC MP4, or set `alpha: true` and use `.mov` for lossless QTRLE/ARGB with transparency; `four_k: true` renders 3840 pixels wide and `scale` accepts 0.1–8. Set both `from_us` and `to_us` to export the half-open timeline range `[from_us, to_us)` in integer microseconds. Set `motion_blur: true` for 8 temporal samples by default; `samples` accepts 1–64 and `shutter` accepts 0–1 frames (default 0.5). Set `loudness_lufs` from -70 to -5 to normalize audio; the result includes before/after EBU R128 measurements and `within_target`. Output stays inside the project exports directory. |
+| render.start | Add one durable asynchronous MP4 or alpha-capable MOV export to the project FIFO queue, pinned to the supplied project revision. |
+| render.start_preset | Start an asynchronous render using the exact settings of a saved preset; supply sequence, output name, revision, and overwrite policy per job. |
+| render.batch.start | Atomically validate and queue 1–20 exports using one or more saved presets at a shared project revision. |
+| render.batch.get | Read aggregate progress and the individual jobs for a batch. |
+| render.batch.cancel | Cancel the queued and running jobs that remain in a batch. |
+| render.get | Read a durable render job's state, percentage, result, or error. |
+| render.list | List this project's retained render jobs, including jobs interrupted by an MCP restart. |
+| render.resume | Rerun an interrupted, failed, or cancelled job from its pinned project snapshot and saved settings; provide `overwrite: true` to replace an existing output. |
+| render.cancel | Cancel a queued/running job and retain its snapshot for a later resume. |
 | animation.inspect | Read native compositions, layers, and keyframe tracks. |
 | animation.sample | Deterministically sample one typed keyframe track at composition-local time. |
 | asset.register | Register an existing media file inside the project directory; rejects traversal and symlinks that resolve outside; does not copy, probe, or transcode media. |
-| clip.add | Add a media or composition clip with explicit source and timeline ranges. |
+| clip.add | Add a media or composition clip with explicit source and timeline ranges; optional `audio_pan` is -1 (left) through 0 (center) to 1 (right). |
 | clip.trim | Change a clip's source in/out range. |
+| clip.set_playback_rate | Set rational playback speed from 0.1× to 100× while keeping the clip source range and timeline start; the command retimes the clip duration, visual keyframes, and fade envelope in one revision. |
 | clip.move | Set a clip's timeline start in integer microseconds; optionally snap either clip edge to nearby clip/caption boundaries with a bounded tolerance. Call timeline.inspect to confirm the final time. |
-| clip.split | Split at an exact timeline/source time boundary, assign a new ID to the right clip, and preserve audio fade envelopes across the split. |
+| clip.split | Split at an exact timeline/source time boundary, assign a new ID to the right clip, and preserve audio and picture fade envelopes across the split. |
 | clip.delete | Remove a clip from its track. |
 | clip.duplicate | Copy a clip's source, timing, playback, audio, visuals, and keyframes to a new globally unique clip at a requested timeline start. |
 | clip.set_visual | Set a media clip's static x/y position, dimensions, rotation, center-relative 2D anchor offset, opacity, rectangular crop inset, contain/cover/fill fit, and blend mode. |
 | clip.set_crop | Set or reset only a clip's rectangular crop inset without replacing other visual properties. |
 | clip.set_anchor | Set only a clip's 2D transform anchor offset from the fitted box center in pixels. |
 | clip.set_blend_mode | Set one clip's `mix-blend-mode` independently from the rest of its visual settings. Values use OpenFilm CSS kebab-case names; all 17 modes render through the shared graph, with the non-separable HSL modes evaluated by the CSS Lum/Sat/SetLum/SetSat compositor. |
-| clip.set_effects | Replace the ordered typed brightness, contrast, saturation, gamma, hue, box/Gaussian blur, OpenFilm CSS glow, CSS brightness/contrast/saturate/grayscale/invert, and 3D LUT effects without replacing clip layout. |
+| clip.set_effects | Replace the ordered typed brightness, contrast, saturation, gamma, hue, box/Gaussian blur, OpenFilm CSS glow, CSS brightness/contrast/saturate/grayscale/invert, four-channel RGB curves, eight OpenFilm hue curves, and 3D LUT effects without replacing clip layout. |
 | clip.set_color_adjust | Atomically replace the seven OpenFilm-style basic clip-color values; zero is neutral, ranges are validated, and preview/export share QiCut's SDR approximation. |
+| clip.set_color_wheels | Replace shadows/midtones/highlights RGB/master gains in one undoable transaction; preview/export share the OpenFilm GradingTone curve port sampled into QiCut's SDR domain. |
 | clip.copy_color_adjust | Copy only those seven basic values from one video/overlay clip to up to 1024 targets in one undoable transaction. |
 | clip.set_keyframes | Set a timeline clip's position, scale, anchor, rotation, opacity, or CSS filter animation curve. Filter scalars are brightness/contrast 0..4, saturation 0..3, hue degrees ±36000, grayscale/invert 0..1. Anchor is a vector2 pixel offset from the fitted box center. |
-| clip.set_state | Enable/disable a clip or set its linear audio gain; disabled clips still contribute to the sequence duration. |
+| clip.set_state | Enable/disable a clip, set linear audio gain (0..100), or set stereo audio pan (-1..1); disabled clips still contribute to sequence duration. |
 | clip.set_audio_fades | Set fade-in and fade-out durations in timeline microseconds; project validation keeps the envelope within the original clip duration. |
+| clip.set_visual_fades | Set picture opacity fade-in and fade-out durations in timeline microseconds; preview and export sample the same envelope. |
 | track.set_state | Enable/disable, mute/unmute, or lock/unlock a track. Disabled tracks are omitted from preview/export; locked tracks reject clip edits. |
 | track.create | Add a video, audio, overlay, or captions track at a zero-based sequence index or append it. |
 | track.move | Reorder a track within its sequence; this changes lane and visual stacking order without moving clips in time. |
 | track.delete | Remove an empty track while retaining at least one track per sequence. |
 | caption.set | Add or replace one caption cue with a unique ID and integer-microsecond bounds. |
+| caption.set_styles | Replace WebVTT STYLE block contents for one captions track without changing cues or other metadata; preview/export applies the native CSS-to-ASS subset. |
 | caption.delete | Remove one caption cue from a captions track. |
-| caption.import_vtt | Parse up to 1 MiB of WebVTT text and replace a captions track's cues. Filesystem paths are not accepted. |
-| caption.export_vtt | Return one captions track as WebVTT text. |
+| caption.import_vtt | Parse up to 1 MiB of WebVTT text and replace a captions track's cues and file-level metadata. Optional `language` and `label` preserve OpenFilm track attributes. Filesystem paths are not accepted. |
+| caption.export_vtt | Return one captions track as WebVTT text plus its optional `language` and `label` metadata. |
 | history.inspect | Read whether undo/redo are available and the retained history depths. |
 | history.undo | Restore the previous project snapshot with revision checking and atomic validation/save. |
 | history.redo | Restore the most recently undone snapshot with revision checking and atomic validation/save. |
@@ -84,12 +99,12 @@
 | layer.set_blend_mode | Set one native composition layer's `mix-blend-mode` independently from its other visual settings. All 17 CSS modes render through the shared graph, including the custom non-separable HSL compositor. |
 | layer.set_content | Replace a native composition layer's typed text, shape, asset, or nested-composition content. |
 | animation.set_keyframes | Replace keyframes for one typed animated property, including composition-layer anchor offsets and CSS filter properties (`filter_brightness`, `filter_contrast`, `filter_saturation`, `filter_hue_deg`, `filter_grayscale`, `filter_invert`, `filter_blur_px`, `filter_glow_px`). |
-| animation.set_text_split | Set a deterministic text-layer typewriter reveal by character, word, or line, with forward/reverse/center/stable-random order and in/out direction. |
+| animation.set_text_split | Set one of OpenFilm's fade, rise, pop, blur, typewriter, or drop presets on a native text layer, split by character, word, or line. |
 | animation.clear_text_split | Clear a text layer's split reveal configuration through the undoable project transaction. |
 
 ### Native split text animation
 
-`animation.set_text_split` mutates one native composition text layer through the revision-checked undo journal. The required `animation` object contains `split` (`character`, `word`, or `line`), `preset` (`typewriter`), `start_us`, `stagger_us`, `order` (`forward`, `reverse`, `center`, or `random`), and `direction` (`in` or `out`). Times are integer microseconds on the composition clock. Character splitting keeps common combining marks, variation selectors, emoji modifiers, joined emoji, and regional-indicator pairs together; word splitting groups whitespace-delimited text and keeps unspaced CJK characters individually addressable. Random order is deterministic for a layer ID so repeated previews and exports match. A layer is limited to 2048 units and a 60-second maximum stagger. Call `animation.clear_text_split` to remove it. Text split animation and text-value keyframes cannot be active on the same layer. Preview and export sample the same interval schedule. Fade, rise, pop, blur, and drop split presets and OpenFilm DOM-selector overrides remain migration gaps.
+`animation.set_text_split` mutates one native composition text layer through the revision-checked undo journal. The required `animation` object contains `split` (`character`, `word`, or `line`), `preset` (`fade`, `rise`, `pop`, `blur`, `typewriter`, or `drop`), `start_us`, `order` (`forward`, `reverse`, `center`, or `random`), and `direction` (`in` or `out`). Optional `stagger_us` defaults to 40000 microseconds, except typewriter uses 60000; pass zero to start all units together. Optional `duration_us` overrides the preset's per-unit duration; zero or omission selects its default: fade/rise/drop 500000, pop 450000, blur 600000, and typewriter 10000 microseconds. Times are integer microseconds on the composition clock. Character splitting keeps common combining marks, variation selectors, emoji modifiers, joined emoji, and regional-indicator pairs together; word splitting separates whitespace-delimited words while preserving whitespace statically. Random order uses OpenFilm's deterministic count-seeded shuffle, so repeated previews and exports match. A layer is limited to 2048 units, a 60-second maximum stagger, and a 60-second maximum per-unit duration. Call `animation.clear_text_split` to remove it. Text split animation and text-value keyframes cannot be active on the same layer. Preview and export sample the same interval schedule. Static iframe pages support a limited DOM-selector subset; complex selectors and dynamic page behavior remain migration gaps.
 
 Example `animation` payload:
 
@@ -97,6 +112,7 @@ Example `animation` payload:
 {
   "split": "character",
   "preset": "typewriter",
+  "duration_us": 0,
   "start_us": 250000,
   "stagger_us": 40000,
   "order": "forward",
@@ -106,7 +122,7 @@ Example `animation` payload:
 
 ### OpenFilm CSS keyframe import
 
-`project.import_openfilm` also reads a clip-level `overrides` entry without `at` and converts its `fade: [in, out]` seconds to the audio clip's timeline envelope; times are rounded to milliseconds, retained across speed changes and exact clip splits, and applied to an audio clip or a video's embedded audio. The current importer reports DOM selector overrides individually; the same fade's picture-opacity envelope is still not modeled. Fade values whose sum exceeds the clip's timeline duration are diagnosed and skipped. The importer bounds the raw overrides JSON at 1 MiB.
+`project.import_openfilm` also reads a clip-level `overrides` entry without `at` and converts its `fade: [in, out]` seconds to picture-opacity and audio envelopes; times are rounded to milliseconds and applied to visual clips plus an audio clip or a video's embedded audio. `clip.set_playback_rate` preserves the fade lengths while anchoring fade-out to the new clip end; exact splits and source trims preserve envelope offsets. `clip.set_visual_fades` and `clip.set_audio_fades` edit those envelopes independently. The shared preview/export graph evaluates picture opacity on the original clip timeline. Local iframe pages with `#t=in,out` or a literal `window.film.duration` become native compositions for absolute/fixed pixel positioned text, solid backgrounds, and local images. Literal `window.film.width`/`height` and meta viewport dimensions set the page canvas. Static layer styles include opacity, rotation, object-fit, rectangular `clip-path: inset()` cropping, the 17 supported blend modes, `--fx-ax`/`--fx-ay` anchors, and text color/family/size. Simple tag, `#id`, and `.class` selectors support `style`, `text`, `t`/`s`/`r`, and native text split presets. Complex selectors, nested containing blocks, external stylesheets, unsupported CSS, and dynamic page content receive itemized migration diagnostics; fade values whose sum exceeds the clip's timeline duration are diagnosed and skipped. Raw overrides JSON is bounded at 1 MiB.
 
 The importer converts single-iteration visual animation shorthand using `linear`, `ease`, `ease-in`, `ease-out`, `ease-in-out`, or a bounded `cubic-bezier(x1,y1,x2,y2)`. It accepts zero delay or `calc(var(--clip-length) - time)` delay, and can convert multiple comma-separated animations when they target different native properties. Supported keyframe properties are stage-space `translate` (`px`, `vw`, `vh`, or zero), multiplicative `scale`, `rotate` in degrees, `opacity`, paired `--fx-ax`/`--fx-ay` anchor offsets, and `--fx-brightness`, `--fx-contrast`, `--fx-saturate`, `--fx-hue`, `--fx-grayscale`, `--fx-invert`, `--fx-blur`, and `--fx-glow` (both 0..64 px). A filter custom property is animated only when the matching `filter()` function references `var(--fx-name)` in the clip's CSS filter declaration. Static CSS filter import supports `blur`, OpenFilm centered white `drop-shadow` glow, `brightness`, `contrast`, `saturate`, `hue-rotate`, `grayscale`, and `invert`. Animated blur and glow sample their easing curves at the render frame rate using FFmpeg runtime commands, with a combined one-million-command budget across each clip or composition render graph, including motion-blur branches. OpenFilm clip placement (`left`/`top`) and box dimensions (`width`/`height`) are static CSS geometry; attempts to animate them are diagnosed because OpenFilm animations transform the existing box. Missing 0% or 100% values inherit the static clip baseline. A delayed animation must use fill mode `both`; an animation ending before the clip must use `forwards` or `both`. Conflicting animations on the same native property, backwards fill, steps timing, repeated/alternate direction, and unsupported properties/settings return migration diagnostics. Preview and export evaluate imported curves through the same render graph.
 
@@ -129,6 +145,16 @@ Position, scale, and anchor keyframes use `{ "kind": "vector2", "x": ..., "y": .
 
 `clip.set_color_adjust` accepts a full replacement object in the `color_adjust` field. Every field is optional inside that object and omitted fields become neutral; the current project model serializes all seven fields for predictable agent round trips. `clip.copy_color_adjust` copies those seven fields only; it does not copy the clip's ordered effects, LUTs, shared grade layers, or layout.
 
+`clip.set_color_wheels` replaces `visual.color_wheels` for a video or overlay clip. Each of `shadows`, `midtones`, and `highlights` contains `red`, `green`, `blue`, and `master` gains, with 1.0 neutral. The accepted range is 0.2..1.8 for shadows/highlights and 0.1..1.9 for midtones. The native Color Wheels inspector exposes the three zones and channel/master adjustments. Rendering ports OpenFilm's log-style GradingTone curves into a 4096-entry 1D LUT after sRGB-to-ACEScct conversion, then returns through ACEScct-to-sRGB. This SDR path does not provide the full OCIO-managed OpenFilm color pipeline.
+
+```json
+{
+  "shadows": { "red": 1.08, "green": 1.0, "blue": 0.92, "master": 1.0 },
+  "midtones": { "red": 1.0, "green": 1.0, "blue": 1.0, "master": 1.0 },
+  "highlights": { "red": 1.0, "green": 1.0, "blue": 1.0, "master": 1.0 }
+}
+```
+
 ```json
 {
   "temperature": 0,
@@ -146,6 +172,8 @@ Temperature, tint, contrast, highlights, shadows, and saturation accept `-100..1
 Every project mutation requires project_id, expected_revision, and operation_id. Time fields use integer microseconds. A successful mutation returns the old/new revision and changed IDs. A stale revision or invalid project returns a structured error. The most recent 10,000 operation receipts persist in `QiCut-History.json` and deduplicate retries across restarts. After a receipt expires, its original expected revision is stale, so the operation cannot be applied twice. The native desktop and MCP server may open the same project together. `QiCut-Project.lock` serializes snapshot refresh/recovery and each durable transaction; snapshots refresh from disk, and a stale client receives `REVISION_CONFLICT`. Render tools also require an expected project revision; they do not mutate the manifest, and their output path/overwrite behavior is explicit.
 
 `desktop.selection_context` reads the active native workspace, selected sequence, playhead, clip/caption/review/media/Canvas selection, project revision, and a freshness indicator. The desktop writes the project-local `QiCut-DesktopContext.json` atomically and refreshes its heartbeat every second. Context older than three seconds is reported as stale; it is read-only and does not change the project revision. The same snapshot is available through `qicut://projects/{project_id}/desktop-context`.
+
+`desktop.playback_control` sends `play`, `pause`, or `seek` to the active native desktop. `seek` requires `time_us` in integer microseconds and may name the selected `sequence_id`; seek positions beyond the active sequence duration are rejected. The tool requires a fresh desktop heartbeat, verifies the current project and sequence before acting, and returns playing state plus the resulting playhead. The desktop publishes a per-session token and ephemeral loopback address in its project-local context; the endpoint binds only to `127.0.0.1`, limits messages to 4 KiB, and the command does not modify project content or revision.
 
 The server can open a parseable manifest that fails semantic validation so `project.inspect` and `project.validate` can report its state. Mutations validate the entire candidate project before saving; use the diagnostics to repair invalid manifests before editing. Up to 100 undo/redo snapshots persist in `QiCut-History.json`. Each commit first writes `QiCut-Transaction.json`; startup completes an interrupted commit only if the manifest matches the recorded base or candidate project. Corrupt or revision-mismatched history fails closed with a structured error rather than silently discarding undo state. A new edit after undo clears the redo branch. Software that ignores QiCut-Project.lock may still race a commit; already-present external manifest changes are rejected.
 
@@ -171,7 +199,7 @@ Each returned point has `start_us`, `end_us`, `min_amplitude`, `max_amplitude`, 
 
 ## Caption workflow
 
-Create a captions track with `track.create`, then import its cue list with `caption.import_vtt`. Import replaces the track's existing cues and derives stable, project-safe cue IDs from the track ID and cue order.
+Create a captions track with `track.create`, then import it with `caption.import_vtt`. Import replaces the track's existing cues and WebVTT metadata and derives stable, project-safe cue IDs from the track ID and cue order. It preserves the WebVTT header, NOTE/STYLE/REGION blocks, cue source IDs, cue placement settings, and optional OpenFilm `srclang`/`label` track metadata. Pass `language` and `label` when importing text extracted from an OpenFilm track element.
 
 ```json
 {
@@ -184,7 +212,7 @@ Create a captions track with `track.create`, then import its cue list with `capt
 }
 ```
 
-Use `caption.set` to add or replace a cue directly. Its `cue` object has `id`, `start_us`, `end_us`, `text`, and optional WebVTT `settings`, for example `line:85% position:50% size:80% align:center`; cue IDs follow the same 1–128 character project-wide ID rules as other objects. Settings are bounded and validated before they enter the project. `caption.delete` removes one cue. `caption.export_vtt` returns normalized WebVTT text, and `timeline.inspect` returns the native cue objects. Import/export preserves cue placement settings. NOTE, STYLE, and REGION metadata blocks and CSS `::cue` rules are not modeled. Re-export uses millisecond precision.
+Use `caption.set` to add or replace a cue directly. Its `cue` object has `id`, `start_us`, `end_us`, `text`, and optional WebVTT `settings`, for example `line:85% position:50% size:80% align:center`; cue IDs follow the same 1–128 character project-wide ID rules as other objects. Settings are bounded and validated before they enter the project. `caption.set_styles` atomically replaces only a captions track's WebVTT STYLE block contents, so AI can restyle a track without reimporting or rewriting cues; pass CSS contents without `STYLE` wrappers, up to 256 blocks, 64 KiB each, and 1 MiB total. The edit is revision-checked, undoable, and rejects locked or non-caption tracks. `caption.delete` removes one cue. `caption.export_vtt` returns normalized WebVTT text plus optional language/label fields, and `timeline.inspect` returns native cue and track metadata. Import/export preserves file-level metadata, cue source IDs, and cue placement settings. Re-export uses millisecond precision. Preview/export converts each enabled caption track to an independent ASS stream for FFmpeg/libass. Static `::cue` selectors for cue IDs, tags, classes, voices, and language, common font/color/decoration/opacity/shadow declarations, cue line/position/alignment, and basic REGION anchors/clipping are mapped into ASS. Inline WebVTT timestamp tags also drive `:past`/`:future` pseudo-state styling, rendered as ASS event segments at timestamp boundaries. Arbitrary `@keyframes`/CSS animation curves, some WebVTT layout details, and CSS properties without an ASS equivalent are not rendered equivalently.
 
 ## Canvas workflow
 
@@ -279,7 +307,19 @@ Generation nodes currently preserve a typed creative brief and optional provider
 
 The project schema defaults a missing `review_annotations` array to empty when loading older QiCut manifests. Deleting a sequence removes its annotations in the same undoable mutation; importing replacement project content clears annotations attached to the replaced timeline.
 
-`preview.render_frame` returns PNG image content to the caller. `render.export` performs a bounded synchronous FFmpeg render; `render.start` starts an asynchronous export, `render.get` reports FFmpeg's live timestamp-based percentage and terminal result/error, and `render.cancel` aborts the job. Jobs pin the project revision supplied at start, run only inside the MCP process, allow at most two active exports, and retain at most 100 terminal records; restart drops job state. Completed MP4 or MOV files are moved into place only after a successful render, while cancellation discards the temporary output. The default is H.264/AAC MP4; pass `alpha: true` with an `.mov` output name for lossless QTRLE/ARGB over a transparent sequence background. Set `four_k: true` for 3840-pixel-wide output or provide `scale` from 0.1 through 8; explicit `scale` overrides `four_k`. For a section render, supply both `from_us` and `to_us` as integer microseconds with `0 <= from_us < to_us <= sequence duration`; the exported interval is `[from_us, to_us)`, audio and video are trimmed and reset to zero together, and the result reports the original `start_us` plus rendered `duration_us`. For temporal motion blur, set `motion_blur: true` (8 samples by default), or set `samples` from 1 through 64 and `shutter` from 0 through 1 frame (default 0.5); samples are centered around each output frame and accumulated through the shared render graph. `samples: 1` or `shutter: 0` disables temporal accumulation. Audio remains at the sequence sample rate, transparent output uses premultiplied alpha during accumulation, and results report `motion_blur_samples` and the configured `shutter`. Alpha scaling uses premultiplied color to reduce edge halos. Timeline preview and export share the same validated render plan. Clips and composition layers store OpenFilm CSS `mix-blend-mode`; MCP exposes `clip.set_blend_mode` and `layer.set_blend_mode`. The renderer supports all 17 modes in the shared graph: 13 separable modes use alpha-aware source-over compositing, and the four non-separable HSL modes use the CSS Lum/Sat/SetLum/SetSat compositor. The native Win32 Inspector Blend tab can select all 17 modes and applies edits through the same undoable project command as MCP. Video and image clips support static position, size, rotation, opacity, contain/cover/fill fitting, position/scale/rotation/opacity keyframes, and typed color/blur effects and imported 3D .cube LUTs; animated transforms preserve the original layer center and split animation clock. Audio clips are mixed into the sequence and can apply timeline-time fade-in/fade-out curves after playback-rate conversion. Composition clips render native text, rectangle/ellipse/line, image/video, and nested composition layers with static transforms, position/scale/anchor/rotation/opacity and CSS filter keyframes, and text keyframe changes. Animated transforms reserve transparent canvases from keyed scale maxima and use a circumscribed bound for rotation so output dimensions remain stable; requests exceeding the 16,384-pixel layer bound fail before render. Nested compositions are rendered dependency-first to temporary alpha-preserving intermediates and cleaned up with the render plan. Cyclic nesting is rejected. Enabled caption tracks render as WebVTT subtitles through FFmpeg's libass-backed `subtitles` filter; the configured FFmpeg build must include that filter. Cue `line`, `position`, `size`, `align`, `vertical`, and forward-compatible token settings are imported, validated, stored, and exported. CSS `::cue`/STYLE, REGION definitions, translation, and a visual caption-style editor are not yet modeled. Effect values are bounded in project validation, and blur radius is additionally checked against fitted clip dimensions before rendering. Masks, keying, batch export, and AI effects are future work. See the [FFmpeg filter documentation](https://www.ffmpeg.org/ffmpeg-filters.html#subtitles-1) for the subtitle filter requirement.
+`preview.render_frame` returns PNG image content to the caller. `render.export` performs a bounded synchronous FFmpeg render; `render.start` starts an asynchronous export, `render.get` reports FFmpeg's live timestamp-based percentage and terminal result/error, `render.list` discovers retained jobs, `render.resume` retries a recoverable job, and `render.cancel` aborts an active job. Jobs pin the project revision and complete QiCut project snapshot at start. QiCut-Render-Jobs.json stores progress and up to 100 records; only one MCP render manager may hold the project job lock, the async FIFO queue is durable, and asynchronous jobs plus synchronous render.export share a two-slot render capacity. After restart, queued/rendering jobs become interrupted; render.list discovers them and render.resume reruns from the pinned project snapshot with saved settings. Resume starts FFmpeg from the beginning rather than a frame checkpoint. Successful jobs release their duplicate project snapshot; failed, cancelled, and interrupted jobs keep it for retry. Completed MP4 or MOV files are moved into place only after a successful render, while cancellation discards the temporary output. The default is H.264/AAC MP4; pass `alpha: true` with an `.mov` output name for lossless QTRLE/ARGB over a transparent sequence background. Set `four_k: true` for 3840-pixel-wide output or provide `scale` from 0.1 through 8; explicit `scale` overrides `four_k`. For a section render, supply both `from_us` and `to_us` as integer microseconds with `0 <= from_us < to_us <= sequence duration`; the exported interval is `[from_us, to_us)`, audio and video are trimmed and reset to zero together, and the result reports the original `start_us` plus rendered `duration_us`. For temporal motion blur, set `motion_blur: true` (8 samples by default), or set `samples` from 1 through 64 and `shutter` from 0 through 1 frame (default 0.5); samples are centered around each output frame and accumulated through the shared render graph. `samples: 1` or `shutter: 0` disables temporal accumulation. Audio remains at the sequence sample rate, transparent output uses premultiplied alpha during accumulation, and results report `motion_blur_samples` and the configured `shutter`. Alpha scaling uses premultiplied color to reduce edge halos. Timeline preview and export share the same validated render plan. Clips and composition layers store OpenFilm CSS `mix-blend-mode`; MCP exposes `clip.set_blend_mode` and `layer.set_blend_mode`. The renderer supports all 17 modes in the shared graph: 13 separable modes use alpha-aware source-over compositing, and the four non-separable HSL modes use the CSS Lum/Sat/SetLum/SetSat compositor. The native Win32 Inspector Blend tab can select all 17 modes and applies edits through the same undoable project command as MCP. Video and image clips support static position, size, rotation, opacity, contain/cover/fill fitting, position/scale/rotation/opacity keyframes, and typed color/blur effects and imported 3D .cube LUTs; animated transforms preserve the original layer center and split animation clock. Audio clips are mixed into the sequence, support -1..1 stereo pan (left/center/right), and can apply timeline-time fade-in/fade-out curves after playback-rate conversion. Composition clips render native text, rectangle/ellipse/line, image/video, and nested composition layers with static transforms, position/scale/anchor/rotation/opacity and CSS filter keyframes, and text keyframe changes. Animated transforms reserve transparent canvases from keyed scale maxima and use a circumscribed bound for rotation so output dimensions remain stable; requests exceeding the 16,384-pixel layer bound fail before render. Nested compositions are rendered dependency-first to temporary alpha-preserving intermediates and cleaned up with the render plan. Cyclic nesting is rejected. Enabled caption tracks are converted to per-track ASS files and rendered through FFmpeg's libass `ass` filter; the configured FFmpeg build must include that filter. WebVTT cue `line`, `position`, `size`, `align`, `vertical`, and forward-compatible token settings remain stored/exportable, while static CSS selectors, common font/color/decorative properties and basic REGION placement/clipping are mapped to ASS. Inline WebVTT timestamps can switch `:past`/`:future` styling at timestamp boundaries. Arbitrary `@keyframes`/CSS animation curves, some WebVTT layout details, translation, and a visual caption-style editor remain unimplemented. Effect values are bounded in project validation, and blur radius is additionally checked against fitted clip dimensions before rendering. Masks, keying, batch export, and AI effects are future work. See the [FFmpeg `ass` filter documentation](https://www.ffmpeg.org/ffmpeg-filters.html#ass-1) for the subtitle filter requirement.
+
+`audio.loudness_analysis` renders the selected sequence mix (or a requested timeline interval) to 48 kHz float PCM and measures it with FFmpeg `ebur128=peak=true`; it returns integrated LUFS, LRA, and true peak without changing the project. Every video export applies the QiCut port of OpenFilm's default gain bus and 12-tap FIR true-peak lookahead limiter. Set `loudness_lufs` from -70 through -5 on `render.export` or `render.start` to add target gain, encode AAC, and remeasure the output. If the result misses the ±0.5 LU or -1 dBTP target, the encoder pass is corrected and retried up to three times. Results report the measured output and `within_target`; silence remains silent and reports that no integrated loudness target was met.
+
+## Durable export presets
+
+`render.preset.create` saves a preset with a stable ID (up to 64 lowercase letters, digits, `-`, or `_`), a display name (up to 80 characters), and the complete render options. Values are validated before the preset is written. `render.preset.list` returns the saved configurations; `render.preset.update` replaces one configuration; `render.preset.delete` removes it. Presets are project-scoped, limited to 100, and stored atomically in `QiCut-Render-Jobs.json` under the same project lock as render jobs. `render.start_preset` takes the preset's options exactly and adds a sequence, expected project revision, output filename, and overwrite policy. Once a job starts, it stores its resolved render options and pinned project snapshot, so later preset edits or deletion do not change that job. Batch scheduling is available through render.batch.start and supports up to 20 outputs per atomic submission.
+
+## Batch renders and queue
+
+`render.batch.start` accepts `project_id`, `expected_revision`, `sequence_id`, and 1–20 `items`. Each item contains a `preset_id`, `output_name`, and explicit `overwrite` flag, so one batch can produce multiple formats or delivery sizes. QiCut checks every preset, sequence range, output extension, path, existing file, and duplicate output path before recording anything. The batch's jobs are then committed in one journal update; if validation or durable registration fails, no partial batch is queued.
+
+Batch jobs have a shared `batch_id` and separate durable render job IDs. The FIFO queue starts at most two exports per project at a time; every completed or cancelled job releases a slot for the next queued job. Regular `render.start` and `render.start_preset` calls use the same queue. At most 100 job records are retained per project. `render.batch.get` returns aggregate status/progress and each child's current state. `render.batch.cancel` stops all queued/running children while preserving completed results. Failed or interrupted children can be retried individually with `render.resume`; after MCP restart, queued and running children become interrupted and keep their pinned project snapshots.
 
 ## Offline local media catalog
 
@@ -299,6 +339,40 @@ QiCut also bundles 20 offline CC0 sound effects from the OpenFilm built-in sound
 ```
 
 Preview and export use FFmpeg's tetrahedral `lut3d` interpolation with a temporary copy pinned to the render session. `lut.remove` rejects tables still used by a clip. The native Effects inspector also offers `.cube` import, apply, and unused-entry removal. This first LUT path supports `.cube`; `.3dl`, `.clf`, `.ctf`, OCIO transforms, and a full LUT preview/workbench are not implemented yet.
+
+`clip.set_effects` also accepts the OpenFilm RGB curves as one ordered effect:
+
+```json
+{
+  "kind": "rgb_curves",
+  "master": [[0, 0], [0.5, 0.58], [1, 1]],
+  "red": [[0, 0], [0.5, 0.5], [1, 1]],
+  "green": [[0, 0], [0.5, 0.5], [1, 1]],
+  "blue": [[0, 0], [0.5, 0.5], [1, 1]]
+}
+```
+
+Each channel requires 2–32 finite `[x,y]` points in the 0..1 range, with x endpoints at 0 and 1, strictly increasing x with enough float32 precision to fit an interior knot, and nondecreasing y. QiCut fits OpenFilm's monotone RGB spline and samples master followed by red/green/blue into a 4096-entry FFmpeg 1D LUT. The native Effects inspector can select a channel and nudge its nearest interior midtone. The shared preview/export path currently applies these curves in QiCut's SDR domain; that is not colorimetrically equivalent to OpenFilm's ACEScct/OCIO working space. Scopes, a freeform curve editor, and the complete OCIO-managed color pipeline remain to be implemented.
+
+The same ordered `clip.set_effects` stack accepts OpenFilm's eight hue-curve channels:
+
+```json
+{
+  "kind": "hue_curves",
+  "curves": {
+    "hue_hue": [[0, 0], [0.1666667, 0.1666667], [0.3333333, 0.3333333], [0.5, 0.58], [0.6666667, 0.6666667], [0.8333333, 0.8333333]],
+    "hue_sat": [[0, 1], [0.1666667, 1], [0.3333333, 1], [0.5, 1], [0.6666667, 1], [0.8333333, 1]],
+    "hue_lum": [[0, 1], [0.1666667, 1], [0.3333333, 1], [0.5, 1], [0.6666667, 1], [0.8333333, 1]],
+    "lum_sat": [[0, 1], [0.5, 1], [1, 1]],
+    "sat_sat": [[0, 0], [0.5, 0.5], [1, 1]],
+    "lum_lum": [[0, 0], [0.5, 0.5], [1, 1]],
+    "sat_lum": [[0, 1], [0.5, 1], [1, 1]],
+    "hue_fx": [[0, 0], [0.1666667, 0], [0.3333333, 0], [0.5, 0], [0.6666667, 0], [0.8333333, 0]]
+  }
+}
+```
+
+Each channel has 2–32 strictly increasing x coordinates in 0..1; gain channels use y in 0..4, `hue_fx` uses -1..1, and `hue_hue`, `sat_sat`, and `lum_lum` are nondecreasing. The eight arrays can be sent together so the operation remains atomic. The total across all eight channels is limited to 56 points to keep OpenColorIO's fitted knot count bounded. OpenFilm's layer adjust API surfaces the first five channels; QiCut also preserves the other three channels from the full OpenColorIO operation. Preview and export fit the OpenFilm hue splines and log-style HSY math in ACEScct, then sample the result into a 33×33×33 FFmpeg 3D LUT. The native Effects inspector can select any of the eight channels and nudge its nearest interior point. This color operation shares the SDR image-domain pipeline and does not provide full OCIO input/output transforms, scopes, or a freeform curve canvas.
 
 ## Read-only MCP resources
 

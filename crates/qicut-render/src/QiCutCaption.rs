@@ -1,0 +1,1359 @@
+//! Native WebVTT caption styling for the QiCut renderer.
+//!
+//! OpenFilm stores caption appearance in WebVTT `STYLE` blocks. The native renderer translates
+//! the static WebVTT CSS subset that can be represented by ASS/libass, rather than relying on a
+//! browser subtitle renderer. Unknown or animated CSS declarations are intentionally ignored.
+
+use std::collections::HashMap;
+
+use qicut_project::{QiCutCaptionCue, QiCutWebVttDocument};
+
+const QICUT_CAPTION_MAX_TEXT_RUNS: usize = 16_384;
+const QICUT_CAPTION_MAX_SEGMENTS_PER_CUE: usize = 4_096;
+const QICUT_CAPTION_MAX_ASS_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+struct QiCutCaptionColor {
+    red: u8,
+    green: u8,
+    blue: u8,
+    alpha: u8,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct QiCutCaptionStyle {
+    font_family: String,
+    font_size_px: u32,
+    color: QiCutCaptionColor,
+    opacity: u8,
+    background: Option<QiCutCaptionColor>,
+    outline_color: QiCutCaptionColor,
+    outline_px: u8,
+    shadow_px: u8,
+    bold: bool,
+    italic: bool,
+    small_caps: bool,
+    underline: bool,
+    strike: bool,
+    wrap_mode: u8,
+}
+
+impl QiCutCaptionStyle {
+    fn default_for_canvas(height: u32) -> Self {
+        Self {
+            font_family: "Arial".to_owned(),
+            font_size_px: (height / 20).clamp(16, 128),
+            color: QiCutCaptionColor {
+                red: 255,
+                green: 255,
+                blue: 255,
+                alpha: 255,
+            },
+            opacity: 255,
+            background: None,
+            outline_color: QiCutCaptionColor::default(),
+            outline_px: 2,
+            shadow_px: 0,
+            bold: false,
+            italic: false,
+            small_caps: false,
+            underline: false,
+            strike: false,
+            wrap_mode: 0,
+        }
+    }
+
+    fn apply_declarations(&mut self, declarations: &[(String, String)], base_size: u32) {
+        for (property, value) in declarations {
+            match property.as_str() {
+                "color" => {
+                    if let Some(color) = qicut_parse_css_color(value) {
+                        self.color = color;
+                    }
+                }
+                "opacity" => {
+                    if let Ok(opacity) = value.parse::<f64>()
+                        && opacity.is_finite()
+                        && (0.0..=1.0).contains(&opacity)
+                    {
+                        self.opacity = (opacity * 255.0).round() as u8;
+                    }
+                }
+                "background" | "background-color" => {
+                    if value == "transparent" || value == "none" {
+                        self.background = None;
+                    } else if let Some(color) = qicut_parse_css_color(value) {
+                        self.background = Some(color);
+                    }
+                }
+                "font-family" => {
+                    if let Some(family) = qicut_css_font_family(value) {
+                        self.font_family = family;
+                    }
+                }
+                "font-size" => {
+                    if let Some(size) = qicut_css_font_size(value, base_size) {
+                        self.font_size_px = size;
+                    }
+                }
+                "font-style" => match value.as_str() {
+                    "italic" | "oblique" => self.italic = true,
+                    "normal" => self.italic = false,
+                    _ => {}
+                },
+                "font-variant" => match value.as_str() {
+                    "small-caps" => self.small_caps = true,
+                    "normal" => self.small_caps = false,
+                    _ => {}
+                },
+                "font-weight" => match value.as_str() {
+                    "bold" | "bolder" => self.bold = true,
+                    "normal" | "lighter" => self.bold = false,
+                    numeric if numeric.parse::<u16>().is_ok_and(|weight| weight >= 600) => {
+                        self.bold = true;
+                    }
+                    numeric if numeric.parse::<u16>().is_ok() => self.bold = false,
+                    _ => {}
+                },
+                "font" => qicut_apply_font_shorthand(self, value, base_size),
+                "text-decoration" => {
+                    self.underline = value
+                        .split_ascii_whitespace()
+                        .any(|part| part == "underline");
+                    self.strike = value
+                        .split_ascii_whitespace()
+                        .any(|part| part == "line-through");
+                }
+                "text-shadow" => {
+                    if let Some((outline, shadow, color)) = qicut_parse_text_shadow(value) {
+                        self.outline_px = outline;
+                        self.shadow_px = shadow;
+                        self.outline_color = color;
+                    }
+                }
+                "outline" => {
+                    for part in value.split_ascii_whitespace() {
+                        if let Some(color) = qicut_parse_css_color(part) {
+                            self.outline_color = color;
+                        }
+                        if let Some(size) = part
+                            .strip_suffix("px")
+                            .and_then(|number| number.parse::<f64>().ok())
+                            .filter(|size| size.is_finite() && (0.0..=16.0).contains(size))
+                        {
+                            self.outline_px = size.round() as u8;
+                        }
+                    }
+                }
+                "white-space" => match value.as_str() {
+                    "pre" | "nowrap" => self.wrap_mode = 2,
+                    "normal" | "pre-wrap" | "pre-line" => self.wrap_mode = 0,
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+    }
+
+    fn ass_override(&self) -> String {
+        format!(
+            "\\fn{}\\fs{}\\b{}\\i{}\\scaps{}\\u{}\\s{}\\q{}\\1c{}\\1a&H{:02X}&\\3c{}\\bord{}\\shad{}{}",
+            qicut_ass_field(&self.font_family),
+            self.font_size_px,
+            i32::from(self.bold),
+            i32::from(self.italic),
+            i32::from(self.small_caps),
+            i32::from(self.underline),
+            i32::from(self.strike),
+            self.wrap_mode,
+            self.color.ass_bgr(),
+            255_u8.saturating_sub(qicut_multiply_alpha(self.color.alpha, self.opacity)),
+            self.outline_color.ass_bgr(),
+            self.outline_px,
+            self.shadow_px,
+            self.background.map_or_else(String::new, |color| {
+                format!(
+                    "\\4c{}\\4a&H{:02X}&",
+                    color.ass_bgr(),
+                    255_u8.saturating_sub(qicut_multiply_alpha(color.alpha, self.opacity))
+                )
+            }),
+        )
+    }
+
+    fn ass_style_line(&self, name: &str, default_alignment: u8, default_margin: u32) -> String {
+        let mut primary = self.color;
+        primary.alpha = qicut_multiply_alpha(primary.alpha, self.opacity);
+        let background = self
+            .background
+            .map_or_else(QiCutCaptionColor::default, |mut color| {
+                color.alpha = qicut_multiply_alpha(color.alpha, self.opacity);
+                color
+            });
+        // BorderStyle 3 keeps cue backgrounds available to inline `::cue(.class)` rules as well;
+        // the default BackColour is fully transparent, so unstyled cues still have no box.
+        let border_style = 3;
+        format!(
+            "Style: {name},{},{},{},{},{},{},{},{},{},{},100,100,0,0,{border_style},{},{},{default_alignment},40,40,{default_margin},1\n",
+            qicut_ass_field(&self.font_family),
+            self.font_size_px,
+            primary.ass_ass(),
+            primary.ass_ass(),
+            self.outline_color.ass_ass(),
+            background.ass_ass(),
+            i32::from(self.bold),
+            i32::from(self.italic),
+            i32::from(self.underline),
+            i32::from(self.strike),
+            self.outline_px,
+            self.shadow_px,
+        )
+    }
+}
+
+impl QiCutCaptionColor {
+    fn ass_bgr(self) -> String {
+        format!("&H{:02X}{:02X}{:02X}&", self.blue, self.green, self.red)
+    }
+
+    fn ass_ass(self) -> String {
+        format!(
+            "&H{:02X}{:02X}{:02X}{:02X}&",
+            255_u8.saturating_sub(self.alpha),
+            self.blue,
+            self.green,
+            self.red
+        )
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct QiCutCaptionSelector {
+    cue_id: Option<String>,
+    tag: Option<String>,
+    class: Option<String>,
+    voice: Option<String>,
+    language: Option<String>,
+    state: Option<QiCutCaptionPseudoState>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QiCutCaptionPseudoState {
+    Past,
+    Future,
+}
+
+#[derive(Clone, Debug)]
+struct QiCutCaptionTextSpan {
+    tag: String,
+    classes: Vec<String>,
+    annotation: String,
+}
+
+#[derive(Clone, Debug)]
+struct QiCutCaptionTextRun {
+    text: String,
+    timestamp_us: Option<u64>,
+    spans: Vec<QiCutCaptionTextSpan>,
+}
+
+struct QiCutCaptionRunContext<'a> {
+    cue: &'a QiCutCaptionCue,
+    cue_style: &'a QiCutCaptionStyle,
+    cue_style_name: &'a str,
+    rules: &'a [QiCutCaptionRule],
+    cue_id: &'a str,
+    sample_us: u64,
+    has_timed_text: bool,
+}
+
+impl QiCutCaptionSelector {
+    fn is_cue_selector(&self) -> bool {
+        self.is_root_selector() && self.state.is_none()
+    }
+
+    fn is_root_selector(&self) -> bool {
+        self.tag.is_none()
+            && self.class.is_none()
+            && self.voice.is_none()
+            && self.language.is_none()
+    }
+
+    fn matches_cue(&self, cue_id: &str) -> bool {
+        self.cue_id.as_deref().is_none_or(|id| id == cue_id)
+    }
+
+    fn matches_span(
+        &self,
+        tag: &str,
+        classes: &[String],
+        annotation: &str,
+        active_state: Option<QiCutCaptionPseudoState>,
+    ) -> bool {
+        self.tag.as_deref().is_none_or(|expected| expected == tag)
+            && self
+                .class
+                .as_deref()
+                .is_none_or(|expected| classes.iter().any(|class| class == expected))
+            && self
+                .voice
+                .as_deref()
+                .is_none_or(|expected| tag == "v" && annotation.eq_ignore_ascii_case(expected))
+            && self
+                .language
+                .as_deref()
+                .is_none_or(|expected| tag == "lang" && annotation.eq_ignore_ascii_case(expected))
+            && self
+                .state
+                .is_none_or(|expected| Some(expected) == active_state)
+    }
+}
+
+#[derive(Clone, Debug)]
+struct QiCutCaptionRule {
+    selector: QiCutCaptionSelector,
+    specificity: (u8, u8, u8),
+    declarations: Vec<(String, String)>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct QiCutCaptionRegion {
+    width_percent: f64,
+    lines: u32,
+    region_anchor_x: f64,
+    region_anchor_y: f64,
+    viewport_anchor_x: f64,
+    viewport_anchor_y: f64,
+}
+
+#[derive(Clone, Debug)]
+struct QiCutCaptionPlacement {
+    override_tags: String,
+    margin_left: u32,
+    margin_right: u32,
+}
+
+/// Convert a WebVTT document into one self-contained ASS stream using the supported CSS subset
+/// supported by libass. Cue identifiers and the OpenFilm `::cue` selector forms for cue IDs,
+/// tags, classes, voices, and languages are resolved before FFmpeg renders the subtitle track.
+pub(super) fn qicut_webvtt_to_ass(
+    document: &QiCutWebVttDocument,
+    canvas_width: u32,
+    canvas_height: u32,
+    track_index: usize,
+) -> Result<String, String> {
+    if canvas_width == 0 || canvas_height == 0 {
+        return Err("caption canvas dimensions must be positive".to_owned());
+    }
+    let default_style = QiCutCaptionStyle::default_for_canvas(canvas_height);
+    let rules = qicut_caption_rules(&document.styles);
+    let regions = qicut_caption_regions(&document.regions);
+    let default_margin = ((track_index as u32).saturating_add(1))
+        .saturating_mul(default_style.font_size_px.saturating_add(8))
+        .saturating_add(12);
+    let mut style_names = HashMap::<QiCutCaptionStyle, String>::new();
+    let mut styles = String::new();
+    let mut events = String::new();
+    let mut rendered_ass_bytes = 0_usize;
+    let has_past_future_rules = rules.iter().any(|rule| rule.selector.state.is_some());
+    for (cue_index, cue) in document.cues.iter().enumerate() {
+        if cue.end_us <= cue.start_us {
+            continue;
+        }
+        let source_id = cue.webvtt_id.as_deref().unwrap_or(&cue.id);
+        let cue_style = qicut_resolve_cue_style(&default_style, &rules, source_id);
+        let style_name = if let Some(name) = style_names.get(&cue_style) {
+            name.clone()
+        } else {
+            let name = format!("QiCutCue{:05}", style_names.len() + 1);
+            styles.push_str(&cue_style.ass_style_line(&name, 2, default_margin));
+            style_names.insert(cue_style.clone(), name.clone());
+            name
+        };
+        let placement = qicut_ass_placement(
+            cue,
+            canvas_width,
+            canvas_height,
+            &cue_style,
+            track_index,
+            &regions,
+        );
+        let runs = qicut_caption_text_runs(&cue.text)?;
+        if runs.len() > QICUT_CAPTION_MAX_TEXT_RUNS {
+            return Err(format!(
+                "caption {} exceeds the {QICUT_CAPTION_MAX_TEXT_RUNS} text-run rendering limit",
+                cue.id
+            ));
+        }
+        let has_timed_text = runs.iter().any(|run| run.timestamp_us.is_some());
+        let mut segment_starts = vec![cue.start_us];
+        if has_timed_text && has_past_future_rules {
+            segment_starts.extend(runs.iter().filter_map(|run| {
+                run.timestamp_us
+                    .filter(|timestamp| *timestamp > cue.start_us && *timestamp < cue.end_us)
+            }));
+        }
+        segment_starts.sort_unstable();
+        segment_starts.dedup();
+        if segment_starts.len() > QICUT_CAPTION_MAX_SEGMENTS_PER_CUE {
+            return Err(format!(
+                "caption {} exceeds the {QICUT_CAPTION_MAX_SEGMENTS_PER_CUE} timed style segments",
+                cue.id
+            ));
+        }
+        let layer = track_index.min(9_999);
+        for (segment_index, segment_start_us) in segment_starts.iter().copied().enumerate() {
+            let segment_end_us = segment_starts
+                .get(segment_index + 1)
+                .copied()
+                .unwrap_or(cue.end_us);
+            if segment_end_us <= segment_start_us
+                || qicut_ass_timestamp(segment_end_us) <= qicut_ass_timestamp(segment_start_us)
+            {
+                continue;
+            }
+            let mut payload = String::new();
+            let run_context = QiCutCaptionRunContext {
+                cue,
+                cue_style: &cue_style,
+                cue_style_name: &style_name,
+                rules: &rules,
+                cue_id: source_id,
+                sample_us: segment_start_us,
+                has_timed_text,
+            };
+            for run in &runs {
+                qicut_append_vtt_text_run(run, &run_context, &mut payload)?;
+            }
+            if payload.is_empty() {
+                continue;
+            }
+            let start = qicut_ass_timestamp(segment_start_us);
+            let end = qicut_ass_timestamp(segment_end_us);
+            let event = format!(
+                "Dialogue: {layer},{start},{end},{style_name},,{},{},{default_margin},,{}{payload}\n",
+                placement.margin_left, placement.margin_right, placement.override_tags,
+            );
+            rendered_ass_bytes = rendered_ass_bytes.saturating_add(event.len());
+            if rendered_ass_bytes > QICUT_CAPTION_MAX_ASS_BYTES {
+                return Err(format!(
+                    "caption rendering exceeds the {QICUT_CAPTION_MAX_ASS_BYTES} byte ASS limit"
+                ));
+            }
+            events.push_str(&event);
+        }
+        if cue_index >= 20_000 {
+            return Err("caption document exceeds the 20000 cue render limit".to_owned());
+        }
+    }
+
+    let mut output = format!(
+        "[Script Info]\nScriptType: v4.00+\nPlayResX: {canvas_width}\nPlayResY: {canvas_height}\nScaledBorderAndShadow: yes\nWrapStyle: 2\nYCbCr Matrix: TV.709\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+    );
+    if styles.is_empty() {
+        styles.push_str(&default_style.ass_style_line("QiCutDefault", 2, default_margin));
+    }
+    output.push_str(&styles);
+    output.push_str("\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n");
+    output.push_str(&events);
+    Ok(output)
+}
+
+fn qicut_resolve_cue_style(
+    default: &QiCutCaptionStyle,
+    rules: &[QiCutCaptionRule],
+    cue_id: &str,
+) -> QiCutCaptionStyle {
+    let mut style = default.clone();
+    let mut cue_rules = rules
+        .iter()
+        .filter(|rule| {
+            rule.selector.is_cue_selector()
+                && rule.selector.state.is_none()
+                && rule.selector.matches_cue(cue_id)
+        })
+        .collect::<Vec<_>>();
+    cue_rules.sort_by_key(|rule| rule.specificity);
+    for rule in cue_rules {
+        style.apply_declarations(&rule.declarations, default.font_size_px);
+    }
+    style
+}
+
+fn qicut_caption_rules(styles: &[String]) -> Vec<QiCutCaptionRule> {
+    let mut rules = Vec::new();
+    for stylesheet in styles {
+        let cleaned = qicut_strip_css_comments(stylesheet);
+        let bytes = cleaned.as_bytes();
+        let mut cursor = 0;
+        while cursor < bytes.len() {
+            let Some(open_relative) = cleaned[cursor..].find('{') else {
+                break;
+            };
+            let open = cursor + open_relative;
+            let selector_text = cleaned[cursor..open].trim();
+            let mut depth = 1_u32;
+            let mut end = open + 1;
+            while end < bytes.len() && depth > 0 {
+                match bytes[end] {
+                    b'{' => depth += 1,
+                    b'}' => depth -= 1,
+                    _ => {}
+                }
+                end += 1;
+            }
+            if depth != 0 {
+                break;
+            }
+            let declaration_text = &cleaned[open + 1..end - 1];
+            let declarations = qicut_css_declarations(declaration_text);
+            for selector in qicut_split_css_selectors(selector_text) {
+                if let Some(selector) = qicut_parse_caption_selector(&selector)
+                    && !declarations.is_empty()
+                {
+                    let specificity = qicut_selector_specificity(&selector);
+                    rules.push(QiCutCaptionRule {
+                        selector,
+                        specificity,
+                        declarations: declarations.clone(),
+                    });
+                }
+            }
+            cursor = end;
+        }
+    }
+    rules
+}
+
+fn qicut_split_css_selectors(input: &str) -> Vec<String> {
+    let mut selectors = Vec::new();
+    let mut start = 0;
+    let mut depth = 0_i32;
+    let mut quote = None;
+    for (index, character) in input.char_indices() {
+        if let Some(active_quote) = quote {
+            if character == active_quote {
+                quote = None;
+            }
+            continue;
+        }
+        match character {
+            '\'' | '"' => quote = Some(character),
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth -= 1,
+            ',' if depth == 0 => {
+                selectors.push(input[start..index].trim().to_owned());
+                start = index + character.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    selectors.push(input[start..].trim().to_owned());
+    selectors
+}
+
+fn qicut_parse_caption_selector(input: &str) -> Option<QiCutCaptionSelector> {
+    let selector = input.trim().strip_prefix("::cue")?.trim();
+    if selector.is_empty() {
+        return Some(QiCutCaptionSelector::default());
+    }
+    let selector = selector.strip_prefix('(')?.strip_suffix(')')?.trim();
+    let (selector, state) = selector
+        .rsplit_once(':')
+        .map_or((selector, None), |(body, pseudo)| {
+            let state = match pseudo.trim() {
+                "past" => Some(QiCutCaptionPseudoState::Past),
+                "future" => Some(QiCutCaptionPseudoState::Future),
+                _ => None,
+            };
+            if state.is_some() {
+                (body.trim(), state)
+            } else {
+                (selector, None)
+            }
+        });
+    let mut parsed = QiCutCaptionSelector {
+        state,
+        ..QiCutCaptionSelector::default()
+    };
+    if let Some(id) = selector.strip_prefix('#') {
+        if qicut_css_identifier(id) {
+            parsed.cue_id = Some(id.to_owned());
+            return Some(parsed);
+        }
+        return None;
+    }
+    if let Some(language) = selector
+        .strip_prefix("lang(")
+        .and_then(|language| language.strip_suffix(')'))
+    {
+        return Some(QiCutCaptionSelector {
+            language: Some(language.trim().to_owned()),
+            state,
+            ..QiCutCaptionSelector::default()
+        });
+    }
+    let (tag, remainder) = selector.find(['.', '[']).map_or((selector, ""), |index| {
+        (&selector[..index], &selector[index..])
+    });
+    if !tag.is_empty() {
+        parsed.tag = Some(tag.to_ascii_lowercase());
+    }
+    let mut rest = remainder;
+    if let Some(after_class) = rest.strip_prefix('.') {
+        let end = after_class.find('[').unwrap_or(after_class.len());
+        let class = &after_class[..end];
+        if qicut_css_identifier(class) {
+            parsed.class = Some(class.to_owned());
+        }
+        rest = &after_class[end..];
+    }
+    if let Some(attribute) = rest.strip_prefix("[voice=") {
+        let value = attribute.strip_suffix(']')?.trim();
+        parsed.voice = Some(qicut_strip_css_quotes(value).to_owned());
+        rest = "";
+    }
+    if rest.is_empty()
+        && (parsed.tag.is_some()
+            || parsed.class.is_some()
+            || parsed.voice.is_some()
+            || selector.is_empty())
+    {
+        Some(parsed)
+    } else {
+        None
+    }
+}
+
+fn qicut_css_declarations(input: &str) -> Vec<(String, String)> {
+    let mut declarations = Vec::new();
+    for declaration in qicut_split_css_tokens(input, ';') {
+        let Some((property, value)) = declaration.split_once(':') else {
+            continue;
+        };
+        let property = property.trim().to_ascii_lowercase();
+        let value = value
+            .trim()
+            .trim_end_matches("!important")
+            .trim()
+            .to_owned();
+        if !property.is_empty() && !value.is_empty() && value.len() <= 1_024 {
+            declarations.push((property, value));
+        }
+    }
+    declarations
+}
+
+fn qicut_split_css_tokens(input: &str, separator: char) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut start = 0;
+    let mut depth = 0_i32;
+    let mut quote = None;
+    for (index, character) in input.char_indices() {
+        if let Some(active_quote) = quote {
+            if character == active_quote {
+                quote = None;
+            }
+            continue;
+        }
+        match character {
+            '\'' | '"' => quote = Some(character),
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            found if found == separator && depth == 0 => {
+                tokens.push(input[start..index].trim().to_owned());
+                start = index + character.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    tokens.push(input[start..].trim().to_owned());
+    tokens
+}
+
+fn qicut_strip_css_comments(input: &str) -> String {
+    let mut output = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find("/*") {
+        output.push_str(&rest[..start]);
+        let after_start = &rest[start + 2..];
+        let Some(end) = after_start.find("*/") else {
+            return output;
+        };
+        rest = &after_start[end + 2..];
+    }
+    output.push_str(rest);
+    output
+}
+
+fn qicut_css_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 256
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
+fn qicut_selector_specificity(selector: &QiCutCaptionSelector) -> (u8, u8, u8) {
+    let id = u8::from(selector.cue_id.is_some());
+    let class = u8::from(selector.class.is_some())
+        + u8::from(selector.voice.is_some())
+        + u8::from(selector.language.is_some())
+        + u8::from(selector.state.is_some());
+    let tag = u8::from(selector.tag.is_some());
+    (id, class, tag.saturating_add(1))
+}
+
+fn qicut_strip_css_quotes(value: &str) -> &str {
+    value
+        .strip_prefix('\'')
+        .and_then(|value| value.strip_suffix('\''))
+        .or_else(|| {
+            value
+                .strip_prefix('"')
+                .and_then(|value| value.strip_suffix('"'))
+        })
+        .unwrap_or(value)
+}
+
+fn qicut_apply_font_shorthand(style: &mut QiCutCaptionStyle, value: &str, base_size: u32) {
+    let Some(size_index) = value
+        .split_ascii_whitespace()
+        .position(|part| qicut_css_font_size(part, base_size).is_some())
+    else {
+        return;
+    };
+    let parts = value.split_ascii_whitespace().collect::<Vec<_>>();
+    for part in &parts[..size_index] {
+        match *part {
+            "italic" | "oblique" => style.italic = true,
+            "bold" | "bolder" => style.bold = true,
+            numeric if numeric.parse::<u16>().is_ok_and(|weight| weight >= 600) => {
+                style.bold = true;
+            }
+            _ => {}
+        }
+    }
+    if let Some(size) = parts
+        .get(size_index)
+        .and_then(|part| qicut_css_font_size(part, base_size))
+    {
+        style.font_size_px = size;
+    }
+    let family = parts[size_index + 1..].join(" ");
+    if !family.is_empty()
+        && let Some(family) = qicut_css_font_family(&family)
+    {
+        style.font_family = family;
+    }
+}
+
+fn qicut_css_font_family(value: &str) -> Option<String> {
+    let family = qicut_strip_css_quotes(value.split(',').next()?.trim()).trim();
+    if family.is_empty()
+        || family.len() > 80
+        || family
+            .chars()
+            .any(|character| !(character.is_alphanumeric() || matches!(character, ' ' | '-' | '_')))
+    {
+        return None;
+    }
+    Some(family.to_owned())
+}
+
+fn qicut_ass_field(value: &str) -> String {
+    value
+        .chars()
+        .filter(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, ' ' | '-' | '_')
+        })
+        .collect()
+}
+
+fn qicut_css_font_size(value: &str, base_size: u32) -> Option<u32> {
+    let (number, multiplier) = if let Some(number) = value.strip_suffix("px") {
+        (number, 1.0)
+    } else if let Some(number) = value.strip_suffix("pt") {
+        (number, 96.0 / 72.0)
+    } else if let Some(number) = value.strip_suffix("em") {
+        (number, f64::from(base_size))
+    } else if let Some(number) = value.strip_suffix('%') {
+        (number, f64::from(base_size) / 100.0)
+    } else {
+        return None;
+    };
+    let size = number.parse::<f64>().ok()? * multiplier;
+    (size.is_finite() && (6.0..=400.0).contains(&size)).then_some(size.round() as u32)
+}
+
+fn qicut_parse_text_shadow(value: &str) -> Option<(u8, u8, QiCutCaptionColor)> {
+    if value == "none" {
+        return Some((0, 0, QiCutCaptionColor::default()));
+    }
+    let parts = value.split_ascii_whitespace().collect::<Vec<_>>();
+    let lengths = parts
+        .iter()
+        .filter_map(|part| {
+            part.strip_suffix("px")
+                .and_then(|number| number.parse::<f64>().ok())
+        })
+        .collect::<Vec<_>>();
+    let color = parts.iter().find_map(|part| qicut_parse_css_color(part))?;
+    let blur = lengths.get(2).copied().unwrap_or(0.0).clamp(0.0, 8.0);
+    let offset = lengths
+        .first()
+        .copied()
+        .unwrap_or(0.0)
+        .abs()
+        .clamp(0.0, 8.0);
+    Some(((blur + 1.0).round() as u8, offset.round() as u8, color))
+}
+
+fn qicut_parse_css_color(value: &str) -> Option<QiCutCaptionColor> {
+    let value = value.trim().to_ascii_lowercase();
+    let named = match value.as_str() {
+        "white" => Some((255, 255, 255, 255)),
+        "black" => Some((0, 0, 0, 255)),
+        "red" => Some((255, 0, 0, 255)),
+        "green" => Some((0, 128, 0, 255)),
+        "blue" => Some((0, 0, 255, 255)),
+        "yellow" => Some((255, 255, 0, 255)),
+        "cyan" | "aqua" => Some((0, 255, 255, 255)),
+        "magenta" | "fuchsia" => Some((255, 0, 255, 255)),
+        "lime" => Some((0, 255, 0, 255)),
+        "gray" | "grey" => Some((128, 128, 128, 255)),
+        "silver" => Some((192, 192, 192, 255)),
+        "navy" => Some((0, 0, 128, 255)),
+        "orange" => Some((255, 165, 0, 255)),
+        "purple" => Some((128, 0, 128, 255)),
+        "transparent" => Some((0, 0, 0, 0)),
+        _ => None,
+    };
+    if let Some((red, green, blue, alpha)) = named {
+        return Some(QiCutCaptionColor {
+            red,
+            green,
+            blue,
+            alpha,
+        });
+    }
+    if let Some(hex) = value.strip_prefix('#') {
+        let byte = |index: usize| u8::from_str_radix(&hex[index..index + 2], 16).ok();
+        return match hex.len() {
+            3 => Some(QiCutCaptionColor {
+                red: u8::from_str_radix(&hex[0..1].repeat(2), 16).ok()?,
+                green: u8::from_str_radix(&hex[1..2].repeat(2), 16).ok()?,
+                blue: u8::from_str_radix(&hex[2..3].repeat(2), 16).ok()?,
+                alpha: 255,
+            }),
+            4 => Some(QiCutCaptionColor {
+                red: u8::from_str_radix(&hex[0..1].repeat(2), 16).ok()?,
+                green: u8::from_str_radix(&hex[1..2].repeat(2), 16).ok()?,
+                blue: u8::from_str_radix(&hex[2..3].repeat(2), 16).ok()?,
+                alpha: u8::from_str_radix(&hex[3..4].repeat(2), 16).ok()?,
+            }),
+            6 => Some(QiCutCaptionColor {
+                red: byte(0)?,
+                green: byte(2)?,
+                blue: byte(4)?,
+                alpha: 255,
+            }),
+            8 => Some(QiCutCaptionColor {
+                red: byte(0)?,
+                green: byte(2)?,
+                blue: byte(4)?,
+                alpha: byte(6)?,
+            }),
+            _ => None,
+        };
+    }
+    let (function, values) = value.split_once('(')?;
+    if !matches!(function, "rgb" | "rgba") {
+        return None;
+    }
+    let parts = values
+        .trim_end_matches(')')
+        .split(',')
+        .map(str::trim)
+        .collect::<Vec<_>>();
+    if parts.len() < 3 {
+        return None;
+    }
+    let parse_channel = |value: &str| {
+        if let Some(percent) = value.strip_suffix('%') {
+            percent
+                .parse::<f64>()
+                .ok()
+                .filter(|number| number.is_finite() && (0.0..=100.0).contains(number))
+                .map(|number| (number * 2.55).round() as u8)
+        } else {
+            value.parse::<u8>().ok()
+        }
+    };
+    let alpha = parts.get(3).map_or(Some(255), |value| {
+        let alpha = value.parse::<f64>().ok()?;
+        (alpha.is_finite() && (0.0..=1.0).contains(&alpha)).then_some((alpha * 255.0).round() as u8)
+    })?;
+    Some(QiCutCaptionColor {
+        red: parse_channel(parts[0])?,
+        green: parse_channel(parts[1])?,
+        blue: parse_channel(parts[2])?,
+        alpha,
+    })
+}
+
+fn qicut_caption_text_runs(text: &str) -> Result<Vec<QiCutCaptionTextRun>, String> {
+    if text.len() > QICUT_CAPTION_MAX_ASS_BYTES {
+        return Err(format!(
+            "caption text exceeds the {QICUT_CAPTION_MAX_ASS_BYTES} byte parsing limit"
+        ));
+    }
+    let mut runs = Vec::new();
+    let mut spans = Vec::<QiCutCaptionTextSpan>::new();
+    let mut timestamp_us = None;
+    let mut cursor = 0;
+    while cursor < text.len() {
+        let Some(relative_open) = text[cursor..].find('<') else {
+            qicut_push_caption_text_run(&mut runs, &text[cursor..], timestamp_us, &spans)?;
+            break;
+        };
+        let open = cursor + relative_open;
+        qicut_push_caption_text_run(&mut runs, &text[cursor..open], timestamp_us, &spans)?;
+        let Some(relative_close) = text[open..].find('>') else {
+            qicut_push_caption_text_run(&mut runs, &text[open..], timestamp_us, &spans)?;
+            break;
+        };
+        let close = open + relative_close;
+        let tag_text = text[open + 1..close].trim();
+        cursor = close + 1;
+        if let Some(parsed_timestamp) = qicut_parse_vtt_timestamp(tag_text) {
+            timestamp_us = Some(parsed_timestamp);
+            continue;
+        }
+        if let Some(closing_tag) = tag_text.strip_prefix('/') {
+            let closing_tag = closing_tag.trim().to_ascii_lowercase();
+            if let Some(index) = spans.iter().rposition(|span| span.tag == closing_tag) {
+                spans.truncate(index);
+            }
+            continue;
+        }
+        if tag_text.eq_ignore_ascii_case("br") || tag_text.eq_ignore_ascii_case("br/") {
+            qicut_push_caption_text_run(&mut runs, "\n", timestamp_us, &spans)?;
+            continue;
+        }
+        let Some((tag, classes, annotation)) = qicut_vtt_tag_parts(tag_text) else {
+            continue;
+        };
+        if spans.len() >= 128 {
+            return Err("caption markup exceeds the 128 nested span limit".to_owned());
+        }
+        spans.push(QiCutCaptionTextSpan {
+            tag,
+            classes,
+            annotation,
+        });
+    }
+    Ok(runs)
+}
+
+fn qicut_push_caption_text_run(
+    runs: &mut Vec<QiCutCaptionTextRun>,
+    text: &str,
+    timestamp_us: Option<u64>,
+    spans: &[QiCutCaptionTextSpan],
+) -> Result<(), String> {
+    if text.is_empty() {
+        return Ok(());
+    }
+    if runs.len() >= QICUT_CAPTION_MAX_TEXT_RUNS {
+        return Err(format!(
+            "caption exceeds the {QICUT_CAPTION_MAX_TEXT_RUNS} text-run parsing limit"
+        ));
+    }
+    runs.push(QiCutCaptionTextRun {
+        text: text.to_owned(),
+        timestamp_us,
+        spans: spans.to_vec(),
+    });
+    Ok(())
+}
+
+fn qicut_parse_vtt_timestamp(value: &str) -> Option<u64> {
+    let mut parts = value.split(':').collect::<Vec<_>>();
+    if !(2..=3).contains(&parts.len()) {
+        return None;
+    }
+    let seconds_part = parts.pop()?;
+    let (seconds, fraction) = seconds_part.split_once('.')?;
+    if fraction.is_empty()
+        || fraction.len() > 3
+        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+        || !seconds.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let seconds = seconds.parse::<u64>().ok()?;
+    if seconds >= 60 {
+        return None;
+    }
+    let millis = match fraction.len() {
+        1 => fraction.parse::<u64>().ok()?.checked_mul(100)?,
+        2 => fraction.parse::<u64>().ok()?.checked_mul(10)?,
+        3 => fraction.parse::<u64>().ok()?,
+        _ => return None,
+    };
+    let (hours, minutes) = if parts.len() == 2 {
+        let hours = parts[0].parse::<u64>().ok()?;
+        let minutes = parts[1].parse::<u64>().ok()?;
+        if minutes >= 60 {
+            return None;
+        }
+        (hours, minutes)
+    } else {
+        let minutes = parts[0].parse::<u64>().ok()?;
+        if minutes >= 60 {
+            return None;
+        }
+        (0, minutes)
+    };
+    if parts
+        .iter()
+        .any(|part| part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()))
+    {
+        return None;
+    }
+    hours
+        .checked_mul(3_600_000_000)?
+        .checked_add(minutes.checked_mul(60_000_000)?)?
+        .checked_add(seconds.checked_mul(1_000_000)?)?
+        .checked_add(millis.checked_mul(1_000)?)
+}
+
+fn qicut_append_vtt_text_run(
+    run: &QiCutCaptionTextRun,
+    context: &QiCutCaptionRunContext<'_>,
+    output: &mut String,
+) -> Result<(), String> {
+    let active_state = context.has_timed_text.then(|| {
+        if run.timestamp_us.unwrap_or(context.cue.start_us) <= context.sample_us {
+            QiCutCaptionPseudoState::Past
+        } else {
+            QiCutCaptionPseudoState::Future
+        }
+    });
+    let mut style = context.cue_style.clone();
+    let mut root_rules = context
+        .rules
+        .iter()
+        .filter(|rule| {
+            rule.selector.is_root_selector()
+                && rule.selector.state.is_some()
+                && rule.selector.matches_cue(context.cue_id)
+                && rule.selector.state == active_state
+        })
+        .collect::<Vec<_>>();
+    root_rules.sort_by_key(|rule| rule.specificity);
+    for rule in root_rules {
+        style.apply_declarations(&rule.declarations, context.cue_style.font_size_px);
+    }
+    for span in &run.spans {
+        match span.tag.as_str() {
+            "b" => style.bold = true,
+            "i" => style.italic = true,
+            "u" => style.underline = true,
+            _ => {}
+        }
+        let mut span_rules = context
+            .rules
+            .iter()
+            .filter(|rule| {
+                rule.selector.matches_cue(context.cue_id)
+                    && !rule.selector.is_root_selector()
+                    && rule
+                        .selector
+                        .state
+                        .is_none_or(|expected| Some(expected) == active_state)
+                    && rule.selector.matches_span(
+                        &span.tag,
+                        &span.classes,
+                        &span.annotation,
+                        active_state,
+                    )
+            })
+            .collect::<Vec<_>>();
+        span_rules.sort_by_key(|rule| rule.specificity);
+        for rule in span_rules {
+            style.apply_declarations(&rule.declarations, context.cue_style.font_size_px);
+        }
+    }
+    output.push_str(&format!(
+        "{{\\r{}{}}}",
+        context.cue_style_name,
+        style.ass_override()
+    ));
+    qicut_ass_escape_text(&run.text, output)
+}
+
+fn qicut_vtt_tag_parts(tag: &str) -> Option<(String, Vec<String>, String)> {
+    let mut parts = tag.split_ascii_whitespace();
+    let head = parts.next()?;
+    let annotation = parts.collect::<Vec<_>>().join(" ");
+    let mut head_parts = head.split('.');
+    let name = head_parts.next()?.to_ascii_lowercase();
+    if !matches!(
+        name.as_str(),
+        "b" | "i" | "u" | "c" | "v" | "lang" | "ruby" | "rt"
+    ) {
+        return None;
+    }
+    let classes = head_parts.map(str::to_owned).collect();
+    Some((name, classes, annotation))
+}
+
+fn qicut_ass_escape_text(input: &str, output: &mut String) -> Result<(), String> {
+    let decoded = qicut_decode_vtt_entities(input);
+    for character in decoded.chars() {
+        match character {
+            '\\' => output.push_str("\\\\"),
+            '{' => output.push_str("\\{"),
+            '}' => output.push_str("\\}"),
+            '\n' | '\r' => output.push_str("\\N"),
+            _ => output.push(character),
+        }
+        if output.len() > QICUT_CAPTION_MAX_ASS_BYTES {
+            return Err(format!(
+                "caption payload exceeds the {QICUT_CAPTION_MAX_ASS_BYTES} byte ASS limit"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn qicut_decode_vtt_entities(input: &str) -> String {
+    input
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&nbsp;", " ")
+        .replace("&lrm;", "‎")
+        .replace("&rlm;", "‏")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+}
+
+fn qicut_ass_placement(
+    cue: &QiCutCaptionCue,
+    canvas_width: u32,
+    canvas_height: u32,
+    style: &QiCutCaptionStyle,
+    track_index: usize,
+    regions: &HashMap<String, QiCutCaptionRegion>,
+) -> QiCutCaptionPlacement {
+    let settings = cue
+        .settings
+        .split_ascii_whitespace()
+        .filter_map(|setting| setting.split_once(':'))
+        .collect::<HashMap<_, _>>();
+    if let Some(region) = settings.get("region").and_then(|id| regions.get(*id)) {
+        let region_width = f64::from(canvas_width) * region.width_percent / 100.0;
+        let region_height =
+            f64::from(region.lines) * f64::from(style.font_size_px.saturating_add(8));
+        let viewport_x = f64::from(canvas_width) * region.viewport_anchor_x / 100.0;
+        let viewport_y = f64::from(canvas_height) * region.viewport_anchor_y / 100.0;
+        let left = viewport_x - region_width * region.region_anchor_x / 100.0;
+        let top = viewport_y - region_height * region.region_anchor_y / 100.0;
+        let right = (left + region_width).clamp(0.0, f64::from(canvas_width));
+        let bottom = (top + region_height).clamp(0.0, f64::from(canvas_height));
+        let left = left.clamp(0.0, f64::from(canvas_width));
+        let top = top.clamp(0.0, f64::from(canvas_height));
+        let horizontal = if region.region_anchor_x <= 0.0 {
+            1
+        } else if region.region_anchor_x >= 100.0 {
+            3
+        } else {
+            2
+        };
+        let vertical = if region.region_anchor_y <= 0.0 {
+            6
+        } else if region.region_anchor_y >= 100.0 {
+            0
+        } else {
+            3
+        };
+        return QiCutCaptionPlacement {
+            override_tags: format!(
+                "{{\\an{}\\pos({},{})\\clip({},{},{},{})\\scaps{}\\q{}}}",
+                vertical + horizontal,
+                viewport_x.round() as u32,
+                viewport_y.round() as u32,
+                left.round() as u32,
+                top.round() as u32,
+                right.round() as u32,
+                bottom.round() as u32,
+                i32::from(style.small_caps),
+                style.wrap_mode,
+            ),
+            margin_left: left.round() as u32,
+            margin_right: (f64::from(canvas_width) - right).max(0.0).round() as u32,
+        };
+    }
+    let horizontal = settings
+        .get("position")
+        .and_then(|position| position.split(',').next())
+        .and_then(qicut_percentage)
+        .unwrap_or(50.0);
+    let vertical = settings
+        .get("line")
+        .and_then(|line| line.split(',').next())
+        .and_then(|line| {
+            let anchor = settings
+                .get("line")
+                .and_then(|line| line.split_once(',').map(|(_, anchor)| anchor));
+            if let Some(percent) = qicut_percentage(line) {
+                Some((
+                    percent,
+                    match anchor.unwrap_or("start") {
+                        "end" => 0,
+                        "center" => 3,
+                        _ => 6,
+                    },
+                ))
+            } else {
+                let line = line.parse::<i32>().ok()?;
+                let line_height = style.font_size_px.saturating_add(8) as f64;
+                if line < 0 {
+                    Some((
+                        100.0 + f64::from(line) * line_height * 100.0 / f64::from(canvas_height),
+                        0,
+                    ))
+                } else {
+                    Some((
+                        f64::from(line + 1) * line_height * 100.0 / f64::from(canvas_height),
+                        6,
+                    ))
+                }
+            }
+        })
+        .unwrap_or(((92.0 - (track_index as f64 * 6.0)).max(35.0), 0));
+    let position_alignment = settings
+        .get("position")
+        .and_then(|position| position.split_once(',').map(|(_, align)| align))
+        .or_else(|| settings.get("align").copied())
+        .unwrap_or("center");
+    let vertical_anchor = vertical.1;
+    let alignment = vertical_anchor
+        + match position_alignment {
+            "start" | "left" => 1,
+            "end" | "right" => 3,
+            _ => 2,
+        };
+    let x = (horizontal.clamp(0.0, 100.0) * f64::from(canvas_width) / 100.0).round() as u32;
+    let y = (vertical.0.clamp(0.0, 100.0) * f64::from(canvas_height) / 100.0).round() as u32;
+    let available_width = settings
+        .get("size")
+        .and_then(|size| qicut_percentage(size))
+        .filter(|size| *size > 0.0 && *size <= 100.0)
+        .map_or(f64::from(canvas_width), |size| {
+            f64::from(canvas_width) * size / 100.0
+        });
+    let (box_left, box_right) = match position_alignment {
+        "start" | "line-left" | "left" => (f64::from(x), f64::from(x) + available_width),
+        "end" | "line-right" | "right" => (f64::from(x) - available_width, f64::from(x)),
+        _ => (
+            f64::from(x) - available_width / 2.0,
+            f64::from(x) + available_width / 2.0,
+        ),
+    };
+    let box_left = box_left.clamp(0.0, f64::from(canvas_width));
+    let box_right = box_right.clamp(box_left, f64::from(canvas_width));
+    QiCutCaptionPlacement {
+        override_tags: format!(
+            "{{\\an{alignment}\\pos({x},{y})\\scaps{}\\q{}}}",
+            i32::from(style.small_caps),
+            style.wrap_mode,
+        ),
+        margin_left: box_left.round() as u32,
+        margin_right: (f64::from(canvas_width) - box_right).round() as u32,
+    }
+}
+
+fn qicut_percentage(value: &str) -> Option<f64> {
+    value
+        .strip_suffix('%')
+        .and_then(|number| number.parse::<f64>().ok())
+        .filter(|number| number.is_finite())
+}
+
+fn qicut_caption_regions(regions: &[String]) -> HashMap<String, QiCutCaptionRegion> {
+    let mut parsed_regions = HashMap::new();
+    for block in regions {
+        let mut id = None;
+        let mut width_percent = 100.0;
+        let mut lines = 3_u32;
+        let mut region_anchor = (0.0, 100.0);
+        let mut viewport_anchor = (0.0, 100.0);
+        for (name, value) in block.lines().filter_map(|line| line.split_once(':')) {
+            match name.trim() {
+                "id" if qicut_css_identifier(value.trim()) => {
+                    id = Some(value.trim().to_owned());
+                }
+                "width" => {
+                    width_percent = qicut_percentage(value.trim())
+                        .filter(|width| *width > 0.0 && *width <= 100.0)
+                        .unwrap_or(width_percent);
+                }
+                "lines" => {
+                    lines = value
+                        .trim()
+                        .parse::<u32>()
+                        .ok()
+                        .filter(|count| (1..=20).contains(count))
+                        .unwrap_or(lines);
+                }
+                "regionanchor" => {
+                    if let Some(anchor) = qicut_region_anchor(value) {
+                        region_anchor = anchor;
+                    }
+                }
+                "viewportanchor" => {
+                    if let Some(anchor) = qicut_region_anchor(value) {
+                        viewport_anchor = anchor;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(id) = id {
+            parsed_regions.insert(
+                id,
+                QiCutCaptionRegion {
+                    width_percent,
+                    lines,
+                    region_anchor_x: region_anchor.0,
+                    region_anchor_y: region_anchor.1,
+                    viewport_anchor_x: viewport_anchor.0,
+                    viewport_anchor_y: viewport_anchor.1,
+                },
+            );
+        }
+    }
+    parsed_regions
+}
+
+fn qicut_region_anchor(value: &str) -> Option<(f64, f64)> {
+    let (x, y) = value.split_once(',')?;
+    Some((qicut_percentage(x.trim())?, qicut_percentage(y.trim())?))
+}
+
+fn qicut_ass_timestamp(microseconds: u64) -> String {
+    let centiseconds = microseconds.saturating_add(5_000) / 10_000;
+    let hours = centiseconds / 360_000;
+    let minutes = (centiseconds / 6_000) % 60;
+    let seconds = (centiseconds / 100) % 60;
+    let centiseconds = centiseconds % 100;
+    format!("{hours}:{minutes:02}:{seconds:02}.{centiseconds:02}")
+}
+
+fn qicut_multiply_alpha(left: u8, right: u8) -> u8 {
+    ((u16::from(left) * u16::from(right) + 127) / 255) as u8
+}

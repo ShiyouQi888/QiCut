@@ -1,3 +1,5 @@
+#[path = "qicut_audio_output.rs"]
+mod qicut_audio_output;
 #[path = "qicut_editor.rs"]
 mod qicut_editor;
 #[path = "qicut_paint.rs"]
@@ -31,7 +33,7 @@ use windows_sys::Win32::{
         },
         Input::KeyboardAndMouse::{
             GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_CONTROL, VK_DELETE, VK_DOWN,
-            VK_LEFT, VK_OEM_MINUS, VK_OEM_PLUS, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_UP,
+            VK_ESCAPE, VK_LEFT, VK_OEM_MINUS, VK_OEM_PLUS, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_UP,
         },
         WindowsAndMessaging::{
             AppendMenuW, CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL, CBN_SELCHANGE,
@@ -42,10 +44,11 @@ use windows_sys::Win32::{
             IDYES, KillTimer, LoadCursorW, MB_ICONWARNING, MB_YESNO, MF_GRAYED, MF_SEPARATOR,
             MF_STRING, MSG, MessageBoxW, MoveWindow, PostQuitMessage, RegisterClassW, SW_HIDE,
             SW_SHOW, SendMessageW, SetTimer, SetWindowTextW, ShowWindow, TPM_RETURNCMD,
-            TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_COMMAND, WM_CREATE, WM_DESTROY,
-            WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-            WM_PAINT, WM_SIZE, WM_TIMER, WNDCLASSW, WS_BORDER, WS_CHILD, WS_EX_CLIENTEDGE,
-            WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+            TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_CAPTURECHANGED, WM_COMMAND,
+            WM_CREATE, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL,
+            WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN, WM_SIZE, WM_TIMER, WNDCLASSW,
+            WS_BORDER, WS_CHILD, WS_EX_CLIENTEDGE, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
+            WS_VSCROLL,
         },
     },
 };
@@ -81,11 +84,16 @@ const QICUT_BUTTON_CANVAS: u16 = 4121;
 const QICUT_BUTTON_LIBRARY: u16 = 4122;
 const QICUT_MENU_LUT_IMPORT: u32 = 1;
 const QICUT_MENU_ADD_CSS_GLOW: u32 = 2;
+const QICUT_MENU_ADD_RGB_CURVES: u32 = 3;
+const QICUT_MENU_RGB_CURVE_CHANNEL_BASE: u32 = 4;
+const QICUT_MENU_ADD_HUE_CURVES: u32 = 8;
+const QICUT_MENU_HUE_CURVE_CHANNEL_BASE: u32 = 20;
 const QICUT_MENU_EXPORT_MP4: u32 = 10;
 const QICUT_MENU_EXPORT_4K_MP4: u32 = 12;
 const QICUT_MENU_EXPORT_ALPHA_MOV: u32 = 11;
 const QICUT_MENU_EXPORT_SELECTED_RANGE_MP4: u32 = 13;
 const QICUT_MENU_EXPORT_MOTION_BLUR_MP4: u32 = 14;
+const QICUT_MENU_EXPORT_LOUDNESS_MP4: u32 = 15;
 const QICUT_MENU_LUT_APPLY_BASE: u32 = 1_000;
 const QICUT_MENU_LUT_REMOVE_BASE: u32 = 0x4000_0000;
 const QICUT_MENU_SOUND_BASE: u32 = 3_000;
@@ -103,6 +111,16 @@ const QICUT_CONTROL_STATIC_TRANSFORM_VALUE: u16 = 4214;
 const QICUT_CONTROL_STATIC_TRANSFORM_APPLY: u16 = 4215;
 const QICUT_CONTROL_KEYFRAME_EASING: u16 = 4216;
 const QICUT_CONTROL_KEYFRAME_CURVE_MODE: u16 = 4217;
+const QICUT_CONTROL_TEXT_ANIMATION_LAYER: u16 = 4270;
+const QICUT_CONTROL_TEXT_ANIMATION_PRESET: u16 = 4271;
+const QICUT_CONTROL_TEXT_ANIMATION_SPLIT: u16 = 4272;
+const QICUT_CONTROL_TEXT_ANIMATION_ORDER: u16 = 4273;
+const QICUT_CONTROL_TEXT_ANIMATION_DIRECTION: u16 = 4274;
+const QICUT_CONTROL_TEXT_ANIMATION_START: u16 = 4275;
+const QICUT_CONTROL_TEXT_ANIMATION_STAGGER: u16 = 4276;
+const QICUT_CONTROL_TEXT_ANIMATION_DURATION: u16 = 4277;
+const QICUT_CONTROL_TEXT_ANIMATION_APPLY: u16 = 4278;
+const QICUT_CONTROL_TEXT_ANIMATION_CLEAR: u16 = 4279;
 const QICUT_CONTROL_MEDIA_SEARCH: u16 = 4220;
 const QICUT_CONTROL_MEDIA_PLACE: u16 = 4221;
 const QICUT_CONTROL_MEDIA_RELINK: u16 = 4223;
@@ -219,6 +237,9 @@ unsafe extern "system" fn qicut_window_proc(
         match message {
             WM_CREATE => {
                 SetTimer(hwnd, QICUT_PLAYBACK_TIMER, 33, None);
+                if let Err(error) = qicut_editor::qicut_start_playback_control_server(hwnd) {
+                    qicut_set_status(format!("MCP playback control unavailable: {error}"));
+                }
                 qicut_create_toolbar(hwnd);
                 qicut_sync_playback_button(hwnd);
                 qicut_sync_review_button(hwnd);
@@ -230,6 +251,7 @@ unsafe extern "system" fn qicut_window_proc(
                 qicut_create_review_controls(hwnd);
                 qicut_create_canvas_controls(hwnd);
                 qicut_create_keyframe_controls(hwnd);
+                qicut_create_text_animation_controls(hwnd);
                 qicut_create_media_controls(hwnd);
                 qicut_create_track_state_controls(hwnd);
                 qicut_layout_media_controls(hwnd);
@@ -241,6 +263,8 @@ unsafe extern "system" fn qicut_window_proc(
                 qicut_layout_review_controls(hwnd);
                 qicut_layout_canvas_controls(hwnd);
                 qicut_layout_keyframe_controls(hwnd);
+                qicut_layout_text_animation_controls(hwnd);
+                qicut_sync_text_animation_controls(hwnd);
                 0
             }
             WM_SIZE => {
@@ -254,6 +278,7 @@ unsafe extern "system" fn qicut_window_proc(
                 qicut_layout_review_controls(hwnd);
                 qicut_layout_canvas_controls(hwnd);
                 qicut_layout_keyframe_controls(hwnd);
+                qicut_layout_text_animation_controls(hwnd);
                 0
             }
             WM_TIMER if wparam == QICUT_PLAYBACK_TIMER => {
@@ -282,6 +307,8 @@ unsafe extern "system" fn qicut_window_proc(
                     qicut_sync_sequence_settings_controls(hwnd);
                     qicut_sync_keyframe_controls(hwnd);
                     qicut_layout_keyframe_controls(hwnd);
+                    qicut_sync_text_animation_controls(hwnd);
+                    qicut_layout_text_animation_controls(hwnd);
                 }
                 0
             }
@@ -312,6 +339,21 @@ unsafe extern "system" fn qicut_window_proc(
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
                 }
+                if command == QICUT_CONTROL_TEXT_ANIMATION_LAYER
+                    && notification == CBN_SELCHANGE as u16
+                {
+                    let combo = GetDlgItem(hwnd, i32::from(QICUT_CONTROL_TEXT_ANIMATION_LAYER));
+                    let index = SendMessageW(combo, CB_GETCURSEL, 0, 0);
+                    if index >= 0
+                        && let Err(error) =
+                            qicut_editor::qicut_select_composition_text_layer(index as usize)
+                    {
+                        qicut_set_status(format!("Could not select text layer: {error}"));
+                    }
+                    qicut_sync_text_animation_controls(hwnd);
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
                 if command == QICUT_CONTROL_SEQUENCE_SELECT && notification == CBN_SELCHANGE as u16
                 {
                     let combo = GetDlgItem(hwnd, i32::from(QICUT_CONTROL_SEQUENCE_SELECT));
@@ -328,6 +370,8 @@ unsafe extern "system" fn qicut_window_proc(
                     qicut_layout_caption_controls(hwnd);
                     qicut_layout_review_controls(hwnd);
                     qicut_layout_keyframe_controls(hwnd);
+                    qicut_layout_text_animation_controls(hwnd);
+                    qicut_sync_text_animation_controls(hwnd);
                     qicut_sync_review_controls(hwnd);
                     qicut_sync_playback_button(hwnd);
                     InvalidateRect(hwnd, null(), 0);
@@ -359,6 +403,7 @@ unsafe extern "system" fn qicut_window_proc(
                 qicut_layout_review_controls(hwnd);
                 qicut_layout_canvas_controls(hwnd);
                 qicut_layout_keyframe_controls(hwnd);
+                qicut_layout_text_animation_controls(hwnd);
                 qicut_sync_playback_button(hwnd);
                 qicut_sync_review_button(hwnd);
                 qicut_sync_canvas_button(hwnd);
@@ -398,6 +443,7 @@ unsafe extern "system" fn qicut_window_proc(
                 if qicut_handle_inspector_click(hwnd, lparam) {
                     qicut_sync_playback_button(hwnd);
                     qicut_sync_keyframe_controls(hwnd);
+                    qicut_sync_text_animation_controls(hwnd);
                     return 0;
                 }
                 if qicut_handle_timeline_click(hwnd, lparam) {
@@ -412,9 +458,23 @@ unsafe extern "system" fn qicut_window_proc(
                 qicut_sync_review_controls(hwnd);
                 qicut_layout_keyframe_controls(hwnd);
                 qicut_sync_keyframe_controls(hwnd);
+                qicut_layout_text_animation_controls(hwnd);
+                qicut_sync_text_animation_controls(hwnd);
                 0
             }
             WM_MOUSEMOVE => {
+                if qicut_editor::qicut_curve_graph_drag_active() {
+                    let mut client = RECT::default();
+                    GetClientRect(hwnd, &mut client);
+                    let left = (client.right - 280).max(390);
+                    qicut_editor::qicut_update_curve_graph_drag(
+                        (lparam as i16) as i32,
+                        ((lparam >> 16) as i16) as i32,
+                        qicut_editor::qicut_curve_graph_plot_rect(left, client.right),
+                    );
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
                 if qicut_editor::qicut_canvas_drag_active() {
                     qicut_editor::qicut_update_canvas_drag(
                         (lparam as i16) as i32,
@@ -477,7 +537,30 @@ unsafe extern "system" fn qicut_window_proc(
                 }
                 DefWindowProcW(hwnd, message, wparam, lparam)
             }
+            WM_CAPTURECHANGED => {
+                if qicut_editor::qicut_curve_graph_drag_active() {
+                    qicut_editor::qicut_cancel_curve_graph_drag();
+                    InvalidateRect(hwnd, null(), 0);
+                }
+                0
+            }
             WM_LBUTTONUP => {
+                if qicut_editor::qicut_curve_graph_drag_active() {
+                    let mut client = RECT::default();
+                    GetClientRect(hwnd, &mut client);
+                    let left = (client.right - 280).max(390);
+                    qicut_editor::qicut_update_curve_graph_drag(
+                        (lparam as i16) as i32,
+                        ((lparam >> 16) as i16) as i32,
+                        qicut_editor::qicut_curve_graph_plot_rect(left, client.right),
+                    );
+                    if let Err(error) = qicut_editor::qicut_finish_curve_graph_drag() {
+                        qicut_set_status(format!("Curve edit failed: {error}"));
+                    }
+                    ReleaseCapture();
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
                 if qicut_editor::qicut_canvas_drag_active() {
                     ReleaseCapture();
                     qicut_editor::qicut_update_canvas_drag(
@@ -537,7 +620,22 @@ unsafe extern "system" fn qicut_window_proc(
                 qicut_sync_playback_button(hwnd);
                 0
             }
+            WM_RBUTTONDOWN => {
+                if qicut_handle_curve_graph_context_click(hwnd, lparam) {
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
+                DefWindowProcW(hwnd, message, wparam, lparam)
+            }
             WM_KEYDOWN => {
+                if wparam as u32 == u32::from(VK_ESCAPE)
+                    && qicut_editor::qicut_curve_graph_drag_active()
+                {
+                    qicut_editor::qicut_cancel_curve_graph_drag();
+                    ReleaseCapture();
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
                 if wparam as u32 == u32::from(VK_SPACE) {
                     match qicut_editor::qicut_toggle_playback() {
                         Ok(_) => qicut_sync_playback_button(hwnd),
@@ -1085,6 +1183,98 @@ unsafe fn qicut_create_keyframe_controls(hwnd: HWND) {
             CreateWindowExW(
                 0,
                 class.as_ptr(),
+                caption.as_ptr(),
+                WS_CHILD | WS_TABSTOP,
+                0,
+                0,
+                0,
+                0,
+                hwnd,
+                id as usize as *mut _,
+                GetModuleHandleW(null()),
+                null(),
+            );
+        }
+    }
+}
+
+unsafe fn qicut_create_text_animation_controls(hwnd: HWND) {
+    let combo_class = qicut_wide("COMBOBOX");
+    let empty = qicut_wide("");
+    for (id, options) in [
+        (QICUT_CONTROL_TEXT_ANIMATION_LAYER, &[][..]),
+        (
+            QICUT_CONTROL_TEXT_ANIMATION_PRESET,
+            &["Fade", "Rise", "Pop", "Blur", "Typewriter", "Drop"][..],
+        ),
+        (
+            QICUT_CONTROL_TEXT_ANIMATION_SPLIT,
+            &["Character", "Word", "Line"][..],
+        ),
+        (
+            QICUT_CONTROL_TEXT_ANIMATION_ORDER,
+            &["Forward", "Reverse", "Center", "Random"][..],
+        ),
+        (QICUT_CONTROL_TEXT_ANIMATION_DIRECTION, &["In", "Out"][..]),
+    ] {
+        let control = unsafe {
+            CreateWindowExW(
+                0,
+                combo_class.as_ptr(),
+                empty.as_ptr(),
+                WS_CHILD | WS_TABSTOP | WS_VSCROLL | (CBS_DROPDOWNLIST | CBS_HASSTRINGS) as u32,
+                0,
+                0,
+                0,
+                0,
+                hwnd,
+                id as usize as *mut _,
+                GetModuleHandleW(null()),
+                null(),
+            )
+        };
+        for option in options {
+            let value = qicut_wide(option);
+            unsafe { SendMessageW(control, CB_ADDSTRING, 0, value.as_ptr() as LPARAM) };
+        }
+        if !options.is_empty() {
+            unsafe { SendMessageW(control, CB_SETCURSEL, 0, 0) };
+        }
+    }
+
+    let edit_class = qicut_wide("EDIT");
+    for id in [
+        QICUT_CONTROL_TEXT_ANIMATION_START,
+        QICUT_CONTROL_TEXT_ANIMATION_STAGGER,
+        QICUT_CONTROL_TEXT_ANIMATION_DURATION,
+    ] {
+        unsafe {
+            CreateWindowExW(
+                WS_EX_CLIENTEDGE,
+                edit_class.as_ptr(),
+                empty.as_ptr(),
+                WS_CHILD | WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL as u32,
+                0,
+                0,
+                0,
+                0,
+                hwnd,
+                id as usize as *mut _,
+                GetModuleHandleW(null()),
+                null(),
+            );
+        }
+    }
+    let button_class = qicut_wide("BUTTON");
+    for (id, label) in [
+        (QICUT_CONTROL_TEXT_ANIMATION_APPLY, "Apply text animation"),
+        (QICUT_CONTROL_TEXT_ANIMATION_CLEAR, "Clear text animation"),
+    ] {
+        let caption = qicut_wide(label);
+        unsafe {
+            CreateWindowExW(
+                0,
+                button_class.as_ptr(),
                 caption.as_ptr(),
                 WS_CHILD | WS_TABSTOP,
                 0,
@@ -1826,6 +2016,157 @@ unsafe fn qicut_layout_keyframe_controls(hwnd: HWND) {
     }
 }
 
+unsafe fn qicut_layout_text_animation_controls(hwnd: HWND) {
+    let mut client = RECT::default();
+    unsafe { GetClientRect(hwnd, &mut client) };
+    let left = (client.right - 280).max(390);
+    let available_width = (client.right - left - 32).max(1);
+    let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
+    let panel_available = timeline_top >= 634
+        && !qicut_editor::qicut_lock_state().is_some_and(|state| {
+            state.sequence_settings_open || state.review_panel_open || state.canvas_panel_open
+        })
+        && qicut_editor::qicut_lock_state().is_some_and(|state| {
+            state.inspector_mode == qicut_editor::QiCutDesktopInspectorMode::TextAnimation
+        })
+        && qicut_editor::qicut_selected_clip_supports_visual_properties();
+    let layer_control = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_TEXT_ANIMATION_LAYER)) };
+    let preset_control =
+        unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_TEXT_ANIMATION_PRESET)) };
+    let split_control = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_TEXT_ANIMATION_SPLIT)) };
+    let order_control = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_TEXT_ANIMATION_ORDER)) };
+    let direction_control =
+        unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_TEXT_ANIMATION_DIRECTION)) };
+    let start_control = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_TEXT_ANIMATION_START)) };
+    let stagger_control =
+        unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_TEXT_ANIMATION_STAGGER)) };
+    let duration_control =
+        unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_TEXT_ANIMATION_DURATION)) };
+    let apply_control = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_TEXT_ANIMATION_APPLY)) };
+    let clear_control = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_TEXT_ANIMATION_CLEAR)) };
+    let column_width = ((available_width - 12) / 3).max(1);
+    let second_column = left + 16 + column_width + 6;
+    let third_column = second_column + column_width + 6;
+    let button_width = ((available_width - 6) / 2).max(1);
+    let clear_left = left + 16 + button_width + 6;
+    let has_text_layer = qicut_editor::qicut_selected_composition_has_text_layers();
+    let show_controls = panel_available && has_text_layer;
+    unsafe {
+        MoveWindow(layer_control, left + 16, 458, available_width, 23, 1);
+        MoveWindow(preset_control, left + 16, 495, available_width, 23, 1);
+        MoveWindow(split_control, left + 16, 532, column_width, 23, 1);
+        MoveWindow(order_control, second_column, 532, column_width, 23, 1);
+        MoveWindow(direction_control, third_column, 532, column_width, 23, 1);
+        MoveWindow(start_control, left + 16, 569, column_width, 23, 1);
+        MoveWindow(stagger_control, second_column, 569, column_width, 23, 1);
+        MoveWindow(duration_control, third_column, 569, column_width, 23, 1);
+        MoveWindow(apply_control, left + 16, 600, button_width, 24, 1);
+        MoveWindow(clear_control, clear_left, 600, button_width, 24, 1);
+        for control in [
+            layer_control,
+            preset_control,
+            split_control,
+            order_control,
+            direction_control,
+            start_control,
+            stagger_control,
+            duration_control,
+            apply_control,
+            clear_control,
+        ] {
+            ShowWindow(control, if show_controls { SW_SHOW } else { SW_HIDE });
+        }
+    }
+}
+
+unsafe fn qicut_sync_text_animation_controls(hwnd: HWND) {
+    let layer_control = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_TEXT_ANIMATION_LAYER)) };
+    let layers = qicut_editor::qicut_selected_composition_text_layers();
+    let selected_layer_id = qicut_editor::qicut_selected_composition_text_layer_id();
+    unsafe { SendMessageW(layer_control, CB_RESETCONTENT, 0, 0) };
+    for (layer_id, layer_name) in &layers {
+        let label = qicut_wide(&format!("{layer_name} · {layer_id}"));
+        unsafe { SendMessageW(layer_control, CB_ADDSTRING, 0, label.as_ptr() as LPARAM) };
+    }
+    let selected_index = layers
+        .iter()
+        .position(|(layer_id, _)| Some(layer_id) == selected_layer_id.as_ref())
+        .unwrap_or(0);
+    if !layers.is_empty() {
+        unsafe { SendMessageW(layer_control, CB_SETCURSEL, selected_index as WPARAM, 0) };
+        let _ = qicut_editor::qicut_select_composition_text_layer(selected_index);
+    }
+
+    let animation = qicut_editor::qicut_selected_composition_text_animation();
+    let preset = animation
+        .as_ref()
+        .map_or(qicut_project::QiCutTextPreset::Fade, |value| value.preset);
+    let split = animation
+        .as_ref()
+        .map_or(qicut_project::QiCutTextSplit::Character, |value| {
+            value.split
+        });
+    let order = animation
+        .as_ref()
+        .map_or(qicut_project::QiCutTextOrder::Forward, |value| value.order);
+    let direction = animation
+        .as_ref()
+        .map_or(qicut_project::QiCutTextDirection::In, |value| {
+            value.direction
+        });
+    let start_us = animation.as_ref().map_or(0, |value| value.start_us);
+    let stagger_us = animation.as_ref().map_or_else(
+        || preset.default_stagger_us(),
+        |value| value.resolved_stagger_us(),
+    );
+    let duration_us = animation.as_ref().map_or_else(
+        || preset.default_duration_us(),
+        |value| value.resolved_duration_us(),
+    );
+    let preset_index = match preset {
+        qicut_project::QiCutTextPreset::Fade => 0,
+        qicut_project::QiCutTextPreset::Rise => 1,
+        qicut_project::QiCutTextPreset::Pop => 2,
+        qicut_project::QiCutTextPreset::Blur => 3,
+        qicut_project::QiCutTextPreset::Typewriter => 4,
+        qicut_project::QiCutTextPreset::Drop => 5,
+    };
+    let split_index = match split {
+        qicut_project::QiCutTextSplit::Character => 0,
+        qicut_project::QiCutTextSplit::Word => 1,
+        qicut_project::QiCutTextSplit::Line => 2,
+    };
+    let order_index = match order {
+        qicut_project::QiCutTextOrder::Forward => 0,
+        qicut_project::QiCutTextOrder::Reverse => 1,
+        qicut_project::QiCutTextOrder::Center => 2,
+        qicut_project::QiCutTextOrder::Random => 3,
+    };
+    let direction_index = match direction {
+        qicut_project::QiCutTextDirection::In => 0,
+        qicut_project::QiCutTextDirection::Out => 1,
+    };
+    for (id, selected_index) in [
+        (QICUT_CONTROL_TEXT_ANIMATION_PRESET, preset_index),
+        (QICUT_CONTROL_TEXT_ANIMATION_SPLIT, split_index),
+        (QICUT_CONTROL_TEXT_ANIMATION_ORDER, order_index),
+        (QICUT_CONTROL_TEXT_ANIMATION_DIRECTION, direction_index),
+    ] {
+        let control = unsafe { GetDlgItem(hwnd, i32::from(id)) };
+        unsafe { SendMessageW(control, CB_SETCURSEL, selected_index, 0) };
+    }
+    for (id, value_us) in [
+        (QICUT_CONTROL_TEXT_ANIMATION_START, start_us),
+        (QICUT_CONTROL_TEXT_ANIMATION_STAGGER, stagger_us),
+        (QICUT_CONTROL_TEXT_ANIMATION_DURATION, duration_us),
+    ] {
+        let control = unsafe { GetDlgItem(hwnd, i32::from(id)) };
+        let seconds = format!("{:.6}", value_us as f64 / 1_000_000.0);
+        unsafe { SetWindowTextW(control, qicut_wide(&seconds).as_ptr()) };
+    }
+    unsafe { qicut_layout_text_animation_controls(hwnd) };
+}
+
 unsafe fn qicut_sync_caption_controls(hwnd: HWND) {
     let selected = qicut_editor::qicut_lock_state().and_then(|state| {
         let caption_id = state.selected_caption_id.as_ref()?;
@@ -2061,6 +2402,70 @@ fn qicut_parse_caption_time(field: &str, label: &str) -> Result<u64, String> {
         return Err(format!("{label} is outside the supported time range"));
     }
     Ok(microseconds.round() as u64)
+}
+
+unsafe fn qicut_save_text_animation_from_controls(hwnd: HWND) -> Result<(), String> {
+    let selected_index = |control_id: u16, label: &str| -> Result<usize, String> {
+        let control = unsafe { GetDlgItem(hwnd, i32::from(control_id)) };
+        let index = unsafe { SendMessageW(control, CB_GETCURSEL, 0, 0) };
+        usize::try_from(index).map_err(|_| format!("Choose a {label}"))
+    };
+    let preset = match selected_index(QICUT_CONTROL_TEXT_ANIMATION_PRESET, "text preset")? {
+        0 => qicut_project::QiCutTextPreset::Fade,
+        1 => qicut_project::QiCutTextPreset::Rise,
+        2 => qicut_project::QiCutTextPreset::Pop,
+        3 => qicut_project::QiCutTextPreset::Blur,
+        4 => qicut_project::QiCutTextPreset::Typewriter,
+        5 => qicut_project::QiCutTextPreset::Drop,
+        _ => return Err("Choose a supported text animation preset".to_owned()),
+    };
+    let split = match selected_index(QICUT_CONTROL_TEXT_ANIMATION_SPLIT, "split mode")? {
+        0 => qicut_project::QiCutTextSplit::Character,
+        1 => qicut_project::QiCutTextSplit::Word,
+        2 => qicut_project::QiCutTextSplit::Line,
+        _ => return Err("Choose a supported split mode".to_owned()),
+    };
+    let order = match selected_index(QICUT_CONTROL_TEXT_ANIMATION_ORDER, "text order")? {
+        0 => qicut_project::QiCutTextOrder::Forward,
+        1 => qicut_project::QiCutTextOrder::Reverse,
+        2 => qicut_project::QiCutTextOrder::Center,
+        3 => qicut_project::QiCutTextOrder::Random,
+        _ => return Err("Choose a supported text order".to_owned()),
+    };
+    let direction = match selected_index(
+        QICUT_CONTROL_TEXT_ANIMATION_DIRECTION,
+        "text animation direction",
+    )? {
+        0 => qicut_project::QiCutTextDirection::In,
+        1 => qicut_project::QiCutTextDirection::Out,
+        _ => return Err("Choose an animation direction".to_owned()),
+    };
+    let start_us = qicut_parse_caption_time(
+        &unsafe { qicut_read_control_text(hwnd, QICUT_CONTROL_TEXT_ANIMATION_START)? },
+        "Text animation start",
+    )?;
+    let stagger_us = qicut_parse_caption_time(
+        &unsafe { qicut_read_control_text(hwnd, QICUT_CONTROL_TEXT_ANIMATION_STAGGER)? },
+        "Text animation stagger",
+    )?;
+    let duration_us = qicut_parse_caption_time(
+        &unsafe { qicut_read_control_text(hwnd, QICUT_CONTROL_TEXT_ANIMATION_DURATION)? },
+        "Text animation duration",
+    )?;
+    let animation = qicut_project::QiCutTextAnimation {
+        split,
+        preset,
+        duration_us: if duration_us == preset.default_duration_us() {
+            0
+        } else {
+            duration_us
+        },
+        start_us,
+        stagger_us: (stagger_us != preset.default_stagger_us()).then_some(stagger_us),
+        order,
+        direction,
+    };
+    qicut_editor::qicut_set_selected_composition_text_animation(Some(animation))
 }
 
 unsafe fn qicut_save_caption_from_controls(hwnd: HWND) -> Result<(), String> {
@@ -2527,6 +2932,12 @@ unsafe fn qicut_handle_command(hwnd: HWND, command: u16) {
             let property = unsafe { qicut_selected_keyframe_property(hwnd) };
             qicut_editor::qicut_remove_selected_clip_keyframe(property)
         }
+        QICUT_CONTROL_TEXT_ANIMATION_APPLY => unsafe {
+            qicut_save_text_animation_from_controls(hwnd)
+        },
+        QICUT_CONTROL_TEXT_ANIMATION_CLEAR => {
+            qicut_editor::qicut_set_selected_composition_text_animation(None)
+        }
         QICUT_CONTROL_MEDIA_PLACE => qicut_editor::qicut_place_selected_asset(),
         QICUT_CONTROL_MEDIA_RELINK => {
             unsafe { qicut_choose_file(hwnd, QiCutFileDialogPurpose::RelinkMedia) }
@@ -2596,6 +3007,12 @@ unsafe fn qicut_handle_command(hwnd: HWND, command: u16) {
             ) {
                 unsafe { qicut_layout_keyframe_controls(hwnd) };
                 unsafe { qicut_sync_keyframe_controls(hwnd) };
+            }
+            if matches!(
+                command,
+                QICUT_CONTROL_TEXT_ANIMATION_APPLY | QICUT_CONTROL_TEXT_ANIMATION_CLEAR
+            ) {
+                unsafe { qicut_sync_text_animation_controls(hwnd) };
             }
         }
         Err(error) => qicut_set_status(format!("Operation failed: {error}")),
@@ -2677,6 +3094,7 @@ fn qicut_show_export_menu(hwnd: HWND) -> Result<(), String> {
         qicut_wide("Motion Blur MP4 (8 samples, 0.5 shutter)"),
         qicut_wide("Selected Clip Range MP4"),
         qicut_wide("4K H.264/AAC MP4 (3840 px wide)"),
+        qicut_wide("Normalize to -14 LUFS MP4"),
         qicut_wide("Transparent QTRLE/ARGB MOV"),
     ];
     let result = (|| {
@@ -2712,13 +3130,21 @@ fn qicut_show_export_menu(hwnd: HWND) -> Result<(), String> {
                     labels[3].as_ptr(),
                 )
             } == 0
+            || unsafe {
+                AppendMenuW(
+                    menu,
+                    MF_STRING,
+                    QICUT_MENU_EXPORT_LOUDNESS_MP4 as usize,
+                    labels[4].as_ptr(),
+                )
+            } == 0
             || unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) } == 0
             || unsafe {
                 AppendMenuW(
                     menu,
                     MF_STRING,
                     QICUT_MENU_EXPORT_ALPHA_MOV as usize,
-                    labels[4].as_ptr(),
+                    labels[5].as_ptr(),
                 )
             } == 0
         {
@@ -2748,6 +3174,7 @@ fn qicut_show_export_menu(hwnd: HWND) -> Result<(), String> {
             qicut_editor::qicut_spawn_selected_range_export(hwnd)
         }
         QICUT_MENU_EXPORT_4K_MP4 => qicut_editor::qicut_spawn_4k_export(hwnd),
+        QICUT_MENU_EXPORT_LOUDNESS_MP4 => qicut_editor::qicut_spawn_loudness_export(hwnd),
         QICUT_MENU_EXPORT_ALPHA_MOV => qicut_editor::qicut_spawn_alpha_export(hwnd),
         _ => Ok(()),
     }
@@ -3202,18 +3629,19 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
         if (qicut_editor::QICUT_INSPECTOR_MODE_TOP..qicut_editor::QICUT_INSPECTOR_MODE_TOP + 20)
             .contains(&y)
         {
-            let mode = if (left + 8..left + 46).contains(&x) {
-                Some(qicut_editor::QiCutDesktopInspectorMode::Animation)
-            } else if (left + 50..left + 92).contains(&x) {
-                Some(qicut_editor::QiCutDesktopInspectorMode::Color)
-            } else if (left + 96..left + 124).contains(&x) {
-                Some(qicut_editor::QiCutDesktopInspectorMode::Effects)
-            } else if (left + 128..left + 170).contains(&x) {
-                Some(qicut_editor::QiCutDesktopInspectorMode::Blend)
-            } else if (left + 174..left + 212).contains(&x) {
-                Some(qicut_editor::QiCutDesktopInspectorMode::Crop)
-            } else if (left + 216..left + 264).contains(&x) {
-                Some(qicut_editor::QiCutDesktopInspectorMode::Transform)
+            let tab_offset = x - left - 8;
+            let mode = if (0..8 * 33).contains(&tab_offset) && tab_offset % 33 < 31 {
+                match (tab_offset / 33) as usize {
+                    0 => Some(qicut_editor::QiCutDesktopInspectorMode::Animation),
+                    1 => Some(qicut_editor::QiCutDesktopInspectorMode::TextAnimation),
+                    2 => Some(qicut_editor::QiCutDesktopInspectorMode::Color),
+                    3 => Some(qicut_editor::QiCutDesktopInspectorMode::ColorWheels),
+                    4 => Some(qicut_editor::QiCutDesktopInspectorMode::Effects),
+                    5 => Some(qicut_editor::QiCutDesktopInspectorMode::Blend),
+                    6 => Some(qicut_editor::QiCutDesktopInspectorMode::Crop),
+                    7 => Some(qicut_editor::QiCutDesktopInspectorMode::Transform),
+                    _ => None,
+                }
             } else {
                 None
             };
@@ -3221,6 +3649,8 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
                 qicut_editor::qicut_set_inspector_mode(mode);
                 unsafe {
                     qicut_layout_keyframe_controls(hwnd);
+                    qicut_sync_text_animation_controls(hwnd);
+                    qicut_layout_text_animation_controls(hwnd);
                     InvalidateRect(hwnd, null(), 0);
                 }
                 return true;
@@ -3231,8 +3661,12 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
             .unwrap_or_default();
         let handled = match mode {
             qicut_editor::QiCutDesktopInspectorMode::Animation => false,
+            qicut_editor::QiCutDesktopInspectorMode::TextAnimation => false,
             qicut_editor::QiCutDesktopInspectorMode::Color => {
                 qicut_handle_color_inspector_click(x, y, right, client.bottom)
+            }
+            qicut_editor::QiCutDesktopInspectorMode::ColorWheels => {
+                qicut_handle_color_wheels_inspector_click(x, y, right)
             }
             qicut_editor::QiCutDesktopInspectorMode::Effects => {
                 qicut_handle_effect_inspector_click(hwnd, x, y, right, client.bottom)
@@ -3254,23 +3688,27 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
     }
     let property = if visual_properties {
         match y {
+            166..=183 => Some(qicut_editor::QiCutDesktopClipProperty::PlaybackRate),
             198..=215 => Some(qicut_editor::QiCutDesktopClipProperty::PositionX),
             222..=239 => Some(qicut_editor::QiCutDesktopClipProperty::PositionY),
             246..=263 => Some(qicut_editor::QiCutDesktopClipProperty::Opacity),
             270..=287 => Some(qicut_editor::QiCutDesktopClipProperty::Rotation),
             294..=311 => Some(qicut_editor::QiCutDesktopClipProperty::Size),
             318..=335 => Some(qicut_editor::QiCutDesktopClipProperty::AudioGain),
-            342..=359 => Some(qicut_editor::QiCutDesktopClipProperty::Enabled),
-            366..=383 => Some(qicut_editor::QiCutDesktopClipProperty::AudioFadeIn),
-            390..=407 => Some(qicut_editor::QiCutDesktopClipProperty::AudioFadeOut),
+            342..=359 => Some(qicut_editor::QiCutDesktopClipProperty::AudioPan),
+            366..=383 => Some(qicut_editor::QiCutDesktopClipProperty::Enabled),
+            390..=407 => Some(qicut_editor::QiCutDesktopClipProperty::FadeIn),
+            414..=431 => Some(qicut_editor::QiCutDesktopClipProperty::FadeOut),
             _ => None,
         }
     } else {
         match y {
+            166..=183 => Some(qicut_editor::QiCutDesktopClipProperty::PlaybackRate),
             198..=215 => Some(qicut_editor::QiCutDesktopClipProperty::AudioGain),
-            222..=239 => Some(qicut_editor::QiCutDesktopClipProperty::Enabled),
-            246..=263 => Some(qicut_editor::QiCutDesktopClipProperty::AudioFadeIn),
-            270..=287 => Some(qicut_editor::QiCutDesktopClipProperty::AudioFadeOut),
+            222..=239 => Some(qicut_editor::QiCutDesktopClipProperty::AudioPan),
+            246..=263 => Some(qicut_editor::QiCutDesktopClipProperty::Enabled),
+            270..=287 => Some(qicut_editor::QiCutDesktopClipProperty::FadeIn),
+            294..=311 => Some(qicut_editor::QiCutDesktopClipProperty::FadeOut),
             _ => None,
         }
     };
@@ -3584,7 +4022,8 @@ fn qicut_handle_effect_inspector_click(
     client_height: i32,
 ) -> bool {
     use qicut_editor::{
-        QICUT_INSPECTOR_EFFECT_ADD_TOP, QICUT_INSPECTOR_EFFECT_LIST_TOP,
+        QICUT_INSPECTOR_CURVE_GRAPH_HEIGHT, QICUT_INSPECTOR_CURVE_GRAPH_TOP,
+        QICUT_INSPECTOR_CURVE_LIST_TOP, QICUT_INSPECTOR_EFFECT_ADD_TOP,
         QICUT_INSPECTOR_EFFECT_ROW_HEIGHT,
     };
 
@@ -3616,18 +4055,10 @@ fn qicut_handle_effect_inspector_click(
         }
         return true;
     }
-    if y < QICUT_INSPECTOR_EFFECT_LIST_TOP || y >= timeline_top {
-        return false;
-    }
-    let visible_rows = (timeline_top - 10 - QICUT_INSPECTOR_EFFECT_LIST_TOP).max(0)
-        / QICUT_INSPECTOR_EFFECT_ROW_HEIGHT;
-    if visible_rows == 0 {
-        return false;
-    }
     let Some(state) = qicut_editor::qicut_lock_state() else {
         return false;
     };
-    let effect_count = state
+    let effects = state
         .project
         .as_ref()
         .and_then(|project| {
@@ -3639,18 +4070,50 @@ fn qicut_handle_effect_inspector_click(
                 .flat_map(|track| &track.clips)
                 .find(|clip| clip.id == clip_id)
         })
-        .map_or(0, |clip| clip.visual.effects.len());
-    let first_effect = state
-        .inspector_effect_scroll
-        .min(effect_count.saturating_sub(visible_rows as usize));
+        .map_or_else(Vec::new, |clip| clip.visual.effects.clone());
+    let list_top = qicut_editor::qicut_effect_inspector_list_top(&state, &effects, timeline_top);
+    let curve_selected = qicut_editor::qicut_curve_effect_selected(&state, &effects).is_some();
+    let effect_scroll = state.inspector_effect_scroll;
     drop(state);
-    let row = ((y - QICUT_INSPECTOR_EFFECT_LIST_TOP) / QICUT_INSPECTOR_EFFECT_ROW_HEIGHT) as usize;
+    if curve_selected
+        && list_top == QICUT_INSPECTOR_CURVE_LIST_TOP
+        && (QICUT_INSPECTOR_CURVE_GRAPH_TOP
+            ..QICUT_INSPECTOR_CURVE_GRAPH_TOP + QICUT_INSPECTOR_CURVE_GRAPH_HEIGHT)
+            .contains(&y)
+    {
+        let plot = qicut_editor::qicut_curve_graph_plot_rect(left, right);
+        match qicut_editor::qicut_begin_curve_graph_drag(x, y, plot) {
+            Ok(true) => {
+                if qicut_editor::qicut_curve_graph_drag_active() {
+                    unsafe { SetCapture(hwnd) };
+                }
+            }
+            Ok(false) => {}
+            Err(error) => qicut_set_status(format!("Curve edit failed: {error}")),
+        }
+        unsafe { InvalidateRect(hwnd, null(), 0) };
+        return true;
+    }
+    if y < list_top || y >= timeline_top {
+        return false;
+    }
+    let visible_rows = (timeline_top - 10 - list_top).max(0) / QICUT_INSPECTOR_EFFECT_ROW_HEIGHT;
+    if visible_rows == 0 {
+        return false;
+    }
+    let first_effect = effect_scroll.min(effects.len().saturating_sub(visible_rows as usize));
+    let row = ((y - list_top) / QICUT_INSPECTOR_EFFECT_ROW_HEIGHT) as usize;
     if row >= visible_rows as usize {
         return false;
     }
     let effect_index = first_effect + row;
-    if effect_index >= effect_count {
+    if effect_index >= effects.len() {
         return false;
+    }
+    if x < right - 82 {
+        qicut_editor::qicut_select_curve_effect(effect_index);
+        unsafe { InvalidateRect(hwnd, null(), 0) };
+        return true;
     }
     let result = if (right - 82..right - 60).contains(&x) {
         qicut_editor::qicut_adjust_selected_clip_effect(effect_index, -1)
@@ -3667,8 +4130,50 @@ fn qicut_handle_effect_inspector_click(
     true
 }
 
+fn qicut_handle_curve_graph_context_click(hwnd: HWND, lparam: LPARAM) -> bool {
+    let mut client = RECT::default();
+    unsafe { GetClientRect(hwnd, &mut client) };
+    let x = (lparam as i16) as i32;
+    let y = ((lparam >> 16) as i16) as i32;
+    let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
+    let left = (client.right - 280).max(390);
+    let plot = qicut_editor::qicut_curve_graph_plot_rect(left, client.right);
+    let Some(state) = qicut_editor::qicut_lock_state() else {
+        return false;
+    };
+    if state.inspector_mode != qicut_editor::QiCutDesktopInspectorMode::Effects {
+        return false;
+    }
+    let effects = state
+        .project
+        .as_ref()
+        .and_then(|project| {
+            let clip_id = state.selected_clip_id.as_deref()?;
+            project
+                .sequences
+                .iter()
+                .flat_map(|sequence| &sequence.tracks)
+                .flat_map(|track| &track.clips)
+                .find(|clip| clip.id == clip_id)
+        })
+        .map_or_else(Vec::new, |clip| clip.visual.effects.clone());
+    let graph_is_open = qicut_editor::qicut_curve_effect_selected(&state, &effects).is_some()
+        && qicut_editor::qicut_effect_inspector_list_top(&state, &effects, timeline_top)
+            == qicut_editor::QICUT_INSPECTOR_CURVE_LIST_TOP;
+    drop(state);
+    if !graph_is_open || x < plot.left || x >= plot.right || y < plot.top || y >= plot.bottom {
+        return false;
+    }
+    match qicut_editor::qicut_remove_curve_graph_point(x, y, plot) {
+        Ok(true) => {}
+        Ok(false) => return false,
+        Err(error) => qicut_set_status(format!("Curve edit failed: {error}")),
+    }
+    true
+}
+
 fn qicut_show_lut_menu(hwnd: HWND, x: i32, y: i32) -> Result<(), String> {
-    let (luts, used_lut_ids) = {
+    let (luts, used_lut_ids, selected_curve_channel, selected_hue_curve_channel) = {
         let state = qicut_editor::qicut_lock_state()
             .ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
         let project = state
@@ -3686,7 +4191,12 @@ fn qicut_show_lut_menu(hwnd: HWND, x: i32, y: i32) -> Result<(), String> {
                 _ => None,
             })
             .collect::<std::collections::HashSet<_>>();
-        (project.luts.clone(), used)
+        (
+            project.luts.clone(),
+            used,
+            state.inspector_rgb_curve_channel,
+            state.inspector_hue_curve_channel,
+        )
     };
     let menu = unsafe { CreatePopupMenu() };
     if menu.is_null() {
@@ -3718,12 +4228,105 @@ fn qicut_show_lut_menu(hwnd: HWND, x: i32, y: i32) -> Result<(), String> {
         {
             return Err("Windows could not add the OpenFilm glow menu item".to_owned());
         }
+        labels.push(qicut_wide("Add RGB Curves"));
+        if unsafe {
+            AppendMenuW(
+                menu,
+                MF_STRING,
+                QICUT_MENU_ADD_RGB_CURVES as usize,
+                labels[2].as_ptr(),
+            )
+        } == 0
+        {
+            return Err("Windows could not add the RGB curves menu item".to_owned());
+        }
+        labels.push(qicut_wide("Add Hue Curves"));
+        if unsafe {
+            AppendMenuW(
+                menu,
+                MF_STRING,
+                QICUT_MENU_ADD_HUE_CURVES as usize,
+                labels[3].as_ptr(),
+            )
+        } == 0
+        {
+            return Err("Windows could not add the hue curves menu item".to_owned());
+        }
+        if unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) } == 0 {
+            return Err("Windows could not add an RGB curve channel separator".to_owned());
+        }
+        for (offset, (channel, label)) in [
+            (qicut_editor::QiCutRgbCurveChannel::Master, "Master"),
+            (qicut_editor::QiCutRgbCurveChannel::Red, "Red"),
+            (qicut_editor::QiCutRgbCurveChannel::Green, "Green"),
+            (qicut_editor::QiCutRgbCurveChannel::Blue, "Blue"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let marker = if channel == selected_curve_channel {
+                "•"
+            } else {
+                " "
+            };
+            labels.push(qicut_wide(&format!("{marker} Edit {label} curve")));
+            let Some(command) = u32::try_from(offset)
+                .ok()
+                .and_then(|offset| QICUT_MENU_RGB_CURVE_CHANNEL_BASE.checked_add(offset))
+            else {
+                return Err("RGB curve menu command is out of range".to_owned());
+            };
+            let menu_label = labels
+                .last()
+                .ok_or_else(|| "RGB curve menu label was not created".to_owned())?;
+            if unsafe { AppendMenuW(menu, MF_STRING, command as usize, menu_label.as_ptr()) } == 0 {
+                return Err("Windows could not add an RGB curve channel".to_owned());
+            }
+        }
+        if unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) } == 0 {
+            return Err("Windows could not add a hue curve channel separator".to_owned());
+        }
+        for (offset, (channel, label)) in [
+            (qicut_editor::QiCutHueCurveChannel::HueHue, "Hue-Hue"),
+            (qicut_editor::QiCutHueCurveChannel::HueSat, "Hue-Sat"),
+            (qicut_editor::QiCutHueCurveChannel::HueLum, "Hue-Lum"),
+            (qicut_editor::QiCutHueCurveChannel::LumSat, "Lum-Sat"),
+            (qicut_editor::QiCutHueCurveChannel::SatSat, "Sat-Sat"),
+            (qicut_editor::QiCutHueCurveChannel::LumLum, "Lum-Lum"),
+            (qicut_editor::QiCutHueCurveChannel::SatLum, "Sat-Lum"),
+            (qicut_editor::QiCutHueCurveChannel::HueFx, "Hue-Fx"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let marker = if channel == selected_hue_curve_channel {
+                "•"
+            } else {
+                " "
+            };
+            labels.push(qicut_wide(&format!("{marker} Edit {label} curve")));
+            let Some(command) = u32::try_from(offset)
+                .ok()
+                .and_then(|offset| QICUT_MENU_HUE_CURVE_CHANNEL_BASE.checked_add(offset))
+            else {
+                return Err("Hue curve menu command is out of range".to_owned());
+            };
+            let menu_label = labels
+                .last()
+                .ok_or_else(|| "Hue curve menu label was not created".to_owned())?;
+            if unsafe { AppendMenuW(menu, MF_STRING, command as usize, menu_label.as_ptr()) } == 0 {
+                return Err("Windows could not add a hue curve channel".to_owned());
+            }
+        }
         if unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) } == 0 {
             return Err("Windows could not add a LUT menu separator".to_owned());
         }
         if luts.is_empty() {
             labels.push(qicut_wide("No registered LUTs"));
-            if unsafe { AppendMenuW(menu, MF_GRAYED | MF_STRING, 0, labels[2].as_ptr()) } == 0 {
+            let label = labels
+                .last()
+                .ok_or_else(|| "Empty LUT menu label was not created".to_owned())?;
+            if unsafe { AppendMenuW(menu, MF_GRAYED | MF_STRING, 0, label.as_ptr()) } == 0 {
                 return Err("Windows could not populate the LUT menu".to_owned());
             }
         } else {
@@ -3812,6 +4415,36 @@ fn qicut_show_lut_menu(hwnd: HWND, x: i32, y: i32) -> Result<(), String> {
         }
     } else if command == QICUT_MENU_ADD_CSS_GLOW {
         qicut_editor::qicut_add_selected_clip_effect(QiCutEffect::CssGlow { sigma_px: 0.0 })?;
+    } else if command == QICUT_MENU_ADD_RGB_CURVES {
+        qicut_editor::qicut_add_selected_clip_effect(QiCutEffect::qicut_identity_rgb_curves())?;
+    } else if command == QICUT_MENU_ADD_HUE_CURVES {
+        qicut_editor::qicut_add_selected_clip_effect(QiCutEffect::qicut_identity_hue_curves())?;
+    } else if (QICUT_MENU_RGB_CURVE_CHANNEL_BASE..QICUT_MENU_RGB_CURVE_CHANNEL_BASE + 4)
+        .contains(&command)
+    {
+        let channel = match command - QICUT_MENU_RGB_CURVE_CHANNEL_BASE {
+            0 => qicut_editor::QiCutRgbCurveChannel::Master,
+            1 => qicut_editor::QiCutRgbCurveChannel::Red,
+            2 => qicut_editor::QiCutRgbCurveChannel::Green,
+            _ => qicut_editor::QiCutRgbCurveChannel::Blue,
+        };
+        qicut_editor::qicut_set_rgb_curve_channel(channel);
+        unsafe { InvalidateRect(hwnd, null(), 0) };
+    } else if (QICUT_MENU_HUE_CURVE_CHANNEL_BASE..QICUT_MENU_HUE_CURVE_CHANNEL_BASE + 8)
+        .contains(&command)
+    {
+        let channel = match command - QICUT_MENU_HUE_CURVE_CHANNEL_BASE {
+            0 => qicut_editor::QiCutHueCurveChannel::HueHue,
+            1 => qicut_editor::QiCutHueCurveChannel::HueSat,
+            2 => qicut_editor::QiCutHueCurveChannel::HueLum,
+            3 => qicut_editor::QiCutHueCurveChannel::LumSat,
+            4 => qicut_editor::QiCutHueCurveChannel::SatSat,
+            5 => qicut_editor::QiCutHueCurveChannel::LumLum,
+            6 => qicut_editor::QiCutHueCurveChannel::SatLum,
+            _ => qicut_editor::QiCutHueCurveChannel::HueFx,
+        };
+        qicut_editor::qicut_set_hue_curve_channel(channel);
+        unsafe { InvalidateRect(hwnd, null(), 0) };
     } else if command >= QICUT_MENU_LUT_REMOVE_BASE {
         let index = (command - QICUT_MENU_LUT_REMOVE_BASE) as usize;
         if let Some(lut) = luts.get(index) {
@@ -3824,6 +4457,84 @@ fn qicut_show_lut_menu(hwnd: HWND, x: i32, y: i32) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn qicut_handle_color_wheels_inspector_click(x: i32, y: i32, right: i32) -> bool {
+    use qicut_editor::{
+        QICUT_INSPECTOR_COLOR_WHEEL_CENTER_Y, QICUT_INSPECTOR_COLOR_WHEEL_MASTER_TOP,
+        QICUT_INSPECTOR_COLOR_WHEEL_RADIUS, QICUT_INSPECTOR_COLOR_WHEEL_ZONE_TOP,
+        QICUT_INSPECTOR_PANEL_TOP, QiCutDesktopColorWheelZone,
+    };
+
+    if (QICUT_INSPECTOR_PANEL_TOP - 3..QICUT_INSPECTOR_PANEL_TOP + 18).contains(&y) {
+        if (right - 56..right - 12).contains(&x) {
+            if let Err(error) = qicut_editor::qicut_reset_selected_clip_color_wheels() {
+                qicut_set_status(format!("Color wheel reset failed: {error}"));
+            }
+            return true;
+        }
+        return false;
+    }
+    if (QICUT_INSPECTOR_COLOR_WHEEL_ZONE_TOP..QICUT_INSPECTOR_COLOR_WHEEL_ZONE_TOP + 20)
+        .contains(&y)
+    {
+        let left = (right - 280).max(390);
+        for (index, zone) in [
+            QiCutDesktopColorWheelZone::Shadows,
+            QiCutDesktopColorWheelZone::Midtones,
+            QiCutDesktopColorWheelZone::Highlights,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let button_left = left + 12 + index as i32 * 84;
+            if (button_left..button_left + 78).contains(&x) {
+                qicut_editor::qicut_set_color_wheel_zone(zone);
+                return true;
+            }
+        }
+        return false;
+    }
+    let left = (right - 280).max(390);
+    let center_x = (left + right) / 2;
+    let delta_x = x - center_x;
+    let delta_y = QICUT_INSPECTOR_COLOR_WHEEL_CENTER_Y - y;
+    let radius = QICUT_INSPECTOR_COLOR_WHEEL_RADIUS;
+    if delta_x * delta_x + delta_y * delta_y <= radius * radius {
+        let hue = f64::from(delta_y)
+            .atan2(f64::from(delta_x))
+            .rem_euclid(std::f64::consts::TAU)
+            / std::f64::consts::TAU;
+        let far = f64::from(delta_x).hypot(f64::from(delta_y)) / f64::from(radius);
+        let zone = qicut_editor::qicut_lock_state()
+            .map(|state| state.inspector_color_wheel_zone)
+            .unwrap_or_default();
+        if let Err(error) = qicut_editor::qicut_set_selected_clip_color_wheel_puck(zone, hue, far) {
+            qicut_set_status(format!("Color wheel edit failed: {error}"));
+        }
+        return true;
+    }
+    if (QICUT_INSPECTOR_COLOR_WHEEL_MASTER_TOP..QICUT_INSPECTOR_COLOR_WHEEL_MASTER_TOP + 22)
+        .contains(&y)
+    {
+        let direction = if (right - 56..right - 34).contains(&x) {
+            -1
+        } else if (right - 30..right - 8).contains(&x) {
+            1
+        } else {
+            return false;
+        };
+        let zone = qicut_editor::qicut_lock_state()
+            .map(|state| state.inspector_color_wheel_zone)
+            .unwrap_or_default();
+        if let Err(error) =
+            qicut_editor::qicut_adjust_selected_clip_color_wheel_master(zone, direction)
+        {
+            qicut_set_status(format!("Color wheel edit failed: {error}"));
+        }
+        return true;
+    }
+    false
 }
 
 fn qicut_handle_color_inspector_click(x: i32, y: i32, right: i32, client_height: i32) -> bool {
@@ -3916,22 +4627,39 @@ unsafe fn qicut_handle_inspector_wheel(
     unsafe { GetClientRect(hwnd, &mut client) };
     let left = (client.right - 280).max(390);
     let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
-    let mode = qicut_editor::qicut_lock_state().map(|state| state.inspector_mode);
+    let Some(state) = qicut_editor::qicut_lock_state() else {
+        return false;
+    };
+    let mode = state.inspector_mode;
+    let effects = state
+        .project
+        .as_ref()
+        .and_then(|project| {
+            let clip_id = state.selected_clip_id.as_deref()?;
+            project
+                .sequences
+                .iter()
+                .flat_map(|sequence| &sequence.tracks)
+                .flat_map(|track| &track.clips)
+                .find(|clip| clip.id == clip_id)
+        })
+        .map_or_else(Vec::new, |clip| clip.visual.effects.clone());
     let (list_top, row_height) = match mode {
-        Some(qicut_editor::QiCutDesktopInspectorMode::Color) => (
+        qicut_editor::QiCutDesktopInspectorMode::Color => (
             qicut_editor::QICUT_INSPECTOR_COLOR_LIST_TOP,
             qicut_editor::QICUT_INSPECTOR_COLOR_ROW_HEIGHT,
         ),
-        Some(qicut_editor::QiCutDesktopInspectorMode::Effects) => (
-            qicut_editor::QICUT_INSPECTOR_EFFECT_LIST_TOP,
+        qicut_editor::QiCutDesktopInspectorMode::Effects => (
+            qicut_editor::qicut_effect_inspector_list_top(&state, &effects, timeline_top),
             qicut_editor::QICUT_INSPECTOR_EFFECT_ROW_HEIGHT,
         ),
-        Some(qicut_editor::QiCutDesktopInspectorMode::Blend) => (
+        qicut_editor::QiCutDesktopInspectorMode::Blend => (
             qicut_editor::QICUT_INSPECTOR_BLEND_LIST_TOP,
             qicut_editor::QICUT_INSPECTOR_BLEND_ROW_HEIGHT,
         ),
         _ => return false,
     };
+    drop(state);
     if point.x < left || point.x >= client.right || point.y < list_top || point.y >= timeline_top {
         return false;
     }
@@ -3942,7 +4670,7 @@ unsafe fn qicut_handle_inspector_wheel(
     let delta = ((wparam >> 16) as i16) as i32;
     let steps = qicut_editor::qicut_inspector_effect_wheel_steps(delta);
     if steps != 0 {
-        if mode == Some(qicut_editor::QiCutDesktopInspectorMode::Blend) {
+        if mode == qicut_editor::QiCutDesktopInspectorMode::Blend {
             qicut_editor::qicut_scroll_selected_clip_blend_modes(-steps, visible_rows as usize);
         } else {
             qicut_editor::qicut_scroll_selected_clip_effects(-steps, visible_rows as usize);

@@ -1,35 +1,45 @@
 //! QiCut MCP tools. This adapter contains no editing rules of its own.
 
 use std::{
-    collections::HashMap,
+    collections::HashSet,
     fs,
     io::Write,
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicU8, AtomicU64, Ordering},
     },
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use crate::qicut_guides;
+#[path = "QiCutRenderJobs.rs"]
+mod qicut_render_jobs;
 use qicut_core::{
     QICUT_DESKTOP_CONTEXT_FILE_NAME, QiCutEditCommand, QiCutMediaImportRequest, QiCutProjectStore,
 };
+use qicut_ipc::{
+    QICUT_DESKTOP_IPC_SCHEMA_VERSION, QiCutDesktopIpcEndpoint, QiCutPlaybackAction,
+    QiCutPlaybackControlRequest, qicut_send_playback_control,
+};
 use qicut_media::{
-    QiCutMediaProbe, qicut_builtin_sound, qicut_search_builtin_sounds, qicut_search_local_media,
+    QiCutMediaProbe, qicut_analyze_media_import, qicut_builtin_sound, qicut_search_builtin_sounds,
+    qicut_search_local_media,
 };
 use qicut_openfilm::QiCutOpenFilmImporter;
 use qicut_project::{
     QICUT_PRODUCT_MARKER, QiCutAnimatedProperty, QiCutAsset, QiCutAssetKind, QiCutAssetProvenance,
     QiCutBlendMode, QiCutCanvasBoard, QiCutCanvasEdit, QiCutCaptionCue, QiCutClip, QiCutClipSource,
-    QiCutClipVisual, QiCutColorAdjust, QiCutComposition, QiCutCrop, QiCutEffect, QiCutKeyframe,
-    QiCutLayer, QiCutLayerContent, QiCutLayerVisual, QiCutProject, QiCutRational,
+    QiCutClipVisual, QiCutColorAdjust, QiCutColorWheels, QiCutComposition, QiCutCrop, QiCutEffect,
+    QiCutKeyframe, QiCutLayer, QiCutLayerContent, QiCutLayerVisual, QiCutProject, QiCutRational,
     QiCutReviewAnnotation, QiCutReviewReply, QiCutSequence, QiCutTextAnimation, QiCutTrack,
-    QiCutTrackKind, QiCutTransformAnchor, qicut_caption_cue_id, qicut_format_webvtt,
-    qicut_parse_webvtt, qicut_step_frame_time_us,
+    QiCutTrackKind, QiCutTransformAnchor, QiCutWebVttDocument, qicut_caption_cue_id,
+    qicut_format_webvtt_document, qicut_parse_webvtt_document, qicut_step_frame_time_us,
 };
-use qicut_render::{
-    QiCutRenderEngine, QiCutRenderJobOptions, QiCutRenderOptions, QiCutRenderResult,
+use qicut_render::{QiCutRenderEngine, QiCutRenderJobOptions, QiCutRenderOptions};
+use qicut_render_jobs::{
+    QICUT_RENDER_JOB_ACTIVE_LIMIT, QICUT_RENDER_JOB_RETAIN_LIMIT, QICUT_RENDER_PRESET_LIMIT,
+    QiCutRenderJobManager, QiCutRenderJobRecovery, QiCutRenderJobRegistration,
+    QiCutRenderJobSnapshot, QiCutRenderPreset,
 };
 use rmcp::{
     ErrorData as McpError, RoleServer, ServerHandler, ServiceExt,
@@ -48,11 +58,9 @@ use rmcp::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::task::JoinHandle;
 
-const QICUT_RENDER_JOB_RETAIN_LIMIT: usize = 100;
-const QICUT_RENDER_JOB_ACTIVE_LIMIT: usize = 2;
 static QICUT_RENDER_JOB_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+static QICUT_DESKTOP_PLAYBACK_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone)]
 pub struct QiCutMcpServer {
@@ -61,36 +69,22 @@ pub struct QiCutMcpServer {
     render_jobs: QiCutRenderJobManager,
 }
 
-#[derive(Clone, Default)]
-struct QiCutRenderJobManager {
-    jobs: Arc<Mutex<HashMap<String, QiCutRenderJob>>>,
-}
-
-struct QiCutRenderJob {
-    snapshot: QiCutRenderJobSnapshot,
-    progress: Arc<AtomicU8>,
-    task: Option<JoinHandle<()>>,
-}
-
-#[derive(Clone, Debug, Serialize)]
-struct QiCutRenderJobSnapshot {
-    job_id: String,
-    project_id: String,
-    project_revision: u64,
-    sequence_id: String,
-    output_relative_path: String,
-    status: String,
-    progress_percent: u8,
-    created_at_unix_ms: u128,
-    updated_at_unix_ms: u128,
-    result: Option<QiCutRenderResult>,
-    error: Option<String>,
-}
-
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutProjectInput {
     /// Project ID from project.inspect or the configured project manifest.
     pub project_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutDesktopPlaybackControlInput {
+    /// Project ID from project.inspect or the configured project manifest.
+    pub project_id: String,
+    /// Optional sequence ID; when provided it must be the sequence selected in the desktop.
+    pub sequence_id: Option<String>,
+    /// One of `play`, `pause`, or `seek`.
+    pub action: String,
+    /// Required for `seek` and forbidden for `play`/`pause`; integer microseconds.
+    pub time_us: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -447,12 +441,123 @@ pub struct QiCutRenderInput {
     pub samples: Option<u32>,
     /// Exposure as a fraction of one frame, from 0 through 1; defaults to 0.5.
     pub shutter: Option<f64>,
+    /// Normalize the final sequence mix to an integrated loudness target from -70 through -5 LUFS.
+    pub loudness_lufs: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutAudioLoudnessInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub sequence_id: String,
+    /// Inclusive analysis range start in timeline microseconds; supply together with to_us.
+    pub from_us: Option<u64>,
+    /// Exclusive analysis range end in timeline microseconds; supply together with from_us.
+    pub to_us: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutRenderJobInput {
     pub project_id: String,
     pub job_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutRenderJobListInput {
+    pub project_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutRenderPresetInput {
+    pub project_id: String,
+    /// Stable lowercase identifier containing letters, digits, hyphens, or underscores.
+    pub preset_id: String,
+    pub name: String,
+    /// Preserve transparent sequence background in a lossless QTRLE/ARGB QuickTime MOV.
+    #[serde(default)]
+    pub alpha: bool,
+    /// Scale output width to 3840 pixels while preserving aspect ratio.
+    #[serde(default)]
+    pub four_k: bool,
+    /// Scale output by 0.1–8; when provided, overrides four_k.
+    pub scale: Option<f64>,
+    /// Inclusive range start in timeline microseconds. Supply this together with to_us.
+    pub from_us: Option<u64>,
+    /// Exclusive range end in timeline microseconds. Supply this together with from_us.
+    pub to_us: Option<u64>,
+    /// Apply temporal supersampling to video output.
+    #[serde(default)]
+    pub motion_blur: bool,
+    /// Temporal samples per output frame, from 1 through 64.
+    pub samples: Option<u32>,
+    /// Exposure as a fraction of one frame, from 0 through 1.
+    pub shutter: Option<f64>,
+    /// Normalize the final sequence mix to an integrated loudness target from -70 through -5 LUFS.
+    pub loudness_lufs: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutRenderPresetIdInput {
+    pub project_id: String,
+    pub preset_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutRenderStartPresetInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub sequence_id: String,
+    pub preset_id: String,
+    /// Filename written inside the project exports directory; use .mp4 normally or .mov for alpha.
+    pub output_name: String,
+    pub overwrite: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutRenderBatchItemInput {
+    pub preset_id: String,
+    /// Filename written inside the project exports directory; extension must match the preset alpha mode.
+    pub output_name: String,
+    pub overwrite: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutRenderBatchStartInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub sequence_id: String,
+    /// Batch contains 1–20 output jobs; each may use a different saved preset.
+    pub items: Vec<QiCutRenderBatchItemInput>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutRenderBatchInput {
+    pub project_id: String,
+    pub batch_id: String,
+}
+
+impl QiCutRenderPresetInput {
+    fn render_options(&self) -> QiCutRenderOptions {
+        QiCutRenderOptions {
+            alpha: self.alpha,
+            scale: self.scale,
+            four_k: self.four_k,
+            from_us: self.from_us,
+            to_us: self.to_us,
+            motion_blur: self.motion_blur,
+            samples: self.samples,
+            shutter: self.shutter,
+            loudness_lufs: self.loudness_lufs,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutRenderResumeInput {
+    pub project_id: String,
+    pub job_id: String,
+    /// Allow this resumed job to replace its original output if a file now exists there.
+    pub overwrite: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -473,6 +578,8 @@ pub struct QiCutClipAddInput {
     pub enabled: bool,
     #[serde(default = "qicut_default_audio_gain")]
     pub audio_gain: f64,
+    #[serde(default)]
+    pub audio_pan: f64,
     #[serde(default)]
     pub visual: QiCutClipVisual,
 }
@@ -510,6 +617,16 @@ pub struct QiCutClipTrimStartInput {
     pub operation_id: String,
     pub clip_id: String,
     pub source_in_us: u64,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutClipPlaybackRateInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    pub clip_id: String,
+    /// Rational playback rate from 0.1× through 100×, matching OpenFilm.
+    pub playback_rate: QiCutRational,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -621,6 +738,17 @@ pub struct QiCutCaptionDeleteInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutCaptionStylesSetInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    pub sequence_id: String,
+    pub track_id: String,
+    /// Raw CSS contents of WebVTT STYLE blocks; these are parsed by QiCut's native ASS mapping.
+    pub styles: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutCaptionImportInput {
     pub project_id: String,
     pub expected_revision: u64,
@@ -629,6 +757,12 @@ pub struct QiCutCaptionImportInput {
     pub track_id: String,
     /// WebVTT text. Filesystem paths are not accepted by this tool.
     pub webvtt: String,
+    /// Optional language metadata from the OpenFilm `<track srclang>` attribute.
+    #[serde(default)]
+    pub language: Option<String>,
+    /// Optional display label metadata from the OpenFilm `<track label>` attribute.
+    #[serde(default)]
+    pub label: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -695,6 +829,16 @@ pub struct QiCutClipColorAdjustSetInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutClipColorWheelsSetInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    pub clip_id: String,
+    /// Replace the OpenFilm-style shadows, midtones, and highlights RGB/master gains.
+    pub color_wheels: QiCutColorWheels,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutClipColorAdjustCopyInput {
     pub project_id: String,
     pub expected_revision: u64,
@@ -723,6 +867,7 @@ pub struct QiCutClipStateInput {
     pub clip_id: String,
     pub enabled: Option<bool>,
     pub audio_gain: Option<f64>,
+    pub audio_pan: Option<f64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -734,6 +879,18 @@ pub struct QiCutClipAudioFadesInput {
     /// Fade-in duration on the timeline after playback-rate conversion.
     pub fade_in_us: Option<u64>,
     /// Fade-out duration on the timeline after playback-rate conversion.
+    pub fade_out_us: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutClipVisualFadesInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    pub clip_id: String,
+    /// Picture opacity fade-in duration on the timeline after playback-rate conversion.
+    pub fade_in_us: Option<u64>,
+    /// Picture opacity fade-out duration on the timeline after playback-rate conversion.
     pub fade_out_us: Option<u64>,
 }
 
@@ -871,135 +1028,6 @@ pub struct QiCutToolError {
     pub message: String,
 }
 
-impl QiCutRenderJobManager {
-    fn register(
-        &self,
-        snapshot: QiCutRenderJobSnapshot,
-        progress: Arc<AtomicU8>,
-    ) -> Result<(), &'static str> {
-        let mut jobs = self.jobs.lock().map_err(|_| "JOB_MANAGER_ERROR")?;
-        let active_count = jobs
-            .values()
-            .filter(|job| matches!(job.snapshot.status.as_str(), "queued" | "rendering"))
-            .count();
-        if active_count >= QICUT_RENDER_JOB_ACTIVE_LIMIT {
-            return Err("JOB_LIMIT_REACHED");
-        }
-        while jobs.len() >= QICUT_RENDER_JOB_RETAIN_LIMIT {
-            let terminal = jobs
-                .iter()
-                .filter(|(_, job)| {
-                    matches!(
-                        job.snapshot.status.as_str(),
-                        "succeeded" | "failed" | "cancelled"
-                    )
-                })
-                .min_by_key(|(_, job)| job.snapshot.created_at_unix_ms)
-                .map(|(id, _)| id.clone());
-            let Some(terminal) = terminal else {
-                return Err("JOB_LIMIT_REACHED");
-            };
-            jobs.remove(&terminal);
-        }
-        jobs.insert(
-            snapshot.job_id.clone(),
-            QiCutRenderJob {
-                snapshot,
-                progress,
-                task: None,
-            },
-        );
-        Ok(())
-    }
-
-    fn attach_task(&self, job_id: &str, task: JoinHandle<()>) -> Result<(), &'static str> {
-        let mut jobs = self.jobs.lock().map_err(|_| "JOB_MANAGER_ERROR")?;
-        let Some(job) = jobs.get_mut(job_id) else {
-            task.abort();
-            return Err("JOB_NOT_FOUND");
-        };
-        if matches!(
-            job.snapshot.status.as_str(),
-            "succeeded" | "failed" | "cancelled"
-        ) {
-            task.abort();
-        } else {
-            job.task = Some(task);
-        }
-        Ok(())
-    }
-
-    fn mark_running(&self, job_id: &str) {
-        if let Ok(mut jobs) = self.jobs.lock()
-            && let Some(job) = jobs.get_mut(job_id)
-            && job.snapshot.status == "queued"
-        {
-            job.snapshot.status = "rendering".to_owned();
-            job.snapshot.updated_at_unix_ms = qicut_unix_time_ms();
-        }
-    }
-
-    fn finish(&self, job_id: &str, result: Result<QiCutRenderResult, String>) {
-        if let Ok(mut jobs) = self.jobs.lock()
-            && let Some(job) = jobs.get_mut(job_id)
-            && job.snapshot.status != "cancelled"
-        {
-            match result {
-                Ok(result) => {
-                    job.snapshot.status = "succeeded".to_owned();
-                    job.snapshot.result = Some(result);
-                    job.snapshot.error = None;
-                }
-                Err(error) => {
-                    job.snapshot.status = "failed".to_owned();
-                    job.snapshot.error = Some(error);
-                    job.snapshot.result = None;
-                }
-            }
-            job.snapshot.updated_at_unix_ms = qicut_unix_time_ms();
-        }
-    }
-
-    fn get(&self, project_id: &str, job_id: &str) -> Result<QiCutRenderJobSnapshot, &'static str> {
-        let jobs = self.jobs.lock().map_err(|_| "JOB_MANAGER_ERROR")?;
-        let job = jobs.get(job_id).ok_or("JOB_NOT_FOUND")?;
-        if job.snapshot.project_id != project_id {
-            return Err("PROJECT_ACCESS_ERROR");
-        }
-        Ok(qicut_render_job_snapshot(job))
-    }
-
-    fn cancel(
-        &self,
-        project_id: &str,
-        job_id: &str,
-    ) -> Result<QiCutRenderJobSnapshot, &'static str> {
-        let mut jobs = self.jobs.lock().map_err(|_| "JOB_MANAGER_ERROR")?;
-        let job = jobs.get_mut(job_id).ok_or("JOB_NOT_FOUND")?;
-        if job.snapshot.project_id != project_id {
-            return Err("PROJECT_ACCESS_ERROR");
-        }
-        if !matches!(job.snapshot.status.as_str(), "queued" | "rendering")
-            || job.progress.load(Ordering::Acquire) >= 100
-            || job.task.as_ref().is_some_and(JoinHandle::is_finished)
-        {
-            return Err("JOB_NOT_CANCELLABLE");
-        }
-        if let Some(task) = job.task.take() {
-            task.abort();
-        }
-        job.snapshot.status = "cancelled".to_owned();
-        job.snapshot.updated_at_unix_ms = qicut_unix_time_ms();
-        Ok(qicut_render_job_snapshot(job))
-    }
-}
-
-fn qicut_render_job_snapshot(job: &QiCutRenderJob) -> QiCutRenderJobSnapshot {
-    let mut snapshot = job.snapshot.clone();
-    snapshot.progress_percent = job.progress.load(Ordering::Acquire).min(100);
-    snapshot
-}
-
 fn qicut_unix_time_ms() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1012,13 +1040,144 @@ fn qicut_new_render_job_id() -> String {
     format!("render_{:x}_{sequence:x}", qicut_unix_time_ms())
 }
 
+fn qicut_render_batch_value(batch_id: &str, jobs: Vec<QiCutRenderJobSnapshot>) -> Value {
+    let total = jobs.len();
+    let count_status = |status: &str| jobs.iter().filter(|job| job.status == status).count();
+    let queued = count_status("queued");
+    let rendering = count_status("rendering");
+    let succeeded = count_status("succeeded");
+    let failed = count_status("failed");
+    let cancelled = count_status("cancelled");
+    let interrupted = count_status("interrupted");
+    let progress_percent = if total == 0 {
+        0
+    } else {
+        (jobs
+            .iter()
+            .map(|job| u32::from(job.progress_percent))
+            .sum::<u32>()
+            / total as u32) as u8
+    };
+    let status = if total == 0 {
+        "empty"
+    } else if succeeded == total {
+        "succeeded"
+    } else if cancelled == total {
+        "cancelled"
+    } else if interrupted == total {
+        "interrupted"
+    } else if cancelled > 0 && failed == 0 && interrupted == 0 && queued + rendering == 0 {
+        "cancelled"
+    } else if interrupted > 0 && failed == 0 && queued + rendering == 0 {
+        "interrupted"
+    } else if queued + rendering > 0 {
+        if rendering > 0 { "rendering" } else { "queued" }
+    } else {
+        "completed_with_errors"
+    };
+    json!({
+        "batch_id": batch_id,
+        "status": status,
+        "progress_percent": progress_percent,
+        "total": total,
+        "queued": queued,
+        "rendering": rendering,
+        "succeeded": succeeded,
+        "failed": failed,
+        "cancelled": cancelled,
+        "interrupted": interrupted,
+        "jobs": jobs,
+    })
+}
+
+fn qicut_spawn_render_task(
+    jobs: QiCutRenderJobManager,
+    store: QiCutProjectStore,
+    job_id: String,
+    recovery: QiCutRenderJobRecovery,
+    progress: Arc<AtomicU8>,
+) -> Result<(), &'static str> {
+    let task_job_id = job_id.clone();
+    let task_jobs = jobs.clone();
+    let scheduler_jobs = jobs.clone();
+    let scheduler_store = store.clone();
+    let engine = QiCutRenderEngine::from_environment();
+    let task = tokio::spawn(async move {
+        let permit = match task_jobs.acquire_render_slot().await {
+            Ok(permit) => permit,
+            Err(code) => {
+                task_jobs.finish(&task_job_id, Err(code.to_owned()));
+                let _ = qicut_schedule_render_tasks(scheduler_jobs, scheduler_store);
+                return;
+            }
+        };
+        let result = engine
+            .export_sequence_with_options_and_progress(
+                &store,
+                &recovery.project,
+                &recovery.sequence_id,
+                &recovery.output_relative_path,
+                recovery.overwrite,
+                QiCutRenderJobOptions {
+                    render: recovery.render,
+                    progress: progress.clone(),
+                },
+            )
+            .await
+            .map_err(|error| error.to_string());
+        drop(permit);
+        task_jobs.finish(&task_job_id, result);
+        let _ = qicut_schedule_render_tasks(scheduler_jobs, scheduler_store);
+    });
+    jobs.attach_task(&job_id, task)
+}
+
+fn qicut_schedule_render_tasks(
+    jobs: QiCutRenderJobManager,
+    store: QiCutProjectStore,
+) -> Result<(), &'static str> {
+    loop {
+        let launches = jobs.claim_queued()?;
+        if launches.is_empty() {
+            return Ok(());
+        }
+        let mut launch_failed = false;
+        for (job_id, recovery, progress) in launches {
+            if qicut_spawn_render_task(
+                jobs.clone(),
+                store.clone(),
+                job_id.clone(),
+                recovery,
+                progress,
+            )
+            .is_err()
+            {
+                jobs.finish(
+                    &job_id,
+                    Err("render task could not be attached to the job manager".to_owned()),
+                );
+                launch_failed = true;
+            }
+        }
+        if !launch_failed {
+            return Ok(());
+        }
+    }
+}
+
 impl QiCutMcpServer {
-    pub fn new(store: QiCutProjectStore, project: &QiCutProject) -> Self {
-        Self {
+    pub fn new(store: QiCutProjectStore, project: &QiCutProject) -> Result<Self, String> {
+        let project_root = store
+            .manifest_path()
+            .parent()
+            .ok_or_else(|| "QiCut project manifest has no parent directory".to_owned())?
+            .to_path_buf();
+        let render_jobs = QiCutRenderJobManager::open(project_root, &project.project_id)?;
+        Ok(Self {
             store,
             project_id: project.project_id.clone(),
-            render_jobs: QiCutRenderJobManager::default(),
-        }
+            render_jobs,
+        })
     }
 
     fn project_for(&self, requested_id: &str) -> Result<QiCutProject, String> {
@@ -1146,6 +1305,13 @@ impl QiCutMcpServer {
             "project_format": "qicut.project",
             "schema_version": 1,
             "browser_runtime": false,
+            "native_desktop_playback": {
+                "available": true,
+                "audio": "streamed stereo 48 kHz PCM through WinMM; uses the shared QiCut export true-peak limiter",
+                "clock": "waveOut device sample position",
+                "video": "FFmpeg frame samples follow the audio clock and may lag under heavy render load",
+                "controls": "native Play/Pause and Space key; desktop.playback_control exposes play, pause, and seek over authenticated loopback IPC while the desktop context heartbeat is fresh"
+            },
             "read_only_resources": {
                 "system_prompt": "qicut://guides/system-prompt",
                 "skill_index": "qicut://skills/index",
@@ -1183,6 +1349,7 @@ impl QiCutMcpServer {
                 "media.library_take",
                 "media.thumbnail",
                 "media.waveform",
+                "audio.loudness_analysis",
                 "media.import",
                 "media.lut_import",
                 "lut.remove",
@@ -1191,6 +1358,7 @@ impl QiCutMcpServer {
                 "clip.add",
                 "clip.trim",
                 "clip.trim_start",
+                "clip.set_playback_rate",
                 "clip.move",
                 "timeline.clip_edge_snapping",
                 "clip.split",
@@ -1198,10 +1366,12 @@ impl QiCutMcpServer {
                 "clip.duplicate",
                 "clip.set_state",
                 "clip.set_audio_fades",
+                "clip.set_visual_fades",
                 "clip.set_visual",
                 "clip.set_blend_mode",
                 "clip.set_effects",
                 "clip.set_color_adjust",
+                "clip.set_color_wheels",
                 "clip.copy_color_adjust",
                 "clip.set_keyframes",
                 "track.set_state",
@@ -1209,6 +1379,7 @@ impl QiCutMcpServer {
                 "track.delete",
                 "track.move",
                 "caption.set",
+                "caption.set_styles",
                 "caption.delete",
                 "caption.import_vtt",
                 "caption.export_vtt",
@@ -1229,13 +1400,24 @@ impl QiCutMcpServer {
                 "animation.sample",
                 "preview.render_frame",
                 "preview.step_frame",
+                "desktop.playback_control",
                 "render.export",
+                "render.preset.create",
+                "render.preset.list",
+                "render.preset.update",
+                "render.preset.delete",
                 "render.start",
+                "render.start_preset",
+                "render.batch.start",
+                "render.batch.get",
+                "render.batch.cancel",
+                "render.list",
                 "render.get",
+                "render.resume",
                 "render.cancel"
             ],
             "not_yet_available": [
-                "real_time_playback",
+                "continuous_video_decode",
                 "review.native_workbench",
                 "review.region_capture_ui",
                 "canvas.native_board_ui",
@@ -1243,12 +1425,9 @@ impl QiCutMcpServer {
                 "color.grading_workbench",
                 "clip.masks",
                 "clip.blend_modes_non_separable",
-                "caption.styles",
+                "caption.visual_style_editor",
                 "caption.word_timing",
                 "caption.translation",
-                "audio.pitch_preservation",
-                "audio.pan",
-                "audio.loudness_analysis",
                 "timeline.groups",
                 "timeline.grid_and_global_snap_guides",
                 "media.proxy_generation",
@@ -1272,8 +1451,22 @@ impl QiCutMcpServer {
             },
             "render_jobs": {
                 "active_limit": QICUT_RENDER_JOB_ACTIVE_LIMIT,
-                "retained_terminal_limit": QICUT_RENDER_JOB_RETAIN_LIMIT,
-                "lifecycle": "in_process"
+                "retained_job_limit": QICUT_RENDER_JOB_RETAIN_LIMIT,
+                "queue_limit": QICUT_RENDER_JOB_RETAIN_LIMIT,
+                "one_manager_per_project": true,
+                "lifecycle": "durable_project_journal",
+                "storage": "QiCut-Render-Jobs.json",
+                "batch_limit_per_request": 20,
+                "batch_registration": "all_outputs_validate_and_journal_atomically_before_any_render_starts",
+                "scheduling": "FIFO_async_queue_with_two_shared_render_slots;synchronous_render.export_acquires_the_same_capacity;completed_jobs_release_capacity_for_the_next_queued_job",
+                "restart_behavior": "queued_or_rendering_jobs_become_interrupted_and_can_be_retried_from_the_pinned_project_snapshot",
+                "resume_behavior": "reruns_the_saved_export_from_the_beginning_without_an_FFmpeg_frame_checkpoint"
+            },
+            "render_presets": {
+                "limit": QICUT_RENDER_PRESET_LIMIT,
+                "storage": "QiCut-Render-Jobs.json",
+                "scope": "project",
+                "start_behavior": "render.start_preset uses the saved preset options exactly; output filename and overwrite are supplied per job"
             },
             "render": {
                 "video_export": "MP4, H.264 video, AAC audio",
@@ -1282,8 +1475,14 @@ impl QiCutMcpServer {
                 "range_export": "Set from_us and to_us together to export the timeline interval [from_us, to_us); both are integer microseconds and to_us must not exceed sequence duration",
                 "motion_blur": "Set motion_blur=true or samples>1 for temporal supersampling; samples may be 1 through 64 (default 8 when motion_blur is enabled), shutter is a 0..1 fraction of one frame (default 0.5)",
                 "motion_blur_pipeline": "Every centered temporal sample uses the shared timeline graph and is frame-aligned before linear accumulation; transparent output uses premultiplied alpha, audio remains at the sequence sample rate, and output metadata reports the effective sample count and shutter",
+                "loudness_analysis": "audio.loudness_analysis measures a sequence mix or bounded timeline range with FFmpeg EBU R128 integrated loudness, loudness range, and true peak",
+                "loudness_normalization": "Set loudness_lufs from -70 through -5 on render.export or render.start; FFmpeg loudnorm normalizes the final audio mix, and the result reports before/after measurements and target status",
                 "frame_preview": "PNG image content returned to the caller",
                 "supported_media": ["video", "image", "audio"],
+                "supported_audio_clip_controls": {
+                    "gain": "clip.add.audio_gain and clip.set_state.audio_gain; linear multiplier",
+                    "pan": "clip.add.audio_pan and clip.set_state.audio_pan; -1 is left, 0 is center, 1 is right"
+                },
                 "supported_clip_visuals": ["position", "size", "rotation", "rotation_anchor", "opacity", "object_fit", "rectangular_crop_inset"],
                 "supported_layer_visuals": ["position", "size", "rotation", "rotation_anchor", "opacity", "object_fit", "rectangular_crop_inset"],
                 "supported_transform_keyframes": ["position", "scale", "anchor", "rotation_deg", "opacity"],
@@ -1295,17 +1494,43 @@ impl QiCutMcpServer {
                     "constraints": "single-iteration normal running animations; filter custom properties animate only when the matching filter() references var(--fx-name); multiple comma-separated shorthands are accepted only when their converted visual properties do not conflict; missing 0% or 100% values inherit the static clip baseline; delayed animations require both fill, and animations ending before the media clip require forwards or both; steps, alternate/reverse, backwards-only fill, and unsupported properties produce migration diagnostics; blur and glow (0..64 px) are sampled at the render frame rate with FFmpeg runtime filter commands and share a one-million-command budget across each clip or composition render graph, including motion-blur branches"
                 },
                 "openfilm_clip_overrides": {
-                    "supported": ["clip-level audio fade-in/out from overrides[{fade:[in,out]}] on audio/video clips"],
+                    "supported": ["clip-level picture opacity fade-in/out from overrides[{fade:[in,out]}] on visual clips", "clip-level audio fade-in/out from overrides[{fade:[in,out]}] on audio/video clips"],
                     "fade_time_unit": "seconds rounded to milliseconds then stored as integer microseconds",
-                    "unsupported": ["DOM selector overrides", "clip picture-opacity fade"],
-                    "diagnostics": "unsupported selector and clip override fields are reported individually"
+                    "page_selectors": "For local static HTML iframe clips, simple tag, #id, and .class selectors support style, text, translate t, scale s, rotate r, and native text split presets; complex selectors and unsupported fields are diagnosed",
+                    "diagnostics": "Unsupported page layout, selector, style, and clip override fields are reported individually"
+                },
+                "openfilm_static_pages": {
+                    "supported": ["local .html/.htm iframe source with #t=in,out or a literal window.film.duration", "statically positioned absolute/fixed text and solid-color shape layers", "local img assets", "literal window.film width/height and meta viewport dimensions", "static opacity, rotation, object-fit, clip-path inset crop, 17 blend modes, and --fx-ax/--fx-ay anchors", "embedded CSS selector rules and supported single-iteration visual keyframes", "simple page selector overrides for style, text, t, s, r, and supported text split presets"],
+                    "constraints": "No browser or script runtime; a page without a statically readable duration needs #t=in,out; viewport uses literal window.film dimensions, meta viewport, or sequence size; nodes need explicit pixel left/top/width/height; non-zero nested containing blocks, external stylesheets, nested iframes, canvas, SVG, video/audio elements, responsive layout, and unsupported CSS receive migration diagnostics"
                 },
                 "supported_static_css_filters": ["blur", "drop-shadow", "brightness", "contrast", "saturate", "hue-rotate", "grayscale", "invert"],
                 "css_glow": "Static centered white drop-shadow using the OpenFilm 85% alpha; render bounds expand by four times sigma on each side and remain within 16384 px",
                 "supported_clip_blend_modes": ["normal", "multiply", "screen", "overlay", "darken", "lighten", "plus-lighter", "color-dodge", "color-burn", "soft-light", "hard-light", "difference", "exclusion", "hue", "saturation", "color", "luminosity"],
                 "supported_layer_blend_modes": ["normal", "multiply", "screen", "overlay", "darken", "lighten", "plus-lighter", "color-dodge", "color-burn", "soft-light", "hard-light", "difference", "exclusion", "hue", "saturation", "color", "luminosity"],
                 "blend_mode_pipeline": "All 17 OpenFilm CSS blend modes are stored on clips and composition layers; separable modes use alpha-aware source-over compositing and non-separable HSL modes use the CSS Lum/Sat/SetLum/SetSat compositor in the shared FFmpeg graph",
-                "supported_clip_effects": ["brightness", "contrast", "saturation", "gamma", "hue", "box_blur", "gaussian_blur", "css_glow", "filter_brightness", "filter_contrast", "filter_saturation", "filter_grayscale", "filter_invert", "lut_3d"],
+                "supported_clip_effects": ["brightness", "contrast", "saturation", "gamma", "hue", "box_blur", "gaussian_blur", "css_glow", "filter_brightness", "filter_contrast", "filter_saturation", "filter_grayscale", "filter_invert", "rgb_curves", "hue_curves", "lut_3d"],
+                "supported_clip_color_wheels": ["shadows", "midtones", "highlights"],
+                "clip_color_wheel_parameters": {
+                    "channels": ["red", "green", "blue", "master"],
+                    "neutral": 1.0,
+                    "shadows_and_highlights": [0.2, 1.8],
+                    "midtones": [0.1, 1.9],
+                    "maximum_unique_grades_per_render": 128,
+                    "rendering": "OpenFilm GradingTone ACEScct tone-curve port sampled to a 4096-entry 1D LUT after sRGB-to-ACEScct conversion and before ACEScct-to-sRGB conversion; shared preview/export SDR path, not the full OCIO-managed color pipeline"
+                },
+                "rgb_curves": {
+                    "channels": ["master", "red", "green", "blue"],
+                    "control_points": {"minimum": 2, "maximum": 32, "coordinate_range": [0.0, 1.0], "x_order": "strictly_increasing_with_float32_midpoint_room", "y_order": "nondecreasing", "x_endpoints": [0.0, 1.0]},
+                    "maximum_unique_stacks_per_render": 128,
+                    "rendering": "OpenFilm monotone RGB spline fit sampled to a 4096-entry 1D LUT; applied in QiCut's SDR video pipeline, not colorimetrically identical to ACEScct/OCIO"
+                },
+                "hue_curves": {
+                    "channels": ["hue_hue", "hue_sat", "hue_lum", "lum_sat", "sat_sat", "lum_lum", "sat_lum", "hue_fx"],
+                    "openfilm_adjust_channels": ["hue_hue", "hue_sat", "hue_lum", "lum_sat", "sat_sat"],
+                    "control_points": {"minimum_per_channel": 2, "maximum_per_channel": 32, "maximum_total": 56, "x_range": [0.0, 1.0], "x_order": "strictly_increasing", "gain_y_range": [0.0, 4.0], "hue_fx_y_range": [-1.0, 1.0], "diagonal_channels": "nondecreasing_y"},
+                    "maximum_unique_stacks_per_render": 16,
+                    "rendering": "OpenFilm OpenColorIO hue spline fitting and log-style HSY grading in ACEScct, sampled into a 33-cubed 3D LUT in QiCut's SDR preview/export graph"
+                },
                 "supported_clip_color_adjustments": ["temperature", "tint", "exposure", "contrast", "highlights", "shadows", "saturation"],
                 "clip_color_adjustment_parameter_ranges": {
                     "temperature": [-100.0, 100.0],
@@ -1341,11 +1566,23 @@ impl QiCutMcpServer {
                 "text_split_animation": {
                     "available": true,
                     "tool": "animation.set_text_split",
-                    "presets": ["typewriter"],
+                    "presets": ["fade", "rise", "pop", "blur", "typewriter", "drop"],
+                    "preset_default_duration_us": {
+                        "fade": 500000,
+                        "rise": 500000,
+                        "pop": 450000,
+                        "blur": 600000,
+                        "typewriter": 10000,
+                        "drop": 500000
+                    },
+                    "default_stagger_us": 40000,
+                    "typewriter_default_stagger_us": 60000,
                     "split_modes": ["character", "word", "line"],
                     "orders": ["forward", "reverse", "center", "random"],
                     "directions": ["in", "out"],
                     "unit_limit": 2048,
+                    "random_order": "OpenFilm-compatible count-seeded deterministic shuffle",
+                    "whitespace": "preserved statically between animated units",
                     "clock": "composition-local integer microseconds"
                 },
                 "limitations": [
@@ -1478,6 +1715,113 @@ impl QiCutMcpServer {
         match self.desktop_context_snapshot(&input.project_id) {
             Ok(context) => Self::response_ok(context),
             Err((code, message)) => Self::response_error(code, message),
+        }
+    }
+
+    #[tool(
+        name = "desktop.playback_control",
+        description = "Control native playback in the open QiCut desktop project. Use action play, pause, or seek; seek requires time_us in integer microseconds. This tool requires a fresh desktop heartbeat and never changes project content."
+    )]
+    async fn desktop_playback_control(
+        &self,
+        Parameters(input): Parameters<QiCutDesktopPlaybackControlInput>,
+    ) -> Json<QiCutToolResponse> {
+        let action = match (input.action.as_str(), input.time_us) {
+            ("play", None) => QiCutPlaybackAction::Play,
+            ("pause", None) => QiCutPlaybackAction::Pause,
+            ("seek", Some(time_us)) => QiCutPlaybackAction::Seek { time_us },
+            ("play" | "pause", Some(_)) => {
+                return Self::response_error(
+                    "INVALID_PLAYBACK_CONTROL",
+                    "time_us must be omitted for play and pause actions",
+                );
+            }
+            ("seek", None) => {
+                return Self::response_error(
+                    "INVALID_PLAYBACK_CONTROL",
+                    "time_us is required for a seek action",
+                );
+            }
+            _ => {
+                return Self::response_error(
+                    "INVALID_PLAYBACK_CONTROL",
+                    "action must be play, pause, or seek",
+                );
+            }
+        };
+        let snapshot = match self.desktop_context_snapshot(&input.project_id) {
+            Ok(snapshot) => snapshot,
+            Err((code, message)) => return Self::response_error(code, message),
+        };
+        if snapshot.get("available").and_then(Value::as_bool) != Some(true)
+            || snapshot.get("fresh").and_then(Value::as_bool) != Some(true)
+        {
+            return Self::response_error(
+                "DESKTOP_NOT_ACTIVE",
+                "Open the QiCut project in the native desktop and wait for its fresh context heartbeat",
+            );
+        }
+        let Some(context) = snapshot.get("context") else {
+            return Self::response_error(
+                "DESKTOP_CONTEXT_INVALID",
+                "The QiCut desktop context is missing its payload",
+            );
+        };
+        let endpoint: QiCutDesktopIpcEndpoint = match context
+            .get("playback_control_endpoint")
+            .cloned()
+            .and_then(|value| serde_json::from_value(value).ok())
+        {
+            Some(endpoint) => endpoint,
+            None => {
+                return Self::response_error(
+                    "DESKTOP_PLAYBACK_UNAVAILABLE",
+                    "The active QiCut desktop did not publish a playback-control endpoint",
+                );
+            }
+        };
+        let active_sequence_id = context
+            .get("sequence")
+            .and_then(|sequence| sequence.get("id"))
+            .and_then(Value::as_str);
+        let Some(active_sequence_id) = active_sequence_id else {
+            return Self::response_error(
+                "DESKTOP_SEQUENCE_UNAVAILABLE",
+                "Select a sequence in the QiCut desktop before controlling playback",
+            );
+        };
+        if input
+            .sequence_id
+            .as_deref()
+            .is_some_and(|sequence_id| sequence_id != active_sequence_id)
+        {
+            return Self::response_error(
+                "DESKTOP_SEQUENCE_MISMATCH",
+                "The requested sequence is not selected in the QiCut desktop",
+            );
+        }
+        let request_id = format!(
+            "mcp_{:x}_{:x}",
+            qicut_unix_time_ms(),
+            QICUT_DESKTOP_PLAYBACK_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        );
+        let request = QiCutPlaybackControlRequest {
+            schema_version: QICUT_DESKTOP_IPC_SCHEMA_VERSION,
+            request_id,
+            project_id: input.project_id,
+            sequence_id: Some(active_sequence_id.to_owned()),
+            token: String::new(),
+            action,
+        };
+        match qicut_send_playback_control(&endpoint, request).await {
+            Ok(response) if response.ok => Self::response_ok(response),
+            Ok(response) => Self::response_error(
+                "DESKTOP_PLAYBACK_CONTROL_FAILED",
+                response.error.unwrap_or_else(|| {
+                    "The QiCut desktop rejected the playback command".to_owned()
+                }),
+            ),
+            Err(message) => Self::response_error("DESKTOP_PLAYBACK_IPC_ERROR", message),
         }
     }
 
@@ -1678,6 +2022,12 @@ impl QiCutMcpServer {
                     locked: false,
                     clips: Vec::new(),
                     captions: Vec::new(),
+                    caption_header: None,
+                    caption_language: None,
+                    caption_label: None,
+                    caption_notes: Vec::new(),
+                    caption_regions: Vec::new(),
+                    caption_styles: Vec::new(),
                 },
                 QiCutTrack {
                     id: audio_track_id,
@@ -1688,6 +2038,12 @@ impl QiCutMcpServer {
                     locked: false,
                     clips: Vec::new(),
                     captions: Vec::new(),
+                    caption_header: None,
+                    caption_language: None,
+                    caption_label: None,
+                    caption_notes: Vec::new(),
+                    caption_regions: Vec::new(),
+                    caption_styles: Vec::new(),
                 },
             ],
         };
@@ -1784,7 +2140,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "project.import_openfilm",
-        description = "Convert the root-level film.html in this QiCut project directory into the active QiCut project. Converts local video, image, and audio clips, source ranges, speed, static geometry, clip-level audio fade overrides, and supported CSS visual keyframes for translate, scale, rotate, opacity, and transform-anchor variables. OpenFilm left/top and width/height remain static geometry. Single-iteration linear/ease/bounded cubic-bezier animations, supported clip-relative delay, and non-conflicting animation lists can be converted; unsupported CSS, DOM selector overrides, and picture-opacity fades receive migration diagnostics. Does not run scripts or page iframes. Replaces project content under the supplied revision precondition."
+        description = "Convert the root-level film.html in this QiCut project directory into the active QiCut project. Converts local video, image, and audio clips, source ranges, speed, static geometry, clip fades, and supported CSS visual keyframes. Local iframe pages with #t=in,out or a literal window.film.duration become native compositions for statically positioned text, solid backgrounds, and local images; static opacity, rotation, object-fit, inset crop, blend mode, and anchor styles are mapped to native layers; simple selectors can apply supported style, text, t/s/r, and text-split overrides. OpenFilm left/top and width/height remain static geometry. Unsupported CSS/layout and all JavaScript, Canvas, WebGL, and nested page behavior receive migration diagnostics; no page runtime is used. Replaces project content under the supplied revision precondition."
     )]
     async fn project_import_openfilm(
         &self,
@@ -2365,6 +2721,49 @@ impl QiCutMcpServer {
     }
 
     #[tool(
+        name = "audio.loudness_analysis",
+        description = "Measure integrated loudness, loudness range, and true peak of the sequence's rendered audio mix using FFmpeg EBU R128 analysis. Supports an optional timeline range and does not modify the project. Supply the current expected_revision."
+    )]
+    async fn audio_loudness_analysis(
+        &self,
+        Parameters(input): Parameters<QiCutAudioLoudnessInput>,
+    ) -> Json<QiCutToolResponse> {
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        if project.revision != input.expected_revision {
+            return Self::response_error(
+                "REVISION_CONFLICT",
+                format!(
+                    "expected revision {}, actual {}",
+                    input.expected_revision, project.revision
+                ),
+            );
+        }
+        if !qicut_render_range_input_is_valid(input.from_us, input.to_us) {
+            return Self::response_error(
+                "INVALID_TIME_RANGE",
+                "from_us and to_us must be supplied together, with from_us less than to_us",
+            );
+        }
+        let engine = QiCutRenderEngine::from_environment();
+        match engine
+            .analyze_sequence_loudness(
+                &self.store,
+                &project,
+                &input.sequence_id,
+                input.from_us,
+                input.to_us,
+            )
+            .await
+        {
+            Ok(result) => Self::response_ok(json!(result)),
+            Err(error) => Self::response_error(error.code(), error.to_string()),
+        }
+    }
+
+    #[tool(
         name = "media.import",
         description = "Probe and copy one local media file into the authorized QiCut project's media folder, then register it as an asset. The caller supplies a project-relative-safe asset ID, expected revision, and unique operation ID. Network media sources are not supported."
     )]
@@ -2382,39 +2781,21 @@ impl QiCutMcpServer {
             Ok(path) => path,
             Err(error) => return Self::response_error(error.code(), error.to_string()),
         };
-        let info = match QiCutMediaProbe::from_environment()
-            .probe_file(&source_path)
-            .await
-        {
-            Ok(info) => info,
-            Err(error) => return Self::response_error("MEDIA_PROBE_FAILED", error.to_string()),
-        };
-        let extension = source_path
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        let is_image = matches!(
-            extension.as_str(),
-            "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "avif"
-        );
-        let kind = if is_image && !info.video_streams.is_empty() {
-            QiCutAssetKind::Image
-        } else if !info.video_streams.is_empty() {
-            QiCutAssetKind::Video
-        } else if !info.audio_streams.is_empty() {
-            QiCutAssetKind::Audio
-        } else {
-            return Self::response_error(
-                "UNSUPPORTED_MEDIA",
-                "FFprobe did not find a supported audio or video stream.",
-            );
-        };
-        let duration_us = if kind == QiCutAssetKind::Image {
-            None
-        } else {
-            info.duration_us.filter(|duration| *duration > 0)
-        };
+        let analysis =
+            match qicut_analyze_media_import(&QiCutMediaProbe::from_environment(), &source_path)
+                .await
+            {
+                Ok(analysis) => analysis,
+                Err(qicut_media::QiCutMediaImportAnalysisError::Probe(error)) => {
+                    return Self::response_error("MEDIA_PROBE_FAILED", error.to_string());
+                }
+                Err(qicut_media::QiCutMediaImportAnalysisError::UnsupportedMedia) => {
+                    return Self::response_error(
+                        "UNSUPPORTED_MEDIA",
+                        "FFprobe did not find a supported audio or video stream.",
+                    );
+                }
+            };
         let store = self.store.clone();
         let asset_id = input.asset_id;
         let operation_id = input.operation_id;
@@ -2423,8 +2804,8 @@ impl QiCutMcpServer {
             store.import_media_file(
                 source_path,
                 &asset_id,
-                kind,
-                duration_us,
+                analysis.kind,
+                analysis.duration_us,
                 expected_revision,
                 &operation_id,
             )
@@ -2434,7 +2815,7 @@ impl QiCutMcpServer {
             Ok(Ok((asset, mutation))) => Self::response_ok(json!({
                 "asset": asset,
                 "mutation": mutation,
-                "media_info": info
+                "media_info": analysis.media_info
             })),
             Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
             Err(error) => Self::response_error("INTERNAL", error.to_string()),
@@ -2745,8 +3126,122 @@ impl QiCutMcpServer {
     }
 
     #[tool(
+        name = "render.preset.create",
+        description = "Create a durable project-scoped export preset for MP4 or alpha MOV, resolution scaling, timeline range, motion blur, and loudness normalization. The preset ID is a stable lowercase key; at most 100 presets are retained per project."
+    )]
+    fn render_preset_create(
+        &self,
+        Parameters(input): Parameters<QiCutRenderPresetInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let now = qicut_unix_time_ms();
+        let render = input.render_options();
+        let preset = QiCutRenderPreset {
+            preset_id: input.preset_id,
+            name: input.name,
+            render,
+            created_at_unix_ms: now,
+            updated_at_unix_ms: now,
+        };
+        match self.render_jobs.create_preset(preset) {
+            Ok(preset) => Self::response_ok(preset),
+            Err(code) => Self::response_error(
+                code,
+                match code {
+                    "INVALID_PRESET" => "preset ID, name, or render settings are invalid",
+                    "PRESET_LIMIT_REACHED" => {
+                        "the project already has the maximum number of export presets"
+                    }
+                    "PRESET_ID_CONFLICT" => "an export preset with this ID already exists",
+                    _ => "export preset could not be durably saved",
+                },
+            ),
+        }
+    }
+
+    #[tool(
+        name = "render.preset.list",
+        description = "List durable export presets for a QiCut project, including the exact render settings and timestamps."
+    )]
+    fn render_preset_list(
+        &self,
+        Parameters(input): Parameters<QiCutProjectInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        match self.render_jobs.list_presets(&input.project_id) {
+            Ok(presets) => Self::response_ok(presets),
+            Err(code) => Self::response_error(code, "export presets are unavailable"),
+        }
+    }
+
+    #[tool(
+        name = "render.preset.update",
+        description = "Replace the name and complete render settings for an existing project export preset."
+    )]
+    fn render_preset_update(
+        &self,
+        Parameters(input): Parameters<QiCutRenderPresetInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let previous = match self
+            .render_jobs
+            .get_preset(&input.project_id, &input.preset_id)
+        {
+            Ok(preset) => preset,
+            Err(code) => return Self::response_error(code, "export preset was not found"),
+        };
+        let render = input.render_options();
+        let preset = QiCutRenderPreset {
+            preset_id: input.preset_id,
+            name: input.name,
+            render,
+            created_at_unix_ms: previous.created_at_unix_ms,
+            updated_at_unix_ms: qicut_unix_time_ms(),
+        };
+        match self.render_jobs.update_preset(preset) {
+            Ok(preset) => Self::response_ok(preset),
+            Err(code) => Self::response_error(
+                code,
+                if code == "INVALID_PRESET" {
+                    "preset name or render settings are invalid"
+                } else {
+                    "export preset could not be durably updated"
+                },
+            ),
+        }
+    }
+
+    #[tool(
+        name = "render.preset.delete",
+        description = "Delete a project export preset. Existing render jobs keep their pinned settings."
+    )]
+    fn render_preset_delete(
+        &self,
+        Parameters(input): Parameters<QiCutRenderPresetIdInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        match self
+            .render_jobs
+            .delete_preset(&input.project_id, &input.preset_id)
+        {
+            Ok(()) => Self::response_ok(json!({ "deleted": true, "preset_id": input.preset_id })),
+            Err(code) => {
+                Self::response_error(code, "export preset was not found or could not be saved")
+            }
+        }
+    }
+
+    #[tool(
         name = "render.export",
-        description = "Export a sequence as H.264/AAC MP4, or as a lossless QTRLE/ARGB alpha-capable QuickTime MOV when alpha is true. Set four_k=true for 3840-pixel-wide output or scale to a factor from 0.1 through 8; an explicit scale takes precedence. Set both from_us and to_us to export the timeline interval [from_us, to_us). Set motion_blur=true for temporal supersampling (8 samples by default), or configure samples from 1 to 64 and shutter from 0 to 1 frame. Uses the same deterministic native timeline graph as preview, writes only inside the project exports folder, refuses overwrites unless explicitly enabled, and renders the supplied project revision."
+        description = "Export a sequence as H.264/AAC MP4, or as a lossless QTRLE/ARGB alpha-capable QuickTime MOV when alpha is true. Set four_k=true for 3840-pixel-wide output or scale to a factor from 0.1 through 8; an explicit scale takes precedence. Set both from_us and to_us to export the timeline interval [from_us, to_us). Set motion_blur=true for temporal supersampling (8 samples by default), or configure samples from 1 to 64 and shutter from 0 to 1 frame. Set loudness_lufs from -70 to -5 to normalize the final audio mix and include before/after EBU R128 measurements in the result. Uses the same deterministic native timeline graph as preview, writes only inside the project exports folder, refuses overwrites unless explicitly enabled, and renders the supplied project revision."
     )]
     async fn render_export(
         &self,
@@ -2765,6 +3260,10 @@ impl QiCutMcpServer {
                 ),
             );
         }
+        let _render_slot = match self.render_jobs.acquire_render_slot().await {
+            Ok(permit) => permit,
+            Err(code) => return Self::response_error(code, "render capacity is unavailable"),
+        };
         let output_relative_path = format!("exports/{}", input.output_name);
         let engine = QiCutRenderEngine::from_environment();
         match engine
@@ -2783,6 +3282,7 @@ impl QiCutMcpServer {
                     motion_blur: input.motion_blur,
                     samples: input.samples,
                     shutter: input.shutter,
+                    loudness_lufs: input.loudness_lufs,
                 },
             )
             .await
@@ -2794,7 +3294,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "render.start",
-        description = "Start an in-process asynchronous H.264/AAC MP4 export, or lossless QTRLE/ARGB alpha-capable MOV export when alpha is true, from the supplied immutable project revision. Set four_k=true for 3840-pixel-wide output or scale to a factor from 0.1 through 8; an explicit scale takes precedence. Set both from_us and to_us to export the timeline interval [from_us, to_us). Set motion_blur=true for temporal supersampling (8 samples by default), or configure samples from 1 to 64 and shutter from 0 to 1 frame. Returns a job ID immediately; query progress with render.get and stop it with render.cancel."
+        description = "Start a durable asynchronous H.264/AAC MP4 export, or lossless QTRLE/ARGB alpha-capable MOV export when alpha is true, from the supplied immutable project revision. Set four_k=true for 3840-pixel-wide output or scale to a factor from 0.1 through 8; an explicit scale takes precedence. Set both from_us and to_us to export the timeline interval [from_us, to_us). Set motion_blur=true for temporal supersampling (8 samples by default), or configure samples from 1 to 64 and shutter from 0 to 1 frame. Set loudness_lufs from -70 to -5 to normalize the mix and include EBU R128 measurements. Jobs enter the durable FIFO queue and at most two exports render concurrently. Use render.get/list to track progress and render.cancel to stop a job. The pinned project snapshot and progress are stored in QiCut-Render-Jobs.json."
     )]
     async fn render_start(
         &self,
@@ -2860,11 +3360,24 @@ impl QiCutMcpServer {
                 format!("output already exists: {}", output_path.display()),
             );
         }
+        let render_options = QiCutRenderOptions {
+            alpha: input.alpha,
+            scale: input.scale,
+            four_k: input.four_k,
+            from_us: input.from_us,
+            to_us: input.to_us,
+            motion_blur: input.motion_blur,
+            samples: input.samples,
+            shutter: input.shutter,
+            loudness_lufs: input.loudness_lufs,
+        };
         let job_id = qicut_new_render_job_id();
         let progress = Arc::new(AtomicU8::new(0));
         let now = qicut_unix_time_ms();
         let snapshot = QiCutRenderJobSnapshot {
             job_id: job_id.clone(),
+            queue_order: 0,
+            batch_id: None,
             project_id: project.project_id.clone(),
             project_revision: project.revision,
             sequence_id: input.sequence_id.clone(),
@@ -2876,58 +3389,31 @@ impl QiCutMcpServer {
             result: None,
             error: None,
         };
-        if let Err(code) = self.render_jobs.register(snapshot, progress.clone()) {
+        let recovery = QiCutRenderJobRecovery {
+            project: Arc::new(project.clone()),
+            sequence_id: input.sequence_id,
+            output_relative_path,
+            render: render_options,
+            overwrite: input.overwrite,
+        };
+        if let Err(code) = self.render_jobs.register(snapshot, recovery, progress) {
             return Self::response_error(
                 code,
                 if code == "JOB_LIMIT_REACHED" {
-                    format!("at most {QICUT_RENDER_JOB_ACTIVE_LIMIT} render jobs may run at once")
+                    format!(
+                        "the project can retain at most {QICUT_RENDER_JOB_RETAIN_LIMIT} render jobs"
+                    )
                 } else {
-                    "render job manager is unavailable".to_owned()
+                    "render job could not be durably recorded".to_owned()
                 },
             );
         }
-        let jobs = self.render_jobs.clone();
-        let task_job_id = job_id.clone();
-        let store = self.store.clone();
-        let engine = QiCutRenderEngine::from_environment();
-        let sequence_id = input.sequence_id;
         let project_id = project.project_id.clone();
-        let overwrite = input.overwrite;
-        let render_options = QiCutRenderOptions {
-            alpha: input.alpha,
-            scale: input.scale,
-            four_k: input.four_k,
-            from_us: input.from_us,
-            to_us: input.to_us,
-            motion_blur: input.motion_blur,
-            samples: input.samples,
-            shutter: input.shutter,
-        };
-        let render_project = project.clone();
-        let task_output_path = output_relative_path.clone();
-        let render_job_options = QiCutRenderJobOptions {
-            render: render_options,
-            progress: progress.clone(),
-        };
-        let task = tokio::spawn(async move {
-            jobs.mark_running(&task_job_id);
-            let result = engine
-                .export_sequence_with_options_and_progress(
-                    &store,
-                    &render_project,
-                    &sequence_id,
-                    &task_output_path,
-                    overwrite,
-                    render_job_options,
-                )
-                .await
-                .map_err(|error| error.to_string());
-            jobs.finish(&task_job_id, result);
-        });
-        if let Err(code) = self.render_jobs.attach_task(&job_id, task) {
+        if let Err(code) = qicut_schedule_render_tasks(self.render_jobs.clone(), self.store.clone())
+        {
             return Self::response_error(
                 code,
-                "render job could not be attached to the job manager",
+                "render job was recorded but the durable queue could not be scheduled",
             );
         }
         match self.render_jobs.get(&project_id, &job_id) {
@@ -2937,8 +3423,271 @@ impl QiCutMcpServer {
     }
 
     #[tool(
+        name = "render.start_preset",
+        description = "Start a durable asynchronous render using the selected saved export preset exactly. Supply the output filename, sequence and expected project revision per render; all render settings come from the preset."
+    )]
+    async fn render_start_preset(
+        &self,
+        Parameters(input): Parameters<QiCutRenderStartPresetInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let preset = match self
+            .render_jobs
+            .get_preset(&input.project_id, &input.preset_id)
+        {
+            Ok(preset) => preset,
+            Err(code) => return Self::response_error(code, "export preset was not found"),
+        };
+        let render = preset.render;
+        self.render_start(Parameters(QiCutRenderInput {
+            project_id: input.project_id,
+            expected_revision: input.expected_revision,
+            sequence_id: input.sequence_id,
+            output_name: input.output_name,
+            overwrite: input.overwrite,
+            alpha: render.alpha,
+            four_k: render.four_k,
+            scale: render.scale,
+            from_us: render.from_us,
+            to_us: render.to_us,
+            motion_blur: render.motion_blur,
+            samples: render.samples,
+            shutter: render.shutter,
+            loudness_lufs: render.loudness_lufs,
+        }))
+        .await
+    }
+
+    #[tool(
+        name = "render.batch.start",
+        description = "Atomically validate and queue 1–20 asynchronous outputs, each using a saved export preset. Jobs are durably recorded together, share the supplied immutable project revision, and run FIFO with at most two renders at once. Use render.batch.get for aggregate status or render.batch.cancel to stop remaining work."
+    )]
+    fn render_batch_start(
+        &self,
+        Parameters(input): Parameters<QiCutRenderBatchStartInput>,
+    ) -> Json<QiCutToolResponse> {
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        if project.revision != input.expected_revision {
+            return Self::response_error(
+                "REVISION_CONFLICT",
+                format!(
+                    "expected revision {}, actual {}",
+                    input.expected_revision, project.revision
+                ),
+            );
+        }
+        if input.items.is_empty() || input.items.len() > 20 {
+            return Self::response_error(
+                "INVALID_BATCH",
+                "a render batch must contain between 1 and 20 output items",
+            );
+        }
+        let Some(sequence) = project
+            .sequences
+            .iter()
+            .find(|sequence| sequence.id == input.sequence_id)
+        else {
+            return Self::response_error("SEQUENCE_NOT_FOUND", "sequence_id was not found");
+        };
+        let sequence_duration_us = sequence
+            .tracks
+            .iter()
+            .flat_map(|track| {
+                track
+                    .clips
+                    .iter()
+                    .filter_map(|clip| {
+                        clip.timeline_duration_us()
+                            .map(|duration| clip.start_us.saturating_add(duration))
+                    })
+                    .chain(track.captions.iter().map(|caption| caption.end_us))
+            })
+            .max()
+            .unwrap_or(0);
+        let batch_id = format!("batch_{}", qicut_new_render_job_id());
+        let created_at = qicut_unix_time_ms();
+        let preset_ids = input
+            .items
+            .iter()
+            .map(|item| item.preset_id.clone())
+            .collect::<Vec<_>>();
+        let presets = match self.render_jobs.get_presets(&input.project_id, &preset_ids) {
+            Ok(presets) => presets,
+            Err(code) => {
+                return Self::response_error(code, "one or more export presets were not found");
+            }
+        };
+        let mut output_paths = HashSet::new();
+        let mut registrations: Vec<QiCutRenderJobRegistration> =
+            Vec::with_capacity(input.items.len());
+        for (item, preset) in input.items.into_iter().zip(presets) {
+            let render = preset.render;
+            if !qicut_render_range_input_is_valid(render.from_us, render.to_us)
+                || render
+                    .to_us
+                    .is_some_and(|to_us| to_us > sequence_duration_us)
+            {
+                return Self::response_error(
+                    "INVALID_TIME_RANGE",
+                    format!("preset {} has a range outside the sequence", item.preset_id),
+                );
+            }
+            let output_extension_valid = if render.alpha {
+                item.output_name.to_ascii_lowercase().ends_with(".mov")
+            } else {
+                item.output_name.to_ascii_lowercase().ends_with(".mp4")
+            };
+            if !output_extension_valid {
+                return Self::response_error(
+                    "INVALID_VIDEO_OUTPUT",
+                    format!("output extension does not match preset {}", item.preset_id),
+                );
+            }
+            let output_relative_path = format!("exports/{}", item.output_name);
+            let output_path = match self.store.resolve_export_path(&output_relative_path) {
+                Ok(path) => path,
+                Err(error) => return Self::response_error(error.code(), error.to_string()),
+            };
+            let path_key = output_path.to_string_lossy().to_lowercase();
+            if !output_paths.insert(path_key) {
+                return Self::response_error(
+                    "DUPLICATE_OUTPUT",
+                    format!("batch output path is repeated: {}", item.output_name),
+                );
+            }
+            if output_path.exists() && !item.overwrite {
+                return Self::response_error(
+                    "OUTPUT_EXISTS",
+                    format!("output already exists: {}", output_path.display()),
+                );
+            }
+            let job_id = qicut_new_render_job_id();
+            let now = created_at;
+            let snapshot = QiCutRenderJobSnapshot {
+                job_id,
+                queue_order: 0,
+                batch_id: Some(batch_id.clone()),
+                project_id: project.project_id.clone(),
+                project_revision: project.revision,
+                sequence_id: input.sequence_id.clone(),
+                output_relative_path: output_relative_path.clone(),
+                status: "queued".to_owned(),
+                progress_percent: 0,
+                created_at_unix_ms: now,
+                updated_at_unix_ms: now,
+                result: None,
+                error: None,
+            };
+            let recovery = QiCutRenderJobRecovery {
+                project: Arc::new(project.clone()),
+                sequence_id: input.sequence_id.clone(),
+                output_relative_path,
+                render,
+                overwrite: item.overwrite,
+            };
+            registrations.push((snapshot, recovery, Arc::new(AtomicU8::new(0))));
+        }
+        if let Err(code) = self.render_jobs.register_batch(registrations) {
+            return Self::response_error(
+                code,
+                if code == "JOB_LIMIT_REACHED" {
+                    format!(
+                        "the project cannot retain more than {QICUT_RENDER_JOB_RETAIN_LIMIT} render jobs"
+                    )
+                } else {
+                    "render batch could not be durably recorded".to_owned()
+                },
+            );
+        }
+        if let Err(code) = qicut_schedule_render_tasks(self.render_jobs.clone(), self.store.clone())
+        {
+            return Self::response_error(
+                code,
+                format!(
+                    "batch {batch_id} was recorded but the render queue could not be scheduled"
+                ),
+            );
+        }
+        match self.render_jobs.list_batch(&input.project_id, &batch_id) {
+            Ok(jobs) => Self::response_ok(qicut_render_batch_value(&batch_id, jobs)),
+            Err(code) => {
+                Self::response_error(code, "render batch was not found after registration")
+            }
+        }
+    }
+
+    #[tool(
+        name = "render.batch.get",
+        description = "Read aggregate progress and every retained render job belonging to one batch. Jobs remain individually resumable through render.resume after interruption or failure."
+    )]
+    fn render_batch_get(
+        &self,
+        Parameters(input): Parameters<QiCutRenderBatchInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        if let Err(code) = qicut_schedule_render_tasks(self.render_jobs.clone(), self.store.clone())
+        {
+            return Self::response_error(code, "render queue could not be scheduled");
+        }
+        match self
+            .render_jobs
+            .list_batch(&input.project_id, &input.batch_id)
+        {
+            Ok(jobs) => Self::response_ok(qicut_render_batch_value(&input.batch_id, jobs)),
+            Err(code) => Self::response_error(code, "render batch was not found or is unavailable"),
+        }
+    }
+
+    #[tool(
+        name = "render.batch.cancel",
+        description = "Cancel every queued or rendering job in a batch, discarding active temporary outputs. Jobs already completed remain available in the batch record."
+    )]
+    fn render_batch_cancel(
+        &self,
+        Parameters(input): Parameters<QiCutRenderBatchInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        match self
+            .render_jobs
+            .cancel_batch(&input.project_id, &input.batch_id)
+        {
+            Ok(_) => {
+                if let Err(code) =
+                    qicut_schedule_render_tasks(self.render_jobs.clone(), self.store.clone())
+                {
+                    return Self::response_error(
+                        code,
+                        "batch was cancelled but the render queue could not be scheduled",
+                    );
+                }
+                match self
+                    .render_jobs
+                    .list_batch(&input.project_id, &input.batch_id)
+                {
+                    Ok(jobs) => Self::response_ok(qicut_render_batch_value(&input.batch_id, jobs)),
+                    Err(code) => {
+                        Self::response_error(code, "render batch was not found after cancellation")
+                    }
+                }
+            }
+            Err(code) => {
+                Self::response_error(code, "render batch is not cancellable or was not found")
+            }
+        }
+    }
+
+    #[tool(
         name = "render.get",
-        description = "Read an in-process render job's status, progress, pinned project revision, result, or error. Terminal job records are retained up to the documented limit and are lost when the MCP process exits."
+        description = "Read a durable render job's status, progress, pinned project revision, result, or error. Job records survive MCP restarts; interrupted, failed, and cancelled jobs can be resumed from their saved project snapshot."
     )]
     fn render_get(
         &self,
@@ -2947,9 +3696,86 @@ impl QiCutMcpServer {
         if let Err(message) = self.project_for(&input.project_id) {
             return Self::response_error("PROJECT_ACCESS_ERROR", message);
         }
+        if let Err(code) = qicut_schedule_render_tasks(self.render_jobs.clone(), self.store.clone())
+        {
+            return Self::response_error(code, "render queue could not be scheduled");
+        }
         match self.render_jobs.get(&input.project_id, &input.job_id) {
             Ok(snapshot) => Self::response_ok(snapshot),
             Err(code) => Self::response_error(code, "render job was not found or is unavailable"),
+        }
+    }
+
+    #[tool(
+        name = "render.list",
+        description = "List this project's retained render jobs, newest last, including interrupted jobs discovered after an MCP restart."
+    )]
+    fn render_list(
+        &self,
+        Parameters(input): Parameters<QiCutRenderJobListInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        if let Err(code) = qicut_schedule_render_tasks(self.render_jobs.clone(), self.store.clone())
+        {
+            return Self::response_error(code, "render queue could not be scheduled");
+        }
+        match self.render_jobs.list(&input.project_id) {
+            Ok(jobs) => Self::response_ok(jobs),
+            Err(code) => Self::response_error(code, "render job history is unavailable"),
+        }
+    }
+
+    #[tool(
+        name = "render.resume",
+        description = "Resume an interrupted, failed, or cancelled render by rerunning it from the job's pinned QiCut project snapshot and saved export settings. Supply overwrite=true only when replacing an existing output is intended."
+    )]
+    fn render_resume(
+        &self,
+        Parameters(input): Parameters<QiCutRenderResumeInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let prior = match self.render_jobs.get(&input.project_id, &input.job_id) {
+            Ok(snapshot) => snapshot,
+            Err(code) => return Self::response_error(code, "render job was not found"),
+        };
+        let output_path = match self.store.resolve_export_path(&prior.output_relative_path) {
+            Ok(path) => path,
+            Err(error) => return Self::response_error(error.code(), error.to_string()),
+        };
+        if output_path.exists() && !input.overwrite {
+            return Self::response_error(
+                "OUTPUT_EXISTS",
+                format!("output already exists: {}", output_path.display()),
+            );
+        }
+        let (snapshot, recovery, progress) =
+            match self
+                .render_jobs
+                .resume(&input.project_id, &input.job_id, input.overwrite)
+            {
+                Ok(resume) => resume,
+                Err(code) => {
+                    return Self::response_error(
+                        code,
+                        "render job is not resumable or history is unavailable",
+                    );
+                }
+            };
+        let _ = (snapshot, recovery, progress);
+        if let Err(code) = qicut_schedule_render_tasks(self.render_jobs.clone(), self.store.clone())
+        {
+            return Self::response_error(
+                code,
+                "resumed render was queued but the queue could not be scheduled",
+            );
+        }
+        match self.render_jobs.get(&input.project_id, &input.job_id) {
+            Ok(snapshot) => Self::response_ok(snapshot),
+            Err(code) => Self::response_error(code, "render job was not found after resume"),
         }
     }
 
@@ -2965,7 +3791,17 @@ impl QiCutMcpServer {
             return Self::response_error("PROJECT_ACCESS_ERROR", message);
         }
         match self.render_jobs.cancel(&input.project_id, &input.job_id) {
-            Ok(snapshot) => Self::response_ok(snapshot),
+            Ok(snapshot) => {
+                if let Err(code) =
+                    qicut_schedule_render_tasks(self.render_jobs.clone(), self.store.clone())
+                {
+                    return Self::response_error(
+                        code,
+                        "render was cancelled but the queue could not be scheduled",
+                    );
+                }
+                Self::response_ok(snapshot)
+            }
             Err(code) => {
                 Self::response_error(code, "render job is not cancellable or was not found")
             }
@@ -3006,7 +3842,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "clip.add",
-        description = "Add an asset or composition clip to a sequence track. Requires the current expected_revision and a unique operation_id. All time values are integer microseconds."
+        description = "Add an asset or composition clip to a sequence track. Optional audio_pan ranges from -1 (left) through 0 (center) to 1 (right). Requires the current expected_revision and a unique operation_id. All time values are integer microseconds."
     )]
     async fn clip_add(
         &self,
@@ -3027,10 +3863,15 @@ impl QiCutMcpServer {
                 playback_rate: input.playback_rate,
                 enabled: input.enabled,
                 audio_gain: input.audio_gain,
+                audio_pan: input.audio_pan,
                 audio_fade_in_us: 0,
                 audio_fade_out_us: 0,
                 audio_fade_origin_duration_us: 0,
                 audio_fade_offset_us: 0,
+                visual_fade_in_us: 0,
+                visual_fade_out_us: 0,
+                visual_fade_origin_duration_us: 0,
+                visual_fade_offset_us: 0,
                 visual: input.visual,
                 animations: Vec::new(),
                 animation_offset_us: 0,
@@ -3090,6 +3931,33 @@ impl QiCutMcpServer {
         let command = QiCutEditCommand::TrimClipStart {
             clip_id: input.clip_id,
             source_in_us: input.source_in_us,
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "clip.set_playback_rate",
+        description = "Set a timeline clip's playback rate using a positive rational number from 0.1× through 100×. The clip keeps its source range and timeline start; its timeline duration, clip keyframe timing, and fade envelope are updated as one undoable revision. Audio tempo processing preserves pitch during render."
+    )]
+    async fn clip_set_playback_rate(
+        &self,
+        Parameters(input): Parameters<QiCutClipPlaybackRateInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let command = QiCutEditCommand::SetClipPlaybackRate {
+            clip_id: input.clip_id,
+            playback_rate: input.playback_rate,
         };
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {
@@ -3356,7 +4224,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "clip.set_effects",
-        description = "Replace a media clip's ordered typed effect stack (maximum 64 effects) without changing its layout. Supported effects: brightness value -1..1; contrast 0..4; saturation 0..3; gamma 0.1..10; hue degrees -360..360; box_blur radius_px 0..64, also bounded by fitted clip dimensions; gaussian_blur and css_glow sigma_px 0..64. css_glow renders the OpenFilm centered white drop-shadow at 85% alpha and expands the layer by four times sigma on each side, subject to the 16384-pixel layer bound. CSS filter_brightness/filter_contrast factors 0..4, filter_saturation 0..3, filter_grayscale/filter_invert 0..1. An empty effects list clears the stack. Preview and export use the same filters."
+        description = "Replace a media clip's ordered typed effect stack (maximum 64 effects) without changing its layout. Supported effects: brightness value -1..1; contrast 0..4; saturation 0..3; gamma 0.1..10; hue degrees -360..360; box_blur radius_px 0..64, also bounded by fitted clip dimensions; gaussian_blur and css_glow sigma_px 0..64. css_glow renders the OpenFilm centered white drop-shadow at 85% alpha and expands the layer by four times sigma on each side, subject to the 16384-pixel layer bound. CSS filter_brightness/filter_contrast factors 0..4, filter_saturation 0..3, filter_grayscale/filter_invert 0..1. rgb_curves contains master/red/green/blue arrays of [x,y] control points, 2..32 each, x and y in 0..1, x strictly increasing with enough float32 precision for an interior fitted midpoint and y nondecreasing, with x endpoints 0 and 1; preview/export sample OpenFilm's monotone RGB spline into a 4096-entry 1D LUT in QiCut's SDR domain. hue_curves contains a curves object with hue_hue, hue_sat, hue_lum, lum_sat, sat_sat, lum_lum, sat_lum, and hue_fx arrays; each has 2..32 [x,y] points, x is strictly increasing in 0..1, gain curves use y 0..4, hue_fx uses -1..1, and diagonal curves use nondecreasing y. At most 56 points across all eight channels and 16 unique hue grades per render are accepted. Rendering ports OpenFilm's OpenColorIO hue spline and log-style HSY math into a 33-cubed 3D LUT in the shared SDR preview/export graph; this is not the full OCIO-managed color pipeline. An empty effects list clears the stack. Preview and export use the same filters."
     )]
     async fn clip_set_effects(
         &self,
@@ -3395,6 +4263,33 @@ impl QiCutMcpServer {
         let command = QiCutEditCommand::SetClipColorAdjust {
             clip_id: input.clip_id,
             color_adjust: input.color_adjust,
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "clip.set_color_wheels",
+        description = "Replace a video/overlay clip's OpenFilm-style color wheels in one undoable edit. Provide shadows, midtones, and highlights; each zone has red, green, blue, and master gains. Neutral is 1.0. Shadows/highlights accept 0.2..1.8 and midtones accept 0.1..1.9. Preview and export share a 4096-entry 1D LUT port of OpenFilm's GradingTone ACEScct math, converted through QiCut's SDR sRGB domain; this is not the full OCIO-managed OpenFilm color pipeline."
+    )]
+    async fn clip_set_color_wheels(
+        &self,
+        Parameters(input): Parameters<QiCutClipColorWheelsSetInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let command = QiCutEditCommand::SetClipColorWheels {
+            clip_id: input.clip_id,
+            color_wheels: input.color_wheels,
         };
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {
@@ -3465,7 +4360,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "clip.set_state",
-        description = "Enable/disable a clip and/or set its linear audio gain (0..100). Disabled clips remain in the timeline and still determine sequence duration. Locked tracks reject this change."
+        description = "Enable/disable a clip, set its linear audio gain (0..100), and/or set stereo audio pan (-1 left, 0 center, 1 right). Disabled clips remain in the timeline and still determine sequence duration. Locked tracks reject this change."
     )]
     async fn clip_set_state(
         &self,
@@ -3478,6 +4373,7 @@ impl QiCutMcpServer {
             clip_id: input.clip_id,
             enabled: input.enabled,
             audio_gain: input.audio_gain,
+            audio_pan: input.audio_pan,
         };
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {
@@ -3503,6 +4399,34 @@ impl QiCutMcpServer {
             return Self::response_error("PROJECT_ACCESS_ERROR", message);
         }
         let command = QiCutEditCommand::SetClipAudioFades {
+            clip_id: input.clip_id,
+            fade_in_us: input.fade_in_us,
+            fade_out_us: input.fade_out_us,
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "clip.set_visual_fades",
+        description = "Set picture opacity fade-in and fade-out durations in timeline microseconds. Each fade must fit within the clip's timeline duration after playback-rate conversion."
+    )]
+    async fn clip_set_visual_fades(
+        &self,
+        Parameters(input): Parameters<QiCutClipVisualFadesInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let command = QiCutEditCommand::SetClipVisualFades {
             clip_id: input.clip_id,
             fade_in_us: input.fade_in_us,
             fade_out_us: input.fade_out_us,
@@ -3662,6 +4586,47 @@ impl QiCutMcpServer {
     }
 
     #[tool(
+        name = "caption.set_styles",
+        description = "Replace the WebVTT STYLE blocks for one captions track without changing its cues or other metadata. Provide raw CSS contents, not STYLE wrappers. Changes use the shared revision-checked undo history; static ::cue rules and inline-timestamp :past/:future states map through the native ASS renderer."
+    )]
+    async fn caption_set_styles(
+        &self,
+        Parameters(input): Parameters<QiCutCaptionStylesSetInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let total_bytes = input
+            .styles
+            .iter()
+            .fold(0_usize, |total, style| total.saturating_add(style.len()));
+        if input.styles.len() > 256
+            || total_bytes > 1_048_576
+            || input.styles.iter().any(|style| style.len() > 65_536)
+        {
+            return Self::response_error(
+                "INVALID_CAPTION_STYLES",
+                "caption styles must contain at most 256 blocks, 64 KiB per block, and 1 MiB total",
+            );
+        }
+        let command = QiCutEditCommand::SetCaptionStyles {
+            sequence_id: input.sequence_id,
+            track_id: input.track_id,
+            styles: input.styles,
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
         name = "caption.delete",
         description = "Delete one caption cue from a captions track using its globally unique cue ID."
     )]
@@ -3700,18 +4665,24 @@ impl QiCutMcpServer {
         if let Err(message) = self.project_for(&input.project_id) {
             return Self::response_error("PROJECT_ACCESS_ERROR", message);
         }
-        let mut captions = match qicut_parse_webvtt(&input.webvtt) {
-            Ok(captions) => captions,
+        let mut document = match qicut_parse_webvtt_document(&input.webvtt) {
+            Ok(document) => document,
             Err(message) => return Self::response_error("INVALID_WEBVTT", message),
         };
-        for (index, cue) in captions.iter_mut().enumerate() {
+        for (index, cue) in document.cues.iter_mut().enumerate() {
             cue.id = qicut_caption_cue_id(&input.track_id, index + 1);
         }
-        let cue_count = captions.len();
+        let cue_count = document.cues.len();
         let command = QiCutEditCommand::ReplaceTrackCaptions {
             sequence_id: input.sequence_id,
             track_id: input.track_id,
-            captions,
+            captions: document.cues,
+            caption_header: document.header,
+            caption_language: input.language,
+            caption_label: input.label,
+            caption_notes: document.notes,
+            caption_regions: document.regions,
+            caption_styles: document.styles,
         };
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {
@@ -3761,7 +4732,15 @@ impl QiCutMcpServer {
         }
         Self::response_ok(json!({
             "cue_count": track.captions.len(),
-            "webvtt": qicut_format_webvtt(&track.captions)
+            "language": track.caption_language,
+            "label": track.caption_label,
+            "webvtt": qicut_format_webvtt_document(&QiCutWebVttDocument {
+                header: track.caption_header.clone(),
+                notes: track.caption_notes.clone(),
+                regions: track.caption_regions.clone(),
+                styles: track.caption_styles.clone(),
+                cues: track.captions.clone(),
+            })
         }))
     }
 
@@ -4054,7 +5033,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "animation.set_text_split",
-        description = "Set a deterministic OpenFilm-style split reveal on one native text layer. The typewriter preset supports character, word, or line units; forward, reverse, center, or stable per-layer random order; in/out direction; and composition-local start/stagger times in integer microseconds. At most 2048 units are rendered. Preview and export share the same schedule. Use animation.clear_text_split to remove it."
+        description = "Set an OpenFilm-style split animation on one native text layer. Presets are fade, rise, pop, blur, typewriter, and drop; duration_us is optional and defaults to the OpenFilm preset duration. Split by character, whitespace-delimited word, or line; choose forward, reverse, center, or deterministic count-seeded random order; and in/out direction. Whitespace stays in its original layout. start_us is required; optional stagger_us defaults to 40 ms (60 ms for typewriter), and optional duration_us defaults to the selected preset duration. All times use composition-local integer microseconds; pass stagger_us: 0 for simultaneous units. At most 2048 units and 60 seconds per unit are accepted. Preview and export share the same schedule. Use animation.clear_text_split to remove it."
     )]
     async fn animation_set_text_split(
         &self,
@@ -4213,7 +5192,7 @@ impl ServerHandler for QiCutMcpServer {
                 .with_mime_type("text/markdown"),
             ResourceTemplate::new("qicut://jobs/{job_id}", "QiCut render job")
                 .with_description(
-                    "Live or terminal state for a render.start job in this QiCut server process.",
+                    "Durable live, terminal, or interrupted render job state for this QiCut project; after restart, use render.resume to rerun from the pinned snapshot.",
                 )
                 .with_mime_type("application/json"),
         ]))
@@ -4360,7 +5339,10 @@ fn qicut_resource_json(value: &impl Serialize) -> Result<String, McpError> {
 }
 
 pub async fn run_qicut_mcp(store: QiCutProjectStore, project: &QiCutProject) -> anyhow::Result<()> {
-    let service = QiCutMcpServer::new(store, project).serve(stdio()).await?;
+    let service = QiCutMcpServer::new(store, project)
+        .map_err(anyhow::Error::msg)?
+        .serve(stdio())
+        .await?;
     service.waiting().await?;
     Ok(())
 }

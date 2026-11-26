@@ -1,0 +1,22 @@
+[package]
+name = "qicut-ipc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Authenticated loopback QiCut desktop IPC"
+
+[package.metadata.qicut]
+product_name = "QiCut"
+transport = "authenticated_loopback"
+
+[lib]
+path = "src/qicut_ipc.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"

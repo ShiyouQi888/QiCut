@@ -2,7 +2,7 @@
 
 ## 动画对象
 
-片段可为位置、缩放、锚点、旋转、透明度及 CSS 亮度/对比度/饱和度/色相/灰度/反相/blur/glow 建立关键帧；原生合成图层可用 `animation.set_keyframes` 编辑相同的视觉属性，文字图层还可编辑文本关键帧。文字图层也可用 `animation.set_text_split` 设置 Typewriter 拆分动画：`character`、`word` 或 `line`，`forward`、`reverse`、`center` 或按图层 ID 稳定的 `random` 顺序，以及 `in`/`out` 方向。开始时间和单位间隔均为图层合成时间上的整数微秒，单图层最多 2048 个拆分单位；需要清除时调用 `animation.clear_text_split`。逐字动画与文本值关键帧暂不能同时启用。Blur 和 glow 半径范围是 0..64 px，并以渲染帧率采样。先读取工程、序列尺寸、目标片段/图层及当前动画。
+片段可为位置、缩放、锚点、旋转、透明度及 CSS 亮度/对比度/饱和度/色相/灰度/反相/blur/glow 建立关键帧；原生合成图层可用 `animation.set_keyframes` 编辑相同的视觉属性，文字图层还可编辑文本关键帧。文字图层也可用 `animation.set_text_split` 设置 OpenFilm 的 `fade`、`rise`、`pop`、`blur`、`typewriter` 或 `drop` 拆分预设：按 `character`、`word` 或 `line` 切分，采用 `forward`、`reverse`、`center` 或确定性的数量播种 `random` 顺序，并选择 `in`/`out` 方向。开始时间、单位时长和间隔均为图层合成时间上的整数微秒；默认每单位间隔 40000 微秒（typewriter 为 60000），单图层最多 2048 个拆分单位、单单位动画和间隔上限均为 60 秒。需要清除时调用 `animation.clear_text_split`。拆分动画与文本值关键帧暂不能同时启用。Blur 和 glow 半径范围是 0..64 px，并以渲染帧率采样。先读取工程、序列尺寸、目标片段/图层及当前动画。
 
 ## 关键帧
 
@@ -14,4 +14,4 @@
 
 ## 边界
 
-`engine.capabilities.text_split_animation` 当前只列出已实现的 Typewriter 预设。Fade、rise、pop、blur、drop 分词预设、自动关键帧、OpenFilm DOM-selector overrides、任意 CSS/JavaScript 动画和 WebGL 场景仍未实现。执行前以 `engine.capabilities` 为准；预览和最终导出使用同一 QiCut 渲染计划。
+`engine.capabilities.text_split_animation` 列出当前支持的六种拆分预设。OpenFilm DOM-selector overrides、自动关键帧、任意 CSS/JavaScript 动画和 WebGL 场景仍未实现。执行前以 `engine.capabilities` 为准；预览和最终导出使用同一 QiCut 渲染计划。

@@ -6,7 +6,7 @@
 
 1. 调用 `engine.capabilities`，只使用 `available` 中列出的工具。不要猜测不存在的功能，也不要把“未实现”描述成已完成。
 2. 调用 `project.inspect` 和 `project.validate`，取得工程 ID、当前 revision、序列和诊断。
-3. 桌面端正在打开工程时，调用 `desktop.selection_context`；它给出当前工作区、序列、播放头以及选中的片段、字幕、Review 批注、素材和 Canvas 节点。若上下文不存在或 `fresh` 为 false，按普通工程检查继续。
+3. 桌面端正在打开工程时，调用 `desktop.selection_context`；它给出当前工作区、序列、播放头以及选中的片段、字幕、Review 批注、素材和 Canvas 节点。若上下文不存在或 `fresh` 为 false，按普通工程检查继续。需要用户当前桌面预览时，可用 `desktop.playback_control` 在新鲜上下文中定位、播放或暂停；该工具只控制当前桌面，不修改工程。
 4. 读取 `timeline.inspect` 或对应只读资源，确认轨道、片段、时间范围和媒体引用后再编辑。
 
 ## 修改规则
@@ -20,12 +20,12 @@
 
 ## 常见工作流
 
-- **剪辑**：`timeline.inspect` → `clip.add` / `clip.move` / `clip.trim` / `clip.split` / `clip.delete` → 重新读取时间线。
+- **剪辑**：`timeline.inspect` → `clip.add` / `clip.move` / `clip.trim` / `clip.set_playback_rate` / `clip.split` / `clip.delete` → 重新读取时间线。播放速率使用分子/分母表示，范围 0.1×–100×。
 - **动画**：检查序列尺寸和片段范围 → `clip.set_keyframes`，或对原生合成使用 `animation.set_keyframes`；支持的曲线和属性以 capability 与工具 schema 为准。
 - **字幕**：`caption.import_vtt`、`caption.set`、`caption.delete`、`caption.export_vtt`；不要丢弃 cue 的时间与位置设置。
 - **图层/合成**：先用 `animation.inspect` 或读取合成资源，再用 `layer.set_content`、`layer.set_visual`、`animation.set_keyframes` 等已公开工具编辑。
 - **Review/Canvas**：用 `review.inspect`、`review.annotation.set` 和 Canvas 工具读取或修改时间批注、画面区域、便签、连线及 cut 节点。
-- **预览/导出**：用 `preview.render_frame` 检查确定性单帧；用 `render.start` 后轮询 `render.get`，需要时调用 `render.cancel`。不要把任务已启动当成渲染已完成。
+- **预览/导出**：用 `preview.render_frame` 检查确定性单帧；用 `audio.loudness_analysis` 读取整序列或范围的 EBU R128 响度，需要归一化时在 `render.start` / `render.export` 设置 `loudness_lufs` 并报告结果中的 `within_target`；重复交付可通过 `render.preset.create/list/update/delete` 管理预设，并用 `render.start_preset` 启动固定配置任务；多个格式/尺寸使用 `render.batch.start` 一次提交多项，再轮询 `render.batch.get`，必要时取消剩余任务；用 `render.list` 发现项目任务，轮询 `render.get`，需要时调用 `render.cancel`；MCP 重启后可用 `render.resume` 从固定工程快照重新渲染中断任务（会从头渲染，不是帧级续跑）。不要把任务已启动当成渲染已完成。
 - **撤销**：先 `history.inspect`，再按当前 revision 调用 `history.undo` 或 `history.redo`。
 
 ## 回复要求
