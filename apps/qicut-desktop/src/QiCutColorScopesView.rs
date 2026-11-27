@@ -1,0 +1,952 @@
+//! Native color-scope scheduling and display for the QiCut Windows inspector.
+
+use std::{
+    collections::VecDeque,
+    ffi::c_void,
+    mem::size_of,
+    sync::{Mutex, OnceLock},
+    thread,
+};
+
+use qicut_core::QiCutProjectStore;
+use qicut_project::QiCutProject;
+use qicut_render::{QiCutColorScopesResult, QiCutRenderEngine};
+use windows_sys::Win32::{
+    Foundation::{COLORREF, HWND, RECT},
+    Graphics::Gdi::{
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreatePen, CreateSolidBrush, DIB_RGB_COLORS,
+        DeleteObject, FillRect, LineTo, MoveToEx, PS_SOLID, SRCCOPY, SelectObject, SetBkMode,
+        SetTextColor, StretchDIBits, TRANSPARENT, TextOutW,
+    },
+    UI::WindowsAndMessaging::PostMessageW,
+};
+
+use crate::qicut_window::QICUT_WM_REFRESH;
+
+use super::{qicut_editor, qicut_timeline};
+use qicut_editor::{
+    QiCutDesktopColorScopeKey, QiCutDesktopColorScopeTarget, QiCutDesktopColorScopeView,
+    QiCutDesktopState,
+};
+
+const QICUT_SCOPE_RENDER_EDGE: u32 = 640;
+const QICUT_SCOPE_TAB_TOP: i32 = 468;
+const QICUT_SCOPE_TAB_HEIGHT: i32 = 20;
+const QICUT_SCOPE_TAB_WIDTH: i32 = 62;
+const QICUT_SCOPE_CONTENT_TOP: i32 = 496;
+const QICUT_SCOPE_FOOTER_HEIGHT: i32 = 58;
+const QICUT_SCOPE_BACKGROUND: COLORREF = 0x00100F0D;
+const QICUT_SCOPE_BORDER: COLORREF = 0x00383430;
+const QICUT_SCOPE_TEXT: COLORREF = 0x00E6E1DC;
+const QICUT_SCOPE_MUTED: COLORREF = 0x00958F89;
+const QICUT_SCOPE_ACCENT: COLORREF = 0x003878F0;
+const QICUT_SCOPE_WARNING: COLORREF = 0x0056A8F5;
+static QICUT_COLOR_SCOPE_QUEUE: OnceLock<Mutex<QiCutColorScopeQueue>> = OnceLock::new();
+
+#[derive(Default)]
+struct QiCutColorScopeQueue {
+    jobs: VecDeque<QiCutColorScopeJob>,
+    worker_running: bool,
+}
+
+struct QiCutColorScopeJob {
+    key: QiCutDesktopColorScopeKey,
+    store: QiCutProjectStore,
+    project: QiCutProject,
+}
+
+#[derive(Clone, Copy)]
+enum QiCutScopePalette {
+    Luma,
+    Red,
+    Green,
+    Blue,
+    Vectorscope,
+}
+
+/// Queue the current paused playhead frame for native scope analysis. WM_PAINT never starts work.
+pub(super) fn qicut_request_color_scopes(hwnd: HWND) {
+    let job = {
+        let Some(mut state) = qicut_editor::qicut_lock_state() else {
+            return;
+        };
+        let Some((key, store, project)) = qicut_current_scope_job(&state) else {
+            return;
+        };
+        if state.color_scope_result_key.as_ref() == Some(&key)
+            || state.color_scope_pending_key.as_ref() == Some(&key)
+            || state.color_scope_attempted_key.as_ref() == Some(&key)
+        {
+            return;
+        }
+        state.color_scope_pending_key = Some(key.clone());
+        state.color_scope_attempted_key = Some(key.clone());
+        state.color_scope_error = None;
+        QiCutColorScopeJob {
+            key,
+            store,
+            project,
+        }
+    };
+
+    let start_worker = {
+        let queue =
+            QICUT_COLOR_SCOPE_QUEUE.get_or_init(|| Mutex::new(QiCutColorScopeQueue::default()));
+        let Ok(mut queue) = queue.lock() else {
+            qicut_finish_scope_request(&job.key, Err("scope queue lock is unavailable".to_owned()));
+            return;
+        };
+        queue.jobs.clear();
+        queue.jobs.push_back(job);
+        if queue.worker_running {
+            false
+        } else {
+            queue.worker_running = true;
+            true
+        }
+    };
+    if !start_worker {
+        return;
+    }
+
+    let hwnd_token = hwnd as usize;
+    if let Err(error) = thread::Builder::new()
+        .name("qicut-color-scopes".to_owned())
+        .spawn(move || qicut_run_color_scope_worker(hwnd_token))
+    {
+        if let Ok(mut queue) = QICUT_COLOR_SCOPE_QUEUE
+            .get_or_init(|| Mutex::new(QiCutColorScopeQueue::default()))
+            .lock()
+        {
+            queue.jobs.clear();
+            queue.worker_running = false;
+        }
+        let key = qicut_editor::qicut_lock_state()
+            .and_then(|state| state.color_scope_pending_key.clone());
+        if let Some(key) = key {
+            qicut_finish_scope_request(&key, Err(error.to_string()));
+        }
+    }
+}
+
+/// Let the operator retry the current failed scope request from the native panel.
+pub(super) fn qicut_retry_color_scopes(hwnd: HWND) {
+    if let Some(mut state) = qicut_editor::qicut_lock_state()
+        && state.color_scope_pending_key.is_none()
+        && qicut_current_scope_job(&state).is_some()
+    {
+        state.color_scope_attempted_key = None;
+        state.color_scope_error = None;
+        state.color_scope_result_key = None;
+    }
+    qicut_request_color_scopes(hwnd);
+}
+
+/// Change the native chart without rerendering the same source frame.
+pub(super) fn qicut_set_color_scope_view(view: QiCutDesktopColorScopeView) {
+    if let Some(mut state) = qicut_editor::qicut_lock_state() {
+        state.inspector_color_scope_view = view;
+    }
+}
+
+pub(super) fn qicut_set_color_scope_target(hwnd: HWND, target: QiCutDesktopColorScopeTarget) {
+    if let Some(mut state) = qicut_editor::qicut_lock_state() {
+        state.inspector_color_scope_target = target;
+    }
+    qicut_request_color_scopes(hwnd);
+}
+
+fn qicut_scope_target_buttons(right: i32) -> (RECT, RECT) {
+    let top = qicut_editor::QICUT_INSPECTOR_PANEL_TOP - 3;
+    let bottom = qicut_editor::QICUT_INSPECTOR_PANEL_TOP + 18;
+    (
+        RECT {
+            left: right - 162,
+            top,
+            right: right - 116,
+            bottom,
+        },
+        RECT {
+            left: right - 112,
+            top,
+            right: right - 66,
+            bottom,
+        },
+    )
+}
+
+pub(super) fn qicut_handle_scope_click(hwnd: HWND, x: i32, y: i32, left: i32, right: i32) -> bool {
+    if (QICUT_SCOPE_TAB_TOP..QICUT_SCOPE_TAB_TOP + QICUT_SCOPE_TAB_HEIGHT).contains(&y) {
+        let tab_left = left + 8;
+        let tab_offset = x - tab_left;
+        if (0..4 * QICUT_SCOPE_TAB_WIDTH).contains(&tab_offset)
+            && tab_offset % QICUT_SCOPE_TAB_WIDTH < QICUT_SCOPE_TAB_WIDTH - 2
+        {
+            let view = match (tab_offset / QICUT_SCOPE_TAB_WIDTH) as usize {
+                0 => QiCutDesktopColorScopeView::Waveform,
+                1 => QiCutDesktopColorScopeView::Histogram,
+                2 => QiCutDesktopColorScopeView::RgbParade,
+                3 => QiCutDesktopColorScopeView::Vectorscope,
+                _ => return false,
+            };
+            qicut_set_color_scope_view(view);
+            unsafe { PostMessageW(hwnd, QICUT_WM_REFRESH, 0, 0) };
+            return true;
+        }
+    }
+    let (clip_target, sequence_target) = qicut_scope_target_buttons(right);
+    if (clip_target.top..clip_target.bottom).contains(&y)
+        && (clip_target.left..clip_target.right).contains(&x)
+    {
+        qicut_set_color_scope_target(hwnd, QiCutDesktopColorScopeTarget::Clip);
+        unsafe { PostMessageW(hwnd, QICUT_WM_REFRESH, 0, 0) };
+        return true;
+    }
+    if (sequence_target.top..sequence_target.bottom).contains(&y)
+        && (sequence_target.left..sequence_target.right).contains(&x)
+    {
+        qicut_set_color_scope_target(hwnd, QiCutDesktopColorScopeTarget::Sequence);
+        unsafe { PostMessageW(hwnd, QICUT_WM_REFRESH, 0, 0) };
+        return true;
+    }
+    let refresh = RECT {
+        left: right - 62,
+        top: qicut_editor::QICUT_INSPECTOR_PANEL_TOP - 3,
+        right: right - 10,
+        bottom: qicut_editor::QICUT_INSPECTOR_PANEL_TOP + 18,
+    };
+    if x >= refresh.left && x < refresh.right && y >= refresh.top && y < refresh.bottom {
+        qicut_retry_color_scopes(hwnd);
+        unsafe { PostMessageW(hwnd, QICUT_WM_REFRESH, 0, 0) };
+        return true;
+    }
+    false
+}
+
+fn qicut_current_scope_job(
+    state: &QiCutDesktopState,
+) -> Option<(QiCutDesktopColorScopeKey, QiCutProjectStore, QiCutProject)> {
+    if state.inspector_mode != qicut_editor::QiCutDesktopInspectorMode::ColorScopes
+        || qicut_editor::qicut_playback_active_for_state(state)
+    {
+        return None;
+    }
+    let project_path = state.manifest_path.clone()?;
+    let store = state.store.clone()?;
+    let project = state.project.clone()?;
+    let sequence_id = state.selected_sequence_id.clone()?;
+    let sequence = project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == sequence_id)?;
+    let duration_us = qicut_timeline::qicut_sequence_duration_us(sequence);
+    let time_us = qicut_editor::qicut_snap_timeline_time_us(
+        state.playhead_us,
+        sequence.frame_rate,
+        duration_us.saturating_sub(1),
+    );
+    let key = QiCutDesktopColorScopeKey {
+        project_path,
+        project_revision: project.revision,
+        sequence_id,
+        clip_id: match state.inspector_color_scope_target {
+            QiCutDesktopColorScopeTarget::Sequence => None,
+            QiCutDesktopColorScopeTarget::Clip => state.selected_clip_id.clone(),
+        },
+        time_us,
+    };
+    if state.inspector_color_scope_target == QiCutDesktopColorScopeTarget::Clip
+        && key.clip_id.is_none()
+    {
+        return None;
+    }
+    Some((key, store, project))
+}
+
+fn qicut_scope_key_matches_playhead(
+    state: &QiCutDesktopState,
+    key: &QiCutDesktopColorScopeKey,
+) -> bool {
+    if state.manifest_path.as_ref() != Some(&key.project_path) {
+        return false;
+    }
+    let Some(project) = state.project.as_ref() else {
+        return false;
+    };
+    if project.revision != key.project_revision
+        || Some(&key.sequence_id) != state.selected_sequence_id.as_ref()
+    {
+        return false;
+    }
+    let current_clip_id = match state.inspector_color_scope_target {
+        QiCutDesktopColorScopeTarget::Sequence => None,
+        QiCutDesktopColorScopeTarget::Clip => state.selected_clip_id.as_ref(),
+    };
+    if key.clip_id.as_ref() != current_clip_id {
+        return false;
+    }
+    let Some(sequence) = project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == key.sequence_id)
+    else {
+        return false;
+    };
+    let duration_us = qicut_timeline::qicut_sequence_duration_us(sequence);
+    let time_us = qicut_editor::qicut_snap_timeline_time_us(
+        state.playhead_us,
+        sequence.frame_rate,
+        duration_us.saturating_sub(1),
+    );
+    key.time_us == time_us
+}
+
+fn qicut_run_color_scope_worker(hwnd_token: usize) {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build();
+    let engine = QiCutRenderEngine::from_environment();
+    loop {
+        let job = {
+            let queue =
+                QICUT_COLOR_SCOPE_QUEUE.get_or_init(|| Mutex::new(QiCutColorScopeQueue::default()));
+            let Ok(mut queue) = queue.lock() else {
+                return;
+            };
+            let Some(job) = queue.jobs.pop_front() else {
+                queue.worker_running = false;
+                return;
+            };
+            job
+        };
+        if qicut_editor::qicut_lock_state()
+            .and_then(|state| qicut_current_scope_job(&state).map(|(key, _, _)| key))
+            .as_ref()
+            != Some(&job.key)
+        {
+            qicut_discard_scope_request(&job.key);
+            continue;
+        }
+
+        let result = match &runtime {
+            Ok(runtime) => {
+                if let Some(clip_id) = job.key.clip_id.as_deref() {
+                    runtime
+                        .block_on(engine.analyze_clip_color_scopes(
+                            &job.store,
+                            &job.project,
+                            &job.key.sequence_id,
+                            clip_id,
+                            job.key.time_us,
+                            Some(QICUT_SCOPE_RENDER_EDGE),
+                        ))
+                        .map_err(|error| error.to_string())
+                } else {
+                    runtime
+                        .block_on(engine.analyze_color_scopes(
+                            &job.store,
+                            &job.project,
+                            &job.key.sequence_id,
+                            job.key.time_us,
+                            Some(QICUT_SCOPE_RENDER_EDGE),
+                        ))
+                        .map_err(|error| error.to_string())
+                }
+            }
+            Err(error) => Err(error.to_string()),
+        };
+        qicut_finish_scope_request(&job.key, result);
+        unsafe { PostMessageW(hwnd_token as HWND, QICUT_WM_REFRESH, 0, 0) };
+    }
+}
+
+fn qicut_finish_scope_request(
+    key: &QiCutDesktopColorScopeKey,
+    result: Result<QiCutColorScopesResult, String>,
+) {
+    let Some(mut state) = qicut_editor::qicut_lock_state() else {
+        return;
+    };
+    if state.color_scope_pending_key.as_ref() != Some(key) {
+        return;
+    }
+    state.color_scope_pending_key = None;
+    let current_key = qicut_current_scope_job(&state).map(|(current, _, _)| current);
+    if current_key.as_ref() != Some(key) {
+        if state.color_scope_attempted_key.as_ref() == Some(key) {
+            state.color_scope_attempted_key = None;
+        }
+        return;
+    }
+    match result {
+        Ok(result) => {
+            state.color_scope_result_key = Some(key.clone());
+            state.color_scope_result = Some(result);
+            state.color_scope_error = None;
+        }
+        Err(error) => state.color_scope_error = Some(error),
+    }
+}
+
+fn qicut_discard_scope_request(key: &QiCutDesktopColorScopeKey) {
+    let Some(mut state) = qicut_editor::qicut_lock_state() else {
+        return;
+    };
+    if state.color_scope_pending_key.as_ref() == Some(key) {
+        state.color_scope_pending_key = None;
+    }
+    if state.color_scope_attempted_key.as_ref() == Some(key) {
+        state.color_scope_attempted_key = None;
+    }
+}
+
+pub(super) unsafe fn qicut_draw_color_scopes(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    state: &QiCutDesktopState,
+    left: i32,
+    right: i32,
+    bottom: i32,
+) {
+    let title_top = qicut_editor::QICUT_INSPECTOR_PANEL_TOP;
+    let result_key_matches = state
+        .color_scope_result_key
+        .as_ref()
+        .is_some_and(|key| qicut_scope_key_matches_playhead(state, key));
+    unsafe {
+        qicut_scope_text(hdc, left + 16, title_top, "COLOR SCOPES", QICUT_SCOPE_TEXT);
+        let (clip_target, sequence_target) = qicut_scope_target_buttons(right);
+        qicut_scope_button(
+            hdc,
+            clip_target,
+            "CLIP",
+            if state.inspector_color_scope_target == QiCutDesktopColorScopeTarget::Clip {
+                QICUT_SCOPE_ACCENT
+            } else {
+                QICUT_SCOPE_MUTED
+            },
+        );
+        qicut_scope_button(
+            hdc,
+            sequence_target,
+            "SEQ",
+            if state.inspector_color_scope_target == QiCutDesktopColorScopeTarget::Sequence {
+                QICUT_SCOPE_ACCENT
+            } else {
+                QICUT_SCOPE_MUTED
+            },
+        );
+        let button = RECT {
+            left: right - 62,
+            top: title_top - 3,
+            right: right - 10,
+            bottom: title_top + 18,
+        };
+        qicut_scope_button(
+            hdc,
+            button,
+            if state.color_scope_error.is_some() {
+                "Retry"
+            } else {
+                "Refresh"
+            },
+            QICUT_SCOPE_MUTED,
+        );
+        for (index, (view, label)) in [
+            (QiCutDesktopColorScopeView::Waveform, "WAVE"),
+            (QiCutDesktopColorScopeView::Histogram, "HIST"),
+            (QiCutDesktopColorScopeView::RgbParade, "RGB"),
+            (QiCutDesktopColorScopeView::Vectorscope, "VECTOR"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let tab_left = left + 8 + index as i32 * QICUT_SCOPE_TAB_WIDTH;
+            qicut_scope_button(
+                hdc,
+                RECT {
+                    left: tab_left,
+                    top: QICUT_SCOPE_TAB_TOP,
+                    right: tab_left + QICUT_SCOPE_TAB_WIDTH - 2,
+                    bottom: QICUT_SCOPE_TAB_TOP + QICUT_SCOPE_TAB_HEIGHT,
+                },
+                label,
+                if state.inspector_color_scope_view == view {
+                    QICUT_SCOPE_ACCENT
+                } else {
+                    QICUT_SCOPE_MUTED
+                },
+            );
+        }
+
+        let footer_top = (bottom - QICUT_SCOPE_FOOTER_HEIGHT).max(QICUT_SCOPE_CONTENT_TOP + 45);
+        let graph = RECT {
+            left: left + 12,
+            top: QICUT_SCOPE_CONTENT_TOP,
+            right: right - 12,
+            bottom: (footer_top - 18).max(QICUT_SCOPE_CONTENT_TOP + 32),
+        };
+        qicut_scope_fill(hdc, graph, QICUT_SCOPE_BACKGROUND);
+        qicut_scope_outline(hdc, graph, QICUT_SCOPE_BORDER);
+        if let Some(result) = state.color_scope_result.as_ref() {
+            match state.inspector_color_scope_view {
+                QiCutDesktopColorScopeView::Waveform => qicut_draw_heatmap(
+                    hdc,
+                    graph,
+                    &result.scopes.waveform.luma,
+                    result.scopes.waveform.width as usize,
+                    result.scopes.waveform.height as usize,
+                    QiCutScopePalette::Luma,
+                ),
+                QiCutDesktopColorScopeView::Histogram => {
+                    qicut_draw_histogram(hdc, graph, result);
+                }
+                QiCutDesktopColorScopeView::RgbParade => {
+                    qicut_draw_rgb_parade(hdc, graph, result);
+                }
+                QiCutDesktopColorScopeView::Vectorscope => {
+                    qicut_draw_vectorscope(hdc, graph, result);
+                }
+            }
+            let measurements = &result.scopes.measurements;
+            qicut_scope_text(
+                hdc,
+                left + 12,
+                footer_top,
+                &format!(
+                    "IRE {:.1} · p2 {:.1} · p98 {:.1}",
+                    measurements.luma_ire.mean,
+                    measurements.luma_ire.low,
+                    measurements.luma_ire.high
+                ),
+                QICUT_SCOPE_TEXT,
+            );
+            qicut_scope_text(
+                hdc,
+                left + 12,
+                footer_top + 18,
+                &format!(
+                    "Clip {:.1}% · Crush {:.1}% · WB {}K {:+}",
+                    measurements.clipped_fraction * 100.0,
+                    measurements.crushed_fraction * 100.0,
+                    measurements.white_balance.kelvin,
+                    measurements.white_balance.tint
+                ),
+                QICUT_SCOPE_TEXT,
+            );
+            qicut_scope_text(
+                hdc,
+                left + 12,
+                footer_top + 36,
+                &format!(
+                    "Sat {:.2} · Skin {}",
+                    measurements.saturation.mean,
+                    measurements
+                        .skin_tone
+                        .offset_from_skin_line_degrees
+                        .map_or_else(|| "—".to_owned(), |degrees| format!("{degrees:+.1}°"))
+                ),
+                QICUT_SCOPE_TEXT,
+            );
+            let state_label = if !result_key_matches {
+                "STALE FRAME"
+            } else if state.color_scope_pending_key.is_some() {
+                "UPDATING"
+            } else {
+                "READY"
+            };
+            qicut_scope_text(
+                hdc,
+                left + 16,
+                QICUT_SCOPE_TAB_TOP + QICUT_SCOPE_TAB_HEIGHT + 7,
+                &format!(
+                    "{state_label} · {} · {:.2}s · {}×{}",
+                    if result.clip_id.is_some() {
+                        "CLIP"
+                    } else {
+                        "SEQUENCE"
+                    },
+                    result.time_us as f64 / 1_000_000.0,
+                    result.width,
+                    result.height
+                ),
+                if result_key_matches {
+                    QICUT_SCOPE_MUTED
+                } else {
+                    QICUT_SCOPE_WARNING
+                },
+            );
+        } else {
+            let message = state.color_scope_error.as_deref().map_or_else(
+                || {
+                    if state.inspector_color_scope_target == QiCutDesktopColorScopeTarget::Clip
+                        && state.selected_clip_id.is_none()
+                    {
+                        "Select a visual clip to inspect its grade."
+                    } else {
+                        "Rendering the current graded frame…"
+                    }
+                },
+                |error| error,
+            );
+            qicut_scope_text(
+                hdc,
+                left + 16,
+                QICUT_SCOPE_TAB_TOP + QICUT_SCOPE_TAB_HEIGHT + 10,
+                message,
+                if state.color_scope_error.is_some() {
+                    QICUT_SCOPE_WARNING
+                } else {
+                    QICUT_SCOPE_MUTED
+                },
+            );
+        }
+    }
+}
+
+unsafe fn qicut_draw_heatmap(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    rect: RECT,
+    data: &[u32],
+    source_width: usize,
+    source_height: usize,
+    palette: QiCutScopePalette,
+) {
+    let pixels = qicut_density_bitmap(data, source_width, source_height, palette);
+    unsafe {
+        qicut_scope_bitmap(
+            hdc,
+            rect,
+            &pixels,
+            source_width as i32,
+            source_height as i32,
+        );
+    }
+}
+
+unsafe fn qicut_draw_histogram(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    rect: RECT,
+    result: &QiCutColorScopesResult,
+) {
+    let width = 256_usize;
+    let height = 128_usize;
+    let stride = (width * 3 + 3) & !3;
+    let mut pixels = vec![0_u8; stride * height];
+    let histogram = &result.scopes.histogram;
+    let max_count = histogram
+        .red
+        .iter()
+        .chain(&histogram.green)
+        .chain(&histogram.blue)
+        .chain(&histogram.luma)
+        .copied()
+        .max()
+        .unwrap_or(0)
+        .max(1) as f64;
+    for x in 0..width {
+        let bars = [
+            (&histogram.red, [0.0, 0.0, 1.0]),
+            (&histogram.green, [0.0, 1.0, 0.0]),
+            (&histogram.blue, [1.0, 0.0, 0.0]),
+            (&histogram.luma, [0.62, 0.62, 0.62]),
+        ];
+        for (bins, color) in bars {
+            let intensity = (f64::from(bins[x].max(1)).ln_1p() / max_count.ln_1p())
+                .sqrt()
+                .clamp(0.0, 1.0);
+            if bins[x] == 0 {
+                continue;
+            }
+            let end_y = height - 1;
+            let start_y = end_y.saturating_sub((intensity * (height - 1) as f64).round() as usize);
+            for y in start_y..=end_y {
+                let index = y * stride + x * 3;
+                pixels[index] = pixels[index].saturating_add((color[2] * 255.0) as u8);
+                pixels[index + 1] = pixels[index + 1].saturating_add((color[1] * 255.0) as u8);
+                pixels[index + 2] = pixels[index + 2].saturating_add((color[0] * 255.0) as u8);
+            }
+        }
+    }
+    unsafe { qicut_scope_bitmap(hdc, rect, &pixels, width as i32, height as i32) };
+}
+
+unsafe fn qicut_draw_rgb_parade(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    rect: RECT,
+    result: &QiCutColorScopesResult,
+) {
+    let width = (rect.right - rect.left).max(3);
+    let gap = 3;
+    let panel_width = (width - gap * 2) / 3;
+    let wave = &result.scopes.waveform;
+    for (index, (name, values, palette)) in [
+        ("R", &wave.red, QiCutScopePalette::Red),
+        ("G", &wave.green, QiCutScopePalette::Green),
+        ("B", &wave.blue, QiCutScopePalette::Blue),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let panel_left = rect.left + index as i32 * (panel_width + gap);
+        let panel = RECT {
+            left: panel_left,
+            top: rect.top,
+            right: panel_left + panel_width,
+            bottom: rect.bottom,
+        };
+        unsafe {
+            qicut_draw_heatmap(
+                hdc,
+                panel,
+                values,
+                wave.width as usize,
+                wave.height as usize,
+                palette,
+            );
+            qicut_scope_text(hdc, panel.left + 3, panel.top + 3, name, QICUT_SCOPE_TEXT);
+            qicut_scope_outline(hdc, panel, QICUT_SCOPE_BORDER);
+        }
+    }
+}
+
+unsafe fn qicut_draw_vectorscope(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    rect: RECT,
+    result: &QiCutColorScopesResult,
+) {
+    let side = (rect.right - rect.left).min(rect.bottom - rect.top).max(16);
+    let scope = RECT {
+        left: rect.left + ((rect.right - rect.left) - side) / 2,
+        top: rect.top + ((rect.bottom - rect.top) - side) / 2,
+        right: rect.left + ((rect.right - rect.left) - side) / 2 + side,
+        bottom: rect.top + ((rect.bottom - rect.top) - side) / 2 + side,
+    };
+    unsafe {
+        qicut_draw_heatmap(
+            hdc,
+            scope,
+            &result.scopes.vectorscope.density,
+            result.scopes.vectorscope.width as usize,
+            result.scopes.vectorscope.height as usize,
+            QiCutScopePalette::Vectorscope,
+        );
+        let targets = &result.scopes.vectorscope.targets;
+        let center = targets.skin_line[0];
+        let skin = targets.skin_line[1];
+        qicut_scope_line(
+            hdc,
+            qicut_scope_point(scope, center.x, center.y),
+            qicut_scope_point(scope, skin.x, skin.y),
+            QICUT_SCOPE_WARNING,
+            1,
+        );
+        for (point, color) in [
+            (targets.red, 0x000000FF),
+            (targets.yellow, 0x0000FFFF),
+            (targets.green, 0x0000FF00),
+            (targets.cyan, 0x00FFFF00),
+            (targets.blue, 0x00FF0000),
+            (targets.magenta, 0x00FF00FF),
+        ] {
+            let (x, y) = qicut_scope_point(scope, point.x, point.y);
+            qicut_scope_line(hdc, (x - 3, y), (x + 3, y), color, 1);
+            qicut_scope_line(hdc, (x, y - 3), (x, y + 3), color, 1);
+        }
+        qicut_scope_outline(hdc, scope, QICUT_SCOPE_BORDER);
+    }
+}
+
+fn qicut_density_bitmap(
+    data: &[u32],
+    width: usize,
+    height: usize,
+    palette: QiCutScopePalette,
+) -> Vec<u8> {
+    let stride = (width * 3 + 3) & !3;
+    let mut pixels = vec![0_u8; stride.saturating_mul(height)];
+    let maximum = data.iter().copied().max().unwrap_or(0).max(1) as f64;
+    let log_maximum = maximum.ln_1p();
+    for (index, count) in data
+        .iter()
+        .copied()
+        .enumerate()
+        .take(width.saturating_mul(height))
+    {
+        if count == 0 {
+            continue;
+        }
+        let brightness = ((f64::from(count).ln_1p() / log_maximum).sqrt() * 255.0)
+            .round()
+            .clamp(0.0, 255.0) as u8;
+        let x = index % width;
+        let y = index / width;
+        let offset = y * stride + x * 3;
+        let (red, green, blue) = match palette {
+            QiCutScopePalette::Luma => (brightness / 5, brightness * 3 / 4, brightness),
+            QiCutScopePalette::Red => (brightness, brightness / 7, brightness / 7),
+            QiCutScopePalette::Green => (brightness / 7, brightness, brightness / 7),
+            QiCutScopePalette::Blue => (brightness / 7, brightness / 7, brightness),
+            QiCutScopePalette::Vectorscope => {
+                let cb = (x as f64 / width.saturating_sub(1).max(1) as f64 - 0.5) * 2.0;
+                let cr = (0.5 - y as f64 / height.saturating_sub(1).max(1) as f64) * 2.0;
+                let y_luma = 0.5;
+                let red = (y_luma + 1.5748 * cr).clamp(0.0, 1.0);
+                let blue = (y_luma + 1.8556 * cb).clamp(0.0, 1.0);
+                let green = ((y_luma - 0.2126 * red - 0.0722 * blue) / 0.7152).clamp(0.0, 1.0);
+                (
+                    (red * f64::from(brightness)).round() as u8,
+                    (green * f64::from(brightness)).round() as u8,
+                    (blue * f64::from(brightness)).round() as u8,
+                )
+            }
+        };
+        pixels[offset] = blue;
+        pixels[offset + 1] = green;
+        pixels[offset + 2] = red;
+    }
+    pixels
+}
+
+unsafe fn qicut_scope_bitmap(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    rect: RECT,
+    pixels: &[u8],
+    source_width: i32,
+    source_height: i32,
+) {
+    if source_width <= 0 || source_height <= 0 || rect.right <= rect.left || rect.bottom <= rect.top
+    {
+        return;
+    }
+    let bitmap = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: source_width,
+            biHeight: -source_height,
+            biPlanes: 1,
+            biBitCount: 24,
+            biCompression: BI_RGB,
+            biSizeImage: pixels.len().min(u32::MAX as usize) as u32,
+            ..BITMAPINFOHEADER::default()
+        },
+        ..BITMAPINFO::default()
+    };
+    unsafe {
+        StretchDIBits(
+            hdc,
+            rect.left,
+            rect.top,
+            rect.right - rect.left,
+            rect.bottom - rect.top,
+            0,
+            0,
+            source_width,
+            source_height,
+            pixels.as_ptr().cast::<c_void>(),
+            &bitmap,
+            DIB_RGB_COLORS,
+            SRCCOPY,
+        );
+    }
+}
+
+unsafe fn qicut_scope_button(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    rect: RECT,
+    label: &str,
+    color: COLORREF,
+) {
+    unsafe {
+        qicut_scope_fill(hdc, rect, QICUT_SCOPE_BACKGROUND);
+        qicut_scope_outline(hdc, rect, color);
+        qicut_scope_text(hdc, rect.left + 4, rect.top + 3, label, color);
+    }
+}
+
+unsafe fn qicut_scope_fill(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    rect: RECT,
+    color: COLORREF,
+) {
+    let brush = unsafe { CreateSolidBrush(color) };
+    if !brush.is_null() {
+        unsafe {
+            FillRect(hdc, &rect, brush);
+            DeleteObject(brush.cast());
+        }
+    }
+}
+
+unsafe fn qicut_scope_outline(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    rect: RECT,
+    color: COLORREF,
+) {
+    unsafe {
+        qicut_scope_line(hdc, (rect.left, rect.top), (rect.right, rect.top), color, 1);
+        qicut_scope_line(
+            hdc,
+            (rect.right - 1, rect.top),
+            (rect.right - 1, rect.bottom),
+            color,
+            1,
+        );
+        qicut_scope_line(
+            hdc,
+            (rect.right, rect.bottom - 1),
+            (rect.left, rect.bottom - 1),
+            color,
+            1,
+        );
+        qicut_scope_line(
+            hdc,
+            (rect.left, rect.bottom),
+            (rect.left, rect.top),
+            color,
+            1,
+        );
+    }
+}
+
+unsafe fn qicut_scope_line(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    from: (i32, i32),
+    to: (i32, i32),
+    color: COLORREF,
+    width: i32,
+) {
+    let pen = unsafe { CreatePen(PS_SOLID, width, color) };
+    if pen.is_null() {
+        return;
+    }
+    unsafe {
+        let previous = SelectObject(hdc, pen.cast());
+        MoveToEx(hdc, from.0, from.1, std::ptr::null_mut());
+        LineTo(hdc, to.0, to.1);
+        SelectObject(hdc, previous);
+        DeleteObject(pen.cast());
+    }
+}
+
+fn qicut_scope_point(rect: RECT, x: u32, y: u32) -> (i32, i32) {
+    (
+        rect.left + (u64::from(x) * (rect.right - rect.left).max(1) as u64 / 128) as i32,
+        rect.top + (u64::from(y) * (rect.bottom - rect.top).max(1) as u64 / 128) as i32,
+    )
+}
+
+unsafe fn qicut_scope_text(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    x: i32,
+    y: i32,
+    text: &str,
+    color: COLORREF,
+) {
+    let wide = text.encode_utf16().collect::<Vec<_>>();
+    let length = wide.len().min(i32::MAX as usize) as i32;
+    unsafe {
+        SetBkMode(hdc, TRANSPARENT as i32);
+        SetTextColor(hdc, color);
+        TextOutW(hdc, x, y, wide.as_ptr(), length);
+    }
+}

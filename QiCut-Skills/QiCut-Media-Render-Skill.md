@@ -12,6 +12,7 @@
 ## 预览和导出
 
 - 先用 `preview.render_frame` 检查单帧；逐帧浏览时使用 `preview.step_frame`，按序列帧率步进。
+- 调色分析使用 `color.scopes.inspect`，默认返回选定序列帧经共享 grade/overlay/caption 管线渲染后的数值 RGB/luma 直方图、波形、RGB Parade、BT.709 vectorscope 和 IRE/白平衡等读数；传入 `clip_id` 可只分析该片段及自身动画/效果。该工具只读，不修改工程。桌面 Color Scopes 也提供 CLIP/SEQ 目标切换。
 - 导出用 `render.start` 固定 revision，轮询 `render.get` 直至完成/失败/取消。MCP 重启后先用 `render.list` 查找中断任务，再用 `render.resume` 从固定工程快照重新开始。报告实际的百分比、状态、输出路径和错误。
 - `render.cancel` 只取消对应活动 job。默认导出为 H.264/AAC MP4；需要透明通道时设置 `alpha: true` 并使用 `.mov`，输出为 lossless QTRLE/ARGB，同时保留 AAC。导出需要本机 FFmpeg；字幕渲染还需要支持 libass subtitles filter 的构建。
 - 重复交付时先用 `render.preset.list` 查找项目预设；没有合适配置时用 `render.preset.create`，需要更改时 `render.preset.update`，移除时 `render.preset.delete`。用 `render.start_preset` 启动时，预设渲染选项按原值使用，序列、输出名、revision 和覆盖策略仍由任务提供。预设改变或删除不会改变已经启动的任务。

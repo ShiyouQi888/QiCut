@@ -14,10 +14,12 @@ domain_api = 1
 path = "src/qicut_render.rs"
 
 [dependencies]
+qicut-color.workspace = true
 qicut-core.workspace = true
 qicut-media.workspace = true
 qicut-project.workspace = true
 fontdb.workspace = true
+image.workspace = true
 read-fonts.workspace = true
 serde.workspace = true
 serde_json.workspace = true

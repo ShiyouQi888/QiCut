@@ -79,7 +79,29 @@ pub struct QiCutServiceCallResponse {
     pub service_id: String,
     pub status: u16,
     pub content_type: Option<String>,
+    pub session_id: Option<String>,
     pub body: Vec<u8>,
+}
+
+pub struct QiCutServiceRequest<'a> {
+    pub method: &'a str,
+    pub path: &'a str,
+    pub headers: &'a [(String, String)],
+    pub content_type: Option<&'a str>,
+    pub body: Option<&'a [u8]>,
+    pub response_completion: Option<QiCutServiceResponseCompletion>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum QiCutServiceResponseCompletion {
+    McpJsonRpcResponseId(u64),
+}
+
+struct QiCutHttpResponse {
+    status: u16,
+    content_type: Option<String>,
+    session_id: Option<String>,
+    body: Vec<u8>,
 }
 
 pub struct QiCutServiceConfigInput {
@@ -243,6 +265,41 @@ impl QiCutServiceStore {
         content_type: Option<&str>,
         body: Option<&[u8]>,
     ) -> Result<QiCutServiceCallResponse, QiCutServiceError> {
+        self.call_bounded(
+            id,
+            QiCutServiceRequest {
+                method,
+                path,
+                headers,
+                content_type,
+                body,
+                response_completion: None,
+            },
+            QICUT_SERVICE_RESPONSE_LIMIT,
+        )
+    }
+
+    /// Send a configured service request while enforcing a caller-selected response cap.
+    pub fn call_bounded(
+        &self,
+        id: &str,
+        request: QiCutServiceRequest<'_>,
+        response_limit: u64,
+    ) -> Result<QiCutServiceCallResponse, QiCutServiceError> {
+        let QiCutServiceRequest {
+            method,
+            path,
+            headers,
+            content_type,
+            body,
+            response_completion,
+        } = request;
+        if response_limit == 0 || response_limit > QICUT_SERVICE_RESPONSE_LIMIT {
+            return Err(QiCutServiceError::InvalidConfiguration(format!(
+                "response limit must be between 1 and {} MiB",
+                QICUT_SERVICE_RESPONSE_LIMIT >> 20
+            )));
+        }
         if body.is_some_and(|body| body.len() as u64 > QICUT_SERVICE_RESPONSE_LIMIT) {
             return Err(QiCutServiceError::InvalidConfiguration(format!(
                 "request body exceeds {} MiB",
@@ -321,25 +378,28 @@ impl QiCutServiceStore {
                 content_type.to_owned(),
             ));
         }
-        let (status, content_type, mut response_body) = qicut_send_service_request(
+        let mut response = qicut_send_service_request(
             method.as_str(),
             target,
             request_headers.as_slice(),
             body.unwrap_or_default().to_vec(),
+            response_limit,
+            response_completion,
         )?;
         if let Some(secret) = key_ref
-            && let Ok(text) = std::str::from_utf8(&response_body)
+            && let Ok(text) = std::str::from_utf8(&response.body)
             && text.contains(secret)
         {
             let redacted = Zeroizing::new(text.replace(secret, "••••"));
-            response_body.zeroize();
-            response_body = redacted.as_bytes().to_vec();
+            response.body.zeroize();
+            response.body = redacted.as_bytes().to_vec();
         }
         Ok(QiCutServiceCallResponse {
             service_id: service.id.clone(),
-            status,
-            content_type,
-            body: response_body,
+            status: response.status,
+            content_type: response.content_type,
+            session_id: response.session_id,
+            body: response.body,
         })
     }
 
@@ -662,18 +722,34 @@ fn qicut_send_service_request(
     target: Url,
     headers: &[(String, String)],
     body: Vec<u8>,
-) -> Result<(u16, Option<String>, Vec<u8>), QiCutServiceError> {
+    response_limit: u64,
+    response_completion: Option<QiCutServiceResponseCompletion>,
+) -> Result<QiCutHttpResponse, QiCutServiceError> {
     #[cfg(windows)]
     {
         let mut target = target;
-        let result = qicut_winhttp_request(method, &target, headers, body);
+        let result = qicut_winhttp_request(
+            method,
+            &target,
+            headers,
+            body,
+            response_limit,
+            response_completion,
+        );
         target.set_query(None);
         target.set_path("");
         result
     }
     #[cfg(not(windows))]
     {
-        let _ = (method, target, headers, body);
+        let _ = (
+            method,
+            target,
+            headers,
+            body,
+            response_limit,
+            response_completion,
+        );
         Err(QiCutServiceError::Request(
             "native QiCut service requests are currently supported on Windows only".to_owned(),
         ))
@@ -699,14 +775,16 @@ fn qicut_winhttp_request(
     target: &Url,
     headers: &[(String, String)],
     body: Vec<u8>,
-) -> Result<(u16, Option<String>, Vec<u8>), QiCutServiceError> {
+    response_limit: u64,
+    response_completion: Option<QiCutServiceResponseCompletion>,
+) -> Result<QiCutHttpResponse, QiCutServiceError> {
     use std::{
         ffi::c_void,
         ptr::{null, null_mut},
     };
     use windows_sys::Win32::Networking::WinHttp::{
         WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_OPTION_REDIRECT_POLICY,
-        WINHTTP_OPTION_REDIRECT_POLICY_NEVER, WINHTTP_QUERY_CONTENT_TYPE,
+        WINHTTP_OPTION_REDIRECT_POLICY_NEVER, WINHTTP_QUERY_CONTENT_TYPE, WINHTTP_QUERY_CUSTOM,
         WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE, WinHttpConnect, WinHttpOpen,
         WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData,
         WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
@@ -901,6 +979,68 @@ fn qicut_winhttp_request(
     } else {
         None
     };
+    let mut sse_watcher = content_type
+        .as_deref()
+        .and_then(|content_type| {
+            let media_type = content_type.split(';').next().unwrap_or_default().trim();
+            media_type
+                .eq_ignore_ascii_case("text/event-stream")
+                .then_some(response_completion)
+        })
+        .flatten()
+        .map(|completion| match completion {
+            QiCutServiceResponseCompletion::McpJsonRpcResponseId(request_id) => {
+                QiCutSseResponseWatch::new(request_id)
+            }
+        });
+
+    let session_header = wide("MCP-Session-Id");
+    let mut session_id_bytes = 0_u32;
+    // SAFETY: the header name is NUL-terminated and WinHTTP only writes the required size here.
+    let _ = unsafe {
+        WinHttpQueryHeaders(
+            request.0,
+            WINHTTP_QUERY_CUSTOM,
+            session_header.as_ptr(),
+            null_mut(),
+            &mut session_id_bytes,
+            null_mut(),
+        )
+    };
+    let session_id = if session_id_bytes > 0 {
+        if !(2..=8192).contains(&session_id_bytes) || !session_id_bytes.is_multiple_of(2) {
+            return Err(QiCutServiceError::Request(
+                "MCP-Session-Id response header exceeds QiCut's 4 KiB limit".to_owned(),
+            ));
+        }
+        let unit_count = usize::try_from(session_id_bytes)
+            .unwrap_or(0)
+            .checked_div(std::mem::size_of::<u16>())
+            .unwrap_or(0);
+        let mut buffer = vec![0_u16; unit_count];
+        // SAFETY: `buffer` is sized from WinHTTP's required byte count and is writable.
+        let success = unsafe {
+            WinHttpQueryHeaders(
+                request.0,
+                WINHTTP_QUERY_CUSTOM,
+                session_header.as_ptr(),
+                buffer.as_mut_ptr().cast::<c_void>(),
+                &mut session_id_bytes,
+                null_mut(),
+            )
+        };
+        if success == 0 {
+            return Err(failed("read the MCP session header"));
+        }
+        let written = usize::try_from(session_id_bytes)
+            .unwrap_or(0)
+            .checked_div(std::mem::size_of::<u16>())
+            .unwrap_or(0);
+        let value = String::from_utf16_lossy(&buffer[..written.saturating_sub(1)]);
+        Some(value.trim().to_owned())
+    } else {
+        None
+    };
 
     let mut response_body = Vec::new();
     loop {
@@ -912,10 +1052,10 @@ fn qicut_winhttp_request(
         if available == 0 {
             break;
         }
-        if response_body.len() as u64 + u64::from(available) > QICUT_SERVICE_RESPONSE_LIMIT {
+        if response_body.len() as u64 + u64::from(available) > response_limit {
             return Err(QiCutServiceError::Request(format!(
-                "service response exceeds {} MiB",
-                QICUT_SERVICE_RESPONSE_LIMIT >> 20
+                "service response exceeds {} bytes",
+                response_limit
             )));
         }
         let mut buffer = vec![0_u8; available as usize];
@@ -933,9 +1073,76 @@ fn qicut_winhttp_request(
         {
             return Err(failed("read the service response"));
         }
-        response_body.extend_from_slice(&buffer[..read as usize]);
+        let chunk = &buffer[..read as usize];
+        response_body.extend_from_slice(chunk);
+        if sse_watcher
+            .as_mut()
+            .is_some_and(|watcher| watcher.push(chunk))
+        {
+            break;
+        }
     }
-    Ok((status as u16, content_type, response_body))
+    Ok(QiCutHttpResponse {
+        status: status as u16,
+        content_type,
+        session_id,
+        body: response_body,
+    })
+}
+
+struct QiCutSseResponseWatch {
+    request_id: u64,
+    line: Vec<u8>,
+    data: Vec<u8>,
+}
+
+impl QiCutSseResponseWatch {
+    fn new(request_id: u64) -> Self {
+        Self {
+            request_id,
+            line: Vec::new(),
+            data: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, chunk: &[u8]) -> bool {
+        for byte in chunk {
+            if *byte == b'\n' {
+                if self.process_line() {
+                    return true;
+                }
+            } else {
+                self.line.push(*byte);
+            }
+        }
+        false
+    }
+
+    fn process_line(&mut self) -> bool {
+        if self.line.last() == Some(&b'\r') {
+            self.line.pop();
+        }
+        if self.line.is_empty() {
+            let matched = serde_json::from_slice::<serde_json::Value>(&self.data)
+                .ok()
+                .is_some_and(|message| {
+                    message.get("jsonrpc").and_then(serde_json::Value::as_str) == Some("2.0")
+                        && message.get("id").and_then(serde_json::Value::as_u64)
+                            == Some(self.request_id)
+                });
+            self.data.clear();
+            return matched;
+        }
+        if let Some(value) = self.line.strip_prefix(b"data:") {
+            if !self.data.is_empty() {
+                self.data.push(b'\n');
+            }
+            self.data
+                .extend_from_slice(value.strip_prefix(b" ").unwrap_or(value));
+        }
+        self.line.clear();
+        false
+    }
 }
 
 fn qicut_protect_key(key: &str) -> Result<String, QiCutServiceError> {

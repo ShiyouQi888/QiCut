@@ -1,6 +1,7 @@
 //! QiCut's versioned, browser-free video project model.
 //!
-//! This crate owns data and validation only. It performs no filesystem, UI, or rendering work.
+//! This crate owns versioned project data, validation, and bounded static color-transform import.
+//! It performs no project filesystem, UI, or media-frame rendering work.
 
 use std::collections::BTreeSet;
 
@@ -9,6 +10,15 @@ use serde::{Deserialize, Serialize};
 
 mod qicut_canvas;
 pub use qicut_canvas::*;
+#[path = "qicut_color_transform.rs"]
+mod qicut_color_transform;
+pub use qicut_color_transform::qicut_convert_ctf_lut_to_cube;
+#[path = "QiCutCaptionStyle.rs"]
+mod qicut_caption_style;
+pub use qicut_caption_style::{
+    QICUT_CAPTION_VISUAL_STYLE_MARKER, QiCutCaptionVisualStyle,
+    qicut_caption_visual_style_from_styles, qicut_update_caption_visual_styles,
+};
 
 pub const QICUT_PRODUCT_MARKER: &str = "QiCut";
 pub const QICUT_FORMAT_ID: &str = "qicut.project";
@@ -117,9 +127,20 @@ impl QiCutAssetGeneration {
 pub struct QiCutLut {
     pub id: String,
     pub title: Option<String>,
+    /// Original import format; absent in older manifests or text-only registrations.
+    #[serde(default)]
+    pub source_format: Option<QiCutLutSourceFormat>,
     /// QiCut-managed `.cube` file, relative to the project manifest.
     pub relative_path: String,
     pub size: u32,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum QiCutLutSourceFormat {
+    Cube,
+    Ctf,
+    Clf,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -128,8 +149,8 @@ pub struct QiCutCubeLutMetadata {
     pub size: u32,
 }
 
-const QICUT_CUBE_LUT_MAX_BYTES: usize = 4 * 1024 * 1024;
-const QICUT_CUBE_LUT_MAX_EDGE: u32 = 33;
+const QICUT_CUBE_LUT_MAX_BYTES: usize = 128 * 1024 * 1024;
+const QICUT_CUBE_LUT_MAX_EDGE: u32 = 129;
 
 /// Validate a bounded 3D `.cube` LUT and return its title and edge size.
 /// 1D LUTs, unknown directives, incomplete tables, and non-finite values are rejected.
@@ -1045,6 +1066,15 @@ pub enum QiCutEffect {
     CssGlow {
         sigma_px: f64,
     },
+    /// CSS filter drop-shadow with explicit pixel geometry and sRGB color.
+    CssDropShadow {
+        offset_x_px: f64,
+        offset_y_px: f64,
+        sigma_px: f64,
+        /// Six hexadecimal RGB digits without a prefix.
+        color: String,
+        alpha: f64,
+    },
     FilterBrightness {
         factor: f64,
     },
@@ -1900,6 +1930,11 @@ pub enum QiCutAnimatedProperty {
     Anchor,
     RotationDeg,
     Opacity,
+    MaskPosition,
+    MaskSize,
+    MaskRotationDeg,
+    MaskFeatherPercent,
+    MaskRadiusPercent,
     FilterBrightness,
     FilterContrast,
     FilterSaturation,
@@ -2363,7 +2398,7 @@ impl QiCutProject {
                     &mut diagnostics,
                     "invalid_lut_metadata",
                     &path,
-                    "3D LUT metadata must contain a 2-33 edge size and an optional title of at most 128 characters.",
+                    "3D LUT metadata must contain a 2-129 edge size and an optional title of at most 128 characters.",
                 );
             }
         }
@@ -2721,6 +2756,7 @@ impl QiCutProject {
                             &clip.animations,
                             animation_end_us,
                             track.kind,
+                            clip.visual.mask,
                             &clip_path,
                             &mut diagnostics,
                         ),
@@ -2844,6 +2880,25 @@ impl QiCutProject {
                             "text_animation_on_non_text_layer",
                             &animation_path,
                             "The text property can only be animated on a text layer.",
+                        );
+                    }
+                    if qicut_is_mask_animation(animation.property) && layer.visual.mask.is_none() {
+                        push_diagnostic(
+                            &mut diagnostics,
+                            "mask_animation_without_mask",
+                            &animation_path,
+                            "Mask parameter keyframes require a geometric layer mask.",
+                        );
+                    }
+                    if let Some(mask) = layer.visual.mask
+                        && qicut_is_mask_animation(animation.property)
+                        && !qicut_mask_animation_supports_shape(animation.property, mask.shape)
+                    {
+                        push_diagnostic(
+                            &mut diagnostics,
+                            "mask_animation_incompatible_with_shape",
+                            &animation_path,
+                            "Ellipse masks cannot rotate, feather keyframes do not apply to star/heart masks, and corner radius keyframes require a rectangle mask.",
                         );
                     }
                     let mut previous_time = None;
@@ -3311,6 +3366,24 @@ fn qicut_effect_is_valid(effect: &QiCutEffect) -> bool {
         QiCutEffect::CssGlow { sigma_px } => {
             sigma_px.is_finite() && (0.0..=64.0).contains(sigma_px)
         }
+        QiCutEffect::CssDropShadow {
+            offset_x_px,
+            offset_y_px,
+            sigma_px,
+            color,
+            alpha,
+        } => {
+            offset_x_px.is_finite()
+                && (-4096.0..=4096.0).contains(offset_x_px)
+                && offset_y_px.is_finite()
+                && (-4096.0..=4096.0).contains(offset_y_px)
+                && sigma_px.is_finite()
+                && (0.0..=64.0).contains(sigma_px)
+                && color.len() == 6
+                && color.bytes().all(|byte| byte.is_ascii_hexdigit())
+                && alpha.is_finite()
+                && (0.0..=1.0).contains(alpha)
+        }
         QiCutEffect::FilterBrightness { factor } | QiCutEffect::FilterContrast { factor } => {
             factor.is_finite() && (0.0..=4.0).contains(factor)
         }
@@ -3464,6 +3537,25 @@ fn validate_keyframe_value(
             value.is_finite()
                 && (property != QiCutAnimatedProperty::Opacity || (0.0..=1.0).contains(value))
         }
+        (QiCutAnimatedProperty::MaskPosition, QiCutValue::Vector2 { x, y }) => {
+            x.is_finite()
+                && y.is_finite()
+                && (-500.0..=600.0).contains(x)
+                && (-500.0..=600.0).contains(y)
+        }
+        (QiCutAnimatedProperty::MaskSize, QiCutValue::Vector2 { x, y }) => {
+            x.is_finite()
+                && y.is_finite()
+                && (0.5..=1000.0).contains(x)
+                && (0.5..=1000.0).contains(y)
+        }
+        (QiCutAnimatedProperty::MaskRotationDeg, QiCutValue::Scalar { value }) => {
+            value.is_finite() && (-180.0..=180.0).contains(value)
+        }
+        (QiCutAnimatedProperty::MaskFeatherPercent, QiCutValue::Scalar { value })
+        | (QiCutAnimatedProperty::MaskRadiusPercent, QiCutValue::Scalar { value }) => {
+            value.is_finite() && (0.0..=100.0).contains(value)
+        }
         (QiCutAnimatedProperty::FilterBrightness, QiCutValue::Scalar { value })
         | (QiCutAnimatedProperty::FilterContrast, QiCutValue::Scalar { value }) => {
             value.is_finite() && (0.0..=4.0).contains(value)
@@ -3525,6 +3617,7 @@ fn validate_clip_animations(
     animations: &[QiCutAnimationTrack],
     animation_end_us: u64,
     track_kind: QiCutTrackKind,
+    mask: Option<QiCutMask>,
     clip_path: &str,
     diagnostics: &mut Vec<QiCutDiagnostic>,
 ) {
@@ -3550,6 +3643,11 @@ fn validate_clip_animations(
                     | QiCutAnimatedProperty::Anchor
                     | QiCutAnimatedProperty::RotationDeg
                     | QiCutAnimatedProperty::Opacity
+                    | QiCutAnimatedProperty::MaskPosition
+                    | QiCutAnimatedProperty::MaskSize
+                    | QiCutAnimatedProperty::MaskRotationDeg
+                    | QiCutAnimatedProperty::MaskFeatherPercent
+                    | QiCutAnimatedProperty::MaskRadiusPercent
                     | QiCutAnimatedProperty::FilterBrightness
                     | QiCutAnimatedProperty::FilterContrast
                     | QiCutAnimatedProperty::FilterSaturation
@@ -3565,6 +3663,25 @@ fn validate_clip_animations(
                 "unsupported_clip_animation_property",
                 &path,
                 "Video and overlay clips support transform, opacity, and CSS filter keyframes.",
+            );
+        }
+        if qicut_is_mask_animation(animation.property) && mask.is_none() {
+            push_diagnostic(
+                diagnostics,
+                "mask_animation_without_mask",
+                &path,
+                "Mask parameter keyframes require a geometric clip mask.",
+            );
+        }
+        if mask.is_some_and(|mask| {
+            qicut_is_mask_animation(animation.property)
+                && !qicut_mask_animation_supports_shape(animation.property, mask.shape)
+        }) {
+            push_diagnostic(
+                diagnostics,
+                "mask_animation_incompatible_with_shape",
+                &path,
+                "Ellipse masks cannot rotate, feather keyframes do not apply to star/heart masks, and corner radius keyframes require a rectangle mask.",
             );
         }
         let mut previous_time = None;
@@ -3595,6 +3712,31 @@ fn validate_clip_animations(
             );
             validate_keyframe_easing(keyframe, &keyframe_path, diagnostics);
         }
+    }
+}
+
+fn qicut_is_mask_animation(property: QiCutAnimatedProperty) -> bool {
+    matches!(
+        property,
+        QiCutAnimatedProperty::MaskPosition
+            | QiCutAnimatedProperty::MaskSize
+            | QiCutAnimatedProperty::MaskRotationDeg
+            | QiCutAnimatedProperty::MaskFeatherPercent
+            | QiCutAnimatedProperty::MaskRadiusPercent
+    )
+}
+
+fn qicut_mask_animation_supports_shape(
+    property: QiCutAnimatedProperty,
+    shape: QiCutMaskShape,
+) -> bool {
+    match property {
+        QiCutAnimatedProperty::MaskRotationDeg => shape != QiCutMaskShape::Ellipse,
+        QiCutAnimatedProperty::MaskFeatherPercent => {
+            !matches!(shape, QiCutMaskShape::Star | QiCutMaskShape::Heart)
+        }
+        QiCutAnimatedProperty::MaskRadiusPercent => shape == QiCutMaskShape::Rect,
+        _ => true,
     }
 }
 

@@ -16,6 +16,7 @@ pub struct QiCutEdlExport {
     pub event_count: usize,
     pub diagnostics: Vec<String>,
     pub nominal_frame_rate: u32,
+    pub drop_frame: bool,
 }
 
 #[derive(Debug)]
@@ -23,6 +24,7 @@ pub struct QiCutEdlImport {
     pub clips: Vec<QiCutClip>,
     pub diagnostics: Vec<String>,
     pub nominal_frame_rate: u32,
+    pub drop_frame: bool,
     pub reel_asset_bindings: Vec<(String, String)>,
 }
 
@@ -42,6 +44,12 @@ struct QiCutEdlEvent {
 enum QiCutEdlChannel {
     Video,
     Audio,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QiCutEdlTimecodeMode {
+    NonDrop,
+    DropFrame,
 }
 
 pub fn qicut_import_cmx3600_edl(
@@ -108,7 +116,7 @@ pub fn qicut_import_cmx3600_edl(
         }
     }
 
-    let mut declared_non_drop = false;
+    let mut declared_timecode_mode = None;
     let mut previous_event_number = 0_u16;
     let mut events = Vec::<QiCutEdlEvent>::new();
     for (line_index, raw_line) in edl.lines().enumerate() {
@@ -123,17 +131,28 @@ pub fn qicut_import_cmx3600_edl(
         }
         if upper.starts_with("FCM:") {
             let mode = upper.trim_start_matches("FCM:").trim();
-            if mode.contains("DROP") && !mode.contains("NON-DROP") {
+            let parsed_mode = match mode {
+                "DROP FRAME" => QiCutEdlTimecodeMode::DropFrame,
+                "NON-DROP FRAME" => QiCutEdlTimecodeMode::NonDrop,
+                _ => {
+                    return Err(format!(
+                        "EDL line {line_number} has an unsupported FCM mode '{mode}'"
+                    ));
+                }
+            };
+            if parsed_mode == QiCutEdlTimecodeMode::DropFrame
+                && qicut_edl_drop_frames_per_minute(fps_numerator, fps_denominator).is_none()
+            {
                 return Err(format!(
-                    "EDL line {line_number} uses drop-frame timecode; QiCut import requires non-drop frame timecode"
+                    "EDL line {line_number} declares drop-frame timecode, which QiCut supports only at 30000/1001 or 60000/1001 fps"
                 ));
             }
-            if !mode.contains("NON-DROP") {
+            if declared_timecode_mode.is_some_and(|declared| declared != parsed_mode) {
                 return Err(format!(
-                    "EDL line {line_number} has an unsupported FCM mode '{mode}'"
+                    "EDL line {line_number} conflicts with an earlier FCM timecode mode"
                 ));
             }
-            declared_non_drop = true;
+            declared_timecode_mode = Some(parsed_mode);
             continue;
         }
         if let Some(comment) = line.strip_prefix('*') {
@@ -226,9 +245,9 @@ pub fn qicut_import_cmx3600_edl(
             ));
         }
     }
-    if !declared_non_drop {
-        return Err("EDL must explicitly declare `FCM: NON-DROP FRAME`".to_owned());
-    }
+    let timecode_mode = declared_timecode_mode.ok_or_else(|| {
+        "EDL must explicitly declare `FCM: DROP FRAME` or `FCM: NON-DROP FRAME`".to_owned()
+    })?;
     if events.is_empty() {
         return Err("EDL contains no CMX 3600 edit events".to_owned());
     }
@@ -243,21 +262,25 @@ pub fn qicut_import_cmx3600_edl(
         let source_in_frames = qicut_timecode_to_frames(
             &event.source_in,
             nominal_frame_rate,
+            timecode_mode,
             &event.number.to_string(),
         )?;
         let source_out_frames = qicut_timecode_to_frames(
             &event.source_out,
             nominal_frame_rate,
+            timecode_mode,
             &event.number.to_string(),
         )?;
         let record_in_frames = qicut_timecode_to_frames(
             &event.record_in,
             nominal_frame_rate,
+            timecode_mode,
             &event.number.to_string(),
         )?;
         let record_out_frames = qicut_timecode_to_frames(
             &event.record_out,
             nominal_frame_rate,
+            timecode_mode,
             &event.number.to_string(),
         )?;
         if source_out_frames <= source_in_frames || record_out_frames <= record_in_frames {
@@ -427,6 +450,7 @@ pub fn qicut_import_cmx3600_edl(
         clips,
         diagnostics: diagnostics.into_iter().collect(),
         nominal_frame_rate,
+        drop_frame: timecode_mode == QiCutEdlTimecodeMode::DropFrame,
         reel_asset_bindings: reel_asset_bindings.into_iter().collect(),
     })
 }
@@ -461,14 +485,32 @@ fn qicut_edl_channel_for_track(track_kind: QiCutTrackKind) -> Result<QiCutEdlCha
 fn qicut_timecode_to_frames(
     timecode: &str,
     nominal_frame_rate: u32,
+    timecode_mode: QiCutEdlTimecodeMode,
     event: &str,
 ) -> Result<u64, String> {
-    if timecode.contains(';') {
-        return Err(format!(
-            "EDL event {event} contains drop-frame timecode; QiCut import requires non-drop timecode"
-        ));
-    }
-    let fields = timecode.split(':').collect::<Vec<_>>();
+    let fields = match timecode_mode {
+        QiCutEdlTimecodeMode::NonDrop => {
+            if timecode.contains(';') {
+                return Err(format!(
+                    "EDL event {event} has invalid timecode '{timecode}'"
+                ));
+            }
+            timecode.split(':').collect::<Vec<_>>()
+        }
+        QiCutEdlTimecodeMode::DropFrame => {
+            if timecode.matches(';').count() != 1 || timecode.matches(':').count() != 2 {
+                return Err(format!(
+                    "EDL event {event} has invalid timecode '{timecode}'"
+                ));
+            }
+            let (clock, frame) = timecode
+                .split_once(';')
+                .ok_or_else(|| format!("EDL event {event} has invalid timecode '{timecode}'"))?;
+            let mut fields = clock.split(':').collect::<Vec<_>>();
+            fields.push(frame);
+            fields
+        }
+    };
     if fields.len() != 4
         || fields
             .iter()
@@ -493,10 +535,33 @@ fn qicut_timecode_to_frames(
         ));
     }
     let total_seconds = hours * 3_600 + minutes * 60 + seconds;
-    total_seconds
+    let labeled_frames = total_seconds
         .checked_mul(u64::from(nominal_frame_rate))
         .and_then(|frames| frames.checked_add(frame))
-        .ok_or_else(|| format!("EDL event {event} timecode overflows"))
+        .ok_or_else(|| format!("EDL event {event} timecode overflows"))?;
+    match timecode_mode {
+        QiCutEdlTimecodeMode::NonDrop => Ok(labeled_frames),
+        QiCutEdlTimecodeMode::DropFrame => {
+            let dropped_per_minute = qicut_edl_drop_frames_per_minute_for_nominal(nominal_frame_rate)
+                .ok_or_else(|| {
+                    format!(
+                        "EDL event {event} uses drop-frame timecode at unsupported nominal rate {nominal_frame_rate}"
+                    )
+                })?;
+            if seconds == 0 && minutes % 10 != 0 && frame < u64::from(dropped_per_minute) {
+                return Err(format!(
+                    "EDL event {event} uses a skipped drop-frame label '{timecode}'"
+                ));
+            }
+            let total_minutes = hours * 60 + minutes;
+            let dropped_labels = u64::from(dropped_per_minute)
+                .checked_mul(total_minutes - total_minutes / 10)
+                .ok_or_else(|| format!("EDL event {event} timecode overflows"))?;
+            labeled_frames
+                .checked_sub(dropped_labels)
+                .ok_or_else(|| format!("EDL event {event} timecode underflows"))
+        }
+    }
 }
 
 fn qicut_frames_to_time_us(
@@ -589,13 +654,24 @@ pub fn qicut_render_cmx3600_edl(
 
     let (nominal_frame_rate, fps_numerator, fps_denominator) =
         qicut_edl_frame_rate(sequence.frame_rate)?;
+    let timecode_mode =
+        if qicut_edl_drop_frames_per_minute(fps_numerator, fps_denominator).is_some() {
+            QiCutEdlTimecodeMode::DropFrame
+        } else {
+            QiCutEdlTimecodeMode::NonDrop
+        };
     let mut diagnostics = BTreeSet::new();
     diagnostics.insert(
         "CMX 3600 carries edit events only; sequence size, transitions, effects, animation, and full media relink metadata are not preserved.".to_owned(),
     );
-    diagnostics.insert(
-        "EDL timecode is non-drop. NTSC-family rates are represented with nominal non-drop frame counting.".to_owned(),
-    );
+    diagnostics.insert(match timecode_mode {
+        QiCutEdlTimecodeMode::DropFrame => {
+            "EDL uses SMPTE drop-frame timecode for the sequence's 30000/1001 or 60000/1001 fps rate.".to_owned()
+        }
+        QiCutEdlTimecodeMode::NonDrop => {
+            "EDL uses non-drop timecode; integer and 24000/1001 rates use nominal frame counting.".to_owned()
+        }
+    });
 
     let mut clips = track.clips.iter().collect::<Vec<_>>();
     clips.sort_by(|left, right| {
@@ -688,10 +764,10 @@ pub fn qicut_render_cmx3600_edl(
                 clip.id
             ));
         }
-        qicut_validate_timecode_range(source_in, nominal_frame_rate, &clip.id)?;
-        qicut_validate_timecode_range(source_out, nominal_frame_rate, &clip.id)?;
-        qicut_validate_timecode_range(record_in, nominal_frame_rate, &clip.id)?;
-        qicut_validate_timecode_range(record_out, nominal_frame_rate, &clip.id)?;
+        qicut_validate_timecode_range(source_in, nominal_frame_rate, timecode_mode, &clip.id)?;
+        qicut_validate_timecode_range(source_out, nominal_frame_rate, timecode_mode, &clip.id)?;
+        qicut_validate_timecode_range(record_in, nominal_frame_rate, timecode_mode, &clip.id)?;
+        qicut_validate_timecode_range(record_out, nominal_frame_rate, timecode_mode, &clip.id)?;
 
         if !clip.animations.is_empty() {
             diagnostics.insert(format!(
@@ -748,7 +824,11 @@ pub fn qicut_render_cmx3600_edl(
         .collect::<BTreeMap<_, _>>();
 
     let title = qicut_comment(&format!("{} - {}", sequence.name, track.name));
-    let mut text = format!("TITLE: {title}\nFCM: NON-DROP FRAME\n\n");
+    let fcm = match timecode_mode {
+        QiCutEdlTimecodeMode::NonDrop => "NON-DROP FRAME",
+        QiCutEdlTimecodeMode::DropFrame => "DROP FRAME",
+    };
+    let mut text = format!("TITLE: {title}\nFCM: {fcm}\n\n");
     for (index, (clip, relative_path, source_in, source_out, record_in, record_out)) in
         events.iter().enumerate()
     {
@@ -764,10 +844,10 @@ pub fn qicut_render_cmx3600_edl(
         text.push_str(&format!(
             "{:03} {reel} {channel} C {} {} {} {}\n",
             index + 1,
-            qicut_frames_to_timecode(*source_in, nominal_frame_rate)?,
-            qicut_frames_to_timecode(*source_out, nominal_frame_rate)?,
-            qicut_frames_to_timecode(*record_in, nominal_frame_rate)?,
-            qicut_frames_to_timecode(*record_out, nominal_frame_rate)?,
+            qicut_frames_to_timecode(*source_in, nominal_frame_rate, timecode_mode)?,
+            qicut_frames_to_timecode(*source_out, nominal_frame_rate, timecode_mode)?,
+            qicut_frames_to_timecode(*record_in, nominal_frame_rate, timecode_mode)?,
+            qicut_frames_to_timecode(*record_out, nominal_frame_rate, timecode_mode)?,
         ));
         text.push_str(&format!("* QiCut CLIP ID: {}\n", qicut_comment(&clip.id)));
         text.push_str(&format!("* QiCut ASSET ID: {}\n", qicut_comment(asset_id)));
@@ -782,6 +862,7 @@ pub fn qicut_render_cmx3600_edl(
         event_count: events.len(),
         diagnostics: diagnostics.into_iter().collect(),
         nominal_frame_rate,
+        drop_frame: timecode_mode == QiCutEdlTimecodeMode::DropFrame,
     })
 }
 
@@ -800,6 +881,22 @@ fn qicut_edl_frame_rate(frame_rate: QiCutRational) -> Result<(u32, u32, u32), St
         }
     };
     Ok((nominal, frame_rate.numerator, frame_rate.denominator))
+}
+
+fn qicut_edl_drop_frames_per_minute(fps_numerator: u32, fps_denominator: u32) -> Option<u32> {
+    match (fps_numerator, fps_denominator) {
+        (30_000, 1_001) => Some(2),
+        (60_000, 1_001) => Some(4),
+        _ => None,
+    }
+}
+
+fn qicut_edl_drop_frames_per_minute_for_nominal(nominal_frame_rate: u32) -> Option<u32> {
+    match nominal_frame_rate {
+        30 => Some(2),
+        60 => Some(4),
+        _ => None,
+    }
 }
 
 fn qicut_time_to_frames(
@@ -821,9 +918,22 @@ fn qicut_time_to_frames(
 fn qicut_validate_timecode_range(
     frames: u64,
     nominal_frame_rate: u32,
+    timecode_mode: QiCutEdlTimecodeMode,
     clip_id: &str,
 ) -> Result<(), String> {
-    let max_frames = u64::from(nominal_frame_rate) * 100 * 60 * 60;
+    let nominal_max_frames = u64::from(nominal_frame_rate) * 100 * 60 * 60;
+    let max_frames = match timecode_mode {
+        QiCutEdlTimecodeMode::NonDrop => nominal_max_frames,
+        QiCutEdlTimecodeMode::DropFrame => {
+            let dropped_per_minute = qicut_edl_drop_frames_per_minute_for_nominal(nominal_frame_rate)
+                .ok_or_else(|| {
+                    format!(
+                        "Clip '{clip_id}' uses drop-frame timecode at unsupported nominal rate {nominal_frame_rate}"
+                    )
+                })?;
+            nominal_max_frames - u64::from(dropped_per_minute) * (6_000 - 600)
+        }
+    };
     if frames >= max_frames {
         return Err(format!(
             "Clip '{clip_id}' has a timecode at or beyond 100 hours, outside the supported EDL range"
@@ -832,9 +942,36 @@ fn qicut_validate_timecode_range(
     Ok(())
 }
 
-fn qicut_frames_to_timecode(frames: u64, nominal_frame_rate: u32) -> Result<String, String> {
-    let frame = frames % u64::from(nominal_frame_rate);
-    let total_seconds = frames / u64::from(nominal_frame_rate);
+fn qicut_frames_to_timecode(
+    frames: u64,
+    nominal_frame_rate: u32,
+    timecode_mode: QiCutEdlTimecodeMode,
+) -> Result<String, String> {
+    let (labeled_frames, separator) = match timecode_mode {
+        QiCutEdlTimecodeMode::NonDrop => (frames, ':'),
+        QiCutEdlTimecodeMode::DropFrame => {
+            let dropped_per_minute = qicut_edl_drop_frames_per_minute_for_nominal(
+                nominal_frame_rate,
+            )
+            .ok_or_else(|| {
+                format!("Drop-frame timecode is unsupported at nominal rate {nominal_frame_rate}")
+            })?;
+            let frames_per_ten_minutes =
+                u64::from(nominal_frame_rate) * 600 - u64::from(dropped_per_minute) * 9;
+            let frames_per_drop_minute =
+                u64::from(nominal_frame_rate) * 60 - u64::from(dropped_per_minute);
+            let ten_minute_blocks = frames / frames_per_ten_minutes;
+            let remainder = frames % frames_per_ten_minutes;
+            let mut dropped_labels = ten_minute_blocks * u64::from(dropped_per_minute) * 9;
+            if remainder >= u64::from(dropped_per_minute) {
+                dropped_labels += u64::from(dropped_per_minute)
+                    * ((remainder - u64::from(dropped_per_minute)) / frames_per_drop_minute);
+            }
+            (frames + dropped_labels, ';')
+        }
+    };
+    let frame = labeled_frames % u64::from(nominal_frame_rate);
+    let total_seconds = labeled_frames / u64::from(nominal_frame_rate);
     let seconds = total_seconds % 60;
     let total_minutes = total_seconds / 60;
     let minutes = total_minutes % 60;
@@ -842,7 +979,9 @@ fn qicut_frames_to_timecode(frames: u64, nominal_frame_rate: u32) -> Result<Stri
     if hours >= 100 {
         return Err("EDL timecode exceeds the supported 99-hour range".to_owned());
     }
-    Ok(format!("{hours:02}:{minutes:02}:{seconds:02}:{frame:02}"))
+    Ok(format!(
+        "{hours:02}:{minutes:02}:{seconds:02}{separator}{frame:02}"
+    ))
 }
 
 fn qicut_comment(value: &str) -> String {

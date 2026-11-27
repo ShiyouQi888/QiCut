@@ -339,7 +339,7 @@ version = "0.5.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bbc773e24e02d4ddd8395fd30dc147524273a83e54e0f312d986ea30de5f5646"
 dependencies = [
- "roxmltree",
+ "roxmltree 0.20.0",
 ]
 
 [[package]]
@@ -928,6 +928,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
+name = "qicut-color"
+version = "0.1.0"
+
+[[package]]
 name = "qicut-core"
 version = "0.1.0"
 dependencies = [
@@ -986,6 +990,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "url",
  "zeroize",
 ]
 
@@ -1018,6 +1023,8 @@ dependencies = [
 name = "qicut-project"
 version = "0.1.0"
 dependencies = [
+ "qicut-color",
+ "roxmltree 0.21.1",
  "schemars",
  "serde",
 ]
@@ -1027,6 +1034,8 @@ name = "qicut-render"
 version = "0.1.0"
 dependencies = [
  "fontdb",
+ "image",
+ "qicut-color",
  "qicut-core",
  "qicut-media",
  "qicut-project",
@@ -1152,6 +1161,15 @@ name = "roxmltree"
 version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c20b6793b5c2fa6553b250154b78d6d0db37e72700ae35fad9387a46f487c97"
+
+[[package]]
+name = "roxmltree"
+version = "0.21.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f1964b10c76125c36f8afe190065a4bf9a87bf324842c05701330bba9f1cacbb"
+dependencies = [
+ "memchr",
+]
 
 [[package]]
 name = "rustix"

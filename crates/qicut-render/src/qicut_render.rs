@@ -3,8 +3,8 @@
 mod qicut_blend;
 #[path = "QiCutCaption.rs"]
 mod qicut_caption;
-mod qicut_color_wheels;
-mod qicut_curves;
+#[path = "QiCutColorScopes.rs"]
+mod qicut_color_scopes;
 #[path = "QiCutHueCurves.rs"]
 mod qicut_hue_curves;
 mod qicut_loudness;
@@ -28,19 +28,27 @@ use std::{
 use fontdb::{Database as QiCutFontDatabase, Family as QiCutFontFamily, Query as QiCutFontQuery};
 use qicut_blend::qicut_hsl_blend_component_expression;
 use qicut_caption::qicut_webvtt_to_ass;
-use qicut_color_wheels::qicut_color_wheels_cube;
+use qicut_color::{qicut_color_wheels_cube, qicut_rgb_curves_cube};
+use qicut_color_scopes::qicut_analyze_color_scopes;
+pub use qicut_color_scopes::{
+    QiCutColorHistogram, QiCutColorMeasurements, QiCutColorScopes, QiCutColorVectorscope,
+    QiCutColorWaveform, QiCutIreMeasurements, QiCutSaturationMeasurement, QiCutSkinMeasurement,
+    QiCutVectorscopePoint, QiCutVectorscopeTargets, QiCutWhiteBalanceMeasurement,
+    QiCutWhiteEstimateSource,
+};
 use qicut_core::{QiCutCoreError, QiCutProjectStore};
-use qicut_curves::qicut_rgb_curves_cube;
 use qicut_hue_curves::qicut_hue_curves_cube;
 use qicut_loudness::{QiCutAudioPlaybackBus, qicut_process_f32le_file};
-use qicut_mask::{qicut_mask_fade_filter, qicut_mask_filter, qicut_mask_stroke_filter};
+use qicut_mask::{
+    QiCutMaskExpressions, qicut_mask_fade_filter, qicut_mask_filter, qicut_mask_stroke_filter,
+};
 use qicut_media::{QiCutMediaInfo, QiCutMediaProbe};
 use qicut_project::{
     QiCutAnimatedProperty, QiCutAnimationTrack, QiCutAssetKind, QiCutBezierCurve, QiCutBlendMode,
     QiCutClip, QiCutClipSource, QiCutColorAdjust, QiCutColorWheels, QiCutComposition, QiCutCrop,
-    QiCutEffect, QiCutHueCurves, QiCutLayer, QiCutLayerContent, QiCutObjectFit, QiCutProject,
-    QiCutRational, QiCutSequence, QiCutShape, QiCutTextAnimation, QiCutTextPreset, QiCutTextSplit,
-    QiCutTextUnit, QiCutTrack, QiCutTrackKind, QiCutTransformAnchor, QiCutValue,
+    QiCutEffect, QiCutHueCurves, QiCutLayer, QiCutLayerContent, QiCutMask, QiCutObjectFit,
+    QiCutProject, QiCutRational, QiCutSequence, QiCutShape, QiCutTextAnimation, QiCutTextPreset,
+    QiCutTextSplit, QiCutTextUnit, QiCutTrack, QiCutTrackKind, QiCutTransformAnchor, QiCutValue,
     QiCutWebVttDocument, qicut_parse_cube_lut,
 };
 use read_fonts::{FontRef, TableProvider};
@@ -57,6 +65,7 @@ use tokio::{
 
 const QICUT_RENDER_TIMEOUT: Duration = Duration::from_secs(7_200);
 const QICUT_THUMBNAIL_TIMEOUT: Duration = Duration::from_secs(60);
+const QICUT_COLOR_SCOPE_TIMEOUT: Duration = Duration::from_secs(120);
 const QICUT_THUMBNAIL_MAX_DIMENSION: u32 = 4096;
 const QICUT_THUMBNAIL_MAX_SOURCE_PIXELS: u64 = 100_000_000;
 const QICUT_THUMBNAIL_MAX_BYTES: u64 = 16 * 1024 * 1024;
@@ -76,6 +85,10 @@ const QICUT_LOUDNESS_SAMPLE_RATE: u32 = 48_000;
 const QICUT_PLAYBACK_SAMPLE_RATE: u32 = 48_000;
 const QICUT_PLAYBACK_RAW_BUFFER_BYTES: usize = 65_536;
 const QICUT_PLAYBACK_MAX_FRAME_DIMENSION: u32 = 4_096;
+const QICUT_COLOR_SCOPE_DEFAULT_MAX_EDGE: u32 = 1_024;
+const QICUT_COLOR_SCOPE_MIN_MAX_EDGE: u32 = 256;
+const QICUT_COLOR_SCOPE_MAX_MAX_EDGE: u32 = 2_048;
+const QICUT_COLOR_SCOPE_MAX_PNG_BYTES: u64 = 32 * 1024 * 1024;
 const QICUT_CAPTION_FILE_TOKEN_PREFIX: &str = "QICUT_CAPTION_FILE_";
 const QICUT_RENDER_MAX_LAYER_DIMENSION: f64 = 16_384.0;
 const QICUT_RENDER_MAX_OUTPUT_DIMENSION: u32 = 16_384;
@@ -163,6 +176,20 @@ pub struct QiCutSequenceLoudnessResult {
     pub start_us: u64,
     pub duration_us: u64,
     pub measurement: QiCutLoudnessMeasurement,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct QiCutColorScopesResult {
+    pub project_id: String,
+    pub project_revision: u64,
+    pub sequence_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clip_id: Option<String>,
+    pub time_us: u64,
+    pub width: u32,
+    pub height: u32,
+    pub requested_max_edge: u32,
+    pub scopes: QiCutColorScopes,
 }
 
 /// A cancellable, bounded-memory PCM stream rendered from a prepared QiCut sequence.
@@ -515,6 +542,31 @@ pub enum QiCutRenderError {
     RenderOutputOutOfBounds { width: u32, height: u32 },
     #[error("frame preview requires a .png output path")]
     InvalidPreviewOutput,
+    #[error("color scope resolution must be between 256 and 2048 pixels per edge")]
+    InvalidColorScopeResolution,
+    #[error("rendered color scope PNG is {size_bytes} bytes; the limit is {max_bytes} bytes")]
+    ColorScopeFrameTooLarge { size_bytes: u64, max_bytes: u64 },
+    #[error("rendered color scope frame could not be decoded: {0}")]
+    ColorScopeDecode(String),
+    #[error("rendered color scope frame could not be analyzed: {0}")]
+    ColorScopeAnalysis(String),
+    #[error("color scope analysis could not acquire a rendering slot")]
+    ColorScopeServiceUnavailable,
+    #[error("clip {0} was not found in the requested sequence")]
+    ColorScopeClipNotFound(String),
+    #[error("clip {0} must belong to a video or overlay track for isolated scope analysis")]
+    ColorScopeClipNotVisual(String),
+    #[error("clip {0} has invalid timeline timing for isolated scope analysis")]
+    ColorScopeClipTimingInvalid(String),
+    #[error(
+        "scope time {requested_us} us is outside clip {clip_id} interval [{start_us}, {end_us})"
+    )]
+    ColorScopeClipOutOfRange {
+        clip_id: String,
+        requested_us: u64,
+        start_us: u64,
+        end_us: u64,
+    },
     #[error("thumbnail dimensions must each be between 1 and 4096 pixels")]
     InvalidThumbnailDimensions,
     #[error("asset {0} does not contain a video or image stream")]
@@ -601,6 +653,15 @@ impl QiCutRenderError {
             Self::InvalidLoudnessTarget => "INVALID_LOUDNESS_TARGET",
             Self::RenderOutputOutOfBounds { .. } => "RENDER_BOUNDS",
             Self::InvalidPreviewOutput => "INVALID_PREVIEW_OUTPUT",
+            Self::InvalidColorScopeResolution => "INVALID_SCOPE_RESOLUTION",
+            Self::ColorScopeFrameTooLarge { .. } => "FRAME_TOO_LARGE",
+            Self::ColorScopeDecode(_) => "MEDIA_DECODE_ERROR",
+            Self::ColorScopeAnalysis(_) => "COLOR_SCOPE_ERROR",
+            Self::ColorScopeServiceUnavailable => "SERVICE_UNAVAILABLE",
+            Self::ColorScopeClipNotFound(_) => "NOT_FOUND",
+            Self::ColorScopeClipNotVisual(_) => "UNSUPPORTED_TRACK",
+            Self::ColorScopeClipTimingInvalid(_) => "INVALID_CLIP",
+            Self::ColorScopeClipOutOfRange { .. } => "TIME_OUT_OF_RANGE",
             Self::InvalidThumbnailDimensions => "INVALID_THUMBNAIL_DIMENSIONS",
             Self::ImageThumbnailTime => "INVALID_TIME",
             Self::ThumbnailOutOfRange { .. } | Self::PreviewOutOfRange { .. } => {
@@ -703,7 +764,11 @@ enum QiCutVisualFilter {
         commands: Vec<(String, f64)>,
     },
     CssGlow {
+        offset_x_px: f64,
+        offset_y_px: f64,
         sigma_px: f64,
+        color: String,
+        alpha: f64,
         commands: Vec<(String, f64)>,
         width: u32,
         height: u32,
@@ -1245,6 +1310,178 @@ impl QiCutRenderEngine {
             .await
     }
 
+    /// Analyze one graded sequence frame using the same render plan used by preview and export.
+    /// The analysis is read-only and bounds the decoded frame to at most 2048 pixels per edge.
+    pub async fn analyze_color_scopes(
+        &self,
+        store: &QiCutProjectStore,
+        project: &QiCutProject,
+        sequence_id: &str,
+        time_us: u64,
+        max_edge: Option<u32>,
+    ) -> Result<QiCutColorScopesResult, QiCutRenderError> {
+        let _permit = QICUT_MEDIA_ANALYSIS_SEMAPHORE
+            .get_or_init(|| Semaphore::new(QICUT_MEDIA_ANALYSIS_ACTIVE_LIMIT))
+            .acquire()
+            .await
+            .map_err(|_| QiCutRenderError::ColorScopeServiceUnavailable)?;
+        let requested_max_edge = max_edge.unwrap_or(QICUT_COLOR_SCOPE_DEFAULT_MAX_EDGE);
+        if !(QICUT_COLOR_SCOPE_MIN_MAX_EDGE..=QICUT_COLOR_SCOPE_MAX_MAX_EDGE)
+            .contains(&requested_max_edge)
+        {
+            return Err(QiCutRenderError::InvalidColorScopeResolution);
+        }
+        let sequence = project
+            .sequences
+            .iter()
+            .find(|sequence| sequence.id == sequence_id)
+            .ok_or_else(|| QiCutRenderError::SequenceNotFound(sequence_id.to_owned()))?;
+        let longest_dimension = sequence.width.max(sequence.height);
+        let requested_scale =
+            (f64::from(requested_max_edge) / f64::from(longest_dimension)).min(1.0);
+        let render_scale = requested_scale.max(0.1);
+        let mut plan = self
+            .qicut_build_plan(
+                store,
+                project,
+                sequence_id,
+                QiCutRenderOptions {
+                    scale: Some(render_scale),
+                    ..QiCutRenderOptions::default()
+                },
+            )
+            .await?;
+        let output_width = qicut_even_render_dimension(sequence.width, requested_scale);
+        let output_height = qicut_even_render_dimension(sequence.height, requested_scale);
+        if output_width < plan.output_width || output_height < plan.output_height {
+            let graph_tail = "[qicut_video_scaled]null[vout];";
+            if !plan.video_filter_graph.ends_with(graph_tail) {
+                return Err(QiCutRenderError::Media(
+                    "the color-scope render graph has an unexpected output shape".to_owned(),
+                ));
+            }
+            let replacement = format!(
+                "[qicut_video_scaled]scale={output_width}:{output_height}:flags=lanczos,format=rgba,setsar=1[vout];"
+            );
+            plan.video_filter_graph = plan.video_filter_graph.replace(graph_tail, &replacement);
+            plan.filter_graph = plan.filter_graph.replace(graph_tail, &replacement);
+            plan.output_width = output_width;
+            plan.output_height = output_height;
+        }
+        if time_us >= plan.duration_us {
+            return Err(QiCutRenderError::PreviewOutOfRange {
+                requested_us: time_us,
+                duration_us: plan.duration_us,
+            });
+        }
+        let temporary_directory = Builder::new().prefix("QiCut-color-scopes-").tempdir()?;
+        let frame_path = temporary_directory.path().join("QiCut-scopes.png");
+        let mut scope_engine = self.clone();
+        scope_engine.timeout = QICUT_COLOR_SCOPE_TIMEOUT;
+        scope_engine
+            .qicut_run(&plan, &frame_path, false, Some(time_us), None)
+            .await?;
+        let frame_bytes = fs::metadata(&frame_path)?.len();
+        if frame_bytes > QICUT_COLOR_SCOPE_MAX_PNG_BYTES {
+            return Err(QiCutRenderError::ColorScopeFrameTooLarge {
+                size_bytes: frame_bytes,
+                max_bytes: QICUT_COLOR_SCOPE_MAX_PNG_BYTES,
+            });
+        }
+        let frame_bytes = fs::read(&frame_path)?;
+        let image = image::load_from_memory_with_format(&frame_bytes, image::ImageFormat::Png)
+            .map_err(|error| QiCutRenderError::ColorScopeDecode(error.to_string()))?
+            .into_rgba8();
+        let width = image.width();
+        let height = image.height();
+        let scopes = qicut_analyze_color_scopes(image.as_raw(), width, height)
+            .map_err(QiCutRenderError::ColorScopeAnalysis)?;
+        Ok(QiCutColorScopesResult {
+            project_id: project.project_id.clone(),
+            project_revision: project.revision,
+            sequence_id: sequence_id.to_owned(),
+            clip_id: None,
+            time_us,
+            width,
+            height,
+            requested_max_edge,
+            scopes,
+        })
+    }
+
+    /// Analyze a single visual clip without changing the project snapshot.
+    /// The clip is rendered on its original timeline interval with its own visual state and
+    /// animation, while all other tracks and caption overlays are removed from a private clone.
+    pub async fn analyze_clip_color_scopes(
+        &self,
+        store: &QiCutProjectStore,
+        project: &QiCutProject,
+        sequence_id: &str,
+        clip_id: &str,
+        time_us: u64,
+        max_edge: Option<u32>,
+    ) -> Result<QiCutColorScopesResult, QiCutRenderError> {
+        let sequence_index = project
+            .sequences
+            .iter()
+            .position(|sequence| sequence.id == sequence_id)
+            .ok_or_else(|| QiCutRenderError::SequenceNotFound(sequence_id.to_owned()))?;
+        let sequence = &project.sequences[sequence_index];
+        let (track_id, track_kind, clip) = sequence
+            .tracks
+            .iter()
+            .find_map(|track| {
+                track
+                    .clips
+                    .iter()
+                    .find(|clip| clip.id == clip_id)
+                    .map(|clip| (track.id.clone(), track.kind, clip))
+            })
+            .ok_or_else(|| QiCutRenderError::ColorScopeClipNotFound(clip_id.to_owned()))?;
+        if !matches!(track_kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay) {
+            return Err(QiCutRenderError::ColorScopeClipNotVisual(
+                clip_id.to_owned(),
+            ));
+        }
+        let start_us = clip.start_us;
+        let duration_us = clip
+            .timeline_duration_us()
+            .ok_or_else(|| QiCutRenderError::ColorScopeClipTimingInvalid(clip_id.to_owned()))?;
+        let end_us = start_us
+            .checked_add(duration_us)
+            .ok_or_else(|| QiCutRenderError::ColorScopeClipTimingInvalid(clip_id.to_owned()))?;
+        if !(start_us..end_us).contains(&time_us) {
+            return Err(QiCutRenderError::ColorScopeClipOutOfRange {
+                clip_id: clip_id.to_owned(),
+                requested_us: time_us,
+                start_us,
+                end_us,
+            });
+        }
+
+        let mut isolated_project = project.clone();
+        let isolated_sequence = &mut isolated_project.sequences[sequence_index];
+        for track in &mut isolated_sequence.tracks {
+            track.captions.clear();
+            if track.id == track_id {
+                track.enabled = true;
+                track.clips.retain(|clip| clip.id == clip_id);
+                if let Some(clip) = track.clips.first_mut() {
+                    clip.enabled = true;
+                }
+            } else {
+                track.enabled = false;
+                track.clips.clear();
+            }
+        }
+
+        let mut result = self
+            .analyze_color_scopes(store, &isolated_project, sequence_id, time_us, max_edge)
+            .await?;
+        result.clip_id = Some(clip_id.to_owned());
+        Ok(result)
+    }
+
     pub async fn analyze_sequence_loudness(
         &self,
         store: &QiCutProjectStore,
@@ -1300,19 +1537,25 @@ impl QiCutRenderEngine {
         &self,
         session: &QiCutRenderSession,
         start_us: u64,
+        end_us: u64,
     ) -> Result<QiCutAudioPcmStream, QiCutRenderError> {
-        if start_us >= session.plan.duration_us {
+        if start_us >= session.plan.duration_us || end_us > session.plan.duration_us {
             return Err(QiCutRenderError::PreviewOutOfRange {
-                requested_us: start_us,
+                requested_us: end_us.max(start_us),
                 duration_us: session.plan.duration_us,
             });
         }
-        let remaining_us = session.plan.duration_us - start_us;
+        if start_us >= end_us {
+            return Err(QiCutRenderError::Media(
+                "QiCut audio playback range must have start_us < end_us".to_owned(),
+            ));
+        }
+        let remaining_us = end_us - start_us;
         let audio_graph = format!(
             "{};[aout]atrim=start={}:end={},asetpts=PTS-STARTPTS[qicut_audio_playback]",
             session.plan.audio_filter_graph,
             qicut_seconds(start_us),
-            qicut_seconds(session.plan.duration_us),
+            qicut_seconds(end_us),
         );
         let mut filter_file = NamedTempFile::new()?;
         filter_file.write_all(audio_graph.as_bytes())?;
@@ -1556,6 +1799,134 @@ impl QiCutRenderEngine {
         Ok(self.qicut_result(project, &plan, output_relative_path, loudness_measurements))
     }
 
+    /// Render native compositions and their shared nested dependencies as atomic alpha MOVs.
+    /// The outputs are project-local intermediates for interchange formats that cannot represent
+    /// QiCut's native composition graph. Common dependencies are rendered once per batch.
+    pub async fn render_composition_media_batch(
+        &self,
+        store: &QiCutProjectStore,
+        project: &QiCutProject,
+        composition_ids: &[String],
+        frame_rate: QiCutRational,
+        output_relative_paths: &[String],
+    ) -> Result<Vec<PathBuf>, QiCutRenderError> {
+        if composition_ids.len() != output_relative_paths.len()
+            || output_relative_paths
+                .iter()
+                .any(|path| !path.to_ascii_lowercase().ends_with(".mov"))
+        {
+            return Err(QiCutRenderError::InvalidVideoOutput);
+        }
+        if composition_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        if !frame_rate.is_valid() {
+            return Err(QiCutRenderError::InvalidFrameRate);
+        }
+        let mut unique_compositions = HashSet::new();
+        for composition_id in composition_ids {
+            if !unique_compositions.insert(composition_id.as_str()) {
+                return Err(QiCutRenderError::CompositionNotSupported(
+                    composition_id.clone(),
+                ));
+            }
+            if !project
+                .compositions
+                .iter()
+                .any(|composition| composition.id == *composition_id)
+            {
+                return Err(QiCutRenderError::CompositionNotSupported(
+                    composition_id.clone(),
+                ));
+            }
+        }
+        let project_diagnostics = project.diagnostics();
+        if !project_diagnostics.is_empty() {
+            return Err(QiCutRenderError::Media(format!(
+                "project validation failed: {project_diagnostics:?}"
+            )));
+        }
+
+        let mut output_paths = Vec::with_capacity(output_relative_paths.len());
+        let mut unique_output_paths = HashSet::new();
+        for output_relative_path in output_relative_paths {
+            let output = store.resolve_export_path(output_relative_path)?;
+            if output.exists() {
+                return Err(QiCutRenderError::OutputExists(output.display().to_string()));
+            }
+            if !unique_output_paths.insert(output.clone()) {
+                return Err(QiCutRenderError::InvalidVideoOutput);
+            }
+            output_paths.push(output);
+        }
+        let dependency_directory = Builder::new()
+            .prefix("QiCut-composition-dependencies-")
+            .tempdir()?;
+        let composition_order = qicut_composition_order(project, composition_ids)?;
+        let mut rendered_compositions = HashMap::new();
+        let mut root_temp_paths = HashMap::new();
+        let mut root_temporary_files = Vec::with_capacity(output_paths.len());
+        for (composition_id, output) in composition_ids.iter().zip(&output_paths) {
+            let parent = output
+                .parent()
+                .ok_or(QiCutRenderError::InvalidVideoOutput)?;
+            let temporary = Builder::new()
+                .prefix("QiCut-FCPXML-Composition-")
+                .suffix(".mov")
+                .tempfile_in(parent)?
+                .into_temp_path();
+            root_temp_paths.insert(composition_id.clone(), temporary.to_path_buf());
+            root_temporary_files.push(temporary);
+        }
+
+        for (index, current_id) in composition_order.iter().enumerate() {
+            let composition = project
+                .compositions
+                .iter()
+                .find(|composition| composition.id == *current_id)
+                .ok_or_else(|| QiCutRenderError::CompositionNotSupported(current_id.clone()))?;
+            let composition_output = if let Some(path) = root_temp_paths.get(current_id) {
+                path.clone()
+            } else {
+                dependency_directory
+                    .path()
+                    .join(format!("QiCut-composition-{index:04}.mov"))
+            };
+            self.qicut_render_composition(
+                store,
+                project,
+                composition,
+                frame_rate,
+                &rendered_compositions,
+                &composition_output,
+            )
+            .await?;
+            rendered_compositions.insert(current_id.clone(), composition_output);
+        }
+
+        for temporary in &root_temporary_files {
+            fs::OpenOptions::new()
+                .write(true)
+                .open(temporary)?
+                .sync_all()?;
+        }
+        let mut committed_paths = Vec::with_capacity(output_paths.len());
+        for (temporary, output) in root_temporary_files.into_iter().zip(&output_paths) {
+            if let Err(error) = temporary.persist_noclobber(output) {
+                for committed_path in &committed_paths {
+                    let _ = fs::remove_file(committed_path);
+                }
+                return Err(if error.error.kind() == std::io::ErrorKind::AlreadyExists {
+                    QiCutRenderError::OutputExists(output.display().to_string())
+                } else {
+                    QiCutRenderError::Io(error.error)
+                });
+            }
+            committed_paths.push(output.clone());
+        }
+        Ok(output_paths)
+    }
+
     pub async fn export_sequence_with_progress(
         &self,
         store: &QiCutProjectStore,
@@ -1786,7 +2157,27 @@ impl QiCutRenderEngine {
                         .map_err(QiCutRenderError::Io)?;
                     let cached_path =
                         wheel_directory.join(format!("grade-{}.cube", color_wheel_paths.len()));
-                    let cube_text = qicut_color_wheels_cube(&item.clip.visual.color_wheels);
+                    let wheels = &item.clip.visual.color_wheels;
+                    let cube_text = qicut_color_wheels_cube([
+                        [
+                            wheels.shadows.red,
+                            wheels.shadows.green,
+                            wheels.shadows.blue,
+                            wheels.shadows.master,
+                        ],
+                        [
+                            wheels.midtones.red,
+                            wheels.midtones.green,
+                            wheels.midtones.blue,
+                            wheels.midtones.master,
+                        ],
+                        [
+                            wheels.highlights.red,
+                            wheels.highlights.green,
+                            wheels.highlights.blue,
+                            wheels.highlights.master,
+                        ],
+                    ]);
                     tokio::fs::write(&cached_path, cube_text.as_bytes())
                         .await
                         .map_err(QiCutRenderError::Io)?;
@@ -1865,7 +2256,8 @@ impl QiCutRenderEngine {
                             .map_err(QiCutRenderError::Io)?;
                         let cached_path =
                             curve_directory.join(format!("curve-{}.cube", rgb_curve_paths.len()));
-                        let cube_text = qicut_rgb_curves_cube(master, red, green, blue);
+                        let cube_text = qicut_rgb_curves_cube(master, red, green, blue)
+                            .map_err(QiCutRenderError::Media)?;
                         tokio::fs::write(&cached_path, cube_text.as_bytes())
                             .await
                             .map_err(QiCutRenderError::Io)?;
@@ -1911,7 +2303,8 @@ impl QiCutRenderEngine {
                                     QiCutRenderError::Media(format!(
                                         "hue curve LUT worker failed: {error}"
                                     ))
-                                })?;
+                                })?
+                                .map_err(QiCutRenderError::Media)?;
                         tokio::fs::write(&cached_path, cube_text.as_bytes())
                             .await
                             .map_err(QiCutRenderError::Io)?;
@@ -4121,14 +4514,16 @@ fn qicut_layer_visual_geometry(
         .filter(|dimension| *dimension <= QICUT_RENDER_MAX_OUTPUT_DIMENSION)
         .ok_or_else(|| QiCutRenderError::InvalidEffect {
             clip_id: layer.id.clone(),
-            message: "animated CSS glow expansion exceeds the 16384-pixel render bound".to_owned(),
+            message: "animated CSS shadow expansion exceeds the 16384-pixel render bound"
+                .to_owned(),
         })?;
     let render_height = height
         .checked_add(glow_padding.saturating_mul(2))
         .filter(|dimension| *dimension <= QICUT_RENDER_MAX_OUTPUT_DIMENSION)
         .ok_or_else(|| QiCutRenderError::InvalidEffect {
             clip_id: layer.id.clone(),
-            message: "animated CSS glow expansion exceeds the 16384-pixel render bound".to_owned(),
+            message: "animated CSS shadow expansion exceeds the 16384-pixel render bound"
+                .to_owned(),
         })?;
     let filter_command_budget =
         QICUT_RENDER_MAX_ANIMATED_FILTER_COMMANDS / filter_stage_count.max(1);
@@ -4150,7 +4545,11 @@ fn qicut_layer_visual_geometry(
             "format=rgba,pad={render_width}:{render_height}:{glow_padding}:{glow_padding}:color=black@0"
         )));
         filters.push(QiCutVisualFilter::CssGlow {
+            offset_x_px: 0.0,
+            offset_y_px: 0.0,
             sigma_px: qicut_scalar_track_initial(glow_track, 0),
+            color: "FFFFFF".to_owned(),
+            alpha: 0.85,
             commands: qicut_filter_animation_commands(
                 glow_track,
                 0,
@@ -4169,15 +4568,23 @@ fn qicut_layer_visual_geometry(
             .map(QiCutVisualFilter::Chain),
     );
     if let Some(mask) = visual.mask {
+        let mask_expressions = qicut_mask_expressions(&mask, &layer.animations, time);
         filters.push(QiCutVisualFilter::Chain(qicut_mask_filter(
             &mask,
             width,
             height,
             glow_padding,
+            &mask_expressions,
         )));
         if let Some(stroke) = &visual.mask_stroke
-            && let Some(filter) =
-                qicut_mask_stroke_filter(&mask, stroke, width, height, glow_padding)
+            && let Some(filter) = qicut_mask_stroke_filter(
+                &mask,
+                stroke,
+                width,
+                height,
+                glow_padding,
+                &mask_expressions,
+            )
         {
             filters.push(QiCutVisualFilter::Chain(filter));
         }
@@ -4843,34 +5250,21 @@ fn qicut_visual_geometry(
         qicut_animated_filter_track(&clip.animations, QiCutAnimatedProperty::FilterBlurPx);
     let glow_track =
         qicut_animated_filter_track(&clip.animations, QiCutAnimatedProperty::FilterGlowPx);
-    let static_glow_max = visual
-        .effects
-        .iter()
-        .filter_map(|effect| match effect {
-            QiCutEffect::CssGlow { sigma_px } if *sigma_px > 0.0 => {
-                Some((sigma_px * 4.0).ceil() as u32)
-            }
-            _ => None,
-        })
-        .max()
-        .unwrap_or(0);
-    let glow_radius_max = glow_track
-        .map(qicut_scalar_track_max)
-        .unwrap_or(static_glow_max as f64 / 4.0);
-    let glow_padding = (glow_radius_max * 4.0).ceil() as u32;
+    let animated_glow_max = glow_track.map(qicut_scalar_track_max).unwrap_or(0.0);
+    let glow_padding = qicut_static_shadow_padding(&visual.effects, animated_glow_max);
     let render_width = width
         .checked_add(glow_padding.saturating_mul(2))
         .filter(|dimension| *dimension <= 16_384)
         .ok_or_else(|| QiCutRenderError::InvalidEffect {
             clip_id: clip.id.clone(),
-            message: "CSS glow expansion exceeds the 16384-pixel render bound".to_owned(),
+            message: "CSS shadow expansion exceeds the 16384-pixel render bound".to_owned(),
         })?;
     let render_height = height
         .checked_add(glow_padding.saturating_mul(2))
         .filter(|dimension| *dimension <= 16_384)
         .ok_or_else(|| QiCutRenderError::InvalidEffect {
             clip_id: clip.id.clone(),
-            message: "CSS glow expansion exceeds the 16384-pixel render bound".to_owned(),
+            message: "CSS shadow expansion exceeds the 16384-pixel render bound".to_owned(),
         })?;
 
     let fit_filter = match visual.fit {
@@ -4963,9 +5357,13 @@ fn qicut_visual_geometry(
                     glow_padding_inserted = true;
                 }
                 filters.push(QiCutVisualFilter::CssGlow {
+                    offset_x_px: 0.0,
+                    offset_y_px: 0.0,
                     sigma_px: glow_track
                         .map(|track| qicut_scalar_track_initial(track, clip.animation_offset_us))
                         .unwrap_or(*sigma_px),
+                    color: "FFFFFF".to_owned(),
+                    alpha: 0.85,
                     commands: match glow_track {
                         Some(track) => qicut_filter_animation_commands(
                             track,
@@ -4981,6 +5379,32 @@ fn qicut_visual_geometry(
                     height: render_height,
                 });
             }
+            continue;
+        }
+        if let QiCutEffect::CssDropShadow {
+            offset_x_px,
+            offset_y_px,
+            sigma_px,
+            color,
+            alpha,
+        } = effect
+        {
+            if !glow_padding_inserted {
+                filters.push(QiCutVisualFilter::Chain(format!(
+                    "format=rgba,pad={render_width}:{render_height}:{glow_padding}:{glow_padding}:color=black@0"
+                )));
+                glow_padding_inserted = true;
+            }
+            filters.push(QiCutVisualFilter::CssGlow {
+                offset_x_px: *offset_x_px,
+                offset_y_px: *offset_y_px,
+                sigma_px: *sigma_px,
+                color: color.clone(),
+                alpha: *alpha,
+                commands: Vec::new(),
+                width: render_width,
+                height: render_height,
+            });
             continue;
         }
         if let QiCutEffect::BoxBlur { radius_px } = effect {
@@ -5046,7 +5470,7 @@ fn qicut_visual_geometry(
                     similarity = qicut_decimal(*similarity),
                     blend = qicut_decimal(*blend),
                 )),
-                QiCutEffect::CssGlow { .. } => None,
+                QiCutEffect::CssGlow { .. } | QiCutEffect::CssDropShadow { .. } => None,
                 QiCutEffect::RgbCurves {
                     master,
                     red,
@@ -5127,7 +5551,11 @@ fn qicut_visual_geometry(
             )));
         }
         filters.push(QiCutVisualFilter::CssGlow {
+            offset_x_px: 0.0,
+            offset_y_px: 0.0,
             sigma_px: qicut_scalar_track_initial(track, clip.animation_offset_us),
+            color: "FFFFFF".to_owned(),
+            alpha: 0.85,
             commands: qicut_filter_animation_commands(
                 track,
                 clip.animation_offset_us,
@@ -5147,15 +5575,23 @@ fn qicut_visual_geometry(
     );
     filters.push(QiCutVisualFilter::Chain("format=rgba".to_owned()));
     if let Some(mask) = visual.mask {
+        let mask_expressions = qicut_mask_expressions(&mask, &clip.animations, &effect_time);
         filters.push(QiCutVisualFilter::Chain(qicut_mask_filter(
             &mask,
             width,
             height,
             glow_padding,
+            &mask_expressions,
         )));
         if let Some(stroke) = &visual.mask_stroke
-            && let Some(filter) =
-                qicut_mask_stroke_filter(&mask, stroke, width, height, glow_padding)
+            && let Some(filter) = qicut_mask_stroke_filter(
+                &mask,
+                stroke,
+                width,
+                height,
+                glow_padding,
+                &mask_expressions,
+            )
         {
             filters.push(QiCutVisualFilter::Chain(filter));
         }
@@ -5358,7 +5794,11 @@ fn qicut_visual_filter_graph(
                 active_label = Some(output);
             }
             QiCutVisualFilter::CssGlow {
+                offset_x_px,
+                offset_y_px,
                 sigma_px,
+                color,
+                alpha,
                 commands,
                 width,
                 height,
@@ -5367,12 +5807,13 @@ fn qicut_visual_filter_graph(
                 let id = format!("{graph_id}_glow_{step_index}");
                 let source = format!("{id}_source");
                 let alpha_source = format!("{id}_alpha_source");
-                let alpha = format!("{id}_alpha");
-                let white = format!("{id}_white");
+                let alpha_label = format!("{id}_alpha");
+                let color_source = format!("{id}_color");
                 let shadow = format!("{id}_shadow");
                 let output = format!("{id}_out");
                 let animated_blur =
                     qicut_runtime_gblur_filter(&format!("{id}_blur"), *sigma_px, commands);
+                let color = format!("0x{}", color.to_ascii_lowercase());
                 if let Some(label) = active_label.take() {
                     graph.push_str(&format!(
                         ";[{label}]format=rgba,split=2[{source}][{alpha_source}]"
@@ -5381,7 +5822,9 @@ fn qicut_visual_filter_graph(
                     graph.push_str(&format!(",format=rgba,split=2[{source}][{alpha_source}]"));
                 }
                 graph.push_str(&format!(
-                    ";[{alpha_source}]alphaextract,format=gray,{animated_blur}[{alpha}];color=c=white:s={width}x{height}:r={frame_rate},format=rgb24[{white}];[{white}][{alpha}]alphamerge,colorchannelmixer=aa=0.85[{shadow}];[{shadow}][{source}]overlay=x=0:y=0:eof_action=pass:shortest=1:format=auto[{output}]",
+                    ";[{alpha_source}]alphaextract,format=gray,{animated_blur}[{alpha_label}];color=c={color}:s={width}x{height}:r={frame_rate},format=rgb24[{color_source}];[{color_source}][{alpha_label}]alphamerge,colorchannelmixer=aa={alpha}[{shadow}];[{shadow}][{source}]overlay=x={}:y={}:eof_action=pass:shortest=1:format=auto[{output}]",
+                    qicut_decimal(*offset_x_px),
+                    qicut_decimal(*offset_y_px),
                 ));
                 active_label = Some(output);
             }
@@ -5417,6 +5860,32 @@ fn qicut_runtime_gblur_filter(
     )
 }
 
+fn qicut_static_shadow_padding(effects: &[QiCutEffect], animated_glow_max: f64) -> u32 {
+    let mut has_glow_effect = false;
+    let static_shadow_padding = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            QiCutEffect::CssGlow { sigma_px } => {
+                has_glow_effect = true;
+                Some(sigma_px.max(animated_glow_max) * 4.0)
+            }
+            QiCutEffect::CssDropShadow {
+                offset_x_px,
+                offset_y_px,
+                sigma_px,
+                ..
+            } => Some(offset_x_px.abs().max(offset_y_px.abs()) + sigma_px * 4.0),
+            _ => None,
+        })
+        .sum::<f64>();
+    let unbound_animated_glow = if has_glow_effect {
+        0.0
+    } else {
+        animated_glow_max * 4.0
+    };
+    (static_shadow_padding + unbound_animated_glow).ceil() as u32
+}
+
 fn qicut_animated_filter_track(
     animations: &[QiCutAnimationTrack],
     property: QiCutAnimatedProperty,
@@ -5424,6 +5893,56 @@ fn qicut_animated_filter_track(
     animations
         .iter()
         .find(|track| track.property == property && !track.keyframes.is_empty())
+}
+
+fn qicut_mask_expressions(
+    mask: &QiCutMask,
+    animations: &[QiCutAnimationTrack],
+    time: &str,
+) -> QiCutMaskExpressions {
+    let value =
+        |property: QiCutAnimatedProperty, component: QiCutAnimationComponent, default: f64| {
+            qicut_animated_filter_track(animations, property)
+                .and_then(|track| qicut_animation_expression(track, time, component))
+                .unwrap_or_else(|| qicut_decimal(default))
+        };
+    QiCutMaskExpressions {
+        x_percent: value(
+            QiCutAnimatedProperty::MaskPosition,
+            QiCutAnimationComponent::X,
+            mask.x_percent,
+        ),
+        y_percent: value(
+            QiCutAnimatedProperty::MaskPosition,
+            QiCutAnimationComponent::Y,
+            mask.y_percent,
+        ),
+        width_percent: value(
+            QiCutAnimatedProperty::MaskSize,
+            QiCutAnimationComponent::X,
+            mask.width_percent,
+        ),
+        height_percent: value(
+            QiCutAnimatedProperty::MaskSize,
+            QiCutAnimationComponent::Y,
+            mask.height_percent,
+        ),
+        rotation_deg: value(
+            QiCutAnimatedProperty::MaskRotationDeg,
+            QiCutAnimationComponent::Scalar,
+            mask.rotation_deg,
+        ),
+        feather_percent: value(
+            QiCutAnimatedProperty::MaskFeatherPercent,
+            QiCutAnimationComponent::Scalar,
+            mask.feather_percent,
+        ),
+        radius_percent: value(
+            QiCutAnimatedProperty::MaskRadiusPercent,
+            QiCutAnimationComponent::Scalar,
+            mask.radius_percent,
+        ),
+    }
 }
 
 fn qicut_scalar_track_max(track: &QiCutAnimationTrack) -> f64 {

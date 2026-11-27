@@ -20,6 +20,10 @@ pub const QICUT_SKILLS: &[(&str, &str)] = &[
         "media-render",
         include_str!("../../../QiCut-Skills/QiCut-Media-Render-Skill.md"),
     ),
+    (
+        "color",
+        include_str!("../../../QiCut-Skills/QiCut-Color-Skill.md"),
+    ),
 ];
 
 pub fn qicut_skill(name: &str) -> Option<&'static str> {

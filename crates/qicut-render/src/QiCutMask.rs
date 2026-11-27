@@ -4,34 +4,39 @@ use qicut_project::{
 
 const HEART_SEGMENTS: usize = 8;
 
-pub(super) fn qicut_mask_filter(mask: &QiCutMask, width: u32, height: u32, padding: u32) -> String {
-    let geometry = qicut_mask_geometry(mask, width, height, padding);
-    let feather = match mask.shape {
-        QiCutMaskShape::Mirror => (geometry.short_side * mask.feather_percent / 100.0)
-            .min(geometry.short_side * mask.height_percent / 100.0),
-        QiCutMaskShape::Ellipse => (geometry.short_side * mask.feather_percent / 100.0)
-            .min((geometry.mask_width + geometry.mask_height) / 2.0),
-        QiCutMaskShape::Rect => (geometry.short_side * mask.feather_percent / 100.0)
-            .min(geometry.mask_width)
-            .min(geometry.mask_height),
-        _ => geometry.short_side * mask.feather_percent / 100.0,
+#[derive(Clone, Debug)]
+pub(super) struct QiCutMaskExpressions {
+    pub x_percent: String,
+    pub y_percent: String,
+    pub width_percent: String,
+    pub height_percent: String,
+    pub rotation_deg: String,
+    pub feather_percent: String,
+    pub radius_percent: String,
+}
+
+pub(super) fn qicut_mask_filter(
+    mask: &QiCutMask,
+    width: u32,
+    height: u32,
+    padding: u32,
+    expressions: &QiCutMaskExpressions,
+) -> String {
+    let geometry = qicut_mask_geometry(mask, width, height, padding, expressions);
+    let feather = qicut_mask_feather(mask, &geometry, expressions);
+    let soft = format!(
+        "clip(0.5+({})/max(({feather}),0.001),0,1)",
+        geometry.signed_distance
+    );
+    let hard = format!("clip(0.5+({}),0,1)", geometry.signed_distance);
+    let coverage = if mask.shape == QiCutMaskShape::Rect {
+        format!(
+            "if(gt(({feather}),0),if(gt(({}),0),clip(1/(1+exp(-({})*5.106/max(({feather}),0.001))),0,1),{soft}),{hard})",
+            expressions.radius_percent, geometry.signed_distance,
+        )
+    } else {
+        format!("if(gt(({feather}),0),{soft},{hard})")
     };
-    let coverage =
-        if feather > 0.0 && mask.shape == QiCutMaskShape::Rect && mask.radius_percent > 0.0 {
-            format!(
-                "clip(1/(1+exp(-({})*{})),0,1)",
-                geometry.signed_distance,
-                qicut_number(5.106 / feather)
-            )
-        } else if feather > 0.0 {
-            format!(
-                "clip(0.5+({})/{},0,1)",
-                geometry.signed_distance,
-                qicut_number(feather)
-            )
-        } else {
-            format!("clip(0.5+({}),0,1)", geometry.signed_distance)
-        };
     let coverage = if mask.invert {
         format!("(1-({coverage}))")
     } else {
@@ -46,8 +51,9 @@ pub(super) fn qicut_mask_stroke_filter(
     width: u32,
     height: u32,
     padding: u32,
+    expressions: &QiCutMaskExpressions,
 ) -> Option<String> {
-    let geometry = qicut_mask_geometry(mask, width, height, padding);
+    let geometry = qicut_mask_geometry(mask, width, height, padding, expressions);
     let stroke_width = geometry.short_side * stroke.width_percent / 100.0;
     if stroke_width <= 0.0 {
         return None;
@@ -86,8 +92,8 @@ pub(super) fn qicut_mask_stroke_filter(
 struct QiCutMaskGeometry {
     signed_distance: String,
     short_side: f64,
-    mask_width: f64,
-    mask_height: f64,
+    mask_width: String,
+    mask_height: String,
 }
 
 fn qicut_mask_geometry(
@@ -95,65 +101,67 @@ fn qicut_mask_geometry(
     width: u32,
     height: u32,
     padding: u32,
+    expressions: &QiCutMaskExpressions,
 ) -> QiCutMaskGeometry {
-    let width = f64::from(width);
-    let height = f64::from(height);
+    let width_value = f64::from(width);
+    let height_value = f64::from(height);
     let padding = f64::from(padding);
-    let center_x = padding + width * mask.x_percent / 100.0;
-    let center_y = padding + height * mask.y_percent / 100.0;
-    let mask_width = width * mask.width_percent / 100.0;
-    let mask_height = height * mask.height_percent / 100.0;
-    let short_side = width.min(height);
-    let angle = mask.rotation_deg.to_radians();
-    let (sin, cos) = angle.sin_cos();
-    let dx = format!("((X+0.5)-{})", qicut_number(center_x));
-    let dy = format!("((Y+0.5)-{})", qicut_number(center_y));
-    let along = format!(
-        "(({dx})*{}-({dy})*{})",
-        qicut_number(sin),
-        qicut_number(cos)
+    let center_x = format!(
+        "({}+{}*({})/100)",
+        qicut_number(padding),
+        qicut_number(width_value),
+        expressions.x_percent
     );
+    let center_y = format!(
+        "({}+{}*({})/100)",
+        qicut_number(padding),
+        qicut_number(height_value),
+        expressions.y_percent
+    );
+    let mask_width = format!(
+        "({}*({})/100)",
+        qicut_number(width_value),
+        expressions.width_percent
+    );
+    let mask_height = format!(
+        "({}*({})/100)",
+        qicut_number(height_value),
+        expressions.height_percent
+    );
+    let short_side = width_value.min(height_value);
+    let angle = format!("(({})*PI/180)", expressions.rotation_deg);
+    let sin = format!("sin({angle})");
+    let cos = format!("cos({angle})");
+    let dx = format!("((X+0.5)-({center_x}))");
+    let dy = format!("((Y+0.5)-({center_y}))");
+    let along = format!("(({dx})*({sin})-({dy})*({cos}))");
+    let local_x = format!("(({dx})*({cos})+({dy})*({sin}))");
+    let local_y = format!("(-({dx})*({sin})+({dy})*({cos}))");
     let signed_distance = match mask.shape {
         QiCutMaskShape::Linear => format!("(-{along})"),
         QiCutMaskShape::Mirror => format!(
-            "({}-abs({along}))",
-            qicut_number(mask.height_percent * short_side / 200.0)
+            "({}*({})/200-abs({along}))",
+            qicut_number(short_side),
+            expressions.height_percent,
         ),
         QiCutMaskShape::Ellipse => {
-            let radius_x = (mask_width / 2.0).max(0.25);
-            let radius_y = (mask_height / 2.0).max(0.25);
+            let radius_x = format!("max(({mask_width})/2,0.25)");
+            let radius_y = format!("max(({mask_height})/2,0.25)");
+            let scale = format!("(({radius_x})+({radius_y}))/2");
             format!(
-                "((1-sqrt(pow(({dx})/{rx},2)+pow(({dy})/{ry},2)))*{scale})",
-                rx = qicut_number(radius_x),
-                ry = qicut_number(radius_y),
-                scale = qicut_number((radius_x + radius_y) / 2.0),
+                "((1-sqrt(pow(({local_x})/({radius_x}),2)+pow(({local_y})/({radius_y}),2)))*({scale}))"
             )
         }
         QiCutMaskShape::Rect => {
-            let radius = (mask.radius_percent * short_side / 100.0)
-                .min(mask_width / 2.0)
-                .min(mask_height / 2.0);
-            let local_x = format!(
-                "(({dx})*{}+({dy})*{})",
-                qicut_number(cos),
-                qicut_number(sin)
+            let radius = format!(
+                "min(min({}*({})/100,({mask_width})/2),({mask_height})/2)",
+                qicut_number(short_side),
+                expressions.radius_percent,
             );
-            let local_y = format!(
-                "(-({dx})*{}+({dy})*{})",
-                qicut_number(sin),
-                qicut_number(cos)
-            );
-            let qx = format!(
-                "(abs({local_x})-{})",
-                qicut_number(mask_width / 2.0 - radius)
-            );
-            let qy = format!(
-                "(abs({local_y})-{})",
-                qicut_number(mask_height / 2.0 - radius)
-            );
+            let qx = format!("(abs({local_x})-(({mask_width})/2-({radius})))");
+            let qy = format!("(abs({local_y})-(({mask_height})/2-({radius})))");
             format!(
-                "(-(sqrt(pow(max({qx},0),2)+pow(max({qy},0),2))+min(max({qx},{qy}),0)-{}))",
-                qicut_number(radius)
+                "(-(sqrt(pow(max({qx},0),2)+pow(max({qy},0),2))+min(max({qx},{qy}),0)-({radius})))"
             )
         }
         QiCutMaskShape::Star | QiCutMaskShape::Heart => {
@@ -162,14 +170,14 @@ fn qicut_mask_geometry(
                 QiCutMaskShape::Heart => heart_vertices(),
                 _ => unreachable!("polygon mask arm only handles star or heart"),
             };
-            polygon_signed_distance(
+            polygon_signed_distance_expr(
                 &normalized,
-                center_x,
-                center_y,
-                mask_width / 2.0,
-                mask_height / 2.0,
-                sin,
-                cos,
+                &center_x,
+                &center_y,
+                &format!("({mask_width})/2"),
+                &format!("({mask_height})/2"),
+                &sin,
+                &cos,
             )
         }
     };
@@ -178,6 +186,34 @@ fn qicut_mask_geometry(
         short_side,
         mask_width,
         mask_height,
+    }
+}
+
+fn qicut_mask_feather(
+    mask: &QiCutMask,
+    geometry: &QiCutMaskGeometry,
+    expressions: &QiCutMaskExpressions,
+) -> String {
+    let base = format!(
+        "{}*({})/100",
+        qicut_number(geometry.short_side),
+        expressions.feather_percent
+    );
+    match mask.shape {
+        QiCutMaskShape::Mirror => format!(
+            "min(({base}),{}*({})/100)",
+            qicut_number(geometry.short_side),
+            expressions.height_percent
+        ),
+        QiCutMaskShape::Ellipse => format!(
+            "min(({base}),(({0})+({1}))/2)",
+            geometry.mask_width, geometry.mask_height
+        ),
+        QiCutMaskShape::Rect => format!(
+            "min(min(({base}),({})),({}))",
+            geometry.mask_width, geometry.mask_height
+        ),
+        _ => base,
     }
 }
 
@@ -239,48 +275,48 @@ pub(super) fn qicut_mask_fade_filter(
     ))
 }
 
-fn polygon_signed_distance(
+fn polygon_signed_distance_expr(
     normalized: &[(f64, f64)],
-    center_x: f64,
-    center_y: f64,
-    radius_x: f64,
-    radius_y: f64,
-    sin: f64,
-    cos: f64,
+    center_x: &str,
+    center_y: &str,
+    radius_x: &str,
+    radius_y: &str,
+    sin: &str,
+    cos: &str,
 ) -> String {
     let points = normalized
         .iter()
         .map(|(x, y)| {
-            let x = x * radius_x;
-            let y = y * radius_y;
-            (center_x + x * cos - y * sin, center_y + x * sin + y * cos)
+            let x = qicut_number(*x);
+            let y = qicut_number(*y);
+            (
+                format!("({center_x}+({x})*({radius_x})*({cos})-({y})*({radius_y})*({sin}))"),
+                format!("({center_y}+({x})*({radius_x})*({sin})+({y})*({radius_y})*({cos}))"),
+            )
         })
         .collect::<Vec<_>>();
     let mut crossings = Vec::with_capacity(points.len());
     let mut distances = Vec::with_capacity(points.len());
     for index in 0..points.len() {
-        let (x1, y1) = points[index];
-        let (x2, y2) = points[(index + 1) % points.len()];
-        let (x1, y1, x2, y2) = (
-            qicut_number(x1),
-            qicut_number(y1),
-            qicut_number(x2),
-            qicut_number(y2),
+        let (x1, y1) = (&points[index].0, &points[index].1);
+        let (x2, y2) = (
+            &points[(index + 1) % points.len()].0,
+            &points[(index + 1) % points.len()].1,
         );
         let denominator = format!("({y2}-{y1})");
         let safe_denominator = format!("if(eq({denominator},0),1,{denominator})");
-        let intersection_x = format!("({x1}+((Y+0.5-{y1})*({x2}-{x1})/{safe_denominator}))");
+        let intersection_x = format!("({x1}+((Y+0.5-({y1}))*(({x2})-({x1}))/{safe_denominator}))");
         crossings.push(format!(
-            "if(eq(gt({y1},Y+0.5),gt({y2},Y+0.5)),0,if(lt(X+0.5,{intersection_x}),1,0))"
+            "if(eq(gt(({y1}),Y+0.5),gt(({y2}),Y+0.5)),0,if(lt(X+0.5,{intersection_x}),1,0))"
         ));
-        let segment_x = format!("({x2}-{x1})");
-        let segment_y = format!("({y2}-{y1})");
+        let segment_x = format!("(({x2})-({x1}))");
+        let segment_y = format!("(({y2})-({y1}))");
         let length_squared = format!("(pow({segment_x},2)+pow({segment_y},2))");
         let projection = format!(
-            "clip((((X+0.5-{x1})*{segment_x}+(Y+0.5-{y1})*{segment_y})/max({length_squared},0.000001)),0,1)"
+            "clip((((X+0.5-({x1}))*{segment_x}+(Y+0.5-({y1}))*{segment_y})/max({length_squared},0.000001)),0,1)"
         );
         distances.push(format!(
-            "sqrt(pow(X+0.5-({x1}+{projection}*{segment_x}),2)+pow(Y+0.5-({y1}+{projection}*{segment_y}),2))"
+            "sqrt(pow(X+0.5-(({x1})+{projection}*{segment_x}),2)+pow(Y+0.5-(({y1})+{projection}*{segment_y}),2))"
         ));
     }
     let parity = crossings.join("+");

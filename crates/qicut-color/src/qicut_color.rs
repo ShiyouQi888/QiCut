@@ -1,11 +1,57 @@
-//! OpenFilm GradingTone wheel fitting for QiCut's SDR 1D LUT path.
+//! Shared OpenFilm grading and curve kernels for CTF/CLF chains and QiCut LUT paths.
 //!
 //! Adapted from OpenFilm's `packages/openfilm/src/color/grading.mjs` (Copyright 2026 OpenFilm
 //! contributors, MIT). See QiCut-THIRD-PARTY-NOTICES.md for the full notice.
 
-use qicut_project::{QiCutColorWheel, QiCutColorWheels};
-
 const QICUT_TONE_LUT_SIZE: usize = 4096;
+
+mod qicut_aces_output;
+mod qicut_fixed_function;
+mod qicut_hue_curve;
+mod qicut_rgb_curve;
+pub use qicut_aces_output::{QiCutAcesOutputTransform, qicut_compile_aces_output_20};
+pub use qicut_fixed_function::{QiCutFixedFunctionTransform, qicut_compile_fixed_function};
+pub use qicut_hue_curve::{
+    QiCutGradingHueCurveStyle, QiCutGradingHueCurveTransform, qicut_compile_grading_hue_curve,
+    qicut_hue_curves_cube,
+};
+pub use qicut_rgb_curve::{
+    QICUT_GRADING_RGB_CURVE_MAX_CONTROL_POINTS, QiCutGradingRgbCurveStyle,
+    QiCutGradingRgbCurveTransform, QiCutRgbCurve, qicut_compile_grading_rgb_curve,
+    qicut_rgb_curves_cube,
+};
+
+pub(crate) use qicut_hue_curve::{qicut_hsy_to_rgb, qicut_rgb_to_hsy};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QiCutGradingToneStyle {
+    Linear,
+    Log,
+    Video,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct QiCutGradingToneZone {
+    pub rgbm: [f64; 4],
+    pub start: f64,
+    pub width: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct QiCutGradingToneParameters {
+    pub style: QiCutGradingToneStyle,
+    pub blacks: QiCutGradingToneZone,
+    pub shadows: QiCutGradingToneZone,
+    pub midtones: QiCutGradingToneZone,
+    pub highlights: QiCutGradingToneZone,
+    pub whites: QiCutGradingToneZone,
+    pub s_contrast: f64,
+}
+
+pub struct QiCutGradingToneTransform {
+    grade: QiCutToneGrade,
+    style: QiCutGradingToneStyle,
+}
 
 #[derive(Clone, Copy)]
 struct QiCutToneZone {
@@ -36,43 +82,57 @@ struct QiCutToneCubic {
     m2: f64,
 }
 
-pub(crate) fn qicut_color_wheels_cube(wheels: &QiCutColorWheels) -> String {
-    let grade = qicut_compile_tone_grade(wheels);
+pub fn qicut_color_wheels_cube(wheels: [[f64; 4]; 3]) -> String {
+    let parameters = QiCutGradingToneParameters {
+        style: QiCutGradingToneStyle::Log,
+        blacks: qicut_tone_zone([1.0; 4], 0.4, 0.4),
+        shadows: qicut_tone_zone(wheels[0], 0.5, 0.0),
+        midtones: qicut_tone_zone(wheels[1], 0.4, 0.6),
+        highlights: qicut_tone_zone(wheels[2], 0.3, 1.0),
+        whites: qicut_tone_zone([1.0; 4], 0.4, 0.5),
+        s_contrast: 1.0,
+    };
+    let grade = qicut_compile_grading_tone(&parameters);
     let mut cube = String::with_capacity(QICUT_TONE_LUT_SIZE * 56);
     cube.push_str(
         "TITLE \"QiCut OpenFilm Color Wheels\"\nLUT_1D_SIZE 4096\nDOMAIN_MIN 0 0 0\nDOMAIN_MAX 1 1 1\n",
     );
     for index in 0..QICUT_TONE_LUT_SIZE {
         let input = index as f64 / (QICUT_TONE_LUT_SIZE - 1) as f64;
-        let red = qicut_grade_srgb_channel(input, 0, &grade);
-        let green = qicut_grade_srgb_channel(input, 1, &grade);
-        let blue = qicut_grade_srgb_channel(input, 2, &grade);
+        let red = qicut_grade_srgb_channel(input, 0, &grade.grade);
+        let green = qicut_grade_srgb_channel(input, 1, &grade.grade);
+        let blue = qicut_grade_srgb_channel(input, 2, &grade.grade);
         cube.push_str(&format!("{red:.9} {green:.9} {blue:.9}\n"));
     }
     cube
 }
 
-fn qicut_tone_zone(wheel: QiCutColorWheel, start: f64, width: f64) -> QiCutToneZone {
-    QiCutToneZone {
-        red: wheel.red,
-        green: wheel.green,
-        blue: wheel.blue,
-        master: wheel.master,
-        start,
-        width,
-    }
+fn qicut_tone_zone(rgbm: [f64; 4], start: f64, width: f64) -> QiCutGradingToneZone {
+    QiCutGradingToneZone { rgbm, start, width }
 }
 
-fn qicut_compile_tone_grade(wheels: &QiCutColorWheels) -> QiCutToneGrade {
-    let blacks = qicut_tone_zone(QiCutColorWheel::default(), 0.4, 0.4);
-    let shadows = qicut_tone_zone(wheels.shadows, 0.5, 0.0);
-    let midtones = qicut_tone_zone(wheels.midtones, 0.4, 0.6);
-    let highlights = qicut_tone_zone(wheels.highlights, 0.3, 1.0);
-    let whites = qicut_tone_zone(QiCutColorWheel::default(), 0.4, 0.5);
-    let top = 1.0;
-    let top_s_contrast = 1.0;
-    let bottom = 0.0;
-    let pivot = qicut_f32(0.4);
+pub fn qicut_compile_grading_tone(
+    parameters: &QiCutGradingToneParameters,
+) -> QiCutGradingToneTransform {
+    let QiCutGradingToneParameters {
+        style,
+        blacks,
+        shadows,
+        midtones,
+        highlights,
+        whites,
+        s_contrast,
+    } = *parameters;
+    let blacks = qicut_internal_tone_zone(blacks);
+    let shadows = qicut_internal_tone_zone(shadows);
+    let midtones = qicut_internal_tone_zone(midtones);
+    let highlights = qicut_internal_tone_zone(highlights);
+    let whites = qicut_internal_tone_zone(whites);
+    let (top, top_s_contrast, bottom, pivot) = match style {
+        QiCutGradingToneStyle::Linear => (7.5, 6.5, -5.5, 0.0),
+        QiCutGradingToneStyle::Log => (1.0, 1.0, 0.0, qicut_f32(0.4)),
+        QiCutGradingToneStyle::Video => (1.0, 1.0, 0.0, qicut_f32(0.4)),
+    };
 
     let highlight_pivot = highlights.width;
     let highlight_start = if highlights.start > highlight_pivot - 0.01 {
@@ -147,9 +207,56 @@ fn qicut_compile_tone_grade(wheels: &QiCutColorWheels) -> QiCutToneGrade {
             )
         }),
     ];
-    QiCutToneGrade {
-        stages,
-        s_contrast: qicut_s_contrast_curve(1.0, top_s_contrast, bottom, pivot),
+    QiCutGradingToneTransform {
+        grade: QiCutToneGrade {
+            stages,
+            s_contrast: qicut_s_contrast_curve(s_contrast, top_s_contrast, bottom, pivot),
+        },
+        style,
+    }
+}
+
+fn qicut_internal_tone_zone(zone: QiCutGradingToneZone) -> QiCutToneZone {
+    QiCutToneZone {
+        red: zone.rgbm[0],
+        green: zone.rgbm[1],
+        blue: zone.rgbm[2],
+        master: zone.rgbm[3],
+        start: zone.start,
+        width: zone.width,
+    }
+}
+
+impl QiCutGradingToneTransform {
+    pub fn apply(&self, color: &mut [f64; 3]) {
+        let linear = self.style == QiCutGradingToneStyle::Linear;
+        if linear {
+            for value in color.iter_mut() {
+                *value = qicut_linear_to_log(*value);
+            }
+        }
+        for stage in &self.grade.stages {
+            for (channel, value) in color.iter_mut().enumerate() {
+                if let Some(curve) = &stage[channel] {
+                    *value = curve(*value);
+                }
+                if let Some(master) = &stage[3] {
+                    *value = master(*value);
+                }
+            }
+        }
+        if let Some(curve) = &self.grade.s_contrast {
+            for value in color.iter_mut() {
+                *value = curve(*value);
+            }
+        }
+        for value in color.iter_mut() {
+            *value = if linear {
+                qicut_log_to_linear(*value).min(65_504.0)
+            } else {
+                value.min(65_504.0)
+            };
+        }
     }
 }
 
@@ -200,6 +307,29 @@ fn qicut_channel_value(zone: &QiCutToneZone, channel: usize) -> f64 {
 
 fn qicut_f32(value: f64) -> f64 {
     f64::from(value as f32)
+}
+
+pub(crate) fn qicut_linear_to_log(value: f64) -> f64 {
+    let shift = qicut_f32(-0.000_157_849_851_665_374);
+    let breakpoint = qicut_f32(0.004_131_837_473_948_395);
+    let slope = qicut_f32(363.034_608_563);
+    let scale = qicut_f32(1.0 / qicut_f32(0.18 + shift));
+    if value < breakpoint {
+        value * slope - 7.0
+    } else {
+        ((value + shift) * scale).log2()
+    }
+}
+
+pub(crate) fn qicut_log_to_linear(value: f64) -> f64 {
+    let shift = qicut_f32(-0.000_157_849_851_665_374);
+    let slope = qicut_f32(363.034_608_563);
+    let shift_018 = qicut_f32(0.18 + shift);
+    if value < -5.5 {
+        (value + 7.0) / slope
+    } else {
+        2.0_f64.powf(value) * shift_018 - shift
+    }
 }
 
 fn qicut_clamp(value: f64, minimum: f64, maximum: f64) -> f64 {

@@ -9,8 +9,9 @@ use tokio::{
     time::timeout,
 };
 
-pub const QICUT_DESKTOP_IPC_SCHEMA_VERSION: u32 = 1;
-pub const QICUT_DESKTOP_IPC_MAX_MESSAGE_BYTES: usize = 4_096;
+pub const QICUT_DESKTOP_IPC_SCHEMA_VERSION: u32 = 3;
+pub const QICUT_DESKTOP_IPC_MAX_MESSAGE_BYTES: usize = 16_384;
+pub const QICUT_DESKTOP_PLAYBACK_SOLO_TRACK_LIMIT: usize = 96;
 const QICUT_DESKTOP_IPC_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,6 +27,17 @@ pub enum QiCutPlaybackAction {
     Play,
     Pause,
     Seek { time_us: u64 },
+    SetSoloTracks { track_ids: Vec<String> },
+    SetRange { start_us: u64, end_us: u64 },
+    ClearRange,
+    PlayRange,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QiCutPlaybackRange {
+    pub start_us: u64,
+    pub end_us: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +61,8 @@ pub struct QiCutPlaybackControlResponse {
     pub ok: bool,
     pub playing: bool,
     pub playhead_us: u64,
+    pub solo_track_ids: Vec<String>,
+    pub marked_range: Option<QiCutPlaybackRange>,
     pub error: Option<String>,
 }
 
@@ -79,7 +93,7 @@ pub async fn qicut_send_playback_control(
             .map_err(|error| format!("Could not encode QiCut desktop command: {error}"))?;
         bytes.push(b'\n');
         if bytes.len() > QICUT_DESKTOP_IPC_MAX_MESSAGE_BYTES {
-            return Err("QiCut desktop command exceeds the 4096-byte message limit".to_owned());
+            return Err("QiCut desktop command exceeds the 16 KiB message limit".to_owned());
         }
         stream
             .write_all(&bytes)
@@ -103,7 +117,7 @@ pub async fn qicut_send_playback_control(
                 );
             }
             if response_bytes.len().saturating_add(count) > QICUT_DESKTOP_IPC_MAX_MESSAGE_BYTES {
-                return Err("QiCut desktop response exceeds the 4096-byte message limit".to_owned());
+                return Err("QiCut desktop response exceeds the 16 KiB message limit".to_owned());
             }
             response_bytes.extend_from_slice(&chunk[..count]);
             if response_bytes.contains(&b'\n') {
@@ -143,7 +157,7 @@ pub async fn qicut_read_playback_control_request(
             return Err("QiCut desktop command ended before its newline".to_owned());
         }
         if bytes.len().saturating_add(count) > QICUT_DESKTOP_IPC_MAX_MESSAGE_BYTES {
-            return Err("QiCut desktop command exceeds the 4096-byte message limit".to_owned());
+            return Err("QiCut desktop command exceeds the 16 KiB message limit".to_owned());
         }
         bytes.extend_from_slice(&chunk[..count]);
         if bytes.contains(&b'\n') {
@@ -166,7 +180,7 @@ pub async fn qicut_write_playback_control_response(
         .map_err(|error| format!("Could not encode QiCut desktop response: {error}"))?;
     bytes.push(b'\n');
     if bytes.len() > QICUT_DESKTOP_IPC_MAX_MESSAGE_BYTES {
-        return Err("QiCut desktop response exceeds the 4096-byte message limit".to_owned());
+        return Err("QiCut desktop response exceeds the 16 KiB message limit".to_owned());
     }
     stream
         .write_all(&bytes)

@@ -1,8 +1,9 @@
 //! QiCut command line for environment diagnosis and project inspection.
 
 use std::{
+    collections::BTreeMap,
     env,
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
     process::{Command, ExitCode},
     time::{SystemTime, UNIX_EPOCH},
@@ -10,7 +11,9 @@ use std::{
 
 use clap::{Parser, Subcommand};
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage, imageops::FilterType};
-use qicut_core::{QiCutMediaImportRequest, QiCutProjectStore};
+use qicut_core::{
+    QiCutEditCommand, QiCutMediaImportRequest, QiCutProjectStore, QiCutTrackClipBatch,
+};
 use qicut_media::{
     QiCutMediaProbe, qicut_analyze_media_import, qicut_builtin_sound, qicut_search_builtin_sounds,
     qicut_search_local_media,
@@ -23,6 +26,8 @@ use serde::Serialize;
 use serde_json::json;
 use zeroize::Zeroizing;
 
+#[path = "QiCutFcpXmlImport.rs"]
+mod qicut_fcpxml_import;
 mod qicut_guides;
 
 #[derive(Debug, Parser)]
@@ -40,7 +45,7 @@ enum QiCutCliCommand {
     Prompt,
     /// List the task-specific QiCut AI skills.
     Skills,
-    /// Print one built-in AI skill: editing, animation, review, or media-render.
+    /// Print one built-in AI skill: editing, animation, review, color, or media-render.
     Skill { name: String },
     /// Search or import media through QiCut's offline media workflow.
     Get {
@@ -167,6 +172,27 @@ enum QiCutCliCommand {
         project_id: Option<String>,
         #[arg(long)]
         name: Option<String>,
+    },
+    /// Import one mapped FCPXML 1.10 sequence into an existing QiCut sequence.
+    ImportFcpxml {
+        #[arg(long, default_value = "QiCut.project.json")]
+        project: PathBuf,
+        #[arg(long)]
+        sequence_id: String,
+        #[arg(long)]
+        xml: PathBuf,
+        /// Prefix used to create stable clip IDs for this import.
+        #[arg(long, default_value = "fcpxml")]
+        clip_id_prefix: String,
+        /// Map an FCPXML asset resource ID to a registered QiCut asset ID; repeat as needed.
+        #[arg(long = "asset-map", value_name = "RESOURCE_ID=ASSET_ID")]
+        asset_map: Vec<String>,
+        /// Map a primary/connected lane key to an existing QiCut track ID; repeat as needed.
+        #[arg(long = "track-map", value_name = "LANE=TRACK_ID")]
+        track_map: Vec<String>,
+        /// Stable key for safe retries; QiCut generates one when omitted.
+        #[arg(long)]
+        operation_id: Option<String>,
     },
 }
 
@@ -420,7 +446,118 @@ async fn qicut_run(cli: QiCutCli) -> anyhow::Result<ExitCode> {
             )
             .await
         }
+        QiCutCliCommand::ImportFcpxml {
+            project,
+            sequence_id,
+            xml,
+            clip_id_prefix,
+            asset_map,
+            track_map,
+            operation_id,
+        } => qicut_import_fcpxml(
+            &project,
+            &sequence_id,
+            &xml,
+            &clip_id_prefix,
+            &asset_map,
+            &track_map,
+            operation_id.as_deref(),
+        ),
     }
+}
+
+fn qicut_import_fcpxml(
+    project_path: &Path,
+    sequence_id: &str,
+    xml_path: &Path,
+    clip_id_prefix: &str,
+    asset_entries: &[String],
+    track_entries: &[String],
+    requested_operation_id: Option<&str>,
+) -> anyhow::Result<ExitCode> {
+    const QICUT_CLI_FCPXML_MAX_BYTES: u64 = 4 << 20;
+    let manifest = qicut_manifest_path(project_path)?;
+    let store = QiCutProjectStore::open(&manifest)?;
+    let snapshot = store.snapshot()?;
+    let metadata = std::fs::metadata(xml_path)?;
+    if metadata.len() > QICUT_CLI_FCPXML_MAX_BYTES {
+        anyhow::bail!("FCPXML input exceeds 4 MiB");
+    }
+    let file = std::fs::File::open(xml_path)?;
+    let mut limited = file.take(QICUT_CLI_FCPXML_MAX_BYTES + 1);
+    let mut xml = String::new();
+    limited.read_to_string(&mut xml)?;
+    if xml.len() > QICUT_CLI_FCPXML_MAX_BYTES as usize {
+        anyhow::bail!("FCPXML input exceeds 4 MiB");
+    }
+    let asset_map = qicut_parse_cli_id_map(asset_entries, "asset-map")?;
+    let track_map = qicut_parse_cli_id_map(track_entries, "track-map")?;
+    let imported = qicut_fcpxml_import::qicut_import_fcpxml(
+        &snapshot,
+        sequence_id,
+        clip_id_prefix,
+        &xml,
+        &asset_map,
+        &track_map,
+    )
+    .map_err(anyhow::Error::msg)?;
+    let imported_clip_ids = imported
+        .batches
+        .iter()
+        .flat_map(|batch| batch.clips.iter().map(|clip| clip.id.clone()))
+        .collect::<Vec<_>>();
+    let imported_track_ids = imported
+        .batches
+        .iter()
+        .map(|batch| batch.track_id.clone())
+        .collect::<Vec<_>>();
+    let operation_id = requested_operation_id.map_or_else(qicut_new_operation_id, str::to_owned);
+    let command = QiCutEditCommand::AddClipsToTracks {
+        sequence_id: sequence_id.to_owned(),
+        batches: imported
+            .batches
+            .into_iter()
+            .map(|batch| QiCutTrackClipBatch {
+                track_id: batch.track_id,
+                clips: batch.clips,
+            })
+            .collect(),
+    };
+    let mutation = store.apply(&operation_id, snapshot.revision, command)?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&json!({
+            "product": "QiCut",
+            "format": "fcpxml_1_10",
+            "operation_id": operation_id,
+            "mutation": mutation,
+            "imported_clip_ids": imported_clip_ids,
+            "imported_track_ids": imported_track_ids,
+            "clip_count": imported.imported_clip_count,
+            "frame_rate": imported.frame_rate,
+            "diagnostics": imported.diagnostics
+        }))?
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+fn qicut_parse_cli_id_map(
+    entries: &[String],
+    map_name: &str,
+) -> anyhow::Result<BTreeMap<String, String>> {
+    let mut map = BTreeMap::new();
+    for entry in entries {
+        let (key, value) = entry
+            .split_once('=')
+            .ok_or_else(|| anyhow::anyhow!("{map_name} entries must use KEY=VALUE syntax"))?;
+        if key.is_empty()
+            || value.is_empty()
+            || map.insert(key.to_owned(), value.to_owned()).is_some()
+        {
+            anyhow::bail!("{map_name} keys and values must be nonempty and keys must be unique");
+        }
+    }
+    Ok(map)
 }
 
 async fn qicut_get(command: QiCutGetCommand) -> anyhow::Result<ExitCode> {
@@ -1146,6 +1283,7 @@ fn qicut_inspect(path: &Path) -> anyhow::Result<ExitCode> {
         "{}",
         serde_json::to_string_pretty(&json!({
             "project": project,
+            "migration_report": store.migration_report()?,
             "valid": diagnostics.is_empty(),
             "diagnostics": diagnostics
         }))?
@@ -1163,6 +1301,7 @@ fn qicut_validate(path: &Path) -> anyhow::Result<ExitCode> {
         serde_json::to_string_pretty(&json!({
             "project_id": project.project_id,
             "revision": project.revision,
+            "migration_report": store.migration_report()?,
             "valid": valid,
             "diagnostics": diagnostics
         }))?

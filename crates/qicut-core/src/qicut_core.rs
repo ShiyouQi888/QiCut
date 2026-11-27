@@ -6,20 +6,23 @@ use std::{
     io::{Read, Write},
     path::{Component, Path, PathBuf},
     sync::{Arc, Mutex},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use qicut_project::{
-    QICUT_CANVAS_BOARD_LIMIT, QICUT_PRODUCT_MARKER, QICUT_REVIEW_REPLY_LIMIT,
+    QICUT_CANVAS_BOARD_LIMIT, QICUT_PRODUCT_MARKER, QICUT_REVIEW_REPLY_LIMIT, QICUT_SCHEMA_VERSION,
     QiCutAnimatedProperty, QiCutAnimationTrack, QiCutAsset, QiCutAssetKind, QiCutAssetProvenance,
     QiCutCanvasBoard, QiCutCanvasEdit, QiCutCanvasNodeKind, QiCutCaptionCue, QiCutClip,
     QiCutClipSource, QiCutClipVisual, QiCutColorAdjust, QiCutColorWheels, QiCutComposition,
     QiCutCrop, QiCutDiagnostic, QiCutEasing, QiCutEffect, QiCutKeyframe, QiCutLayer,
-    QiCutLayerContent, QiCutLayerVisual, QiCutLut, QiCutMask, QiCutMaskFade, QiCutMaskStroke,
-    QiCutProject, QiCutRational, QiCutReviewAnnotation, QiCutReviewReply, QiCutSequence,
-    QiCutTextAnimation, QiCutTrack, QiCutTrackKind, QiCutTransformAnchor, qicut_apply_canvas_edits,
-    qicut_canvas_id_is_valid, qicut_parse_cube_lut, qicut_snap_clip_start,
+    QiCutLayerContent, QiCutLayerVisual, QiCutLut, QiCutLutSourceFormat, QiCutMask, QiCutMaskFade,
+    QiCutMaskStroke, QiCutProject, QiCutRational, QiCutReviewAnnotation, QiCutReviewReply,
+    QiCutSequence, QiCutTextAnimation, QiCutTrack, QiCutTrackKind, QiCutTransformAnchor,
+    qicut_apply_canvas_edits, qicut_canvas_id_is_valid, qicut_convert_ctf_lut_to_cube,
+    qicut_parse_cube_lut, qicut_snap_clip_start,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tempfile::NamedTempFile;
 use thiserror::Error;
 
@@ -29,6 +32,7 @@ const QICUT_HISTORY_LIMIT: usize = 100;
 const QICUT_RECEIPT_LIMIT: usize = 10_000;
 const QICUT_HISTORY_FILE_NAME: &str = "QiCut-History.json";
 const QICUT_TRANSACTION_FILE_NAME: &str = "QiCut-Transaction.json";
+const QICUT_MIGRATION_REPORT_FILE_NAME: &str = "QiCut-Migration-Report.json";
 const QICUT_PROJECT_LOCK_FILE_NAME: &str = "QiCut-Project.lock";
 const QICUT_HISTORY_SCHEMA_VERSION: u32 = 1;
 const QICUT_TRANSACTION_SCHEMA_VERSION: u32 = 1;
@@ -101,6 +105,10 @@ pub enum QiCutEditCommand {
         track_id: String,
         clips: Vec<QiCutClip>,
     },
+    AddClipsToTracks {
+        sequence_id: String,
+        batches: Vec<QiCutTrackClipBatch>,
+    },
     AddClip {
         sequence_id: String,
         track_id: String,
@@ -137,6 +145,10 @@ pub enum QiCutEditCommand {
         targets: Vec<QiCutClipMoveTarget>,
     },
     DeleteClips {
+        sequence_id: String,
+        clip_ids: Vec<String>,
+    },
+    RippleDeleteClips {
         sequence_id: String,
         clip_ids: Vec<String>,
     },
@@ -365,6 +377,13 @@ pub enum QiCutEditCommand {
     },
 }
 
+/// A collection of media clips to append to one track in an atomic multi-track edit.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct QiCutTrackClipBatch {
+    pub track_id: String,
+    pub clips: Vec<QiCutClip>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct QiCutMutationResult {
     pub operation_id: String,
@@ -379,6 +398,16 @@ pub struct QiCutHistoryState {
     pub can_redo: bool,
     pub undo_depth: usize,
     pub redo_depth: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct QiCutProjectMigrationReport {
+    pub project_id: String,
+    pub source_schema_version: u32,
+    pub target_schema_version: u32,
+    pub changes: Vec<String>,
+    pub backup_files: Vec<String>,
+    pub migrated_history_snapshots: usize,
 }
 
 #[derive(Debug, Error)]
@@ -501,6 +530,7 @@ impl QiCutProjectStore {
         manifest_path: PathBuf,
         _project_lock: fs::File,
     ) -> Result<Self, QiCutCoreError> {
+        qicut_migrate_legacy_project_files(&manifest_path)?;
         qicut_recover_pending_transaction(&manifest_path)?;
         let project = qicut_read_project(&manifest_path)?;
         let history = qicut_load_history(&manifest_path, &project)?;
@@ -571,7 +601,24 @@ impl QiCutProjectStore {
         &self.manifest_path
     }
 
+    pub fn migration_report(&self) -> Result<Option<QiCutProjectMigrationReport>, QiCutCoreError> {
+        let project_id = self
+            .state
+            .lock()
+            .map_err(|_| QiCutCoreError::Poisoned)?
+            .project
+            .project_id
+            .clone();
+        let path = self.project_root()?.join(QICUT_MIGRATION_REPORT_FILE_NAME);
+        if !qicut_state_file_exists(&path)? {
+            return Ok(None);
+        }
+        let report: QiCutProjectMigrationReport = serde_json::from_slice(&fs::read(path)?)?;
+        Ok((report.project_id == project_id).then_some(report))
+    }
+
     fn refresh_state_from_disk(&self, state: &mut QiCutStoreState) -> Result<(), QiCutCoreError> {
+        qicut_migrate_legacy_project_files(&self.manifest_path)?;
         qicut_recover_pending_transaction(&self.manifest_path)?;
         let project = qicut_read_project(&self.manifest_path)?;
         if state.needs_recovery || state.project != project {
@@ -706,8 +753,8 @@ impl QiCutProjectStore {
         }
     }
 
-    /// Validate a `.cube` file, store an immutable project-managed copy, then register it through
-    /// the same revision-checked transaction journal used by every other project edit.
+    /// Validate a `.cube` file or convert a supported CTF/CLF transform, then store an immutable
+    /// project-managed `.cube` copy and register it through the normal edit journal.
     pub fn import_lut_file(
         &self,
         source_path: impl AsRef<Path>,
@@ -716,29 +763,69 @@ impl QiCutProjectStore {
         operation_id: &str,
     ) -> Result<(QiCutLut, QiCutMutationResult), QiCutCoreError> {
         let source = qicut_canonicalize_local_media_source(source_path.as_ref())?;
-        if !source
+        let source_format = source
             .extension()
             .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("cube"))
-        {
-            return Err(QiCutCoreError::InvalidOperation(
-                "3D LUT imports must use a .cube file".to_owned(),
-            ));
+            .map(str::to_ascii_lowercase)
+            .ok_or_else(|| {
+                QiCutCoreError::InvalidOperation(
+                    "3D LUT imports require a .cube, .ctf, or .clf file".to_owned(),
+                )
+            })?;
+        if !matches!(source_format.as_str(), "cube" | "ctf" | "clf") {
+            return Err(QiCutCoreError::InvalidOperation(format!(
+                "3D LUT imports require a .cube, .ctf, or .clf file (found .{source_format})"
+            )));
         }
+        let import_format = match source_format.as_str() {
+            "cube" => QiCutLutSourceFormat::Cube,
+            "ctf" => QiCutLutSourceFormat::Ctf,
+            "clf" => QiCutLutSourceFormat::Clf,
+            _ => unreachable!("the source format is checked above"),
+        };
         let metadata = fs::metadata(&source)?;
-        if metadata.len() > 4 * 1024 * 1024 {
+        if metadata.len() > 64 * 1024 * 1024 {
             return Err(QiCutCoreError::InvalidOperation(
-                "3D LUT exceeds the 4194304 byte limit".to_owned(),
+                "3D LUT exceeds the 67108864 byte limit".to_owned(),
             ));
         }
-        let cube_text = fs::read_to_string(source)?;
-        self.import_lut_text(lut_id, &cube_text, expected_revision, operation_id)
+        let source_text = fs::read_to_string(source)?;
+        let cube_text = match source_format.as_str() {
+            "cube" => source_text,
+            "ctf" | "clf" => qicut_convert_ctf_lut_to_cube(&source_text, &source_format)
+                .map_err(QiCutCoreError::InvalidOperation)?,
+            _ => unreachable!("the source format is checked above"),
+        };
+        self.import_lut_text_with_source_format(
+            lut_id,
+            &cube_text,
+            Some(import_format),
+            expected_revision,
+            operation_id,
+        )
     }
 
     pub fn import_lut_text(
         &self,
         lut_id: &str,
         cube_text: &str,
+        expected_revision: u64,
+        operation_id: &str,
+    ) -> Result<(QiCutLut, QiCutMutationResult), QiCutCoreError> {
+        self.import_lut_text_with_source_format(
+            lut_id,
+            cube_text,
+            None,
+            expected_revision,
+            operation_id,
+        )
+    }
+
+    fn import_lut_text_with_source_format(
+        &self,
+        lut_id: &str,
+        cube_text: &str,
+        source_format: Option<QiCutLutSourceFormat>,
         expected_revision: u64,
         operation_id: &str,
     ) -> Result<(QiCutLut, QiCutMutationResult), QiCutCoreError> {
@@ -786,6 +873,7 @@ impl QiCutProjectStore {
         let lut = QiCutLut {
             id: lut_id.to_owned(),
             title: metadata.title,
+            source_format,
             relative_path,
             size: metadata.size,
         };
@@ -1167,6 +1255,271 @@ fn qicut_transaction_path(manifest_path: &Path) -> PathBuf {
         .parent()
         .unwrap_or_else(|| Path::new("."))
         .join(QICUT_TRANSACTION_FILE_NAME)
+}
+
+fn qicut_migrate_legacy_project_files(manifest_path: &Path) -> Result<(), QiCutCoreError> {
+    let manifest_bytes = fs::read(manifest_path)?;
+    let (project, manifest_source_version, mut changes) =
+        qicut_migrate_legacy_project_bytes(&manifest_bytes)?;
+    let manifest_changed = !changes.is_empty();
+    if !manifest_changed {
+        return Ok(());
+    }
+    let history_path = qicut_history_path(manifest_path);
+    let mut history_value = if qicut_state_file_exists(&history_path)? {
+        Some(serde_json::from_slice::<Value>(&fs::read(&history_path)?)?)
+    } else {
+        None
+    };
+    let mut migrated_history_snapshots = 0_usize;
+    if let Some(history) = history_value.as_mut() {
+        for stack_name in ["undo_stack", "redo_stack"] {
+            let Some(snapshots) = history.get_mut(stack_name).and_then(Value::as_array_mut) else {
+                return Err(QiCutCoreError::HistoryStateInvalid(format!(
+                    "{stack_name} is missing or is not an array"
+                )));
+            };
+            for snapshot in snapshots {
+                let (migrated, source_version, snapshot_changes) =
+                    qicut_migrate_legacy_project_value(snapshot.clone())?;
+                if !snapshot_changes.is_empty() {
+                    *snapshot = serde_json::to_value(&migrated)?;
+                    migrated_history_snapshots += 1;
+                    changes.extend(
+                        snapshot_changes
+                            .into_iter()
+                            .map(|change| format!("history {stack_name} snapshot: {change}")),
+                    );
+                    if source_version != manifest_source_version {
+                        changes.push(format!(
+                            "history {stack_name} snapshot schema {source_version} migrated alongside the project"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    let history_changed = migrated_history_snapshots > 0;
+    if !manifest_changed && !history_changed {
+        return Ok(());
+    }
+
+    validate_project(&project)?;
+    if let Some(history) = history_value.as_ref() {
+        let history: QiCutPersistentHistory = serde_json::from_value(history.clone())?;
+        qicut_validate_history(&history, &project)?;
+    }
+
+    let mut backup_files = Vec::new();
+    if manifest_changed {
+        backup_files.push(qicut_write_migration_backup(
+            manifest_path,
+            &manifest_bytes,
+        )?);
+    }
+    if history_changed {
+        let history_bytes = fs::read(&history_path)?;
+        backup_files.push(qicut_write_migration_backup(&history_path, &history_bytes)?);
+    }
+    let report_path = manifest_path
+        .parent()
+        .ok_or(QiCutCoreError::InvalidManifestName)?
+        .join(QICUT_MIGRATION_REPORT_FILE_NAME);
+    let previous_report = if qicut_state_file_exists(&report_path)? {
+        let previous: QiCutProjectMigrationReport =
+            serde_json::from_slice(&fs::read(&report_path)?)?;
+        (previous.project_id == project.project_id).then_some(previous)
+    } else {
+        None
+    };
+    let report = if let Some(previous) = previous_report {
+        let mut all_changes = previous.changes;
+        all_changes.extend(changes);
+        let mut all_backups = previous.backup_files;
+        all_backups.extend(backup_files);
+        QiCutProjectMigrationReport {
+            project_id: project.project_id.clone(),
+            source_schema_version: previous.source_schema_version,
+            target_schema_version: QICUT_SCHEMA_VERSION,
+            changes: all_changes,
+            backup_files: all_backups,
+            migrated_history_snapshots: previous
+                .migrated_history_snapshots
+                .saturating_add(migrated_history_snapshots),
+        }
+    } else {
+        QiCutProjectMigrationReport {
+            project_id: project.project_id.clone(),
+            source_schema_version: manifest_source_version,
+            target_schema_version: QICUT_SCHEMA_VERSION,
+            changes,
+            backup_files,
+            migrated_history_snapshots,
+        }
+    };
+    qicut_atomic_write_json(&report_path, &report)?;
+    if history_changed {
+        let history = history_value.ok_or_else(|| {
+            QiCutCoreError::HistoryStateInvalid(
+                "migration lost the persistent history document".to_owned(),
+            )
+        })?;
+        qicut_atomic_write_json(&history_path, &history)?;
+    }
+    atomic_write_project(manifest_path, &project)?;
+    Ok(())
+}
+
+fn qicut_migrate_legacy_project_bytes(
+    bytes: &[u8],
+) -> Result<(QiCutProject, u32, Vec<String>), QiCutCoreError> {
+    let value: Value = serde_json::from_slice(bytes)?;
+    qicut_migrate_legacy_project_value(value)
+}
+
+fn qicut_migrate_legacy_project_value(
+    mut value: Value,
+) -> Result<(QiCutProject, u32, Vec<String>), QiCutCoreError> {
+    let object = value.as_object_mut().ok_or_else(|| {
+        QiCutCoreError::InvalidOperation("project manifest must be a JSON object".to_owned())
+    })?;
+    let source_schema_version = match object.get("schema_version") {
+        None => 0,
+        Some(version) => version
+            .as_u64()
+            .and_then(|version| u32::try_from(version).ok())
+            .ok_or_else(|| {
+                QiCutCoreError::InvalidOperation(
+                    "project schema_version must be an unsigned 32-bit integer".to_owned(),
+                )
+            })?,
+    };
+    if source_schema_version > QICUT_SCHEMA_VERSION {
+        return Err(QiCutCoreError::InvalidOperation(format!(
+            "project schema {source_schema_version} is newer than QiCut supports ({}); refusing to downgrade it",
+            QICUT_SCHEMA_VERSION
+        )));
+    }
+    if source_schema_version == QICUT_SCHEMA_VERSION {
+        let project: QiCutProject = serde_json::from_value(value)?;
+        return Ok((project, source_schema_version, Vec::new()));
+    }
+
+    let expected_format = qicut_project::QICUT_FORMAT_ID;
+    match object.get("format_id") {
+        Some(Value::String(format_id)) if format_id == expected_format => {}
+        None if object.contains_key("project_id")
+            && object.contains_key("assets")
+            && object.contains_key("sequences")
+            && object.contains_key("compositions") =>
+        {
+            object.insert(
+                "format_id".to_owned(),
+                Value::String(expected_format.to_owned()),
+            );
+        }
+        _ => {
+            return Err(QiCutCoreError::InvalidOperation(
+                "unversioned manifest does not match the QiCut project shape".to_owned(),
+            ));
+        }
+    }
+    let migration_canvas_id = value
+        .get("canvases")
+        .is_none()
+        .then(|| qicut_migration_canvas_id(&value));
+    let object = value.as_object_mut().ok_or_else(|| {
+        QiCutCoreError::InvalidOperation("project manifest must be a JSON object".to_owned())
+    })?;
+    object.insert(
+        "schema_version".to_owned(),
+        Value::Number(QICUT_SCHEMA_VERSION.into()),
+    );
+    let mut changes = vec![format!(
+        "upgraded unversioned QiCut manifest from schema {source_schema_version} to {QICUT_SCHEMA_VERSION}"
+    )];
+    if !object.contains_key("revision") {
+        object.insert("revision".to_owned(), Value::Number(0.into()));
+        changes.push("initialized missing project revision to 0".to_owned());
+    }
+    if !object.contains_key("luts") {
+        object.insert("luts".to_owned(), Value::Array(Vec::new()));
+        changes.push("initialized the LUT registry".to_owned());
+    }
+    if !object.contains_key("canvases") {
+        let canvas_id = migration_canvas_id.ok_or_else(|| {
+            QiCutCoreError::InvalidOperation("QiCut migration canvas ID is unavailable".to_owned())
+        })?;
+        let canvases = serde_json::to_value(vec![QiCutCanvasBoard::empty(canvas_id, "Canvas 1")])?;
+        object.insert("canvases".to_owned(), canvases);
+        changes.push("created the default native Canvas board".to_owned());
+    }
+    if !object.contains_key("review_annotations") {
+        object.insert("review_annotations".to_owned(), Value::Array(Vec::new()));
+        changes.push("initialized Review annotations".to_owned());
+    }
+    let project: QiCutProject = serde_json::from_value(value)?;
+    Ok((project, source_schema_version, changes))
+}
+
+fn qicut_migration_canvas_id(value: &Value) -> String {
+    fn collect_ids(value: &Value, ids: &mut HashSet<String>) {
+        match value {
+            Value::Array(values) => {
+                for value in values {
+                    collect_ids(value, ids);
+                }
+            }
+            Value::Object(object) => {
+                for (key, value) in object {
+                    if matches!(key.as_str(), "id" | "project_id")
+                        && let Some(id) = value.as_str()
+                    {
+                        ids.insert(id.to_owned());
+                    }
+                    collect_ids(value, ids);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut ids = HashSet::new();
+    collect_ids(value, &mut ids);
+    let base = "qicut_migration_canvas";
+    if !ids.contains(base) {
+        return base.to_owned();
+    }
+    for suffix in 1_u32..=u32::MAX {
+        let candidate = format!("{base}_{suffix}");
+        if !ids.contains(&candidate) {
+            return candidate;
+        }
+    }
+    unreachable!("QiCut migration exhausted the bounded Canvas ID space")
+}
+
+fn qicut_write_migration_backup(path: &Path, bytes: &[u8]) -> Result<String, QiCutCoreError> {
+    let parent = path.parent().ok_or(QiCutCoreError::InvalidManifestName)?;
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    for attempt in 0..16_u8 {
+        let filename = format!("QiCut-MigrationBackup-{timestamp}-{attempt}.json");
+        let backup_path = parent.join(&filename);
+        let mut temporary = NamedTempFile::new_in(parent)?;
+        temporary.write_all(bytes)?;
+        temporary.as_file().sync_all()?;
+        match temporary.persist_noclobber(&backup_path) {
+            Ok(_) => return Ok(filename),
+            Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(QiCutCoreError::Io(error.error)),
+        }
+    }
+    Err(QiCutCoreError::InvalidOperation(
+        "could not allocate a unique project migration backup name".to_owned(),
+    ))
 }
 
 fn qicut_read_project(path: &Path) -> Result<QiCutProject, QiCutCoreError> {
@@ -1767,6 +2120,94 @@ fn apply_command(
             }
             Ok(changed_ids)
         }
+        QiCutEditCommand::AddClipsToTracks {
+            sequence_id,
+            batches,
+        } => {
+            if batches.is_empty() || batches.len() > QICUT_EDIT_CLIP_BATCH_LIMIT {
+                return Err(QiCutCoreError::InvalidOperation(format!(
+                    "multi-track import must contain 1-{} track batches",
+                    QICUT_EDIT_CLIP_BATCH_LIMIT
+                )));
+            }
+            let clip_count = batches
+                .iter()
+                .try_fold(0_usize, |count, batch| count.checked_add(batch.clips.len()));
+            let Some(clip_count) = clip_count else {
+                return Err(QiCutCoreError::InvalidOperation(
+                    "multi-track import clip count overflows".to_owned(),
+                ));
+            };
+            if clip_count == 0 || clip_count > QICUT_EDIT_CLIP_BATCH_LIMIT {
+                return Err(QiCutCoreError::InvalidOperation(format!(
+                    "multi-track import must contain 1-{} clips",
+                    QICUT_EDIT_CLIP_BATCH_LIMIT
+                )));
+            }
+            let mut incoming_ids = HashSet::with_capacity(clip_count);
+            let mut target_track_ids = HashSet::with_capacity(batches.len());
+            for batch in &batches {
+                if batch.clips.is_empty() || !target_track_ids.insert(batch.track_id.clone()) {
+                    return Err(QiCutCoreError::InvalidOperation(
+                        "multi-track import contains an empty or duplicate track batch".to_owned(),
+                    ));
+                }
+                for clip in &batch.clips {
+                    if !incoming_ids.insert(clip.id.as_str())
+                        || qicut_project_contains_id(project, &clip.id)
+                    {
+                        return Err(QiCutCoreError::InvalidOperation(format!(
+                            "object ID already exists in project or batch: {}",
+                            clip.id
+                        )));
+                    }
+                }
+            }
+            let sequence = project
+                .sequences
+                .iter()
+                .find(|sequence| sequence.id == *sequence_id)
+                .ok_or_else(|| QiCutCoreError::NotFound(sequence_id.clone()))?;
+            for batch in &batches {
+                let track = sequence
+                    .tracks
+                    .iter()
+                    .find(|track| track.id == batch.track_id)
+                    .ok_or_else(|| QiCutCoreError::NotFound(batch.track_id.clone()))?;
+                if track.locked {
+                    return Err(QiCutCoreError::InvalidOperation(format!(
+                        "track is locked: {}",
+                        track.id
+                    )));
+                }
+                if track.kind == QiCutTrackKind::Captions {
+                    return Err(QiCutCoreError::InvalidOperation(format!(
+                        "media clips cannot be added to a captions track: {}",
+                        track.id
+                    )));
+                }
+            }
+            let sequence = project
+                .sequences
+                .iter_mut()
+                .find(|sequence| sequence.id == *sequence_id)
+                .expect("sequence was validated before mutation");
+            let mut changed_ids = Vec::with_capacity(1 + batches.len() + clip_count);
+            changed_ids.push(sequence_id.clone());
+            for batch in &batches {
+                let track = sequence
+                    .tracks
+                    .iter_mut()
+                    .find(|track| track.id == batch.track_id)
+                    .expect("track was validated before mutation");
+                changed_ids.push(batch.track_id.clone());
+                for clip in &batch.clips {
+                    changed_ids.push(clip.id.clone());
+                }
+                track.clips.extend(batch.clips.iter().cloned());
+            }
+            Ok(changed_ids)
+        }
         QiCutEditCommand::AddClip {
             sequence_id,
             track_id,
@@ -2273,6 +2714,10 @@ fn apply_command(
             sequence_id,
             clip_ids,
         } => qicut_apply_clip_deletes(project, sequence_id, clip_ids),
+        QiCutEditCommand::RippleDeleteClips {
+            sequence_id,
+            clip_ids,
+        } => qicut_apply_clip_ripple_deletes(project, sequence_id, clip_ids),
         QiCutEditCommand::SetClipVisual { clip_id, visual } => {
             for sequence in &mut project.sequences {
                 for track in &mut sequence.tracks {
@@ -3710,6 +4155,150 @@ fn qicut_apply_clip_deletes(
         .find(|sequence| sequence.id == sequence_id)
         .ok_or_else(|| QiCutCoreError::NotFound(sequence_id.clone()))?;
     for track in &mut sequence.tracks {
+        track
+            .clips
+            .retain(|clip| !requested_ids.contains(clip.id.as_str()));
+    }
+    Ok(changed_ids)
+}
+
+fn qicut_apply_clip_ripple_deletes(
+    project: &mut QiCutProject,
+    sequence_id: String,
+    clip_ids: Vec<String>,
+) -> Result<Vec<String>, QiCutCoreError> {
+    if clip_ids.is_empty() || clip_ids.len() > QICUT_EDIT_CLIP_BATCH_LIMIT {
+        return Err(QiCutCoreError::InvalidOperation(format!(
+            "ripple delete batch must contain 1-{QICUT_EDIT_CLIP_BATCH_LIMIT} clips"
+        )));
+    }
+
+    let mut requested_ids = HashSet::with_capacity(clip_ids.len());
+    let mut spans_by_track = HashMap::<String, Vec<(u64, u64)>>::new();
+    let mut changed_ids = Vec::with_capacity(clip_ids.len() * 3 + 1);
+    let mut changed_track_ids = HashSet::with_capacity(clip_ids.len());
+    changed_ids.push(sequence_id.clone());
+    {
+        let sequence = project
+            .sequences
+            .iter()
+            .find(|sequence| sequence.id == sequence_id)
+            .ok_or_else(|| QiCutCoreError::NotFound(sequence_id.clone()))?;
+        for clip_id in &clip_ids {
+            if !requested_ids.insert(clip_id.as_str()) {
+                return Err(QiCutCoreError::InvalidOperation(format!(
+                    "clip appears more than once in ripple delete batch: {clip_id}"
+                )));
+            }
+            let track = sequence
+                .tracks
+                .iter()
+                .find(|track| track.clips.iter().any(|clip| clip.id == *clip_id))
+                .ok_or_else(|| QiCutCoreError::NotFound(clip_id.clone()))?;
+            if track.locked {
+                return Err(QiCutCoreError::InvalidOperation(format!(
+                    "track is locked: {}",
+                    track.id
+                )));
+            }
+            let clip = track
+                .clips
+                .iter()
+                .find(|clip| clip.id == *clip_id)
+                .ok_or_else(|| QiCutCoreError::NotFound(clip_id.clone()))?;
+            let duration_us = clip.timeline_duration_us().ok_or_else(|| {
+                QiCutCoreError::InvalidOperation(format!(
+                    "clip '{}' has an invalid timeline duration",
+                    clip.id
+                ))
+            })?;
+            let end_us = clip.start_us.checked_add(duration_us).ok_or_else(|| {
+                QiCutCoreError::InvalidOperation(format!(
+                    "clip '{}' timeline end overflows",
+                    clip.id
+                ))
+            })?;
+            spans_by_track
+                .entry(track.id.clone())
+                .or_default()
+                .push((clip.start_us, end_us));
+            if changed_track_ids.insert(track.id.as_str()) {
+                changed_ids.push(track.id.clone());
+            }
+            changed_ids.push(clip_id.clone());
+        }
+    }
+
+    for spans in spans_by_track.values_mut() {
+        spans.sort_unstable();
+        let mut merged = Vec::<(u64, u64)>::with_capacity(spans.len());
+        for (start_us, end_us) in spans.drain(..) {
+            if let Some(last) = merged.last_mut()
+                && start_us <= last.1
+            {
+                last.1 = last.1.max(end_us);
+            } else {
+                merged.push((start_us, end_us));
+            }
+        }
+        *spans = merged;
+    }
+
+    let sequence = project
+        .sequences
+        .iter_mut()
+        .find(|sequence| sequence.id == sequence_id)
+        .ok_or_else(|| QiCutCoreError::NotFound(sequence_id.clone()))?;
+    for track in &mut sequence.tracks {
+        let Some(spans) = spans_by_track.get(&track.id) else {
+            continue;
+        };
+        for clip in &mut track.clips {
+            if requested_ids.contains(clip.id.as_str()) {
+                continue;
+            }
+            let duration_us = clip.timeline_duration_us().ok_or_else(|| {
+                QiCutCoreError::InvalidOperation(format!(
+                    "clip '{}' has an invalid timeline duration",
+                    clip.id
+                ))
+            })?;
+            let end_us = clip.start_us.checked_add(duration_us).ok_or_else(|| {
+                QiCutCoreError::InvalidOperation(format!(
+                    "clip '{}' timeline end overflows",
+                    clip.id
+                ))
+            })?;
+            let mut shift_us = 0_u64;
+            for (span_start_us, span_end_us) in spans {
+                if end_us <= *span_start_us {
+                    break;
+                }
+                if clip.start_us >= *span_end_us {
+                    shift_us = shift_us
+                        .checked_add(span_end_us - span_start_us)
+                        .ok_or_else(|| {
+                            QiCutCoreError::InvalidOperation(
+                                "ripple delete duration exceeds the timeline range".to_owned(),
+                            )
+                        })?;
+                } else {
+                    return Err(QiCutCoreError::InvalidOperation(format!(
+                        "ripple delete span intersects unselected clip '{}'; select or trim it first",
+                        clip.id
+                    )));
+                }
+            }
+            if shift_us > 0 {
+                clip.start_us = clip.start_us.checked_sub(shift_us).ok_or_else(|| {
+                    QiCutCoreError::InvalidOperation(format!(
+                        "ripple delete would move clip '{}' before the sequence start",
+                        clip.id
+                    ))
+                })?;
+                changed_ids.push(clip.id.clone());
+            }
+        }
         track
             .clips
             .retain(|clip| !requested_ids.contains(clip.id.as_str()));

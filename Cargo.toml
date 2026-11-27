@@ -2,6 +2,7 @@
 [workspace]
 members = [
     "crates/qicut-project",
+    "crates/qicut-color",
     "crates/qicut-core",
     "crates/qicut-ipc",
     "crates/qicut-media",
@@ -31,6 +32,7 @@ clap = { version = "4", features = ["derive", "env"] }
 getrandom = "0.4"
 http = "1.5.0"
 qicut-core = { path = "crates/qicut-core" }
+qicut-color = { path = "crates/qicut-color" }
 qicut-media = { path = "crates/qicut-media" }
 qicut-openfilm = { path = "crates/qicut-openfilm" }
 qicut-render = { path = "crates/qicut-render" }
@@ -49,4 +51,5 @@ html5ever = "0.39"
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 fontdb = "0.24.0"
 read-fonts = "0.46.0"
+roxmltree = "0.21.1"
 

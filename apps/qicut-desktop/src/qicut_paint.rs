@@ -1227,6 +1227,11 @@ unsafe fn qicut_draw_inspector(
                         &clip.visual.color_adjust,
                     )
                 }
+                super::qicut_editor::QiCutDesktopInspectorMode::ColorScopes => {
+                    super::qicut_color_scopes_view::qicut_draw_color_scopes(
+                        hdc, state, left, right, bottom,
+                    )
+                }
                 super::qicut_editor::QiCutDesktopInspectorMode::ColorWheels => {
                     qicut_draw_inspector_color_wheels(
                         hdc,
@@ -1439,6 +1444,7 @@ unsafe fn qicut_draw_inspector_mode_tabs(
         (QiCutDesktopInspectorMode::Animation, "AN"),
         (QiCutDesktopInspectorMode::TextAnimation, "TX"),
         (QiCutDesktopInspectorMode::Color, "CL"),
+        (QiCutDesktopInspectorMode::ColorScopes, "SC"),
         (QiCutDesktopInspectorMode::ColorWheels, "WH"),
         (QiCutDesktopInspectorMode::Effects, "FX"),
         (QiCutDesktopInspectorMode::Blend, "BL"),
@@ -2832,6 +2838,13 @@ fn qicut_effect_inspector_label(
         QiCutEffect::BoxBlur { radius_px } => format!("Blur {radius_px:.0}px"),
         QiCutEffect::GaussianBlur { sigma_px } => format!("Gaussian blur {sigma_px:.0}px"),
         QiCutEffect::CssGlow { sigma_px } => format!("OpenFilm glow {sigma_px:.0}px"),
+        QiCutEffect::CssDropShadow {
+            offset_x_px,
+            offset_y_px,
+            sigma_px,
+            color,
+            ..
+        } => format!("Drop shadow {offset_x_px:.0},{offset_y_px:.0} {sigma_px:.0}px #{color}"),
         QiCutEffect::FilterBrightness { factor } => format!("CSS brightness {factor:.2}"),
         QiCutEffect::FilterContrast { factor } => format!("CSS contrast {factor:.2}"),
         QiCutEffect::FilterSaturation { factor } => format!("CSS saturation {factor:.2}"),
@@ -3071,6 +3084,64 @@ unsafe fn qicut_draw_timeline(
         };
         qicut_draw_text(hdc, 18, top + 10, "TIMELINE", QICUT_TEXT);
         qicut_draw_text(hdc, 78, top + 10, "SEQUENCE", QICUT_TEXT_MUTED);
+        if state
+            .timeline_range
+            .as_ref()
+            .is_some_and(|(range_sequence_id, _)| range_sequence_id == &sequence.id)
+        {
+            qicut_fill_rect(
+                hdc,
+                RECT {
+                    left: 18,
+                    top: top + 27,
+                    right: 72,
+                    bottom: top + 49,
+                },
+                QICUT_PANEL_ALT,
+            );
+            qicut_fill_rect(
+                hdc,
+                RECT {
+                    left: 76,
+                    top: top + 27,
+                    right: 140,
+                    bottom: top + 49,
+                },
+                QICUT_PANEL_ALT,
+            );
+            qicut_fill_rect(
+                hdc,
+                RECT {
+                    left: 143,
+                    top: top + 27,
+                    right: 205,
+                    bottom: top + 49,
+                },
+                QICUT_PANEL_ALT,
+            );
+            qicut_draw_text(hdc, 29, top + 31, "PLAY", QICUT_ACCENT);
+            qicut_draw_text(hdc, 81, top + 31, "EXPORT", QICUT_TEXT_MUTED);
+            qicut_draw_text(hdc, 151, top + 31, "CLEAR", QICUT_TEXT_MUTED);
+        } else {
+            qicut_draw_text(hdc, 18, top + 31, "SHIFT+DRAG RULER", QICUT_TEXT_MUTED);
+        }
+        if let Some((_, range)) = state
+            .timeline_range
+            .as_ref()
+            .filter(|(range_sequence_id, _)| range_sequence_id == &sequence.id)
+        {
+            qicut_draw_text(
+                hdc,
+                408,
+                top + 10,
+                &format!(
+                    "RANGE {:.1}-{:.1}s",
+                    range.start_us as f64 / 1_000_000.0,
+                    range.end_us as f64 / 1_000_000.0
+                ),
+                QICUT_ACCENT,
+            );
+        }
         qicut_draw_text(
             hdc,
             640,
@@ -3179,6 +3250,70 @@ unsafe fn qicut_draw_timeline(
                     top,
                     right,
                     bottom,
+                },
+                QICUT_ACCENT,
+            );
+        }
+        let marked_range = state
+            .timeline_range
+            .as_ref()
+            .filter(|(range_sequence_id, _)| range_sequence_id == &sequence.id)
+            .map(|(_, range)| (range.start_us, range.end_us));
+        let draft_range = state
+            .timeline_range_drag
+            .as_ref()
+            .filter(|drag| drag.sequence_id == sequence.id && drag.dragged)
+            .map(|drag| {
+                (
+                    drag.anchor_us.min(drag.current_us),
+                    drag.anchor_us.max(drag.current_us),
+                )
+            });
+        if let Some((range_start_us, range_end_us)) = draft_range.or(marked_range)
+            && range_start_us < view_end_us
+            && range_end_us > view_start_us
+        {
+            let range_left = track_left
+                + ((range_start_us
+                    .max(view_start_us)
+                    .saturating_sub(view_start_us) as f64
+                    / view_duration_us as f64)
+                    * timeline_width) as i32;
+            let range_right = track_left
+                + ((range_end_us.min(view_end_us).saturating_sub(view_start_us) as f64
+                    / view_duration_us as f64)
+                    * timeline_width) as i32;
+            let range_right = range_right.max(range_left + 2);
+            let range_bottom = bottom - 25;
+            qicut_fill_rect(
+                hdc,
+                RECT {
+                    left: range_left,
+                    top: top + 46,
+                    right: range_right,
+                    bottom: top + 48,
+                },
+                QICUT_ACCENT,
+            );
+            for edge_x in [range_left, range_right - 2] {
+                qicut_fill_rect(
+                    hdc,
+                    RECT {
+                        left: edge_x,
+                        top: top + 46,
+                        right: edge_x + 2,
+                        bottom: range_bottom,
+                    },
+                    QICUT_ACCENT,
+                );
+            }
+            qicut_fill_rect(
+                hdc,
+                RECT {
+                    left: range_left,
+                    top: range_bottom - 2,
+                    right: range_right,
+                    bottom: range_bottom,
                 },
                 QICUT_ACCENT,
             );

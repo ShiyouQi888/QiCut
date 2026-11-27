@@ -14,4 +14,4 @@
 
 ## 边界
 
-`engine.capabilities.text_split_animation` 列出当前支持的六种拆分预设。OpenFilm DOM-selector overrides、自动关键帧、任意 CSS/JavaScript 动画和 WebGL 场景仍未实现。执行前以 `engine.capabilities` 为准；预览和最终导出使用同一 QiCut 渲染计划。
+`engine.capabilities.text_split_animation` 列出当前支持的六种拆分预设。静态 iframe 页面支持简单 DOM selector 覆写与受限原生文字拆分预设；复杂 selector、自动关键帧、任意 JavaScript 动画和 WebGL 场景仍未实现。执行前以 `engine.capabilities` 为准；预览和最终导出使用同一 QiCut 渲染计划。

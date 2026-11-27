@@ -14,8 +14,10 @@ project_format = "qicut.project"
 path = "src/qicut_project.rs"
 
 [dependencies]
+qicut-color.workspace = true
 schemars.workspace = true
 serde.workspace = true
+roxmltree.workspace = true
 
 [lints.rust]
 unsafe_code = "forbid"

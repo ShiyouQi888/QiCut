@@ -1,0 +1,17 @@
+[package]
+name = "qicut-color"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "QiCut shared color transform kernels"
+
+[package.metadata.qicut]
+product_name = "QiCut"
+domain_api = 1
+
+[lib]
+path = "src/qicut_color.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
