@@ -7,6 +7,7 @@ members = [
     "crates/qicut-media",
     "crates/qicut-render",
     "crates/qicut-openfilm",
+    "crates/qicut-services",
     "apps/qicut-mcp",
     "apps/qicut-desktop",
 ]
@@ -28,10 +29,12 @@ anyhow = "1"
 base64 = "0.22"
 clap = { version = "4", features = ["derive", "env"] }
 getrandom = "0.4"
+http = "1.5.0"
 qicut-core = { path = "crates/qicut-core" }
 qicut-media = { path = "crates/qicut-media" }
 qicut-openfilm = { path = "crates/qicut-openfilm" }
 qicut-render = { path = "crates/qicut-render" }
+qicut-services = { path = "crates/qicut-services" }
 qicut-project = { path = "crates/qicut-project" }
 rmcp = { version = "3", default-features = false, features = ["server", "macros", "schemars", "transport-io"] }
 schemars = "1"
@@ -39,6 +42,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
 thiserror = "2"
+url = "2.5.9"
+zeroize = "1.9.0"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "time"] }
 html5ever = "0.39"
 image = { version = "0.25.10", default-features = false, features = ["png"] }

@@ -13,6 +13,7 @@ use thiserror::Error;
 use tokio::{process::Command, time::timeout};
 
 const QICUT_FFPROBE_TIMEOUT: Duration = Duration::from_secs(30);
+const QICUT_SPEECH_PREPARATION_TIMEOUT: Duration = Duration::from_secs(600);
 const QICUT_LOCAL_CATALOG_MAX_ENTRIES: usize = 20_000;
 const QICUT_LOCAL_CATALOG_MAX_DEPTH: usize = 8;
 const QICUT_LOCAL_CATALOG_MAX_RESULTS: usize = 100;
@@ -579,6 +580,126 @@ pub enum QiCutMediaError {
     ProcessFailed { status: String, stderr: String },
     #[error("FFprobe returned invalid JSON: {0}")]
     InvalidJson(#[from] serde_json::Error),
+}
+
+#[derive(Debug, Error)]
+pub enum QiCutSpeechPreparationError {
+    #[error("cannot create a temporary QiCut speech workspace: {0}")]
+    TemporaryWorkspace(#[from] std::io::Error),
+    #[error("cannot start FFmpeg to prepare speech: {0}")]
+    Spawn(#[source] std::io::Error),
+    #[error("FFmpeg speech preparation timed out after {timeout_ms} ms")]
+    Timeout { timeout_ms: u64 },
+    #[error(
+        "FFmpeg could not extract an audio stream; check the asset's audio track and FFmpeg codecs"
+    )]
+    ProcessFailed { status: String },
+    #[error("prepared speech is {size_bytes} bytes; the limit is {maximum_size_bytes} bytes")]
+    TooLarge {
+        size_bytes: u64,
+        maximum_size_bytes: u64,
+    },
+    #[error("FFmpeg did not create a regular MP3 speech file")]
+    OutputMissing,
+}
+
+/// A mono, 16 kHz, 32 kbps MP3 derived from one selected project media file.
+/// The private temporary directory keeps the output alive until the caller drops this guard.
+pub struct QiCutPreparedSpeech {
+    _temporary_directory: tempfile::TempDir,
+    path: PathBuf,
+    size_bytes: u64,
+}
+
+impl QiCutPreparedSpeech {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn size_bytes(&self) -> u64 {
+        self.size_bytes
+    }
+}
+
+/// Extract and compress only the first audio stream for a bounded transcription upload.
+pub async fn qicut_prepare_speech_upload(
+    media_path: impl AsRef<Path>,
+    maximum_size_bytes: u64,
+) -> Result<QiCutPreparedSpeech, QiCutSpeechPreparationError> {
+    let media_path = media_path.as_ref();
+    let temporary_directory = tempfile::Builder::new().prefix("QiCut-Speech-").tempdir()?;
+    let output_path = temporary_directory.path().join("QiCut-Speech.mp3");
+    let executable = env::var_os("QICUT_FFMPEG")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("ffmpeg"));
+    let mut command = Command::new(executable);
+    command
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-protocol_whitelist",
+            "file,pipe",
+            "-i",
+        ])
+        .arg(media_path)
+        .args([
+            "-vn",
+            "-map",
+            "0:a:0",
+            "-ac",
+            "1",
+            "-ar",
+            "16000",
+            "-af",
+            "aresample=async=1:first_pts=0",
+            "-c:a",
+            "libmp3lame",
+            "-b:a",
+            "32k",
+            "-threads",
+            "1",
+            "-f",
+            "mp3",
+        ])
+        .arg(&output_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let status = timeout(QICUT_SPEECH_PREPARATION_TIMEOUT, command.status())
+        .await
+        .map_err(|_| QiCutSpeechPreparationError::Timeout {
+            timeout_ms: QICUT_SPEECH_PREPARATION_TIMEOUT
+                .as_millis()
+                .try_into()
+                .unwrap_or(u64::MAX),
+        })?
+        .map_err(QiCutSpeechPreparationError::Spawn)?;
+    if !status.success() {
+        return Err(QiCutSpeechPreparationError::ProcessFailed {
+            status: status.code().map_or_else(
+                || "terminated by signal".to_owned(),
+                |code| code.to_string(),
+            ),
+        });
+    }
+    let metadata = fs::symlink_metadata(&output_path)
+        .map_err(|_| QiCutSpeechPreparationError::OutputMissing)?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Err(QiCutSpeechPreparationError::OutputMissing);
+    }
+    if metadata.len() > maximum_size_bytes {
+        return Err(QiCutSpeechPreparationError::TooLarge {
+            size_bytes: metadata.len(),
+            maximum_size_bytes,
+        });
+    }
+    Ok(QiCutPreparedSpeech {
+        _temporary_directory: temporary_directory,
+        path: output_path,
+        size_bytes: metadata.len(),
+    })
 }
 
 impl QiCutMediaProbe {

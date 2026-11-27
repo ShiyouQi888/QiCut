@@ -18,8 +18,10 @@ use qicut_media::{
 use qicut_openfilm::QiCutOpenFilmImporter;
 use qicut_project::{QiCutAssetKind, QiCutAssetProvenance, QiCutSequence};
 use qicut_render::{QiCutRenderEngine, QiCutRenderOptions};
+use qicut_services::{QiCutServiceConfigInput, QiCutServiceStore};
 use serde::Serialize;
 use serde_json::json;
+use zeroize::Zeroizing;
 
 mod qicut_guides;
 
@@ -44,6 +46,11 @@ enum QiCutCliCommand {
     Get {
         #[command(subcommand)]
         command: QiCutGetCommand,
+    },
+    /// Configure or inspect user-owned HTTP services used by the MCP service tools.
+    Service {
+        #[command(subcommand)]
+        command: QiCutServiceCliCommand,
     },
     /// Open a QiCut project in the native desktop editor without starting a browser.
     Open {
@@ -210,6 +217,46 @@ enum QiCutGetCommand {
     },
 }
 
+#[derive(Debug, Subcommand)]
+enum QiCutServiceCliCommand {
+    /// Show configured services without revealing any saved credential.
+    List,
+    /// Add a service. Read its optional key from the named environment variable and protect it with Windows DPAPI.
+    Add {
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        url: String,
+        #[arg(long, default_value = "Authorization: Bearer {key}")]
+        auth_header: String,
+        #[arg(long, default_value = "")]
+        note: String,
+        #[arg(long)]
+        key_env: Option<String>,
+    },
+    /// Replace service settings by ID; omitted key-env preserves its current protected credential.
+    Update {
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        url: String,
+        #[arg(long, default_value = "Authorization: Bearer {key}")]
+        auth_header: String,
+        #[arg(long, default_value = "")]
+        note: String,
+        #[arg(long)]
+        key_env: Option<String>,
+        #[arg(long)]
+        clear_key: bool,
+    },
+    /// Delete a configured service and its protected credential.
+    Remove { id: String },
+    /// Remove only a configured service's protected credential.
+    RemoveKey { id: String },
+}
+
 #[derive(Clone, Copy, Debug, clap::ValueEnum)]
 enum QiCutCliAssetKind {
     Video,
@@ -286,6 +333,7 @@ async fn qicut_run(cli: QiCutCli) -> anyhow::Result<ExitCode> {
             }
         },
         QiCutCliCommand::Get { command } => qicut_get(command).await,
+        QiCutCliCommand::Service { command } => qicut_service_cli(command),
         QiCutCliCommand::Open { project } => qicut_open(&project),
         QiCutCliCommand::Inspect { project } => qicut_inspect(&project),
         QiCutCliCommand::Validate { project } => qicut_validate(&project),
@@ -430,6 +478,7 @@ async fn qicut_get(command: QiCutGetCommand) -> anyhow::Result<ExitCode> {
                         source: format!("qicut://library/cc0/{}", sound.id),
                         license: Some(sound.license.to_owned()),
                         attribution: Some("OpenFilm bundled CC0 sound library".to_owned()),
+                        generation: None,
                     }),
                 },
             )?;
@@ -494,6 +543,80 @@ fn qicut_new_operation_id() -> String {
         .unwrap_or_default()
         .as_micros();
     format!("qicut-cli-{}-{timestamp}", std::process::id())
+}
+
+fn qicut_service_cli(command: QiCutServiceCliCommand) -> anyhow::Result<ExitCode> {
+    let store = QiCutServiceStore::for_current_user()?;
+    match command {
+        QiCutServiceCliCommand::List => {
+            println!("{}", serde_json::to_string_pretty(&store.list()?)?);
+        }
+        QiCutServiceCliCommand::Add {
+            name,
+            url,
+            auth_header,
+            note,
+            key_env,
+        } => {
+            let summary = store.put(QiCutServiceConfigInput {
+                id: None,
+                name,
+                base_url: url,
+                auth_header: Some(auth_header),
+                note,
+                key: qicut_cli_service_key(key_env.as_deref())?,
+                clear_key: false,
+            })?;
+            println!("{}", serde_json::to_string_pretty(&summary)?);
+        }
+        QiCutServiceCliCommand::Update {
+            id,
+            name,
+            url,
+            auth_header,
+            note,
+            key_env,
+            clear_key,
+        } => {
+            let summary = store.put(QiCutServiceConfigInput {
+                id: Some(id),
+                name,
+                base_url: url,
+                auth_header: Some(auth_header),
+                note,
+                key: qicut_cli_service_key(key_env.as_deref())?,
+                clear_key,
+            })?;
+            println!("{}", serde_json::to_string_pretty(&summary)?);
+        }
+        QiCutServiceCliCommand::Remove { id } => {
+            store.remove(&id)?;
+            println!("{}", serde_json::to_string_pretty(&json!({"removed": id}))?);
+        }
+        QiCutServiceCliCommand::RemoveKey { id } => {
+            let summary = store.remove_key(&id)?;
+            println!("{}", serde_json::to_string_pretty(&summary)?);
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn qicut_cli_service_key(key_env_name: Option<&str>) -> anyhow::Result<Option<Zeroizing<String>>> {
+    key_env_name
+        .map(|name| {
+            anyhow::ensure!(
+                !name.is_empty()
+                    && name
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'),
+                "--key-env must name an environment variable"
+            );
+            let value = env::var(name).map_err(|_| {
+                anyhow::anyhow!("service key environment variable {name} is not set")
+            })?;
+            Ok(Zeroizing::new(value))
+        })
+        .transpose()
 }
 
 fn qicut_open(project: &Path) -> anyhow::Result<ExitCode> {

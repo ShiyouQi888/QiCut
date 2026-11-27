@@ -52,6 +52,65 @@ pub struct QiCutAssetProvenance {
     pub source: String,
     pub license: Option<String>,
     pub attribution: Option<String>,
+    /// Structured prompt, provider, model, and generation options for AI-created media.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<QiCutAssetGeneration>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+pub struct QiCutAssetGeneration {
+    pub provider: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub parameters: std::collections::BTreeMap<String, String>,
+}
+
+impl QiCutAssetGeneration {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.provider.trim().is_empty()
+            || self.provider.chars().count() > 128
+            || self.provider.chars().any(char::is_control)
+        {
+            return Err("generation provider must contain 1-128 printable characters".to_owned());
+        }
+        if self.model.as_ref().is_some_and(|model| {
+            model.trim().is_empty()
+                || model.chars().count() > 256
+                || model.chars().any(char::is_control)
+        }) {
+            return Err("generation model must contain 1-256 printable characters".to_owned());
+        }
+        if self.prompt.as_ref().is_some_and(|prompt| {
+            prompt.trim().is_empty()
+                || prompt.chars().count() > 8192
+                || prompt.chars().any(|character| {
+                    character.is_control() && !matches!(character, '\n' | '\r' | '\t')
+                })
+        }) {
+            return Err("generation prompt must contain 1-8192 characters".to_owned());
+        }
+        if self.parameters.len() > 32
+            || self.parameters.iter().any(|(name, value)| {
+                name.trim().is_empty()
+                    || name.len() > 64
+                    || !name
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+                    || value.chars().count() > 8192
+                    || value.chars().any(|character| {
+                        character.is_control() && !matches!(character, '\n' | '\r' | '\t')
+                    })
+            })
+        {
+            return Err(
+                "generation parameters must have at most 32 bounded, printable entries".to_owned(),
+            );
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -833,6 +892,15 @@ pub struct QiCutClipVisual {
     /// CSS `clip-path: inset(...)` crop, in top/right/bottom/left percentages.
     #[serde(default)]
     pub crop: QiCutCrop,
+    /// Optional native mask, evaluated after clip effects in the shared renderer.
+    #[serde(default)]
+    pub mask: Option<QiCutMask>,
+    /// Optional four-edge CSS-style alpha fade, multiplied with the geometric mask.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask_fade: Option<QiCutMaskFade>,
+    /// Optional OpenFilm-style outline composited along the mask boundary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask_stroke: Option<QiCutMaskStroke>,
     /// OpenFilm-compatible CSS blend mode. Older manifests default to `normal`.
     #[serde(default)]
     pub blend_mode: QiCutBlendMode,
@@ -992,6 +1060,15 @@ pub enum QiCutEffect {
     FilterInvert {
         amount: f64,
     },
+    /// YUV chroma-key transparency applied by the shared preview/export renderer.
+    ChromaKey {
+        /// Six hexadecimal RGB digits without a prefix, such as `00FF00`.
+        color: String,
+        /// Color-distance threshold from 0.00001 through 1.0.
+        similarity: f64,
+        /// Softness of the key boundary from 0 through 1.
+        blend: f64,
+    },
     /// OpenFilm's four monotone RGB tone curves. Coordinates are normalized to 0..1.
     RgbCurves {
         master: Vec<[f64; 2]>,
@@ -1038,6 +1115,9 @@ impl Default for QiCutClipVisual {
             opacity: 1.0,
             fit: QiCutObjectFit::Contain,
             crop: QiCutCrop::default(),
+            mask: None,
+            mask_fade: None,
+            mask_stroke: None,
             blend_mode: QiCutBlendMode::Normal,
             color_adjust: QiCutColorAdjust::default(),
             color_wheels: Box::default(),
@@ -1054,6 +1134,106 @@ pub struct QiCutCrop {
     pub right_percent: f64,
     pub bottom_percent: f64,
     pub left_percent: f64,
+}
+
+/// A static OpenFilm-style mask drawn in the fitted clip or layer box.
+/// Position and size use box percentages; feather and corner radius use the box's shorter side.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[serde(default)]
+pub struct QiCutMask {
+    pub shape: QiCutMaskShape,
+    pub x_percent: f64,
+    pub y_percent: f64,
+    pub width_percent: f64,
+    pub height_percent: f64,
+    pub rotation_deg: f64,
+    pub feather_percent: f64,
+    pub radius_percent: f64,
+    pub invert: bool,
+}
+
+impl Default for QiCutMask {
+    fn default() -> Self {
+        Self {
+            shape: QiCutMaskShape::Ellipse,
+            x_percent: 50.0,
+            y_percent: 50.0,
+            width_percent: 50.0,
+            height_percent: 50.0,
+            rotation_deg: 0.0,
+            feather_percent: 0.0,
+            radius_percent: 0.0,
+            invert: false,
+        }
+    }
+}
+
+/// Shape families supported by OpenFilm's static clip mask model.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum QiCutMaskShape {
+    Linear,
+    Mirror,
+    #[default]
+    Ellipse,
+    Rect,
+    Star,
+    Heart,
+}
+
+/// Static fade-in/fade-out coverage at the fitted box edges, matching OpenFilm's mask-based fade control.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[serde(default)]
+pub struct QiCutMaskFade {
+    pub top: bool,
+    pub right: bool,
+    pub bottom: bool,
+    pub left: bool,
+    /// 0.5..=50 percent of the corresponding box axis.
+    pub size_percent: f64,
+}
+
+/// Position of a static outline relative to the visible edge of a mask.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum QiCutMaskStrokePosition {
+    Inside,
+    #[default]
+    Center,
+    Outside,
+}
+
+/// Static colored stroke following a geometric mask boundary.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[serde(default)]
+pub struct QiCutMaskStroke {
+    /// Width as a percentage of the fitted box's shorter side.
+    pub width_percent: f64,
+    /// Normalized sRGB hex color in #RRGGBB or #RRGGBBAA form.
+    pub color: String,
+    pub position: QiCutMaskStrokePosition,
+}
+
+impl Default for QiCutMaskStroke {
+    fn default() -> Self {
+        Self {
+            width_percent: 1.0,
+            color: "#FFFFFFFF".to_owned(),
+            position: QiCutMaskStrokePosition::Center,
+        }
+    }
+}
+
+impl Default for QiCutMaskFade {
+    fn default() -> Self {
+        Self {
+            top: false,
+            right: false,
+            bottom: false,
+            left: false,
+            size_percent: 15.0,
+        }
+    }
 }
 
 /// 2D transform anchor offset from the center of a fitted clip or composition-layer box.
@@ -1198,6 +1378,15 @@ pub struct QiCutLayerVisual {
     /// CSS `clip-path: inset(...)` crop, in top/right/bottom/left percentages.
     #[serde(default)]
     pub crop: QiCutCrop,
+    /// Optional native mask, evaluated in the shared composition renderer.
+    #[serde(default)]
+    pub mask: Option<QiCutMask>,
+    /// Optional four-edge CSS-style alpha fade, multiplied with the geometric mask.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask_fade: Option<QiCutMaskFade>,
+    /// Optional OpenFilm-style outline composited along the mask boundary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask_stroke: Option<QiCutMaskStroke>,
     /// OpenFilm-compatible CSS blend mode. Older manifests default to `normal`.
     #[serde(default)]
     pub blend_mode: QiCutBlendMode,
@@ -1215,6 +1404,9 @@ impl Default for QiCutLayerVisual {
             opacity: 1.0,
             fit: QiCutObjectFit::Contain,
             crop: QiCutCrop::default(),
+            mask: None,
+            mask_fade: None,
+            mask_stroke: None,
             blend_mode: QiCutBlendMode::Normal,
         }
     }
@@ -1926,6 +2118,23 @@ pub fn qicut_snap_clip_start(
     proposed_start_us: u64,
     tolerance_us: u64,
 ) -> Option<u64> {
+    qicut_snap_clip_start_excluding(
+        sequence,
+        moving_clip_id,
+        &BTreeSet::new(),
+        proposed_start_us,
+        tolerance_us,
+    )
+}
+
+/// Snap a clip start while ignoring other clips that are moving as one selection.
+pub fn qicut_snap_clip_start_excluding(
+    sequence: &QiCutSequence,
+    moving_clip_id: &str,
+    excluded_clip_ids: &BTreeSet<String>,
+    proposed_start_us: u64,
+    tolerance_us: u64,
+) -> Option<u64> {
     let moving_clip = sequence
         .tracks
         .iter()
@@ -1949,7 +2158,7 @@ pub fn qicut_snap_clip_start(
         .tracks
         .iter()
         .flat_map(|track| &track.clips)
-        .filter(|clip| clip.id != moving_clip_id)
+        .filter(|clip| clip.id != moving_clip_id && !excluded_clip_ids.contains(&clip.id))
     {
         let Some(end_us) = clip
             .timeline_duration_us()
@@ -2116,6 +2325,10 @@ impl QiCutProject {
                         attribution.chars().count() > 512
                             || attribution.chars().any(char::is_control)
                     })
+                    || provenance
+                        .generation
+                        .as_ref()
+                        .is_some_and(|generation| generation.validate().is_err())
             }) {
                 push_diagnostic(
                     &mut diagnostics,
@@ -2375,6 +2588,15 @@ impl QiCutProject {
                             .height_px
                             .is_some_and(|height| height == 0 || height > 16_384)
                         || !qicut_crop_is_valid(clip.visual.crop)
+                        || !clip.visual.mask.as_ref().is_none_or(qicut_mask_is_valid)
+                        || !clip
+                            .visual
+                            .mask_fade
+                            .as_ref()
+                            .is_none_or(qicut_mask_fade_is_valid)
+                        || !clip.visual.mask_stroke.as_ref().is_none_or(|stroke| {
+                            clip.visual.mask.is_some() && qicut_mask_stroke_is_valid(stroke)
+                        })
                         || !clip.audio_gain.is_finite()
                         || !(0.0..=100.0).contains(&clip.audio_gain)
                         || !clip.audio_pan.is_finite()
@@ -2993,7 +3215,67 @@ fn qicut_layer_visual_is_valid(visual: &QiCutLayerVisual) -> bool {
             .height_px
             .is_none_or(|dimension| (1..=16_384).contains(&dimension))
         && qicut_crop_is_valid(visual.crop)
+        && visual.mask.as_ref().is_none_or(qicut_mask_is_valid)
+        && visual
+            .mask_fade
+            .as_ref()
+            .is_none_or(qicut_mask_fade_is_valid)
+        && visual
+            .mask_stroke
+            .as_ref()
+            .is_none_or(|stroke| visual.mask.is_some() && qicut_mask_stroke_is_valid(stroke))
         && qicut_transform_anchor_is_valid(visual.anchor)
+}
+
+fn qicut_mask_fade_is_valid(fade: &QiCutMaskFade) -> bool {
+    (fade.top || fade.right || fade.bottom || fade.left)
+        && fade.size_percent.is_finite()
+        && (0.5..=50.0).contains(&fade.size_percent)
+}
+
+fn qicut_mask_stroke_is_valid(stroke: &QiCutMaskStroke) -> bool {
+    stroke.width_percent.is_finite()
+        && (0.0..=100_000.0).contains(&stroke.width_percent)
+        && matches!(stroke.color.len(), 7 | 9)
+        && stroke.color.starts_with('#')
+        && stroke.color[1..]
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn qicut_mask_is_valid(mask: &QiCutMask) -> bool {
+    let sized_shape = matches!(
+        mask.shape,
+        QiCutMaskShape::Ellipse
+            | QiCutMaskShape::Rect
+            | QiCutMaskShape::Star
+            | QiCutMaskShape::Heart
+    );
+    mask.x_percent.is_finite()
+        && (-500.0..=600.0).contains(&mask.x_percent)
+        && mask.y_percent.is_finite()
+        && (-500.0..=600.0).contains(&mask.y_percent)
+        && mask.width_percent.is_finite()
+        && (if sized_shape {
+            (0.5..=1000.0).contains(&mask.width_percent)
+        } else {
+            (0.0..=1000.0).contains(&mask.width_percent)
+        })
+        && mask.height_percent.is_finite()
+        && (if sized_shape || mask.shape == QiCutMaskShape::Mirror {
+            (0.5..=1000.0).contains(&mask.height_percent)
+        } else {
+            (0.0..=1000.0).contains(&mask.height_percent)
+        })
+        && mask.rotation_deg.is_finite()
+        && (-180.0..=180.0).contains(&mask.rotation_deg)
+        && (mask.shape != QiCutMaskShape::Ellipse || mask.rotation_deg == 0.0)
+        && mask.feather_percent.is_finite()
+        && (0.0..=100.0).contains(&mask.feather_percent)
+        && (!matches!(mask.shape, QiCutMaskShape::Star | QiCutMaskShape::Heart)
+            || mask.feather_percent == 0.0)
+        && mask.radius_percent.is_finite()
+        && (0.0..=100.0).contains(&mask.radius_percent)
 }
 
 fn qicut_crop_is_valid(crop: QiCutCrop) -> bool {
@@ -3037,6 +3319,18 @@ fn qicut_effect_is_valid(effect: &QiCutEffect) -> bool {
         }
         QiCutEffect::FilterGrayscale { amount } | QiCutEffect::FilterInvert { amount } => {
             amount.is_finite() && (0.0..=1.0).contains(amount)
+        }
+        QiCutEffect::ChromaKey {
+            color,
+            similarity,
+            blend,
+        } => {
+            color.len() == 6
+                && color.bytes().all(|byte| byte.is_ascii_hexdigit())
+                && similarity.is_finite()
+                && (0.00001..=1.0).contains(similarity)
+                && blend.is_finite()
+                && (0.0..=1.0).contains(blend)
         }
         QiCutEffect::RgbCurves {
             master,

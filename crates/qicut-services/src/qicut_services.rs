@@ -1,0 +1,1083 @@
+//! User-configured QiCut HTTP services with OS-protected credentials.
+
+use std::{env, fs, io::Write, path::PathBuf, time::Duration};
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use http::{HeaderName, Method};
+use serde::{Deserialize, Serialize};
+use tempfile::Builder;
+use thiserror::Error;
+use url::Url;
+use zeroize::{Zeroize, Zeroizing};
+
+const QICUT_SERVICE_SCHEMA_VERSION: u32 = 1;
+const QICUT_SERVICE_FILE_NAME: &str = "QiCut-Services.json";
+const QICUT_SERVICE_TIMEOUT: Duration = Duration::from_secs(600);
+const QICUT_SERVICE_RESPONSE_LIMIT: u64 = 200 << 20;
+const QICUT_SERVICE_NOTE_LIMIT: usize = 2000;
+const QICUT_SERVICE_KEY_LIMIT: usize = 4096;
+const QICUT_DPAPI_ENTROPY: &[u8] = b"QiCut user service credentials v1";
+const QICUT_DEFAULT_AUTH: &str = "Authorization: Bearer {key}";
+
+#[derive(Debug, Error)]
+pub enum QiCutServiceError {
+    #[error("QiCut service settings are unavailable: {0}")]
+    SettingsUnavailable(String),
+    #[error("cannot read or write QiCut service settings: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("QiCut service settings are invalid: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("invalid QiCut service configuration: {0}")]
+    InvalidConfiguration(String),
+    #[error("QiCut service was not found: {0}")]
+    ServiceNotFound(String),
+    #[error("QiCut service credential protection failed: {0}")]
+    Credential(String),
+    #[error("QiCut service request failed: {0}")]
+    Request(String),
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct QiCutServiceRegistryFile {
+    schema_version: u32,
+    services: Vec<QiCutSavedService>,
+}
+
+impl Default for QiCutServiceRegistryFile {
+    fn default() -> Self {
+        Self {
+            schema_version: QICUT_SERVICE_SCHEMA_VERSION,
+            services: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct QiCutSavedService {
+    id: String,
+    name: String,
+    base_url: String,
+    auth_header: String,
+    note: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    protected_key: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct QiCutServiceSummary {
+    pub id: String,
+    pub name: String,
+    pub base_url: String,
+    pub auth_header: String,
+    pub note: String,
+    pub has_key: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct QiCutServiceCallResponse {
+    pub service_id: String,
+    pub status: u16,
+    pub content_type: Option<String>,
+    pub body: Vec<u8>,
+}
+
+pub struct QiCutServiceConfigInput {
+    pub id: Option<String>,
+    pub name: String,
+    pub base_url: String,
+    pub auth_header: Option<String>,
+    pub note: String,
+    pub key: Option<Zeroizing<String>>,
+    pub clear_key: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct QiCutServiceStore {
+    settings_path: PathBuf,
+}
+
+impl QiCutServiceStore {
+    pub fn for_current_user() -> Result<Self, QiCutServiceError> {
+        let config_directory = if let Some(app_data) = env::var_os("APPDATA") {
+            PathBuf::from(app_data).join("QiCut")
+        } else if let Some(config_home) = env::var_os("XDG_CONFIG_HOME") {
+            PathBuf::from(config_home).join("qicut")
+        } else if let Some(home) = env::var_os("USERPROFILE").or_else(|| env::var_os("HOME")) {
+            PathBuf::from(home).join(".config").join("qicut")
+        } else {
+            return Err(QiCutServiceError::SettingsUnavailable(
+                "neither APPDATA nor a user home directory is available".to_owned(),
+            ));
+        };
+        Ok(Self {
+            settings_path: config_directory.join(QICUT_SERVICE_FILE_NAME),
+        })
+    }
+
+    pub fn list(&self) -> Result<Vec<QiCutServiceSummary>, QiCutServiceError> {
+        Ok(self
+            .load_registry()?
+            .services
+            .iter()
+            .map(QiCutSavedService::summary)
+            .collect())
+    }
+
+    /// Add a service or update one by its stable ID. `key` is protected before it reaches disk.
+    pub fn put(
+        &self,
+        input: QiCutServiceConfigInput,
+    ) -> Result<QiCutServiceSummary, QiCutServiceError> {
+        let QiCutServiceConfigInput {
+            id,
+            name,
+            base_url,
+            auth_header,
+            note,
+            key,
+            clear_key,
+        } = input;
+        let name = qicut_clean_name(&name)?;
+        let note = qicut_clean_note(&note)?;
+        let auth_header = qicut_clean_auth(auth_header.as_deref().unwrap_or(QICUT_DEFAULT_AUTH))?;
+        let base_url = qicut_clean_base_url(&base_url)?;
+        if clear_key && key.is_some() {
+            return Err(QiCutServiceError::InvalidConfiguration(
+                "provide a key or clear it, not both".to_owned(),
+            ));
+        }
+        let replacement_key = key
+            .as_deref()
+            .map(|key| qicut_protect_key(key.as_str()))
+            .transpose()?;
+        let mut registry = self.load_registry()?;
+        let existing_index = id.as_deref().map(|id| {
+            registry
+                .services
+                .iter()
+                .position(|service| service.id == id)
+        });
+        let existing_index = match existing_index {
+            Some(Some(index)) => Some(index),
+            Some(None) => {
+                return Err(QiCutServiceError::ServiceNotFound(
+                    id.expect("an update request includes a service ID")
+                        .to_owned(),
+                ));
+            }
+            None => None,
+        };
+        if registry
+            .services
+            .iter()
+            .enumerate()
+            .any(|(index, service)| {
+                Some(index) != existing_index && service.name.eq_ignore_ascii_case(&name)
+            })
+        {
+            return Err(QiCutServiceError::InvalidConfiguration(format!(
+                "a service named {name} already exists"
+            )));
+        }
+
+        let id = existing_index
+            .map(|index| registry.services[index].id.clone())
+            .unwrap_or_else(|| qicut_unique_service_id(&name, &registry.services));
+        let protected_key = if key.is_some() || clear_key {
+            replacement_key
+        } else {
+            existing_index.and_then(|index| registry.services[index].protected_key.clone())
+        };
+        let service = QiCutSavedService {
+            id,
+            name,
+            base_url,
+            auth_header,
+            note,
+            protected_key,
+        };
+        if let Some(index) = existing_index {
+            registry.services[index] = service.clone();
+        } else {
+            registry.services.push(service.clone());
+        }
+        self.save_registry(&registry)?;
+        Ok(service.summary())
+    }
+
+    pub fn remove(&self, id: &str) -> Result<(), QiCutServiceError> {
+        let mut registry = self.load_registry()?;
+        let Some(index) = registry
+            .services
+            .iter()
+            .position(|service| service.id == id)
+        else {
+            return Err(QiCutServiceError::ServiceNotFound(id.to_owned()));
+        };
+        registry.services.remove(index);
+        self.save_registry(&registry)
+    }
+
+    pub fn remove_key(&self, id: &str) -> Result<QiCutServiceSummary, QiCutServiceError> {
+        let mut registry = self.load_registry()?;
+        let Some(service) = registry
+            .services
+            .iter_mut()
+            .find(|service| service.id == id)
+        else {
+            return Err(QiCutServiceError::ServiceNotFound(id.to_owned()));
+        };
+        service.protected_key = None;
+        let summary = service.summary();
+        self.save_registry(&registry)?;
+        Ok(summary)
+    }
+
+    pub fn call(
+        &self,
+        id: &str,
+        method: &str,
+        path: &str,
+        headers: &[(String, String)],
+        content_type: Option<&str>,
+        body: Option<&[u8]>,
+    ) -> Result<QiCutServiceCallResponse, QiCutServiceError> {
+        if body.is_some_and(|body| body.len() as u64 > QICUT_SERVICE_RESPONSE_LIMIT) {
+            return Err(QiCutServiceError::InvalidConfiguration(format!(
+                "request body exceeds {} MiB",
+                QICUT_SERVICE_RESPONSE_LIMIT >> 20
+            )));
+        }
+        let registry = self.load_registry()?;
+        let service = registry
+            .services
+            .iter()
+            .find(|service| service.id == id)
+            .ok_or_else(|| QiCutServiceError::ServiceNotFound(id.to_owned()))?;
+        let key = service
+            .protected_key
+            .as_deref()
+            .map(qicut_unprotect_key)
+            .transpose()?;
+        let key = key.map(Zeroizing::new);
+        let key_ref = key.as_deref().map(String::as_str);
+        let has_placeholder =
+            path.contains("{key}") || headers.iter().any(|(_, value)| value.contains("{key}"));
+        if has_placeholder && key_ref.is_none() {
+            return Err(QiCutServiceError::InvalidConfiguration(format!(
+                "{} has no saved key for the requested {{key}} placeholder",
+                service.name
+            )));
+        }
+
+        let target = qicut_service_target(&service.base_url, path, key_ref)?;
+        let method = qicut_service_method(method)?;
+        if body.is_some() && matches!(method, Method::GET | Method::HEAD) {
+            return Err(QiCutServiceError::InvalidConfiguration(format!(
+                "{} requests cannot contain a body",
+                method.as_str()
+            )));
+        }
+        let mut request_headers = Zeroizing::new(Vec::with_capacity(headers.len() + 2));
+        let mut auth_placed = has_placeholder;
+        for (name, value) in headers {
+            let name = qicut_clean_header_name(name)?;
+            if matches!(
+                name.as_str(),
+                "host"
+                    | "content-length"
+                    | "connection"
+                    | "transfer-encoding"
+                    | "proxy-authorization"
+            ) {
+                return Err(QiCutServiceError::InvalidConfiguration(format!(
+                    "the {name} request header is controlled by QiCut"
+                )));
+            }
+            let value = qicut_fill_key(value, key_ref, false)?;
+            if name.eq_ignore_ascii_case("authorization") {
+                auth_placed = true;
+            }
+            let name = HeaderName::try_from(name.as_str())
+                .map_err(|error| QiCutServiceError::InvalidConfiguration(error.to_string()))?;
+            qicut_validate_header_value(&value)?;
+            request_headers.push((name.to_string(), value.to_string()));
+        }
+        if let Some(key) = key_ref.filter(|_| !auth_placed) {
+            let (name, value) = service.auth_header.split_once(':').ok_or_else(|| {
+                QiCutServiceError::InvalidConfiguration("saved auth_header is malformed".to_owned())
+            })?;
+            let value = Zeroizing::new(value.trim().replace("{key}", key));
+            let name = HeaderName::try_from(name.trim())
+                .map_err(|error| QiCutServiceError::InvalidConfiguration(error.to_string()))?;
+            qicut_validate_header_value(&value)?;
+            request_headers.push((name.to_string(), value.to_string()));
+        }
+        if let Some(content_type) = content_type {
+            qicut_validate_header_value(content_type)?;
+            request_headers.push((
+                http::header::CONTENT_TYPE.to_string(),
+                content_type.to_owned(),
+            ));
+        }
+        let (status, content_type, mut response_body) = qicut_send_service_request(
+            method.as_str(),
+            target,
+            request_headers.as_slice(),
+            body.unwrap_or_default().to_vec(),
+        )?;
+        if let Some(secret) = key_ref
+            && let Ok(text) = std::str::from_utf8(&response_body)
+            && text.contains(secret)
+        {
+            let redacted = Zeroizing::new(text.replace(secret, "••••"));
+            response_body.zeroize();
+            response_body = redacted.as_bytes().to_vec();
+        }
+        Ok(QiCutServiceCallResponse {
+            service_id: service.id.clone(),
+            status,
+            content_type,
+            body: response_body,
+        })
+    }
+
+    fn load_registry(&self) -> Result<QiCutServiceRegistryFile, QiCutServiceError> {
+        let raw = match fs::read(&self.settings_path) {
+            Ok(raw) => raw,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(QiCutServiceRegistryFile::default());
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let registry: QiCutServiceRegistryFile = serde_json::from_slice(&raw)?;
+        if registry.schema_version != QICUT_SERVICE_SCHEMA_VERSION {
+            return Err(QiCutServiceError::InvalidConfiguration(format!(
+                "unsupported service registry schema version {}",
+                registry.schema_version
+            )));
+        }
+        Ok(registry)
+    }
+
+    fn save_registry(&self, registry: &QiCutServiceRegistryFile) -> Result<(), QiCutServiceError> {
+        let parent = self.settings_path.parent().ok_or_else(|| {
+            QiCutServiceError::SettingsUnavailable("settings path has no parent".to_owned())
+        })?;
+        fs::create_dir_all(parent)?;
+        let mut temporary = Builder::new()
+            .prefix("QiCut-Services-")
+            .tempfile_in(parent)?;
+        temporary.write_all(&serde_json::to_vec_pretty(registry)?)?;
+        temporary.as_file().sync_all()?;
+        temporary
+            .persist(&self.settings_path)
+            .map_err(|error| QiCutServiceError::Io(error.error))?;
+        Ok(())
+    }
+}
+
+impl QiCutSavedService {
+    fn summary(&self) -> QiCutServiceSummary {
+        QiCutServiceSummary {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            base_url: self.base_url.clone(),
+            auth_header: self.auth_header.clone(),
+            note: self.note.clone(),
+            has_key: self.protected_key.is_some(),
+        }
+    }
+}
+
+fn qicut_clean_name(name: &str) -> Result<String, QiCutServiceError> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 40 || name.chars().any(char::is_control) {
+        return Err(QiCutServiceError::InvalidConfiguration(
+            "service name must be 1 to 40 characters without control characters".to_owned(),
+        ));
+    }
+    Ok(name.to_owned())
+}
+
+fn qicut_clean_note(note: &str) -> Result<String, QiCutServiceError> {
+    let note = note.trim();
+    if note.chars().count() > QICUT_SERVICE_NOTE_LIMIT || note.contains('\0') {
+        return Err(QiCutServiceError::InvalidConfiguration(format!(
+            "service note must be at most {QICUT_SERVICE_NOTE_LIMIT} characters"
+        )));
+    }
+    Ok(note.to_owned())
+}
+
+fn qicut_clean_auth(auth: &str) -> Result<String, QiCutServiceError> {
+    let auth = auth.trim();
+    if auth.is_empty() {
+        return Ok(QICUT_DEFAULT_AUTH.to_owned());
+    }
+    let Some((name, value)) = auth.split_once(':') else {
+        return Err(QiCutServiceError::InvalidConfiguration(
+            "auth_header must be written `Header-Name: value {key}`".to_owned(),
+        ));
+    };
+    qicut_clean_header_name(name.trim())?;
+    if !value.contains("{key}") || value.chars().any(char::is_control) {
+        return Err(QiCutServiceError::InvalidConfiguration(
+            "auth_header must contain the {key} placeholder on one line".to_owned(),
+        ));
+    }
+    Ok(format!("{}: {}", name.trim(), value.trim()))
+}
+
+fn qicut_clean_header_name(name: &str) -> Result<String, QiCutServiceError> {
+    if name.is_empty()
+        || !name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    {
+        return Err(QiCutServiceError::InvalidConfiguration(
+            "header names may contain only ASCII letters, digits, and hyphens".to_owned(),
+        ));
+    }
+    Ok(name.to_owned())
+}
+
+fn qicut_validate_header_value(value: &str) -> Result<(), QiCutServiceError> {
+    if !value
+        .bytes()
+        .all(|byte| byte == b'\t' || (b' '..=b'~').contains(&byte))
+    {
+        return Err(QiCutServiceError::InvalidConfiguration(
+            "header values must use visible ASCII and cannot contain line breaks".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn qicut_clean_base_url(base_url: &str) -> Result<String, QiCutServiceError> {
+    let mut base = Url::parse(base_url.trim()).map_err(|error| {
+        QiCutServiceError::InvalidConfiguration(format!("base_url is not a valid URL: {error}"))
+    })?;
+    if !matches!(base.scheme(), "http" | "https")
+        || base.username() != ""
+        || base.password().is_some()
+        || base.query().is_some()
+        || base.fragment().is_some()
+        || base.path().to_ascii_lowercase().contains("%2e")
+        || base
+            .path()
+            .split('/')
+            .any(|part| part == "." || part == "..")
+    {
+        return Err(QiCutServiceError::InvalidConfiguration(
+            "base_url must be an http(s) service URL without user info, query, fragment, or dot segments".to_owned(),
+        ));
+    }
+    if base.scheme() == "http" && !qicut_is_loopback_host(base.host_str()) {
+        return Err(QiCutServiceError::InvalidConfiguration(
+            "remote services must use HTTPS; unencrypted HTTP is allowed only for loopback hosts"
+                .to_owned(),
+        ));
+    }
+    let path = base.path().trim_end_matches('/').to_owned();
+    base.set_path(&path);
+    Ok(base.to_string().trim_end_matches('/').to_owned())
+}
+
+fn qicut_is_loopback_host(host: Option<&str>) -> bool {
+    host.is_some_and(|host| {
+        host.eq_ignore_ascii_case("localhost")
+            || host
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|address| address.is_loopback())
+    })
+}
+
+fn qicut_unique_service_id(name: &str, existing: &[QiCutSavedService]) -> String {
+    let base = name
+        .chars()
+        .flat_map(char::to_lowercase)
+        .map(|character| {
+            if character.is_ascii_alphanumeric() {
+                character
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>()
+        .split('-')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    let base = if base.is_empty() {
+        "service".to_owned()
+    } else {
+        base.chars().take(40).collect()
+    };
+    if existing.iter().all(|service| service.id != base) {
+        return base;
+    }
+    for index in 2_u32.. {
+        let candidate = format!("{base}-{index}");
+        if existing.iter().all(|service| service.id != candidate) {
+            return candidate;
+        }
+    }
+    unreachable!("u32 service suffix space is exhausted")
+}
+
+fn qicut_service_method(method: &str) -> Result<Method, QiCutServiceError> {
+    let method =
+        Method::from_bytes(method.trim().to_ascii_uppercase().as_bytes()).map_err(|_| {
+            QiCutServiceError::InvalidConfiguration("method is not a valid HTTP method".to_owned())
+        })?;
+    if !matches!(
+        method,
+        Method::GET
+            | Method::HEAD
+            | Method::POST
+            | Method::PUT
+            | Method::PATCH
+            | Method::DELETE
+            | Method::OPTIONS
+    ) {
+        return Err(QiCutServiceError::InvalidConfiguration(format!(
+            "{} is not an allowed service request method",
+            method.as_str()
+        )));
+    }
+    Ok(method)
+}
+
+fn qicut_service_target(
+    base_url: &str,
+    requested_path: &str,
+    key: Option<&str>,
+) -> Result<Url, QiCutServiceError> {
+    let base = Url::parse(base_url).map_err(|error| {
+        QiCutServiceError::InvalidConfiguration(format!("saved service URL is invalid: {error}"))
+    })?;
+    let path = qicut_fill_key(requested_path, key, true)?;
+    if path.starts_with("//")
+        || path.starts_with('\\')
+        || path.contains('\\')
+        || path.contains('#')
+        || path.chars().any(char::is_control)
+    {
+        return Err(QiCutServiceError::InvalidConfiguration(
+            "path must stay under the configured service and cannot contain fragments or backslashes".to_owned(),
+        ));
+    }
+    let (route, query) = path
+        .split_once('?')
+        .map_or((path.as_str(), None), |(route, query)| (route, Some(query)));
+    if route.to_ascii_lowercase().contains("%2e")
+        || route
+            .split('/')
+            .any(|segment| segment == "." || segment == "..")
+    {
+        return Err(QiCutServiceError::InvalidConfiguration(
+            "path cannot contain dot segments".to_owned(),
+        ));
+    }
+    let base_path = base.path().trim_end_matches('/');
+    let route = route.trim_start_matches('/');
+    let target_path = Zeroizing::new(if route.is_empty() {
+        base_path.to_owned()
+    } else if base_path.is_empty() {
+        format!("/{route}")
+    } else {
+        format!("{base_path}/{route}")
+    });
+    let origin = base.origin().ascii_serialization();
+    let query_suffix = Zeroizing::new(query.map_or_else(String::new, |query| format!("?{query}")));
+    use std::fmt::Write as _;
+    let mut target_text = Zeroizing::new(String::new());
+    let _ = write!(
+        &mut *target_text,
+        "{origin}{}{}",
+        target_path.as_str(),
+        query_suffix.as_str()
+    );
+    let target = Url::parse(&target_text).map_err(|error| {
+        QiCutServiceError::InvalidConfiguration(format!("service path is invalid: {error}"))
+    })?;
+    let base_path = base.path().trim_end_matches('/');
+    if target.origin() != base.origin()
+        || !(target.path() == base_path
+            || base_path.is_empty()
+            || target.path().starts_with(&format!("{base_path}/")))
+    {
+        return Err(QiCutServiceError::InvalidConfiguration(
+            "request path must stay under the configured service origin and base path".to_owned(),
+        ));
+    }
+    if target.scheme() == "http" && !qicut_is_loopback_host(target.host_str()) {
+        return Err(QiCutServiceError::InvalidConfiguration(
+            "QiCut allows HTTP service calls only to loopback addresses; use HTTPS for remote services".to_owned(),
+        ));
+    }
+    Ok(target)
+}
+
+fn qicut_fill_key(
+    text: &str,
+    key: Option<&str>,
+    percent_encode: bool,
+) -> Result<Zeroizing<String>, QiCutServiceError> {
+    if !text.contains("{key}") {
+        return Ok(Zeroizing::new(text.to_owned()));
+    }
+    let Some(key) = key else {
+        return Err(QiCutServiceError::InvalidConfiguration(
+            "request uses {key} but this service has no saved key".to_owned(),
+        ));
+    };
+    let key = if percent_encode {
+        qicut_percent_encode(key.as_bytes())
+    } else {
+        Zeroizing::new(key.to_owned())
+    };
+    Ok(Zeroizing::new(text.replace("{key}", &key)))
+}
+
+fn qicut_percent_encode(bytes: &[u8]) -> Zeroizing<String> {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut encoded = Zeroizing::new(String::with_capacity(bytes.len()));
+    for byte in bytes {
+        if byte.is_ascii_alphanumeric() || matches!(*byte, b'-' | b'.' | b'_' | b'~') {
+            encoded.push(char::from(*byte));
+        } else {
+            encoded.push('%');
+            encoded.push(char::from(HEX[usize::from(byte >> 4)]));
+            encoded.push(char::from(HEX[usize::from(byte & 0x0f)]));
+        }
+    }
+    encoded
+}
+
+fn qicut_send_service_request(
+    method: &str,
+    target: Url,
+    headers: &[(String, String)],
+    body: Vec<u8>,
+) -> Result<(u16, Option<String>, Vec<u8>), QiCutServiceError> {
+    #[cfg(windows)]
+    {
+        let mut target = target;
+        let result = qicut_winhttp_request(method, &target, headers, body);
+        target.set_query(None);
+        target.set_path("");
+        result
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (method, target, headers, body);
+        Err(QiCutServiceError::Request(
+            "native QiCut service requests are currently supported on Windows only".to_owned(),
+        ))
+    }
+}
+
+#[cfg(windows)]
+struct QiCutWinHttpHandle(*mut std::ffi::c_void);
+
+#[cfg(windows)]
+impl Drop for QiCutWinHttpHandle {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: this wrapper owns each successful WinHTTP handle and closes it once.
+            unsafe { windows_sys::Win32::Networking::WinHttp::WinHttpCloseHandle(self.0) };
+        }
+    }
+}
+
+#[cfg(windows)]
+fn qicut_winhttp_request(
+    method: &str,
+    target: &Url,
+    headers: &[(String, String)],
+    body: Vec<u8>,
+) -> Result<(u16, Option<String>, Vec<u8>), QiCutServiceError> {
+    use std::{
+        ffi::c_void,
+        ptr::{null, null_mut},
+    };
+    use windows_sys::Win32::Networking::WinHttp::{
+        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_OPTION_REDIRECT_POLICY,
+        WINHTTP_OPTION_REDIRECT_POLICY_NEVER, WINHTTP_QUERY_CONTENT_TYPE,
+        WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE, WinHttpConnect, WinHttpOpen,
+        WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData,
+        WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
+    };
+
+    let body = Zeroizing::new(body);
+
+    fn failed(action: &str) -> QiCutServiceError {
+        QiCutServiceError::Request(format!(
+            "WinHTTP could not {action}: {}",
+            std::io::Error::last_os_error()
+        ))
+    }
+
+    fn wide(value: &str) -> Vec<u16> {
+        value.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    let agent = wide("QiCut/0.1");
+    // SAFETY: `agent` is a live NUL-terminated UTF-16 string; the remaining arguments are null
+    // pointers selecting automatic system proxy discovery and an asynchronous-free session.
+    let session = unsafe {
+        WinHttpOpen(
+            agent.as_ptr(),
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            null(),
+            null(),
+            0,
+        )
+    };
+    if session.is_null() {
+        return Err(failed("open a network session"));
+    }
+    let session = QiCutWinHttpHandle(session);
+    let timeout_ms: i32 = QICUT_SERVICE_TIMEOUT
+        .as_millis()
+        .try_into()
+        .unwrap_or(i32::MAX);
+    // SAFETY: the session is valid and the timeout values are bounded positive millisecond values.
+    if unsafe { WinHttpSetTimeouts(session.0, timeout_ms, timeout_ms, timeout_ms, timeout_ms) } == 0
+    {
+        return Err(failed("set service request timeouts"));
+    }
+
+    let host = wide(target.host_str().ok_or_else(|| {
+        QiCutServiceError::InvalidConfiguration("service URL has no host".to_owned())
+    })?);
+    let port = target.port_or_known_default().ok_or_else(|| {
+        QiCutServiceError::InvalidConfiguration("service URL has no port".to_owned())
+    })?;
+    // SAFETY: the session handle and UTF-16 host are valid for the duration of the call.
+    let connection = unsafe { WinHttpConnect(session.0, host.as_ptr(), port, 0) };
+    if connection.is_null() {
+        return Err(failed("connect to the configured service"));
+    }
+    let connection = QiCutWinHttpHandle(connection);
+
+    let verb = wide(method);
+    use std::fmt::Write as _;
+    let mut object_path = Zeroizing::new(String::new());
+    let mut query_suffix = Zeroizing::new(String::new());
+    if let Some(query) = target.query() {
+        let _ = write!(&mut *query_suffix, "?{query}");
+    }
+    let _ = write!(
+        &mut *object_path,
+        "{}{}",
+        target.path(),
+        query_suffix.as_str()
+    );
+    let object_name = Zeroizing::new(wide(&object_path));
+    let flags = if target.scheme() == "https" {
+        WINHTTP_FLAG_SECURE
+    } else {
+        0
+    };
+    // SAFETY: connection is valid; all string pointers are NUL-terminated and remain live here.
+    let request = unsafe {
+        WinHttpOpenRequest(
+            connection.0,
+            verb.as_ptr(),
+            object_name.as_ptr(),
+            null(),
+            null(),
+            null(),
+            flags,
+        )
+    };
+    if request.is_null() {
+        return Err(failed("create the service request"));
+    }
+    let request = QiCutWinHttpHandle(request);
+    let redirect_policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+    // SAFETY: request is valid and the redirect policy pointer references a live u32 value.
+    if unsafe {
+        WinHttpSetOption(
+            request.0,
+            WINHTTP_OPTION_REDIRECT_POLICY,
+            (&redirect_policy as *const u32).cast::<c_void>(),
+            std::mem::size_of_val(&redirect_policy) as u32,
+        )
+    } == 0
+    {
+        return Err(failed("disable service redirects"));
+    }
+
+    let mut header_text = Zeroizing::new(String::new());
+    for (name, value) in headers {
+        let _ = write!(&mut *header_text, "{name}: {value}\r\n");
+    }
+    let mut wide_headers = Zeroizing::new(wide(&header_text));
+    let header_length: u32 = (wide_headers.len() - 1).try_into().map_err(|_| {
+        QiCutServiceError::InvalidConfiguration("request headers exceed WinHTTP limits".to_owned())
+    })?;
+    let body_length: u32 = body.len().try_into().map_err(|_| {
+        QiCutServiceError::InvalidConfiguration("request body exceeds WinHTTP limits".to_owned())
+    })?;
+    let body_pointer = if body.is_empty() {
+        null()
+    } else {
+        body.as_ptr().cast::<c_void>()
+    };
+    // SAFETY: request is valid; headers and body point to initialized buffers sized by the
+    // accompanying lengths. Their backing storage stays alive until SendRequest returns.
+    if unsafe {
+        WinHttpSendRequest(
+            request.0,
+            wide_headers.as_mut_ptr(),
+            header_length,
+            body_pointer,
+            body_length,
+            body_length,
+            0,
+        )
+    } == 0
+    {
+        return Err(failed("send the service request"));
+    }
+    // SAFETY: request is a live handle after a successful send and is not used concurrently.
+    if unsafe { WinHttpReceiveResponse(request.0, null_mut()) } == 0 {
+        return Err(failed("receive the service response"));
+    }
+
+    let mut status: u32 = 0;
+    let mut status_bytes = std::mem::size_of_val(&status) as u32;
+    // SAFETY: the status output and its byte length are valid writable pointers.
+    if unsafe {
+        WinHttpQueryHeaders(
+            request.0,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            null(),
+            (&mut status as *mut u32).cast::<c_void>(),
+            &mut status_bytes,
+            null_mut(),
+        )
+    } == 0
+    {
+        return Err(failed("read the service response status"));
+    }
+
+    let mut content_type_bytes = 0_u32;
+    // SAFETY: this query intentionally asks WinHTTP for the required content-type buffer size.
+    let _ = unsafe {
+        WinHttpQueryHeaders(
+            request.0,
+            WINHTTP_QUERY_CONTENT_TYPE,
+            null(),
+            null_mut(),
+            &mut content_type_bytes,
+            null_mut(),
+        )
+    };
+    let content_type = if content_type_bytes >= 2 {
+        let count = usize::try_from(content_type_bytes).unwrap_or(0) / std::mem::size_of::<u16>();
+        let mut buffer = vec![0_u16; count];
+        // SAFETY: `buffer` has the size returned by WinHTTP and is writable for the requested query.
+        let success = unsafe {
+            WinHttpQueryHeaders(
+                request.0,
+                WINHTTP_QUERY_CONTENT_TYPE,
+                null(),
+                buffer.as_mut_ptr().cast::<c_void>(),
+                &mut content_type_bytes,
+                null_mut(),
+            )
+        };
+        (success != 0).then(|| {
+            let written =
+                usize::try_from(content_type_bytes).unwrap_or(0) / std::mem::size_of::<u16>();
+            String::from_utf16_lossy(&buffer[..written.saturating_sub(1)])
+        })
+    } else {
+        None
+    };
+
+    let mut response_body = Vec::new();
+    loop {
+        let mut available = 0_u32;
+        // SAFETY: request is valid and `available` is a writable output integer.
+        if unsafe { WinHttpQueryDataAvailable(request.0, &mut available) } == 0 {
+            return Err(failed("query the service response size"));
+        }
+        if available == 0 {
+            break;
+        }
+        if response_body.len() as u64 + u64::from(available) > QICUT_SERVICE_RESPONSE_LIMIT {
+            return Err(QiCutServiceError::Request(format!(
+                "service response exceeds {} MiB",
+                QICUT_SERVICE_RESPONSE_LIMIT >> 20
+            )));
+        }
+        let mut buffer = vec![0_u8; available as usize];
+        let mut read = 0_u32;
+        // SAFETY: the buffer is writable and exactly `available` bytes long; WinHTTP reports the
+        // initialized byte count through `read` before this loop appends it.
+        if unsafe {
+            WinHttpReadData(
+                request.0,
+                buffer.as_mut_ptr().cast::<c_void>(),
+                available,
+                &mut read,
+            )
+        } == 0
+        {
+            return Err(failed("read the service response"));
+        }
+        response_body.extend_from_slice(&buffer[..read as usize]);
+    }
+    Ok((status as u16, content_type, response_body))
+}
+
+fn qicut_protect_key(key: &str) -> Result<String, QiCutServiceError> {
+    let key = key.trim();
+    if !(4..=QICUT_SERVICE_KEY_LIMIT).contains(&key.len()) || key.chars().any(char::is_control) {
+        return Err(QiCutServiceError::InvalidConfiguration(format!(
+            "service key must contain 4 to {QICUT_SERVICE_KEY_LIMIT} non-control characters"
+        )));
+    }
+    #[cfg(windows)]
+    {
+        qicut_dpapi_protect(key.as_bytes()).map(|ciphertext| STANDARD.encode(ciphertext))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = key;
+        Err(QiCutServiceError::Credential(
+            "protected provider credentials are currently supported on Windows only".to_owned(),
+        ))
+    }
+}
+
+fn qicut_unprotect_key(protected_key: &str) -> Result<String, QiCutServiceError> {
+    let ciphertext = STANDARD.decode(protected_key).map_err(|_| {
+        QiCutServiceError::Credential("saved credential is not valid Base64".to_owned())
+    })?;
+    #[cfg(windows)]
+    {
+        let mut plaintext = qicut_dpapi_unprotect(&ciphertext)?;
+        let secret = match std::str::from_utf8(&plaintext) {
+            Ok(secret) => Ok(secret.to_owned()),
+            Err(_) => Err(QiCutServiceError::Credential(
+                "saved credential is not UTF-8".to_owned(),
+            )),
+        };
+        plaintext.zeroize();
+        secret
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = ciphertext;
+        Err(QiCutServiceError::Credential(
+            "protected provider credentials are currently supported on Windows only".to_owned(),
+        ))
+    }
+}
+
+#[cfg(windows)]
+fn qicut_dpapi_protect(plaintext: &[u8]) -> Result<Vec<u8>, QiCutServiceError> {
+    use windows_sys::Win32::{
+        Foundation::LocalFree,
+        Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData},
+    };
+
+    let entropy = CRYPT_INTEGER_BLOB {
+        cbData: QICUT_DPAPI_ENTROPY.len() as u32,
+        pbData: QICUT_DPAPI_ENTROPY.as_ptr().cast_mut(),
+    };
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: plaintext
+            .len()
+            .try_into()
+            .map_err(|_| QiCutServiceError::Credential("credential is too large".to_owned()))?,
+        pbData: plaintext.as_ptr().cast_mut(),
+    };
+    let mut output = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: std::ptr::null_mut(),
+    };
+    // SAFETY: all input blobs point to live, read-only byte slices for this call; output is a
+    // writable zeroed descriptor whose allocation is released with LocalFree below.
+    let success = unsafe {
+        CryptProtectData(
+            &input,
+            std::ptr::null(),
+            &entropy,
+            std::ptr::null(),
+            std::ptr::null(),
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut output,
+        )
+    };
+    if success == 0 || output.pbData.is_null() {
+        return Err(QiCutServiceError::Credential(
+            "Windows DPAPI could not protect the service key".to_owned(),
+        ));
+    }
+    // SAFETY: DPAPI returned `cbData` initialized bytes; copy them before freeing the allocation.
+    let ciphertext =
+        unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) }.to_vec();
+    // SAFETY: DPAPI allocated this buffer for the caller, and it is freed exactly once.
+    unsafe { LocalFree(output.pbData.cast()) };
+    Ok(ciphertext)
+}
+
+#[cfg(windows)]
+fn qicut_dpapi_unprotect(ciphertext: &[u8]) -> Result<Vec<u8>, QiCutServiceError> {
+    use windows_sys::Win32::{
+        Foundation::LocalFree,
+        Security::Cryptography::{
+            CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptUnprotectData,
+        },
+    };
+
+    let entropy = CRYPT_INTEGER_BLOB {
+        cbData: QICUT_DPAPI_ENTROPY.len() as u32,
+        pbData: QICUT_DPAPI_ENTROPY.as_ptr().cast_mut(),
+    };
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: ciphertext.len().try_into().map_err(|_| {
+            QiCutServiceError::Credential("protected credential is too large".to_owned())
+        })?,
+        pbData: ciphertext.as_ptr().cast_mut(),
+    };
+    let mut output = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: std::ptr::null_mut(),
+    };
+    // SAFETY: all input blobs point to live, read-only byte slices for this call; output is a
+    // writable zeroed descriptor whose allocation is released with LocalFree below.
+    let success = unsafe {
+        CryptUnprotectData(
+            &input,
+            std::ptr::null_mut(),
+            &entropy,
+            std::ptr::null(),
+            std::ptr::null(),
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut output,
+        )
+    };
+    if success == 0 || output.pbData.is_null() {
+        return Err(QiCutServiceError::Credential(
+            "Windows DPAPI could not open the service key for this user".to_owned(),
+        ));
+    }
+    // SAFETY: DPAPI returned `cbData` initialized bytes; copy then zero them before freeing.
+    let plaintext =
+        unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec() };
+    // SAFETY: the buffer is writable and was allocated by DPAPI; erase secret bytes before free.
+    unsafe { std::ptr::write_bytes(output.pbData, 0, output.cbData as usize) };
+    // SAFETY: DPAPI allocated this buffer for the caller, and it is freed exactly once.
+    unsafe { LocalFree(output.pbData.cast()) };
+    Ok(plaintext)
+}

@@ -47,6 +47,8 @@ The desktop executable also has New and Open controls, so the manifest argument 
 Inspect the local runtime and a project:
 
     cargo run -p qicut-mcp --bin qicut -- doctor
+    cargo run -p qicut-mcp --bin qicut -- service list
+    cargo run -p qicut-mcp --bin qicut -- service add --name "Local Transcriber" --url http://localhost:8000/v1 --key-env LOCAL_TRANSCRIBER_KEY --auth-header "x-api-key: {key}" --note "Whisper-compatible transcription endpoint"
     cargo run -p qicut-mcp --bin qicut -- get local-search --root "E:\Projects\Film\Footage" --query interview --kind video
     cargo run -p qicut-mcp --bin qicut -- get library-search --query whoosh
     cargo run -p qicut-mcp --bin qicut -- get library-take --project .\QiCut.project.json --library-asset-id sounds/whoosh.m4a --asset-id whoosh_01
@@ -69,6 +71,8 @@ Inspect the local runtime and a project:
 `analyze-audio` prints EBU R128 integrated loudness, loudness range, and true peak as JSON without changing the project. Add both `--from-us` and `--to-us` to analyze a timeline interval.
 
 `qicut get local-search` scans only the explicitly selected local directory, rejects UNC/network roots, skips symbolic links, and returns bounded JSON paths. `qicut get library-search` searches the bundled offline CC0 sound effects. `qicut get library-take` copies a chosen catalog item into managed project media and records its source/license through the revisioned transaction store. `qicut get import` probes an explicitly selected local file, infers its image/audio/video kind and duration, copies it into managed media, and registers it through the same transaction store as MCP `media.import`. All mutating get commands print the resulting asset and mutation receipt as JSON, accept an optional stable `--operation-id` for retries, and generate one when omitted. These commands do not contact remote providers or handle provider credentials.
+
+`qicut service add/update/list/remove/remove-key` manages user-configured HTTP services for MCP `service.list`, `service.call`, `audio.transcribe`, `audio.synthesize`, `caption.translate`, and `image.generate`. Put a key in an environment variable and pass its name with `--key-env`; QiCut seals it with Windows DPAPI in the current user's `QiCut-Services.json` settings. MCP agents can call only saved service IDs and never receive saved key values. Remote services require HTTPS; loopback services may use HTTP. Calls have a 600-second timeout, 200 MiB request/response limits, no redirects, and no automatic retry. MCP multipart calls can upload up to 16 explicitly selected, registered project assets (48 MiB combined) with up to 64 text fields. `audio.transcribe` extracts mono 16 kHz speech from one registered audio/video asset, normalizes it to a 32 kbps MP3 (25 MiB maximum), and calls an OpenAI-compatible verbose-JSON transcription endpoint; it returns text, timed words/segments, and source-relative WebVTT. `caption.translate` calls a configured OpenAI-compatible chat-completion service once, validates cue IDs and inline tags, then creates an undoable target-language track while preserving original timing and styling. `audio.voice_catalog` searches the bundled OpenFilm TTS voice snapshot; it does not verify live account availability. `audio.synthesize` calls an OpenAI-compatible TTS endpoint and imports returned audio into managed project media with structured prompt/provider/model/voice provenance. `image.generate` supports OpenAI-compatible generation/edits with registered references and records image prompt/provider/model/options. Live model/account discovery, other specialized provider verbs, and cost approval/resume workflows remain unavailable.
 
 The MCP server is launched by an MCP host. Point its command to the built `qicut-mcp` executable and pass the manifest with `--project`. The `QICUT_PROJECT` environment variable can be used instead. Do not run the stdio server as a regular interactive CLI; stdout is reserved for MCP protocol messages.
 
@@ -99,3 +103,5 @@ MCP `render.preset.create/list/update/delete` manages up to 100 project-scoped e
 5. Add advanced vision/audio/color tools, provider connections, skill installation/version management, plugins, community assets, desktop agents, and cross-platform release.
 
 See [QiCut-OPENFILM-PARITY.md](QiCut-OPENFILM-PARITY.md), QiCut-ARCHITECTURE.md, QiCut-MCP-API.md, and QiCut-ENGINEERING-STANDARDS.md.
+
+

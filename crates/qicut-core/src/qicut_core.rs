@@ -14,10 +14,10 @@ use qicut_project::{
     QiCutCanvasBoard, QiCutCanvasEdit, QiCutCanvasNodeKind, QiCutCaptionCue, QiCutClip,
     QiCutClipSource, QiCutClipVisual, QiCutColorAdjust, QiCutColorWheels, QiCutComposition,
     QiCutCrop, QiCutDiagnostic, QiCutEasing, QiCutEffect, QiCutKeyframe, QiCutLayer,
-    QiCutLayerContent, QiCutLayerVisual, QiCutLut, QiCutProject, QiCutRational,
-    QiCutReviewAnnotation, QiCutReviewReply, QiCutSequence, QiCutTextAnimation, QiCutTrack,
-    QiCutTrackKind, QiCutTransformAnchor, qicut_apply_canvas_edits, qicut_canvas_id_is_valid,
-    qicut_parse_cube_lut, qicut_snap_clip_start,
+    QiCutLayerContent, QiCutLayerVisual, QiCutLut, QiCutMask, QiCutMaskFade, QiCutMaskStroke,
+    QiCutProject, QiCutRational, QiCutReviewAnnotation, QiCutReviewReply, QiCutSequence,
+    QiCutTextAnimation, QiCutTrack, QiCutTrackKind, QiCutTransformAnchor, qicut_apply_canvas_edits,
+    qicut_canvas_id_is_valid, qicut_parse_cube_lut, qicut_snap_clip_start,
 };
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
@@ -32,6 +32,7 @@ const QICUT_TRANSACTION_FILE_NAME: &str = "QiCut-Transaction.json";
 const QICUT_PROJECT_LOCK_FILE_NAME: &str = "QiCut-Project.lock";
 const QICUT_HISTORY_SCHEMA_VERSION: u32 = 1;
 const QICUT_TRANSACTION_SCHEMA_VERSION: u32 = 1;
+const QICUT_EDIT_CLIP_BATCH_LIMIT: usize = 999;
 
 #[derive(Clone, Debug)]
 pub struct QiCutMediaImportRequest {
@@ -41,6 +42,19 @@ pub struct QiCutMediaImportRequest {
     pub expected_revision: u64,
     pub operation_id: String,
     pub provenance: Option<QiCutAssetProvenance>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct QiCutClipMoveTarget {
+    pub clip_id: String,
+    pub start_us: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct QiCutClipDuplicateTarget {
+    pub clip_id: String,
+    pub duplicate_clip_id: String,
+    pub start_us: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -82,6 +96,11 @@ pub enum QiCutEditCommand {
         kind: QiCutAssetKind,
         duration_us: Option<u64>,
     },
+    AddClips {
+        sequence_id: String,
+        track_id: String,
+        clips: Vec<QiCutClip>,
+    },
     AddClip {
         sequence_id: String,
         track_id: String,
@@ -91,6 +110,10 @@ pub enum QiCutEditCommand {
         clip_id: String,
         duplicate_clip_id: String,
         start_us: u64,
+    },
+    DuplicateClips {
+        sequence_id: String,
+        targets: Vec<QiCutClipDuplicateTarget>,
     },
     TrimClip {
         clip_id: String,
@@ -108,6 +131,14 @@ pub enum QiCutEditCommand {
     MoveClip {
         clip_id: String,
         start_us: u64,
+    },
+    MoveClips {
+        sequence_id: String,
+        targets: Vec<QiCutClipMoveTarget>,
+    },
+    DeleteClips {
+        sequence_id: String,
+        clip_ids: Vec<String>,
     },
     MoveClipSnapped {
         clip_id: String,
@@ -133,6 +164,11 @@ pub enum QiCutEditCommand {
         track_id: String,
         name: String,
         kind: QiCutTrackKind,
+        index: Option<usize>,
+    },
+    CreateCaptionTrack {
+        sequence_id: String,
+        track: QiCutTrack,
         index: Option<usize>,
     },
     DeleteTrack {
@@ -238,6 +274,18 @@ pub enum QiCutEditCommand {
         clip_id: String,
         crop: QiCutCrop,
     },
+    SetClipMask {
+        clip_id: String,
+        mask: Option<QiCutMask>,
+    },
+    SetClipMaskFade {
+        clip_id: String,
+        fade: Option<QiCutMaskFade>,
+    },
+    SetClipMaskStroke {
+        clip_id: String,
+        stroke: Option<QiCutMaskStroke>,
+    },
     SetClipAnchor {
         clip_id: String,
         anchor: QiCutTransformAnchor,
@@ -284,6 +332,18 @@ pub enum QiCutEditCommand {
     SetLayerCrop {
         layer_id: String,
         crop: QiCutCrop,
+    },
+    SetLayerMask {
+        layer_id: String,
+        mask: Option<QiCutMask>,
+    },
+    SetLayerMaskFade {
+        layer_id: String,
+        fade: Option<QiCutMaskFade>,
+    },
+    SetLayerMaskStroke {
+        layer_id: String,
+        stroke: Option<QiCutMaskStroke>,
     },
     SetLayerAnchor {
         layer_id: String,
@@ -1657,6 +1717,56 @@ fn apply_command(
             asset.duration_us = duration_us;
             Ok(vec![asset_id])
         }
+        QiCutEditCommand::AddClips {
+            sequence_id,
+            track_id,
+            clips,
+        } => {
+            if clips.is_empty() || clips.len() > QICUT_EDIT_CLIP_BATCH_LIMIT {
+                return Err(QiCutCoreError::InvalidOperation(format!(
+                    "clip batch must contain 1-{QICUT_EDIT_CLIP_BATCH_LIMIT} clips"
+                )));
+            }
+            let mut incoming_ids = HashSet::with_capacity(clips.len());
+            for clip in &clips {
+                if !incoming_ids.insert(clip.id.as_str())
+                    || qicut_project_contains_id(project, &clip.id)
+                {
+                    return Err(QiCutCoreError::InvalidOperation(format!(
+                        "object ID already exists in project or batch: {}",
+                        clip.id
+                    )));
+                }
+            }
+            let sequence = project
+                .sequences
+                .iter_mut()
+                .find(|sequence| sequence.id == sequence_id)
+                .ok_or_else(|| QiCutCoreError::NotFound(sequence_id.clone()))?;
+            let track = sequence
+                .tracks
+                .iter_mut()
+                .find(|track| track.id == track_id)
+                .ok_or_else(|| QiCutCoreError::NotFound(track_id.clone()))?;
+            if track.locked {
+                return Err(QiCutCoreError::InvalidOperation(format!(
+                    "track is locked: {track_id}"
+                )));
+            }
+            if track.kind == QiCutTrackKind::Captions {
+                return Err(QiCutCoreError::InvalidOperation(
+                    "media clips cannot be added to a captions track".to_owned(),
+                ));
+            }
+            let mut changed_ids = Vec::with_capacity(clips.len() + 2);
+            changed_ids.push(sequence_id);
+            changed_ids.push(track_id);
+            for clip in clips {
+                changed_ids.push(clip.id.clone());
+                track.clips.push(clip);
+            }
+            Ok(changed_ids)
+        }
         QiCutEditCommand::AddClip {
             sequence_id,
             track_id,
@@ -1722,6 +1832,10 @@ fn apply_command(
             }
             Err(QiCutCoreError::NotFound(clip_id))
         }
+        QiCutEditCommand::DuplicateClips {
+            sequence_id,
+            targets,
+        } => qicut_apply_clip_duplicates(project, sequence_id, targets),
         QiCutEditCommand::TrimClip {
             clip_id,
             source_in_us,
@@ -1979,6 +2093,10 @@ fn apply_command(
         QiCutEditCommand::MoveClip { clip_id, start_us } => {
             qicut_apply_clip_move(project, clip_id, start_us)
         }
+        QiCutEditCommand::MoveClips {
+            sequence_id,
+            targets,
+        } => qicut_apply_clip_moves(project, sequence_id, targets),
         QiCutEditCommand::MoveClipSnapped {
             clip_id,
             start_us,
@@ -2151,6 +2269,10 @@ fn apply_command(
             }
             Err(QiCutCoreError::NotFound(clip_id))
         }
+        QiCutEditCommand::DeleteClips {
+            sequence_id,
+            clip_ids,
+        } => qicut_apply_clip_deletes(project, sequence_id, clip_ids),
         QiCutEditCommand::SetClipVisual { clip_id, visual } => {
             for sequence in &mut project.sequences {
                 for track in &mut sequence.tracks {
@@ -2179,6 +2301,65 @@ fn apply_command(
                             )));
                         }
                         clip.visual.crop = crop;
+                        return Ok(vec![sequence.id.clone(), track.id.clone(), clip_id]);
+                    }
+                }
+            }
+            Err(QiCutCoreError::NotFound(clip_id))
+        }
+        QiCutEditCommand::SetClipMask { clip_id, mask } => {
+            for sequence in &mut project.sequences {
+                for track in &mut sequence.tracks {
+                    if let Some(clip) = track.clips.iter_mut().find(|clip| clip.id == clip_id) {
+                        if track.locked {
+                            return Err(QiCutCoreError::InvalidOperation(format!(
+                                "track is locked: {}",
+                                track.id
+                            )));
+                        }
+                        clip.visual.mask = mask;
+                        if mask.is_none() {
+                            clip.visual.mask_stroke = None;
+                        }
+                        return Ok(vec![sequence.id.clone(), track.id.clone(), clip_id]);
+                    }
+                }
+            }
+            Err(QiCutCoreError::NotFound(clip_id))
+        }
+        QiCutEditCommand::SetClipMaskFade { clip_id, fade } => {
+            for sequence in &mut project.sequences {
+                for track in &mut sequence.tracks {
+                    if let Some(clip) = track.clips.iter_mut().find(|clip| clip.id == clip_id) {
+                        if track.locked {
+                            return Err(QiCutCoreError::InvalidOperation(format!(
+                                "track is locked: {}",
+                                track.id
+                            )));
+                        }
+                        clip.visual.mask_fade = fade;
+                        return Ok(vec![sequence.id.clone(), track.id.clone(), clip_id]);
+                    }
+                }
+            }
+            Err(QiCutCoreError::NotFound(clip_id))
+        }
+        QiCutEditCommand::SetClipMaskStroke { clip_id, stroke } => {
+            for sequence in &mut project.sequences {
+                for track in &mut sequence.tracks {
+                    if let Some(clip) = track.clips.iter_mut().find(|clip| clip.id == clip_id) {
+                        if track.locked {
+                            return Err(QiCutCoreError::InvalidOperation(format!(
+                                "track is locked: {}",
+                                track.id
+                            )));
+                        }
+                        if stroke.is_some() && clip.visual.mask.is_none() {
+                            return Err(QiCutCoreError::InvalidOperation(
+                                "a mask stroke requires a geometric mask".to_owned(),
+                            ));
+                        }
+                        clip.visual.mask_stroke = stroke;
                         return Ok(vec![sequence.id.clone(), track.id.clone(), clip_id]);
                     }
                 }
@@ -2462,6 +2643,38 @@ fn apply_command(
                     caption_styles: Vec::new(),
                 },
             );
+            Ok(vec![sequence_id, track_id])
+        }
+        QiCutEditCommand::CreateCaptionTrack {
+            sequence_id,
+            track,
+            index,
+        } => {
+            if track.kind != QiCutTrackKind::Captions || !track.clips.is_empty() {
+                return Err(QiCutCoreError::InvalidOperation(
+                    "a new translated track must be a captions track without clips".to_owned(),
+                ));
+            }
+            if qicut_project_contains_id(project, &track.id) {
+                return Err(QiCutCoreError::InvalidOperation(format!(
+                    "object ID already exists: {}",
+                    track.id
+                )));
+            }
+            let sequence = project
+                .sequences
+                .iter_mut()
+                .find(|sequence| sequence.id == sequence_id)
+                .ok_or_else(|| QiCutCoreError::NotFound(sequence_id.clone()))?;
+            let insertion_index = index.unwrap_or(sequence.tracks.len());
+            if insertion_index > sequence.tracks.len() {
+                return Err(QiCutCoreError::InvalidOperation(format!(
+                    "track insertion index {insertion_index} exceeds the track count {}",
+                    sequence.tracks.len()
+                )));
+            }
+            let track_id = track.id.clone();
+            sequence.tracks.insert(insertion_index, track);
             Ok(vec![sequence_id, track_id])
         }
         QiCutEditCommand::DeleteTrack {
@@ -3229,6 +3442,53 @@ fn apply_command(
             }
             Err(QiCutCoreError::NotFound(layer_id))
         }
+        QiCutEditCommand::SetLayerMask { layer_id, mask } => {
+            for composition in &mut project.compositions {
+                if let Some(layer) = composition
+                    .layers
+                    .iter_mut()
+                    .find(|layer| layer.id == layer_id)
+                {
+                    layer.visual.mask = mask;
+                    if mask.is_none() {
+                        layer.visual.mask_stroke = None;
+                    }
+                    return Ok(vec![composition.id.clone(), layer_id]);
+                }
+            }
+            Err(QiCutCoreError::NotFound(layer_id))
+        }
+        QiCutEditCommand::SetLayerMaskFade { layer_id, fade } => {
+            for composition in &mut project.compositions {
+                if let Some(layer) = composition
+                    .layers
+                    .iter_mut()
+                    .find(|layer| layer.id == layer_id)
+                {
+                    layer.visual.mask_fade = fade;
+                    return Ok(vec![composition.id.clone(), layer_id]);
+                }
+            }
+            Err(QiCutCoreError::NotFound(layer_id))
+        }
+        QiCutEditCommand::SetLayerMaskStroke { layer_id, stroke } => {
+            for composition in &mut project.compositions {
+                if let Some(layer) = composition
+                    .layers
+                    .iter_mut()
+                    .find(|layer| layer.id == layer_id)
+                {
+                    if stroke.is_some() && layer.visual.mask.is_none() {
+                        return Err(QiCutCoreError::InvalidOperation(
+                            "a mask stroke requires a geometric mask".to_owned(),
+                        ));
+                    }
+                    layer.visual.mask_stroke = stroke;
+                    return Ok(vec![composition.id.clone(), layer_id]);
+                }
+            }
+            Err(QiCutCoreError::NotFound(layer_id))
+        }
         QiCutEditCommand::SetLayerAnchor { layer_id, anchor } => {
             for composition in &mut project.compositions {
                 if let Some(layer) = composition
@@ -3330,6 +3590,206 @@ fn qicut_apply_clip_move(
         }
     }
     Err(QiCutCoreError::NotFound(clip_id))
+}
+
+fn qicut_apply_clip_moves(
+    project: &mut QiCutProject,
+    sequence_id: String,
+    targets: Vec<QiCutClipMoveTarget>,
+) -> Result<Vec<String>, QiCutCoreError> {
+    if targets.is_empty() || targets.len() > QICUT_EDIT_CLIP_BATCH_LIMIT {
+        return Err(QiCutCoreError::InvalidOperation(format!(
+            "clip move batch must contain 1-{QICUT_EDIT_CLIP_BATCH_LIMIT} clips"
+        )));
+    }
+
+    let mut target_starts = HashMap::with_capacity(targets.len());
+    let mut changed_ids = Vec::with_capacity(targets.len() * 2 + 1);
+    let mut changed_track_ids = HashSet::with_capacity(targets.len());
+    changed_ids.push(sequence_id.clone());
+
+    {
+        let sequence = project
+            .sequences
+            .iter()
+            .find(|sequence| sequence.id == sequence_id)
+            .ok_or_else(|| QiCutCoreError::NotFound(sequence_id.clone()))?;
+
+        for target in &targets {
+            if target_starts
+                .insert(target.clip_id.as_str(), target.start_us)
+                .is_some()
+            {
+                return Err(QiCutCoreError::InvalidOperation(format!(
+                    "clip appears more than once in move batch: {}",
+                    target.clip_id
+                )));
+            }
+
+            let track = sequence
+                .tracks
+                .iter()
+                .find(|track| track.clips.iter().any(|clip| clip.id == target.clip_id))
+                .ok_or_else(|| QiCutCoreError::NotFound(target.clip_id.clone()))?;
+            if track.locked {
+                return Err(QiCutCoreError::InvalidOperation(format!(
+                    "track is locked: {}",
+                    track.id
+                )));
+            }
+            if changed_track_ids.insert(track.id.as_str()) {
+                changed_ids.push(track.id.clone());
+            }
+            changed_ids.push(target.clip_id.clone());
+        }
+    }
+
+    let sequence = project
+        .sequences
+        .iter_mut()
+        .find(|sequence| sequence.id == sequence_id)
+        .ok_or_else(|| QiCutCoreError::NotFound(sequence_id.clone()))?;
+    for track in &mut sequence.tracks {
+        for clip in &mut track.clips {
+            if let Some(start_us) = target_starts.get(clip.id.as_str()) {
+                clip.start_us = *start_us;
+            }
+        }
+    }
+    Ok(changed_ids)
+}
+
+fn qicut_apply_clip_deletes(
+    project: &mut QiCutProject,
+    sequence_id: String,
+    clip_ids: Vec<String>,
+) -> Result<Vec<String>, QiCutCoreError> {
+    if clip_ids.is_empty() || clip_ids.len() > QICUT_EDIT_CLIP_BATCH_LIMIT {
+        return Err(QiCutCoreError::InvalidOperation(format!(
+            "clip delete batch must contain 1-{QICUT_EDIT_CLIP_BATCH_LIMIT} clips"
+        )));
+    }
+
+    let mut requested_ids = HashSet::with_capacity(clip_ids.len());
+    let mut changed_track_ids = HashSet::with_capacity(clip_ids.len());
+    let mut changed_ids = Vec::with_capacity(clip_ids.len() * 2 + 1);
+    changed_ids.push(sequence_id.clone());
+    {
+        let sequence = project
+            .sequences
+            .iter()
+            .find(|sequence| sequence.id == sequence_id)
+            .ok_or_else(|| QiCutCoreError::NotFound(sequence_id.clone()))?;
+        for clip_id in &clip_ids {
+            if !requested_ids.insert(clip_id.as_str()) {
+                return Err(QiCutCoreError::InvalidOperation(format!(
+                    "clip appears more than once in delete batch: {clip_id}"
+                )));
+            }
+            let track = sequence
+                .tracks
+                .iter()
+                .find(|track| track.clips.iter().any(|clip| clip.id == *clip_id))
+                .ok_or_else(|| QiCutCoreError::NotFound(clip_id.clone()))?;
+            if track.locked {
+                return Err(QiCutCoreError::InvalidOperation(format!(
+                    "track is locked: {}",
+                    track.id
+                )));
+            }
+            if changed_track_ids.insert(track.id.as_str()) {
+                changed_ids.push(track.id.clone());
+            }
+            changed_ids.push(clip_id.clone());
+        }
+    }
+
+    let sequence = project
+        .sequences
+        .iter_mut()
+        .find(|sequence| sequence.id == sequence_id)
+        .ok_or_else(|| QiCutCoreError::NotFound(sequence_id.clone()))?;
+    for track in &mut sequence.tracks {
+        track
+            .clips
+            .retain(|clip| !requested_ids.contains(clip.id.as_str()));
+    }
+    Ok(changed_ids)
+}
+
+fn qicut_apply_clip_duplicates(
+    project: &mut QiCutProject,
+    sequence_id: String,
+    targets: Vec<QiCutClipDuplicateTarget>,
+) -> Result<Vec<String>, QiCutCoreError> {
+    if targets.is_empty() || targets.len() > QICUT_EDIT_CLIP_BATCH_LIMIT {
+        return Err(QiCutCoreError::InvalidOperation(format!(
+            "clip duplicate batch must contain 1-{QICUT_EDIT_CLIP_BATCH_LIMIT} clips"
+        )));
+    }
+
+    let mut incoming_ids = HashSet::with_capacity(targets.len());
+    let mut changed_track_ids = HashSet::with_capacity(targets.len());
+    let mut prepared = Vec::with_capacity(targets.len());
+    let mut changed_ids = Vec::with_capacity(targets.len() * 3 + 1);
+    changed_ids.push(sequence_id.clone());
+    {
+        let sequence = project
+            .sequences
+            .iter()
+            .find(|sequence| sequence.id == sequence_id)
+            .ok_or_else(|| QiCutCoreError::NotFound(sequence_id.clone()))?;
+        for target in &targets {
+            if !incoming_ids.insert(target.duplicate_clip_id.as_str())
+                || qicut_project_contains_id(project, &target.duplicate_clip_id)
+            {
+                return Err(QiCutCoreError::InvalidOperation(format!(
+                    "object ID already exists in project or batch: {}",
+                    target.duplicate_clip_id
+                )));
+            }
+            let (track, source_clip) = sequence
+                .tracks
+                .iter()
+                .find_map(|track| {
+                    track
+                        .clips
+                        .iter()
+                        .find(|clip| clip.id == target.clip_id)
+                        .map(|clip| (track, clip))
+                })
+                .ok_or_else(|| QiCutCoreError::NotFound(target.clip_id.clone()))?;
+            if track.locked {
+                return Err(QiCutCoreError::InvalidOperation(format!(
+                    "track is locked: {}",
+                    track.id
+                )));
+            }
+            if changed_track_ids.insert(track.id.as_str()) {
+                changed_ids.push(track.id.clone());
+            }
+            changed_ids.push(target.clip_id.clone());
+            changed_ids.push(target.duplicate_clip_id.clone());
+            prepared.push((target.clone(), track.id.clone(), source_clip.clone()));
+        }
+    }
+
+    let sequence = project
+        .sequences
+        .iter_mut()
+        .find(|sequence| sequence.id == sequence_id)
+        .ok_or_else(|| QiCutCoreError::NotFound(sequence_id.clone()))?;
+    for (target, track_id, mut duplicate) in prepared {
+        duplicate.id = target.duplicate_clip_id;
+        duplicate.start_us = target.start_us;
+        let track = sequence
+            .tracks
+            .iter_mut()
+            .find(|track| track.id == track_id)
+            .ok_or_else(|| QiCutCoreError::NotFound(track_id.clone()))?;
+        track.clips.push(duplicate);
+    }
+    Ok(changed_ids)
 }
 
 fn qicut_retime_clip_animations(

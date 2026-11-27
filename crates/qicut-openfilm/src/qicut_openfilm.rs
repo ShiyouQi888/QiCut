@@ -4,6 +4,9 @@
 //! the interoperable timeline subset and a bounded static HTML page subset into native QiCut
 //! clips, compositions, and layers, with explicit diagnostics for behavior that needs a rewrite.
 
+#[path = "QiCutOpenFilmMask.rs"]
+mod qicut_openfilm_mask;
+
 use std::{
     cell::RefCell,
     collections::{BTreeSet, HashMap},
@@ -20,6 +23,7 @@ use html5ever::{
     },
 };
 use qicut_media::{QiCutMediaInfo, QiCutMediaProbe};
+use qicut_openfilm_mask::qicut_parse_openfilm_mask_css;
 use qicut_project::{
     QiCutAnimatedProperty, QiCutAnimationTrack, QiCutAsset, QiCutAssetKind, QiCutBezierCurve,
     QiCutBlendMode, QiCutClip, QiCutClipSource, QiCutClipVisual, QiCutComposition, QiCutCrop,
@@ -389,7 +393,14 @@ impl QiCutOpenFilmImporter {
                 };
                 scan.diagnostics.append(&mut page_diagnostics);
                 let (visual_fade_in_us, visual_fade_out_us) = page_fades;
-                let visual = qicut_parse_clip_visual(&element, &css_rules, &mut scan.diagnostics);
+                let visual = qicut_parse_clip_visual(
+                    &element,
+                    &css_rules,
+                    &mut scan.diagnostics,
+                    (composition.width, composition.height),
+                    None,
+                    None,
+                );
                 let visual_dimensions = qicut_openfilm_visual_dimensions(
                     &visual,
                     sequence_width,
@@ -613,7 +624,14 @@ impl QiCutOpenFilmImporter {
             let visual = if asset_kind == QiCutAssetKind::Audio {
                 QiCutClipVisual::default()
             } else {
-                qicut_parse_clip_visual(&element, &css_rules, &mut scan.diagnostics)
+                qicut_parse_clip_visual(
+                    &element,
+                    &css_rules,
+                    &mut scan.diagnostics,
+                    (sequence_width, sequence_height),
+                    info.video_streams.first().and_then(|stream| stream.width),
+                    info.video_streams.first().and_then(|stream| stream.height),
+                )
             };
             let clip_duration_us = u64::try_from(
                 (u128::from(source_out_us - source_in_us) * u128::from(playback_rate.denominator))
@@ -1951,6 +1969,21 @@ fn qicut_parse_page_layer_visual(
     if let Some(crop) = qicut_page_css_value(declarations, "clip-path") {
         visual.crop = qicut_parse_css_crop(crop)?;
     }
+    let mask_box = (width_px, height_px);
+    match qicut_mask_from_css_declarations(
+        declarations,
+        qicut_page_css_value(declarations, "filter"),
+        mask_box,
+    ) {
+        Ok(mask) => {
+            if let Some(mask) = mask {
+                visual.mask = mask.mask;
+                visual.mask_fade = mask.fade;
+                visual.mask_stroke = mask.stroke;
+            }
+        }
+        Err(message) => qicut_css_warning(diagnostics, element, "mask-image", &message),
+    }
     if let Some(blend_mode) = qicut_page_css_value(declarations, "mix-blend-mode") {
         visual.blend_mode = qicut_parse_css_blend_mode(blend_mode).ok_or_else(|| {
             "page mix-blend-mode is outside QiCut's supported CSS blend modes".to_owned()
@@ -1992,6 +2025,10 @@ fn qicut_parse_page_layer_visual(
             | "opacity"
             | "rotate"
             | "clip-path"
+            | "mask-image"
+            | "mask-composite"
+            | "-webkit-mask-image"
+            | "-webkit-mask-composite"
             | "mix-blend-mode"
             | "object-fit"
             | "background"
@@ -4114,6 +4151,11 @@ fn qicut_parse_css_filter_effects(
     }
     let mut effects = Vec::new();
     for token in qicut_css_whitespace_tokens(value) {
+        if token.to_ascii_lowercase().starts_with("url(")
+            && token.to_ascii_lowercase().contains("openfilm-mask-stroke")
+        {
+            continue;
+        }
         let Some((name, arguments)) = token.split_once('(') else {
             qicut_css_warning(
                 diagnostics,
@@ -4218,6 +4260,9 @@ fn qicut_parse_clip_visual(
     element: &QiCutOpenFilmElement,
     rules: &[QiCutCssRule],
     diagnostics: &mut Vec<QiCutDiagnostic>,
+    fallback_dimensions: (u32, u32),
+    source_width: Option<u32>,
+    source_height: Option<u32>,
 ) -> QiCutClipVisual {
     let declarations = qicut_css_element_declarations(element, rules);
     let filter_value = declarations
@@ -4336,6 +4381,7 @@ fn qicut_parse_clip_visual(
                     "dynamic or compositing CSS requires a native QiCut rewrite",
                 );
             }
+            "mask-image" | "mask-composite" | "-webkit-mask-image" | "-webkit-mask-composite" => {}
             _ => qicut_css_warning(
                 diagnostics,
                 element,
@@ -4343,6 +4389,23 @@ fn qicut_parse_clip_visual(
                 "property is outside the supported static media style subset",
             ),
         }
+    }
+    let mask_box = qicut_openfilm_visual_dimensions(
+        &visual,
+        fallback_dimensions.0,
+        fallback_dimensions.1,
+        source_width,
+        source_height,
+    );
+    match qicut_mask_from_css_declarations(&declarations, filter_value.as_deref(), mask_box) {
+        Ok(mask) => {
+            if let Some(mask) = mask {
+                visual.mask = mask.mask;
+                visual.mask_fade = mask.fade;
+                visual.mask_stroke = mask.stroke;
+            }
+        }
+        Err(message) => qicut_css_warning(diagnostics, element, "mask-image", &message),
     }
     if let Some(filter_value) = filter_value {
         visual.effects.extend(qicut_parse_css_filter_effects(
@@ -4353,6 +4416,18 @@ fn qicut_parse_clip_visual(
         ));
     }
     visual
+}
+
+fn qicut_mask_from_css_declarations(
+    declarations: &[(String, String)],
+    filter: Option<&str>,
+    dimensions: (u32, u32),
+) -> Result<Option<qicut_openfilm_mask::QiCutOpenFilmMask>, String> {
+    let image = qicut_page_css_value(declarations, "mask-image")
+        .or_else(|| qicut_page_css_value(declarations, "-webkit-mask-image"));
+    let composite = qicut_page_css_value(declarations, "mask-composite")
+        .or_else(|| qicut_page_css_value(declarations, "-webkit-mask-composite"));
+    qicut_parse_openfilm_mask_css(image, composite, filter, dimensions.0, dimensions.1)
 }
 
 fn qicut_css_element_declarations(

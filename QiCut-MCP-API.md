@@ -14,12 +14,19 @@
 | Tool | Effect |
 |---|---|
 | engine.capabilities | Read implemented and unavailable capabilities. |
+| service.list | List user-configured HTTP services without exposing saved credentials. |
+| service.call | Call one configured service under its fixed URL with JSON/text or multipart form data; import text/JSON or supported media responses. |
+| audio.transcribe | Extract speech from one registered audio/video asset, send it to an OpenAI-compatible configured service, and return transcript text, word/segment timing, and source-relative WebVTT. |
+| audio.voice_catalog | Search the bundled OpenFilm TTS voice snapshot by provider/model, language, gender, tags, featured status, or text. |
+| audio.synthesize | Generate a voice-over through an OpenAI-compatible configured service, import the returned audio, and retain prompt/provider/model/voice provenance. |
+| image.generate | Generate a raster image or edit registered image references through an OpenAI-compatible service, then import and retain prompt/provider/model/options provenance. |
 | project.inspect | Read project identity, revision, sequences, registered media assets, 3D LUTs, and summary. |
 | project.validate | Validate the current project and return structured diagnostics. |
 | canvas.inspect | Read Canvas board summaries or one complete typed board. |
 | canvas.create | Create an empty board through the shared undoable transaction. |
 | canvas.delete | Delete a board while retaining at least one board per project. |
 | canvas.edit | Apply a revision-checked, undoable batch of node/edge edits. |
+| canvas.generate_image | Execute an image generation brief using a configured image service and link the imported asset back to its Canvas node. |
 | canvas.to_timeline | Place ordered media connected to a Canvas cut node onto a compatible timeline track. |
 | project.import_openfilm | Convert root-level film.html media timelines, supported CSS visual keyframes, and clip-level picture/audio fades to the current project with migration diagnostics; scripts and web pages are never executed. Replaces project content under revision checking. |
 | timeline.inspect | Read a sequence's tracks, clips, and caption cues. |
@@ -62,14 +69,20 @@
 | clip.trim | Change a clip's source in/out range. |
 | clip.set_playback_rate | Set rational playback speed from 0.1× to 100× while keeping the clip source range and timeline start; the command retimes the clip duration, visual keyframes, and fade envelope in one revision. |
 | clip.move | Set a clip's timeline start in integer microseconds; optionally snap either clip edge to nearby clip/caption boundaries with a bounded tolerance. Call timeline.inspect to confirm the final time. |
+| timeline.move_clips | Atomically set exact timeline start times for up to 999 clips in one sequence; all target tracks must be unlocked and the final project is validated before the revision-checked, undoable commit. |
+| timeline.delete_clips | Atomically delete up to 999 clips from one sequence; every target track must be unlocked, and the revision-checked operation can be undone. |
+| timeline.duplicate_clips | Atomically clone up to 999 clips in one sequence with caller-supplied unique IDs and exact starts; each source must be on an unlocked track, and all clip properties and animation tracks are retained. |
 | clip.split | Split at an exact timeline/source time boundary, assign a new ID to the right clip, and preserve audio and picture fade envelopes across the split. |
 | clip.delete | Remove a clip from its track. |
 | clip.duplicate | Copy a clip's source, timing, playback, audio, visuals, and keyframes to a new globally unique clip at a requested timeline start. |
 | clip.set_visual | Set a media clip's static x/y position, dimensions, rotation, center-relative 2D anchor offset, opacity, rectangular crop inset, contain/cover/fill fit, and blend mode. |
 | clip.set_crop | Set or reset only a clip's rectangular crop inset without replacing other visual properties. |
+| clip.set_mask | Set or clear a typed static linear, mirror, ellipse, rect, star, or heart mask, including inversion, feather, and rounded-rect radius. |
+| clip.set_mask_fade | Set or clear static edge fades on a timeline clip; choose top/right/bottom/left sides and a 0.5..50% fade size. |
+| clip.set_mask_stroke | Set or clear a colored inside/center/outside outline on a geometric clip mask. |
 | clip.set_anchor | Set only a clip's 2D transform anchor offset from the fitted box center in pixels. |
 | clip.set_blend_mode | Set one clip's `mix-blend-mode` independently from the rest of its visual settings. Values use OpenFilm CSS kebab-case names; all 17 modes render through the shared graph, with the non-separable HSL modes evaluated by the CSS Lum/Sat/SetLum/SetSat compositor. |
-| clip.set_effects | Replace the ordered typed brightness, contrast, saturation, gamma, hue, box/Gaussian blur, OpenFilm CSS glow, CSS brightness/contrast/saturate/grayscale/invert, four-channel RGB curves, eight OpenFilm hue curves, and 3D LUT effects without replacing clip layout. |
+| clip.set_effects | Replace the ordered typed brightness, contrast, saturation, gamma, hue, box/Gaussian blur, OpenFilm CSS glow, CSS brightness/contrast/saturate/grayscale/invert, four-channel RGB curves, eight OpenFilm hue curves, a chroma key with RGB color/similarity/blend, and 3D LUT effects without replacing clip layout. |
 | clip.set_color_adjust | Atomically replace the seven OpenFilm-style basic clip-color values; zero is neutral, ranges are validated, and preview/export share QiCut's SDR approximation. |
 | clip.set_color_wheels | Replace shadows/midtones/highlights RGB/master gains in one undoable transaction; preview/export share the OpenFilm GradingTone curve port sampled into QiCut's SDR domain. |
 | clip.copy_color_adjust | Copy only those seven basic values from one video/overlay clip to up to 1024 targets in one undoable transaction. |
@@ -82,25 +95,39 @@
 | track.move | Reorder a track within its sequence; this changes lane and visual stacking order without moving clips in time. |
 | track.delete | Remove an empty track while retaining at least one track per sequence. |
 | caption.set | Add or replace one caption cue with a unique ID and integer-microsecond bounds. |
+| caption.word_timing | Set or clear ordered inline WebVTT word timestamps on one cue, using exact Unicode text tokens and millisecond precision. |
 | caption.set_styles | Replace WebVTT STYLE block contents for one captions track without changing cues or other metadata; preview/export applies the native CSS-to-ASS subset. |
+| caption.translate | Translate a captions track through a configured chat completion service and create a new language track with original timing and styling. |
 | caption.delete | Remove one caption cue from a captions track. |
 | caption.import_vtt | Parse up to 1 MiB of WebVTT text and replace a captions track's cues and file-level metadata. Optional `language` and `label` preserve OpenFilm track attributes. Filesystem paths are not accepted. |
 | caption.export_vtt | Return one captions track as WebVTT text plus its optional `language` and `label` metadata. |
+| nle.import_edl | Import one straight-cut CMX 3600 non-drop track using registered project assets; creates all clips in one revision-checked, undoable transaction. External reel names require an explicit `reel_asset_map`. |
+| nle.export_edl | Write one supported video/overlay or audio track as CMX 3600 EDL under `exports/`; returns EDL text, event count, nominal frame rate, output path, and loss diagnostics. The output filename must be new and end in `.edl`. |
 | history.inspect | Read whether undo/redo are available and the retained history depths. |
 | history.undo | Restore the previous project snapshot with revision checking and atomic validation/save. |
 | history.redo | Restore the most recently undone snapshot with revision checking and atomic validation/save. |
+
 | composition.create | Create a native animation composition. |
 | composition.delete | Delete a composition only when no timeline clip or nested composition layer references it. |
 | layer.add | Add a typed text, shape, asset, or nested composition layer, including optional static transform settings. |
 | layer.delete | Remove one composition layer and its keyframes through the shared undoable transaction. |
 | layer.set_visual | Set a layer's position, dimensions, rotation, center-relative 2D anchor offset, opacity, rectangular crop inset, blend mode, and contain/cover/fill fit. |
 | layer.set_crop | Set or reset only a composition layer's rectangular crop inset, preserving all other visual settings. Percentages are top/right/bottom/left of its fitted box, each within -100..100. |
+| layer.set_mask | Set or clear a typed static mask on a composition layer with the same shapes and parameters as `clip.set_mask`. |
+| layer.set_mask_fade | Set or clear static edge fades on a composition layer using the same edge model as `clip.set_mask_fade`. |
+| layer.set_mask_stroke | Set or clear a colored inside/center/outside outline on a geometric composition-layer mask. |
 | layer.set_anchor | Set only a composition layer's 2D transform anchor offset from its fitted box center in pixels. |
 | layer.set_blend_mode | Set one native composition layer's `mix-blend-mode` independently from its other visual settings. All 17 CSS modes render through the shared graph, including the custom non-separable HSL compositor. |
 | layer.set_content | Replace a native composition layer's typed text, shape, asset, or nested-composition content. |
 | animation.set_keyframes | Replace keyframes for one typed animated property, including composition-layer anchor offsets and CSS filter properties (`filter_brightness`, `filter_contrast`, `filter_saturation`, `filter_hue_deg`, `filter_grayscale`, `filter_invert`, `filter_blur_px`, `filter_glow_px`). |
 | animation.set_text_split | Set one of OpenFilm's fade, rise, pop, blur, typewriter, or drop presets on a native text layer, split by character, word, or line. |
 | animation.clear_text_split | Clear a text layer's split reveal configuration through the undoable project transaction. |
+
+### NLE handoff
+
+`nle.export_edl` exports one sequence track per call using CMX 3600 non-drop timecode. It accepts 24, 25, 30, 50, 60, 24000/1001, 30000/1001, and 60000/1001 fps, and limits output to 999 events. Video and overlay tracks require video assets; audio tracks accept audio or video assets with audio. Disabled clips are omitted and listed in diagnostics. The exporter rejects disabled/muted tracks, still images, nested QiCut compositions, non-1× playback, overlapping enabled clips, invalid time ranges, and unsupported frame rates instead of writing a misleading edit list. Each event includes QiCut clip/asset IDs and the project's relative media path as comments; the receiving NLE may still require manual relinking. CMX 3600 does not carry QiCut transforms, grading, effects, fades, keyframes, transitions, or native compositions. Such clip properties are reported as losses. Existing export files are never overwritten.
+
+`nle.import_edl` accepts up to 2 MiB of CMX 3600 text for one video/overlay or audio track. It requires `FCM: NON-DROP FRAME`, a supported sequence frame rate, straight cuts (`C`), increasing event numbers, 1× source/record durations, and non-overlapping record ranges. QiCut EDLs resolve media by their `QiCut ASSET ID` comments; for EDLs from another editor, provide `reel_asset_map` from each reel name (up to 8 ASCII characters) to a registered QiCut asset ID. All mapped media must exist in the project, fit the selected track, and contain the requested source range. Pass a fresh `clip_id_prefix`; new IDs use `<prefix>-<event number>`. The selected target track must be enabled and unlocked, and imported events may not overlap its enabled clips. Unsupported drop-frame timecode, transitions, retimes, still images, compositions, and mixed audio/video events are rejected. A successful import becomes one undoable project revision; the response contains created IDs, reel bindings, and loss diagnostics. The importer does not read EDL-referenced filesystem paths or copy media.
 
 ### Native split text animation
 
@@ -212,7 +239,9 @@ Create a captions track with `track.create`, then import it with `caption.import
 }
 ```
 
-Use `caption.set` to add or replace a cue directly. Its `cue` object has `id`, `start_us`, `end_us`, `text`, and optional WebVTT `settings`, for example `line:85% position:50% size:80% align:center`; cue IDs follow the same 1–128 character project-wide ID rules as other objects. Settings are bounded and validated before they enter the project. `caption.set_styles` atomically replaces only a captions track's WebVTT STYLE block contents, so AI can restyle a track without reimporting or rewriting cues; pass CSS contents without `STYLE` wrappers, up to 256 blocks, 64 KiB each, and 1 MiB total. The edit is revision-checked, undoable, and rejects locked or non-caption tracks. `caption.delete` removes one cue. `caption.export_vtt` returns normalized WebVTT text plus optional language/label fields, and `timeline.inspect` returns native cue and track metadata. Import/export preserves file-level metadata, cue source IDs, and cue placement settings. Re-export uses millisecond precision. Preview/export converts each enabled caption track to an independent ASS stream for FFmpeg/libass. Static `::cue` selectors for cue IDs, tags, classes, voices, and language, common font/color/decoration/opacity/shadow declarations, cue line/position/alignment, and basic REGION anchors/clipping are mapped into ASS. Inline WebVTT timestamp tags also drive `:past`/`:future` pseudo-state styling, rendered as ASS event segments at timestamp boundaries. Arbitrary `@keyframes`/CSS animation curves, some WebVTT layout details, and CSS properties without an ASS equivalent are not rendered equivalently.
+Use `caption.set` to add or replace a cue directly. Its `cue` object has `id`, `start_us`, `end_us`, `text`, and optional WebVTT `settings`, for example `line:85% position:50% size:80% align:center`; cue IDs follow the same 1–128 character project-wide ID rules as other objects. Settings are bounded and validated before they enter the project. `caption.set_styles` atomically replaces only a captions track's WebVTT STYLE block contents, so AI can restyle a track without reimporting or rewriting cues; pass CSS contents without `STYLE` wrappers, up to 256 blocks, 64 KiB each, and 1 MiB total. The edit is revision-checked, undoable, and rejects locked or non-caption tracks. `caption.word_timing` takes an ordered `words` array of exact text tokens and absolute sequence `start_us` values, matches each token against cue text from left to right (including Chinese and other unspaced scripts), and writes standard inline WebVTT timestamps at 1 ms precision. It strips previous inline timestamps before applying new ones; an empty list clears them. Other inline markup must be removed first. Preview/export renders supported `:past`/`:future` CSS states at timestamp boundaries. `caption.delete` removes one cue. `caption.export_vtt` returns normalized WebVTT text plus optional language/label fields, and `timeline.inspect` returns native cue and track metadata. Import/export preserves file-level metadata, cue source IDs, and cue placement settings. Re-export uses millisecond precision. Preview/export converts each enabled caption track to an independent ASS stream for FFmpeg/libass. Static `::cue` selectors for cue IDs, tags, classes, voices, and language, common font/color/decoration/opacity/shadow declarations, cue line/position/alignment, and basic REGION anchors/clipping are mapped into ASS. Inline WebVTT timestamp tags also drive `:past`/`:future` pseudo-state styling, rendered as ASS event segments at timestamp boundaries. Arbitrary `@keyframes`/CSS animation curves, some WebVTT layout details, and CSS properties without an ASS equivalent are not rendered equivalently.
+
+`caption.translate` sends the complete source cue list to a user-configured OpenAI-compatible Chat Completions endpoint (`/v1/chat/completions` by default; an alternate path may be selected under the same saved service). The request contains only cue IDs and text plus the requested languages and optional terminology instructions; it does not upload media. QiCut requires exactly one translation for every cue, rejects duplicate/missing IDs and any changed inline WebVTT tags or timestamp tokens, and creates a new captions track in one revision-checked undoable command. The original track remains unchanged; cue times, WebVTT source IDs, placement settings, and track header/NOTE/REGION/STYLE metadata are copied. The new track receives new QiCut cue IDs and the target language. A request is sent once with no automatic retry. The whole-track limit is 1000 cues, 1 MiB source text, and a 4 MiB response.
 
 ## Canvas workflow
 
@@ -267,7 +296,23 @@ Use `canvas.inspect` without `board_id` to list board IDs/names and node/edge co
 }
 ```
 
-Generation nodes currently preserve a typed creative brief and optional provider/model/output metadata; they do not call a generation service. The Win32 Canvas workspace supports board management, note/media/cut cards, drag and multi-selection, group/ungroup with member-aware group dragging, node connections, note editing, image-generation prompt/title editing, bounded cached image/video thumbnails, and sending a cut node to the active sequence. The native UI authors image briefs but does not invoke providers. Provider execution, graph-based generation inputs, templates and board history remain future work. Board data can also be read through `qicut://projects/{project_id}/canvases/{board_id}`.
+`canvas.generate_image` executes one image brief through a user-configured OpenAI-compatible image service. `service_id` and `model` may be provided in the call or stored on the generation node. Incoming edges from registered image assets and completed image-generation nodes become image references; incoming note edges add prompt context. The node's aspect ratio, size, quality, transparency, mask and GIF settings are mapped to `image.generate`; unsupported video/audio-only options and SVG output return explicit errors. A successful image is imported with its prompt, service, model and options provenance, then linked as the node's active output in a revision-checked, undoable Canvas edit. `canvas.to_timeline` can then place it through a connected cut node.
+
+Supply a unique `operation_id` for one intended generation. QiCut derives a stable asset ID from the project, board, node and operation ID. Repeating the same request returns its existing linked output or completes the Canvas link when the asset import succeeded before a process interruption; it does not issue another provider request in those cases. The project revision is checked before a new provider call. If the brief changes while the provider is running, QiCut keeps the imported asset and returns `CANVAS_CHANGED_DURING_GENERATION` instead of attaching it to a different brief. Each call creates one output; a new `operation_id` creates another version on the same node. Nodes retain at most 50 outputs. Provider calls are sent once with no automatic retry, and their fees are controlled by the configured provider.
+
+```json
+{
+  "project_id": "qicut-demo",
+  "expected_revision": 8,
+  "operation_id": "canvas-image-opening-01",
+  "board_id": "canvas_main",
+  "node_id": "opening-image",
+  "service_id": "image-provider",
+  "model": "image-model"
+}
+```
+
+The Win32 Canvas workspace supports board management, note/media/cut cards, drag and multi-selection, group/ungroup with member-aware group dragging, node connections, note editing, image-generation prompt/title editing, bounded cached image/video thumbnails, and sending a cut node to the active sequence. The native UI authors briefs; provider execution is currently exposed through MCP. Image generation is implemented; video, audio, speech and music generation, native provider controls, templates and board history remain future work. Board data can also be read through `qicut://projects/{project_id}/canvases/{board_id}`.
 
 ## Review annotation workflow
 
@@ -325,7 +370,65 @@ Batch jobs have a shared `batch_id` and separate durable render job IDs. The FIF
 
 `media.search_local` searches an absolute directory explicitly supplied by the caller. It makes no network requests, rejects UNC/network paths, skips symbolic links, and bounds traversal to depth 8 and 20,000 entries. The case-insensitive query is matched against the relative path; all whitespace-separated terms must match. `kind` is optional (`video`, `audio`, or `image`), and `limit` defaults to 25 with a maximum of 100. Results contain absolute `path`, `file_name`, `kind`, and `size_bytes`; `truncated` reports when a traversal boundary was reached. Pass a returned path as `source_path` to `media.import` to copy and register the selected file.
 
+### User-configured HTTP services
+
+Configure services with `qicut service add`, `qicut service update`, `qicut service list`, `qicut service remove`, and `qicut service remove-key`. Service endpoints and notes are stored in the current user's `%APPDATA%\QiCut\QiCut-Services.json`; service keys are encrypted with Windows DPAPI before storage. Pass a key through an environment variable name using `--key-env`; the CLI never accepts the literal key as an argument or prints it. `service.list` returns IDs, endpoints, notes, and a `has_key` flag, never credential values.
+
+`service.call` requires an ID from that list. It accepts an HTTP method, a path/query, extra headers, and one of JSON, UTF-8 text, or multipart fields/files. Multipart requests can contain up to 64 text fields and 16 files, with a 48 MiB total upload limit. Each file is selected by a registered project `asset_id`; QiCut never uploads an arbitrary filesystem path. `{key}` in the path or a header is filled from the protected credential locally; otherwise QiCut applies the configured auth header. Keys are only sent to the configured origin. QiCut permits remote calls over HTTPS, permits HTTP only for loopback services, rejects dot segments, disables redirects, caps request and response bodies at 200 MiB, and times out after 600 seconds. It sends one request and does not automatically retry. Text/JSON is returned with a 20,000-character preview; image/audio/video responses are FFprobed, copied to managed media, and registered with the service ID as provenance. A caller may attach bounded structured generation metadata when importing a media response; QiCut stores it on the asset, and `expected_asset_kind` can reject mismatched media before import. `response_base64_json_pointer` can select a base64 raster image from JSON (for example `/data/0/b64_json`); QiCut decodes only recognized image formats under a 64 MiB limit and imports them through the same media path. Other binary response types are rejected.
+
+`audio.transcribe` is a typed OpenAI-compatible transcription workflow over the same saved service credentials. It accepts one registered audio or video `asset_id`, extracts only its first audio stream with FFmpeg, and prepares a mono 16 kHz, 32 kbps MP3 in a private temporary directory. Preparation has a 600-second process limit; the normalized upload is capped at 25 MiB and is deleted after the request. The multipart request sends `file`, `model`, `response_format=verbose_json`, and word timestamp granularity, with optional `language` and `prompt`. It returns text, timed words/segments, and a WebVTT in the asset's source-relative timebase. If the service returns timed segments, WebVTT cues use those; otherwise a single cue spans the returned duration. The WebVTT can be passed to `caption.import_vtt` after the agent chooses a captions track and applies any needed timeline offset.
+
+`audio.synthesize` sends an OpenAI-compatible `/v1/audio/speech` JSON request to a user-configured service (or a caller-selected path under the same fixed service base URL). It accepts text up to 4096 characters, model, voice, optional style instructions, speed from 0.25 to 4, and `mp3`, `opus`, `aac`, `flac`, or `wav` output. The response must have a supported audio media type; QiCut probes it, copies it into managed project media, registers the asset, and persists the exact text plus service ID, model, voice, format, speed, and instructions as structured generation provenance. The tool returns the registered asset and mutation so the agent can add the voice-over to a timeline.
+
+`audio.voice_catalog` searches QiCut's bundled OpenFilm voice metadata snapshot (2,692 entries across ElevenLabs, Inworld, Cartesia, and Doubao). Filters include provider, provider model, exact BCP-47 language tag, gender marker, exact tag, featured status, and case-insensitive text search. Results are paginated with a default of 30 and a maximum of 100 voices, and include stable provider-specific voice IDs plus the models listed for that provider. This is a discovery snapshot, not a live account check; the returned ID works only when the configured synthesis service supports that provider/model/voice combination. Voice sample audio is not bundled.
+
+`image.generate` sends OpenAI-compatible image generation JSON to `/v1/images/generations`, or multipart image edits to `/v1/images/edits` when the caller provides registered image references. It accepts the OpenFilm ratios `16:9`, `9:16`, `1:1`, `4:3`, `3:4`, `3:2`, `2:3`, and `21:9`; 1K, 2K, or 4K sizing; low/medium/high/xhigh/max quality; transparent background; PNG/JPEG/WebP/GIF output; GIF frame count 2–16 and frame duration 20–2000 ms; and up to 16 registered image files total across references plus one optional PNG mask or markup. The response may be a supported raster media response directly or include base64 image data at `/data/0/b64_json`; QiCut verifies the raster signature, applies a 64 MiB file and 16,384-pixel/100-megapixel dimension bound, probes the image, and imports it into managed project media with prompt/provider/model/options provenance. The returned asset can be placed on a timeline or composition. SVG output, image search, provider/model catalogs, live voice/account discovery, cost estimates/approval, music/SFX, cutout, video search/generation, and resumable provider jobs remain unimplemented. Each generation call is sent once without automatic retry.
+
 QiCut also bundles 20 offline CC0 sound effects from the OpenFilm built-in sound library. `media.library_search` searches their English/Chinese names, tags, and categories; `media.library_take` copies the chosen `library_asset_id` into project media and saves its `qicut://library/...` source and CC0 license on the asset. The native Win32 toolbar's **CC0 SFX** menu offers the same catalog and asynchronously takes the selected sound into the project and places it on an editable audio track. All paths are local and make no network requests. Built-in music, voice, stickers, images, video, and third-party providers remain unavailable.
+
+## Native clip and layer masks
+
+`clip.set_mask` and `layer.set_mask` set the same typed static mask on a timeline clip or composition layer. The `mask` value may be `null` to clear it. Supported shapes are `linear`, `mirror`, `ellipse`, `rect`, `star`, and `heart`.
+
+```json
+{
+  "shape": "rect",
+  "x_percent": 50,
+  "y_percent": 50,
+  "width_percent": 75,
+  "height_percent": 60,
+  "rotation_deg": -12,
+  "feather_percent": 1.5,
+  "radius_percent": 5,
+  "invert": false
+}
+```
+
+Position is relative to the fitted box. Box shapes use width and height percentages; `mirror` uses `height_percent` as the band width and `linear` uses only the center/boundary position. Feather and radius percentages use the fitted box's shorter side. `ellipse` cannot rotate; `star` and `heart` have hard edges. Mask alpha is applied after clip effects and before crop/transform; rendering preserves RGB and multiplies source alpha in the shared preview/export FFmpeg graph. Static masks generated by OpenFilm are imported from supported gradient/SVG shapes. OpenFilm's generated edge fades are also imported and can be edited independently of the shape mask.
+
+`clip.set_mask_fade` and `layer.set_mask_fade` accept `fade: null` to clear edge fades, or an object with at least one edge enabled. The size is a percentage of that edge's box axis.
+
+```json
+{
+  "top": true,
+  "right": true,
+  "bottom": false,
+  "left": true,
+  "size_percent": 10
+}
+```
+
+`clip.set_mask_stroke` and `layer.set_mask_stroke` accept `stroke: null` to clear the outline, or an object with `width_percent` (0..100000 percent of the fitted box's shorter side), `color` (`#RRGGBB` or `#RRGGBBAA` sRGB), and `position` (`inside`, `center`, or `outside`). A stroke requires a geometric mask.
+
+```json
+{
+  "width_percent": 2,
+  "color": "#FFAA33E6",
+  "position": "outside"
+}
+```
+
+Fade coverage multiplies shape-mask and stroke coverage and is rendered in the same preview/export graph. OpenFilm's generated mask-stroke SVG filters and auxiliary mask layers are recognized and converted into this typed stroke. Arbitrary custom CSS compositing and animated masks remain unsupported.
 
 ## 3D `.cube` LUTs
 
@@ -339,6 +442,21 @@ QiCut also bundles 20 offline CC0 sound effects from the OpenFilm built-in sound
 ```
 
 Preview and export use FFmpeg's tetrahedral `lut3d` interpolation with a temporary copy pinned to the render session. `lut.remove` rejects tables still used by a clip. The native Effects inspector also offers `.cube` import, apply, and unused-entry removal. This first LUT path supports `.cube`; `.3dl`, `.clf`, `.ctf`, OCIO transforms, and a full LUT preview/workbench are not implemented yet.
+
+## Chroma key
+
+`clip.set_effects` accepts a `chroma_key` effect in the ordered stack. `color` is six hexadecimal RGB digits without `#` or `0x`; `similarity` is 0.00001..1 and `blend` is 0..1. The native Effects menu adds a green-screen preset, and its +/- controls adjust similarity. AI clients can set any supported key color and edge softness through MCP:
+
+```json
+{
+  "kind": "chroma_key",
+  "color": "00FF00",
+  "similarity": 0.08,
+  "blend": 0.12
+}
+```
+
+The renderer applies the key in YUVA and converts back to RGBA for compositing; preview and export use the same graph. This is a static color key. Shape masks, layer masks, and AI subject cutout are separate capabilities and remain unavailable.
 
 `clip.set_effects` also accepts the OpenFilm RGB curves as one ordered effect:
 
@@ -386,4 +504,5 @@ Each channel has 2–32 strictly increasing x coordinates in 0..1; gain channels
 - `qicut://jobs/{job_id}` (resource template)
 
 The server lists resources for the project configured when QiCut MCP starts. Project reads return the current revision and JSON snapshots; render-job resources are process-local and disappear after restart. The system prompt and skills are embedded and versioned with the binary. Resources are read-only. All edits use revision-checked tools so the project store can validate changes and persist undo/redo and operation receipts.
+
 

@@ -1,9 +1,10 @@
 //! QiCut MCP tools. This adapter contains no editing rules of its own.
 
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     fs,
     io::Write,
+    path::Path,
     sync::{
         Arc,
         atomic::{AtomicU8, AtomicU64, Ordering},
@@ -12,27 +13,40 @@ use std::{
 };
 
 use crate::qicut_guides;
+#[path = "QiCutCanvasGeneration.rs"]
+mod qicut_canvas_generation;
+#[path = "QiCutCaptionTranslation.rs"]
+mod qicut_caption_translation;
+#[path = "QiCutCaptionWordTiming.rs"]
+mod qicut_caption_word_timing;
+#[path = "QiCutNleInterchange.rs"]
+mod qicut_nle_interchange;
 #[path = "QiCutRenderJobs.rs"]
 mod qicut_render_jobs;
+#[path = "QiCutVoiceCatalog.rs"]
+mod qicut_voice_catalog;
+use qicut_caption_word_timing::qicut_apply_caption_word_timing;
 use qicut_core::{
-    QICUT_DESKTOP_CONTEXT_FILE_NAME, QiCutEditCommand, QiCutMediaImportRequest, QiCutProjectStore,
+    QICUT_DESKTOP_CONTEXT_FILE_NAME, QiCutClipDuplicateTarget, QiCutClipMoveTarget,
+    QiCutEditCommand, QiCutMediaImportRequest, QiCutProjectStore,
 };
 use qicut_ipc::{
     QICUT_DESKTOP_IPC_SCHEMA_VERSION, QiCutDesktopIpcEndpoint, QiCutPlaybackAction,
     QiCutPlaybackControlRequest, qicut_send_playback_control,
 };
 use qicut_media::{
-    QiCutMediaProbe, qicut_analyze_media_import, qicut_builtin_sound, qicut_search_builtin_sounds,
-    qicut_search_local_media,
+    QiCutMediaProbe, qicut_analyze_media_import, qicut_builtin_sound, qicut_prepare_speech_upload,
+    qicut_search_builtin_sounds, qicut_search_local_media,
 };
 use qicut_openfilm::QiCutOpenFilmImporter;
 use qicut_project::{
-    QICUT_PRODUCT_MARKER, QiCutAnimatedProperty, QiCutAsset, QiCutAssetKind, QiCutAssetProvenance,
-    QiCutBlendMode, QiCutCanvasBoard, QiCutCanvasEdit, QiCutCaptionCue, QiCutClip, QiCutClipSource,
-    QiCutClipVisual, QiCutColorAdjust, QiCutColorWheels, QiCutComposition, QiCutCrop, QiCutEffect,
-    QiCutKeyframe, QiCutLayer, QiCutLayerContent, QiCutLayerVisual, QiCutProject, QiCutRational,
-    QiCutReviewAnnotation, QiCutReviewReply, QiCutSequence, QiCutTextAnimation, QiCutTrack,
-    QiCutTrackKind, QiCutTransformAnchor, QiCutWebVttDocument, qicut_caption_cue_id,
+    QICUT_PRODUCT_MARKER, QiCutAnimatedProperty, QiCutAsset, QiCutAssetGeneration, QiCutAssetKind,
+    QiCutAssetProvenance, QiCutBlendMode, QiCutCanvasBoard, QiCutCanvasEdit, QiCutCanvasNodeKind,
+    QiCutCaptionCue, QiCutClip, QiCutClipSource, QiCutClipVisual, QiCutColorAdjust,
+    QiCutColorWheels, QiCutComposition, QiCutCrop, QiCutEffect, QiCutKeyframe, QiCutLayer,
+    QiCutLayerContent, QiCutLayerVisual, QiCutMask, QiCutMaskFade, QiCutMaskStroke, QiCutProject,
+    QiCutRational, QiCutReviewAnnotation, QiCutReviewReply, QiCutSequence, QiCutTextAnimation,
+    QiCutTrack, QiCutTrackKind, QiCutTransformAnchor, QiCutWebVttDocument, qicut_caption_cue_id,
     qicut_format_webvtt_document, qicut_parse_webvtt_document, qicut_step_frame_time_us,
 };
 use qicut_render::{QiCutRenderEngine, QiCutRenderJobOptions, QiCutRenderOptions};
@@ -41,6 +55,7 @@ use qicut_render_jobs::{
     QiCutRenderJobManager, QiCutRenderJobRecovery, QiCutRenderJobRegistration,
     QiCutRenderJobSnapshot, QiCutRenderPreset,
 };
+use qicut_services::{QiCutServiceCallResponse, QiCutServiceStore};
 use rmcp::{
     ErrorData as McpError, RoleServer, ServerHandler, ServiceExt,
     handler::server::wrapper::{Json, Parameters},
@@ -58,9 +73,25 @@ use rmcp::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use zeroize::Zeroizing;
 
 static QICUT_RENDER_JOB_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 static QICUT_DESKTOP_PLAYBACK_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+const QICUT_SERVICE_UPLOAD_LIMIT: usize = 48 << 20;
+const QICUT_ASR_UPLOAD_LIMIT: usize = 25 << 20;
+const QICUT_ASR_MULTIPART_LIMIT: usize = QICUT_ASR_UPLOAD_LIMIT + (64 << 10);
+const QICUT_GENERATED_IMAGE_MAX_BYTES: usize = 64 << 20;
+const QICUT_GENERATED_IMAGE_JSON_MAX_BYTES: usize = 96 << 20;
+
+fn qicut_language_tag_is_valid(language: &str) -> bool {
+    !language.is_empty()
+        && language.len() <= 64
+        && language.split('-').all(|part| {
+            !part.is_empty()
+                && part.len() <= 8
+                && part.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        })
+}
 
 #[derive(Clone)]
 pub struct QiCutMcpServer {
@@ -135,6 +166,26 @@ pub struct QiCutCanvasToTimelineInput {
     /// Duration in microseconds assigned to still images; defaults to three seconds.
     #[serde(default = "qicut_default_canvas_still_duration_us")]
     pub still_duration_us: u64,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutCanvasGenerateImageInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    /// Stable request ID. Repeating the same request resumes or returns its existing output.
+    #[schemars(length(min = 1, max = 128))]
+    pub operation_id: String,
+    pub board_id: String,
+    pub node_id: String,
+    /// Override the provider service stored in the generation brief.
+    #[schemars(length(min = 1, max = 64))]
+    pub service_id: Option<String>,
+    /// Override the image model stored in the generation brief.
+    #[schemars(length(min = 1, max = 256))]
+    pub model: Option<String>,
+    /// Optional endpoint path under the configured service URL.
+    #[schemars(length(min = 1, max = 8192))]
+    pub path: Option<String>,
 }
 
 fn qicut_default_canvas_still_duration_us() -> u64 {
@@ -309,6 +360,213 @@ pub struct QiCutBuiltinSoundTakeInput {
     pub asset_id: String,
     pub expected_revision: u64,
     pub operation_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutServiceListInput {
+    /// Project ID returned by project.inspect; service settings are stored for the current Windows user.
+    pub project_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutServiceHeaderInput {
+    /// HTTP header name. Host, Content-Length, Connection, transfer-encoding, and Content-Type are controlled by QiCut.
+    #[schemars(length(min = 1, max = 128))]
+    pub name: String,
+    /// Header value. Use `{key}` only to place a saved service credential; never pass a credential literal.
+    #[schemars(length(max = 8192))]
+    pub value: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutServiceFormFieldInput {
+    /// Multipart form field name. Use a simple ASCII name such as `model` or `language`.
+    #[schemars(length(min = 1, max = 128))]
+    pub name: String,
+    /// Multipart text field value.
+    #[schemars(length(max = 1048576))]
+    pub value: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutServiceFileInput {
+    /// Multipart form field name for this file, such as `file` or `image`.
+    #[schemars(length(min = 1, max = 128))]
+    pub name: String,
+    /// Registered project asset ID. QiCut uploads only the selected asset, never an arbitrary path.
+    #[schemars(length(min = 1, max = 128))]
+    pub asset_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutServiceCallInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+    /// Stable ID returned by service.list; the endpoint and credential are loaded from user settings.
+    #[schemars(length(min = 1, max = 64))]
+    pub service_id: String,
+    /// GET by default without a body; POST by default when a body is supplied.
+    pub method: Option<String>,
+    /// A path and optional query under the configured service base URL. `{key}` is filled locally.
+    #[schemars(length(min = 1, max = 8192))]
+    pub path: String,
+    /// Additional request headers. Credentials remain in local settings and are never returned by QiCut.
+    pub headers: Option<Vec<QiCutServiceHeaderInput>>,
+    /// JSON request body; mutually exclusive with body_text.
+    pub body_json: Option<Value>,
+    /// UTF-8 request body; mutually exclusive with body_json.
+    #[schemars(length(max = 4194304))]
+    pub body_text: Option<String>,
+    /// Multipart text fields; use with files, or by itself for a form-only request.
+    #[schemars(length(max = 64))]
+    pub form_fields: Option<Vec<QiCutServiceFormFieldInput>>,
+    /// Explicit registered project assets to upload as multipart file parts.
+    #[schemars(length(max = 16))]
+    pub files: Option<Vec<QiCutServiceFileInput>>,
+    /// Content type for body_text or an override for body_json.
+    #[schemars(length(max = 256))]
+    pub content_type: Option<String>,
+    /// Required when the service returns supported binary media; generated if omitted.
+    #[schemars(length(min = 1, max = 96))]
+    pub asset_id: Option<String>,
+    /// Optional structured generation metadata saved on an imported media asset.
+    pub asset_generation: Option<QiCutAssetGeneration>,
+    /// JSON Pointer to a base64-encoded raster image in a JSON response, for example `/data/0/b64_json`.
+    #[schemars(length(max = 512))]
+    pub response_base64_json_pointer: Option<String>,
+    /// Reject a supported media response unless it matches this expected asset kind.
+    pub expected_asset_kind: Option<QiCutAssetKind>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutAudioTranscribeInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+    /// Stable ID returned by service.list. Configure an OpenAI-compatible transcription endpoint.
+    #[schemars(length(min = 1, max = 64))]
+    pub service_id: String,
+    /// Endpoint path under the configured service base URL, such as `/v1/audio/transcriptions`.
+    #[schemars(length(min = 1, max = 8192))]
+    pub path: String,
+    /// Registered QiCut audio or video asset; QiCut extracts and normalizes its first audio stream.
+    #[schemars(length(min = 1, max = 128))]
+    pub asset_id: String,
+    /// Transcription model understood by the configured OpenAI-compatible endpoint.
+    #[schemars(length(min = 1, max = 256))]
+    pub model: String,
+    /// Optional BCP-47 language hint, such as `zh` or `en`.
+    #[schemars(length(max = 64))]
+    pub language: Option<String>,
+    /// Optional domain or vocabulary hint for transcription.
+    #[schemars(length(max = 4096))]
+    pub prompt: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutAudioSynthesizeInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+    /// Stable ID returned by service.list; configure an OpenAI-compatible speech endpoint.
+    #[schemars(length(min = 1, max = 64))]
+    pub service_id: String,
+    /// Endpoint path under the configured base URL; defaults to `/v1/audio/speech`.
+    #[schemars(length(min = 1, max = 8192))]
+    pub path: Option<String>,
+    /// Optional project asset ID. QiCut generates one when omitted.
+    #[schemars(length(min = 1, max = 96))]
+    pub asset_id: Option<String>,
+    /// TTS model understood by the configured endpoint.
+    #[schemars(length(min = 1, max = 256))]
+    pub model: String,
+    /// Voice ID understood by the selected model.
+    #[schemars(length(min = 1, max = 256))]
+    pub voice: String,
+    /// Text to speak; limited to 4096 characters.
+    #[schemars(length(min = 1, max = 4096))]
+    pub text: String,
+    /// Output format supported by the OpenAI-compatible endpoint.
+    pub format: Option<String>,
+    /// Speech speed from 0.25 through 4.0.
+    pub speed: Option<f64>,
+    /// Optional delivery/style direction understood by models that support instructions.
+    #[schemars(length(max = 4096))]
+    pub instructions: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutAudioVoiceCatalogInput {
+    /// Optional exact provider ID from the bundled OpenFilm voice catalog, such as `elevenlabs`.
+    #[schemars(length(max = 64))]
+    pub provider: Option<String>,
+    /// Optional exact TTS model ID from the selected provider's OpenFilm catalog entry.
+    #[schemars(length(max = 128))]
+    pub model: Option<String>,
+    /// Optional exact BCP-47 language tag, such as `zh` or `en-US`.
+    #[schemars(length(max = 64))]
+    pub language: Option<String>,
+    /// Optional exact catalog gender marker (`m`, `f`, or `n`).
+    #[schemars(length(max = 8))]
+    pub gender: Option<String>,
+    /// Optional exact voice tag, such as `narrative story`.
+    #[schemars(length(max = 128))]
+    pub tag: Option<String>,
+    /// Optional case-insensitive text search across voice name, ID, description, language, accent, and tags.
+    #[schemars(length(max = 256))]
+    pub search: Option<String>,
+    /// Return only featured voices when true, or only non-featured voices when false.
+    pub featured: Option<bool>,
+    /// Zero-based page offset; maximum 100000.
+    pub offset: Option<u32>,
+    /// Page size from 1 through 100; defaults to 30.
+    pub limit: Option<u16>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutImageGenerateInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+    /// Stable ID returned by service.list; configure an OpenAI-compatible image endpoint.
+    #[schemars(length(min = 1, max = 64))]
+    pub service_id: String,
+    /// API path under the configured service base URL.
+    #[schemars(length(min = 1, max = 8192))]
+    pub path: Option<String>,
+    /// Optional project asset ID. QiCut generates one when omitted.
+    #[schemars(length(min = 1, max = 96))]
+    pub asset_id: Option<String>,
+    /// Image model understood by the configured endpoint.
+    #[schemars(length(min = 1, max = 256))]
+    pub model: String,
+    /// Description of the requested image; up to 4096 characters.
+    #[schemars(length(min = 1, max = 4096))]
+    pub prompt: String,
+    /// OpenFilm aspect ratio.
+    #[schemars(length(max = 16))]
+    pub ratio: Option<String>,
+    /// Approximate target resolution; largest output dimension stays at or below 3840 px.
+    #[schemars(length(max = 8))]
+    pub size: Option<String>,
+    /// Model-specific quality option; defaults to `low`.
+    #[schemars(length(min = 1, max = 32))]
+    pub quality: Option<String>,
+    /// Ask the endpoint for a transparent background when supported.
+    pub transparent: Option<bool>,
+    /// Registered image assets to use as references; when provided, QiCut uses the image edits endpoint.
+    #[schemars(length(max = 16))]
+    pub reference_asset_ids: Option<Vec<String>>,
+    /// Registered PNG mask asset, mutually exclusive with markup.
+    #[schemars(length(min = 1, max = 128))]
+    pub mask_asset_id: Option<String>,
+    /// Registered PNG markup asset, mutually exclusive with mask.
+    #[schemars(length(min = 1, max = 128))]
+    pub markup_asset_id: Option<String>,
+    /// Raster output format supported by the endpoint.
+    #[schemars(length(max = 16))]
+    pub format: Option<String>,
+    /// Number of frames for GIF output, from 2 through 16; defaults to 9.
+    pub frames: Option<u8>,
+    /// Duration of each GIF frame in milliseconds, from 20 through 2000; defaults to 200.
+    pub frame_duration_ms: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -644,6 +902,27 @@ pub struct QiCutClipMoveInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutTimelineMoveClipsInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    /// Sequence containing every moved clip.
+    #[schemars(length(min = 1, max = 128))]
+    pub sequence_id: String,
+    /// Exact destination start for each clip; the atomic batch limit is 999.
+    #[schemars(length(min = 1, max = 999))]
+    pub moves: Vec<QiCutClipMoveTargetInput>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutClipMoveTargetInput {
+    #[schemars(length(min = 1, max = 128))]
+    pub clip_id: String,
+    /// Destination timeline start in integer microseconds.
+    pub start_us: u64,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutClipSplitInput {
     pub project_id: String,
     pub expected_revision: u64,
@@ -666,11 +945,44 @@ pub struct QiCutClipDuplicateInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutTimelineDuplicateClipsInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    #[schemars(length(min = 1, max = 128))]
+    pub sequence_id: String,
+    /// Source IDs, new globally unique IDs, and exact destination starts; maximum batch size is 999.
+    #[schemars(length(min = 1, max = 999))]
+    pub clips: Vec<QiCutClipDuplicateTargetInput>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutClipDuplicateTargetInput {
+    #[schemars(length(min = 1, max = 128))]
+    pub clip_id: String,
+    #[schemars(length(min = 1, max = 128))]
+    pub duplicate_clip_id: String,
+    pub start_us: u64,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutClipDeleteInput {
     pub project_id: String,
     pub expected_revision: u64,
     pub operation_id: String,
     pub clip_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutTimelineDeleteClipsInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    #[schemars(length(min = 1, max = 128))]
+    pub sequence_id: String,
+    /// Clip IDs to remove atomically; maximum batch size is 999.
+    #[schemars(length(min = 1, max = 999))]
+    pub clip_ids: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -728,6 +1040,28 @@ pub struct QiCutCaptionSetInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutCaptionWordTiming {
+    /// Exact token text already present in the cue; tokens are located in order and may use any writing system.
+    #[schemars(length(min = 1, max = 256))]
+    pub text: String,
+    /// Absolute sequence time in microseconds. WebVTT stores inline timestamps at millisecond precision.
+    pub start_us: u64,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutCaptionWordTimingSetInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    pub sequence_id: String,
+    pub track_id: String,
+    pub caption_id: String,
+    /// Ordered exact text tokens with absolute sequence timestamps. An empty list clears inline word timing.
+    #[schemars(length(max = 2048))]
+    pub words: Vec<QiCutCaptionWordTiming>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutCaptionDeleteInput {
     pub project_id: String,
     pub expected_revision: u64,
@@ -766,10 +1100,79 @@ pub struct QiCutCaptionImportInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutCaptionTranslateInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    pub sequence_id: String,
+    /// Source captions track; it remains unchanged.
+    pub track_id: String,
+    /// New project-unique ID for the translated captions track.
+    #[schemars(length(min = 1, max = 128))]
+    pub output_track_id: String,
+    /// Optional display name; defaults to the source name with the target language appended.
+    #[schemars(length(max = 80))]
+    pub output_track_name: Option<String>,
+    /// Stable ID returned by service.list; configure an OpenAI-compatible chat completion service.
+    #[schemars(length(min = 1, max = 64))]
+    pub service_id: String,
+    /// Translation model understood by the selected service.
+    #[schemars(length(min = 1, max = 256))]
+    pub model: String,
+    /// Endpoint path under the configured service base URL; defaults to `/v1/chat/completions`.
+    #[schemars(length(min = 1, max = 8192))]
+    pub path: Option<String>,
+    /// Optional source BCP-47 language tag; defaults to the source captions track's language.
+    #[schemars(length(max = 64))]
+    pub source_language: Option<String>,
+    /// Target BCP-47 language tag for the new captions track.
+    #[schemars(length(min = 1, max = 64))]
+    pub target_language: String,
+    /// Optional translation direction or terminology preferences; limited to 4096 characters.
+    #[schemars(length(max = 4096))]
+    pub instructions: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutCaptionExportInput {
     pub project_id: String,
     pub sequence_id: String,
     pub track_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutEdlExportInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+    /// Sequence containing the single track to hand off.
+    pub sequence_id: String,
+    /// One video, overlay, or audio track; each EDL output represents only this track.
+    pub track_id: String,
+    /// New filename inside the project exports folder. Existing files are never overwritten.
+    #[schemars(length(min = 5, max = 180))]
+    pub output_name: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutEdlImportInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+    pub expected_revision: u64,
+    /// Unique operation key for the single atomic import transaction.
+    pub operation_id: String,
+    pub sequence_id: String,
+    /// Existing enabled, unlocked video, overlay, or audio track.
+    pub track_id: String,
+    /// Prefix used to generate globally unique clip IDs from each EDL event number.
+    #[schemars(length(min = 1, max = 123))]
+    pub clip_id_prefix: String,
+    /// CMX 3600 text; limited to 2 MiB. Filesystem paths are not accepted.
+    #[schemars(length(min = 1, max = 2_097_152))]
+    pub edl: String,
+    /// Optional mapping from EDL reel names (maximum 8 ASCII characters) to registered project asset IDs.
+    #[serde(default)]
+    pub reel_asset_map: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -788,6 +1191,36 @@ pub struct QiCutClipCropInput {
     pub operation_id: String,
     pub clip_id: String,
     pub crop: QiCutCrop,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutClipMaskInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    pub clip_id: String,
+    #[serde(default)]
+    pub mask: Option<QiCutMask>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutClipMaskFadeInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    pub clip_id: String,
+    #[serde(default)]
+    pub fade: Option<QiCutMaskFade>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutClipMaskStrokeInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    pub clip_id: String,
+    #[serde(default)]
+    pub stroke: Option<QiCutMaskStroke>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -939,6 +1372,36 @@ pub struct QiCutLayerVisualInput {
     pub operation_id: String,
     pub layer_id: String,
     pub visual: QiCutLayerVisual,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutLayerMaskInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    pub layer_id: String,
+    #[serde(default)]
+    pub mask: Option<QiCutMask>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutLayerMaskFadeInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    pub layer_id: String,
+    #[serde(default)]
+    pub fade: Option<QiCutMaskFade>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutLayerMaskStrokeInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    pub layer_id: String,
+    #[serde(default)]
+    pub stroke: Option<QiCutMaskStroke>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1297,7 +1760,7 @@ impl QiCutMcpServer {
 impl QiCutMcpServer {
     #[tool(
         name = "engine.capabilities",
-        description = "List implemented QiCut editing and animation capabilities. Use this before proposing an operation the project may not support."
+        description = "List implemented QiCut editing, animation, and media-service capabilities. Use this before proposing an operation the project may not support."
     )]
     fn engine_capabilities(&self) -> Json<QiCutToolResponse> {
         Self::response_ok(json!({
@@ -1309,8 +1772,12 @@ impl QiCutMcpServer {
                 "available": true,
                 "audio": "streamed stereo 48 kHz PCM through WinMM; uses the shared QiCut export true-peak limiter",
                 "clock": "waveOut device sample position",
-                "video": "FFmpeg frame samples follow the audio clock and may lag under heavy render load",
+                "video": "one long-lived FFmpeg process streams raw BGRA frames from the shared timeline graph, synchronized to the native audio clock; frames may lag under heavy render load",
                 "controls": "native Play/Pause and Space key; desktop.playback_control exposes play, pause, and seek over authenticated loopback IPC while the desktop context heartbeat is fresh"
+            },
+            "canvas_generation": {
+                "image": "canvas.generate_image runs a Canvas image brief through a configured OpenAI-compatible image service; incoming media edges become references, note edges become prompt context, and the imported result is linked back to the node",
+                "other_media_kinds": "not available"
             },
             "read_only_resources": {
                 "system_prompt": "qicut://guides/system-prompt",
@@ -1332,6 +1799,7 @@ impl QiCutMcpServer {
                 "canvas.create",
                 "canvas.delete",
                 "canvas.edit",
+                "canvas.generate_image",
                 "canvas.to_timeline",
                 "sequence.create",
                 "sequence.update",
@@ -1350,6 +1818,12 @@ impl QiCutMcpServer {
                 "media.thumbnail",
                 "media.waveform",
                 "audio.loudness_analysis",
+                "audio.transcribe",
+                "audio.synthesize",
+                "audio.voice_catalog",
+                "image.generate",
+                "service.list",
+                "service.call",
                 "media.import",
                 "media.lut_import",
                 "lut.remove",
@@ -1360,6 +1834,9 @@ impl QiCutMcpServer {
                 "clip.trim_start",
                 "clip.set_playback_rate",
                 "clip.move",
+                "timeline.move_clips",
+                "timeline.delete_clips",
+                "timeline.duplicate_clips",
                 "timeline.clip_edge_snapping",
                 "clip.split",
                 "clip.delete",
@@ -1368,6 +1845,9 @@ impl QiCutMcpServer {
                 "clip.set_audio_fades",
                 "clip.set_visual_fades",
                 "clip.set_visual",
+                "clip.set_mask",
+                "clip.set_mask_fade",
+                "clip.set_mask_stroke",
                 "clip.set_blend_mode",
                 "clip.set_effects",
                 "clip.set_color_adjust",
@@ -1379,10 +1859,14 @@ impl QiCutMcpServer {
                 "track.delete",
                 "track.move",
                 "caption.set",
+                "caption.word_timing",
                 "caption.set_styles",
+                "caption.translate",
                 "caption.delete",
                 "caption.import_vtt",
                 "caption.export_vtt",
+                "nle.export_edl",
+                "nle.import_edl",
                 "history.inspect",
                 "history.undo",
                 "history.redo",
@@ -1391,6 +1875,9 @@ impl QiCutMcpServer {
                 "layer.add",
                 "layer.delete",
                 "layer.set_visual",
+                "layer.set_mask",
+                "layer.set_mask_fade",
+                "layer.set_mask_stroke",
                 "layer.set_blend_mode",
                 "layer.set_content",
                 "animation.set_keyframes",
@@ -1417,25 +1904,30 @@ impl QiCutMcpServer {
                 "render.cancel"
             ],
             "not_yet_available": [
-                "continuous_video_decode",
                 "review.native_workbench",
-                "review.region_capture_ui",
-                "canvas.native_board_ui",
-                "canvas.ai_generation_provider",
+                "canvas.ai_generation_other_media_providers",
                 "color.grading_workbench",
-                "clip.masks",
-                "clip.blend_modes_non_separable",
                 "caption.visual_style_editor",
-                "caption.word_timing",
-                "caption.translation",
+                "masks.custom_css_roundtrip",
+                "masks.custom_css_and_arbitrary_compositing",
+                "masks.css_animation",
+                "masks.edge_strokes",
                 "timeline.groups",
-                "timeline.grid_and_global_snap_guides",
                 "media.proxy_generation",
-                "media.provider_search_and_generation",
+                "media.provider_catalog",
+                "media.remote_search_and_download",
+                "media.music_sfx_cutout_generation",
+                "media.video_generation",
+                "media.provider_cost_approval_and_job_recovery",
                 "plugin.sdk",
                 "desktop.ai_workspace",
                 "openfilm.arbitrary_html_script_webgl_execution",
-                "project.nle_interchange"
+                "project.nle.fcpxml_interchange",
+                "project.nle.edl_drop_frame_timecode",
+                "project.nle.edl_transitions",
+                "project.nle.multitrack_edl_export",
+                "project.nle.edl_still_image_events",
+                "project.nle.edl_retime_and_effects"
             ],
             "editing_history": {
                 "undo_redo_snapshot_limit": 100,
@@ -1508,7 +2000,10 @@ impl QiCutMcpServer {
                 "supported_clip_blend_modes": ["normal", "multiply", "screen", "overlay", "darken", "lighten", "plus-lighter", "color-dodge", "color-burn", "soft-light", "hard-light", "difference", "exclusion", "hue", "saturation", "color", "luminosity"],
                 "supported_layer_blend_modes": ["normal", "multiply", "screen", "overlay", "darken", "lighten", "plus-lighter", "color-dodge", "color-burn", "soft-light", "hard-light", "difference", "exclusion", "hue", "saturation", "color", "luminosity"],
                 "blend_mode_pipeline": "All 17 OpenFilm CSS blend modes are stored on clips and composition layers; separable modes use alpha-aware source-over compositing and non-separable HSL modes use the CSS Lum/Sat/SetLum/SetSat compositor in the shared FFmpeg graph",
-                "supported_clip_effects": ["brightness", "contrast", "saturation", "gamma", "hue", "box_blur", "gaussian_blur", "css_glow", "filter_brightness", "filter_contrast", "filter_saturation", "filter_grayscale", "filter_invert", "rgb_curves", "hue_curves", "lut_3d"],
+                "supported_clip_effects": ["brightness", "contrast", "saturation", "gamma", "hue", "box_blur", "gaussian_blur", "css_glow", "filter_brightness", "filter_contrast", "filter_saturation", "filter_grayscale", "filter_invert", "chroma_key", "rgb_curves", "hue_curves", "lut_3d"],
+                "supported_clip_masks": ["linear", "mirror", "ellipse", "rect", "star", "heart"],
+                "supported_layer_masks": ["linear", "mirror", "ellipse", "rect", "star", "heart"],
+                "mask_parameter_ranges": {"x_percent": [-500.0, 600.0], "y_percent": [-500.0, 600.0], "size_percent": [0.5, 1000.0], "rotation_deg": [-180.0, 180.0], "feather_percent": [0.0, 100.0], "radius_percent": [0.0, 100.0]},
                 "supported_clip_color_wheels": ["shadows", "midtones", "highlights"],
                 "clip_color_wheel_parameters": {
                     "channels": ["red", "green", "blue", "master"],
@@ -1555,11 +2050,23 @@ impl QiCutMcpServer {
                     "filter_contrast_factor": [0.0, 4.0],
                     "filter_saturation_factor": [0.0, 3.0],
                     "filter_grayscale_amount": [0.0, 1.0],
-                    "filter_invert_amount": [0.0, 1.0]
+                    "filter_invert_amount": [0.0, 1.0],
+                    "chroma_key_similarity": [0.00001, 1.0],
+                    "chroma_key_blend": [0.0, 1.0],
+                    "chroma_key_color": "six hexadecimal RGB digits without a prefix"
                 },
                 "animated_clip_properties": ["position", "scale", "anchor", "rotation_deg", "opacity", "filter_brightness", "filter_contrast", "filter_saturation", "filter_hue_deg", "filter_grayscale", "filter_invert", "filter_blur_px", "filter_glow_px"],
                 "audio_clip_properties": ["gain", "fade_in", "fade_out"],
                 "caption_tracks": "WebVTT cue import, editing, and export with preserved cue placement settings; preview/export requires an FFmpeg build with the libass subtitles filter",
+                "caption_word_timing": {
+                    "tool": "caption.word_timing",
+                    "storage": "standard inline WebVTT timestamp tags inside cue text",
+                    "timestamp_precision_us": 1_000,
+                    "token_matching": "ordered exact Unicode substrings of the existing cue text",
+                    "style_states": ["::cue(:past)", "::cue(:future)"],
+                    "clear": "pass an empty words list",
+                    "limitations": "cues with inline markup other than WebVTT timestamps must be simplified before retiming words"
+                },
                 "preserved_caption_settings": ["line", "position", "size", "align", "vertical", "region"],
                 "supported_composition_layers": ["text", "rectangle", "ellipse", "line", "image", "video", "nested_composition"],
                 "animated_composition_properties": ["position", "scale", "anchor", "rotation_deg", "opacity", "filter_brightness", "filter_contrast", "filter_saturation", "filter_hue_deg", "filter_grayscale", "filter_invert", "filter_blur_px", "filter_glow_px", "text"],
@@ -1951,6 +2458,253 @@ impl QiCutMcpServer {
         }
     }
 
+    #[tool(
+        name = "canvas.generate_image",
+        description = "Run a Canvas image brief through a user-configured OpenAI-compatible image service. Incoming image edges become references and note edges extend the prompt. The generated image is imported with provenance, linked to the node, and can flow through canvas.to_timeline. Reusing operation_id resumes an imported-but-unlinked result or returns the existing output without another provider call."
+    )]
+    async fn canvas_generate_image(
+        &self,
+        Parameters(input): Parameters<QiCutCanvasGenerateImageInput>,
+    ) -> Json<QiCutToolResponse> {
+        let QiCutCanvasGenerateImageInput {
+            project_id,
+            expected_revision,
+            operation_id,
+            board_id,
+            node_id,
+            service_id,
+            model,
+            path,
+        } = input;
+        if operation_id.is_empty()
+            || operation_id.len() > 128
+            || operation_id.chars().any(char::is_control)
+        {
+            return Self::response_error(
+                "INVALID_OPERATION_ID",
+                "operation_id must contain 1-128 printable characters",
+            );
+        }
+
+        let project = match self.project_for(&project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        let Some(board) = project.canvases.iter().find(|board| board.id == board_id) else {
+            return Self::response_error("NOT_FOUND", "Canvas board was not found");
+        };
+        let Some(node) = board.nodes.iter().find(|node| node.id == node_id) else {
+            return Self::response_error("NOT_FOUND", "Canvas generation node was not found");
+        };
+        let QiCutCanvasNodeKind::Generation { task } = &node.kind else {
+            return Self::response_error(
+                "INVALID_CANVAS_NODE",
+                "node_id must identify a generation node",
+            );
+        };
+        let task = task.as_ref().clone();
+        let plan = match qicut_canvas_generation::qicut_prepare_canvas_image_plan(
+            board, &node_id, &task, service_id, model,
+        ) {
+            Ok(plan) => plan,
+            Err(error) => return Self::response_error(error.code, error.message),
+        };
+        let asset_id = qicut_canvas_generation::qicut_canvas_generation_asset_id(
+            &project_id,
+            &board_id,
+            &node_id,
+            &operation_id,
+        );
+
+        if let Some(asset) = project.assets.iter().find(|asset| asset.id == asset_id) {
+            let has_matching_provenance = asset
+                .provenance
+                .as_ref()
+                .and_then(|provenance| provenance.generation.as_ref())
+                == Some(&plan.expected_generation);
+            if !has_matching_provenance {
+                return Self::response_error(
+                    "CANVAS_GENERATION_ID_CONFLICT",
+                    "operation_id was already used for a different Canvas generation request",
+                );
+            }
+            if task.output_asset_ids.contains(&asset_id) {
+                return Self::response_ok(json!({
+                    "project_id": project_id,
+                    "revision": project.revision,
+                    "board_id": board_id,
+                    "node_id": node_id,
+                    "asset_id": asset_id,
+                    "asset": asset,
+                    "already_completed": true
+                }));
+            }
+        } else {
+            if task.output_asset_ids.len() >= 50 {
+                return Self::response_error(
+                    "CANVAS_OUTPUT_LIMIT",
+                    "the generation node already retains the maximum of 50 outputs",
+                );
+            }
+            if project.revision != expected_revision {
+                return Self::response_error(
+                    "REVISION_CONFLICT",
+                    format!(
+                        "expected revision {expected_revision}, current revision is {}",
+                        project.revision
+                    ),
+                );
+            }
+            let Json(image_response) = self
+                .image_generate(Parameters(QiCutImageGenerateInput {
+                    project_id: project_id.clone(),
+                    service_id: plan.service_id.clone(),
+                    path,
+                    asset_id: Some(asset_id.clone()),
+                    model: plan.model.clone(),
+                    prompt: plan.prompt.clone(),
+                    ratio: Some(plan.ratio.clone()),
+                    size: Some(plan.size.clone()),
+                    quality: Some(plan.quality.clone()),
+                    transparent: Some(plan.transparent),
+                    reference_asset_ids: (!plan.reference_asset_ids.is_empty())
+                        .then(|| plan.reference_asset_ids.clone()),
+                    mask_asset_id: plan.mask_asset_id.clone(),
+                    markup_asset_id: None,
+                    format: Some(plan.format.clone()),
+                    frames: plan.frame_count,
+                    frame_duration_ms: plan.frame_duration_ms,
+                }))
+                .await;
+            if !image_response.ok {
+                return Json(image_response);
+            }
+            if image_response
+                .data
+                .as_ref()
+                .and_then(|data| data.pointer("/asset/id"))
+                .and_then(Value::as_str)
+                != Some(asset_id.as_str())
+            {
+                return Self::response_error(
+                    "IMAGE_RESPONSE_INVALID",
+                    "image service did not import the expected idempotent Canvas asset",
+                );
+            }
+        }
+
+        let current_project = match self.project_for(&project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        let Some(current_board) = current_project
+            .canvases
+            .iter()
+            .find(|board| board.id == board_id)
+        else {
+            return Self::response_error(
+                "CANVAS_CHANGED_DURING_GENERATION",
+                "generated image is registered, but its Canvas board was removed",
+            );
+        };
+        let Some(current_node) = current_board.nodes.iter().find(|node| node.id == node_id) else {
+            return Self::response_error(
+                "CANVAS_CHANGED_DURING_GENERATION",
+                "generated image is registered, but its Canvas node was removed",
+            );
+        };
+        let QiCutCanvasNodeKind::Generation { task: current_task } = &current_node.kind else {
+            return Self::response_error(
+                "CANVAS_CHANGED_DURING_GENERATION",
+                "generated image is registered, but the Canvas node is no longer a generation brief",
+            );
+        };
+        if !qicut_canvas_generation::qicut_canvas_generation_brief_matches(current_task, &task) {
+            return Self::response_error(
+                "CANVAS_CHANGED_DURING_GENERATION",
+                "the image was registered, but the Canvas generation brief changed while the provider was running",
+            );
+        }
+        if current_task.output_asset_ids.contains(&asset_id) {
+            let Some(asset) = current_project
+                .assets
+                .iter()
+                .find(|asset| asset.id == asset_id)
+            else {
+                return Self::response_error(
+                    "CANVAS_GENERATION_ASSET_MISSING",
+                    "Canvas output references an asset missing from the project",
+                );
+            };
+            return Self::response_ok(json!({
+                "project_id": project_id,
+                "revision": current_project.revision,
+                "board_id": board_id,
+                "node_id": node_id,
+                "asset_id": asset_id,
+                "asset": asset,
+                "already_completed": true
+            }));
+        }
+        if current_task.output_asset_ids.len() >= 50 {
+            return Self::response_error(
+                "CANVAS_OUTPUT_LIMIT",
+                "the generation node already retains the maximum of 50 outputs",
+            );
+        }
+        let Some(asset) = current_project
+            .assets
+            .iter()
+            .find(|asset| asset.id == asset_id)
+        else {
+            return Self::response_error(
+                "CANVAS_GENERATION_ASSET_MISSING",
+                "the provider result is not registered in the project",
+            );
+        };
+        if asset
+            .provenance
+            .as_ref()
+            .and_then(|provenance| provenance.generation.as_ref())
+            != Some(&plan.expected_generation)
+        {
+            return Self::response_error(
+                "CANVAS_GENERATION_ID_CONFLICT",
+                "registered asset provenance does not match the Canvas generation request",
+            );
+        }
+
+        let mut updated_node = current_node.clone();
+        if let QiCutCanvasNodeKind::Generation { task } = &mut updated_node.kind {
+            task.provider_id = Some(plan.service_id);
+            task.model_id = Some(plan.model);
+            task.output_asset_ids.push(asset_id.clone());
+            task.active_asset_id = Some(asset_id.clone());
+        }
+        let command = QiCutEditCommand::EditCanvasBoard {
+            board_id: board_id.clone(),
+            edits: vec![QiCutCanvasEdit::ReplaceNode { node: updated_node }],
+        };
+        let current_revision = current_project.revision;
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&operation_id, current_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(mutation)) => Self::response_ok(json!({
+                "project_id": project_id,
+                "board_id": board_id,
+                "node_id": node_id,
+                "asset_id": asset_id,
+                "asset": asset,
+                "canvas_mutation": mutation,
+                "already_completed": false
+            })),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
     #[tool(
         name = "canvas.to_timeline",
         description = "Place the ordered media inputs connected to a Canvas cut node onto one compatible, unlocked timeline track. Video/audio durations come from registered asset metadata; still images use still_duration_us (default 3 seconds). The operation is revision-checked, atomic, undoable, and rejects unresolved generation nodes or non-media inputs."
@@ -2487,6 +3241,1120 @@ impl QiCutMcpServer {
     }
 
     #[tool(
+        name = "audio.transcribe",
+        description = "Transcribe one registered QiCut audio or video asset through a user-configured OpenAI-compatible audio transcription endpoint. QiCut extracts only the first audio stream and normalizes it to mono 16 kHz MP3 at 32 kbps, then uploads at most 25 MiB. Returns verbose JSON text, word/segment timing, and source-relative WebVTT. Configure credentials with qicut service commands; the request is never retried automatically."
+    )]
+    async fn audio_transcribe(
+        &self,
+        Parameters(input): Parameters<QiCutAudioTranscribeInput>,
+    ) -> Json<QiCutToolResponse> {
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        let Some(asset) = project
+            .assets
+            .iter()
+            .find(|asset| asset.id == input.asset_id)
+        else {
+            return Self::response_error("NOT_FOUND", "asset_id is not registered in this project");
+        };
+        if !matches!(asset.kind, QiCutAssetKind::Audio | QiCutAssetKind::Video) {
+            return Self::response_error(
+                "INVALID_ASSET_KIND",
+                "audio.transcribe requires a registered audio or video asset",
+            );
+        }
+        let model = input.model.trim();
+        if model.is_empty() {
+            return Self::response_error("INVALID_TRANSCRIPTION_REQUEST", "model cannot be empty");
+        }
+        let mut fields = vec![
+            QiCutServiceFormFieldInput {
+                name: "model".to_owned(),
+                value: model.to_owned(),
+            },
+            QiCutServiceFormFieldInput {
+                name: "response_format".to_owned(),
+                value: "verbose_json".to_owned(),
+            },
+            QiCutServiceFormFieldInput {
+                name: "timestamp_granularities[]".to_owned(),
+                value: "word".to_owned(),
+            },
+        ];
+        if let Some(language) = input
+            .language
+            .filter(|language| !language.trim().is_empty())
+        {
+            fields.push(QiCutServiceFormFieldInput {
+                name: "language".to_owned(),
+                value: language,
+            });
+        }
+        if let Some(prompt) = input.prompt.filter(|prompt| !prompt.trim().is_empty()) {
+            fields.push(QiCutServiceFormFieldInput {
+                name: "prompt".to_owned(),
+                value: prompt,
+            });
+        }
+        let speech_source_path = match self.store.resolve_asset_path(&asset.relative_path) {
+            Ok(path) => path,
+            Err(error) => return Self::response_error(error.code(), error.to_string()),
+        };
+        let speech_upload =
+            match qicut_prepare_speech_upload(&speech_source_path, QICUT_ASR_UPLOAD_LIMIT as u64)
+                .await
+            {
+                Ok(upload) => upload,
+                Err(error) => {
+                    return Self::response_error("SPEECH_PREPARATION_FAILED", error.to_string());
+                }
+            };
+        let speech_bytes = speech_upload.size_bytes();
+        let speech_path = speech_upload.path().to_path_buf();
+        let store = self.store.clone();
+        let request_project = project.clone();
+        let service_id = input.service_id;
+        let path = input.path;
+        let response = tokio::task::spawn_blocking(move || {
+            let (mut body, content_type) = qicut_service_multipart_body(
+                &store,
+                &request_project,
+                fields,
+                Vec::new(),
+                QICUT_ASR_MULTIPART_LIMIT,
+            )?;
+            qicut_service_multipart_add_speech_file(&mut body, &content_type, &speech_path)?;
+            let services =
+                QiCutServiceStore::for_current_user().map_err(|error| error.to_string())?;
+            services
+                .call(
+                    &service_id,
+                    "POST",
+                    &path,
+                    &[],
+                    Some(&content_type),
+                    Some(body.as_slice()),
+                )
+                .map_err(|error| error.to_string())
+        })
+        .await;
+        drop(speech_upload);
+        let response = match response {
+            Ok(Ok(response)) => response,
+            Ok(Err(message)) => {
+                return Self::response_error("TRANSCRIPTION_REQUEST_FAILED", message);
+            }
+            Err(error) => {
+                return Self::response_error(
+                    "TRANSCRIPTION_REQUEST_FAILED",
+                    format!("transcription worker failed: {error}"),
+                );
+            }
+        };
+        match qicut_parse_transcription_response(&response) {
+            Ok(transcription) => Self::response_ok(json!({
+                "project_id": input.project_id,
+                "asset_id": input.asset_id,
+                "service_id": response.service_id,
+                "model": model,
+                "prepared_audio_bytes": speech_bytes,
+                "source_kind": match asset.kind {
+                    QiCutAssetKind::Audio => "audio",
+                    QiCutAssetKind::Video => "video",
+                    QiCutAssetKind::Image => "image",
+                },
+                "transcription": transcription
+            })),
+            Err(message) => Self::response_error("TRANSCRIPTION_RESPONSE_INVALID", message),
+        }
+    }
+
+    #[tool(
+        name = "audio.synthesize",
+        description = "Generate a voice-over with a user-configured OpenAI-compatible speech endpoint. QiCut stores the returned audio in managed project media, registers it as an asset, and records the prompt, provider, model, voice, format, speed, and optional instructions as generation provenance. Configure credentials with qicut service commands; the request is never retried automatically."
+    )]
+    async fn audio_synthesize(
+        &self,
+        Parameters(input): Parameters<QiCutAudioSynthesizeInput>,
+    ) -> Json<QiCutToolResponse> {
+        let model = input.model.trim();
+        let voice = input.voice.trim();
+        let text = input.text.as_str();
+        if model.is_empty() || model.chars().count() > 256 || model.chars().any(char::is_control) {
+            return Self::response_error(
+                "INVALID_SYNTHESIS_REQUEST",
+                "model must contain 1-256 printable characters",
+            );
+        }
+        if voice.is_empty() || voice.chars().count() > 256 || voice.chars().any(char::is_control) {
+            return Self::response_error(
+                "INVALID_SYNTHESIS_REQUEST",
+                "voice must contain 1-256 printable characters",
+            );
+        }
+        if text.trim().is_empty()
+            || text.chars().count() > 4096
+            || text
+                .chars()
+                .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
+        {
+            return Self::response_error(
+                "INVALID_SYNTHESIS_REQUEST",
+                "text must contain 1-4096 characters and no unsupported control characters",
+            );
+        }
+        let format = input
+            .format
+            .as_deref()
+            .unwrap_or("mp3")
+            .trim()
+            .to_ascii_lowercase();
+        if !matches!(format.as_str(), "mp3" | "opus" | "aac" | "flac" | "wav") {
+            return Self::response_error(
+                "INVALID_SYNTHESIS_REQUEST",
+                "format must be one of mp3, opus, aac, flac, or wav",
+            );
+        }
+        if input
+            .speed
+            .is_some_and(|speed| !speed.is_finite() || !(0.25..=4.0).contains(&speed))
+        {
+            return Self::response_error(
+                "INVALID_SYNTHESIS_REQUEST",
+                "speed must be finite and between 0.25 and 4.0",
+            );
+        }
+        let instructions = input
+            .instructions
+            .filter(|instructions| !instructions.trim().is_empty());
+        if instructions.as_ref().is_some_and(|instructions| {
+            instructions.chars().count() > 4096
+                || instructions.chars().any(|character| {
+                    character.is_control() && !matches!(character, '\n' | '\r' | '\t')
+                })
+        }) {
+            return Self::response_error(
+                "INVALID_SYNTHESIS_REQUEST",
+                "instructions are limited to 4096 characters",
+            );
+        }
+        let path = input
+            .path
+            .filter(|path| !path.trim().is_empty())
+            .unwrap_or_else(|| "/v1/audio/speech".to_owned());
+        let mut body_json = json!({
+            "model": model,
+            "input": text,
+            "voice": voice,
+            "response_format": format,
+        });
+        if let Some(speed) = input.speed {
+            body_json["speed"] = json!(speed);
+        }
+        if let Some(instructions) = &instructions {
+            body_json["instructions"] = json!(instructions);
+        }
+        let mut generation_parameters = BTreeMap::from([
+            ("voice".to_owned(), voice.to_owned()),
+            ("response_format".to_owned(), format.clone()),
+        ]);
+        if let Some(speed) = input.speed {
+            generation_parameters.insert("speed".to_owned(), speed.to_string());
+        }
+        if let Some(instructions) = instructions {
+            generation_parameters.insert("instructions".to_owned(), instructions);
+        }
+        let service_id = input.service_id;
+        let project_id = input.project_id;
+        let service_response = self
+            .service_call(Parameters(QiCutServiceCallInput {
+                project_id: project_id.clone(),
+                service_id: service_id.clone(),
+                method: Some("POST".to_owned()),
+                path,
+                headers: None,
+                body_json: Some(body_json),
+                body_text: None,
+                form_fields: None,
+                files: None,
+                content_type: None,
+                asset_id: input.asset_id,
+                asset_generation: Some(QiCutAssetGeneration {
+                    provider: service_id.clone(),
+                    model: Some(model.to_owned()),
+                    prompt: Some(text.to_owned()),
+                    parameters: generation_parameters,
+                }),
+                response_base64_json_pointer: None,
+                expected_asset_kind: Some(QiCutAssetKind::Audio),
+            }))
+            .await;
+        let Json(service_response) = service_response;
+        if !service_response.ok {
+            return Json(service_response);
+        }
+        let Some(mut data) = service_response.data else {
+            return Self::response_error(
+                "SYNTHESIS_RESPONSE_INVALID",
+                "speech service response did not include imported media data",
+            );
+        };
+        if data.get("asset").is_none() {
+            return Self::response_error(
+                "SYNTHESIS_RESPONSE_INVALID",
+                "speech service did not return a supported audio media response",
+            );
+        }
+        if let Some(result) = data.as_object_mut() {
+            result.insert("project_id".to_owned(), json!(project_id));
+            result.insert("model".to_owned(), json!(model));
+            result.insert("voice".to_owned(), json!(voice));
+            result.insert("format".to_owned(), json!(format));
+        }
+        Self::response_ok(data)
+    }
+
+    #[tool(
+        name = "audio.voice_catalog",
+        description = "Search the bundled OpenFilm voice catalog snapshot by provider, TTS model, exact language, gender, tag, featured status, or text. Returns stable provider-specific voice IDs and model IDs in bounded pages. This catalog is discovery metadata only; a voice may be unavailable or incompatible with the user's configured synthesis service, so use the matching provider/model and confirm support with that service."
+    )]
+    fn audio_voice_catalog(
+        &self,
+        Parameters(input): Parameters<QiCutAudioVoiceCatalogInput>,
+    ) -> Json<QiCutToolResponse> {
+        let filters = [
+            ("provider", input.provider.as_deref(), 64),
+            ("model", input.model.as_deref(), 128),
+            ("language", input.language.as_deref(), 64),
+            ("gender", input.gender.as_deref(), 8),
+            ("tag", input.tag.as_deref(), 128),
+            ("search", input.search.as_deref(), 256),
+        ];
+        if filters.iter().any(|(_, value, max)| {
+            value.is_some_and(|value| {
+                value.trim().is_empty()
+                    || value.chars().count() > *max
+                    || value.chars().any(char::is_control)
+            })
+        }) {
+            return Self::response_error(
+                "INVALID_VOICE_CATALOG_QUERY",
+                "filter values must be non-empty printable text within their documented limits",
+            );
+        }
+        if input.gender.as_deref().is_some_and(|gender| {
+            !matches!(gender.trim().to_ascii_lowercase().as_str(), "m" | "f" | "n")
+        }) {
+            return Self::response_error(
+                "INVALID_VOICE_CATALOG_QUERY",
+                "gender must be one of m, f, or n",
+            );
+        }
+        let limit = usize::from(input.limit.unwrap_or(30));
+        if limit == 0 || limit > 100 {
+            return Self::response_error(
+                "INVALID_VOICE_CATALOG_QUERY",
+                "limit must be between 1 and 100",
+            );
+        }
+        let offset = usize::try_from(input.offset.unwrap_or(0)).unwrap_or(0);
+        if offset > 100_000 {
+            return Self::response_error(
+                "INVALID_VOICE_CATALOG_QUERY",
+                "offset cannot exceed 100000",
+            );
+        }
+        let normalize = |value: Option<String>| {
+            value
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty())
+        };
+        let provider = normalize(input.provider);
+        let model = normalize(input.model);
+        let language = normalize(input.language);
+        let gender = normalize(input.gender);
+        let tag = normalize(input.tag);
+        let search = normalize(input.search);
+        match qicut_voice_catalog::qicut_search_voice_catalog(
+            provider.as_deref(),
+            model.as_deref(),
+            language.as_deref(),
+            gender.as_deref(),
+            tag.as_deref(),
+            search.as_deref(),
+            input.featured,
+            offset,
+            limit,
+        ) {
+            Ok(mut result) => {
+                if let Some(object) = result.as_object_mut() {
+                    object.insert("catalog_snapshot_only".to_owned(), json!(true));
+                    object.insert(
+                        "synthesis_guidance".to_owned(),
+                        json!("Use a returned voice ID only with a configured synthesis service that supports the matching provider and model; the bundled catalog does not verify live account availability."),
+                    );
+                }
+                Self::response_ok(result)
+            }
+            Err(message) => Self::response_error("INVALID_VOICE_CATALOG_QUERY", message),
+        }
+    }
+
+    #[tool(
+        name = "image.generate",
+        description = "Generate a still image through a user-configured OpenAI-compatible image endpoint. Supports OpenFilm aspect ratios and 1K/2K/4K sizing, optional transparency, registered image references plus one PNG mask or markup, and PNG/JPEG/WebP/GIF output. QiCut accepts a direct supported raster response or decodes the OpenAI JSON base64 response, verifies and imports the image, registers it in managed project media, and records prompt/provider/model/options provenance."
+    )]
+    async fn image_generate(
+        &self,
+        Parameters(input): Parameters<QiCutImageGenerateInput>,
+    ) -> Json<QiCutToolResponse> {
+        let model = input.model.trim();
+        let prompt = input.prompt.as_str();
+        if model.is_empty() || model.chars().count() > 256 || model.chars().any(char::is_control) {
+            return Self::response_error(
+                "INVALID_IMAGE_REQUEST",
+                "model must contain 1-256 printable characters",
+            );
+        }
+        if prompt.trim().is_empty()
+            || prompt.chars().count() > 4096
+            || prompt
+                .chars()
+                .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
+        {
+            return Self::response_error(
+                "INVALID_IMAGE_REQUEST",
+                "prompt must contain 1-4096 characters and no unsupported control characters",
+            );
+        }
+        let ratio = input.ratio.as_deref().unwrap_or("3:2").trim();
+        let size_name = input
+            .size
+            .as_deref()
+            .unwrap_or("1k")
+            .trim()
+            .to_ascii_lowercase();
+        let Some((width, height)) = qicut_openfilm_image_dimensions(ratio, &size_name) else {
+            return Self::response_error(
+                "INVALID_IMAGE_REQUEST",
+                "ratio must be 16:9, 9:16, 1:1, 4:3, 3:4, 3:2, 2:3, or 21:9; size must be 1k, 2k, or 4k",
+            );
+        };
+        let quality = input
+            .quality
+            .as_deref()
+            .unwrap_or("low")
+            .trim()
+            .to_ascii_lowercase();
+        if !matches!(
+            quality.as_str(),
+            "low" | "medium" | "high" | "xhigh" | "max"
+        ) {
+            return Self::response_error(
+                "INVALID_IMAGE_REQUEST",
+                "quality must be low, medium, high, xhigh, or max",
+            );
+        }
+        let format = input
+            .format
+            .as_deref()
+            .unwrap_or("png")
+            .trim()
+            .to_ascii_lowercase();
+        if !matches!(format.as_str(), "png" | "jpeg" | "webp" | "gif") {
+            return Self::response_error(
+                "INVALID_IMAGE_REQUEST",
+                "format must be png, jpeg, webp, or gif",
+            );
+        }
+        let (frames, frame_duration_ms) = if format == "gif" {
+            let frames = input.frames.unwrap_or(9);
+            let frame_duration_ms = input.frame_duration_ms.unwrap_or(200);
+            if !(2..=16).contains(&frames) || !(20..=2000).contains(&frame_duration_ms) {
+                return Self::response_error(
+                    "INVALID_IMAGE_REQUEST",
+                    "GIF frames must be 2-16 and frame_duration_ms must be 20-2000",
+                );
+            }
+            (Some(frames), Some(frame_duration_ms))
+        } else {
+            if input.frames.is_some() || input.frame_duration_ms.is_some() {
+                return Self::response_error(
+                    "INVALID_IMAGE_REQUEST",
+                    "frames and frame_duration_ms apply only to GIF output",
+                );
+            }
+            (None, None)
+        };
+        let transparent = input.transparent.unwrap_or(false);
+        if transparent && format == "jpeg" {
+            return Self::response_error(
+                "INVALID_IMAGE_REQUEST",
+                "jpeg output cannot have a transparent background",
+            );
+        }
+        let references = input.reference_asset_ids.unwrap_or_default();
+        if references
+            .iter()
+            .chain(input.mask_asset_id.iter())
+            .chain(input.markup_asset_id.iter())
+            .any(|asset_id| asset_id.is_empty() || asset_id.len() > 128)
+        {
+            return Self::response_error(
+                "INVALID_IMAGE_REQUEST",
+                "image asset IDs must contain 1-128 bytes",
+            );
+        }
+        let mut unique_references = HashSet::with_capacity(references.len());
+        if references
+            .iter()
+            .any(|asset_id| !unique_references.insert(asset_id))
+        {
+            return Self::response_error(
+                "INVALID_IMAGE_REQUEST",
+                "reference asset IDs must be unique",
+            );
+        }
+        if input.mask_asset_id.is_some() && input.markup_asset_id.is_some() {
+            return Self::response_error(
+                "INVALID_IMAGE_REQUEST",
+                "mask and markup are mutually exclusive",
+            );
+        }
+        let upload_file_count = references.len()
+            + usize::from(input.mask_asset_id.is_some())
+            + usize::from(input.markup_asset_id.is_some());
+        if upload_file_count > 16 {
+            return Self::response_error(
+                "INVALID_IMAGE_REQUEST",
+                "registered reference images, mask, and markup together are limited to 16 files",
+            );
+        }
+        let has_edit_input = input.mask_asset_id.is_some() || input.markup_asset_id.is_some();
+        if references.is_empty() && has_edit_input {
+            return Self::response_error(
+                "INVALID_IMAGE_REQUEST",
+                "mask and markup require at least one reference image",
+            );
+        }
+        if format == "gif" && input.mask_asset_id.is_some() {
+            return Self::response_error(
+                "INVALID_IMAGE_REQUEST",
+                "gif generation does not support a mask",
+            );
+        }
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        for asset_id in references
+            .iter()
+            .chain(input.mask_asset_id.iter())
+            .chain(input.markup_asset_id.iter())
+        {
+            let Some(asset) = project.assets.iter().find(|asset| &asset.id == asset_id) else {
+                return Self::response_error(
+                    "NOT_FOUND",
+                    format!("image asset `{asset_id}` is not registered in this project"),
+                );
+            };
+            if asset.kind != QiCutAssetKind::Image {
+                return Self::response_error(
+                    "INVALID_ASSET_KIND",
+                    format!("asset `{asset_id}` is not an image"),
+                );
+            }
+            if (input.mask_asset_id.as_ref() == Some(asset_id)
+                || input.markup_asset_id.as_ref() == Some(asset_id))
+                && !asset.relative_path.to_ascii_lowercase().ends_with(".png")
+            {
+                return Self::response_error(
+                    "INVALID_IMAGE_REQUEST",
+                    format!("mask or markup asset `{asset_id}` must be a PNG"),
+                );
+            }
+        }
+        let mut generation_parameters = BTreeMap::from([
+            ("aspect_ratio".to_owned(), ratio.to_owned()),
+            ("size".to_owned(), size_name.clone()),
+            ("width".to_owned(), width.to_string()),
+            ("height".to_owned(), height.to_string()),
+            ("quality".to_owned(), quality.clone()),
+            ("output_format".to_owned(), format.clone()),
+            ("transparent".to_owned(), transparent.to_string()),
+        ]);
+        if let Some(frames) = frames {
+            generation_parameters.insert("frame_count".to_owned(), frames.to_string());
+        }
+        if let Some(frame_duration_ms) = frame_duration_ms {
+            generation_parameters.insert(
+                "frame_duration_ms".to_owned(),
+                frame_duration_ms.to_string(),
+            );
+        }
+        if !references.is_empty() {
+            generation_parameters.insert("reference_asset_ids".to_owned(), references.join(","));
+        }
+        if let Some(mask_asset_id) = &input.mask_asset_id {
+            generation_parameters.insert("mask_asset_id".to_owned(), mask_asset_id.clone());
+        }
+        if let Some(markup_asset_id) = &input.markup_asset_id {
+            generation_parameters.insert("markup_asset_id".to_owned(), markup_asset_id.clone());
+        }
+        let size = format!("{width}x{height}");
+        let mut request_json = json!({
+            "model": model,
+            "prompt": prompt,
+            "size": size,
+            "quality": quality,
+            "output_format": format,
+            "n": 1,
+        });
+        if transparent {
+            request_json["background"] = json!("transparent");
+        }
+        if let Some(frames) = frames {
+            request_json["frame_count"] = json!(frames);
+        }
+        if let Some(frame_duration_ms) = frame_duration_ms {
+            request_json["frame_duration_ms"] = json!(frame_duration_ms);
+        }
+        let path = input
+            .path
+            .filter(|path| !path.trim().is_empty())
+            .unwrap_or_else(|| {
+                if references.is_empty() {
+                    "/v1/images/generations".to_owned()
+                } else {
+                    "/v1/images/edits".to_owned()
+                }
+            });
+        let service_id = input.service_id;
+        let project_id = input.project_id;
+        let mut files = references
+            .iter()
+            .map(|asset_id| QiCutServiceFileInput {
+                name: "image[]".to_owned(),
+                asset_id: asset_id.clone(),
+            })
+            .collect::<Vec<_>>();
+        if let Some(mask_asset_id) = input.mask_asset_id {
+            files.push(QiCutServiceFileInput {
+                name: "mask".to_owned(),
+                asset_id: mask_asset_id,
+            });
+        }
+        if let Some(markup_asset_id) = input.markup_asset_id {
+            files.push(QiCutServiceFileInput {
+                name: "markup".to_owned(),
+                asset_id: markup_asset_id,
+            });
+        }
+        let service_input = QiCutServiceCallInput {
+            project_id: project_id.clone(),
+            service_id: service_id.clone(),
+            method: Some("POST".to_owned()),
+            path,
+            headers: None,
+            body_json: if references.is_empty() {
+                Some(request_json)
+            } else {
+                None
+            },
+            body_text: None,
+            form_fields: if references.is_empty() {
+                None
+            } else {
+                let mut fields = vec![
+                    ("model", model.to_owned()),
+                    ("prompt", prompt.to_owned()),
+                    ("size", size),
+                    ("quality", quality.clone()),
+                    ("output_format", format.clone()),
+                ]
+                .into_iter()
+                .map(|(name, value)| QiCutServiceFormFieldInput {
+                    name: name.to_owned(),
+                    value,
+                })
+                .collect::<Vec<_>>();
+                if transparent {
+                    fields.push(QiCutServiceFormFieldInput {
+                        name: "background".to_owned(),
+                        value: "transparent".to_owned(),
+                    });
+                }
+                if let Some(frames) = frames {
+                    fields.push(QiCutServiceFormFieldInput {
+                        name: "frame_count".to_owned(),
+                        value: frames.to_string(),
+                    });
+                }
+                if let Some(frame_duration_ms) = frame_duration_ms {
+                    fields.push(QiCutServiceFormFieldInput {
+                        name: "frame_duration_ms".to_owned(),
+                        value: frame_duration_ms.to_string(),
+                    });
+                }
+                Some(fields)
+            },
+            files: (!references.is_empty()).then_some(files),
+            content_type: None,
+            asset_id: input.asset_id,
+            asset_generation: Some(QiCutAssetGeneration {
+                provider: service_id.clone(),
+                model: Some(model.to_owned()),
+                prompt: Some(prompt.to_owned()),
+                parameters: generation_parameters,
+            }),
+            response_base64_json_pointer: Some("/data/0/b64_json".to_owned()),
+            expected_asset_kind: Some(QiCutAssetKind::Image),
+        };
+        let Json(service_response) = self.service_call(Parameters(service_input)).await;
+        if !service_response.ok {
+            return Json(service_response);
+        }
+        let Some(mut data) = service_response.data else {
+            return Self::response_error(
+                "IMAGE_RESPONSE_INVALID",
+                "image service returned no media data",
+            );
+        };
+        if data.pointer("/asset/kind").and_then(Value::as_str) != Some("image") {
+            return Self::response_error(
+                "IMAGE_RESPONSE_INVALID",
+                "image service response was not a supported raster image",
+            );
+        }
+        if let Some(result) = data.as_object_mut() {
+            result.insert("project_id".to_owned(), json!(project_id));
+            result.insert("model".to_owned(), json!(model));
+            result.insert("prompt".to_owned(), json!(prompt));
+            result.insert("aspect_ratio".to_owned(), json!(ratio));
+            result.insert("size".to_owned(), json!(size_name));
+            result.insert("quality".to_owned(), json!(quality));
+            result.insert("format".to_owned(), json!(format));
+            result.insert("transparent".to_owned(), json!(transparent));
+            if let Some(frames) = frames {
+                result.insert("frames".to_owned(), json!(frames));
+            }
+            if let Some(frame_duration_ms) = frame_duration_ms {
+                result.insert("frame_duration_ms".to_owned(), json!(frame_duration_ms));
+            }
+        }
+        Self::response_ok(data)
+    }
+
+    #[tool(
+        name = "service.list",
+        description = "List services the user configured for this Windows account. Returns service IDs, URLs, notes, and whether a protected credential is present; never reveals credential values. Configure services with `qicut service add` or `qicut service update`."
+    )]
+    fn service_list(
+        &self,
+        Parameters(input): Parameters<QiCutServiceListInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        match QiCutServiceStore::for_current_user().and_then(|services| services.list()) {
+            Ok(services) => Self::response_ok(json!({
+                "project_id": input.project_id,
+                "service_count": services.len(),
+                "services": services
+            })),
+            Err(error) => Self::response_error("SERVICE_SETTINGS_ERROR", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "service.call",
+        description = "Call a user-configured HTTP service by service ID. The endpoint is fixed in QiCut settings; request paths stay beneath its base URL, redirects are disabled, and service keys are loaded from Windows DPAPI protected settings and never returned. Supports JSON, UTF-8, and multipart form requests. Multipart files must be explicitly selected by registered project asset ID; arbitrary paths cannot be uploaded. Text/JSON responses are returned to the agent; supported image/audio/video responses are probed, copied into managed project media, and registered with service provenance. Optional bounded asset_generation metadata is stored with imported media. This makes one network request and does not retry automatically."
+    )]
+    async fn service_call(
+        &self,
+        Parameters(input): Parameters<QiCutServiceCallInput>,
+    ) -> Json<QiCutToolResponse> {
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        if let Some(generation) = &input.asset_generation
+            && let Err(message) = generation.validate()
+        {
+            return Self::response_error("INVALID_ASSET_PROVENANCE", message);
+        }
+        if input
+            .response_base64_json_pointer
+            .as_ref()
+            .is_some_and(|pointer| {
+                pointer.is_empty() || pointer.len() > 512 || !pointer.starts_with('/')
+            })
+        {
+            return Self::response_error(
+                "INVALID_SERVICE_REQUEST",
+                "response_base64_json_pointer must be a JSON Pointer of at most 512 bytes",
+            );
+        }
+        if input.body_json.is_some() && input.body_text.is_some() {
+            return Self::response_error(
+                "INVALID_SERVICE_REQUEST",
+                "provide body_json or body_text, not both",
+            );
+        }
+        let has_multipart = input.form_fields.is_some() || input.files.is_some();
+        if has_multipart && (input.body_json.is_some() || input.body_text.is_some()) {
+            return Self::response_error(
+                "INVALID_SERVICE_REQUEST",
+                "multipart fields/files cannot be combined with body_json or body_text",
+            );
+        }
+        if has_multipart && input.content_type.is_some() {
+            return Self::response_error(
+                "INVALID_SERVICE_REQUEST",
+                "content_type is generated for multipart requests and cannot be overridden",
+            );
+        }
+        if input.content_type.is_some() && input.body_json.is_none() && input.body_text.is_none() {
+            return Self::response_error(
+                "INVALID_SERVICE_REQUEST",
+                "content_type requires a request body",
+            );
+        }
+        let (body, content_type) = if has_multipart {
+            let fields = input.form_fields.unwrap_or_default();
+            let files = input.files.unwrap_or_default();
+            if fields.is_empty() && files.is_empty() {
+                return Self::response_error(
+                    "INVALID_SERVICE_REQUEST",
+                    "multipart form_fields or files must contain at least one part",
+                );
+            }
+            let store = self.store.clone();
+            let multipart_project = project.clone();
+            let multipart = tokio::task::spawn_blocking(move || {
+                qicut_service_multipart_body(
+                    &store,
+                    &multipart_project,
+                    fields,
+                    files,
+                    QICUT_SERVICE_UPLOAD_LIMIT,
+                )
+            })
+            .await;
+            match multipart {
+                Ok(Ok((body, content_type))) => (Some(body), Some(content_type)),
+                Ok(Err(message)) => {
+                    return Self::response_error("INVALID_SERVICE_REQUEST", message);
+                }
+                Err(error) => {
+                    return Self::response_error(
+                        "INVALID_SERVICE_REQUEST",
+                        format!("multipart request preparation failed: {error}"),
+                    );
+                }
+            }
+        } else {
+            match (input.body_json, input.body_text) {
+                (Some(body), None) => match serde_json::to_vec(&body) {
+                    Ok(body) if body.len() <= 4 * 1024 * 1024 => (
+                        Some(Zeroizing::new(body)),
+                        Some(
+                            input
+                                .content_type
+                                .unwrap_or_else(|| "application/json".to_owned()),
+                        ),
+                    ),
+                    Ok(_) => {
+                        return Self::response_error(
+                            "INVALID_SERVICE_REQUEST",
+                            "body_json exceeds the 4 MiB request limit",
+                        );
+                    }
+                    Err(error) => {
+                        return Self::response_error("INVALID_SERVICE_REQUEST", error.to_string());
+                    }
+                },
+                (None, Some(body)) => {
+                    if body.len() > 4 * 1024 * 1024 {
+                        return Self::response_error(
+                            "INVALID_SERVICE_REQUEST",
+                            "body_text exceeds the 4 MiB request limit",
+                        );
+                    }
+                    (
+                        Some(Zeroizing::new(body.into_bytes())),
+                        Some(
+                            input
+                                .content_type
+                                .unwrap_or_else(|| "text/plain; charset=utf-8".to_owned()),
+                        ),
+                    )
+                }
+                (None, None) => (None, None),
+                (Some(_), Some(_)) => unreachable!("mutually exclusive service request bodies"),
+            }
+        };
+        let headers = input
+            .headers
+            .unwrap_or_default()
+            .into_iter()
+            .map(|header| (header.name, header.value))
+            .collect::<Vec<_>>();
+        if headers.len() > 32 {
+            return Self::response_error(
+                "INVALID_SERVICE_REQUEST",
+                "at most 32 additional headers are allowed",
+            );
+        }
+        if headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        {
+            return Self::response_error(
+                "INVALID_SERVICE_REQUEST",
+                "set content_type on the request instead of adding a Content-Type header",
+            );
+        }
+        let service_id = input.service_id;
+        let method = input.method.unwrap_or_else(|| {
+            if body.is_some() {
+                "POST".to_owned()
+            } else {
+                "GET".to_owned()
+            }
+        });
+        let services = match QiCutServiceStore::for_current_user() {
+            Ok(services) => services,
+            Err(error) => {
+                return Self::response_error("SERVICE_SETTINGS_ERROR", error.to_string());
+            }
+        };
+        let request_service_id = service_id.clone();
+        let request_path = input.path;
+        let response_base64_json_pointer = input.response_base64_json_pointer;
+        let result = tokio::task::spawn_blocking(move || {
+            services.call(
+                &request_service_id,
+                &method,
+                &request_path,
+                &headers,
+                content_type.as_deref(),
+                body.as_deref().map(Vec::as_slice),
+            )
+        })
+        .await;
+        let response = match result {
+            Ok(Ok(response)) => response,
+            Ok(Err(error)) => {
+                return Self::response_error("SERVICE_CALL_FAILED", error.to_string());
+            }
+            Err(error) => {
+                return Self::response_error(
+                    "SERVICE_CALL_FAILED",
+                    format!("service request worker failed: {error}"),
+                );
+            }
+        };
+        let response = if (200..300).contains(&response.status) {
+            if let Some(pointer) = response_base64_json_pointer.as_deref() {
+                let content_type = response
+                    .content_type
+                    .as_deref()
+                    .unwrap_or_default()
+                    .split(';')
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_ascii_lowercase();
+                if content_type.starts_with("image/")
+                    && qicut_service_media_extension(&content_type).is_some()
+                {
+                    response
+                } else {
+                    match qicut_service_decode_base64_image_response(response, pointer) {
+                        Ok(response) => response,
+                        Err(message) => {
+                            return Self::response_error("SERVICE_RESPONSE_INVALID_IMAGE", message);
+                        }
+                    }
+                }
+            } else {
+                response
+            }
+        } else {
+            response
+        };
+        let content_type = response
+            .content_type
+            .as_deref()
+            .unwrap_or("application/octet-stream")
+            .split(';')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        let response_text = String::from_utf8(response.body.clone()).ok();
+        let is_media_response = qicut_service_media_extension(&content_type).is_some();
+        let explicitly_textual = content_type.starts_with("text/")
+            || content_type.contains("json")
+            || content_type.contains("xml")
+            || content_type.contains("javascript");
+        let is_text_response =
+            !is_media_response && (explicitly_textual || response_text.is_some());
+        if !(200..300).contains(&response.status) {
+            let body_preview = response_text
+                .unwrap_or_else(|| "[non-text response]".to_owned())
+                .chars()
+                .take(2000)
+                .collect::<String>();
+            return Self::response_error(
+                "SERVICE_HTTP_ERROR",
+                format!(
+                    "service {service_id} returned HTTP {}; content-type={content_type}; response={body_preview}",
+                    response.status
+                ),
+            );
+        }
+        if is_text_response {
+            let Some(text) = response_text else {
+                return Self::response_error(
+                    "SERVICE_RESPONSE_INVALID_TEXT",
+                    "service declared a text response that is not valid UTF-8",
+                );
+            };
+            let preview = text.chars().take(20_000).collect::<String>();
+            return Self::response_ok(json!({
+                "service_id": response.service_id,
+                "status": response.status,
+                "content_type": response.content_type,
+                "response_bytes": response.body.len(),
+                "truncated": text.chars().count() > 20_000,
+                "body_text": preview
+            }));
+        }
+        let Some(extension) = qicut_service_media_extension(&content_type) else {
+            return Self::response_error(
+                "SERVICE_RESPONSE_UNSUPPORTED",
+                format!(
+                    "service returned {content_type}; QiCut can import image, audio, or video responses, or return text/JSON"
+                ),
+            );
+        };
+        let mut temporary = match tempfile::Builder::new()
+            .prefix("QiCut-Service-")
+            .suffix(extension)
+            .tempfile()
+        {
+            Ok(temporary) => temporary,
+            Err(error) => {
+                return Self::response_error("SERVICE_RESPONSE_IMPORT_FAILED", error.to_string());
+            }
+        };
+        if let Err(error) = temporary
+            .write_all(&response.body)
+            .and_then(|()| temporary.as_file().sync_all())
+        {
+            return Self::response_error("SERVICE_RESPONSE_IMPORT_FAILED", error.to_string());
+        }
+        let analysis = match qicut_analyze_media_import(
+            &QiCutMediaProbe::from_environment(),
+            temporary.path(),
+        )
+        .await
+        {
+            Ok(analysis) => analysis,
+            Err(error) => {
+                return Self::response_error("SERVICE_RESPONSE_IMPORT_FAILED", error.to_string());
+            }
+        };
+        if input
+            .expected_asset_kind
+            .is_some_and(|expected| expected != analysis.kind)
+        {
+            return Self::response_error(
+                "SERVICE_RESPONSE_KIND_MISMATCH",
+                format!(
+                    "service returned {:?}, but the caller requires {:?}",
+                    analysis.kind, input.expected_asset_kind
+                ),
+            );
+        }
+        if analysis.kind == QiCutAssetKind::Image {
+            let dimensions = analysis
+                .media_info
+                .video_streams
+                .first()
+                .and_then(|stream| stream.width.zip(stream.height));
+            let Some((width, height)) = dimensions else {
+                return Self::response_error(
+                    "SERVICE_RESPONSE_IMPORT_FAILED",
+                    "image response has no readable dimensions",
+                );
+            };
+            if width > 16_384
+                || height > 16_384
+                || u64::from(width) * u64::from(height) > 100_000_000
+            {
+                return Self::response_error(
+                    "SERVICE_RESPONSE_IMPORT_FAILED",
+                    "image dimensions exceed QiCut's 16,384-pixel edge and 100-megapixel limits",
+                );
+            }
+        }
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_micros();
+        let asset_id = input
+            .asset_id
+            .unwrap_or_else(|| format!("service_{service_id}_{timestamp}"));
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        let store = self.store.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            store.import_media_file_with_provenance(
+                temporary.path(),
+                QiCutMediaImportRequest {
+                    asset_id,
+                    kind: analysis.kind,
+                    duration_us: analysis.duration_us,
+                    expected_revision: project.revision,
+                    operation_id: format!("service-{service_id}-{}-{timestamp}", project.revision),
+                    provenance: Some(QiCutAssetProvenance {
+                        source: format!("qicut://service/{service_id}"),
+                        license: None,
+                        attribution: Some("User-configured QiCut HTTP service".to_owned()),
+                        generation: input.asset_generation,
+                    }),
+                },
+            )
+        })
+        .await;
+        match result {
+            Ok(Ok((asset, mutation))) => Self::response_ok(json!({
+                "service_id": response.service_id,
+                "status": response.status,
+                "content_type": response.content_type,
+                "response_bytes": response.body.len(),
+                "asset": asset,
+                "mutation": mutation,
+                "media_info": analysis.media_info
+            })),
+            Ok(Err(error)) => {
+                Self::response_error("SERVICE_RESPONSE_IMPORT_FAILED", error.to_string())
+            }
+            Err(error) => Self::response_error(
+                "SERVICE_RESPONSE_IMPORT_FAILED",
+                format!("service media import worker failed: {error}"),
+            ),
+        }
+    }
+
+    #[tool(
         name = "media.library_search",
         description = "Search QiCut's bundled offline CC0 sound-effect library in English or Chinese. Returns stable library_asset_id values, localized names, category, duration, tags, size, license, and relevance score. The initial bundled catalog contains 20 sound effects; music, voice, sticker, image/video search, and remote providers are not included."
     )]
@@ -2552,6 +4420,7 @@ impl QiCutMcpServer {
                             source: format!("qicut://library/cc0/{}", sound.id),
                             license: Some(sound.license.to_owned()),
                             attribution: Some("OpenFilm bundled CC0 sound library".to_owned()),
+                            generation: None,
                         }),
                     },
                 )
@@ -4021,6 +5890,40 @@ impl QiCutMcpServer {
     }
 
     #[tool(
+        name = "timeline.move_clips",
+        description = "Atomically set exact timeline start times for 1-999 clips in one sequence. Every clip must exist in that sequence and every affected track must be unlocked. All destinations are applied together and the shared project validator checks the final state before commit; the edit is revision-checked, undoable, and idempotent. Use timeline.inspect to confirm the committed positions."
+    )]
+    async fn timeline_move_clips(
+        &self,
+        Parameters(input): Parameters<QiCutTimelineMoveClipsInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let command = QiCutEditCommand::MoveClips {
+            sequence_id: input.sequence_id,
+            targets: input
+                .moves
+                .into_iter()
+                .map(|target| QiCutClipMoveTarget {
+                    clip_id: target.clip_id,
+                    start_us: target.start_us,
+                })
+                .collect(),
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
         name = "clip.split",
         description = "Split a clip at a timeline time in integer microseconds. The split must be inside the clip and map exactly to an integral source microsecond at the clip playback rate. Supply a unique ID for the right-hand clip."
     )]
@@ -4075,6 +5978,33 @@ impl QiCutMcpServer {
     }
 
     #[tool(
+        name = "timeline.delete_clips",
+        description = "Atomically delete 1-999 clips from one sequence. Every clip must exist in that sequence and every affected track must be unlocked. The revision-checked command is undoable and idempotent; use timeline.inspect to confirm the remaining timeline."
+    )]
+    async fn timeline_delete_clips(
+        &self,
+        Parameters(input): Parameters<QiCutTimelineDeleteClipsInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let command = QiCutEditCommand::DeleteClips {
+            sequence_id: input.sequence_id,
+            clip_ids: input.clip_ids,
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
         name = "clip.duplicate",
         description = "Duplicate a timeline clip with its source range, playback rate, enabled state, gain, visuals, and animation tracks intact. Provide a globally unique ID and a new timeline start in integer microseconds. The edit uses revision checking."
     )]
@@ -4089,6 +6019,41 @@ impl QiCutMcpServer {
             clip_id: input.clip_id,
             duplicate_clip_id: input.duplicate_clip_id,
             start_us: input.start_us,
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "timeline.duplicate_clips",
+        description = "Atomically duplicate 1-999 clips within one sequence. Supply a globally unique destination ID and exact timeline start for each clone. Copies retain source range, speed, enabled state, gain, fades, visual properties, effects, color, and animation tracks. Every source track must be unlocked; the revision-checked edit is undoable and idempotent."
+    )]
+    async fn timeline_duplicate_clips(
+        &self,
+        Parameters(input): Parameters<QiCutTimelineDuplicateClipsInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let command = QiCutEditCommand::DuplicateClips {
+            sequence_id: input.sequence_id,
+            targets: input
+                .clips
+                .into_iter()
+                .map(|clip| QiCutClipDuplicateTarget {
+                    clip_id: clip.clip_id,
+                    duplicate_clip_id: clip.duplicate_clip_id,
+                    start_us: clip.start_us,
+                })
+                .collect(),
         };
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {
@@ -4143,6 +6108,87 @@ impl QiCutMcpServer {
         let command = QiCutEditCommand::SetClipCrop {
             clip_id: input.clip_id,
             crop: input.crop,
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "clip.set_mask",
+        description = "Set or clear a static native mask on a timeline clip without changing its transform, crop, effects, or blend mode. Shapes: linear, mirror, ellipse, rect, star, heart. x_percent/y_percent locate the mask center or linear/mirror boundary; width_percent/height_percent size box shapes, while mirror uses height_percent as its band width. Feather and radius are percentages of the fitted box's shorter side. Rotation is -180..180 degrees, feather/radius are 0..100, position is -500..600; ellipse/rect/star/heart dimensions and mirror band height are 0.5..1000, while linear ignores dimensions. Ellipse rotation and star/heart feathering are zero. Set mask to null to clear it. The mask is applied after clip effects in the shared preview/export graph."
+    )]
+    async fn clip_set_mask(
+        &self,
+        Parameters(input): Parameters<QiCutClipMaskInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let command = QiCutEditCommand::SetClipMask {
+            clip_id: input.clip_id,
+            mask: input.mask,
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "clip.set_mask_fade",
+        description = "Set or clear static CSS-style edge fade coverage on a timeline clip. The fade object has top/right/bottom/left booleans and size_percent (0.5..50% of the corresponding fitted-box axis); at least one side must be enabled. Fade coverage multiplies the geometric clip mask and is rendered identically in preview and export. Set fade to null to clear it."
+    )]
+    async fn clip_set_mask_fade(
+        &self,
+        Parameters(input): Parameters<QiCutClipMaskFadeInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let command = QiCutEditCommand::SetClipMaskFade {
+            clip_id: input.clip_id,
+            fade: input.fade,
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "clip.set_mask_stroke",
+        description = "Set or clear a static colored outline on a timeline clip's geometric mask. The stroke requires a mask and uses width_percent of the fitted box's shorter side, #RRGGBB or #RRGGBBAA sRGB color, and position inside, center, or outside. Preview and export share the same antialiased compositor. Set stroke to null to clear it."
+    )]
+    async fn clip_set_mask_stroke(
+        &self,
+        Parameters(input): Parameters<QiCutClipMaskStrokeInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let command = QiCutEditCommand::SetClipMaskStroke {
+            clip_id: input.clip_id,
+            stroke: input.stroke,
         };
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {
@@ -4224,7 +6270,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "clip.set_effects",
-        description = "Replace a media clip's ordered typed effect stack (maximum 64 effects) without changing its layout. Supported effects: brightness value -1..1; contrast 0..4; saturation 0..3; gamma 0.1..10; hue degrees -360..360; box_blur radius_px 0..64, also bounded by fitted clip dimensions; gaussian_blur and css_glow sigma_px 0..64. css_glow renders the OpenFilm centered white drop-shadow at 85% alpha and expands the layer by four times sigma on each side, subject to the 16384-pixel layer bound. CSS filter_brightness/filter_contrast factors 0..4, filter_saturation 0..3, filter_grayscale/filter_invert 0..1. rgb_curves contains master/red/green/blue arrays of [x,y] control points, 2..32 each, x and y in 0..1, x strictly increasing with enough float32 precision for an interior fitted midpoint and y nondecreasing, with x endpoints 0 and 1; preview/export sample OpenFilm's monotone RGB spline into a 4096-entry 1D LUT in QiCut's SDR domain. hue_curves contains a curves object with hue_hue, hue_sat, hue_lum, lum_sat, sat_sat, lum_lum, sat_lum, and hue_fx arrays; each has 2..32 [x,y] points, x is strictly increasing in 0..1, gain curves use y 0..4, hue_fx uses -1..1, and diagonal curves use nondecreasing y. At most 56 points across all eight channels and 16 unique hue grades per render are accepted. Rendering ports OpenFilm's OpenColorIO hue spline and log-style HSY math into a 33-cubed 3D LUT in the shared SDR preview/export graph; this is not the full OCIO-managed color pipeline. An empty effects list clears the stack. Preview and export use the same filters."
+        description = "Replace a media clip's ordered typed effect stack (maximum 64 effects) without changing its layout. Supported effects: brightness value -1..1; contrast 0..4; saturation 0..3; gamma 0.1..10; hue degrees -360..360; box_blur radius_px 0..64, also bounded by fitted clip dimensions; gaussian_blur and css_glow sigma_px 0..64. css_glow renders the OpenFilm centered white drop-shadow at 85% alpha and expands the layer by four times sigma on each side, subject to the 16384-pixel layer bound. CSS filter_brightness/filter_contrast factors 0..4, filter_saturation 0..3, filter_grayscale/filter_invert 0..1. chroma_key accepts an RGB color as six hexadecimal digits without a prefix, similarity 0.00001..1, and blend 0..1; it creates transparency in the shared preview/export YUVA graph. rgb_curves contains master/red/green/blue arrays of [x,y] control points, 2..32 each, x and y in 0..1, x strictly increasing with enough float32 precision for an interior fitted midpoint and y nondecreasing, with x endpoints 0 and 1; preview/export sample OpenFilm's monotone RGB spline into a 4096-entry 1D LUT in QiCut's SDR domain. hue_curves contains a curves object with hue_hue, hue_sat, hue_lum, lum_sat, sat_sat, lum_lum, sat_lum, and hue_fx arrays; each has 2..32 [x,y] points, x is strictly increasing in 0..1, gain curves use y 0..4, hue_fx uses -1..1, and diagonal curves use nondecreasing y. At most 56 points across all eight channels and 16 unique hue grades per render are accepted. Rendering ports OpenFilm's OpenColorIO hue spline and log-style HSY math into a 33-cubed 3D LUT in the shared SDR preview/export graph; this is not the full OCIO-managed color pipeline. An empty effects list clears the stack. Preview and export use the same filters."
     )]
     async fn clip_set_effects(
         &self,
@@ -4558,6 +6604,306 @@ impl QiCutMcpServer {
     }
 
     #[tool(
+        name = "caption.translate",
+        description = "Translate an entire captions track through a user-configured OpenAI-compatible Chat Completions endpoint. The source track remains unchanged; QiCut creates a new language track with deterministic new cue IDs while preserving source cue timing, WebVTT IDs, placement settings, inline markup/timestamp tags, and track style metadata. One provider request is made without automatic retry; at most 1000 cues and 1 MiB of source text are sent."
+    )]
+    async fn caption_translate(
+        &self,
+        Parameters(input): Parameters<QiCutCaptionTranslateInput>,
+    ) -> Json<QiCutToolResponse> {
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        if project.revision != input.expected_revision {
+            return Self::response_error(
+                "REVISION_CONFLICT",
+                format!(
+                    "expected project revision {}, current revision is {}",
+                    input.expected_revision, project.revision
+                ),
+            );
+        }
+        let output_track_id = input.output_track_id.trim();
+        if output_track_id.is_empty()
+            || output_track_id.len() > 128
+            || !output_track_id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+        {
+            return Self::response_error(
+                "INVALID_CAPTION_TRANSLATION",
+                "output_track_id must contain 1-128 printable characters",
+            );
+        }
+        let project_json = match serde_json::to_value(&project) {
+            Ok(value) => value,
+            Err(error) => {
+                return Self::response_error("PROJECT_SERIALIZATION_ERROR", error.to_string());
+            }
+        };
+        if qicut_caption_translation::qicut_value_contains_identifier(
+            &project_json,
+            output_track_id,
+        ) {
+            return Self::response_error(
+                "OBJECT_ID_ALREADY_EXISTS",
+                format!("object ID already exists: {output_track_id}"),
+            );
+        }
+
+        let sequence = project
+            .sequences
+            .iter()
+            .find(|sequence| sequence.id == input.sequence_id);
+        let Some(sequence) = sequence else {
+            return Self::response_error("NOT_FOUND", "sequence was not found");
+        };
+        let source_track = sequence
+            .tracks
+            .iter()
+            .find(|track| track.id == input.track_id);
+        let Some(source_track) = source_track else {
+            return Self::response_error("NOT_FOUND", "source captions track was not found");
+        };
+        if source_track.kind != QiCutTrackKind::Captions {
+            return Self::response_error(
+                "INVALID_OPERATION",
+                "source track is not a captions track",
+            );
+        }
+        if source_track.captions.is_empty() {
+            return Self::response_error(
+                "INVALID_CAPTION_TRANSLATION",
+                "source captions track has no cues",
+            );
+        }
+        if source_track.captions.len()
+            > qicut_caption_translation::QICUT_CAPTION_TRANSLATION_MAX_CUES
+        {
+            return Self::response_error(
+                "CAPTION_TRACK_TOO_LARGE",
+                "translate at most 1000 cues per request",
+            );
+        }
+        let source_bytes = source_track
+            .captions
+            .iter()
+            .fold(0_usize, |total, cue| total.saturating_add(cue.text.len()));
+        if source_bytes > qicut_caption_translation::QICUT_CAPTION_TRANSLATION_MAX_SOURCE_BYTES {
+            return Self::response_error(
+                "CAPTION_TRACK_TOO_LARGE",
+                "source caption text exceeds the 1 MiB translation limit",
+            );
+        }
+
+        let model = input.model.trim();
+        if model.is_empty() || model.chars().count() > 256 || model.chars().any(char::is_control) {
+            return Self::response_error(
+                "INVALID_CAPTION_TRANSLATION",
+                "model must contain 1-256 printable characters",
+            );
+        }
+        let target_language = input.target_language.trim();
+        if !qicut_language_tag_is_valid(target_language) {
+            return Self::response_error(
+                "INVALID_CAPTION_TRANSLATION",
+                "target_language must be a valid BCP-47-style language tag",
+            );
+        }
+        let source_language = input
+            .source_language
+            .filter(|language| !language.trim().is_empty())
+            .or_else(|| source_track.caption_language.clone());
+        if source_language
+            .as_deref()
+            .is_some_and(|language| !qicut_language_tag_is_valid(language.trim()))
+        {
+            return Self::response_error(
+                "INVALID_CAPTION_TRANSLATION",
+                "source_language must be a valid BCP-47-style language tag",
+            );
+        }
+        let instructions = input
+            .instructions
+            .filter(|instructions| !instructions.trim().is_empty());
+        if instructions.as_ref().is_some_and(|instructions| {
+            instructions.chars().count() > 4096
+                || instructions.chars().any(|character| {
+                    character.is_control() && !matches!(character, '\n' | '\r' | '\t')
+                })
+        }) {
+            return Self::response_error(
+                "INVALID_CAPTION_TRANSLATION",
+                "instructions are limited to 4096 characters",
+            );
+        }
+        let mut translated_track_name = input
+            .output_track_name
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| format!("{} ({target_language})", source_track.name));
+        translated_track_name = translated_track_name.trim().to_owned();
+        if translated_track_name.chars().count() > 80
+            || translated_track_name.chars().any(char::is_control)
+        {
+            return Self::response_error(
+                "INVALID_CAPTION_TRANSLATION",
+                "output_track_name is limited to 80 printable characters",
+            );
+        }
+        let path = input
+            .path
+            .filter(|path| !path.trim().is_empty())
+            .unwrap_or_else(|| "/v1/chat/completions".to_owned());
+        if path.chars().any(char::is_control) {
+            return Self::response_error(
+                "INVALID_CAPTION_TRANSLATION",
+                "path cannot contain control characters",
+            );
+        }
+        if input.operation_id.trim().is_empty()
+            || input.operation_id.len() > 128
+            || input.operation_id.chars().any(char::is_control)
+        {
+            return Self::response_error(
+                "INVALID_CAPTION_TRANSLATION",
+                "operation_id must contain 1-128 printable characters",
+            );
+        }
+
+        let request_body = qicut_caption_translation::qicut_translation_request(
+            model,
+            source_language.as_deref().map(str::trim),
+            target_language,
+            instructions.as_deref(),
+            &source_track.captions,
+        );
+        let request_body = match serde_json::to_vec(&request_body) {
+            Ok(body) if body.len() <= 4 * 1024 * 1024 => Zeroizing::new(body),
+            Ok(_) => {
+                return Self::response_error(
+                    "CAPTION_TRACK_TOO_LARGE",
+                    "translation request exceeds the 4 MiB service request limit",
+                );
+            }
+            Err(error) => {
+                return Self::response_error("INVALID_CAPTION_TRANSLATION", error.to_string());
+            }
+        };
+        let service_id = input.service_id.trim().to_owned();
+        if service_id.is_empty()
+            || service_id.len() > 64
+            || service_id.chars().any(char::is_control)
+        {
+            return Self::response_error(
+                "INVALID_CAPTION_TRANSLATION",
+                "service_id must contain 1-64 characters",
+            );
+        }
+        let request_service_id = service_id.clone();
+        let services = match QiCutServiceStore::for_current_user() {
+            Ok(services) => services,
+            Err(error) => {
+                return Self::response_error("SERVICE_SETTINGS_ERROR", error.to_string());
+            }
+        };
+        let response = tokio::task::spawn_blocking(move || {
+            services.call(
+                &request_service_id,
+                "POST",
+                &path,
+                &[],
+                Some("application/json"),
+                Some(request_body.as_slice()),
+            )
+        })
+        .await;
+        let response = match response {
+            Ok(Ok(response)) => response,
+            Ok(Err(error)) => {
+                return Self::response_error("TRANSLATION_REQUEST_FAILED", error.to_string());
+            }
+            Err(error) => {
+                return Self::response_error(
+                    "TRANSLATION_REQUEST_FAILED",
+                    format!("translation service worker failed: {error}"),
+                );
+            }
+        };
+        if !(200..300).contains(&response.status) {
+            return Self::response_error(
+                "TRANSLATION_REQUEST_FAILED",
+                format!("translation service returned HTTP {}", response.status),
+            );
+        }
+        if !response
+            .content_type
+            .as_deref()
+            .unwrap_or_default()
+            .split(';')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .contains("json")
+        {
+            return Self::response_error(
+                "TRANSLATION_RESPONSE_INVALID",
+                "translation endpoint must return a JSON response",
+            );
+        }
+        let translations = match qicut_caption_translation::qicut_parse_translations(
+            &response.body,
+            response.status,
+            &source_track.captions,
+        ) {
+            Ok(translations) => translations,
+            Err(message) => return Self::response_error("TRANSLATION_RESPONSE_INVALID", message),
+        };
+
+        let mut translated_track = source_track.clone();
+        translated_track.id = output_track_id.to_owned();
+        translated_track.name = translated_track_name;
+        translated_track.kind = QiCutTrackKind::Captions;
+        translated_track.clips.clear();
+        translated_track.enabled = true;
+        translated_track.muted = false;
+        translated_track.locked = false;
+        translated_track.caption_language = Some(target_language.to_owned());
+        for (index, cue) in translated_track.captions.iter_mut().enumerate() {
+            cue.id = qicut_caption_cue_id(output_track_id, index + 1);
+            cue.text = translations
+                .get(&source_track.captions[index].id)
+                .cloned()
+                .unwrap_or_default();
+        }
+        let translated_cue_count = translated_track.captions.len();
+        let command = QiCutEditCommand::CreateCaptionTrack {
+            sequence_id: input.sequence_id,
+            track: translated_track,
+            index: None,
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(mutation)) => Self::response_ok(json!({
+                "source_track_id": input.track_id,
+                "translated_track_id": output_track_id,
+                "target_language": target_language,
+                "cue_count": translated_cue_count,
+                "service_id": response.service_id,
+                "model": model,
+                "mutation": mutation
+            })),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
         name = "caption.set",
         description = "Add or replace one timed caption cue on a captions track. Times are integer microseconds; cue IDs are globally unique within the project."
     )]
@@ -4580,6 +6926,70 @@ impl QiCutMcpServer {
         .await
         {
             Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "caption.word_timing",
+        description = "Set inline WebVTT timestamps on ordered text tokens in one caption cue. Tokens must match the cue text in order; timestamps are absolute sequence microseconds aligned to milliseconds and inside the cue. Preview/export can style timed runs with ::cue(:past) and ::cue(:future). An empty words list removes timing tags. Cues with other inline markup must be simplified first."
+    )]
+    async fn caption_word_timing(
+        &self,
+        Parameters(input): Parameters<QiCutCaptionWordTimingSetInput>,
+    ) -> Json<QiCutToolResponse> {
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        let Some(track) = project
+            .sequences
+            .iter()
+            .find(|sequence| sequence.id == input.sequence_id)
+            .and_then(|sequence| {
+                sequence
+                    .tracks
+                    .iter()
+                    .find(|track| track.id == input.track_id)
+            })
+        else {
+            return Self::response_error(
+                "CAPTION_NOT_FOUND",
+                "sequence or caption track not found",
+            );
+        };
+        if track.kind != QiCutTrackKind::Captions {
+            return Self::response_error("INVALID_CAPTION_TRACK", "track is not a captions track");
+        }
+        let Some(cue) = track.captions.iter().find(|cue| cue.id == input.caption_id) else {
+            return Self::response_error("CAPTION_NOT_FOUND", "caption cue not found");
+        };
+        let cue = match qicut_apply_caption_word_timing(cue, &input.words) {
+            Ok(cue) => cue,
+            Err(message) => return Self::response_error("INVALID_WORD_TIMING", message),
+        };
+        let word_count = input.words.len();
+        let caption_id = input.caption_id;
+        let operation_id = input.operation_id;
+        let expected_revision = input.expected_revision;
+        let command = QiCutEditCommand::SetCaptionCue {
+            sequence_id: input.sequence_id,
+            track_id: input.track_id,
+            cue,
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&operation_id, expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(mutation)) => Self::response_ok(json!({
+                "caption_id": caption_id,
+                "timed_word_count": word_count,
+                "timestamp_precision_us": 1_000,
+                "mutation": mutation
+            })),
             Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
             Err(error) => Self::response_error("INTERNAL", error.to_string()),
         }
@@ -4745,6 +7155,142 @@ impl QiCutMcpServer {
     }
 
     #[tool(
+        name = "nle.export_edl",
+        description = "Write one supported QiCut timeline track as a CMX 3600 EDL in the project exports folder. Returns the file, EDL text, event count, and known-loss diagnostics."
+    )]
+    async fn nle_export_edl(
+        &self,
+        Parameters(input): Parameters<QiCutEdlExportInput>,
+    ) -> Json<QiCutToolResponse> {
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        if !input.output_name.to_ascii_lowercase().ends_with(".edl")
+            || input.output_name.chars().any(char::is_control)
+            || input.output_name.trim() != input.output_name
+        {
+            return Self::response_error(
+                "INVALID_OUTPUT_NAME",
+                "output_name must be a plain .edl filename without surrounding whitespace or control characters",
+            );
+        }
+
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            let export = qicut_nle_interchange::qicut_render_cmx3600_edl(
+                &project,
+                &input.sequence_id,
+                &input.track_id,
+            )
+            .map_err(|message| ("INVALID_OPERATION".to_owned(), message))?;
+            let output_relative_path = format!("exports/{}", input.output_name);
+            let output_path = store
+                .resolve_export_path(&output_relative_path)
+                .map_err(|error| (error.code().to_owned(), error.to_string()))?;
+            let parent = output_path.parent().ok_or_else(|| {
+                (
+                    "OUTPUT_PATH_ERROR".to_owned(),
+                    "export path has no parent directory".to_owned(),
+                )
+            })?;
+            let mut temporary = tempfile::NamedTempFile::new_in(parent)
+                .map_err(|error| ("EXPORT_WRITE_ERROR".to_owned(), error.to_string()))?;
+            temporary
+                .write_all(export.text.as_bytes())
+                .map_err(|error| ("EXPORT_WRITE_ERROR".to_owned(), error.to_string()))?;
+            temporary
+                .as_file()
+                .sync_all()
+                .map_err(|error| ("EXPORT_WRITE_ERROR".to_owned(), error.to_string()))?;
+            temporary.persist_noclobber(&output_path).map_err(|error| {
+                let code = if error.error.kind() == std::io::ErrorKind::AlreadyExists {
+                    "OUTPUT_EXISTS"
+                } else {
+                    "EXPORT_WRITE_ERROR"
+                };
+                (code.to_owned(), error.error.to_string())
+            })?;
+
+            Ok::<_, (String, String)>(json!({
+                "format": "cmx3600_edl",
+                "output_relative_path": output_relative_path,
+                "output_path": output_path.to_string_lossy(),
+                "event_count": export.event_count,
+                "nominal_frame_rate": export.nominal_frame_rate,
+                "diagnostics": export.diagnostics,
+                "edl": export.text
+            }))
+        })
+        .await
+        {
+            Ok(Ok(data)) => Self::response_ok(data),
+            Ok(Err((code, message))) => Self::response_error(code, message),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "nle.import_edl",
+        description = "Import one straight-cut CMX 3600 non-drop EDL track into an existing QiCut track. Assets must already be registered and resolved by QiCut asset comments or an explicit reel_asset_map. The entire import is one revision-checked, undoable transaction."
+    )]
+    async fn nle_import_edl(
+        &self,
+        Parameters(input): Parameters<QiCutEdlImportInput>,
+    ) -> Json<QiCutToolResponse> {
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            let imported = qicut_nle_interchange::qicut_import_cmx3600_edl(
+                &project,
+                &input.sequence_id,
+                &input.track_id,
+                &input.clip_id_prefix,
+                &input.edl,
+                &input.reel_asset_map,
+            )
+            .map_err(|message| ("INVALID_EDL".to_owned(), message))?;
+            let imported_clip_ids = imported
+                .clips
+                .iter()
+                .map(|clip| clip.id.clone())
+                .collect::<Vec<_>>();
+            let reel_asset_bindings = imported
+                .reel_asset_bindings
+                .iter()
+                .map(|(reel, asset_id)| json!({"reel": reel, "asset_id": asset_id}))
+                .collect::<Vec<_>>();
+            let event_count = imported_clip_ids.len();
+            let command = QiCutEditCommand::AddClips {
+                sequence_id: input.sequence_id,
+                track_id: input.track_id,
+                clips: imported.clips,
+            };
+            let mutation = store
+                .apply(&input.operation_id, input.expected_revision, command)
+                .map_err(|error| (error.code().to_owned(), error.to_string()))?;
+            Ok::<_, (String, String)>(json!({
+                "format": "cmx3600_edl",
+                "mutation": mutation,
+                "imported_clip_ids": imported_clip_ids,
+                "event_count": event_count,
+                "nominal_frame_rate": imported.nominal_frame_rate,
+                "reel_asset_bindings": reel_asset_bindings,
+                "diagnostics": imported.diagnostics
+            }))
+        })
+        .await
+        {
+            Ok(Ok(data)) => Self::response_ok(data),
+            Ok(Err((code, message))) => Self::response_error(code, message),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
         name = "composition.create",
         description = "Create a native animation composition with explicit dimensions and duration. Uses integer microseconds and a project revision precondition."
     )]
@@ -4897,6 +7443,87 @@ impl QiCutMcpServer {
         let command = QiCutEditCommand::SetLayerCrop {
             layer_id: input.layer_id,
             crop: input.crop,
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "layer.set_mask",
+        description = "Set or clear a static native OpenFilm-style mask on a composition layer. Shapes, percentage units, validation, and rendering behavior match clip.set_mask; masks are preserved in the QiCut project and use the shared preview/export compositor. Set mask to null to clear it."
+    )]
+    async fn layer_set_mask(
+        &self,
+        Parameters(input): Parameters<QiCutLayerMaskInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let command = QiCutEditCommand::SetLayerMask {
+            layer_id: input.layer_id,
+            mask: input.mask,
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "layer.set_mask_fade",
+        description = "Set or clear static CSS-style edge fade coverage on a composition layer. The fade object has top/right/bottom/left booleans and size_percent (0.5..50% of the corresponding fitted-box axis); at least one side must be enabled. Fade coverage multiplies the geometric layer mask and uses the shared preview/export compositor. Set fade to null to clear it."
+    )]
+    async fn layer_set_mask_fade(
+        &self,
+        Parameters(input): Parameters<QiCutLayerMaskFadeInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let command = QiCutEditCommand::SetLayerMaskFade {
+            layer_id: input.layer_id,
+            fade: input.fade,
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "layer.set_mask_stroke",
+        description = "Set or clear a static colored outline on a composition layer's geometric mask. The stroke requires a mask and uses width_percent of the fitted box's shorter side, #RRGGBB or #RRGGBBAA sRGB color, and position inside, center, or outside. Preview and export share the same antialiased compositor. Set stroke to null to clear it."
+    )]
+    async fn layer_set_mask_stroke(
+        &self,
+        Parameters(input): Parameters<QiCutLayerMaskStrokeInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let command = QiCutEditCommand::SetLayerMaskStroke {
+            layer_id: input.layer_id,
+            stroke: input.stroke,
         };
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {
@@ -5336,6 +7963,496 @@ impl ServerHandler for QiCutMcpServer {
 fn qicut_resource_json(value: &impl Serialize) -> Result<String, McpError> {
     serde_json::to_string_pretty(value)
         .map_err(|error| McpError::internal_error(error.to_string(), None))
+}
+
+fn qicut_service_multipart_body(
+    store: &QiCutProjectStore,
+    project: &QiCutProject,
+    fields: Vec<QiCutServiceFormFieldInput>,
+    files: Vec<QiCutServiceFileInput>,
+    upload_limit: usize,
+) -> Result<(Zeroizing<Vec<u8>>, String), String> {
+    if upload_limit == 0 || upload_limit > QICUT_SERVICE_UPLOAD_LIMIT {
+        return Err("multipart upload limit is outside QiCut's supported range".to_owned());
+    }
+    if fields.len() > 64 || files.len() > 16 {
+        return Err("multipart requests allow at most 64 text fields and 16 files".to_owned());
+    }
+    let mut boundary_bytes = [0_u8; 24];
+    getrandom::fill(&mut boundary_bytes)
+        .map_err(|error| format!("could not create multipart boundary: {error}"))?;
+    let mut boundary = String::from("QiCut-");
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    for byte in boundary_bytes {
+        boundary.push(char::from(HEX[usize::from(byte >> 4)]));
+        boundary.push(char::from(HEX[usize::from(byte & 0x0f)]));
+    }
+
+    let mut body = Zeroizing::new(Vec::new());
+    for field in fields {
+        let QiCutServiceFormFieldInput { name, value } = field;
+        let value = Zeroizing::new(value);
+        qicut_validate_service_form_name(&name)?;
+        if value.len() > 1024 * 1024 {
+            return Err("each multipart text field is limited to 1 MiB".to_owned());
+        }
+        let header = format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"{}\"\r\n\r\n",
+            name
+        );
+        qicut_service_multipart_append(&mut body, header.as_bytes(), upload_limit)?;
+        qicut_service_multipart_append(&mut body, value.as_bytes(), upload_limit)?;
+        qicut_service_multipart_append(&mut body, b"\r\n", upload_limit)?;
+    }
+
+    let mut uploaded_bytes = 0_u64;
+    for file in files {
+        qicut_validate_service_form_name(&file.name)?;
+        let asset = project
+            .assets
+            .iter()
+            .find(|asset| asset.id == file.asset_id)
+            .ok_or_else(|| format!("registered project asset `{}` was not found", file.asset_id))?;
+        let path = store
+            .resolve_asset_path(&asset.relative_path)
+            .map_err(|error| error.to_string())?;
+        let metadata = fs::metadata(&path)
+            .map_err(|error| format!("cannot inspect selected project asset: {error}"))?;
+        if !metadata.is_file() {
+            return Err(format!(
+                "selected project asset `{}` is not a regular file",
+                file.asset_id
+            ));
+        }
+        uploaded_bytes = uploaded_bytes
+            .checked_add(metadata.len())
+            .filter(|size| *size <= upload_limit as u64)
+            .ok_or_else(|| {
+                format!(
+                    "multipart file uploads are limited to {} MiB total",
+                    upload_limit >> 20
+                )
+            })?;
+        let file_bytes = Zeroizing::new(
+            fs::read(&path)
+                .map_err(|error| format!("cannot read selected project asset: {error}"))?,
+        );
+        if file_bytes.len() as u64 != metadata.len() {
+            return Err(format!(
+                "selected project asset `{}` changed while the upload was being prepared",
+                file.asset_id
+            ));
+        }
+        let filename = qicut_service_upload_filename(asset);
+        let content_type = qicut_service_upload_content_type(asset);
+        let header = format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"{}\"; filename=\"{filename}\"\r\nContent-Type: {content_type}\r\n\r\n",
+            file.name
+        );
+        qicut_service_multipart_append(&mut body, header.as_bytes(), upload_limit)?;
+        qicut_service_multipart_append(&mut body, file_bytes.as_slice(), upload_limit)?;
+        qicut_service_multipart_append(&mut body, b"\r\n", upload_limit)?;
+    }
+    qicut_service_multipart_append(
+        &mut body,
+        format!("--{boundary}--\r\n").as_bytes(),
+        upload_limit,
+    )?;
+    Ok((body, format!("multipart/form-data; boundary={boundary}")))
+}
+
+fn qicut_service_multipart_add_speech_file(
+    body: &mut Zeroizing<Vec<u8>>,
+    content_type: &str,
+    speech_path: &Path,
+) -> Result<(), String> {
+    const FILE_HEADER: &[u8] = b"Content-Disposition: form-data; name=\"file\"; filename=\"QiCut-Speech.mp3\"\r\nContent-Type: audio/mpeg\r\n\r\n";
+    let boundary = content_type
+        .strip_prefix("multipart/form-data; boundary=")
+        .ok_or_else(|| "QiCut generated an invalid multipart content type".to_owned())?;
+    let closing = format!("--{boundary}--\r\n");
+    if !body.ends_with(closing.as_bytes()) {
+        return Err("QiCut multipart body has no valid closing boundary".to_owned());
+    }
+    let metadata = fs::symlink_metadata(speech_path)
+        .map_err(|error| format!("cannot inspect prepared speech: {error}"))?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Err("prepared speech is not a regular temporary file".to_owned());
+    }
+    if metadata.len() > QICUT_ASR_UPLOAD_LIMIT as u64 {
+        return Err("prepared speech exceeds the 25 MiB transcription upload limit".to_owned());
+    }
+    let speech_bytes = Zeroizing::new(
+        fs::read(speech_path).map_err(|error| format!("cannot read prepared speech: {error}"))?,
+    );
+    if speech_bytes.len() as u64 != metadata.len() {
+        return Err("prepared speech changed while the upload was being assembled".to_owned());
+    }
+    let body_without_closing = body.len() - closing.len();
+    body.truncate(body_without_closing);
+    qicut_service_multipart_append(body, b"--", QICUT_ASR_MULTIPART_LIMIT)?;
+    qicut_service_multipart_append(body, boundary.as_bytes(), QICUT_ASR_MULTIPART_LIMIT)?;
+    qicut_service_multipart_append(body, b"\r\n", QICUT_ASR_MULTIPART_LIMIT)?;
+    qicut_service_multipart_append(body, FILE_HEADER, QICUT_ASR_MULTIPART_LIMIT)?;
+    qicut_service_multipart_append(body, speech_bytes.as_slice(), QICUT_ASR_MULTIPART_LIMIT)?;
+    qicut_service_multipart_append(body, b"\r\n", QICUT_ASR_MULTIPART_LIMIT)?;
+    qicut_service_multipart_append(body, closing.as_bytes(), QICUT_ASR_MULTIPART_LIMIT)
+}
+
+fn qicut_parse_transcription_response(
+    response: &QiCutServiceCallResponse,
+) -> Result<Value, String> {
+    let content_type = response
+        .content_type
+        .as_deref()
+        .unwrap_or("application/octet-stream")
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    if !(200..300).contains(&response.status) {
+        let preview = String::from_utf8_lossy(&response.body)
+            .chars()
+            .take(2000)
+            .collect::<String>();
+        return Err(format!(
+            "transcription service returned HTTP {} ({content_type}): {preview}",
+            response.status
+        ));
+    }
+    if response.body.len() > 32 * 1024 * 1024 {
+        return Err("transcription response exceeds the 32 MiB limit".to_owned());
+    }
+    let body: Value = serde_json::from_slice(&response.body)
+        .map_err(|error| format!("verbose_json response is invalid: {error}"))?;
+    let text = body
+        .get("text")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "verbose_json response has no text string".to_owned())?;
+    let words = body
+        .get("words")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|word| {
+            let token = word
+                .get("word")
+                .or_else(|| word.get("text"))
+                .and_then(Value::as_str)?;
+            let start = qicut_transcription_seconds(word.get("start")?)?;
+            let end = word
+                .get("end")
+                .and_then(qicut_transcription_seconds)
+                .unwrap_or(start);
+            (end >= start && !token.is_empty()).then(|| {
+                json!({
+                    "token": token,
+                    "start": start,
+                    "end": end
+                })
+            })
+        })
+        .collect::<Vec<_>>();
+    let segments = body
+        .get("segments")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|segment| {
+            let segment_text = segment.get("text")?.as_str()?;
+            let start = qicut_transcription_seconds(segment.get("start")?)?;
+            let end = qicut_transcription_seconds(segment.get("end")?)?;
+            (end >= start && !segment_text.trim().is_empty()).then(|| {
+                json!({
+                    "text": segment_text,
+                    "start": start,
+                    "end": end
+                })
+            })
+        })
+        .collect::<Vec<_>>();
+    let duration_s = body
+        .get("duration")
+        .and_then(Value::as_f64)
+        .filter(|duration| duration.is_finite() && *duration >= 0.0);
+    let mut cues = Vec::new();
+    for segment in &segments {
+        let Some(start_us) = segment
+            .get("start")
+            .and_then(Value::as_f64)
+            .and_then(qicut_seconds_to_us)
+        else {
+            continue;
+        };
+        let Some(end_us) = segment
+            .get("end")
+            .and_then(Value::as_f64)
+            .and_then(qicut_seconds_to_us)
+        else {
+            continue;
+        };
+        let Some(segment_text) = segment.get("text").and_then(Value::as_str) else {
+            continue;
+        };
+        if end_us > start_us {
+            let index = cues.len() + 1;
+            cues.push(QiCutCaptionCue {
+                id: qicut_caption_cue_id("asr", index),
+                webvtt_id: None,
+                start_us,
+                end_us,
+                text: segment_text.trim().to_owned(),
+                settings: String::new(),
+            });
+        }
+    }
+    if cues.is_empty()
+        && !text.trim().is_empty()
+        && let Some(duration_us) = duration_s.and_then(qicut_seconds_to_us)
+        && duration_us > 0
+    {
+        cues.push(QiCutCaptionCue {
+            id: qicut_caption_cue_id("asr", 1),
+            webvtt_id: None,
+            start_us: 0,
+            end_us: duration_us,
+            text: text.trim().to_owned(),
+            settings: String::new(),
+        });
+    }
+    let webvtt = (!cues.is_empty()).then(|| {
+        qicut_format_webvtt_document(&QiCutWebVttDocument {
+            header: None,
+            notes: Vec::new(),
+            regions: Vec::new(),
+            styles: Vec::new(),
+            cues,
+        })
+    });
+    Ok(json!({
+        "text": text,
+        "language": body.get("language").and_then(Value::as_str),
+        "duration_s": duration_s,
+        "words": words,
+        "segments": segments,
+        "timebase": "asset_relative",
+        "webvtt": webvtt
+    }))
+}
+
+fn qicut_transcription_seconds(value: &Value) -> Option<f64> {
+    value
+        .as_f64()
+        .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
+}
+
+fn qicut_seconds_to_us(seconds: f64) -> Option<u64> {
+    let micros = seconds * 1_000_000.0;
+    (seconds.is_finite() && seconds >= 0.0 && micros <= u64::MAX as f64)
+        .then(|| micros.round() as u64)
+}
+
+fn qicut_validate_service_form_name(name: &str) -> Result<(), String> {
+    if name.is_empty()
+        || name.len() > 128
+        || !name.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b'[' | b']')
+        })
+    {
+        return Err(
+            "multipart field names must be 1 to 128 ASCII letters, digits, hyphens, underscores, periods, or brackets"
+                .to_owned(),
+        );
+    }
+    Ok(())
+}
+
+fn qicut_service_multipart_append(
+    body: &mut Vec<u8>,
+    bytes: &[u8],
+    upload_limit: usize,
+) -> Result<(), String> {
+    let next_length = body
+        .len()
+        .checked_add(bytes.len())
+        .filter(|length| *length <= upload_limit)
+        .ok_or_else(|| {
+            format!(
+                "multipart request body exceeds the {} MiB limit",
+                upload_limit >> 20
+            )
+        })?;
+    body.reserve(next_length.saturating_sub(body.len()));
+    body.extend_from_slice(bytes);
+    Ok(())
+}
+
+fn qicut_service_upload_filename(asset: &QiCutAsset) -> String {
+    let mut asset_id = asset
+        .id
+        .chars()
+        .take(80)
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.') {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>();
+    if asset_id.is_empty() {
+        asset_id.push_str("media");
+    }
+    let extension = Path::new(&asset.relative_path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .filter(|extension| {
+            !extension.is_empty()
+                && extension.len() <= 12
+                && extension.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        })
+        .map(str::to_ascii_lowercase);
+    extension.map_or_else(
+        || format!("asset-{asset_id}"),
+        |extension| format!("asset-{asset_id}.{extension}"),
+    )
+}
+
+fn qicut_service_upload_content_type(asset: &QiCutAsset) -> &'static str {
+    let extension = Path::new(&asset.relative_path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match (asset.kind, extension.as_str()) {
+        (QiCutAssetKind::Image, "png") => "image/png",
+        (QiCutAssetKind::Image, "jpg" | "jpeg") => "image/jpeg",
+        (QiCutAssetKind::Image, "webp") => "image/webp",
+        (QiCutAssetKind::Image, "gif") => "image/gif",
+        (QiCutAssetKind::Image, "bmp") => "image/bmp",
+        (QiCutAssetKind::Image, "tif" | "tiff") => "image/tiff",
+        (QiCutAssetKind::Audio, "wav") => "audio/wav",
+        (QiCutAssetKind::Audio, "mp3") => "audio/mpeg",
+        (QiCutAssetKind::Audio, "m4a" | "mp4") => "audio/mp4",
+        (QiCutAssetKind::Audio, "aac") => "audio/aac",
+        (QiCutAssetKind::Audio, "ogg") => "audio/ogg",
+        (QiCutAssetKind::Audio, "opus") => "audio/opus",
+        (QiCutAssetKind::Audio, "flac") => "audio/flac",
+        (QiCutAssetKind::Video, "mp4") => "video/mp4",
+        (QiCutAssetKind::Video, "mov") => "video/quicktime",
+        (QiCutAssetKind::Video, "webm") => "video/webm",
+        (QiCutAssetKind::Video, "mkv") => "video/x-matroska",
+        _ => "application/octet-stream",
+    }
+}
+
+fn qicut_service_media_extension(content_type: &str) -> Option<&'static str> {
+    match content_type {
+        "image/png" => Some(".png"),
+        "image/jpeg" => Some(".jpg"),
+        "image/webp" => Some(".webp"),
+        "image/gif" => Some(".gif"),
+        "image/bmp" => Some(".bmp"),
+        "image/tiff" => Some(".tiff"),
+        "audio/wav" | "audio/wave" | "audio/x-wav" => Some(".wav"),
+        "audio/mpeg" | "audio/mp3" => Some(".mp3"),
+        "audio/mp4" | "audio/x-m4a" => Some(".m4a"),
+        "audio/aac" => Some(".aac"),
+        "audio/ogg" => Some(".ogg"),
+        "audio/opus" => Some(".opus"),
+        "audio/flac" | "audio/x-flac" => Some(".flac"),
+        "video/mp4" => Some(".mp4"),
+        "video/quicktime" => Some(".mov"),
+        "video/webm" => Some(".webm"),
+        "video/x-matroska" => Some(".mkv"),
+        _ => None,
+    }
+}
+
+fn qicut_service_decode_base64_image_response(
+    mut response: QiCutServiceCallResponse,
+    json_pointer: &str,
+) -> Result<QiCutServiceCallResponse, String> {
+    if json_pointer.is_empty() || json_pointer.len() > 512 || !json_pointer.starts_with('/') {
+        return Err(
+            "base64 image response pointer must be a JSON Pointer of at most 512 bytes".to_owned(),
+        );
+    }
+    if response.body.len() > QICUT_GENERATED_IMAGE_JSON_MAX_BYTES {
+        return Err("base64 image JSON response exceeds the 96 MiB processing limit".to_owned());
+    }
+    let body: Value = serde_json::from_slice(&response.body)
+        .map_err(|error| format!("service image response is not valid JSON: {error}"))?;
+    let encoded = body
+        .pointer(json_pointer)
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("service image response has no base64 string at {json_pointer}"))?;
+    let maximum_encoded_bytes = QICUT_GENERATED_IMAGE_MAX_BYTES
+        .div_ceil(3)
+        .saturating_mul(4);
+    if encoded.len() > maximum_encoded_bytes {
+        return Err("base64 image exceeds the 64 MiB decoded image limit".to_owned());
+    }
+    let image_bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded)
+        .map_err(|error| format!("service image base64 is invalid: {error}"))?;
+    if image_bytes.len() < 16 || image_bytes.len() > QICUT_GENERATED_IMAGE_MAX_BYTES {
+        return Err("decoded image must be between 16 bytes and 64 MiB".to_owned());
+    }
+    let content_type = if image_bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "image/png"
+    } else if image_bytes.starts_with(b"\xff\xd8\xff") {
+        "image/jpeg"
+    } else if image_bytes.starts_with(b"GIF87a") || image_bytes.starts_with(b"GIF89a") {
+        "image/gif"
+    } else if image_bytes.starts_with(b"BM") {
+        "image/bmp"
+    } else if image_bytes.len() >= 12
+        && &image_bytes[0..4] == b"RIFF"
+        && &image_bytes[8..12] == b"WEBP"
+    {
+        "image/webp"
+    } else if image_bytes.starts_with(b"II*\0") || image_bytes.starts_with(b"MM\0*") {
+        "image/tiff"
+    } else {
+        return Err(
+            "decoded response is not a supported PNG, JPEG, GIF, BMP, WebP, or TIFF image"
+                .to_owned(),
+        );
+    };
+    response.body = image_bytes;
+    response.content_type = Some(content_type.to_owned());
+    Ok(response)
+}
+
+fn qicut_openfilm_image_dimensions(ratio: &str, size: &str) -> Option<(u32, u32)> {
+    let (base_width, base_height) = match ratio {
+        "16:9" => (1536_u32, 864_u32),
+        "9:16" => (864, 1536),
+        "1:1" => (1024, 1024),
+        "4:3" => (1344, 1008),
+        "3:4" => (1008, 1344),
+        "3:2" => (1536, 1024),
+        "2:3" => (1024, 1536),
+        "21:9" => (1680, 720),
+        _ => return None,
+    };
+    let target_pixels = match size {
+        "1k" => return Some((base_width, base_height)),
+        "2k" => 2048.0_f64 * 2048.0,
+        "4k" => 3840.0_f64 * 2160.0,
+        _ => return None,
+    };
+    let base_pixels = f64::from(base_width) * f64::from(base_height);
+    let maximum_side = f64::from(base_width.max(base_height));
+    let scale = (target_pixels / base_pixels)
+        .sqrt()
+        .min(3840.0 / maximum_side);
+    let round_side =
+        |side: u32| ((f64::from(side) * scale / 16.0).floor() as u32).saturating_mul(16);
+    let width = round_side(base_width);
+    let height = round_side(base_height);
+    (width > 0 && height > 0).then_some((width, height))
 }
 
 pub async fn run_qicut_mcp(store: QiCutProjectStore, project: &QiCutProject) -> anyhow::Result<()> {

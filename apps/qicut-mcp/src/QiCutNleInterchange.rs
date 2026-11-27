@@ -1,0 +1,861 @@
+//! Deterministic CMX 3600 handoff for the parts of a QiCut timeline EDL can represent.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use qicut_project::{
+    QiCutAssetKind, QiCutClip, QiCutClipSource, QiCutProject, QiCutRational, QiCutTrackKind,
+};
+
+const QICUT_NLE_MAX_EVENTS: usize = 999;
+const QICUT_NLE_EDL_MAX_BYTES: usize = 2 << 20;
+const QICUT_NLE_MICROSECONDS_PER_SECOND: u128 = 1_000_000;
+
+#[derive(Debug)]
+pub struct QiCutEdlExport {
+    pub text: String,
+    pub event_count: usize,
+    pub diagnostics: Vec<String>,
+    pub nominal_frame_rate: u32,
+}
+
+#[derive(Debug)]
+pub struct QiCutEdlImport {
+    pub clips: Vec<QiCutClip>,
+    pub diagnostics: Vec<String>,
+    pub nominal_frame_rate: u32,
+    pub reel_asset_bindings: Vec<(String, String)>,
+}
+
+#[derive(Debug)]
+struct QiCutEdlEvent {
+    number: u16,
+    reel: String,
+    channel: QiCutEdlChannel,
+    source_in: String,
+    source_out: String,
+    record_in: String,
+    record_out: String,
+    embedded_asset_id: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QiCutEdlChannel {
+    Video,
+    Audio,
+}
+
+pub fn qicut_import_cmx3600_edl(
+    project: &QiCutProject,
+    sequence_id: &str,
+    track_id: &str,
+    clip_id_prefix: &str,
+    edl: &str,
+    reel_asset_map: &BTreeMap<String, String>,
+) -> Result<QiCutEdlImport, String> {
+    if edl.is_empty() || edl.len() > QICUT_NLE_EDL_MAX_BYTES {
+        return Err(format!(
+            "EDL text must contain 1-{} bytes",
+            QICUT_NLE_EDL_MAX_BYTES
+        ));
+    }
+    if !qicut_edl_clip_id_prefix_is_valid(clip_id_prefix) {
+        return Err(
+            "clip_id_prefix must start with an ASCII letter or digit and contain only ASCII letters, digits, '.', '_' or '-' (maximum 123 characters)".to_owned(),
+        );
+    }
+
+    let sequence = project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == sequence_id)
+        .ok_or_else(|| format!("Sequence '{sequence_id}' was not found"))?;
+    let track = sequence
+        .tracks
+        .iter()
+        .find(|track| track.id == track_id)
+        .ok_or_else(|| format!("Track '{track_id}' was not found in sequence '{sequence_id}'"))?;
+    if track.kind == QiCutTrackKind::Captions {
+        return Err("CMX 3600 events cannot be imported into a captions track".to_owned());
+    }
+    if !track.enabled || track.locked {
+        return Err(
+            "The target track must be enabled and unlocked before importing an EDL".to_owned(),
+        );
+    }
+
+    let (nominal_frame_rate, fps_numerator, fps_denominator) =
+        qicut_edl_frame_rate(sequence.frame_rate)?;
+    let mut normalized_reel_map = BTreeMap::new();
+    for (reel, asset_id) in reel_asset_map {
+        if !qicut_edl_reel_is_valid(reel) || asset_id.trim().is_empty() {
+            return Err(format!(
+                "Invalid EDL reel-to-asset mapping for reel '{reel}'"
+            ));
+        }
+        if !project.assets.iter().any(|asset| asset.id == *asset_id) {
+            return Err(format!(
+                "EDL reel '{reel}' maps to unregistered project asset '{asset_id}'"
+            ));
+        }
+        let normalized_reel = reel.to_ascii_uppercase();
+        if normalized_reel_map
+            .insert(normalized_reel.clone(), asset_id.as_str())
+            .is_some()
+        {
+            return Err(format!(
+                "More than one reel mapping was provided for '{normalized_reel}'"
+            ));
+        }
+    }
+
+    let mut declared_non_drop = false;
+    let mut previous_event_number = 0_u16;
+    let mut events = Vec::<QiCutEdlEvent>::new();
+    for (line_index, raw_line) in edl.lines().enumerate() {
+        let line_number = line_index + 1;
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let upper = line.to_ascii_uppercase();
+        if upper.starts_with("TITLE:") {
+            continue;
+        }
+        if upper.starts_with("FCM:") {
+            let mode = upper.trim_start_matches("FCM:").trim();
+            if mode.contains("DROP") && !mode.contains("NON-DROP") {
+                return Err(format!(
+                    "EDL line {line_number} uses drop-frame timecode; QiCut import requires non-drop frame timecode"
+                ));
+            }
+            if !mode.contains("NON-DROP") {
+                return Err(format!(
+                    "EDL line {line_number} has an unsupported FCM mode '{mode}'"
+                ));
+            }
+            declared_non_drop = true;
+            continue;
+        }
+        if let Some(comment) = line.strip_prefix('*') {
+            let Some(event) = events.last_mut() else {
+                continue;
+            };
+            let Some((key, value)) = comment.trim().split_once(':') else {
+                continue;
+            };
+            if key.trim().eq_ignore_ascii_case("QiCut ASSET ID") {
+                let asset_id = value.trim();
+                if asset_id.is_empty()
+                    || asset_id.len() > 128
+                    || asset_id.chars().any(char::is_control)
+                {
+                    return Err(format!(
+                        "EDL line {line_number} has an invalid QiCut asset ID comment"
+                    ));
+                }
+                if event
+                    .embedded_asset_id
+                    .replace(asset_id.to_owned())
+                    .is_some_and(|previous| previous != asset_id)
+                {
+                    return Err(format!(
+                        "EDL event {} contains conflicting QiCut asset ID comments",
+                        event.number
+                    ));
+                }
+            }
+            continue;
+        }
+
+        let fields = line.split_whitespace().collect::<Vec<_>>();
+        if fields.len() != 8 {
+            return Err(format!(
+                "EDL line {line_number} must contain exactly the eight CMX 3600 cut-event fields"
+            ));
+        }
+        let number = fields[0]
+            .parse::<u16>()
+            .map_err(|_| format!("EDL line {line_number} has an invalid event number"))?;
+        if number == 0 || number > QICUT_NLE_MAX_EVENTS as u16 || number <= previous_event_number {
+            return Err(format!(
+                "EDL event numbers must increase from 001 through {QICUT_NLE_MAX_EVENTS:03}"
+            ));
+        }
+        previous_event_number = number;
+        let reel = fields[1];
+        if !qicut_edl_reel_is_valid(reel) {
+            return Err(format!("EDL line {line_number} has an invalid reel name"));
+        }
+        let channel = if fields[2].eq_ignore_ascii_case("V") {
+            QiCutEdlChannel::Video
+        } else if fields[2].to_ascii_uppercase().starts_with('A')
+            && fields[2].bytes().all(|byte| byte.is_ascii_alphanumeric())
+        {
+            QiCutEdlChannel::Audio
+        } else {
+            return Err(format!(
+                "EDL line {line_number} uses unsupported track channel '{}'",
+                fields[2]
+            ));
+        };
+        if !fields[3].eq_ignore_ascii_case("C") {
+            return Err(format!(
+                "EDL line {line_number} uses transition '{}'; only straight cuts are supported",
+                fields[3]
+            ));
+        }
+        if channel != qicut_edl_channel_for_track(track.kind)? {
+            return Err(format!(
+                "EDL line {line_number} uses a {:?} channel, which is incompatible with the selected {:?} track",
+                channel, track.kind
+            ));
+        }
+        events.push(QiCutEdlEvent {
+            number,
+            reel: reel.to_ascii_uppercase(),
+            channel,
+            source_in: fields[4].to_owned(),
+            source_out: fields[5].to_owned(),
+            record_in: fields[6].to_owned(),
+            record_out: fields[7].to_owned(),
+            embedded_asset_id: None,
+        });
+        if events.len() > QICUT_NLE_MAX_EVENTS {
+            return Err(format!(
+                "EDL import is limited to {QICUT_NLE_MAX_EVENTS} events per track"
+            ));
+        }
+    }
+    if !declared_non_drop {
+        return Err("EDL must explicitly declare `FCM: NON-DROP FRAME`".to_owned());
+    }
+    if events.is_empty() {
+        return Err("EDL contains no CMX 3600 edit events".to_owned());
+    }
+
+    let mut diagnostics = BTreeSet::from([
+        "Only straight-cut timing and registered media references are imported; transitions, transforms, grading, effects, animation, and audio automation are not represented by this EDL import.".to_owned(),
+    ]);
+    let mut clips = Vec::with_capacity(events.len());
+    let mut reel_asset_bindings = BTreeMap::new();
+    let mut previous_record_out = 0_u64;
+    for event in events {
+        let source_in_frames = qicut_timecode_to_frames(
+            &event.source_in,
+            nominal_frame_rate,
+            &event.number.to_string(),
+        )?;
+        let source_out_frames = qicut_timecode_to_frames(
+            &event.source_out,
+            nominal_frame_rate,
+            &event.number.to_string(),
+        )?;
+        let record_in_frames = qicut_timecode_to_frames(
+            &event.record_in,
+            nominal_frame_rate,
+            &event.number.to_string(),
+        )?;
+        let record_out_frames = qicut_timecode_to_frames(
+            &event.record_out,
+            nominal_frame_rate,
+            &event.number.to_string(),
+        )?;
+        if source_out_frames <= source_in_frames || record_out_frames <= record_in_frames {
+            return Err(format!(
+                "EDL event {:03} has an empty or reversed time range",
+                event.number
+            ));
+        }
+        if source_out_frames - source_in_frames != record_out_frames - record_in_frames {
+            return Err(format!(
+                "EDL event {:03} changes speed; only 1× straight cuts are supported",
+                event.number
+            ));
+        }
+        if record_in_frames < previous_record_out {
+            return Err(format!(
+                "EDL event {:03} overlaps or is out of order; one serial CMX 3600 track cannot preserve it",
+                event.number
+            ));
+        }
+        previous_record_out = record_out_frames;
+
+        let asset_id = qicut_resolve_edl_event_asset(
+            project,
+            &event,
+            normalized_reel_map.get(event.reel.as_str()).copied(),
+            &mut diagnostics,
+        )?;
+        let asset = project
+            .assets
+            .iter()
+            .find(|asset| asset.id == asset_id)
+            .ok_or_else(|| {
+                format!(
+                    "EDL reel '{}' maps to missing asset '{asset_id}'",
+                    event.reel
+                )
+            })?;
+        match (event.channel, asset.kind) {
+            (QiCutEdlChannel::Video, QiCutAssetKind::Video) => {}
+            (QiCutEdlChannel::Audio, QiCutAssetKind::Audio | QiCutAssetKind::Video) => {}
+            (_, QiCutAssetKind::Image) => {
+                return Err(format!(
+                    "EDL event {:03} maps to still image asset '{}'; CMX 3600 source ranges require audio/video media",
+                    event.number, asset.id
+                ));
+            }
+            (QiCutEdlChannel::Video, _) => {
+                return Err(format!(
+                    "EDL event {:03} maps to non-video asset '{}' on a video channel",
+                    event.number, asset.id
+                ));
+            }
+        }
+
+        let source_in_us =
+            qicut_frames_to_time_us(source_in_frames, fps_numerator, fps_denominator)?;
+        let start_us = qicut_frames_to_time_us(record_in_frames, fps_numerator, fps_denominator)?;
+        let record_end_us =
+            qicut_frames_to_time_us(record_out_frames, fps_numerator, fps_denominator)?;
+        let timeline_duration_us = record_end_us
+            .checked_sub(start_us)
+            .filter(|duration| *duration > 0)
+            .ok_or_else(|| {
+                format!(
+                    "EDL event {:03} becomes shorter than one microsecond",
+                    event.number
+                )
+            })?;
+        let source_out_us = source_in_us
+            .checked_add(timeline_duration_us)
+            .ok_or_else(|| format!("EDL event {:03} source range overflows", event.number))?;
+        if qicut_time_to_frames(source_out_us, fps_numerator, fps_denominator)? != source_out_frames
+        {
+            return Err(format!(
+                "EDL event {:03} cannot be represented on QiCut's microsecond timeline without shifting a source frame",
+                event.number
+            ));
+        }
+        if asset
+            .duration_us
+            .is_some_and(|duration| source_out_us > duration)
+        {
+            return Err(format!(
+                "EDL event {:03} source out exceeds the registered duration of asset '{}'",
+                event.number, asset.id
+            ));
+        }
+        reel_asset_bindings.insert(event.reel.clone(), asset.id.clone());
+        let clip_id = format!("{clip_id_prefix}-{:03}", event.number);
+        clips.push(QiCutClip {
+            id: clip_id,
+            source: QiCutClipSource::Asset {
+                asset_id: asset.id.clone(),
+            },
+            start_us,
+            source_in_us,
+            source_out_us,
+            playback_rate: QiCutRational::ONE,
+            enabled: true,
+            audio_gain: 1.0,
+            audio_pan: 0.0,
+            audio_fade_in_us: 0,
+            audio_fade_out_us: 0,
+            audio_fade_origin_duration_us: 0,
+            audio_fade_offset_us: 0,
+            visual_fade_in_us: 0,
+            visual_fade_out_us: 0,
+            visual_fade_origin_duration_us: 0,
+            visual_fade_offset_us: 0,
+            visual: Default::default(),
+            animations: Vec::new(),
+            animation_offset_us: 0,
+        });
+    }
+
+    let mut imported_intervals = clips
+        .iter()
+        .map(|clip| {
+            let end_us = clip
+                .start_us
+                .checked_add(clip.timeline_duration_us().ok_or_else(|| {
+                    format!("Imported clip '{}' has an invalid source range", clip.id)
+                })?)
+                .ok_or_else(|| format!("Imported clip '{}' timeline end overflows", clip.id))?;
+            Ok((clip.start_us, end_us, clip.id.as_str()))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let mut existing_intervals = track
+        .clips
+        .iter()
+        .filter(|clip| clip.enabled)
+        .map(|clip| {
+            let end_us = clip
+                .start_us
+                .checked_add(clip.timeline_duration_us().ok_or_else(|| {
+                    format!(
+                        "Existing clip '{}' has an invalid timeline duration",
+                        clip.id
+                    )
+                })?)
+                .ok_or_else(|| format!("Existing clip '{}' timeline end overflows", clip.id))?;
+            Ok((clip.start_us, end_us, clip.id.as_str()))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    imported_intervals.sort_by_key(|interval| interval.0);
+    existing_intervals.sort_by_key(|interval| interval.0);
+    let (mut imported_index, mut existing_index) = (0, 0);
+    while let (Some(imported), Some(existing)) = (
+        imported_intervals.get(imported_index),
+        existing_intervals.get(existing_index),
+    ) {
+        if imported.0 < existing.1 && existing.0 < imported.1 {
+            return Err(format!(
+                "Imported clip '{}' overlaps existing clip '{}' on the target track",
+                imported.2, existing.2
+            ));
+        }
+        if imported.1 <= existing.0 {
+            imported_index += 1;
+        } else {
+            existing_index += 1;
+        }
+    }
+
+    Ok(QiCutEdlImport {
+        clips,
+        diagnostics: diagnostics.into_iter().collect(),
+        nominal_frame_rate,
+        reel_asset_bindings: reel_asset_bindings.into_iter().collect(),
+    })
+}
+
+fn qicut_edl_clip_id_prefix_is_valid(prefix: &str) -> bool {
+    !prefix.is_empty()
+        && prefix.len() <= 123
+        && prefix.as_bytes()[0].is_ascii_alphanumeric()
+        && prefix
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+}
+
+fn qicut_edl_reel_is_valid(reel: &str) -> bool {
+    !reel.is_empty()
+        && reel.len() <= 8
+        && reel
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
+fn qicut_edl_channel_for_track(track_kind: QiCutTrackKind) -> Result<QiCutEdlChannel, String> {
+    match track_kind {
+        QiCutTrackKind::Video | QiCutTrackKind::Overlay => Ok(QiCutEdlChannel::Video),
+        QiCutTrackKind::Audio => Ok(QiCutEdlChannel::Audio),
+        QiCutTrackKind::Captions => {
+            Err("CMX 3600 events cannot be imported into a captions track".to_owned())
+        }
+    }
+}
+
+fn qicut_timecode_to_frames(
+    timecode: &str,
+    nominal_frame_rate: u32,
+    event: &str,
+) -> Result<u64, String> {
+    if timecode.contains(';') {
+        return Err(format!(
+            "EDL event {event} contains drop-frame timecode; QiCut import requires non-drop timecode"
+        ));
+    }
+    let fields = timecode.split(':').collect::<Vec<_>>();
+    if fields.len() != 4
+        || fields
+            .iter()
+            .any(|field| field.len() != 2 || !field.bytes().all(|byte| byte.is_ascii_digit()))
+    {
+        return Err(format!(
+            "EDL event {event} has invalid timecode '{timecode}'"
+        ));
+    }
+    let parse_field = |field: &str| {
+        field
+            .parse::<u64>()
+            .map_err(|_| format!("EDL event {event} has invalid timecode '{timecode}'"))
+    };
+    let hours = parse_field(fields[0])?;
+    let minutes = parse_field(fields[1])?;
+    let seconds = parse_field(fields[2])?;
+    let frame = parse_field(fields[3])?;
+    if minutes >= 60 || seconds >= 60 || frame >= u64::from(nominal_frame_rate) {
+        return Err(format!(
+            "EDL event {event} has out-of-range timecode '{timecode}'"
+        ));
+    }
+    let total_seconds = hours * 3_600 + minutes * 60 + seconds;
+    total_seconds
+        .checked_mul(u64::from(nominal_frame_rate))
+        .and_then(|frames| frames.checked_add(frame))
+        .ok_or_else(|| format!("EDL event {event} timecode overflows"))
+}
+
+fn qicut_frames_to_time_us(
+    frames: u64,
+    fps_numerator: u32,
+    fps_denominator: u32,
+) -> Result<u64, String> {
+    let numerator = u128::from(frames)
+        .checked_mul(QICUT_NLE_MICROSECONDS_PER_SECOND)
+        .and_then(|value| value.checked_mul(u128::from(fps_denominator)))
+        .ok_or_else(|| "EDL timecode exceeds the QiCut timeline range".to_owned())?;
+    let rounded = numerator
+        .checked_add(u128::from(fps_numerator) / 2)
+        .ok_or_else(|| "EDL timecode exceeds the QiCut timeline range".to_owned())?
+        / u128::from(fps_numerator);
+    u64::try_from(rounded).map_err(|_| "EDL timecode exceeds the QiCut timeline range".to_owned())
+}
+
+fn qicut_resolve_edl_event_asset<'a>(
+    project: &'a QiCutProject,
+    event: &QiCutEdlEvent,
+    explicit_asset_id: Option<&'a str>,
+    diagnostics: &mut BTreeSet<String>,
+) -> Result<&'a str, String> {
+    let embedded_asset = event
+        .embedded_asset_id
+        .as_deref()
+        .and_then(|asset_id| project.assets.iter().find(|asset| asset.id == asset_id));
+    let explicit_asset = explicit_asset_id
+        .and_then(|asset_id| project.assets.iter().find(|asset| asset.id == asset_id));
+    let chosen = match (embedded_asset, explicit_asset) {
+        (Some(embedded), Some(explicit)) if embedded.id != explicit.id => {
+            diagnostics.insert(format!(
+                "Reel '{}' was explicitly remapped from embedded asset '{}' to '{}'.",
+                event.reel, embedded.id, explicit.id
+            ));
+            explicit
+        }
+        (Some(embedded), _) => embedded,
+        (None, Some(explicit)) => {
+            if event.embedded_asset_id.is_some() {
+                diagnostics.insert(format!(
+                    "Reel '{}' used its explicit mapping because embedded QiCut asset '{}' is not registered in this project.",
+                    event.reel,
+                    event.embedded_asset_id.as_deref().unwrap_or_default()
+                ));
+            }
+            explicit
+        }
+        (None, None) => {
+            return Err(format!(
+                "EDL event {:03} reel '{}' has no registered QiCut asset; provide reel_asset_map",
+                event.number, event.reel
+            ));
+        }
+    };
+    Ok(&chosen.id)
+}
+
+pub fn qicut_render_cmx3600_edl(
+    project: &QiCutProject,
+    sequence_id: &str,
+    track_id: &str,
+) -> Result<QiCutEdlExport, String> {
+    let sequence = project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == sequence_id)
+        .ok_or_else(|| format!("Sequence '{sequence_id}' was not found"))?;
+    let track = sequence
+        .tracks
+        .iter()
+        .find(|track| track.id == track_id)
+        .ok_or_else(|| format!("Track '{track_id}' was not found in sequence '{sequence_id}'"))?;
+
+    if !track.enabled {
+        return Err("The selected track is disabled; enable it before exporting an EDL".to_owned());
+    }
+    if track.kind == QiCutTrackKind::Captions {
+        return Err(
+            "Captions tracks are not representable as CMX 3600 EDL; export captions as WebVTT"
+                .to_owned(),
+        );
+    }
+    if track.kind == QiCutTrackKind::Audio && track.muted {
+        return Err(
+            "The selected audio track is muted; unmute it before exporting an EDL".to_owned(),
+        );
+    }
+
+    let (nominal_frame_rate, fps_numerator, fps_denominator) =
+        qicut_edl_frame_rate(sequence.frame_rate)?;
+    let mut diagnostics = BTreeSet::new();
+    diagnostics.insert(
+        "CMX 3600 carries edit events only; sequence size, transitions, effects, animation, and full media relink metadata are not preserved.".to_owned(),
+    );
+    diagnostics.insert(
+        "EDL timecode is non-drop. NTSC-family rates are represented with nominal non-drop frame counting.".to_owned(),
+    );
+
+    let mut clips = track.clips.iter().collect::<Vec<_>>();
+    clips.sort_by(|left, right| {
+        left.start_us
+            .cmp(&right.start_us)
+            .then_with(|| left.id.cmp(&right.id))
+    });
+
+    let mut events = Vec::new();
+    let mut prior_end_us = 0_u64;
+    for clip in clips {
+        if !clip.enabled {
+            diagnostics.insert(format!(
+                "Disabled clip '{}' was omitted from the EDL.",
+                qicut_comment(&clip.id)
+            ));
+            continue;
+        }
+
+        if clip.start_us < prior_end_us {
+            return Err(format!(
+                "Track contains overlapping enabled clips near '{}'; a single CMX 3600 track cannot preserve that overlap",
+                clip.id
+            ));
+        }
+        let duration_us = clip.timeline_duration_us().ok_or_else(|| {
+            format!(
+                "Clip '{}' has an invalid playback range or duration",
+                clip.id
+            )
+        })?;
+        prior_end_us = clip
+            .start_us
+            .checked_add(duration_us)
+            .ok_or_else(|| format!("Clip '{}' timeline end overflows", clip.id))?;
+
+        if clip.playback_rate.numerator != clip.playback_rate.denominator {
+            return Err(format!(
+                "Clip '{}' uses playback rate {}/{}; CMX 3600 export currently supports only 1× clips",
+                clip.id, clip.playback_rate.numerator, clip.playback_rate.denominator
+            ));
+        }
+
+        let QiCutClipSource::Asset { asset_id } = &clip.source else {
+            return Err(format!(
+                "Clip '{}' is a native composition; CMX 3600 cannot represent nested QiCut compositions",
+                clip.id
+            ));
+        };
+        let asset = project
+            .assets
+            .iter()
+            .find(|asset| asset.id == *asset_id)
+            .ok_or_else(|| format!("Clip '{}' references missing asset '{asset_id}'", clip.id))?;
+        let expected_kind = match track.kind {
+            QiCutTrackKind::Audio => None,
+            QiCutTrackKind::Video | QiCutTrackKind::Overlay => Some(QiCutAssetKind::Video),
+            QiCutTrackKind::Captions => unreachable!("caption tracks are rejected above"),
+        };
+        if asset.kind == QiCutAssetKind::Image {
+            return Err(format!(
+                "Clip '{}' uses a still image; current EDL export requires video or audio media with a source time range",
+                clip.id
+            ));
+        }
+        if expected_kind.is_some_and(|kind| asset.kind != kind) {
+            return Err(format!(
+                "Clip '{}' uses {:?} media on a {:?} track; move it to a compatible track before EDL export",
+                clip.id, asset.kind, track.kind
+            ));
+        }
+
+        let source_in = qicut_time_to_frames(clip.source_in_us, fps_numerator, fps_denominator)?;
+        let source_out = qicut_time_to_frames(clip.source_out_us, fps_numerator, fps_denominator)?;
+        let record_in = qicut_time_to_frames(clip.start_us, fps_numerator, fps_denominator)?;
+        let record_end_us = clip
+            .start_us
+            .checked_add(duration_us)
+            .ok_or_else(|| format!("Clip '{}' timeline end overflows", clip.id))?;
+        let record_out = qicut_time_to_frames(record_end_us, fps_numerator, fps_denominator)?;
+        if source_out <= source_in || record_out <= record_in {
+            return Err(format!(
+                "Clip '{}' becomes shorter than one frame at the sequence frame rate",
+                clip.id
+            ));
+        }
+        if source_out - source_in != record_out - record_in {
+            return Err(format!(
+                "Clip '{}' source and timeline durations do not map to the same frame count; CMX 3600 cannot preserve this edit without retiming",
+                clip.id
+            ));
+        }
+        qicut_validate_timecode_range(source_in, nominal_frame_rate, &clip.id)?;
+        qicut_validate_timecode_range(source_out, nominal_frame_rate, &clip.id)?;
+        qicut_validate_timecode_range(record_in, nominal_frame_rate, &clip.id)?;
+        qicut_validate_timecode_range(record_out, nominal_frame_rate, &clip.id)?;
+
+        if !clip.animations.is_empty() {
+            diagnostics.insert(format!(
+                "Clip '{}' has animation keyframes; they are not represented in the EDL.",
+                qicut_comment(&clip.id)
+            ));
+        }
+        if clip.visual != Default::default()
+            || clip.visual_fade_in_us > 0
+            || clip.visual_fade_out_us > 0
+        {
+            diagnostics.insert(format!(
+                "Clip '{}' has visual transforms, grading, effects, or fades; those properties are not represented in the EDL.",
+                qicut_comment(&clip.id)
+            ));
+        }
+        if clip.audio_gain != 1.0
+            || clip.audio_pan != 0.0
+            || clip.audio_fade_in_us > 0
+            || clip.audio_fade_out_us > 0
+        {
+            diagnostics.insert(format!(
+                "Clip '{}' has audio gain, pan, or fades; those properties are not represented in the EDL.",
+                qicut_comment(&clip.id)
+            ));
+        }
+
+        events.push((
+            clip,
+            asset.relative_path.as_str(),
+            source_in,
+            source_out,
+            record_in,
+            record_out,
+        ));
+        if events.len() > QICUT_NLE_MAX_EVENTS {
+            return Err(format!(
+                "EDL export is limited to {QICUT_NLE_MAX_EVENTS} enabled clips per track"
+            ));
+        }
+    }
+
+    let asset_ids = events
+        .iter()
+        .filter_map(|(clip, _, _, _, _, _)| match &clip.source {
+            QiCutClipSource::Asset { asset_id } => Some(asset_id.clone()),
+            QiCutClipSource::Composition { .. } => None,
+        })
+        .collect::<BTreeSet<_>>();
+    let reels = asset_ids
+        .into_iter()
+        .enumerate()
+        .map(|(index, asset_id)| (asset_id, format!("Q{:07}", index + 1)))
+        .collect::<BTreeMap<_, _>>();
+
+    let title = qicut_comment(&format!("{} - {}", sequence.name, track.name));
+    let mut text = format!("TITLE: {title}\nFCM: NON-DROP FRAME\n\n");
+    for (index, (clip, relative_path, source_in, source_out, record_in, record_out)) in
+        events.iter().enumerate()
+    {
+        let QiCutClipSource::Asset { asset_id } = &clip.source else {
+            unreachable!("composition clips are rejected above")
+        };
+        let reel = &reels[asset_id];
+        let channel = if track.kind == QiCutTrackKind::Audio {
+            "A"
+        } else {
+            "V"
+        };
+        text.push_str(&format!(
+            "{:03} {reel} {channel} C {} {} {} {}\n",
+            index + 1,
+            qicut_frames_to_timecode(*source_in, nominal_frame_rate)?,
+            qicut_frames_to_timecode(*source_out, nominal_frame_rate)?,
+            qicut_frames_to_timecode(*record_in, nominal_frame_rate)?,
+            qicut_frames_to_timecode(*record_out, nominal_frame_rate)?,
+        ));
+        text.push_str(&format!("* QiCut CLIP ID: {}\n", qicut_comment(&clip.id)));
+        text.push_str(&format!("* QiCut ASSET ID: {}\n", qicut_comment(asset_id)));
+        text.push_str(&format!(
+            "* QiCut PROJECT RELATIVE MEDIA: {}\n\n",
+            qicut_comment(relative_path)
+        ));
+    }
+
+    Ok(QiCutEdlExport {
+        text,
+        event_count: events.len(),
+        diagnostics: diagnostics.into_iter().collect(),
+        nominal_frame_rate,
+    })
+}
+
+fn qicut_edl_frame_rate(frame_rate: QiCutRational) -> Result<(u32, u32, u32), String> {
+    let nominal = match (frame_rate.numerator, frame_rate.denominator) {
+        (24, 1) | (24_000, 1_001) => 24,
+        (25, 1) => 25,
+        (30, 1) | (30_000, 1_001) => 30,
+        (50, 1) => 50,
+        (60, 1) | (60_000, 1_001) => 60,
+        _ => {
+            return Err(format!(
+                "Sequence frame rate {}/{} is not supported by the CMX 3600 interchange tools",
+                frame_rate.numerator, frame_rate.denominator
+            ));
+        }
+    };
+    Ok((nominal, frame_rate.numerator, frame_rate.denominator))
+}
+
+fn qicut_time_to_frames(
+    time_us: u64,
+    fps_numerator: u32,
+    fps_denominator: u32,
+) -> Result<u64, String> {
+    let numerator = u128::from(time_us)
+        .checked_mul(u128::from(fps_numerator))
+        .ok_or_else(|| "Timestamp exceeds the CMX 3600 frame range".to_owned())?;
+    let denominator = QICUT_NLE_MICROSECONDS_PER_SECOND * u128::from(fps_denominator);
+    let frames = numerator
+        .checked_add(denominator / 2)
+        .ok_or_else(|| "Timestamp exceeds the CMX 3600 frame range".to_owned())?
+        / denominator;
+    u64::try_from(frames).map_err(|_| "Timestamp exceeds the CMX 3600 frame range".to_owned())
+}
+
+fn qicut_validate_timecode_range(
+    frames: u64,
+    nominal_frame_rate: u32,
+    clip_id: &str,
+) -> Result<(), String> {
+    let max_frames = u64::from(nominal_frame_rate) * 100 * 60 * 60;
+    if frames >= max_frames {
+        return Err(format!(
+            "Clip '{clip_id}' has a timecode at or beyond 100 hours, outside the supported EDL range"
+        ));
+    }
+    Ok(())
+}
+
+fn qicut_frames_to_timecode(frames: u64, nominal_frame_rate: u32) -> Result<String, String> {
+    let frame = frames % u64::from(nominal_frame_rate);
+    let total_seconds = frames / u64::from(nominal_frame_rate);
+    let seconds = total_seconds % 60;
+    let total_minutes = total_seconds / 60;
+    let minutes = total_minutes % 60;
+    let hours = total_minutes / 60;
+    if hours >= 100 {
+        return Err("EDL timecode exceeds the supported 99-hour range".to_owned());
+    }
+    Ok(format!("{hours:02}:{minutes:02}:{seconds:02}:{frame:02}"))
+}
+
+fn qicut_comment(value: &str) -> String {
+    value
+        .chars()
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}

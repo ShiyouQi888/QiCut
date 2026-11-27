@@ -1259,6 +1259,15 @@ unsafe fn qicut_draw_inspector(
                 super::qicut_editor::QiCutDesktopInspectorMode::Crop => {
                     qicut_draw_inspector_crop(hdc, left, right, bottom, clip.visual.crop)
                 }
+                super::qicut_editor::QiCutDesktopInspectorMode::Mask => qicut_draw_inspector_mask(
+                    hdc,
+                    left,
+                    right,
+                    bottom,
+                    clip.visual.mask,
+                    clip.visual.mask_fade,
+                    clip.visual.mask_stroke.as_ref(),
+                ),
                 super::qicut_editor::QiCutDesktopInspectorMode::Transform => {
                     qicut_draw_inspector_anchor(hdc, left, right, bottom, clip.visual.anchor)
                 }
@@ -1424,6 +1433,7 @@ unsafe fn qicut_draw_inspector_mode_tabs(
     _right: i32,
 ) {
     use super::qicut_editor::{QICUT_INSPECTOR_MODE_TOP, QiCutDesktopInspectorMode};
+    let tab_width = super::qicut_editor::QICUT_INSPECTOR_MODE_TAB_WIDTH;
 
     for (index, (mode, label)) in [
         (QiCutDesktopInspectorMode::Animation, "AN"),
@@ -1433,16 +1443,17 @@ unsafe fn qicut_draw_inspector_mode_tabs(
         (QiCutDesktopInspectorMode::Effects, "FX"),
         (QiCutDesktopInspectorMode::Blend, "BL"),
         (QiCutDesktopInspectorMode::Crop, "CR"),
+        (QiCutDesktopInspectorMode::Mask, "MK"),
         (QiCutDesktopInspectorMode::Transform, "TR"),
     ]
     .into_iter()
     .enumerate()
     {
-        let button_left = left + 8 + index as i32 * 33;
+        let button_left = left + 8 + index as i32 * tab_width;
         let rect = RECT {
             left: button_left,
             top: QICUT_INSPECTOR_MODE_TOP,
-            right: button_left + 31,
+            right: button_left + tab_width - 1,
             bottom: QICUT_INSPECTOR_MODE_TOP + 20,
         };
         unsafe {
@@ -1839,6 +1850,336 @@ unsafe fn qicut_draw_inspector_crop(
             "Insets are relative to the fitted clip box.",
             QICUT_TEXT_MUTED,
         );
+    }
+}
+
+unsafe fn qicut_draw_inspector_mask(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    left: i32,
+    right: i32,
+    timeline_top: i32,
+    mask: Option<qicut_project::QiCutMask>,
+    fade: Option<qicut_project::QiCutMaskFade>,
+    stroke: Option<&qicut_project::QiCutMaskStroke>,
+) {
+    use super::qicut_editor::{
+        QICUT_INSPECTOR_MASK_LIST_TOP, QICUT_INSPECTOR_MASK_ROW_COUNT,
+        QICUT_INSPECTOR_MASK_ROW_HEIGHT, QICUT_INSPECTOR_PANEL_TOP,
+    };
+
+    let label = if mask.is_some() { "Clear" } else { "Add" };
+    let title = if mask.is_none() {
+        "EDGE FADE · NO SHAPE MASK"
+    } else {
+        "STATIC MASK"
+    };
+    unsafe {
+        qicut_draw_text(hdc, left + 16, QICUT_INSPECTOR_PANEL_TOP, title, QICUT_TEXT);
+        qicut_draw_inspector_button(
+            hdc,
+            RECT {
+                left: right - 56,
+                top: QICUT_INSPECTOR_PANEL_TOP - 3,
+                right: right - 12,
+                bottom: QICUT_INSPECTOR_PANEL_TOP + 17,
+            },
+            label,
+            QICUT_ACCENT,
+        );
+        let Some(mask) = mask else {
+            qicut_draw_inspector_mask_fade_row(
+                hdc,
+                left,
+                right,
+                QICUT_INSPECTOR_MASK_LIST_TOP,
+                fade,
+            );
+            return;
+        };
+
+        let shape = match mask.shape {
+            qicut_project::QiCutMaskShape::Linear => "Linear",
+            qicut_project::QiCutMaskShape::Mirror => "Mirror",
+            qicut_project::QiCutMaskShape::Ellipse => "Ellipse",
+            qicut_project::QiCutMaskShape::Rect => "Rectangle",
+            qicut_project::QiCutMaskShape::Star => "Star",
+            qicut_project::QiCutMaskShape::Heart => "Heart",
+        };
+        let rows = [
+            format!("Shape: {shape}"),
+            format!("Center: {:.1} / {:.1}%", mask.x_percent, mask.y_percent),
+            if mask.shape == qicut_project::QiCutMaskShape::Mirror {
+                format!("Band: {:.1}%", mask.height_percent)
+            } else if matches!(mask.shape, qicut_project::QiCutMaskShape::Linear) {
+                "Size: —".to_owned()
+            } else {
+                format!(
+                    "Size: {:.1} × {:.1}%",
+                    mask.width_percent, mask.height_percent
+                )
+            },
+            format!(
+                "Turn: {:.0}° · Edge: {:.1}%",
+                mask.rotation_deg, mask.feather_percent
+            ),
+            format!(
+                "Round: {:.1}% · Invert: {}",
+                mask.radius_percent,
+                if mask.invert { "On" } else { "Off" }
+            ),
+        ];
+        let visible_rows = ((timeline_top - 10 - QICUT_INSPECTOR_MASK_LIST_TOP).max(0)
+            / QICUT_INSPECTOR_MASK_ROW_HEIGHT)
+            .min(QICUT_INSPECTOR_MASK_ROW_COUNT as i32);
+        for (row, value) in rows.iter().enumerate().take(visible_rows as usize) {
+            let row_top =
+                QICUT_INSPECTOR_MASK_LIST_TOP + row as i32 * QICUT_INSPECTOR_MASK_ROW_HEIGHT;
+            qicut_fill_rect(
+                hdc,
+                RECT {
+                    left: left + 12,
+                    top: row_top,
+                    right: right - 8,
+                    bottom: row_top + 22,
+                },
+                if row % 2 == 0 {
+                    QICUT_PANEL_ALT
+                } else {
+                    QICUT_PANEL
+                },
+            );
+            qicut_draw_text(hdc, left + 16, row_top + 6, value, QICUT_TEXT);
+            let controls = match row {
+                0 => vec![(right - 56, "−", true), (right - 30, "+", true)],
+                1 => vec![
+                    (right - 108, "−", true),
+                    (right - 82, "+", true),
+                    (right - 56, "−", true),
+                    (right - 30, "+", true),
+                ],
+                2 => {
+                    let sized = matches!(
+                        mask.shape,
+                        qicut_project::QiCutMaskShape::Ellipse
+                            | qicut_project::QiCutMaskShape::Rect
+                            | qicut_project::QiCutMaskShape::Star
+                            | qicut_project::QiCutMaskShape::Heart
+                    );
+                    let band = mask.shape == qicut_project::QiCutMaskShape::Mirror;
+                    vec![
+                        (right - 108, "−", sized),
+                        (right - 82, "+", sized),
+                        (right - 56, "−", sized || band),
+                        (right - 30, "+", sized || band),
+                    ]
+                }
+                3 => vec![
+                    (
+                        right - 108,
+                        "−",
+                        mask.shape != qicut_project::QiCutMaskShape::Ellipse,
+                    ),
+                    (
+                        right - 82,
+                        "+",
+                        mask.shape != qicut_project::QiCutMaskShape::Ellipse,
+                    ),
+                    (
+                        right - 56,
+                        "−",
+                        !matches!(
+                            mask.shape,
+                            qicut_project::QiCutMaskShape::Star
+                                | qicut_project::QiCutMaskShape::Heart
+                        ),
+                    ),
+                    (
+                        right - 30,
+                        "+",
+                        !matches!(
+                            mask.shape,
+                            qicut_project::QiCutMaskShape::Star
+                                | qicut_project::QiCutMaskShape::Heart
+                        ),
+                    ),
+                ],
+                4 => vec![
+                    (
+                        right - 108,
+                        "−",
+                        mask.shape == qicut_project::QiCutMaskShape::Rect,
+                    ),
+                    (
+                        right - 82,
+                        "+",
+                        mask.shape == qicut_project::QiCutMaskShape::Rect,
+                    ),
+                    (right - 56, if mask.invert { "On" } else { "Off" }, true),
+                ],
+                _ => Vec::new(),
+            };
+            for (button_left, button_label, enabled) in controls {
+                qicut_draw_inspector_button(
+                    hdc,
+                    RECT {
+                        left: button_left,
+                        top: row_top + 4,
+                        right: button_left
+                            + if row == 4 && button_left == right - 56 {
+                                48
+                            } else {
+                                22
+                            },
+                        bottom: row_top + 22,
+                    },
+                    button_label,
+                    if enabled {
+                        QICUT_ACCENT
+                    } else {
+                        QICUT_TEXT_MUTED
+                    },
+                );
+            }
+        }
+        let fade_row_top = QICUT_INSPECTOR_MASK_LIST_TOP
+            + QICUT_INSPECTOR_MASK_ROW_HEIGHT * (QICUT_INSPECTOR_MASK_ROW_COUNT as i32 - 2);
+        qicut_draw_inspector_mask_fade_row(hdc, left, right, fade_row_top, fade);
+        let stroke_row_top = fade_row_top + QICUT_INSPECTOR_MASK_ROW_HEIGHT;
+        if stroke_row_top + 22 <= timeline_top - 10 {
+            qicut_draw_inspector_mask_stroke_row(hdc, left, right, stroke_row_top, stroke);
+        }
+    }
+}
+
+unsafe fn qicut_draw_inspector_mask_stroke_row(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    left: i32,
+    right: i32,
+    row_top: i32,
+    stroke: Option<&qicut_project::QiCutMaskStroke>,
+) {
+    let label = stroke.map_or_else(
+        || "Stroke: Off".to_owned(),
+        |stroke| format!("Stroke: {:.1}%", stroke.width_percent),
+    );
+    let position = match stroke.map(|stroke| stroke.position) {
+        Some(qicut_project::QiCutMaskStrokePosition::Inside) => "In",
+        Some(qicut_project::QiCutMaskStrokePosition::Center) => "Ctr",
+        Some(qicut_project::QiCutMaskStrokePosition::Outside) => "Out",
+        None => "—",
+    };
+    unsafe {
+        qicut_fill_rect(
+            hdc,
+            RECT {
+                left: left + 12,
+                top: row_top,
+                right: right - 8,
+                bottom: row_top + 22,
+            },
+            QICUT_PANEL_ALT,
+        );
+        qicut_draw_text(hdc, left + 16, row_top + 4, &label, QICUT_TEXT);
+        for (button_left, button_right, button_label, enabled) in [
+            (left + 92, left + 126, "Color", stroke.is_some()),
+            (left + 130, left + 192, position, stroke.is_some()),
+            (
+                right - 82,
+                right - 60,
+                if stroke.is_some() { "On" } else { "Off" },
+                true,
+            ),
+            (right - 56, right - 34, "−", stroke.is_some()),
+            (right - 30, right - 8, "+", stroke.is_some()),
+        ] {
+            qicut_draw_inspector_button(
+                hdc,
+                RECT {
+                    left: button_left,
+                    top: row_top + 2,
+                    right: button_right,
+                    bottom: row_top + 20,
+                },
+                button_label,
+                if enabled {
+                    QICUT_ACCENT
+                } else {
+                    QICUT_TEXT_MUTED
+                },
+            );
+        }
+    }
+}
+
+unsafe fn qicut_draw_inspector_mask_fade_row(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    left: i32,
+    right: i32,
+    row_top: i32,
+    fade: Option<qicut_project::QiCutMaskFade>,
+) {
+    let size = fade.map_or("Off".to_owned(), |fade| {
+        format!("{:.1}%", fade.size_percent)
+    });
+    let sides = [
+        (fade.is_some_and(|fade| fade.left), "L"),
+        (fade.is_some_and(|fade| fade.top), "T"),
+        (fade.is_some_and(|fade| fade.right), "R"),
+        (fade.is_some_and(|fade| fade.bottom), "B"),
+    ];
+    unsafe {
+        qicut_fill_rect(
+            hdc,
+            RECT {
+                left: left + 12,
+                top: row_top,
+                right: right - 8,
+                bottom: row_top + 22,
+            },
+            QICUT_PANEL_ALT,
+        );
+        qicut_draw_text(
+            hdc,
+            left + 16,
+            row_top + 4,
+            &format!("Fade: {size}"),
+            QICUT_TEXT,
+        );
+        for (index, (enabled, label)) in sides.into_iter().enumerate() {
+            let button_left = left + 78 + index as i32 * 28;
+            qicut_draw_inspector_button(
+                hdc,
+                RECT {
+                    left: button_left,
+                    top: row_top + 2,
+                    right: button_left + 22,
+                    bottom: row_top + 20,
+                },
+                label,
+                if enabled {
+                    QICUT_ACCENT
+                } else {
+                    QICUT_TEXT_MUTED
+                },
+            );
+        }
+        for (button_left, label) in [(right - 56, "−"), (right - 30, "+")] {
+            qicut_draw_inspector_button(
+                hdc,
+                RECT {
+                    left: button_left,
+                    top: row_top + 2,
+                    right: button_left + 22,
+                    bottom: row_top + 20,
+                },
+                label,
+                if fade.is_some() {
+                    QICUT_ACCENT
+                } else {
+                    QICUT_TEXT_MUTED
+                },
+            );
+        }
     }
 }
 
@@ -2496,6 +2837,11 @@ fn qicut_effect_inspector_label(
         QiCutEffect::FilterSaturation { factor } => format!("CSS saturation {factor:.2}"),
         QiCutEffect::FilterGrayscale { amount } => format!("CSS grayscale {amount:.2}"),
         QiCutEffect::FilterInvert { amount } => format!("CSS invert {amount:.2}"),
+        QiCutEffect::ChromaKey {
+            color,
+            similarity,
+            blend,
+        } => format!("Chroma key #{color} · {similarity:.3} / {blend:.2}"),
         QiCutEffect::RgbCurves {
             master,
             red,
@@ -2790,6 +3136,53 @@ unsafe fn qicut_draw_timeline(
                 },
             );
         }
+        if let Some(marquee) = state.timeline_marquee.as_ref() {
+            let left = marquee.start_x.min(marquee.current_x);
+            let right = marquee.start_x.max(marquee.current_x).max(left + 1);
+            let top = marquee.start_y.min(marquee.current_y);
+            let bottom = marquee.start_y.max(marquee.current_y).max(top + 1);
+            let edge = 1;
+            qicut_fill_rect(
+                hdc,
+                RECT {
+                    left,
+                    top,
+                    right,
+                    bottom: top + edge,
+                },
+                QICUT_ACCENT,
+            );
+            qicut_fill_rect(
+                hdc,
+                RECT {
+                    left,
+                    top: bottom - edge,
+                    right,
+                    bottom,
+                },
+                QICUT_ACCENT,
+            );
+            qicut_fill_rect(
+                hdc,
+                RECT {
+                    left,
+                    top,
+                    right: left + edge,
+                    bottom,
+                },
+                QICUT_ACCENT,
+            );
+            qicut_fill_rect(
+                hdc,
+                RECT {
+                    left: right - edge,
+                    top,
+                    right,
+                    bottom,
+                },
+                QICUT_ACCENT,
+            );
+        }
         if state.timeline_drag.is_some()
             && let Some(snap_guide_us) = state.timeline_snap_guide_us
             && (view_start_us..=view_end_us).contains(&snap_guide_us)
@@ -2972,11 +3365,13 @@ unsafe fn qicut_draw_track_row(
             let Some(clip_duration) = clip.timeline_duration_us() else {
                 continue;
             };
-            let clip_end = clip.start_us.saturating_add(clip_duration);
-            if clip_end <= layout.view_start_us || clip.start_us >= view_end_us {
+            let clip_start_us = qicut_editor::qicut_timeline_preview_start(state, &clip.id)
+                .unwrap_or(clip.start_us);
+            let clip_end = clip_start_us.saturating_add(clip_duration);
+            if clip_end <= layout.view_start_us || clip_start_us >= view_end_us {
                 continue;
             }
-            let visible_clip_start = clip.start_us.max(layout.view_start_us);
+            let visible_clip_start = clip_start_us.max(layout.view_start_us);
             let visible_clip_end = clip_end.min(view_end_us);
             let clip_x = content_left
                 + ((visible_clip_start - layout.view_start_us) as f64
@@ -2986,7 +3381,15 @@ unsafe fn qicut_draw_track_row(
                 + ((visible_clip_end - layout.view_start_us) as f64
                     / layout.view_duration_us as f64
                     * layout.timeline_width) as i32;
-            let selected = Some(&clip.id) == state.selected_clip_id.as_ref();
+            let selected = Some(&clip.id) == state.selected_clip_id.as_ref()
+                || state
+                    .selected_clip_ids
+                    .iter()
+                    .any(|clip_id| clip_id == &clip.id)
+                || state
+                    .timeline_marquee
+                    .as_ref()
+                    .is_some_and(|marquee| marquee.hit_clip_ids.contains(&clip.id));
             let color = if selected {
                 QICUT_CLIP_SELECTED
             } else {

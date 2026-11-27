@@ -8,6 +8,8 @@ mod qicut_curves;
 #[path = "QiCutHueCurves.rs"]
 mod qicut_hue_curves;
 mod qicut_loudness;
+#[path = "QiCutMask.rs"]
+mod qicut_mask;
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -31,6 +33,7 @@ use qicut_core::{QiCutCoreError, QiCutProjectStore};
 use qicut_curves::qicut_rgb_curves_cube;
 use qicut_hue_curves::qicut_hue_curves_cube;
 use qicut_loudness::{QiCutAudioPlaybackBus, qicut_process_f32le_file};
+use qicut_mask::{qicut_mask_fade_filter, qicut_mask_filter, qicut_mask_stroke_filter};
 use qicut_media::{QiCutMediaInfo, QiCutMediaProbe};
 use qicut_project::{
     QiCutAnimatedProperty, QiCutAnimationTrack, QiCutAssetKind, QiCutBezierCurve, QiCutBlendMode,
@@ -72,6 +75,7 @@ const QICUT_WAVEFORM_TIMEOUT: Duration = Duration::from_secs(120);
 const QICUT_LOUDNESS_SAMPLE_RATE: u32 = 48_000;
 const QICUT_PLAYBACK_SAMPLE_RATE: u32 = 48_000;
 const QICUT_PLAYBACK_RAW_BUFFER_BYTES: usize = 65_536;
+const QICUT_PLAYBACK_MAX_FRAME_DIMENSION: u32 = 4_096;
 const QICUT_CAPTION_FILE_TOKEN_PREFIX: &str = "QICUT_CAPTION_FILE_";
 const QICUT_RENDER_MAX_LAYER_DIMENSION: f64 = 16_384.0;
 const QICUT_RENDER_MAX_OUTPUT_DIMENSION: u32 = 16_384;
@@ -175,6 +179,104 @@ pub struct QiCutAudioPcmStream {
     input_eof: bool,
     audio_finished: bool,
     process_finished: bool,
+}
+
+/// One decoded video frame from a native playback stream.
+pub struct QiCutVideoFrame {
+    pub presentation_time_us: u64,
+    pub width: u32,
+    pub height: u32,
+    pub bgra_pixels: Vec<u8>,
+}
+
+/// A bounded-memory, cancellable raw-video stream backed by one FFmpeg process.
+pub struct QiCutVideoFrameStream {
+    child: Child,
+    stdout: ChildStdout,
+    stderr_reader: Option<JoinHandle<std::io::Result<Vec<u8>>>>,
+    _filter_file: NamedTempFile,
+    _caption_files: Vec<NamedTempFile>,
+    timeout: Duration,
+    frame_count: u64,
+    frames_read: u64,
+    frame_bytes: usize,
+    pending_frame: Vec<u8>,
+    pending_bytes: usize,
+    width: u32,
+    height: u32,
+    frame_rate: QiCutRational,
+    process_finished: bool,
+}
+
+impl QiCutVideoFrameStream {
+    /// Decode the next BGRA frame without writing an intermediate image file.
+    pub async fn next_frame(&mut self) -> Result<Option<QiCutVideoFrame>, QiCutRenderError> {
+        if self.frames_read >= self.frame_count {
+            self.finish().await?;
+            return Ok(None);
+        }
+
+        while self.pending_bytes < self.frame_bytes {
+            let read = self
+                .stdout
+                .read(&mut self.pending_frame[self.pending_bytes..])
+                .await?;
+            if read == 0 {
+                self.finish().await?;
+                return Err(QiCutRenderError::Media(format!(
+                    "FFmpeg video stream ended during frame {} ({} of {} bytes read)",
+                    self.frames_read, self.pending_bytes, self.frame_bytes
+                )));
+            }
+            self.pending_bytes += read;
+        }
+
+        let presentation_time_us =
+            (u128::from(self.frames_read) * 1_000_000 * u128::from(self.frame_rate.denominator)
+                / u128::from(self.frame_rate.numerator))
+            .min(u128::from(u64::MAX)) as u64;
+        self.frames_read += 1;
+        self.pending_bytes = 0;
+        let pixels = std::mem::replace(&mut self.pending_frame, vec![0; self.frame_bytes]);
+        Ok(Some(QiCutVideoFrame {
+            presentation_time_us,
+            width: self.width,
+            height: self.height,
+            bgra_pixels: pixels,
+        }))
+    }
+
+    /// Stop FFmpeg promptly when the owning native playback session is cancelled.
+    pub async fn cancel(&mut self) {
+        let _ = self.child.kill().await;
+        if let Some(stderr_reader) = self.stderr_reader.take() {
+            stderr_reader.abort();
+        }
+    }
+
+    /// Reap FFmpeg and report any decode or filter-graph failure.
+    pub async fn finish(&mut self) -> Result<(), QiCutRenderError> {
+        if self.process_finished {
+            return Ok(());
+        }
+        let status = timeout(self.timeout, self.child.wait())
+            .await
+            .map_err(|_| QiCutRenderError::Timeout {
+                timeout_ms: self.timeout.as_millis().try_into().unwrap_or(u64::MAX),
+            })??;
+        self.process_finished = true;
+        let stderr_reader = self.stderr_reader.take().ok_or_else(|| {
+            QiCutRenderError::Media("FFmpeg error stream was already collected".to_owned())
+        })?;
+        let stderr = stderr_reader
+            .await
+            .map_err(|error| QiCutRenderError::Io(std::io::Error::other(error.to_string())))??;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(qicut_process_error(status, &stderr))
+        }
+    }
 }
 
 impl QiCutAudioPcmStream {
@@ -1254,6 +1356,137 @@ impl QiCutRenderEngine {
             pcm_pending: VecDeque::with_capacity(QICUT_PLAYBACK_RAW_BUFFER_BYTES),
             input_eof: false,
             audio_finished: false,
+            process_finished: false,
+        })
+    }
+
+    /// Decode a prepared sequence to a bounded raw BGRA pipe using one FFmpeg process.
+    ///
+    /// The stream is frame-rate normalized to the sequence rate and keeps at most one
+    /// decoded frame in memory at a time. Very large canvases are scaled to a 4096-pixel
+    /// longest edge for responsive desktop preview; sequence exports retain full resolution.
+    pub async fn render_session_video_stream(
+        &self,
+        session: &QiCutRenderSession,
+    ) -> Result<QiCutVideoFrameStream, QiCutRenderError> {
+        let plan = &session.plan;
+        if !plan.sequence.frame_rate.is_valid() || plan.duration_us == 0 {
+            return Err(QiCutRenderError::InvalidRenderRange);
+        }
+
+        let frame_rate = plan.sequence.frame_rate;
+        let frame_denominator = 1_000_000_u128 * u128::from(frame_rate.denominator);
+        let frame_count = (u128::from(plan.duration_us) * u128::from(frame_rate.numerator))
+            .div_ceil(frame_denominator);
+        let frame_count =
+            u64::try_from(frame_count).map_err(|_| QiCutRenderError::InvalidRenderRange)?;
+        if frame_count == 0 {
+            return Err(QiCutRenderError::InvalidRenderRange);
+        }
+
+        let longest_dimension = plan.output_width.max(plan.output_height);
+        let (width, height) = if longest_dimension > QICUT_PLAYBACK_MAX_FRAME_DIMENSION {
+            let width = (u64::from(plan.output_width)
+                * u64::from(QICUT_PLAYBACK_MAX_FRAME_DIMENSION)
+                / u64::from(longest_dimension))
+            .max(1) as u32;
+            let height = (u64::from(plan.output_height)
+                * u64::from(QICUT_PLAYBACK_MAX_FRAME_DIMENSION)
+                / u64::from(longest_dimension))
+            .max(1) as u32;
+            (width, height)
+        } else {
+            (plan.output_width, plan.output_height)
+        };
+        let frame_bytes = u64::from(width)
+            .checked_mul(u64::from(height))
+            .and_then(|pixels| pixels.checked_mul(4))
+            .and_then(|bytes| usize::try_from(bytes).ok())
+            .ok_or(QiCutRenderError::InvalidRenderRange)?;
+
+        let caption_files = plan
+            .caption_ass
+            .iter()
+            .map(|ass| {
+                let mut file = Builder::new()
+                    .prefix("QiCut-caption-")
+                    .suffix(".ass")
+                    .tempfile()?;
+                file.write_all(ass.as_bytes())?;
+                file.as_file().sync_all()?;
+                Ok(file)
+            })
+            .collect::<Result<Vec<_>, QiCutRenderError>>()?;
+        let mut filter_graph = plan.video_filter_graph.clone();
+        for (caption_index, caption_file) in caption_files.iter().enumerate() {
+            let filename = caption_file
+                .path()
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or_else(|| {
+                    QiCutRenderError::Media(
+                        "temporary caption filename is not valid UTF-8".to_owned(),
+                    )
+                })?;
+            filter_graph = filter_graph.replace(
+                &format!("{QICUT_CAPTION_FILE_TOKEN_PREFIX}{caption_index}"),
+                filename,
+            );
+        }
+        let mut filter_file = NamedTempFile::new()?;
+        filter_file.write_all(filter_graph.as_bytes())?;
+        filter_file.as_file().sync_all()?;
+
+        let frame_count_text = frame_count.to_string();
+        let mut command = Command::new(&self.ffmpeg_executable);
+        command
+            .args(["-hide_banner", "-loglevel", "error", "-nostats"])
+            .args(&plan.input_args)
+            .arg("-filter_complex_script")
+            .arg(filter_file.path())
+            .args(["-map", "[vout]", "-vf"])
+            .arg(format!("scale={width}:{height}:flags=bicubic"))
+            .args(["-r"])
+            .arg(qicut_rate(frame_rate))
+            .args(["-frames:v"])
+            .arg(frame_count_text)
+            .args([
+                "-an", "-c:v", "rawvideo", "-pix_fmt", "bgra", "-f", "rawvideo", "pipe:1",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        if !caption_files.is_empty() {
+            command.current_dir(std::env::temp_dir());
+        }
+        let mut child = command.spawn()?;
+        let stdout = child.stdout.take().ok_or_else(|| {
+            QiCutRenderError::Media("FFmpeg video pipe is unavailable".to_owned())
+        })?;
+        let mut stderr = child.stderr.take().ok_or_else(|| {
+            QiCutRenderError::Media("FFmpeg error pipe is unavailable".to_owned())
+        })?;
+        let stderr_reader = tokio::spawn(async move {
+            let mut output = Vec::new();
+            stderr.read_to_end(&mut output).await.map(|_| output)
+        });
+
+        Ok(QiCutVideoFrameStream {
+            child,
+            stdout,
+            stderr_reader: Some(stderr_reader),
+            _filter_file: filter_file,
+            _caption_files: caption_files,
+            timeout: self.timeout,
+            frame_count,
+            frames_read: 0,
+            frame_bytes,
+            pending_frame: vec![0; frame_bytes],
+            pending_bytes: 0,
+            width,
+            height,
+            frame_rate,
             process_finished: false,
         })
     }
@@ -3935,6 +4168,25 @@ fn qicut_layer_visual_geometry(
             .into_iter()
             .map(QiCutVisualFilter::Chain),
     );
+    if let Some(mask) = visual.mask {
+        filters.push(QiCutVisualFilter::Chain(qicut_mask_filter(
+            &mask,
+            width,
+            height,
+            glow_padding,
+        )));
+        if let Some(stroke) = &visual.mask_stroke
+            && let Some(filter) =
+                qicut_mask_stroke_filter(&mask, stroke, width, height, glow_padding)
+        {
+            filters.push(QiCutVisualFilter::Chain(filter));
+        }
+    }
+    if let Some(mask_fade) = visual.mask_fade
+        && let Some(filter) = qicut_mask_fade_filter(&mask_fade, width, height, glow_padding)
+    {
+        filters.push(QiCutVisualFilter::Chain(filter));
+    }
     let (transform_filters, offset_x, offset_y) = if let Some((filters, offset_x, offset_y)) =
         qicut_animated_visual_transform(
             &layer.id,
@@ -4785,6 +5037,15 @@ fn qicut_visual_geometry(
                     QiCutAnimatedProperty::FilterInvert,
                     &qicut_decimal(*amount),
                 )),
+                QiCutEffect::ChromaKey {
+                    color,
+                    similarity,
+                    blend,
+                } => Some(format!(
+                    "format=yuva444p,chromakey=0x{color}:{similarity}:{blend},format=rgba",
+                    similarity = qicut_decimal(*similarity),
+                    blend = qicut_decimal(*blend),
+                )),
                 QiCutEffect::CssGlow { .. } => None,
                 QiCutEffect::RgbCurves {
                     master,
@@ -4885,6 +5146,25 @@ fn qicut_visual_geometry(
             .map(QiCutVisualFilter::Chain),
     );
     filters.push(QiCutVisualFilter::Chain("format=rgba".to_owned()));
+    if let Some(mask) = visual.mask {
+        filters.push(QiCutVisualFilter::Chain(qicut_mask_filter(
+            &mask,
+            width,
+            height,
+            glow_padding,
+        )));
+        if let Some(stroke) = &visual.mask_stroke
+            && let Some(filter) =
+                qicut_mask_stroke_filter(&mask, stroke, width, height, glow_padding)
+        {
+            filters.push(QiCutVisualFilter::Chain(filter));
+        }
+    }
+    if let Some(mask_fade) = visual.mask_fade
+        && let Some(filter) = qicut_mask_fade_filter(&mask_fade, width, height, glow_padding)
+    {
+        filters.push(QiCutVisualFilter::Chain(filter));
+    }
     if [
         visual.crop.top_percent,
         visual.crop.right_percent,

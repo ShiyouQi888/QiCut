@@ -26,12 +26,14 @@ path = "src/qicut_cli.rs"
 anyhow.workspace = true
 base64.workspace = true
 clap.workspace = true
+getrandom.workspace = true
 image.workspace = true
 qicut-core.workspace = true
 qicut-ipc = { path = "../../crates/qicut-ipc" }
 qicut-media.workspace = true
 qicut-openfilm.workspace = true
 qicut-project.workspace = true
+qicut-services.workspace = true
 qicut-render.workspace = true
 rmcp.workspace = true
 schemars.workspace = true
@@ -39,6 +41,7 @@ serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
+zeroize.workspace = true
 
 [lints.rust]
 unsafe_code = "forbid"

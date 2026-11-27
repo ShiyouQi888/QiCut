@@ -5,6 +5,7 @@
 - 用 `media.probe` 检查媒体；`media.import` 将本机文件复制到工程并登记资产；`asset.relink` 为已有资产 ID 接回替代文件。
 - 原生素材栏也可选中资产并使用 Relink Selected Asset；替换文件必须与原资产保持相同媒体类别，UI 会异步探测并保留稳定资产 ID。
 - `media.search_local` 仅搜索用户指定的本机目录，结果应交给 `media.import`；它拒绝网络共享路径并限制遍历范围。
+- 需要调用用户自有 API 时先用 `service.list` 选择已配置 ID，再按任务使用 `audio.transcribe`、`audio.voice_catalog`、`audio.synthesize`、`image.generate` 或 `service.call`；密钥保存在 Windows DPAPI settings，不要要求用户把密钥贴进调用参数。转写可选择已登记的音频或视频 `asset_id`，QiCut 会先提取并规范音轨；结果时间戳相对媒体源，导入字幕轨前先计算时间偏移。先用 `audio.voice_catalog` 搜索静态音色快照，确认服务支持该 voice 后再调用 TTS；生成的音频可直接登记到工程素材，并保留脚本、服务 ID、模型、音色和生成选项，可随后由 `clip.add` 放进时间线。`image.generate` 支持 OpenFilm 常见画幅与分辨率、透明背景，以及引用图加 PNG mask/markup；引用素材只能从已登记的图像 asset ID 选择，生成图像会带 prompt/model 来源记录，可通过 `clip.add` 或合成图层使用。其他上传素材只通过已登记的 `asset_id` 显式选择，使用 multipart `files` 和 `form_fields`；不要传任意文件路径。一次调用只发出一个请求；不要自动重试。支持的图片、音频、视频响应会在探测后导入工程，其他二进制响应不会落地。
 - `media.library_search` 和 `media.library_take` 针对 QiCut 随附 CC0 音效库。保留返回的来源与许可证 provenance。
 - `media.thumbnail` 和 `media.waveform` 用于读取缩略图/波形；整段混音响度使用 `audio.loudness_analysis`，支持 EBU R128 integrated LUFS、LRA 和 true peak，不要把波形 RMS 当作响度。
 
@@ -20,3 +21,4 @@
 - `motion_blur: true` 默认使用 8 个居中时间采样和 0.5 帧 shutter；可传 `samples`（1–64）与 `shutter`（0–1 帧）。CLI 对应 `--blur`、`--samples`、`--shutter`。结果返回实际 `motion_blur_samples` 与 `shutter`；`samples: 1` 或 `shutter: 0` 不做时间累积。
 - 所有视频导出均经过 OpenFilm 的 48 kHz gain bus 与 12-tap true-peak lookahead limiter。先调用 `audio.loudness_analysis` 读取完整序列或时间区间的混音响度；需要目标响度时可将 `loudness_lufs` 设为 -70..-5 LUFS，CLI 使用 `--loudness-lufs`。目标导出按源混音测量调节 gain，并在 AAC 编码后最多校正三轮。结果返回归一化前后测量与 `within_target`；报告目标未达成时不要声称成片满足响度规格。
 - `render.resume` 会从头重新执行 FFmpeg 导出，不会从某一帧续跑。当前导出支持能力以 `engine.capabilities` 为准，不要承诺未实现的效果。
+

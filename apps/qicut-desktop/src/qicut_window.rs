@@ -6,6 +6,8 @@ mod qicut_editor;
 mod qicut_paint;
 #[path = "qicut_timeline.rs"]
 mod qicut_timeline;
+#[path = "qicut_timeline_selection.rs"]
+mod qicut_timeline_selection;
 
 use std::{
     ffi::OsString,
@@ -54,7 +56,7 @@ use windows_sys::Win32::{
 };
 
 use qicut_editor::{QICUT_CANVAS_ORIGIN_X, QICUT_CANVAS_ORIGIN_Y, QICUT_STATE};
-use qicut_project::QiCutEffect;
+use qicut_project::{QiCutEffect, QiCutTrackKind};
 
 const QICUT_CLASS_NAME: &[u16] = &[
     81, 105, 67, 117, 116, 68, 101, 115, 107, 116, 111, 112, 87, 105, 110, 100, 111, 119, 0,
@@ -87,6 +89,7 @@ const QICUT_MENU_ADD_CSS_GLOW: u32 = 2;
 const QICUT_MENU_ADD_RGB_CURVES: u32 = 3;
 const QICUT_MENU_RGB_CURVE_CHANNEL_BASE: u32 = 4;
 const QICUT_MENU_ADD_HUE_CURVES: u32 = 8;
+const QICUT_MENU_ADD_CHROMA_KEY: u32 = 9;
 const QICUT_MENU_HUE_CURVE_CHANNEL_BASE: u32 = 20;
 const QICUT_MENU_EXPORT_MP4: u32 = 10;
 const QICUT_MENU_EXPORT_4K_MP4: u32 = 12;
@@ -496,18 +499,23 @@ unsafe extern "system" fn qicut_window_proc(
                 }
                 let interaction = qicut_editor::qicut_lock_state().and_then(|state| {
                     if state.timeline_drag.is_some() {
-                        Some(true)
+                        Some(2)
+                    } else if state.timeline_marquee.is_some() {
+                        Some(1)
                     } else if state.timeline_scrub.is_some() {
-                        Some(false)
+                        Some(0)
                     } else {
                         None
                     }
                 });
-                if let Some(is_clip_drag) = interaction {
-                    if is_clip_drag {
-                        qicut_editor::qicut_update_clip_drag((lparam as i16) as i32);
-                    } else {
-                        qicut_editor::qicut_update_timeline_scrub((lparam as i16) as i32);
+                if let Some(interaction) = interaction {
+                    match interaction {
+                        2 => qicut_editor::qicut_update_clip_drag((lparam as i16) as i32),
+                        1 => qicut_timeline_selection::qicut_update_timeline_marquee(
+                            (lparam as i16) as i32,
+                            ((lparam >> 16) as i16) as i32,
+                        ),
+                        _ => qicut_editor::qicut_update_timeline_scrub((lparam as i16) as i32),
                     }
                     InvalidateRect(hwnd, null(), 0);
                 }
@@ -540,6 +548,10 @@ unsafe extern "system" fn qicut_window_proc(
             WM_CAPTURECHANGED => {
                 if qicut_editor::qicut_curve_graph_drag_active() {
                     qicut_editor::qicut_cancel_curve_graph_drag();
+                    InvalidateRect(hwnd, null(), 0);
+                }
+                if qicut_timeline_selection::qicut_timeline_marquee_active() {
+                    qicut_timeline_selection::qicut_cancel_timeline_marquee();
                     InvalidateRect(hwnd, null(), 0);
                 }
                 0
@@ -594,6 +606,16 @@ unsafe extern "system" fn qicut_window_proc(
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
                 }
+                if qicut_timeline_selection::qicut_timeline_marquee_active() {
+                    qicut_timeline_selection::qicut_finish_timeline_marquee(
+                        (lparam as i16) as i32,
+                        ((lparam >> 16) as i16) as i32,
+                    );
+                    ReleaseCapture();
+                    qicut_sync_keyframe_controls(hwnd);
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
                 let interaction = qicut_editor::qicut_lock_state().and_then(|state| {
                     if state.timeline_drag.is_some() {
                         Some(true)
@@ -632,6 +654,14 @@ unsafe extern "system" fn qicut_window_proc(
                     && qicut_editor::qicut_curve_graph_drag_active()
                 {
                     qicut_editor::qicut_cancel_curve_graph_drag();
+                    ReleaseCapture();
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
+                if wparam as u32 == u32::from(VK_ESCAPE)
+                    && qicut_timeline_selection::qicut_timeline_marquee_active()
+                {
+                    qicut_timeline_selection::qicut_cancel_timeline_marquee();
                     ReleaseCapture();
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
@@ -3439,6 +3469,7 @@ unsafe fn qicut_handle_timeline_click(hwnd: HWND, lparam: LPARAM) -> bool {
     else {
         return false;
     };
+    let sequence_id = sequence.id.clone();
     let timeline_left = 390;
     let timeline_right = client.right - 280;
     let timeline_width = (timeline_right - timeline_left - 12).max(1) as f64;
@@ -3477,6 +3508,8 @@ unsafe fn qicut_handle_timeline_click(hwnd: HWND, lparam: LPARAM) -> bool {
         return false;
     }
     let track_id = track.id.clone();
+    let track_scroll = state.timeline_track_scroll;
+    let is_caption_track = matches!(track.kind, QiCutTrackKind::Captions);
     let mut selected = None;
     for clip in &track.clips {
         let Some(duration) = clip.timeline_duration_us() else {
@@ -3532,8 +3565,10 @@ unsafe fn qicut_handle_timeline_click(hwnd: HWND, lparam: LPARAM) -> bool {
         }
     }
     drop(state);
-    qicut_editor::qicut_select_track(track_id);
+    let additive_selection = unsafe { GetKeyState(VK_CONTROL as i32) } < 0
+        || unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
     if let Some((caption_id, start_us)) = selected_caption {
+        qicut_editor::qicut_select_track(track_id, false);
         qicut_editor::qicut_select_caption(caption_id, start_us);
         unsafe { InvalidateRect(hwnd, null(), 0) };
         return false;
@@ -3541,8 +3576,10 @@ unsafe fn qicut_handle_timeline_click(hwnd: HWND, lparam: LPARAM) -> bool {
     if let Some((clip_id, start_us, source_in_us, source_out_us, playback_rate, drag_kind)) =
         selected
     {
+        qicut_editor::qicut_select_track(track_id, true);
         return qicut_editor::qicut_begin_clip_drag(qicut_editor::QiCutTimelineDragStart {
             clip_id,
+            additive_selection,
             start_us,
             source_in_us,
             source_out_us,
@@ -3553,6 +3590,25 @@ unsafe fn qicut_handle_timeline_click(hwnd: HWND, lparam: LPARAM) -> bool {
             timeline_width_px: timeline_width,
         });
     }
+    if !is_caption_track {
+        return qicut_timeline_selection::qicut_begin_timeline_marquee(
+            qicut_timeline_selection::QiCutTimelineMarqueeStart {
+                sequence_id,
+                track_id,
+                start_x: x,
+                start_y: y,
+                timeline_left,
+                timeline_width_px: timeline_width,
+                view_start_us,
+                view_duration_us,
+                sequence_duration_us: duration_us,
+                track_area_top,
+                track_scroll,
+                additive: additive_selection,
+            },
+        );
+    }
+    qicut_editor::qicut_select_track(track_id, false);
     let elapsed = (x - timeline_left).clamp(0, timeline_width as i32) as f64;
     let playhead_us = view_start_us
         .saturating_add((elapsed / timeline_width * view_duration_us as f64).round() as u64)
@@ -3630,8 +3686,11 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
             .contains(&y)
         {
             let tab_offset = x - left - 8;
-            let mode = if (0..8 * 33).contains(&tab_offset) && tab_offset % 33 < 31 {
-                match (tab_offset / 33) as usize {
+            let tab_width = qicut_editor::QICUT_INSPECTOR_MODE_TAB_WIDTH;
+            let mode = if (0..9 * tab_width).contains(&tab_offset)
+                && tab_offset % tab_width < tab_width - 1
+            {
+                match (tab_offset / tab_width) as usize {
                     0 => Some(qicut_editor::QiCutDesktopInspectorMode::Animation),
                     1 => Some(qicut_editor::QiCutDesktopInspectorMode::TextAnimation),
                     2 => Some(qicut_editor::QiCutDesktopInspectorMode::Color),
@@ -3639,7 +3698,8 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
                     4 => Some(qicut_editor::QiCutDesktopInspectorMode::Effects),
                     5 => Some(qicut_editor::QiCutDesktopInspectorMode::Blend),
                     6 => Some(qicut_editor::QiCutDesktopInspectorMode::Crop),
-                    7 => Some(qicut_editor::QiCutDesktopInspectorMode::Transform),
+                    7 => Some(qicut_editor::QiCutDesktopInspectorMode::Mask),
+                    8 => Some(qicut_editor::QiCutDesktopInspectorMode::Transform),
                     _ => None,
                 }
             } else {
@@ -3676,6 +3736,9 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
             }
             qicut_editor::QiCutDesktopInspectorMode::Crop => {
                 qicut_handle_crop_inspector_click(x, y, right, client.bottom)
+            }
+            qicut_editor::QiCutDesktopInspectorMode::Mask => {
+                qicut_handle_mask_inspector_click(x, y, right, client.bottom)
             }
             qicut_editor::QiCutDesktopInspectorMode::Transform => {
                 qicut_handle_anchor_inspector_click(x, y, right, client.bottom)
@@ -3807,6 +3870,186 @@ fn qicut_handle_crop_inspector_click(x: i32, y: i32, right: i32, client_height: 
     };
     if let Err(error) = qicut_editor::qicut_adjust_selected_clip_crop(edge, direction) {
         qicut_set_status(format!("Crop adjustment failed: {error}"));
+    }
+    true
+}
+
+fn qicut_handle_mask_inspector_click(x: i32, y: i32, right: i32, client_height: i32) -> bool {
+    use qicut_editor::{
+        QICUT_INSPECTOR_MASK_LIST_TOP, QICUT_INSPECTOR_MASK_ROW_COUNT,
+        QICUT_INSPECTOR_MASK_ROW_HEIGHT, QICUT_INSPECTOR_PANEL_TOP, QiCutDesktopMaskField,
+    };
+
+    if (QICUT_INSPECTOR_PANEL_TOP - 3..QICUT_INSPECTOR_PANEL_TOP + 18).contains(&y)
+        && (right - 56..right - 12).contains(&x)
+    {
+        match qicut_editor::qicut_selected_clip_has_mask() {
+            Ok(true) => {
+                if let Err(error) = qicut_editor::qicut_clear_selected_clip_mask() {
+                    qicut_set_status(format!("Mask clear failed: {error}"));
+                }
+            }
+            Ok(false) => {
+                if let Err(error) = qicut_editor::qicut_add_selected_clip_mask() {
+                    qicut_set_status(format!("Mask creation failed: {error}"));
+                }
+            }
+            Err(error) => qicut_set_status(format!("Mask update failed: {error}")),
+        }
+        return true;
+    }
+    if y < QICUT_INSPECTOR_MASK_LIST_TOP {
+        return false;
+    }
+    let timeline_top = qicut_timeline::qicut_timeline_top(client_height);
+    if y >= timeline_top {
+        return false;
+    }
+    let row = ((y - QICUT_INSPECTOR_MASK_LIST_TOP) / QICUT_INSPECTOR_MASK_ROW_HEIGHT) as usize;
+    if row >= QICUT_INSPECTOR_MASK_ROW_COUNT {
+        return true;
+    }
+    let has_mask = match qicut_editor::qicut_selected_clip_has_mask() {
+        Ok(has_mask) => has_mask,
+        Err(error) => {
+            qicut_set_status(format!("Mask inspector failed: {error}"));
+            return true;
+        }
+    };
+    let fade_row = if has_mask {
+        QICUT_INSPECTOR_MASK_ROW_COUNT - 2
+    } else {
+        0
+    };
+    if row == fade_row {
+        let panel_left = (right - 280).max(390);
+        let side_buttons = [
+            (
+                qicut_editor::QiCutDesktopMaskFadeSide::Left,
+                panel_left + 78,
+            ),
+            (
+                qicut_editor::QiCutDesktopMaskFadeSide::Top,
+                panel_left + 106,
+            ),
+            (
+                qicut_editor::QiCutDesktopMaskFadeSide::Right,
+                panel_left + 134,
+            ),
+            (
+                qicut_editor::QiCutDesktopMaskFadeSide::Bottom,
+                panel_left + 162,
+            ),
+        ];
+        if let Some((side, _)) = side_buttons
+            .into_iter()
+            .find(|(_, button_left)| (*button_left..*button_left + 22).contains(&x))
+        {
+            if let Err(error) = qicut_editor::qicut_toggle_selected_clip_mask_fade_side(side) {
+                qicut_set_status(format!("Mask fade update failed: {error}"));
+            }
+        } else if let Some(direction) = if (right - 56..right - 34).contains(&x) {
+            Some(-1)
+        } else if (right - 30..right - 8).contains(&x) {
+            Some(1)
+        } else {
+            None
+        } && let Err(error) =
+            qicut_editor::qicut_adjust_selected_clip_mask_fade_size(direction)
+        {
+            qicut_set_status(format!("Mask fade adjustment failed: {error}"));
+        }
+        return true;
+    }
+    if has_mask && row == QICUT_INSPECTOR_MASK_ROW_COUNT - 1 {
+        let stroke_row_top = QICUT_INSPECTOR_MASK_LIST_TOP
+            + QICUT_INSPECTOR_MASK_ROW_HEIGHT * (QICUT_INSPECTOR_MASK_ROW_COUNT as i32 - 1);
+        if stroke_row_top + 22 > timeline_top - 10 {
+            return true;
+        }
+        let panel_left = (right - 280).max(390);
+        if (panel_left + 92..panel_left + 126).contains(&x) {
+            if let Err(error) = qicut_editor::qicut_cycle_selected_clip_mask_stroke_color() {
+                qicut_set_status(format!("Mask stroke color update failed: {error}"));
+            }
+        } else if (panel_left + 130..panel_left + 192).contains(&x) {
+            if let Err(error) = qicut_editor::qicut_cycle_selected_clip_mask_stroke_position() {
+                qicut_set_status(format!("Mask stroke position update failed: {error}"));
+            }
+        } else if (right - 82..right - 60).contains(&x) {
+            if let Err(error) = qicut_editor::qicut_toggle_selected_clip_mask_stroke() {
+                qicut_set_status(format!("Mask stroke update failed: {error}"));
+            }
+        } else if let Some(direction) = if (right - 56..right - 34).contains(&x) {
+            Some(-1)
+        } else if (right - 30..right - 8).contains(&x) {
+            Some(1)
+        } else {
+            None
+        } && let Err(error) =
+            qicut_editor::qicut_adjust_selected_clip_mask_stroke_width(direction)
+        {
+            qicut_set_status(format!("Mask stroke width update failed: {error}"));
+        }
+        return true;
+    }
+    if !has_mask {
+        return true;
+    }
+    let pair_direction = |minus_left: i32, plus_left: i32| {
+        if (minus_left..minus_left + 22).contains(&x) {
+            Some(-1)
+        } else if (plus_left..plus_left + 22).contains(&x) {
+            Some(1)
+        } else {
+            None
+        }
+    };
+    let adjustment = match row {
+        0 => match pair_direction(right - 56, right - 30) {
+            Some(direction) => qicut_editor::qicut_cycle_selected_clip_mask_shape(direction),
+            None => return true,
+        },
+        1 => {
+            if let Some(direction) = pair_direction(right - 108, right - 82) {
+                qicut_editor::qicut_adjust_selected_clip_mask(
+                    QiCutDesktopMaskField::PositionX,
+                    direction,
+                )
+            } else if let Some(direction) = pair_direction(right - 56, right - 30) {
+                qicut_editor::qicut_adjust_selected_clip_mask(
+                    QiCutDesktopMaskField::PositionY,
+                    direction,
+                )
+            } else {
+                return true;
+            }
+        }
+        2..=4 => {
+            if row == 4 && (right - 56..right - 8).contains(&x) {
+                qicut_editor::qicut_toggle_selected_clip_mask_invert()
+            } else {
+                let (left_field, right_field) = match row {
+                    2 => (QiCutDesktopMaskField::Width, QiCutDesktopMaskField::Height),
+                    3 => (
+                        QiCutDesktopMaskField::Rotation,
+                        QiCutDesktopMaskField::Feather,
+                    ),
+                    _ => (QiCutDesktopMaskField::Radius, QiCutDesktopMaskField::Radius),
+                };
+                if let Some(direction) = pair_direction(right - 108, right - 82) {
+                    qicut_editor::qicut_adjust_selected_clip_mask(left_field, direction)
+                } else if let Some(direction) = pair_direction(right - 56, right - 30) {
+                    qicut_editor::qicut_adjust_selected_clip_mask(right_field, direction)
+                } else {
+                    return true;
+                }
+            }
+        }
+        _ => return true,
+    };
+    if let Err(error) = adjustment {
+        qicut_set_status(format!("Mask adjustment failed: {error}"));
     }
     true
 }
@@ -4252,6 +4495,18 @@ fn qicut_show_lut_menu(hwnd: HWND, x: i32, y: i32) -> Result<(), String> {
         {
             return Err("Windows could not add the hue curves menu item".to_owned());
         }
+        labels.push(qicut_wide("Add Chroma Key (green)"));
+        if unsafe {
+            AppendMenuW(
+                menu,
+                MF_STRING,
+                QICUT_MENU_ADD_CHROMA_KEY as usize,
+                labels[4].as_ptr(),
+            )
+        } == 0
+        {
+            return Err("Windows could not add the chroma key menu item".to_owned());
+        }
         if unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) } == 0 {
             return Err("Windows could not add an RGB curve channel separator".to_owned());
         }
@@ -4419,6 +4674,12 @@ fn qicut_show_lut_menu(hwnd: HWND, x: i32, y: i32) -> Result<(), String> {
         qicut_editor::qicut_add_selected_clip_effect(QiCutEffect::qicut_identity_rgb_curves())?;
     } else if command == QICUT_MENU_ADD_HUE_CURVES {
         qicut_editor::qicut_add_selected_clip_effect(QiCutEffect::qicut_identity_hue_curves())?;
+    } else if command == QICUT_MENU_ADD_CHROMA_KEY {
+        qicut_editor::qicut_add_selected_clip_effect(QiCutEffect::ChromaKey {
+            color: "00FF00".to_owned(),
+            similarity: 0.01,
+            blend: 0.0,
+        })?;
     } else if (QICUT_MENU_RGB_CURVE_CHANNEL_BASE..QICUT_MENU_RGB_CURVE_CHANNEL_BASE + 4)
         .contains(&command)
     {
