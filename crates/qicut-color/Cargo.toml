@@ -11,7 +11,7 @@ product_name = "QiCut"
 domain_api = 1
 
 [lib]
-path = "src/qicut_color.rs"
+path = "src/QiCutColor.rs"
 
 [lints.rust]
 unsafe_code = "forbid"

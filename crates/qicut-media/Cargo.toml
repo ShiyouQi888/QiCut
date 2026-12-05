@@ -11,7 +11,7 @@ product_name = "QiCut"
 domain_api = 1
 
 [lib]
-path = "src/qicut_media.rs"
+path = "src/QiCutMedia.rs"
 
 [dependencies]
 qicut-project.workspace = true

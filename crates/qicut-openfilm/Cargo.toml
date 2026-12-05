@@ -11,7 +11,7 @@ product_name = "QiCut"
 domain_api = 1
 
 [lib]
-path = "src/qicut_openfilm.rs"
+path = "src/QiCutOpenFilm.rs"
 
 [dependencies]
 base64.workspace = true
@@ -19,6 +19,8 @@ html5ever.workspace = true
 qicut-media.workspace = true
 qicut-project.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 

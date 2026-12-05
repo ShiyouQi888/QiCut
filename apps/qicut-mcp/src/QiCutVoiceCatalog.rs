@@ -1,4 +1,4 @@
-//! Read-only OpenFilm voice catalog used by QiCut's AI voice discovery tool.
+//! Read-only OpenFilm and Google Gemini voice catalog used by QiCut's AI voice discovery tool.
 
 use std::sync::OnceLock;
 
@@ -8,8 +8,34 @@ static QICUT_VOICE_CATALOG: OnceLock<Value> = OnceLock::new();
 
 fn qicut_catalog() -> &'static Value {
     QICUT_VOICE_CATALOG.get_or_init(|| {
-        serde_json::from_str(include_str!("QiCut-Voice-Catalog.json"))
-            .expect("bundled QiCut voice catalog must be valid JSON")
+        let mut catalog: Value = serde_json::from_str(include_str!("QiCut-Voice-Catalog.json"))
+            .expect("bundled QiCut voice catalog must be valid JSON");
+        let google = super::qicut_google_speech::qicut_google_speech_voice_catalog();
+        let object = catalog
+            .as_object_mut()
+            .expect("bundled QiCut voice catalog root must be an object");
+        object.insert("version".to_owned(), json!(2));
+        object.insert(
+            "source".to_owned(),
+            json!("OpenFilm packages/openfilm/library/voices.json plus Google Gemini prebuilt TTS voices from packages/openfilm/studio/server/providers/google.mjs"),
+        );
+        object
+            .get_mut("providers")
+            .and_then(Value::as_array_mut)
+            .expect("bundled QiCut voice catalog providers must be an array")
+            .push(google["provider"].clone());
+        object
+            .get_mut("voices")
+            .and_then(Value::as_array_mut)
+            .expect("bundled QiCut voice catalog voices must be an array")
+            .extend(
+                google["voices"]
+                    .as_array()
+                    .expect("Google Gemini TTS voices must be an array")
+                    .iter()
+                    .cloned(),
+            );
+        catalog
     })
 }
 

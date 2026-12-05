@@ -12,15 +12,15 @@ transport = "stdio"
 
 [[bin]]
 name = "qicut-mcp"
-path = "src/qicut_main.rs"
+path = "src/QiCutMain.rs"
 
 [[bin]]
 name = "qicut-init"
-path = "src/qicut_init.rs"
+path = "src/QiCutInit.rs"
 
 [[bin]]
 name = "qicut"
-path = "src/qicut_cli.rs"
+path = "src/QiCutCli.rs"
 
 [dependencies]
 anyhow.workspace = true
@@ -34,6 +34,7 @@ qicut-media.workspace = true
 qicut-openfilm.workspace = true
 qicut-project.workspace = true
 qicut-services.workspace = true
+qicut-vision.workspace = true
 qicut-render.workspace = true
 rmcp.workspace = true
 schemars.workspace = true

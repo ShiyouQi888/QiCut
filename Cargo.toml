@@ -6,6 +6,8 @@ members = [
     "crates/qicut-core",
     "crates/qicut-ipc",
     "crates/qicut-media",
+    "crates/qicut-mediapipe-vision",
+    "crates/qicut-vision",
     "crates/qicut-render",
     "crates/qicut-openfilm",
     "crates/qicut-services",
@@ -23,17 +25,20 @@ license = "MIT"
 [workspace.metadata.qicut]
 product_name = "QiCut"
 project_manifest = "QiCut.project.json"
-source_file_prefix = "qicut_"
+source_file_prefix = "QiCut"
 
 [workspace.dependencies]
 anyhow = "1"
 base64 = "0.22"
 clap = { version = "4", features = ["derive", "env"] }
 getrandom = "0.4"
+libloading = "0.8"
 http = "1.5.0"
 qicut-core = { path = "crates/qicut-core" }
 qicut-color = { path = "crates/qicut-color" }
 qicut-media = { path = "crates/qicut-media" }
+qicut-mediapipe-vision = { path = "crates/qicut-mediapipe-vision" }
+qicut-vision = { path = "crates/qicut-vision" }
 qicut-openfilm = { path = "crates/qicut-openfilm" }
 qicut-render = { path = "crates/qicut-render" }
 qicut-services = { path = "crates/qicut-services" }
@@ -46,10 +51,14 @@ tempfile = "3"
 thiserror = "2"
 url = "2.5.9"
 zeroize = "1.9.0"
-tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "time"] }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 html5ever = "0.39"
 image = { version = "0.25.10", default-features = false, features = ["png"] }
+mediapipe = "=0.1.0"
+ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "ndarray", "load-dynamic", "api-20"] }
+sha2 = "0.10"
 fontdb = "0.24.0"
 read-fonts = "0.46.0"
 roxmltree = "0.21.1"
+resvg = { version = "0.50.0", default-features = false }
 

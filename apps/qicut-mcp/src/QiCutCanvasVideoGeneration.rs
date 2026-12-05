@@ -1,0 +1,472 @@
+//! Preparation and provenance checks for Canvas video generation through Gemini Omni.
+
+use std::collections::HashSet;
+
+use qicut_project::{
+    QiCutAsset, QiCutAssetKind, QiCutCanvasBoard, QiCutCanvasGeneration, QiCutCanvasMediaKind,
+    QiCutCanvasNodeKind, QiCutProject,
+};
+
+use super::qicut_google_video::{QICUT_GOOGLE_VIDEO_MODEL_ID, QiCutGoogleVideoRequest};
+
+#[derive(PartialEq)]
+pub(super) struct QiCutCanvasVideoPlan {
+    pub(super) service_id: String,
+    pub(super) model: String,
+    pub(super) prompt: String,
+    pub(super) duration_seconds: Option<u32>,
+    pub(super) aspect_ratio: Option<String>,
+    pub(super) resolution: String,
+    pub(super) first_frame_asset_id: Option<String>,
+    pub(super) last_frame_asset_id: Option<String>,
+    pub(super) reference_image_asset_ids: Vec<String>,
+    pub(super) reference_video_asset_id: Option<String>,
+    pub(super) input_mode: &'static str,
+}
+
+pub(super) struct QiCutCanvasVideoGenerationError {
+    pub(super) code: &'static str,
+    pub(super) message: String,
+}
+
+pub(super) fn qicut_prepare_canvas_video_plan(
+    project: &QiCutProject,
+    board: &QiCutCanvasBoard,
+    node_id: &str,
+    task: &QiCutCanvasGeneration,
+    service_override: Option<String>,
+    model_override: Option<String>,
+) -> Result<QiCutCanvasVideoPlan, QiCutCanvasVideoGenerationError> {
+    if task.media_kind != QiCutCanvasMediaKind::Video {
+        return Err(qicut_error(
+            "UNSUPPORTED_CANVAS_GENERATION",
+            "canvas.generate_video executes video generation briefs only",
+        ));
+    }
+    let options = task.options.clone().unwrap_or_default();
+    if options.quality.is_some()
+        || options.frames
+        || options.frame_count.is_some()
+        || options.frame_duration_ms.is_some()
+        || options.format.is_some()
+        || options.transparent
+        || options.mask_asset_id.is_some()
+        || options.voice.is_some()
+        || options.style.is_some()
+        || options.effect.is_some()
+        || options.camera.is_some()
+    {
+        return Err(qicut_error(
+            "UNSUPPORTED_CANVAS_GENERATION_OPTION",
+            "Gemini Omni Canvas video does not support quality, frame-count, output-format, transparency, mask, voice, style, effect, or camera options",
+        ));
+    }
+    if options.count.is_some_and(|count| count != 1) {
+        return Err(qicut_error(
+            "UNSUPPORTED_CANVAS_GENERATION_OPTION",
+            "one Canvas video generation call creates one provider output; create separate nodes for additional clips",
+        ));
+    }
+
+    let service_id = service_override
+        .or_else(|| task.provider_id.clone())
+        .unwrap_or_default();
+    let service_id = service_id.trim().to_owned();
+    if service_id.is_empty() || service_id.len() > 64 || service_id.chars().any(char::is_control) {
+        return Err(qicut_error(
+            "INVALID_GOOGLE_VIDEO_REQUEST",
+            "service_id is required or must contain 1-64 printable characters",
+        ));
+    }
+    let model = model_override
+        .or_else(|| task.model_id.clone())
+        .unwrap_or_else(|| QICUT_GOOGLE_VIDEO_MODEL_ID.to_owned());
+    let model = model.trim().to_owned();
+    if model != QICUT_GOOGLE_VIDEO_MODEL_ID {
+        return Err(qicut_error(
+            "UNSUPPORTED_CANVAS_VIDEO_MODEL",
+            format!(
+                "Canvas video generation currently supports the direct Google model `{QICUT_GOOGLE_VIDEO_MODEL_ID}`; use media.google_video_models to inspect it"
+            ),
+        ));
+    }
+
+    let mut image_asset_ids = Vec::new();
+    let mut video_asset_ids = Vec::new();
+    let mut seen_assets = HashSet::new();
+    let mut note_context = Vec::new();
+    let mut incoming_edges = board
+        .edges
+        .iter()
+        .enumerate()
+        .filter(|(_, edge)| edge.to == node_id)
+        .collect::<Vec<_>>();
+    incoming_edges.sort_by_key(|(index, edge)| (edge.order.unwrap_or(usize::MAX), *index));
+    for (_, edge) in incoming_edges {
+        let source = board
+            .nodes
+            .iter()
+            .find(|candidate| candidate.id == edge.from)
+            .ok_or_else(|| {
+                qicut_error(
+                    "INVALID_CANVAS_GRAPH",
+                    "an incoming generation edge has no source node",
+                )
+            })?;
+        match &source.kind {
+            QiCutCanvasNodeKind::Asset { asset_id, .. } => {
+                qicut_add_canvas_video_input(
+                    project,
+                    asset_id,
+                    &mut seen_assets,
+                    &mut image_asset_ids,
+                    &mut video_asset_ids,
+                )?;
+            }
+            QiCutCanvasNodeKind::Generation { task: source_task } => {
+                let asset_id = source_task.active_asset_id.as_deref().ok_or_else(|| {
+                    qicut_error(
+                        "UNRESOLVED_CANVAS_INPUT",
+                        format!(
+                            "incoming generation node `{}` has no active output",
+                            source.id
+                        ),
+                    )
+                })?;
+                qicut_add_canvas_video_input(
+                    project,
+                    asset_id,
+                    &mut seen_assets,
+                    &mut image_asset_ids,
+                    &mut video_asset_ids,
+                )?;
+            }
+            QiCutCanvasNodeKind::Note { text, title, .. } => {
+                note_context.push(match title {
+                    Some(title) => format!("{title}: {text}"),
+                    None => text.clone(),
+                });
+            }
+            QiCutCanvasNodeKind::Group { .. } | QiCutCanvasNodeKind::Cut => {
+                return Err(qicut_error(
+                    "INVALID_CANVAS_INPUT",
+                    "incoming video-generation edges must come from registered image/video assets, completed generation nodes, or notes",
+                ));
+            }
+        }
+    }
+
+    if video_asset_ids.len() > 1 {
+        return Err(qicut_error(
+            "INVALID_CANVAS_INPUT",
+            "Gemini Omni accepts one registered reference video clip per Canvas generation node",
+        ));
+    }
+    if image_asset_ids.len() > 6 {
+        return Err(qicut_error(
+            "INVALID_CANVAS_INPUT",
+            "Gemini Omni accepts at most six registered reference images",
+        ));
+    }
+
+    let requested_mode = options.mode.as_deref();
+    let inferred_mode = if !video_asset_ids.is_empty() {
+        "omni"
+    } else if image_asset_ids.len() == 2 {
+        "first_last"
+    } else if image_asset_ids.len() == 1 {
+        "first"
+    } else if image_asset_ids.len() > 2 {
+        "references"
+    } else {
+        "text"
+    };
+    let mode = requested_mode.unwrap_or(inferred_mode);
+    let (
+        first_frame_asset_id,
+        last_frame_asset_id,
+        reference_image_asset_ids,
+        reference_video_asset_id,
+        input_mode,
+    ) = match mode {
+        "text" if image_asset_ids.is_empty() && video_asset_ids.is_empty() => {
+            (None, None, Vec::new(), None, "text_prompt")
+        }
+        "first" if image_asset_ids.len() == 1 && video_asset_ids.is_empty() => (
+            image_asset_ids.first().cloned(),
+            None,
+            Vec::new(),
+            None,
+            "first_frame",
+        ),
+        "first_last" if image_asset_ids.len() == 2 && video_asset_ids.is_empty() => (
+            image_asset_ids.first().cloned(),
+            image_asset_ids.get(1).cloned(),
+            Vec::new(),
+            None,
+            "first_and_last_frames",
+        ),
+        "references" if !image_asset_ids.is_empty() && video_asset_ids.is_empty() => (
+            None,
+            None,
+            image_asset_ids.clone(),
+            None,
+            "reference_images",
+        ),
+        "omni" if video_asset_ids.len() == 1 => (
+            None,
+            None,
+            image_asset_ids.clone(),
+            video_asset_ids.first().cloned(),
+            if image_asset_ids.is_empty() {
+                "reference_video"
+            } else {
+                "reference_video_with_images"
+            },
+        ),
+        "text" | "first" | "first_last" | "references" | "omni" => {
+            return Err(qicut_error(
+                "INVALID_CANVAS_INPUT_MODE",
+                format!(
+                    "Canvas mode `{mode}` does not match its connected inputs; connect the required images or video, or select a matching mode"
+                ),
+            ));
+        }
+        _ => {
+            return Err(qicut_error(
+                "INVALID_CANVAS_INPUT_MODE",
+                "mode must be text, first, first_last, references, or omni",
+            ));
+        }
+    };
+
+    let mut prompt = task.prompt.clone();
+    if !note_context.is_empty() {
+        prompt.push_str("\n\nCanvas notes:\n");
+        prompt.push_str(&note_context.join("\n"));
+    }
+    if let Some(markup) = options.markup.as_deref() {
+        prompt.push_str("\n\nAdditional visual instructions:\n");
+        prompt.push_str(markup);
+    }
+    if prompt.trim().is_empty()
+        || prompt.chars().count() > 8192
+        || prompt
+            .chars()
+            .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
+    {
+        return Err(qicut_error(
+            "INVALID_GOOGLE_VIDEO_REQUEST",
+            "combined Canvas prompt and note context must contain 1-8192 printable characters",
+        ));
+    }
+
+    let aspect_ratio = options
+        .aspect_ratio
+        .as_deref()
+        .map(str::trim)
+        .map(str::to_owned);
+    if aspect_ratio
+        .as_deref()
+        .is_some_and(|ratio| !matches!(ratio, "16:9" | "9:16"))
+    {
+        return Err(qicut_error(
+            "INVALID_GOOGLE_VIDEO_REQUEST",
+            "Gemini Omni aspect_ratio must be 16:9 or 9:16",
+        ));
+    }
+    let duration_seconds = options.duration_us.map(|duration_us| {
+        ((duration_us.saturating_add(500_000)) / 1_000_000).clamp(1, 600) as u32
+    });
+    let maximum_duration = if mode == "first_last" { 10 } else { 15 };
+    if duration_seconds.is_some_and(|seconds| !(3..=maximum_duration).contains(&seconds)) {
+        return Err(qicut_error(
+            "INVALID_GOOGLE_VIDEO_REQUEST",
+            format!("Canvas duration must round to 3-{maximum_duration} seconds for mode `{mode}`"),
+        ));
+    }
+    let resolution = options
+        .size
+        .as_deref()
+        .unwrap_or("720p")
+        .trim()
+        .to_ascii_lowercase();
+    if !matches!(resolution.as_str(), "360p" | "720p" | "1080p" | "4k") {
+        return Err(qicut_error(
+            "INVALID_GOOGLE_VIDEO_REQUEST",
+            "Canvas size must be 360p, 720p, 1080p, or 4k",
+        ));
+    }
+
+    let request = QiCutGoogleVideoRequest {
+        service_id: service_id.clone(),
+        prompt: prompt.clone(),
+        duration_seconds,
+        aspect_ratio: aspect_ratio.clone(),
+        resolution: resolution.clone(),
+        first_frame_asset_id: first_frame_asset_id.clone(),
+        last_frame_asset_id: last_frame_asset_id.clone(),
+        reference_image_asset_ids: reference_image_asset_ids.clone(),
+        reference_video_asset_id: reference_video_asset_id.clone(),
+    };
+    super::qicut_google_video::qicut_google_video_validate_request(&request)
+        .map_err(|message| qicut_error("INVALID_GOOGLE_VIDEO_REQUEST", message))?;
+
+    Ok(QiCutCanvasVideoPlan {
+        service_id,
+        model,
+        prompt,
+        duration_seconds,
+        aspect_ratio,
+        resolution,
+        first_frame_asset_id,
+        last_frame_asset_id,
+        reference_image_asset_ids,
+        reference_video_asset_id,
+        input_mode,
+    })
+}
+
+pub(super) fn qicut_canvas_video_asset_matches(
+    asset: &QiCutAsset,
+    plan: &QiCutCanvasVideoPlan,
+) -> bool {
+    if asset.kind != QiCutAssetKind::Video {
+        return false;
+    }
+    let Some(provenance) = asset.provenance.as_ref() else {
+        return false;
+    };
+    if provenance.source != "google://generativelanguage.googleapis.com/v1beta/interactions" {
+        return false;
+    }
+    let Some(generation) = provenance.generation.as_ref() else {
+        return false;
+    };
+    if generation.provider != "Google Gemini"
+        || generation.model.as_deref() != Some(plan.model.as_str())
+        || generation.prompt.as_deref() != Some(plan.prompt.as_str())
+    {
+        return false;
+    }
+    let parameters = &generation.parameters;
+    let expected_duration = plan.duration_seconds.map(|seconds| seconds.to_string());
+    let actual_duration = parameters.get("duration_seconds");
+    if expected_duration
+        .as_ref()
+        .is_some_and(|expected| actual_duration != Some(expected))
+        || actual_duration
+            .and_then(|duration| duration.parse::<u32>().ok())
+            .is_none_or(|duration| {
+                let maximum = if plan.input_mode == "first_and_last_frames" {
+                    10
+                } else {
+                    15
+                };
+                !(3..=maximum).contains(&duration)
+            })
+    {
+        return false;
+    }
+    if parameters.get("resolution").map(String::as_str) != Some(plan.resolution.as_str())
+        || parameters.get("input_mode").map(String::as_str) != Some(plan.input_mode)
+    {
+        return false;
+    }
+    if let Some(aspect_ratio) = &plan.aspect_ratio {
+        if parameters.get("aspect_ratio") != Some(aspect_ratio) {
+            return false;
+        }
+    } else if plan.reference_video_asset_id.is_some() {
+        if parameters.get("aspect_ratio").map(String::as_str) != Some("preserve_reference_video") {
+            return false;
+        }
+    } else if parameters
+        .get("aspect_ratio")
+        .is_none_or(|aspect_ratio| !matches!(aspect_ratio.as_str(), "16:9" | "9:16"))
+    {
+        return false;
+    }
+    if plan
+        .first_frame_asset_id
+        .as_ref()
+        .is_some_and(|asset_id| parameters.get("first_frame_asset_id") != Some(asset_id))
+        || plan
+            .last_frame_asset_id
+            .as_ref()
+            .is_some_and(|asset_id| parameters.get("last_frame_asset_id") != Some(asset_id))
+        || (!plan.reference_image_asset_ids.is_empty()
+            && parameters
+                .get("reference_image_asset_ids")
+                .map(String::as_str)
+                != Some(plan.reference_image_asset_ids.join(",").as_str()))
+        || plan
+            .reference_video_asset_id
+            .as_ref()
+            .is_some_and(|asset_id| parameters.get("reference_video_asset_id") != Some(asset_id))
+    {
+        return false;
+    }
+    true
+}
+
+pub(super) fn qicut_canvas_video_plan_matches(
+    current_project: &QiCutProject,
+    current_board: &QiCutCanvasBoard,
+    node_id: &str,
+    current_task: &QiCutCanvasGeneration,
+    original_plan: &QiCutCanvasVideoPlan,
+) -> Result<bool, QiCutCanvasVideoGenerationError> {
+    let current_plan = qicut_prepare_canvas_video_plan(
+        current_project,
+        current_board,
+        node_id,
+        current_task,
+        Some(original_plan.service_id.clone()),
+        Some(original_plan.model.clone()),
+    )?;
+    Ok(current_plan == *original_plan)
+}
+
+fn qicut_add_canvas_video_input(
+    project: &QiCutProject,
+    asset_id: &str,
+    seen_assets: &mut HashSet<String>,
+    image_asset_ids: &mut Vec<String>,
+    video_asset_ids: &mut Vec<String>,
+) -> Result<(), QiCutCanvasVideoGenerationError> {
+    if !seen_assets.insert(asset_id.to_owned()) {
+        return Err(qicut_error(
+            "DUPLICATE_CANVAS_INPUT",
+            format!("asset `{asset_id}` is connected more than once"),
+        ));
+    }
+    let asset = project
+        .assets
+        .iter()
+        .find(|asset| asset.id == asset_id)
+        .ok_or_else(|| {
+            qicut_error(
+                "NOT_FOUND",
+                format!("Canvas input asset `{asset_id}` is not registered in the project"),
+            )
+        })?;
+    match asset.kind {
+        QiCutAssetKind::Image => image_asset_ids.push(asset_id.to_owned()),
+        QiCutAssetKind::Video => video_asset_ids.push(asset_id.to_owned()),
+        QiCutAssetKind::Audio => {
+            return Err(qicut_error(
+                "UNSUPPORTED_CANVAS_INPUT",
+                "Gemini Omni Canvas generation does not accept audio-reference assets",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn qicut_error(code: &'static str, message: impl Into<String>) -> QiCutCanvasVideoGenerationError {
+    QiCutCanvasVideoGenerationError {
+        code,
+        message: message.into(),
+    }
+}

@@ -11,14 +11,17 @@ product_name = "QiCut"
 domain_api = 1
 
 [lib]
-path = "src/qicut_core.rs"
+path = "src/QiCutCore.rs"
 
 [dependencies]
 qicut-project.workspace = true
+getrandom.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+schemars.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
+sha2.workspace = true
 
 [lints.rust]
 unsafe_code = "forbid"

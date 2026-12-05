@@ -70,6 +70,10 @@ pub struct QiCutVectorscopeTargets {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct QiCutColorMeasurements {
+    /// Display-referred RGB channel means, normalized to 0..1.
+    pub rgb_mean: [f64; 3],
+    /// Population standard deviation for display-referred RGB, normalized to 0..1.
+    pub rgb_stddev: [f64; 3],
     pub luma_ire: QiCutIreMeasurements,
     pub clipped_fraction: f64,
     pub crushed_fraction: f64,
@@ -160,6 +164,8 @@ pub fn qicut_analyze_color_scopes(
     let mut waveform_blue = vec![0_u32; waveform_area];
     let mut vectorscope = vec![0_u32; vectorscope_area];
     let mut luma_sum = 0.0_f64;
+    let mut rgb_sum = [0.0_f64; 3];
+    let mut rgb_squared_sum = [0.0_f64; 3];
     let mut saturation_sum = 0.0_f64;
     let mut clipped = 0_u64;
     let mut crushed = 0_u64;
@@ -181,6 +187,12 @@ pub fn qicut_analyze_color_scopes(
         let r = f64::from(red) / 255.0;
         let g = f64::from(green) / 255.0;
         let b = f64::from(blue) / 255.0;
+        for (sum, value) in rgb_sum.iter_mut().zip([r, g, b]) {
+            *sum += value;
+        }
+        for (sum, value) in rgb_squared_sum.iter_mut().zip([r, g, b]) {
+            *sum += value * value;
+        }
         let luma = QICUT_BT709_LUMA[0] * r + QICUT_BT709_LUMA[1] * g + QICUT_BT709_LUMA[2] * b;
         let (hue, saturation) = qicut_hsv_hue_saturation(r, g, b);
         let luma_bin = qicut_scope_bin(luma, QICUT_SCOPE_HISTOGRAM_BINS);
@@ -304,7 +316,7 @@ pub fn qicut_analyze_color_scopes(
     let skin_line_rgb = qicut_hsv_to_rgb(QICUT_OPENFILM_SKIN_HUE, 0.5, 1.0);
 
     Ok(QiCutColorScopes {
-        scope_schema_version: 1,
+        scope_schema_version: 2,
         sampled_pixels: analyzed_pixels,
         histogram: QiCutColorHistogram {
             red: histogram_red,
@@ -341,6 +353,12 @@ pub fn qicut_analyze_color_scopes(
             },
         },
         measurements: QiCutColorMeasurements {
+            rgb_mean: rgb_sum.map(|sum| sum / total),
+            rgb_stddev: std::array::from_fn(|channel| {
+                (rgb_squared_sum[channel] / total - (rgb_sum[channel] / total).powi(2))
+                    .max(0.0)
+                    .sqrt()
+            }),
             luma_ire: QiCutIreMeasurements {
                 mean: qicut_ire(luma_sum / total),
                 median: qicut_ire(median),

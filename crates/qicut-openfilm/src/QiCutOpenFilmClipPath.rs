@@ -1,0 +1,442 @@
+//! Bounded conversion of static CSS clip-path basic shapes into native QiCut crop and mask data.
+
+use qicut_project::{QiCutCrop, QiCutMask, QiCutMaskShape};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum QiCutOpenFilmClipPath {
+    None,
+    Crop(QiCutCrop),
+    RoundedCrop(QiCutCrop, QiCutMask),
+    Mask(QiCutMask),
+}
+
+#[derive(Clone, Copy)]
+enum QiCutOpenFilmInsetLength {
+    Pixels(f64),
+    Percent(f64),
+}
+
+/// Parse the static `inset()`, `circle()`, and `ellipse()` subset used by OpenFilm clips/layers.
+pub(super) fn qicut_parse_openfilm_clip_path(
+    value: &str,
+    box_dimensions: (u32, u32),
+) -> Result<QiCutOpenFilmClipPath, String> {
+    let value = value.trim();
+    if value.eq_ignore_ascii_case("none") {
+        return Ok(QiCutOpenFilmClipPath::None);
+    }
+    if let Some(body) = qicut_css_function_body(value, "inset") {
+        return qicut_parse_css_inset(body, box_dimensions);
+    }
+    let (is_circle, body) = if let Some(body) = qicut_css_function_body(value, "circle") {
+        (true, body)
+    } else if let Some(body) = qicut_css_function_body(value, "ellipse") {
+        (false, body)
+    } else {
+        return Err(
+            "supported static clip-path shapes are inset(), circle(), ellipse(), and none"
+                .to_owned(),
+        );
+    };
+    if box_dimensions.0 == 0 || box_dimensions.1 == 0 {
+        return Err("circle() and ellipse() need a non-empty reference box".to_owned());
+    }
+
+    let (radius_tokens, position_tokens) = qicut_split_shape_position(body)?;
+    let (center_x, center_y) = qicut_parse_shape_position(&position_tokens, box_dimensions)?;
+    let (radius_x_px, radius_y_px) = if is_circle {
+        if radius_tokens.len() > 1 {
+            return Err("circle() accepts one radius before its optional at position".to_owned());
+        }
+        let radius = radius_tokens
+            .first()
+            .map(|token| {
+                qicut_parse_shape_radius(token, None, box_dimensions, (center_x, center_y))
+            })
+            .transpose()?
+            .unwrap_or_else(|| {
+                qicut_shape_radius_for_keyword(
+                    "closest-side",
+                    None,
+                    box_dimensions,
+                    (center_x, center_y),
+                )
+            });
+        (radius, radius)
+    } else {
+        if radius_tokens.len() != 2 {
+            return Err("ellipse() requires horizontal and vertical radii".to_owned());
+        }
+        (
+            qicut_parse_shape_radius(
+                radius_tokens[0],
+                Some(0),
+                box_dimensions,
+                (center_x, center_y),
+            )?,
+            qicut_parse_shape_radius(
+                radius_tokens[1],
+                Some(1),
+                box_dimensions,
+                (center_x, center_y),
+            )?,
+        )
+    };
+
+    if radius_x_px <= 0.0 || radius_y_px <= 0.0 {
+        return Err("zero-radius clip paths are outside QiCut's mask model".to_owned());
+    }
+    let width_percent = radius_x_px * 200.0 / f64::from(box_dimensions.0);
+    let height_percent = radius_y_px * 200.0 / f64::from(box_dimensions.1);
+    if !(0.5..=1000.0).contains(&width_percent)
+        || !(0.5..=1000.0).contains(&height_percent)
+        || !(-500.0..=600.0).contains(&center_x)
+        || !(-500.0..=600.0).contains(&center_y)
+    {
+        return Err(
+            "circle() or ellipse() exceeds QiCut's bounded native mask geometry".to_owned(),
+        );
+    }
+    Ok(QiCutOpenFilmClipPath::Mask(QiCutMask {
+        shape: QiCutMaskShape::Ellipse,
+        x_percent: center_x,
+        y_percent: center_y,
+        width_percent,
+        height_percent,
+        ..QiCutMask::default()
+    }))
+}
+
+fn qicut_css_function_body<'a>(value: &'a str, name: &str) -> Option<&'a str> {
+    let prefix = format!("{name}(");
+    value
+        .get(..prefix.len())
+        .filter(|candidate| candidate.eq_ignore_ascii_case(&prefix))?;
+    value.strip_suffix(')').map(|body| &body[prefix.len()..])
+}
+
+fn qicut_split_shape_position(body: &str) -> Result<(Vec<&str>, Vec<&str>), String> {
+    let tokens = body.split_ascii_whitespace().collect::<Vec<_>>();
+    let at_positions = tokens
+        .iter()
+        .enumerate()
+        .filter_map(|(index, token)| token.eq_ignore_ascii_case("at").then_some(index))
+        .collect::<Vec<_>>();
+    match at_positions.as_slice() {
+        [] => Ok((tokens, Vec::new())),
+        [index] if index < &tokens.len() => {
+            let index = *index;
+            if index + 1 == tokens.len() {
+                return Err("clip-path at position requires coordinates".to_owned());
+            }
+            Ok((tokens[..index].to_vec(), tokens[index + 1..].to_vec()))
+        }
+        _ => Err("clip-path contains an invalid or repeated at position".to_owned()),
+    }
+}
+
+fn qicut_parse_shape_position(
+    tokens: &[&str],
+    box_dimensions: (u32, u32),
+) -> Result<(f64, f64), String> {
+    if tokens.is_empty() {
+        return Ok((50.0, 50.0));
+    }
+    if tokens.len() > 2 {
+        return Err("clip-path position supports one or two simple coordinates".to_owned());
+    }
+    let (x_token, y_token) = match tokens {
+        [one] if qicut_is_vertical_position(one) => ("center", *one),
+        [one] => (*one, "center"),
+        [first, second] if qicut_is_vertical_position(first) => (*second, *first),
+        [first, second] => (*first, *second),
+        _ => return Err("clip-path position supports one or two simple coordinates".to_owned()),
+    };
+    Ok((
+        qicut_parse_position_axis(x_token, 0, box_dimensions)?,
+        qicut_parse_position_axis(y_token, 1, box_dimensions)?,
+    ))
+}
+
+fn qicut_is_vertical_position(token: &str) -> bool {
+    matches!(token.to_ascii_lowercase().as_str(), "top" | "bottom")
+}
+
+fn qicut_parse_position_axis(
+    token: &str,
+    axis: usize,
+    box_dimensions: (u32, u32),
+) -> Result<f64, String> {
+    let length = match axis {
+        0 => f64::from(box_dimensions.0),
+        1 => f64::from(box_dimensions.1),
+        _ => return Err("clip-path position axis is invalid".to_owned()),
+    };
+    let keyword = match (axis, token.to_ascii_lowercase().as_str()) {
+        (_, "center") => Some(50.0),
+        (0, "left") | (1, "top") => Some(0.0),
+        (0, "right") | (1, "bottom") => Some(100.0),
+        _ => None,
+    };
+    if let Some(percent) = keyword {
+        return Ok(percent);
+    }
+    let value = token.trim();
+    let position = if let Some(percent) = value.strip_suffix('%') {
+        percent
+            .trim()
+            .parse::<f64>()
+            .map_err(|_| format!("invalid clip-path position coordinate '{token}'"))?
+    } else {
+        qicut_parse_px(value)? * 100.0 / length
+    };
+    if !position.is_finite() || !(-500.0..=600.0).contains(&position) {
+        return Err("clip-path position must map within -500..=600 percent".to_owned());
+    }
+    Ok(position)
+}
+
+fn qicut_parse_shape_radius(
+    token: &str,
+    axis: Option<usize>,
+    box_dimensions: (u32, u32),
+    center_percent: (f64, f64),
+) -> Result<f64, String> {
+    let lower = token.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "closest-side" | "farthest-side" | "closest-corner" | "farthest-corner"
+    ) {
+        if axis.is_some() && lower.ends_with("corner") {
+            return Err("ellipse() radii support closest-side or farthest-side".to_owned());
+        }
+        return Ok(qicut_shape_radius_for_keyword(
+            &lower,
+            axis,
+            box_dimensions,
+            center_percent,
+        ));
+    }
+    if let Some(percent) = token.strip_suffix('%') {
+        let percent = percent
+            .trim()
+            .parse::<f64>()
+            .map_err(|_| format!("invalid clip-path radius '{token}'"))?;
+        if !percent.is_finite() || !(0.0..=1000.0).contains(&percent) {
+            return Err("clip-path radius percentage must be within 0..=1000".to_owned());
+        }
+        let reference = match axis {
+            Some(0) => f64::from(box_dimensions.0),
+            Some(1) => f64::from(box_dimensions.1),
+            _ => ((f64::from(box_dimensions.0).powi(2) + f64::from(box_dimensions.1).powi(2))
+                / 2.0)
+                .sqrt(),
+        };
+        return Ok(reference * percent / 100.0);
+    }
+    let length = qicut_parse_px(token)?;
+    if !(0.0..=65_536.0).contains(&length) {
+        return Err("clip-path radius must be within 0..=65536 px".to_owned());
+    }
+    Ok(length)
+}
+
+fn qicut_shape_radius_for_keyword(
+    keyword: &str,
+    axis: Option<usize>,
+    box_dimensions: (u32, u32),
+    center_percent: (f64, f64),
+) -> f64 {
+    let width = f64::from(box_dimensions.0);
+    let height = f64::from(box_dimensions.1);
+    let x = width * center_percent.0 / 100.0;
+    let y = height * center_percent.1 / 100.0;
+    let horizontal = [x, width - x];
+    let vertical = [y, height - y];
+    match keyword {
+        "closest-side" => match axis {
+            Some(0) => horizontal.into_iter().fold(f64::INFINITY, f64::min),
+            Some(1) => vertical.into_iter().fold(f64::INFINITY, f64::min),
+            _ => horizontal
+                .into_iter()
+                .chain(vertical)
+                .fold(f64::INFINITY, f64::min),
+        },
+        "farthest-side" => match axis {
+            Some(0) => horizontal.into_iter().fold(0.0, f64::max),
+            Some(1) => vertical.into_iter().fold(0.0, f64::max),
+            _ => horizontal.into_iter().chain(vertical).fold(0.0, f64::max),
+        },
+        "closest-corner" => qicut_corner_distances(x, y, width, height)
+            .into_iter()
+            .fold(f64::INFINITY, f64::min),
+        "farthest-corner" => qicut_corner_distances(x, y, width, height)
+            .into_iter()
+            .fold(0.0, f64::max),
+        _ => 0.0,
+    }
+}
+
+fn qicut_corner_distances(x: f64, y: f64, width: f64, height: f64) -> [f64; 4] {
+    [
+        x.hypot(y),
+        (width - x).hypot(y),
+        x.hypot(height - y),
+        (width - x).hypot(height - y),
+    ]
+}
+
+fn qicut_parse_px(value: &str) -> Result<f64, String> {
+    let raw = value.trim();
+    let number = raw.strip_suffix("px").unwrap_or(raw).trim();
+    let parsed = number
+        .parse::<f64>()
+        .map_err(|_| format!("expected a pixel value or percentage, found '{value}'"))?;
+    if !parsed.is_finite() || parsed.abs() > 65_536.0 {
+        return Err("clip-path pixel value is outside -65536..=65536 px".to_owned());
+    }
+    Ok(parsed)
+}
+
+fn qicut_parse_css_inset(
+    body: &str,
+    box_dimensions: (u32, u32),
+) -> Result<QiCutOpenFilmClipPath, String> {
+    let tokens = body.split_ascii_whitespace().collect::<Vec<_>>();
+    let round_positions = tokens
+        .iter()
+        .enumerate()
+        .filter_map(|(index, token)| token.eq_ignore_ascii_case("round").then_some(index))
+        .collect::<Vec<_>>();
+    let (inset_tokens, radius_tokens) = match round_positions.as_slice() {
+        [] => (tokens.as_slice(), &[][..]),
+        [index] if *index > 0 && *index + 1 < tokens.len() => {
+            (&tokens[..*index], &tokens[*index + 1..])
+        }
+        _ => return Err("inset() has an invalid round radius clause".to_owned()),
+    };
+    let crop = qicut_parse_inset_offsets(inset_tokens, box_dimensions)?;
+    if radius_tokens.is_empty() {
+        return Ok(QiCutOpenFilmClipPath::Crop(crop));
+    }
+    if radius_tokens.len() != 1 {
+        return Err(
+            "inset() supports one uniform round radius; elliptical and per-corner radii are not supported"
+                .to_owned(),
+        );
+    }
+    if box_dimensions.0 == 0 || box_dimensions.1 == 0 {
+        return Err("rounded inset() needs a non-empty reference box".to_owned());
+    }
+    let radius_token = radius_tokens[0];
+    let radius_px = if let Some(percent) = radius_token.strip_suffix('%') {
+        let percent = percent
+            .trim()
+            .parse::<f64>()
+            .map_err(|_| format!("invalid inset() round radius '{radius_token}'"))?;
+        if box_dimensions.0 != box_dimensions.1 {
+            return Err(
+                "percentage inset() round radii are supported only on square reference boxes"
+                    .to_owned(),
+            );
+        }
+        f64::from(box_dimensions.0) * percent / 100.0
+    } else {
+        qicut_parse_px(radius_token)?
+    };
+    if !radius_px.is_finite() || !(0.0..=65_536.0).contains(&radius_px) {
+        return Err("inset() round radius must be within 0..=65536 px".to_owned());
+    }
+    if radius_px == 0.0 {
+        return Ok(QiCutOpenFilmClipPath::Crop(crop));
+    }
+    let width_percent = 100.0 - crop.left_percent - crop.right_percent;
+    let height_percent = 100.0 - crop.top_percent - crop.bottom_percent;
+    let x_percent = 50.0 + (crop.left_percent - crop.right_percent) / 2.0;
+    let y_percent = 50.0 + (crop.top_percent - crop.bottom_percent) / 2.0;
+    let radius_percent = radius_px / f64::from(box_dimensions.0.min(box_dimensions.1)) * 100.0;
+    if !(0.5..=1000.0).contains(&width_percent)
+        || !(0.5..=1000.0).contains(&height_percent)
+        || !(-500.0..=600.0).contains(&x_percent)
+        || !(-500.0..=600.0).contains(&y_percent)
+        || radius_percent > 100.0
+    {
+        return Err("rounded inset() exceeds QiCut's bounded native mask geometry".to_owned());
+    }
+    Ok(QiCutOpenFilmClipPath::RoundedCrop(
+        crop,
+        QiCutMask {
+            shape: QiCutMaskShape::Rect,
+            x_percent,
+            y_percent,
+            width_percent,
+            height_percent,
+            radius_percent,
+            ..QiCutMask::default()
+        },
+    ))
+}
+
+fn qicut_parse_inset_offsets(
+    tokens: &[&str],
+    box_dimensions: (u32, u32),
+) -> Result<QiCutCrop, String> {
+    if !(1..=4).contains(&tokens.len()) {
+        return Err("inset() needs one to four edge values".to_owned());
+    }
+    let parsed = tokens
+        .iter()
+        .map(|token| {
+            let raw = token.trim();
+            if let Some(percent) = raw.strip_suffix('%') {
+                percent
+                    .trim()
+                    .parse::<f64>()
+                    .map(QiCutOpenFilmInsetLength::Percent)
+                    .map_err(|_| format!("invalid crop inset: {raw}"))
+            } else {
+                qicut_parse_px(raw).map(QiCutOpenFilmInsetLength::Pixels)
+            }
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let (top, right, bottom, left) = match parsed.as_slice() {
+        [top] => (*top, *top, *top, *top),
+        [top, right] => (*top, *right, *top, *right),
+        [top, right, bottom] => (*top, *right, *bottom, *right),
+        [top, right, bottom, left] => (*top, *right, *bottom, *left),
+        _ => return Err("inset() needs one to four edge values".to_owned()),
+    };
+    let resolve = |value: QiCutOpenFilmInsetLength, axis: usize| -> Result<f64, String> {
+        let dimension = match axis {
+            0 => f64::from(box_dimensions.0),
+            _ => f64::from(box_dimensions.1),
+        };
+        let resolved = match value {
+            QiCutOpenFilmInsetLength::Pixels(pixels) => {
+                if pixels.abs() > f64::EPSILON && dimension == 0.0 {
+                    return Err("pixel inset() values need a non-empty reference box".to_owned());
+                }
+                if dimension == 0.0 {
+                    0.0
+                } else {
+                    pixels * 100.0 / dimension
+                }
+            }
+            QiCutOpenFilmInsetLength::Percent(percent) => percent,
+        };
+        if !resolved.is_finite() || !(-100.0..=100.0).contains(&resolved) {
+            return Err("inset() offsets must map within -100..=100 percent".to_owned());
+        }
+        Ok(resolved)
+    };
+    let top = resolve(top, 1)?;
+    let right = resolve(right, 0)?;
+    let bottom = resolve(bottom, 1)?;
+    let left = resolve(left, 0)?;
+    Ok(QiCutCrop {
+        top_percent: top,
+        right_percent: right,
+        bottom_percent: bottom,
+        left_percent: left,
+    })
+}

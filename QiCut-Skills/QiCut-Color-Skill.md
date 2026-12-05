@@ -11,9 +11,14 @@
 
 ## Adjust and verify
 
-- Use `clip.set_color_adjust`, `clip.set_color_wheels`, or `clip.set_effects` only after reading the target clip and its current visual state. Each edit is revision-checked and undoable.
+- Use `clip.set_color_adjust`, `clip.set_color_wheels`, or `clip.set_effects` only after reading the target clip and its current visual state. Use `clip.reset_color_grade` to clear the full grade on one or more selected clips in a single transaction; it preserves each clip's input transform and non-color effects. Each edit is revision-checked and undoable.
 - Re-run `color.scopes.inspect` at the same timestamp after the edit. Use `preview.render_frame` when the AI or user needs to inspect the actual rendered image.
-- Without `clip_id`, MCP and the native SEQ target sample the final sequence composite through the shared preview/export render graph, including overlays and captions. MCP clip isolation and the native CLIP target evaluate the selected clip's own transforms, effects, and animation at the original timeline time. Full OCIO input/output color management, match grade, and freeform curve handles remain unavailable; check `engine.capabilities` before promising those workflows.
+- Without `clip_id`, MCP and the native SEQ target sample the final sequence composite through the shared preview/export render graph, including overlays and captions. MCP clip isolation and the native CLIP target evaluate the selected clip's own transforms, effects, and animation at the original timeline time. Explicit clip input and project output LUT roles are supported, but the full ACEScct/OCIO grading pipeline, match grade, and freeform curve handles remain incomplete; check `engine.capabilities` before promising colorimetric parity.
+
+## Export a clip grade as a 3D LUT
+
+- Call `clip.export_color_lut` with the current project revision, a video/overlay `clip_id`, and a new plain `.cube` `output_name`. The tool bakes a 65³ LUT into the project's `exports/` folder and never overwrites an existing file.
+- The export follows QiCut's rendered color filter order and includes a clip's static adjustments, wheels, supported color effects/curves, registered LUTs, and input transform. Animated color filters and spatial/non-color effects are rejected because one static LUT cannot represent them. The exporter samples QiCut's 8-bit RGB FFmpeg path; explain that limitation and do not claim complete ACEScct/OCIO equivalence. The project output transform is applied to the final sequence and is not included.
 
 ## Import a 3D LUT
 
@@ -22,3 +27,5 @@
 - Do not promise full OCIO processing from `.ctf`/`.clf`: LUT1D special encodings, and other unsupported operations return a diagnostic. Use a directly renderable `.cube` or a supported CTF/CLF transform.
 - CTF/CLF FixedFunction supports `GamutComp13Fwd/Rev`, `Rec2100SurroundFwd/Rev` (plus the legacy `Surround` alias), RGB/HSV, RGB/HSY, XYZ/xyY/uvY/Luv, and linear/PQ conversions. ACESOutputTransform20Fwd/Inv compile their nine parameters (whole-number peak luminance in nits plus limiting RGB and white xy chromaticities) into display-specific tone/chroma/gamut tables; ordered CTF/CLF chains sample this operation into a 65³ LUT, so baking is approximate.
 - Apply a registered LUT by adding a `lut3d` effect with its `lut_id` through `clip.set_effects`; preview and export both use tetrahedral interpolation.
+- For camera input management, register the matching OpenFilm `in-<camera>.ctf` with `media.lut_import`, then call `clip.set_input_color_transform` with that LUT ID on the video source clip. To choose the display transform, register `out-rec709.ctf` and call `project.set_output_color_transform`; pass `lut_id: null` to clear either assignment. `project.inspect` reports the project's active output transform, and the native Effects/LUT menu exposes both roles.
+- The input transform runs before the video clip's controls/effect stack. The project output transform runs once after all sequence tracks, compositions, and captions have been composited, and is shared by preview, playback, scopes, and export. OpenFilm export writes the ordered transforms into the clip's `--of-lut` chain; reimport flattens them into one clip look rather than restoring the QiCut role fields. Existing basic grade controls are still SDR approximations; treat this as explicit transform assignment and rendering support, not complete ACEScct/OCIO parity.

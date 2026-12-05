@@ -1,0 +1,16 @@
+{
+ "version": 1,
+ "items": [
+  {"id":"stickers/arrow-down","cat":"sticker","group":"animated","name":{"en":"Arrow, bouncing","zh-CN":"向下箭头","ja":"下向き矢印","ko":"아래 화살표","es":"Flecha abajo"},"kind":"page","durationMs":3000,"tags":["arrow","bounce"],"animated":true},
+  {"id":"stickers/tap","cat":"sticker","group":"animated","name":{"en":"Tap here","zh-CN":"点击","ja":"タップ","ko":"탭","es":"Toca aquí"},"kind":"page","durationMs":3000,"tags":["ui","explainer","shapes"],"animated":true},
+  {"id":"stickers/heart","cat":"sticker","group":"animated","name":{"en":"Heart","zh-CN":"爱心","ja":"ハート","ko":"하트","es":"Corazón"},"kind":"page","durationMs":3000,"tags":["cute","romantic","social"],"animated":true},
+  {"id":"stickers/sparkle","cat":"sticker","group":"animated","name":{"en":"Sparkle","zh-CN":"闪光","ja":"キラキラ","ko":"반짝","es":"Brillo"},"kind":"page","durationMs":3000,"tags":["particles","cute","dreamy"],"animated":true},
+  {"id":"stickers/star","cat":"sticker","group":"animated","name":{"en":"Star","zh-CN":"星星","ja":"星","ko":"별","es":"Estrella"},"kind":"page","durationMs":3000,"tags":["shapes","cute","success"],"animated":true},
+  {"id":"stickers/check","cat":"sticker","group":"animated","name":{"en":"Check mark","zh-CN":"对勾","ja":"チェック","ko":"체크","es":"Marca de verificación"},"kind":"page","durationMs":3000,"tags":["success","ui","explainer"],"animated":true},
+  {"id":"stickers/cross","cat":"sticker","group":"animated","name":{"en":"Cross","zh-CN":"叉","ja":"バツ","ko":"엑스","es":"Cruz"},"kind":"page","durationMs":3000,"tags":["error","ui","explainer"],"animated":true},
+  {"id":"stickers/circle","cat":"sticker","group":"animated","name":{"en":"Circle it","zh-CN":"圈出来","ja":"丸で囲む","ko":"동그라미","es":"Círculo"},"kind":"page","durationMs":3000,"tags":["handdrawn","arrow","explainer"],"animated":true},
+  {"id":"stickers/underline","cat":"sticker","group":"animated","name":{"en":"Underline","zh-CN":"划重点","ja":"アンダーライン","ko":"밑줄","es":"Subrayado"},"kind":"page","durationMs":3000,"tags":["handdrawn","arrow","explainer"],"animated":true},
+  {"id":"stickers/pin","cat":"sticker","group":"animated","name":{"en":"Location pin","zh-CN":"定位","ja":"位置ピン","ko":"위치 핀","es":"Ubicación"},"kind":"page","durationMs":3000,"tags":["map","travel","bounce"],"animated":true},
+  {"id":"stickers/arrow-right","cat":"sticker","group":"animated","name":{"en":"Arrow, pointing","zh-CN":"向右箭头","ja":"右向き矢印","ko":"오른쪽 화살표","es":"Flecha derecha"},"kind":"page","durationMs":3000,"tags":["arrow","slide"],"animated":true}
+ ]
+}

@@ -1,0 +1,21 @@
+{
+  "runtime": "ONNX Runtime",
+  "version": "1.20.1",
+  "api_version": 20,
+  "backend": "CPUExecutionProvider",
+  "source_distribution": "Microsoft ONNX Runtime Python wheel bundled in the development environment",
+  "license": "QiCut-ONNXRUNTIME-LICENSE.txt",
+  "third_party_notices": "QiCut-ONNXRUNTIME-ThirdPartyNotices.txt",
+  "binaries": [
+    {
+      "path": "runtime/onnxruntime.dll",
+      "bytes": 13557816,
+      "sha256": "9a57bad0bf1c141d64f2cf735c7fbf2adac2d0e6567b5d5e3bdd8917e8e720c4"
+    },
+    {
+      "path": "runtime/onnxruntime_providers_shared.dll",
+      "bytes": 22072,
+      "sha256": "5839c4718a980f20d44c38df2c3e2338639126613a80190e4ef692a60719addb"
+    }
+  ]
+}

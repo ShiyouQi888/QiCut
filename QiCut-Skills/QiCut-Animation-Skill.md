@@ -2,16 +2,27 @@
 
 ## 动画对象
 
-片段可为位置、缩放、锚点、旋转、透明度及 CSS 亮度/对比度/饱和度/色相/灰度/反相/blur/glow 建立关键帧；原生合成图层可用 `animation.set_keyframes` 编辑相同的视觉属性，文字图层还可编辑文本关键帧。文字图层也可用 `animation.set_text_split` 设置 OpenFilm 的 `fade`、`rise`、`pop`、`blur`、`typewriter` 或 `drop` 拆分预设：按 `character`、`word` 或 `line` 切分，采用 `forward`、`reverse`、`center` 或确定性的数量播种 `random` 顺序，并选择 `in`/`out` 方向。开始时间、单位时长和间隔均为图层合成时间上的整数微秒；默认每单位间隔 40000 微秒（typewriter 为 60000），单图层最多 2048 个拆分单位、单单位动画和间隔上限均为 60 秒。需要清除时调用 `animation.clear_text_split`。拆分动画与文本值关键帧暂不能同时启用。Blur 和 glow 半径范围是 0..64 px，并以渲染帧率采样。先读取工程、序列尺寸、目标片段/图层及当前动画。
+片段可为位置、缩放、锚点、2D 旋转、深度、3D X/Y 旋转、透明度及 CSS 亮度/对比度/饱和度/色相/灰度/反相/blur/glow 建立关键帧；原生合成图层可用 `layer.set_visual` 设置静态 `transform_3d`，并用 `animation.set_keyframes` 编辑相同的深度与 X/Y 旋转属性，文字图层还可编辑文本关键帧。OpenFilm 静态页面图层的 `--fx-z`/`--fx-rx`/`--fx-ry` 声明和关键帧也会迁移到这一模型。文字图层也可用 `animation.set_text_split` 设置 OpenFilm 的 `fade`、`rise`、`pop`、`blur`、`typewriter` 或 `drop` 拆分预设：按 `character`、`word` 或 `line` 切分，采用 `forward`、`reverse`、`center` 或确定性的数量播种 `random` 顺序，并选择 `in`/`out` 方向。开始时间、单位时长和间隔均为图层合成时间上的整数微秒；默认每单位间隔 40000 微秒（typewriter 为 60000），单图层最多 2048 个拆分单位、单单位动画和间隔上限均为 60 秒。需要清除时调用 `animation.clear_text_split`。拆分动画可与文本值关键帧同时启用；每个不同的文字值会在对应关键帧时刻重新开始拆分动画，相邻相同值会合并；每图层最多 512 个不同文字分段、所有分段合计最多 2048 个拆分单位。Blur 和 glow 半径范围是 0..64 px，并以渲染帧率采样。先读取工程、序列尺寸、目标片段/图层及当前动画。3D 剪辑属性使用 `clip.set_visual.transform_3d` 或片段关键帧 `depth_px`/`rotation_x_deg`/`rotation_y_deg`；合成图层使用 `layer.set_visual.visual.transform_3d` 与 composition-local `animation.set_keyframes`。预览与导出共用 OpenFilm stage-camera 模型，接近相机平面的值会得到有界渲染错误。
+
+OpenFilm 的 11 个内嵌动态贴纸可通过 `media.library_search` / `media.library_browse` 发现，并用 `media.library_preview` 查看代表帧、`media.library_take` 生成透明 QTRLE/ARGB MOV 素材；素材取用后通过 `clip.add` 放到时间线，再用片段变换和关键帧调整位置、大小、旋转与不透明度。贴纸内部动画以源模板中的固定 3 秒周期渲染，不会作为独立 SVG 节点暴露给动画工具。
 
 ## 关键帧
 
 - 时间以整数微秒传递，并遵循工具 schema 的局部时间语义；切分后先读取目标片段，再按其动画偏移编辑。
+- 原生 Animation 检查器的 Auto Key 开关仅在当前桌面会话生效。开启时，静态属性 Apply 会按缓动选择框的值在播放头写入或替换关键帧；关闭时仅更新无关键帧属性的静态基线。MCP 动画调用仍显式提交关键帧。
 - 使用 `Linear`、`Hold` 或 `Bezier`。Bezier 控制点需在 `0..=1`；旧关键帧缺少控制点时按当前工程默认行为处理。
 - 缩放是相对于序列尺寸的比例，不是输出像素。滤镜曲线使用标量：brightness/contrast 0..4、saturation 0..3、hue ±36000 度、grayscale/invert 0..1、blur/glow 0..64 px。避免在未检查画布边界的情况下放大或旋转到超出渲染尺寸限制。
 - 锚点是相对适配框中心的 x/y 像素偏移，各轴范围为 ±65536；锚点必须与缩放或旋转变化一起预览，确认变换方向与画面边界。
 - 一组属性变化尽量在同一关键帧工具调用中提交。读回关键帧并用 `preview.render_frame` 在关键时间点及中间时间点检查插值。
 
+## 字幕关键帧动画
+
+用户要求动画字幕时，使用 `caption.set_styles` 更新目标字幕轨的 WebVTT `STYLE` 块；不要用 `caption.set_visual_style` 覆盖用户 CSS。渲染器支持匹配 `::cue` 规则的有界 `@keyframes` 子集，每 cue 最多 8 条动画；动画在同一渲染属性冲突时整组拒绝。可动画属性包括 `opacity`、`font-size`、`letter-spacing`、`color`、`background-color`、`text-shadow`、`filter: blur` 和受限 `transform`。动画可使用 `animation` shorthand 或顺序级联的 `animation-name`、`animation-duration`、`animation-delay`、`animation-timing-function`、`animation-fill-mode`、`animation-iteration-count`、`animation-direction` 与 `animation-play-state` 长属性。迭代次数为 0–100，精度 0.001；方向支持 `normal`、`reverse`、`alternate` 和 `alternate-reverse`。`infinite` 会在 cue 剩余时长内循环并受每 cue 512 点采样预算限制；`paused` 按 delay、direction 与 fill-mode 的时间零点状态冻结。每个关键帧的 `animation-timing-function` 控制后继区间。时间支持 `s`/`ms`，缓动支持 `linear`、`ease*`、有界 `cubic-bezier()`、`step-start`、`step-end` 和 `steps(1..64, jump-start|jump-end|jump-none|jump-both)`；省略 steps 位置时为 `jump-end`，`jump-none` 至少需要 2 步，跳变边界前 1 ms 和边界点均采样。`transform` 限于正向缩放、2D 旋转及零平移且可分解的 matrix；平移、斜切、反射和 transform-origin 尚不支持。受支持的 `::cue` 声明按 specificity/source order 应用普通规则和 `!important`；有效的 `!important` 会阻止同一属性的关键帧动画覆盖。复杂 `background` 简写动画、完整 CSS cascade/inheritance/layout 仍未支持。设置后使用 `preview.render_frame` 检查开始、步骤跳变、中间、迭代交界和结束位置。
+
 ## 边界
 
-`engine.capabilities.text_split_animation` 列出当前支持的六种拆分预设。静态 iframe 页面支持简单 DOM selector 覆写与受限原生文字拆分预设；复杂 selector、自动关键帧、任意 JavaScript 动画和 WebGL 场景仍未实现。执行前以 `engine.capabilities` 为准；预览和最终导出使用同一 QiCut 渲染计划。
+`engine.capabilities.text_split_animation` 列出当前支持的六种拆分预设。OpenFilm CSS 视觉动画导入接受 0–256 次有限迭代（含小数终轮，部分 Bezier 曲线会在精确终点切分），并将 infinite 动画展开到媒体片段结束（受 16384 个关键帧预算限制）；0 次迭代和 delay/结束填充均按 none/backwards/forwards/both 四种 CSS 语义处理。动画 shorthand 的零次数可写作 `0`，零延迟建议写作 `0s`。导入还支持 step-start/step-end 与 steps(n, jump-start|jump-end|jump-none|jump-both)，jump-none 至少需要两步；各步骤会展开为有界的原生关键帧。静态 iframe 页面样式与 Studio `at` 覆写支持 tag、`#id`、`.class`、属性存在/等值/词包含/连字符/前缀/后缀/子串（含 ASCII 不区分大小写 `i`）组合选择器，以及后代、子级、相邻兄弟和一般兄弟关系；支持结构伪类与 `:is()`/`:where()`/`:not()`/`:has()`，四类 nth 伪类均支持 `of <selector-list>`；选择器标识符和属性值支持有界 CSS 转义（原文最多 512 字节、16 个复合段、32 项列表、8 层嵌套）。交互伪类、伪元素、声明值内 CSS 转义、任意 JavaScript 动画和 WebGL 场景仍未实现。执行前以 `engine.capabilities` 为准；预览和最终导出使用同一 QiCut 渲染计划。
+
+## Static vector composition layers
+
+For reusable vector art or decorative overlays, add an SVG content layer (`kind: svg`) and store only static SVG markup. QiCut validates its bounded static element and attribute subset, rasterizes it with transparency in the shared preview/export path, and exposes all supported layer keyframes through the same animation tools as text, shapes, and media. Keep text as native text layers when it needs text keyframes. Do not emit scripts, CSS, embedded images, external links, text nodes, or SVG/SMIL animation; those features are not part of the static vector subset.

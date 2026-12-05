@@ -1,5 +1,8 @@
 # QiCut build output and transient render/cache files.
 /target/
+/QiCut-Distribution-*/
+/QiCut-Portable-Windows-x64.zip
+/QiCut-Portable-Windows-x64.sha256
 *.qicut-tmp
 .qicut/
 QiCut-Render-Jobs.lock

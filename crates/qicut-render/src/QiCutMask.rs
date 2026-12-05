@@ -13,6 +13,21 @@ pub(super) struct QiCutMaskExpressions {
     pub rotation_deg: String,
     pub feather_percent: String,
     pub radius_percent: String,
+    pub corner_radii_percent: Option<QiCutCornerRadiiExpressions>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct QiCutCornerRadiiExpressions {
+    pub top_left: QiCutCornerRadiusExpressions,
+    pub top_right: QiCutCornerRadiusExpressions,
+    pub bottom_right: QiCutCornerRadiusExpressions,
+    pub bottom_left: QiCutCornerRadiusExpressions,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct QiCutCornerRadiusExpressions {
+    pub x_percent: String,
+    pub y_percent: String,
 }
 
 pub(super) fn qicut_mask_filter(
@@ -29,10 +44,29 @@ pub(super) fn qicut_mask_filter(
         geometry.signed_distance
     );
     let hard = format!("clip(0.5+({}),0,1)", geometry.signed_distance);
+    let radius_present = expressions.corner_radii_percent.as_ref().map_or_else(
+        || expressions.radius_percent.clone(),
+        |corners| {
+            let active = [
+                &corners.top_left,
+                &corners.top_right,
+                &corners.bottom_right,
+                &corners.bottom_left,
+            ]
+            .into_iter()
+            .fold("0".to_owned(), |active, corner| {
+                format!(
+                    "max(({active}),({}*{}))",
+                    corner.x_percent, corner.y_percent
+                )
+            });
+            format!("gt(({active}),0)")
+        },
+    );
     let coverage = if mask.shape == QiCutMaskShape::Rect {
         format!(
             "if(gt(({feather}),0),if(gt(({}),0),clip(1/(1+exp(-({})*5.106/max(({feather}),0.001))),0,1),{soft}),{hard})",
-            expressions.radius_percent, geometry.signed_distance,
+            radius_present, geometry.signed_distance,
         )
     } else {
         format!("if(gt(({feather}),0),{soft},{hard})")
@@ -153,22 +187,33 @@ fn qicut_mask_geometry(
             )
         }
         QiCutMaskShape::Rect => {
-            let radius = format!(
-                "min(min({}*({})/100,({mask_width})/2),({mask_height})/2)",
-                qicut_number(short_side),
-                expressions.radius_percent,
-            );
-            let qx = format!("(abs({local_x})-(({mask_width})/2-({radius})))");
-            let qy = format!("(abs({local_y})-(({mask_height})/2-({radius})))");
-            format!(
-                "(-(sqrt(pow(max({qx},0),2)+pow(max({qy},0),2))+min(max({qx},{qy}),0)-({radius})))"
-            )
+            if let Some(corners) = expressions.corner_radii_percent.as_ref() {
+                qicut_rounded_rect_corner_signed_distance(
+                    corners,
+                    &mask_width,
+                    &mask_height,
+                    &local_x,
+                    &local_y,
+                )
+            } else {
+                let radius = format!(
+                    "min(min({}*({})/100,({mask_width})/2),({mask_height})/2)",
+                    qicut_number(short_side),
+                    expressions.radius_percent,
+                );
+                let qx = format!("(abs({local_x})-(({mask_width})/2-({radius})))");
+                let qy = format!("(abs({local_y})-(({mask_height})/2-({radius})))");
+                format!(
+                    "(-(sqrt(pow(max({qx},0),2)+pow(max({qy},0),2))+min(max({qx},{qy}),0)-({radius})))"
+                )
+            }
         }
-        QiCutMaskShape::Star | QiCutMaskShape::Heart => {
+        QiCutMaskShape::Diamond | QiCutMaskShape::Star | QiCutMaskShape::Heart => {
             let normalized = match mask.shape {
+                QiCutMaskShape::Diamond => diamond_vertices(),
                 QiCutMaskShape::Star => star_vertices(),
                 QiCutMaskShape::Heart => heart_vertices(),
-                _ => unreachable!("polygon mask arm only handles star or heart"),
+                _ => unreachable!("polygon mask arm only handles polygon masks"),
             };
             polygon_signed_distance_expr(
                 &normalized,
@@ -187,6 +232,49 @@ fn qicut_mask_geometry(
         mask_width,
         mask_height,
     }
+}
+
+fn qicut_rounded_rect_corner_signed_distance(
+    corners: &QiCutCornerRadiiExpressions,
+    mask_width: &str,
+    mask_height: &str,
+    local_x: &str,
+    local_y: &str,
+) -> String {
+    let x_radius = |percent: &str| format!("(({mask_width})*({percent})/100)");
+    let y_radius = |percent: &str| format!("(({mask_height})*({percent})/100)");
+    let tl_x = x_radius(&corners.top_left.x_percent);
+    let tr_x = x_radius(&corners.top_right.x_percent);
+    let br_x = x_radius(&corners.bottom_right.x_percent);
+    let bl_x = x_radius(&corners.bottom_left.x_percent);
+    let tl_y = y_radius(&corners.top_left.y_percent);
+    let tr_y = y_radius(&corners.top_right.y_percent);
+    let br_y = y_radius(&corners.bottom_right.y_percent);
+    let bl_y = y_radius(&corners.bottom_left.y_percent);
+    let radius_x = format!(
+        "if(lt({local_x},0),if(lt({local_y},0),{tl_x},{bl_x}),if(lt({local_y},0),{tr_x},{br_x}))"
+    );
+    let radius_y = format!(
+        "if(lt({local_x},0),if(lt({local_y},0),{tl_y},{bl_y}),if(lt({local_y},0),{tr_y},{br_y}))"
+    );
+    let qx = format!("(abs({local_x})-(({mask_width})/2-({radius_x})))");
+    let qy = format!("(abs({local_y})-(({mask_height})/2-({radius_y})))");
+    let normalized_x = format!("(({qx})/max(({radius_x}),0.001))");
+    let normalized_y = format!("(({qy})/max(({radius_y}),0.001))");
+    let normalized_distance = format!(
+        "(sqrt(pow(max({normalized_x},0),2)+pow(max({normalized_y},0),2))+min(max({normalized_x},{normalized_y}),0)-1)"
+    );
+    let ellipse_norm = format!("sqrt(pow({normalized_x},2)+pow({normalized_y},2))");
+    let gradient = format!(
+        "sqrt(pow(({qx})/max(pow(({radius_x}),2),0.000001),2)+pow(({qy})/max(pow(({radius_y}),2),0.000001),2))"
+    );
+    let corner_distance = format!(
+        "(-({normalized_distance})*if(gt({normalized_x},0)*gt({normalized_y},0),({ellipse_norm})/max(({gradient}),0.001),if(gt({normalized_x},{normalized_y}),({radius_x}),if(gt({normalized_y},{normalized_x}),({radius_y}),min(({radius_x}),({radius_y}))))))"
+    );
+    let rectangular_distance = format!(
+        "(-(sqrt(pow(max(abs({local_x})-({mask_width})/2,0),2)+pow(max(abs({local_y})-({mask_height})/2,0),2))+min(max(abs({local_x})-({mask_width})/2,abs({local_y})-({mask_height})/2),0)))"
+    );
+    format!("if(gt(({radius_x}),0)*gt(({radius_y}),0),{corner_distance},{rectangular_distance})")
 }
 
 fn qicut_mask_feather(
@@ -335,6 +423,10 @@ fn star_vertices() -> Vec<(f64, f64)> {
             (radius * angle.cos(), radius * angle.sin())
         })
         .collect()
+}
+
+fn diamond_vertices() -> Vec<(f64, f64)> {
+    vec![(0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)]
 }
 
 fn heart_vertices() -> Vec<(f64, f64)> {

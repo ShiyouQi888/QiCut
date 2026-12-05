@@ -1,6 +1,43 @@
 //! Bounded parser for interoperable CSS drop-shadow filter functions.
 
-use qicut_project::QiCutEffect;
+use qicut_project::{QiCutEffect, QiCutValue};
+
+pub(super) fn qicut_parse_css_drop_shadow_value(
+    arguments: &str,
+    declarations: &[(String, String)],
+) -> Result<QiCutValue, String> {
+    let effect = qicut_parse_css_drop_shadow(arguments, declarations)?;
+    let (offset_x_px, offset_y_px, sigma_px, color, alpha) = match effect {
+        QiCutEffect::CssGlow { sigma_px } => (0.0, 0.0, sigma_px, "FFFFFF".to_owned(), 0.85),
+        QiCutEffect::CssDropShadow {
+            offset_x_px,
+            offset_y_px,
+            sigma_px,
+            color,
+            alpha,
+        } => (offset_x_px, offset_y_px, sigma_px, color, alpha),
+        _ => return Err("expected one CSS drop-shadow effect".to_owned()),
+    };
+    let parse_channel = |start| {
+        u8::from_str_radix(color.get(start..start + 2)?, 16)
+            .ok()
+            .map(f64::from)
+    };
+    let (Some(red), Some(green), Some(blue)) =
+        (parse_channel(0), parse_channel(2), parse_channel(4))
+    else {
+        return Err("drop-shadow color must be a six-digit sRGB value".to_owned());
+    };
+    Ok(QiCutValue::DropShadow {
+        offset_x_px,
+        offset_y_px,
+        sigma_px,
+        red,
+        green,
+        blue,
+        alpha,
+    })
+}
 
 pub(super) fn qicut_parse_css_drop_shadow(
     arguments: &str,
@@ -13,12 +50,6 @@ pub(super) fn qicut_parse_css_drop_shadow(
         );
     }
     let mut lengths = tokens;
-    let uses_glow_variable = lengths.iter().any(|value| {
-        value
-            .trim_start()
-            .to_ascii_lowercase()
-            .starts_with("var(--fx-glow")
-    });
     let mut color = "000000".to_owned();
     let mut alpha = 1.0;
     let leading_color = qicut_parse_css_shadow_color(lengths[0]);
@@ -52,11 +83,6 @@ pub(super) fn qicut_parse_css_drop_shadow(
     if offset_x_px == 0.0 && offset_y_px == 0.0 && alpha == 0.85 && color == "FFFFFF" {
         return Ok(QiCutEffect::CssGlow { sigma_px });
     }
-    if uses_glow_variable {
-        return Err(
-            "custom CSS drop-shadows using --fx-glow variables are not supported".to_owned(),
-        );
-    }
     Ok(QiCutEffect::CssDropShadow {
         offset_x_px,
         offset_y_px,
@@ -86,13 +112,15 @@ fn qicut_resolve_glow_variable(
     {
         return Err("expected var(--fx-glow, …) or a literal pixel value".to_owned());
     }
-    Ok(declarations
+    let resolved = declarations
         .iter()
         .rev()
         .find(|(name, _)| name == "--fx-glow")
         .map(|(_, declared)| declared.clone())
-        .or_else(|| parts.next().map(str::to_owned))
-        .unwrap_or_else(|| "0px".to_owned()))
+        .or_else(|| parts.next().map(str::to_owned));
+    resolved.ok_or_else(|| {
+        "var(--fx-glow) has no declaration or fallback value in this CSS context".to_owned()
+    })
 }
 
 fn qicut_css_length(value: &str) -> Result<f64, String> {

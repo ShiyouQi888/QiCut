@@ -1,0 +1,570 @@
+//! Bounded import of ordered OpenFilm `--of-lut` chains into QiCut-managed LUTs.
+
+use std::{
+    collections::BTreeSet,
+    fs::{self, File},
+    io::{Read, Write},
+    path::{Component, Path, PathBuf},
+};
+
+use qicut_project::{
+    QiCutColorTransformChainEntry, QiCutColorTransformChainRole, QiCutColorTransformChainTarget,
+    QiCutEffect, QiCutLut, QiCutLutSourceFormat, qicut_convert_ctf_lut_to_cube,
+    qicut_convert_openfilm_lut_chain_to_cube, qicut_parse_cube_lut,
+};
+use sha2::{Digest, Sha256};
+use tempfile::NamedTempFile;
+
+const QICUT_OPENFILM_LUT_MAX_CHAIN: usize = 64;
+const QICUT_OPENFILM_LUT_MAX_FILES: usize = 256;
+const QICUT_OPENFILM_LUT_MAX_SOURCE_BYTES: u64 = 64 * 1024 * 1024;
+
+#[derive(Default)]
+pub(super) struct QiCutOpenFilmLutFiles {
+    created: Vec<PathBuf>,
+    committed: bool,
+}
+
+pub(super) struct QiCutOpenFilmLutImport<'a> {
+    pub(super) project_root: &'a Path,
+    pub(super) target: QiCutOpenFilmLutTarget,
+    pub(super) project_luts: &'a mut Vec<QiCutLut>,
+    pub(super) used_ids: &'a mut BTreeSet<String>,
+    pub(super) created_files: &'a mut QiCutOpenFilmLutFiles,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum QiCutOpenFilmLutTarget {
+    Video,
+    ScreenPicture,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum QiCutOpenFilmLutRole {
+    Input,
+    Layer,
+    Output,
+    Screen,
+}
+
+impl QiCutOpenFilmLutFiles {
+    pub(super) fn rollback_to(&mut self, keep_count: usize) {
+        while self.created.len() > keep_count {
+            if let Some(path) = self.created.pop() {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+
+    pub(super) fn commit(mut self) -> Vec<PathBuf> {
+        self.committed = true;
+        std::mem::take(&mut self.created)
+    }
+}
+
+impl Drop for QiCutOpenFilmLutFiles {
+    fn drop(&mut self) {
+        if !self.committed {
+            self.rollback_to(0);
+        }
+    }
+}
+
+pub(super) fn qicut_openfilm_import_lut_chain(
+    project_root: &Path,
+    value: &str,
+    target: QiCutOpenFilmLutTarget,
+    luts: &mut Vec<QiCutLut>,
+    used_ids: &mut BTreeSet<String>,
+    files: &mut QiCutOpenFilmLutFiles,
+    available_effect_slots: usize,
+) -> Result<Vec<QiCutEffect>, String> {
+    let urls = qicut_openfilm_lut_urls(value)?;
+    if urls.len() > QICUT_OPENFILM_LUT_MAX_CHAIN {
+        return Err(format!(
+            "OpenFilm LUT chain exceeds the {QICUT_OPENFILM_LUT_MAX_CHAIN} entry limit"
+        ));
+    }
+    let active_urls = urls
+        .iter()
+        .map(|url| qicut_openfilm_local_lut_path(url).map(|relative| (url.as_str(), relative)))
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .filter(|(_, relative)| {
+            target == QiCutOpenFilmLutTarget::Video
+                || !matches!(
+                    qicut_openfilm_lut_role(relative),
+                    QiCutOpenFilmLutRole::Input | QiCutOpenFilmLutRole::Output
+                )
+        })
+        .collect::<Vec<_>>();
+    if active_urls.is_empty() {
+        return Ok(Vec::new());
+    }
+    let can_compose = !active_urls.is_empty()
+        && active_urls.iter().all(|(_, relative)| {
+            matches!(
+                relative.extension().and_then(|extension| extension.to_str()),
+                Some(extension) if extension.eq_ignore_ascii_case("cube") || extension.eq_ignore_ascii_case("ctf") || extension.eq_ignore_ascii_case("clf")
+            )
+        });
+    let effect_count = if can_compose { 1 } else { active_urls.len() };
+    if effect_count > available_effect_slots {
+        return Err(format!(
+            "OpenFilm LUT chain needs {effect_count} applicable LUT effects; the current clip can accept at most {available_effect_slots}"
+        ));
+    }
+    if luts.len().saturating_add(effect_count) > QICUT_OPENFILM_LUT_MAX_FILES {
+        return Err(format!(
+            "OpenFilm import would exceed the {QICUT_OPENFILM_LUT_MAX_FILES} managed LUT limit"
+        ));
+    }
+
+    let project_root = fs::canonicalize(project_root)
+        .map_err(|error| format!("could not resolve the OpenFilm project directory: {error}"))?;
+    let prepared = if can_compose {
+        vec![qicut_openfilm_prepare_lut_chain(
+            &project_root,
+            &active_urls,
+            target,
+        )?]
+    } else {
+        active_urls
+            .iter()
+            .map(|(_, relative)| qicut_openfilm_prepare_lut(&project_root, relative))
+            .collect::<Result<Vec<_>, _>>()?
+    };
+
+    let guard_start = files.created.len();
+    let import_result = (|| {
+        let requested_directory = project_root.join("media").join("luts");
+        fs::create_dir_all(&requested_directory)
+            .map_err(|error| format!("could not create the QiCut LUT folder: {error}"))?;
+        let lut_directory = fs::canonicalize(&requested_directory)
+            .map_err(|error| format!("could not resolve the QiCut LUT folder: {error}"))?;
+        if !lut_directory.starts_with(&project_root) || !lut_directory.is_dir() {
+            return Err("QiCut LUT folder resolves outside the project directory".to_owned());
+        }
+
+        let mut new_luts = Vec::new();
+        let mut effects = Vec::with_capacity(prepared.len());
+        for item in &prepared {
+            let lut_id = item.lut.id.as_str();
+            if let Some(existing) = luts.iter().find(|lut| lut.id == lut_id) {
+                if existing.relative_path != item.lut.relative_path
+                    || existing.size != item.lut.size
+                {
+                    return Err(format!(
+                        "managed LUT metadata conflicts for content ID {lut_id}"
+                    ));
+                }
+            } else {
+                if used_ids.contains(lut_id) {
+                    return Err(format!(
+                        "managed LUT ID conflicts with another project object: {lut_id}"
+                    ));
+                }
+                qicut_openfilm_write_managed_lut(&lut_directory, item, files)?;
+                if !new_luts.iter().any(|lut: &QiCutLut| lut.id == lut_id) {
+                    new_luts.push(item.lut.clone());
+                }
+            }
+            effects.push(QiCutEffect::Lut3d {
+                lut_id: lut_id.to_owned(),
+            });
+        }
+        for lut in new_luts {
+            used_ids.insert(lut.id.clone());
+            luts.push(lut);
+        }
+        Ok(effects)
+    })();
+
+    if import_result.is_err() {
+        files.rollback_to(guard_start);
+    }
+    import_result
+}
+
+struct QiCutOpenFilmPreparedLut {
+    lut: QiCutLut,
+    cube_text: String,
+}
+
+fn qicut_openfilm_prepare_lut(
+    project_root: &Path,
+    relative: &Path,
+) -> Result<QiCutOpenFilmPreparedLut, String> {
+    let (extension, source_text) = qicut_openfilm_read_lut_source(
+        project_root,
+        relative,
+        QICUT_OPENFILM_LUT_MAX_SOURCE_BYTES,
+    )?;
+    let (source_format, cube_text) = match extension.as_str() {
+        "cube" => (QiCutLutSourceFormat::Cube, source_text),
+        "ctf" => (
+            QiCutLutSourceFormat::Ctf,
+            qicut_convert_ctf_lut_to_cube(&source_text, "ctf").map_err(|message| {
+                format!("could not convert '{}': {message}", relative.display())
+            })?,
+        ),
+        "clf" => (
+            QiCutLutSourceFormat::Clf,
+            qicut_convert_ctf_lut_to_cube(&source_text, "clf").map_err(|message| {
+                format!("could not convert '{}': {message}", relative.display())
+            })?,
+        ),
+        _ => {
+            return Err(format!(
+                "OpenFilm LUT '{}' must end in .cube, .ctf, or .clf",
+                relative.display()
+            ));
+        }
+    };
+    let fallback_title = relative
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .map(|stem| stem.chars().take(128).collect());
+    qicut_openfilm_prepared_lut_from_cube(&cube_text, Some(source_format), fallback_title)
+}
+
+fn qicut_openfilm_prepare_lut_chain(
+    project_root: &Path,
+    sources: &[(&str, PathBuf)],
+    target: QiCutOpenFilmLutTarget,
+) -> Result<QiCutOpenFilmPreparedLut, String> {
+    let mut source_texts = Vec::with_capacity(sources.len());
+    let mut remaining_source_bytes = QICUT_OPENFILM_LUT_MAX_SOURCE_BYTES;
+    for (_, relative) in sources {
+        let (extension, source_text) =
+            qicut_openfilm_read_lut_source(project_root, relative, remaining_source_bytes)?;
+        remaining_source_bytes -= source_text.len() as u64;
+        source_texts.push((extension, source_text));
+    }
+    let entries = sources
+        .iter()
+        .zip(&source_texts)
+        .map(|((_, relative), (extension, source_text))| {
+            let role = match qicut_openfilm_lut_role(relative) {
+                QiCutOpenFilmLutRole::Input => QiCutColorTransformChainRole::Input,
+                QiCutOpenFilmLutRole::Layer => QiCutColorTransformChainRole::Layer,
+                QiCutOpenFilmLutRole::Output => QiCutColorTransformChainRole::Output,
+                QiCutOpenFilmLutRole::Screen => QiCutColorTransformChainRole::Screen,
+            };
+            QiCutColorTransformChainEntry {
+                input: source_text,
+                source_format: extension,
+                role,
+            }
+        })
+        .collect::<Vec<_>>();
+    let target = match target {
+        QiCutOpenFilmLutTarget::Video => QiCutColorTransformChainTarget::Video,
+        QiCutOpenFilmLutTarget::ScreenPicture => QiCutColorTransformChainTarget::ScreenPicture,
+    };
+    let cube_text = qicut_convert_openfilm_lut_chain_to_cube(&entries, target)
+        .map_err(|message| format!("could not compose OpenFilm LUT chain: {message}"))?;
+    let title = format!("OpenFilm color chain ({} transforms)", sources.len());
+    qicut_openfilm_prepared_lut_from_cube(&cube_text, None, Some(title))
+}
+
+fn qicut_openfilm_read_lut_source(
+    project_root: &Path,
+    relative: &Path,
+    byte_budget: u64,
+) -> Result<(String, String), String> {
+    let requested_source = project_root.join(relative);
+    let source = fs::canonicalize(&requested_source).map_err(|error| {
+        format!(
+            "could not resolve local LUT '{}': {error}",
+            relative.display()
+        )
+    })?;
+    if !source.starts_with(project_root) || !source.is_file() {
+        return Err(format!(
+            "OpenFilm LUT '{}' must be a file inside the project directory",
+            relative.display()
+        ));
+    }
+    let metadata = fs::metadata(&source).map_err(|error| {
+        format!(
+            "could not inspect local LUT '{}': {error}",
+            relative.display()
+        )
+    })?;
+    if metadata.len() > byte_budget {
+        return Err(format!(
+            "OpenFilm LUT '{}' exceeds the remaining {byte_budget} byte import budget",
+            relative.display(),
+        ));
+    }
+    let mut source_bytes = Vec::with_capacity(metadata.len() as usize);
+    File::open(&source)
+        .and_then(|file| file.take(byte_budget + 1).read_to_end(&mut source_bytes))
+        .map_err(|error| format!("could not read local LUT '{}': {error}", relative.display()))?;
+    if source_bytes.len() as u64 > byte_budget {
+        return Err(format!(
+            "OpenFilm LUT '{}' exceeds the remaining {byte_budget} byte import budget",
+            relative.display(),
+        ));
+    }
+    let source_text = String::from_utf8(source_bytes)
+        .map_err(|_| format!("OpenFilm LUT '{}' must be UTF-8 text", relative.display()))?;
+    let extension = source
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if !matches!(extension.as_str(), "cube" | "ctf" | "clf") {
+        return Err(format!(
+            "OpenFilm LUT '{}' must end in .cube, .ctf, or .clf",
+            relative.display()
+        ));
+    }
+    Ok((extension, source_text))
+}
+
+fn qicut_openfilm_prepared_lut_from_cube(
+    cube_text: &str,
+    source_format: Option<QiCutLutSourceFormat>,
+    fallback_title: Option<String>,
+) -> Result<QiCutOpenFilmPreparedLut, String> {
+    let metadata = qicut_parse_cube_lut(cube_text)
+        .map_err(|message| format!("invalid generated LUT: {message}"))?;
+    let digest = Sha256::digest(cube_text.as_bytes());
+    let id = format!("lut_openfilm_{digest:x}");
+    let file_name = format!("{id}.cube");
+    let relative_path = format!("media/luts/{file_name}");
+    let title = metadata.title.or(fallback_title);
+    Ok(QiCutOpenFilmPreparedLut {
+        lut: QiCutLut {
+            id,
+            title,
+            source_format,
+            relative_path,
+            size: metadata.size,
+        },
+        cube_text: cube_text.to_owned(),
+    })
+}
+
+fn qicut_openfilm_lut_role(path: &Path) -> QiCutOpenFilmLutRole {
+    let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
+        return QiCutOpenFilmLutRole::Layer;
+    };
+    let file_name = file_name.to_ascii_lowercase();
+    let Some(stem) = file_name.strip_suffix(".ctf") else {
+        return QiCutOpenFilmLutRole::Layer;
+    };
+    let Some((prefix, suffix)) = stem.split_once('-') else {
+        return QiCutOpenFilmLutRole::Layer;
+    };
+    if !suffix
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-'))
+    {
+        return QiCutOpenFilmLutRole::Layer;
+    }
+    match prefix {
+        "in" => QiCutOpenFilmLutRole::Input,
+        "out" => QiCutOpenFilmLutRole::Output,
+        "filter" => QiCutOpenFilmLutRole::Screen,
+        _ => QiCutOpenFilmLutRole::Layer,
+    }
+}
+
+fn qicut_openfilm_write_managed_lut(
+    lut_directory: &Path,
+    prepared: &QiCutOpenFilmPreparedLut,
+    files: &mut QiCutOpenFilmLutFiles,
+) -> Result<(), String> {
+    let file_name = format!("{}.cube", prepared.lut.id);
+    let destination = lut_directory.join(file_name);
+    if destination.exists() {
+        let existing = fs::canonicalize(&destination)
+            .map_err(|error| format!("could not resolve managed LUT file: {error}"))?;
+        if !existing.starts_with(lut_directory)
+            || !existing.is_file()
+            || fs::read_to_string(existing).map_err(|error| error.to_string())?
+                != prepared.cube_text
+        {
+            return Err(format!(
+                "managed LUT file already contains different content: {}",
+                prepared.lut.relative_path
+            ));
+        }
+        return Ok(());
+    }
+
+    let mut temporary = NamedTempFile::new_in(lut_directory)
+        .map_err(|error| format!("could not prepare managed LUT file: {error}"))?;
+    temporary
+        .write_all(prepared.cube_text.as_bytes())
+        .map_err(|error| format!("could not write managed LUT file: {error}"))?;
+    temporary
+        .as_file()
+        .sync_all()
+        .map_err(|error| format!("could not flush managed LUT file: {error}"))?;
+    match temporary.persist_noclobber(&destination) {
+        Ok(_) => {
+            files.created.push(destination);
+            Ok(())
+        }
+        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let existing = fs::canonicalize(&destination)
+                .map_err(|error| format!("could not resolve managed LUT file: {error}"))?;
+            if !existing.starts_with(lut_directory)
+                || !existing.is_file()
+                || fs::read_to_string(existing).map_err(|error| error.to_string())?
+                    != prepared.cube_text
+            {
+                return Err(format!(
+                    "managed LUT file already contains different content: {}",
+                    prepared.lut.relative_path
+                ));
+            }
+            Ok(())
+        }
+        Err(error) => Err(format!(
+            "could not commit managed LUT file: {}",
+            error.error
+        )),
+    }
+}
+
+fn qicut_openfilm_lut_urls(value: &str) -> Result<Vec<String>, String> {
+    let mut urls = Vec::new();
+    let mut cursor = 0;
+    while cursor < value.len() {
+        let rest = &value[cursor..];
+        let leading = rest.len() - rest.trim_start().len();
+        cursor += leading;
+        if cursor == value.len() {
+            break;
+        }
+        if !value[cursor..]
+            .get(..4)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("url("))
+        {
+            return Err("--of-lut must contain only ordered url(...) entries".to_owned());
+        }
+        cursor += 4;
+        let content_start = cursor;
+        let mut quote = None;
+        let mut close = None;
+        for (offset, character) in value[cursor..].char_indices() {
+            if let Some(active) = quote {
+                if character == active {
+                    quote = None;
+                }
+            } else {
+                match character {
+                    '\'' | '"' => quote = Some(character),
+                    '(' | '\\' => {
+                        return Err(
+                            "--of-lut URL entries cannot contain nested functions or escapes"
+                                .to_owned(),
+                        );
+                    }
+                    ')' => {
+                        close = Some(cursor + offset);
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let Some(close) = close else {
+            return Err("--of-lut contains an unterminated url(...) entry".to_owned());
+        };
+        let raw_url = value[content_start..close].trim();
+        let url = if raw_url.starts_with('\'') || raw_url.starts_with('"') {
+            let quote = raw_url.chars().next().unwrap_or_default();
+            if raw_url.len() < 2 || !raw_url.ends_with(quote) {
+                return Err("--of-lut contains an invalid quoted URL".to_owned());
+            }
+            &raw_url[quote.len_utf8()..raw_url.len() - quote.len_utf8()]
+        } else {
+            raw_url
+        };
+        if url.is_empty() || url.chars().any(char::is_whitespace) {
+            return Err("--of-lut URL entries must have a non-empty local path".to_owned());
+        }
+        urls.push(url.to_owned());
+        cursor = close + 1;
+        if urls.len() > QICUT_OPENFILM_LUT_MAX_CHAIN {
+            return Err(format!(
+                "--of-lut exceeds the {QICUT_OPENFILM_LUT_MAX_CHAIN} entry limit"
+            ));
+        }
+    }
+    if urls.is_empty() {
+        return Err("--of-lut does not contain any url(...) entries".to_owned());
+    }
+    Ok(urls)
+}
+
+fn qicut_openfilm_local_lut_path(url: &str) -> Result<PathBuf, String> {
+    let path_part = url.split(['?', '#']).next().unwrap_or_default();
+    if path_part.is_empty()
+        || path_part.starts_with('/')
+        || path_part.starts_with('\\')
+        || path_part.contains(':')
+        || path_part.contains('\\')
+    {
+        return Err("--of-lut accepts project-relative local files only".to_owned());
+    }
+    let mut decoded = Vec::with_capacity(path_part.len());
+    let bytes = path_part.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let high = bytes
+                .get(index + 1)
+                .and_then(|byte| qicut_openfilm_hex(*byte))
+                .ok_or_else(|| "--of-lut contains an invalid percent escape".to_owned())?;
+            let low = bytes
+                .get(index + 2)
+                .and_then(|byte| qicut_openfilm_hex(*byte))
+                .ok_or_else(|| "--of-lut contains an invalid percent escape".to_owned())?;
+            let byte = (high << 4) | low;
+            if matches!(byte, b'/' | b'\\' | 0) {
+                return Err("--of-lut encoded paths cannot contain separators or NUL".to_owned());
+            }
+            decoded.push(byte);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    let decoded = String::from_utf8(decoded)
+        .map_err(|_| "--of-lut URL path is not valid UTF-8".to_owned())?;
+    let path = PathBuf::from(decoded);
+    if path
+        .components()
+        .any(|component| !matches!(component, Component::Normal(_) | Component::CurDir))
+    {
+        return Err("--of-lut path must stay inside the project directory".to_owned());
+    }
+    if !matches!(
+        path.extension()
+            .and_then(|extension| extension.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .as_str(),
+        "cube" | "ctf" | "clf"
+    ) {
+        return Err("--of-lut supports local .cube, .ctf, and .clf files".to_owned());
+    }
+    Ok(path)
+}
+
+fn qicut_openfilm_hex(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}

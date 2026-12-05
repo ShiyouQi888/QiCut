@@ -1,0 +1,2549 @@
+//! Bounded WebVTT cue animation parser and ASS transform compiler.
+
+use std::collections::HashMap;
+
+use super::{
+    QiCutCaptionColor, QiCutCaptionPseudoState, QiCutCaptionRule, QiCutCaptionStyle,
+    qicut_caption_filter_blur_px, qicut_css_declarations as qicut_caption_style_css_declarations,
+    qicut_css_font_size as qicut_caption_style_css_font_size,
+    qicut_css_identifier as qicut_caption_style_css_identifier,
+    qicut_css_letter_spacing as qicut_caption_style_css_letter_spacing,
+    qicut_multiply_alpha as qicut_caption_style_multiply_alpha,
+    qicut_parse_css_color as qicut_caption_style_parse_css_color,
+    qicut_parse_text_shadow as qicut_caption_style_parse_text_shadow, qicut_split_css_selectors,
+    qicut_split_css_tokens as qicut_caption_style_css_split_tokens,
+    qicut_strip_css_comments as qicut_caption_style_strip_css_comments,
+};
+
+const QICUT_CAPTION_MAX_KEYFRAME_STYLESHEETS: usize = 64;
+const QICUT_CAPTION_MAX_KEYFRAME_STOPS: usize = 64;
+const QICUT_CAPTION_MAX_ANIMATIONS: usize = 8;
+const QICUT_CAPTION_MAX_ANIMATION_SAMPLES_PER_CUE: usize = 512;
+const QICUT_CAPTION_ANIMATION_SAMPLES_PER_STOP: usize = 4;
+const QICUT_CAPTION_MAX_STEPS: u8 = 64;
+const QICUT_CAPTION_ANIMATION_ITERATION_SCALE: u64 = 1_000;
+const QICUT_CAPTION_MAX_ANIMATION_ITERATION_COUNT_MILLI: u32 = 100_000;
+const QICUT_CAPTION_MAX_ACTIVE_ANIMATION_US: u64 = 86_400_000_000;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QiCutCaptionAnimationFill {
+    None,
+    Forwards,
+    Backwards,
+    Both,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QiCutCaptionAnimationDirection {
+    Normal,
+    Reverse,
+    Alternate,
+    AlternateReverse,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QiCutCaptionAnimationPlayState {
+    Running,
+    Paused,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QiCutCaptionIterationCount {
+    Finite(u32),
+    Infinite,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QiCutCaptionStepPosition {
+    Start,
+    End,
+    None,
+    Both,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum QiCutCaptionTimingFunction {
+    CubicBezier(QiCutCaptionBezier),
+    Steps {
+        count: u8,
+        position: QiCutCaptionStepPosition,
+    },
+}
+
+#[derive(Clone, Debug)]
+struct QiCutCaptionAnimationSpec {
+    name: Option<String>,
+    duration_us: u64,
+    delay_us: u64,
+    fill: QiCutCaptionAnimationFill,
+    timing_function: QiCutCaptionTimingFunction,
+    iteration_count: QiCutCaptionIterationCount,
+    direction: QiCutCaptionAnimationDirection,
+    play_state: QiCutCaptionAnimationPlayState,
+}
+
+impl Default for QiCutCaptionAnimationSpec {
+    fn default() -> Self {
+        Self {
+            name: None,
+            duration_us: 0,
+            delay_us: 0,
+            fill: QiCutCaptionAnimationFill::None,
+            timing_function: QiCutCaptionTimingFunction::CubicBezier(qicut_caption_default_bezier()),
+            iteration_count: QiCutCaptionIterationCount::Finite(1_000),
+            direction: QiCutCaptionAnimationDirection::Normal,
+            play_state: QiCutCaptionAnimationPlayState::Running,
+        }
+    }
+}
+
+struct QiCutCaptionAnimationDeclarations {
+    names: Vec<Option<String>>,
+    durations_us: Vec<u64>,
+    delays_us: Vec<u64>,
+    fills: Vec<QiCutCaptionAnimationFill>,
+    timing_functions: Vec<QiCutCaptionTimingFunction>,
+    iteration_counts: Vec<QiCutCaptionIterationCount>,
+    directions: Vec<QiCutCaptionAnimationDirection>,
+    play_states: Vec<QiCutCaptionAnimationPlayState>,
+}
+
+impl Default for QiCutCaptionAnimationDeclarations {
+    fn default() -> Self {
+        Self {
+            names: vec![None],
+            durations_us: vec![0],
+            delays_us: vec![0],
+            fills: vec![QiCutCaptionAnimationFill::None],
+            timing_functions: vec![QiCutCaptionTimingFunction::CubicBezier(
+                qicut_caption_default_bezier(),
+            )],
+            iteration_counts: vec![QiCutCaptionIterationCount::Finite(1_000)],
+            directions: vec![QiCutCaptionAnimationDirection::Normal],
+            play_states: vec![QiCutCaptionAnimationPlayState::Running],
+        }
+    }
+}
+
+impl QiCutCaptionAnimationDeclarations {
+    fn set_shorthand(&mut self, value: &str) -> Option<()> {
+        let items = qicut_caption_style_css_split_tokens(value, ',');
+        if items.is_empty() || items.len() > QICUT_CAPTION_MAX_ANIMATIONS {
+            return None;
+        }
+        let specs = items
+            .iter()
+            .map(|item| qicut_caption_parse_animation_shorthand(item))
+            .collect::<Option<Vec<_>>>()?;
+        self.names = specs.iter().map(|spec| spec.name.clone()).collect();
+        self.durations_us = specs.iter().map(|spec| spec.duration_us).collect();
+        self.delays_us = specs.iter().map(|spec| spec.delay_us).collect();
+        self.fills = specs.iter().map(|spec| spec.fill).collect();
+        self.timing_functions = specs.iter().map(|spec| spec.timing_function).collect();
+        self.iteration_counts = specs.iter().map(|spec| spec.iteration_count).collect();
+        self.directions = specs.iter().map(|spec| spec.direction).collect();
+        self.play_states = specs.iter().map(|spec| spec.play_state).collect();
+        Some(())
+    }
+
+    fn set_names(&mut self, value: &str) -> Option<()> {
+        self.names = qicut_caption_parse_animation_values(value, |token| {
+            if token.eq_ignore_ascii_case("none") {
+                Some(None)
+            } else {
+                qicut_caption_style_css_identifier(token).then(|| Some(token.to_owned()))
+            }
+        })?;
+        Some(())
+    }
+
+    fn set_durations(&mut self, value: &str) -> Option<()> {
+        self.durations_us = qicut_caption_parse_animation_values(value, |token| {
+            qicut_caption_animation_time(token)
+        })?;
+        Some(())
+    }
+
+    fn set_delays(&mut self, value: &str) -> Option<()> {
+        self.delays_us = qicut_caption_parse_animation_values(value, |token| {
+            qicut_caption_animation_time(token)
+        })?;
+        Some(())
+    }
+
+    fn set_timing_functions(&mut self, value: &str) -> Option<()> {
+        self.timing_functions = qicut_caption_parse_animation_values(value, |token| {
+            qicut_caption_animation_timing_function(token)
+        })?;
+        Some(())
+    }
+
+    fn set_fill_modes(&mut self, value: &str) -> Option<()> {
+        self.fills = qicut_caption_parse_animation_values(value, |token| {
+            match token.to_ascii_lowercase().as_str() {
+                "none" => Some(QiCutCaptionAnimationFill::None),
+                "forwards" => Some(QiCutCaptionAnimationFill::Forwards),
+                "backwards" => Some(QiCutCaptionAnimationFill::Backwards),
+                "both" => Some(QiCutCaptionAnimationFill::Both),
+                _ => None,
+            }
+        })?;
+        Some(())
+    }
+
+    fn set_iteration_counts(&mut self, value: &str) -> Option<()> {
+        self.iteration_counts = qicut_caption_parse_animation_values(value, |token| {
+            qicut_caption_parse_iteration_count(token)
+        })?;
+        Some(())
+    }
+
+    fn set_directions(&mut self, value: &str) -> Option<()> {
+        self.directions = qicut_caption_parse_animation_values(value, |token| {
+            match token.to_ascii_lowercase().as_str() {
+                "normal" => Some(QiCutCaptionAnimationDirection::Normal),
+                "reverse" => Some(QiCutCaptionAnimationDirection::Reverse),
+                "alternate" => Some(QiCutCaptionAnimationDirection::Alternate),
+                "alternate-reverse" => Some(QiCutCaptionAnimationDirection::AlternateReverse),
+                _ => None,
+            }
+        })?;
+        Some(())
+    }
+
+    fn set_play_states(&mut self, value: &str) -> Option<()> {
+        self.play_states = qicut_caption_parse_animation_values(value, |token| {
+            match token.to_ascii_lowercase().as_str() {
+                "running" => Some(QiCutCaptionAnimationPlayState::Running),
+                "paused" => Some(QiCutCaptionAnimationPlayState::Paused),
+                _ => None,
+            }
+        })?;
+        Some(())
+    }
+
+    fn resolved_specs(&self) -> Option<Vec<QiCutCaptionAnimationSpec>> {
+        let count = self.names.len();
+        if count == 0
+            || count > QICUT_CAPTION_MAX_ANIMATIONS
+            || self.durations_us.is_empty()
+            || self.delays_us.is_empty()
+            || self.fills.is_empty()
+            || self.timing_functions.is_empty()
+            || self.iteration_counts.is_empty()
+            || self.directions.is_empty()
+            || self.play_states.is_empty()
+        {
+            return None;
+        }
+        let specs = (0..count)
+            .map(|index| QiCutCaptionAnimationSpec {
+                name: self.names[index].clone(),
+                duration_us: self.durations_us[index % self.durations_us.len()],
+                delay_us: self.delays_us[index % self.delays_us.len()],
+                fill: self.fills[index % self.fills.len()],
+                timing_function: self.timing_functions[index % self.timing_functions.len()],
+                iteration_count: self.iteration_counts[index % self.iteration_counts.len()],
+                direction: self.directions[index % self.directions.len()],
+                play_state: self.play_states[index % self.play_states.len()],
+            })
+            .collect::<Vec<_>>();
+        specs
+            .iter()
+            .all(|spec| match spec.iteration_count {
+                QiCutCaptionIterationCount::Finite(count_milli) => {
+                    spec.duration_us
+                        .saturating_mul(u64::from(count_milli))
+                        .div_ceil(QICUT_CAPTION_ANIMATION_ITERATION_SCALE)
+                        .saturating_add(spec.delay_us)
+                        <= QICUT_CAPTION_MAX_ACTIVE_ANIMATION_US
+                }
+                QiCutCaptionIterationCount::Infinite => {
+                    spec.delay_us <= QICUT_CAPTION_MAX_ACTIVE_ANIMATION_US
+                }
+            })
+            .then_some(specs)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct QiCutCaptionBezier {
+    x1: f64,
+    y1: f64,
+    x2: f64,
+    y2: f64,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct QiCutCaptionAnimationKeyframe {
+    progress: f64,
+    timing_function: Option<QiCutCaptionTimingFunction>,
+    opacity: Option<f64>,
+    font_size_px: Option<f64>,
+    font_size_css: Option<String>,
+    letter_spacing_px: Option<f64>,
+    letter_spacing_css: Option<String>,
+    color: Option<QiCutCaptionColor>,
+    background_color: Option<QiCutCaptionColor>,
+    text_shadow: Option<QiCutCaptionTextShadow>,
+    filter_css: Option<String>,
+    blur_px: Option<f64>,
+    transform: Option<QiCutCaptionTransform>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct QiCutCaptionTransform {
+    scale_x_percent: f64,
+    scale_y_percent: f64,
+    rotation_deg: f64,
+}
+
+impl QiCutCaptionTransform {
+    const IDENTITY: Self = Self {
+        scale_x_percent: 100.0,
+        scale_y_percent: 100.0,
+        rotation_deg: 0.0,
+    };
+}
+
+#[derive(Clone, Copy, Debug)]
+struct QiCutCaptionTextShadow {
+    outline_px: f64,
+    shadow_px: f64,
+    color: QiCutCaptionColor,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct QiCutCaptionAnimation {
+    pub(super) duration_us: u64,
+    pub(super) delay_us: u64,
+    pub(super) active_duration_us: u64,
+    has_iterations: bool,
+    fill: QiCutCaptionAnimationFill,
+    timing_function: QiCutCaptionTimingFunction,
+    direction: QiCutCaptionAnimationDirection,
+    play_state: QiCutCaptionAnimationPlayState,
+    keyframes: Vec<QiCutCaptionAnimationKeyframe>,
+    animate_opacity: bool,
+    animate_font_size: bool,
+    animate_letter_spacing: bool,
+    animate_color: bool,
+    animate_background_color: bool,
+    animate_text_shadow: bool,
+    animate_blur: bool,
+    animate_transform: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct QiCutCaptionAnimationValues {
+    opacity: f64,
+    font_size_px: f64,
+    letter_spacing_px: f64,
+    color: QiCutCaptionColor,
+    background_color: QiCutCaptionColor,
+    text_shadow: QiCutCaptionTextShadow,
+    blur_px: f64,
+    transform: QiCutCaptionTransform,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct QiCutCaptionAnimationProperties {
+    opacity: bool,
+    font_size: bool,
+    letter_spacing: bool,
+    color: bool,
+    background_color: bool,
+    text_shadow: bool,
+    blur: bool,
+    transform: bool,
+}
+
+impl QiCutCaptionAnimationProperties {
+    fn include(&mut self, animation: &QiCutCaptionAnimation) {
+        self.opacity |= animation.animate_opacity;
+        self.font_size |= animation.animate_font_size;
+        self.letter_spacing |= animation.animate_letter_spacing;
+        self.color |= animation.animate_color;
+        self.background_color |= animation.animate_background_color;
+        self.text_shadow |= animation.animate_text_shadow;
+        self.blur |= animation.animate_blur;
+        self.transform |= animation.animate_transform;
+    }
+
+    fn is_empty(self) -> bool {
+        !self.opacity
+            && !self.font_size
+            && !self.letter_spacing
+            && !self.color
+            && !self.background_color
+            && !self.text_shadow
+            && !self.blur
+            && !self.transform
+    }
+}
+
+pub(super) fn qicut_caption_important_animation_properties(
+    rules: &[QiCutCaptionRule],
+    cue_id: &str,
+    spans: &[super::QiCutCaptionTextSpan],
+    active_state: Option<QiCutCaptionPseudoState>,
+    base_font_size: u32,
+) -> QiCutCaptionAnimationProperties {
+    let mut properties = QiCutCaptionAnimationProperties::default();
+    for rule in rules {
+        if !rule.selector.matches_cue(cue_id) {
+            continue;
+        }
+        let selector_applies = if rule.selector.is_root_selector() {
+            rule.selector.state.is_none() || rule.selector.state == active_state
+        } else {
+            spans.iter().any(|span| {
+                rule.selector
+                    .matches_span(&span.tag, &span.classes, &span.annotation, active_state)
+            })
+        };
+        if !selector_applies {
+            continue;
+        }
+        for (property, value) in &rule.important_declarations {
+            match property.as_str() {
+                "opacity"
+                    if value
+                        .parse::<f64>()
+                        .is_ok_and(|value| value.is_finite() && (0.0..=1.0).contains(&value)) =>
+                {
+                    properties.opacity = true;
+                }
+                "font-size"
+                    if qicut_caption_style_css_font_size(value, base_font_size).is_some() =>
+                {
+                    properties.font_size = true;
+                }
+                "font"
+                    if value.split_ascii_whitespace().any(|part| {
+                        qicut_caption_style_css_font_size(part, base_font_size).is_some()
+                    }) =>
+                {
+                    properties.font_size = true;
+                }
+                "letter-spacing"
+                    if qicut_caption_style_css_letter_spacing(value, base_font_size).is_some() =>
+                {
+                    properties.letter_spacing = true;
+                }
+                "color" if qicut_caption_style_parse_css_color(value).is_some() => {
+                    properties.color = true;
+                }
+                "background" | "background-color"
+                    if value.eq_ignore_ascii_case("none")
+                        || value.eq_ignore_ascii_case("transparent")
+                        || qicut_caption_style_parse_css_color(value).is_some() =>
+                {
+                    properties.background_color = true;
+                }
+                "text-shadow"
+                    if value.eq_ignore_ascii_case("none")
+                        || qicut_caption_style_parse_text_shadow(value).is_some() =>
+                {
+                    properties.text_shadow = true;
+                }
+                "filter"
+                    if value.eq_ignore_ascii_case("none")
+                        || qicut_caption_filter_blur_px(value, base_font_size).is_some() =>
+                {
+                    properties.blur = true;
+                }
+                "transform"
+                    if value.eq_ignore_ascii_case("none")
+                        || qicut_caption_animation_static_transform_tags(value).is_some() =>
+                {
+                    properties.transform = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    properties
+}
+
+pub(super) fn qicut_caption_keyframes(
+    styles: &[String],
+) -> HashMap<String, Vec<QiCutCaptionAnimationKeyframe>> {
+    let mut animations = HashMap::new();
+    for stylesheet in styles {
+        let cleaned = qicut_caption_style_strip_css_comments(stylesheet);
+        let lowercase = cleaned.to_ascii_lowercase();
+        let mut cursor = 0;
+        while animations.len() < QICUT_CAPTION_MAX_KEYFRAME_STYLESHEETS {
+            let Some(relative_at) = lowercase[cursor..].find("@keyframes") else {
+                break;
+            };
+            let at = cursor + relative_at;
+            let after_at = at + "@keyframes".len();
+            let Some(open_relative) = cleaned[after_at..].find('{') else {
+                break;
+            };
+            let open = after_at + open_relative;
+            let Some(name) = cleaned[after_at..open]
+                .split_ascii_whitespace()
+                .next()
+                .filter(|name| qicut_caption_style_css_identifier(name))
+            else {
+                cursor = open.saturating_add(1);
+                continue;
+            };
+            let Some(close) = qicut_css_matching_brace(&cleaned, open) else {
+                break;
+            };
+            let mut keyframes = qicut_caption_parse_keyframe_body(&cleaned[open + 1..close]);
+            keyframes.sort_by(|left, right| left.progress.total_cmp(&right.progress));
+            if !keyframes.is_empty() {
+                animations.insert(name.to_owned(), keyframes);
+            }
+            cursor = close.saturating_add(1);
+            if cursor >= cleaned.len() {
+                break;
+            }
+        }
+    }
+    animations
+}
+
+fn qicut_caption_parse_keyframe_body(body: &str) -> Vec<QiCutCaptionAnimationKeyframe> {
+    let mut keyframes = Vec::<QiCutCaptionAnimationKeyframe>::new();
+    let mut cursor = 0;
+    while cursor < body.len() && keyframes.len() < QICUT_CAPTION_MAX_KEYFRAME_STOPS {
+        let Some(open_relative) = body[cursor..].find('{') else {
+            break;
+        };
+        let open = cursor + open_relative;
+        let Some(close) = qicut_css_matching_brace(body, open) else {
+            break;
+        };
+        let selectors = qicut_split_css_selectors(&body[cursor..open]);
+        let declarations = qicut_caption_style_css_declarations(&body[open + 1..close]);
+        let timing_function = declarations
+            .iter()
+            .rev()
+            .find(|(property, _)| property == "animation-timing-function")
+            .and_then(|(_, value)| qicut_caption_animation_timing_function(value));
+        let opacity = declarations.iter().rev().find_map(|(property, value)| {
+            (property == "opacity")
+                .then(|| value.parse::<f64>().ok())
+                .flatten()
+                .filter(|opacity| opacity.is_finite() && (0.0..=1.0).contains(opacity))
+        });
+        let font_size_css = declarations
+            .iter()
+            .rev()
+            .find(|(property, _)| property == "font-size")
+            .map(|(_, value)| value.clone());
+        let letter_spacing_css = declarations
+            .iter()
+            .rev()
+            .find(|(property, _)| property == "letter-spacing")
+            .map(|(_, value)| value.clone());
+        let color = declarations
+            .iter()
+            .rev()
+            .find(|(property, _)| property == "color")
+            .and_then(|(_, value)| qicut_caption_style_parse_css_color(value));
+        let background_color = declarations
+            .iter()
+            .rev()
+            .find(|(property, _)| property == "background-color")
+            .and_then(|(_, value)| qicut_caption_style_parse_css_color(value));
+        let text_shadow = declarations
+            .iter()
+            .rev()
+            .find(|(property, _)| property == "text-shadow")
+            .and_then(|(_, value)| qicut_caption_style_parse_text_shadow(value))
+            .map(|(outline_px, shadow_px, color)| QiCutCaptionTextShadow {
+                outline_px: f64::from(outline_px),
+                shadow_px: f64::from(shadow_px),
+                color,
+            });
+        let filter_css = declarations
+            .iter()
+            .rev()
+            .find(|(property, _)| property == "filter")
+            .map(|(_, value)| value.clone());
+        let transform = declarations
+            .iter()
+            .rev()
+            .find(|(property, _)| property == "transform")
+            .and_then(|(_, value)| qicut_caption_animation_transform(value));
+        if opacity.is_some()
+            || font_size_css.is_some()
+            || letter_spacing_css.is_some()
+            || color.is_some()
+            || background_color.is_some()
+            || text_shadow.is_some()
+            || filter_css.is_some()
+            || transform.is_some()
+        {
+            for selector in selectors {
+                let Some(progress) = qicut_caption_keyframe_progress(&selector) else {
+                    continue;
+                };
+                if let Some(existing) = keyframes
+                    .iter_mut()
+                    .find(|frame| (frame.progress - progress).abs() < f64::EPSILON)
+                {
+                    existing.opacity = opacity.or(existing.opacity);
+                    existing.timing_function = timing_function.or(existing.timing_function);
+                    existing.font_size_css =
+                        font_size_css.clone().or(existing.font_size_css.take());
+                    existing.letter_spacing_css = letter_spacing_css
+                        .clone()
+                        .or(existing.letter_spacing_css.take());
+                    existing.color = color.or(existing.color);
+                    existing.background_color = background_color.or(existing.background_color);
+                    existing.text_shadow = text_shadow.or(existing.text_shadow);
+                    existing.filter_css = filter_css.clone().or(existing.filter_css.take());
+                    existing.transform = transform.or(existing.transform);
+                } else if keyframes.len() < QICUT_CAPTION_MAX_KEYFRAME_STOPS {
+                    keyframes.push(QiCutCaptionAnimationKeyframe {
+                        progress,
+                        timing_function,
+                        opacity,
+                        font_size_px: None,
+                        font_size_css: font_size_css.clone(),
+                        letter_spacing_px: None,
+                        letter_spacing_css: letter_spacing_css.clone(),
+                        color,
+                        background_color,
+                        text_shadow,
+                        filter_css: filter_css.clone(),
+                        blur_px: None,
+                        transform,
+                    });
+                }
+            }
+        }
+        cursor = close.saturating_add(1);
+    }
+    keyframes
+}
+
+fn qicut_caption_animation_transform(value: &str) -> Option<QiCutCaptionTransform> {
+    // Accept only bounded 2D transforms that can be represented by libass scale and rotation tags.
+    let value = value.trim();
+    if value.len() > 512 {
+        return None;
+    }
+    if value.eq_ignore_ascii_case("none") {
+        return Some(QiCutCaptionTransform::IDENTITY);
+    }
+
+    let mut matrix = [1.0_f64, 0.0, 0.0, 1.0];
+    // A matrix loses full turns, so retain explicit rotate() winding for keyframe interpolation.
+    let mut rotation_hint_deg = 0.0;
+    let mut cursor = 0;
+    let mut function_count = 0;
+    while cursor < value.len() {
+        let remaining = &value[cursor..];
+        let whitespace = remaining.len() - remaining.trim_ascii_start().len();
+        cursor = cursor.checked_add(whitespace)?;
+        if cursor == value.len() {
+            break;
+        }
+        let name_start = cursor;
+        while cursor < value.len() {
+            let byte = value.as_bytes()[cursor];
+            if byte.is_ascii_alphabetic() || byte == b'-' {
+                cursor += 1;
+            } else {
+                break;
+            }
+        }
+        if cursor == name_start {
+            return None;
+        }
+        let name = value.get(name_start..cursor)?.to_ascii_lowercase();
+        let after_name = &value[cursor..];
+        let whitespace = after_name.len() - after_name.trim_ascii_start().len();
+        cursor = cursor.checked_add(whitespace)?;
+        if value.as_bytes().get(cursor) != Some(&b'(') {
+            return None;
+        }
+        let argument_start = cursor.checked_add(1)?;
+        let close_relative = value[argument_start..].find(')')?;
+        let close = argument_start.checked_add(close_relative)?;
+        let arguments = value.get(argument_start..close)?.trim();
+        let operation = qicut_caption_animation_transform_function(&name, arguments)?;
+        match name.as_str() {
+            "rotate" | "rotatez" => {
+                rotation_hint_deg += qicut_caption_animation_angle_degrees(arguments)?;
+            }
+            "matrix" => {
+                rotation_hint_deg += operation[1].atan2(operation[0]).to_degrees();
+            }
+            _ => {}
+        }
+        matrix = qicut_caption_animation_matrix_multiply(matrix, operation);
+        cursor = close.checked_add(1)?;
+        function_count += 1;
+        if function_count > 16 {
+            return None;
+        }
+    }
+    if function_count == 0 {
+        return None;
+    }
+
+    let mut transform = qicut_caption_animation_decompose_transform(matrix)?;
+    let turns = ((rotation_hint_deg - transform.rotation_deg) / 360.0).round();
+    transform.rotation_deg += turns * 360.0;
+    (transform.rotation_deg.is_finite() && transform.rotation_deg.abs() <= 36_000.0)
+        .then_some(transform)
+}
+
+pub(super) fn qicut_caption_animation_static_transform_tags(value: &str) -> Option<String> {
+    let transform = qicut_caption_animation_transform(value)?;
+    Some(format!(
+        "\\fscx{:.2}\\fscy{:.2}\\frz{:.2}",
+        transform.scale_x_percent, transform.scale_y_percent, transform.rotation_deg,
+    ))
+}
+
+fn qicut_caption_animation_transform_function(name: &str, arguments: &str) -> Option<[f64; 4]> {
+    let values = if arguments.contains(',') {
+        arguments.split(',').map(str::trim).collect::<Vec<_>>()
+    } else {
+        arguments.split_ascii_whitespace().collect::<Vec<_>>()
+    };
+    match name {
+        "scale" | "scalex" | "scaley" | "matrix" => {
+            let numbers = values
+                .iter()
+                .map(|value| value.parse::<f64>().ok().filter(|value| value.is_finite()))
+                .collect::<Option<Vec<_>>>()?;
+            match name {
+                "scale" if (1..=2).contains(&numbers.len()) => {
+                    let scale_x = numbers[0];
+                    let scale_y = numbers.get(1).copied().unwrap_or(scale_x);
+                    if !(0.0..=10.0).contains(&scale_x) || !(0.0..=10.0).contains(&scale_y) {
+                        return None;
+                    }
+                    Some([scale_x, 0.0, 0.0, scale_y])
+                }
+                "scalex" if numbers.len() == 1 && (0.0..=10.0).contains(&numbers[0]) => {
+                    Some([numbers[0], 0.0, 0.0, 1.0])
+                }
+                "scaley" if numbers.len() == 1 && (0.0..=10.0).contains(&numbers[0]) => {
+                    Some([1.0, 0.0, 0.0, numbers[0]])
+                }
+                "matrix" if numbers.len() == 6 => {
+                    if numbers[4].abs() > 1e-6 || numbers[5].abs() > 1e-6 {
+                        return None;
+                    }
+                    Some([numbers[0], numbers[1], numbers[2], numbers[3]])
+                }
+                _ => None,
+            }
+        }
+        "rotate" | "rotatez" if values.len() == 1 => {
+            let rotation_deg = qicut_caption_animation_angle_degrees(values[0])?;
+            let radians = rotation_deg.to_radians();
+            Some([radians.cos(), radians.sin(), -radians.sin(), radians.cos()])
+        }
+        _ => None,
+    }
+}
+
+fn qicut_caption_animation_angle_degrees(value: &str) -> Option<f64> {
+    let value = value.trim().to_ascii_lowercase();
+    let angle = if let Some(value) = value.strip_suffix("deg") {
+        value.trim().parse::<f64>().ok()?
+    } else if let Some(value) = value.strip_suffix("rad") {
+        value.trim().parse::<f64>().ok()?.to_degrees()
+    } else if let Some(value) = value.strip_suffix("turn") {
+        value.trim().parse::<f64>().ok()? * 360.0
+    } else if value == "0" {
+        0.0
+    } else {
+        return None;
+    };
+    (angle.is_finite() && angle.abs() <= 36_000.0).then_some(angle)
+}
+
+fn qicut_caption_animation_matrix_multiply(left: [f64; 4], right: [f64; 4]) -> [f64; 4] {
+    // Matrices store the 2D linear portion as [a, b, c, d], matching CSS matrix(a,b,c,d,tx,ty).
+    [
+        left[0] * right[0] + left[2] * right[1],
+        left[1] * right[0] + left[3] * right[1],
+        left[0] * right[2] + left[2] * right[3],
+        left[1] * right[2] + left[3] * right[3],
+    ]
+}
+
+fn qicut_caption_animation_decompose_transform(matrix: [f64; 4]) -> Option<QiCutCaptionTransform> {
+    // Reject reflections and skew because ASS has independent scale and rotation tags only.
+    if matrix.iter().any(|value| !value.is_finite()) {
+        return None;
+    }
+    let scale_x = matrix[0].hypot(matrix[1]);
+    let determinant = matrix[0] * matrix[3] - matrix[1] * matrix[2];
+    if scale_x <= f64::EPSILON || determinant <= f64::EPSILON {
+        return None;
+    }
+    let scale_y = determinant / scale_x;
+    if scale_y <= f64::EPSILON {
+        return None;
+    }
+    let normalized_skew = (matrix[0] * matrix[2] + matrix[1] * matrix[3]) / (scale_x * scale_y);
+    let scale_x_percent = scale_x * 100.0;
+    let scale_y_percent = scale_y * 100.0;
+    let rotation_deg = matrix[1].atan2(matrix[0]).to_degrees();
+    if normalized_skew.abs() > 1e-4
+        || scale_x_percent > 1_000.0
+        || scale_y_percent > 1_000.0
+        || !rotation_deg.is_finite()
+    {
+        return None;
+    }
+    Some(QiCutCaptionTransform {
+        scale_x_percent,
+        scale_y_percent,
+        rotation_deg,
+    })
+}
+
+fn qicut_caption_keyframe_progress(selector: &str) -> Option<f64> {
+    match selector.trim().to_ascii_lowercase().as_str() {
+        "from" => Some(0.0),
+        "to" => Some(1.0),
+        percentage => percentage
+            .strip_suffix('%')
+            .and_then(|value| value.trim().parse::<f64>().ok())
+            .filter(|value| value.is_finite() && (0.0..=100.0).contains(value))
+            .map(|value| value / 100.0),
+    }
+}
+
+pub(super) fn qicut_caption_animation_for_cue(
+    rules: &[QiCutCaptionRule],
+    keyframe_styles: &HashMap<String, Vec<QiCutCaptionAnimationKeyframe>>,
+    cue_id: &str,
+    base_style: &QiCutCaptionStyle,
+    cue_duration_us: u64,
+    active_state: Option<QiCutCaptionPseudoState>,
+) -> Vec<QiCutCaptionAnimation> {
+    let state_scoped =
+        active_state.is_some_and(|state| qicut_caption_has_state_animation(rules, cue_id, state));
+    let selector_state = state_scoped.then_some(active_state).flatten();
+    let mut cue_rules = rules
+        .iter()
+        .filter(|rule| {
+            rule.selector.is_root_selector()
+                && rule.selector.state == selector_state
+                && rule.selector.matches_cue(cue_id)
+        })
+        .collect::<Vec<_>>();
+    cue_rules.sort_by_key(|rule| rule.specificity);
+    let mut declarations = QiCutCaptionAnimationDeclarations::default();
+    let mut has_animation_declaration = false;
+    for rule_declarations in cue_rules
+        .iter()
+        .map(|rule| &rule.declarations)
+        .chain(cue_rules.iter().map(|rule| &rule.important_declarations))
+    {
+        for (property, value) in rule_declarations {
+            let result = match property.as_str() {
+                "animation" => declarations.set_shorthand(value),
+                "animation-name" => declarations.set_names(value),
+                "animation-duration" => declarations.set_durations(value),
+                "animation-delay" => declarations.set_delays(value),
+                "animation-timing-function" => declarations.set_timing_functions(value),
+                "animation-fill-mode" => declarations.set_fill_modes(value),
+                "animation-iteration-count" => declarations.set_iteration_counts(value),
+                "animation-direction" => declarations.set_directions(value),
+                "animation-play-state" => declarations.set_play_states(value),
+                "animation-composition" => {
+                    qicut_caption_validate_animation_values(value, |token| {
+                        token.eq_ignore_ascii_case("replace")
+                    })
+                }
+                property if property.starts_with("animation-") => return Vec::new(),
+                _ => continue,
+            };
+            has_animation_declaration = true;
+            if result.is_none() {
+                return Vec::new();
+            }
+        }
+    }
+    if !has_animation_declaration {
+        return Vec::new();
+    }
+    let Some(specs) = declarations.resolved_specs() else {
+        return Vec::new();
+    };
+    let has_infinite_animation = specs
+        .iter()
+        .any(|spec| spec.iteration_count == QiCutCaptionIterationCount::Infinite);
+    let mut animations = Vec::with_capacity(specs.len());
+    let mut claimed_properties = 0_u8;
+    for spec in specs {
+        if spec.name.is_none() || spec.duration_us == 0 {
+            continue;
+        }
+        let Some(mut keyframes) = spec
+            .name
+            .as_ref()
+            .and_then(|name| keyframe_styles.get(name))
+            .cloned()
+        else {
+            return Vec::new();
+        };
+        for frame in &mut keyframes {
+            frame.font_size_px = frame
+                .font_size_css
+                .as_deref()
+                .and_then(|value| qicut_caption_style_css_font_size(value, base_style.font_size_px))
+                .map(f64::from);
+            frame.letter_spacing_px = frame
+                .letter_spacing_css
+                .as_deref()
+                .and_then(|value| {
+                    qicut_caption_style_css_letter_spacing(value, base_style.font_size_px)
+                })
+                .map(|spacing| f64::from(spacing) / 100.0);
+            frame.blur_px = frame
+                .filter_css
+                .as_deref()
+                .and_then(|value| qicut_caption_filter_blur_px(value, base_style.font_size_px));
+        }
+        keyframes.sort_by(|left, right| left.progress.total_cmp(&right.progress));
+        let animate_opacity = keyframes.iter().any(|frame| frame.opacity.is_some());
+        let animate_font_size = keyframes.iter().any(|frame| frame.font_size_px.is_some());
+        let animate_letter_spacing = keyframes
+            .iter()
+            .any(|frame| frame.letter_spacing_px.is_some());
+        let animate_color = keyframes.iter().any(|frame| frame.color.is_some());
+        let animate_background_color = keyframes
+            .iter()
+            .any(|frame| frame.background_color.is_some());
+        let animate_text_shadow = keyframes.iter().any(|frame| frame.text_shadow.is_some());
+        let animate_blur = keyframes.iter().any(|frame| frame.blur_px.is_some());
+        let animate_transform = keyframes.iter().any(|frame| frame.transform.is_some());
+        let property_mask = u8::from(animate_opacity)
+            | (u8::from(animate_font_size) << 1)
+            | (u8::from(animate_color) << 2)
+            | (u8::from(animate_background_color) << 3)
+            | (u8::from(animate_text_shadow) << 4)
+            | (u8::from(animate_letter_spacing) << 5)
+            | (u8::from(animate_transform) << 6)
+            | (u8::from(animate_blur) << 7);
+        if property_mask == 0 || claimed_properties & property_mask != 0 {
+            return Vec::new();
+        }
+        claimed_properties |= property_mask;
+        if animate_opacity {
+            qicut_caption_ensure_opacity_endpoint(
+                &mut keyframes,
+                0.0,
+                f64::from(base_style.opacity) / 255.0,
+            );
+            qicut_caption_ensure_opacity_endpoint(
+                &mut keyframes,
+                1.0,
+                f64::from(base_style.opacity) / 255.0,
+            );
+        }
+        if animate_font_size {
+            qicut_caption_ensure_font_size_endpoint(
+                &mut keyframes,
+                0.0,
+                f64::from(base_style.font_size_px),
+            );
+            qicut_caption_ensure_font_size_endpoint(
+                &mut keyframes,
+                1.0,
+                f64::from(base_style.font_size_px),
+            );
+        }
+        if animate_letter_spacing {
+            qicut_caption_ensure_letter_spacing_endpoint(
+                &mut keyframes,
+                0.0,
+                f64::from(base_style.letter_spacing_hundredths_px) / 100.0,
+            );
+            qicut_caption_ensure_letter_spacing_endpoint(
+                &mut keyframes,
+                1.0,
+                f64::from(base_style.letter_spacing_hundredths_px) / 100.0,
+            );
+        }
+        if animate_color {
+            qicut_caption_ensure_color_endpoint(&mut keyframes, 0.0, base_style.color);
+            qicut_caption_ensure_color_endpoint(&mut keyframes, 1.0, base_style.color);
+        }
+        if animate_background_color {
+            let baseline = base_style.background.unwrap_or_default();
+            qicut_caption_ensure_background_color_endpoint(&mut keyframes, 0.0, baseline);
+            qicut_caption_ensure_background_color_endpoint(&mut keyframes, 1.0, baseline);
+        }
+        if animate_text_shadow {
+            let baseline = QiCutCaptionTextShadow {
+                outline_px: f64::from(base_style.outline_px),
+                shadow_px: f64::from(base_style.shadow_px),
+                color: base_style.outline_color,
+            };
+            qicut_caption_ensure_text_shadow_endpoint(&mut keyframes, 0.0, baseline);
+            qicut_caption_ensure_text_shadow_endpoint(&mut keyframes, 1.0, baseline);
+        }
+        if animate_blur {
+            let baseline = f64::from(base_style.blur_hundredths_px) / 100.0;
+            qicut_caption_ensure_blur_endpoint(&mut keyframes, 0.0, baseline);
+            qicut_caption_ensure_blur_endpoint(&mut keyframes, 1.0, baseline);
+        }
+        if animate_transform {
+            qicut_caption_ensure_transform_endpoint(
+                &mut keyframes,
+                0.0,
+                QiCutCaptionTransform::IDENTITY,
+            );
+            qicut_caption_ensure_transform_endpoint(
+                &mut keyframes,
+                1.0,
+                QiCutCaptionTransform::IDENTITY,
+            );
+        }
+        keyframes.sort_by(|left, right| left.progress.total_cmp(&right.progress));
+        keyframes.retain(|frame| {
+            frame.opacity.is_some()
+                || frame.font_size_px.is_some()
+                || frame.letter_spacing_px.is_some()
+                || frame.color.is_some()
+                || frame.background_color.is_some()
+                || frame.text_shadow.is_some()
+                || frame.blur_px.is_some()
+                || frame.transform.is_some()
+        });
+        if keyframes.len() < 2 {
+            return Vec::new();
+        }
+        let active_duration_us = match spec.iteration_count {
+            QiCutCaptionIterationCount::Finite(count_milli) => spec
+                .duration_us
+                .saturating_mul(u64::from(count_milli))
+                .div_ceil(QICUT_CAPTION_ANIMATION_ITERATION_SCALE),
+            QiCutCaptionIterationCount::Infinite => cue_duration_us
+                .saturating_sub(spec.delay_us)
+                .min(QICUT_CAPTION_MAX_ACTIVE_ANIMATION_US.saturating_sub(spec.delay_us)),
+        };
+        animations.push(QiCutCaptionAnimation {
+            duration_us: spec.duration_us,
+            delay_us: spec.delay_us,
+            active_duration_us,
+            has_iterations: spec.iteration_count != QiCutCaptionIterationCount::Finite(0),
+            fill: spec.fill,
+            timing_function: spec.timing_function,
+            direction: spec.direction,
+            play_state: spec.play_state,
+            keyframes,
+            animate_opacity,
+            animate_font_size,
+            animate_letter_spacing,
+            animate_color,
+            animate_background_color,
+            animate_text_shadow,
+            animate_blur,
+            animate_transform,
+        });
+    }
+    if (has_infinite_animation
+        || animations.iter().any(|animation| {
+            matches!(
+                animation.timing_function,
+                QiCutCaptionTimingFunction::Steps { .. }
+            ) || animation.keyframes.iter().any(|frame| {
+                matches!(
+                    frame.timing_function,
+                    Some(QiCutCaptionTimingFunction::Steps { .. })
+                )
+            })
+        }))
+        && !qicut_caption_animation_sample_budget_fits(&animations)
+    {
+        return Vec::new();
+    }
+    animations
+}
+
+pub(super) fn qicut_caption_has_state_animation(
+    rules: &[QiCutCaptionRule],
+    cue_id: &str,
+    state: QiCutCaptionPseudoState,
+) -> bool {
+    rules.iter().any(|rule| {
+        rule.selector.is_root_selector()
+            && rule.selector.matches_cue(cue_id)
+            && rule.selector.state == Some(state)
+            && rule
+                .declarations
+                .iter()
+                .chain(&rule.important_declarations)
+                .any(|(property, _)| property == "animation" || property.starts_with("animation-"))
+    })
+}
+
+fn qicut_caption_ensure_opacity_endpoint(
+    keyframes: &mut Vec<QiCutCaptionAnimationKeyframe>,
+    progress: f64,
+    value: f64,
+) {
+    if let Some(frame) = keyframes
+        .iter_mut()
+        .find(|frame| (frame.progress - progress).abs() < f64::EPSILON)
+    {
+        frame.opacity.get_or_insert(value);
+    } else {
+        keyframes.push(QiCutCaptionAnimationKeyframe {
+            progress,
+            timing_function: None,
+            opacity: Some(value),
+            font_size_px: None,
+            font_size_css: None,
+            letter_spacing_px: None,
+            letter_spacing_css: None,
+            color: None,
+            background_color: None,
+            text_shadow: None,
+            filter_css: None,
+            blur_px: None,
+            transform: None,
+        });
+    }
+}
+
+fn qicut_caption_ensure_font_size_endpoint(
+    keyframes: &mut Vec<QiCutCaptionAnimationKeyframe>,
+    progress: f64,
+    value: f64,
+) {
+    if let Some(frame) = keyframes
+        .iter_mut()
+        .find(|frame| (frame.progress - progress).abs() < f64::EPSILON)
+    {
+        frame.font_size_px.get_or_insert(value);
+    } else {
+        keyframes.push(QiCutCaptionAnimationKeyframe {
+            progress,
+            timing_function: None,
+            opacity: None,
+            font_size_px: Some(value),
+            font_size_css: None,
+            letter_spacing_px: None,
+            letter_spacing_css: None,
+            color: None,
+            background_color: None,
+            text_shadow: None,
+            filter_css: None,
+            blur_px: None,
+            transform: None,
+        });
+    }
+}
+
+fn qicut_caption_ensure_color_endpoint(
+    keyframes: &mut Vec<QiCutCaptionAnimationKeyframe>,
+    progress: f64,
+    value: QiCutCaptionColor,
+) {
+    if let Some(frame) = keyframes
+        .iter_mut()
+        .find(|frame| (frame.progress - progress).abs() < f64::EPSILON)
+    {
+        frame.color.get_or_insert(value);
+    } else {
+        keyframes.push(QiCutCaptionAnimationKeyframe {
+            progress,
+            timing_function: None,
+            opacity: None,
+            font_size_px: None,
+            font_size_css: None,
+            letter_spacing_px: None,
+            letter_spacing_css: None,
+            color: Some(value),
+            background_color: None,
+            text_shadow: None,
+            filter_css: None,
+            blur_px: None,
+            transform: None,
+        });
+    }
+}
+
+fn qicut_caption_ensure_background_color_endpoint(
+    keyframes: &mut Vec<QiCutCaptionAnimationKeyframe>,
+    progress: f64,
+    value: QiCutCaptionColor,
+) {
+    if let Some(frame) = keyframes
+        .iter_mut()
+        .find(|frame| (frame.progress - progress).abs() < f64::EPSILON)
+    {
+        frame.background_color.get_or_insert(value);
+    } else {
+        keyframes.push(QiCutCaptionAnimationKeyframe {
+            progress,
+            timing_function: None,
+            opacity: None,
+            font_size_px: None,
+            font_size_css: None,
+            letter_spacing_px: None,
+            letter_spacing_css: None,
+            color: None,
+            background_color: Some(value),
+            text_shadow: None,
+            filter_css: None,
+            blur_px: None,
+            transform: None,
+        });
+    }
+}
+
+fn qicut_caption_ensure_text_shadow_endpoint(
+    keyframes: &mut Vec<QiCutCaptionAnimationKeyframe>,
+    progress: f64,
+    value: QiCutCaptionTextShadow,
+) {
+    if let Some(frame) = keyframes
+        .iter_mut()
+        .find(|frame| (frame.progress - progress).abs() < f64::EPSILON)
+    {
+        frame.text_shadow.get_or_insert(value);
+    } else {
+        keyframes.push(QiCutCaptionAnimationKeyframe {
+            progress,
+            timing_function: None,
+            opacity: None,
+            font_size_px: None,
+            font_size_css: None,
+            letter_spacing_px: None,
+            letter_spacing_css: None,
+            color: None,
+            background_color: None,
+            text_shadow: Some(value),
+            filter_css: None,
+            blur_px: None,
+            transform: None,
+        });
+    }
+}
+
+fn qicut_caption_ensure_blur_endpoint(
+    keyframes: &mut Vec<QiCutCaptionAnimationKeyframe>,
+    progress: f64,
+    value: f64,
+) {
+    if let Some(frame) = keyframes
+        .iter_mut()
+        .find(|frame| (frame.progress - progress).abs() < f64::EPSILON)
+    {
+        frame.blur_px.get_or_insert(value);
+    } else {
+        keyframes.push(QiCutCaptionAnimationKeyframe {
+            progress,
+            timing_function: None,
+            opacity: None,
+            font_size_px: None,
+            font_size_css: None,
+            letter_spacing_px: None,
+            letter_spacing_css: None,
+            color: None,
+            background_color: None,
+            text_shadow: None,
+            filter_css: None,
+            blur_px: Some(value),
+            transform: None,
+        });
+    }
+}
+
+fn qicut_caption_ensure_letter_spacing_endpoint(
+    keyframes: &mut Vec<QiCutCaptionAnimationKeyframe>,
+    progress: f64,
+    value: f64,
+) {
+    if let Some(frame) = keyframes
+        .iter_mut()
+        .find(|frame| (frame.progress - progress).abs() < f64::EPSILON)
+    {
+        frame.letter_spacing_px.get_or_insert(value);
+    } else {
+        keyframes.push(QiCutCaptionAnimationKeyframe {
+            progress,
+            timing_function: None,
+            opacity: None,
+            font_size_px: None,
+            font_size_css: None,
+            letter_spacing_px: Some(value),
+            letter_spacing_css: None,
+            color: None,
+            background_color: None,
+            text_shadow: None,
+            filter_css: None,
+            blur_px: None,
+            transform: None,
+        });
+    }
+}
+
+fn qicut_caption_ensure_transform_endpoint(
+    keyframes: &mut Vec<QiCutCaptionAnimationKeyframe>,
+    progress: f64,
+    value: QiCutCaptionTransform,
+) {
+    if let Some(frame) = keyframes
+        .iter_mut()
+        .find(|frame| (frame.progress - progress).abs() < f64::EPSILON)
+    {
+        frame.transform.get_or_insert(value);
+    } else {
+        keyframes.push(QiCutCaptionAnimationKeyframe {
+            progress,
+            timing_function: None,
+            opacity: None,
+            font_size_px: None,
+            font_size_css: None,
+            letter_spacing_px: None,
+            letter_spacing_css: None,
+            color: None,
+            background_color: None,
+            text_shadow: None,
+            filter_css: None,
+            blur_px: None,
+            transform: Some(value),
+        });
+    }
+}
+
+fn qicut_caption_parse_animation_shorthand(value: &str) -> Option<QiCutCaptionAnimationSpec> {
+    if qicut_caption_style_css_split_tokens(value, ',').len() != 1 {
+        return None;
+    }
+    let tokens = qicut_caption_whitespace_tokens(value);
+    let mut name = None;
+    let mut duration_us = None;
+    let mut delay_us = 0;
+    let mut has_delay = false;
+    let mut fill = QiCutCaptionAnimationFill::None;
+    let mut timing_function = None;
+    let mut iteration_count = QiCutCaptionIterationCount::Finite(1_000);
+    let mut has_iteration_count = false;
+    let mut direction = QiCutCaptionAnimationDirection::Normal;
+    let mut has_direction = false;
+    let mut play_state = QiCutCaptionAnimationPlayState::Running;
+    let mut has_play_state = false;
+    for token in tokens {
+        if let Some(time) = qicut_caption_animation_time(token) {
+            if duration_us.is_none() {
+                duration_us = Some(time);
+            } else if !has_delay {
+                delay_us = time;
+                has_delay = true;
+            } else {
+                return None;
+            }
+            continue;
+        }
+        if let Some(function) = qicut_caption_animation_timing_function(token) {
+            if timing_function.replace(function).is_some() {
+                return None;
+            }
+            continue;
+        }
+        match token.to_ascii_lowercase().as_str() {
+            "forwards" => fill = QiCutCaptionAnimationFill::Forwards,
+            "backwards" => fill = QiCutCaptionAnimationFill::Backwards,
+            "both" => fill = QiCutCaptionAnimationFill::Both,
+            "none" => fill = QiCutCaptionAnimationFill::None,
+            "normal" => {}
+            "reverse" | "alternate" | "alternate-reverse" => {
+                if has_direction {
+                    return None;
+                }
+                direction = match token.to_ascii_lowercase().as_str() {
+                    "reverse" => QiCutCaptionAnimationDirection::Reverse,
+                    "alternate" => QiCutCaptionAnimationDirection::Alternate,
+                    _ => QiCutCaptionAnimationDirection::AlternateReverse,
+                };
+                has_direction = true;
+            }
+            "running" | "paused" => {
+                if has_play_state {
+                    return None;
+                }
+                play_state = if token.eq_ignore_ascii_case("paused") {
+                    QiCutCaptionAnimationPlayState::Paused
+                } else {
+                    QiCutCaptionAnimationPlayState::Running
+                };
+                has_play_state = true;
+            }
+            token if !has_iteration_count => {
+                let Some(count) = qicut_caption_parse_iteration_count(token) else {
+                    if name.is_none() && qicut_caption_style_css_identifier(token) {
+                        name = Some(token.to_owned());
+                        continue;
+                    }
+                    return None;
+                };
+                iteration_count = count;
+                has_iteration_count = true;
+            }
+            token if name.is_none() && qicut_caption_style_css_identifier(token) => {
+                name = Some(token.to_owned());
+            }
+            _ => return None,
+        }
+    }
+    Some(QiCutCaptionAnimationSpec {
+        name,
+        duration_us: duration_us.unwrap_or_default(),
+        delay_us,
+        fill,
+        timing_function: timing_function.unwrap_or_else(qicut_caption_default_timing_function),
+        iteration_count,
+        direction,
+        play_state,
+    })
+}
+
+fn qicut_caption_parse_animation_values<T>(
+    value: &str,
+    mut parse: impl FnMut(&str) -> Option<T>,
+) -> Option<Vec<T>> {
+    let values = qicut_caption_style_css_split_tokens(value, ',');
+    if values.is_empty() || values.len() > QICUT_CAPTION_MAX_ANIMATIONS {
+        return None;
+    }
+    values.iter().map(|value| parse(value)).collect()
+}
+
+fn qicut_caption_parse_iteration_count(value: &str) -> Option<QiCutCaptionIterationCount> {
+    let value = value.trim();
+    if value.eq_ignore_ascii_case("infinite") {
+        return Some(QiCutCaptionIterationCount::Infinite);
+    }
+    if value.matches('.').count() > 1 {
+        return None;
+    }
+    let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
+    if (whole.is_empty() && fraction.is_empty())
+        || !whole.bytes().all(|byte| byte.is_ascii_digit())
+        || fraction.len() > 3
+        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let whole = if whole.is_empty() {
+        0
+    } else {
+        whole.parse::<u32>().ok()?
+    };
+    let fractional_milli = match fraction.len() {
+        0 => 0,
+        1 => fraction.parse::<u32>().ok()?.saturating_mul(100),
+        2 => fraction.parse::<u32>().ok()?.saturating_mul(10),
+        3 => fraction.parse::<u32>().ok()?,
+        _ => return None,
+    };
+    whole
+        .checked_mul(QICUT_CAPTION_ANIMATION_ITERATION_SCALE as u32)?
+        .checked_add(fractional_milli)
+        .filter(|count| *count <= QICUT_CAPTION_MAX_ANIMATION_ITERATION_COUNT_MILLI)
+        .map(QiCutCaptionIterationCount::Finite)
+}
+
+fn qicut_caption_validate_animation_values(
+    value: &str,
+    valid: impl Fn(&str) -> bool,
+) -> Option<()> {
+    qicut_caption_parse_animation_values(value, |token| valid(token).then_some(()))?;
+    Some(())
+}
+
+fn qicut_caption_animation_timing_function(value: &str) -> Option<QiCutCaptionTimingFunction> {
+    let normalized = value.trim().to_ascii_lowercase();
+    let timing_function = match normalized.as_str() {
+        "linear" => QiCutCaptionTimingFunction::CubicBezier(QiCutCaptionBezier {
+            x1: 0.0,
+            y1: 0.0,
+            x2: 1.0,
+            y2: 1.0,
+        }),
+        "ease" => qicut_caption_default_timing_function(),
+        "ease-in" => QiCutCaptionTimingFunction::CubicBezier(QiCutCaptionBezier {
+            x1: 0.42,
+            y1: 0.0,
+            x2: 1.0,
+            y2: 1.0,
+        }),
+        "ease-out" => QiCutCaptionTimingFunction::CubicBezier(QiCutCaptionBezier {
+            x1: 0.0,
+            y1: 0.0,
+            x2: 0.58,
+            y2: 1.0,
+        }),
+        "ease-in-out" => QiCutCaptionTimingFunction::CubicBezier(QiCutCaptionBezier {
+            x1: 0.42,
+            y1: 0.0,
+            x2: 0.58,
+            y2: 1.0,
+        }),
+        "step-start" => QiCutCaptionTimingFunction::Steps {
+            count: 1,
+            position: QiCutCaptionStepPosition::Start,
+        },
+        "step-end" => QiCutCaptionTimingFunction::Steps {
+            count: 1,
+            position: QiCutCaptionStepPosition::End,
+        },
+        _ => {
+            if let Some(inner) = normalized
+                .strip_prefix("steps(")
+                .and_then(|value| value.strip_suffix(')'))
+            {
+                return qicut_caption_parse_steps_timing_function(inner);
+            }
+            return qicut_caption_animation_bezier(value)
+                .map(QiCutCaptionTimingFunction::CubicBezier);
+        }
+    };
+    Some(timing_function)
+}
+
+fn qicut_caption_default_bezier() -> QiCutCaptionBezier {
+    QiCutCaptionBezier {
+        x1: 0.25,
+        y1: 0.1,
+        x2: 0.25,
+        y2: 1.0,
+    }
+}
+
+fn qicut_caption_default_timing_function() -> QiCutCaptionTimingFunction {
+    QiCutCaptionTimingFunction::CubicBezier(qicut_caption_default_bezier())
+}
+
+fn qicut_caption_parse_steps_timing_function(
+    arguments: &str,
+) -> Option<QiCutCaptionTimingFunction> {
+    let mut arguments = arguments.split(',').map(str::trim);
+    let count = arguments.next()?.parse::<u8>().ok()?;
+    if !(1..=QICUT_CAPTION_MAX_STEPS).contains(&count) {
+        return None;
+    }
+    let position = match arguments
+        .next()
+        .unwrap_or("end")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "jump-start" | "start" => QiCutCaptionStepPosition::Start,
+        "jump-end" | "end" => QiCutCaptionStepPosition::End,
+        "jump-none" => QiCutCaptionStepPosition::None,
+        "jump-both" => QiCutCaptionStepPosition::Both,
+        _ => return None,
+    };
+    if arguments.next().is_some() || (position == QiCutCaptionStepPosition::None && count < 2) {
+        return None;
+    }
+    Some(QiCutCaptionTimingFunction::Steps { count, position })
+}
+
+fn qicut_caption_reverse_bezier(bezier: QiCutCaptionBezier) -> QiCutCaptionBezier {
+    QiCutCaptionBezier {
+        x1: 1.0 - bezier.x2,
+        y1: 1.0 - bezier.y2,
+        x2: 1.0 - bezier.x1,
+        y2: 1.0 - bezier.y1,
+    }
+}
+
+fn qicut_caption_animation_time(value: &str) -> Option<u64> {
+    let normalized = value.trim().to_ascii_lowercase();
+    let value = normalized.as_str();
+    let (number, scale) = if let Some(number) = value.strip_suffix("ms") {
+        (number.trim(), 1_000.0)
+    } else if let Some(number) = value.strip_suffix('s') {
+        (number.trim(), 1_000_000.0)
+    } else {
+        return None;
+    };
+    let microseconds = number.parse::<f64>().ok()? * scale;
+    (microseconds.is_finite() && (0.0..=86_400_000_000.0).contains(&microseconds))
+        .then_some(microseconds.round() as u64)
+}
+
+fn qicut_caption_whitespace_tokens(value: &str) -> Vec<&str> {
+    let mut tokens = Vec::new();
+    let mut start = None;
+    let mut depth = 0_i32;
+    for (index, character) in value.char_indices() {
+        match character {
+            '(' => {
+                depth += 1;
+                start.get_or_insert(index);
+            }
+            ')' => depth = depth.saturating_sub(1),
+            character if character.is_ascii_whitespace() && depth == 0 => {
+                if let Some(token_start) = start.take() {
+                    tokens.push(&value[token_start..index]);
+                }
+            }
+            _ => {
+                start.get_or_insert(index);
+            }
+        }
+    }
+    if let Some(token_start) = start {
+        tokens.push(&value[token_start..]);
+    }
+    tokens
+}
+
+fn qicut_caption_animation_bezier(value: &str) -> Option<QiCutCaptionBezier> {
+    let value = value.trim();
+    let prefix = value.get(..13)?;
+    if !prefix.eq_ignore_ascii_case("cubic-bezier(") {
+        return None;
+    }
+    let inner = value.get(13..)?.strip_suffix(')')?;
+    let values = inner
+        .split(',')
+        .map(|value| value.trim().parse::<f64>().ok())
+        .collect::<Option<Vec<_>>>()?;
+    let [x1, y1, x2, y2] = values.as_slice() else {
+        return None;
+    };
+    if ![x1, y1, x2, y2].into_iter().all(|value| value.is_finite())
+        || !(0.0..=1.0).contains(x1)
+        || !(0.0..=1.0).contains(x2)
+        || !(-4.0..=4.0).contains(y1)
+        || !(-4.0..=4.0).contains(y2)
+    {
+        return None;
+    }
+    Some(QiCutCaptionBezier {
+        x1: *x1,
+        y1: *y1,
+        x2: *x2,
+        y2: *y2,
+    })
+}
+
+pub(super) fn qicut_caption_animation_tags(
+    style: &QiCutCaptionStyle,
+    base_style: &QiCutCaptionStyle,
+    animations: &[QiCutCaptionAnimation],
+    elapsed_us: u64,
+    important_properties: QiCutCaptionAnimationProperties,
+) -> String {
+    let animations = animations
+        .iter()
+        .cloned()
+        .map(|mut animation| {
+            animation.animate_opacity &= !important_properties.opacity;
+            animation.animate_font_size &= !important_properties.font_size;
+            animation.animate_letter_spacing &= !important_properties.letter_spacing;
+            animation.animate_color &= !important_properties.color;
+            animation.animate_background_color &= !important_properties.background_color;
+            animation.animate_text_shadow &= !important_properties.text_shadow;
+            animation.animate_blur &= !important_properties.blur;
+            animation.animate_transform &= !important_properties.transform;
+            animation
+        })
+        .filter(|animation| {
+            animation.animate_opacity
+                || animation.animate_font_size
+                || animation.animate_letter_spacing
+                || animation.animate_color
+                || animation.animate_background_color
+                || animation.animate_text_shadow
+                || animation.animate_blur
+                || animation.animate_transform
+        })
+        .collect::<Vec<_>>();
+    let (properties, current) =
+        qicut_caption_animation_group_values_at(&animations, style, base_style, elapsed_us);
+    if properties.is_empty() {
+        return String::new();
+    }
+    let mut tags = qicut_caption_animation_value_tags(style, properties, current);
+    let mut sample_times = Vec::new();
+    for animation in &animations {
+        if animation.play_state == QiCutCaptionAnimationPlayState::Paused {
+            continue;
+        }
+        let active_duration_us = qicut_caption_animation_active_duration_us(animation);
+        let animation_end_us = animation.delay_us.saturating_add(active_duration_us);
+        let cycle_count = qicut_caption_animation_cycle_count(animation);
+        if cycle_count == 0 || elapsed_us < animation.delay_us || elapsed_us >= animation_end_us {
+            continue;
+        }
+        let active_elapsed_us = elapsed_us.saturating_sub(animation.delay_us);
+        let current_iteration =
+            (active_elapsed_us / animation.duration_us.max(1)).min(cycle_count.saturating_sub(1));
+        'iterations: for iteration in current_iteration..cycle_count {
+            let iteration_start_us = animation
+                .delay_us
+                .saturating_add(iteration.saturating_mul(animation.duration_us));
+            let iteration_end_us = iteration_start_us
+                .saturating_add(animation.duration_us)
+                .min(animation_end_us);
+            if iteration > current_iteration && iteration_start_us > elapsed_us {
+                qicut_caption_push_iteration_boundary_samples(
+                    &mut sample_times,
+                    iteration_start_us,
+                    elapsed_us,
+                );
+            }
+            let reversed = qicut_caption_animation_iteration_is_reversed(animation, iteration);
+            let time_progress = active_elapsed_us
+                .saturating_sub(iteration.saturating_mul(animation.duration_us))
+                as f64
+                / animation.duration_us.max(1) as f64;
+            let current_keyframe_progress = if reversed {
+                1.0 - time_progress
+            } else {
+                time_progress
+            };
+            for pair in animation.keyframes.windows(2) {
+                let left = &pair[0];
+                let right = &pair[1];
+                let timing_function = if reversed {
+                    right.timing_function.unwrap_or(animation.timing_function)
+                } else {
+                    left.timing_function.unwrap_or(animation.timing_function)
+                };
+                if (!reversed && right.progress <= current_keyframe_progress)
+                    || (reversed && left.progress >= current_keyframe_progress)
+                {
+                    continue;
+                }
+                let interval_start = if reversed {
+                    right.progress.min(current_keyframe_progress)
+                } else {
+                    left.progress.max(current_keyframe_progress)
+                };
+                if matches!(timing_function, QiCutCaptionTimingFunction::CubicBezier(_)) {
+                    for sample_index in 1..=QICUT_CAPTION_ANIMATION_SAMPLES_PER_STOP {
+                        let sample_progress = left.progress
+                            + (right.progress - left.progress) * sample_index as f64
+                                / QICUT_CAPTION_ANIMATION_SAMPLES_PER_STOP as f64;
+                        let sample_time_progress = if reversed {
+                            1.0 - sample_progress
+                        } else {
+                            sample_progress
+                        };
+                        let absolute_us = iteration_start_us.saturating_add(
+                            (sample_time_progress * animation.duration_us as f64).round() as u64,
+                        );
+                        let after_current = if reversed {
+                            sample_progress < interval_start
+                        } else {
+                            sample_progress > interval_start
+                        };
+                        if after_current
+                            && absolute_us > elapsed_us
+                            && absolute_us <= iteration_end_us
+                        {
+                            sample_times.push(absolute_us);
+                        }
+                        if sample_times.len() >= QICUT_CAPTION_MAX_ANIMATION_SAMPLES_PER_CUE {
+                            break 'iterations;
+                        }
+                    }
+                }
+                if let QiCutCaptionTimingFunction::Steps { count, .. } = timing_function {
+                    if left.progress > 0.0 {
+                        let boundary_progress = if reversed {
+                            1.0 - left.progress
+                        } else {
+                            left.progress
+                        };
+                        let boundary_us = iteration_start_us.saturating_add(
+                            (boundary_progress * animation.duration_us as f64).round() as u64,
+                        );
+                        qicut_caption_push_step_boundary_samples(
+                            &mut sample_times,
+                            boundary_us,
+                            elapsed_us,
+                            iteration_start_us,
+                            iteration_end_us,
+                        );
+                    }
+                    for step in 1..count {
+                        let step_progress =
+                            (right.progress - left.progress) * f64::from(step) / f64::from(count);
+                        let sample_progress = if reversed {
+                            right.progress - step_progress
+                        } else {
+                            left.progress + step_progress
+                        };
+                        let after_current = if reversed {
+                            sample_progress < interval_start
+                        } else {
+                            sample_progress > interval_start
+                        };
+                        if !after_current {
+                            continue;
+                        }
+                        let sample_time_progress = if reversed {
+                            1.0 - sample_progress
+                        } else {
+                            sample_progress
+                        };
+                        let boundary_us = iteration_start_us.saturating_add(
+                            (sample_time_progress * animation.duration_us as f64).round() as u64,
+                        );
+                        qicut_caption_push_step_boundary_samples(
+                            &mut sample_times,
+                            boundary_us,
+                            elapsed_us,
+                            iteration_start_us,
+                            iteration_end_us,
+                        );
+                        if sample_times.len() >= QICUT_CAPTION_MAX_ANIMATION_SAMPLES_PER_CUE {
+                            break 'iterations;
+                        }
+                    }
+                }
+            }
+            if sample_times.len() >= QICUT_CAPTION_MAX_ANIMATION_SAMPLES_PER_CUE {
+                break;
+            }
+        }
+        qicut_caption_push_iteration_boundary_samples(
+            &mut sample_times,
+            animation_end_us,
+            elapsed_us,
+        );
+        if sample_times.len() >= QICUT_CAPTION_MAX_ANIMATION_SAMPLES_PER_CUE {
+            break;
+        }
+    }
+    sample_times.sort_unstable();
+    sample_times.dedup();
+    let mut previous_ms = 0_u64;
+    for sample_time_us in sample_times {
+        let end_ms = sample_time_us.saturating_sub(elapsed_us).div_ceil(1_000);
+        if end_ms <= previous_ms {
+            continue;
+        }
+        let (_, sample_values) =
+            qicut_caption_animation_group_values_at(&animations, style, base_style, sample_time_us);
+        let animated_tags = qicut_caption_animation_value_tags(style, properties, sample_values);
+        if animated_tags.is_empty() {
+            continue;
+        }
+        tags.push_str(&format!("\\t({previous_ms},{end_ms},1,{animated_tags})"));
+        previous_ms = end_ms;
+    }
+    tags
+}
+
+fn qicut_caption_animation_progress_at(
+    animation: &QiCutCaptionAnimation,
+    elapsed_us: u64,
+) -> Option<(f64, bool, bool)> {
+    if !animation.has_iterations {
+        return None;
+    }
+    let elapsed_us = if animation.play_state == QiCutCaptionAnimationPlayState::Paused {
+        0
+    } else {
+        elapsed_us
+    };
+    let active_duration_us = qicut_caption_animation_active_duration_us(animation);
+    let animation_end_us = animation.delay_us.saturating_add(active_duration_us);
+    if elapsed_us < animation.delay_us {
+        match animation.fill {
+            QiCutCaptionAnimationFill::Backwards | QiCutCaptionAnimationFill::Both => {
+                let (progress, reversed) =
+                    qicut_caption_animation_directed_progress(animation, 0, 0.0);
+                Some((progress, reversed, true))
+            }
+            QiCutCaptionAnimationFill::None | QiCutCaptionAnimationFill::Forwards => None,
+        }
+    } else if elapsed_us >= animation_end_us {
+        match animation.fill {
+            QiCutCaptionAnimationFill::Forwards | QiCutCaptionAnimationFill::Both => {
+                let cycle_count = qicut_caption_animation_cycle_count(animation);
+                let last_iteration = cycle_count.saturating_sub(1);
+                let (progress, reversed) = qicut_caption_animation_directed_progress(
+                    animation,
+                    last_iteration,
+                    qicut_caption_animation_final_iteration_progress(animation),
+                );
+                Some((progress, reversed, false))
+            }
+            QiCutCaptionAnimationFill::None | QiCutCaptionAnimationFill::Backwards => None,
+        }
+    } else {
+        let active_elapsed_us = elapsed_us.saturating_sub(animation.delay_us);
+        let iteration = active_elapsed_us / animation.duration_us.max(1);
+        let iteration_progress = (active_elapsed_us % animation.duration_us.max(1)) as f64
+            / animation.duration_us.max(1) as f64;
+        let (progress, reversed) =
+            qicut_caption_animation_directed_progress(animation, iteration, iteration_progress);
+        Some((progress, reversed, false))
+    }
+}
+
+fn qicut_caption_animation_final_iteration_progress(animation: &QiCutCaptionAnimation) -> f64 {
+    if animation.duration_us == 0 {
+        return 1.0;
+    }
+    let fractional_duration_us = animation.active_duration_us % animation.duration_us;
+    if fractional_duration_us == 0 {
+        1.0
+    } else {
+        fractional_duration_us as f64 / animation.duration_us as f64
+    }
+}
+
+fn qicut_caption_animation_directed_progress(
+    animation: &QiCutCaptionAnimation,
+    iteration: u64,
+    time_progress: f64,
+) -> (f64, bool) {
+    let reversed = qicut_caption_animation_iteration_is_reversed(animation, iteration);
+    (
+        if reversed {
+            1.0 - time_progress
+        } else {
+            time_progress
+        },
+        reversed,
+    )
+}
+
+fn qicut_caption_animation_iteration_is_reversed(
+    animation: &QiCutCaptionAnimation,
+    iteration: u64,
+) -> bool {
+    match animation.direction {
+        QiCutCaptionAnimationDirection::Normal => false,
+        QiCutCaptionAnimationDirection::Reverse => true,
+        QiCutCaptionAnimationDirection::Alternate => iteration % 2 == 1,
+        QiCutCaptionAnimationDirection::AlternateReverse => iteration.is_multiple_of(2),
+    }
+}
+
+fn qicut_caption_animation_active_duration_us(animation: &QiCutCaptionAnimation) -> u64 {
+    animation.active_duration_us
+}
+
+fn qicut_caption_animation_cycle_count(animation: &QiCutCaptionAnimation) -> u64 {
+    animation
+        .active_duration_us
+        .div_ceil(animation.duration_us.max(1))
+}
+
+fn qicut_caption_animation_sample_budget_fits(animations: &[QiCutCaptionAnimation]) -> bool {
+    let mut estimated_sample_count = 0_u64;
+    for animation in animations {
+        let cycles = qicut_caption_animation_cycle_count(animation);
+        let keyframe_intervals = animation.keyframes.len().saturating_sub(1) as u64;
+        let internal_keyframe_boundaries = keyframe_intervals.saturating_sub(1);
+        let samples_per_cycle = animation
+            .keyframes
+            .windows(2)
+            .map(
+                |pair| match pair[0].timing_function.unwrap_or(animation.timing_function) {
+                    QiCutCaptionTimingFunction::CubicBezier(_) => {
+                        QICUT_CAPTION_ANIMATION_SAMPLES_PER_STOP as u64
+                    }
+                    QiCutCaptionTimingFunction::Steps { count, .. } => {
+                        u64::from(count.saturating_sub(1)).saturating_mul(2)
+                    }
+                },
+            )
+            .fold(
+                2_u64.saturating_add(internal_keyframe_boundaries.saturating_mul(2)),
+                u64::saturating_add,
+            );
+        estimated_sample_count =
+            estimated_sample_count.saturating_add(cycles.saturating_mul(samples_per_cycle));
+        if estimated_sample_count > QICUT_CAPTION_MAX_ANIMATION_SAMPLES_PER_CUE as u64 {
+            return false;
+        }
+    }
+    true
+}
+
+fn qicut_caption_push_iteration_boundary_samples(
+    sample_times: &mut Vec<u64>,
+    boundary_us: u64,
+    elapsed_us: u64,
+) {
+    let near_boundary_us = boundary_us.saturating_sub(1_000);
+    if near_boundary_us > elapsed_us
+        && sample_times.len() < QICUT_CAPTION_MAX_ANIMATION_SAMPLES_PER_CUE
+    {
+        sample_times.push(near_boundary_us);
+    }
+    if boundary_us > elapsed_us && sample_times.len() < QICUT_CAPTION_MAX_ANIMATION_SAMPLES_PER_CUE
+    {
+        sample_times.push(boundary_us);
+    }
+}
+
+fn qicut_caption_push_step_boundary_samples(
+    sample_times: &mut Vec<u64>,
+    boundary_us: u64,
+    elapsed_us: u64,
+    iteration_start_us: u64,
+    iteration_end_us: u64,
+) {
+    if boundary_us <= elapsed_us || boundary_us > iteration_end_us {
+        return;
+    }
+    let before_boundary_us = boundary_us.saturating_sub(1_000).max(iteration_start_us);
+    if before_boundary_us > elapsed_us
+        && sample_times.len() < QICUT_CAPTION_MAX_ANIMATION_SAMPLES_PER_CUE
+    {
+        sample_times.push(before_boundary_us);
+    }
+    if sample_times.len() < QICUT_CAPTION_MAX_ANIMATION_SAMPLES_PER_CUE {
+        sample_times.push(boundary_us);
+    }
+}
+
+fn qicut_caption_animation_group_values_at(
+    animations: &[QiCutCaptionAnimation],
+    style: &QiCutCaptionStyle,
+    base_style: &QiCutCaptionStyle,
+    elapsed_us: u64,
+) -> (QiCutCaptionAnimationProperties, QiCutCaptionAnimationValues) {
+    let mut properties = QiCutCaptionAnimationProperties::default();
+    let mut values = QiCutCaptionAnimationValues {
+        opacity: f64::from(style.opacity) / 255.0,
+        font_size_px: f64::from(style.font_size_px),
+        letter_spacing_px: f64::from(style.letter_spacing_hundredths_px) / 100.0,
+        color: style.color,
+        background_color: style.background.unwrap_or_default(),
+        text_shadow: QiCutCaptionTextShadow {
+            outline_px: f64::from(style.outline_px),
+            shadow_px: f64::from(style.shadow_px),
+            color: style.outline_color,
+        },
+        blur_px: f64::from(style.blur_hundredths_px) / 100.0,
+        transform: QiCutCaptionTransform::IDENTITY,
+    };
+    for animation in animations {
+        properties.include(animation);
+        let Some((progress, reversed, before_timing)) =
+            qicut_caption_animation_progress_at(animation, elapsed_us)
+        else {
+            continue;
+        };
+        let animated = qicut_caption_animation_values_at(
+            animation,
+            progress,
+            reversed,
+            before_timing,
+            style,
+            base_style,
+        );
+        if animation.animate_opacity {
+            values.opacity = animated.opacity;
+        }
+        if animation.animate_font_size {
+            values.font_size_px = animated.font_size_px;
+        }
+        if animation.animate_letter_spacing {
+            values.letter_spacing_px = animated.letter_spacing_px;
+        }
+        if animation.animate_color {
+            values.color = animated.color;
+        }
+        if animation.animate_background_color {
+            values.background_color = animated.background_color;
+        }
+        if animation.animate_text_shadow {
+            values.text_shadow = animated.text_shadow;
+        }
+        if animation.animate_blur {
+            values.blur_px = animated.blur_px;
+        }
+        if animation.animate_transform {
+            values.transform = animated.transform;
+        }
+    }
+    (properties, values)
+}
+
+fn qicut_caption_animation_values_at(
+    animation: &QiCutCaptionAnimation,
+    progress: f64,
+    reverse_easing: bool,
+    before_timing: bool,
+    style: &QiCutCaptionStyle,
+    base_style: &QiCutCaptionStyle,
+) -> QiCutCaptionAnimationValues {
+    let opacity = if animation.animate_opacity {
+        qicut_caption_animation_number_at(
+            animation,
+            progress,
+            f64::from(base_style.opacity) / 255.0,
+            reverse_easing,
+            before_timing,
+            |frame| frame.opacity,
+        )
+    } else {
+        f64::from(style.opacity) / 255.0
+    };
+    let font_size_px = if animation.animate_font_size {
+        qicut_caption_animation_number_at(
+            animation,
+            progress,
+            f64::from(base_style.font_size_px),
+            reverse_easing,
+            before_timing,
+            |frame| frame.font_size_px,
+        )
+    } else {
+        f64::from(style.font_size_px)
+    };
+    let letter_spacing_px = if animation.animate_letter_spacing {
+        qicut_caption_animation_number_at(
+            animation,
+            progress,
+            f64::from(base_style.letter_spacing_hundredths_px) / 100.0,
+            reverse_easing,
+            before_timing,
+            |frame| frame.letter_spacing_px,
+        )
+    } else {
+        f64::from(style.letter_spacing_hundredths_px) / 100.0
+    };
+    let color = if animation.animate_color {
+        qicut_caption_animation_color_at(
+            animation,
+            progress,
+            base_style.color,
+            reverse_easing,
+            before_timing,
+            |frame| frame.color,
+        )
+    } else {
+        style.color
+    };
+    let background_color = if animation.animate_background_color {
+        qicut_caption_animation_color_at(
+            animation,
+            progress,
+            base_style.background.unwrap_or_default(),
+            reverse_easing,
+            before_timing,
+            |frame| frame.background_color,
+        )
+    } else {
+        style.background.unwrap_or_default()
+    };
+    let text_shadow = if animation.animate_text_shadow {
+        qicut_caption_animation_text_shadow_at(
+            animation,
+            progress,
+            QiCutCaptionTextShadow {
+                outline_px: f64::from(base_style.outline_px),
+                shadow_px: f64::from(base_style.shadow_px),
+                color: base_style.outline_color,
+            },
+            reverse_easing,
+            before_timing,
+        )
+    } else {
+        QiCutCaptionTextShadow {
+            outline_px: f64::from(style.outline_px),
+            shadow_px: f64::from(style.shadow_px),
+            color: style.outline_color,
+        }
+    };
+    let blur_px = if animation.animate_blur {
+        qicut_caption_animation_number_at(
+            animation,
+            progress,
+            f64::from(base_style.blur_hundredths_px) / 100.0,
+            reverse_easing,
+            before_timing,
+            |frame| frame.blur_px,
+        )
+    } else {
+        f64::from(style.blur_hundredths_px) / 100.0
+    };
+    let transform = if animation.animate_transform {
+        let component = |baseline, read: fn(QiCutCaptionTransform) -> f64| {
+            qicut_caption_animation_number_at(
+                animation,
+                progress,
+                baseline,
+                reverse_easing,
+                before_timing,
+                |frame| frame.transform.map(read),
+            )
+        };
+        QiCutCaptionTransform {
+            scale_x_percent: component(100.0, |transform| transform.scale_x_percent),
+            scale_y_percent: component(100.0, |transform| transform.scale_y_percent),
+            rotation_deg: component(0.0, |transform| transform.rotation_deg),
+        }
+    } else {
+        QiCutCaptionTransform::IDENTITY
+    };
+    QiCutCaptionAnimationValues {
+        opacity,
+        font_size_px,
+        letter_spacing_px,
+        color,
+        background_color,
+        text_shadow,
+        blur_px,
+        transform,
+    }
+}
+
+fn qicut_caption_animation_text_shadow_at(
+    animation: &QiCutCaptionAnimation,
+    progress: f64,
+    baseline: QiCutCaptionTextShadow,
+    reverse_easing: bool,
+    before_timing: bool,
+) -> QiCutCaptionTextShadow {
+    let number = |baseline, value: fn(QiCutCaptionTextShadow) -> f64| {
+        qicut_caption_animation_number_at(
+            animation,
+            progress,
+            value(baseline),
+            reverse_easing,
+            before_timing,
+            |frame| frame.text_shadow.map(value),
+        )
+    };
+    let color = qicut_caption_animation_color_at(
+        animation,
+        progress,
+        baseline.color,
+        reverse_easing,
+        before_timing,
+        |frame| frame.text_shadow.map(|shadow| shadow.color),
+    );
+    QiCutCaptionTextShadow {
+        outline_px: number(baseline, |shadow| shadow.outline_px).clamp(0.0, 16.0),
+        shadow_px: number(baseline, |shadow| shadow.shadow_px).clamp(0.0, 16.0),
+        color,
+    }
+}
+
+fn qicut_caption_animation_number_at(
+    animation: &QiCutCaptionAnimation,
+    progress: f64,
+    baseline: f64,
+    reverse_easing: bool,
+    before_timing: bool,
+    value: impl Fn(&QiCutCaptionAnimationKeyframe) -> Option<f64>,
+) -> f64 {
+    let progress = progress.clamp(0.0, 1.0);
+    let (previous, next, amount) = if reverse_easing {
+        if progress >= 1.0 {
+            let mut frames =
+                animation.keyframes.iter().rev().filter_map(|frame| {
+                    value(frame).map(|frame_value| (frame.progress, frame_value))
+                });
+            let previous = frames.next().unwrap_or((1.0, baseline));
+            let next = frames.next().unwrap_or((0.0, baseline));
+            let easing = qicut_caption_animation_keyframe_timing_function(animation, previous.0);
+            let eased = qicut_caption_timing_function_value(easing, 0.0, true, before_timing);
+            return previous.1 + (next.1 - previous.1) * eased;
+        }
+        if progress <= 0.0 {
+            return animation
+                .keyframes
+                .iter()
+                .find_map(&value)
+                .unwrap_or(baseline);
+        }
+        let mut previous = None;
+        let mut next = None;
+        for frame in animation.keyframes.iter().rev() {
+            if let Some(frame_value) = value(frame) {
+                if frame.progress >= progress {
+                    previous = Some((frame.progress, frame_value));
+                } else {
+                    next = Some((frame.progress, frame_value));
+                    break;
+                }
+            }
+        }
+        let previous = previous.unwrap_or((1.0, baseline));
+        let next = next.unwrap_or((0.0, baseline));
+        let amount =
+            ((previous.0 - progress) / (previous.0 - next.0).max(f64::EPSILON)).clamp(0.0, 1.0);
+        (previous, next, amount)
+    } else {
+        let mut previous = (0.0, baseline);
+        let mut next = (1.0, baseline);
+        for frame in &animation.keyframes {
+            if let Some(frame_value) = value(frame) {
+                if frame.progress <= progress {
+                    previous = (frame.progress, frame_value);
+                } else {
+                    next = (frame.progress, frame_value);
+                    break;
+                }
+            }
+        }
+        if progress >= 1.0 {
+            return animation
+                .keyframes
+                .iter()
+                .rev()
+                .find_map(&value)
+                .unwrap_or(baseline);
+        }
+        let amount =
+            ((progress - previous.0) / (next.0 - previous.0).max(f64::EPSILON)).clamp(0.0, 1.0);
+        (previous, next, amount)
+    };
+    let easing = qicut_caption_animation_keyframe_timing_function(animation, previous.0);
+    let eased = qicut_caption_timing_function_value(easing, amount, reverse_easing, before_timing);
+    previous.1 + (next.1 - previous.1) * eased
+}
+
+fn qicut_caption_animation_keyframe_timing_function(
+    animation: &QiCutCaptionAnimation,
+    progress: f64,
+) -> QiCutCaptionTimingFunction {
+    animation
+        .keyframes
+        .iter()
+        .find(|frame| (frame.progress - progress).abs() < f64::EPSILON)
+        .and_then(|frame| frame.timing_function)
+        .unwrap_or(animation.timing_function)
+}
+
+fn qicut_caption_animation_color_at(
+    animation: &QiCutCaptionAnimation,
+    progress: f64,
+    baseline: QiCutCaptionColor,
+    reverse_easing: bool,
+    before_timing: bool,
+    read: impl Fn(&QiCutCaptionAnimationKeyframe) -> Option<QiCutCaptionColor> + Copy,
+) -> QiCutCaptionColor {
+    let channel = |read_channel: fn(QiCutCaptionColor) -> u8| {
+        qicut_caption_animation_number_at(
+            animation,
+            progress,
+            f64::from(read_channel(baseline)),
+            reverse_easing,
+            before_timing,
+            |frame| read(frame).map(|color| f64::from(read_channel(color))),
+        )
+        .round()
+        .clamp(0.0, 255.0) as u8
+    };
+    QiCutCaptionColor {
+        red: channel(|color| color.red),
+        green: channel(|color| color.green),
+        blue: channel(|color| color.blue),
+        alpha: channel(|color| color.alpha),
+    }
+}
+
+fn qicut_caption_animation_value_tags(
+    style: &QiCutCaptionStyle,
+    properties: QiCutCaptionAnimationProperties,
+    values: QiCutCaptionAnimationValues,
+) -> String {
+    let mut tags = String::new();
+    if properties.font_size {
+        tags.push_str(&format!("\\fs{:.2}", values.font_size_px.clamp(1.0, 512.0)));
+    }
+    if properties.letter_spacing {
+        tags.push_str(&format!(
+            "\\fsp{:.2}",
+            values.letter_spacing_px.clamp(-64.0, 64.0)
+        ));
+    }
+    if properties.color {
+        tags.push_str(&format!("\\1c{}", values.color.ass_bgr()));
+    }
+    if properties.background_color {
+        tags.push_str(&format!("\\4c{}", values.background_color.ass_bgr()));
+    }
+    if properties.opacity || properties.color || properties.background_color {
+        tags.push_str(&qicut_caption_opacity_tags(
+            style,
+            values.opacity,
+            values.color,
+            values.background_color,
+        ));
+    }
+    if properties.text_shadow {
+        let opacity = (values.opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let outline_alpha = 255_u8.saturating_sub(qicut_caption_style_multiply_alpha(
+            values.text_shadow.color.alpha,
+            opacity,
+        ));
+        tags.push_str(&format!(
+            "\\bord{:.2}\\shad{:.2}\\3c{}\\3a&H{:02X}&",
+            values.text_shadow.outline_px.clamp(0.0, 16.0),
+            values.text_shadow.shadow_px.clamp(0.0, 16.0),
+            values.text_shadow.color.ass_bgr(),
+            outline_alpha,
+        ));
+    }
+    if properties.blur {
+        tags.push_str(&format!("\\blur{:.2}", values.blur_px.clamp(0.0, 64.0)));
+    }
+    if properties.transform {
+        tags.push_str(&format!(
+            "\\fscx{:.2}\\fscy{:.2}\\frz{:.2}",
+            values.transform.scale_x_percent.clamp(0.0, 1_000.0),
+            values.transform.scale_y_percent.clamp(0.0, 1_000.0),
+            values.transform.rotation_deg.clamp(-36_000.0, 36_000.0),
+        ));
+    }
+    tags
+}
+
+fn qicut_caption_opacity_tags(
+    style: &QiCutCaptionStyle,
+    opacity: f64,
+    primary_color: QiCutCaptionColor,
+    background_color: QiCutCaptionColor,
+) -> String {
+    let opacity = (opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let alpha_tag =
+        |alpha: u8| 255_u8.saturating_sub(qicut_caption_style_multiply_alpha(alpha, opacity));
+    format!(
+        "\\1a&H{:02X}&\\3a&H{:02X}&\\4a&H{:02X}&",
+        alpha_tag(primary_color.alpha),
+        alpha_tag(style.outline_color.alpha),
+        alpha_tag(background_color.alpha),
+    )
+}
+
+fn qicut_caption_timing_function_value(
+    timing_function: QiCutCaptionTimingFunction,
+    progress: f64,
+    reversed: bool,
+    before: bool,
+) -> f64 {
+    let progress = progress.clamp(0.0, 1.0);
+    match timing_function {
+        QiCutCaptionTimingFunction::CubicBezier(bezier) => {
+            let bezier = if reversed {
+                qicut_caption_reverse_bezier(bezier)
+            } else {
+                bezier
+            };
+            qicut_caption_bezier_value(bezier, progress)
+        }
+        QiCutCaptionTimingFunction::Steps { count, position } => {
+            let input_progress = if reversed { 1.0 - progress } else { progress };
+            let output_progress =
+                qicut_caption_steps_value(count, position, input_progress, before);
+            if reversed {
+                1.0 - output_progress
+            } else {
+                output_progress
+            }
+        }
+    }
+}
+
+fn qicut_caption_steps_value(
+    count: u8,
+    position: QiCutCaptionStepPosition,
+    progress: f64,
+    before: bool,
+) -> f64 {
+    let progress = progress.clamp(0.0, 1.0);
+    let scaled_progress = progress * f64::from(count);
+    let mut current_step = scaled_progress.floor() as i64;
+    if matches!(
+        position,
+        QiCutCaptionStepPosition::Start | QiCutCaptionStepPosition::Both
+    ) {
+        current_step += 1;
+    }
+    if before && scaled_progress.fract() == 0.0 {
+        current_step -= 1;
+    }
+    if current_step < 0 {
+        current_step = 0;
+    }
+    let jumps = match position {
+        QiCutCaptionStepPosition::Start | QiCutCaptionStepPosition::End => i64::from(count),
+        QiCutCaptionStepPosition::None => i64::from(count) - 1,
+        QiCutCaptionStepPosition::Both => i64::from(count) + 1,
+    };
+    if current_step > jumps {
+        current_step = jumps;
+    }
+    current_step as f64 / jumps as f64
+}
+
+fn qicut_caption_bezier_value(bezier: QiCutCaptionBezier, progress: f64) -> f64 {
+    let progress = progress.clamp(0.0, 1.0);
+    let mut low = 0.0;
+    let mut high = 1.0;
+    for _ in 0..24 {
+        let parameter = (low + high) / 2.0;
+        if qicut_caption_cubic_bezier_component(parameter, bezier.x1, bezier.x2) < progress {
+            low = parameter;
+        } else {
+            high = parameter;
+        }
+    }
+    qicut_caption_cubic_bezier_component((low + high) / 2.0, bezier.y1, bezier.y2).clamp(0.0, 1.0)
+}
+
+fn qicut_caption_cubic_bezier_component(parameter: f64, first: f64, second: f64) -> f64 {
+    let inverse = 1.0 - parameter;
+    3.0 * inverse * inverse * parameter * first
+        + 3.0 * inverse * parameter * parameter * second
+        + parameter.powi(3)
+}
+
+fn qicut_css_matching_brace(input: &str, open: usize) -> Option<usize> {
+    let bytes = input.as_bytes();
+    if bytes.get(open) != Some(&b'{') {
+        return None;
+    }
+    let mut depth = 1_u32;
+    let mut quote = None;
+    let mut escaped = false;
+    for (index, byte) in bytes.iter().copied().enumerate().skip(open + 1) {
+        if let Some(active_quote) = quote {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == active_quote {
+                quote = None;
+            }
+            continue;
+        }
+        match byte {
+            b'\'' | b'"' => quote = Some(byte),
+            b'{' => depth = depth.checked_add(1)?,
+            b'}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(index);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}

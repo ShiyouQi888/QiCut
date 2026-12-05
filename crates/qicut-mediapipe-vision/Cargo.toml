@@ -1,0 +1,25 @@
+[package]
+name = "qicut-mediapipe-vision"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "QiCut's isolated safe interface to additional MediaPipe Tasks Vision APIs"
+
+[package.metadata.qicut]
+product_name = "QiCut"
+domain_api = 1
+
+[lib]
+path = "src/QiCutMediaPipeVision.rs"
+
+[dependencies]
+libloading.workspace = true
+mediapipe.workspace = true
+
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"

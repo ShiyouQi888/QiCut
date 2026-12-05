@@ -253,7 +253,7 @@ pub fn qicut_import_cmx3600_edl(
     }
 
     let mut diagnostics = BTreeSet::from([
-        "Only straight-cut timing and registered media references are imported; transitions, transforms, grading, effects, animation, and audio automation are not represented by this EDL import.".to_owned(),
+        "Only straight-cut timing and registered media references are imported; video/audio source ranges must match record duration, still-image duration comes from record in/out, and transitions, transforms, grading, effects, animation, and audio automation are not represented by this EDL import.".to_owned(),
     ]);
     let mut clips = Vec::with_capacity(events.len());
     let mut reel_asset_bindings = BTreeMap::new();
@@ -283,15 +283,9 @@ pub fn qicut_import_cmx3600_edl(
             timecode_mode,
             &event.number.to_string(),
         )?;
-        if source_out_frames <= source_in_frames || record_out_frames <= record_in_frames {
+        if record_out_frames <= record_in_frames {
             return Err(format!(
                 "EDL event {:03} has an empty or reversed time range",
-                event.number
-            ));
-        }
-        if source_out_frames - source_in_frames != record_out_frames - record_in_frames {
-            return Err(format!(
-                "EDL event {:03} changes speed; only 1× straight cuts are supported",
                 event.number
             ));
         }
@@ -320,12 +314,12 @@ pub fn qicut_import_cmx3600_edl(
                 )
             })?;
         match (event.channel, asset.kind) {
-            (QiCutEdlChannel::Video, QiCutAssetKind::Video) => {}
+            (QiCutEdlChannel::Video, QiCutAssetKind::Video | QiCutAssetKind::Image) => {}
             (QiCutEdlChannel::Audio, QiCutAssetKind::Audio | QiCutAssetKind::Video) => {}
-            (_, QiCutAssetKind::Image) => {
+            (QiCutEdlChannel::Audio, QiCutAssetKind::Image) => {
                 return Err(format!(
-                    "EDL event {:03} maps to still image asset '{}'; CMX 3600 source ranges require audio/video media",
-                    event.number, asset.id
+                    "EDL event {:03} maps a still image to an audio channel",
+                    event.number
                 ));
             }
             (QiCutEdlChannel::Video, _) => {
@@ -336,8 +330,20 @@ pub fn qicut_import_cmx3600_edl(
             }
         }
 
-        let source_in_us =
-            qicut_frames_to_time_us(source_in_frames, fps_numerator, fps_denominator)?;
+        if asset.kind != QiCutAssetKind::Image {
+            if source_out_frames <= source_in_frames {
+                return Err(format!(
+                    "EDL event {:03} has an empty or reversed source time range",
+                    event.number
+                ));
+            }
+            if source_out_frames - source_in_frames != record_out_frames - record_in_frames {
+                return Err(format!(
+                    "EDL event {:03} changes speed; only 1× straight cuts are supported",
+                    event.number
+                ));
+            }
+        }
         let start_us = qicut_frames_to_time_us(record_in_frames, fps_numerator, fps_denominator)?;
         let record_end_us =
             qicut_frames_to_time_us(record_out_frames, fps_numerator, fps_denominator)?;
@@ -350,29 +356,42 @@ pub fn qicut_import_cmx3600_edl(
                     event.number
                 )
             })?;
-        let source_out_us = source_in_us
-            .checked_add(timeline_duration_us)
-            .ok_or_else(|| format!("EDL event {:03} source range overflows", event.number))?;
-        if qicut_time_to_frames(source_out_us, fps_numerator, fps_denominator)? != source_out_frames
-        {
-            return Err(format!(
-                "EDL event {:03} cannot be represented on QiCut's microsecond timeline without shifting a source frame",
+        let (source_in_us, source_out_us) = if asset.kind == QiCutAssetKind::Image {
+            diagnostics.insert(format!(
+                "EDL event {:03} maps a still image; its record in/out points define duration and source timecodes are ignored.",
                 event.number
             ));
-        }
-        if asset
-            .duration_us
-            .is_some_and(|duration| source_out_us > duration)
-        {
-            return Err(format!(
-                "EDL event {:03} source out exceeds the registered duration of asset '{}'",
-                event.number, asset.id
-            ));
-        }
+            (0, timeline_duration_us)
+        } else {
+            let source_in_us =
+                qicut_frames_to_time_us(source_in_frames, fps_numerator, fps_denominator)?;
+            let source_out_us = source_in_us
+                .checked_add(timeline_duration_us)
+                .ok_or_else(|| format!("EDL event {:03} source range overflows", event.number))?;
+            if qicut_time_to_frames(source_out_us, fps_numerator, fps_denominator)?
+                != source_out_frames
+            {
+                return Err(format!(
+                    "EDL event {:03} cannot be represented on QiCut's microsecond timeline without shifting a source frame",
+                    event.number
+                ));
+            }
+            if asset
+                .duration_us
+                .is_some_and(|duration| source_out_us > duration)
+            {
+                return Err(format!(
+                    "EDL event {:03} source out exceeds the registered duration of asset '{}'",
+                    event.number, asset.id
+                ));
+            }
+            (source_in_us, source_out_us)
+        };
         reel_asset_bindings.insert(event.reel.clone(), asset.id.clone());
         let clip_id = format!("{clip_id_prefix}-{:03}", event.number);
         clips.push(QiCutClip {
             id: clip_id,
+            link_group_id: None,
             source: QiCutClipSource::Asset {
                 asset_id: asset.id.clone(),
             },
@@ -731,27 +750,39 @@ pub fn qicut_render_cmx3600_edl(
             QiCutTrackKind::Video | QiCutTrackKind::Overlay => Some(QiCutAssetKind::Video),
             QiCutTrackKind::Captions => unreachable!("caption tracks are rejected above"),
         };
-        if asset.kind == QiCutAssetKind::Image {
+        if track.kind == QiCutTrackKind::Audio && asset.kind == QiCutAssetKind::Image {
             return Err(format!(
-                "Clip '{}' uses a still image; current EDL export requires video or audio media with a source time range",
+                "Clip '{}' uses a still image on an audio track; CMX 3600 image events require a video or overlay track",
                 clip.id
             ));
         }
-        if expected_kind.is_some_and(|kind| asset.kind != kind) {
+        if expected_kind
+            .is_some_and(|kind| asset.kind != kind && asset.kind != QiCutAssetKind::Image)
+        {
             return Err(format!(
                 "Clip '{}' uses {:?} media on a {:?} track; move it to a compatible track before EDL export",
                 clip.id, asset.kind, track.kind
             ));
         }
 
-        let source_in = qicut_time_to_frames(clip.source_in_us, fps_numerator, fps_denominator)?;
-        let source_out = qicut_time_to_frames(clip.source_out_us, fps_numerator, fps_denominator)?;
         let record_in = qicut_time_to_frames(clip.start_us, fps_numerator, fps_denominator)?;
         let record_end_us = clip
             .start_us
             .checked_add(duration_us)
             .ok_or_else(|| format!("Clip '{}' timeline end overflows", clip.id))?;
         let record_out = qicut_time_to_frames(record_end_us, fps_numerator, fps_denominator)?;
+        let (source_in, source_out) = if asset.kind == QiCutAssetKind::Image {
+            diagnostics.insert(format!(
+                "Still image clip '{}' is exported with a zero-origin synthetic source range; its record in/out points carry the duration.",
+                qicut_comment(&clip.id)
+            ));
+            (0, record_out.saturating_sub(record_in))
+        } else {
+            (
+                qicut_time_to_frames(clip.source_in_us, fps_numerator, fps_denominator)?,
+                qicut_time_to_frames(clip.source_out_us, fps_numerator, fps_denominator)?,
+            )
+        };
         if source_out <= source_in || record_out <= record_in {
             return Err(format!(
                 "Clip '{}' becomes shorter than one frame at the sequence frame rate",

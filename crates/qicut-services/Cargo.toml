@@ -11,7 +11,7 @@ product_name = "QiCut"
 config_file = "QiCut-Services.json"
 
 [lib]
-path = "src/qicut_services.rs"
+path = "src/QiCutServices.rs"
 
 [dependencies]
 base64.workspace = true

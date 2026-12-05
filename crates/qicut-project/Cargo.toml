@@ -11,7 +11,7 @@ product_name = "QiCut"
 project_format = "qicut.project"
 
 [lib]
-path = "src/qicut_project.rs"
+path = "src/QiCutProject.rs"
 
 [dependencies]
 qicut-color.workspace = true

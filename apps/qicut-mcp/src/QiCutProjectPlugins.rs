@@ -1,13 +1,15 @@
-//! Bounded, read-only discovery for OpenFilm-shaped project plugins.
+//! Bounded discovery and constrained package management for OpenFilm-shaped project plugins.
 //!
-//! This module reads metadata and Agent Skill markdown only. It never loads HTML,
-//! JavaScript, package scripts, stdio commands, or plugin-provided MCP headers.
+//! Package installs write metadata, Agent Skill markdown, and configured-service references.
+//! This module never loads HTML, JavaScript, package scripts, stdio commands, or plugin-provided
+//! MCP headers.
 
 use std::{
     collections::BTreeSet,
     fs,
-    io::Read,
+    io::{Read, Write},
     path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use qicut_services::QiCutServiceSummary;
@@ -24,6 +26,261 @@ const QICUT_PROJECT_PLUGIN_TOTAL_MAX_BYTES: u64 = 8 * 1024 * 1024;
 const QICUT_PROJECT_PLUGIN_SKILL_MAX_BYTES: u64 = 512 * 1024;
 const QICUT_PROJECT_PLUGIN_SKILL_MAX_COUNT: usize = 64;
 const QICUT_PROJECT_PLUGIN_SKILL_TOTAL_MAX_COUNT: usize = 256;
+
+/// Install a project-local OpenFilm-shaped metadata/skill package without running its code.
+///
+/// The package payload deliberately supports only JSON metadata, Agent Skill markdown, and
+/// connectors bound to an already configured QiCut service. Browser workbenches, package
+/// scripts, arbitrary files, and credentials are never accepted by this writer.
+pub fn qicut_install_project_plugin(
+    project_root: &Path,
+    plugin_id: &str,
+    manifest_json: &str,
+    root_skill: Option<&str>,
+    nested_skills: &[(String, String)],
+    mcp_servers: &[(String, String)],
+    services: &[QiCutServiceSummary],
+) -> Result<Value, String> {
+    if !qicut_plugin_id_is_valid(plugin_id) {
+        return Err("plugin_id must be a lowercase slug of 1 through 32 characters".to_owned());
+    }
+    if manifest_json.len() > QICUT_PROJECT_PLUGIN_FILE_MAX_BYTES as usize {
+        return Err("plugin manifest exceeds the 64 KiB limit".to_owned());
+    }
+    let manifest: Value = serde_json::from_str(manifest_json)
+        .map_err(|error| format!("plugin manifest is invalid JSON: {error}"))?;
+    if qicut_localized_strings(manifest.get("title"), 300).is_empty() {
+        return Err("plugin manifest requires at least one localized title".to_owned());
+    }
+
+    let declared_skills = qicut_slug_array(manifest.get("skills"));
+    if nested_skills.len() > QICUT_PROJECT_PLUGIN_SKILL_MAX_COUNT {
+        return Err("plugin package exceeds the 64 nested-skill limit".to_owned());
+    }
+    let mut nested_skill_names = BTreeSet::new();
+    let mut package_bytes = manifest_json.len() as u64;
+    for (name, content) in nested_skills {
+        if !qicut_plugin_skill_name_is_valid(name) || !nested_skill_names.insert(name.as_str()) {
+            return Err(format!(
+                "plugin nested skill name is invalid or duplicated: {name}"
+            ));
+        }
+        if !declared_skills.contains(name) {
+            return Err(format!(
+                "nested skill '{name}' is not declared by the plugin manifest"
+            ));
+        }
+        if content.is_empty() || content.len() as u64 > QICUT_PROJECT_PLUGIN_SKILL_MAX_BYTES {
+            return Err(format!(
+                "nested skill '{name}' must be non-empty and at most 512 KiB"
+            ));
+        }
+        package_bytes = package_bytes.saturating_add(content.len() as u64);
+        if package_bytes > QICUT_PROJECT_PLUGIN_TOTAL_MAX_BYTES {
+            return Err("plugin package exceeds the 8 MiB total payload limit".to_owned());
+        }
+    }
+    if nested_skill_names.len() != declared_skills.len() {
+        return Err(
+            "every manifest-declared nested skill must be included in the package".to_owned(),
+        );
+    }
+    if let Some(content) = root_skill {
+        if content.is_empty() || content.len() as u64 > QICUT_PROJECT_PLUGIN_SKILL_MAX_BYTES {
+            return Err("root skill must be non-empty and at most 512 KiB".to_owned());
+        }
+        package_bytes = package_bytes.saturating_add(content.len() as u64);
+        if package_bytes > QICUT_PROJECT_PLUGIN_TOTAL_MAX_BYTES {
+            return Err("plugin package exceeds the 8 MiB total payload limit".to_owned());
+        }
+    }
+
+    if mcp_servers.len() > 8 {
+        return Err("plugin package exceeds the 8 remote MCP connector limit".to_owned());
+    }
+    let mut connector_names = BTreeSet::new();
+    let mut connector_map = serde_json::Map::new();
+    for (server_name, service_id) in mcp_servers {
+        if !qicut_server_name_is_valid(server_name) || !connector_names.insert(server_name.as_str())
+        {
+            return Err(format!(
+                "plugin MCP server name is invalid or duplicated: {server_name}"
+            ));
+        }
+        let service = services
+            .iter()
+            .find(|service| service.id == *service_id)
+            .ok_or_else(|| format!("QiCut service '{service_id}' is not configured"))?;
+        qicut_safe_mcp_endpoint(&service.base_url).ok_or_else(|| {
+            format!("plugin MCP service '{service_id}' must use a safe HTTPS or loopback URL")
+        })?;
+        connector_map.insert(
+            server_name.clone(),
+            json!({"type": "http", "url": service.base_url}),
+        );
+    }
+    let connector_json = if connector_map.is_empty() {
+        None
+    } else {
+        Some(
+            serde_json::to_string(&json!({"mcpServers": connector_map}))
+                .map_err(|error| error.to_string())?,
+        )
+    };
+    if let Some(config) = &connector_json {
+        package_bytes = package_bytes.saturating_add(config.len() as u64);
+    }
+    if package_bytes > QICUT_PROJECT_PLUGIN_TOTAL_MAX_BYTES {
+        return Err("plugin package exceeds the 8 MiB total payload limit".to_owned());
+    }
+
+    let project_root = fs::canonicalize(project_root).map_err(|error| error.to_string())?;
+    let skills_root = qicut_project_plugin_skills_root_for_write(&project_root)?;
+    let existing_entries = fs::read_dir(&skills_root)
+        .map_err(|error| error.to_string())?
+        .take(QICUT_PROJECT_PLUGIN_MAX_ENTRIES)
+        .count();
+    if existing_entries >= QICUT_PROJECT_PLUGIN_MAX_ENTRIES {
+        return Err("project skills directory has reached its 256-entry limit".to_owned());
+    }
+    let existing_plugins = qicut_list_project_plugins(&project_root, services)?;
+    if existing_plugins.truncated {
+        return Err(
+            "project plugin scan is truncated; resolve the existing plugin limits first".to_owned(),
+        );
+    }
+    if existing_plugins.plugins.len() >= QICUT_PROJECT_PLUGIN_MAX_COUNT {
+        return Err("project has reached its 64-plugin limit".to_owned());
+    }
+
+    let destination = skills_root.join(plugin_id);
+    if fs::symlink_metadata(&destination).is_ok() {
+        return Err(format!("project plugin '{plugin_id}' already exists"));
+    }
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| error.to_string())?
+        .as_nanos();
+    let staging = skills_root.join(format!(".qicut-install-{plugin_id}-{nonce}"));
+    fs::create_dir(&staging).map_err(|error| error.to_string())?;
+
+    let write_result = (|| {
+        qicut_write_plugin_package_file(&staging.join("openfilm.json"), manifest_json.as_bytes())?;
+        if let Some(content) = root_skill {
+            qicut_write_plugin_package_file(&staging.join("SKILL.md"), content.as_bytes())?;
+        }
+        if let Some(config) = &connector_json {
+            qicut_write_plugin_package_file(&staging.join(".mcp.json"), config.as_bytes())?;
+        }
+        for (name, content) in nested_skills {
+            let folder = staging.join("skills").join(name);
+            fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+            qicut_write_plugin_package_file(&folder.join("SKILL.md"), content.as_bytes())?;
+        }
+        Ok::<(), String>(())
+    })();
+    if let Err(error) = write_result {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(error);
+    }
+    if let Err(error) = fs::rename(&staging, &destination) {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(error.to_string());
+    }
+
+    Ok(json!({
+        "plugin_id": plugin_id,
+        "installed": true,
+        "project_relative_path": format!("skills/{plugin_id}"),
+        "root_skill_installed": root_skill.is_some(),
+        "nested_skill_count": nested_skills.len(),
+        "remote_mcp_server_count": connector_names.len(),
+        "runtime_supported": false,
+        "arbitrary_code_executed": false
+    }))
+}
+
+/// Remove a project plugin from discovery while retaining its files in a project-local archive.
+pub fn qicut_uninstall_project_plugin(
+    project_root: &Path,
+    plugin_id: &str,
+) -> Result<Value, String> {
+    if !qicut_plugin_id_is_valid(plugin_id) {
+        return Err("plugin_id must be a lowercase slug of 1 through 32 characters".to_owned());
+    }
+    let project_root = fs::canonicalize(project_root).map_err(|error| error.to_string())?;
+    let skills_root = super::qicut_project_skills::qicut_project_skills_root(&project_root)
+        .ok_or_else(|| "project skills directory does not exist or is unsafe".to_owned())?;
+    let source = skills_root.join(plugin_id);
+    let plugin_folder = qicut_safe_directory(&skills_root, &source)
+        .ok_or_else(|| format!("project plugin '{plugin_id}' was not found or is unsafe"))?;
+    if qicut_safe_file(&plugin_folder, "openfilm.json").is_none() {
+        return Err(format!(
+            "project directory '{plugin_id}' does not contain a safe OpenFilm plugin manifest"
+        ));
+    }
+
+    let archive_root = project_root.join(".qicut-plugin-archive");
+    qicut_create_project_plugin_archive_root(&project_root, &archive_root)?;
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| error.to_string())?
+        .as_nanos();
+    let archive_name = format!("{plugin_id}-{nonce}");
+    let archive = archive_root.join(&archive_name);
+    fs::rename(&plugin_folder, &archive).map_err(|error| error.to_string())?;
+    Ok(json!({
+        "plugin_id": plugin_id,
+        "uninstalled": true,
+        "archived_relative_path": format!(".qicut-plugin-archive/{archive_name}"),
+        "archive_preserved": true
+    }))
+}
+
+fn qicut_project_plugin_skills_root_for_write(project_root: &Path) -> Result<PathBuf, String> {
+    let requested = project_root.join("skills");
+    match fs::symlink_metadata(&requested) {
+        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
+        Ok(_) => return Err("project skills path is not a safe directory".to_owned()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir(&requested).map_err(|error| error.to_string())?;
+        }
+        Err(error) => return Err(error.to_string()),
+    }
+    let canonical = fs::canonicalize(&requested).map_err(|error| error.to_string())?;
+    if !canonical.starts_with(project_root) {
+        return Err("project skills directory escapes the project root".to_owned());
+    }
+    Ok(canonical)
+}
+
+fn qicut_create_project_plugin_archive_root(
+    project_root: &Path,
+    archive_root: &Path,
+) -> Result<(), String> {
+    match fs::symlink_metadata(archive_root) {
+        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
+        Ok(_) => return Err("plugin archive path is not a safe directory".to_owned()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir(archive_root).map_err(|error| error.to_string())?;
+        }
+        Err(error) => return Err(error.to_string()),
+    }
+    let canonical = fs::canonicalize(archive_root).map_err(|error| error.to_string())?;
+    if !canonical.starts_with(project_root) {
+        return Err("plugin archive directory escapes the project root".to_owned());
+    }
+    Ok(())
+}
+
+fn qicut_write_plugin_package_file(path: &Path, content: &[u8]) -> Result<(), String> {
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|error| error.to_string())?;
+    file.write_all(content).map_err(|error| error.to_string())
+}
 
 #[derive(Clone, Debug, Serialize)]
 pub struct QiCutProjectPluginListing {

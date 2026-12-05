@@ -1,0 +1,1706 @@
+//! QiCut's native AI workspace window and the human approval surface for MCP edits.
+
+#[path = "QiCutAgentRuntime.rs"]
+mod qicut_agent_runtime;
+#[path = "QiCutAgentSessionStore.rs"]
+mod qicut_agent_session_store;
+
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{SyncSender, sync_channel},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use serde_json::Value;
+use windows_sys::Win32::{
+    Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
+    System::LibraryLoader::GetModuleHandleW,
+    UI::{
+        Controls::{EM_SCROLLCARET, EM_SETSEL},
+        Input::KeyboardAndMouse::EnableWindow,
+        WindowsAndMessaging::{
+            CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CBS_DROPDOWNLIST, CBS_HASSTRINGS,
+            CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, ES_AUTOHSCROLL, ES_AUTOVSCROLL,
+            ES_MULTILINE, ES_READONLY, ES_WANTRETURN, GetClientRect, GetDlgItem,
+            GetWindowTextLengthW, GetWindowTextW, IDC_ARROW, IDYES, LoadCursorW,
+            MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_YESNO, MessageBoxW, MoveWindow,
+            PostMessageW, RegisterClassW, SW_SHOW, SendMessageW, SetForegroundWindow,
+            SetWindowTextW, ShowWindow, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY, WM_SIZE,
+            WNDCLASSW, WS_CHILD, WS_EX_CLIENTEDGE, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
+            WS_VSCROLL,
+        },
+    },
+};
+
+use super::qicut_editor;
+
+pub(super) struct QiCutCanvasProviderService {
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) has_key: bool,
+}
+
+pub(super) fn qicut_canvas_provider_services() -> Result<Vec<QiCutCanvasProviderService>, String> {
+    qicut_agent_runtime::qicut_agent_services().map(|services| {
+        services
+            .into_iter()
+            .map(|service| QiCutCanvasProviderService {
+                id: service.id,
+                name: service.name,
+                has_key: service.has_key,
+            })
+            .collect()
+    })
+}
+
+pub(super) fn qicut_canvas_generation_call(
+    manifest_path: &Path,
+    tool_name: &str,
+    arguments: &Value,
+) -> Result<(), String> {
+    qicut_agent_runtime::qicut_agent_run_canvas_tool(manifest_path, tool_name, arguments)
+}
+
+const QICUT_AGENT_CLASS_NAME: &[u16] = &[
+    81, 105, 67, 117, 116, 65, 103, 101, 110, 116, 87, 111, 114, 107, 115, 112, 97, 99, 101, 0,
+];
+const QICUT_AGENT_CONTROL_SERVICE: u16 = 5201;
+const QICUT_AGENT_CONTROL_MODEL: u16 = 5202;
+const QICUT_AGENT_CONTROL_TRANSCRIPT: u16 = 5203;
+const QICUT_AGENT_CONTROL_PROMPT: u16 = 5204;
+const QICUT_AGENT_CONTROL_SEND: u16 = 5205;
+const QICUT_AGENT_CONTROL_CLEAR: u16 = 5206;
+const QICUT_AGENT_CONTROL_SESSION: u16 = 5207;
+const QICUT_AGENT_CONTROL_NEW_SESSION: u16 = 5208;
+const QICUT_AGENT_CONTROL_DELETE_SESSION: u16 = 5209;
+const QICUT_AGENT_CONTROL_CANCEL: u16 = 5210;
+const QICUT_AGENT_CONTROL_RUN_LOG: u16 = 5211;
+const QICUT_AGENT_CBN_SELCHANGE: u16 = 1;
+const QICUT_AGENT_WM_APPROVAL: u32 = 0x8000 + 62;
+const QICUT_AGENT_WM_COMPLETE: u32 = 0x8000 + 63;
+const QICUT_AGENT_WM_STREAM: u32 = 0x8000 + 64;
+const QICUT_AGENT_TRANSCRIPT_LIMIT: usize = 120_000;
+const QICUT_AGENT_APPROVAL_TIMEOUT: Duration = Duration::from_secs(300);
+
+static QICUT_AGENT_CLASS_REGISTERED: OnceLock<()> = OnceLock::new();
+static QICUT_AGENT_WINDOWS: OnceLock<Mutex<HashMap<isize, QiCutAgentWindowState>>> =
+    OnceLock::new();
+static QICUT_AGENT_WINDOW_HANDLE: OnceLock<Mutex<isize>> = OnceLock::new();
+
+struct QiCutAgentApproval {
+    tool_name: String,
+    arguments: Value,
+    response: SyncSender<bool>,
+}
+
+struct QiCutAgentWindowState {
+    services: Vec<qicut_agent_runtime::QiCutAgentService>,
+    manifest_path: Option<PathBuf>,
+    project_id: Option<String>,
+    session_store: Option<qicut_agent_session_store::QiCutAgentSessionStore>,
+    sessions: Vec<qicut_agent_session_store::QiCutAgentSession>,
+    active_session_id: Option<String>,
+    session_title: String,
+    messages: Vec<Value>,
+    transcript: String,
+    pending: bool,
+    pending_prompt: Option<String>,
+    pending_run: Option<Arc<Mutex<qicut_agent_session_store::QiCutAgentRunRecord>>>,
+    streaming_text_started: bool,
+    stream_chunks: Arc<Mutex<Vec<String>>>,
+    shared_result: Arc<Mutex<Option<Result<qicut_agent_runtime::QiCutAgentTurn, String>>>>,
+    approval: Arc<Mutex<Option<QiCutAgentApproval>>>,
+    cancelled: Arc<AtomicBool>,
+}
+
+struct QiCutAgentProjectSessions {
+    store: qicut_agent_session_store::QiCutAgentSessionStore,
+    sessions: Vec<qicut_agent_session_store::QiCutAgentSession>,
+    active_session_id: String,
+    title: String,
+    messages: Vec<Value>,
+}
+
+pub(super) unsafe fn qicut_open(hwnd: HWND) {
+    unsafe {
+        if let Some(existing) = QICUT_AGENT_WINDOW_HANDLE
+            .get_or_init(|| Mutex::new(0))
+            .lock()
+            .ok()
+            .map(|handle| *handle)
+            .filter(|handle| !(*handle as HWND).is_null())
+        {
+            ShowWindow(existing as HWND, SW_SHOW);
+            SetForegroundWindow(existing as HWND);
+            return;
+        }
+
+        let _ = QICUT_AGENT_CLASS_REGISTERED.get_or_init(|| {
+            let class = WNDCLASSW {
+                style: 0,
+                lpfnWndProc: Some(qicut_agent_window_proc),
+                cbClsExtra: 0,
+                cbWndExtra: 0,
+                hInstance: GetModuleHandleW(std::ptr::null()),
+                hIcon: std::ptr::null_mut(),
+                hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
+                hbrBackground: std::ptr::null_mut(),
+                lpszMenuName: std::ptr::null(),
+                lpszClassName: QICUT_AGENT_CLASS_NAME.as_ptr(),
+            };
+            RegisterClassW(&class);
+        });
+        let instance = GetModuleHandleW(std::ptr::null());
+        let title = qicut_wide("QiCut AI Workspace");
+        let window = CreateWindowExW(
+            0,
+            QICUT_AGENT_CLASS_NAME.as_ptr(),
+            title.as_ptr(),
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            820,
+            700,
+            hwnd,
+            std::ptr::null_mut(),
+            instance,
+            std::ptr::null(),
+        );
+        if window.is_null() {
+            let message = qicut_wide("QiCut could not create the native AI workspace window.");
+            let heading = qicut_wide("QiCut AI Workspace");
+            MessageBoxW(hwnd, message.as_ptr(), heading.as_ptr(), MB_ICONWARNING);
+            return;
+        }
+        *QICUT_AGENT_WINDOW_HANDLE
+            .get_or_init(|| Mutex::new(0))
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = window as isize;
+        ShowWindow(window, SW_SHOW);
+        SetForegroundWindow(window);
+    }
+}
+
+unsafe extern "system" fn qicut_agent_window_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    unsafe {
+        match message {
+            WM_CREATE => {
+                qicut_agent_initialize_window(hwnd);
+                0
+            }
+            WM_SIZE => {
+                qicut_agent_layout(hwnd);
+                0
+            }
+            WM_COMMAND => {
+                let command = (wparam & 0xffff) as u16;
+                let notification = (wparam >> 16) as u16;
+                if notification == 0 && command == QICUT_AGENT_CONTROL_SEND {
+                    qicut_agent_send(hwnd);
+                    return 0;
+                }
+                if notification == 0 && command == QICUT_AGENT_CONTROL_CLEAR {
+                    qicut_agent_clear(hwnd);
+                    return 0;
+                }
+                if notification == 0 && command == QICUT_AGENT_CONTROL_RUN_LOG {
+                    qicut_agent_show_run_log(hwnd);
+                    return 0;
+                }
+                if notification == QICUT_AGENT_CBN_SELCHANGE
+                    && command == QICUT_AGENT_CONTROL_SESSION
+                {
+                    qicut_agent_select_session(hwnd);
+                    return 0;
+                }
+                if notification == 0 && command == QICUT_AGENT_CONTROL_NEW_SESSION {
+                    qicut_agent_new_session(hwnd);
+                    return 0;
+                }
+                if notification == 0 && command == QICUT_AGENT_CONTROL_DELETE_SESSION {
+                    qicut_agent_delete_session(hwnd);
+                    return 0;
+                }
+                if notification == 0 && command == QICUT_AGENT_CONTROL_CANCEL {
+                    qicut_agent_cancel(hwnd);
+                    EnableWindow(GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_CANCEL)), 0);
+                    qicut_agent_append_message(hwnd, "QiCut AI cancellation requested.");
+                    return 0;
+                }
+                DefWindowProcW(hwnd, message, wparam, lparam)
+            }
+            QICUT_AGENT_WM_APPROVAL => {
+                qicut_agent_confirm_operation(hwnd);
+                0
+            }
+            QICUT_AGENT_WM_COMPLETE => {
+                qicut_agent_complete_turn(hwnd);
+                0
+            }
+            QICUT_AGENT_WM_STREAM => {
+                qicut_agent_flush_stream(hwnd);
+                0
+            }
+            WM_CLOSE => {
+                qicut_agent_cancel(hwnd);
+                DefWindowProcW(hwnd, message, wparam, lparam)
+            }
+            WM_DESTROY => {
+                qicut_agent_cancel(hwnd);
+                if let Some(mut handle) = QICUT_AGENT_WINDOW_HANDLE
+                    .get()
+                    .and_then(|handle| handle.lock().ok())
+                    && *handle == hwnd as isize
+                {
+                    *handle = 0;
+                }
+                if let Some(mut windows) = QICUT_AGENT_WINDOWS
+                    .get()
+                    .and_then(|windows| windows.lock().ok())
+                {
+                    windows.remove(&(hwnd as isize));
+                }
+                0
+            }
+            _ => DefWindowProcW(hwnd, message, wparam, lparam),
+        }
+    }
+}
+
+unsafe fn qicut_agent_initialize_window(hwnd: HWND) {
+    let (services, service_error) = match qicut_agent_runtime::qicut_agent_services() {
+        Ok(services) => (services, None),
+        Err(error) => (Vec::new(), Some(error)),
+    };
+    let (
+        manifest_path,
+        project_id,
+        session_store,
+        sessions,
+        active_session_id,
+        session_title,
+        messages,
+        session_error,
+    ) = match qicut_editor::qicut_agent_project_context() {
+        Ok((manifest_path, project_id)) => match qicut_agent_load_project_sessions(&project_id) {
+            Ok(loaded) => (
+                Some(manifest_path),
+                Some(project_id),
+                Some(loaded.store),
+                loaded.sessions,
+                Some(loaded.active_session_id),
+                loaded.title,
+                loaded.messages,
+                None,
+            ),
+            Err(error) => (
+                Some(manifest_path),
+                Some(project_id),
+                None,
+                Vec::new(),
+                None,
+                "New session".to_owned(),
+                Vec::new(),
+                Some(error),
+            ),
+        },
+        Err(error) => (
+            None,
+            None,
+            None,
+            Vec::new(),
+            None,
+            "New session".to_owned(),
+            Vec::new(),
+            Some(error),
+        ),
+    };
+    let mut transcript = String::from(
+        "QiCut AI workspace is connected to the live MCP tool catalog. Select a configured chat service, enter its model ID, and describe an edit or animation.\r\n\r\n",
+    );
+    if manifest_path.is_none() {
+        transcript.push_str("Open or save a QiCut project before requesting project changes.\r\n");
+    }
+    if let Some(error) = session_error {
+        transcript.push_str(&format!("Could not load QiCut AI sessions: {error}\r\n"));
+    }
+    if let Some(error) = service_error {
+        transcript.push_str(&format!(
+            "Could not read QiCut AI service settings: {error}\r\n"
+        ));
+    } else if services.is_empty() {
+        transcript.push_str(
+            "No QiCut AI services are configured. Add one with `qicut service add`, then reopen this workspace.\r\n",
+        );
+    }
+    transcript.push_str(&qicut_agent_session_transcript(&messages));
+    let state = QiCutAgentWindowState {
+        services,
+        manifest_path,
+        project_id,
+        session_store,
+        sessions,
+        active_session_id,
+        session_title,
+        messages,
+        transcript,
+        pending: false,
+        pending_prompt: None,
+        pending_run: None,
+        streaming_text_started: false,
+        stream_chunks: Arc::new(Mutex::new(Vec::new())),
+        shared_result: Arc::new(Mutex::new(None)),
+        approval: Arc::new(Mutex::new(None)),
+        cancelled: Arc::new(AtomicBool::new(false)),
+    };
+    let _ = QICUT_AGENT_WINDOWS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .map(|mut windows| windows.insert(hwnd as isize, state));
+
+    unsafe {
+        qicut_agent_create_controls(hwnd);
+        qicut_agent_fill_service_combo(hwnd);
+        qicut_agent_fill_session_combo(hwnd);
+        qicut_agent_set_pending(hwnd, false);
+        qicut_agent_layout(hwnd);
+        qicut_agent_sync_transcript(hwnd);
+    }
+}
+
+fn qicut_agent_load_project_sessions(
+    project_id: &str,
+) -> Result<QiCutAgentProjectSessions, String> {
+    let store = qicut_agent_session_store::QiCutAgentSessionStore::for_current_user(project_id)?;
+    store.recover_interrupted_runs()?;
+    let mut snapshot = store.load()?;
+    if snapshot.sessions.is_empty() {
+        let (_, created) = store.create_session("New session")?;
+        snapshot = created;
+    }
+    let active_session_id = snapshot
+        .active_session_id
+        .clone()
+        .filter(|id| snapshot.sessions.iter().any(|session| &session.id == id))
+        .or_else(|| snapshot.sessions.first().map(|session| session.id.clone()))
+        .ok_or_else(|| "QiCut could not establish an active AI session".to_owned())?;
+    if snapshot.active_session_id.as_deref() != Some(&active_session_id) {
+        store.set_active_session(&active_session_id)?;
+    }
+    let active = snapshot
+        .sessions
+        .iter()
+        .find(|session| session.id == active_session_id)
+        .ok_or_else(|| "The active QiCut AI session disappeared while loading".to_owned())?;
+    let session_title = active.title.clone();
+    let messages = active.messages.clone();
+    Ok(QiCutAgentProjectSessions {
+        store,
+        sessions: snapshot.sessions,
+        active_session_id,
+        title: session_title,
+        messages,
+    })
+}
+
+unsafe fn qicut_agent_create_controls(hwnd: HWND) {
+    unsafe {
+        qicut_agent_create_control(
+            hwnd,
+            "COMBOBOX",
+            "",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | (CBS_DROPDOWNLIST | CBS_HASSTRINGS) as u32,
+            QICUT_AGENT_CONTROL_SERVICE,
+        );
+        qicut_agent_create_control(
+            hwnd,
+            "EDIT",
+            "gpt-4o-mini",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL as u32,
+            QICUT_AGENT_CONTROL_MODEL,
+        );
+        qicut_agent_create_control(
+            hwnd,
+            "COMBOBOX",
+            "",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | (CBS_DROPDOWNLIST | CBS_HASSTRINGS) as u32,
+            QICUT_AGENT_CONTROL_SESSION,
+        );
+        qicut_agent_create_control(
+            hwnd,
+            "BUTTON",
+            "New session",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+            QICUT_AGENT_CONTROL_NEW_SESSION,
+        );
+        qicut_agent_create_control(
+            hwnd,
+            "BUTTON",
+            "Delete",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+            QICUT_AGENT_CONTROL_DELETE_SESSION,
+        );
+        qicut_agent_create_control(
+            hwnd,
+            "EDIT",
+            "",
+            WS_CHILD
+                | WS_VISIBLE
+                | WS_TABSTOP
+                | WS_VSCROLL
+                | (ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY) as u32,
+            QICUT_AGENT_CONTROL_TRANSCRIPT,
+        );
+        qicut_agent_create_control(
+            hwnd,
+            "EDIT",
+            "",
+            WS_CHILD
+                | WS_VISIBLE
+                | WS_TABSTOP
+                | WS_VSCROLL
+                | (ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32,
+            QICUT_AGENT_CONTROL_PROMPT,
+        );
+        qicut_agent_create_control(
+            hwnd,
+            "BUTTON",
+            "Send to QiCut AI",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+            QICUT_AGENT_CONTROL_SEND,
+        );
+        qicut_agent_create_control(
+            hwnd,
+            "BUTTON",
+            "Clear session",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+            QICUT_AGENT_CONTROL_CLEAR,
+        );
+        qicut_agent_create_control(
+            hwnd,
+            "BUTTON",
+            "Cancel",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+            QICUT_AGENT_CONTROL_CANCEL,
+        );
+        qicut_agent_create_control(
+            hwnd,
+            "BUTTON",
+            "Run log",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+            QICUT_AGENT_CONTROL_RUN_LOG,
+        );
+    }
+}
+
+unsafe fn qicut_agent_create_control(
+    parent: HWND,
+    class: &str,
+    label: &str,
+    style: u32,
+    id: u16,
+) -> HWND {
+    let is_edit = class == "EDIT";
+    let class = qicut_wide(class);
+    let label = qicut_wide(label);
+    unsafe {
+        CreateWindowExW(
+            if is_edit { WS_EX_CLIENTEDGE } else { 0 },
+            class.as_ptr(),
+            label.as_ptr(),
+            style,
+            0,
+            0,
+            0,
+            0,
+            parent,
+            id as usize as *mut _,
+            GetModuleHandleW(std::ptr::null()),
+            std::ptr::null(),
+        )
+    }
+}
+
+unsafe fn qicut_agent_fill_service_combo(hwnd: HWND) {
+    let Some(services) = QICUT_AGENT_WINDOWS
+        .get()
+        .and_then(|windows| windows.lock().ok())
+        .and_then(|windows| {
+            windows
+                .get(&(hwnd as isize))
+                .map(|state| state.services.clone())
+        })
+    else {
+        return;
+    };
+    let combo = unsafe { GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_SERVICE)) };
+    for (index, service) in services.iter().enumerate() {
+        let suffix = if service.has_key {
+            "key ready"
+        } else {
+            "no key"
+        };
+        let label = qicut_wide(&format!("{} ({suffix})", service.name));
+        unsafe {
+            SendMessageW(combo, CB_ADDSTRING, 0, label.as_ptr() as isize);
+            if index == 0 {
+                SendMessageW(combo, CB_SETCURSEL, 0, 0);
+            }
+        }
+    }
+}
+
+unsafe fn qicut_agent_fill_session_combo(hwnd: HWND) {
+    let state = QICUT_AGENT_WINDOWS
+        .get()
+        .and_then(|windows| windows.lock().ok())
+        .and_then(|windows| {
+            windows.get(&(hwnd as isize)).map(|state| {
+                (
+                    state.sessions.clone(),
+                    state.active_session_id.clone(),
+                    state.pending,
+                )
+            })
+        });
+    let Some((sessions, active_session_id, pending)) = state else {
+        return;
+    };
+    let combo = unsafe { GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_SESSION)) };
+    unsafe {
+        SendMessageW(combo, 0x014b, 0, 0);
+        for (index, session) in sessions.iter().enumerate() {
+            let label = qicut_wide(&session.title);
+            SendMessageW(combo, CB_ADDSTRING, 0, label.as_ptr() as isize);
+            if active_session_id.as_deref() == Some(session.id.as_str()) {
+                SendMessageW(combo, CB_SETCURSEL, index, 0);
+            }
+        }
+        EnableWindow(combo, i32::from(!pending && !sessions.is_empty()));
+        EnableWindow(
+            GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_NEW_SESSION)),
+            i32::from(!pending),
+        );
+        EnableWindow(
+            GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_DELETE_SESSION)),
+            i32::from(!pending && !sessions.is_empty()),
+        );
+    }
+}
+
+unsafe fn qicut_agent_layout(hwnd: HWND) {
+    let mut client = RECT::default();
+    unsafe { GetClientRect(hwnd, &mut client) };
+    let width = (client.right - client.left).max(620);
+    let height = (client.bottom - client.top).max(500);
+    let margin = 12;
+    let top_width = (width - margin * 3) / 2;
+    let transcript_y = 84;
+    let transcript_height = (height - 258).max(150);
+    let prompt_y = transcript_y + transcript_height + 12;
+    let prompt_height = (height - prompt_y - 52).max(72);
+    unsafe {
+        MoveWindow(
+            GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_SERVICE)),
+            margin,
+            12,
+            top_width,
+            260,
+            1,
+        );
+        MoveWindow(
+            GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_MODEL)),
+            margin * 2 + top_width,
+            12,
+            top_width,
+            28,
+            1,
+        );
+        MoveWindow(
+            GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_SESSION)),
+            margin,
+            48,
+            width - margin * 3 - 190,
+            28,
+            1,
+        );
+        MoveWindow(
+            GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_NEW_SESSION)),
+            width - margin - 174,
+            48,
+            82,
+            28,
+            1,
+        );
+        MoveWindow(
+            GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_DELETE_SESSION)),
+            width - margin - 82,
+            48,
+            82,
+            28,
+            1,
+        );
+        MoveWindow(
+            GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_TRANSCRIPT)),
+            margin,
+            transcript_y,
+            width - margin * 2,
+            transcript_height,
+            1,
+        );
+        MoveWindow(
+            GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_PROMPT)),
+            margin,
+            prompt_y,
+            width - margin * 2,
+            prompt_height,
+            1,
+        );
+        MoveWindow(
+            GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_SEND)),
+            width - 274,
+            height - 38,
+            150,
+            28,
+            1,
+        );
+        MoveWindow(
+            GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_CANCEL)),
+            width - 108,
+            height - 38,
+            84,
+            28,
+            1,
+        );
+        MoveWindow(
+            GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_CLEAR)),
+            margin,
+            height - 38,
+            124,
+            28,
+            1,
+        );
+        MoveWindow(
+            GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_RUN_LOG)),
+            margin + 132,
+            height - 38,
+            92,
+            28,
+            1,
+        );
+    }
+}
+
+unsafe fn qicut_agent_select_session(hwnd: HWND) {
+    let selected_index = unsafe {
+        SendMessageW(
+            GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_SESSION)),
+            CB_GETCURSEL,
+            0,
+            0,
+        )
+    };
+    let selection = QICUT_AGENT_WINDOWS
+        .get()
+        .and_then(|windows| windows.lock().ok())
+        .and_then(|windows| {
+            let state = windows.get(&(hwnd as isize))?;
+            if state.pending {
+                return None;
+            }
+            let index = usize::try_from(selected_index).ok()?;
+            Some((
+                state.session_store.clone()?,
+                state.sessions.get(index)?.id.clone(),
+            ))
+        });
+    let Some((store, session_id)) = selection else {
+        return;
+    };
+    let result = store
+        .set_active_session(&session_id)
+        .and_then(|()| store.load());
+    match result {
+        Ok(snapshot) => {
+            let session = snapshot
+                .sessions
+                .iter()
+                .find(|session| session.id == session_id);
+            if let Some(session) = session {
+                let session_title = session.title.clone();
+                let messages = session.messages.clone();
+                if let Some(windows) = QICUT_AGENT_WINDOWS.get()
+                    && let Ok(mut windows) = windows.lock()
+                    && let Some(state) = windows.get_mut(&(hwnd as isize))
+                {
+                    state.sessions = snapshot.sessions;
+                    state.active_session_id = Some(session_id);
+                    state.session_title = session_title;
+                    state.messages = messages;
+                    state.transcript = qicut_agent_session_transcript(&state.messages);
+                }
+            }
+            unsafe {
+                qicut_agent_fill_session_combo(hwnd);
+                qicut_agent_sync_transcript(hwnd);
+            }
+        }
+        Err(error) => unsafe {
+            qicut_agent_append_message(hwnd, &format!("Could not open QiCut AI session: {error}"));
+        },
+    }
+}
+
+unsafe fn qicut_agent_new_session(hwnd: HWND) {
+    let store = QICUT_AGENT_WINDOWS
+        .get()
+        .and_then(|windows| windows.lock().ok())
+        .and_then(|windows| windows.get(&(hwnd as isize))?.session_store.clone());
+    let Some(store) = store else {
+        unsafe {
+            qicut_agent_append_message(hwnd, "Open a QiCut project before creating a session.");
+        }
+        return;
+    };
+    match store.create_session("New session") {
+        Ok((session, snapshot)) => {
+            if let Some(windows) = QICUT_AGENT_WINDOWS.get()
+                && let Ok(mut windows) = windows.lock()
+                && let Some(state) = windows.get_mut(&(hwnd as isize))
+            {
+                state.sessions = snapshot.sessions;
+                state.active_session_id = Some(session.id);
+                state.session_title = session.title;
+                state.messages.clear();
+                state.transcript =
+                    "New QiCut AI session. Describe an edit or animation.\r\n\r\n".to_owned();
+            }
+            unsafe {
+                qicut_agent_fill_session_combo(hwnd);
+                qicut_agent_sync_transcript(hwnd);
+            }
+        }
+        Err(error) => unsafe {
+            qicut_agent_append_message(
+                hwnd,
+                &format!("Could not create QiCut AI session: {error}"),
+            );
+        },
+    }
+}
+
+unsafe fn qicut_agent_delete_session(hwnd: HWND) {
+    let selection = QICUT_AGENT_WINDOWS
+        .get()
+        .and_then(|windows| windows.lock().ok())
+        .and_then(|windows| {
+            let state = windows.get(&(hwnd as isize))?;
+            Some((
+                state.session_store.clone()?,
+                state.active_session_id.clone()?,
+                state.session_title.clone(),
+            ))
+        });
+    let Some((store, session_id, title)) = selection else {
+        return;
+    };
+    let message = qicut_wide(&format!(
+        "Delete the QiCut AI session \"{}\" and its saved conversation?",
+        qicut_agent_truncate(&title, 120)
+    ));
+    let caption = qicut_wide("Delete QiCut AI Session");
+    if unsafe {
+        MessageBoxW(
+            hwnd,
+            message.as_ptr(),
+            caption.as_ptr(),
+            MB_YESNO | MB_ICONWARNING,
+        )
+    } != IDYES
+    {
+        return;
+    }
+    match store.delete_session(&session_id) {
+        Ok(mut snapshot) => {
+            if snapshot.sessions.is_empty() {
+                match store.create_session("New session") {
+                    Ok((_, created)) => snapshot = created,
+                    Err(error) => {
+                        unsafe {
+                            qicut_agent_append_message(
+                                hwnd,
+                                &format!(
+                                    "The session was deleted, but a replacement could not be created: {error}"
+                                ),
+                            );
+                        }
+                        return;
+                    }
+                }
+            }
+            let Some(active_id) = snapshot.active_session_id.clone() else {
+                return;
+            };
+            if let Some(session) = snapshot
+                .sessions
+                .iter()
+                .find(|session| session.id == active_id)
+            {
+                let session_title = session.title.clone();
+                let messages = session.messages.clone();
+                if let Some(windows) = QICUT_AGENT_WINDOWS.get()
+                    && let Ok(mut windows) = windows.lock()
+                    && let Some(state) = windows.get_mut(&(hwnd as isize))
+                {
+                    state.sessions = snapshot.sessions;
+                    state.active_session_id = Some(active_id);
+                    state.session_title = session_title;
+                    state.messages = messages;
+                    state.transcript = qicut_agent_session_transcript(&state.messages);
+                }
+            }
+            unsafe {
+                qicut_agent_fill_session_combo(hwnd);
+                qicut_agent_sync_transcript(hwnd);
+            }
+        }
+        Err(error) => unsafe {
+            qicut_agent_append_message(
+                hwnd,
+                &format!("Could not delete QiCut AI session: {error}"),
+            );
+        },
+    }
+}
+
+unsafe fn qicut_agent_refresh_project_context(hwnd: HWND) -> Result<(), String> {
+    let (manifest_path, project_id) = qicut_editor::qicut_agent_project_context()?;
+    let current_project_id = QICUT_AGENT_WINDOWS
+        .get()
+        .and_then(|windows| windows.lock().ok())
+        .and_then(|windows| {
+            windows
+                .get(&(hwnd as isize))
+                .and_then(|state| state.project_id.clone())
+        });
+    if current_project_id.as_deref() == Some(project_id.as_str()) {
+        if let Some(windows) = QICUT_AGENT_WINDOWS.get()
+            && let Ok(mut windows) = windows.lock()
+            && let Some(state) = windows.get_mut(&(hwnd as isize))
+        {
+            state.manifest_path = Some(manifest_path);
+        }
+        return Ok(());
+    }
+    let loaded = qicut_agent_load_project_sessions(&project_id)?;
+    if let Some(windows) = QICUT_AGENT_WINDOWS.get()
+        && let Ok(mut windows) = windows.lock()
+        && let Some(state) = windows.get_mut(&(hwnd as isize))
+    {
+        state.manifest_path = Some(manifest_path);
+        state.project_id = Some(project_id);
+        state.session_store = Some(loaded.store);
+        state.sessions = loaded.sessions;
+        state.active_session_id = Some(loaded.active_session_id);
+        state.session_title = loaded.title;
+        state.messages = loaded.messages;
+        state.transcript = qicut_agent_session_transcript(&state.messages);
+    }
+    unsafe {
+        qicut_agent_fill_session_combo(hwnd);
+        qicut_agent_sync_transcript(hwnd);
+    }
+    Ok(())
+}
+
+unsafe fn qicut_agent_send(hwnd: HWND) {
+    let already_pending = QICUT_AGENT_WINDOWS
+        .get()
+        .and_then(|windows| windows.lock().ok())
+        .and_then(|windows| windows.get(&(hwnd as isize)).map(|state| state.pending))
+        .unwrap_or(false);
+    if already_pending {
+        return;
+    }
+    if let Err(error) = unsafe { qicut_agent_refresh_project_context(hwnd) } {
+        unsafe { qicut_agent_append_message(hwnd, &error) };
+        return;
+    }
+    let control_model = unsafe { qicut_agent_read_text(hwnd, QICUT_AGENT_CONTROL_MODEL) };
+    let prompt = unsafe { qicut_agent_read_text(hwnd, QICUT_AGENT_CONTROL_PROMPT) };
+    if prompt.trim().is_empty() {
+        unsafe { qicut_agent_append_message(hwnd, "Enter a request before sending.") };
+        return;
+    }
+    if control_model.trim().is_empty() {
+        unsafe {
+            qicut_agent_append_message(hwnd, "Enter the model ID configured for this service.")
+        };
+        return;
+    }
+    let selected_service = unsafe {
+        SendMessageW(
+            GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_SERVICE)),
+            CB_GETCURSEL,
+            0,
+            0,
+        )
+    };
+    let Some((
+        service,
+        manifest_path,
+        session_store,
+        session_id,
+        messages,
+        shared_result,
+        approval,
+        cancelled,
+        stream_chunks,
+    )) = QICUT_AGENT_WINDOWS
+        .get()
+        .and_then(|windows| windows.lock().ok())
+        .and_then(|mut windows| {
+            let state = windows.get_mut(&(hwnd as isize))?;
+            if state.pending {
+                return None;
+            }
+            let service = state
+                .services
+                .get(usize::try_from(selected_service).ok()?)?
+                .clone();
+            let manifest_path = state.manifest_path.clone()?;
+            let active_session_id = state.active_session_id.as_ref()?;
+            let session_store = state.session_store.clone()?;
+            if !state
+                .sessions
+                .iter()
+                .any(|session| &session.id == active_session_id)
+            {
+                return None;
+            }
+            state.pending = true;
+            state.pending_prompt = Some(prompt.trim().to_owned());
+            state.streaming_text_started = false;
+            if let Ok(mut chunks) = state.stream_chunks.lock() {
+                chunks.clear();
+            }
+            state.cancelled.store(false, Ordering::Relaxed);
+            state.transcript.push_str(&format!(
+                "You: {}\r\n\r\nQiCut is preparing an MCP request…\r\n\r\n",
+                prompt.trim()
+            ));
+            Some((
+                service,
+                manifest_path,
+                session_store,
+                active_session_id.clone(),
+                state.messages.clone(),
+                Arc::clone(&state.shared_result),
+                Arc::clone(&state.approval),
+                Arc::clone(&state.cancelled),
+                Arc::clone(&state.stream_chunks),
+            ))
+        })
+    else {
+        unsafe {
+            qicut_agent_append_message(
+                hwnd,
+                "Choose a configured service and open a QiCut project before sending a request.",
+            );
+        }
+        return;
+    };
+    if !service.has_key {
+        qicut_agent_set_pending(hwnd, false);
+        unsafe {
+            qicut_agent_append_message(
+                hwnd,
+                &format!(
+                    "Service {} has no saved API key. Add one in QiCut Settings.",
+                    service.name
+                ),
+            )
+        };
+        return;
+    }
+
+    let model = control_model.trim().to_owned();
+    let prompt = prompt.trim().to_owned();
+    let run = match qicut_agent_session_store::QiCutAgentRunRecord::new(
+        &session_id,
+        &service.id,
+        &service.name,
+        &model,
+        &prompt,
+    ) {
+        Ok(run) => run,
+        Err(error) => {
+            qicut_agent_set_pending(hwnd, false);
+            unsafe { qicut_agent_append_message(hwnd, &error) };
+            return;
+        }
+    };
+    let snapshot = match session_store.save_run(run.clone()) {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            qicut_agent_set_pending(hwnd, false);
+            unsafe {
+                qicut_agent_append_message(
+                    hwnd,
+                    &format!("QiCut could not start a durable AI/MCP run record: {error}"),
+                )
+            };
+            return;
+        }
+    };
+    let run_log = Arc::new(Mutex::new(run.clone()));
+    if let Some(windows) = QICUT_AGENT_WINDOWS.get()
+        && let Ok(mut windows) = windows.lock()
+        && let Some(state) = windows.get_mut(&(hwnd as isize))
+    {
+        state.sessions = snapshot.sessions;
+        state.pending_run = Some(Arc::clone(&run_log));
+    }
+
+    unsafe {
+        SetWindowTextW(
+            GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_PROMPT)),
+            qicut_wide("").as_ptr(),
+        );
+        qicut_agent_set_pending(hwnd, true);
+        qicut_agent_sync_transcript(hwnd);
+    }
+
+    let window_id = hwnd as isize;
+    let activity_store = session_store.clone();
+    let worker_run_log = Arc::clone(&run_log);
+    let thread_result = thread::Builder::new()
+        .name("qicut-ai-agent".to_owned())
+        .spawn(move || {
+            let approval_for_worker = Arc::clone(&approval);
+            let cancelled_for_approval = Arc::clone(&cancelled);
+            let cancelled_for_turn = Arc::clone(&cancelled);
+            let stream_chunks_for_worker = Arc::clone(&stream_chunks);
+            let run_log_for_activity = Arc::clone(&worker_run_log);
+            let store_for_activity = activity_store.clone();
+            let result = qicut_agent_runtime::qicut_agent_turn(
+                qicut_agent_runtime::QiCutAgentTurnRequest {
+                    manifest_path: &manifest_path,
+                    service_id: &service.id,
+                    model: &model,
+                    conversation: messages,
+                    prompt: &prompt,
+                },
+                move |tool_name, arguments| {
+                    if cancelled_for_approval.load(Ordering::Relaxed) {
+                        return false;
+                    }
+                    let (sender, receiver) = sync_channel(1);
+                    let approval = QiCutAgentApproval {
+                        tool_name: tool_name.to_owned(),
+                        arguments: arguments.clone(),
+                        response: sender,
+                    };
+                    if let Ok(mut slot) = approval_for_worker.lock() {
+                        *slot = Some(approval);
+                    } else {
+                        return false;
+                    }
+                    let posted =
+                        unsafe { PostMessageW(window_id as HWND, QICUT_AGENT_WM_APPROVAL, 0, 0) };
+                    if posted == 0 {
+                        if let Ok(mut slot) = approval_for_worker.lock() {
+                            slot.take();
+                        }
+                        return false;
+                    }
+                    let started = Instant::now();
+                    loop {
+                        if cancelled_for_approval.load(Ordering::Relaxed)
+                            || started.elapsed() >= QICUT_AGENT_APPROVAL_TIMEOUT
+                        {
+                            return false;
+                        }
+                        match receiver.recv_timeout(Duration::from_millis(100)) {
+                            Ok(answer) => return answer,
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return false,
+                        }
+                    }
+                },
+                move |delta| {
+                    if let Ok(mut chunks) = stream_chunks_for_worker.lock() {
+                        chunks.push(delta.to_owned());
+                    }
+                    unsafe {
+                        PostMessageW(window_id as HWND, QICUT_AGENT_WM_STREAM, 0, 0);
+                    }
+                },
+                move |activity| {
+                    if let Ok(mut run) = run_log_for_activity.lock() {
+                        let mut event = qicut_agent_session_store::QiCutAgentRunEvent::new(
+                            activity.call_id,
+                            activity.tool_name,
+                            qicut_agent_session_store::qicut_agent_safe_arguments_json(
+                                &activity.arguments,
+                            ),
+                            activity.approval,
+                            activity.status,
+                            activity.result,
+                        );
+                        if let Some(existing) = run
+                            .events
+                            .iter_mut()
+                            .find(|existing| existing.call_id == event.call_id)
+                        {
+                            event.occurred_at_unix_ms = existing.occurred_at_unix_ms;
+                            *existing = event;
+                        } else {
+                            if run.events.len() >= 32 {
+                                run.events.remove(0);
+                            }
+                            run.events.push(event);
+                        }
+                        if let Ok(snapshot) = store_for_activity.save_run(run.clone())
+                            && let Some(windows) = QICUT_AGENT_WINDOWS.get()
+                            && let Ok(mut windows) = windows.lock()
+                            && let Some(state) = windows.get_mut(&window_id)
+                        {
+                            state.sessions = snapshot.sessions;
+                        }
+                    }
+                },
+                move || cancelled_for_turn.load(Ordering::Relaxed),
+            );
+            if let Ok(mut slot) = shared_result.lock() {
+                *slot = Some(result);
+            }
+            unsafe {
+                PostMessageW(window_id as HWND, QICUT_AGENT_WM_COMPLETE, 0, 0);
+            }
+        });
+    if let Err(error) = thread_result {
+        if let Ok(mut run) = run_log.lock() {
+            run.status = "failed".to_owned();
+            run.finished_at_unix_ms = Some(qicut_agent_session_store::qicut_agent_now_ms());
+            run.error = Some(format!("Could not start the QiCut AI worker: {error}"));
+            let _ = session_store.save_run(run.clone());
+        }
+        qicut_agent_set_pending(hwnd, false);
+        unsafe {
+            qicut_agent_append_message(
+                hwnd,
+                &format!("Could not start the QiCut AI worker: {error}"),
+            )
+        };
+    }
+}
+
+unsafe fn qicut_agent_confirm_operation(hwnd: HWND) {
+    let approval = QICUT_AGENT_WINDOWS
+        .get()
+        .and_then(|windows| windows.lock().ok())
+        .and_then(|windows| {
+            windows
+                .get(&(hwnd as isize))
+                .map(|state| Arc::clone(&state.approval))
+        })
+        .and_then(|slot| slot.lock().ok().and_then(|mut slot| slot.take()));
+    let Some(approval) = approval else {
+        return;
+    };
+    let arguments =
+        serde_json::to_string_pretty(&approval.arguments).unwrap_or_else(|_| "{}".to_owned());
+    let message = qicut_wide(&format!(
+        "QiCut AI wants to call this project MCP tool:\n\n{}\n\nArguments:\n{}\n\nAllow this operation?",
+        approval.tool_name,
+        qicut_agent_truncate(&arguments, 8_000)
+    ));
+    let title = qicut_wide("Approve QiCut AI Operation");
+    let answer = unsafe {
+        MessageBoxW(
+            hwnd,
+            message.as_ptr(),
+            title.as_ptr(),
+            MB_YESNO | MB_ICONWARNING,
+        )
+    } == IDYES;
+    let _ = approval.response.send(answer);
+}
+
+unsafe fn qicut_agent_show_run_log(hwnd: HWND) {
+    let runs = QICUT_AGENT_WINDOWS
+        .get()
+        .and_then(|windows| windows.lock().ok())
+        .and_then(|windows| {
+            let state = windows.get(&(hwnd as isize))?;
+            let session_id = state.active_session_id.as_deref()?;
+            state
+                .sessions
+                .iter()
+                .find(|session| session.id == session_id)
+                .map(|session| session.runs.clone())
+        });
+    let Some(runs) = runs else {
+        unsafe {
+            qicut_agent_append_message(
+                hwnd,
+                "Open a QiCut project session to inspect its AI run log.",
+            )
+        };
+        return;
+    };
+    if runs.is_empty() {
+        unsafe { qicut_agent_append_message(hwnd, "This QiCut AI session has no saved runs yet.") };
+        return;
+    }
+    let mut report = String::from("QiCut AI/MCP run history (latest 3)\n\n");
+    for run in runs.iter().take(3) {
+        report.push_str(&format!(
+            "{} · {} / {}\nPrompt: {}\n",
+            run.status,
+            qicut_agent_truncate(&run.service_name, 120),
+            qicut_agent_truncate(&run.model, 200),
+            qicut_agent_truncate(&run.prompt, 600)
+        ));
+        if let Some(reply) = run.reply.as_deref() {
+            report.push_str(&format!("Reply: {}\n", qicut_agent_truncate(reply, 800)));
+        }
+        if let Some(error) = run.error.as_deref() {
+            report.push_str(&format!("Error: {}\n", qicut_agent_truncate(error, 600)));
+        }
+        for event in run.events.iter().rev().take(4).rev() {
+            report.push_str(&format!(
+                "  MCP {} · approval={} · status={}\n  args: {}\n  result: {}\n",
+                qicut_agent_truncate(&event.tool_name, 180),
+                event.approval,
+                event.status,
+                qicut_agent_truncate(&event.arguments_json, 320),
+                qicut_agent_truncate(&event.result, 320)
+            ));
+        }
+        report.push('\n');
+    }
+    let title = qicut_wide("QiCut AI Run Log");
+    let message = qicut_wide(&qicut_agent_truncate(&report, 12_000));
+    unsafe {
+        MessageBoxW(
+            hwnd,
+            message.as_ptr(),
+            title.as_ptr(),
+            MB_OK | MB_ICONINFORMATION,
+        );
+    }
+}
+
+unsafe fn qicut_agent_complete_turn(hwnd: HWND) {
+    let shared = QICUT_AGENT_WINDOWS
+        .get()
+        .and_then(|windows| windows.lock().ok())
+        .and_then(|windows| {
+            windows
+                .get(&(hwnd as isize))
+                .map(|state| Arc::clone(&state.shared_result))
+        });
+    let Some(result) =
+        shared.and_then(|shared| shared.lock().ok().and_then(|mut result| result.take()))
+    else {
+        return;
+    };
+    let run_context = QICUT_AGENT_WINDOWS
+        .get()
+        .and_then(|windows| windows.lock().ok())
+        .and_then(|mut windows| {
+            let state = windows.get_mut(&(hwnd as isize))?;
+            Some((state.pending_run.take()?, state.session_store.clone()?))
+        });
+    let run_save_error = run_context.and_then(|(run_log, store)| {
+        let mut run = run_log.lock().ok()?;
+        run.finished_at_unix_ms = Some(qicut_agent_session_store::qicut_agent_now_ms());
+        match &result {
+            Ok(turn) => {
+                run.status = "succeeded".to_owned();
+                run.reply = turn
+                    .messages
+                    .iter()
+                    .rev()
+                    .find(|message| {
+                        message.get("role").and_then(Value::as_str) == Some("assistant")
+                    })
+                    .and_then(|message| message.get("content"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                run.error = None;
+            }
+            Err(error) => {
+                run.status = if error.to_ascii_lowercase().contains("cancel") {
+                    "cancelled"
+                } else {
+                    "failed"
+                }
+                .to_owned();
+                run.error = Some(error.clone());
+                run.reply = None;
+            }
+        }
+        match store.save_run(run.clone()) {
+            Ok(snapshot) => {
+                if let Some(windows) = QICUT_AGENT_WINDOWS.get()
+                    && let Ok(mut windows) = windows.lock()
+                    && let Some(state) = windows.get_mut(&(hwnd as isize))
+                {
+                    state.sessions = snapshot.sessions;
+                    state.active_session_id = snapshot.active_session_id;
+                }
+                None
+            }
+            Err(error) => Some(format!("QiCut AI run log could not be finalized: {error}")),
+        }
+    });
+    let persistence = if let Some(windows) = QICUT_AGENT_WINDOWS.get()
+        && let Ok(mut windows) = windows.lock()
+        && let Some(state) = windows.get_mut(&(hwnd as isize))
+    {
+        state.pending = false;
+        state.streaming_text_started = false;
+        let prompt = state.pending_prompt.take().unwrap_or_default();
+        match result {
+            Ok(turn) => {
+                state.messages = turn.messages;
+                if state.session_title == "New session" {
+                    state.session_title = qicut_agent_session_title(&prompt);
+                }
+                state.transcript = qicut_agent_session_transcript(&state.messages);
+                if !turn.tool_summary.is_empty() {
+                    state.transcript.push_str(&turn.tool_summary);
+                    state.transcript.push_str("\r\n\r\n");
+                }
+                state
+                    .session_store
+                    .clone()
+                    .zip(state.active_session_id.clone())
+                    .map(|(store, session_id)| {
+                        (
+                            store,
+                            session_id,
+                            state.session_title.clone(),
+                            state.messages.clone(),
+                        )
+                    })
+            }
+            Err(error) => {
+                state.transcript.push_str("QiCut AI error: ");
+                state.transcript.push_str(&error);
+                state.transcript.push_str("\r\n\r\n");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let session_save_error =
+        persistence.and_then(|(store, session_id, title, messages)| {
+            match store.save_session(&session_id, &title, &messages) {
+                Ok(snapshot) => {
+                    if let Some(windows) = QICUT_AGENT_WINDOWS.get()
+                        && let Ok(mut windows) = windows.lock()
+                        && let Some(state) = windows.get_mut(&(hwnd as isize))
+                    {
+                        state.sessions = snapshot.sessions;
+                        state.active_session_id = snapshot.active_session_id;
+                    }
+                    None
+                }
+                Err(error) => Some(format!("QiCut AI response could not be saved: {error}")),
+            }
+        });
+    if let Some(error) = run_save_error {
+        unsafe { qicut_agent_append_message(hwnd, &error) };
+    }
+    if let Some(error) = session_save_error {
+        unsafe { qicut_agent_append_message(hwnd, &error) };
+    }
+    qicut_agent_set_pending(hwnd, false);
+    unsafe { qicut_agent_sync_transcript(hwnd) };
+}
+
+unsafe fn qicut_agent_clear(hwnd: HWND) {
+    let selection = QICUT_AGENT_WINDOWS
+        .get()
+        .and_then(|windows| windows.lock().ok())
+        .and_then(|windows| {
+            let state = windows.get(&(hwnd as isize))?;
+            Some((
+                state.pending,
+                state.session_store.clone(),
+                state.active_session_id.clone(),
+                state.session_title.clone(),
+            ))
+        });
+    let Some((pending, store, active_id, title)) = selection else {
+        return;
+    };
+    if pending {
+        unsafe {
+            qicut_agent_append_message(
+                hwnd,
+                "Wait for the current request before clearing the session.",
+            )
+        };
+        return;
+    }
+    if let (Some(store), Some(active_id)) = (store, active_id) {
+        match store.save_session(&active_id, &title, &[]) {
+            Ok(snapshot) => {
+                if let Some(windows) = QICUT_AGENT_WINDOWS.get()
+                    && let Ok(mut windows) = windows.lock()
+                    && let Some(state) = windows.get_mut(&(hwnd as isize))
+                {
+                    state.messages.clear();
+                    state.sessions = snapshot.sessions;
+                    state.transcript =
+                        "QiCut AI session cleared. The next request starts a new conversation.\r\n\r\n"
+                            .to_owned();
+                }
+            }
+            Err(error) => {
+                unsafe {
+                    qicut_agent_append_message(
+                        hwnd,
+                        &format!("Could not clear the saved QiCut AI session: {error}"),
+                    );
+                }
+                return;
+            }
+        }
+    } else if let Some(windows) = QICUT_AGENT_WINDOWS.get()
+        && let Ok(mut windows) = windows.lock()
+        && let Some(state) = windows.get_mut(&(hwnd as isize))
+    {
+        state.messages.clear();
+        state.transcript.clear();
+        state.transcript.push_str(
+            "QiCut AI session cleared. The next request starts a new conversation.\r\n\r\n",
+        );
+    }
+    unsafe { qicut_agent_fill_session_combo(hwnd) };
+    unsafe { qicut_agent_sync_transcript(hwnd) };
+}
+
+unsafe fn qicut_agent_cancel(hwnd: HWND) {
+    if let Some(cancelled) = QICUT_AGENT_WINDOWS
+        .get()
+        .and_then(|windows| windows.lock().ok())
+        .and_then(|windows| {
+            windows
+                .get(&(hwnd as isize))
+                .map(|state| Arc::clone(&state.cancelled))
+        })
+    {
+        cancelled.store(true, Ordering::Relaxed);
+    }
+}
+
+fn qicut_agent_set_pending(hwnd: HWND, pending: bool) {
+    if let Some(windows) = QICUT_AGENT_WINDOWS.get()
+        && let Ok(mut windows) = windows.lock()
+        && let Some(state) = windows.get_mut(&(hwnd as isize))
+    {
+        state.pending = pending;
+        if !pending {
+            state.pending_prompt = None;
+            state.pending_run = None;
+        }
+    }
+    unsafe {
+        EnableWindow(
+            GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_SEND)),
+            i32::from(!pending),
+        );
+        EnableWindow(
+            GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_CLEAR)),
+            i32::from(!pending),
+        );
+        EnableWindow(
+            GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_CANCEL)),
+            i32::from(pending),
+        );
+        for control in [
+            QICUT_AGENT_CONTROL_SERVICE,
+            QICUT_AGENT_CONTROL_MODEL,
+            QICUT_AGENT_CONTROL_SESSION,
+            QICUT_AGENT_CONTROL_NEW_SESSION,
+            QICUT_AGENT_CONTROL_DELETE_SESSION,
+            QICUT_AGENT_CONTROL_PROMPT,
+        ] {
+            EnableWindow(GetDlgItem(hwnd, i32::from(control)), i32::from(!pending));
+        }
+        qicut_agent_fill_session_combo(hwnd);
+    }
+}
+
+unsafe fn qicut_agent_append_message(hwnd: HWND, message: &str) {
+    if let Some(windows) = QICUT_AGENT_WINDOWS.get()
+        && let Ok(mut windows) = windows.lock()
+        && let Some(state) = windows.get_mut(&(hwnd as isize))
+    {
+        if !state.transcript.is_empty() && !state.transcript.ends_with("\r\n\r\n") {
+            state.transcript.push_str("\r\n\r\n");
+        }
+        state.transcript.push_str(message);
+        state.transcript.push_str("\r\n\r\n");
+        state.transcript = qicut_agent_trim_text(&state.transcript);
+    }
+    unsafe { qicut_agent_sync_transcript(hwnd) };
+}
+
+unsafe fn qicut_agent_flush_stream(hwnd: HWND) {
+    let chunks = QICUT_AGENT_WINDOWS
+        .get()
+        .and_then(|windows| windows.lock().ok())
+        .and_then(|windows| {
+            windows
+                .get(&(hwnd as isize))
+                .map(|state| Arc::clone(&state.stream_chunks))
+        })
+        .and_then(|chunks| {
+            chunks
+                .lock()
+                .ok()
+                .map(|mut chunks| std::mem::take(&mut *chunks))
+        });
+    let Some(chunks) = chunks else {
+        return;
+    };
+    if chunks.is_empty() {
+        return;
+    }
+    let text = chunks.concat();
+    if let Some(windows) = QICUT_AGENT_WINDOWS.get()
+        && let Ok(mut windows) = windows.lock()
+        && let Some(state) = windows.get_mut(&(hwnd as isize))
+        && state.pending
+    {
+        if !state.streaming_text_started {
+            state.transcript = qicut_agent_session_transcript(&state.messages);
+            if let Some(prompt) = state.pending_prompt.as_deref() {
+                state.transcript.push_str("You: ");
+                state.transcript.push_str(prompt);
+                state.transcript.push_str("\r\n\r\nQiCut: ");
+            }
+            state.streaming_text_started = true;
+        }
+        state.transcript.push_str(&text);
+        state.transcript = qicut_agent_trim_text(&state.transcript);
+    }
+    unsafe { qicut_agent_sync_transcript(hwnd) };
+}
+
+unsafe fn qicut_agent_sync_transcript(hwnd: HWND) {
+    let transcript = QICUT_AGENT_WINDOWS
+        .get()
+        .and_then(|windows| windows.lock().ok())
+        .and_then(|windows| {
+            windows
+                .get(&(hwnd as isize))
+                .map(|state| state.transcript.clone())
+        });
+    if let Some(transcript) = transcript {
+        let text = qicut_wide(&transcript);
+        let control = unsafe { GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_TRANSCRIPT)) };
+        unsafe {
+            SetWindowTextW(control, text.as_ptr());
+            SendMessageW(control, EM_SETSEL, usize::MAX, usize::MAX as isize);
+            SendMessageW(control, EM_SCROLLCARET, 0, 0);
+        }
+    }
+}
+
+unsafe fn qicut_agent_read_text(hwnd: HWND, control_id: u16) -> String {
+    let control = unsafe { GetDlgItem(hwnd, i32::from(control_id)) };
+    let length = unsafe { GetWindowTextLengthW(control) }.max(0) as usize;
+    let mut buffer = vec![0_u16; length.saturating_add(1)];
+    let copied = unsafe { GetWindowTextW(control, buffer.as_mut_ptr(), buffer.len() as i32) };
+    buffer.truncate(copied.max(0) as usize);
+    String::from_utf16_lossy(&buffer)
+}
+
+fn qicut_agent_trim_text(text: &str) -> String {
+    if text.len() <= QICUT_AGENT_TRANSCRIPT_LIMIT {
+        return text.to_owned();
+    }
+    let mut start = text.len() - QICUT_AGENT_TRANSCRIPT_LIMIT;
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    text[start..].to_owned()
+}
+
+fn qicut_agent_session_transcript(messages: &[Value]) -> String {
+    let mut transcript = String::new();
+    for message in messages {
+        let role = message.get("role").and_then(Value::as_str);
+        let label = match role {
+            Some("user") => "You",
+            Some("assistant") => "QiCut",
+            _ => continue,
+        };
+        let Some(content) = message.get("content").and_then(Value::as_str) else {
+            continue;
+        };
+        let content = content.trim();
+        if content.is_empty() {
+            continue;
+        }
+        transcript.push_str(label);
+        transcript.push_str(": ");
+        transcript.push_str(content);
+        transcript.push_str("\r\n\r\n");
+    }
+    qicut_agent_trim_text(&transcript)
+}
+
+fn qicut_agent_session_title(prompt: &str) -> String {
+    let title = prompt
+        .chars()
+        .filter(|character| !character.is_control())
+        .collect::<String>();
+    let title = title.trim();
+    if title.is_empty() {
+        return "New session".to_owned();
+    }
+    let mut characters = title.chars();
+    let truncated = characters.by_ref().take(56).collect::<String>();
+    if characters.next().is_some() {
+        format!("{truncated}…")
+    } else {
+        truncated
+    }
+}
+
+fn qicut_agent_truncate(text: &str, limit: usize) -> String {
+    let mut end = text.len().min(limit);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    if end == text.len() {
+        text.to_owned()
+    } else {
+        format!("{}…", &text[..end])
+    }
+}
+
+fn qicut_wide(value: &str) -> Vec<u16> {
+    value.encode_utf16().chain(std::iter::once(0)).collect()
+}

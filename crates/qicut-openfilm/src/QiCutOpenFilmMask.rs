@@ -1,6 +1,7 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use qicut_project::{
-    QiCutMask, QiCutMaskFade, QiCutMaskShape, QiCutMaskStroke, QiCutMaskStrokePosition,
+    QiCutCustomMaskCss, QiCutMask, QiCutMaskFade, QiCutMaskShape, QiCutMaskStroke,
+    QiCutMaskStrokePosition,
 };
 
 #[derive(Clone, Debug)]
@@ -8,6 +9,8 @@ pub(super) struct QiCutOpenFilmMask {
     pub mask: Option<QiCutMask>,
     pub fade: Option<QiCutMaskFade>,
     pub stroke: Option<QiCutMaskStroke>,
+    pub custom_css: Option<QiCutCustomMaskCss>,
+    pub warning: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -321,6 +324,7 @@ fn qicut_native_mask_bounds(mask: &QiCutMask) -> bool {
         mask.shape,
         QiCutMaskShape::Ellipse
             | QiCutMaskShape::Rect
+            | QiCutMaskShape::Diamond
             | QiCutMaskShape::Star
             | QiCutMaskShape::Heart
     );
@@ -551,6 +555,8 @@ fn qicut_mask_and_fade_from_layers(
             mask: Some(mask),
             fade,
             stroke: None,
+            custom_css: None,
+            warning: None,
         });
     }
     let fade = qicut_parse_openfilm_fade_layers(layers, ops)?;
@@ -558,6 +564,8 @@ fn qicut_mask_and_fade_from_layers(
         mask: None,
         fade: Some(fade),
         stroke: None,
+        custom_css: None,
+        warning: None,
     })
 }
 
@@ -653,6 +661,7 @@ fn qicut_parse_rect_bands(
         rotation_deg: qicut_degrees_180(first.degrees - 90.0),
         feather_percent: qicut_round((first.feather + second.feather) / 2.0),
         radius_percent: 0.0,
+        corner_radii_percent: None,
         invert: false,
     })
 }
@@ -709,6 +718,7 @@ fn qicut_parse_linear_mask(value: &str, units: QiCutMaskUnits) -> Option<QiCutMa
             rotation_deg: qicut_degrees_180(gradient.degrees),
             feather_percent: qicut_round(second - first),
             radius_percent: 0.0,
+            corner_radii_percent: None,
             invert: !gradient.solid[0],
         });
     }
@@ -723,6 +733,7 @@ fn qicut_parse_linear_mask(value: &str, units: QiCutMaskUnits) -> Option<QiCutMa
         rotation_deg: qicut_degrees_180(band.degrees),
         feather_percent: qicut_round(band.feather),
         radius_percent: 0.0,
+        corner_radii_percent: None,
         invert: band.invert,
     })
 }
@@ -755,6 +766,7 @@ fn qicut_parse_radial_ellipse(value: &str, units: QiCutMaskUnits) -> Option<QiCu
         rotation_deg: 0.0,
         feather_percent: qicut_round((second.1 - first.1) / 100.0 * mean_radius),
         radius_percent: 0.0,
+        corner_radii_percent: None,
         invert,
     })
 }
@@ -762,7 +774,9 @@ fn qicut_parse_radial_ellipse(value: &str, units: QiCutMaskUnits) -> Option<QiCu
 fn qicut_parse_linear_gradient(value: &str) -> Option<QiCutMaskLinear> {
     let arguments = qicut_css_function(value, "linear-gradient")?;
     let mut parts = qicut_split_top_level(arguments);
-    let degrees = if let Some(degrees) = parts.first().and_then(|part| qicut_parse_css_angle(part))
+    let degrees = if let Some(degrees) = parts
+        .first()
+        .and_then(|part| qicut_parse_css_angle(part).or_else(|| qicut_parse_css_direction(part)))
     {
         parts.remove(0);
         degrees
@@ -807,12 +821,38 @@ fn qicut_parse_css_angle(value: &str) -> Option<f64> {
             .filter(|value| value.is_finite())
             .map(|value| value * 360.0);
     }
+    if let Some(radians) = value.strip_suffix("rad") {
+        return radians
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|value| value.is_finite())
+            .map(f64::to_degrees);
+    }
+    if let Some(gradians) = value.strip_suffix("grad") {
+        return gradians
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|value| value.is_finite())
+            .map(|value| value * 0.9);
+    }
     value
         .strip_suffix("deg")?
         .trim()
         .parse::<f64>()
         .ok()
         .filter(|value| value.is_finite())
+}
+
+fn qicut_parse_css_direction(value: &str) -> Option<f64> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "to top" => Some(0.0),
+        "to right" => Some(90.0),
+        "to bottom" => Some(180.0),
+        "to left" => Some(270.0),
+        _ => None,
+    }
 }
 
 fn qicut_parse_color_stop(value: &str) -> Option<(bool, f64)> {
@@ -838,19 +878,101 @@ fn qicut_parse_color_stop(value: &str) -> Option<(bool, f64)> {
 }
 
 fn qicut_css_color_is_solid(value: &str) -> bool {
-    let value = value.trim();
-    value.eq_ignore_ascii_case("#000")
-        || value.eq_ignore_ascii_case("#000000")
-        || value.eq_ignore_ascii_case("black")
-        || value.eq_ignore_ascii_case("rgb(0,0,0)")
-        || value.eq_ignore_ascii_case("rgb(0, 0, 0)")
+    qicut_css_color_coverage(value) == Some(true)
 }
 
 fn qicut_css_color_is_clear(value: &str) -> bool {
+    qicut_css_color_coverage(value) == Some(false)
+}
+
+fn qicut_css_color_coverage(value: &str) -> Option<bool> {
     let value = value.trim();
-    value.eq_ignore_ascii_case("transparent")
-        || value.eq_ignore_ascii_case("rgba(0,0,0,0)")
-        || value.eq_ignore_ascii_case("rgba(0, 0, 0, 0)")
+    if value.eq_ignore_ascii_case("transparent") {
+        return Some(false);
+    }
+    if let Some(hex) = value.strip_prefix('#') {
+        if !matches!(hex.len(), 3 | 4 | 6 | 8) || !hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
+            return None;
+        }
+        let alpha = match hex.len() {
+            4 => u8::from_str_radix(&hex[3..4].repeat(2), 16).ok()?,
+            8 => u8::from_str_radix(&hex[6..8], 16).ok()?,
+            _ => 255,
+        };
+        return match alpha {
+            0 => Some(false),
+            255 => Some(true),
+            _ => None,
+        };
+    }
+
+    let lower = value.to_ascii_lowercase();
+    if "aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue blueviolet brown burlywood cadetblue chartreuse chocolate coral cornflowerblue cornsilk crimson cyan darkblue darkcyan darkgoldenrod darkgray darkgreen darkgrey darkkhaki darkmagenta darkolivegreen darkorange darkorchid darkred darksalmon darkseagreen darkslateblue darkslategray darkslategrey darkturquoise darkviolet deeppink deepskyblue dimgray dimgrey dodgerblue firebrick floralwhite forestgreen fuchsia gainsboro ghostwhite gold goldenrod gray green greenyellow grey honeydew hotpink indianred indigo ivory khaki lavender lavenderblush lawngreen lemonchiffon lightblue lightcoral lightcyan lightgoldenrodyellow lightgray lightgreen lightgrey lightpink lightsalmon lightseagreen lightskyblue lightslategray lightslategrey lightsteelblue lightyellow lime limegreen linen magenta maroon mediumaquamarine mediumblue mediumorchid mediumpurple mediumseagreen mediumslateblue mediumspringgreen mediumturquoise mediumvioletred midnightblue mintcream mistyrose moccasin navajowhite navy oldlace olive olivedrab orange orangered orchid palegoldenrod palegreen paleturquoise palevioletred papayawhip peachpuff peru pink plum powderblue purple rebeccapurple red rosybrown royalblue saddlebrown salmon sandybrown seagreen seashell sienna silver skyblue slateblue slategray slategrey snow springgreen steelblue tan teal thistle tomato turquoise violet wheat white whitesmoke yellow yellowgreen"
+        .split_ascii_whitespace()
+        .any(|name| name == lower)
+    {
+        return Some(true);
+    }
+
+    let (function, arguments) = value.split_once('(')?;
+    let function = function.trim().to_ascii_lowercase();
+    if !matches!(
+        function.as_str(),
+        "rgb" | "rgba" | "hsl" | "hsla" | "hwb" | "lab" | "lch" | "oklab" | "oklch" | "color"
+    ) || !value.ends_with(')')
+    {
+        return None;
+    }
+    let arguments = arguments.strip_suffix(')')?.trim();
+    let expected_channels = if function == "color" { 4 } else { 3 };
+    let (channels, alpha) = if let Some((channels, alpha)) = arguments.rsplit_once('/') {
+        (channels.trim().to_owned(), Some(alpha.trim()))
+    } else if arguments.contains(',') {
+        let components = arguments.split(',').map(str::trim).collect::<Vec<_>>();
+        match components.as_slice() {
+            [first, second, third] if expected_channels == 3 => {
+                ([*first, *second, *third].join(" "), None)
+            }
+            [first, second, third, alpha] if expected_channels == 3 => {
+                ([*first, *second, *third].join(" "), Some(*alpha))
+            }
+            _ => return None,
+        }
+    } else {
+        (arguments.to_owned(), None)
+    };
+    if channels
+        .split_ascii_whitespace()
+        .filter(|component| !component.is_empty())
+        .count()
+        != expected_channels
+    {
+        return None;
+    }
+    let Some(alpha) = alpha else {
+        return Some(true);
+    };
+    let alpha = if let Some(percent) = alpha.strip_suffix('%') {
+        let percent = percent.trim().parse::<f64>().ok()?;
+        if !percent.is_finite() || !(0.0..=100.0).contains(&percent) {
+            return None;
+        }
+        percent / 100.0
+    } else {
+        let alpha = alpha.parse::<f64>().ok()?;
+        if !alpha.is_finite() || !(0.0..=1.0).contains(&alpha) {
+            return None;
+        }
+        alpha
+    };
+    if alpha == 0.0 {
+        Some(false)
+    } else if alpha == 1.0 {
+        Some(true)
+    } else {
+        None
+    }
 }
 
 fn qicut_parse_percent_pair(value: &str) -> Option<(f64, f64)> {
@@ -928,6 +1050,7 @@ fn qicut_parse_svg_path_mask(path: &str, view_width: f64, view_height: f64) -> O
         rotation_deg: qicut_degrees_180(rotations[0]),
         feather_percent: 0.0,
         radius_percent: 0.0,
+        corner_radii_percent: None,
         invert: false,
     })
 }
@@ -980,6 +1103,7 @@ fn qicut_parse_svg_rect_mask(
         rotation_deg: qicut_degrees_180(rotations[0]),
         feather_percent: qicut_round(feather),
         radius_percent: qicut_round(radius / short_side),
+        corner_radii_percent: None,
         invert: false,
     })
 }

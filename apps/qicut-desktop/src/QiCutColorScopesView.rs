@@ -175,6 +175,15 @@ fn qicut_scope_target_buttons(right: i32) -> (RECT, RECT) {
     )
 }
 
+fn qicut_scope_match_button(right: i32) -> RECT {
+    RECT {
+        left: right - 222,
+        top: qicut_editor::QICUT_INSPECTOR_PANEL_TOP - 3,
+        right: right - 168,
+        bottom: qicut_editor::QICUT_INSPECTOR_PANEL_TOP + 18,
+    }
+}
+
 pub(super) fn qicut_handle_scope_click(hwnd: HWND, x: i32, y: i32, left: i32, right: i32) -> bool {
     if (QICUT_SCOPE_TAB_TOP..QICUT_SCOPE_TAB_TOP + QICUT_SCOPE_TAB_HEIGHT).contains(&y) {
         let tab_left = left + 8;
@@ -193,6 +202,14 @@ pub(super) fn qicut_handle_scope_click(hwnd: HWND, x: i32, y: i32, left: i32, ri
             unsafe { PostMessageW(hwnd, QICUT_WM_REFRESH, 0, 0) };
             return true;
         }
+    }
+    let match_button = qicut_scope_match_button(right);
+    if (match_button.top..match_button.bottom).contains(&y)
+        && (match_button.left..match_button.right).contains(&x)
+    {
+        super::qicut_color_match_view::qicut_request_color_match(hwnd);
+        unsafe { PostMessageW(hwnd, QICUT_WM_REFRESH, 0, 0) };
+        return true;
     }
     let (clip_target, sequence_target) = qicut_scope_target_buttons(right);
     if (clip_target.top..clip_target.bottom).contains(&y)
@@ -414,6 +431,22 @@ pub(super) unsafe fn qicut_draw_color_scopes(
         .is_some_and(|key| qicut_scope_key_matches_playhead(state, key));
     unsafe {
         qicut_scope_text(hdc, left + 16, title_top, "COLOR SCOPES", QICUT_SCOPE_TEXT);
+        let can_match = super::qicut_color_match_view::qicut_color_match_selection_available(state)
+            && !super::qicut_color_match_view::qicut_color_match_pending();
+        qicut_scope_button(
+            hdc,
+            qicut_scope_match_button(right),
+            if super::qicut_color_match_view::qicut_color_match_pending() {
+                "Wait"
+            } else {
+                "Match"
+            },
+            if can_match {
+                QICUT_SCOPE_ACCENT
+            } else {
+                QICUT_SCOPE_MUTED
+            },
+        );
         let (clip_target, sequence_target) = qicut_scope_target_buttons(right);
         qicut_scope_button(
             hdc,

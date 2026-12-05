@@ -1,12 +1,22 @@
 //! Native WebVTT caption styling for the QiCut renderer.
 //!
 //! OpenFilm stores caption appearance in WebVTT `STYLE` blocks. The native renderer translates
-//! the static WebVTT CSS subset that can be represented by ASS/libass, rather than relying on a
-//! browser subtitle renderer. Unknown or animated CSS declarations are intentionally ignored.
+//! the static WebVTT CSS subset that can be represented by ASS/libass, plus bounded `::cue`
+//! opacity, font-size, letter-spacing, color, background-color, and text-shadow keyframes, plus
+//! bounded static 2D scale/rotation transforms, rather than relying on a browser subtitle renderer.
+//! Unsupported animated CSS declarations are intentionally ignored.
 
 use std::collections::HashMap;
 
 use qicut_project::{QiCutCaptionCue, QiCutWebVttDocument};
+#[path = "QiCutCaptionAnimation.rs"]
+mod qicut_caption_animation;
+use qicut_caption_animation::{
+    QiCutCaptionAnimation, qicut_caption_animation_for_cue,
+    qicut_caption_animation_static_transform_tags, qicut_caption_animation_tags,
+    qicut_caption_has_state_animation, qicut_caption_important_animation_properties,
+    qicut_caption_keyframes,
+};
 
 const QICUT_CAPTION_MAX_TEXT_RUNS: usize = 16_384;
 const QICUT_CAPTION_MAX_SEGMENTS_PER_CUE: usize = 4_096;
@@ -24,18 +34,22 @@ struct QiCutCaptionColor {
 struct QiCutCaptionStyle {
     font_family: String,
     font_size_px: u32,
+    letter_spacing_hundredths_px: i32,
+    letter_spacing_css: Option<String>,
     color: QiCutCaptionColor,
     opacity: u8,
     background: Option<QiCutCaptionColor>,
     outline_color: QiCutCaptionColor,
     outline_px: u8,
     shadow_px: u8,
+    blur_hundredths_px: u16,
     bold: bool,
     italic: bool,
     small_caps: bool,
     underline: bool,
     strike: bool,
     wrap_mode: u8,
+    static_transform_tags: Option<String>,
 }
 
 impl QiCutCaptionStyle {
@@ -43,6 +57,8 @@ impl QiCutCaptionStyle {
         Self {
             font_family: "Arial".to_owned(),
             font_size_px: (height / 20).clamp(16, 128),
+            letter_spacing_hundredths_px: 0,
+            letter_spacing_css: None,
             color: QiCutCaptionColor {
                 red: 255,
                 green: 255,
@@ -54,12 +70,14 @@ impl QiCutCaptionStyle {
             outline_color: QiCutCaptionColor::default(),
             outline_px: 2,
             shadow_px: 0,
+            blur_hundredths_px: 0,
             bold: false,
             italic: false,
             small_caps: false,
             underline: false,
             strike: false,
             wrap_mode: 0,
+            static_transform_tags: None,
         }
     }
 
@@ -131,6 +149,12 @@ impl QiCutCaptionStyle {
                         self.outline_color = color;
                     }
                 }
+                "filter" => {
+                    if let Some(blur_px) = qicut_caption_filter_blur_px(value, base_size) {
+                        self.blur_hundredths_px =
+                            (blur_px * 100.0).round().clamp(0.0, 6_400.0) as u16;
+                    }
+                }
                 "outline" => {
                     for part in value.split_ascii_whitespace() {
                         if let Some(color) = qicut_parse_css_color(part) {
@@ -150,16 +174,38 @@ impl QiCutCaptionStyle {
                     "normal" | "pre-wrap" | "pre-line" => self.wrap_mode = 0,
                     _ => {}
                 },
+                "transform" if value.eq_ignore_ascii_case("none") => {
+                    self.static_transform_tags = None;
+                }
+                "transform" => {
+                    if let Some(tags) = qicut_caption_animation_static_transform_tags(value) {
+                        self.static_transform_tags = Some(tags);
+                    }
+                }
                 _ => {}
             }
+        }
+        if let Some((_, value)) = declarations
+            .iter()
+            .rev()
+            .find(|(property, _)| property == "letter-spacing")
+            && qicut_css_letter_spacing(value, self.font_size_px).is_some()
+        {
+            self.letter_spacing_css = Some(value.clone());
+        }
+        if let Some(value) = self.letter_spacing_css.as_deref()
+            && let Some(letter_spacing) = qicut_css_letter_spacing(value, self.font_size_px)
+        {
+            self.letter_spacing_hundredths_px = letter_spacing;
         }
     }
 
     fn ass_override(&self) -> String {
-        format!(
-            "\\fn{}\\fs{}\\b{}\\i{}\\scaps{}\\u{}\\s{}\\q{}\\1c{}\\1a&H{:02X}&\\3c{}\\bord{}\\shad{}{}",
+        let mut tags = format!(
+            "\\fn{}\\fs{}\\fsp{:.2}\\b{}\\i{}\\scaps{}\\u{}\\s{}\\q{}\\1c{}\\1a&H{:02X}&\\3c{}\\bord{}\\shad{}{}",
             qicut_ass_field(&self.font_family),
             self.font_size_px,
+            f64::from(self.letter_spacing_hundredths_px) / 100.0,
             i32::from(self.bold),
             i32::from(self.italic),
             i32::from(self.small_caps),
@@ -178,7 +224,17 @@ impl QiCutCaptionStyle {
                     255_u8.saturating_sub(qicut_multiply_alpha(color.alpha, self.opacity))
                 )
             }),
-        )
+        );
+        if let Some(transform_tags) = &self.static_transform_tags {
+            tags.push_str(transform_tags);
+        }
+        if self.blur_hundredths_px > 0 {
+            tags.push_str(&format!(
+                "\\blur{:.2}",
+                f64::from(self.blur_hundredths_px) / 100.0
+            ));
+        }
+        tags
     }
 
     fn ass_style_line(&self, name: &str, default_alignment: u8, default_margin: u32) -> String {
@@ -194,7 +250,7 @@ impl QiCutCaptionStyle {
         // the default BackColour is fully transparent, so unstyled cues still have no box.
         let border_style = 3;
         format!(
-            "Style: {name},{},{},{},{},{},{},{},{},{},{},100,100,0,0,{border_style},{},{},{default_alignment},40,40,{default_margin},1\n",
+            "Style: {name},{},{},{},{},{},{},{},{},{},{},100,100,{:.2},0,{border_style},{},{},{default_alignment},40,40,{default_margin},1\n",
             qicut_ass_field(&self.font_family),
             self.font_size_px,
             primary.ass_ass(),
@@ -205,6 +261,7 @@ impl QiCutCaptionStyle {
             i32::from(self.italic),
             i32::from(self.underline),
             i32::from(self.strike),
+            f64::from(self.letter_spacing_hundredths_px) / 100.0,
             self.outline_px,
             self.shadow_px,
         )
@@ -265,6 +322,11 @@ struct QiCutCaptionRunContext<'a> {
     cue_id: &'a str,
     sample_us: u64,
     has_timed_text: bool,
+    animations: &'a [QiCutCaptionAnimation],
+    past_animations: &'a [QiCutCaptionAnimation],
+    future_animations: &'a [QiCutCaptionAnimation],
+    past_animation_is_word_scoped: bool,
+    future_animation_is_word_scoped: bool,
 }
 
 impl QiCutCaptionSelector {
@@ -314,7 +376,10 @@ struct QiCutCaptionRule {
     selector: QiCutCaptionSelector,
     specificity: (u8, u8, u8),
     declarations: Vec<(String, String)>,
+    important_declarations: Vec<(String, String)>,
 }
+
+type QiCutCaptionCascadeDeclarations = (Vec<(String, String)>, Vec<(String, String)>);
 
 #[derive(Clone, Copy, Debug)]
 struct QiCutCaptionRegion {
@@ -347,6 +412,7 @@ pub(super) fn qicut_webvtt_to_ass(
     }
     let default_style = QiCutCaptionStyle::default_for_canvas(canvas_height);
     let rules = qicut_caption_rules(&document.styles);
+    let keyframe_styles = qicut_caption_keyframes(&document.styles);
     let regions = qicut_caption_regions(&document.regions);
     let default_margin = ((track_index as u32).saturating_add(1))
         .saturating_mul(default_style.font_size_px.saturating_add(8))
@@ -362,6 +428,46 @@ pub(super) fn qicut_webvtt_to_ass(
         }
         let source_id = cue.webvtt_id.as_deref().unwrap_or(&cue.id);
         let cue_style = qicut_resolve_cue_style(&default_style, &rules, source_id);
+        let animations = qicut_caption_animation_for_cue(
+            &rules,
+            &keyframe_styles,
+            source_id,
+            &cue_style,
+            cue.end_us - cue.start_us,
+            None,
+        );
+        let past_style = qicut_caption_state_style(
+            &cue_style,
+            &rules,
+            source_id,
+            Some(QiCutCaptionPseudoState::Past),
+        );
+        let future_style = qicut_caption_state_style(
+            &cue_style,
+            &rules,
+            source_id,
+            Some(QiCutCaptionPseudoState::Future),
+        );
+        let past_animations = qicut_caption_animation_for_cue(
+            &rules,
+            &keyframe_styles,
+            source_id,
+            &past_style,
+            cue.end_us - cue.start_us,
+            Some(QiCutCaptionPseudoState::Past),
+        );
+        let future_animations = qicut_caption_animation_for_cue(
+            &rules,
+            &keyframe_styles,
+            source_id,
+            &future_style,
+            cue.end_us - cue.start_us,
+            Some(QiCutCaptionPseudoState::Future),
+        );
+        let past_animation_is_word_scoped =
+            qicut_caption_has_state_animation(&rules, source_id, QiCutCaptionPseudoState::Past);
+        let future_animation_is_word_scoped =
+            qicut_caption_has_state_animation(&rules, source_id, QiCutCaptionPseudoState::Future);
         let style_name = if let Some(name) = style_names.get(&cue_style) {
             name.clone()
         } else {
@@ -387,6 +493,16 @@ pub(super) fn qicut_webvtt_to_ass(
         }
         let has_timed_text = runs.iter().any(|run| run.timestamp_us.is_some());
         let mut segment_starts = vec![cue.start_us];
+        for animation in &animations {
+            let animation_start = cue.start_us.saturating_add(animation.delay_us);
+            let animation_end = animation_start.saturating_add(animation.active_duration_us);
+            if animation_start > cue.start_us && animation_start < cue.end_us {
+                segment_starts.push(animation_start);
+            }
+            if animation_end > cue.start_us && animation_end < cue.end_us {
+                segment_starts.push(animation_end);
+            }
+        }
         if has_timed_text && has_past_future_rules {
             segment_starts.extend(runs.iter().filter_map(|run| {
                 run.timestamp_us
@@ -421,6 +537,11 @@ pub(super) fn qicut_webvtt_to_ass(
                 cue_id: source_id,
                 sample_us: segment_start_us,
                 has_timed_text,
+                animations: &animations,
+                past_animations: &past_animations,
+                future_animations: &future_animations,
+                past_animation_is_word_scoped,
+                future_animation_is_word_scoped,
             };
             for run in &runs {
                 qicut_append_vtt_text_run(run, &run_context, &mut payload)?;
@@ -465,7 +586,7 @@ fn qicut_resolve_cue_style(
     cue_id: &str,
 ) -> QiCutCaptionStyle {
     let mut style = default.clone();
-    let mut cue_rules = rules
+    let cue_rules = rules
         .iter()
         .filter(|rule| {
             rule.selector.is_cue_selector()
@@ -473,11 +594,67 @@ fn qicut_resolve_cue_style(
                 && rule.selector.matches_cue(cue_id)
         })
         .collect::<Vec<_>>();
-    cue_rules.sort_by_key(|rule| rule.specificity);
-    for rule in cue_rules {
-        style.apply_declarations(&rule.declarations, default.font_size_px);
-    }
+    qicut_apply_caption_rules(&mut style, cue_rules, default.font_size_px);
     style
+}
+
+fn qicut_caption_state_style(
+    cue_style: &QiCutCaptionStyle,
+    rules: &[QiCutCaptionRule],
+    cue_id: &str,
+    state: Option<QiCutCaptionPseudoState>,
+) -> QiCutCaptionStyle {
+    let mut style = cue_style.clone();
+    let state_rules = rules
+        .iter()
+        .filter(|rule| {
+            rule.selector.is_root_selector()
+                && rule.selector.matches_cue(cue_id)
+                && rule.selector.state == state
+                && state.is_some()
+        })
+        .collect::<Vec<_>>();
+    qicut_apply_caption_rules(&mut style, state_rules, cue_style.font_size_px);
+    style
+}
+
+fn qicut_apply_caption_rules(
+    style: &mut QiCutCaptionStyle,
+    mut rules: Vec<&QiCutCaptionRule>,
+    base_font_size: u32,
+) {
+    // Importance is resolved before specificity; the stable sort keeps source order for ties.
+    rules.sort_by_key(|rule| rule.specificity);
+    for rule in &rules {
+        style.apply_declarations(&rule.declarations, base_font_size);
+    }
+    for rule in rules {
+        style.apply_declarations(&rule.important_declarations, base_font_size);
+    }
+}
+
+pub(super) fn qicut_caption_filter_blur_px(value: &str, base_size: u32) -> Option<f64> {
+    let value = value.trim();
+    if value.eq_ignore_ascii_case("none") {
+        return Some(0.0);
+    }
+    let argument = value
+        .get(..5)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("blur("))
+        .and_then(|_| value.strip_suffix(')'))?
+        .get(5..)?
+        .trim();
+    let (number, multiplier) = if let Some(number) = argument.strip_suffix("px") {
+        (number.trim(), 1.0)
+    } else if let Some(number) = argument.strip_suffix("em") {
+        (number.trim(), f64::from(base_size))
+    } else if argument == "0" {
+        ("0", 1.0)
+    } else {
+        return None;
+    };
+    let blur = number.parse::<f64>().ok()? * multiplier;
+    (blur.is_finite() && (0.0..=64.0).contains(&blur)).then_some(blur)
 }
 
 fn qicut_caption_rules(styles: &[String]) -> Vec<QiCutCaptionRule> {
@@ -506,16 +683,18 @@ fn qicut_caption_rules(styles: &[String]) -> Vec<QiCutCaptionRule> {
                 break;
             }
             let declaration_text = &cleaned[open + 1..end - 1];
-            let declarations = qicut_css_declarations(declaration_text);
+            let (declarations, important_declarations) =
+                qicut_css_rule_declarations(declaration_text);
             for selector in qicut_split_css_selectors(selector_text) {
                 if let Some(selector) = qicut_parse_caption_selector(&selector)
-                    && !declarations.is_empty()
+                    && (!declarations.is_empty() || !important_declarations.is_empty())
                 {
                     let specificity = qicut_selector_specificity(&selector);
                     rules.push(QiCutCaptionRule {
                         selector,
                         specificity,
                         declarations: declarations.clone(),
+                        important_declarations: important_declarations.clone(),
                     });
                 }
             }
@@ -626,22 +805,39 @@ fn qicut_parse_caption_selector(input: &str) -> Option<QiCutCaptionSelector> {
 }
 
 fn qicut_css_declarations(input: &str) -> Vec<(String, String)> {
+    qicut_css_rule_declarations(input).0
+}
+
+fn qicut_css_rule_declarations(input: &str) -> QiCutCaptionCascadeDeclarations {
     let mut declarations = Vec::new();
+    let mut important_declarations = Vec::new();
     for declaration in qicut_split_css_tokens(input, ';') {
-        let Some((property, value)) = declaration.split_once(':') else {
+        let Some((property, raw_value)) = declaration.split_once(':') else {
             continue;
         };
         let property = property.trim().to_ascii_lowercase();
-        let value = value
-            .trim()
-            .trim_end_matches("!important")
-            .trim()
-            .to_owned();
+        let raw_value = raw_value.trim();
+        let important_suffix = "!important";
+        let is_important = raw_value
+            .len()
+            .checked_sub(important_suffix.len())
+            .and_then(|suffix_start| raw_value.get(suffix_start..))
+            .is_some_and(|suffix| suffix.eq_ignore_ascii_case(important_suffix));
+        let value = if is_important {
+            raw_value[..raw_value.len() - important_suffix.len()].trim()
+        } else {
+            raw_value
+        };
         if !property.is_empty() && !value.is_empty() && value.len() <= 1_024 {
-            declarations.push((property, value));
+            let parsed = (property, value.to_owned());
+            if is_important {
+                important_declarations.push(parsed);
+            } else {
+                declarations.push(parsed);
+            }
         }
     }
-    declarations
+    (declarations, important_declarations)
 }
 
 fn qicut_split_css_tokens(input: &str, separator: char) -> Vec<String> {
@@ -784,6 +980,27 @@ fn qicut_css_font_size(value: &str, base_size: u32) -> Option<u32> {
     };
     let size = number.parse::<f64>().ok()? * multiplier;
     (size.is_finite() && (6.0..=400.0).contains(&size)).then_some(size.round() as u32)
+}
+
+fn qicut_css_letter_spacing(value: &str, font_size_px: u32) -> Option<i32> {
+    let value = value.trim().to_ascii_lowercase();
+    if value == "normal" {
+        return Some(0);
+    }
+    let (number, multiplier) = if let Some(number) = value.strip_suffix("px") {
+        (number, 1.0)
+    } else if let Some(number) = value.strip_suffix("pt") {
+        (number, 96.0 / 72.0)
+    } else if let Some(number) = value.strip_suffix("em") {
+        (number, f64::from(font_size_px))
+    } else if value.parse::<f64>().is_ok_and(|number| number == 0.0) {
+        return Some(0);
+    } else {
+        return None;
+    };
+    let spacing_px = number.parse::<f64>().ok()? * multiplier;
+    (spacing_px.is_finite() && (-64.0..=64.0).contains(&spacing_px))
+        .then_some((spacing_px * 100.0).round() as i32)
 }
 
 fn qicut_parse_text_shadow(value: &str) -> Option<(u8, u8, QiCutCaptionColor)> {
@@ -1042,7 +1259,7 @@ fn qicut_append_vtt_text_run(
         }
     });
     let mut style = context.cue_style.clone();
-    let mut root_rules = context
+    let root_rules = context
         .rules
         .iter()
         .filter(|rule| {
@@ -1052,10 +1269,29 @@ fn qicut_append_vtt_text_run(
                 && rule.selector.state == active_state
         })
         .collect::<Vec<_>>();
-    root_rules.sort_by_key(|rule| rule.specificity);
-    for rule in root_rules {
-        style.apply_declarations(&rule.declarations, context.cue_style.font_size_px);
-    }
+    qicut_apply_caption_rules(&mut style, root_rules, context.cue_style.font_size_px);
+    let animation_base_style = style.clone();
+    let (animations, word_scoped) = match active_state {
+        Some(QiCutCaptionPseudoState::Past) if context.past_animation_is_word_scoped => {
+            (context.past_animations, true)
+        }
+        Some(QiCutCaptionPseudoState::Future) if context.future_animation_is_word_scoped => {
+            (context.future_animations, true)
+        }
+        _ => (context.animations, false),
+    };
+    let animation_base_style = if word_scoped {
+        &animation_base_style
+    } else {
+        context.cue_style
+    };
+    let animation_elapsed_us = if word_scoped {
+        context
+            .sample_us
+            .saturating_sub(run.timestamp_us.unwrap_or(context.cue.start_us))
+    } else {
+        context.sample_us.saturating_sub(context.cue.start_us)
+    };
     for span in &run.spans {
         match span.tag.as_str() {
             "b" => style.bold = true,
@@ -1063,7 +1299,7 @@ fn qicut_append_vtt_text_run(
             "u" => style.underline = true,
             _ => {}
         }
-        let mut span_rules = context
+        let span_rules = context
             .rules
             .iter()
             .filter(|rule| {
@@ -1081,15 +1317,26 @@ fn qicut_append_vtt_text_run(
                     )
             })
             .collect::<Vec<_>>();
-        span_rules.sort_by_key(|rule| rule.specificity);
-        for rule in span_rules {
-            style.apply_declarations(&rule.declarations, context.cue_style.font_size_px);
-        }
+        qicut_apply_caption_rules(&mut style, span_rules, context.cue_style.font_size_px);
     }
+    let important_animation_properties = qicut_caption_important_animation_properties(
+        context.rules,
+        context.cue_id,
+        &run.spans,
+        active_state,
+        style.font_size_px,
+    );
     output.push_str(&format!(
-        "{{\\r{}{}}}",
+        "{{\\r{}{}{}}}",
         context.cue_style_name,
-        style.ass_override()
+        style.ass_override(),
+        qicut_caption_animation_tags(
+            &style,
+            animation_base_style,
+            animations,
+            animation_elapsed_us,
+            important_animation_properties,
+        )
     ));
     qicut_ass_escape_text(&run.text, output)
 }

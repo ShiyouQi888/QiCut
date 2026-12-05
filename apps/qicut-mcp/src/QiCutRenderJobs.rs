@@ -4,7 +4,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs::{self, File, OpenOptions},
     io::Write,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU8, Ordering},
@@ -466,6 +466,20 @@ impl QiCutRenderJobManager {
             state.jobs.extend(evicted);
             state.next_queue_order = previous_next_queue_order;
             return Err("JOB_JOURNAL_ERROR");
+        }
+        let checkpoint_root = state
+            .journal_path
+            .parent()
+            .map(|project_root| project_root.join("QiCut-Render-Checkpoints"));
+        let evicted_job_ids = evicted
+            .into_iter()
+            .map(|(job_id, _)| job_id)
+            .collect::<Vec<_>>();
+        drop(state);
+        if let Some(checkpoint_root) = checkpoint_root {
+            for job_id in evicted_job_ids {
+                qicut_cleanup_evicted_render_checkpoint(&checkpoint_root, &job_id);
+            }
         }
         Ok(())
     }
@@ -972,5 +986,85 @@ fn qicut_validate_state_file(path: &std::path::Path) -> Result<(), String> {
             "could not inspect QiCut render job state {}: {error}",
             path.display()
         )),
+    }
+}
+
+fn qicut_cleanup_evicted_render_checkpoint(checkpoint_root: &Path, job_id: &str) {
+    if !job_id.starts_with("render_")
+        || !job_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+    {
+        return;
+    }
+    let Ok(root_metadata) = fs::symlink_metadata(checkpoint_root) else {
+        return;
+    };
+    if !root_metadata.is_dir() || qicut_job_path_is_link_or_reparse(&root_metadata) {
+        return;
+    }
+    let Ok(canonical_root) = fs::canonicalize(checkpoint_root) else {
+        return;
+    };
+    let checkpoint_directory = checkpoint_root.join(job_id);
+    let Ok(directory_metadata) = fs::symlink_metadata(&checkpoint_directory) else {
+        return;
+    };
+    if !directory_metadata.is_dir() || qicut_job_path_is_link_or_reparse(&directory_metadata) {
+        return;
+    }
+    let Ok(canonical_directory) = fs::canonicalize(&checkpoint_directory) else {
+        return;
+    };
+    if canonical_directory.parent() != Some(canonical_root.as_path()) {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(&canonical_directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let is_manifest = name == "QiCut-Render-Checkpoint.json";
+        let is_chunk = name
+            .strip_prefix("QiCut-Render-Chunk-")
+            .and_then(|value| value.rsplit_once('.'))
+            .is_some_and(|(digits, extension)| {
+                !digits.is_empty()
+                    && digits.len() <= 8
+                    && digits.bytes().all(|byte| byte.is_ascii_digit())
+                    && matches!(extension, "mp4" | "mov")
+            });
+        let is_temporary = name.starts_with("QiCut-Render-Checkpoint-") && name.ends_with(".tmp")
+            || (name.starts_with("QiCut-render-")
+                && matches!(
+                    Path::new(name.as_ref())
+                        .extension()
+                        .and_then(|value| value.to_str()),
+                    Some("mp4" | "mov")
+                ))
+            || (name.starts_with("QiCut-Render-Concat-") && name.ends_with(".ffconcat"));
+        if is_manifest || is_chunk || is_temporary {
+            let path = entry.path();
+            if fs::symlink_metadata(&path).is_ok_and(|metadata| !metadata.is_dir()) {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+    let _ = fs::remove_dir(canonical_directory);
+}
+
+fn qicut_job_path_is_link_or_reparse(metadata: &std::fs::Metadata) -> bool {
+    if metadata.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        metadata.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        false
     }
 }

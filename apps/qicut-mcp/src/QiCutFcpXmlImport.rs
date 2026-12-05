@@ -2,14 +2,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use qicut_core::QiCutTrackTransitionBatch;
 use qicut_project::{
-    QiCutAsset, QiCutAssetKind, QiCutClip, QiCutClipSource, QiCutClipVisual, QiCutProject,
-    QiCutRational, QiCutTrack, QiCutTrackKind,
+    QiCutAsset, QiCutAssetKind, QiCutCaptionCue, QiCutClip, QiCutClipSource, QiCutClipVisual,
+    QiCutProject, QiCutRational, QiCutTimelineTransitionKind, QiCutTrack, QiCutTrackKind,
 };
 #[derive(Debug)]
 struct QiCutXmlNode {
     name: String,
     attributes: BTreeMap<String, String>,
+    text: String,
     children: Vec<Self>,
 }
 
@@ -52,7 +54,7 @@ impl QiCutXmlTagName<'_> {
 }
 
 const QICUT_FCPXML_IMPORT_MAX_BYTES: usize = 4 << 20;
-const QICUT_FCPXML_IMPORT_MAX_CLIPS: usize = 999;
+const QICUT_FCPXML_IMPORT_MAX_TIMELINE_ITEMS: usize = 999;
 const QICUT_FCPXML_IMPORT_MAX_NODES: usize = 40_000;
 const QICUT_FCPXML_IMPORT_MAX_DEPTH: usize = 128;
 const QICUT_FCPXML_MICROSECONDS_PER_SECOND: u128 = 1_000_000;
@@ -64,11 +66,30 @@ pub struct QiCutFcpxmlTrackBatch {
 }
 
 #[derive(Debug)]
+pub struct QiCutFcpxmlCaptionBatch {
+    pub track_id: String,
+    pub captions: Vec<QiCutCaptionCue>,
+    pub styles: Vec<String>,
+}
+
+#[derive(Debug)]
 pub struct QiCutFcpxmlImport {
     pub batches: Vec<QiCutFcpxmlTrackBatch>,
+    pub caption_batches: Vec<QiCutFcpxmlCaptionBatch>,
+    pub transitions: Vec<QiCutTrackTransitionBatch>,
     pub diagnostics: Vec<String>,
     pub frame_rate: QiCutRational,
     pub imported_clip_count: usize,
+    pub imported_caption_count: usize,
+    pub imported_transition_count: usize,
+}
+
+struct QiCutFcpxmlPendingTransition {
+    transition_id: String,
+    kind: QiCutTimelineTransitionKind,
+    outgoing_clip_id: String,
+    cut_us: u64,
+    duration_us: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -226,6 +247,7 @@ pub fn qicut_import_fcpxml(
     }
 
     let mut destination_tracks = BTreeMap::<String, &QiCutTrack>::new();
+    let mut title_track_id = None::<String>;
     for (lane_key, track_id) in track_map {
         let track = sequence
             .tracks
@@ -240,13 +262,23 @@ pub fn qicut_import_fcpxml(
                 track.name
             ));
         }
-        if track.kind == QiCutTrackKind::Captions {
-            return Err(format!(
-                "FCPXML media lane '{lane_key}' cannot map to captions track '{}'",
-                track.name
-            ));
+        if lane_key == "titles" {
+            if track.kind != QiCutTrackKind::Captions {
+                return Err(format!(
+                    "FCPXML titles must map to a captions track, not '{}'",
+                    track.name
+                ));
+            }
+            title_track_id = Some(track.id.clone());
+        } else {
+            if track.kind == QiCutTrackKind::Captions {
+                return Err(format!(
+                    "FCPXML media lane '{lane_key}' cannot map to captions track '{}'",
+                    track.name
+                ));
+            }
+            destination_tracks.insert(lane_key.clone(), track);
         }
-        destination_tracks.insert(lane_key.clone(), track);
     }
 
     let spine = xml_sequence
@@ -254,9 +286,17 @@ pub fn qicut_import_fcpxml(
         .find(|node| node.is_element() && node.tag_name().name() == "spine")
         .ok_or_else(|| "FCPXML sequence has no <spine>".to_owned())?;
     let mut clips_by_track = BTreeMap::<String, Vec<QiCutClip>>::new();
+    let mut captions_by_track = BTreeMap::<String, QiCutFcpxmlCaptionBatch>::new();
     let mut used_lane_keys = BTreeSet::<String>::new();
     let mut diagnostics = BTreeSet::<String>::new();
     let mut next_clip_number = 1_usize;
+    let mut used_title_track = false;
+    let mut previous_primary_picture_clip_id = None::<String>;
+    let mut previous_primary_audio_clip_id = None::<String>;
+    let mut pending_transition = None::<QiCutFcpxmlPendingTransition>;
+    let mut transitions = Vec::<QiCutTrackTransitionBatch>::new();
+    let mut transition_clip_ids = BTreeSet::<String>::new();
+    let mut next_transition_number = 1_usize;
 
     for item in spine.children().filter(|node| node.is_element()) {
         match item.tag_name().name() {
@@ -275,48 +315,167 @@ pub fn qicut_import_fcpxml(
                     &mut diagnostics,
                 )?;
                 if let Some((track_id, clip)) = clip {
+                    if let Some(pending) = pending_transition.take() {
+                        qicut_fcpxml_complete_pending_transition(
+                            pending,
+                            qicut_fcpxml_primary_asset_kind(item, &resolved_assets),
+                            &clip,
+                            &clips_by_track,
+                            &mut transition_clip_ids,
+                            &mut transitions,
+                            &mut diagnostics,
+                        );
+                    }
+                    match qicut_fcpxml_primary_asset_kind(item, &resolved_assets) {
+                        Some(QiCutAssetKind::Audio) => {
+                            previous_primary_audio_clip_id = Some(clip.id.clone());
+                        }
+                        Some(QiCutAssetKind::Video | QiCutAssetKind::Image) => {
+                            previous_primary_picture_clip_id = Some(clip.id.clone());
+                        }
+                        None => {}
+                    }
                     clips_by_track.entry(track_id).or_default().push(clip);
+                } else if pending_transition.take().is_some() {
+                    diagnostics.insert(
+                        "FCPXML transition had no importable incoming media clip and was omitted."
+                            .to_owned(),
+                    );
                 }
                 qicut_fcpxml_import_connections(
                     item,
                     timing,
+                    sequence,
                     clip_id_prefix,
+                    title_track_id.as_deref(),
                     &mut next_clip_number,
                     (sequence.width, sequence.height),
                     &resolved_assets,
                     &destination_tracks,
                     &mut used_lane_keys,
                     &mut clips_by_track,
+                    &mut captions_by_track,
+                    &mut used_title_track,
                     &mut diagnostics,
                 )?;
             }
             "gap" => {
+                if pending_transition.take().is_some() {
+                    diagnostics.insert(
+                        "FCPXML transition was followed by a gap instead of an adjacent media clip and was omitted."
+                            .to_owned(),
+                    );
+                }
+                previous_primary_picture_clip_id = None;
+                previous_primary_audio_clip_id = None;
                 let timing = qicut_fcpxml_read_timing(item, None)?;
                 qicut_fcpxml_import_connections(
                     item,
                     timing,
+                    sequence,
                     clip_id_prefix,
+                    title_track_id.as_deref(),
                     &mut next_clip_number,
                     (sequence.width, sequence.height),
                     &resolved_assets,
                     &destination_tracks,
                     &mut used_lane_keys,
                     &mut clips_by_track,
+                    &mut captions_by_track,
+                    &mut used_title_track,
                     &mut diagnostics,
                 )?;
             }
+            "transition" => {
+                if pending_transition.take().is_some() {
+                    diagnostics.insert(
+                        "FCPXML transition had no incoming clip before another transition and was omitted."
+                            .to_owned(),
+                    );
+                }
+                let Some(kind) = qicut_fcpxml_transition_kind(&root, item) else {
+                    let name = qicut_fcpxml_transition_name(&root, item).unwrap_or("unnamed");
+                    diagnostics.insert(format!(
+                        "FCPXML transition '{name}' is not a supported dissolve or crossfade and was omitted."
+                    ));
+                    continue;
+                };
+                let duration_us = qicut_fcpxml_time_attribute(item, "duration")?;
+                if duration_us == 0 || duration_us > 60_000_000 {
+                    diagnostics.insert(
+                        "FCPXML transition duration must be in the supported 1us..=60s range; the transition was omitted."
+                            .to_owned(),
+                    );
+                    continue;
+                }
+                let offset_us = qicut_fcpxml_time_attribute(item, "offset")?;
+                let cut_us = offset_us
+                    .checked_add(duration_us / 2)
+                    .ok_or_else(|| "FCPXML transition cut time overflows".to_owned())?;
+                let outgoing_clip_id = match kind {
+                    QiCutTimelineTransitionKind::Dissolve => {
+                        previous_primary_picture_clip_id.as_deref()
+                    }
+                    QiCutTimelineTransitionKind::Crossfade => {
+                        previous_primary_audio_clip_id.as_deref()
+                    }
+                    _ => None,
+                };
+                let Some(outgoing_clip_id) = outgoing_clip_id else {
+                    diagnostics.insert(
+                        "FCPXML transition had no preceding picture/audio clip of a compatible type and was omitted."
+                            .to_owned(),
+                    );
+                    continue;
+                };
+                let transition_id =
+                    qicut_fcpxml_transition_id(clip_id_prefix, next_transition_number);
+                next_transition_number = next_transition_number.saturating_add(1);
+                pending_transition = Some(QiCutFcpxmlPendingTransition {
+                    transition_id,
+                    kind,
+                    outgoing_clip_id: outgoing_clip_id.to_owned(),
+                    cut_us,
+                    duration_us,
+                });
+            }
             "title" => {
-                diagnostics.insert("FCPXML title clips are not imported; use QiCut caption or text tools after import.".to_owned());
+                let title_number = next_clip_number;
+                next_clip_number = next_clip_number.saturating_add(1);
+                qicut_fcpxml_store_title(
+                    item,
+                    qicut_fcpxml_read_timing(item, None)?,
+                    sequence,
+                    clip_id_prefix,
+                    title_number,
+                    title_track_id.as_deref(),
+                    &mut captions_by_track,
+                    &mut used_title_track,
+                    &mut diagnostics,
+                )?;
             }
             name => {
+                if pending_transition.take().is_some() {
+                    diagnostics.insert(format!(
+                        "FCPXML transition was followed by unsupported spine element <{name}> and was omitted."
+                    ));
+                }
+                previous_primary_picture_clip_id = None;
+                previous_primary_audio_clip_id = None;
                 diagnostics.insert(format!("FCPXML spine element <{name}> is not imported."));
             }
         }
-        if next_clip_number > QICUT_FCPXML_IMPORT_MAX_CLIPS + 1 {
+        if next_clip_number > QICUT_FCPXML_IMPORT_MAX_TIMELINE_ITEMS + 1 {
             return Err(format!(
-                "FCPXML import exceeds the {QICUT_FCPXML_IMPORT_MAX_CLIPS}-clip limit"
+                "FCPXML import exceeds the {QICUT_FCPXML_IMPORT_MAX_TIMELINE_ITEMS}-timeline-item limit"
             ));
         }
+    }
+
+    if pending_transition.is_some() {
+        diagnostics.insert(
+            "FCPXML transition has no following compatible media clip and was omitted.".to_owned(),
+        );
     }
 
     for lane_key in &used_lane_keys {
@@ -327,7 +486,14 @@ pub fn qicut_import_fcpxml(
         }
     }
     for lane_key in track_map.keys() {
-        if !used_lane_keys.contains(lane_key) {
+        if lane_key == "titles" {
+            if !used_title_track {
+                diagnostics.insert(
+                    "track_map contains a titles mapping but no title cue could be imported."
+                        .to_owned(),
+                );
+            }
+        } else if !used_lane_keys.contains(lane_key) {
             diagnostics.insert(format!(
                 "track_map contains unused FCPXML lane '{lane_key}'."
             ));
@@ -340,8 +506,8 @@ pub fn qicut_import_fcpxml(
             ));
         }
     }
-    if clips_by_track.is_empty() {
-        return Err("FCPXML sequence contains no importable media clips".to_owned());
+    if clips_by_track.is_empty() && captions_by_track.is_empty() {
+        return Err("FCPXML sequence contains no importable media clips or titles".to_owned());
     }
     let mut batches = Vec::with_capacity(clips_by_track.len());
     let mut imported_clip_count = 0_usize;
@@ -349,31 +515,155 @@ pub fn qicut_import_fcpxml(
         imported_clip_count += clips.len();
         batches.push(QiCutFcpxmlTrackBatch { track_id, clips });
     }
-    if imported_clip_count > QICUT_FCPXML_IMPORT_MAX_CLIPS {
+    if imported_clip_count > QICUT_FCPXML_IMPORT_MAX_TIMELINE_ITEMS {
         return Err(format!(
-            "FCPXML import exceeds the {QICUT_FCPXML_IMPORT_MAX_CLIPS}-clip limit"
+            "FCPXML import exceeds the {QICUT_FCPXML_IMPORT_MAX_TIMELINE_ITEMS}-timeline-item limit"
+        ));
+    }
+    let caption_batches = captions_by_track.into_values().collect::<Vec<_>>();
+    let imported_caption_count = caption_batches
+        .iter()
+        .map(|batch| batch.captions.len())
+        .sum::<usize>();
+    let imported_transition_count = transitions.len();
+    if imported_clip_count.saturating_add(imported_caption_count)
+        > QICUT_FCPXML_IMPORT_MAX_TIMELINE_ITEMS
+    {
+        return Err(format!(
+            "FCPXML import exceeds the {QICUT_FCPXML_IMPORT_MAX_TIMELINE_ITEMS}-timeline-item limit"
         ));
     }
     diagnostics.extend(qicut_fcpxml_global_diagnostics(&root));
     Ok(QiCutFcpxmlImport {
         batches,
+        caption_batches,
+        transitions,
         diagnostics: diagnostics.into_iter().collect(),
         frame_rate,
         imported_clip_count,
+        imported_caption_count,
+        imported_transition_count,
     })
+}
+
+fn qicut_fcpxml_primary_asset_kind(
+    item: &QiCutXmlNode,
+    resolved_assets: &BTreeMap<String, QiCutFcpxmlResolvedAsset<'_>>,
+) -> Option<QiCutAssetKind> {
+    let media_node = qicut_fcpxml_primary_media_node(item)?;
+    let resource_id = media_node.attribute("ref")?;
+    resolved_assets
+        .get(resource_id)
+        .map(|resolved| resolved.asset.kind)
+}
+
+fn qicut_fcpxml_complete_pending_transition(
+    pending: QiCutFcpxmlPendingTransition,
+    incoming_asset_kind: Option<QiCutAssetKind>,
+    incoming: &QiCutClip,
+    imported_clips: &BTreeMap<String, Vec<QiCutClip>>,
+    used_clip_ids: &mut BTreeSet<String>,
+    transitions: &mut Vec<QiCutTrackTransitionBatch>,
+    diagnostics: &mut BTreeSet<String>,
+) {
+    let compatible_asset_kind = match pending.kind {
+        QiCutTimelineTransitionKind::Dissolve => {
+            matches!(
+                incoming_asset_kind,
+                Some(QiCutAssetKind::Video | QiCutAssetKind::Image)
+            )
+        }
+        QiCutTimelineTransitionKind::Crossfade => {
+            incoming_asset_kind == Some(QiCutAssetKind::Audio)
+        }
+        _ => false,
+    };
+    let outgoing = imported_clips
+        .values()
+        .flat_map(|clips| clips.iter())
+        .find(|clip| clip.id == pending.outgoing_clip_id);
+    let outgoing_end_us = outgoing.and_then(|clip| {
+        clip.timeline_duration_us()
+            .and_then(|duration| clip.start_us.checked_add(duration))
+    });
+    if !compatible_asset_kind || outgoing_end_us != Some(incoming.start_us) {
+        diagnostics.insert(
+            "FCPXML transition does not join adjacent clips of a compatible media type and was omitted."
+                .to_owned(),
+        );
+        return;
+    }
+    if pending.cut_us.abs_diff(incoming.start_us) > 1 {
+        diagnostics.insert(
+            "FCPXML transition time does not align to its adjacent clip cut and was omitted."
+                .to_owned(),
+        );
+        return;
+    }
+    if used_clip_ids.contains(&pending.outgoing_clip_id) || used_clip_ids.contains(&incoming.id) {
+        diagnostics.insert(
+            "FCPXML transition reuses a clip that already participates in an imported transition; the later transition was omitted."
+                .to_owned(),
+        );
+        return;
+    }
+    used_clip_ids.insert(pending.outgoing_clip_id.clone());
+    used_clip_ids.insert(incoming.id.clone());
+    transitions.push(QiCutTrackTransitionBatch {
+        transition_id: pending.transition_id,
+        kind: pending.kind,
+        first_clip_id: pending.outgoing_clip_id,
+        second_clip_id: incoming.id.clone(),
+        duration_us: pending.duration_us,
+    });
+}
+
+fn qicut_fcpxml_transition_name<'a>(
+    root: &'a QiCutXmlNode,
+    transition: &'a QiCutXmlNode,
+) -> Option<&'a str> {
+    transition.attribute("name").or_else(|| {
+        let reference = transition.attribute("ref")?;
+        root.descendants()
+            .find(|node| node.attribute("id") == Some(reference))
+            .and_then(|node| node.attribute("name"))
+    })
+}
+
+fn qicut_fcpxml_transition_kind(
+    root: &QiCutXmlNode,
+    transition: &QiCutXmlNode,
+) -> Option<QiCutTimelineTransitionKind> {
+    let name = qicut_fcpxml_transition_name(root, transition)?.to_ascii_lowercase();
+    if name.trim() == "dissolve" || name.contains("cross dissolve") {
+        Some(QiCutTimelineTransitionKind::Dissolve)
+    } else if name.contains("crossfade") || name.contains("cross fade") {
+        Some(QiCutTimelineTransitionKind::Crossfade)
+    } else {
+        None
+    }
+}
+
+fn qicut_fcpxml_transition_id(clip_id_prefix: &str, number: usize) -> String {
+    let bounded_prefix = clip_id_prefix.chars().take(100).collect::<String>();
+    format!("{bounded_prefix}-tr{number:04}")
 }
 
 #[allow(clippy::too_many_arguments)]
 fn qicut_fcpxml_import_connections(
     parent: &QiCutXmlNode,
     parent_timing: QiCutFcpxmlTiming,
+    sequence: &qicut_project::QiCutSequence,
     clip_id_prefix: &str,
+    title_track_id: Option<&str>,
     next_clip_number: &mut usize,
     sequence_dimensions: (u32, u32),
     resolved_assets: &BTreeMap<String, QiCutFcpxmlResolvedAsset<'_>>,
     destination_tracks: &BTreeMap<String, &QiCutTrack>,
     used_lane_keys: &mut BTreeSet<String>,
     clips_by_track: &mut BTreeMap<String, Vec<QiCutClip>>,
+    captions_by_track: &mut BTreeMap<String, QiCutFcpxmlCaptionBatch>,
+    used_title_track: &mut bool,
     diagnostics: &mut BTreeSet<String>,
 ) -> Result<(), String> {
     let parent_source_start = if parent.tag_name().name() == "gap" {
@@ -389,24 +679,37 @@ fn qicut_fcpxml_import_connections(
             .parse::<i32>()
             .map_err(|_| format!("FCPXML connected clip has an invalid lane value '{lane}'"))?;
         let name = connection.name.as_str();
+        if name == "title" {
+            let title_number = *next_clip_number;
+            *next_clip_number = (*next_clip_number).saturating_add(1);
+            let Some(title_track_id) = title_track_id else {
+                diagnostics.insert(
+                    "FCPXML title clips were skipped because track_map has no 'titles' mapping to an enabled captions track.".to_owned(),
+                );
+                continue;
+            };
+            let timing =
+                qicut_fcpxml_connected_timing(connection, parent_timing, parent_source_start)?;
+            qicut_fcpxml_store_title(
+                connection,
+                timing,
+                sequence,
+                clip_id_prefix,
+                title_number,
+                Some(title_track_id),
+                captions_by_track,
+                used_title_track,
+                diagnostics,
+            )?;
+            continue;
+        }
         if !matches!(name, "clip" | "asset-clip" | "ref-clip" | "audio" | "video") {
             diagnostics.insert(format!(
                 "FCPXML connected element <{name}> on lane {lane_number} is not imported."
             ));
             continue;
         }
-        let offset = qicut_fcpxml_time_attribute(connection, "offset")?;
-        let source_delta = offset
-            .checked_sub(parent_source_start)
-            .ok_or_else(|| "FCPXML connected clip offset precedes its parent segment".to_owned())?;
-        let timeline_delta =
-            qicut_fcpxml_divide_by_rate(source_delta, parent_timing.playback_rate)?;
-        let timeline_start_us = parent_timing
-            .timeline_start_us
-            .checked_add(timeline_delta)
-            .ok_or_else(|| "FCPXML connected clip timeline start overflows".to_owned())?;
-        let timing =
-            qicut_fcpxml_read_timing(connection, Some((timeline_start_us, parent_timing.enabled)))?;
+        let timing = qicut_fcpxml_connected_timing(connection, parent_timing, parent_source_start)?;
         let clip = qicut_fcpxml_import_media_item(
             connection,
             timing,
@@ -422,6 +725,67 @@ fn qicut_fcpxml_import_connections(
         if let Some((track_id, clip)) = clip {
             clips_by_track.entry(track_id).or_default().push(clip);
         }
+    }
+    Ok(())
+}
+
+fn qicut_fcpxml_connected_timing(
+    connection: &QiCutXmlNode,
+    parent_timing: QiCutFcpxmlTiming,
+    parent_source_start: u64,
+) -> Result<QiCutFcpxmlTiming, String> {
+    let offset = qicut_fcpxml_time_attribute(connection, "offset")?;
+    let source_delta = offset
+        .checked_sub(parent_source_start)
+        .ok_or_else(|| "FCPXML connected item offset precedes its parent segment".to_owned())?;
+    let timeline_delta = qicut_fcpxml_divide_by_rate(source_delta, parent_timing.playback_rate)?;
+    let timeline_start_us = parent_timing
+        .timeline_start_us
+        .checked_add(timeline_delta)
+        .ok_or_else(|| "FCPXML connected item timeline start overflows".to_owned())?;
+    qicut_fcpxml_read_timing(connection, Some((timeline_start_us, parent_timing.enabled)))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn qicut_fcpxml_store_title(
+    title: &QiCutXmlNode,
+    timing: QiCutFcpxmlTiming,
+    sequence: &qicut_project::QiCutSequence,
+    clip_id_prefix: &str,
+    title_number: usize,
+    title_track_id: Option<&str>,
+    captions_by_track: &mut BTreeMap<String, QiCutFcpxmlCaptionBatch>,
+    used_title_track: &mut bool,
+    diagnostics: &mut BTreeSet<String>,
+) -> Result<(), String> {
+    let Some(track_id) = title_track_id else {
+        diagnostics.insert(
+            "FCPXML title clips were skipped because track_map has no 'titles' mapping to an enabled captions track.".to_owned(),
+        );
+        return Ok(());
+    };
+    if let Some((caption, styles)) = qicut_fcpxml_import_title(
+        title,
+        timing,
+        sequence,
+        clip_id_prefix,
+        title_number,
+        diagnostics,
+    )? {
+        let batch = captions_by_track
+            .entry(track_id.to_owned())
+            .or_insert_with(|| QiCutFcpxmlCaptionBatch {
+                track_id: track_id.to_owned(),
+                captions: Vec::new(),
+                styles: Vec::new(),
+            });
+        batch.captions.push(caption);
+        for style in styles {
+            if !batch.styles.contains(&style) {
+                batch.styles.push(style);
+            }
+        }
+        *used_title_track = true;
     }
     Ok(())
 }
@@ -524,6 +888,7 @@ fn qicut_fcpxml_import_media_item(
     };
     let clip = QiCutClip {
         id,
+        link_group_id: None,
         source: QiCutClipSource::Asset {
             asset_id: asset.id.clone(),
         },
@@ -823,16 +1188,311 @@ fn qicut_fcpxml_resource_dimensions(
     }
 }
 
+fn qicut_fcpxml_import_title(
+    title: &QiCutXmlNode,
+    timing: QiCutFcpxmlTiming,
+    sequence: &qicut_project::QiCutSequence,
+    clip_id_prefix: &str,
+    title_number: usize,
+    diagnostics: &mut BTreeSet<String>,
+) -> Result<Option<(QiCutCaptionCue, Vec<String>)>, String> {
+    if !timing.enabled {
+        diagnostics.insert(format!(
+            "Disabled FCPXML title {} was omitted because QiCut caption cues do not have an enabled state.",
+            title_number
+        ));
+        return Ok(None);
+    }
+    let Some(text_node) = title
+        .descendants()
+        .find(|node| node.is_element() && node.tag_name().name() == "text")
+    else {
+        diagnostics.insert(format!(
+            "FCPXML title {} has no text payload and was omitted.",
+            title_number
+        ));
+        return Ok(None);
+    };
+    let text_runs = text_node
+        .descendants()
+        .filter(|node| node.is_element() && node.tag_name().name() == "text-style")
+        .collect::<Vec<_>>();
+    let text = if text_runs.is_empty() {
+        text_node.text.trim().to_owned()
+    } else {
+        text_runs
+            .iter()
+            .map(|node| node.text.as_str())
+            .collect::<String>()
+    };
+    if text.trim().is_empty() {
+        diagnostics.insert(format!(
+            "FCPXML title {} has empty text and was omitted.",
+            title_number
+        ));
+        return Ok(None);
+    }
+    if text.chars().count() > 16_384 {
+        diagnostics.insert(format!(
+            "FCPXML title {} exceeds QiCut's 16,384-character cue limit and was omitted.",
+            title_number
+        ));
+        return Ok(None);
+    }
+    if text_runs.len() > 1 {
+        diagnostics.insert(format!(
+            "FCPXML title {} uses multiple inline text styles; its text was imported with the first run's style.",
+            title_number
+        ));
+    }
+
+    let end_us = timing
+        .timeline_start_us
+        .checked_add(timing.duration_us)
+        .ok_or_else(|| "FCPXML title end time overflows".to_owned())?;
+    let webvtt_id = format!("qicut-fcpxml-title-{title_number:04}");
+    let style_node = qicut_fcpxml_title_style_node(title, &text_runs);
+    let styles = qicut_fcpxml_title_css_style(style_node, &webvtt_id, title_number, diagnostics);
+    let settings = qicut_fcpxml_title_settings(
+        title,
+        style_node,
+        sequence.width,
+        sequence.height,
+        title_number,
+        diagnostics,
+    )?;
+    let cue = QiCutCaptionCue {
+        id: format!("{clip_id_prefix}-t{title_number:04}"),
+        webvtt_id: Some(webvtt_id),
+        start_us: timing.timeline_start_us,
+        end_us,
+        text,
+        settings,
+    };
+    Ok(Some((cue, styles)))
+}
+
+fn qicut_fcpxml_title_style_node<'a>(
+    title: &'a QiCutXmlNode,
+    text_runs: &[&'a QiCutXmlNode],
+) -> Option<&'a QiCutXmlNode> {
+    let style_reference = text_runs.first()?.attribute("ref")?;
+    title
+        .descendants()
+        .find(|node| {
+            node.is_element()
+                && node.tag_name().name() == "text-style-def"
+                && node.attribute("id") == Some(style_reference)
+        })?
+        .descendants()
+        .find(|node| node.is_element() && node.tag_name().name() == "text-style")
+}
+
+fn qicut_fcpxml_title_css_style(
+    style_node: Option<&QiCutXmlNode>,
+    webvtt_id: &str,
+    title_number: usize,
+    diagnostics: &mut BTreeSet<String>,
+) -> Vec<String> {
+    let Some(style_node) = style_node else {
+        diagnostics.insert(format!(
+            "FCPXML title {} has no resolvable text-style definition; its text uses the caption track default style.",
+            title_number
+        ));
+        return Vec::new();
+    };
+    let mut declarations = Vec::new();
+    if let Some(font) = style_node.attribute("font") {
+        let font = font.trim();
+        if !font.is_empty()
+            && font.len() <= 128
+            && font
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b" _-".contains(&byte))
+        {
+            declarations.push(format!("font-family: \"{font}\""));
+        } else {
+            diagnostics.insert(format!(
+                "FCPXML title {} font family was not imported because it contains unsupported characters.",
+                title_number
+            ));
+        }
+    }
+    if let Some(value) = style_node.attribute("fontSize") {
+        match value.parse::<f64>() {
+            Ok(font_size) if font_size.is_finite() && (1.0..=512.0).contains(&font_size) => {
+                declarations.push(format!("font-size: {font_size:.3}px"));
+            }
+            _ => {
+                diagnostics.insert(format!(
+                    "FCPXML title {} font size is invalid or outside QiCut's 1..=512 px range.",
+                    title_number
+                ));
+            }
+        }
+    }
+    if let Some(value) = style_node.attribute("fontColor") {
+        if let Some(color) = qicut_fcpxml_color_css(value) {
+            declarations.push(format!("color: {color}"));
+        } else {
+            diagnostics.insert(format!(
+                "FCPXML title {} font color could not be represented as a CSS color.",
+                title_number
+            ));
+        }
+    }
+    let stroke_width = style_node
+        .attribute("strokeWidth")
+        .and_then(|value| value.parse::<f64>().ok());
+    let stroke_color = style_node
+        .attribute("strokeColor")
+        .and_then(qicut_fcpxml_color_css);
+    if style_node.attribute("strokeWidth").is_some()
+        || style_node.attribute("strokeColor").is_some()
+    {
+        match (stroke_width, stroke_color) {
+            (Some(width), Some(color)) if width.is_finite() && width.abs() > 0.0 => {
+                declarations.push(format!(
+                    "text-shadow: 0px 0px {:.2}px {color}",
+                    width.abs().min(16.0)
+                ));
+                diagnostics.insert(format!(
+                    "FCPXML title {} stroke was approximated with a CSS text shadow.",
+                    title_number
+                ));
+            }
+            (Some(0.0), _) => {}
+            _ => {
+                diagnostics.insert(format!(
+                    "FCPXML title {} stroke settings were not imported because the width or color is unsupported.",
+                    title_number
+                ));
+            }
+        }
+    }
+    if style_node.attribute("shadowBlurRadius").is_some()
+        || style_node.attribute("shadowOffset").is_some()
+        || style_node.attribute("shadowColor").is_some()
+    {
+        diagnostics.insert(format!(
+            "FCPXML title {} drop-shadow settings were not independently preserved.",
+            title_number
+        ));
+    }
+    if declarations.is_empty() {
+        Vec::new()
+    } else {
+        vec![format!(
+            "::cue(#{webvtt_id}) {{ {} }}",
+            declarations.join("; ")
+        )]
+    }
+}
+
+fn qicut_fcpxml_color_css(value: &str) -> Option<String> {
+    let channels = value
+        .split(|character: char| character.is_ascii_whitespace() || character == ',')
+        .filter(|channel| !channel.is_empty())
+        .map(str::parse::<f64>)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    if !matches!(channels.len(), 3 | 4)
+        || channels
+            .iter()
+            .any(|channel| !channel.is_finite() || !(0.0..=1.0).contains(channel))
+    {
+        return None;
+    }
+    let red = (channels[0] * 255.0).round() as u8;
+    let green = (channels[1] * 255.0).round() as u8;
+    let blue = (channels[2] * 255.0).round() as u8;
+    let alpha = channels.get(3).copied().unwrap_or(1.0);
+    Some(format!("rgba({red},{green},{blue},{alpha:.3})"))
+}
+
+fn qicut_fcpxml_title_settings(
+    title: &QiCutXmlNode,
+    style_node: Option<&QiCutXmlNode>,
+    width: u32,
+    height: u32,
+    title_number: usize,
+    diagnostics: &mut BTreeSet<String>,
+) -> Result<String, String> {
+    let transform = title
+        .children()
+        .find(|node| node.is_element() && node.tag_name().name() == "adjust-transform");
+    let (position_x, position_y) =
+        if let Some(position) = transform.and_then(|node| node.attribute("position")) {
+            let values = position.split_ascii_whitespace().collect::<Vec<_>>();
+            if values.len() != 2 {
+                diagnostics.insert(format!(
+                    "FCPXML title {} has a non-2D position and was centered approximately.",
+                    title_number
+                ));
+                (0.0, 0.0)
+            } else {
+                (
+                    qicut_fcpxml_finite_value(values[0], "title position x")?,
+                    qicut_fcpxml_finite_value(values[1], "title position y")?,
+                )
+            }
+        } else {
+            (0.0, 0.0)
+        };
+    let non_identity_scale = transform
+        .and_then(|node| node.attribute("scale"))
+        .is_some_and(|value| {
+            let values = value.split_ascii_whitespace().collect::<Vec<_>>();
+            values.len() != 2
+                || values[0]
+                    .parse::<f64>()
+                    .map_or(true, |scale| (scale - 1.0).abs() > 1e-6)
+                || values[1]
+                    .parse::<f64>()
+                    .map_or(true, |scale| (scale - 1.0).abs() > 1e-6)
+        });
+    let nonzero_rotation = transform
+        .and_then(|node| node.attribute("rotation"))
+        .and_then(|value| value.parse::<f64>().ok())
+        .is_some_and(|rotation| rotation.abs() > 1e-6);
+    if non_identity_scale || nonzero_rotation {
+        diagnostics.insert(format!(
+            "FCPXML title {} scale or rotation was omitted when converting it to a caption cue.",
+            title_number
+        ));
+    }
+    let raw_position = 50.0 + position_x * 100.0 / f64::from(width.max(1));
+    let raw_line = 50.0 - position_y * 100.0 / f64::from(height.max(1));
+    let position = raw_position.clamp(0.0, 100.0);
+    let line = raw_line.clamp(0.0, 100.0);
+    if (raw_position - position).abs() > 1e-6 || (raw_line - line).abs() > 1e-6 {
+        diagnostics.insert(format!(
+            "FCPXML title {} position was clamped to the WebVTT safe area.",
+            title_number
+        ));
+    }
+    let alignment = style_node
+        .and_then(|node| node.attribute("alignment"))
+        .filter(|value| matches!(*value, "left" | "center" | "right"))
+        .unwrap_or("center");
+    if alignment != "center" {
+        diagnostics.insert(format!(
+            "FCPXML title {} non-centered alignment was mapped to WebVTT cue alignment.",
+            title_number
+        ));
+    }
+    Ok(format!(
+        "line:{line:.2}%,center position:{position:.2}% align:{alignment} size:100%"
+    ))
+}
+
 fn qicut_fcpxml_global_diagnostics(root: &QiCutXmlNode) -> BTreeSet<String> {
     let mut diagnostics = BTreeSet::new();
     for node in root.descendants().filter(|node| node.is_element()) {
         match node.tag_name().name() {
-            "title" => {
-                diagnostics.insert("FCPXML title clips are not imported; use QiCut caption or text tools after import.".to_owned());
-            }
-            "transition" | "filter-video" | "filter-audio" | "adjust-transform"
-            | "adjust-conform" | "adjust-crop" | "adjust-pan" | "adjust-balance"
-            | "adjust-volume" | "adjust-blend" => {
+            "filter-video" | "filter-audio" | "adjust-transform" | "adjust-conform"
+            | "adjust-crop" | "adjust-pan" | "adjust-balance" | "adjust-volume"
+            | "adjust-blend" => {
                 if node.tag_name().name() == "adjust-transform"
                     && node.children().all(|child| !child.is_element())
                 {
@@ -1083,7 +1743,7 @@ fn qicut_fcpxml_id_prefix_is_valid(value: &str) -> bool {
 
 fn qicut_fcpxml_lane_key_is_valid(value: &str) -> bool {
     match value {
-        "primary_video" | "primary_audio" => true,
+        "primary_video" | "primary_audio" | "titles" => true,
         _ => ["video_lane_", "audio_lane_"].iter().any(|prefix| {
             value
                 .strip_prefix(prefix)
@@ -1114,7 +1774,10 @@ fn qicut_xml_parse(xml: &str) -> Result<QiCutXmlNode, String> {
             if stack.is_empty() && !text.trim().is_empty() {
                 return Err("text is not allowed outside the FCPXML root element".to_owned());
             }
-            qicut_xml_decode_entities(text)?;
+            let decoded = qicut_xml_decode_entities(text)?;
+            if let Some(parent) = stack.last_mut() {
+                parent.text.push_str(&decoded);
+            }
             position = end;
             continue;
         }
@@ -1131,7 +1794,18 @@ fn qicut_xml_parse(xml: &str) -> Result<QiCutXmlNode, String> {
             if stack.is_empty() {
                 return Err("CDATA is not allowed outside the FCPXML root element".to_owned());
             }
-            position = qicut_xml_skip_delimited(bytes, position + 9, b"]]>", "CDATA section")?;
+            let content_start = position + 9;
+            let content_end = bytes[content_start..]
+                .windows(3)
+                .position(|window| window == b"]]>")
+                .map(|offset| content_start + offset)
+                .ok_or_else(|| "FCPXML CDATA section is not closed".to_owned())?;
+            stack
+                .last_mut()
+                .expect("CDATA parent was validated before content was read")
+                .text
+                .push_str(&xml[content_start..content_end]);
+            position = content_end + 3;
             continue;
         }
         if bytes[position..].starts_with(b"<!DOCTYPE") {
@@ -1186,6 +1860,7 @@ fn qicut_xml_parse(xml: &str) -> Result<QiCutXmlNode, String> {
             let node = QiCutXmlNode {
                 name,
                 attributes,
+                text: String::new(),
                 children: Vec::new(),
             };
             if self_closing {

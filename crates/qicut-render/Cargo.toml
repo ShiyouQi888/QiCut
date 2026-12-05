@@ -11,7 +11,7 @@ product_name = "QiCut"
 domain_api = 1
 
 [lib]
-path = "src/qicut_render.rs"
+path = "src/QiCutRender.rs"
 
 [dependencies]
 qicut-color.workspace = true
@@ -21,8 +21,10 @@ qicut-project.workspace = true
 fontdb.workspace = true
 image.workspace = true
 read-fonts.workspace = true
+resvg.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["process", "time", "io-util", "sync"] }

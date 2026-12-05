@@ -1,0 +1,535 @@
+//! Serialization of bounded static QiCut compositions to editable OpenFilm pages.
+
+use qicut_project::{
+    QiCutAssetKind, QiCutComposition, QiCutEffect, QiCutFontStyle, QiCutLayerContent, QiCutProject,
+    QiCutShape, QiCutTextAlign,
+};
+
+use super::qicut_openfilm_export::qicut_openfilm_append_custom_mask_css;
+
+const QICUT_OPENFILM_PAGE_MAX_BYTES: usize = 8 * 1024 * 1024;
+
+/// Return the media assets that a composition can keep editable in a static OpenFilm page.
+/// `None` means that the composition needs rendering or a more capable page converter.
+pub(super) fn qicut_openfilm_static_composition_asset_ids(
+    project: &QiCutProject,
+    composition_id: &str,
+) -> Option<Vec<String>> {
+    let composition = project
+        .compositions
+        .iter()
+        .find(|composition| composition.id == composition_id)?;
+    if composition.width == 0
+        || composition.height == 0
+        || composition.width > 16_384
+        || composition.height > 16_384
+        || composition.duration_us == 0
+    {
+        return None;
+    }
+
+    let mut asset_ids = Vec::new();
+    for layer in &composition.layers {
+        let visual = &layer.visual;
+        if !layer.animations.is_empty()
+            || layer.text_animation.is_some()
+            || !visual.x_px.is_finite()
+            || !visual.y_px.is_finite()
+            || visual.x_px.abs() > 1_000_000.0
+            || visual.y_px.abs() > 1_000_000.0
+            || !visual.rotation_deg.is_finite()
+            || visual.rotation_deg.abs() > 36_000.0
+            || !visual.opacity.is_finite()
+            || !(0.0..=1.0).contains(&visual.opacity)
+            || !visual.anchor.x_offset_px.is_finite()
+            || !visual.anchor.y_offset_px.is_finite()
+            || visual.anchor.x_offset_px.abs() > 65_536.0
+            || visual.anchor.y_offset_px.abs() > 65_536.0
+            || visual
+                .width_px
+                .is_some_and(|value| value == 0 || value > 16_384)
+            || visual
+                .height_px
+                .is_some_and(|value| value == 0 || value > 16_384)
+            || visual.transform_3d != Default::default()
+            || visual.crop != Default::default()
+            || (visual.custom_mask_css.is_none()
+                && (visual.mask.is_some()
+                    || visual.mask_fade.is_some()
+                    || visual.mask_stroke.is_some()))
+            || visual.border_radius_percent.is_some()
+            || visual.blend_mode != Default::default()
+            || !qicut_openfilm_page_effects_supported(&visual.effects)
+        {
+            return None;
+        }
+
+        match &layer.content {
+            QiCutLayerContent::Text {
+                text,
+                font_family,
+                font_size_px,
+                line_height_px,
+                letter_spacing_px,
+                text_outline_width_px,
+                text_outline_color,
+                text_shadow,
+                font_weight: _,
+                font_style: _,
+                color,
+                text_align: _,
+            } if text.len() <= 16_384
+                && !text.contains('\0')
+                && !font_family.is_empty()
+                && font_family.len() <= 256
+                && !font_family.chars().any(char::is_control)
+                && font_size_px.is_finite()
+                && (1.0..=4096.0).contains(font_size_px)
+                && line_height_px.is_none_or(|height| {
+                    height.is_finite() && (0.0..=16_384.0).contains(&height)
+                })
+                && letter_spacing_px.is_none_or(|spacing| {
+                    spacing.is_finite() && (-64.0..=64.0).contains(&spacing)
+                })
+                && text_outline_width_px
+                    .is_none_or(|width| width.is_finite() && (0.0..=64.0).contains(&width))
+                && text_outline_color
+                    .as_deref()
+                    .is_none_or(qicut_openfilm_page_color_is_supported)
+                && text_shadow.as_ref().is_none_or(|shadow| {
+                    shadow.offset_x_px.is_finite()
+                        && (-64.0..=64.0).contains(&shadow.offset_x_px)
+                        && shadow.offset_y_px.is_finite()
+                        && (-64.0..=64.0).contains(&shadow.offset_y_px)
+                        && qicut_openfilm_page_color_is_supported(&shadow.color)
+                })
+                && qicut_openfilm_page_color_is_supported(color) => {}
+            QiCutLayerContent::Shape { fill, .. }
+                if qicut_openfilm_page_color_is_supported(fill) => {}
+            QiCutLayerContent::Asset { asset_id } => {
+                let asset = project.assets.iter().find(|asset| asset.id == *asset_id)?;
+                if asset.kind != QiCutAssetKind::Image {
+                    return None;
+                }
+                asset_ids.push(asset_id.clone());
+            }
+            QiCutLayerContent::Composition { .. } | QiCutLayerContent::Svg { .. } => return None,
+            _ => return None,
+        }
+    }
+    asset_ids.sort();
+    asset_ids.dedup();
+    Some(asset_ids)
+}
+
+pub(super) fn qicut_openfilm_static_composition_page_estimated_bytes(
+    project: &QiCutProject,
+    composition_id: &str,
+) -> Option<usize> {
+    qicut_openfilm_static_composition_asset_ids(project, composition_id)?;
+    let composition = project
+        .compositions
+        .iter()
+        .find(|composition| composition.id == composition_id)?;
+    let mut estimated_bytes = 512_usize;
+    for layer in &composition.layers {
+        let content_bytes = match &layer.content {
+            QiCutLayerContent::Text {
+                text, font_family, ..
+            } => text
+                .len()
+                .saturating_mul(5)
+                .saturating_add(font_family.len().saturating_mul(2)),
+            QiCutLayerContent::Shape { fill, .. } => fill.len().saturating_mul(6),
+            QiCutLayerContent::Asset { .. } => 512,
+            QiCutLayerContent::Composition { .. } | QiCutLayerContent::Svg { .. } => return None,
+        };
+        let mask_bytes = layer.visual.custom_mask_css.as_ref().map_or(0, |mask| {
+            mask.image.len()
+                + mask.composite.as_ref().map_or(0, String::len)
+                + mask.mode.as_ref().map_or(0, String::len)
+                + mask.size.as_ref().map_or(0, String::len)
+                + mask.position.as_ref().map_or(0, String::len)
+                + mask.repeat.as_ref().map_or(0, String::len)
+                + mask.origin.as_ref().map_or(0, String::len)
+                + mask.clip.as_ref().map_or(0, String::len)
+        });
+        estimated_bytes = estimated_bytes
+            .saturating_add(2_048)
+            .saturating_add(content_bytes);
+        estimated_bytes = estimated_bytes.saturating_add(mask_bytes);
+        if estimated_bytes > QICUT_OPENFILM_PAGE_MAX_BYTES {
+            return None;
+        }
+    }
+    Some(estimated_bytes)
+}
+
+/// Serialize one supported static composition without executable page code.
+pub(super) fn qicut_openfilm_static_composition_page(
+    project: &QiCutProject,
+    composition: &QiCutComposition,
+    asset_paths: &std::collections::BTreeMap<String, String>,
+    lut_paths: &std::collections::BTreeMap<String, String>,
+) -> Option<String> {
+    qicut_openfilm_static_composition_asset_ids(project, &composition.id)?;
+
+    let mut page = format!(
+        "<!doctype html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width={}, height={}\">\n<style>html,body{{margin:0;padding:0;width:{}px;height:{}px;overflow:hidden;background:transparent}}</style>\n</head>\n<body>\n",
+        composition.width, composition.height, composition.width, composition.height
+    );
+    for (index, layer) in composition.layers.iter().enumerate() {
+        let visual = &layer.visual;
+        let x_px = visual.x_px;
+        let mut y_px = visual.y_px;
+        let width_px = visual
+            .width_px
+            .map_or(f64::from(composition.width), f64::from);
+        let mut height_px = visual
+            .height_px
+            .map_or(f64::from(composition.height), f64::from);
+        if matches!(
+            &layer.content,
+            QiCutLayerContent::Shape {
+                shape: QiCutShape::Line,
+                ..
+            }
+        ) {
+            let line_height = (height_px * 0.02).max(2.0);
+            y_px += (height_px - line_height) / 2.0;
+            height_px = line_height;
+        }
+
+        let mut styles = vec![
+            "position:absolute".to_owned(),
+            format!("left:{}px", qicut_openfilm_page_number(x_px)),
+            format!("top:{}px", qicut_openfilm_page_number(y_px)),
+            format!("width:{}px", qicut_openfilm_page_number(width_px)),
+            format!("height:{}px", qicut_openfilm_page_number(height_px)),
+        ];
+        if visual.opacity < 1.0 {
+            styles.push(format!(
+                "opacity:{}",
+                qicut_openfilm_page_number(visual.opacity)
+            ));
+        }
+        if visual.rotation_deg.abs() > f64::EPSILON {
+            styles.push(format!(
+                "rotate:{}deg",
+                qicut_openfilm_page_number(visual.rotation_deg)
+            ));
+        }
+        if visual.anchor.x_offset_px.abs() > f64::EPSILON {
+            styles.push(format!(
+                "--fx-ax:{}px",
+                qicut_openfilm_page_number(visual.anchor.x_offset_px)
+            ));
+        }
+        if visual.anchor.y_offset_px.abs() > f64::EPSILON {
+            styles.push(format!(
+                "--fx-ay:{}px",
+                qicut_openfilm_page_number(visual.anchor.y_offset_px)
+            ));
+        }
+        let lut_chain = qicut_openfilm_page_lut_chain(&visual.effects, lut_paths)?;
+        if !lut_chain.is_empty() {
+            styles.push(format!("--of-lut:{lut_chain}"));
+        }
+        let css_effects = visual
+            .effects
+            .iter()
+            .filter(|effect| !matches!(effect, QiCutEffect::Lut3d { .. }))
+            .cloned()
+            .collect::<Vec<_>>();
+        if !css_effects.is_empty() {
+            styles.push(format!(
+                "filter:{}",
+                qicut_openfilm_page_filter(&css_effects)?
+            ));
+        }
+        if let Some(custom_mask_css) = visual.custom_mask_css.as_ref() {
+            let mut mask_declarations = Vec::new();
+            qicut_openfilm_append_custom_mask_css(&mut mask_declarations, custom_mask_css);
+            styles.extend(mask_declarations);
+        }
+        if let Some(custom_mask_css) = visual.custom_mask_css.as_ref() {
+            let mut mask_declarations = Vec::new();
+            qicut_openfilm_append_custom_mask_css(&mut mask_declarations, custom_mask_css);
+            styles.extend(mask_declarations);
+        }
+
+        match &layer.content {
+            QiCutLayerContent::Text {
+                text,
+                font_family,
+                font_size_px,
+                line_height_px,
+                letter_spacing_px,
+                text_outline_width_px,
+                text_outline_color,
+                text_shadow,
+                font_weight,
+                font_style,
+                color,
+                text_align,
+            } => {
+                styles.push(format!(
+                    "font-family:'{}'",
+                    qicut_openfilm_css_string(font_family)
+                ));
+                styles.push(format!(
+                    "font-size:{}px",
+                    qicut_openfilm_page_number(*font_size_px)
+                ));
+                if let Some(line_height_px) = line_height_px {
+                    styles.push(format!(
+                        "line-height:{}px",
+                        qicut_openfilm_page_number(*line_height_px)
+                    ));
+                }
+                if let Some(letter_spacing_px) = letter_spacing_px {
+                    styles.push(format!(
+                        "letter-spacing:{}px",
+                        qicut_openfilm_page_number(*letter_spacing_px)
+                    ));
+                }
+                if let Some(text_outline_width_px) = text_outline_width_px
+                    && *text_outline_width_px > 0.0
+                {
+                    styles.push(format!(
+                        "-webkit-text-stroke:{}px {}",
+                        qicut_openfilm_page_number(*text_outline_width_px),
+                        text_outline_color.as_deref().unwrap_or(color)
+                    ));
+                    styles.push("paint-order:stroke fill".to_owned());
+                }
+                if let Some(shadow) = text_shadow {
+                    styles.push(format!(
+                        "text-shadow:{}px {}px 0px {}",
+                        qicut_openfilm_page_number(shadow.offset_x_px),
+                        qicut_openfilm_page_number(shadow.offset_y_px),
+                        shadow.color
+                    ));
+                }
+                styles.push(format!(
+                    "font-weight:{}",
+                    qicut_openfilm_page_number(*font_weight)
+                ));
+                let font_style = match font_style {
+                    QiCutFontStyle::Normal => "normal",
+                    QiCutFontStyle::Italic => "italic",
+                    QiCutFontStyle::Oblique => "oblique",
+                };
+                styles.push(format!("font-style:{font_style}"));
+                styles.push(format!("color:{color}"));
+                let text_align = match text_align {
+                    QiCutTextAlign::Left => "left",
+                    QiCutTextAlign::Center => "center",
+                    QiCutTextAlign::Right => "right",
+                };
+                styles.push(format!("text-align:{text_align}"));
+                styles.push("white-space:pre-wrap".to_owned());
+                page.push_str(&format!(
+                    "<div id=\"qicut-layer-{index:04}\" style=\"{}\">{}</div>\n",
+                    qicut_openfilm_page_escape_attribute(&styles.join(";")),
+                    qicut_openfilm_page_escape_text(text)
+                ));
+            }
+            QiCutLayerContent::Shape { shape, fill } => {
+                styles.push(format!("background-color:{fill}"));
+                if *shape == QiCutShape::Ellipse {
+                    styles.push("border-radius:50%".to_owned());
+                }
+                page.push_str(&format!(
+                    "<div id=\"qicut-layer-{index:04}\" style=\"{}\"></div>\n",
+                    qicut_openfilm_page_escape_attribute(&styles.join(";"))
+                ));
+            }
+            QiCutLayerContent::Asset { asset_id } => {
+                let relative_path = asset_paths.get(asset_id)?;
+                if !relative_path.starts_with("media/")
+                    || relative_path.contains('\\')
+                    || relative_path.contains(':')
+                    || relative_path
+                        .split('/')
+                        .any(|part| part.is_empty() || matches!(part, "." | ".."))
+                {
+                    return None;
+                }
+                styles.push(match visual.fit {
+                    qicut_project::QiCutObjectFit::Contain => "object-fit:contain".to_owned(),
+                    qicut_project::QiCutObjectFit::Cover => "object-fit:cover".to_owned(),
+                    qicut_project::QiCutObjectFit::Fill => "object-fit:fill".to_owned(),
+                });
+                page.push_str(&format!(
+                    "<img id=\"qicut-layer-{index:04}\" src=\"{}\" alt=\"\" style=\"{}\">\n",
+                    qicut_openfilm_page_escape_attribute(relative_path),
+                    qicut_openfilm_page_escape_attribute(&styles.join(";"))
+                ));
+            }
+            QiCutLayerContent::Composition { .. } | QiCutLayerContent::Svg { .. } => return None,
+        }
+        if page.len() > QICUT_OPENFILM_PAGE_MAX_BYTES {
+            return None;
+        }
+    }
+    page.push_str("</body>\n</html>\n");
+    (page.len() <= QICUT_OPENFILM_PAGE_MAX_BYTES).then_some(page)
+}
+
+fn qicut_openfilm_page_color_is_supported(color: &str) -> bool {
+    if let Some(hex) = color.strip_prefix('#') {
+        return matches!(hex.len(), 3 | 4 | 6 | 8)
+            && hex.bytes().all(|byte| byte.is_ascii_hexdigit());
+    }
+    !color.is_empty() && color.len() <= 32 && color.bytes().all(|byte| byte.is_ascii_alphabetic())
+}
+
+fn qicut_openfilm_page_effects_supported(effects: &[QiCutEffect]) -> bool {
+    let mut has_css_filter = false;
+    for effect in effects {
+        if matches!(effect, QiCutEffect::Lut3d { .. }) {
+            if has_css_filter {
+                return false;
+            }
+            continue;
+        }
+        if !matches!(
+            effect,
+            QiCutEffect::GaussianBlur { .. }
+                | QiCutEffect::CssGlow { .. }
+                | QiCutEffect::CssDropShadow { .. }
+                | QiCutEffect::Hue { .. }
+                | QiCutEffect::FilterBrightness { .. }
+                | QiCutEffect::FilterContrast { .. }
+                | QiCutEffect::FilterSaturation { .. }
+                | QiCutEffect::FilterGrayscale { .. }
+                | QiCutEffect::FilterInvert { .. }
+        ) {
+            return false;
+        }
+        has_css_filter = true;
+    }
+    true
+}
+
+fn qicut_openfilm_page_lut_chain(
+    effects: &[QiCutEffect],
+    lut_paths: &std::collections::BTreeMap<String, String>,
+) -> Option<String> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            QiCutEffect::Lut3d { lut_id } => Some(lut_id),
+            _ => None,
+        })
+        .map(|lut_id| {
+            let path = lut_paths.get(lut_id)?;
+            qicut_openfilm_page_lut_path_is_safe(path).then(|| format!("url(\"{path}\")"))
+        })
+        .collect::<Option<Vec<_>>>()
+        .map(|urls| urls.join(" "))
+}
+
+fn qicut_openfilm_page_lut_path_is_safe(path: &str) -> bool {
+    path.ends_with(".cube")
+        && path.split('/').all(|component| {
+            !component.is_empty()
+                && !matches!(component, "." | "..")
+                && component
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+        })
+}
+
+fn qicut_openfilm_page_filter(effects: &[QiCutEffect]) -> Option<String> {
+    effects
+        .iter()
+        .map(|effect| {
+            Some(match effect {
+                QiCutEffect::GaussianBlur { sigma_px } => {
+                    format!("blur({}px)", qicut_openfilm_page_number(*sigma_px))
+                }
+                QiCutEffect::CssGlow { sigma_px } => format!(
+                    "drop-shadow(0px 0px {}px rgba(255, 255, 255, 0.85))",
+                    qicut_openfilm_page_number(*sigma_px)
+                ),
+                QiCutEffect::CssDropShadow {
+                    offset_x_px,
+                    offset_y_px,
+                    sigma_px,
+                    color,
+                    alpha,
+                } => {
+                    let red = u8::from_str_radix(color.get(0..2)?, 16).ok()?;
+                    let green = u8::from_str_radix(color.get(2..4)?, 16).ok()?;
+                    let blue = u8::from_str_radix(color.get(4..6)?, 16).ok()?;
+                    format!(
+                        "drop-shadow({}px {}px {}px rgba({red}, {green}, {blue}, {}))",
+                        qicut_openfilm_page_number(*offset_x_px),
+                        qicut_openfilm_page_number(*offset_y_px),
+                        qicut_openfilm_page_number(*sigma_px),
+                        qicut_openfilm_page_number(*alpha)
+                    )
+                }
+                QiCutEffect::Hue { degrees } => {
+                    format!("hue-rotate({}deg)", qicut_openfilm_page_number(*degrees))
+                }
+                QiCutEffect::FilterBrightness { factor } => {
+                    format!("brightness({})", qicut_openfilm_page_number(*factor))
+                }
+                QiCutEffect::FilterContrast { factor } => {
+                    format!("contrast({})", qicut_openfilm_page_number(*factor))
+                }
+                QiCutEffect::FilterSaturation { factor } => {
+                    format!("saturate({})", qicut_openfilm_page_number(*factor))
+                }
+                QiCutEffect::FilterGrayscale { amount } => {
+                    format!("grayscale({})", qicut_openfilm_page_number(*amount))
+                }
+                QiCutEffect::FilterInvert { amount } => {
+                    format!("invert({})", qicut_openfilm_page_number(*amount))
+                }
+                _ => return None,
+            })
+        })
+        .collect::<Option<Vec<_>>>()
+        .map(|filters| filters.join(" "))
+}
+
+fn qicut_openfilm_page_number(value: f64) -> String {
+    let mut output = format!("{value:.6}");
+    while output.contains('.') && output.ends_with('0') {
+        output.pop();
+    }
+    if output.ends_with('.') {
+        output.pop();
+    }
+    output
+}
+
+fn qicut_openfilm_css_string(value: &str) -> String {
+    let mut output = String::with_capacity(value.len());
+    for character in value.chars() {
+        if character == '\\' || character == '\'' {
+            output.push('\\');
+        }
+        output.push(character);
+    }
+    output
+}
+
+fn qicut_openfilm_page_escape_attribute(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+fn qicut_openfilm_page_escape_text(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}

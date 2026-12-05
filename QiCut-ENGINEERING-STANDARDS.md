@@ -3,7 +3,8 @@
 ## Identity and naming
 
 - Rust packages use the lowercase qicut-* prefix. Public types use QiCut-prefixed names where a product-facing type name is appropriate; internal domain types stay descriptive.
-- Authored Rust source files start with qicut_. Core project documents start with QiCut- or end with -QiCut.
+- Authored Rust source files start with QiCut. Core project documents start with QiCut- or end with -QiCut.
+- All 69 authored Rust source files currently use the `QiCut` filename prefix. Preserve this invariant for every new or renamed source file; do not add lowercase `qicut_*.rs` modules.
 - Cargo.toml and .gitignore keep their conventional names because the Rust toolchain and Git discover those names directly. Their metadata/comments carry the QiCut marker and their package identifiers use qicut.
 - The product marker is an explicit constant and format identifier, not an obfuscation mechanism.
 

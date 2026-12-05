@@ -1,0 +1,1096 @@
+//! Bounded serialization of native clip keyframes to OpenFilm CSS animations.
+
+use std::collections::BTreeSet;
+
+use qicut_project::{
+    QiCutAnimatedProperty, QiCutAnimationTrack, QiCutClip, QiCutCustomMaskCss, QiCutEasing,
+    QiCutMask, QiCutMaskShape, QiCutRational, QiCutValue,
+};
+
+use super::qicut_openfilm_mask_export::{
+    qicut_openfilm_mask_css, qicut_openfilm_mask_stroke_layer_css,
+};
+
+const QICUT_OPENFILM_ANIMATION_KEYFRAME_LIMIT: usize = 2_048;
+
+#[derive(Clone, Debug, Default)]
+pub struct QiCutOpenFilmAnimationCss {
+    pub shorthand: Option<String>,
+    pub keyframes: Vec<String>,
+    pub diagnostics: Vec<String>,
+    pub mask_animation: bool,
+}
+
+struct QiCutOpenFilmAnimationPoint {
+    local_time_us: u64,
+    value: QiCutValue,
+    easing: QiCutEasing,
+    bezier: Option<qicut_project::QiCutBezierCurve>,
+}
+
+/// Serialize independently addressable QiCut property tracks into CSS animation entries.
+/// Each property gets its own keyframe block so easing and sample times remain independent.
+pub fn qicut_serialize_openfilm_clip_animations(
+    clip: &QiCutClip,
+    clip_index: usize,
+    box_dimensions: Option<(f64, f64)>,
+    frame_rate: QiCutRational,
+) -> QiCutOpenFilmAnimationCss {
+    if clip.animations.is_empty() {
+        return QiCutOpenFilmAnimationCss::default();
+    }
+    let Some(duration_us) = clip.timeline_duration_us() else {
+        return QiCutOpenFilmAnimationCss {
+            diagnostics: vec![format!(
+                "Clip '{}' has invalid timing; its native keyframes were not exported.",
+                clip.id
+            )],
+            ..QiCutOpenFilmAnimationCss::default()
+        };
+    };
+    if duration_us == 0 {
+        return QiCutOpenFilmAnimationCss {
+            diagnostics: vec![format!(
+                "Clip '{}' has zero timeline duration; its native keyframes were not exported.",
+                clip.id
+            )],
+            ..QiCutOpenFilmAnimationCss::default()
+        };
+    }
+    let animation_end_us = match clip.animation_offset_us.checked_add(duration_us) {
+        Some(value) => value,
+        None => {
+            return QiCutOpenFilmAnimationCss {
+                diagnostics: vec![format!(
+                    "Clip '{}' animation time overflows; its native keyframes were not exported.",
+                    clip.id
+                )],
+                ..QiCutOpenFilmAnimationCss::default()
+            };
+        }
+    };
+
+    let mut animations = Vec::new();
+    let mut keyframes = Vec::new();
+    let mut diagnostics = Vec::new();
+    let mut seen_properties = Vec::new();
+    let mut mask_tracks = Vec::new();
+    let mut total_keyframes = 0_usize;
+    let mut mask_animation = false;
+    let has_custom_mask_animation = clip
+        .animations
+        .iter()
+        .any(|track| track.property == QiCutAnimatedProperty::CustomMaskCss);
+    let has_geometric_mask_animation = clip
+        .animations
+        .iter()
+        .any(|track| qicut_openfilm_is_mask_animation_property(track.property));
+    let conflicting_mask_animations = has_custom_mask_animation && has_geometric_mask_animation;
+    if conflicting_mask_animations {
+        diagnostics.push(format!(
+            "Clip '{}' animates both a custom CSS mask and geometric mask properties; OpenFilm writes both through mask-image, so all mask animation tracks are omitted.",
+            clip.id
+        ));
+    }
+    for track in &clip.animations {
+        if seen_properties.contains(&track.property) {
+            diagnostics.push(format!(
+                "Clip '{}' has duplicate {:?} animation tracks; later tracks are omitted from OpenFilm export.",
+                clip.id, track.property
+            ));
+            continue;
+        }
+        seen_properties.push(track.property);
+        if qicut_openfilm_is_mask_animation_property(track.property) {
+            if !conflicting_mask_animations {
+                mask_tracks.push(track);
+            }
+            continue;
+        }
+        if track.property == QiCutAnimatedProperty::CustomMaskCss {
+            if conflicting_mask_animations {
+                continue;
+            }
+            if clip.visual.mask.is_some()
+                || clip.visual.mask_fade.is_some()
+                || clip.visual.mask_stroke.is_some()
+            {
+                diagnostics.push(format!(
+                    "Clip '{}' custom CSS mask animation cannot be combined with geometric mask, fade, or stroke tracks in OpenFilm; the custom mask animation is omitted.",
+                    clip.id
+                ));
+                continue;
+            }
+        }
+        let Some(property_name) = qicut_openfilm_animation_property_name(track.property) else {
+            diagnostics.push(format!(
+                "Clip '{}' has a {:?} animation with no supported OpenFilm CSS mapping; the track is omitted.",
+                clip.id, track.property
+            ));
+            continue;
+        };
+        let Some(points) =
+            qicut_openfilm_animation_window(track, clip.animation_offset_us, animation_end_us)
+        else {
+            diagnostics.push(format!(
+                "Clip '{}' {:?} animation exceeds the {}-keyframe export bound or has invalid values; the track is omitted.",
+                clip.id, track.property, QICUT_OPENFILM_ANIMATION_KEYFRAME_LIMIT
+            ));
+            continue;
+        };
+        if total_keyframes.saturating_add(points.len()) > QICUT_OPENFILM_ANIMATION_KEYFRAME_LIMIT {
+            diagnostics.push(format!(
+                "Clip '{}' native animations exceed the {}-keyframe per-clip export bound; {:?} and subsequent tracks are omitted.",
+                clip.id, QICUT_OPENFILM_ANIMATION_KEYFRAME_LIMIT, track.property
+            ));
+            continue;
+        }
+
+        let name = format!("qicut_clip_{clip_index:04}_{property_name}");
+        let mut definition = format!("@keyframes {name} {{\n");
+        let mut valid = true;
+        for point in &points {
+            let Some(declaration) = qicut_openfilm_animation_declaration(
+                track.property,
+                &point.value,
+                clip.visual.x_px,
+                clip.visual.y_px,
+            ) else {
+                valid = false;
+                break;
+            };
+            let percent = point.local_time_us as f64 / duration_us as f64 * 100.0;
+            definition.push_str("  ");
+            definition.push_str(&qicut_openfilm_animation_number(percent));
+            definition.push_str("% { ");
+            definition.push_str(&declaration);
+            if point.local_time_us < duration_us {
+                definition.push_str(" animation-timing-function: ");
+                definition.push_str(&qicut_openfilm_animation_easing(point.easing, point.bezier));
+                definition.push(';');
+            }
+            definition.push_str(" }\n");
+        }
+        if !valid {
+            diagnostics.push(format!(
+                "Clip '{}' {:?} animation contains a value that cannot be serialized as CSS; the track is omitted.",
+                clip.id, track.property
+            ));
+            continue;
+        }
+        definition.push_str("}\n");
+        total_keyframes = total_keyframes.saturating_add(points.len());
+        keyframes.push(definition);
+        animations.push(format!(
+            "{name} {}s linear both",
+            qicut_openfilm_animation_number(duration_us as f64 / 1_000_000.0)
+        ));
+        if track.property == QiCutAnimatedProperty::CustomMaskCss {
+            mask_animation = true;
+        }
+        if !clip.animation_offset_us.is_multiple_of(1_000)
+            || points
+                .iter()
+                .any(|point| !point.local_time_us.is_multiple_of(1_000))
+        {
+            diagnostics.push(format!(
+                "Clip '{}' {:?} keyframe times have sub-millisecond precision; OpenFilm imports animation times to milliseconds.",
+                clip.id, track.property
+            ));
+        }
+    }
+    if !mask_tracks.is_empty() {
+        let serialized = qicut_serialize_openfilm_mask_animation(
+            clip,
+            &mask_tracks,
+            clip_index,
+            box_dimensions,
+            frame_rate,
+            QICUT_OPENFILM_ANIMATION_KEYFRAME_LIMIT.saturating_sub(total_keyframes),
+        );
+        diagnostics.extend(serialized.diagnostics);
+        if let Some(block) = serialized.keyframes {
+            keyframes.push(block);
+            if let Some(shorthand) = serialized.shorthand {
+                animations.push(shorthand);
+                mask_animation = true;
+            } else {
+                diagnostics.push(format!(
+                    "Clip '{}' produced mask keyframes without an OpenFilm animation entry; the mask animation is omitted.",
+                    clip.id
+                ));
+                keyframes.pop();
+            }
+        }
+    }
+    QiCutOpenFilmAnimationCss {
+        shorthand: (!animations.is_empty()).then(|| animations.join(", ")),
+        keyframes,
+        diagnostics,
+        mask_animation,
+    }
+}
+
+#[derive(Default)]
+struct QiCutOpenFilmMaskAnimationCss {
+    shorthand: Option<String>,
+    keyframes: Option<String>,
+    diagnostics: Vec<String>,
+}
+
+fn qicut_openfilm_is_mask_animation_property(property: QiCutAnimatedProperty) -> bool {
+    matches!(
+        property,
+        QiCutAnimatedProperty::MaskPosition
+            | QiCutAnimatedProperty::MaskSize
+            | QiCutAnimatedProperty::MaskRotationDeg
+            | QiCutAnimatedProperty::MaskFeatherPercent
+            | QiCutAnimatedProperty::MaskRadiusPercent
+            | QiCutAnimatedProperty::MaskCornerRadiiPercent
+    )
+}
+
+fn qicut_serialize_openfilm_mask_animation(
+    clip: &QiCutClip,
+    tracks: &[&QiCutAnimationTrack],
+    clip_index: usize,
+    box_dimensions: Option<(f64, f64)>,
+    frame_rate: QiCutRational,
+    remaining_keyframe_budget: usize,
+) -> QiCutOpenFilmMaskAnimationCss {
+    let mut diagnostics = Vec::new();
+    let Some(base_mask) = clip.visual.mask else {
+        return QiCutOpenFilmMaskAnimationCss {
+            diagnostics: vec![format!(
+                "Clip '{}' has mask keyframes without a static geometric mask; the tracks are omitted from OpenFilm export.",
+                clip.id
+            )],
+            ..QiCutOpenFilmMaskAnimationCss::default()
+        };
+    };
+    let mut supported_tracks = Vec::new();
+    for track in tracks {
+        let supported_for_shape = match track.property {
+            QiCutAnimatedProperty::MaskPosition | QiCutAnimatedProperty::MaskSize => true,
+            QiCutAnimatedProperty::MaskRotationDeg => base_mask.shape != QiCutMaskShape::Ellipse,
+            QiCutAnimatedProperty::MaskFeatherPercent => !matches!(
+                base_mask.shape,
+                QiCutMaskShape::Star | QiCutMaskShape::Heart
+            ),
+            QiCutAnimatedProperty::MaskRadiusPercent => base_mask.shape == QiCutMaskShape::Rect,
+            QiCutAnimatedProperty::MaskCornerRadiiPercent => false,
+            _ => false,
+        };
+        if !supported_for_shape {
+            diagnostics.push(format!(
+                "Clip '{}' has a {:?} mask animation that OpenFilm does not support for this mask shape; the track is omitted.",
+                clip.id, track.property
+            ));
+            continue;
+        }
+        if track.keyframes.is_empty() {
+            diagnostics.push(format!(
+                "Clip '{}' has an empty {:?} mask animation; the track is omitted.",
+                clip.id, track.property
+            ));
+            continue;
+        }
+        supported_tracks.push(*track);
+    }
+    if supported_tracks.is_empty() {
+        return QiCutOpenFilmMaskAnimationCss {
+            diagnostics,
+            ..QiCutOpenFilmMaskAnimationCss::default()
+        };
+    }
+
+    if !frame_rate.is_valid() {
+        diagnostics.push(format!(
+            "Clip '{}' has mask keyframes but the sequence frame rate is invalid; the tracks are omitted from OpenFilm export.",
+            clip.id
+        ));
+        return QiCutOpenFilmMaskAnimationCss {
+            diagnostics,
+            ..QiCutOpenFilmMaskAnimationCss::default()
+        };
+    }
+    let Some(duration_us) = clip.timeline_duration_us() else {
+        diagnostics.push(format!(
+            "Clip '{}' has invalid timing; its mask keyframes were not exported.",
+            clip.id
+        ));
+        return QiCutOpenFilmMaskAnimationCss {
+            diagnostics,
+            ..QiCutOpenFilmMaskAnimationCss::default()
+        };
+    };
+    if duration_us < 1_000 {
+        diagnostics.push(format!(
+            "Clip '{}' is shorter than OpenFilm's 1 ms mask animation precision; its mask keyframes were not exported.",
+            clip.id
+        ));
+        return QiCutOpenFilmMaskAnimationCss {
+            diagnostics,
+            ..QiCutOpenFilmMaskAnimationCss::default()
+        };
+    }
+    let Some(clip_end_us) = clip.animation_offset_us.checked_add(duration_us) else {
+        diagnostics.push(format!(
+            "Clip '{}' animation time overflows; its mask keyframes were not exported.",
+            clip.id
+        ));
+        return QiCutOpenFilmMaskAnimationCss {
+            diagnostics,
+            ..QiCutOpenFilmMaskAnimationCss::default()
+        };
+    };
+    let last_keyframe_us = supported_tracks
+        .iter()
+        .flat_map(|track| track.keyframes.iter().map(|frame| frame.at_us))
+        .max()
+        .unwrap_or(clip.animation_offset_us);
+    let animation_duration_us = if last_keyframe_us <= clip.animation_offset_us {
+        1_000
+    } else {
+        last_keyframe_us
+            .min(clip_end_us)
+            .saturating_sub(clip.animation_offset_us)
+            .max(1_000)
+    };
+    if animation_duration_us > duration_us {
+        diagnostics.push(format!(
+            "Clip '{}' cannot fit its mask animation into the clip duration at OpenFilm's 1 ms precision; the tracks are omitted.",
+            clip.id
+        ));
+        return QiCutOpenFilmMaskAnimationCss {
+            diagnostics,
+            ..QiCutOpenFilmMaskAnimationCss::default()
+        };
+    }
+    let Some(animation_end_us) = clip.animation_offset_us.checked_add(animation_duration_us) else {
+        diagnostics.push(format!(
+            "Clip '{}' mask animation time overflows; the tracks are omitted from OpenFilm export.",
+            clip.id
+        ));
+        return QiCutOpenFilmMaskAnimationCss {
+            diagnostics,
+            ..QiCutOpenFilmMaskAnimationCss::default()
+        };
+    };
+
+    let mut point_sets = Vec::with_capacity(supported_tracks.len());
+    for track in &supported_tracks {
+        let Some(points) =
+            qicut_openfilm_animation_window(track, clip.animation_offset_us, animation_end_us)
+        else {
+            diagnostics.push(format!(
+                "Clip '{}' {:?} mask animation exceeds the {}-keyframe export bound or has invalid values; the track is omitted.",
+                clip.id, track.property, QICUT_OPENFILM_ANIMATION_KEYFRAME_LIMIT
+            ));
+            continue;
+        };
+        if points.iter().any(|point| {
+            !qicut_openfilm_mask_value_applies(base_mask, track.property, &point.value)
+        }) {
+            diagnostics.push(format!(
+                "Clip '{}' {:?} mask animation contains a value that cannot be serialized for its static mask; the track is omitted.",
+                clip.id, track.property
+            ));
+            continue;
+        }
+        point_sets.push((*track, points));
+    }
+    if point_sets.is_empty() {
+        return QiCutOpenFilmMaskAnimationCss {
+            diagnostics,
+            ..QiCutOpenFilmMaskAnimationCss::default()
+        };
+    }
+
+    let Some(metadata_keyframe_count) =
+        point_sets.iter().try_fold(0_usize, |total, (_, points)| {
+            total.checked_add(points.len())
+        })
+    else {
+        diagnostics.push(format!(
+            "Clip '{}' mask animation keyframe count overflowed; the tracks are omitted.",
+            clip.id
+        ));
+        return QiCutOpenFilmMaskAnimationCss {
+            diagnostics,
+            ..QiCutOpenFilmMaskAnimationCss::default()
+        };
+    };
+    let sample_budget = remaining_keyframe_budget.saturating_sub(metadata_keyframe_count);
+    let Some(sample_offsets) = qicut_openfilm_mask_animation_sample_offsets(
+        animation_duration_us,
+        frame_rate,
+        sample_budget,
+    ) else {
+        diagnostics.push(format!(
+            "Clip '{}' mask animation exceeds the remaining {}-keyframe export budget at the sequence frame rate; the tracks are omitted.",
+            clip.id, remaining_keyframe_budget
+        ));
+        return QiCutOpenFilmMaskAnimationCss {
+            diagnostics,
+            ..QiCutOpenFilmMaskAnimationCss::default()
+        };
+    };
+
+    if qicut_openfilm_mask_animation_stack(clip, &base_mask, box_dimensions).is_none() {
+        diagnostics.push(format!(
+            "Clip '{}' mask keyframes require a static OpenFilm-compatible mask and resolvable rendered dimensions; the tracks are omitted.",
+            clip.id
+        ));
+        return QiCutOpenFilmMaskAnimationCss {
+            diagnostics,
+            ..QiCutOpenFilmMaskAnimationCss::default()
+        };
+    }
+
+    let name = format!("qicut_clip_{clip_index:04}_mask");
+    let metadata = point_sets
+        .iter()
+        .filter_map(|(track, points)| {
+            qicut_openfilm_mask_keyframe_metadata(track.property, points, animation_duration_us)
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    if metadata.is_empty() {
+        diagnostics.push(format!(
+            "Clip '{}' has mask keyframes without a supported OpenFilm mask property; the tracks are omitted.",
+            clip.id
+        ));
+        return QiCutOpenFilmMaskAnimationCss {
+            diagnostics,
+            ..QiCutOpenFilmMaskAnimationCss::default()
+        };
+    }
+
+    let mut block = format!("@keyframes {name} {{\n  /* mask-keys {metadata} */\n");
+    for local_time_us in &sample_offsets {
+        let Some(sample_time_us) = clip.animation_offset_us.checked_add(*local_time_us) else {
+            diagnostics.push(format!(
+                "Clip '{}' mask keyframe time overflows; the tracks are omitted from OpenFilm export.",
+                clip.id
+            ));
+            return QiCutOpenFilmMaskAnimationCss {
+                diagnostics,
+                ..QiCutOpenFilmMaskAnimationCss::default()
+            };
+        };
+        let mut mask = base_mask;
+        for (track, _) in &point_sets {
+            let Some(value) = track.sample(sample_time_us) else {
+                diagnostics.push(format!(
+                    "Clip '{}' {:?} mask animation could not be sampled; the tracks are omitted.",
+                    clip.id, track.property
+                ));
+                return QiCutOpenFilmMaskAnimationCss {
+                    diagnostics,
+                    ..QiCutOpenFilmMaskAnimationCss::default()
+                };
+            };
+            if !qicut_openfilm_mask_value_applies(mask, track.property, &value) {
+                diagnostics.push(format!(
+                    "Clip '{}' {:?} mask animation could not be represented at a rendered frame; the tracks are omitted.",
+                    clip.id, track.property
+                ));
+                return QiCutOpenFilmMaskAnimationCss {
+                    diagnostics,
+                    ..QiCutOpenFilmMaskAnimationCss::default()
+                };
+            }
+            qicut_apply_openfilm_mask_animation_value(&mut mask, track.property, &value);
+        }
+        let Some(css) = qicut_openfilm_mask_animation_stack(clip, &mask, box_dimensions) else {
+            diagnostics.push(format!(
+                "Clip '{}' mask animation cannot be rendered as an OpenFilm mask stack at every frame; the tracks are omitted.",
+                clip.id
+            ));
+            return QiCutOpenFilmMaskAnimationCss {
+                diagnostics,
+                ..QiCutOpenFilmMaskAnimationCss::default()
+            };
+        };
+        let percent = *local_time_us as f64 / animation_duration_us as f64 * 100.0;
+        block.push_str("  ");
+        block.push_str(&qicut_openfilm_animation_number(percent));
+        block.push_str("% { mask-image: ");
+        block.push_str(&css.mask_image);
+        block.push_str("; mask-composite: ");
+        block.push_str(css.mask_composite.as_deref().unwrap_or("add"));
+        block.push_str("; }\n");
+    }
+    block.push_str("}\n");
+
+    let sub_millisecond = !clip.animation_offset_us.is_multiple_of(1_000)
+        || !animation_duration_us.is_multiple_of(1_000)
+        || point_sets.iter().any(|(track, _)| {
+            track
+                .keyframes
+                .iter()
+                .filter(|frame| {
+                    (clip.animation_offset_us..=animation_end_us).contains(&frame.at_us)
+                })
+                .any(|frame| !frame.at_us.is_multiple_of(1_000))
+        });
+    if sub_millisecond {
+        diagnostics.push(format!(
+            "Clip '{}' mask keyframe times have sub-millisecond precision; OpenFilm Studio keyframe metadata uses millisecond precision.",
+            clip.id
+        ));
+    }
+    QiCutOpenFilmMaskAnimationCss {
+        shorthand: Some(format!(
+            "{name} {}s linear both",
+            qicut_openfilm_animation_number(animation_duration_us as f64 / 1_000_000.0)
+        )),
+        keyframes: Some(block),
+        diagnostics,
+    }
+}
+
+fn qicut_openfilm_mask_animation_stack(
+    clip: &QiCutClip,
+    mask: &QiCutMask,
+    box_dimensions: Option<(f64, f64)>,
+) -> Option<super::qicut_openfilm_mask_export::QiCutOpenFilmMaskCss> {
+    if let (Some(stroke), Some((box_width, box_height))) =
+        (clip.visual.mask_stroke.as_ref(), box_dimensions)
+        && let Some(css) = qicut_openfilm_mask_stroke_layer_css(
+            mask,
+            clip.visual.mask_fade.as_ref(),
+            stroke,
+            box_width,
+            box_height,
+        )
+    {
+        return Some(css);
+    }
+    qicut_openfilm_mask_css(mask, clip.visual.mask_fade.as_ref(), box_dimensions)
+}
+
+fn qicut_openfilm_mask_animation_sample_offsets(
+    duration_us: u64,
+    frame_rate: QiCutRational,
+    remaining_keyframe_budget: usize,
+) -> Option<Vec<u64>> {
+    if duration_us == 0 || !frame_rate.is_valid() || remaining_keyframe_budget == 0 {
+        return None;
+    }
+    let frame_duration_numerator =
+        1_000_000_u128.checked_mul(u128::from(frame_rate.denominator))?;
+    let frame_count_denominator = frame_duration_numerator;
+    let rounded_frame_count = (u128::from(duration_us)
+        .checked_mul(u128::from(frame_rate.numerator))?
+        .checked_add(frame_count_denominator / 2)?)
+        / frame_count_denominator;
+    let frame_count = rounded_frame_count.max(1);
+    let maximum_samples = u128::try_from(remaining_keyframe_budget).ok()?;
+    let last_frame_timestamp = frame_count
+        .checked_mul(frame_duration_numerator)?
+        .checked_add(u128::from(frame_rate.numerator) / 2)?
+        / u128::from(frame_rate.numerator);
+    let expected_sample_count = frame_count.checked_add(1)?.checked_add(
+        if last_frame_timestamp < u128::from(duration_us) {
+            1
+        } else {
+            0
+        },
+    )?;
+    if expected_sample_count > maximum_samples {
+        return None;
+    }
+    let mut offsets = Vec::with_capacity(usize::try_from(expected_sample_count).ok()?);
+    for frame_index in 0..=frame_count {
+        let timestamp = frame_index
+            .checked_mul(frame_duration_numerator)?
+            .checked_add(u128::from(frame_rate.numerator) / 2)?
+            / u128::from(frame_rate.numerator);
+        let offset = u64::try_from(timestamp.min(u128::from(duration_us))).ok()?;
+        if offsets.last().copied() != Some(offset) {
+            offsets.push(offset);
+        }
+    }
+    if offsets.last().copied() != Some(duration_us) {
+        offsets.push(duration_us);
+    }
+    (offsets.len() <= remaining_keyframe_budget).then_some(offsets)
+}
+
+fn qicut_openfilm_mask_keyframe_metadata(
+    property: QiCutAnimatedProperty,
+    points: &[QiCutOpenFilmAnimationPoint],
+    animation_duration_us: u64,
+) -> Option<String> {
+    let name = match property {
+        QiCutAnimatedProperty::MaskPosition => "pos",
+        QiCutAnimatedProperty::MaskSize => "size",
+        QiCutAnimatedProperty::MaskRotationDeg => "rotate",
+        QiCutAnimatedProperty::MaskFeatherPercent => "feather",
+        QiCutAnimatedProperty::MaskRadiusPercent => "radius",
+        _ => return None,
+    };
+    let values = points
+        .iter()
+        .enumerate()
+        .map(|(index, point)| {
+            let time = qicut_openfilm_animation_number(point.local_time_us as f64 / 1_000_000.0);
+            let value = match &point.value {
+                QiCutValue::Vector2 { x, y } => format!(
+                    "{},{}",
+                    qicut_openfilm_animation_number(*x),
+                    qicut_openfilm_animation_number(*y)
+                ),
+                QiCutValue::Scalar { value } => qicut_openfilm_animation_number(*value),
+                _ => return None,
+            };
+            let mut encoded = format!("{time}={value}");
+            if point.local_time_us < animation_duration_us && index + 1 < points.len() {
+                let easing = qicut_openfilm_animation_easing(point.easing, point.bezier);
+                encoded.push('/');
+                encoded.extend(
+                    easing
+                        .chars()
+                        .filter(|character| !character.is_whitespace()),
+                );
+            }
+            Some(encoded)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    (!values.is_empty()).then(|| format!("{name} {}", values.join(" ")))
+}
+
+fn qicut_openfilm_mask_value_applies(
+    mask: QiCutMask,
+    property: QiCutAnimatedProperty,
+    value: &QiCutValue,
+) -> bool {
+    match (property, value) {
+        (QiCutAnimatedProperty::MaskPosition, QiCutValue::Vector2 { x, y }) => {
+            (-500.0..=600.0).contains(x) && (-500.0..=600.0).contains(y)
+        }
+        (QiCutAnimatedProperty::MaskSize, QiCutValue::Vector2 { x, y }) => {
+            (0.5..=1000.0).contains(x) && (0.5..=1000.0).contains(y)
+        }
+        (QiCutAnimatedProperty::MaskRotationDeg, QiCutValue::Scalar { value }) => {
+            mask.shape != QiCutMaskShape::Ellipse && (-180.0..=180.0).contains(value)
+        }
+        (QiCutAnimatedProperty::MaskFeatherPercent, QiCutValue::Scalar { value }) => {
+            !matches!(mask.shape, QiCutMaskShape::Star | QiCutMaskShape::Heart)
+                && (0.0..=100.0).contains(value)
+        }
+        (QiCutAnimatedProperty::MaskRadiusPercent, QiCutValue::Scalar { value }) => {
+            mask.shape == QiCutMaskShape::Rect && (0.0..=100.0).contains(value)
+        }
+        _ => false,
+    }
+}
+
+fn qicut_apply_openfilm_mask_animation_value(
+    mask: &mut QiCutMask,
+    property: QiCutAnimatedProperty,
+    value: &QiCutValue,
+) {
+    match (property, value) {
+        (QiCutAnimatedProperty::MaskPosition, QiCutValue::Vector2 { x, y }) => {
+            mask.x_percent = *x;
+            mask.y_percent = *y;
+        }
+        (QiCutAnimatedProperty::MaskSize, QiCutValue::Vector2 { x, y }) => {
+            mask.width_percent = *x;
+            mask.height_percent = *y;
+        }
+        (QiCutAnimatedProperty::MaskRotationDeg, QiCutValue::Scalar { value }) => {
+            mask.rotation_deg = *value;
+        }
+        (QiCutAnimatedProperty::MaskFeatherPercent, QiCutValue::Scalar { value }) => {
+            mask.feather_percent = *value;
+        }
+        (QiCutAnimatedProperty::MaskRadiusPercent, QiCutValue::Scalar { value }) => {
+            mask.radius_percent = *value;
+        }
+        _ => {}
+    }
+}
+
+fn qicut_openfilm_animation_property_name(property: QiCutAnimatedProperty) -> Option<&'static str> {
+    Some(match property {
+        QiCutAnimatedProperty::Position => "position",
+        QiCutAnimatedProperty::Scale => "scale",
+        QiCutAnimatedProperty::Anchor => "anchor",
+        QiCutAnimatedProperty::RotationDeg => "rotation",
+        QiCutAnimatedProperty::DepthPx => "depth",
+        QiCutAnimatedProperty::RotationXDeg => "rotation_x",
+        QiCutAnimatedProperty::RotationYDeg => "rotation_y",
+        QiCutAnimatedProperty::Opacity => "opacity",
+        QiCutAnimatedProperty::BorderRadiusPercent => "border_radius",
+        QiCutAnimatedProperty::CustomMaskCss => "custom_mask",
+        QiCutAnimatedProperty::FilterBrightness => "filter_brightness",
+        QiCutAnimatedProperty::FilterContrast => "filter_contrast",
+        QiCutAnimatedProperty::FilterSaturation => "filter_saturation",
+        QiCutAnimatedProperty::FilterHueDeg => "filter_hue",
+        QiCutAnimatedProperty::FilterGrayscale => "filter_grayscale",
+        QiCutAnimatedProperty::FilterInvert => "filter_invert",
+        QiCutAnimatedProperty::FilterBlurPx => "filter_blur",
+        QiCutAnimatedProperty::FilterGlowPx => "filter_glow",
+        QiCutAnimatedProperty::FilterDropShadow => "filter_drop_shadow",
+        QiCutAnimatedProperty::MaskPosition
+        | QiCutAnimatedProperty::MaskSize
+        | QiCutAnimatedProperty::MaskRotationDeg
+        | QiCutAnimatedProperty::MaskFeatherPercent
+        | QiCutAnimatedProperty::MaskRadiusPercent
+        | QiCutAnimatedProperty::MaskCornerRadiiPercent
+        | QiCutAnimatedProperty::Text => return None,
+    })
+}
+
+fn qicut_openfilm_animation_window(
+    track: &QiCutAnimationTrack,
+    offset_us: u64,
+    end_us: u64,
+) -> Option<Vec<QiCutOpenFilmAnimationPoint>> {
+    if track.keyframes.len() > QICUT_OPENFILM_ANIMATION_KEYFRAME_LIMIT {
+        return None;
+    }
+    let mut times = BTreeSet::from([offset_us, end_us]);
+    for frame in &track.keyframes {
+        if (offset_us..=end_us).contains(&frame.at_us) {
+            times.insert(frame.at_us);
+        }
+    }
+    if times.len() > QICUT_OPENFILM_ANIMATION_KEYFRAME_LIMIT {
+        return None;
+    }
+    let mut points = Vec::with_capacity(times.len());
+    for time_us in times {
+        let value = track.sample(time_us)?;
+        let easing = qicut_openfilm_easing_at(track, time_us);
+        if easing.0 == QiCutEasing::Bezier
+            && easing.1.is_some_and(|bezier| {
+                !bezier.x1.is_finite()
+                    || !bezier.y1.is_finite()
+                    || !bezier.x2.is_finite()
+                    || !bezier.y2.is_finite()
+                    || !(0.0..=1.0).contains(&bezier.x1)
+                    || !(0.0..=1.0).contains(&bezier.y1)
+                    || !(0.0..=1.0).contains(&bezier.x2)
+                    || !(0.0..=1.0).contains(&bezier.y2)
+            })
+        {
+            return None;
+        }
+        points.push(QiCutOpenFilmAnimationPoint {
+            local_time_us: time_us.checked_sub(offset_us)?,
+            value,
+            easing: easing.0,
+            bezier: easing.1,
+        });
+    }
+    Some(points)
+}
+
+fn qicut_openfilm_easing_at(
+    track: &QiCutAnimationTrack,
+    time_us: u64,
+) -> (QiCutEasing, Option<qicut_project::QiCutBezierCurve>) {
+    let index = track
+        .keyframes
+        .partition_point(|frame| frame.at_us <= time_us);
+    index
+        .checked_sub(1)
+        .and_then(|index| track.keyframes.get(index))
+        .map_or((QiCutEasing::Hold, None), |frame| {
+            (frame.easing, frame.bezier)
+        })
+}
+
+fn qicut_openfilm_animation_declaration(
+    property: QiCutAnimatedProperty,
+    value: &QiCutValue,
+    base_x_px: f64,
+    base_y_px: f64,
+) -> Option<String> {
+    let value_is_finite = match value {
+        QiCutValue::Vector2 { x, y } => x.is_finite() && y.is_finite(),
+        QiCutValue::Scalar { value } => value.is_finite(),
+        QiCutValue::CornerRadii { value } => [
+            value.top_left.x_percent,
+            value.top_left.y_percent,
+            value.top_right.x_percent,
+            value.top_right.y_percent,
+            value.bottom_right.x_percent,
+            value.bottom_right.y_percent,
+            value.bottom_left.x_percent,
+            value.bottom_left.y_percent,
+        ]
+        .into_iter()
+        .all(f64::is_finite),
+        QiCutValue::DropShadow {
+            offset_x_px,
+            offset_y_px,
+            sigma_px,
+            red,
+            green,
+            blue,
+            alpha,
+        } => [
+            *offset_x_px,
+            *offset_y_px,
+            *sigma_px,
+            *red,
+            *green,
+            *blue,
+            *alpha,
+        ]
+        .into_iter()
+        .all(f64::is_finite),
+        QiCutValue::Text { .. } => false,
+        QiCutValue::CustomMaskCss { value } => value
+            .as_ref()
+            .is_none_or(qicut_openfilm_custom_mask_css_is_valid),
+    };
+    if !value_is_finite || !base_x_px.is_finite() || !base_y_px.is_finite() {
+        return None;
+    }
+    let scalar = match value {
+        QiCutValue::Scalar { value } => Some(*value),
+        _ => None,
+    };
+    let vector = match value {
+        QiCutValue::Vector2 { x, y } => Some((*x, *y)),
+        _ => None,
+    };
+    Some(match property {
+        QiCutAnimatedProperty::Position => {
+            let (x, y) = vector?;
+            format!(
+                "translate: {}px {}px;",
+                qicut_openfilm_animation_number(x - base_x_px),
+                qicut_openfilm_animation_number(y - base_y_px)
+            )
+        }
+        QiCutAnimatedProperty::Scale => {
+            let (x, y) = vector?;
+            format!(
+                "scale: {} {};",
+                qicut_openfilm_animation_number(x),
+                qicut_openfilm_animation_number(y)
+            )
+        }
+        QiCutAnimatedProperty::Anchor => {
+            let (x, y) = vector?;
+            format!(
+                "--fx-ax: {}px; --fx-ay: {}px;",
+                qicut_openfilm_animation_number(x),
+                qicut_openfilm_animation_number(y)
+            )
+        }
+        QiCutAnimatedProperty::RotationDeg => {
+            format!("rotate: {}deg;", qicut_openfilm_animation_number(scalar?))
+        }
+        QiCutAnimatedProperty::DepthPx => {
+            format!("--fx-z: {}px;", qicut_openfilm_animation_number(scalar?))
+        }
+        QiCutAnimatedProperty::RotationXDeg => {
+            format!("--fx-rx: {}deg;", qicut_openfilm_animation_number(scalar?))
+        }
+        QiCutAnimatedProperty::RotationYDeg => {
+            format!("--fx-ry: {}deg;", qicut_openfilm_animation_number(scalar?))
+        }
+        QiCutAnimatedProperty::Opacity => {
+            format!("opacity: {};", qicut_openfilm_animation_number(scalar?))
+        }
+        QiCutAnimatedProperty::BorderRadiusPercent => {
+            let QiCutValue::CornerRadii { value } = value else {
+                return None;
+            };
+            format!(
+                "border-radius: {}% {}% {}% {}% / {}% {}% {}% {}%;",
+                qicut_openfilm_animation_number(value.top_left.x_percent),
+                qicut_openfilm_animation_number(value.top_right.x_percent),
+                qicut_openfilm_animation_number(value.bottom_right.x_percent),
+                qicut_openfilm_animation_number(value.bottom_left.x_percent),
+                qicut_openfilm_animation_number(value.top_left.y_percent),
+                qicut_openfilm_animation_number(value.top_right.y_percent),
+                qicut_openfilm_animation_number(value.bottom_right.y_percent),
+                qicut_openfilm_animation_number(value.bottom_left.y_percent)
+            )
+        }
+        QiCutAnimatedProperty::FilterBrightness => format!(
+            "--fx-brightness: {}%;",
+            qicut_openfilm_animation_number(scalar? * 100.0)
+        ),
+        QiCutAnimatedProperty::FilterContrast => format!(
+            "--fx-contrast: {}%;",
+            qicut_openfilm_animation_number(scalar? * 100.0)
+        ),
+        QiCutAnimatedProperty::FilterSaturation => format!(
+            "--fx-saturate: {}%;",
+            qicut_openfilm_animation_number(scalar? * 100.0)
+        ),
+        QiCutAnimatedProperty::FilterHueDeg => {
+            format!("--fx-hue: {}deg;", qicut_openfilm_animation_number(scalar?))
+        }
+        QiCutAnimatedProperty::FilterGrayscale => format!(
+            "--fx-grayscale: {}%;",
+            qicut_openfilm_animation_number(scalar? * 100.0)
+        ),
+        QiCutAnimatedProperty::FilterInvert => format!(
+            "--fx-invert: {}%;",
+            qicut_openfilm_animation_number(scalar? * 100.0)
+        ),
+        QiCutAnimatedProperty::FilterBlurPx => {
+            format!("--fx-blur: {}px;", qicut_openfilm_animation_number(scalar?))
+        }
+        QiCutAnimatedProperty::FilterGlowPx => {
+            format!("--fx-glow: {}px;", qicut_openfilm_animation_number(scalar?))
+        }
+        QiCutAnimatedProperty::FilterDropShadow => {
+            let QiCutValue::DropShadow {
+                offset_x_px,
+                offset_y_px,
+                sigma_px,
+                red,
+                green,
+                blue,
+                alpha,
+            } = value
+            else {
+                return None;
+            };
+            format!(
+                "filter: drop-shadow({}px {}px {}px rgba({}, {}, {}, {}));",
+                qicut_openfilm_animation_number(*offset_x_px),
+                qicut_openfilm_animation_number(*offset_y_px),
+                qicut_openfilm_animation_number(*sigma_px),
+                qicut_openfilm_animation_number(*red),
+                qicut_openfilm_animation_number(*green),
+                qicut_openfilm_animation_number(*blue),
+                qicut_openfilm_animation_number(*alpha)
+            )
+        }
+        QiCutAnimatedProperty::CustomMaskCss => qicut_openfilm_custom_mask_css_declaration(value)?,
+        QiCutAnimatedProperty::MaskPosition
+        | QiCutAnimatedProperty::MaskSize
+        | QiCutAnimatedProperty::MaskRotationDeg
+        | QiCutAnimatedProperty::MaskFeatherPercent
+        | QiCutAnimatedProperty::MaskRadiusPercent
+        | QiCutAnimatedProperty::MaskCornerRadiiPercent
+        | QiCutAnimatedProperty::Text => return None,
+    })
+}
+
+fn qicut_openfilm_custom_mask_css_declaration(value: &QiCutValue) -> Option<String> {
+    let QiCutValue::CustomMaskCss { value } = value else {
+        return None;
+    };
+    let mask = value.as_ref();
+    let css_value = |property: &str, value: Option<&str>, default: &str| {
+        format!("{property}: {}", value.unwrap_or(default))
+    };
+    let mut declarations = vec![format!(
+        "mask-image: {}",
+        mask.map_or("none", |mask| mask.image.as_str())
+    )];
+    declarations.extend([
+        css_value(
+            "mask-composite",
+            mask.and_then(|mask| mask.composite.as_deref()),
+            "add",
+        ),
+        css_value(
+            "mask-mode",
+            mask.and_then(|mask| mask.mode.as_deref()),
+            "match-source",
+        ),
+        css_value(
+            "mask-size",
+            mask.and_then(|mask| mask.size.as_deref()),
+            "auto",
+        ),
+        css_value(
+            "mask-position",
+            mask.and_then(|mask| mask.position.as_deref()),
+            "0% 0%",
+        ),
+        css_value(
+            "mask-repeat",
+            mask.and_then(|mask| mask.repeat.as_deref()),
+            "repeat",
+        ),
+        css_value(
+            "mask-origin",
+            mask.and_then(|mask| mask.origin.as_deref()),
+            "border-box",
+        ),
+        css_value(
+            "mask-clip",
+            mask.and_then(|mask| mask.clip.as_deref()),
+            "border-box",
+        ),
+    ]);
+    Some(format!("{};", declarations.join("; ")))
+}
+
+fn qicut_openfilm_custom_mask_css_is_valid(mask: &QiCutCustomMaskCss) -> bool {
+    let valid_value = |value: &str, maximum: usize| {
+        !value.trim().is_empty()
+            && value.len() <= maximum
+            && value
+                .chars()
+                .all(|character| !character.is_control() || matches!(character, '\n' | '\r' | '\t'))
+    };
+    valid_value(&mask.image, 8_192)
+        && mask
+            .composite
+            .as_ref()
+            .is_none_or(|value| valid_value(value, 512))
+        && [
+            mask.mode.as_deref(),
+            mask.size.as_deref(),
+            mask.position.as_deref(),
+            mask.repeat.as_deref(),
+            mask.origin.as_deref(),
+            mask.clip.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .all(|value| valid_value(value, 256))
+}
+
+fn qicut_openfilm_animation_easing(
+    easing: QiCutEasing,
+    bezier: Option<qicut_project::QiCutBezierCurve>,
+) -> String {
+    match easing {
+        QiCutEasing::Hold => "step-end".to_owned(),
+        QiCutEasing::Linear => "linear".to_owned(),
+        QiCutEasing::Bezier => {
+            let bezier = bezier.unwrap_or_default();
+            format!(
+                "cubic-bezier({}, {}, {}, {})",
+                qicut_openfilm_animation_number(bezier.x1),
+                qicut_openfilm_animation_number(bezier.y1),
+                qicut_openfilm_animation_number(bezier.x2),
+                qicut_openfilm_animation_number(bezier.y2)
+            )
+        }
+    }
+}
+
+fn qicut_openfilm_animation_number(value: f64) -> String {
+    let mut number = format!("{value:.6}");
+    while number.contains('.') && number.ends_with('0') {
+        number.pop();
+    }
+    if number.ends_with('.') {
+        number.pop();
+    }
+    if number == "-0" {
+        "0".to_owned()
+    } else {
+        number
+    }
+}

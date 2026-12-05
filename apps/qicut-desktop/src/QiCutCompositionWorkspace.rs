@@ -1,0 +1,1101 @@
+//! Native composition authoring controls for QiCut's Layer Effects inspector.
+
+use std::ptr::null;
+use std::sync::{
+    Mutex, OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
+
+use windows_sys::Win32::{
+    Foundation::{HWND, POINT, RECT},
+    Graphics::Gdi::InvalidateRect,
+    System::LibraryLoader::GetModuleHandleW,
+    UI::Input::KeyboardAndMouse::SetFocus,
+    UI::WindowsAndMessaging::{
+        AppendMenuW, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CBS_DROPDOWNLIST, CBS_HASSTRINGS,
+        CreatePopupMenu, CreateWindowExW, DestroyMenu, ES_AUTOHSCROLL, ES_AUTOVSCROLL,
+        ES_MULTILINE, ES_WANTRETURN, GetClientRect, GetCursorPos, GetDlgItem, GetWindowTextLengthW,
+        GetWindowTextW, MF_STRING, MoveWindow, SW_HIDE, SW_SHOW, SendMessageW, SetWindowTextW,
+        ShowWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WS_BORDER, WS_CHILD,
+        WS_EX_CLIENTEDGE, WS_TABSTOP, WS_VSCROLL,
+    },
+};
+
+use super::{
+    QICUT_STATE,
+    qicut_editor::{self, QiCutDesktopCompositionLayerKind, QiCutDesktopInspectorMode},
+    qicut_timeline,
+};
+
+const QICUT_CONTROL_COMPOSITION_CREATE: u16 = 4282;
+const QICUT_CONTROL_COMPOSITION_ADD_LAYER: u16 = 4283;
+const QICUT_CONTROL_COMPOSITION_TEXT: u16 = 4285;
+const QICUT_CONTROL_COMPOSITION_APPLY_TEXT: u16 = 4286;
+const QICUT_CONTROL_COMPOSITION_CANCEL_TEXT: u16 = 4287;
+const QICUT_CONTROL_COMPOSITION_FONT_FAMILY: u16 = 4450;
+const QICUT_CONTROL_COMPOSITION_FONT_SIZE: u16 = 4451;
+const QICUT_CONTROL_COMPOSITION_TEXT_COLOR: u16 = 4452;
+const QICUT_CONTROL_COMPOSITION_FONT_FAMILY_LABEL: u16 = 4453;
+const QICUT_CONTROL_COMPOSITION_FONT_SIZE_LABEL: u16 = 4454;
+const QICUT_CONTROL_COMPOSITION_TEXT_COLOR_LABEL: u16 = 4455;
+const QICUT_CONTROL_COMPOSITION_APPLY_STYLE: u16 = 4456;
+const QICUT_CONTROL_COMPOSITION_CANCEL_STYLE: u16 = 4457;
+const QICUT_CONTROL_COMPOSITION_TEXT_ALIGN_LABEL: u16 = 4458;
+const QICUT_CONTROL_COMPOSITION_TEXT_ALIGN: u16 = 4459;
+const QICUT_CONTROL_COMPOSITION_FONT_WEIGHT_LABEL: u16 = 4460;
+const QICUT_CONTROL_COMPOSITION_FONT_WEIGHT: u16 = 4461;
+const QICUT_CONTROL_COMPOSITION_FONT_STYLE_LABEL: u16 = 4462;
+const QICUT_CONTROL_COMPOSITION_FONT_STYLE: u16 = 4463;
+const QICUT_CONTROL_COMPOSITION_LINE_HEIGHT_LABEL: u16 = 4464;
+const QICUT_CONTROL_COMPOSITION_LINE_HEIGHT: u16 = 4465;
+const QICUT_CONTROL_COMPOSITION_LETTER_SPACING_LABEL: u16 = 4466;
+const QICUT_CONTROL_COMPOSITION_LETTER_SPACING: u16 = 4467;
+const QICUT_CONTROL_COMPOSITION_TEXT_OUTLINE_WIDTH_LABEL: u16 = 4468;
+const QICUT_CONTROL_COMPOSITION_TEXT_OUTLINE_WIDTH: u16 = 4469;
+const QICUT_CONTROL_COMPOSITION_TEXT_OUTLINE_COLOR_LABEL: u16 = 4470;
+const QICUT_CONTROL_COMPOSITION_TEXT_OUTLINE_COLOR: u16 = 4471;
+const QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_X_LABEL: u16 = 4472;
+const QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_X: u16 = 4473;
+const QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_Y_LABEL: u16 = 4474;
+const QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_Y: u16 = 4475;
+const QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_COLOR_LABEL: u16 = 4476;
+const QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_COLOR: u16 = 4477;
+
+const QICUT_MENU_LAYER_TEXT: i32 = 1;
+const QICUT_MENU_LAYER_RECTANGLE: i32 = 2;
+const QICUT_MENU_LAYER_ELLIPSE: i32 = 3;
+const QICUT_MENU_LAYER_ASSET: i32 = 4;
+const QICUT_MENU_LAYER_EDIT_TEXT: i32 = 5;
+const QICUT_MENU_LAYER_DELETE: i32 = 6;
+const QICUT_MENU_LAYER_EDIT_TEXT_STYLE: i32 = 7;
+
+static QICUT_TEXT_EDITOR_OPEN: AtomicBool = AtomicBool::new(false);
+static QICUT_TEXT_STYLE_EDITOR_OPEN: AtomicBool = AtomicBool::new(false);
+static QICUT_TEXT_EDITOR_TARGET: OnceLock<Mutex<Option<(String, u64, String)>>> = OnceLock::new();
+
+enum QiCutCompositionLayerAction {
+    Add(QiCutDesktopCompositionLayerKind),
+    EditText,
+    EditTextStyle,
+    Delete,
+}
+
+pub(super) unsafe fn qicut_create_controls(hwnd: HWND) {
+    let button_class = super::qicut_wide("BUTTON");
+    for (id, label) in [
+        (
+            QICUT_CONTROL_COMPOSITION_CREATE,
+            "Create Composition at Playhead",
+        ),
+        (QICUT_CONTROL_COMPOSITION_ADD_LAYER, "Add Layer..."),
+        (QICUT_CONTROL_COMPOSITION_APPLY_TEXT, "Apply Text"),
+        (QICUT_CONTROL_COMPOSITION_CANCEL_TEXT, "Cancel"),
+        (QICUT_CONTROL_COMPOSITION_APPLY_STYLE, "Apply Text Style"),
+        (QICUT_CONTROL_COMPOSITION_CANCEL_STYLE, "Cancel"),
+    ] {
+        let caption = super::qicut_wide(label);
+        unsafe {
+            CreateWindowExW(
+                0,
+                button_class.as_ptr(),
+                caption.as_ptr(),
+                WS_CHILD | WS_TABSTOP,
+                0,
+                0,
+                0,
+                0,
+                hwnd,
+                id as usize as *mut _,
+                GetModuleHandleW(null()),
+                null(),
+            );
+        }
+    }
+
+    let edit_class = super::qicut_wide("EDIT");
+    let empty = super::qicut_wide("");
+    unsafe {
+        CreateWindowExW(
+            WS_EX_CLIENTEDGE,
+            edit_class.as_ptr(),
+            empty.as_ptr(),
+            WS_CHILD
+                | WS_BORDER
+                | WS_TABSTOP
+                | WS_VSCROLL
+                | ES_MULTILINE as u32
+                | ES_AUTOVSCROLL as u32
+                | ES_WANTRETURN as u32,
+            0,
+            0,
+            0,
+            0,
+            hwnd,
+            QICUT_CONTROL_COMPOSITION_TEXT as usize as *mut _,
+            GetModuleHandleW(null()),
+            null(),
+        );
+    }
+    let label_class = super::qicut_wide("STATIC");
+    for (id, label) in [
+        (QICUT_CONTROL_COMPOSITION_FONT_FAMILY_LABEL, "Font"),
+        (QICUT_CONTROL_COMPOSITION_FONT_SIZE_LABEL, "Size (px)"),
+        (QICUT_CONTROL_COMPOSITION_TEXT_COLOR_LABEL, "Color"),
+        (QICUT_CONTROL_COMPOSITION_TEXT_ALIGN_LABEL, "Align"),
+        (QICUT_CONTROL_COMPOSITION_FONT_WEIGHT_LABEL, "Weight"),
+        (QICUT_CONTROL_COMPOSITION_FONT_STYLE_LABEL, "Style"),
+        (QICUT_CONTROL_COMPOSITION_LINE_HEIGHT_LABEL, "Line (px)"),
+        (
+            QICUT_CONTROL_COMPOSITION_LETTER_SPACING_LABEL,
+            "Spacing (px)",
+        ),
+        (
+            QICUT_CONTROL_COMPOSITION_TEXT_OUTLINE_WIDTH_LABEL,
+            "Edge (px)",
+        ),
+        (
+            QICUT_CONTROL_COMPOSITION_TEXT_OUTLINE_COLOR_LABEL,
+            "Edge color",
+        ),
+        (QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_X_LABEL, "Shadow X"),
+        (QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_Y_LABEL, "Shadow Y"),
+        (
+            QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_COLOR_LABEL,
+            "Shadow color",
+        ),
+    ] {
+        let caption = super::qicut_wide(label);
+        unsafe {
+            CreateWindowExW(
+                0,
+                label_class.as_ptr(),
+                caption.as_ptr(),
+                WS_CHILD,
+                0,
+                0,
+                0,
+                0,
+                hwnd,
+                id as usize as *mut _,
+                GetModuleHandleW(null()),
+                null(),
+            );
+        }
+    }
+    for id in [
+        QICUT_CONTROL_COMPOSITION_FONT_FAMILY,
+        QICUT_CONTROL_COMPOSITION_FONT_SIZE,
+        QICUT_CONTROL_COMPOSITION_TEXT_COLOR,
+        QICUT_CONTROL_COMPOSITION_FONT_WEIGHT,
+        QICUT_CONTROL_COMPOSITION_LINE_HEIGHT,
+        QICUT_CONTROL_COMPOSITION_LETTER_SPACING,
+        QICUT_CONTROL_COMPOSITION_TEXT_OUTLINE_WIDTH,
+        QICUT_CONTROL_COMPOSITION_TEXT_OUTLINE_COLOR,
+        QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_X,
+        QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_Y,
+        QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_COLOR,
+    ] {
+        unsafe {
+            CreateWindowExW(
+                WS_EX_CLIENTEDGE,
+                edit_class.as_ptr(),
+                empty.as_ptr(),
+                WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL as u32,
+                0,
+                0,
+                0,
+                0,
+                hwnd,
+                id as usize as *mut _,
+                GetModuleHandleW(null()),
+                null(),
+            );
+        }
+    }
+    unsafe {
+        qicut_create_composition_dropdown(
+            hwnd,
+            QICUT_CONTROL_COMPOSITION_TEXT_ALIGN,
+            &["Left", "Center", "Right"],
+        );
+        qicut_create_composition_dropdown(
+            hwnd,
+            QICUT_CONTROL_COMPOSITION_FONT_STYLE,
+            &["Normal", "Italic", "Oblique"],
+        );
+    }
+}
+
+unsafe fn qicut_create_composition_dropdown(hwnd: HWND, control_id: u16, choices: &[&str]) {
+    let combo_class = super::qicut_wide("COMBOBOX");
+    let empty = super::qicut_wide("");
+    unsafe {
+        CreateWindowExW(
+            0,
+            combo_class.as_ptr(),
+            empty.as_ptr(),
+            WS_CHILD | WS_TABSTOP | CBS_DROPDOWNLIST as u32 | CBS_HASSTRINGS as u32,
+            0,
+            0,
+            0,
+            0,
+            hwnd,
+            control_id as usize as *mut _,
+            GetModuleHandleW(null()),
+            null(),
+        );
+    }
+    let combo = unsafe { GetDlgItem(hwnd, i32::from(control_id)) };
+    for (index, choice) in choices.iter().enumerate() {
+        let choice = super::qicut_wide(choice);
+        unsafe { SendMessageW(combo, CB_ADDSTRING, index, choice.as_ptr() as isize) };
+    }
+    unsafe { SendMessageW(combo, CB_SETCURSEL, 0, 0) };
+}
+
+pub(super) unsafe fn qicut_layout_controls(hwnd: HWND) {
+    let mut client = RECT::default();
+    unsafe { GetClientRect(hwnd, &mut client) };
+    let left = (client.right - 280).max(390);
+    let available_width = (client.right - left - 32).max(1);
+    let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
+    let mode_available = timeline_top >= 548
+        && !QICUT_STATE
+            .get()
+            .and_then(|state| state.lock().ok())
+            .is_some_and(|state| {
+                state.sequence_settings_open || state.review_panel_open || state.canvas_panel_open
+            })
+        && QICUT_STATE
+            .get()
+            .and_then(|state| state.lock().ok())
+            .is_some_and(|state| state.inspector_mode == QiCutDesktopInspectorMode::LayerEffects);
+    let composition_selected = qicut_editor::qicut_selected_clip_is_composition();
+    let mut editing_text = QICUT_TEXT_EDITOR_OPEN.load(Ordering::Relaxed);
+    let mut editing_style = QICUT_TEXT_STYLE_EDITOR_OPEN.load(Ordering::Relaxed);
+    if (editing_text || editing_style)
+        && qicut_text_editor_target().is_none_or(|(project_id, _, _)| {
+            qicut_editor::qicut_active_project_id().as_deref() != Some(project_id.as_str())
+        })
+    {
+        qicut_clear_text_editor_state();
+        editing_text = false;
+        editing_style = false;
+    }
+    let editing_any = editing_text || editing_style;
+    let create_button = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_CREATE)) };
+    let add_button = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_ADD_LAYER)) };
+    let text_edit = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_TEXT)) };
+    let apply_button = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_APPLY_TEXT)) };
+    let cancel_button =
+        unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_CANCEL_TEXT)) };
+    let apply_style_button =
+        unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_APPLY_STYLE)) };
+    let cancel_style_button =
+        unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_CANCEL_STYLE)) };
+    let family_label =
+        unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_FONT_FAMILY_LABEL)) };
+    let size_label =
+        unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_FONT_SIZE_LABEL)) };
+    let color_label =
+        unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_TEXT_COLOR_LABEL)) };
+    let align_label =
+        unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_TEXT_ALIGN_LABEL)) };
+    let weight_label =
+        unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_FONT_WEIGHT_LABEL)) };
+    let style_label =
+        unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_FONT_STYLE_LABEL)) };
+    let line_height_label =
+        unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_LINE_HEIGHT_LABEL)) };
+    let letter_spacing_label = unsafe {
+        GetDlgItem(
+            hwnd,
+            i32::from(QICUT_CONTROL_COMPOSITION_LETTER_SPACING_LABEL),
+        )
+    };
+    let text_outline_width_label = unsafe {
+        GetDlgItem(
+            hwnd,
+            i32::from(QICUT_CONTROL_COMPOSITION_TEXT_OUTLINE_WIDTH_LABEL),
+        )
+    };
+    let text_outline_color_label = unsafe {
+        GetDlgItem(
+            hwnd,
+            i32::from(QICUT_CONTROL_COMPOSITION_TEXT_OUTLINE_COLOR_LABEL),
+        )
+    };
+    let text_shadow_x_label = unsafe {
+        GetDlgItem(
+            hwnd,
+            i32::from(QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_X_LABEL),
+        )
+    };
+    let text_shadow_y_label = unsafe {
+        GetDlgItem(
+            hwnd,
+            i32::from(QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_Y_LABEL),
+        )
+    };
+    let text_shadow_color_label = unsafe {
+        GetDlgItem(
+            hwnd,
+            i32::from(QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_COLOR_LABEL),
+        )
+    };
+    let family_edit = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_FONT_FAMILY)) };
+    let size_edit = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_FONT_SIZE)) };
+    let color_edit = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_TEXT_COLOR)) };
+    let align_combo = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_TEXT_ALIGN)) };
+    let weight_edit = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_FONT_WEIGHT)) };
+    let style_combo = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_FONT_STYLE)) };
+    let line_height_edit =
+        unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_LINE_HEIGHT)) };
+    let letter_spacing_edit =
+        unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_LETTER_SPACING)) };
+    let text_outline_width_edit = unsafe {
+        GetDlgItem(
+            hwnd,
+            i32::from(QICUT_CONTROL_COMPOSITION_TEXT_OUTLINE_WIDTH),
+        )
+    };
+    let text_outline_color_edit = unsafe {
+        GetDlgItem(
+            hwnd,
+            i32::from(QICUT_CONTROL_COMPOSITION_TEXT_OUTLINE_COLOR),
+        )
+    };
+    let text_shadow_x_edit =
+        unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_X)) };
+    let text_shadow_y_edit =
+        unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_Y)) };
+    let text_shadow_color_edit =
+        unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_COLOR)) };
+    let button_width = ((available_width - 6) / 2).max(1);
+    let text_edit_height = (timeline_top - 552).max(48);
+    let action_button_top = timeline_top - 28;
+    let style_row_height = 20;
+    let style_column_gap = 10;
+    let style_group_width = ((available_width - style_column_gap) / 2).max(1);
+    let label_width = (style_group_width / 3).clamp(48, 60);
+    let style_edit_width = (style_group_width - label_width).max(1);
+    let style_top = 512;
+    unsafe {
+        MoveWindow(create_button, left + 16, 398, available_width, 24, 1);
+        MoveWindow(add_button, left + 16, 486, available_width, 24, 1);
+        MoveWindow(
+            text_edit,
+            left + 16,
+            512,
+            available_width,
+            text_edit_height,
+            1,
+        );
+        MoveWindow(
+            apply_button,
+            left + 16,
+            action_button_top,
+            button_width,
+            24,
+            1,
+        );
+        MoveWindow(
+            cancel_button,
+            left + 16 + button_width + 6,
+            action_button_top,
+            button_width,
+            24,
+            1,
+        );
+        for (row, columns) in [
+            (0, [(family_label, family_edit), (size_label, size_edit)]),
+            (1, [(weight_label, weight_edit), (style_label, style_combo)]),
+            (2, [(color_label, color_edit), (align_label, align_combo)]),
+            (
+                3,
+                [
+                    (line_height_label, line_height_edit),
+                    (letter_spacing_label, letter_spacing_edit),
+                ],
+            ),
+            (
+                4,
+                [
+                    (text_outline_width_label, text_outline_width_edit),
+                    (text_outline_color_label, text_outline_color_edit),
+                ],
+            ),
+            (
+                5,
+                [
+                    (text_shadow_x_label, text_shadow_x_edit),
+                    (text_shadow_y_label, text_shadow_y_edit),
+                ],
+            ),
+        ] {
+            let top = style_top + row * style_row_height;
+            let left_column = left + 16;
+            for (column, (label, control)) in columns.into_iter().take(2).enumerate() {
+                let column_left =
+                    left_column + column as i32 * (style_group_width + style_column_gap);
+                MoveWindow(label, column_left, top + 1, label_width, 18, 1);
+                MoveWindow(
+                    control,
+                    column_left + label_width,
+                    top,
+                    style_edit_width,
+                    18,
+                    1,
+                );
+            }
+        }
+        let shadow_color_row_top = style_top + style_row_height * 6;
+        MoveWindow(
+            text_shadow_color_label,
+            left + 16,
+            shadow_color_row_top + 1,
+            label_width,
+            18,
+            1,
+        );
+        MoveWindow(
+            text_shadow_color_edit,
+            left + 16 + label_width,
+            shadow_color_row_top,
+            (available_width - label_width).max(1),
+            18,
+            1,
+        );
+        MoveWindow(
+            apply_style_button,
+            left + 16,
+            action_button_top,
+            button_width,
+            24,
+            1,
+        );
+        MoveWindow(
+            cancel_style_button,
+            left + 16 + button_width + 6,
+            action_button_top,
+            button_width,
+            24,
+            1,
+        );
+        ShowWindow(
+            create_button,
+            if mode_available && !editing_any && qicut_editor::qicut_can_create_composition_clip() {
+                SW_SHOW
+            } else {
+                SW_HIDE
+            },
+        );
+        ShowWindow(
+            add_button,
+            if mode_available && timeline_top >= 600 && composition_selected && !editing_any {
+                SW_SHOW
+            } else {
+                SW_HIDE
+            },
+        );
+        ShowWindow(
+            text_edit,
+            if mode_available && timeline_top >= 600 && editing_text {
+                SW_SHOW
+            } else {
+                SW_HIDE
+            },
+        );
+        ShowWindow(
+            apply_button,
+            if mode_available && timeline_top >= 600 && editing_text {
+                SW_SHOW
+            } else {
+                SW_HIDE
+            },
+        );
+        ShowWindow(
+            cancel_button,
+            if mode_available && timeline_top >= 600 && editing_text {
+                SW_SHOW
+            } else {
+                SW_HIDE
+            },
+        );
+        for control in [
+            family_label,
+            size_label,
+            color_label,
+            align_label,
+            weight_label,
+            style_label,
+            line_height_label,
+            letter_spacing_label,
+            text_outline_width_label,
+            text_outline_color_label,
+            text_shadow_x_label,
+            text_shadow_y_label,
+            text_shadow_color_label,
+            family_edit,
+            size_edit,
+            color_edit,
+            align_combo,
+            weight_edit,
+            style_combo,
+            line_height_edit,
+            letter_spacing_edit,
+            text_outline_width_edit,
+            text_outline_color_edit,
+            text_shadow_x_edit,
+            text_shadow_y_edit,
+            text_shadow_color_edit,
+        ] {
+            ShowWindow(
+                control,
+                if mode_available && timeline_top >= 686 && editing_style {
+                    SW_SHOW
+                } else {
+                    SW_HIDE
+                },
+            );
+        }
+        for (control, visible) in [
+            (apply_style_button, editing_style),
+            (cancel_style_button, editing_style),
+        ] {
+            ShowWindow(
+                control,
+                if mode_available && timeline_top >= 686 && visible {
+                    SW_SHOW
+                } else {
+                    SW_HIDE
+                },
+            );
+        }
+    }
+}
+
+pub(super) unsafe fn qicut_sync_controls(hwnd: HWND) {
+    if qicut_text_editor_open() {
+        return;
+    }
+    let text_edit = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_TEXT)) };
+    let text = qicut_editor::qicut_selected_composition_layer_text().unwrap_or_default();
+    let text = super::qicut_wide(&text);
+    unsafe { SetWindowTextW(text_edit, text.as_ptr()) };
+}
+
+pub(super) fn qicut_text_editor_open() -> bool {
+    QICUT_TEXT_EDITOR_OPEN.load(Ordering::Relaxed)
+        || QICUT_TEXT_STYLE_EDITOR_OPEN.load(Ordering::Relaxed)
+}
+
+fn qicut_text_editor_target() -> Option<(String, u64, String)> {
+    QICUT_TEXT_EDITOR_TARGET.get()?.lock().ok()?.clone()
+}
+
+fn qicut_set_text_editor_target(target: (String, u64, String)) {
+    if let Ok(mut value) = QICUT_TEXT_EDITOR_TARGET
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+    {
+        *value = Some(target);
+    }
+}
+
+fn qicut_clear_text_editor_state() {
+    QICUT_TEXT_EDITOR_OPEN.store(false, Ordering::Relaxed);
+    QICUT_TEXT_STYLE_EDITOR_OPEN.store(false, Ordering::Relaxed);
+    if let Some(target) = QICUT_TEXT_EDITOR_TARGET.get()
+        && let Ok(mut value) = target.lock()
+    {
+        *value = None;
+    }
+}
+
+pub(super) unsafe fn qicut_handle_command(hwnd: HWND, command: u16) -> bool {
+    let result = match command {
+        QICUT_CONTROL_COMPOSITION_CREATE => {
+            Some(qicut_editor::qicut_create_composition_clip_at_playhead())
+        }
+        QICUT_CONTROL_COMPOSITION_ADD_LAYER => {
+            unsafe { qicut_show_layer_menu(hwnd) }.map(|action| match action {
+                QiCutCompositionLayerAction::Add(kind) => {
+                    qicut_editor::qicut_add_selected_composition_layer(kind)
+                }
+                QiCutCompositionLayerAction::EditText => unsafe { qicut_open_text_editor(hwnd) },
+                QiCutCompositionLayerAction::EditTextStyle => unsafe {
+                    qicut_open_text_style_editor(hwnd)
+                },
+                QiCutCompositionLayerAction::Delete => {
+                    qicut_editor::qicut_delete_selected_composition_layer()
+                }
+            })
+        }
+        QICUT_CONTROL_COMPOSITION_APPLY_TEXT => {
+            Some(unsafe { qicut_read_text(hwnd) }.and_then(|text| {
+                let (project_id, expected_revision, layer_id) = qicut_text_editor_target()
+                    .ok_or_else(|| "Text editor target is no longer available".to_owned())?;
+                qicut_editor::qicut_set_composition_layer_text(
+                    &project_id,
+                    expected_revision,
+                    &layer_id,
+                    text,
+                )?;
+                qicut_close_text_editor(hwnd);
+                Ok(())
+            }))
+        }
+        QICUT_CONTROL_COMPOSITION_CANCEL_TEXT => {
+            qicut_close_text_editor(hwnd);
+            Some(Ok(()))
+        }
+        QICUT_CONTROL_COMPOSITION_APPLY_STYLE => {
+            Some(unsafe { qicut_read_text_style(hwnd) }.and_then(|style| {
+                let (project_id, expected_revision, layer_id) = qicut_text_editor_target()
+                    .ok_or_else(|| "Text style editor target is no longer available".to_owned())?;
+                qicut_editor::qicut_set_composition_layer_text_style(
+                    &project_id,
+                    expected_revision,
+                    &layer_id,
+                    style,
+                )?;
+                qicut_close_text_editor(hwnd);
+                Ok(())
+            }))
+        }
+        QICUT_CONTROL_COMPOSITION_CANCEL_STYLE => {
+            qicut_close_text_editor(hwnd);
+            Some(Ok(()))
+        }
+        _ => return false,
+    };
+    if let Some(Err(error)) = result {
+        super::qicut_set_status(format!("Composition workspace: {error}"));
+    }
+    unsafe {
+        super::qicut_sync_text_animation_controls(hwnd);
+        super::qicut_layout_text_animation_controls(hwnd);
+        InvalidateRect(hwnd, null(), 0);
+    }
+    true
+}
+
+unsafe fn qicut_open_text_editor(hwnd: HWND) -> Result<(), String> {
+    let target = qicut_editor::qicut_selected_composition_text_edit_target()
+        .ok_or_else(|| "Select a text layer before editing its content".to_owned())?;
+    let text = qicut_editor::qicut_selected_composition_layer_text()
+        .ok_or_else(|| "Select a text layer before editing its content".to_owned())?;
+    let edit = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_TEXT)) };
+    let text = super::qicut_wide(&text);
+    unsafe { SetWindowTextW(edit, text.as_ptr()) };
+    qicut_set_text_editor_target(target);
+    QICUT_TEXT_EDITOR_OPEN.store(true, Ordering::Relaxed);
+    QICUT_TEXT_STYLE_EDITOR_OPEN.store(false, Ordering::Relaxed);
+    unsafe {
+        super::qicut_layout_text_animation_controls(hwnd);
+        SetFocus(edit);
+    }
+    Ok(())
+}
+
+unsafe fn qicut_open_text_style_editor(hwnd: HWND) -> Result<(), String> {
+    let mut client = RECT::default();
+    unsafe { GetClientRect(hwnd, &mut client) };
+    if qicut_timeline::qicut_timeline_top(client.bottom) < 686 {
+        return Err(
+            "Increase the available editor height above the timeline to at least 686 px before editing text style"
+                .to_owned(),
+        );
+    }
+    let target = qicut_editor::qicut_selected_composition_text_style()
+        .ok_or_else(|| "Select a text layer before editing its style".to_owned())?;
+    for (control_id, value) in [
+        (
+            QICUT_CONTROL_COMPOSITION_FONT_FAMILY,
+            target.style.font_family.clone(),
+        ),
+        (
+            QICUT_CONTROL_COMPOSITION_FONT_SIZE,
+            target.style.font_size_px.to_string(),
+        ),
+        (
+            QICUT_CONTROL_COMPOSITION_FONT_WEIGHT,
+            target.style.font_weight.to_string(),
+        ),
+        (
+            QICUT_CONTROL_COMPOSITION_LINE_HEIGHT,
+            target
+                .style
+                .line_height_px
+                .map_or_else(String::new, |height| height.to_string()),
+        ),
+        (
+            QICUT_CONTROL_COMPOSITION_LETTER_SPACING,
+            target
+                .style
+                .letter_spacing_px
+                .map_or_else(String::new, |spacing| spacing.to_string()),
+        ),
+        (
+            QICUT_CONTROL_COMPOSITION_TEXT_OUTLINE_WIDTH,
+            target
+                .style
+                .text_outline_width_px
+                .map_or_else(String::new, |width| width.to_string()),
+        ),
+        (
+            QICUT_CONTROL_COMPOSITION_TEXT_OUTLINE_COLOR,
+            target.style.text_outline_color.clone().unwrap_or_default(),
+        ),
+        (
+            QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_X,
+            target
+                .style
+                .text_shadow
+                .as_ref()
+                .map_or_else(String::new, |shadow| shadow.offset_x_px.to_string()),
+        ),
+        (
+            QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_Y,
+            target
+                .style
+                .text_shadow
+                .as_ref()
+                .map_or_else(String::new, |shadow| shadow.offset_y_px.to_string()),
+        ),
+        (
+            QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_COLOR,
+            target
+                .style
+                .text_shadow
+                .as_ref()
+                .map_or_else(String::new, |shadow| shadow.color.clone()),
+        ),
+        (
+            QICUT_CONTROL_COMPOSITION_TEXT_COLOR,
+            target.style.color.clone(),
+        ),
+    ] {
+        let control = unsafe { GetDlgItem(hwnd, i32::from(control_id)) };
+        let value = super::qicut_wide(&value);
+        unsafe { SetWindowTextW(control, value.as_ptr()) };
+    }
+    let alignment_index = match target.style.text_align {
+        qicut_project::QiCutTextAlign::Left => 0,
+        qicut_project::QiCutTextAlign::Center => 1,
+        qicut_project::QiCutTextAlign::Right => 2,
+    };
+    let alignment_combo =
+        unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_TEXT_ALIGN)) };
+    unsafe { SendMessageW(alignment_combo, CB_SETCURSEL, alignment_index, 0) };
+    let style_index = match target.style.font_style {
+        qicut_project::QiCutFontStyle::Normal => 0,
+        qicut_project::QiCutFontStyle::Italic => 1,
+        qicut_project::QiCutFontStyle::Oblique => 2,
+    };
+    let style_combo = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_FONT_STYLE)) };
+    unsafe { SendMessageW(style_combo, CB_SETCURSEL, style_index, 0) };
+    qicut_set_text_editor_target((target.project_id, target.expected_revision, target.layer_id));
+    QICUT_TEXT_EDITOR_OPEN.store(false, Ordering::Relaxed);
+    QICUT_TEXT_STYLE_EDITOR_OPEN.store(true, Ordering::Relaxed);
+    unsafe {
+        super::qicut_layout_text_animation_controls(hwnd);
+        SetFocus(GetDlgItem(
+            hwnd,
+            i32::from(QICUT_CONTROL_COMPOSITION_FONT_FAMILY),
+        ));
+    }
+    Ok(())
+}
+
+fn qicut_close_text_editor(hwnd: HWND) {
+    qicut_clear_text_editor_state();
+    unsafe {
+        SetFocus(hwnd);
+        super::qicut_sync_text_animation_controls(hwnd);
+        super::qicut_layout_text_animation_controls(hwnd);
+    }
+}
+
+unsafe fn qicut_read_text(hwnd: HWND) -> Result<String, String> {
+    let edit = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_TEXT)) };
+    let length = unsafe { GetWindowTextLengthW(edit) };
+    if !(0..=16_384).contains(&length) {
+        return Err("Composition text is limited to 16,384 UTF-16 code units".to_owned());
+    }
+    let mut buffer = vec![0_u16; length as usize + 1];
+    let copied = unsafe { GetWindowTextW(edit, buffer.as_mut_ptr(), length + 1) };
+    if copied < 0 {
+        return Err("Could not read composition text".to_owned());
+    }
+    Ok(String::from_utf16_lossy(&buffer[..copied as usize]))
+}
+
+unsafe fn qicut_read_text_style(
+    hwnd: HWND,
+) -> Result<qicut_editor::QiCutDesktopCompositionTextStyle, String> {
+    let font_family = unsafe {
+        qicut_read_single_line(
+            hwnd,
+            QICUT_CONTROL_COMPOSITION_FONT_FAMILY,
+            256,
+            "Font family",
+        )
+    }?;
+    let font_size_text = unsafe {
+        qicut_read_single_line(hwnd, QICUT_CONTROL_COMPOSITION_FONT_SIZE, 32, "Font size")
+    }?;
+    let font_size_px = font_size_text
+        .trim()
+        .parse::<f64>()
+        .map_err(|_| "Font size must be a number in pixels (for example, 48 or 36.5)".to_owned())?;
+    if !font_size_px.is_finite() || !(1.0..=16_384.0).contains(&font_size_px) {
+        return Err("Font size must be between 1 and 16,384 pixels".to_owned());
+    }
+    let font_weight_text = unsafe {
+        qicut_read_single_line(
+            hwnd,
+            QICUT_CONTROL_COMPOSITION_FONT_WEIGHT,
+            32,
+            "Font weight",
+        )
+    }?;
+    let font_weight = font_weight_text
+        .trim()
+        .parse::<f64>()
+        .map_err(|_| "Font weight must be a number from 1 to 1000".to_owned())?;
+    if !font_weight.is_finite() || !(1.0..=1000.0).contains(&font_weight) {
+        return Err("Font weight must be a number from 1 to 1000".to_owned());
+    }
+    let line_height_text = unsafe {
+        qicut_read_single_line(
+            hwnd,
+            QICUT_CONTROL_COMPOSITION_LINE_HEIGHT,
+            32,
+            "Line height",
+        )
+    }?;
+    let line_height_px = if line_height_text.trim().is_empty() {
+        None
+    } else {
+        let line_height_px = line_height_text
+            .trim()
+            .parse::<f64>()
+            .map_err(|_| "Line height must be empty or a pixel value from 0 to 16384".to_owned())?;
+        if !line_height_px.is_finite() || !(0.0..=16_384.0).contains(&line_height_px) {
+            return Err("Line height must be from 0 to 16384 pixels".to_owned());
+        }
+        Some(line_height_px)
+    };
+    let letter_spacing_text = unsafe {
+        qicut_read_single_line(
+            hwnd,
+            QICUT_CONTROL_COMPOSITION_LETTER_SPACING,
+            32,
+            "Letter spacing",
+        )
+    }?;
+    let letter_spacing_px = if letter_spacing_text.trim().is_empty() {
+        None
+    } else {
+        let spacing = letter_spacing_text.trim().parse::<f64>().map_err(|_| {
+            "Letter spacing must be empty or a pixel value from -64 to 64".to_owned()
+        })?;
+        if !spacing.is_finite() || !(-64.0..=64.0).contains(&spacing) {
+            return Err("Letter spacing must be from -64 to 64 pixels".to_owned());
+        }
+        Some(spacing)
+    };
+    let outline_width_text = unsafe {
+        qicut_read_single_line(
+            hwnd,
+            QICUT_CONTROL_COMPOSITION_TEXT_OUTLINE_WIDTH,
+            32,
+            "Text outline width",
+        )
+    }?;
+    let text_outline_width_px = if outline_width_text.trim().is_empty() {
+        None
+    } else {
+        let width = outline_width_text.trim().parse::<f64>().map_err(|_| {
+            "Text outline width must be empty or a pixel value from 0 to 64".to_owned()
+        })?;
+        if !width.is_finite() || !(0.0..=64.0).contains(&width) {
+            return Err("Text outline width must be from 0 to 64 pixels".to_owned());
+        }
+        Some(width)
+    };
+    let text_outline_color_text = unsafe {
+        qicut_read_single_line(
+            hwnd,
+            QICUT_CONTROL_COMPOSITION_TEXT_OUTLINE_COLOR,
+            64,
+            "Text outline color",
+        )
+    }?;
+    let text_outline_color = (!text_outline_color_text.trim().is_empty())
+        .then(|| text_outline_color_text.trim().to_owned());
+    let shadow_x_text = unsafe {
+        qicut_read_single_line(
+            hwnd,
+            QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_X,
+            32,
+            "Shadow X",
+        )
+    }?;
+    let shadow_y_text = unsafe {
+        qicut_read_single_line(
+            hwnd,
+            QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_Y,
+            32,
+            "Shadow Y",
+        )
+    }?;
+    let shadow_color_text = unsafe {
+        qicut_read_single_line(
+            hwnd,
+            QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_COLOR,
+            64,
+            "Shadow color",
+        )
+    }?;
+    let text_shadow =
+        if shadow_x_text.trim().is_empty()
+            && shadow_y_text.trim().is_empty()
+            && shadow_color_text.trim().is_empty()
+        {
+            None
+        } else {
+            let offset_x_px = shadow_x_text.trim().parse::<f64>().map_err(|_| {
+                "Shadow X and Y must both be numbers from -64 to 64 pixels".to_owned()
+            })?;
+            let offset_y_px = shadow_y_text.trim().parse::<f64>().map_err(|_| {
+                "Shadow X and Y must both be numbers from -64 to 64 pixels".to_owned()
+            })?;
+            if !offset_x_px.is_finite()
+                || !(-64.0..=64.0).contains(&offset_x_px)
+                || !offset_y_px.is_finite()
+                || !(-64.0..=64.0).contains(&offset_y_px)
+            {
+                return Err("Shadow X and Y must be from -64 to 64 pixels".to_owned());
+            }
+            let color = shadow_color_text.trim();
+            if color.is_empty() {
+                return Err("Enter a color for the text shadow".to_owned());
+            }
+            Some(qicut_project::QiCutTextShadow {
+                offset_x_px,
+                offset_y_px,
+                color: color.to_owned(),
+            })
+        };
+    let color = unsafe {
+        qicut_read_single_line(hwnd, QICUT_CONTROL_COMPOSITION_TEXT_COLOR, 64, "Text color")
+    }?;
+    let alignment_combo =
+        unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_TEXT_ALIGN)) };
+    let alignment = unsafe { SendMessageW(alignment_combo, CB_GETCURSEL, 0, 0) };
+    let text_align = match alignment as i32 {
+        0 => qicut_project::QiCutTextAlign::Left,
+        1 => qicut_project::QiCutTextAlign::Center,
+        2 => qicut_project::QiCutTextAlign::Right,
+        _ => return Err("Choose left, center, or right text alignment".to_owned()),
+    };
+    let style_combo = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_FONT_STYLE)) };
+    let style = unsafe { SendMessageW(style_combo, CB_GETCURSEL, 0, 0) };
+    let font_style = match style as i32 {
+        0 => qicut_project::QiCutFontStyle::Normal,
+        1 => qicut_project::QiCutFontStyle::Italic,
+        2 => qicut_project::QiCutFontStyle::Oblique,
+        _ => return Err("Choose normal, italic, or oblique font style".to_owned()),
+    };
+    Ok(qicut_editor::QiCutDesktopCompositionTextStyle {
+        font_family,
+        font_size_px,
+        line_height_px,
+        letter_spacing_px,
+        text_outline_width_px,
+        text_outline_color,
+        text_shadow,
+        font_weight,
+        font_style,
+        color,
+        text_align,
+    })
+}
+
+unsafe fn qicut_read_single_line(
+    hwnd: HWND,
+    control_id: u16,
+    max_units: i32,
+    label: &str,
+) -> Result<String, String> {
+    let edit = unsafe { GetDlgItem(hwnd, i32::from(control_id)) };
+    let length = unsafe { GetWindowTextLengthW(edit) };
+    if !(0..=max_units).contains(&length) {
+        return Err(format!("{label} exceeds the {max_units}-character limit"));
+    }
+    let mut buffer = vec![0_u16; length as usize + 1];
+    let copied = unsafe { GetWindowTextW(edit, buffer.as_mut_ptr(), length + 1) };
+    if copied < 0 {
+        return Err(format!("Could not read {label}"));
+    }
+    Ok(String::from_utf16_lossy(&buffer[..copied as usize]))
+}
+
+unsafe fn qicut_show_layer_menu(hwnd: HWND) -> Option<QiCutCompositionLayerAction> {
+    let menu = unsafe { CreatePopupMenu() };
+    if menu.is_null() {
+        return None;
+    }
+    for (id, label) in [
+        (QICUT_MENU_LAYER_TEXT, "Text"),
+        (QICUT_MENU_LAYER_RECTANGLE, "Rectangle"),
+        (QICUT_MENU_LAYER_ELLIPSE, "Ellipse"),
+        (QICUT_MENU_LAYER_ASSET, "Selected image/video asset"),
+        (QICUT_MENU_LAYER_EDIT_TEXT, "Edit selected text..."),
+        (
+            QICUT_MENU_LAYER_EDIT_TEXT_STYLE,
+            "Edit selected text style...",
+        ),
+        (QICUT_MENU_LAYER_DELETE, "Delete selected layer"),
+    ] {
+        let caption = super::qicut_wide(label);
+        unsafe { AppendMenuW(menu, MF_STRING, id as usize, caption.as_ptr()) };
+    }
+    let mut point = POINT::default();
+    unsafe { GetCursorPos(&mut point) };
+    let command = unsafe {
+        TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON,
+            point.x,
+            point.y,
+            0,
+            hwnd,
+            null(),
+        )
+    };
+    unsafe { DestroyMenu(menu) };
+    let action = match command {
+        QICUT_MENU_LAYER_TEXT => {
+            QiCutCompositionLayerAction::Add(QiCutDesktopCompositionLayerKind::Text)
+        }
+        QICUT_MENU_LAYER_RECTANGLE => {
+            QiCutCompositionLayerAction::Add(QiCutDesktopCompositionLayerKind::Rectangle)
+        }
+        QICUT_MENU_LAYER_ELLIPSE => {
+            QiCutCompositionLayerAction::Add(QiCutDesktopCompositionLayerKind::Ellipse)
+        }
+        QICUT_MENU_LAYER_ASSET => {
+            QiCutCompositionLayerAction::Add(QiCutDesktopCompositionLayerKind::SelectedAsset)
+        }
+        QICUT_MENU_LAYER_EDIT_TEXT => QiCutCompositionLayerAction::EditText,
+        QICUT_MENU_LAYER_EDIT_TEXT_STYLE => QiCutCompositionLayerAction::EditTextStyle,
+        QICUT_MENU_LAYER_DELETE => QiCutCompositionLayerAction::Delete,
+        _ => return None,
+    };
+    unsafe { SetFocus(hwnd) };
+    Some(action)
+}

@@ -11,7 +11,7 @@ product_name = "QiCut"
 transport = "authenticated_loopback"
 
 [lib]
-path = "src/qicut_ipc.rs"
+path = "src/QiCutIpc.rs"
 
 [dependencies]
 serde.workspace = true
