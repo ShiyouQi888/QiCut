@@ -188,6 +188,9 @@ fn qicut_parse_css_shadow_color(value: &str) -> Option<(String, f64)> {
     }
     let open = value.find('(')?;
     let name = &value[..open];
+    if name == "hsl" || name == "hsla" {
+        return qicut_parse_css_hsl_color(name, value.get(open + 1..)?.strip_suffix(')')?);
+    }
     if name != "rgb" && name != "rgba" {
         return None;
     }
@@ -208,10 +211,10 @@ fn qicut_parse_css_shadow_color(value: &str) -> Option<(String, f64)> {
         } else {
             channel.parse::<f64>().ok()?
         };
-        if !number.is_finite() || !(0.0..=255.0).contains(&number) {
+        if !number.is_finite() {
             return None;
         }
-        rgb[index] = number.round() as u8;
+        rgb[index] = number.clamp(0.0, 255.0).round() as u8;
     }
     let alpha = alpha_token.map_or(Some(1.0), |token| {
         let amount = if let Some(percent) = token.strip_suffix('%') {
@@ -219,9 +222,101 @@ fn qicut_parse_css_shadow_color(value: &str) -> Option<(String, f64)> {
         } else {
             token.parse::<f64>().ok()?
         };
-        (amount.is_finite() && (0.0..=1.0).contains(&amount)).then_some(amount)
+        amount.is_finite().then_some(amount.clamp(0.0, 1.0))
     })?;
     Some((format!("{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]), alpha))
+}
+
+fn qicut_parse_css_hsl_color(name: &str, inside: &str) -> Option<(String, f64)> {
+    let normalized = inside.replace(',', " ").replace('/', " / ");
+    let tokens = normalized.split_whitespace().collect::<Vec<_>>();
+    let slash = tokens.iter().position(|token| *token == "/");
+    let (channels, alpha_token) = match slash {
+        Some(index) if index == 3 && tokens.len() == 5 => (&tokens[..3], Some(tokens[4])),
+        None if tokens.len() == 3 => (&tokens[..3], None),
+        None if name == "hsla" && tokens.len() == 4 => (&tokens[..3], Some(tokens[3])),
+        _ => return None,
+    };
+    let hue_token = *channels.first()?;
+    let hue = if let Some(value) = hue_token.strip_suffix("deg") {
+        value.parse::<f64>().ok()?
+    } else if let Some(value) = hue_token.strip_suffix("grad") {
+        value.parse::<f64>().ok()? * 0.9
+    } else if let Some(value) = hue_token.strip_suffix("rad") {
+        value.parse::<f64>().ok()?.to_degrees()
+    } else if let Some(value) = hue_token.strip_suffix("turn") {
+        value.parse::<f64>().ok()? * 360.0
+    } else {
+        hue_token.parse::<f64>().ok()?
+    };
+    let parse_percent = |token: &str| {
+        let percent = token.strip_suffix('%')?.parse::<f64>().ok()?;
+        percent
+            .is_finite()
+            .then_some((percent / 100.0).clamp(0.0, 1.0))
+    };
+    if !hue.is_finite() {
+        return None;
+    }
+    let saturation = parse_percent(channels.get(1)?)?;
+    let lightness = parse_percent(channels.get(2)?)?;
+    let alpha = alpha_token.map_or(Some(1.0), |token| {
+        let amount = if let Some(percent) = token.strip_suffix('%') {
+            percent.parse::<f64>().ok()? / 100.0
+        } else {
+            token.parse::<f64>().ok()?
+        };
+        amount.is_finite().then_some(amount.clamp(0.0, 1.0))
+    })?;
+    let hue = hue.rem_euclid(360.0) / 360.0;
+    let channels = qicut_hsl_to_rgb(hue, saturation, lightness);
+    Some((
+        format!("{:02X}{:02X}{:02X}", channels[0], channels[1], channels[2]),
+        alpha,
+    ))
+}
+
+fn qicut_hsl_to_rgb(hue: f64, saturation: f64, lightness: f64) -> [u8; 3] {
+    if saturation == 0.0 {
+        let channel = (lightness * 255.0).round() as u8;
+        return [channel; 3];
+    }
+    let upper = if lightness < 0.5 {
+        lightness * (1.0 + saturation)
+    } else {
+        lightness + saturation - lightness * saturation
+    };
+    let lower = 2.0 * lightness - upper;
+    let channel = |offset: f64| {
+        let position = (hue + offset).rem_euclid(1.0);
+        let value = if position < 1.0 / 6.0 {
+            lower + (upper - lower) * 6.0 * position
+        } else if position < 0.5 {
+            upper
+        } else if position < 2.0 / 3.0 {
+            lower + (upper - lower) * 6.0 * (2.0 / 3.0 - position)
+        } else {
+            lower
+        };
+        (value * 255.0).round().clamp(0.0, 255.0) as u8
+    };
+    [channel(1.0 / 3.0), channel(0.0), channel(-1.0 / 3.0)]
+}
+
+pub(super) fn qicut_css_function_color_to_hex(value: &str) -> Option<String> {
+    let function = value.trim().split_once('(')?.0.trim();
+    if !["rgb", "rgba", "hsl", "hsla"]
+        .iter()
+        .any(|supported| function.eq_ignore_ascii_case(supported))
+    {
+        return None;
+    }
+    let (rgb, alpha) = qicut_parse_css_shadow_color(value)?;
+    if alpha >= 1.0 {
+        Some(format!("#{rgb}"))
+    } else {
+        Some(format!("#{rgb}{:02X}", (alpha * 255.0).round() as u8))
+    }
 }
 
 fn qicut_css_whitespace_tokens(value: &str) -> Vec<&str> {

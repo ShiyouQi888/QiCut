@@ -1466,7 +1466,7 @@ impl QiCutOpenFilmImporter {
                     let fill = qicut_page_css_value(declarations, "background-color")
                         .or_else(|| qicut_page_css_value(declarations, "background"))
                         .unwrap_or("transparent");
-                    if qicut_page_color_is_valid(fill) {
+                    if let Some(fill) = qicut_page_color_to_native(fill) {
                         let id = qicut_unique_id(
                             "layer",
                             &format!("page_{node_index}_background"),
@@ -1477,7 +1477,7 @@ impl QiCutOpenFilmImporter {
                             name: format!("{} background", element.tag),
                             content: QiCutLayerContent::Shape {
                                 shape: QiCutShape::Rectangle,
-                                fill: fill.to_owned(),
+                                fill,
                             },
                             visual: layer_visual.clone(),
                             animations: layer_animations.clone(),
@@ -1610,7 +1610,7 @@ impl QiCutOpenFilmImporter {
                     let fill = qicut_page_css_value(declarations, "background-color")
                         .or_else(|| qicut_page_css_value(declarations, "background"))
                         .unwrap_or("transparent");
-                    if qicut_page_color_is_valid(fill) {
+                    if let Some(fill) = qicut_page_color_to_native(fill) {
                         let id = qicut_unique_id(
                             "layer",
                             &format!("page_{node_index}_background"),
@@ -1621,7 +1621,7 @@ impl QiCutOpenFilmImporter {
                             name: format!("{} background", element.tag),
                             content: QiCutLayerContent::Shape {
                                 shape: QiCutShape::Rectangle,
-                                fill: fill.to_owned(),
+                                fill,
                             },
                             visual: layer_visual.clone(),
                             animations: layer_animations.clone(),
@@ -1659,6 +1659,7 @@ impl QiCutOpenFilmImporter {
                         "color",
                     )
                     .unwrap_or_else(|| "black".to_owned());
+                    let color = qicut_page_color_to_native(&color).unwrap_or(color);
                     let font_family = qicut_page_inherited_css_value(
                         node_index,
                         &page.nodes,
@@ -1806,7 +1807,7 @@ impl QiCutOpenFilmImporter {
                             &mut page.diagnostics,
                             "page_text_color_not_imported",
                             element.line,
-                            "Only standard CSS color names and hexadecimal colors are supported for page text.",
+                            "Page text color must be a CSS name, hexadecimal, rgb(), rgba(), hsl(), or hsla() value.",
                         );
                     } else {
                         let id =
@@ -1846,7 +1847,7 @@ impl QiCutOpenFilmImporter {
                     let fill = qicut_page_css_value(declarations, "background-color")
                         .or_else(|| qicut_page_css_value(declarations, "background"))
                         .unwrap_or("transparent");
-                    if qicut_page_color_is_valid(fill) {
+                    if let Some(fill) = qicut_page_color_to_native(fill) {
                         let id = qicut_unique_id(
                             "layer",
                             &format!("page_{node_index}_background"),
@@ -1857,7 +1858,7 @@ impl QiCutOpenFilmImporter {
                             name: format!("{} background", element.tag),
                             content: QiCutLayerContent::Shape {
                                 shape: QiCutShape::Rectangle,
-                                fill: fill.to_owned(),
+                                fill,
                             },
                             visual: layer_visual.clone(),
                             animations: layer_animations.clone(),
@@ -2641,7 +2642,7 @@ fn qicut_page_text_stroke_syntax(
     }
     let mut width_px = None;
     let mut color = None;
-    for token in value.split_ascii_whitespace() {
+    for token in qicut_css_whitespace_tokens(value) {
         if let Some(raw) = token.strip_suffix("px") {
             width_px = Some(qicut_parse_page_signed_css_number(
                 raw,
@@ -2656,8 +2657,10 @@ fn qicut_page_text_stroke_syntax(
             .is_some_and(|number| number == 0.0)
         {
             width_px = Some(0.0);
-        } else if token.eq_ignore_ascii_case("currentcolor") || qicut_page_color_is_valid(token) {
+        } else if token.eq_ignore_ascii_case("currentcolor") {
             color = Some(token.to_owned());
+        } else if let Some(native_color) = qicut_page_color_to_native(token) {
+            color = Some(native_color);
         } else {
             return Err(
                 "text outline shorthand must use one px/em width and one supported color"
@@ -2764,11 +2767,12 @@ fn qicut_resolve_page_text_outline(
             }
         })
         .unwrap_or_else(|| text_color.to_owned());
-    if !qicut_page_color_is_valid(&outline_color) {
+    let Some(outline_color) = qicut_page_color_to_native(&outline_color) else {
         return Err(
-            "text outline color must be currentcolor, a standard name, or hexadecimal".to_owned(),
+            "text outline color must be currentcolor, a CSS name, hexadecimal, rgb(), rgba(), hsl(), or hsla()"
+                .to_owned(),
         );
-    }
+    };
     Ok((Some(width_px), Some(outline_color)))
 }
 
@@ -2818,14 +2822,14 @@ fn qicut_parse_page_text_shadow(
     if value.eq_ignore_ascii_case("none") {
         return Ok(None);
     }
-    if value.contains(',') {
+    if qicut_css_split_top_level(value, ',').len() > 1 {
         return Err(
             "only one text-shadow layer is supported; multiple shadows are omitted".to_owned(),
         );
     }
     let mut lengths = Vec::new();
     let mut color = None;
-    for token in value.split_ascii_whitespace() {
+    for token in qicut_css_whitespace_tokens(value) {
         let normalized_token = token.to_ascii_lowercase();
         if ["px", "em", "vw", "vh"]
             .iter()
@@ -2840,8 +2844,12 @@ fn qicut_parse_page_text_shadow(
                 font_size_px,
                 viewport_dimensions,
             )?);
-        } else if token.eq_ignore_ascii_case("currentcolor") || qicut_page_color_is_valid(token) {
+        } else if token.eq_ignore_ascii_case("currentcolor") {
             if color.replace(token.to_owned()).is_some() {
+                return Err("text-shadow accepts only one color".to_owned());
+            }
+        } else if let Some(native_color) = qicut_page_color_to_native(token) {
+            if color.replace(native_color).is_some() {
                 return Err("text-shadow accepts only one color".to_owned());
             }
         } else {
@@ -2906,11 +2914,13 @@ fn qicut_resolve_page_text_shadow(
     if shadow.color.eq_ignore_ascii_case("currentcolor") {
         shadow.color = text_color.to_owned();
     }
-    if !qicut_page_color_is_valid(&shadow.color) {
+    let Some(native_color) = qicut_page_color_to_native(&shadow.color) else {
         return Err(
-            "text-shadow color must be currentcolor, a standard name, or hexadecimal".to_owned(),
+            "text-shadow color must be currentcolor, a CSS name, hexadecimal, rgb(), rgba(), hsl(), or hsla()"
+                .to_owned(),
         );
-    }
+    };
+    shadow.color = native_color;
     Ok(Some(shadow))
 }
 
@@ -3024,11 +3034,23 @@ fn qicut_page_has_unsupported_ancestor_effects(
 }
 
 fn qicut_page_color_is_valid(color: &str) -> bool {
-    if let Some(hex) = color.trim().strip_prefix('#') {
-        return matches!(hex.len(), 3 | 4 | 6 | 8)
-            && hex.bytes().all(|byte| byte.is_ascii_hexdigit());
+    qicut_page_color_to_native(color).is_some()
+}
+
+fn qicut_page_color_to_native(color: &str) -> Option<String> {
+    let color = color.trim();
+    if let Some(hex) = color.strip_prefix('#') {
+        return (matches!(hex.len(), 3 | 4 | 6 | 8)
+            && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .then(|| color.to_owned());
     }
-    !color.is_empty() && color.len() <= 32 && color.bytes().all(|byte| byte.is_ascii_alphabetic())
+    if !color.is_empty()
+        && color.len() <= 32
+        && color.bytes().all(|byte| byte.is_ascii_alphabetic())
+    {
+        return Some(color.to_owned());
+    }
+    qicut_openfilm_shadow::qicut_css_function_color_to_hex(color)
 }
 
 fn qicut_page_font_family(value: &str) -> String {
@@ -8773,8 +8795,8 @@ fn qicut_append_static_page_pseudo_layers(
                 .or_else(|| qicut_page_css_value(&declarations, "background"))
                 .filter(|value| !value.eq_ignore_ascii_case("transparent"));
             let background_fill = background_fill.and_then(|fill| {
-                if qicut_page_color_is_valid(fill) {
-                    Some(fill.to_owned())
+                if let Some(native_fill) = qicut_page_color_to_native(fill) {
+                    Some(native_fill)
                 } else {
                     qicut_css_warning(
                         diagnostics,
@@ -8901,12 +8923,13 @@ fn qicut_append_static_page_pseudo_layers(
                 "color",
             )
             .unwrap_or_else(|| "black".to_owned());
+            let color = qicut_page_color_to_native(&color).unwrap_or(color);
             if has_text && !qicut_page_color_is_valid(&color) {
                 qicut_css_warning(
                     diagnostics,
                     &node.element,
                     "color",
-                    "only standard CSS color names and hexadecimal colors are supported for generated text",
+                    "text color must be a CSS name, hexadecimal, rgb(), rgba(), hsl(), or hsla() value",
                 );
                 continue;
             }
