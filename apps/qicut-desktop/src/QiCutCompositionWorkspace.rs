@@ -66,6 +66,8 @@ const QICUT_CONTROL_COMPOSITION_TEXT_TRANSFORM_LABEL: u16 = 4480;
 const QICUT_CONTROL_COMPOSITION_TEXT_TRANSFORM: u16 = 4481;
 const QICUT_CONTROL_COMPOSITION_TEXT_FILL_COLOR_LABEL: u16 = 4482;
 const QICUT_CONTROL_COMPOSITION_TEXT_FILL_COLOR: u16 = 4483;
+const QICUT_CONTROL_COMPOSITION_TEXT_GRADIENT_LABEL: u16 = 4484;
+const QICUT_CONTROL_COMPOSITION_TEXT_GRADIENT: u16 = 4485;
 
 const QICUT_MENU_LAYER_TEXT: i32 = 1;
 const QICUT_MENU_LAYER_RECTANGLE: i32 = 2;
@@ -175,6 +177,10 @@ pub(super) unsafe fn qicut_create_controls(hwnd: HWND) {
         ),
         (QICUT_CONTROL_COMPOSITION_TEXT_TRANSFORM_LABEL, "Text case"),
         (QICUT_CONTROL_COMPOSITION_TEXT_FILL_COLOR_LABEL, "Text fill"),
+        (
+            QICUT_CONTROL_COMPOSITION_TEXT_GRADIENT_LABEL,
+            "Gradient syntax: angle | color@offset; color@offset",
+        ),
     ] {
         let caption = super::qicut_wide(label);
         unsafe {
@@ -208,6 +214,7 @@ pub(super) unsafe fn qicut_create_controls(hwnd: HWND) {
         QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_COLOR,
         QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_BLUR,
         QICUT_CONTROL_COMPOSITION_TEXT_FILL_COLOR,
+        QICUT_CONTROL_COMPOSITION_TEXT_GRADIENT,
     ] {
         unsafe {
             CreateWindowExW(
@@ -414,6 +421,14 @@ pub(super) unsafe fn qicut_layout_controls(hwnd: HWND) {
         unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_TEXT_TRANSFORM)) };
     let text_fill_color_edit =
         unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_TEXT_FILL_COLOR)) };
+    let text_gradient_label = unsafe {
+        GetDlgItem(
+            hwnd,
+            i32::from(QICUT_CONTROL_COMPOSITION_TEXT_GRADIENT_LABEL),
+        )
+    };
+    let text_gradient_edit =
+        unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_TEXT_GRADIENT)) };
     let button_width = ((available_width - 6) / 2).max(1);
     let text_edit_height = (timeline_top - 552).max(48);
     let action_button_top = timeline_top - 28;
@@ -533,6 +548,24 @@ pub(super) unsafe fn qicut_layout_controls(hwnd: HWND) {
             18,
             1,
         );
+        let text_gradient_help_top = style_top + style_row_height * 8;
+        MoveWindow(
+            text_gradient_label,
+            left + 16,
+            text_gradient_help_top + 1,
+            available_width,
+            18,
+            1,
+        );
+        let text_gradient_row_top = style_top + style_row_height * 9;
+        MoveWindow(
+            text_gradient_edit,
+            left + 16,
+            text_gradient_row_top,
+            available_width,
+            18,
+            1,
+        );
         MoveWindow(
             apply_style_button,
             left + 16,
@@ -606,6 +639,7 @@ pub(super) unsafe fn qicut_layout_controls(hwnd: HWND) {
             text_shadow_blur_label,
             text_transform_label,
             text_fill_color_label,
+            text_gradient_label,
             family_edit,
             size_edit,
             color_edit,
@@ -622,10 +656,11 @@ pub(super) unsafe fn qicut_layout_controls(hwnd: HWND) {
             text_shadow_blur_edit,
             text_transform_combo,
             text_fill_color_edit,
+            text_gradient_edit,
         ] {
             ShowWindow(
                 control,
-                if mode_available && timeline_top >= 706 && editing_style {
+                if mode_available && timeline_top >= 748 && editing_style {
                     SW_SHOW
                 } else {
                     SW_HIDE
@@ -638,7 +673,7 @@ pub(super) unsafe fn qicut_layout_controls(hwnd: HWND) {
         ] {
             ShowWindow(
                 control,
-                if mode_available && timeline_top >= 706 && visible {
+                if mode_available && timeline_top >= 748 && visible {
                     SW_SHOW
                 } else {
                     SW_HIDE
@@ -775,9 +810,9 @@ unsafe fn qicut_open_text_editor(hwnd: HWND) -> Result<(), String> {
 unsafe fn qicut_open_text_style_editor(hwnd: HWND) -> Result<(), String> {
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
-    if qicut_timeline::qicut_timeline_top(client.bottom) < 706 {
+    if qicut_timeline::qicut_timeline_top(client.bottom) < 748 {
         return Err(
-            "Increase the available editor height above the timeline to at least 706 px before editing text style"
+            "Increase the available editor height above the timeline to at least 748 px before editing text style"
                 .to_owned(),
         );
     }
@@ -860,6 +895,15 @@ unsafe fn qicut_open_text_style_editor(hwnd: HWND) -> Result<(), String> {
         (
             QICUT_CONTROL_COMPOSITION_TEXT_FILL_COLOR,
             target.style.text_fill_color.clone().unwrap_or_default(),
+        ),
+        (
+            QICUT_CONTROL_COMPOSITION_TEXT_GRADIENT,
+            target
+                .style
+                .text_gradient_fill
+                .as_ref()
+                .map(qicut_format_composition_text_gradient)
+                .unwrap_or_default(),
         ),
     ] {
         let control = unsafe { GetDlgItem(hwnd, i32::from(control_id)) };
@@ -1126,6 +1170,18 @@ unsafe fn qicut_read_text_style(
     }?;
     let text_fill_color =
         (!text_fill_color.trim().is_empty()).then(|| text_fill_color.trim().to_owned());
+    let gradient_text = unsafe {
+        qicut_read_single_line(
+            hwnd,
+            QICUT_CONTROL_COMPOSITION_TEXT_GRADIENT,
+            1024,
+            "Text gradient",
+        )
+    }?;
+    let text_gradient_fill = qicut_parse_composition_text_gradient(&gradient_text)?;
+    if text_fill_color.is_some() && text_gradient_fill.is_some() {
+        return Err("Use either a solid text fill or a gradient, not both".to_owned());
+    }
     let alignment_combo =
         unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_TEXT_ALIGN)) };
     let alignment = unsafe { SendMessageW(alignment_combo, CB_GETCURSEL, 0, 0) };
@@ -1165,6 +1221,7 @@ unsafe fn qicut_read_text_style(
         font_style,
         color,
         text_fill_color,
+        text_gradient_fill,
         text_align,
         text_transform,
     })
@@ -1187,6 +1244,75 @@ unsafe fn qicut_read_single_line(
         return Err(format!("Could not read {label}"));
     }
     Ok(String::from_utf16_lossy(&buffer[..copied as usize]))
+}
+
+fn qicut_format_composition_text_gradient(
+    gradient: &qicut_project::QiCutTextGradientFill,
+) -> String {
+    let stops = gradient
+        .stops
+        .iter()
+        .map(|stop| format!("{}@{}", stop.color, stop.offset))
+        .collect::<Vec<_>>()
+        .join("; ");
+    format!("{} | {stops}", gradient.angle_deg)
+}
+
+fn qicut_parse_composition_text_gradient(
+    value: &str,
+) -> Result<Option<qicut_project::QiCutTextGradientFill>, String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    let (angle_text, stops_text) = value.split_once('|').ok_or_else(|| {
+        "Gradient format is angle | color@offset; color@offset (for example: 90 | #FF6B35@0; #7B61FF@1)".to_owned()
+    })?;
+    let angle_deg = angle_text
+        .trim()
+        .parse::<f64>()
+        .map_err(|_| "Gradient angle must be a number from 0 to 360 degrees".to_owned())?;
+    if !angle_deg.is_finite() || !(0.0..=360.0).contains(&angle_deg) {
+        return Err("Gradient angle must be from 0 to 360 degrees".to_owned());
+    }
+    let entries = stops_text
+        .split(';')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .collect::<Vec<_>>();
+    if !(2..=16).contains(&entries.len()) {
+        return Err("A text gradient needs 2 to 16 color@offset stops".to_owned());
+    }
+    let stops = entries
+        .into_iter()
+        .map(|entry| {
+            let (color, offset_text) = entry
+                .split_once('@')
+                .ok_or_else(|| "Each text gradient stop must use color@offset syntax".to_owned())?;
+            let color = color.trim();
+            if color.is_empty() || color.len() > 32 {
+                return Err("Gradient stop colors must contain 1 to 32 characters".to_owned());
+            }
+            let offset = offset_text
+                .trim()
+                .parse::<f64>()
+                .map_err(|_| "Gradient stop offsets must be numbers from 0 to 1".to_owned())?;
+            if !offset.is_finite() || !(0.0..=1.0).contains(&offset) {
+                return Err("Gradient stop offsets must be from 0 to 1".to_owned());
+            }
+            Ok(qicut_project::QiCutTextGradientStop {
+                offset,
+                color: color.to_owned(),
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    if stops.windows(2).any(|pair| pair[0].offset > pair[1].offset) {
+        return Err("Gradient stop offsets must be in ascending order".to_owned());
+    }
+    Ok(Some(qicut_project::QiCutTextGradientFill {
+        angle_deg,
+        stops,
+    }))
 }
 
 unsafe fn qicut_show_layer_menu(hwnd: HWND) -> Option<QiCutCompositionLayerAction> {

@@ -15128,6 +15128,7 @@ pub(super) struct QiCutDesktopCompositionTextStyle {
     pub(super) font_style: QiCutFontStyle,
     pub(super) color: String,
     pub(super) text_fill_color: Option<String>,
+    pub(super) text_gradient_fill: Option<qicut_project::QiCutTextGradientFill>,
     pub(super) text_align: QiCutTextAlign,
     pub(super) text_transform: QiCutTextTransform,
 }
@@ -15162,6 +15163,7 @@ pub(super) fn qicut_selected_composition_text_style()
         font_style,
         color,
         text_fill_color,
+        text_gradient_fill,
         text_align,
         text_transform,
         ..
@@ -15185,6 +15187,7 @@ pub(super) fn qicut_selected_composition_text_style()
             font_style: *font_style,
             color: color.clone(),
             text_fill_color: text_fill_color.clone(),
+            text_gradient_fill: text_gradient_fill.as_deref().cloned(),
             text_align: *text_align,
             text_transform: *text_transform,
         },
@@ -15411,10 +15414,12 @@ pub(super) fn qicut_set_composition_layer_text_style(
         *current_weight = style.font_weight;
         *current_style = style.font_style;
         *current_color = style.color.trim().to_owned();
-        if style.text_fill_color.is_some() {
-            *current_text_gradient_fill = None;
-        }
-        *current_text_fill_color = style.text_fill_color;
+        *current_text_gradient_fill = style.text_gradient_fill.map(Box::new);
+        *current_text_fill_color = if current_text_gradient_fill.is_some() {
+            None
+        } else {
+            style.text_fill_color
+        };
         *current_text_align = style.text_align;
         *current_text_transform = style.text_transform;
     }
