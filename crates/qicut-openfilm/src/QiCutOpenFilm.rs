@@ -79,8 +79,7 @@ use html5ever::{
 use qicut_media::{QiCutMediaInfo, QiCutMediaProbe};
 use qicut_openfilm_lut::{
     QiCutOpenFilmLutChainOptions, QiCutOpenFilmLutFiles, QiCutOpenFilmLutImport,
-    QiCutOpenFilmLutTarget, qicut_openfilm_import_lut_chain,
-    qicut_openfilm_read_native_clip_adjust,
+    QiCutOpenFilmLutTarget, qicut_openfilm_import_lut_chain, qicut_openfilm_read_native_clip_grade,
 };
 use qicut_openfilm_markers::qicut_import_openfilm_markers;
 use qicut_openfilm_mask::qicut_parse_openfilm_mask_css;
@@ -8808,10 +8807,10 @@ fn qicut_parse_clip_visual(
         })
         .unwrap_or_default();
     if let Some(lut_chain) = qicut_page_css_value(declarations, "--of-lut") {
-        let native_adjust = element.attrs.get("id").map(|clip_id| {
-            qicut_openfilm_read_native_clip_adjust(lut_import.project_root, lut_chain, clip_id)
+        let native_grade = element.attrs.get("id").map(|clip_id| {
+            qicut_openfilm_read_native_clip_grade(lut_import.project_root, lut_chain, clip_id)
         });
-        let native_adjust = match native_adjust {
+        let native_grade = match native_grade {
             Some(Ok(adjust)) => adjust,
             Some(Err(message)) => {
                 qicut_css_warning(diagnostics, element, "--of-lut", &message);
@@ -8819,15 +8818,16 @@ fn qicut_parse_clip_visual(
             }
             None => None,
         };
-        if let Some(adjust) = &native_adjust {
-            visual.color_adjust = adjust.values.clone();
+        if let Some(grade) = &native_grade {
+            visual.color_adjust = grade.clip_grade.color_adjust.clone();
+            visual.color_wheels = Box::new(grade.clip_grade.color_wheels);
         }
         match qicut_openfilm_import_lut_chain(
             lut_import.project_root,
             lut_chain,
             QiCutOpenFilmLutChainOptions {
                 target: lut_import.target,
-                excluded_relative_path: native_adjust
+                excluded_relative_path: native_grade
                     .as_ref()
                     .map(|adjust| adjust.relative_path.as_path()),
                 available_effect_slots: 64_usize.saturating_sub(

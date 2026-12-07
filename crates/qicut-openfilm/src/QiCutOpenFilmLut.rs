@@ -45,9 +45,9 @@ pub(super) struct QiCutOpenFilmLutChainOptions<'a> {
     pub(super) available_effect_slots: usize,
 }
 
-pub(super) struct QiCutOpenFilmNativeClipAdjust {
+pub(super) struct QiCutOpenFilmNativeClipGrade {
     pub(super) relative_path: PathBuf,
-    pub(super) values: qicut_project::QiCutColorAdjust,
+    pub(super) clip_grade: qicut_project::QiCutClipColorGrade,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -200,11 +200,11 @@ pub(super) fn qicut_openfilm_import_lut_chain(
     import_result
 }
 
-pub(super) fn qicut_openfilm_read_native_clip_adjust(
+pub(super) fn qicut_openfilm_read_native_clip_grade(
     project_root: &Path,
     lut_chain: &str,
     clip_id: &str,
-) -> Result<Option<QiCutOpenFilmNativeClipAdjust>, String> {
+) -> Result<Option<QiCutOpenFilmNativeClipGrade>, String> {
     let Some(relative) =
         super::qicut_openfilm_adjust_export::qicut_openfilm_clip_adjust_path(clip_id)
     else {
@@ -227,13 +227,12 @@ pub(super) fn qicut_openfilm_read_native_clip_adjust(
     if extension != "ctf" {
         return Ok(None);
     }
-    let Some(values) = qicut_project::qicut_parse_qicut_clip_basic_adjustment_ctf(&source_text)?
-    else {
+    let Some(grade) = qicut_project::qicut_parse_qicut_clip_color_grade_ctf(&source_text)? else {
         return Ok(None);
     };
-    Ok(Some(QiCutOpenFilmNativeClipAdjust {
+    Ok(Some(QiCutOpenFilmNativeClipGrade {
         relative_path,
-        values,
+        clip_grade: grade,
     }))
 }
 

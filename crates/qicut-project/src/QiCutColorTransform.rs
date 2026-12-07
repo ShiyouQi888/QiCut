@@ -1,6 +1,6 @@
 //! Bounded conversion of supported OpenFilm CTF/CLF transforms into QiCut's cube storage.
 
-use crate::QiCutColorAdjust;
+use crate::{QiCutColorAdjust, QiCutColorWheel, QiCutColorWheels};
 use qicut_color::{
     QICUT_GRADING_RGB_CURVE_MAX_CONTROL_POINTS, QiCutFixedFunctionTransform,
     QiCutGradingHueCurveStyle, QiCutGradingHueCurveTransform, QiCutGradingRgbCurveStyle,
@@ -215,27 +215,63 @@ pub fn qicut_convert_ctf_lut_to_cube(input: &str, source_format: &str) -> Result
     Ok(cube)
 }
 
-/// Read the bounded QiCut-owned OpenFilm shot CTF back into its seven editable slider values.
-/// Arbitrary OpenFilm transforms return `None` and continue through the regular LUT importer.
-pub fn qicut_parse_qicut_clip_basic_adjustment_ctf(
+/// Editable color state recovered from a QiCut-owned shot CTF.
+#[derive(Clone, Debug, PartialEq)]
+pub struct QiCutClipColorGrade {
+    pub color_adjust: QiCutColorAdjust,
+    pub color_wheels: QiCutColorWheels,
+}
+
+/// Read a bounded QiCut-owned shot CTF into editable clip-grade values.
+/// Unmarked OpenFilm transforms continue through the regular LUT importer.
+pub fn qicut_parse_qicut_clip_color_grade_ctf(
     input: &str,
-) -> Result<Option<QiCutColorAdjust>, String> {
+) -> Result<Option<QiCutClipColorGrade>, String> {
     const MAX_BYTES: usize = 64 * 1024;
     if input.len() > MAX_BYTES {
         return Err(format!("QiCut shot CTF exceeds the {MAX_BYTES} byte limit"));
     }
     let document = Document::parse(input).map_err(|error| format!("Invalid CTF XML: {error}"))?;
     let root = document.root_element();
+    let marker = qicut_attribute(root, "id");
     if !root.tag_name().name().eq_ignore_ascii_case("ProcessList")
-        || qicut_attribute(root, "id") != Some("qicut-basic-adjustment")
+        || !matches!(
+            marker,
+            Some("qicut-basic-adjustment" | "qicut-clip-color-grade")
+        )
     {
         return Ok(None);
     }
+    let legacy_marker = marker == Some("qicut-basic-adjustment");
+    let description_values = root
+        .children()
+        .filter(|child| {
+            child.is_element() && child.tag_name().name().eq_ignore_ascii_case("Description")
+        })
+        .map(|child| child.text().unwrap_or_default().trim())
+        .collect::<Vec<_>>();
+    if description_values.len() > 1 {
+        return Err("QiCut shot CTF contains duplicate descriptions".to_owned());
+    }
+    let wheels_are_marked = if legacy_marker {
+        false
+    } else {
+        match description_values.as_slice() {
+            ["QiCut clip color grade v2; wheels=true"] => true,
+            ["QiCut clip color grade v2; wheels=false"] => false,
+            _ => {
+                return Err("QiCut shot CTF has an unsupported color-grade marker".to_owned());
+            }
+        }
+    };
     qicut_validate_operation_attributes(root, &["version", "id"])?;
 
     let mut adjust = QiCutColorAdjust::default();
+    let mut color_wheels = QiCutColorWheels::default();
     let mut has_primary = false;
-    let mut has_tone = false;
+    let mut has_legacy_tone = false;
+    let mut has_basic_tone = false;
+    let mut has_wheel_tone = false;
     for child in root.children() {
         if child.is_text() && !child.text().unwrap_or_default().trim().is_empty() {
             return Err("QiCut shot CTF contains text outside transform elements".to_owned());
@@ -293,35 +329,86 @@ pub fn qicut_parse_qicut_clip_basic_adjustment_ctf(
                 adjust.saturation = (primary.saturation - 1.0) * 100.0;
             }
             "gradingtone" => {
-                if has_tone || qicut_attribute(operation, "name") != Some("adjust-tone") {
-                    return Err(
-                        "QiCut shot CTF has a duplicate or unexpected GradingTone".to_owned()
-                    );
-                }
-                has_tone = true;
+                let operation_name = qicut_attribute(operation, "name");
+                let tone_kind = match (legacy_marker, operation_name) {
+                    (true, Some("adjust-tone")) if !has_legacy_tone => {
+                        has_legacy_tone = true;
+                        "basic"
+                    }
+                    (false, Some("qicut-basic-adjustment-tone"))
+                        if wheels_are_marked && !has_basic_tone =>
+                    {
+                        has_basic_tone = true;
+                        "basic"
+                    }
+                    (false, Some("qicut-basic-adjustment-tone")) => {
+                        return Err("QiCut shot CTF basic tone appears more than once".to_owned());
+                    }
+                    (false, Some("adjust-tone")) if wheels_are_marked && !has_wheel_tone => {
+                        has_wheel_tone = true;
+                        "wheels"
+                    }
+                    (false, Some("adjust-tone")) if !wheels_are_marked && !has_basic_tone => {
+                        has_basic_tone = true;
+                        "basic"
+                    }
+                    _ => {
+                        return Err(
+                            "QiCut shot CTF has a duplicate or unexpected GradingTone".to_owned()
+                        );
+                    }
+                };
                 if qicut_attribute(operation, "style") != Some("log") {
                     return Err("QiCut shot CTF uses an unsupported GradingTone style".to_owned());
                 }
-                let _ = qicut_parse_grading_tone(operation)?;
+                if legacy_marker {
+                    qicut_validate_operation_attributes(
+                        operation,
+                        &["inBitDepth", "outBitDepth", "style", "id", "name"],
+                    )?;
+                    if operation.children().any(|child| {
+                        child.is_text() && !child.text().unwrap_or_default().trim().is_empty()
+                    }) {
+                        return Err(
+                            "QiCut shot CTF tone contains text outside its zones".to_owned()
+                        );
+                    }
+                } else {
+                    let _ = qicut_parse_grading_tone(operation)?;
+                }
+                let mut seen_zones = [false; 3];
+                let mut parsed_zone_count = 0;
                 for zone in operation.children().filter(Node::is_element) {
                     let zone_name = zone.tag_name().name().to_ascii_lowercase();
                     if qicut_is_metadata_element(&zone_name) {
                         continue;
                     }
+                    let zone_index = match zone_name.as_str() {
+                        "shadows" => 0,
+                        "midtones" if tone_kind == "wheels" => 1,
+                        "highlights" => 2,
+                        _ => {
+                            return Err("QiCut shot CTF contains unsupported tone zones".to_owned());
+                        }
+                    };
+                    if std::mem::replace(&mut seen_zones[zone_index], true) {
+                        return Err(format!(
+                            "QiCut shot CTF contains a duplicate {} tone zone",
+                            zone_name
+                        ));
+                    }
+                    parsed_zone_count += 1;
                     let (start_attribute, pivot_attribute, expected_start, expected_pivot) =
                         match zone_name.as_str() {
                             "shadows" => ("start", "pivot", 0.5, 0.0),
                             "highlights" => ("start", "pivot", 0.3, 1.0),
-                            _ => {
-                                return Err(
-                                    "QiCut shot CTF contains unsupported tone zones".to_owned()
-                                );
-                            }
+                            "midtones" if tone_kind == "wheels" => ("center", "width", 0.4, 0.6),
+                            _ => unreachable!("tone zone was validated above"),
                         };
-                    let name = if zone_name == "shadows" {
-                        "Shadows"
-                    } else {
-                        "Highlights"
+                    let name = match zone_name.as_str() {
+                        "shadows" => "Shadows",
+                        "midtones" => "Midtones",
+                        _ => "Highlights",
                     };
                     qicut_validate_operation_attributes(
                         zone,
@@ -332,9 +419,11 @@ pub fn qicut_parse_qicut_clip_basic_adjustment_ctf(
                             .ok_or_else(|| format!("{name} requires rgb"))?,
                         "QiCut shot CTF tone rgb",
                     )?;
-                    if rgb != [1.0, 1.0, 1.0]
-                        || qicut_parse_finite_f32_attribute(zone, start_attribute)?
-                            != expected_start
+                    let expected_start =
+                        qicut_finite_f32(expected_start, "QiCut expected tone start")?;
+                    let expected_pivot =
+                        qicut_finite_f32(expected_pivot, "QiCut expected tone pivot")?;
+                    if qicut_parse_finite_f32_attribute(zone, start_attribute)? != expected_start
                         || qicut_parse_finite_f32_attribute(zone, pivot_attribute)?
                             != expected_pivot
                     {
@@ -343,17 +432,49 @@ pub fn qicut_parse_qicut_clip_basic_adjustment_ctf(
                         ));
                     }
                     let master = qicut_parse_finite_f32_attribute(zone, "master")?;
-                    if zone_name == "shadows" {
-                        adjust.shadows = (master - 1.0) / 0.9 * 100.0;
+                    if tone_kind == "basic" {
+                        if rgb != [1.0, 1.0, 1.0] || zone_name == "midtones" {
+                            return Err("QiCut shot CTF basic tone has unsupported channel values"
+                                .to_owned());
+                        }
+                        if legacy_marker && !(0.1..=1.9).contains(&master) {
+                            return Err("QiCut legacy shot CTF tone master is outside [0.1, 1.9]"
+                                .to_owned());
+                        }
+                        if zone_name == "shadows" {
+                            adjust.shadows = (master - 1.0) / 0.9 * 100.0;
+                        } else {
+                            adjust.highlights = (master - 1.0) / 0.9 * 100.0;
+                        }
                     } else {
-                        adjust.highlights = (master - 1.0) / 0.9 * 100.0;
+                        let [red, green, blue]: [f64; 3] = rgb.try_into().map_err(|_| {
+                            format!("QiCut shot CTF {name} requires three RGB values")
+                        })?;
+                        let wheel = QiCutColorWheel {
+                            red,
+                            green,
+                            blue,
+                            master,
+                        };
+                        match zone_name.as_str() {
+                            "shadows" => color_wheels.shadows = wheel,
+                            "midtones" => color_wheels.midtones = wheel,
+                            "highlights" => color_wheels.highlights = wheel,
+                            _ => unreachable!("unsupported wheel zone was rejected above"),
+                        }
                     }
+                }
+                if parsed_zone_count == 0 {
+                    return Err("QiCut shot CTF tone contains no zones".to_owned());
                 }
             }
             _ => return Err(format!("QiCut shot CTF contains unsupported <{name}>")),
         }
     }
-    if !has_primary && !has_tone {
+    if !legacy_marker && wheels_are_marked != has_wheel_tone {
+        return Err("QiCut shot CTF wheel marker does not match its operations".to_owned());
+    }
+    if !has_primary && !has_legacy_tone && !has_basic_tone && !has_wheel_tone {
         return Err("QiCut shot CTF contains no adjustment operations".to_owned());
     }
     let ranges = [
@@ -373,7 +494,10 @@ pub fn qicut_parse_qicut_clip_basic_adjustment_ctf(
     for (value, minimum, maximum) in ranges {
         *value = value.clamp(minimum, maximum);
     }
-    Ok(Some(adjust))
+    Ok(Some(QiCutClipColorGrade {
+        color_adjust: adjust,
+        color_wheels,
+    }))
 }
 
 /// Bake an OpenFilm LUT chain as one managed `.cube` LUT.

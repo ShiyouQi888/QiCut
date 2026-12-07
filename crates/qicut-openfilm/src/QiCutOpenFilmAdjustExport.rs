@@ -1,6 +1,6 @@
-//! OpenFilm-native serialization for QiCut's seven basic clip color controls.
+//! OpenFilm-native serialization for QiCut's clip-level basic controls and color wheels.
 
-use qicut_project::QiCutColorAdjust;
+use qicut_project::{QiCutColorAdjust, QiCutColorWheel, QiCutColorWheels};
 
 /// OpenFilm stores a clip's editable basic grade in `looks/shot-<clip id>.ctf`.
 /// Match its filename sanitization so the native ColorDesk recognizes the file on import.
@@ -43,9 +43,12 @@ pub(super) fn qicut_openfilm_clip_adjust_path_is_safe(path: &str) -> bool {
         })
 }
 
-/// Serialize the same log-space operations OpenFilm's `withAdjust` writes to a shot CTF.
-pub(super) fn qicut_openfilm_clip_adjust_ctf(adjust: &QiCutColorAdjust) -> Option<String> {
-    if *adjust == QiCutColorAdjust::default() {
+/// Serialize QiCut's basic clip grade as bounded, ordered OpenFilm CTF operations.
+pub(super) fn qicut_openfilm_clip_color_grade_ctf(
+    adjust: &QiCutColorAdjust,
+    wheels: &QiCutColorWheels,
+) -> Option<String> {
+    if *adjust == QiCutColorAdjust::default() && *wheels == QiCutColorWheels::default() {
         return None;
     }
 
@@ -56,7 +59,7 @@ pub(super) fn qicut_openfilm_clip_adjust_ctf(adjust: &QiCutColorAdjust) -> Optio
     let contrast = 2.0_f64.powf(adjust.contrast / 100.0 * 0.6);
     let saturation = 1.0 + adjust.saturation / 100.0;
 
-    let mut operations = Vec::with_capacity(2);
+    let mut operations = Vec::with_capacity(3);
     if adjust.temperature != 0.0
         || adjust.tint != 0.0
         || adjust.exposure != 0.0
@@ -91,28 +94,78 @@ pub(super) fn qicut_openfilm_clip_adjust_ctf(adjust: &QiCutColorAdjust) -> Optio
         ));
     }
 
-    if adjust.highlights != 0.0 || adjust.shadows != 0.0 {
-        let mut zones = Vec::with_capacity(2);
-        if adjust.shadows != 0.0 {
-            zones.push(format!(
-                "        <Shadows rgb=\"1 1 1\" master=\"{}\" start=\"0.5\" pivot=\"0\" />",
-                qicut_openfilm_adjust_number(1.0 + adjust.shadows / 100.0 * 0.9)
-            ));
+    let mut basic_tone_zones = Vec::with_capacity(2);
+    if adjust.shadows != 0.0 {
+        basic_tone_zones.push(format!(
+            "        <Shadows rgb=\"1 1 1\" master=\"{}\" start=\"0.5\" pivot=\"0\" />",
+            qicut_openfilm_adjust_number((1.0 + adjust.shadows / 100.0 * 0.9).clamp(0.2, 1.8))
+        ));
+    }
+    if adjust.highlights != 0.0 {
+        basic_tone_zones.push(format!(
+            "        <Highlights rgb=\"1 1 1\" master=\"{}\" start=\"0.3\" pivot=\"1\" />",
+            qicut_openfilm_adjust_number((1.0 + adjust.highlights / 100.0 * 0.9).clamp(0.2, 1.8))
+        ));
+    }
+    if !basic_tone_zones.is_empty() {
+        let operation_name = if *wheels == QiCutColorWheels::default() {
+            "adjust-tone"
+        } else {
+            "qicut-basic-adjustment-tone"
+        };
+        operations.push(format!(
+            "    <GradingTone name=\"{operation_name}\" inBitDepth=\"32f\" outBitDepth=\"32f\" style=\"log\">\n{}\n    </GradingTone>",
+            basic_tone_zones.join("\n")
+        ));
+    }
+
+    let wheel_zones = [
+        (
+            "Shadows",
+            wheels.shadows,
+            "start=\"0.5\" pivot=\"0\"",
+            QiCutColorWheel::default(),
+        ),
+        (
+            "Midtones",
+            wheels.midtones,
+            "center=\"0.4\" width=\"0.6\"",
+            QiCutColorWheel::default(),
+        ),
+        (
+            "Highlights",
+            wheels.highlights,
+            "start=\"0.3\" pivot=\"1\"",
+            QiCutColorWheel::default(),
+        ),
+    ];
+    let mut wheel_zones_xml = Vec::with_capacity(wheel_zones.len());
+    for (name, wheel, range, neutral) in wheel_zones {
+        if wheel == neutral {
+            continue;
         }
-        if adjust.highlights != 0.0 {
-            zones.push(format!(
-                "        <Highlights rgb=\"1 1 1\" master=\"{}\" start=\"0.3\" pivot=\"1\" />",
-                qicut_openfilm_adjust_number(1.0 + adjust.highlights / 100.0 * 0.9)
-            ));
-        }
+        wheel_zones_xml.push(format!(
+            "        <{name} rgb=\"{} {} {}\" master=\"{}\" {range} />",
+            qicut_openfilm_adjust_number(wheel.red),
+            qicut_openfilm_adjust_number(wheel.green),
+            qicut_openfilm_adjust_number(wheel.blue),
+            qicut_openfilm_adjust_number(wheel.master)
+        ));
+    }
+    if !wheel_zones_xml.is_empty() {
         operations.push(format!(
             "    <GradingTone name=\"adjust-tone\" inBitDepth=\"32f\" outBitDepth=\"32f\" style=\"log\">\n{}\n    </GradingTone>",
-            zones.join("\n")
+            wheel_zones_xml.join("\n")
         ));
     }
 
     Some(format!(
-        "<ProcessList version=\"2.5\" id=\"qicut-basic-adjustment\">\n{}\n</ProcessList>\n",
+        "<ProcessList version=\"2.5\" id=\"qicut-clip-color-grade\">\n    <Description>QiCut clip color grade v2; wheels={}</Description>\n{}\n</ProcessList>\n",
+        if *wheels == QiCutColorWheels::default() {
+            "false"
+        } else {
+            "true"
+        },
         operations.join("\n")
     ))
 }

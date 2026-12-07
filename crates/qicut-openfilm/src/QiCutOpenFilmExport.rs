@@ -9,7 +9,7 @@ use qicut_project::{
 };
 
 use super::qicut_openfilm_adjust_export::{
-    qicut_openfilm_clip_adjust_ctf, qicut_openfilm_clip_adjust_path,
+    qicut_openfilm_clip_adjust_path, qicut_openfilm_clip_color_grade_ctf,
     qicut_openfilm_insert_clip_adjust,
 };
 use super::qicut_openfilm_animation_export::qicut_serialize_openfilm_clip_animations;
@@ -309,11 +309,14 @@ pub fn qicut_export_openfilm_sequence_with_compositions_and_luts(
         });
         editable_composition_paths.insert(composition_id.clone(), relative_path.clone());
     }
-    let basic_adjust_candidates = sequence
+    let clip_color_grade_candidates = sequence
         .tracks
         .iter()
         .flat_map(|track| &track.clips)
-        .filter(|clip| clip.visual.color_adjust != Default::default())
+        .filter(|clip| {
+            clip.visual.color_adjust != Default::default()
+                || *clip.visual.color_wheels != Default::default()
+        })
         .filter(|clip| match &clip.source {
             QiCutClipSource::Asset { asset_id } => project
                 .assets
@@ -326,27 +329,32 @@ pub fn qicut_export_openfilm_sequence_with_compositions_and_luts(
         })
         .filter_map(|clip| qicut_openfilm_clip_adjust_path(&clip.id).map(|path| (clip, path)))
         .collect::<Vec<_>>();
-    let mut basic_adjust_path_counts = BTreeMap::<String, usize>::new();
-    for (_, path) in &basic_adjust_candidates {
-        *basic_adjust_path_counts.entry(path.clone()).or_default() += 1;
+    let mut clip_color_grade_path_counts = BTreeMap::<String, usize>::new();
+    for (_, path) in &clip_color_grade_candidates {
+        *clip_color_grade_path_counts
+            .entry(path.clone())
+            .or_default() += 1;
     }
-    let mut basic_adjust_paths = BTreeMap::new();
-    for (clip, path) in basic_adjust_candidates {
-        if basic_adjust_path_counts.get(&path) != Some(&1) {
+    let mut clip_color_grade_paths = BTreeMap::new();
+    for (clip, path) in clip_color_grade_candidates {
+        if clip_color_grade_path_counts.get(&path) != Some(&1) {
             diagnostics.push(format!(
-                "Clip '{}' has a native basic color adjustment, but its OpenFilm shot CTF filename collides with another clip after OpenFilm ID sanitization; the adjustment is omitted.",
+                "Clip '{}' has a native clip color grade, but its OpenFilm shot CTF filename collides with another clip after OpenFilm ID sanitization; the grade is omitted.",
                 clip.id
             ));
             continue;
         }
-        let Some(contents) = qicut_openfilm_clip_adjust_ctf(&clip.visual.color_adjust) else {
+        let Some(contents) = qicut_openfilm_clip_color_grade_ctf(
+            &clip.visual.color_adjust,
+            &clip.visual.color_wheels,
+        ) else {
             continue;
         };
         companion_files.push(QiCutOpenFilmCompanionFile {
             relative_path: path.clone(),
             contents: contents.into_bytes(),
         });
-        basic_adjust_paths.insert(clip.id.clone(), path);
+        clip_color_grade_paths.insert(clip.id.clone(), path);
     }
     let mut clip_count = 0;
     let mut caption_track_count = 0;
@@ -573,7 +581,7 @@ pub fn qicut_export_openfilm_sequence_with_compositions_and_luts(
                 box_dimensions,
                 lut_paths,
                 output_transform_lut_id,
-                basic_adjust_paths.get(&clip.id).map(String::as_str),
+                clip_color_grade_paths.get(&clip.id).map(String::as_str),
                 &mut diagnostics,
             );
             if is_composition_page
@@ -650,7 +658,7 @@ pub fn qicut_export_openfilm_sequence_with_compositions_and_luts(
                     box_dimensions,
                     lut_paths,
                     output_transform_lut_id,
-                    basic_adjust_paths.get(&clip.id).map(String::as_str),
+                    clip_color_grade_paths.get(&clip.id).map(String::as_str),
                 );
                 if is_composition_page && let Some((width, height)) = box_dimensions {
                     let mut dimensions = Vec::new();
@@ -734,7 +742,7 @@ fn qicut_openfilm_collect_clip_losses(
     box_dimensions: Option<(f64, f64)>,
     lut_paths: &BTreeMap<String, String>,
     output_transform_lut_id: Option<&str>,
-    basic_adjust_path: Option<&str>,
+    clip_color_grade_path: Option<&str>,
     diagnostics: &mut Vec<String>,
 ) {
     if clip.audio_pan.abs() > f64::EPSILON {
@@ -803,15 +811,28 @@ fn qicut_openfilm_collect_clip_losses(
             clip.id
         ));
     }
-    if visual.color_adjust != Default::default() && basic_adjust_path.is_none() {
+    if (visual.color_adjust != Default::default() || *visual.color_wheels != Default::default())
+        && clip_color_grade_path.is_none()
+    {
         diagnostics.push(format!(
-            "Clip '{}' has a native basic color adjustment, but its OpenFilm shot CTF filename cannot be represented safely and the adjustment is omitted.",
+            "Clip '{}' has a native clip color grade, but its OpenFilm shot CTF filename cannot be represented safely and the grade is omitted.",
             clip.id
         ));
     }
-    if *visual.color_wheels != Default::default() {
+    let max_openfilm_tone_slider = (0.8 / 0.9) * 100.0;
+    if visual.color_adjust.highlights.abs() > max_openfilm_tone_slider
+        || visual.color_adjust.shadows.abs() > max_openfilm_tone_slider
+    {
         diagnostics.push(format!(
-            "Clip '{}' has native color-wheel values that are not yet serialized to OpenFilm CTF files.",
+            "Clip '{}' has basic highlight/shadow values outside OpenFilm GradingTone's validated 0.2–1.8 master range; those values are clipped at {:.3}.",
+            clip.id, max_openfilm_tone_slider
+        ));
+    }
+    if (visual.color_adjust.highlights != 0.0 || visual.color_adjust.shadows != 0.0)
+        && *visual.color_wheels != Default::default()
+    {
+        diagnostics.push(format!(
+            "Clip '{}' keeps basic highlight/shadow values in a separate QiCut CTF operation because OpenFilm shares that master with its native color wheels; the extra operation renders but is not exposed by OpenFilm ColorDesk controls.",
             clip.id
         ));
     }
@@ -909,7 +930,7 @@ fn qicut_openfilm_clip_style(
     box_dimensions: Option<(f64, f64)>,
     lut_paths: &BTreeMap<String, String>,
     output_transform_lut_id: Option<&str>,
-    basic_adjust_path: Option<&str>,
+    clip_color_grade_path: Option<&str>,
 ) -> String {
     let visual = &clip.visual;
     let crop_is_empty = qicut_openfilm_crop_is_empty(visual.crop);
@@ -1085,7 +1106,7 @@ fn qicut_openfilm_clip_style(
     }
     let (mut filter_chain, mut lut_chain, _, _) =
         qicut_openfilm_filter_chain(&effects, &clip.animations, lut_paths);
-    if let Some(adjust_path) = basic_adjust_path {
+    if let Some(adjust_path) = clip_color_grade_path {
         let output_transform_path =
             output_transform_lut_id.and_then(|lut_id| lut_paths.get(lut_id).map(String::as_str));
         lut_chain =
