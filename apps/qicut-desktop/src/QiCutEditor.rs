@@ -6404,7 +6404,7 @@ fn qicut_caption_transcript_snapshot(
     })
 }
 
-pub(super) fn qicut_selected_caption_visual_values() -> Option<[String; 15]> {
+pub(super) fn qicut_selected_caption_visual_values() -> Option<[String; 16]> {
     let (_, styles, _) = qicut_selected_caption_styles()?;
     let visual = qicut_caption_visual_style_from_styles(&styles);
     Some([
@@ -6437,7 +6437,10 @@ pub(super) fn qicut_selected_caption_visual_values() -> Option<[String; 15]> {
             .letter_spacing_px
             .map_or_else(String::new, |spacing| format!("{spacing:.2}")),
         visual
-            .shadow_offset_px
+            .shadow_offset_x_px
+            .map_or_else(String::new, |offset| offset.to_string()),
+        visual
+            .shadow_offset_y_px
             .map_or_else(String::new, |offset| offset.to_string()),
         visual
             .shadow_blur_px
@@ -6447,7 +6450,7 @@ pub(super) fn qicut_selected_caption_visual_values() -> Option<[String; 15]> {
 }
 
 pub(super) fn qicut_apply_selected_caption_visual_style(
-    values: [String; 15],
+    values: [String; 16],
 ) -> Result<(), String> {
     let [
         font_family,
@@ -6462,7 +6465,8 @@ pub(super) fn qicut_apply_selected_caption_visual_style(
         outline_color,
         opacity_percent,
         letter_spacing,
-        shadow_offset,
+        shadow_offset_x,
+        shadow_offset_y,
         shadow_blur,
         shadow_color,
     ] = values;
@@ -6550,7 +6554,22 @@ pub(super) fn qicut_apply_selected_caption_visual_style(
     };
     let outline_color = outline_color.trim();
     let outline_color = (!outline_color.is_empty()).then(|| outline_color.to_owned());
-    let parse_shadow_dimension = |value: &str, label: &str| -> Result<Option<u8>, String> {
+    let parse_shadow_offset = |value: &str, label: &str| -> Result<Option<i8>, String> {
+        let value = value.trim();
+        if value.is_empty() {
+            return Ok(None);
+        }
+        let value = value
+            .strip_suffix("px")
+            .unwrap_or(value)
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|value| value.is_finite() && (-8.0..=8.0).contains(value))
+            .ok_or_else(|| format!("{label} must be from -8 to 8 pixels"))?;
+        Ok(Some(value.round() as i8))
+    };
+    let parse_shadow_blur = |value: &str| -> Result<Option<u8>, String> {
         let value = value.trim();
         if value.is_empty() {
             return Ok(None);
@@ -6562,11 +6581,12 @@ pub(super) fn qicut_apply_selected_caption_visual_style(
             .parse::<f64>()
             .ok()
             .filter(|value| value.is_finite() && (0.0..=8.0).contains(value))
-            .ok_or_else(|| format!("{label} must be from 0 to 8 pixels"))?;
+            .ok_or_else(|| "Shadow blur must be from 0 to 8 pixels".to_owned())?;
         Ok(Some(value.round() as u8))
     };
-    let shadow_offset_px = parse_shadow_dimension(&shadow_offset, "Shadow offset")?;
-    let shadow_blur_px = parse_shadow_dimension(&shadow_blur, "Shadow blur")?;
+    let shadow_offset_x_px = parse_shadow_offset(&shadow_offset_x, "Shadow X offset")?;
+    let shadow_offset_y_px = parse_shadow_offset(&shadow_offset_y, "Shadow Y offset")?;
+    let shadow_blur_px = parse_shadow_blur(&shadow_blur)?;
     let shadow_color = shadow_color.trim();
     let shadow_color = (!shadow_color.is_empty()).then(|| shadow_color.to_owned());
 
@@ -6619,7 +6639,8 @@ pub(super) fn qicut_apply_selected_caption_visual_style(
             strike,
             outline_width_px,
             outline_color,
-            shadow_offset_px,
+            shadow_offset_x_px,
+            shadow_offset_y_px,
             shadow_blur_px,
             shadow_color,
         },

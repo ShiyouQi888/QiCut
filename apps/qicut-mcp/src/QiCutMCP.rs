@@ -4211,12 +4211,13 @@ impl QiCutMcpServer {
                 "font_size_px": [6, 400],
                 "opacity_percent": [0, 100],
                 "letter_spacing_px": [-64, 64],
-                "shadow_offset_px": [0, 8],
+                "shadow_offset_x_px": [-8, 8],
+                "shadow_offset_y_px": [-8, 8],
                 "shadow_blur_px": [0, 8],
                 "font_weight": [100, 900],
                 "outline_width_px": [0, 16]
             },
-            "shadow_offset_axis": "horizontal",
+            "shadow_offset_axis": "horizontal_and_vertical",
             "scope": "One captions track. The generated QiCut ::cue rule preserves all user-authored WebVTT STYLE blocks.",
             "mutation": "Revision-checked, undoable, shared by the Win32 editor and MCP."
         });
@@ -16339,7 +16340,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "caption.set_visual_style",
-        description = "Set typed caption font family/size, text/background/outline/shadow colors, opacity_percent (0..100), letter_spacing_px (-64..64), horizontal shadow_offset_px and shadow_blur_px (0..8), font weight, italic, underline, strike, and outline width for one captions track. Font weight is 100..900 in 100-step increments; outline width is 0..16 px. This replaces only QiCut's generated ::cue visual override, keeps user-authored STYLE rules, and uses the shared revision-checked undo history and subtitle renderer. Set a property to null to clear it."
+        description = "Set typed caption font family/size, text/background/outline/shadow colors, opacity_percent (0..100), letter_spacing_px (-64..64), shadow_offset_x_px and shadow_offset_y_px (-8..8 each; legacy shadow_offset_px remains accepted as X), shadow_blur_px (0..8), font weight, italic, underline, strike, and outline width for one captions track. Font weight is 100..900 in 100-step increments; outline width is 0..16 px. This replaces only QiCut's generated ::cue visual override, keeps user-authored STYLE rules, and uses the shared revision-checked undo history and subtitle renderer. Set a property to null to clear it."
     )]
     async fn caption_set_visual_style(
         &self,

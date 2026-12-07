@@ -308,7 +308,8 @@ impl QiCutCaptionTransform {
 #[derive(Clone, Copy, Debug)]
 struct QiCutCaptionTextShadow {
     outline_px: f64,
-    shadow_px: f64,
+    shadow_x_px: f64,
+    shadow_y_px: f64,
     color: QiCutCaptionColor,
 }
 
@@ -557,11 +558,14 @@ fn qicut_caption_parse_keyframe_body(body: &str) -> Vec<QiCutCaptionAnimationKey
             .rev()
             .find(|(property, _)| property == "text-shadow")
             .and_then(|(_, value)| qicut_caption_style_parse_text_shadow(value))
-            .map(|(outline_px, shadow_px, color)| QiCutCaptionTextShadow {
-                outline_px: f64::from(outline_px),
-                shadow_px: f64::from(shadow_px),
-                color,
-            });
+            .map(
+                |(outline_px, shadow_x_px, shadow_y_px, color)| QiCutCaptionTextShadow {
+                    outline_px: f64::from(outline_px),
+                    shadow_x_px: f64::from(shadow_x_px),
+                    shadow_y_px: f64::from(shadow_y_px),
+                    color,
+                },
+            );
         let filter_css = declarations
             .iter()
             .rev()
@@ -987,7 +991,8 @@ pub(super) fn qicut_caption_animation_for_cue(
         if animate_text_shadow {
             let baseline = QiCutCaptionTextShadow {
                 outline_px: f64::from(base_style.outline_px),
-                shadow_px: f64::from(base_style.shadow_px),
+                shadow_x_px: f64::from(base_style.shadow_x_px),
+                shadow_y_px: f64::from(base_style.shadow_y_px),
                 color: base_style.outline_color,
             };
             qicut_caption_ensure_text_shadow_endpoint(&mut keyframes, 0.0, baseline);
@@ -2031,7 +2036,8 @@ fn qicut_caption_animation_group_values_at(
         background_color: style.background.unwrap_or_default(),
         text_shadow: QiCutCaptionTextShadow {
             outline_px: f64::from(style.outline_px),
-            shadow_px: f64::from(style.shadow_px),
+            shadow_x_px: f64::from(style.shadow_x_px),
+            shadow_y_px: f64::from(style.shadow_y_px),
             color: style.outline_color,
         },
         blur_px: f64::from(style.blur_hundredths_px) / 100.0,
@@ -2154,7 +2160,8 @@ fn qicut_caption_animation_values_at(
             progress,
             QiCutCaptionTextShadow {
                 outline_px: f64::from(base_style.outline_px),
-                shadow_px: f64::from(base_style.shadow_px),
+                shadow_x_px: f64::from(base_style.shadow_x_px),
+                shadow_y_px: f64::from(base_style.shadow_y_px),
                 color: base_style.outline_color,
             },
             reverse_easing,
@@ -2163,7 +2170,8 @@ fn qicut_caption_animation_values_at(
     } else {
         QiCutCaptionTextShadow {
             outline_px: f64::from(style.outline_px),
-            shadow_px: f64::from(style.shadow_px),
+            shadow_x_px: f64::from(style.shadow_x_px),
+            shadow_y_px: f64::from(style.shadow_y_px),
             color: style.outline_color,
         }
     };
@@ -2237,7 +2245,8 @@ fn qicut_caption_animation_text_shadow_at(
     );
     QiCutCaptionTextShadow {
         outline_px: number(baseline, |shadow| shadow.outline_px).clamp(0.0, 16.0),
-        shadow_px: number(baseline, |shadow| shadow.shadow_px).clamp(0.0, 16.0),
+        shadow_x_px: number(baseline, |shadow| shadow.shadow_x_px).clamp(-8.0, 8.0),
+        shadow_y_px: number(baseline, |shadow| shadow.shadow_y_px).clamp(-8.0, 8.0),
         color,
     }
 }
@@ -2393,9 +2402,10 @@ fn qicut_caption_animation_value_tags(
             opacity,
         ));
         tags.push_str(&format!(
-            "\\bord{:.2}\\shad{:.2}\\3c{}\\3a&H{:02X}&",
+            "\\bord{:.2}\\xshad{:.2}\\yshad{:.2}\\3c{}\\3a&H{:02X}&",
             values.text_shadow.outline_px.clamp(0.0, 16.0),
-            values.text_shadow.shadow_px.clamp(0.0, 16.0),
+            values.text_shadow.shadow_x_px.clamp(-8.0, 8.0),
+            values.text_shadow.shadow_y_px.clamp(-8.0, 8.0),
             values.text_shadow.color.ass_bgr(),
             outline_alpha,
         ));

@@ -41,7 +41,8 @@ struct QiCutCaptionStyle {
     background: Option<QiCutCaptionColor>,
     outline_color: QiCutCaptionColor,
     outline_px: u8,
-    shadow_px: u8,
+    shadow_x_px: i8,
+    shadow_y_px: i8,
     blur_hundredths_px: u16,
     bold: bool,
     italic: bool,
@@ -69,7 +70,8 @@ impl QiCutCaptionStyle {
             background: None,
             outline_color: QiCutCaptionColor::default(),
             outline_px: 2,
-            shadow_px: 0,
+            shadow_x_px: 0,
+            shadow_y_px: 0,
             blur_hundredths_px: 0,
             bold: false,
             italic: false,
@@ -143,9 +145,12 @@ impl QiCutCaptionStyle {
                         .any(|part| part == "line-through");
                 }
                 "text-shadow" => {
-                    if let Some((outline, shadow, color)) = qicut_parse_text_shadow(value) {
+                    if let Some((outline, shadow_x, shadow_y, color)) =
+                        qicut_parse_text_shadow(value)
+                    {
                         self.outline_px = outline;
-                        self.shadow_px = shadow;
+                        self.shadow_x_px = shadow_x;
+                        self.shadow_y_px = shadow_y;
                         self.outline_color = color;
                     }
                 }
@@ -202,7 +207,7 @@ impl QiCutCaptionStyle {
 
     fn ass_override(&self) -> String {
         let mut tags = format!(
-            "\\fn{}\\fs{}\\fsp{:.2}\\b{}\\i{}\\scaps{}\\u{}\\s{}\\q{}\\1c{}\\1a&H{:02X}&\\3c{}\\bord{}\\shad{}{}",
+            "\\fn{}\\fs{}\\fsp{:.2}\\b{}\\i{}\\scaps{}\\u{}\\s{}\\q{}\\1c{}\\1a&H{:02X}&\\3c{}\\bord{}\\xshad{}\\yshad{}{}",
             qicut_ass_field(&self.font_family),
             self.font_size_px,
             f64::from(self.letter_spacing_hundredths_px) / 100.0,
@@ -216,7 +221,8 @@ impl QiCutCaptionStyle {
             255_u8.saturating_sub(qicut_multiply_alpha(self.color.alpha, self.opacity)),
             self.outline_color.ass_bgr(),
             self.outline_px,
-            self.shadow_px,
+            self.shadow_x_px,
+            self.shadow_y_px,
             self.background.map_or_else(String::new, |color| {
                 format!(
                     "\\4c{}\\4a&H{:02X}&",
@@ -263,7 +269,7 @@ impl QiCutCaptionStyle {
             i32::from(self.strike),
             f64::from(self.letter_spacing_hundredths_px) / 100.0,
             self.outline_px,
-            self.shadow_px,
+            0,
         )
     }
 }
@@ -1066,27 +1072,37 @@ fn qicut_css_letter_spacing(value: &str, font_size_px: u32) -> Option<i32> {
         .then_some((spacing_px * 100.0).round() as i32)
 }
 
-fn qicut_parse_text_shadow(value: &str) -> Option<(u8, u8, QiCutCaptionColor)> {
+fn qicut_parse_text_shadow(value: &str) -> Option<(u8, i8, i8, QiCutCaptionColor)> {
     if value == "none" {
-        return Some((0, 0, QiCutCaptionColor::default()));
+        return Some((0, 0, 0, QiCutCaptionColor::default()));
     }
     let parts = value.split_ascii_whitespace().collect::<Vec<_>>();
     let lengths = parts
         .iter()
         .filter_map(|part| {
             part.strip_suffix("px")
+                .or_else(|| (*part == "0").then_some(*part))
                 .and_then(|number| number.parse::<f64>().ok())
+                .filter(|number| number.is_finite())
         })
         .collect::<Vec<_>>();
+    if lengths.len() < 2 {
+        return None;
+    }
     let color = parts.iter().find_map(|part| qicut_parse_css_color(part))?;
-    let blur = lengths.get(2).copied().unwrap_or(0.0).clamp(0.0, 8.0);
-    let offset = lengths
-        .first()
-        .copied()
-        .unwrap_or(0.0)
-        .abs()
-        .clamp(0.0, 8.0);
-    Some(((blur + 1.0).round() as u8, offset.round() as u8, color))
+    let blur = lengths.get(2).copied().unwrap_or(0.0);
+    if blur < 0.0 {
+        return None;
+    }
+    let offset_x = lengths[0].clamp(-8.0, 8.0);
+    let offset_y = lengths[1].clamp(-8.0, 8.0);
+    let blur = blur.clamp(0.0, 8.0);
+    Some((
+        (blur + 1.0).round() as u8,
+        offset_x.round() as i8,
+        offset_y.round() as i8,
+        color,
+    ))
 }
 
 fn qicut_parse_css_color(value: &str) -> Option<QiCutCaptionColor> {

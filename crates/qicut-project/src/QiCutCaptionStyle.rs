@@ -34,10 +34,19 @@ pub struct QiCutCaptionVisualStyle {
     #[schemars(range(min = -64, max = 64))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub letter_spacing_px: Option<f64>,
-    /// Horizontal caption text-shadow offset in pixels, from 0 through 8.
-    #[schemars(range(min = 0, max = 8))]
+    /// Horizontal caption text-shadow offset in pixels, from -8 through 8.
+    #[schemars(range(min = -8, max = 8))]
+    #[serde(
+        default,
+        rename = "shadow_offset_x_px",
+        alias = "shadow_offset_px",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub shadow_offset_x_px: Option<i8>,
+    /// Vertical caption text-shadow offset in pixels, from -8 through 8.
+    #[schemars(range(min = -8, max = 8))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub shadow_offset_px: Option<u8>,
+    pub shadow_offset_y_px: Option<i8>,
     /// Caption text-shadow blur in pixels, from 0 through 8.
     #[schemars(range(min = 0, max = 8))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -118,10 +127,11 @@ pub fn qicut_caption_visual_style_from_styles(styles: &[String]) -> QiCutCaption
                     };
                 }
                 "text-shadow" => {
-                    if let Some((offset_px, blur_px, color)) =
+                    if let Some((offset_x_px, offset_y_px, blur_px, color)) =
                         qicut_caption_visual_shadow_from_css(value)
                     {
-                        visual.shadow_offset_px = Some(offset_px);
+                        visual.shadow_offset_x_px = Some(offset_x_px);
+                        visual.shadow_offset_y_px = Some(offset_y_px);
                         visual.shadow_blur_px = Some(blur_px);
                         visual.shadow_color = Some(color);
                     }
@@ -208,10 +218,18 @@ pub fn qicut_update_caption_visual_styles(
     if visual.outline_width_px.is_some_and(|width| width > 16) {
         return Err("Outline width must be from 0 to 16 pixels".to_owned());
     }
-    if visual.shadow_offset_px.is_some_and(|offset| offset > 8)
+    if visual
+        .shadow_offset_x_px
+        .is_some_and(|offset| !(-8..=8).contains(&offset))
+        || visual
+            .shadow_offset_y_px
+            .is_some_and(|offset| !(-8..=8).contains(&offset))
         || visual.shadow_blur_px.is_some_and(|blur| blur > 8)
     {
-        return Err("Caption text-shadow offset and blur must be from 0 to 8 pixels".to_owned());
+        return Err(
+            "Caption text-shadow X/Y offsets must be from -8 to 8 px and blur from 0 to 8 px"
+                .to_owned(),
+        );
     }
     if visual.opacity_percent.is_some_and(|opacity| opacity > 100) {
         return Err("Caption opacity must be from 0 to 100 percent".to_owned());
@@ -243,7 +261,8 @@ pub fn qicut_update_caption_visual_styles(
         && visual.strike.is_none()
         && visual.outline_width_px.is_none()
         && outline_color.is_none()
-        && visual.shadow_offset_px.is_none()
+        && visual.shadow_offset_x_px.is_none()
+        && visual.shadow_offset_y_px.is_none()
         && visual.shadow_blur_px.is_none()
         && shadow_color.is_none()
         && !had_visual_override
@@ -309,13 +328,15 @@ pub fn qicut_update_caption_visual_styles(
         }
         declarations.push(format!("  outline: {};", outline_parts.join(" ")));
     }
-    if visual.shadow_offset_px.is_some()
+    if visual.shadow_offset_x_px.is_some()
+        || visual.shadow_offset_y_px.is_some()
         || visual.shadow_blur_px.is_some()
         || shadow_color.is_some()
     {
         declarations.push(format!(
-            "  text-shadow: {}px 0px {}px {};",
-            visual.shadow_offset_px.unwrap_or_default(),
+            "  text-shadow: {}px {}px {}px {};",
+            visual.shadow_offset_x_px.unwrap_or_default(),
+            visual.shadow_offset_y_px.unwrap_or_default(),
             visual.shadow_blur_px.unwrap_or_default(),
             shadow_color.unwrap_or_else(|| "#000000".to_owned())
         ));
@@ -344,34 +365,26 @@ pub fn qicut_update_caption_visual_styles(
     Ok(updated)
 }
 
-fn qicut_caption_visual_shadow_from_css(value: &str) -> Option<(u8, u8, String)> {
-    let mut parts = value.split_ascii_whitespace();
-    let offset_px = parts
-        .next()?
-        .strip_suffix("px")?
-        .parse::<f64>()
-        .ok()
-        .filter(|offset| offset.is_finite() && (0.0..=8.0).contains(offset))?;
-    parts
-        .next()?
-        .strip_suffix("px")?
-        .parse::<f64>()
-        .ok()
-        .filter(|vertical| vertical.is_finite() && *vertical == 0.0)?;
-    let blur_px = parts
-        .next()?
-        .strip_suffix("px")?
-        .parse::<f64>()
-        .ok()
-        .filter(|blur| blur.is_finite() && (0.0..=8.0).contains(blur))?;
-    let color = parts.next()?;
-    if parts.next().is_some() {
+fn qicut_caption_visual_shadow_from_css(value: &str) -> Option<(i8, i8, u8, String)> {
+    let parts = value.split_ascii_whitespace().collect::<Vec<_>>();
+    if parts.len() != 4 {
         return None;
     }
-    let color = qicut_caption_visual_color(Some(color), "Shadow color")
+    let parse_length = |value: &str| {
+        value
+            .strip_suffix("px")
+            .or_else(|| (value == "0").then_some(value))?
+            .parse::<f64>()
+            .ok()
+            .filter(|number| number.is_finite())
+    };
+    let offset_x_px = parse_length(parts[0])?.clamp(-8.0, 8.0).round() as i8;
+    let offset_y_px = parse_length(parts[1])?.clamp(-8.0, 8.0).round() as i8;
+    let blur_px = parse_length(parts[2])?.clamp(0.0, 8.0).round() as u8;
+    let color = qicut_caption_visual_color(Some(parts[3]), "Shadow color")
         .ok()
         .flatten()?;
-    Some((offset_px.round() as u8, blur_px.round() as u8, color))
+    Some((offset_x_px, offset_y_px, blur_px, color))
 }
 
 fn qicut_caption_visual_color(value: Option<&str>, label: &str) -> Result<Option<String>, String> {
