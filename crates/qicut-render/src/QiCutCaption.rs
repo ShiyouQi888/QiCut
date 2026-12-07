@@ -2,20 +2,21 @@
 //!
 //! OpenFilm stores caption appearance in WebVTT `STYLE` blocks. The native renderer translates
 //! the static WebVTT CSS subset that can be represented by ASS/libass, plus bounded `::cue`
-//! opacity, font-size, letter-spacing, color, background-color, and text-shadow keyframes, plus
-//! bounded static 2D scale/rotation transforms, rather than relying on a browser subtitle renderer.
+//! opacity, font-size, letter-spacing, color, background-color, text-shadow, font-style, and
+//! text-decoration keyframes, plus bounded static 2D scale/rotation transforms, rather than relying
+//! on a browser subtitle renderer.
 //! Unsupported animated CSS declarations are intentionally ignored.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use qicut_project::{QiCutCaptionCue, QiCutWebVttDocument};
 #[path = "QiCutCaptionAnimation.rs"]
 mod qicut_caption_animation;
 use qicut_caption_animation::{
-    QiCutCaptionAnimation, qicut_caption_animation_for_cue,
-    qicut_caption_animation_static_transform_tags, qicut_caption_animation_tags,
-    qicut_caption_has_state_animation, qicut_caption_important_animation_properties,
-    qicut_caption_keyframes,
+    QiCutCaptionAnimation, qicut_caption_animation_discrete_boundaries,
+    qicut_caption_animation_for_cue, qicut_caption_animation_static_transform_tags,
+    qicut_caption_animation_tags, qicut_caption_has_state_animation,
+    qicut_caption_important_animation_properties, qicut_caption_keyframes,
 };
 
 const QICUT_CAPTION_MAX_TEXT_RUNS: usize = 16_384;
@@ -520,6 +521,74 @@ pub(super) fn qicut_webvtt_to_ass(
             }
             if animation_end > cue.start_us && animation_end < cue.end_us {
                 segment_starts.push(animation_end);
+            }
+        }
+        let animation_discrete_boundaries =
+            qicut_caption_animation_discrete_boundaries(&animations);
+        let past_discrete_boundaries =
+            qicut_caption_animation_discrete_boundaries(&past_animations);
+        let future_discrete_boundaries =
+            qicut_caption_animation_discrete_boundaries(&future_animations);
+        let mut segment_start_set = segment_starts.iter().copied().collect::<HashSet<_>>();
+        let add_discrete_animation_boundaries = |segment_starts: &mut Vec<u64>,
+                                                 segment_start_set: &mut HashSet<u64>,
+                                                 boundaries: &[u64],
+                                                 base_us: u64|
+         -> bool {
+            for relative_us in boundaries {
+                let absolute_us = base_us.saturating_add(*relative_us);
+                if absolute_us > cue.start_us
+                    && absolute_us < cue.end_us
+                    && segment_start_set.insert(absolute_us)
+                {
+                    segment_starts.push(absolute_us);
+                    if segment_starts.len() > QICUT_CAPTION_MAX_SEGMENTS_PER_CUE {
+                        return false;
+                    }
+                }
+            }
+            true
+        };
+        if !add_discrete_animation_boundaries(
+            &mut segment_starts,
+            &mut segment_start_set,
+            &animation_discrete_boundaries,
+            cue.start_us,
+        ) {
+            return Err(format!(
+                "caption {} exceeds the {QICUT_CAPTION_MAX_SEGMENTS_PER_CUE} timed style segments",
+                cue.id
+            ));
+        }
+        for (state_boundaries, is_word_scoped) in [
+            (&past_discrete_boundaries, past_animation_is_word_scoped),
+            (&future_discrete_boundaries, future_animation_is_word_scoped),
+        ] {
+            if is_word_scoped {
+                for run in &runs {
+                    let base_us = run.timestamp_us.unwrap_or(cue.start_us);
+                    if !add_discrete_animation_boundaries(
+                        &mut segment_starts,
+                        &mut segment_start_set,
+                        state_boundaries,
+                        base_us,
+                    ) {
+                        return Err(format!(
+                            "caption {} exceeds the {QICUT_CAPTION_MAX_SEGMENTS_PER_CUE} timed style segments",
+                            cue.id
+                        ));
+                    }
+                }
+            } else if !add_discrete_animation_boundaries(
+                &mut segment_starts,
+                &mut segment_start_set,
+                state_boundaries,
+                cue.start_us,
+            ) {
+                return Err(format!(
+                    "caption {} exceeds the {QICUT_CAPTION_MAX_SEGMENTS_PER_CUE} timed style segments",
+                    cue.id
+                ));
             }
         }
         if has_timed_text && has_past_future_rules {

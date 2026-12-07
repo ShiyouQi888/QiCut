@@ -16234,7 +16234,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "caption.set_styles",
-        description = "Replace the WebVTT STYLE blocks for one captions track without changing its cues or other metadata. Provide raw CSS contents, not STYLE wrappers. Changes use the shared revision-checked undo history; static ::cue rules and inline-timestamp :past/:future states map through the native ASS renderer."
+        description = "Replace WebVTT STYLE blocks for one captions track without changing cues or other metadata. Provide raw CSS contents, not STYLE wrappers. Changes use revision-checked undo history. The native ASS renderer supports bounded CSS cue animations including opacity, size, spacing, colors, shadow, blur, 2D transforms, discrete font-style (normal/italic/oblique), and text-decoration (none/underline/line-through); discrete changes split subtitle events at eased midpoints. Inline-timestamp :past/:future states are supported. This is not a full CSS cascade or layout engine."
     )]
     async fn caption_set_styles(
         &self,
