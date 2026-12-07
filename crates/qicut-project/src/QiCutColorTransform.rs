@@ -1043,6 +1043,8 @@ enum QiCutColorTransformOp {
         size: usize,
         components: usize,
         values: Vec<f64>,
+        half_domain: bool,
+        hue_adjust: bool,
     },
     SrgbToAcesCct,
     AcesCctToSrgb,
@@ -1240,7 +1242,7 @@ fn qicut_parse_supported_transform_operations(
             "gradingrgbcurve" => qicut_parse_grading_rgb_curve(*node)?,
             "gradinghuecurve" => qicut_parse_grading_hue_curve(*node)?,
             "fixedfunction" => qicut_parse_fixed_function(*node)?,
-            "lut1d" => qicut_parse_lut1d(*node, output_maximum)?,
+            "lut1d" => qicut_parse_lut1d(*node, output_maximum, version)?,
             "lut3d" => qicut_parse_lut3d(*node, output_maximum)?,
             _ => {
                 return Err(format!(
@@ -1460,17 +1462,31 @@ impl QiCutColorTransformOp {
                 size,
                 components,
                 values,
+                half_domain,
+                hue_adjust,
             } => {
-                let last = (*size - 1) as f64;
-                for (channel, input) in color.iter_mut().enumerate() {
-                    let position = (*input * last).clamp(0.0, last);
-                    let low = position.floor() as usize;
-                    let high = position.ceil() as usize;
-                    let low_value =
-                        values[low * components + if *components == 1 { 0 } else { channel }];
-                    let high_value =
-                        values[high * components + if *components == 1 { 0 } else { channel }];
-                    *input = (low_value - high_value) * (high as f64 - position) + high_value;
+                let input = *color;
+                let (maximum, middle, minimum, hue_factor) = if *hue_adjust {
+                    let [maximum, middle, minimum] = qicut_order_channels(input);
+                    let chroma = input[maximum] - input[minimum];
+                    let hue_factor = if chroma == 0.0 {
+                        0.0
+                    } else {
+                        (input[middle] - input[minimum]) / chroma
+                    };
+                    (maximum, middle, minimum, hue_factor)
+                } else {
+                    (0, 0, 0, 0.0)
+                };
+                for channel in 0..3 {
+                    color[channel] = if *half_domain {
+                        qicut_sample_half_domain_lut1d(*components, values, channel, input[channel])
+                    } else {
+                        qicut_sample_lut1d(*size, *components, values, channel, input[channel])
+                    };
+                }
+                if *hue_adjust {
+                    color[middle] = hue_factor * (color[maximum] - color[minimum]) + color[minimum];
                 }
             }
             Self::SrgbToAcesCct => {
@@ -3306,6 +3322,7 @@ fn qicut_parse_lut3d(
 fn qicut_parse_lut1d(
     node: Node<'_, '_>,
     output_maximum: f64,
+    version: u32,
 ) -> Result<QiCutColorTransformOp, String> {
     qicut_validate_operation_attributes(
         node,
@@ -3325,19 +3342,30 @@ fn qicut_parse_lut1d(
     {
         return Err("LUT1D interpolation must be linear".to_owned());
     }
-    for flag in ["halfDomain", "rawHalfs"] {
-        if qicut_attribute(node, flag).is_some_and(|value| !value.eq_ignore_ascii_case("true")) {
-            return Err(format!(
-                "LUT1D attribute '{flag}' must be true when present"
-            ));
+    let parse_true_flag = |name: &str| -> Result<bool, String> {
+        match qicut_attribute(node, name) {
+            Some(value) if value.eq_ignore_ascii_case("true") => Ok(true),
+            Some(_) => Err(format!(
+                "LUT1D attribute '{name}' must be true when present"
+            )),
+            None => Ok(false),
         }
-        if qicut_attribute(node, flag).is_some() {
-            return Err(format!("LUT1D {flag} encoding is not yet supported"));
+    };
+    let half_domain = parse_true_flag("halfDomain")?;
+    let raw_halfs = parse_true_flag("rawHalfs")?;
+    let hue_adjust = if version >= 1004 {
+        match qicut_attribute(node, "hueAdjust") {
+            Some(value) if value.eq_ignore_ascii_case("dw3") => true,
+            Some(value) => {
+                return Err(format!(
+                    "LUT1D hueAdjust must be 'dw3' for transform version 1.4 or newer (found '{value}')"
+                ));
+            }
+            None => false,
         }
-    }
-    if qicut_attribute(node, "hueAdjust").is_some() {
-        return Err("LUT1D hueAdjust interpolation is not yet supported".to_owned());
-    }
+    } else {
+        false
+    };
 
     let (dimensions, values) = qicut_read_single_array_with_max_dimension(node, "LUT1D", 300_000)?;
     if dimensions.len() != 2
@@ -3348,6 +3376,9 @@ fn qicut_parse_lut1d(
     }
     let size = dimensions[0];
     let components = dimensions[1];
+    if half_domain && size != 65_536 {
+        return Err("A half-domain LUT1D must have 65536 entries".to_owned());
+    }
     if values.len() != size * components {
         return Err(format!(
             "LUT1D Array requires {} values but contains {}",
@@ -3357,8 +3388,19 @@ fn qicut_parse_lut1d(
     }
     let mut normalized = Vec::with_capacity(values.len());
     for value in values {
-        let value = (value / output_maximum) as f32 as f64;
-        if !value.is_finite() || value.abs() > 1_000_000.0 {
+        let decoded = if raw_halfs {
+            if !(0.0..=65_535.0).contains(&value) || value.fract() != 0.0 {
+                return Err(
+                    "LUT1D rawHalfs entries must be 16-bit unsigned integer bit patterns"
+                        .to_owned(),
+                );
+            }
+            qicut_half_to_float(value as u16)
+        } else {
+            value
+        };
+        let value = (decoded / output_maximum) as f32 as f64;
+        if (!raw_halfs && !value.is_finite()) || (value.is_finite() && value.abs() > 1_000_000.0) {
             return Err("LUT1D contains a non-finite or out-of-range value".to_owned());
         }
         normalized.push(value);
@@ -3367,6 +3409,8 @@ fn qicut_parse_lut1d(
         size,
         components,
         values: normalized,
+        half_domain,
+        hue_adjust,
     })
 }
 
@@ -3577,6 +3621,118 @@ fn qicut_apply_cdl(
             color[channel] = clamp01(color[channel]);
         }
     }
+}
+
+fn qicut_order_channels(color: [f64; 3]) -> [usize; 3] {
+    const ORDER: [usize; 12] = [2, 1, 0, 2, 1, 0, 2, 1, 2, 0, 1, 2];
+    let index = (if color[0] > color[1] { 5 } else { 0 })
+        + (if color[1] > color[2] { 4 } else { 0 })
+        - (if color[0] > color[2] { 3 } else { 0 })
+        + 3;
+    [ORDER[index], ORDER[index + 1], ORDER[index + 2]]
+}
+
+fn qicut_sample_lut1d(
+    size: usize,
+    components: usize,
+    values: &[f64],
+    channel: usize,
+    input: f64,
+) -> f64 {
+    let last = (size - 1) as f64;
+    let position = (input * last).clamp(0.0, last);
+    let low = position.floor() as usize;
+    let high = position.ceil() as usize;
+    let component = if components == 1 { 0 } else { channel };
+    let low_value = values[low * components + component];
+    let high_value = values[high * components + component];
+    (low_value - high_value) * (high as f64 - position) + high_value
+}
+
+fn qicut_sample_half_domain_lut1d(
+    components: usize,
+    values: &[f64],
+    channel: usize,
+    input: f64,
+) -> f64 {
+    const HALF_MAX_BITS: u16 = 0x7bff;
+    let mut value = f64::from(input as f32);
+    let mut bits = qicut_float_to_half(value);
+    if bits & 0x7fff == 0x7c00 {
+        bits = (bits & 0x8000) | HALF_MAX_BITS;
+        value = qicut_half_to_float(bits);
+    }
+    let (low, high) = if qicut_half_to_float(bits).abs() > value.abs() {
+        (bits.wrapping_sub(1), bits)
+    } else {
+        let mut high = bits.wrapping_add(1);
+        if high & 0x7fff == 0x7c00 {
+            high = (high & 0x8000) | HALF_MAX_BITS;
+            value = qicut_half_to_float(high);
+        }
+        (bits, high)
+    };
+    let low_value = qicut_half_to_float(low);
+    let high_value = qicut_half_to_float(high);
+    let mut fraction = (value - low_value) / (high_value - low_value);
+    if fraction.is_nan() {
+        fraction = 0.0;
+    }
+    let component = if components == 1 { 0 } else { channel };
+    let low_sample = values[usize::from(low) * components + component];
+    let high_sample = values[usize::from(high) * components + component];
+    (low_sample - high_sample) * (1.0 - fraction) + high_sample
+}
+
+fn qicut_float_to_half(value: f64) -> u16 {
+    let bits = (value as f32).to_bits();
+    let sign = ((bits >> 16) & 0x8000) as u16;
+    let exponent = ((bits >> 23) & 0xff) as i32;
+    let mantissa = bits & 0x7f_ffff;
+    if exponent == 0xff {
+        return sign | 0x7c00 | if mantissa == 0 { 0 } else { 0x0200 };
+    }
+    let half_exponent = exponent - 127 + 15;
+    if half_exponent >= 31 {
+        return sign | 0x7c00;
+    }
+    if half_exponent <= 0 {
+        if half_exponent < -10 {
+            return sign;
+        }
+        let significand = mantissa | 0x80_0000;
+        let shift = (14 - half_exponent) as u32;
+        let mut half_mantissa = significand >> shift;
+        let remainder = significand & ((1_u32 << shift) - 1);
+        let halfway = 1_u32 << (shift - 1);
+        if remainder > halfway || (remainder == halfway && half_mantissa & 1 != 0) {
+            half_mantissa += 1;
+        }
+        return sign | half_mantissa as u16;
+    }
+    let mut half = ((half_exponent as u32) << 10) | (mantissa >> 13);
+    let remainder = mantissa & 0x1fff;
+    if remainder > 0x1000 || (remainder == 0x1000 && half & 1 != 0) {
+        half += 1;
+    }
+    sign | half as u16
+}
+
+fn qicut_half_to_float(bits: u16) -> f64 {
+    let sign = if bits & 0x8000 == 0 { 1.0 } else { -1.0 };
+    let exponent = (bits >> 10) & 0x1f;
+    let mantissa = bits & 0x03ff;
+    if exponent == 0 {
+        return sign * f64::from(mantissa) * 2.0_f64.powi(-24);
+    }
+    if exponent == 0x1f {
+        return if mantissa == 0 {
+            sign * f64::INFINITY
+        } else {
+            f64::NAN
+        };
+    }
+    sign * (1.0 + f64::from(mantissa) / 1024.0) * 2.0_f64.powi(i32::from(exponent) - 15)
 }
 
 fn qicut_sample_lut3d(edge: usize, values: &[f64], tetrahedral: bool, color: [f64; 3]) -> [f64; 3] {
