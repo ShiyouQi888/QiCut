@@ -15127,6 +15127,7 @@ pub(super) struct QiCutDesktopCompositionTextStyle {
     pub(super) font_weight: f64,
     pub(super) font_style: QiCutFontStyle,
     pub(super) color: String,
+    pub(super) text_fill_color: Option<String>,
     pub(super) text_align: QiCutTextAlign,
     pub(super) text_transform: QiCutTextTransform,
 }
@@ -15160,6 +15161,7 @@ pub(super) fn qicut_selected_composition_text_style()
         font_weight,
         font_style,
         color,
+        text_fill_color,
         text_align,
         text_transform,
         ..
@@ -15182,6 +15184,7 @@ pub(super) fn qicut_selected_composition_text_style()
             font_weight: *font_weight,
             font_style: *font_style,
             color: color.clone(),
+            text_fill_color: text_fill_color.clone(),
             text_align: *text_align,
             text_transform: *text_transform,
         },
@@ -15225,6 +15228,7 @@ pub(super) fn qicut_add_selected_composition_layer(
                 font_weight: 400.0,
                 font_style: QiCutFontStyle::Normal,
                 color: "#FFFFFF".to_owned(),
+                text_fill_color: None,
                 text_align: qicut_project::QiCutTextAlign::Left,
                 text_transform: qicut_project::QiCutTextTransform::None,
             },
@@ -15385,6 +15389,7 @@ pub(super) fn qicut_set_composition_layer_text_style(
         font_weight: current_weight,
         font_style: current_style,
         color: current_color,
+        text_fill_color: current_text_fill_color,
         text_align: current_text_align,
         text_transform: current_text_transform,
         ..
@@ -15404,6 +15409,7 @@ pub(super) fn qicut_set_composition_layer_text_style(
         *current_weight = style.font_weight;
         *current_style = style.font_style;
         *current_color = style.color.trim().to_owned();
+        *current_text_fill_color = style.text_fill_color;
         *current_text_align = style.text_align;
         *current_text_transform = style.text_transform;
     }

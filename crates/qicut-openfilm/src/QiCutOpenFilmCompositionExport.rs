@@ -77,6 +77,7 @@ pub(super) fn qicut_openfilm_static_composition_asset_ids(
                 font_weight: _,
                 font_style: _,
                 color,
+                text_fill_color,
                 text_align: _,
                 text_transform: _,
             } if text.len() <= 16_384
@@ -107,7 +108,10 @@ pub(super) fn qicut_openfilm_static_composition_asset_ids(
                         && (0.0..=64.0).contains(&shadow.blur_radius_px)
                         && qicut_openfilm_page_color_is_supported(&shadow.color)
                 })
-                && qicut_openfilm_page_color_is_supported(color) => {}
+                && qicut_openfilm_page_color_is_supported(color)
+                && text_fill_color
+                    .as_deref()
+                    .is_none_or(qicut_openfilm_page_color_is_supported) => {}
             QiCutLayerContent::Shape { fill, .. }
                 if qicut_openfilm_page_color_is_supported(fill) => {}
             QiCutLayerContent::Asset { asset_id } => {
@@ -275,6 +279,7 @@ pub(super) fn qicut_openfilm_static_composition_page(
                 font_weight,
                 font_style,
                 color,
+                text_fill_color,
                 text_align,
                 text_transform,
             } => {
@@ -335,6 +340,9 @@ pub(super) fn qicut_openfilm_static_composition_page(
                 };
                 styles.push(format!("font-style:{font_style}"));
                 styles.push(format!("color:{color}"));
+                if let Some(text_fill_color) = text_fill_color {
+                    styles.push(format!("-webkit-text-fill-color:{text_fill_color}"));
+                }
                 let text_align = match text_align {
                     QiCutTextAlign::Left => "left",
                     QiCutTextAlign::Center => "center",

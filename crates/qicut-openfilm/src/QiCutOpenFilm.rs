@@ -1663,6 +1663,23 @@ impl QiCutOpenFilmImporter {
                     )
                     .unwrap_or_else(|| "black".to_owned());
                     let color = qicut_page_color_to_native(&color).unwrap_or(color);
+                    let text_fill_color = match qicut_resolve_page_text_fill_color(
+                        node_index,
+                        &page.nodes,
+                        &css_node_styles,
+                        declarations,
+                    ) {
+                        Ok(fill) => fill,
+                        Err(message) => {
+                            qicut_css_warning(
+                                &mut page.diagnostics,
+                                element,
+                                "-webkit-text-fill-color",
+                                &message,
+                            );
+                            None
+                        }
+                    };
                     let font_family = qicut_page_inherited_css_value(
                         node_index,
                         &page.nodes,
@@ -1844,6 +1861,7 @@ impl QiCutOpenFilmImporter {
                                 font_weight,
                                 font_style,
                                 color,
+                                text_fill_color,
                                 text_align,
                                 text_transform,
                             },
@@ -3093,6 +3111,56 @@ fn qicut_page_color_to_native(color: &str) -> Option<String> {
         return Some(color.to_owned());
     }
     qicut_openfilm_shadow::qicut_css_function_color_to_hex(color)
+}
+
+fn qicut_resolve_page_text_fill_color(
+    node_index: usize,
+    nodes: &[QiCutOpenFilmNode],
+    css_node_styles: &[Vec<(String, String)>],
+    declarations: &[(String, String)],
+) -> Result<Option<String>, String> {
+    let Some(value) = qicut_page_inherited_css_value(
+        node_index,
+        nodes,
+        css_node_styles,
+        declarations,
+        "-webkit-text-fill-color",
+    ) else {
+        return Ok(None);
+    };
+    if value.eq_ignore_ascii_case("currentcolor")
+        || value.eq_ignore_ascii_case("initial")
+        || value.eq_ignore_ascii_case("unset")
+        || value.eq_ignore_ascii_case("revert")
+        || value.eq_ignore_ascii_case("revert-layer")
+    {
+        return Ok(None);
+    }
+    let fill = qicut_page_color_to_native(&value).ok_or_else(|| {
+        "solid text fill must be a supported CSS name, hexadecimal, rgb(), rgba(), hsl(), or hsla() color".to_owned()
+    })?;
+    let fill_is_transparent = fill.eq_ignore_ascii_case("transparent")
+        || fill.strip_prefix('#').is_some_and(|hex| match hex.len() {
+            4 => hex.ends_with("0"),
+            8 => hex.ends_with("00"),
+            _ => false,
+        });
+    let clips_text = ["background-clip", "-webkit-background-clip"]
+        .into_iter()
+        .any(|property| {
+            qicut_page_css_value(declarations, property)
+                .is_some_and(|value| value.trim().eq_ignore_ascii_case("text"))
+        });
+    let has_gradient_background = ["background", "background-image"]
+        .into_iter()
+        .filter_map(|property| qicut_page_css_value(declarations, property))
+        .any(|value| value.to_ascii_lowercase().contains("gradient("));
+    if fill_is_transparent && (clips_text || has_gradient_background) {
+        return Err(
+            "gradient text fills using transparent glyphs and background-clip:text are not modeled; text uses its CSS color instead".to_owned(),
+        );
+    }
+    Ok(Some(fill))
 }
 
 fn qicut_page_font_family(value: &str) -> String {
@@ -9004,6 +9072,23 @@ fn qicut_append_static_page_pseudo_layers(
                 );
                 continue;
             }
+            let text_fill_color = match qicut_resolve_page_text_fill_color(
+                node_index,
+                nodes,
+                node_styles,
+                &declarations,
+            ) {
+                Ok(fill) => fill,
+                Err(message) => {
+                    qicut_css_warning(
+                        diagnostics,
+                        &node.element,
+                        "-webkit-text-fill-color",
+                        &message,
+                    );
+                    None
+                }
+            };
             let font_family = qicut_page_inherited_css_value(
                 node_index,
                 nodes,
@@ -9172,6 +9257,7 @@ fn qicut_append_static_page_pseudo_layers(
                         font_weight,
                         font_style,
                         color,
+                        text_fill_color,
                         text_align,
                         text_transform,
                     },

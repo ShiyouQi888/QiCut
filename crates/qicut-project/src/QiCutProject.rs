@@ -1963,6 +1963,9 @@ pub enum QiCutLayerContent {
         #[serde(default)]
         font_style: QiCutFontStyle,
         color: String,
+        /// Optional CSS glyph fill kept distinct from the inherited `color` property.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text_fill_color: Option<String>,
         /// Horizontal line alignment inside the layer's visual box.
         #[serde(default)]
         text_align: QiCutTextAlign,
@@ -4449,6 +4452,7 @@ fn validate_layer_content(
             text_shadows,
             font_weight,
             color,
+            text_fill_color,
             text_align: _,
             font_style: _,
             text_transform: _,
@@ -4485,6 +4489,17 @@ fn validate_layer_content(
                     "invalid_layer_color",
                     &format!("{path}.content.color"),
                     "Text color must be a standard color name or a 3/4/6/8 digit hexadecimal color.",
+                );
+            }
+            if text_fill_color
+                .as_deref()
+                .is_some_and(|fill| !qicut_color_is_valid(fill))
+            {
+                push_diagnostic(
+                    diagnostics,
+                    "invalid_layer_text_fill_color",
+                    &format!("{path}.content.text_fill_color"),
+                    "Text fill color must be a standard color name or a 3/4/6/8 digit hexadecimal color.",
                 );
             }
             if text_outline_color

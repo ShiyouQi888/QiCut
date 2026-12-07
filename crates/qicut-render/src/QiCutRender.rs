@@ -5381,6 +5381,7 @@ fn qicut_text_layer_filter(
         font_weight,
         font_style,
         color,
+        text_fill_color,
         text_align,
         text_transform,
     } = &layer.content
@@ -5408,7 +5409,7 @@ fn qicut_text_layer_filter(
             text_shadows,
             font_weight: *font_weight,
             font_style: *font_style,
-            color,
+            color: text_fill_color.as_deref().unwrap_or(color),
             text_align: *text_align,
             text_transform: *text_transform,
             size: (width, height),
@@ -5533,7 +5534,7 @@ fn qicut_text_layer_filter(
                     qicut_decimal(letter_spacing_px.unwrap_or(0.0)),
                     qicut_decimal(text_outline_width_px.unwrap_or(0.0)),
                     qicut_escape_filter_option(text_outline_color.as_deref().unwrap_or(color)),
-                    qicut_escape_filter_option(color),
+                    qicut_escape_filter_option(text_fill_color.as_deref().unwrap_or(color)),
                     qicut_escape_filter_expression(x_expression),
                     y_expression,
                     enable
@@ -5550,7 +5551,7 @@ fn qicut_text_layer_filter(
                     qicut_escape_filter_option(
                         text_outline_color.as_deref().unwrap_or(color),
                     ),
-                    qicut_escape_filter_option(color),
+                    qicut_escape_filter_option(text_fill_color.as_deref().unwrap_or(color)),
                     qicut_escape_filter_expression(x_expression),
                     y_expression,
                     enable
