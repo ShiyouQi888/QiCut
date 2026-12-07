@@ -39,6 +39,17 @@ pub(super) enum QiCutOpenFilmLutTarget {
     ScreenPicture,
 }
 
+pub(super) struct QiCutOpenFilmLutChainOptions<'a> {
+    pub(super) target: QiCutOpenFilmLutTarget,
+    pub(super) excluded_relative_path: Option<&'a Path>,
+    pub(super) available_effect_slots: usize,
+}
+
+pub(super) struct QiCutOpenFilmNativeClipAdjust {
+    pub(super) relative_path: PathBuf,
+    pub(super) values: qicut_project::QiCutColorAdjust,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum QiCutOpenFilmLutRole {
     Input,
@@ -73,11 +84,10 @@ impl Drop for QiCutOpenFilmLutFiles {
 pub(super) fn qicut_openfilm_import_lut_chain(
     project_root: &Path,
     value: &str,
-    target: QiCutOpenFilmLutTarget,
+    options: QiCutOpenFilmLutChainOptions<'_>,
     luts: &mut Vec<QiCutLut>,
     used_ids: &mut BTreeSet<String>,
     files: &mut QiCutOpenFilmLutFiles,
-    available_effect_slots: usize,
 ) -> Result<Vec<QiCutEffect>, String> {
     let urls = qicut_openfilm_lut_urls(value)?;
     if urls.len() > QICUT_OPENFILM_LUT_MAX_CHAIN {
@@ -91,11 +101,14 @@ pub(super) fn qicut_openfilm_import_lut_chain(
         .collect::<Result<Vec<_>, _>>()?
         .into_iter()
         .filter(|(_, relative)| {
-            target == QiCutOpenFilmLutTarget::Video
-                || !matches!(
-                    qicut_openfilm_lut_role(relative),
-                    QiCutOpenFilmLutRole::Input | QiCutOpenFilmLutRole::Output
-                )
+            options
+                .excluded_relative_path
+                .is_none_or(|excluded| relative != excluded)
+                && (options.target == QiCutOpenFilmLutTarget::Video
+                    || !matches!(
+                        qicut_openfilm_lut_role(relative),
+                        QiCutOpenFilmLutRole::Input | QiCutOpenFilmLutRole::Output
+                    ))
         })
         .collect::<Vec<_>>();
     if active_urls.is_empty() {
@@ -109,9 +122,10 @@ pub(super) fn qicut_openfilm_import_lut_chain(
             )
         });
     let effect_count = if can_compose { 1 } else { active_urls.len() };
-    if effect_count > available_effect_slots {
+    if effect_count > options.available_effect_slots {
         return Err(format!(
-            "OpenFilm LUT chain needs {effect_count} applicable LUT effects; the current clip can accept at most {available_effect_slots}"
+            "OpenFilm LUT chain needs {effect_count} applicable LUT effects; the current clip can accept at most {}",
+            options.available_effect_slots
         ));
     }
     if luts.len().saturating_add(effect_count) > QICUT_OPENFILM_LUT_MAX_FILES {
@@ -126,7 +140,7 @@ pub(super) fn qicut_openfilm_import_lut_chain(
         vec![qicut_openfilm_prepare_lut_chain(
             &project_root,
             &active_urls,
-            target,
+            options.target,
         )?]
     } else {
         active_urls
@@ -184,6 +198,43 @@ pub(super) fn qicut_openfilm_import_lut_chain(
         files.rollback_to(guard_start);
     }
     import_result
+}
+
+pub(super) fn qicut_openfilm_read_native_clip_adjust(
+    project_root: &Path,
+    lut_chain: &str,
+    clip_id: &str,
+) -> Result<Option<QiCutOpenFilmNativeClipAdjust>, String> {
+    let Some(relative) =
+        super::qicut_openfilm_adjust_export::qicut_openfilm_clip_adjust_path(clip_id)
+    else {
+        return Ok(None);
+    };
+    let relative_path = PathBuf::from(relative);
+    let Ok(urls) = qicut_openfilm_lut_urls(lut_chain) else {
+        return Ok(None);
+    };
+    let has_matching_url = urls.iter().any(|url| {
+        qicut_openfilm_local_lut_path(url).is_ok_and(|url_path| url_path == relative_path)
+    });
+    if !has_matching_url {
+        return Ok(None);
+    }
+    let project_root = fs::canonicalize(project_root)
+        .map_err(|error| format!("could not resolve the OpenFilm project directory: {error}"))?;
+    let (extension, source_text) =
+        qicut_openfilm_read_lut_source(&project_root, &relative_path, 64 * 1024)?;
+    if extension != "ctf" {
+        return Ok(None);
+    }
+    let Some(values) = qicut_project::qicut_parse_qicut_clip_basic_adjustment_ctf(&source_text)?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(QiCutOpenFilmNativeClipAdjust {
+        relative_path,
+        values,
+    }))
 }
 
 struct QiCutOpenFilmPreparedLut {

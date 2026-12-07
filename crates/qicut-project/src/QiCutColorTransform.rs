@@ -1,5 +1,6 @@
 //! Bounded conversion of supported OpenFilm CTF/CLF transforms into QiCut's cube storage.
 
+use crate::QiCutColorAdjust;
 use qicut_color::{
     QICUT_GRADING_RGB_CURVE_MAX_CONTROL_POINTS, QiCutFixedFunctionTransform,
     QiCutGradingHueCurveStyle, QiCutGradingHueCurveTransform, QiCutGradingRgbCurveStyle,
@@ -212,6 +213,167 @@ pub fn qicut_convert_ctf_lut_to_cube(input: &str, source_format: &str) -> Result
         }
     }
     Ok(cube)
+}
+
+/// Read the bounded QiCut-owned OpenFilm shot CTF back into its seven editable slider values.
+/// Arbitrary OpenFilm transforms return `None` and continue through the regular LUT importer.
+pub fn qicut_parse_qicut_clip_basic_adjustment_ctf(
+    input: &str,
+) -> Result<Option<QiCutColorAdjust>, String> {
+    const MAX_BYTES: usize = 64 * 1024;
+    if input.len() > MAX_BYTES {
+        return Err(format!("QiCut shot CTF exceeds the {MAX_BYTES} byte limit"));
+    }
+    let document = Document::parse(input).map_err(|error| format!("Invalid CTF XML: {error}"))?;
+    let root = document.root_element();
+    if !root.tag_name().name().eq_ignore_ascii_case("ProcessList")
+        || qicut_attribute(root, "id") != Some("qicut-basic-adjustment")
+    {
+        return Ok(None);
+    }
+    qicut_validate_operation_attributes(root, &["version", "id"])?;
+
+    let mut adjust = QiCutColorAdjust::default();
+    let mut has_primary = false;
+    let mut has_tone = false;
+    for child in root.children() {
+        if child.is_text() && !child.text().unwrap_or_default().trim().is_empty() {
+            return Err("QiCut shot CTF contains text outside transform elements".to_owned());
+        }
+        if !child.is_element() {
+            continue;
+        }
+        let operation = child;
+        let name = operation.tag_name().name();
+        if qicut_is_metadata_element(name) {
+            continue;
+        }
+        match name.to_ascii_lowercase().as_str() {
+            "gradingprimary" => {
+                if has_primary || qicut_attribute(operation, "name") != Some("adjust") {
+                    return Err(
+                        "QiCut shot CTF has a duplicate or unexpected GradingPrimary".to_owned(),
+                    );
+                }
+                has_primary = true;
+                let QiCutColorTransformOp::GradingPrimary(primary) =
+                    qicut_parse_grading_primary(operation)?
+                else {
+                    unreachable!("GradingPrimary parser returned another operation")
+                };
+                if !matches!(primary.style, QiCutGradingPrimaryStyle::Log)
+                    || primary.inverse
+                    || primary.gamma != [1.0; 4]
+                    || primary.offset != [0.0; 4]
+                    || primary.exposure != [0.0; 4]
+                    || primary.lift != [0.0; 4]
+                    || primary.gain != [1.0; 4]
+                    || primary.pivot != -0.2
+                    || primary.pivot_black != 0.0
+                    || primary.pivot_white != 1.0
+                    || primary.clamp_black != f32::MIN as f64
+                    || primary.clamp_white != f32::MAX as f64
+                    || primary.contrast[..3].iter().any(|value| *value != 1.0)
+                {
+                    return Err("QiCut shot CTF contains unsupported primary controls".to_owned());
+                }
+                let [red, green, blue, master] = primary.brightness;
+                let common = (red + blue) / 2.0;
+                if (red + blue).abs() > 0.000_01 {
+                    return Err("QiCut shot CTF contains unsupported channel brightness".to_owned());
+                }
+                const PER_STOP: f64 = 1023.0 / 6.25 / 17.52;
+                adjust.temperature = (red - blue) / 2.0 / (0.4 * PER_STOP) * 100.0;
+                adjust.tint = (common - green) / (0.3 * PER_STOP) * 100.0;
+                adjust.exposure = (master + common) / PER_STOP;
+                if primary.contrast[3] <= 0.0 {
+                    return Err("QiCut shot CTF contrast must be positive".to_owned());
+                }
+                adjust.contrast = primary.contrast[3].log2() / 0.6 * 100.0;
+                adjust.saturation = (primary.saturation - 1.0) * 100.0;
+            }
+            "gradingtone" => {
+                if has_tone || qicut_attribute(operation, "name") != Some("adjust-tone") {
+                    return Err(
+                        "QiCut shot CTF has a duplicate or unexpected GradingTone".to_owned()
+                    );
+                }
+                has_tone = true;
+                if qicut_attribute(operation, "style") != Some("log") {
+                    return Err("QiCut shot CTF uses an unsupported GradingTone style".to_owned());
+                }
+                let _ = qicut_parse_grading_tone(operation)?;
+                for zone in operation.children().filter(Node::is_element) {
+                    let zone_name = zone.tag_name().name().to_ascii_lowercase();
+                    if qicut_is_metadata_element(&zone_name) {
+                        continue;
+                    }
+                    let (start_attribute, pivot_attribute, expected_start, expected_pivot) =
+                        match zone_name.as_str() {
+                            "shadows" => ("start", "pivot", 0.5, 0.0),
+                            "highlights" => ("start", "pivot", 0.3, 1.0),
+                            _ => {
+                                return Err(
+                                    "QiCut shot CTF contains unsupported tone zones".to_owned()
+                                );
+                            }
+                        };
+                    let name = if zone_name == "shadows" {
+                        "Shadows"
+                    } else {
+                        "Highlights"
+                    };
+                    qicut_validate_operation_attributes(
+                        zone,
+                        &["rgb", "master", start_attribute, pivot_attribute],
+                    )?;
+                    let rgb = qicut_parse_numbers(
+                        qicut_attribute(zone, "rgb")
+                            .ok_or_else(|| format!("{name} requires rgb"))?,
+                        "QiCut shot CTF tone rgb",
+                    )?;
+                    if rgb != [1.0, 1.0, 1.0]
+                        || qicut_parse_finite_f32_attribute(zone, start_attribute)?
+                            != expected_start
+                        || qicut_parse_finite_f32_attribute(zone, pivot_attribute)?
+                            != expected_pivot
+                    {
+                        return Err(format!(
+                            "QiCut shot CTF {name} uses unsupported tone parameters"
+                        ));
+                    }
+                    let master = qicut_parse_finite_f32_attribute(zone, "master")?;
+                    if zone_name == "shadows" {
+                        adjust.shadows = (master - 1.0) / 0.9 * 100.0;
+                    } else {
+                        adjust.highlights = (master - 1.0) / 0.9 * 100.0;
+                    }
+                }
+            }
+            _ => return Err(format!("QiCut shot CTF contains unsupported <{name}>")),
+        }
+    }
+    if !has_primary && !has_tone {
+        return Err("QiCut shot CTF contains no adjustment operations".to_owned());
+    }
+    let ranges = [
+        (&mut adjust.temperature, -100.0, 100.0),
+        (&mut adjust.tint, -100.0, 100.0),
+        (&mut adjust.exposure, -4.0, 4.0),
+        (&mut adjust.contrast, -100.0, 100.0),
+        (&mut adjust.highlights, -100.0, 100.0),
+        (&mut adjust.shadows, -100.0, 100.0),
+        (&mut adjust.saturation, -100.0, 100.0),
+    ];
+    if ranges.iter().any(|(value, minimum, maximum)| {
+        !value.is_finite() || **value < *minimum - 0.01 || **value > *maximum + 0.01
+    }) {
+        return Err("QiCut shot CTF values are outside QiCut's slider ranges".to_owned());
+    }
+    for (value, minimum, maximum) in ranges {
+        *value = value.clamp(minimum, maximum);
+    }
+    Ok(Some(adjust))
 }
 
 /// Bake an OpenFilm LUT chain as one managed `.cube` LUT.

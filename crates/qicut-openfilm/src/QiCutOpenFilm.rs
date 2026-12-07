@@ -78,8 +78,9 @@ use html5ever::{
 };
 use qicut_media::{QiCutMediaInfo, QiCutMediaProbe};
 use qicut_openfilm_lut::{
-    QiCutOpenFilmLutFiles, QiCutOpenFilmLutImport, QiCutOpenFilmLutTarget,
-    qicut_openfilm_import_lut_chain,
+    QiCutOpenFilmLutChainOptions, QiCutOpenFilmLutFiles, QiCutOpenFilmLutImport,
+    QiCutOpenFilmLutTarget, qicut_openfilm_import_lut_chain,
+    qicut_openfilm_read_native_clip_adjust,
 };
 use qicut_openfilm_markers::qicut_import_openfilm_markers;
 use qicut_openfilm_mask::qicut_parse_openfilm_mask_css;
@@ -8807,19 +8808,38 @@ fn qicut_parse_clip_visual(
         })
         .unwrap_or_default();
     if let Some(lut_chain) = qicut_page_css_value(declarations, "--of-lut") {
+        let native_adjust = element.attrs.get("id").map(|clip_id| {
+            qicut_openfilm_read_native_clip_adjust(lut_import.project_root, lut_chain, clip_id)
+        });
+        let native_adjust = match native_adjust {
+            Some(Ok(adjust)) => adjust,
+            Some(Err(message)) => {
+                qicut_css_warning(diagnostics, element, "--of-lut", &message);
+                None
+            }
+            None => None,
+        };
+        if let Some(adjust) = &native_adjust {
+            visual.color_adjust = adjust.values.clone();
+        }
         match qicut_openfilm_import_lut_chain(
             lut_import.project_root,
             lut_chain,
-            lut_import.target,
+            QiCutOpenFilmLutChainOptions {
+                target: lut_import.target,
+                excluded_relative_path: native_adjust
+                    .as_ref()
+                    .map(|adjust| adjust.relative_path.as_path()),
+                available_effect_slots: 64_usize.saturating_sub(
+                    visual
+                        .effects
+                        .len()
+                        .saturating_add(css_filter_effects.len()),
+                ),
+            },
             lut_import.project_luts,
             lut_import.used_ids,
             lut_import.created_files,
-            64_usize.saturating_sub(
-                visual
-                    .effects
-                    .len()
-                    .saturating_add(css_filter_effects.len()),
-            ),
         ) {
             Ok(effects) => visual.effects.extend(effects),
             Err(message) => qicut_css_warning(diagnostics, element, "--of-lut", &message),
