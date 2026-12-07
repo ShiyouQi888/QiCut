@@ -161,11 +161,13 @@ impl QiCutCaptionStyle {
                     "normal" => self.italic = false,
                     _ => {}
                 },
-                "font-variant" => match value.as_str() {
-                    "small-caps" => self.small_caps = true,
-                    "normal" => self.small_caps = false,
-                    _ => {}
-                },
+                "font-variant" | "font-variant-caps" => {
+                    match value.trim().to_ascii_lowercase().as_str() {
+                        "small-caps" => self.small_caps = true,
+                        "normal" => self.small_caps = false,
+                        _ => {}
+                    }
+                }
                 "text-transform" => match value.trim().to_ascii_lowercase().as_str() {
                     "none" => self.text_transform = QiCutCaptionTextTransform::None,
                     "uppercase" => self.text_transform = QiCutCaptionTextTransform::Uppercase,
