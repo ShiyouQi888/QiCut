@@ -385,10 +385,19 @@ type QiCutCaptionCascadeDeclarations = (Vec<(String, String)>, Vec<(String, Stri
 struct QiCutCaptionRegion {
     width_percent: f64,
     lines: u32,
+    scroll_up: bool,
     region_anchor_x: f64,
     region_anchor_y: f64,
     viewport_anchor_x: f64,
     viewport_anchor_y: f64,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct QiCutCaptionRegionScrollCue {
+    start_us: u64,
+    cue_index: usize,
+    explicit_lines: u32,
+    lines_before: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -414,6 +423,13 @@ pub(super) fn qicut_webvtt_to_ass(
     let rules = qicut_caption_rules(&document.styles);
     let keyframe_styles = qicut_caption_keyframes(&document.styles);
     let regions = qicut_caption_regions(&document.regions);
+    let cue_line_counts = document
+        .cues
+        .iter()
+        .map(|cue| qicut_caption_explicit_line_count(&cue.text))
+        .collect::<Vec<_>>();
+    let (scroll_cues_by_region, scroll_cue_positions) =
+        qicut_caption_region_scroll_cues(document, &regions, &cue_line_counts);
     let default_margin = ((track_index as u32).saturating_add(1))
         .saturating_mul(default_style.font_size_px.saturating_add(8))
         .saturating_add(12);
@@ -476,14 +492,6 @@ pub(super) fn qicut_webvtt_to_ass(
             style_names.insert(cue_style.clone(), name.clone());
             name
         };
-        let placement = qicut_ass_placement(
-            cue,
-            canvas_width,
-            canvas_height,
-            &cue_style,
-            track_index,
-            &regions,
-        );
         let runs = qicut_caption_text_runs(&cue.text)?;
         if runs.len() > QICUT_CAPTION_MAX_TEXT_RUNS {
             return Err(format!(
@@ -492,6 +500,11 @@ pub(super) fn qicut_webvtt_to_ass(
             ));
         }
         let has_timed_text = runs.iter().any(|run| run.timestamp_us.is_some());
+        let region_id = qicut_caption_region_id(cue);
+        let scroll_events = region_id
+            .and_then(|id| regions.get(id).filter(|region| region.scroll_up))
+            .and_then(|_| region_id.and_then(|id| scroll_cues_by_region.get(id)));
+        let scroll_position = scroll_cue_positions.get(cue_index).copied().flatten();
         let mut segment_starts = vec![cue.start_us];
         for animation in &animations {
             let animation_start = cue.start_us.saturating_add(animation.delay_us);
@@ -508,6 +521,16 @@ pub(super) fn qicut_webvtt_to_ass(
                 run.timestamp_us
                     .filter(|timestamp| *timestamp > cue.start_us && *timestamp < cue.end_us)
             }));
+        }
+        if let (Some(events), Some(position)) = (scroll_events, scroll_position) {
+            segment_starts.extend(
+                events
+                    .iter()
+                    .skip(position.saturating_add(1))
+                    .take_while(|event| event.start_us < cue.end_us)
+                    .filter(|event| event.start_us > cue.start_us)
+                    .map(|event| event.start_us),
+            );
         }
         segment_starts.sort_unstable();
         segment_starts.dedup();
@@ -549,6 +572,46 @@ pub(super) fn qicut_webvtt_to_ass(
             if payload.is_empty() {
                 continue;
             }
+            let scroll_placement = match (scroll_events, scroll_position) {
+                (Some(events), Some(position)) => {
+                    let rows = qicut_caption_region_scroll_rows(
+                        events,
+                        position,
+                        segment_start_us,
+                        cue.end_us,
+                    );
+                    let Some(region) = region_id.and_then(|id| regions.get(id)) else {
+                        continue;
+                    };
+                    if rows.saturating_add(cue_line_counts[cue_index]) > region.lines {
+                        continue;
+                    }
+                    let previous_rows = qicut_caption_region_scroll_rows(
+                        events,
+                        position,
+                        segment_start_us.saturating_sub(1),
+                        cue.end_us,
+                    );
+                    let scroll_event = segment_start_us > cue.start_us
+                        && qicut_caption_region_has_scroll_event_at(
+                            events,
+                            position,
+                            segment_start_us,
+                            cue.end_us,
+                        );
+                    Some((rows, previous_rows, scroll_event))
+                }
+                _ => None,
+            };
+            let placement = qicut_ass_placement(
+                cue,
+                canvas_width,
+                canvas_height,
+                &cue_style,
+                track_index,
+                &regions,
+                scroll_placement,
+            );
             let start = qicut_ass_timestamp(segment_start_us);
             let end = qicut_ass_timestamp(segment_end_us);
             let event = format!(
@@ -1395,6 +1458,7 @@ fn qicut_ass_placement(
     style: &QiCutCaptionStyle,
     track_index: usize,
     regions: &HashMap<String, QiCutCaptionRegion>,
+    scroll_rows: Option<(u32, u32, bool)>,
 ) -> QiCutCaptionPlacement {
     let settings = cue
         .settings
@@ -1420,19 +1484,41 @@ fn qicut_ass_placement(
         } else {
             2
         };
-        let vertical = if region.region_anchor_y <= 0.0 {
+        let vertical = if region.scroll_up {
+            0
+        } else if region.region_anchor_y <= 0.0 {
             6
         } else if region.region_anchor_y >= 100.0 {
             0
         } else {
             3
         };
+        let position_tag = if region.scroll_up {
+            let line_height = f64::from(style.font_size_px.saturating_add(8));
+            let region_top = viewport_y - region_height * region.region_anchor_y / 100.0;
+            let region_bottom = region_top + region_height;
+            let (rows, previous_rows, animate) = scroll_rows.unwrap_or_default();
+            let position_y = (region_bottom - f64::from(rows) * line_height)
+                .clamp(region_top, region_bottom)
+                .round() as u32;
+            let previous_y = (region_bottom - f64::from(previous_rows) * line_height)
+                .clamp(region_top, region_bottom)
+                .round() as u32;
+            let position_x = viewport_x.round() as u32;
+            if animate && previous_y != position_y {
+                format!("\\move({position_x},{previous_y},{position_x},{position_y},0,180)")
+            } else {
+                format!("\\pos({position_x},{position_y})")
+            }
+        } else {
+            let position_x = viewport_x.round() as u32;
+            let position_y = viewport_y.round() as u32;
+            format!("\\pos({position_x},{position_y})")
+        };
         return QiCutCaptionPlacement {
             override_tags: format!(
-                "{{\\an{}\\pos({},{})\\clip({},{},{},{})\\scaps{}\\q{}}}",
+                "{{\\an{}{position_tag}\\clip({},{},{},{})\\scaps{}\\q{}}}",
                 vertical + horizontal,
-                viewport_x.round() as u32,
-                viewport_y.round() as u32,
                 left.round() as u32,
                 top.round() as u32,
                 right.round() as u32,
@@ -1537,6 +1623,7 @@ fn qicut_caption_regions(regions: &[String]) -> HashMap<String, QiCutCaptionRegi
         let mut id = None;
         let mut width_percent = 100.0;
         let mut lines = 3_u32;
+        let mut scroll_up = false;
         let mut region_anchor = (0.0, 100.0);
         let mut viewport_anchor = (0.0, 100.0);
         for (name, value) in block.lines().filter_map(|line| line.split_once(':')) {
@@ -1567,6 +1654,7 @@ fn qicut_caption_regions(regions: &[String]) -> HashMap<String, QiCutCaptionRegi
                         viewport_anchor = anchor;
                     }
                 }
+                "scroll" => scroll_up = value.trim().eq_ignore_ascii_case("up"),
                 _ => {}
             }
         }
@@ -1576,6 +1664,7 @@ fn qicut_caption_regions(regions: &[String]) -> HashMap<String, QiCutCaptionRegi
                 QiCutCaptionRegion {
                     width_percent,
                     lines,
+                    scroll_up,
                     region_anchor_x: region_anchor.0,
                     region_anchor_y: region_anchor.1,
                     viewport_anchor_x: viewport_anchor.0,
@@ -1585,6 +1674,121 @@ fn qicut_caption_regions(regions: &[String]) -> HashMap<String, QiCutCaptionRegi
         }
     }
     parsed_regions
+}
+
+fn qicut_caption_region_id(cue: &QiCutCaptionCue) -> Option<&str> {
+    cue.settings
+        .split_ascii_whitespace()
+        .filter_map(|setting| setting.split_once(':'))
+        .find_map(|(name, value)| (name == "region").then_some(value))
+}
+
+fn qicut_caption_explicit_line_count(text: &str) -> u32 {
+    let mut line_breaks = text.chars().filter(|character| *character == '\n').count();
+    for (open, _) in text.match_indices('<') {
+        let Some(relative_close) = text[open..].find('>') else {
+            continue;
+        };
+        let close = open + relative_close;
+        let Some(tag) = text.get(open + 1..close) else {
+            continue;
+        };
+        if tag.trim().eq_ignore_ascii_case("br") || tag.trim().eq_ignore_ascii_case("br/") {
+            line_breaks = line_breaks.saturating_add(1);
+        }
+    }
+    u32::try_from(line_breaks.saturating_add(1)).unwrap_or(u32::MAX)
+}
+
+fn qicut_caption_region_scroll_cues(
+    document: &QiCutWebVttDocument,
+    regions: &HashMap<String, QiCutCaptionRegion>,
+    cue_line_counts: &[u32],
+) -> (
+    HashMap<String, Vec<QiCutCaptionRegionScrollCue>>,
+    Vec<Option<usize>>,
+) {
+    let mut events_by_region = HashMap::<String, Vec<QiCutCaptionRegionScrollCue>>::new();
+    let mut positions_by_cue = vec![None; document.cues.len()];
+    for (cue_index, cue) in document.cues.iter().enumerate() {
+        if cue.end_us <= cue.start_us {
+            continue;
+        }
+        let Some(region_id) = qicut_caption_region_id(cue) else {
+            continue;
+        };
+        if !regions
+            .get(region_id)
+            .is_some_and(|region| region.scroll_up)
+        {
+            continue;
+        }
+        events_by_region
+            .entry(region_id.to_owned())
+            .or_default()
+            .push(QiCutCaptionRegionScrollCue {
+                start_us: cue.start_us,
+                cue_index,
+                explicit_lines: cue_line_counts.get(cue_index).copied().unwrap_or(1),
+                lines_before: 0,
+            });
+    }
+    for events in events_by_region.values_mut() {
+        events.sort_by_key(|event| (event.start_us, event.cue_index));
+        let mut lines_before = 0_u64;
+        for (position, event) in events.iter_mut().enumerate() {
+            event.lines_before = lines_before;
+            lines_before = lines_before.saturating_add(u64::from(event.explicit_lines));
+            if let Some(cue_position) = positions_by_cue.get_mut(event.cue_index) {
+                *cue_position = Some(position);
+            }
+        }
+    }
+    (events_by_region, positions_by_cue)
+}
+
+fn qicut_caption_region_scroll_rows(
+    events: &[QiCutCaptionRegionScrollCue],
+    cue_position: usize,
+    sample_us: u64,
+    cue_end_us: u64,
+) -> u32 {
+    if events.get(cue_position).is_none() {
+        return 0;
+    }
+    let last_active_start = sample_us.min(cue_end_us.saturating_sub(1));
+    let end_position = events.partition_point(|event| event.start_us <= last_active_start);
+    let later_start = cue_position.saturating_add(1);
+    if end_position <= later_start {
+        return 0;
+    }
+    let Some(first_later) = events.get(later_start) else {
+        return 0;
+    };
+    let lines_before_end = events.get(end_position).map_or_else(
+        || {
+            events.last().map_or(first_later.lines_before, |last| {
+                last.lines_before
+                    .saturating_add(u64::from(last.explicit_lines))
+            })
+        },
+        |event| event.lines_before,
+    );
+    u32::try_from(lines_before_end.saturating_sub(first_later.lines_before)).unwrap_or(u32::MAX)
+}
+
+fn qicut_caption_region_has_scroll_event_at(
+    events: &[QiCutCaptionRegionScrollCue],
+    cue_position: usize,
+    sample_us: u64,
+    cue_end_us: u64,
+) -> bool {
+    if sample_us >= cue_end_us {
+        return false;
+    }
+    let first_at_time = events.partition_point(|event| event.start_us < sample_us);
+    let end_at_time = events.partition_point(|event| event.start_us <= sample_us);
+    first_at_time.max(cue_position.saturating_add(1)) < end_at_time
 }
 
 fn qicut_region_anchor(value: &str) -> Option<(f64, f64)> {
