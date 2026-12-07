@@ -227,7 +227,8 @@ pub(super) fn qicut_openfilm_read_native_clip_grade(
     if extension != "ctf" {
         return Ok(None);
     }
-    let Some(grade) = qicut_project::qicut_parse_qicut_clip_color_grade_ctf(&source_text)? else {
+    let Some(grade) = qicut_project::qicut_parse_openfilm_clip_color_grade_ctf(&source_text)?
+    else {
         return Ok(None);
     };
     Ok(Some(QiCutOpenFilmNativeClipGrade {
