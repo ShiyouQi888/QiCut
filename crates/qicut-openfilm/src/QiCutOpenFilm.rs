@@ -93,8 +93,8 @@ use qicut_project::{
     QiCutDiagnostic, QiCutEasing, QiCutEffect, QiCutFontStyle, QiCutKeyframe, QiCutLayer,
     QiCutLayerContent, QiCutLayerVisual, QiCutMask, QiCutMaskShape, QiCutObjectFit, QiCutProject,
     QiCutRational, QiCutShape, QiCutTextAlign, QiCutTextAnimation, QiCutTextDirection,
-    QiCutTextOrder, QiCutTextPreset, QiCutTextSplit, QiCutTextTransform, QiCutTrack,
-    QiCutTrackKind, QiCutValue, qicut_parse_webvtt_document,
+    QiCutTextGradientFill, QiCutTextGradientStop, QiCutTextOrder, QiCutTextPreset, QiCutTextSplit,
+    QiCutTextTransform, QiCutTrack, QiCutTrackKind, QiCutValue, qicut_parse_webvtt_document,
 };
 use serde_json::Value;
 use thiserror::Error;
@@ -1677,7 +1677,7 @@ impl QiCutOpenFilmImporter {
                     )
                     .unwrap_or_else(|| "black".to_owned());
                     let color = qicut_page_color_to_native(&color).unwrap_or(color);
-                    let text_fill_color = match qicut_resolve_page_text_fill_color(
+                    let (text_fill_color, text_gradient_fill) = match qicut_resolve_page_text_fills(
                         node_index,
                         &page.nodes,
                         &css_node_styles,
@@ -1691,7 +1691,14 @@ impl QiCutOpenFilmImporter {
                                 "-webkit-text-fill-color",
                                 &message,
                             );
-                            None
+                            (
+                                Some(if qicut_page_color_is_transparent(&color) {
+                                    "black".to_owned()
+                                } else {
+                                    color.clone()
+                                }),
+                                None,
+                            )
                         }
                     };
                     let font_family = qicut_page_inherited_css_value(
@@ -1869,6 +1876,7 @@ impl QiCutOpenFilmImporter {
                                 font_style,
                                 color,
                                 text_fill_color,
+                                text_gradient_fill: text_gradient_fill.map(Box::new),
                                 text_align,
                                 text_transform,
                             },
@@ -3120,54 +3128,237 @@ fn qicut_page_color_to_native(color: &str) -> Option<String> {
     qicut_openfilm_shadow::qicut_css_function_color_to_hex(color)
 }
 
-fn qicut_resolve_page_text_fill_color(
+fn qicut_resolve_page_text_fills(
     node_index: usize,
     nodes: &[QiCutOpenFilmNode],
     css_node_styles: &[Vec<(String, String)>],
     declarations: &[(String, String)],
-) -> Result<Option<String>, String> {
-    let Some(value) = qicut_page_inherited_css_value(
+) -> Result<(Option<String>, Option<QiCutTextGradientFill>), String> {
+    let value = qicut_page_inherited_css_value(
         node_index,
         nodes,
         css_node_styles,
         declarations,
         "-webkit-text-fill-color",
-    ) else {
-        return Ok(None);
-    };
-    if value.eq_ignore_ascii_case("currentcolor")
-        || value.eq_ignore_ascii_case("initial")
-        || value.eq_ignore_ascii_case("unset")
-        || value.eq_ignore_ascii_case("revert")
-        || value.eq_ignore_ascii_case("revert-layer")
-    {
-        return Ok(None);
+    );
+    let fill = value.as_deref().and_then(|value| {
+        (!["currentcolor", "initial", "unset", "revert", "revert-layer"]
+            .iter()
+            .any(|keyword| value.eq_ignore_ascii_case(keyword)))
+        .then(|| qicut_page_color_to_native(value))
+        .flatten()
+    });
+    if value.is_some() && fill.is_none() {
+        let value = value.as_deref().unwrap_or_default();
+        if !["currentcolor", "initial", "unset", "revert", "revert-layer"]
+            .iter()
+            .any(|keyword| value.eq_ignore_ascii_case(keyword))
+        {
+            return Err(
+                "solid text fill must be a supported CSS name, hexadecimal, rgb(), rgba(), hsl(), or hsla() color".to_owned(),
+            );
+        }
     }
-    let fill = qicut_page_color_to_native(&value).ok_or_else(|| {
-        "solid text fill must be a supported CSS name, hexadecimal, rgb(), rgba(), hsl(), or hsla() color".to_owned()
-    })?;
-    let fill_is_transparent = fill.eq_ignore_ascii_case("transparent")
-        || fill.strip_prefix('#').is_some_and(|hex| match hex.len() {
-            4 => hex.ends_with("0"),
-            8 => hex.ends_with("00"),
-            _ => false,
-        });
+    let inherited_color =
+        qicut_page_inherited_css_value(node_index, nodes, css_node_styles, declarations, "color")
+            .and_then(|color| qicut_page_color_to_native(&color));
+    let fill_is_transparent = fill
+        .as_deref()
+        .or(inherited_color.as_deref())
+        .is_some_and(qicut_page_color_is_transparent);
     let clips_text = ["background-clip", "-webkit-background-clip"]
         .into_iter()
         .any(|property| {
             qicut_page_css_value(declarations, property)
                 .is_some_and(|value| value.trim().eq_ignore_ascii_case("text"))
         });
-    let has_gradient_background = ["background", "background-image"]
+    let gradient_background = ["background-image", "background"]
         .into_iter()
         .filter_map(|property| qicut_page_css_value(declarations, property))
-        .any(|value| value.to_ascii_lowercase().contains("gradient("));
-    if fill_is_transparent && (clips_text || has_gradient_background) {
-        return Err(
-            "gradient text fills using transparent glyphs and background-clip:text are not modeled; text uses its CSS color instead".to_owned(),
-        );
+        .find(|value| value.to_ascii_lowercase().contains("linear-gradient("));
+    if fill_is_transparent && (clips_text || gradient_background.is_some()) {
+        if !clips_text {
+            return Err(
+                "a CSS text gradient requires background-clip:text or -webkit-background-clip:text"
+                    .to_owned(),
+            );
+        }
+        let gradient = gradient_background
+            .and_then(qicut_parse_page_text_gradient)
+            .ok_or_else(|| {
+                "text fill supports one bounded linear-gradient with opaque color stops and optional percentage positions".to_owned()
+            })?;
+        return Ok((None, Some(gradient)));
     }
-    Ok(Some(fill))
+    Ok((fill, None))
+}
+
+fn qicut_page_color_is_transparent(color: &str) -> bool {
+    color.eq_ignore_ascii_case("transparent")
+        || color.strip_prefix('#').is_some_and(|hex| match hex.len() {
+            4 => hex.ends_with('0'),
+            8 => hex.ends_with("00"),
+            _ => false,
+        })
+}
+
+fn qicut_parse_page_text_gradient(value: &str) -> Option<QiCutTextGradientFill> {
+    let body = value.trim();
+    let open = body.find('(')?;
+    if !body[..open].trim().eq_ignore_ascii_case("linear-gradient") || !body.ends_with(')') {
+        return None;
+    }
+    let arguments = qicut_split_page_css_commas(&body[open + 1..body.len() - 1]);
+    if !(2..=17).contains(&arguments.len()) {
+        return None;
+    }
+    let mut angle_deg = 180.0;
+    let mut first_stop = 0;
+    if let Some(direction) = arguments
+        .first()
+        .and_then(|argument| qicut_parse_page_gradient_direction(argument))
+    {
+        angle_deg = direction;
+        first_stop = 1;
+    }
+    let raw_stops = arguments.get(first_stop..)?;
+    if !(2..=16).contains(&raw_stops.len()) {
+        return None;
+    }
+    let mut stops = raw_stops
+        .iter()
+        .map(|argument| {
+            let tokens = qicut_css_whitespace_tokens(argument);
+            if !(1..=2).contains(&tokens.len()) {
+                return None;
+            }
+            let color = qicut_page_color_to_native(tokens[0])?;
+            if !qicut_page_gradient_color_is_supported(&color) {
+                return None;
+            }
+            let offset = if let Some(position) = tokens.get(1) {
+                let percentage = position.strip_suffix('%')?.trim().parse::<f64>().ok()?;
+                Some(
+                    (percentage.is_finite() && (0.0..=100.0).contains(&percentage))
+                        .then_some(percentage / 100.0)?,
+                )
+            } else {
+                None
+            };
+            Some((color, offset))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    if stops.first()?.1.is_none() {
+        stops[0].1 = Some(0.0);
+    }
+    if stops.last()?.1.is_none() {
+        stops.last_mut()?.1 = Some(1.0);
+    }
+    let mut index = 0;
+    while index < stops.len() {
+        if stops[index].1.is_some() {
+            index += 1;
+            continue;
+        }
+        let start = index - 1;
+        let end = (index + 1..stops.len()).find(|candidate| stops[*candidate].1.is_some())?;
+        let low = stops[start].1?;
+        let high = stops[end].1?;
+        for (offset_index, stop_index) in (index..end).enumerate() {
+            stops[stop_index].1 =
+                Some(low + (high - low) * (offset_index + 1) as f64 / (end - start) as f64);
+        }
+        index = end;
+    }
+    let mut stops = stops
+        .into_iter()
+        .map(|(color, offset)| {
+            Some(QiCutTextGradientStop {
+                offset: offset?,
+                color,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    for pair in stops.windows(2) {
+        if pair[0].offset > pair[1].offset {
+            return None;
+        }
+    }
+    Some(QiCutTextGradientFill {
+        angle_deg: angle_deg.rem_euclid(360.0),
+        stops: std::mem::take(&mut stops),
+    })
+}
+
+fn qicut_split_page_css_commas(value: &str) -> Vec<&str> {
+    let mut arguments = Vec::new();
+    let mut depth = 0_u32;
+    let mut start = 0;
+    for (index, character) in value.char_indices() {
+        match character {
+            '(' => depth = depth.saturating_add(1),
+            ')' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                arguments.push(value[start..index].trim());
+                start = index + character.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    arguments.push(value[start..].trim());
+    arguments
+}
+
+fn qicut_parse_page_gradient_direction(value: &str) -> Option<f64> {
+    let value = value.trim().to_ascii_lowercase();
+    if let Some(degrees) = value.strip_suffix("deg") {
+        let degrees = degrees.trim().parse::<f64>().ok()?;
+        return (degrees.is_finite() && degrees.abs() <= 36_000.0).then_some(degrees);
+    }
+    let direction = value.strip_prefix("to ")?;
+    Some(match direction {
+        "top" => 0.0,
+        "right" => 90.0,
+        "bottom" => 180.0,
+        "left" => 270.0,
+        "top right" | "right top" => 45.0,
+        "bottom right" | "right bottom" => 135.0,
+        "bottom left" | "left bottom" => 225.0,
+        "top left" | "left top" => 315.0,
+        _ => return None,
+    })
+}
+
+fn qicut_page_gradient_color_is_supported(color: &str) -> bool {
+    if let Some(hex) = color.strip_prefix('#') {
+        return matches!(hex.len(), 3 | 4 | 6 | 8)
+            && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+            && match hex.len() {
+                4 => hex.ends_with('f') || hex.ends_with('F'),
+                8 => hex.ends_with("ff") || hex.ends_with("FF"),
+                _ => true,
+            };
+    }
+    matches!(
+        color.to_ascii_lowercase().as_str(),
+        "black"
+            | "white"
+            | "red"
+            | "green"
+            | "blue"
+            | "yellow"
+            | "cyan"
+            | "aqua"
+            | "magenta"
+            | "fuchsia"
+            | "lime"
+            | "gray"
+            | "grey"
+            | "silver"
+            | "navy"
+            | "orange"
+            | "purple"
+    )
 }
 
 fn qicut_page_font_family(value: &str) -> String {
@@ -9116,7 +9307,7 @@ fn qicut_append_static_page_pseudo_layers(
                 );
                 continue;
             }
-            let text_fill_color = match qicut_resolve_page_text_fill_color(
+            let (text_fill_color, text_gradient_fill) = match qicut_resolve_page_text_fills(
                 node_index,
                 nodes,
                 node_styles,
@@ -9130,7 +9321,14 @@ fn qicut_append_static_page_pseudo_layers(
                         "-webkit-text-fill-color",
                         &message,
                     );
-                    None
+                    (
+                        Some(if qicut_page_color_is_transparent(&color) {
+                            "black".to_owned()
+                        } else {
+                            color.clone()
+                        }),
+                        None,
+                    )
                 }
             };
             let font_family = qicut_page_inherited_css_value(
@@ -9293,6 +9491,7 @@ fn qicut_append_static_page_pseudo_layers(
                         font_style,
                         color,
                         text_fill_color,
+                        text_gradient_fill: text_gradient_fill.map(Box::new),
                         text_align,
                         text_transform,
                     },

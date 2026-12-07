@@ -28,6 +28,8 @@ mod qicut_openfilm_filter;
 mod qicut_proxy;
 #[path = "QiCutSvg.rs"]
 mod qicut_svg;
+#[path = "QiCutTextGradient.rs"]
+mod qicut_text_gradient;
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -79,15 +81,17 @@ use qicut_project::{
     QiCutBlendMode, QiCutClip, QiCutClipSource, QiCutColorAdjust, QiCutColorWheels,
     QiCutComposition, QiCutCornerRadii, QiCutCrop, QiCutEffect, QiCutFontStyle, QiCutHueCurves,
     QiCutLayer, QiCutLayerContent, QiCutMask, QiCutObjectFit, QiCutProject, QiCutRational,
-    QiCutSequence, QiCutShape, QiCutTextAlign, QiCutTextAnimation, QiCutTextPreset,
-    QiCutTextShadow, QiCutTextSplit, QiCutTextTransform, QiCutTextUnit, QiCutTrack, QiCutTrackKind,
-    QiCutTransform3d, QiCutTransformAnchor, QiCutValue, QiCutWebVttDocument, qicut_parse_cube_lut,
+    QiCutSequence, QiCutShape, QiCutTextAlign, QiCutTextAnimation, QiCutTextGradientFill,
+    QiCutTextPreset, QiCutTextShadow, QiCutTextSplit, QiCutTextTransform, QiCutTextUnit,
+    QiCutTrack, QiCutTrackKind, QiCutTransform3d, QiCutTransformAnchor, QiCutValue,
+    QiCutWebVttDocument, qicut_parse_cube_lut,
 };
 pub use qicut_proxy::{QiCutProxyError, QiCutProxyResult};
 use qicut_proxy::{
     qicut_generate_asset_proxy, qicut_inspect_asset_proxy, qicut_resolve_preview_proxy,
 };
 use qicut_svg::qicut_render_static_svg_png;
+use qicut_text_gradient::{QiCutTextGradientFilter, qicut_append_text_gradient_fill};
 use read_fonts::{FontRef, TableProvider};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -5382,6 +5386,7 @@ fn qicut_text_layer_filter(
         font_style,
         color,
         text_fill_color,
+        text_gradient_fill,
         text_align,
         text_transform,
     } = &layer.content
@@ -5407,6 +5412,7 @@ fn qicut_text_layer_filter(
             text_outline_width_px: text_outline_width_px.unwrap_or(0.0),
             text_outline_color: text_outline_color.as_deref().unwrap_or(color),
             text_shadows,
+            text_gradient_fill: text_gradient_fill.as_deref(),
             font_weight: *font_weight,
             font_style: *font_style,
             color: text_fill_color.as_deref().unwrap_or(color),
@@ -5422,7 +5428,8 @@ fn qicut_text_layer_filter(
         });
     }
     let separate_shadows = !text_shadows.is_empty();
-    let mut active_label = separate_shadows.then(|| format!("qicut_text_base_{index}"));
+    let mut active_label = (separate_shadows || text_gradient_fill.is_some())
+        .then(|| format!("qicut_text_base_{index}"));
     let mut filter = if let Some(label) = &active_label {
         format!(
             "color=c=black@0:s={width}x{height}:r={}:d={},format=rgba[{label}]",
@@ -5491,8 +5498,9 @@ fn qicut_text_layer_filter(
                 })?;
             let x_expression = qicut_text_alignment_x_expression(*text_align);
             let y_expression = qicut_decimal(line_index as f64 * line_height);
+            let mut shadow_base = active_label.clone();
             if separate_shadows {
-                let mut shadow_base = active_label
+                let mut shadow_input = shadow_base
                     .clone()
                     .expect("separate text shadows use an explicit base label");
                 for (shadow_index, shadow) in text_shadows.iter().enumerate().rev() {
@@ -5501,7 +5509,7 @@ fn qicut_text_layer_filter(
                     );
                     qicut_append_blurred_text_shadow(
                         &mut filter,
-                        &shadow_base,
+                        &shadow_input,
                         &shadow_label,
                         &format!(
                             "qicut_text_shadow_graph_{index}_{segment_index}_{line_index}_{shadow_index}"
@@ -5522,12 +5530,51 @@ fn qicut_text_layer_filter(
                         duration_us,
                         frame_rate,
                     );
-                    shadow_base = shadow_label;
+                    shadow_input = shadow_label;
                 }
-                let foreground_label =
-                    format!("qicut_text_foreground_{index}_{segment_index}_{line_index}");
+                shadow_base = Some(shadow_input);
+            }
+            let foreground_label =
+                format!("qicut_text_foreground_{index}_{segment_index}_{line_index}");
+            if let Some(gradient_fill) = text_gradient_fill {
+                let text_draw = format!(
+                    "drawtext=font='{}':textfile='{}':fontsize={}:spacing={}:x='{}':y={}:fix_bounds=1{}",
+                    qicut_escape_filter_option(&font_selector),
+                    qicut_escape_filter_option(file_name),
+                    qicut_decimal(*font_size_px),
+                    qicut_decimal(letter_spacing_px.unwrap_or(0.0)),
+                    qicut_escape_filter_expression(x_expression),
+                    y_expression,
+                    enable
+                );
+                qicut_append_text_gradient_fill(
+                    &mut filter,
+                    QiCutTextGradientFilter {
+                        fill: gradient_fill,
+                        base_label: shadow_base
+                            .as_deref()
+                            .expect("gradient text uses an explicit base label"),
+                        output_label: &foreground_label,
+                        stem: &format!("qicut_text_gradient_{index}_{segment_index}_{line_index}"),
+                        draw_text: &text_draw,
+                        outline_width_px: text_outline_width_px.unwrap_or(0.0),
+                        outline_color: text_outline_color.as_deref().unwrap_or(color),
+                        source_size: (width, height),
+                        gradient_size: (width, height),
+                        gradient_origin: (0.0, 0.0),
+                        duration_us,
+                        frame_rate,
+                    },
+                )
+                .map_err(|message| QiCutRenderError::InvalidEffect {
+                    clip_id: layer.id.clone(),
+                    message,
+                })?;
+                active_label = Some(foreground_label);
+            } else if separate_shadows {
                 filter.push_str(&format!(
-                    ";[{shadow_base}]drawtext=font='{}':textfile='{}':fontsize={}:spacing={}:borderw={}:bordercolor='{}':fontcolor='{}':x='{}':y={}:fix_bounds=1{}[{foreground_label}]",
+                    ";[{}]drawtext=font='{}':textfile='{}':fontsize={}:spacing={}:borderw={}:bordercolor='{}':fontcolor='{}':x='{}':y={}:fix_bounds=1{}[{foreground_label}]",
+                    shadow_base.as_deref().expect("shadow layer has an explicit label"),
                     qicut_escape_filter_option(&font_selector),
                     qicut_escape_filter_option(file_name),
                     qicut_decimal(*font_size_px),
@@ -5711,6 +5758,7 @@ struct QiCutTextAnimationRenderContext<'a> {
     text_outline_width_px: f64,
     text_outline_color: &'a str,
     text_shadows: &'a [QiCutTextShadow],
+    text_gradient_fill: Option<&'a QiCutTextGradientFill>,
     font_weight: f64,
     font_style: QiCutFontStyle,
     color: &'a str,
@@ -5772,6 +5820,7 @@ fn qicut_text_split_animation_filter(
                 text_outline_width_px: context.text_outline_width_px,
                 text_outline_color: context.text_outline_color,
                 text_shadows: context.text_shadows,
+                text_gradient_fill: context.text_gradient_fill,
                 font_weight: context.font_weight,
                 font_style: context.font_style,
                 color: context.color,
@@ -5826,6 +5875,7 @@ fn qicut_text_split_animation_segment_filter(
         text_outline_width_px,
         text_outline_color,
         text_shadows,
+        text_gradient_fill,
         font_weight,
         font_style,
         color,
@@ -5902,18 +5952,15 @@ fn qicut_text_split_animation_segment_filter(
         text_files.push(text_file);
         let font_selector = qicut_text_font_selector(font_family, font_weight, font_style);
         let draw_text_base = format!(
-            "drawtext=font='{}':textfile='{}':fontsize={}:spacing={}:borderw={}:bordercolor='{}':fontcolor='{}'",
+            "drawtext=font='{}':textfile='{}':fontsize={}:spacing={}",
             qicut_escape_filter_option(&font_selector),
             qicut_escape_filter_option(&file_name),
             qicut_decimal(font_size_px),
             qicut_decimal(letter_spacing_px.unwrap_or(0.0)),
-            qicut_decimal(text_outline_width_px),
-            qicut_escape_filter_option(text_outline_color),
-            qicut_escape_filter_option(color),
         );
         let escaped_alpha = qicut_escape_filter_expression(&alpha_expression);
-        let draw_text = format!(
-            "{draw_text_base}:x='{}':y='{}':alpha='{escaped_alpha}':fix_bounds=1",
+        let draw_text_position = format!(
+            ":x='{}':y='{}':alpha='{escaped_alpha}':fix_bounds=1",
             qicut_escape_filter_expression(&qicut_decimal(part.x_px)),
             qicut_escape_filter_expression(&qicut_text_y_expression(
                 animation.preset,
@@ -5921,6 +5968,12 @@ fn qicut_text_split_animation_segment_filter(
                 font_size_px,
                 &alpha_expression,
             )),
+        );
+        let draw_text = format!(
+            "{draw_text_base}:borderw={}:bordercolor='{}':fontcolor='{}'{draw_text_position}",
+            qicut_decimal(text_outline_width_px),
+            qicut_escape_filter_option(text_outline_color),
+            qicut_escape_filter_option(color),
         );
 
         if matches!(
@@ -5970,7 +6023,73 @@ fn qicut_text_split_animation_segment_filter(
                     );
                     shadow_base = shadow_label;
                 }
-                graph.push_str(&format!(";[{shadow_base}]{draw_text}[{label}]"));
+                if let Some(gradient_fill) = text_gradient_fill {
+                    let gradient_draw_text = format!(
+                        "{draw_text_base}:x='{}':y='{}':alpha='{escaped_alpha}':fix_bounds=1",
+                        qicut_escape_filter_expression(&qicut_decimal(part.x_px)),
+                        qicut_escape_filter_expression(&qicut_text_y_expression(
+                            animation.preset,
+                            part.y_px,
+                            font_size_px,
+                            &alpha_expression,
+                        )),
+                    );
+                    qicut_append_text_gradient_fill(
+                        &mut graph,
+                        QiCutTextGradientFilter {
+                            fill: gradient_fill,
+                            base_label: &shadow_base,
+                            output_label: &label,
+                            stem: &format!("qicut_text_gradient_{graph_key}_{part_number}"),
+                            draw_text: &gradient_draw_text,
+                            outline_width_px: text_outline_width_px,
+                            outline_color: text_outline_color,
+                            source_size: size,
+                            gradient_size: size,
+                            gradient_origin: (0.0, 0.0),
+                            duration_us,
+                            frame_rate,
+                        },
+                    )
+                    .map_err(|message| QiCutRenderError::InvalidEffect {
+                        clip_id: layer_id.to_owned(),
+                        message,
+                    })?;
+                } else {
+                    graph.push_str(&format!(";[{shadow_base}]{draw_text}[{label}]"));
+                }
+            } else if let Some(gradient_fill) = text_gradient_fill {
+                let gradient_draw_text = format!(
+                    "{draw_text_base}:x='{}':y='{}':alpha='{escaped_alpha}':fix_bounds=1",
+                    qicut_escape_filter_expression(&qicut_decimal(part.x_px)),
+                    qicut_escape_filter_expression(&qicut_text_y_expression(
+                        animation.preset,
+                        part.y_px,
+                        font_size_px,
+                        &alpha_expression,
+                    )),
+                );
+                qicut_append_text_gradient_fill(
+                    &mut graph,
+                    QiCutTextGradientFilter {
+                        fill: gradient_fill,
+                        base_label: &previous,
+                        output_label: &label,
+                        stem: &format!("qicut_text_gradient_{graph_key}_{part_number}"),
+                        draw_text: &gradient_draw_text,
+                        outline_width_px: text_outline_width_px,
+                        outline_color: text_outline_color,
+                        source_size: size,
+                        gradient_size: size,
+                        gradient_origin: (0.0, 0.0),
+                        duration_us,
+                        frame_rate,
+                    },
+                )
+                .map_err(|message| QiCutRenderError::InvalidEffect {
+                    clip_id: layer_id.to_owned(),
+                    message,
+                })?;
             } else {
                 graph.push_str(&format!(";[{previous}]{draw_text}[{label}]"));
             }
@@ -6046,9 +6165,39 @@ fn qicut_text_split_animation_segment_filter(
         let local_draw_text = format!(
             "{draw_text_base}:x={padding_px}:y={padding_px}:alpha='{escaped_alpha}':fix_bounds=1"
         );
-        graph.push_str(&format!(
-            ";[{local_active_label}]{local_draw_text}[{local_text_label}]"
-        ));
+        if let Some(gradient_fill) = text_gradient_fill {
+            qicut_append_text_gradient_fill(
+                &mut graph,
+                QiCutTextGradientFilter {
+                    fill: gradient_fill,
+                    base_label: &local_active_label,
+                    output_label: &local_text_label,
+                    stem: &format!("qicut_text_gradient_{graph_key}_{part_number}"),
+                    draw_text: &local_draw_text,
+                    outline_width_px: text_outline_width_px,
+                    outline_color: text_outline_color,
+                    source_size: (local_width, local_height),
+                    gradient_size: size,
+                    gradient_origin: (
+                        part.x_px - f64::from(padding_px),
+                        part.y_px - f64::from(padding_px),
+                    ),
+                    duration_us,
+                    frame_rate,
+                },
+            )
+            .map_err(|message| QiCutRenderError::InvalidEffect {
+                clip_id: layer_id.to_owned(),
+                message,
+            })?;
+        } else {
+            graph.push_str(&format!(
+                ";[{local_active_label}]{draw_text_base}:borderw={}:bordercolor='{}':fontcolor='{}':x={padding_px}:y={padding_px}:alpha='{escaped_alpha}':fix_bounds=1[{local_text_label}]",
+                qicut_decimal(text_outline_width_px),
+                qicut_escape_filter_option(text_outline_color),
+                qicut_escape_filter_option(color),
+            ));
+        }
         local_active_label = local_text_label;
         if animation.preset == QiCutTextPreset::Blur {
             let commands = qicut_text_blur_commands(

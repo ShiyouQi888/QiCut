@@ -1,0 +1,202 @@
+//! FFmpeg filtergraph construction for native composition text gradients.
+
+use qicut_project::{QiCutRational, QiCutTextGradientFill};
+
+pub(super) struct QiCutTextGradientFilter<'a> {
+    pub fill: &'a QiCutTextGradientFill,
+    pub base_label: &'a str,
+    pub output_label: &'a str,
+    pub stem: &'a str,
+    /// A drawtext filter with font, textfile, size, position and optional alpha already set.
+    pub draw_text: &'a str,
+    pub outline_width_px: f64,
+    pub outline_color: &'a str,
+    pub source_size: (u32, u32),
+    pub gradient_size: (u32, u32),
+    pub gradient_origin: (f64, f64),
+    pub duration_us: u64,
+    pub frame_rate: QiCutRational,
+}
+
+pub(super) fn qicut_append_text_gradient_fill(
+    graph: &mut String,
+    filter: QiCutTextGradientFilter<'_>,
+) -> Result<(), String> {
+    let (width, height) = filter.source_size;
+    let duration = qicut_text_gradient_seconds(filter.duration_us);
+    let rate = qicut_text_gradient_rate(filter.frame_rate);
+    let mut fill_base = filter.base_label.to_owned();
+
+    if filter.outline_width_px > 0.0 {
+        let outline_rgba = format!("{}_outline_rgba", filter.stem);
+        let outline_mask = format!("{}_outline_mask", filter.stem);
+        let outline_color = format!("{}_outline_color", filter.stem);
+        let outline_layer = format!("{}_outline_layer", filter.stem);
+        let outline_composite = format!("{}_outline_composite", filter.stem);
+        graph.push_str(&format!(
+            ";color=c=black@0:s={width}x{height}:r={rate}:d={duration},format=rgba,{}:fontcolor=white@0:borderw={}:bordercolor=white[{outline_rgba}]",
+            filter.draw_text,
+            qicut_text_gradient_decimal(filter.outline_width_px)
+        ));
+        graph.push_str(&format!(
+            ";[{outline_rgba}]alphaextract,format=gray[{outline_mask}];color=c='{}':s={width}x{height}:r={rate}:d={duration},format=rgba[{outline_color}];[{outline_color}][{outline_mask}]alphamerge[{outline_layer}];[{}][{outline_layer}]overlay=x=0:y=0:eof_action=pass:shortest=1:format=auto[{outline_composite}]",
+            qicut_text_gradient_escape_option(filter.outline_color),
+            filter.base_label
+        ));
+        fill_base = outline_composite;
+    }
+
+    let mask_rgba = format!("{}_mask_rgba", filter.stem);
+    let glyph_mask = format!("{}_glyph_mask", filter.stem);
+    let gradient = format!("{}_gradient", filter.stem);
+    let gradient_fill = format!("{}_gradient_fill", filter.stem);
+    let gradient_position = qicut_text_gradient_position(&filter);
+    let red = qicut_text_gradient_channel_expression(&filter.fill.stops, 0, &gradient_position)?;
+    let green = qicut_text_gradient_channel_expression(&filter.fill.stops, 1, &gradient_position)?;
+    let blue = qicut_text_gradient_channel_expression(&filter.fill.stops, 2, &gradient_position)?;
+    graph.push_str(&format!(
+        ";color=c=black@0:s={width}x{height}:r={rate}:d={duration},format=rgba,{}:fontcolor=white:borderw=0:bordercolor=white[{mask_rgba}];[{mask_rgba}]alphaextract,format=gray[{glyph_mask}];color=c=black:s={width}x{height}:r={rate}:d={duration},format=rgba,geq=r='{}':g='{}':b='{}':a=255[{gradient}];[{gradient}][{glyph_mask}]alphamerge[{gradient_fill}];[{}][{gradient_fill}]overlay=x=0:y=0:eof_action=pass:shortest=1:format=auto[{}]",
+        filter.draw_text,
+        qicut_text_gradient_escape_expression(&red),
+        qicut_text_gradient_escape_expression(&green),
+        qicut_text_gradient_escape_expression(&blue),
+        fill_base,
+        filter.output_label
+    ));
+    Ok(())
+}
+
+fn qicut_text_gradient_position(filter: &QiCutTextGradientFilter<'_>) -> String {
+    let angle = filter.fill.angle_deg.to_radians();
+    let direction_x = angle.sin();
+    let direction_y = -angle.cos();
+    let width = f64::from(filter.gradient_size.0.max(1));
+    let height = f64::from(filter.gradient_size.1.max(1));
+    let half_length = (direction_x.abs() * width + direction_y.abs() * height) / 2.0;
+    let (origin_x, origin_y) = filter.gradient_origin;
+    format!(
+        "max(0,min(1,(((X+{})-{})*{}-((Y+{})-{})*{})/{half_length}+0.5))",
+        qicut_text_gradient_decimal(origin_x),
+        qicut_text_gradient_decimal(width / 2.0),
+        qicut_text_gradient_decimal(direction_x),
+        qicut_text_gradient_decimal(origin_y),
+        qicut_text_gradient_decimal(height / 2.0),
+        qicut_text_gradient_decimal(direction_y)
+    )
+}
+
+fn qicut_text_gradient_channel_expression(
+    stops: &[qicut_project::QiCutTextGradientStop],
+    channel: usize,
+    position: &str,
+) -> Result<String, String> {
+    let colors = stops
+        .iter()
+        .map(|stop| {
+            qicut_text_gradient_color(&stop.color)
+                .map(|color| (stop.offset, color[channel]))
+                .ok_or_else(|| format!("unsupported gradient stop color `{}`", stop.color))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let Some((_, last)) = colors.last().copied() else {
+        return Err("text gradient needs at least two color stops".to_owned());
+    };
+    let mut expression = last.to_string();
+    for pair in colors.windows(2).rev() {
+        let (start_offset, start_color) = pair[0];
+        let (end_offset, end_color) = pair[1];
+        let value = if end_offset <= start_offset {
+            end_color.to_string()
+        } else {
+            format!(
+                "({start_color}+({end_color}-{start_color})*({position}-{})/{})",
+                qicut_text_gradient_decimal(start_offset),
+                qicut_text_gradient_decimal(end_offset - start_offset)
+            )
+        };
+        expression = format!(
+            "if(lt({position},{}),{value},{expression})",
+            qicut_text_gradient_decimal(end_offset)
+        );
+    }
+    let (first_offset, first_color) = colors[0];
+    expression = format!(
+        "if(lt({position},{}),{first_color},{expression})",
+        qicut_text_gradient_decimal(first_offset)
+    );
+    Ok(format!("max(0,min(255,{expression}))"))
+}
+
+fn qicut_text_gradient_color(color: &str) -> Option<[f64; 3]> {
+    let named = match color.to_ascii_lowercase().as_str() {
+        "black" => Some([0, 0, 0]),
+        "white" => Some([255, 255, 255]),
+        "red" => Some([255, 0, 0]),
+        "green" => Some([0, 128, 0]),
+        "blue" => Some([0, 0, 255]),
+        "yellow" => Some([255, 255, 0]),
+        "cyan" | "aqua" => Some([0, 255, 255]),
+        "magenta" | "fuchsia" => Some([255, 0, 255]),
+        "lime" => Some([0, 255, 0]),
+        "gray" | "grey" => Some([128, 128, 128]),
+        "silver" => Some([192, 192, 192]),
+        "navy" => Some([0, 0, 128]),
+        "orange" => Some([255, 165, 0]),
+        "purple" => Some([128, 0, 128]),
+        _ => None,
+    };
+    if let Some(rgb) = named {
+        return Some(rgb.map(f64::from));
+    }
+    let hex = color.strip_prefix('#')?;
+    let pair = |index: usize| u8::from_str_radix(hex.get(index..index + 2)?, 16).ok();
+    match hex.len() {
+        3 => Some([
+            f64::from(u8::from_str_radix(&hex[0..1].repeat(2), 16).ok()?),
+            f64::from(u8::from_str_radix(&hex[1..2].repeat(2), 16).ok()?),
+            f64::from(u8::from_str_radix(&hex[2..3].repeat(2), 16).ok()?),
+        ]),
+        4 if hex.ends_with('f') || hex.ends_with('F') => Some([
+            f64::from(u8::from_str_radix(&hex[0..1].repeat(2), 16).ok()?),
+            f64::from(u8::from_str_radix(&hex[1..2].repeat(2), 16).ok()?),
+            f64::from(u8::from_str_radix(&hex[2..3].repeat(2), 16).ok()?),
+        ]),
+        6 => Some([
+            f64::from(pair(0)?),
+            f64::from(pair(2)?),
+            f64::from(pair(4)?),
+        ]),
+        8 if hex.ends_with("ff") || hex.ends_with("FF") => Some([
+            f64::from(pair(0)?),
+            f64::from(pair(2)?),
+            f64::from(pair(4)?),
+        ]),
+        _ => None,
+    }
+}
+
+fn qicut_text_gradient_escape_option(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace(':', "\\:")
+        .replace('\'', "\\'")
+        .replace(',', "\\,")
+        .replace('[', "\\[")
+        .replace(']', "\\]")
+}
+
+fn qicut_text_gradient_escape_expression(value: &str) -> String {
+    value.replace(',', "\\,")
+}
+
+fn qicut_text_gradient_rate(rate: QiCutRational) -> String {
+    format!("{}/{}", rate.numerator, rate.denominator)
+}
+
+fn qicut_text_gradient_seconds(time_us: u64) -> String {
+    format!("{}.{:06}", time_us / 1_000_000, time_us % 1_000_000)
+}
+
+fn qicut_text_gradient_decimal(value: f64) -> String {
+    format!("{value:.6}")
+}

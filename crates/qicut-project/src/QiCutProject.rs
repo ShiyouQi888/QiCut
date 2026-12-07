@@ -1879,6 +1879,25 @@ pub struct QiCutTextShadow {
     pub color: String,
 }
 
+/// One color stop in a linear glyph-fill gradient. Stop offsets are normalized to `0..=1`.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
+pub struct QiCutTextGradientStop {
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub offset: f64,
+    #[schemars(length(max = 32))]
+    pub color: String,
+}
+
+/// Linear color fill clipped to composition text glyphs.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
+pub struct QiCutTextGradientFill {
+    /// CSS angle convention: zero points up and ninety points right.
+    #[schemars(range(min = 0.0, max = 360.0))]
+    pub angle_deg: f64,
+    #[schemars(length(min = 2, max = 16))]
+    pub stops: Vec<QiCutTextGradientStop>,
+}
+
 fn qicut_deserialize_text_shadows<'de, D>(deserializer: D) -> Result<Vec<QiCutTextShadow>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -1966,6 +1985,9 @@ pub enum QiCutLayerContent {
         /// Optional CSS glyph fill kept distinct from the inherited `color` property.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         text_fill_color: Option<String>,
+        /// Optional native linear gradient painted through the glyph alpha mask.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text_gradient_fill: Option<Box<QiCutTextGradientFill>>,
         /// Horizontal line alignment inside the layer's visual box.
         #[serde(default)]
         text_align: QiCutTextAlign,
@@ -4453,6 +4475,7 @@ fn validate_layer_content(
             font_weight,
             color,
             text_fill_color,
+            text_gradient_fill,
             text_align: _,
             font_style: _,
             text_transform: _,
@@ -4500,6 +4523,16 @@ fn validate_layer_content(
                     "invalid_layer_text_fill_color",
                     &format!("{path}.content.text_fill_color"),
                     "Text fill color must be a standard color name or a 3/4/6/8 digit hexadecimal color.",
+                );
+            }
+            if let Some(gradient) = text_gradient_fill
+                && (text_fill_color.is_some() || !qicut_text_gradient_fill_is_valid(gradient))
+            {
+                push_diagnostic(
+                    diagnostics,
+                    "invalid_layer_text_gradient_fill",
+                    &format!("{path}.content.text_gradient_fill"),
+                    "Text gradient fill needs 2–16 ordered stops with supported opaque colors and a finite angle from 0 through 360 degrees; it cannot be combined with text_fill_color.",
                 );
             }
             if text_outline_color
@@ -4585,6 +4618,56 @@ fn qicut_color_is_valid(color: &str) -> bool {
             && hex.bytes().all(|byte| byte.is_ascii_hexdigit());
     }
     !color.is_empty() && color.len() <= 32 && color.bytes().all(|byte| byte.is_ascii_alphabetic())
+}
+
+fn qicut_text_gradient_fill_is_valid(gradient: &QiCutTextGradientFill) -> bool {
+    (0.0..=360.0).contains(&gradient.angle_deg)
+        && gradient.angle_deg.is_finite()
+        && (2..=16).contains(&gradient.stops.len())
+        && gradient.stops.iter().all(|stop| {
+            stop.offset.is_finite()
+                && (0.0..=1.0).contains(&stop.offset)
+                && qicut_text_gradient_color_is_valid(&stop.color)
+        })
+        && gradient
+            .stops
+            .windows(2)
+            .all(|pair| pair[0].offset <= pair[1].offset)
+}
+
+fn qicut_text_gradient_color_is_valid(color: &str) -> bool {
+    if !qicut_color_is_valid(color) {
+        return false;
+    }
+    if let Some(hex) = color.strip_prefix('#') {
+        return matches!(hex.len(), 3 | 4 | 6 | 8)
+            && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+            && match hex.len() {
+                4 => hex.ends_with('f') || hex.ends_with('F'),
+                8 => hex.ends_with("ff") || hex.ends_with("FF"),
+                _ => true,
+            };
+    }
+    matches!(
+        color.to_ascii_lowercase().as_str(),
+        "black"
+            | "white"
+            | "red"
+            | "green"
+            | "blue"
+            | "yellow"
+            | "cyan"
+            | "aqua"
+            | "magenta"
+            | "fuchsia"
+            | "lime"
+            | "gray"
+            | "grey"
+            | "silver"
+            | "navy"
+            | "orange"
+            | "purple"
+    )
 }
 
 fn qicut_layer_visual_is_valid(visual: &QiCutLayerVisual) -> bool {

@@ -78,6 +78,7 @@ pub(super) fn qicut_openfilm_static_composition_asset_ids(
                 font_style: _,
                 color,
                 text_fill_color,
+                text_gradient_fill,
                 text_align: _,
                 text_transform: _,
             } if text.len() <= 16_384
@@ -111,7 +112,11 @@ pub(super) fn qicut_openfilm_static_composition_asset_ids(
                 && qicut_openfilm_page_color_is_supported(color)
                 && text_fill_color
                     .as_deref()
-                    .is_none_or(qicut_openfilm_page_color_is_supported) => {}
+                    .is_none_or(qicut_openfilm_page_color_is_supported)
+                && text_gradient_fill
+                    .as_deref()
+                    .is_none_or(qicut_openfilm_page_gradient_fill_is_supported)
+                && !(text_fill_color.is_some() && text_gradient_fill.is_some()) => {}
             QiCutLayerContent::Shape { fill, .. }
                 if qicut_openfilm_page_color_is_supported(fill) => {}
             QiCutLayerContent::Asset { asset_id } => {
@@ -280,6 +285,7 @@ pub(super) fn qicut_openfilm_static_composition_page(
                 font_style,
                 color,
                 text_fill_color,
+                text_gradient_fill,
                 text_align,
                 text_transform,
             } => {
@@ -339,9 +345,32 @@ pub(super) fn qicut_openfilm_static_composition_page(
                     QiCutFontStyle::Oblique => "oblique",
                 };
                 styles.push(format!("font-style:{font_style}"));
-                styles.push(format!("color:{color}"));
-                if let Some(text_fill_color) = text_fill_color {
-                    styles.push(format!("-webkit-text-fill-color:{text_fill_color}"));
+                if let Some(gradient) = text_gradient_fill {
+                    let stops = gradient
+                        .stops
+                        .iter()
+                        .map(|stop| {
+                            format!(
+                                "{} {}%",
+                                stop.color,
+                                qicut_openfilm_page_number(stop.offset * 100.0)
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    styles.push(format!(
+                        "background-image:linear-gradient({}deg, {stops})",
+                        qicut_openfilm_page_number(gradient.angle_deg)
+                    ));
+                    styles.push("color:transparent".to_owned());
+                    styles.push("-webkit-text-fill-color:transparent".to_owned());
+                    styles.push("background-clip:text".to_owned());
+                    styles.push("-webkit-background-clip:text".to_owned());
+                } else {
+                    styles.push(format!("color:{color}"));
+                    if let Some(text_fill_color) = text_fill_color {
+                        styles.push(format!("-webkit-text-fill-color:{text_fill_color}"));
+                    }
                 }
                 let text_align = match text_align {
                     QiCutTextAlign::Left => "left",
@@ -411,6 +440,55 @@ fn qicut_openfilm_page_color_is_supported(color: &str) -> bool {
             && hex.bytes().all(|byte| byte.is_ascii_hexdigit());
     }
     !color.is_empty() && color.len() <= 32 && color.bytes().all(|byte| byte.is_ascii_alphabetic())
+}
+
+fn qicut_openfilm_page_gradient_fill_is_supported(
+    gradient: &qicut_project::QiCutTextGradientFill,
+) -> bool {
+    (0.0..=360.0).contains(&gradient.angle_deg)
+        && gradient.angle_deg.is_finite()
+        && (2..=16).contains(&gradient.stops.len())
+        && gradient.stops.iter().all(|stop| {
+            stop.offset.is_finite()
+                && (0.0..=1.0).contains(&stop.offset)
+                && qicut_openfilm_page_gradient_color_is_supported(&stop.color)
+        })
+        && gradient
+            .stops
+            .windows(2)
+            .all(|pair| pair[0].offset <= pair[1].offset)
+}
+
+fn qicut_openfilm_page_gradient_color_is_supported(color: &str) -> bool {
+    if let Some(hex) = color.strip_prefix('#') {
+        return matches!(hex.len(), 3 | 4 | 6 | 8)
+            && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+            && match hex.len() {
+                4 => hex.ends_with('f') || hex.ends_with('F'),
+                8 => hex.ends_with("ff") || hex.ends_with("FF"),
+                _ => true,
+            };
+    }
+    matches!(
+        color.to_ascii_lowercase().as_str(),
+        "black"
+            | "white"
+            | "red"
+            | "green"
+            | "blue"
+            | "yellow"
+            | "cyan"
+            | "aqua"
+            | "magenta"
+            | "fuchsia"
+            | "lime"
+            | "gray"
+            | "grey"
+            | "silver"
+            | "navy"
+            | "orange"
+            | "purple"
+    )
 }
 
 fn qicut_openfilm_page_effects_supported(effects: &[QiCutEffect]) -> bool {
