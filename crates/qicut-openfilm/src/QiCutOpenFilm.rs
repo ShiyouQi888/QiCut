@@ -8821,6 +8821,9 @@ fn qicut_parse_clip_visual(
         if let Some(grade) = &native_grade {
             visual.color_adjust = grade.clip_grade.color_adjust.clone();
             visual.color_wheels = Box::new(grade.clip_grade.color_wheels);
+            visual
+                .effects
+                .extend(grade.clip_grade.color_effects.iter().cloned());
         }
         match qicut_openfilm_import_lut_chain(
             lut_import.project_root,

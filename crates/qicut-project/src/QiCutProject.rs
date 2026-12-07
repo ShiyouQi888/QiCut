@@ -4879,7 +4879,7 @@ fn qicut_transform_3d_is_valid(transform: QiCutTransform3d) -> bool {
         && transform.rotate_y_deg.abs() <= 36_000.0
 }
 
-fn qicut_effect_is_valid(effect: &QiCutEffect) -> bool {
+pub(crate) fn qicut_effect_is_valid(effect: &QiCutEffect) -> bool {
     match effect {
         QiCutEffect::Brightness { value } => value.is_finite() && (-1.0..=1.0).contains(value),
         QiCutEffect::Contrast { value } => value.is_finite() && (0.0..=4.0).contains(value),

@@ -1,6 +1,9 @@
 //! Bounded conversion of supported OpenFilm CTF/CLF transforms into QiCut's cube storage.
 
-use crate::{QiCutColorAdjust, QiCutColorWheel, QiCutColorWheels};
+use crate::{
+    QiCutColorAdjust, QiCutColorWheel, QiCutColorWheels, QiCutEffect, QiCutHueCurves,
+    qicut_effect_is_valid,
+};
 use qicut_color::{
     QICUT_GRADING_RGB_CURVE_MAX_CONTROL_POINTS, QiCutFixedFunctionTransform,
     QiCutGradingHueCurveStyle, QiCutGradingHueCurveTransform, QiCutGradingRgbCurveStyle,
@@ -220,6 +223,7 @@ pub fn qicut_convert_ctf_lut_to_cube(input: &str, source_format: &str) -> Result
 pub struct QiCutClipColorGrade {
     pub color_adjust: QiCutColorAdjust,
     pub color_wheels: QiCutColorWheels,
+    pub color_effects: Vec<QiCutEffect>,
 }
 
 fn qicut_validate_native_wheel_zone(wheel: QiCutColorWheel, zone: usize) -> Result<(), String> {
@@ -231,6 +235,154 @@ fn qicut_validate_native_wheel_zone(wheel: QiCutColorWheel, zone: usize) -> Resu
         return Err("OpenFilm shot CTF color-wheel values are outside QiCut's ranges".to_owned());
     }
     Ok(())
+}
+
+fn qicut_parse_openfilm_curve_points(
+    node: Node<'_, '_>,
+    operation: &str,
+) -> Result<Vec<[f64; 2]>, String> {
+    let curve = qicut_parse_grading_curve_channel(node, operation)?;
+    if curve.slopes.iter().any(|slope| *slope != 0.0) {
+        return Err(format!(
+            "OpenFilm shot CTF {operation} uses explicit slopes that QiCut cannot edit"
+        ));
+    }
+    Ok(curve.points)
+}
+
+fn qicut_parse_openfilm_rgb_curve_effect(
+    node: Node<'_, '_>,
+) -> Result<Option<QiCutEffect>, String> {
+    qicut_validate_operation_attributes(
+        node,
+        &["inBitDepth", "outBitDepth", "style", "id", "name"],
+    )?;
+    if qicut_attribute(node, "name") != Some("curves")
+        || qicut_attribute(node, "inBitDepth") != Some("32f")
+        || qicut_attribute(node, "outBitDepth") != Some("32f")
+        || qicut_attribute(node, "style") != Some("log")
+    {
+        return Err(
+            "OpenFilm shot CTF RGB curves use an unsupported name, style, or bit depth".to_owned(),
+        );
+    }
+
+    let identity = || vec![[0.0, 0.0], [0.5, 0.5], [1.0, 1.0]];
+    let mut curves = [identity(), identity(), identity(), identity()];
+    let mut seen = [false; 4];
+    for channel in node.children() {
+        if channel.is_text() && !channel.text().unwrap_or_default().trim().is_empty() {
+            return Err(
+                "OpenFilm shot CTF RGB curves contain text outside channel elements".to_owned(),
+            );
+        }
+        if !channel.is_element() {
+            continue;
+        }
+        let name = channel.tag_name().name();
+        if qicut_is_metadata_element(name) {
+            continue;
+        }
+        let index = match name.to_ascii_lowercase().as_str() {
+            "master" => 0,
+            "red" => 1,
+            "green" => 2,
+            "blue" => 3,
+            _ => {
+                return Err(format!(
+                    "OpenFilm shot CTF RGB curves contain unsupported <{name}>"
+                ));
+            }
+        };
+        if std::mem::replace(&mut seen[index], true) {
+            return Err(format!("OpenFilm shot CTF RGB curves repeat <{name}>"));
+        }
+        curves[index] = qicut_parse_openfilm_curve_points(channel, "RGB curve")?;
+    }
+
+    let effect = QiCutEffect::RgbCurves {
+        master: std::mem::take(&mut curves[0]),
+        red: std::mem::take(&mut curves[1]),
+        green: std::mem::take(&mut curves[2]),
+        blue: std::mem::take(&mut curves[3]),
+    };
+    if !qicut_effect_is_valid(&effect) {
+        return Err("OpenFilm shot CTF RGB curves exceed QiCut's editable ranges".to_owned());
+    }
+    Ok((effect != QiCutEffect::qicut_identity_rgb_curves()).then_some(effect))
+}
+
+fn qicut_parse_openfilm_hue_curve_effect(
+    node: Node<'_, '_>,
+) -> Result<Option<QiCutEffect>, String> {
+    qicut_validate_operation_attributes(
+        node,
+        &["inBitDepth", "outBitDepth", "style", "id", "name"],
+    )?;
+    if qicut_attribute(node, "name") != Some("hue-curves")
+        || qicut_attribute(node, "inBitDepth") != Some("32f")
+        || qicut_attribute(node, "outBitDepth") != Some("32f")
+        || qicut_attribute(node, "style") != Some("log")
+    {
+        return Err(
+            "OpenFilm shot CTF hue curves use an unsupported name, style, or bit depth".to_owned(),
+        );
+    }
+
+    let mut curves = QiCutHueCurves::default();
+    let mut seen = [false; 8];
+    for channel in node.children() {
+        if channel.is_text() && !channel.text().unwrap_or_default().trim().is_empty() {
+            return Err(
+                "OpenFilm shot CTF hue curves contain text outside channel elements".to_owned(),
+            );
+        }
+        if !channel.is_element() {
+            continue;
+        }
+        let name = channel.tag_name().name();
+        if qicut_is_metadata_element(name) {
+            continue;
+        }
+        let index = match name.to_ascii_lowercase().as_str() {
+            "huehue" => 0,
+            "huesat" => 1,
+            "huelum" => 2,
+            "lumsat" => 3,
+            "satsat" => 4,
+            "lumlum" => 5,
+            "satlum" => 6,
+            "huefx" => 7,
+            _ => {
+                return Err(format!(
+                    "OpenFilm shot CTF hue curves contain unsupported <{name}>"
+                ));
+            }
+        };
+        if std::mem::replace(&mut seen[index], true) {
+            return Err(format!("OpenFilm shot CTF hue curves repeat <{name}>"));
+        }
+        let points = qicut_parse_openfilm_curve_points(channel, "hue curve")?;
+        match index {
+            0 => curves.hue_hue = points,
+            1 => curves.hue_sat = points,
+            2 => curves.hue_lum = points,
+            3 => curves.lum_sat = points,
+            4 => curves.sat_sat = points,
+            5 => curves.lum_lum = points,
+            6 => curves.sat_lum = points,
+            7 => curves.hue_fx = points,
+            _ => unreachable!("hue curve channel was validated above"),
+        }
+    }
+
+    let effect = QiCutEffect::HueCurves {
+        curves: Box::new(curves.clone()),
+    };
+    if !qicut_effect_is_valid(&effect) {
+        return Err("OpenFilm shot CTF hue curves exceed QiCut's editable ranges".to_owned());
+    }
+    Ok((curves != QiCutHueCurves::default()).then_some(effect))
 }
 
 /// Read a bounded OpenFilm shot CTF subset into editable clip-grade values.
@@ -257,7 +409,17 @@ pub fn qicut_parse_openfilm_clip_color_grade_ctf(
                         .eq_ignore_ascii_case("GradingPrimary")
                         && qicut_attribute(child, "name") == Some("adjust"))
                         || (child.tag_name().name().eq_ignore_ascii_case("GradingTone")
-                            && qicut_attribute(child, "name") == Some("adjust-tone")))
+                            && qicut_attribute(child, "name") == Some("adjust-tone"))
+                        || (child
+                            .tag_name()
+                            .name()
+                            .eq_ignore_ascii_case("GradingRGBCurve")
+                            && qicut_attribute(child, "name") == Some("curves"))
+                        || (child
+                            .tag_name()
+                            .name()
+                            .eq_ignore_ascii_case("GradingHueCurve")
+                            && qicut_attribute(child, "name") == Some("hue-curves")))
             }))
     {
         return Ok(None);
@@ -293,6 +455,10 @@ pub fn qicut_parse_openfilm_clip_color_grade_ctf(
     let mut has_basic_tone = false;
     let mut has_wheel_tone = false;
     let mut has_native_openfilm_tone = false;
+    let mut has_native_rgb_curve = false;
+    let mut has_native_hue_curve = false;
+    let mut has_native_color_curve = false;
+    let mut color_effects = Vec::new();
     let mut native_tone_zones = [None; 3];
     let mut native_wheel_signature = false;
     for child in root.children() {
@@ -309,6 +475,11 @@ pub fn qicut_parse_openfilm_clip_color_grade_ctf(
         }
         match name.to_ascii_lowercase().as_str() {
             "gradingprimary" => {
+                if has_native_color_curve {
+                    return Err(
+                        "OpenFilm shot CTF primary controls appear after color curves".to_owned(),
+                    );
+                }
                 if has_primary || qicut_attribute(operation, "name") != Some("adjust") {
                     return Err(
                         "QiCut shot CTF has a duplicate or unexpected GradingPrimary".to_owned(),
@@ -352,6 +523,11 @@ pub fn qicut_parse_openfilm_clip_color_grade_ctf(
                 adjust.saturation = (primary.saturation - 1.0) * 100.0;
             }
             "gradingtone" => {
+                if has_native_color_curve {
+                    return Err(
+                        "OpenFilm shot CTF tone controls appear after color curves".to_owned()
+                    );
+                }
                 let operation_name = qicut_attribute(operation, "name");
                 let tone_kind = match (legacy_marker, operation_name) {
                     (true, Some("adjust-tone")) if !has_legacy_tone => {
@@ -558,6 +734,26 @@ pub fn qicut_parse_openfilm_clip_color_grade_ctf(
                     }
                 }
             }
+            "gradingrgbcurve" => {
+                if has_native_rgb_curve {
+                    return Err("OpenFilm shot CTF RGB curves appear more than once".to_owned());
+                }
+                has_native_rgb_curve = true;
+                has_native_color_curve = true;
+                if let Some(effect) = qicut_parse_openfilm_rgb_curve_effect(operation)? {
+                    color_effects.push(effect);
+                }
+            }
+            "gradinghuecurve" => {
+                if has_native_hue_curve {
+                    return Err("OpenFilm shot CTF hue curves appear more than once".to_owned());
+                }
+                has_native_hue_curve = true;
+                has_native_color_curve = true;
+                if let Some(effect) = qicut_parse_openfilm_hue_curve_effect(operation)? {
+                    color_effects.push(effect);
+                }
+            }
             _ => return Err(format!("QiCut shot CTF contains unsupported <{name}>")),
         }
     }
@@ -569,6 +765,8 @@ pub fn qicut_parse_openfilm_clip_color_grade_ctf(
         && !has_basic_tone
         && !has_wheel_tone
         && !has_native_openfilm_tone
+        && !has_native_rgb_curve
+        && !has_native_hue_curve
     {
         return Err("QiCut shot CTF contains no adjustment operations".to_owned());
     }
@@ -592,6 +790,7 @@ pub fn qicut_parse_openfilm_clip_color_grade_ctf(
     Ok(Some(QiCutClipColorGrade {
         color_adjust: adjust,
         color_wheels,
+        color_effects,
     }))
 }
 
