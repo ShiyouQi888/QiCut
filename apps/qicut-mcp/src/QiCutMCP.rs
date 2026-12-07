@@ -4235,7 +4235,7 @@ impl QiCutMcpServer {
             "text_gradient_fill": {
                 "shape": {"angle_deg": "finite CSS angle from 0 to 360; 0 points up, 90 points right", "stops": "2 to 16 ordered {offset: 0..=1, color: supported CSS name, transparent, #RGB/#RGBA/#RRGGBB/#RRGGBBAA} entries; color alpha is preserved"},
                 "rendering": "The shared native FFmpeg renderer applies the alpha-aware gradient through the text glyph mask for ordinary and split-animation text, in preview and export.",
-                "openfilm_import": "Imports one linear-gradient() used with background-clip:text and a transparent -webkit-text-fill-color. Supports degree/cardinal direction, 2 to 16 alpha-aware CSS color stops, and optional percentage positions.",
+                "openfilm_import": "Imports one linear-gradient() used with background-clip:text and a transparent -webkit-text-fill-color. Supports degree/cardinal direction, 2 to 16 alpha-aware CSS color stops, and one or two percentage positions per stop; two positions preserve hard color bands.",
                 "openfilm_export": "Static composition page export writes linear-gradient(), transparent glyph fill, and background-clip:text."
             },
             "text_transform": ["none", "capitalize", "uppercase", "lowercase"],

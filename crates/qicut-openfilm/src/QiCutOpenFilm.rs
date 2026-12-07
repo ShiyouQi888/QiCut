@@ -3186,7 +3186,7 @@ fn qicut_resolve_page_text_fills(
         let gradient = gradient_background
             .and_then(qicut_parse_page_text_gradient)
             .ok_or_else(|| {
-                "text fill supports one bounded linear-gradient with opaque color stops and optional percentage positions".to_owned()
+                "text fill supports one bounded linear-gradient with 2–16 ordered alpha-aware color stops and one or two in-range percentage positions per stop".to_owned()
             })?;
         return Ok((None, Some(gradient)));
     }
@@ -3225,29 +3225,35 @@ fn qicut_parse_page_text_gradient(value: &str) -> Option<QiCutTextGradientFill> 
     if !(2..=16).contains(&raw_stops.len()) {
         return None;
     }
-    let mut stops = raw_stops
-        .iter()
-        .map(|argument| {
-            let tokens = qicut_css_whitespace_tokens(argument);
-            if !(1..=2).contains(&tokens.len()) {
-                return None;
-            }
-            let color = qicut_page_color_to_native(tokens[0])?;
-            if !qicut_page_gradient_color_is_supported(&color) {
-                return None;
-            }
-            let offset = if let Some(position) = tokens.get(1) {
-                let percentage = position.strip_suffix('%')?.trim().parse::<f64>().ok()?;
-                Some(
-                    (percentage.is_finite() && (0.0..=100.0).contains(&percentage))
-                        .then_some(percentage / 100.0)?,
-                )
-            } else {
-                None
-            };
-            Some((color, offset))
-        })
-        .collect::<Option<Vec<_>>>()?;
+    let mut stops = Vec::with_capacity(raw_stops.len());
+    for argument in raw_stops {
+        let tokens = qicut_css_whitespace_tokens(argument);
+        if !(1..=3).contains(&tokens.len()) {
+            return None;
+        }
+        let color = qicut_page_color_to_native(tokens[0])?;
+        if !qicut_page_gradient_color_is_supported(&color) {
+            return None;
+        }
+        let first_offset = match tokens.get(1) {
+            Some(position) => Some(qicut_parse_page_gradient_stop_position(position)?),
+            None => None,
+        };
+        let second_offset = match tokens.get(2) {
+            Some(position) => Some(qicut_parse_page_gradient_stop_position(position)?),
+            None => None,
+        };
+        if second_offset.is_some_and(|second| first_offset.is_none_or(|first| first > second)) {
+            return None;
+        }
+        stops.push((color.clone(), first_offset));
+        if let Some(second_offset) = second_offset {
+            stops.push((color, Some(second_offset)));
+        }
+        if stops.len() > 16 {
+            return None;
+        }
+    }
     if stops.first()?.1.is_none() {
         stops[0].1 = Some(0.0);
     }
@@ -3288,6 +3294,11 @@ fn qicut_parse_page_text_gradient(value: &str) -> Option<QiCutTextGradientFill> 
         angle_deg: angle_deg.rem_euclid(360.0),
         stops: std::mem::take(&mut stops),
     })
+}
+
+fn qicut_parse_page_gradient_stop_position(value: &str) -> Option<f64> {
+    let percentage = value.strip_suffix('%')?.trim().parse::<f64>().ok()?;
+    (percentage.is_finite() && (0.0..=100.0).contains(&percentage)).then_some(percentage / 100.0)
 }
 
 fn qicut_split_page_css_commas(value: &str) -> Vec<&str> {
