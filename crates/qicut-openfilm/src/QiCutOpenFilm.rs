@@ -4,6 +4,8 @@
 //! the interoperable timeline subset and a bounded static HTML page subset into native QiCut
 //! clips, compositions, and layers, with explicit diagnostics for behavior that needs a rewrite.
 
+#[path = "QiCutOpenFilmAdjustExport.rs"]
+mod qicut_openfilm_adjust_export;
 #[path = "QiCutOpenFilmAnimationExport.rs"]
 mod qicut_openfilm_animation_export;
 #[path = "QiCutOpenFilmClipPath.rs"]

@@ -1,3 +1,5 @@
+2026-12-07 OpenFilm clip 基础调色 CTF 导出增量：QiCut `color_adjust` 七项基础值现在写入 OpenFilm 原生 `looks/shot-<clip-id>.ctf`，按 OpenFilm 的 log-style `GradingPrimary`/`GradingTone` 参数生成，并插入 `--of-lut` 的输入/图层/输出链；ID 清洗冲突、过长或不安全的路径产生诊断，色轮仍单独诊断为未导出。源码对照 OpenFilm `adjust.mjs` 与 `chain.mjs`。离线 locked workspace 编译、格式检查和严格 Clippy 通过；未运行测试或视觉色彩验收。QiCut 实时渲染的 SDR 调色仍是近似，完整 ACEScct/OCIO 与色轮往返继续推进。
+
 2026-12-07 原生合成线性与径向渐变文字填充：`QiCutLayerContent::Text` 增加兼容旧工程的可选 `text_gradient_fill`，保存 CSS 角度与 2–16 个有序、归一化位置的 CSS 色标并保留 alpha。静态 OpenFilm 页面可导入/导出线性渐变及居中 circle/ellipse farthest-corner 径向渐变，并把双位置色标展开成相邻同色点以保留硬边色带；MCP `layer.set_content` 自动公开结构化字段与能力边界；共享 FFmpeg 合成器用字形 alpha 蒙版为普通文字及拆分动画着色，并保留描边和阴影层。偏离中心或自定义尺寸的径向渐变、锥形/重复渐变、颜色提示和非百分比 CSS 色标仍未实现；不支持值在导入时产生诊断并退回 CSS 文字颜色（颜色透明时退回黑色）。离线 locked workspace `cargo check` 与严格 Clippy 通过；未运行测试或视觉验收。
 
 2026-12-07 静态页面相对字号与文字发光导入：固定画布上的 OpenFilm 文本字号可解析 px、em、rem、百分比、vw/vh/vmin/vmax 及 pt/pc/in/cm/mm，并沿 DOM 字体继承链换算；CSS filter drop-shadow 的 px/em/vw/vh 偏移与模糊按元素字号和画布尺寸转换为原生像素效果，继续使用共享预览/渲染及可编辑静态页导出。film.html 片段滤镜使用序列画布与声明字号换算；绝对 px 阴影仍走原解析路径。现有布局、滤镜范围及浏览器字体/级联差异仍受迁移诊断约束。
