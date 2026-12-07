@@ -549,6 +549,9 @@ pub struct QiCutTrack {
     pub muted: bool,
     #[serde(default)]
     pub locked: bool,
+    /// Whether the native timeline row is shown at its compact height.
+    #[serde(default, skip_serializing_if = "qicut_track_not_collapsed")]
+    pub collapsed: bool,
     /// Optional timeline row height in logical pixels. `None` uses QiCut's kind-aware default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeline_height_px: Option<u16>,
@@ -573,6 +576,10 @@ pub struct QiCutTrack {
 
 fn qicut_track_enabled_default() -> bool {
     true
+}
+
+fn qicut_track_not_collapsed(collapsed: &bool) -> bool {
+    !collapsed
 }
 
 fn qicut_default_canvas_boards() -> Vec<QiCutCanvasBoard> {
@@ -602,13 +609,17 @@ pub enum QiCutTrackHeightPreset {
 
 impl QiCutTrack {
     pub fn timeline_height_px(&self, track_index: usize) -> u16 {
-        self.timeline_height_px.unwrap_or(match self.kind {
-            QiCutTrackKind::Video if track_index == 0 => 68,
-            QiCutTrackKind::Video => 52,
-            QiCutTrackKind::Audio => 42,
-            QiCutTrackKind::Overlay => 28,
-            QiCutTrackKind::Captions => 36,
-        })
+        if self.collapsed {
+            QICUT_TRACK_HEIGHT_MIN_PX
+        } else {
+            self.timeline_height_px.unwrap_or(match self.kind {
+                QiCutTrackKind::Video if track_index == 0 => 68,
+                QiCutTrackKind::Video => 52,
+                QiCutTrackKind::Audio => 42,
+                QiCutTrackKind::Overlay => 28,
+                QiCutTrackKind::Captions => 36,
+            })
+        }
     }
 
     pub fn height_for_preset(&self, track_index: usize, preset: QiCutTrackHeightPreset) -> u16 {
@@ -3030,6 +3041,7 @@ impl QiCutProject {
                         muted: false,
                         locked: false,
                         timeline_height_px: None,
+                        collapsed: false,
                         clips: Vec::new(),
                         captions: Vec::new(),
                         caption_header: None,
@@ -3047,6 +3059,7 @@ impl QiCutProject {
                         muted: false,
                         locked: false,
                         timeline_height_px: None,
+                        collapsed: false,
                         clips: Vec::new(),
                         captions: Vec::new(),
                         caption_header: None,

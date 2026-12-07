@@ -2332,6 +2332,8 @@ pub struct QiCutTrackStateInput {
     pub enabled: Option<bool>,
     pub muted: Option<bool>,
     pub locked: Option<bool>,
+    /// Collapse the timeline row while retaining its expanded height for restoration.
+    pub collapsed: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -6032,6 +6034,7 @@ impl QiCutMcpServer {
                     muted: false,
                     locked: false,
                     timeline_height_px: None,
+                    collapsed: false,
                     clips: Vec::new(),
                     captions: Vec::new(),
                     caption_header: None,
@@ -6049,6 +6052,7 @@ impl QiCutMcpServer {
                     muted: false,
                     locked: false,
                     timeline_height_px: None,
+                    collapsed: false,
                     clips: Vec::new(),
                     captions: Vec::new(),
                     caption_header: None,
@@ -15393,7 +15397,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "track.set_state",
-        description = "Set one or more track states. Disabled tracks are omitted from preview/export, muted audio tracks are not mixed, and locked tracks reject clip edits. Provide at least one state field."
+        description = "Set one or more track states. Disabled tracks are omitted from preview/export, muted audio tracks are not mixed, locked tracks reject clip edits, and collapsed tracks use a compact timeline row while preserving their expanded height. Provide at least one state field."
     )]
     async fn track_set_state(
         &self,
@@ -15407,6 +15411,7 @@ impl QiCutMcpServer {
             enabled: input.enabled,
             muted: input.muted,
             locked: input.locked,
+            collapsed: input.collapsed,
         };
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {

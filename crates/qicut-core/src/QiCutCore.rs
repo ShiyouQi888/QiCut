@@ -456,6 +456,7 @@ pub enum QiCutEditCommand {
         enabled: Option<bool>,
         muted: Option<bool>,
         locked: Option<bool>,
+        collapsed: Option<bool>,
     },
     SetTrackHeight {
         sequence_id: String,
@@ -4837,8 +4838,9 @@ fn apply_command(
             enabled,
             muted,
             locked,
+            collapsed,
         } => {
-            if enabled.is_none() && muted.is_none() && locked.is_none() {
+            if enabled.is_none() && muted.is_none() && locked.is_none() && collapsed.is_none() {
                 return Err(QiCutCoreError::InvalidOperation(
                     "track state update must set at least one property".to_owned(),
                 ));
@@ -4857,6 +4859,9 @@ fn apply_command(
                     }
                     if let Some(locked) = locked {
                         track.locked = locked;
+                    }
+                    if let Some(collapsed) = collapsed {
+                        track.collapsed = collapsed;
                     }
                     return Ok(vec![sequence.id.clone(), track_id]);
                 }
@@ -4986,6 +4991,7 @@ fn apply_command(
                     muted: false,
                     locked: false,
                     timeline_height_px: None,
+                    collapsed: false,
                     clips: Vec::new(),
                     captions: Vec::new(),
                     caption_header: None,
@@ -8718,6 +8724,7 @@ fn qicut_apply_audio_detach(
                     muted: false,
                     locked: false,
                     timeline_height_px: None,
+                    collapsed: false,
                     clips: Vec::new(),
                     captions: Vec::new(),
                     caption_header: None,

@@ -1280,6 +1280,7 @@ pub(super) enum QiCutDesktopTrackState {
     Enabled,
     Muted,
     Locked,
+    Collapsed,
 }
 
 pub(super) struct QiCutPreviewFrame {
@@ -2984,6 +2985,7 @@ pub(super) fn qicut_create_sequence() -> Result<(), String> {
                 muted: false,
                 locked: false,
                 timeline_height_px: None,
+                collapsed: false,
                 clips: Vec::new(),
                 captions: Vec::new(),
                 caption_header: None,
@@ -3001,6 +3003,7 @@ pub(super) fn qicut_create_sequence() -> Result<(), String> {
                 muted: false,
                 locked: false,
                 timeline_height_px: None,
+                collapsed: false,
                 clips: Vec::new(),
                 captions: Vec::new(),
                 caption_header: None,
@@ -6885,7 +6888,7 @@ pub(super) fn qicut_toggle_visible_track_state(
     visible_row: usize,
     property: QiCutDesktopTrackState,
 ) -> Result<(), String> {
-    let (track_id, enabled, muted, locked) = {
+    let (track_id, enabled, muted, locked, collapsed) = {
         let state =
             qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
         let project = state
@@ -6902,7 +6905,13 @@ pub(super) fn qicut_toggle_visible_track_state(
             .tracks
             .get(track_index)
             .ok_or_else(|| "The visible track row no longer exists".to_owned())?;
-        (track.id.clone(), track.enabled, track.muted, track.locked)
+        (
+            track.id.clone(),
+            track.enabled,
+            track.muted,
+            track.locked,
+            track.collapsed,
+        )
     };
     let command = match property {
         QiCutDesktopTrackState::Enabled => QiCutEditCommand::SetTrackState {
@@ -6910,18 +6919,28 @@ pub(super) fn qicut_toggle_visible_track_state(
             enabled: Some(!enabled),
             muted: None,
             locked: None,
+            collapsed: None,
         },
         QiCutDesktopTrackState::Muted => QiCutEditCommand::SetTrackState {
             track_id: track_id.clone(),
             enabled: None,
             muted: Some(!muted),
             locked: None,
+            collapsed: None,
         },
         QiCutDesktopTrackState::Locked => QiCutEditCommand::SetTrackState {
             track_id: track_id.clone(),
             enabled: None,
             muted: None,
             locked: Some(!locked),
+            collapsed: None,
+        },
+        QiCutDesktopTrackState::Collapsed => QiCutEditCommand::SetTrackState {
+            track_id: track_id.clone(),
+            enabled: None,
+            muted: None,
+            locked: None,
+            collapsed: Some(!collapsed),
         },
     };
     let (status, selected_track_id) = match property {
@@ -6946,6 +6965,14 @@ pub(super) fn qicut_toggle_visible_track_state(
                 "Unlocked track"
             } else {
                 "Locked track"
+            },
+            track_id,
+        ),
+        QiCutDesktopTrackState::Collapsed => (
+            if collapsed {
+                "Expanded track"
+            } else {
+                "Collapsed track"
             },
             track_id,
         ),

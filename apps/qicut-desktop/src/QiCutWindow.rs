@@ -2697,10 +2697,16 @@ unsafe fn qicut_show_track_height_menu(hwnd: HWND, visible_row: usize) -> Result
     if menu.is_null() {
         return Err("Windows could not create the track height menu".to_owned());
     }
+    let collapse_label = qicut_wide("Collapse / expand track");
     let labels = ["Small", "Medium", "Large", "Reset to default"].map(qicut_wide);
     let result = (|| {
+        if unsafe { AppendMenuW(menu, MF_STRING, 1, collapse_label.as_ptr()) } == 0
+            || unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) } == 0
+        {
+            return Err("Windows could not populate the track layout menu".to_owned());
+        }
         for (index, label) in labels.iter().enumerate() {
-            if unsafe { AppendMenuW(menu, MF_STRING, index + 1, label.as_ptr()) } == 0 {
+            if unsafe { AppendMenuW(menu, MF_STRING, index + 2, label.as_ptr()) } == 0 {
                 return Err("Windows could not populate the track height menu".to_owned());
             }
         }
@@ -2723,19 +2729,23 @@ unsafe fn qicut_show_track_height_menu(hwnd: HWND, visible_row: usize) -> Result
     unsafe { DestroyMenu(menu) };
     match result? {
         0 => Ok(()),
-        1 => qicut_editor::qicut_set_visible_track_height_preset(
+        1 => qicut_editor::qicut_toggle_visible_track_state(
             visible_row,
-            QiCutTrackHeightPreset::Small,
+            qicut_editor::QiCutDesktopTrackState::Collapsed,
         ),
         2 => qicut_editor::qicut_set_visible_track_height_preset(
             visible_row,
-            QiCutTrackHeightPreset::Medium,
+            QiCutTrackHeightPreset::Small,
         ),
         3 => qicut_editor::qicut_set_visible_track_height_preset(
             visible_row,
+            QiCutTrackHeightPreset::Medium,
+        ),
+        4 => qicut_editor::qicut_set_visible_track_height_preset(
+            visible_row,
             QiCutTrackHeightPreset::Large,
         ),
-        4 => qicut_editor::qicut_set_visible_track_height(visible_row, None),
+        5 => qicut_editor::qicut_set_visible_track_height(visible_row, None),
         _ => Err("Windows returned an unknown track height menu command".to_owned()),
     }
 }

@@ -209,7 +209,7 @@ The native **Package…** toolbar menu provides the same package format. Desktop
 | clip.set_state | Enable/disable a clip, set linear audio gain (0..100), or set stereo audio pan (-1..1); disabled clips still contribute to sequence duration. |
 | clip.set_audio_fades | Set fade-in and fade-out durations in timeline microseconds; project validation keeps the envelope within the original clip duration. |
 | clip.set_visual_fades | Set picture opacity fade-in and fade-out durations in timeline microseconds; preview and export sample the same envelope. |
-| track.set_state | Enable/disable, mute/unmute, or lock/unlock a track. Disabled tracks are omitted from preview/export; locked tracks reject clip edits. |
+| track.set_state | Enable/disable, mute/unmute, lock/unlock, or collapse/expand a track. Collapsed rows use the compact 28 px height and retain their expanded row height; revision checked and undoable. |
 | track.set_height | Set one track's row height to 28–160 px, or omit/null `height_px` to restore its kind-aware default; the primary video track has a 64 px minimum. Revision checked and undoable. `timeline.inspect` reports `effective_track_heights_px` in track order. |
 | track.create | Add a video, audio, overlay, or captions track at a zero-based sequence index or append it. |
 | track.move | Reorder a track within its sequence; this changes lane and visual stacking order without moving clips in time. |
