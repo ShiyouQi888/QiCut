@@ -87,8 +87,8 @@ use qicut_project::{
     QiCutDiagnostic, QiCutEasing, QiCutEffect, QiCutFontStyle, QiCutKeyframe, QiCutLayer,
     QiCutLayerContent, QiCutLayerVisual, QiCutMask, QiCutMaskShape, QiCutObjectFit, QiCutProject,
     QiCutRational, QiCutShape, QiCutTextAlign, QiCutTextAnimation, QiCutTextDirection,
-    QiCutTextOrder, QiCutTextPreset, QiCutTextSplit, QiCutTrack, QiCutTrackKind, QiCutValue,
-    qicut_parse_webvtt_document,
+    QiCutTextOrder, QiCutTextPreset, QiCutTextSplit, QiCutTextTransform, QiCutTrack,
+    QiCutTrackKind, QiCutValue, qicut_parse_webvtt_document,
 };
 use serde_json::Value;
 use thiserror::Error;
@@ -1789,6 +1789,16 @@ impl QiCutOpenFilmImporter {
                     .as_deref()
                     .and_then(qicut_parse_page_text_align)
                     .unwrap_or_default();
+                    let text_transform = qicut_page_inherited_css_value(
+                        node_index,
+                        &page.nodes,
+                        &css_node_styles,
+                        declarations,
+                        "text-transform",
+                    )
+                    .as_deref()
+                    .and_then(qicut_parse_page_text_transform)
+                    .unwrap_or_default();
                     if qicut_page_inherited_css_value(
                         node_index,
                         &page.nodes,
@@ -1835,6 +1845,7 @@ impl QiCutOpenFilmImporter {
                                 font_style,
                                 color,
                                 text_align,
+                                text_transform,
                             },
                             visual: layer_visual,
                             animations: layer_animations,
@@ -2954,6 +2965,16 @@ fn qicut_parse_page_text_align(value: &str) -> Option<QiCutTextAlign> {
     }
 }
 
+fn qicut_parse_page_text_transform(value: &str) -> Option<QiCutTextTransform> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "none" => Some(QiCutTextTransform::None),
+        "capitalize" => Some(QiCutTextTransform::Capitalize),
+        "uppercase" => Some(QiCutTextTransform::Uppercase),
+        "lowercase" => Some(QiCutTextTransform::Lowercase),
+        _ => None,
+    }
+}
+
 fn qicut_parse_page_font_weight(value: &str) -> Option<f64> {
     match value.trim().to_ascii_lowercase().as_str() {
         "normal" => Some(400.0),
@@ -3288,6 +3309,7 @@ fn qicut_parse_page_layer_visual(
                 value.to_ascii_lowercase().as_str(),
                 "left" | "center" | "right"
             ),
+            "text-transform" => qicut_parse_page_text_transform(value).is_none(),
             "font-weight" => qicut_parse_page_font_weight(value).is_none(),
             "font-style" => qicut_parse_page_font_style(value).is_none(),
             "line-height" => !qicut_page_line_height_syntax_is_supported(value),
@@ -9087,6 +9109,16 @@ fn qicut_append_static_page_pseudo_layers(
             .as_deref()
             .and_then(qicut_parse_page_text_align)
             .unwrap_or_default();
+            let text_transform = qicut_page_inherited_css_value(
+                node_index,
+                nodes,
+                node_styles,
+                &declarations,
+                "text-transform",
+            )
+            .as_deref()
+            .and_then(qicut_parse_page_text_transform)
+            .unwrap_or_default();
             let animations = qicut_parse_css_visual_animations(
                 &node.element,
                 &declarations,
@@ -9141,6 +9173,7 @@ fn qicut_append_static_page_pseudo_layers(
                         font_style,
                         color,
                         text_align,
+                        text_transform,
                     },
                     visual,
                     animations,

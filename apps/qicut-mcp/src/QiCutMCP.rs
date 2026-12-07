@@ -4228,6 +4228,14 @@ impl QiCutMcpServer {
             "rendering": "Track-wide ::cue(:past)/::cue(:future) styles and per-word animation are sampled by the shared subtitle renderer in preview and export.",
             "atomicity": "Each tool commits through one revision-checked, undoable captions-track transaction."
         });
+        capabilities["composition_text_styles"] = json!({
+            "tool": "layer.set_content",
+            "text_transform": ["none", "capitalize", "uppercase", "lowercase"],
+            "import_export": "Inherited static OpenFilm page text-transform declarations round-trip through native text-layer content and static composition page export.",
+            "rendering": "Text keyframes are sampled first; text transformation then runs before layout and split text animation in the shared preview/export renderer.",
+            "case_mapping": "Unicode mappings; capitalize uses non-alphanumeric boundaries and is not a locale-sensitive browser word-break implementation.",
+            "atomicity": "SetLayerContent is revision-checked, undoable, and shared with the Win32 text-style editor."
+        });
         capabilities["timeline_markers"] = json!({
             "operations": ["timeline.marker.inspect", "timeline.marker.set", "timeline.marker.delete"],
             "time_unit": "integer_microseconds",
@@ -18020,7 +18028,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "layer.set_content",
-        description = "Replace a native composition layer's content with text, rectangle/ellipse/line, static SVG, registered asset, or nested composition. Text content accepts font_family, font_size_px, optional line_height_px (0–16384 px; omitted uses normal leading), optional letter_spacing_px (-64–64 px; omitted uses normal spacing), optional text_outline_width_px (0–64 px) and text_outline_color, optional text_shadows array (up to 8 entries with offset_x_px/offset_y_px -64–64 px, blur_radius_px 0–64 px defaulting to 0, and color); the legacy single-object text_shadow field is still accepted when reading existing clients/projects. Numeric font_weight is 1–1000 (default 400), font_style is normal, italic, or oblique, and color plus backward-compatible text_align (left, center, or right) are supported; font selection, line spacing, letter spacing, outline, shadows, and alignment are shared by preview/export, and supported values round-trip through OpenFilm static page import/export. SVG accepts up to 1 MiB of static vector markup using svg/g/defs/path/rect/circle/ellipse/line/polyline/polygon/gradient/clipPath elements; scripts, CSS, text nodes, images, external links, and SVG animation are rejected. The resulting SVG layer uses the shared preview/export renderer and supports native layer keyframes. Project validation checks content and references before committing the undoable change."
+        description = "Replace a native composition layer's content with text, rectangle/ellipse/line, static SVG, registered asset, or nested composition. Text content accepts font_family, font_size_px, optional line_height_px (0–16384 px; omitted uses normal leading), optional letter_spacing_px (-64–64 px; omitted uses normal spacing), optional text_outline_width_px (0–64 px) and text_outline_color, optional text_shadows array (up to 8 entries with offset_x_px/offset_y_px -64–64 px, blur_radius_px 0–64 px defaulting to 0, and color); the legacy single-object text_shadow field is still accepted when reading existing clients/projects. Numeric font_weight is 1–1000 (default 400), font_style is normal, italic, or oblique, and color plus backward-compatible text_align (left, center, or right) and text_transform (none, capitalize, uppercase, lowercase) are supported; case transformation, font selection, line spacing, letter spacing, outline, shadows, and alignment are shared by preview/export, and supported values round-trip through OpenFilm static page import/export. SVG accepts up to 1 MiB of static vector markup using svg/g/defs/path/rect/circle/ellipse/line/polyline/polygon/gradient/clipPath elements; scripts, CSS, text nodes, images, external links, and SVG animation are rejected. The resulting SVG layer uses the shared preview/export renderer and supports native layer keyframes. Project validation checks content and references before committing the undoable change."
     )]
     async fn layer_set_content(
         &self,

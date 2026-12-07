@@ -2,7 +2,7 @@
 
 use qicut_project::{
     QiCutAssetKind, QiCutComposition, QiCutEffect, QiCutFontStyle, QiCutLayerContent, QiCutProject,
-    QiCutShape, QiCutTextAlign,
+    QiCutShape, QiCutTextAlign, QiCutTextTransform,
 };
 
 use super::qicut_openfilm_export::qicut_openfilm_append_custom_mask_css;
@@ -78,6 +78,7 @@ pub(super) fn qicut_openfilm_static_composition_asset_ids(
                 font_style: _,
                 color,
                 text_align: _,
+                text_transform: _,
             } if text.len() <= 16_384
                 && !text.contains('\0')
                 && !font_family.is_empty()
@@ -275,6 +276,7 @@ pub(super) fn qicut_openfilm_static_composition_page(
                 font_style,
                 color,
                 text_align,
+                text_transform,
             } => {
                 styles.push(format!(
                     "font-family:'{}'",
@@ -339,6 +341,13 @@ pub(super) fn qicut_openfilm_static_composition_page(
                     QiCutTextAlign::Right => "right",
                 };
                 styles.push(format!("text-align:{text_align}"));
+                let text_transform = match text_transform {
+                    QiCutTextTransform::None => "none",
+                    QiCutTextTransform::Capitalize => "capitalize",
+                    QiCutTextTransform::Uppercase => "uppercase",
+                    QiCutTextTransform::Lowercase => "lowercase",
+                };
+                styles.push(format!("text-transform:{text_transform}"));
                 styles.push("white-space:pre-wrap".to_owned());
                 page.push_str(&format!(
                     "<div id=\"qicut-layer-{index:04}\" style=\"{}\">{}</div>\n",

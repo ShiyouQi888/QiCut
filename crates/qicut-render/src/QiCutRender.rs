@@ -80,8 +80,8 @@ use qicut_project::{
     QiCutComposition, QiCutCornerRadii, QiCutCrop, QiCutEffect, QiCutFontStyle, QiCutHueCurves,
     QiCutLayer, QiCutLayerContent, QiCutMask, QiCutObjectFit, QiCutProject, QiCutRational,
     QiCutSequence, QiCutShape, QiCutTextAlign, QiCutTextAnimation, QiCutTextPreset,
-    QiCutTextShadow, QiCutTextSplit, QiCutTextUnit, QiCutTrack, QiCutTrackKind, QiCutTransform3d,
-    QiCutTransformAnchor, QiCutValue, QiCutWebVttDocument, qicut_parse_cube_lut,
+    QiCutTextShadow, QiCutTextSplit, QiCutTextTransform, QiCutTextUnit, QiCutTrack, QiCutTrackKind,
+    QiCutTransform3d, QiCutTransformAnchor, QiCutValue, QiCutWebVttDocument, qicut_parse_cube_lut,
 };
 pub use qicut_proxy::{QiCutProxyError, QiCutProxyResult};
 use qicut_proxy::{
@@ -5382,6 +5382,7 @@ fn qicut_text_layer_filter(
         font_style,
         color,
         text_align,
+        text_transform,
     } = &layer.content
     else {
         unreachable!("QiCut text filter received a non-text layer")
@@ -5409,6 +5410,7 @@ fn qicut_text_layer_filter(
             font_style: *font_style,
             color,
             text_align: *text_align,
+            text_transform: *text_transform,
             size: (width, height),
             duration_us,
             frame_rate,
@@ -5460,6 +5462,7 @@ fn qicut_text_layer_filter(
         if segment_text.is_empty() {
             continue;
         }
+        let segment_text = text_transform.apply(&segment_text);
         let enable = format!(
             ":enable='gte(t,{})*lt(t,{})'",
             qicut_seconds(start_us),
@@ -5711,6 +5714,7 @@ struct QiCutTextAnimationRenderContext<'a> {
     font_style: QiCutFontStyle,
     color: &'a str,
     text_align: QiCutTextAlign,
+    text_transform: QiCutTextTransform,
     size: (u32, u32),
     duration_us: u64,
     frame_rate: QiCutRational,
@@ -5771,6 +5775,7 @@ fn qicut_text_split_animation_filter(
                 font_style: context.font_style,
                 color: context.color,
                 text_align: context.text_align,
+                text_transform: context.text_transform,
                 size: context.size,
                 duration_us: context.duration_us,
                 frame_rate: context.frame_rate,
@@ -5824,6 +5829,7 @@ fn qicut_text_split_animation_segment_filter(
         font_style,
         color,
         text_align,
+        text_transform,
         size,
         duration_us,
         frame_rate,
@@ -5832,8 +5838,9 @@ fn qicut_text_split_animation_segment_filter(
         index,
         segment_index: _,
     } = context;
-    let units = animation.split_units(text);
-    let unit_count = animation.unit_count(text);
+    let transformed_text = text_transform.apply(text);
+    let units = animation.split_units(&transformed_text);
+    let unit_count = animation.unit_count(&transformed_text);
     let output_label = format!("qicut_layer_source_{graph_key}");
     if unit_count == 0 {
         return Ok(format!(
@@ -5846,7 +5853,7 @@ fn qicut_text_split_animation_segment_filter(
     }
     let metrics = qicut_text_font_metrics(
         font_family,
-        text,
+        &transformed_text,
         font_size_px,
         letter_spacing_px.unwrap_or(0.0),
         text_outline_width_px,
@@ -5867,7 +5874,7 @@ fn qicut_text_split_animation_segment_filter(
         text_align,
         line_height_px,
     );
-    let unit_start_times = animation.unit_start_times(text, layer_id);
+    let unit_start_times = animation.unit_start_times(&transformed_text, layer_id);
     let background_label = format!("qicut_text_canvas_{graph_key}_background");
     let mut graph = format!(
         "color=c=black@0:s={}x{}:r={}:d={},format=rgba[{background_label}]",

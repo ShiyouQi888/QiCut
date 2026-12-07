@@ -1,3 +1,5 @@
+2026-12-07 原生合成文本转换：QiCut 文本图层增加向后兼容的 `text_transform`（none/capitalize/uppercase/lowercase），OpenFilm 静态页面导入解析继承后的 `text-transform`，静态页面导出写回 CSS；共享 FFmpeg 渲染在采样文本关键帧后、布局和拆分动画前转换文字。Win32 样式面板与 MCP `layer.set_content` 使用同一工程字段，默认值省略序列化。大小写使用 Unicode 映射；capitalize 使用非字母数字词界启发式，尚不等同浏览器的 locale-sensitive 分词；full-width/full-size-kana 等值会产生迁移诊断。完整复刻继续推进。
+
 2026-12-07 时间线持久轨道折叠：`QiCutTrack.collapsed` 进入版本兼容工程模型；折叠行固定为 28 px，原 `timeline_height_px` 保留用于展开。Win32 每轨 Size 菜单和 MCP `track.set_state` 共用 revision/undo 事务；滚动、轨道命中与行布局继续读取同一高度函数。离线 workspace 编译通过，未运行测试或桌面交互验收。
 
 2026-12-07 WebVTT REGION scroll-up 增量：原生 ASS 渲染按后续 cue 开始事件切分旧 cue，使用 180 ms 位移滚动到新行并在达到 REGION lines 后裁掉更旧 cue；cue 占行按显式换行与 br 标签计数，自动折行高度不作精确估算。离线 locked workspace 严格 Clippy 通过；未运行测试或画面验收。

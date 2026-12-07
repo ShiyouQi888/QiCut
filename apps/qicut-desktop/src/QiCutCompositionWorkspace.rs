@@ -62,6 +62,8 @@ const QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_COLOR_LABEL: u16 = 4476;
 const QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_COLOR: u16 = 4477;
 const QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_BLUR_LABEL: u16 = 4478;
 const QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_BLUR: u16 = 4479;
+const QICUT_CONTROL_COMPOSITION_TEXT_TRANSFORM_LABEL: u16 = 4480;
+const QICUT_CONTROL_COMPOSITION_TEXT_TRANSFORM: u16 = 4481;
 
 const QICUT_MENU_LAYER_TEXT: i32 = 1;
 const QICUT_MENU_LAYER_RECTANGLE: i32 = 2;
@@ -169,6 +171,7 @@ pub(super) unsafe fn qicut_create_controls(hwnd: HWND) {
             QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_BLUR_LABEL,
             "Blur (px)",
         ),
+        (QICUT_CONTROL_COMPOSITION_TEXT_TRANSFORM_LABEL, "Text case"),
     ] {
         let caption = super::qicut_wide(label);
         unsafe {
@@ -229,6 +232,11 @@ pub(super) unsafe fn qicut_create_controls(hwnd: HWND) {
             hwnd,
             QICUT_CONTROL_COMPOSITION_FONT_STYLE,
             &["Normal", "Italic", "Oblique"],
+        );
+        qicut_create_composition_dropdown(
+            hwnd,
+            QICUT_CONTROL_COMPOSITION_TEXT_TRANSFORM,
+            &["None", "Capitalize", "Uppercase", "Lowercase"],
         );
     }
 }
@@ -356,6 +364,12 @@ pub(super) unsafe fn qicut_layout_controls(hwnd: HWND) {
             i32::from(QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_BLUR_LABEL),
         )
     };
+    let text_transform_label = unsafe {
+        GetDlgItem(
+            hwnd,
+            i32::from(QICUT_CONTROL_COMPOSITION_TEXT_TRANSFORM_LABEL),
+        )
+    };
     let family_edit = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_FONT_FAMILY)) };
     let size_edit = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_FONT_SIZE)) };
     let color_edit = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_TEXT_COLOR)) };
@@ -386,6 +400,8 @@ pub(super) unsafe fn qicut_layout_controls(hwnd: HWND) {
         unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_COLOR)) };
     let text_shadow_blur_edit =
         unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_BLUR)) };
+    let text_transform_combo =
+        unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_TEXT_TRANSFORM)) };
     let button_width = ((available_width - 6) / 2).max(1);
     let text_edit_height = (timeline_top - 552).max(48);
     let action_button_top = timeline_top - 28;
@@ -498,6 +514,23 @@ pub(super) unsafe fn qicut_layout_controls(hwnd: HWND) {
             18,
             1,
         );
+        let text_transform_row_top = style_top + style_row_height * 7;
+        MoveWindow(
+            text_transform_label,
+            left + 16,
+            text_transform_row_top + 1,
+            label_width,
+            18,
+            1,
+        );
+        MoveWindow(
+            text_transform_combo,
+            left + 16 + label_width,
+            text_transform_row_top,
+            style_edit_width,
+            18,
+            1,
+        );
         MoveWindow(
             apply_style_button,
             left + 16,
@@ -569,6 +602,7 @@ pub(super) unsafe fn qicut_layout_controls(hwnd: HWND) {
             text_shadow_y_label,
             text_shadow_color_label,
             text_shadow_blur_label,
+            text_transform_label,
             family_edit,
             size_edit,
             color_edit,
@@ -583,10 +617,11 @@ pub(super) unsafe fn qicut_layout_controls(hwnd: HWND) {
             text_shadow_y_edit,
             text_shadow_color_edit,
             text_shadow_blur_edit,
+            text_transform_combo,
         ] {
             ShowWindow(
                 control,
-                if mode_available && timeline_top >= 686 && editing_style {
+                if mode_available && timeline_top >= 706 && editing_style {
                     SW_SHOW
                 } else {
                     SW_HIDE
@@ -599,7 +634,7 @@ pub(super) unsafe fn qicut_layout_controls(hwnd: HWND) {
         ] {
             ShowWindow(
                 control,
-                if mode_available && timeline_top >= 686 && visible {
+                if mode_available && timeline_top >= 706 && visible {
                     SW_SHOW
                 } else {
                     SW_HIDE
@@ -736,9 +771,9 @@ unsafe fn qicut_open_text_editor(hwnd: HWND) -> Result<(), String> {
 unsafe fn qicut_open_text_style_editor(hwnd: HWND) -> Result<(), String> {
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
-    if qicut_timeline::qicut_timeline_top(client.bottom) < 686 {
+    if qicut_timeline::qicut_timeline_top(client.bottom) < 706 {
         return Err(
-            "Increase the available editor height above the timeline to at least 686 px before editing text style"
+            "Increase the available editor height above the timeline to at least 706 px before editing text style"
                 .to_owned(),
         );
     }
@@ -838,6 +873,15 @@ unsafe fn qicut_open_text_style_editor(hwnd: HWND) -> Result<(), String> {
     };
     let style_combo = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_FONT_STYLE)) };
     unsafe { SendMessageW(style_combo, CB_SETCURSEL, style_index, 0) };
+    let text_transform_index = match target.style.text_transform {
+        qicut_project::QiCutTextTransform::None => 0,
+        qicut_project::QiCutTextTransform::Capitalize => 1,
+        qicut_project::QiCutTextTransform::Uppercase => 2,
+        qicut_project::QiCutTextTransform::Lowercase => 3,
+    };
+    let text_transform_combo =
+        unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_TEXT_TRANSFORM)) };
+    unsafe { SendMessageW(text_transform_combo, CB_SETCURSEL, text_transform_index, 0) };
     qicut_set_text_editor_target((target.project_id, target.expected_revision, target.layer_id));
     QICUT_TEXT_EDITOR_OPEN.store(false, Ordering::Relaxed);
     QICUT_TEXT_STYLE_EDITOR_OPEN.store(true, Ordering::Relaxed);
@@ -1081,6 +1125,16 @@ unsafe fn qicut_read_text_style(
         2 => qicut_project::QiCutFontStyle::Oblique,
         _ => return Err("Choose normal, italic, or oblique font style".to_owned()),
     };
+    let text_transform_combo =
+        unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_TEXT_TRANSFORM)) };
+    let text_transform =
+        match unsafe { SendMessageW(text_transform_combo, CB_GETCURSEL, 0, 0) } as i32 {
+            0 => qicut_project::QiCutTextTransform::None,
+            1 => qicut_project::QiCutTextTransform::Capitalize,
+            2 => qicut_project::QiCutTextTransform::Uppercase,
+            3 => qicut_project::QiCutTextTransform::Lowercase,
+            _ => return Err("Choose a supported text case transformation".to_owned()),
+        };
     Ok(qicut_editor::QiCutDesktopCompositionTextStyle {
         font_family,
         font_size_px,
@@ -1093,6 +1147,7 @@ unsafe fn qicut_read_text_style(
         font_style,
         color,
         text_align,
+        text_transform,
     })
 }
 

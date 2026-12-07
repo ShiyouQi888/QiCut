@@ -1966,6 +1966,9 @@ pub enum QiCutLayerContent {
         /// Horizontal line alignment inside the layer's visual box.
         #[serde(default)]
         text_align: QiCutTextAlign,
+        /// CSS text transformation applied after timeline text keyframes are sampled.
+        #[serde(default, skip_serializing_if = "QiCutTextTransform::is_default")]
+        text_transform: QiCutTextTransform,
     },
     Shape {
         shape: QiCutShape,
@@ -2001,6 +2004,50 @@ pub enum QiCutFontStyle {
     Normal,
     Italic,
     Oblique,
+}
+
+/// CSS casing transformation for native composition text.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum QiCutTextTransform {
+    #[default]
+    None,
+    Capitalize,
+    Uppercase,
+    Lowercase,
+}
+
+impl QiCutTextTransform {
+    pub fn is_default(&self) -> bool {
+        *self == Self::None
+    }
+
+    /// Apply the bounded CSS casing subset with Unicode case mappings.
+    pub fn apply(self, text: &str) -> String {
+        match self {
+            Self::None => text.to_owned(),
+            Self::Uppercase => text.to_uppercase(),
+            Self::Lowercase => text.to_lowercase(),
+            Self::Capitalize => {
+                let mut at_word_start = true;
+                let mut transformed = String::with_capacity(text.len());
+                for character in text.chars() {
+                    if character.is_alphanumeric() {
+                        if at_word_start {
+                            transformed.extend(character.to_uppercase());
+                        } else {
+                            transformed.push(character);
+                        }
+                        at_word_start = false;
+                    } else {
+                        transformed.push(character);
+                        at_word_start = !character.is_alphanumeric();
+                    }
+                }
+                transformed
+            }
+        }
+    }
 }
 
 fn qicut_default_text_font_weight() -> f64 {
@@ -4404,6 +4451,7 @@ fn validate_layer_content(
             color,
             text_align: _,
             font_style: _,
+            text_transform: _,
         } => {
             if font_family.trim().is_empty()
                 || font_family.chars().any(char::is_control)

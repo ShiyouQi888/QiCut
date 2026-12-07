@@ -151,6 +151,8 @@ QiCut accepts at most 1 MiB and 8192 XML nodes, with nesting limited to 64 level
 
 The static OpenFilm page importer also converts inline `<svg>` DOM subtrees when they fit QiCut's sanitized vector subset. It preserves supported element attributes, `viewBox`, local gradient/clip references, static page geometry, and native-convertible page CSS keyframes. It skips descendant DOM nodes as separate layers and emits a migration diagnostic for unsupported SVG content.
 
+Native text layers accept CSS `text-transform: none | capitalize | uppercase | lowercase`. Imported static OpenFilm pages preserve inherited text-transform values, and static composition page export writes them back. The shared renderer applies the transform to sampled text keyframes before measuring, laying out, and running split text animations. MCP `layer.set_content` and the Win32 text-style inspector edit the same project field. Case conversion uses Unicode mappings; capitalize uses a non-alphanumeric word-boundary heuristic.
+
 
 ## Desktop local media index
 

@@ -40,7 +40,7 @@ use qicut_project::{
     QiCutCornerRadii, QiCutCornerRadius, QiCutEasing, QiCutEffect, QiCutFontStyle, QiCutKeyframe,
     QiCutMask, QiCutMaskFade, QiCutMaskShape, QiCutMaskStroke, QiCutMaskStrokePosition,
     QiCutProject, QiCutRational, QiCutReviewAnnotation, QiCutReviewRegion, QiCutReviewReply,
-    QiCutSequence, QiCutTextAlign, QiCutTextAnimation, QiCutTimelineMarker,
+    QiCutSequence, QiCutTextAlign, QiCutTextAnimation, QiCutTextTransform, QiCutTimelineMarker,
     QiCutTimelineMarkerAnchor, QiCutTimelineMarkerColor, QiCutTimelineMovePreset,
     QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrack, QiCutTrackKind,
     QiCutTransformAnchor, QiCutValue, qicut_auto_time_caption_words, qicut_build_canvas_template,
@@ -15107,6 +15107,7 @@ pub(super) struct QiCutDesktopCompositionTextStyle {
     pub(super) font_style: QiCutFontStyle,
     pub(super) color: String,
     pub(super) text_align: QiCutTextAlign,
+    pub(super) text_transform: QiCutTextTransform,
 }
 
 pub(super) struct QiCutDesktopSelectedCompositionTextStyle {
@@ -15139,6 +15140,7 @@ pub(super) fn qicut_selected_composition_text_style()
         font_style,
         color,
         text_align,
+        text_transform,
         ..
     } = &layer.content
     else {
@@ -15160,6 +15162,7 @@ pub(super) fn qicut_selected_composition_text_style()
             font_style: *font_style,
             color: color.clone(),
             text_align: *text_align,
+            text_transform: *text_transform,
         },
     })
 }
@@ -15202,6 +15205,7 @@ pub(super) fn qicut_add_selected_composition_layer(
                 font_style: QiCutFontStyle::Normal,
                 color: "#FFFFFF".to_owned(),
                 text_align: qicut_project::QiCutTextAlign::Left,
+                text_transform: qicut_project::QiCutTextTransform::None,
             },
             QiCutDesktopCompositionLayerKind::Rectangle => {
                 qicut_project::QiCutLayerContent::Shape {
@@ -15361,6 +15365,7 @@ pub(super) fn qicut_set_composition_layer_text_style(
         font_style: current_style,
         color: current_color,
         text_align: current_text_align,
+        text_transform: current_text_transform,
         ..
     } = &mut content
     {
@@ -15379,6 +15384,7 @@ pub(super) fn qicut_set_composition_layer_text_style(
         *current_style = style.font_style;
         *current_color = style.color.trim().to_owned();
         *current_text_align = style.text_align;
+        *current_text_transform = style.text_transform;
     }
     qicut_apply_command_at_revision(
         QiCutEditCommand::SetLayerContent {
