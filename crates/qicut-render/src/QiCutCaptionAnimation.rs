@@ -279,6 +279,7 @@ pub(super) struct QiCutCaptionAnimationKeyframe {
     timing_function: Option<QiCutCaptionTimingFunction>,
     italic: Option<bool>,
     text_decoration: Option<QiCutCaptionTextDecoration>,
+    font_weight: Option<u16>,
     opacity: Option<f64>,
     font_size_px: Option<f64>,
     font_size_css: Option<String>,
@@ -334,6 +335,7 @@ pub(super) struct QiCutCaptionAnimation {
     keyframes: Vec<QiCutCaptionAnimationKeyframe>,
     animate_italic: bool,
     animate_text_decoration: bool,
+    animate_font_weight: bool,
     animate_opacity: bool,
     animate_font_size: bool,
     animate_letter_spacing: bool,
@@ -348,6 +350,7 @@ pub(super) struct QiCutCaptionAnimation {
 struct QiCutCaptionAnimationValues {
     italic: bool,
     text_decoration: QiCutCaptionTextDecoration,
+    bold: bool,
     opacity: f64,
     font_size_px: f64,
     letter_spacing_px: f64,
@@ -362,6 +365,7 @@ struct QiCutCaptionAnimationValues {
 pub(super) struct QiCutCaptionAnimationProperties {
     italic: bool,
     text_decoration: bool,
+    font_weight: bool,
     opacity: bool,
     font_size: bool,
     letter_spacing: bool,
@@ -376,6 +380,7 @@ impl QiCutCaptionAnimationProperties {
     fn include(&mut self, animation: &QiCutCaptionAnimation) {
         self.italic |= animation.animate_italic;
         self.text_decoration |= animation.animate_text_decoration;
+        self.font_weight |= animation.animate_font_weight;
         self.opacity |= animation.animate_opacity;
         self.font_size |= animation.animate_font_size;
         self.letter_spacing |= animation.animate_letter_spacing;
@@ -389,6 +394,7 @@ impl QiCutCaptionAnimationProperties {
     fn is_empty(self) -> bool {
         !self.italic
             && !self.text_decoration
+            && !self.font_weight
             && !self.opacity
             && !self.font_size
             && !self.letter_spacing
@@ -430,6 +436,9 @@ pub(super) fn qicut_caption_important_animation_properties(
                 }
                 "text-decoration" if qicut_caption_animation_text_decoration(value).is_some() => {
                     properties.text_decoration = true;
+                }
+                "font-weight" if qicut_caption_animation_font_weight(value).is_some() => {
+                    properties.font_weight = true;
                 }
                 "opacity"
                     if value
@@ -561,6 +570,11 @@ fn qicut_caption_parse_keyframe_body(body: &str) -> Vec<QiCutCaptionAnimationKey
             .rev()
             .find(|(property, _)| property == "text-decoration")
             .and_then(|(_, value)| qicut_caption_animation_text_decoration(value));
+        let font_weight = declarations
+            .iter()
+            .rev()
+            .find(|(property, _)| property == "font-weight")
+            .and_then(|(_, value)| qicut_caption_animation_font_weight(value));
         let opacity = declarations.iter().rev().find_map(|(property, value)| {
             (property == "opacity")
                 .then(|| value.parse::<f64>().ok())
@@ -612,6 +626,7 @@ fn qicut_caption_parse_keyframe_body(body: &str) -> Vec<QiCutCaptionAnimationKey
             .and_then(|(_, value)| qicut_caption_animation_transform(value));
         if italic.is_some()
             || text_decoration.is_some()
+            || font_weight.is_some()
             || opacity.is_some()
             || font_size_css.is_some()
             || letter_spacing_css.is_some()
@@ -631,6 +646,7 @@ fn qicut_caption_parse_keyframe_body(body: &str) -> Vec<QiCutCaptionAnimationKey
                 {
                     existing.italic = italic.or(existing.italic);
                     existing.text_decoration = text_decoration.or(existing.text_decoration);
+                    existing.font_weight = font_weight.or(existing.font_weight);
                     existing.opacity = opacity.or(existing.opacity);
                     existing.timing_function = timing_function.or(existing.timing_function);
                     existing.font_size_css =
@@ -649,6 +665,7 @@ fn qicut_caption_parse_keyframe_body(body: &str) -> Vec<QiCutCaptionAnimationKey
                         timing_function,
                         italic,
                         text_decoration,
+                        font_weight,
                         opacity,
                         font_size_px: None,
                         font_size_css: font_size_css.clone(),
@@ -674,6 +691,17 @@ fn qicut_caption_animation_italic(value: &str) -> Option<bool> {
         "normal" => Some(false),
         "italic" | "oblique" => Some(true),
         _ => None,
+    }
+}
+
+fn qicut_caption_animation_font_weight(value: &str) -> Option<u16> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "normal" | "lighter" => Some(400),
+        "bold" | "bolder" => Some(700),
+        numeric => numeric
+            .parse::<u16>()
+            .ok()
+            .filter(|weight| (1..=1_000).contains(weight)),
     }
 }
 
@@ -999,6 +1027,7 @@ pub(super) fn qicut_caption_animation_for_cue(
         let animate_text_decoration = keyframes
             .iter()
             .any(|frame| frame.text_decoration.is_some());
+        let animate_font_weight = keyframes.iter().any(|frame| frame.font_weight.is_some());
         let animate_opacity = keyframes.iter().any(|frame| frame.opacity.is_some());
         let animate_font_size = keyframes.iter().any(|frame| frame.font_size_px.is_some());
         let animate_letter_spacing = keyframes
@@ -1013,14 +1042,15 @@ pub(super) fn qicut_caption_animation_for_cue(
         let animate_transform = keyframes.iter().any(|frame| frame.transform.is_some());
         let property_mask = u16::from(animate_italic)
             | (u16::from(animate_text_decoration) << 1)
-            | (u16::from(animate_opacity) << 2)
-            | (u16::from(animate_font_size) << 3)
-            | (u16::from(animate_color) << 4)
-            | (u16::from(animate_background_color) << 5)
-            | (u16::from(animate_text_shadow) << 6)
-            | (u16::from(animate_letter_spacing) << 7)
-            | (u16::from(animate_transform) << 8)
-            | (u16::from(animate_blur) << 9);
+            | (u16::from(animate_font_weight) << 2)
+            | (u16::from(animate_opacity) << 3)
+            | (u16::from(animate_font_size) << 4)
+            | (u16::from(animate_color) << 5)
+            | (u16::from(animate_background_color) << 6)
+            | (u16::from(animate_text_shadow) << 7)
+            | (u16::from(animate_letter_spacing) << 8)
+            | (u16::from(animate_transform) << 9)
+            | (u16::from(animate_blur) << 10);
         if property_mask == 0 || claimed_properties & property_mask != 0 {
             return Vec::new();
         }
@@ -1036,6 +1066,11 @@ pub(super) fn qicut_caption_animation_for_cue(
             };
             qicut_caption_ensure_text_decoration_endpoint(&mut keyframes, 0.0, baseline);
             qicut_caption_ensure_text_decoration_endpoint(&mut keyframes, 1.0, baseline);
+        }
+        if animate_font_weight {
+            let baseline = if base_style.bold { 700 } else { 400 };
+            qicut_caption_ensure_font_weight_endpoint(&mut keyframes, 0.0, baseline);
+            qicut_caption_ensure_font_weight_endpoint(&mut keyframes, 1.0, baseline);
         }
         if animate_opacity {
             qicut_caption_ensure_opacity_endpoint(
@@ -1113,6 +1148,7 @@ pub(super) fn qicut_caption_animation_for_cue(
         keyframes.retain(|frame| {
             frame.italic.is_some()
                 || frame.text_decoration.is_some()
+                || frame.font_weight.is_some()
                 || frame.opacity.is_some()
                 || frame.font_size_px.is_some()
                 || frame.letter_spacing_px.is_some()
@@ -1146,6 +1182,7 @@ pub(super) fn qicut_caption_animation_for_cue(
             keyframes,
             animate_italic,
             animate_text_decoration,
+            animate_font_weight,
             animate_opacity,
             animate_font_size,
             animate_letter_spacing,
@@ -1181,7 +1218,9 @@ pub(super) fn qicut_caption_animation_discrete_boundaries(
     let mut boundaries = Vec::new();
     for animation in animations {
         if animation.play_state == QiCutCaptionAnimationPlayState::Paused
-            || (!animation.animate_italic && !animation.animate_text_decoration)
+            || (!animation.animate_italic
+                && !animation.animate_text_decoration
+                && !animation.animate_font_weight)
         {
             continue;
         }
@@ -1217,6 +1256,15 @@ pub(super) fn qicut_caption_animation_discrete_boundaries(
                     active_end_us,
                     reversed,
                     |frame| frame.text_decoration,
+                    &mut boundaries,
+                );
+            }
+            if animation.animate_font_weight {
+                qicut_caption_animation_font_weight_boundaries(
+                    animation,
+                    iteration_start_us,
+                    active_end_us,
+                    reversed,
                     &mut boundaries,
                 );
             }
@@ -1257,8 +1305,64 @@ fn qicut_caption_animation_discrete_property_boundaries<T: Copy + PartialEq>(
         );
         let progress_span = right_progress - left_progress;
         for transition_progress in
-            qicut_caption_animation_timing_thresholds(timing_function, reversed)
+            qicut_caption_animation_timing_thresholds(timing_function, reversed, 0.5, true)
         {
+            let time_progress = if reversed {
+                1.0 - right_progress + progress_span * transition_progress
+            } else {
+                left_progress + progress_span * transition_progress
+            };
+            let transition_us = iteration_start_us.saturating_add(
+                (time_progress.clamp(0.0, 1.0) * animation.duration_us as f64).ceil() as u64,
+            );
+            if transition_us > iteration_start_us && transition_us < active_end_us {
+                boundaries.push(qicut_caption_quantize_ass_boundary(transition_us));
+            }
+        }
+    }
+}
+
+fn qicut_caption_animation_font_weight_boundaries(
+    animation: &QiCutCaptionAnimation,
+    iteration_start_us: u64,
+    active_end_us: u64,
+    reversed: bool,
+    boundaries: &mut Vec<u64>,
+) {
+    let frames = animation
+        .keyframes
+        .iter()
+        .filter_map(|frame| {
+            frame
+                .font_weight
+                .map(|weight| (frame.progress, f64::from(weight)))
+        })
+        .collect::<Vec<_>>();
+    for pair in frames.windows(2) {
+        let [(left_progress, left_weight), (right_progress, right_weight)] = pair else {
+            continue;
+        };
+        let left_bold = *left_weight >= 600.0;
+        let right_bold = *right_weight >= 600.0;
+        if left_bold == right_bold || (right_weight - left_weight).abs() < f64::EPSILON {
+            continue;
+        }
+        let threshold = ((600.0 - left_weight) / (right_weight - left_weight)).clamp(0.0, 1.0);
+        let timing_function = qicut_caption_animation_keyframe_timing_function(
+            animation,
+            if reversed {
+                *right_progress
+            } else {
+                *left_progress
+            },
+        );
+        let progress_span = right_progress - left_progress;
+        for transition_progress in qicut_caption_animation_timing_thresholds(
+            timing_function,
+            reversed,
+            threshold,
+            right_weight > left_weight,
+        ) {
             let time_progress = if reversed {
                 1.0 - right_progress + progress_span * transition_progress
             } else {
@@ -1277,6 +1381,8 @@ fn qicut_caption_animation_discrete_property_boundaries<T: Copy + PartialEq>(
 fn qicut_caption_animation_timing_thresholds(
     timing_function: QiCutCaptionTimingFunction,
     reversed: bool,
+    threshold: f64,
+    increasing: bool,
 ) -> Vec<f64> {
     let sample_count = match timing_function {
         QiCutCaptionTimingFunction::CubicBezier(_) => 256,
@@ -1285,7 +1391,12 @@ fn qicut_caption_animation_timing_thresholds(
         }
     };
     let switched = |progress| {
-        qicut_caption_timing_function_value(timing_function, progress, reversed, false) >= 0.5
+        let value = qicut_caption_timing_function_value(timing_function, progress, reversed, false);
+        if increasing {
+            value >= threshold
+        } else {
+            value <= threshold
+        }
     };
     let mut thresholds = Vec::new();
     let mut left = 0.0;
@@ -1348,6 +1459,7 @@ fn qicut_caption_ensure_italic_endpoint(
             timing_function: None,
             italic: Some(value),
             text_decoration: None,
+            font_weight: None,
             opacity: None,
             font_size_px: None,
             font_size_css: None,
@@ -1379,6 +1491,39 @@ fn qicut_caption_ensure_text_decoration_endpoint(
             timing_function: None,
             italic: None,
             text_decoration: Some(value),
+            font_weight: None,
+            opacity: None,
+            font_size_px: None,
+            font_size_css: None,
+            letter_spacing_px: None,
+            letter_spacing_css: None,
+            color: None,
+            background_color: None,
+            text_shadow: None,
+            filter_css: None,
+            blur_px: None,
+            transform: None,
+        });
+    }
+}
+
+fn qicut_caption_ensure_font_weight_endpoint(
+    keyframes: &mut Vec<QiCutCaptionAnimationKeyframe>,
+    progress: f64,
+    value: u16,
+) {
+    if let Some(frame) = keyframes
+        .iter_mut()
+        .find(|frame| (frame.progress - progress).abs() < f64::EPSILON)
+    {
+        frame.font_weight.get_or_insert(value);
+    } else {
+        keyframes.push(QiCutCaptionAnimationKeyframe {
+            progress,
+            timing_function: None,
+            italic: None,
+            text_decoration: None,
+            font_weight: Some(value),
             opacity: None,
             font_size_px: None,
             font_size_css: None,
@@ -1410,6 +1555,7 @@ fn qicut_caption_ensure_opacity_endpoint(
             timing_function: None,
             italic: None,
             text_decoration: None,
+            font_weight: None,
             opacity: Some(value),
             font_size_px: None,
             font_size_css: None,
@@ -1441,6 +1587,7 @@ fn qicut_caption_ensure_font_size_endpoint(
             timing_function: None,
             italic: None,
             text_decoration: None,
+            font_weight: None,
             opacity: None,
             font_size_px: Some(value),
             font_size_css: None,
@@ -1472,6 +1619,7 @@ fn qicut_caption_ensure_color_endpoint(
             timing_function: None,
             italic: None,
             text_decoration: None,
+            font_weight: None,
             opacity: None,
             font_size_px: None,
             font_size_css: None,
@@ -1503,6 +1651,7 @@ fn qicut_caption_ensure_background_color_endpoint(
             timing_function: None,
             italic: None,
             text_decoration: None,
+            font_weight: None,
             opacity: None,
             font_size_px: None,
             font_size_css: None,
@@ -1534,6 +1683,7 @@ fn qicut_caption_ensure_text_shadow_endpoint(
             timing_function: None,
             italic: None,
             text_decoration: None,
+            font_weight: None,
             opacity: None,
             font_size_px: None,
             font_size_css: None,
@@ -1565,6 +1715,7 @@ fn qicut_caption_ensure_blur_endpoint(
             timing_function: None,
             italic: None,
             text_decoration: None,
+            font_weight: None,
             opacity: None,
             font_size_px: None,
             font_size_css: None,
@@ -1596,6 +1747,7 @@ fn qicut_caption_ensure_letter_spacing_endpoint(
             timing_function: None,
             italic: None,
             text_decoration: None,
+            font_weight: None,
             opacity: None,
             font_size_px: None,
             font_size_css: None,
@@ -1627,6 +1779,7 @@ fn qicut_caption_ensure_transform_endpoint(
             timing_function: None,
             italic: None,
             text_decoration: None,
+            font_weight: None,
             opacity: None,
             font_size_px: None,
             font_size_css: None,
@@ -1971,6 +2124,7 @@ pub(super) fn qicut_caption_animation_tags(
         .map(|mut animation| {
             animation.animate_italic &= !important_properties.italic;
             animation.animate_text_decoration &= !important_properties.text_decoration;
+            animation.animate_font_weight &= !important_properties.font_weight;
             animation.animate_opacity &= !important_properties.opacity;
             animation.animate_font_size &= !important_properties.font_size;
             animation.animate_letter_spacing &= !important_properties.letter_spacing;
@@ -1984,6 +2138,7 @@ pub(super) fn qicut_caption_animation_tags(
         .filter(|animation| {
             animation.animate_italic
                 || animation.animate_text_decoration
+                || animation.animate_font_weight
                 || animation.animate_opacity
                 || animation.animate_font_size
                 || animation.animate_letter_spacing
@@ -2003,6 +2158,7 @@ pub(super) fn qicut_caption_animation_tags(
     let transition_properties = QiCutCaptionAnimationProperties {
         italic: false,
         text_decoration: false,
+        font_weight: false,
         ..properties
     };
     if transition_properties.is_empty() {
@@ -2363,6 +2519,7 @@ fn qicut_caption_animation_group_values_at(
             underline: style.underline,
             strike: style.strike,
         },
+        bold: style.bold,
         opacity: f64::from(style.opacity) / 255.0,
         font_size_px: f64::from(style.font_size_px),
         letter_spacing_px: f64::from(style.letter_spacing_hundredths_px) / 100.0,
@@ -2397,6 +2554,9 @@ fn qicut_caption_animation_group_values_at(
         }
         if animation.animate_text_decoration {
             values.text_decoration = animated.text_decoration;
+        }
+        if animation.animate_font_weight {
+            values.bold = animated.bold;
         }
         if animation.animate_opacity {
             values.opacity = animated.opacity;
@@ -2463,6 +2623,18 @@ fn qicut_caption_animation_values_at(
             underline: style.underline,
             strike: style.strike,
         }
+    };
+    let bold = if animation.animate_font_weight {
+        qicut_caption_animation_number_at(
+            animation,
+            progress,
+            if base_style.bold { 700.0 } else { 400.0 },
+            reverse_easing,
+            before_timing,
+            |frame| frame.font_weight.map(f64::from),
+        ) >= 600.0
+    } else {
+        style.bold
     };
     let opacity = if animation.animate_opacity {
         qicut_caption_animation_number_at(
@@ -2579,6 +2751,7 @@ fn qicut_caption_animation_values_at(
     QiCutCaptionAnimationValues {
         italic,
         text_decoration,
+        bold,
         opacity,
         font_size_px,
         letter_spacing_px,
@@ -2834,6 +3007,9 @@ fn qicut_caption_animation_value_tags(
             i32::from(values.text_decoration.underline),
             i32::from(values.text_decoration.strike),
         ));
+    }
+    if properties.font_weight {
+        tags.push_str(&format!("\\b{}", i32::from(values.bold)));
     }
     if properties.font_size {
         tags.push_str(&format!("\\fs{:.2}", values.font_size_px.clamp(1.0, 512.0)));

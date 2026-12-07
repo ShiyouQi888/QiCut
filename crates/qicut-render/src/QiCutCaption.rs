@@ -2,9 +2,9 @@
 //!
 //! OpenFilm stores caption appearance in WebVTT `STYLE` blocks. The native renderer translates
 //! the static WebVTT CSS subset that can be represented by ASS/libass, plus bounded `::cue`
-//! opacity, font-size, letter-spacing, color, background-color, text-shadow, font-style, and
-//! text-decoration keyframes, plus bounded static 2D scale/rotation transforms, rather than relying
-//! on a browser subtitle renderer.
+//! opacity, font-size, letter-spacing, color, background-color, text-shadow, font-style,
+//! text-decoration, and threshold-mapped font-weight keyframes, plus bounded static 2D
+//! scale/rotation transforms, rather than relying on a browser subtitle renderer.
 //! Unsupported animated CSS declarations are intentionally ignored.
 
 use std::collections::{HashMap, HashSet};
