@@ -1879,7 +1879,27 @@ pub struct QiCutTextShadow {
     pub color: String,
 }
 
-/// One linear glyph-fill color stop. Offsets are normalized to `0..=1`; color alpha is preserved.
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QiCutTextGradientKind {
+    #[default]
+    Linear,
+    Radial,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QiCutTextGradientRadialShape {
+    Circle,
+    #[default]
+    Ellipse,
+}
+
+fn qicut_default_text_gradient_angle() -> f64 {
+    180.0
+}
+
+/// One glyph-fill color stop. Offsets are normalized to `0..=1`; color alpha is preserved.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
 pub struct QiCutTextGradientStop {
     #[schemars(range(min = 0.0, max = 1.0))]
@@ -1888,10 +1908,17 @@ pub struct QiCutTextGradientStop {
     pub color: String,
 }
 
-/// Alpha-aware linear color fill clipped to composition text glyphs.
+/// Alpha-aware linear or centered radial color fill clipped to composition text glyphs.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
 pub struct QiCutTextGradientFill {
+    /// Older project files omit this and retain the original linear-gradient behavior.
+    #[serde(default)]
+    pub kind: QiCutTextGradientKind,
+    /// Radial gradients use the centered farthest-corner extent.
+    #[serde(default)]
+    pub radial_shape: QiCutTextGradientRadialShape,
     /// CSS angle convention: zero points up and ninety points right.
+    #[serde(default = "qicut_default_text_gradient_angle")]
     #[schemars(range(min = 0.0, max = 360.0))]
     pub angle_deg: f64,
     #[schemars(length(min = 2, max = 16))]

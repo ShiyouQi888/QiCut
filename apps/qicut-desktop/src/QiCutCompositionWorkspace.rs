@@ -179,7 +179,7 @@ pub(super) unsafe fn qicut_create_controls(hwnd: HWND) {
         (QICUT_CONTROL_COMPOSITION_TEXT_FILL_COLOR_LABEL, "Text fill"),
         (
             QICUT_CONTROL_COMPOSITION_TEXT_GRADIENT_LABEL,
-            "Gradient syntax: angle | color@offset; color@offset",
+            "Gradient: angle | color@offset; ... OR radial circle/ellipse | ...",
         ),
     ] {
         let caption = super::qicut_wide(label);
@@ -1255,7 +1255,15 @@ fn qicut_format_composition_text_gradient(
         .map(|stop| format!("{}@{}", stop.color, stop.offset))
         .collect::<Vec<_>>()
         .join("; ");
-    format!("{} | {stops}", gradient.angle_deg)
+    let shape = match gradient.radial_shape {
+        qicut_project::QiCutTextGradientRadialShape::Circle => "circle",
+        qicut_project::QiCutTextGradientRadialShape::Ellipse => "ellipse",
+    };
+    let direction = match gradient.kind {
+        qicut_project::QiCutTextGradientKind::Linear => gradient.angle_deg.to_string(),
+        qicut_project::QiCutTextGradientKind::Radial => format!("radial {shape}"),
+    };
+    format!("{direction} | {stops}")
 }
 
 fn qicut_parse_composition_text_gradient(
@@ -1268,13 +1276,34 @@ fn qicut_parse_composition_text_gradient(
     let (angle_text, stops_text) = value.split_once('|').ok_or_else(|| {
         "Gradient format is angle | color@offset; color@offset (for example: 90 | #FF6B35@0; #7B61FF@1)".to_owned()
     })?;
-    let angle_deg = angle_text
-        .trim()
-        .parse::<f64>()
-        .map_err(|_| "Gradient angle must be a number from 0 to 360 degrees".to_owned())?;
-    if !angle_deg.is_finite() || !(0.0..=360.0).contains(&angle_deg) {
-        return Err("Gradient angle must be from 0 to 360 degrees".to_owned());
-    }
+    let direction = angle_text.trim();
+    let (kind, radial_shape, angle_deg) =
+        if let Some(shape) = direction.strip_prefix("radial ").map(str::trim) {
+            let radial_shape = match shape.to_ascii_lowercase().as_str() {
+                "circle" => qicut_project::QiCutTextGradientRadialShape::Circle,
+                "ellipse" => qicut_project::QiCutTextGradientRadialShape::Ellipse,
+                _ => return Err("Radial gradient shape must be circle or ellipse".to_owned()),
+            };
+            (
+                qicut_project::QiCutTextGradientKind::Radial,
+                radial_shape,
+                180.0,
+            )
+        } else {
+            let angle_text = direction.strip_prefix("linear ").unwrap_or(direction);
+            let angle_deg = angle_text
+                .trim()
+                .parse::<f64>()
+                .map_err(|_| "Gradient angle must be a number from 0 to 360 degrees".to_owned())?;
+            if !angle_deg.is_finite() || !(0.0..=360.0).contains(&angle_deg) {
+                return Err("Gradient angle must be from 0 to 360 degrees".to_owned());
+            }
+            (
+                qicut_project::QiCutTextGradientKind::Linear,
+                qicut_project::QiCutTextGradientRadialShape::Ellipse,
+                angle_deg,
+            )
+        };
     let entries = stops_text
         .split(';')
         .map(str::trim)
@@ -1310,6 +1339,8 @@ fn qicut_parse_composition_text_gradient(
         return Err("Gradient stop offsets must be in ascending order".to_owned());
     }
     Ok(Some(qicut_project::QiCutTextGradientFill {
+        kind,
+        radial_shape,
         angle_deg,
         stops,
     }))

@@ -1,6 +1,8 @@
 //! FFmpeg filtergraph construction for native composition text gradients.
 
-use qicut_project::{QiCutRational, QiCutTextGradientFill};
+use qicut_project::{
+    QiCutRational, QiCutTextGradientFill, QiCutTextGradientKind, QiCutTextGradientRadialShape,
+};
 
 pub(super) struct QiCutTextGradientFilter<'a> {
     pub fill: &'a QiCutTextGradientFill,
@@ -72,22 +74,53 @@ pub(super) fn qicut_append_text_gradient_fill(
 }
 
 fn qicut_text_gradient_position(filter: &QiCutTextGradientFilter<'_>) -> String {
-    let angle = filter.fill.angle_deg.to_radians();
-    let direction_x = angle.sin();
-    let direction_y = -angle.cos();
     let width = f64::from(filter.gradient_size.0.max(1));
     let height = f64::from(filter.gradient_size.1.max(1));
-    let half_length = (direction_x.abs() * width + direction_y.abs() * height) / 2.0;
     let (origin_x, origin_y) = filter.gradient_origin;
-    format!(
-        "max(0,min(1,(((X+{})-{})*{}-((Y+{})-{})*{})/{half_length}+0.5))",
-        qicut_text_gradient_decimal(origin_x),
-        qicut_text_gradient_decimal(width / 2.0),
-        qicut_text_gradient_decimal(direction_x),
-        qicut_text_gradient_decimal(origin_y),
-        qicut_text_gradient_decimal(height / 2.0),
-        qicut_text_gradient_decimal(direction_y)
-    )
+    match filter.fill.kind {
+        QiCutTextGradientKind::Linear => {
+            let angle = filter.fill.angle_deg.to_radians();
+            let direction_x = angle.sin();
+            let direction_y = -angle.cos();
+            let half_length = (direction_x.abs() * width + direction_y.abs() * height) / 2.0;
+            format!(
+                "max(0,min(1,(((X+{})-{})*{}-((Y+{})-{})*{})/{half_length}+0.5))",
+                qicut_text_gradient_decimal(origin_x),
+                qicut_text_gradient_decimal(width / 2.0),
+                qicut_text_gradient_decimal(direction_x),
+                qicut_text_gradient_decimal(origin_y),
+                qicut_text_gradient_decimal(height / 2.0),
+                qicut_text_gradient_decimal(direction_y)
+            )
+        }
+        QiCutTextGradientKind::Radial => {
+            let center_x = format!(
+                "((X+{})-{})",
+                qicut_text_gradient_decimal(origin_x),
+                width / 2.0
+            );
+            let center_y = format!(
+                "((Y+{})-{})",
+                qicut_text_gradient_decimal(origin_y),
+                height / 2.0
+            );
+            let (radius_x, radius_y) = match filter.fill.radial_shape {
+                QiCutTextGradientRadialShape::Circle => {
+                    let radius = (width * width + height * height).sqrt() / 2.0;
+                    (radius, radius)
+                }
+                QiCutTextGradientRadialShape::Ellipse => {
+                    let radius_scale = std::f64::consts::SQRT_2;
+                    (width / radius_scale, height / radius_scale)
+                }
+            };
+            format!(
+                "max(0,min(1,sqrt(pow({center_x}/{},2)+pow({center_y}/{},2))))",
+                qicut_text_gradient_decimal(radius_x),
+                qicut_text_gradient_decimal(radius_y)
+            )
+        }
+    }
 }
 
 fn qicut_text_gradient_channel_expression(

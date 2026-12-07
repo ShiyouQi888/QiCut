@@ -93,8 +93,9 @@ use qicut_project::{
     QiCutDiagnostic, QiCutEasing, QiCutEffect, QiCutFontStyle, QiCutKeyframe, QiCutLayer,
     QiCutLayerContent, QiCutLayerVisual, QiCutMask, QiCutMaskShape, QiCutObjectFit, QiCutProject,
     QiCutRational, QiCutShape, QiCutTextAlign, QiCutTextAnimation, QiCutTextDirection,
-    QiCutTextGradientFill, QiCutTextGradientStop, QiCutTextOrder, QiCutTextPreset, QiCutTextSplit,
-    QiCutTextTransform, QiCutTrack, QiCutTrackKind, QiCutValue, qicut_parse_webvtt_document,
+    QiCutTextGradientFill, QiCutTextGradientKind, QiCutTextGradientRadialShape,
+    QiCutTextGradientStop, QiCutTextOrder, QiCutTextPreset, QiCutTextSplit, QiCutTextTransform,
+    QiCutTrack, QiCutTrackKind, QiCutValue, qicut_parse_webvtt_document,
 };
 use serde_json::Value;
 use thiserror::Error;
@@ -3175,7 +3176,10 @@ fn qicut_resolve_page_text_fills(
     let gradient_background = ["background-image", "background"]
         .into_iter()
         .filter_map(|property| qicut_page_css_value(declarations, property))
-        .find(|value| value.to_ascii_lowercase().contains("linear-gradient("));
+        .find(|value| {
+            let value = value.to_ascii_lowercase();
+            value.contains("linear-gradient(") || value.contains("radial-gradient(")
+        });
     if fill_is_transparent && (clips_text || gradient_background.is_some()) {
         if !clips_text {
             return Err(
@@ -3186,7 +3190,7 @@ fn qicut_resolve_page_text_fills(
         let gradient = gradient_background
             .and_then(qicut_parse_page_text_gradient)
             .ok_or_else(|| {
-                "text fill supports one bounded linear-gradient with 2–16 ordered alpha-aware color stops and one or two in-range percentage positions per stop".to_owned()
+                "text fill supports one bounded linear-gradient or centered circle/ellipse radial-gradient with 2–16 ordered alpha-aware color stops and one or two in-range percentage positions per stop".to_owned()
             })?;
         return Ok((None, Some(gradient)));
     }
@@ -3205,21 +3209,45 @@ fn qicut_page_color_is_transparent(color: &str) -> bool {
 fn qicut_parse_page_text_gradient(value: &str) -> Option<QiCutTextGradientFill> {
     let body = value.trim();
     let open = body.find('(')?;
-    if !body[..open].trim().eq_ignore_ascii_case("linear-gradient") || !body.ends_with(')') {
+    if !body.ends_with(')') {
         return None;
     }
+    let kind = match body[..open].trim().to_ascii_lowercase().as_str() {
+        "linear-gradient" => QiCutTextGradientKind::Linear,
+        "radial-gradient" => QiCutTextGradientKind::Radial,
+        _ => return None,
+    };
     let arguments = qicut_split_page_css_commas(&body[open + 1..body.len() - 1]);
     if !(2..=17).contains(&arguments.len()) {
         return None;
     }
     let mut angle_deg = 180.0;
+    let mut radial_shape = QiCutTextGradientRadialShape::Ellipse;
     let mut first_stop = 0;
-    if let Some(direction) = arguments
-        .first()
-        .and_then(|argument| qicut_parse_page_gradient_direction(argument))
-    {
-        angle_deg = direction;
-        first_stop = 1;
+    match kind {
+        QiCutTextGradientKind::Linear => {
+            if let Some(direction) = arguments
+                .first()
+                .and_then(|argument| qicut_parse_page_gradient_direction(argument))
+            {
+                angle_deg = direction;
+                first_stop = 1;
+            }
+        }
+        QiCutTextGradientKind::Radial => {
+            if let Some(prelude) = arguments.first() {
+                if let Some(shape) = qicut_parse_page_radial_gradient_prelude(prelude) {
+                    radial_shape = shape;
+                    first_stop = 1;
+                } else {
+                    let is_color = qicut_page_color_to_native(prelude)
+                        .is_some_and(|color| qicut_page_gradient_color_is_supported(&color));
+                    if !is_color {
+                        return None;
+                    }
+                }
+            }
+        }
     }
     let raw_stops = arguments.get(first_stop..)?;
     if !(2..=16).contains(&raw_stops.len()) {
@@ -3291,9 +3319,29 @@ fn qicut_parse_page_text_gradient(value: &str) -> Option<QiCutTextGradientFill> 
         }
     }
     Some(QiCutTextGradientFill {
+        kind,
+        radial_shape,
         angle_deg: angle_deg.rem_euclid(360.0),
         stops: std::mem::take(&mut stops),
     })
+}
+
+fn qicut_parse_page_radial_gradient_prelude(value: &str) -> Option<QiCutTextGradientRadialShape> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "circle"
+        | "circle at center"
+        | "circle farthest-corner"
+        | "circle farthest-corner at center" => Some(QiCutTextGradientRadialShape::Circle),
+        "ellipse"
+        | "ellipse at center"
+        | "ellipse farthest-corner"
+        | "ellipse farthest-corner at center"
+        | "at center"
+        | "at center center"
+        | "farthest-corner"
+        | "farthest-corner at center" => Some(QiCutTextGradientRadialShape::Ellipse),
+        _ => None,
+    }
 }
 
 fn qicut_parse_page_gradient_stop_position(value: &str) -> Option<f64> {

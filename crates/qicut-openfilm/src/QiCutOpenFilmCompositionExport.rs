@@ -358,10 +358,20 @@ pub(super) fn qicut_openfilm_static_composition_page(
                         })
                         .collect::<Vec<_>>()
                         .join(", ");
-                    styles.push(format!(
-                        "background-image:linear-gradient({}deg, {stops})",
-                        qicut_openfilm_page_number(gradient.angle_deg)
-                    ));
+                    let image = match gradient.kind {
+                        qicut_project::QiCutTextGradientKind::Linear => format!(
+                            "linear-gradient({}deg, {stops})",
+                            qicut_openfilm_page_number(gradient.angle_deg)
+                        ),
+                        qicut_project::QiCutTextGradientKind::Radial => {
+                            let shape = match gradient.radial_shape {
+                                qicut_project::QiCutTextGradientRadialShape::Circle => "circle",
+                                qicut_project::QiCutTextGradientRadialShape::Ellipse => "ellipse",
+                            };
+                            format!("radial-gradient({shape} farthest-corner at center, {stops})")
+                        }
+                    };
+                    styles.push(format!("background-image:{image}"));
                     styles.push("color:transparent".to_owned());
                     styles.push("-webkit-text-fill-color:transparent".to_owned());
                     styles.push("background-clip:text".to_owned());
