@@ -1,3 +1,5 @@
+2026-12-07 静态页面相对字号与文字发光导入：固定画布上的 OpenFilm 文本字号可解析 px、em、rem、百分比、vw/vh/vmin/vmax 及 pt/pc/in/cm/mm，并沿 DOM 字体继承链换算；CSS filter drop-shadow 的 px/em/vw/vh 偏移与模糊按元素字号和画布尺寸转换为原生像素效果，继续使用共享预览/渲染及可编辑静态页导出。film.html 片段滤镜使用序列画布与声明字号换算；绝对 px 阴影仍走原解析路径。现有布局、滤镜范围及浏览器字体/级联差异仍受迁移诊断约束。
+
 2026-12-07 原生合成纯色文字填充：`QiCutLayerContent::Text` 增加向后兼容可选 `text_fill_color`，与 CSS `color` 分开保存。静态 OpenFilm 导入继承并解析 `-webkit-text-fill-color`，纯色填充在桌面样式面板、MCP `layer.set_content`、普通/拆分动画预览渲染及静态页导出中共用；`currentcolor` 保持引用普通 color。透明字形叠加 `background-clip:text` 或渐变背景时输出迁移诊断，暂不伪称支持渐变字形。目标仓库 `cargo fmt --all -- --check`、离线 locked workspace `cargo check` 与严格 Clippy 均通过；未运行测试或桌面视觉验收。
 
 2026-12-07 WebVTT 字幕二维阴影偏移：`caption.set_visual_style` 和 Win32 字幕视觉面板增加 `shadow_offset_x_px`/`shadow_offset_y_px`（各 −8..8 px）；旧 MCP `shadow_offset_px` 仍作为 X 的反序列化别名。静态 `text-shadow` 与 caption keyframes 共用有符号 X/Y 解析和动画插值，并分别写入 libass `\\xshad`/`\\yshad`；MCP capabilities/API 与编辑技能说明同步更新。离线 locked workspace `cargo check` 与严格 Clippy 通过；未运行测试或桌面视觉验收。

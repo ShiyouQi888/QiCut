@@ -10,6 +10,8 @@ mod qicut_openfilm_animation_export;
 mod qicut_openfilm_clip_path;
 #[path = "QiCutOpenFilmCompositionExport.rs"]
 mod qicut_openfilm_composition_export;
+#[path = "QiCutOpenFilmCssLayout.rs"]
+mod qicut_openfilm_css_layout;
 #[path = "QiCutOpenFilmCssVariables.rs"]
 mod qicut_openfilm_css_variables;
 #[path = "QiCutOpenFilmExport.rs"]
@@ -38,6 +40,10 @@ pub use qicut_openfilm_animation_export::{
     QiCutOpenFilmAnimationCss, qicut_serialize_openfilm_clip_animations,
 };
 use qicut_openfilm_clip_path::{QiCutOpenFilmClipPath, qicut_parse_openfilm_clip_path};
+use qicut_openfilm_css_layout::{
+    qicut_page_computed_font_size_px, qicut_page_parse_font_size, qicut_page_pseudo_font_size_px,
+    qicut_parse_page_css_drop_shadow,
+};
 use qicut_openfilm_css_variables::qicut_resolve_css_custom_properties;
 pub use qicut_openfilm_export::{
     QiCutOpenFilmCompanionFile, QiCutOpenFilmExportDraft, qicut_export_openfilm_sequence,
@@ -76,7 +82,7 @@ use qicut_openfilm_lut::{
 use qicut_openfilm_markers::qicut_import_openfilm_markers;
 use qicut_openfilm_mask::qicut_parse_openfilm_mask_css;
 use qicut_openfilm_media_queries::qicut_expand_openfilm_media_queries;
-use qicut_openfilm_shadow::{qicut_parse_css_drop_shadow, qicut_parse_css_drop_shadow_value};
+use qicut_openfilm_shadow::qicut_parse_css_drop_shadow_value;
 use qicut_openfilm_stylesheets::{QiCutOpenFilmStylesheetSource, qicut_load_openfilm_stylesheets};
 use qicut_openfilm_svg::qicut_serialize_openfilm_static_svg;
 use qicut_openfilm_transform::{QiCutOpenFilmTransform, qicut_parse_css_transform};
@@ -1369,10 +1375,18 @@ impl QiCutOpenFilmImporter {
                 );
                 continue;
             }
+            let text_font_size_px = qicut_page_computed_font_size_px(
+                node_index,
+                &page.nodes,
+                &css_node_styles,
+                (page_width, page_height),
+            )
+            .unwrap_or(32.0);
             let (mut layer_visual, mut clip_visual) = match qicut_parse_page_layer_visual(
                 element,
                 declarations,
                 (page_width, page_height),
+                text_font_size_px,
                 &mut page.diagnostics,
             ) {
                 Ok(visual) => visual,
@@ -1690,16 +1704,7 @@ impl QiCutOpenFilmImporter {
                     .as_deref()
                     .map(qicut_page_font_family)
                     .unwrap_or_else(|| "Times New Roman".to_owned());
-                    let font_size_px = qicut_page_inherited_css_value(
-                        node_index,
-                        &page.nodes,
-                        &css_node_styles,
-                        declarations,
-                        "font-size",
-                    )
-                    .and_then(|value| qicut_parse_css_length(&value).ok())
-                    .filter(|value| (1.0..=16_384.0).contains(value))
-                    .unwrap_or(32.0);
+                    let font_size_px = text_font_size_px;
                     let line_height_px = match qicut_resolve_page_line_height(
                         node_index,
                         &page.nodes,
@@ -1823,13 +1828,15 @@ impl QiCutOpenFilmImporter {
                         declarations,
                         "font-size",
                     )
-                    .is_some_and(|value| qicut_parse_css_length(&value).is_err())
-                    {
+                    .is_some_and(|value| {
+                        qicut_page_parse_font_size(&value, 16.0, (page_width, page_height))
+                            .is_none()
+                    }) {
                         qicut_css_warning(
                             &mut page.diagnostics,
                             element,
                             "font-size",
-                            "relative font sizes are not represented by the static page model",
+                            "font-size must resolve to a supported CSS length (px, em, rem, percent, viewport, or absolute unit)",
                         );
                     }
                     if !qicut_page_color_is_valid(&color) {
@@ -3177,6 +3184,7 @@ fn qicut_parse_page_layer_visual(
     element: &QiCutOpenFilmElement,
     declarations: &[(String, String)],
     viewport_dimensions: (u32, u32),
+    text_font_size_px: f64,
     diagnostics: &mut Vec<QiCutDiagnostic>,
 ) -> Result<(QiCutLayerVisual, QiCutClipVisual), String> {
     let position = qicut_page_css_value(declarations, "position").ok_or_else(|| {
@@ -3338,7 +3346,14 @@ fn qicut_parse_page_layer_visual(
         }
     }
     if let Some(value) = qicut_page_css_value(declarations, "filter") {
-        visual.effects = qicut_parse_css_filter_effects(value, declarations, element, diagnostics);
+        visual.effects = qicut_parse_css_filter_effects(
+            value,
+            declarations,
+            element,
+            diagnostics,
+            text_font_size_px,
+            viewport_dimensions,
+        );
     }
     if let Some(blend_mode) = qicut_page_css_value(declarations, "mix-blend-mode") {
         visual.blend_mode = qicut_parse_css_blend_mode(blend_mode).ok_or_else(|| {
@@ -8149,6 +8164,8 @@ fn qicut_parse_css_filter_effects(
     declarations: &[(String, String)],
     element: &QiCutOpenFilmElement,
     diagnostics: &mut Vec<QiCutDiagnostic>,
+    text_font_size_px: f64,
+    viewport_dimensions: (u32, u32),
 ) -> Vec<QiCutEffect> {
     if value.trim().eq_ignore_ascii_case("none") {
         return Vec::new();
@@ -8187,7 +8204,12 @@ fn qicut_parse_css_filter_effects(
                         .then_some(QiCutEffect::GaussianBlur { sigma_px })
                         .ok_or_else(|| "blur radius must be within 0..=64 px".to_owned())
                 }),
-            "drop-shadow" => qicut_parse_css_drop_shadow(arguments, declarations),
+            "drop-shadow" => qicut_parse_page_css_drop_shadow(
+                arguments,
+                declarations,
+                text_font_size_px,
+                viewport_dimensions,
+            ),
             "brightness" => {
                 qicut_css_resolve_filter_value(arguments, "--fx-brightness", "100%", declarations)
                     .and_then(|resolved| qicut_css_parse_factor(&resolved, 4.0))
@@ -8517,10 +8539,23 @@ fn qicut_parse_clip_visual(
             Err(message) => qicut_css_warning(diagnostics, element, "border-radius", &message),
         }
     }
+    let filter_font_size_px = declarations
+        .iter()
+        .rev()
+        .find(|(property, _)| property.eq_ignore_ascii_case("font-size"))
+        .and_then(|(_, value)| qicut_page_parse_font_size(value, 16.0, fallback_dimensions))
+        .unwrap_or(16.0);
     let css_filter_effects = filter_value
         .as_deref()
         .map(|filter_value| {
-            qicut_parse_css_filter_effects(filter_value, declarations, element, diagnostics)
+            qicut_parse_css_filter_effects(
+                filter_value,
+                declarations,
+                element,
+                diagnostics,
+                filter_font_size_px,
+                fallback_dimensions,
+            )
         })
         .unwrap_or_default();
     if let Some(lut_chain) = qicut_page_css_value(declarations, "--of-lut") {
@@ -9031,10 +9066,19 @@ fn qicut_append_static_page_pseudo_layers(
                 );
                 continue;
             }
+            let text_font_size_px = qicut_page_pseudo_font_size_px(
+                node_index,
+                nodes,
+                node_styles,
+                &declarations,
+                viewport_dimensions,
+            )
+            .unwrap_or(32.0);
             let (mut visual, clip_visual) = match qicut_parse_page_layer_visual(
                 &node.element,
                 &declarations,
                 viewport_dimensions,
+                text_font_size_px,
                 diagnostics,
             ) {
                 Ok(visual) => visual,
@@ -9099,16 +9143,7 @@ fn qicut_append_static_page_pseudo_layers(
             .as_deref()
             .map(qicut_page_font_family)
             .unwrap_or_else(|| "Times New Roman".to_owned());
-            let font_size_px = qicut_page_inherited_css_value(
-                node_index,
-                nodes,
-                node_styles,
-                &declarations,
-                "font-size",
-            )
-            .and_then(|value| qicut_parse_css_length(&value).ok())
-            .filter(|value| (1.0..=16_384.0).contains(value))
-            .unwrap_or(32.0);
+            let font_size_px = text_font_size_px;
             let line_height_px = match qicut_resolve_page_line_height(
                 node_index,
                 nodes,
