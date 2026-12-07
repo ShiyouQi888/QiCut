@@ -103,15 +103,15 @@ pub(super) use qicut_motion_graph::{
 pub(super) static QICUT_STATE: OnceLock<Mutex<QiCutDesktopState>> = OnceLock::new();
 static QICUT_DESKTOP_IPC: OnceLock<QiCutDesktopIpcEndpoint> = OnceLock::new();
 static QICUT_WAVEFORM_QUEUE: OnceLock<Mutex<QiCutWaveformQueue>> = OnceLock::new();
-static QICUT_CANVAS_THUMBNAIL_QUEUE: OnceLock<Mutex<QiCutCanvasThumbnailQueue>> = OnceLock::new();
+static QICUT_MEDIA_THUMBNAIL_QUEUE: OnceLock<Mutex<QiCutMediaThumbnailQueue>> = OnceLock::new();
 static QICUT_LOCAL_MEDIA_THUMBNAIL_QUEUE: OnceLock<Mutex<QiCutLocalMediaThumbnailQueue>> =
     OnceLock::new();
 
-const QICUT_CANVAS_THUMBNAIL_WIDTH: u32 = 256;
-const QICUT_CANVAS_THUMBNAIL_HEIGHT: u32 = 144;
-const QICUT_CANVAS_THUMBNAIL_CACHE_LIMIT: usize = 96;
-const QICUT_CANVAS_THUMBNAIL_QUEUE_LIMIT: usize = 64;
-const QICUT_CANVAS_THUMBNAIL_REQUEST_BATCH: usize = 16;
+const QICUT_MEDIA_THUMBNAIL_WIDTH: u32 = 256;
+const QICUT_MEDIA_THUMBNAIL_HEIGHT: u32 = 144;
+const QICUT_MEDIA_THUMBNAIL_CACHE_LIMIT: usize = 128;
+const QICUT_MEDIA_THUMBNAIL_QUEUE_LIMIT: usize = 64;
+const QICUT_MEDIA_THUMBNAIL_REQUEST_BATCH: usize = 24;
 const QICUT_LOCAL_MEDIA_THUMBNAIL_QUEUE_LIMIT: usize = 48;
 const QICUT_LOCAL_MEDIA_THUMBNAIL_WIDTH: u32 = 256;
 const QICUT_LOCAL_MEDIA_THUMBNAIL_HEIGHT: u32 = 144;
@@ -747,10 +747,10 @@ pub(super) struct QiCutDesktopState {
     pub(super) library_preview_has_transport: bool,
     pub(super) library_preview_paused: bool,
     pub(super) library_preview_seeking: bool,
-    pub(super) canvas_thumbnail_cache: HashMap<(String, String), QiCutPreviewFrame>,
-    canvas_thumbnail_order: VecDeque<(String, String)>,
-    canvas_thumbnail_pending: HashSet<(String, String)>,
-    pub(super) canvas_thumbnail_failed: HashSet<(String, String)>,
+    pub(super) media_thumbnail_cache: HashMap<QiCutMediaThumbnailKey, QiCutPreviewFrame>,
+    media_thumbnail_order: VecDeque<QiCutMediaThumbnailKey>,
+    media_thumbnail_pending: HashSet<QiCutMediaThumbnailKey>,
+    pub(super) media_thumbnail_failed: HashSet<QiCutMediaThumbnailKey>,
     pub(super) waveform_cache: HashMap<(PathBuf, String, String), Vec<QiCutWaveformPoint>>,
     waveform_pending: HashSet<(PathBuf, String, String, u64, u64)>,
     waveform_completed: HashSet<(PathBuf, String, String, u64, u64)>,
@@ -843,17 +843,20 @@ struct QiCutWaveformQueue {
     worker_running: bool,
 }
 
-struct QiCutCanvasThumbnailJob {
+pub(super) type QiCutMediaThumbnailKey = (String, String, u64);
+
+struct QiCutMediaThumbnailJob {
     project_path: PathBuf,
     asset_id: String,
     relative_path: String,
+    time_us: u64,
     store: QiCutProjectStore,
     project: Arc<QiCutProject>,
 }
 
 #[derive(Default)]
-struct QiCutCanvasThumbnailQueue {
-    jobs: VecDeque<QiCutCanvasThumbnailJob>,
+struct QiCutMediaThumbnailQueue {
+    jobs: VecDeque<QiCutMediaThumbnailJob>,
     worker_running: bool,
 }
 
@@ -1920,7 +1923,7 @@ pub(super) fn qicut_request_local_media_grid_thumbnails(hwnd: HWND) {
 pub(super) fn qicut_request_media_thumbnails(hwnd: HWND) {
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
-    let (project_path, mut jobs) = {
+    let (project_path, mut jobs, desired_keys) = {
         let Some(mut state) = qicut_lock_state() else {
             return;
         };
@@ -1933,8 +1936,9 @@ pub(super) fn qicut_request_media_thumbnails(hwnd: HWND) {
         let Some(project) = state.project.as_ref() else {
             return;
         };
-        let mut seen_assets = HashSet::new();
-        let mut candidates = Vec::new();
+        let mut candidates =
+            super::qicut_timeline::qicut_timeline_thumbnail_candidates(&state, &client);
+        let mut seen_thumbnails = candidates.iter().cloned().collect::<HashSet<_>>();
         let media_panel_bottom = if state.canvas_panel_open {
             client.bottom
         } else {
@@ -1954,8 +1958,8 @@ pub(super) fn qicut_request_media_thumbnails(hwnd: HWND) {
                 .take(visible_media_rows)
             {
                 if matches!(asset.kind, QiCutAssetKind::Image | QiCutAssetKind::Video) {
-                    let key = (asset.id.clone(), asset.relative_path.clone());
-                    if seen_assets.insert(key.clone()) {
+                    let key = (asset.id.clone(), asset.relative_path.clone(), 0);
+                    if seen_thumbnails.insert(key.clone()) {
                         candidates.push(key);
                     }
                 }
@@ -2010,62 +2014,70 @@ pub(super) fn qicut_request_media_thumbnails(hwnd: HWND) {
                 if !matches!(asset.kind, QiCutAssetKind::Image | QiCutAssetKind::Video) {
                     continue;
                 }
-                let key = (asset.id.clone(), asset.relative_path.clone());
-                if seen_assets.insert(key.clone()) {
+                let key = (asset.id.clone(), asset.relative_path.clone(), 0);
+                if seen_thumbnails.insert(key.clone()) {
                     candidates.push(key);
                 }
             }
         }
+        let desired_keys = candidates.iter().cloned().collect::<HashSet<_>>();
         let candidates = candidates
             .into_iter()
             .filter(|key| {
-                !state.canvas_thumbnail_cache.contains_key(key)
-                    && !state.canvas_thumbnail_pending.contains(key)
-                    && !state.canvas_thumbnail_failed.contains(key)
+                !state.media_thumbnail_cache.contains_key(key)
+                    && !state.media_thumbnail_pending.contains(key)
+                    && !state.media_thumbnail_failed.contains(key)
             })
-            .take(QICUT_CANVAS_THUMBNAIL_REQUEST_BATCH)
+            .take(QICUT_MEDIA_THUMBNAIL_REQUEST_BATCH)
             .collect::<Vec<_>>();
-        if candidates.is_empty() {
-            return;
-        }
         let project = Arc::new(project.clone());
         let jobs = candidates
             .into_iter()
-            .map(|(asset_id, relative_path)| {
-                state
-                    .canvas_thumbnail_pending
-                    .insert((asset_id.clone(), relative_path.clone()));
-                QiCutCanvasThumbnailJob {
+            .map(|(asset_id, relative_path, time_us)| {
+                state.media_thumbnail_pending.insert((
+                    asset_id.clone(),
+                    relative_path.clone(),
+                    time_us,
+                ));
+                QiCutMediaThumbnailJob {
                     project_path: project_path.clone(),
                     asset_id,
                     relative_path,
+                    time_us,
                     store: store.clone(),
                     project: Arc::clone(&project),
                 }
             })
             .collect::<Vec<_>>();
-        (project_path, jobs)
+        (project_path, jobs, desired_keys)
     };
-    if jobs.is_empty() {
-        return;
-    }
 
     let mut dropped = Vec::new();
+    let mut stale_keys = Vec::new();
     let start_worker = {
-        let queue = QICUT_CANVAS_THUMBNAIL_QUEUE
-            .get_or_init(|| Mutex::new(QiCutCanvasThumbnailQueue::default()));
+        let queue = QICUT_MEDIA_THUMBNAIL_QUEUE
+            .get_or_init(|| Mutex::new(QiCutMediaThumbnailQueue::default()));
         let Ok(mut queue) = queue.lock() else {
             if let Some(mut state) = qicut_lock_state() {
                 for job in &jobs {
-                    state
-                        .canvas_thumbnail_pending
-                        .remove(&(job.asset_id.clone(), job.relative_path.clone()));
+                    state.media_thumbnail_pending.remove(&(
+                        job.asset_id.clone(),
+                        job.relative_path.clone(),
+                        job.time_us,
+                    ));
                 }
             }
             return;
         };
-        queue.jobs.retain(|job| job.project_path == project_path);
-        let room = QICUT_CANVAS_THUMBNAIL_QUEUE_LIMIT.saturating_sub(queue.jobs.len());
+        queue.jobs.retain(|job| {
+            let key = (job.asset_id.clone(), job.relative_path.clone(), job.time_us);
+            let keep = job.project_path == project_path && desired_keys.contains(&key);
+            if !keep && job.project_path == project_path {
+                stale_keys.push(key);
+            }
+            keep
+        });
+        let room = QICUT_MEDIA_THUMBNAIL_QUEUE_LIMIT.saturating_sub(queue.jobs.len());
         if jobs.len() > room {
             dropped = jobs.split_off(room);
         }
@@ -2077,18 +2089,22 @@ pub(super) fn qicut_request_media_thumbnails(hwnd: HWND) {
             true
         }
     };
-    if !dropped.is_empty()
+    if (!dropped.is_empty() || !stale_keys.is_empty())
         && let Some(mut state) = qicut_lock_state()
+        && state.manifest_path.as_ref() == Some(&project_path)
     {
         for job in dropped {
             state
-                .canvas_thumbnail_pending
-                .remove(&(job.asset_id, job.relative_path));
+                .media_thumbnail_pending
+                .remove(&(job.asset_id, job.relative_path, job.time_us));
+        }
+        for key in stale_keys {
+            state.media_thumbnail_pending.remove(&key);
         }
     }
     if start_worker {
         let hwnd_token = hwnd as usize;
-        thread::spawn(move || qicut_run_canvas_thumbnail_worker(hwnd_token));
+        thread::spawn(move || qicut_run_media_thumbnail_worker(hwnd_token));
     }
 }
 
@@ -2656,15 +2672,15 @@ fn qicut_run_waveform_worker(hwnd_token: usize) {
     }
 }
 
-fn qicut_run_canvas_thumbnail_worker(hwnd_token: usize) {
+fn qicut_run_media_thumbnail_worker(hwnd_token: usize) {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build();
     let engine = QiCutRenderEngine::from_environment();
     loop {
         let job = {
-            let queue = QICUT_CANVAS_THUMBNAIL_QUEUE
-                .get_or_init(|| Mutex::new(QiCutCanvasThumbnailQueue::default()));
+            let queue = QICUT_MEDIA_THUMBNAIL_QUEUE
+                .get_or_init(|| Mutex::new(QiCutMediaThumbnailQueue::default()));
             let Ok(mut queue) = queue.lock() else {
                 return;
             };
@@ -2681,9 +2697,9 @@ fn qicut_run_canvas_thumbnail_worker(hwnd_token: usize) {
                     &job.store,
                     &job.project,
                     &job.asset_id,
-                    0,
-                    QICUT_CANVAS_THUMBNAIL_WIDTH,
-                    QICUT_CANVAS_THUMBNAIL_HEIGHT,
+                    job.time_us,
+                    QICUT_MEDIA_THUMBNAIL_WIDTH,
+                    QICUT_MEDIA_THUMBNAIL_HEIGHT,
                 ))
                 .map_err(|error| error.to_string())
                 .and_then(|thumbnail| {
@@ -2703,8 +2719,8 @@ fn qicut_run_canvas_thumbnail_worker(hwnd_token: usize) {
         if let Some(mut state) = qicut_lock_state()
             && state.manifest_path.as_ref() == Some(&job.project_path)
         {
-            let key = (job.asset_id.clone(), job.relative_path.clone());
-            state.canvas_thumbnail_pending.remove(&key);
+            let key = (job.asset_id.clone(), job.relative_path.clone(), job.time_us);
+            state.media_thumbnail_pending.remove(&key);
             let source_still_matches = state.project.as_ref().is_some_and(|project| {
                 project.assets.iter().any(|asset| {
                     asset.id == job.asset_id && asset.relative_path == job.relative_path
@@ -2713,19 +2729,33 @@ fn qicut_run_canvas_thumbnail_worker(hwnd_token: usize) {
             if source_still_matches {
                 match result {
                     Ok(preview) => {
-                        state.canvas_thumbnail_failed.remove(&key);
-                        state.canvas_thumbnail_cache.insert(key.clone(), preview);
-                        state.canvas_thumbnail_order.push_back(key);
-                        while state.canvas_thumbnail_order.len()
-                            > QICUT_CANVAS_THUMBNAIL_CACHE_LIMIT
+                        state.media_thumbnail_failed.remove(&key);
+                        if state
+                            .media_thumbnail_cache
+                            .insert(key.clone(), preview)
+                            .is_none()
                         {
-                            if let Some(expired) = state.canvas_thumbnail_order.pop_front() {
-                                state.canvas_thumbnail_cache.remove(&expired);
+                            state.media_thumbnail_order.push_back(key.clone());
+                        }
+                        while state.media_thumbnail_order.len() > QICUT_MEDIA_THUMBNAIL_CACHE_LIMIT
+                        {
+                            if let Some(expired) = state.media_thumbnail_order.pop_front() {
+                                state.media_thumbnail_cache.remove(&expired);
+                                state.media_thumbnail_failed.remove(&expired);
                             }
                         }
                     }
                     Err(_) => {
-                        state.canvas_thumbnail_failed.insert(key);
+                        if state.media_thumbnail_failed.insert(key.clone()) {
+                            state.media_thumbnail_order.push_back(key);
+                        }
+                        while state.media_thumbnail_order.len() > QICUT_MEDIA_THUMBNAIL_CACHE_LIMIT
+                        {
+                            if let Some(expired) = state.media_thumbnail_order.pop_front() {
+                                state.media_thumbnail_cache.remove(&expired);
+                                state.media_thumbnail_failed.remove(&expired);
+                            }
+                        }
                     }
                 }
             }
@@ -8396,6 +8426,37 @@ pub(super) fn qicut_timeline_preview_clip_range(
             Some((start_us, new_duration_us))
         }
         QiCutTimelineDragKind::Slip => None,
+    }
+}
+
+pub(super) fn qicut_timeline_preview_clip_source_range(
+    state: &QiCutDesktopState,
+    clip: &QiCutClip,
+) -> (u64, u64) {
+    let Some(drag) = state.timeline_drag.as_ref() else {
+        return (clip.source_in_us, clip.source_out_us);
+    };
+    let edge = match drag.kind {
+        QiCutTimelineDragKind::TrimStart => QiCutClipTrimEdge::Start,
+        QiCutTimelineDragKind::TrimEnd => QiCutClipTrimEdge::End,
+        QiCutTimelineDragKind::Move | QiCutTimelineDragKind::Slip => {
+            return (clip.source_in_us, clip.source_out_us);
+        }
+    };
+    let Some(timeline_delta_us) = drag.preview_trim_delta_us else {
+        return (clip.source_in_us, clip.source_out_us);
+    };
+    let Some(target) = drag
+        .trim_targets
+        .iter()
+        .find(|target| target.clip_id == clip.id)
+    else {
+        return (clip.source_in_us, clip.source_out_us);
+    };
+    let source_edge_us = qicut_timeline_trim_source_edge(target, edge, timeline_delta_us);
+    match edge {
+        QiCutClipTrimEdge::Start => (source_edge_us, clip.source_out_us),
+        QiCutClipTrimEdge::End => (clip.source_in_us, source_edge_us),
     }
 }
 
@@ -15048,7 +15109,7 @@ pub(super) fn qicut_selected_composition_text_style()
         letter_spacing_px,
         text_outline_width_px,
         text_outline_color,
-        text_shadow,
+        text_shadows,
         font_weight,
         font_style,
         color,
@@ -15069,7 +15130,7 @@ pub(super) fn qicut_selected_composition_text_style()
             letter_spacing_px: *letter_spacing_px,
             text_outline_width_px: *text_outline_width_px,
             text_outline_color: text_outline_color.clone(),
-            text_shadow: text_shadow.clone(),
+            text_shadow: text_shadows.first().cloned(),
             font_weight: *font_weight,
             font_style: *font_style,
             color: color.clone(),
@@ -15111,7 +15172,7 @@ pub(super) fn qicut_add_selected_composition_layer(
                 letter_spacing_px: None,
                 text_outline_width_px: None,
                 text_outline_color: None,
-                text_shadow: None,
+                text_shadows: Vec::new(),
                 font_weight: 400.0,
                 font_style: QiCutFontStyle::Normal,
                 color: "#FFFFFF".to_owned(),
@@ -15270,7 +15331,7 @@ pub(super) fn qicut_set_composition_layer_text_style(
         letter_spacing_px: current_letter_spacing,
         text_outline_width_px: current_outline_width,
         text_outline_color: current_outline_color,
-        text_shadow: current_text_shadow,
+        text_shadows: current_text_shadows,
         font_weight: current_weight,
         font_style: current_style,
         color: current_color,
@@ -15284,7 +15345,11 @@ pub(super) fn qicut_set_composition_layer_text_style(
         *current_letter_spacing = style.letter_spacing_px;
         *current_outline_width = style.text_outline_width_px;
         *current_outline_color = style.text_outline_color.clone();
-        *current_text_shadow = style.text_shadow.clone();
+        match style.text_shadow {
+            Some(shadow) if current_text_shadows.is_empty() => current_text_shadows.push(shadow),
+            Some(shadow) => current_text_shadows[0] = shadow,
+            None => current_text_shadows.clear(),
+        }
         *current_weight = style.font_weight;
         *current_style = style.font_style;
         *current_color = style.color.trim().to_owned();
@@ -19508,11 +19573,10 @@ fn qicut_load_thumbnail_preview(path: &Path) -> Result<QiCutPreviewFrame, String
         .with_guessed_format()
         .map_err(|error| error.to_string())?;
     let mut limits = image::Limits::default();
-    limits.max_image_width = Some(QICUT_CANVAS_THUMBNAIL_WIDTH);
-    limits.max_image_height = Some(QICUT_CANVAS_THUMBNAIL_HEIGHT);
-    limits.max_alloc = Some(
-        u64::from(QICUT_CANVAS_THUMBNAIL_WIDTH) * u64::from(QICUT_CANVAS_THUMBNAIL_HEIGHT) * 4,
-    );
+    limits.max_image_width = Some(QICUT_MEDIA_THUMBNAIL_WIDTH);
+    limits.max_image_height = Some(QICUT_MEDIA_THUMBNAIL_HEIGHT);
+    limits.max_alloc =
+        Some(u64::from(QICUT_MEDIA_THUMBNAIL_WIDTH) * u64::from(QICUT_MEDIA_THUMBNAIL_HEIGHT) * 4);
     reader.limits(limits);
     let image = reader
         .decode()

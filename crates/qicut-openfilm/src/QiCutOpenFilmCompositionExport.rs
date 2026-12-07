@@ -73,7 +73,7 @@ pub(super) fn qicut_openfilm_static_composition_asset_ids(
                 letter_spacing_px,
                 text_outline_width_px,
                 text_outline_color,
-                text_shadow,
+                text_shadows,
                 font_weight: _,
                 font_style: _,
                 color,
@@ -96,11 +96,14 @@ pub(super) fn qicut_openfilm_static_composition_asset_ids(
                 && text_outline_color
                     .as_deref()
                     .is_none_or(qicut_openfilm_page_color_is_supported)
-                && text_shadow.as_ref().is_none_or(|shadow| {
+                && text_shadows.len() <= 8
+                && text_shadows.iter().all(|shadow| {
                     shadow.offset_x_px.is_finite()
                         && (-64.0..=64.0).contains(&shadow.offset_x_px)
                         && shadow.offset_y_px.is_finite()
                         && (-64.0..=64.0).contains(&shadow.offset_y_px)
+                        && shadow.blur_radius_px.is_finite()
+                        && (0.0..=64.0).contains(&shadow.blur_radius_px)
                         && qicut_openfilm_page_color_is_supported(&shadow.color)
                 })
                 && qicut_openfilm_page_color_is_supported(color) => {}
@@ -267,7 +270,7 @@ pub(super) fn qicut_openfilm_static_composition_page(
                 letter_spacing_px,
                 text_outline_width_px,
                 text_outline_color,
-                text_shadow,
+                text_shadows,
                 font_weight,
                 font_style,
                 color,
@@ -303,13 +306,21 @@ pub(super) fn qicut_openfilm_static_composition_page(
                     ));
                     styles.push("paint-order:stroke fill".to_owned());
                 }
-                if let Some(shadow) = text_shadow {
-                    styles.push(format!(
-                        "text-shadow:{}px {}px 0px {}",
-                        qicut_openfilm_page_number(shadow.offset_x_px),
-                        qicut_openfilm_page_number(shadow.offset_y_px),
-                        shadow.color
-                    ));
+                if !text_shadows.is_empty() {
+                    let shadows = text_shadows
+                        .iter()
+                        .map(|shadow| {
+                            format!(
+                                "{}px {}px {}px {}",
+                                qicut_openfilm_page_number(shadow.offset_x_px),
+                                qicut_openfilm_page_number(shadow.offset_y_px),
+                                qicut_openfilm_page_number(shadow.blur_radius_px),
+                                shadow.color
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    styles.push(format!("text-shadow:{shadows}"));
                 }
                 styles.push(format!(
                     "font-weight:{}",

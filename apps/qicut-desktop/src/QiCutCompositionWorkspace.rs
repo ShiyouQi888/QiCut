@@ -60,6 +60,8 @@ const QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_Y_LABEL: u16 = 4474;
 const QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_Y: u16 = 4475;
 const QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_COLOR_LABEL: u16 = 4476;
 const QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_COLOR: u16 = 4477;
+const QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_BLUR_LABEL: u16 = 4478;
+const QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_BLUR: u16 = 4479;
 
 const QICUT_MENU_LAYER_TEXT: i32 = 1;
 const QICUT_MENU_LAYER_RECTANGLE: i32 = 2;
@@ -163,6 +165,10 @@ pub(super) unsafe fn qicut_create_controls(hwnd: HWND) {
             QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_COLOR_LABEL,
             "Shadow color",
         ),
+        (
+            QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_BLUR_LABEL,
+            "Blur (px)",
+        ),
     ] {
         let caption = super::qicut_wide(label);
         unsafe {
@@ -194,6 +200,7 @@ pub(super) unsafe fn qicut_create_controls(hwnd: HWND) {
         QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_X,
         QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_Y,
         QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_COLOR,
+        QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_BLUR,
     ] {
         unsafe {
             CreateWindowExW(
@@ -343,6 +350,12 @@ pub(super) unsafe fn qicut_layout_controls(hwnd: HWND) {
             i32::from(QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_COLOR_LABEL),
         )
     };
+    let text_shadow_blur_label = unsafe {
+        GetDlgItem(
+            hwnd,
+            i32::from(QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_BLUR_LABEL),
+        )
+    };
     let family_edit = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_FONT_FAMILY)) };
     let size_edit = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_FONT_SIZE)) };
     let color_edit = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_TEXT_COLOR)) };
@@ -371,6 +384,8 @@ pub(super) unsafe fn qicut_layout_controls(hwnd: HWND) {
         unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_Y)) };
     let text_shadow_color_edit =
         unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_COLOR)) };
+    let text_shadow_blur_edit =
+        unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_BLUR)) };
     let button_width = ((available_width - 6) / 2).max(1);
     let text_edit_height = (timeline_top - 552).max(48);
     let action_button_top = timeline_top - 28;
@@ -462,7 +477,24 @@ pub(super) unsafe fn qicut_layout_controls(hwnd: HWND) {
             text_shadow_color_edit,
             left + 16 + label_width,
             shadow_color_row_top,
-            (available_width - label_width).max(1),
+            style_edit_width,
+            18,
+            1,
+        );
+        let shadow_blur_left = left + 16 + style_group_width + style_column_gap;
+        MoveWindow(
+            text_shadow_blur_label,
+            shadow_blur_left,
+            shadow_color_row_top + 1,
+            label_width,
+            18,
+            1,
+        );
+        MoveWindow(
+            text_shadow_blur_edit,
+            shadow_blur_left + label_width,
+            shadow_color_row_top,
+            style_edit_width,
             18,
             1,
         );
@@ -536,6 +568,7 @@ pub(super) unsafe fn qicut_layout_controls(hwnd: HWND) {
             text_shadow_x_label,
             text_shadow_y_label,
             text_shadow_color_label,
+            text_shadow_blur_label,
             family_edit,
             size_edit,
             color_edit,
@@ -549,6 +582,7 @@ pub(super) unsafe fn qicut_layout_controls(hwnd: HWND) {
             text_shadow_x_edit,
             text_shadow_y_edit,
             text_shadow_color_edit,
+            text_shadow_blur_edit,
         ] {
             ShowWindow(
                 control,
@@ -773,6 +807,14 @@ unsafe fn qicut_open_text_style_editor(hwnd: HWND) -> Result<(), String> {
                 .map_or_else(String::new, |shadow| shadow.color.clone()),
         ),
         (
+            QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_BLUR,
+            target
+                .style
+                .text_shadow
+                .as_ref()
+                .map_or_else(String::new, |shadow| shadow.blur_radius_px.to_string()),
+        ),
+        (
             QICUT_CONTROL_COMPOSITION_TEXT_COLOR,
             target.style.color.clone(),
         ),
@@ -960,19 +1002,36 @@ unsafe fn qicut_read_text_style(
             "Shadow color",
         )
     }?;
+    let shadow_blur_text = unsafe {
+        qicut_read_single_line(
+            hwnd,
+            QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_BLUR,
+            32,
+            "Shadow blur",
+        )
+    }?;
     let text_shadow =
         if shadow_x_text.trim().is_empty()
             && shadow_y_text.trim().is_empty()
             && shadow_color_text.trim().is_empty()
+            && shadow_blur_text.trim().is_empty()
         {
             None
         } else {
-            let offset_x_px = shadow_x_text.trim().parse::<f64>().map_err(|_| {
-                "Shadow X and Y must both be numbers from -64 to 64 pixels".to_owned()
-            })?;
-            let offset_y_px = shadow_y_text.trim().parse::<f64>().map_err(|_| {
-                "Shadow X and Y must both be numbers from -64 to 64 pixels".to_owned()
-            })?;
+            let offset_x_px = if shadow_x_text.trim().is_empty() {
+                0.0
+            } else {
+                shadow_x_text.trim().parse::<f64>().map_err(|_| {
+                    "Shadow X and Y must be numbers from -64 to 64 pixels".to_owned()
+                })?
+            };
+            let offset_y_px = if shadow_y_text.trim().is_empty() {
+                0.0
+            } else {
+                shadow_y_text.trim().parse::<f64>().map_err(|_| {
+                    "Shadow X and Y must be numbers from -64 to 64 pixels".to_owned()
+                })?
+            };
             if !offset_x_px.is_finite()
                 || !(-64.0..=64.0).contains(&offset_x_px)
                 || !offset_y_px.is_finite()
@@ -984,9 +1043,21 @@ unsafe fn qicut_read_text_style(
             if color.is_empty() {
                 return Err("Enter a color for the text shadow".to_owned());
             }
+            let blur_radius_px = if shadow_blur_text.trim().is_empty() {
+                0.0
+            } else {
+                shadow_blur_text
+                    .trim()
+                    .parse::<f64>()
+                    .map_err(|_| "Shadow blur must be a number from 0 to 64 pixels".to_owned())?
+            };
+            if !blur_radius_px.is_finite() || !(0.0..=64.0).contains(&blur_radius_px) {
+                return Err("Shadow blur must be from 0 to 64 pixels".to_owned());
+            }
             Some(qicut_project::QiCutTextShadow {
                 offset_x_px,
                 offset_y_px,
+                blur_radius_px,
                 color: color.to_owned(),
             })
         };

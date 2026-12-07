@@ -564,10 +564,10 @@ unsafe fn qicut_draw_canvas_board(
         let thumbnail_key = qicut_canvas_node_thumbnail_key(state, node);
         let thumbnail = thumbnail_key
             .as_ref()
-            .and_then(|key| state.canvas_thumbnail_cache.get(key));
+            .and_then(|key| state.media_thumbnail_cache.get(key));
         let thumbnail_failed = thumbnail_key
             .as_ref()
-            .is_some_and(|key| state.canvas_thumbnail_failed.contains(key));
+            .is_some_and(|key| state.media_thumbnail_failed.contains(key));
         let text_left = if thumbnail_key.is_some() {
             let thumbnail_rect = RECT {
                 left: clipped.left + 10,
@@ -685,7 +685,7 @@ fn qicut_canvas_truncate(value: &str, max_characters: usize) -> String {
 fn qicut_canvas_node_thumbnail_key(
     state: &QiCutDesktopState,
     node: &QiCutCanvasNode,
-) -> Option<(String, String)> {
+) -> Option<qicut_editor::QiCutMediaThumbnailKey> {
     let asset_id = match &node.kind {
         QiCutCanvasNodeKind::Asset { asset_id, .. } => Some(asset_id.as_str()),
         QiCutCanvasNodeKind::Generation { task } => task.active_asset_id.as_deref(),
@@ -698,7 +698,7 @@ fn qicut_canvas_node_thumbnail_key(
         .iter()
         .find(|asset| asset.id == asset_id)?;
     matches!(asset.kind, QiCutAssetKind::Image | QiCutAssetKind::Video)
-        .then(|| (asset.id.clone(), asset.relative_path.clone()))
+        .then(|| (asset.id.clone(), asset.relative_path.clone(), 0))
 }
 
 fn qicut_canvas_node_labels(
@@ -1031,7 +1031,7 @@ unsafe fn qicut_draw_media_panel(
                     );
                     let thumbnail_key =
                         matches!(asset.kind, QiCutAssetKind::Image | QiCutAssetKind::Video)
-                            .then(|| (asset.id.clone(), asset.relative_path.clone()));
+                            .then(|| (asset.id.clone(), asset.relative_path.clone(), 0));
                     let text_left = if let Some(key) = thumbnail_key.as_ref() {
                         let thumbnail_rect = RECT {
                             left: 14,
@@ -1040,7 +1040,7 @@ unsafe fn qicut_draw_media_panel(
                             bottom: y + 35,
                         };
                         qicut_fill_rect(hdc, thumbnail_rect, 0x00110F0E);
-                        if let Some(thumbnail) = state.canvas_thumbnail_cache.get(key) {
+                        if let Some(thumbnail) = state.media_thumbnail_cache.get(key) {
                             qicut_draw_frame(hdc, thumbnail, &thumbnail_rect);
                         }
                         62
@@ -4939,6 +4939,62 @@ unsafe fn qicut_draw_track_row(
                 },
                 color,
             );
+            let mut thumbnail_count = 0;
+            if track.enabled
+                && clip.enabled
+                && matches!(track.kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay)
+                && let (QiCutClipSource::Asset { asset_id }, Some(project)) =
+                    (&clip.source, state.project.as_ref())
+                && let Some(asset) = project.assets.iter().find(|asset| asset.id == *asset_id)
+                && asset.kind == QiCutAssetKind::Video
+            {
+                let (source_in_us, source_out_us) =
+                    qicut_editor::qicut_timeline_preview_clip_source_range(state, clip);
+                let sample_times = super::qicut_timeline::qicut_timeline_thumbnail_sample_times(
+                    clip_start_us,
+                    clip_duration,
+                    source_in_us,
+                    source_out_us,
+                    visible_clip_start,
+                    visible_clip_end,
+                    (clip_right - clip_left).max(0),
+                );
+                thumbnail_count = sample_times.len();
+                let cell_count = thumbnail_count as i32;
+                let clip_width = (clip_right - clip_left).max(0);
+                for (index, time_us) in sample_times.into_iter().enumerate() {
+                    let cell_left = clip_left
+                        + (i64::from(clip_width) * index as i64 / i64::from(cell_count)) as i32;
+                    let cell_right = clip_left
+                        + (i64::from(clip_width) * (index + 1) as i64 / i64::from(cell_count))
+                            as i32;
+                    let thumbnail_key = (asset.id.clone(), asset.relative_path.clone(), time_us);
+                    if let Some(thumbnail) = state.media_thumbnail_cache.get(&thumbnail_key) {
+                        qicut_draw_frame_cover(
+                            hdc,
+                            thumbnail,
+                            &RECT {
+                                left: cell_left,
+                                top: layout.y + 4,
+                                right: cell_right,
+                                bottom: layout.y + base_height_px - 4,
+                            },
+                        );
+                    }
+                }
+                if thumbnail_count > 0 && clip_right - clip_left > 42 {
+                    qicut_fill_rect(
+                        hdc,
+                        RECT {
+                            left: clip_left + 2,
+                            top: layout.y + base_height_px - 19,
+                            right: clip_right - 2,
+                            bottom: layout.y + base_height_px - 4,
+                        },
+                        0x00110F0E,
+                    );
+                }
+            }
             if selected && clip_right - clip_left >= 8 {
                 let handle_width = 4.min((clip_right - clip_left) / 2);
                 if clip_start_us >= layout.view_start_us {
@@ -5077,7 +5133,12 @@ unsafe fn qicut_draw_track_row(
                 let label = qicut_timeline_clip_label(clip, state);
                 let visible_chars = ((clip_right - clip_left - 12).max(0) / 8) as usize;
                 let label = qicut_timeline_elide_label(&label, visible_chars);
-                qicut_draw_text(hdc, clip_x + 7, track_center_y, &label, QICUT_TEXT);
+                let label_y = if thumbnail_count > 0 {
+                    layout.y + base_height_px - 17
+                } else {
+                    track_center_y
+                };
+                qicut_draw_text(hdc, clip_x + 7, label_y, &label, QICUT_TEXT);
             }
         }
         if !motion_lanes.is_empty() && base_height_px + 4 < layout.height_px {
@@ -5877,6 +5938,71 @@ unsafe fn qicut_draw_frame(
             0,
             preview.width as i32,
             preview.height as i32,
+            preview.bgra_pixels.as_ptr().cast::<c_void>(),
+            &bitmap,
+            DIB_RGB_COLORS,
+            SRCCOPY,
+        );
+    }
+}
+
+unsafe fn qicut_draw_frame_cover(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    preview: &QiCutPreviewFrame,
+    target: &RECT,
+) {
+    if preview.width == 0 || preview.height == 0 {
+        return;
+    }
+    let target_width = (target.right - target.left).max(1);
+    let target_height = (target.bottom - target.top).max(1);
+    let target_aspect = target_width as f64 / target_height as f64;
+    let source_aspect = preview.width as f64 / preview.height as f64;
+    let (source_x, source_y, source_width, source_height) = if source_aspect > target_aspect {
+        let source_width = (preview.height as f64 * target_aspect)
+            .round()
+            .clamp(1.0, f64::from(preview.width)) as i32;
+        (
+            (preview.width as i32 - source_width) / 2,
+            0,
+            source_width,
+            preview.height as i32,
+        )
+    } else {
+        let source_height = (preview.width as f64 / target_aspect)
+            .round()
+            .clamp(1.0, f64::from(preview.height)) as i32;
+        (
+            0,
+            (preview.height as i32 - source_height) / 2,
+            preview.width as i32,
+            source_height,
+        )
+    };
+    let bitmap = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: preview.width as i32,
+            biHeight: -(preview.height as i32),
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            biSizeImage: preview.bgra_pixels.len().min(u32::MAX as usize) as u32,
+            ..BITMAPINFOHEADER::default()
+        },
+        ..BITMAPINFO::default()
+    };
+    unsafe {
+        StretchDIBits(
+            hdc,
+            target.left,
+            target.top,
+            target_width,
+            target_height,
+            source_x,
+            source_y,
+            source_width,
+            source_height,
             preview.bgra_pixels.as_ptr().cast::<c_void>(),
             &bitmap,
             DIB_RGB_COLORS,

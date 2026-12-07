@@ -7,6 +7,7 @@ use std::{
     io::{BufRead, BufReader, Cursor, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    sync::{Arc, Mutex},
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -65,6 +66,7 @@ pub(super) struct QiCutAgentTurnRequest<'a> {
     pub(super) model: &'a str,
     pub(super) conversation: Vec<Value>,
     pub(super) prompt: &'a str,
+    pub(super) mcp_process_slot: QiCutAgentMcpProcessSlot,
 }
 
 struct QiCutAgentChatRequest<'a> {
@@ -97,16 +99,102 @@ struct QiCutMcpTool {
 }
 
 struct QiCutMcpProcess {
-    child: Child,
+    control: QiCutAgentMcpProcessControl,
+    process_slot: QiCutAgentMcpProcessSlot,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
     next_request_id: u64,
 }
 
+pub(super) type QiCutAgentMcpProcessSlot = Arc<Mutex<Option<QiCutAgentMcpProcessControl>>>;
+
+#[derive(Clone)]
+pub(super) struct QiCutAgentMcpProcessControl {
+    inner: Arc<QiCutAgentMcpProcessInner>,
+}
+
+struct QiCutAgentMcpProcessInner {
+    child: Mutex<Child>,
+    job_handle: Mutex<isize>,
+}
+
+impl QiCutAgentMcpProcessControl {
+    fn cancel(&self) {
+        let terminated_by_job = {
+            let job = self
+                .inner
+                .job_handle
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let handle = job_as_handle(&job);
+            !handle.is_null()
+                && unsafe {
+                    windows_sys::Win32::System::JobObjects::TerminateJobObject(handle, 1) != 0
+                }
+        };
+        if !terminated_by_job {
+            let mut child = self
+                .inner
+                .child
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let _ = child.kill();
+        }
+    }
+
+    fn terminate_and_wait(&self) {
+        self.cancel();
+        let mut child = self
+            .inner
+            .child
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _ = child.wait();
+        drop(child);
+        let mut job = self
+            .inner
+            .job_handle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let handle = job_as_handle(&job);
+        if !handle.is_null() {
+            unsafe { windows_sys::Win32::Foundation::CloseHandle(handle) };
+            *job = 0;
+        }
+    }
+}
+
+fn job_as_handle(value: &isize) -> windows_sys::Win32::Foundation::HANDLE {
+    *value as windows_sys::Win32::Foundation::HANDLE
+}
+
+pub(super) fn qicut_agent_mcp_process_slot() -> QiCutAgentMcpProcessSlot {
+    Arc::new(Mutex::new(None))
+}
+
+pub(super) fn qicut_agent_cancel_mcp_process(slot: &QiCutAgentMcpProcessSlot) {
+    let active = slot
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    if let Some(active) = active {
+        active.cancel();
+    }
+}
+
 impl Drop for QiCutMcpProcess {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.control.terminate_and_wait();
+        let mut active = self
+            .process_slot
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if active
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(&current.inner, &self.control.inner))
+        {
+            *active = None;
+        }
     }
 }
 
@@ -145,6 +233,7 @@ where
         model,
         conversation,
         prompt,
+        mcp_process_slot,
     } = request;
     if should_cancel() {
         return Err("QiCut AI request was cancelled".to_owned());
@@ -163,8 +252,17 @@ where
     let mut messages = qicut_agent_trim_conversation(conversation);
     messages.push(json!({"role": "user", "content": prompt}));
 
-    let mut mcp = qicut_mcp_start(manifest_path)?;
-    let tools = mcp.qicut_initialize_and_list_tools()?;
+    let mut mcp = qicut_mcp_start(manifest_path, Arc::clone(&mcp_process_slot))?;
+    if should_cancel() {
+        return Err("QiCut AI request was cancelled".to_owned());
+    }
+    let tools = match mcp.qicut_initialize_and_list_tools() {
+        Ok(tools) => tools,
+        Err(_) if should_cancel() => {
+            return Err("QiCut AI request was cancelled".to_owned());
+        }
+        Err(error) => return Err(error),
+    };
     if should_cancel() {
         return Err("QiCut AI request was cancelled".to_owned());
     }
@@ -358,9 +456,29 @@ where
                     activity.approval = approval.to_owned();
                     activity.status = "running".to_owned();
                     on_tool_activity(activity.clone());
-                    let (result, visual_context, audio_context, status) = match mcp
-                        .qicut_call_tool(tool_name, &arguments)
-                    {
+                    let call_result = mcp.qicut_call_tool(tool_name, &arguments);
+                    if should_cancel() {
+                        match &call_result {
+                            Ok(result) => {
+                                activity.status = if result.get("isError").and_then(Value::as_bool)
+                                    == Some(true)
+                                {
+                                    "failed"
+                                } else {
+                                    "succeeded"
+                                }
+                                .to_owned();
+                                activity.result = qicut_agent_mcp_result_text(result);
+                            }
+                            Err(error) => {
+                                activity.status = "cancelled".to_owned();
+                                activity.result = json!({"error": error}).to_string();
+                            }
+                        }
+                        on_tool_activity(activity);
+                        return Err("QiCut AI request was cancelled".to_owned());
+                    }
+                    let (result, visual_context, audio_context, status) = match call_result {
                         Ok(result) => {
                             let status =
                                 if result.get("isError").and_then(Value::as_bool) == Some(true) {
@@ -1188,7 +1306,10 @@ fn qicut_agent_truncate(text: &str, limit: usize) -> String {
     }
 }
 
-fn qicut_mcp_start(manifest_path: &Path) -> Result<QiCutMcpProcess, String> {
+fn qicut_mcp_start(
+    manifest_path: &Path,
+    process_slot: QiCutAgentMcpProcessSlot,
+) -> Result<QiCutMcpProcess, String> {
     let mut candidates = Vec::<OsString>::new();
     if let Some(path) = env::var_os("QICUT_MCP_EXECUTABLE") {
         candidates.push(path);
@@ -1258,8 +1379,32 @@ fn qicut_mcp_start(manifest_path: &Path) -> Result<QiCutMcpProcess, String> {
                         "The QiCut MCP process did not provide its output channel".to_owned()
                     );
                 };
+                let job_handle = match qicut_agent_assign_mcp_job(&child) {
+                    Ok(job_handle) => job_handle,
+                    Err(error) => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err(error);
+                    }
+                };
+                let control = QiCutAgentMcpProcessControl {
+                    inner: Arc::new(QiCutAgentMcpProcessInner {
+                        child: Mutex::new(child),
+                        job_handle: Mutex::new(job_handle),
+                    }),
+                };
+                let Ok(mut active) = process_slot.lock() else {
+                    control.terminate_and_wait();
+                    return Err(
+                        "QiCut could not register the active MCP process for cancellation"
+                            .to_owned(),
+                    );
+                };
+                *active = Some(control.clone());
+                drop(active);
                 return Ok(QiCutMcpProcess {
-                    child,
+                    control,
+                    process_slot,
                     stdin,
                     stdout: BufReader::new(stdout),
                     next_request_id: 1,
@@ -1276,6 +1421,53 @@ fn qicut_mcp_start(manifest_path: &Path) -> Result<QiCutMcpProcess, String> {
     ))
 }
 
+fn qicut_agent_assign_mcp_job(child: &Child) -> Result<isize, String> {
+    use std::os::windows::io::AsRawHandle;
+
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, HANDLE},
+        System::JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+            SetInformationJobObject,
+        },
+    };
+
+    let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+    if job.is_null() {
+        return Err(format!(
+            "QiCut could not create an isolated cancellation job for its MCP process: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    let information_set = unsafe {
+        SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        )
+    };
+    if information_set == 0 {
+        let error = std::io::Error::last_os_error();
+        unsafe { CloseHandle(job) };
+        return Err(format!(
+            "QiCut could not configure MCP cancellation cleanup: {error}"
+        ));
+    }
+    let process = child.as_raw_handle() as HANDLE;
+    if unsafe { AssignProcessToJobObject(job, process) } == 0 {
+        let error = std::io::Error::last_os_error();
+        unsafe { CloseHandle(job) };
+        return Err(format!(
+            "QiCut could not isolate the MCP process tree for cancellation: {error}"
+        ));
+    }
+    Ok(job as isize)
+}
+
 pub(super) fn qicut_agent_run_canvas_tool(
     manifest_path: &Path,
     tool_name: &str,
@@ -1290,7 +1482,7 @@ pub(super) fn qicut_agent_run_canvas_tool(
     ) {
         return Err("The Canvas workbench only runs approved generation tools".to_owned());
     }
-    let mut mcp = qicut_mcp_start(manifest_path)?;
+    let mut mcp = qicut_mcp_start(manifest_path, qicut_agent_mcp_process_slot())?;
     mcp.qicut_initialize("QiCut-Canvas-Workbench")?;
     let result = mcp.qicut_call_tool(tool_name, arguments)?;
     if result.get("isError").and_then(Value::as_bool) == Some(true) {

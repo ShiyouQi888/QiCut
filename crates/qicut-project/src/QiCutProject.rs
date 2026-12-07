@@ -1857,12 +1857,65 @@ impl Default for QiCutLayerVisual {
     }
 }
 
-/// One hard-edged shadow behind a composition text layer.
+/// One shadow behind a composition text layer.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
 pub struct QiCutTextShadow {
     pub offset_x_px: f64,
     pub offset_y_px: f64,
+    /// Gaussian blur radius in pixels; zero preserves a hard edge.
+    #[serde(default)]
+    pub blur_radius_px: f64,
     pub color: String,
+}
+
+fn qicut_deserialize_text_shadows<'de, D>(deserializer: D) -> Result<Vec<QiCutTextShadow>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct QiCutTextShadowsVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for QiCutTextShadowsVisitor {
+        type Value = Vec<QiCutTextShadow>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("one text shadow, an array of text shadows, or null")
+        }
+
+        fn visit_none<E>(self) -> Result<Self::Value, E>
+        where
+            E: serde::de::Error,
+        {
+            Ok(Vec::new())
+        }
+
+        fn visit_unit<E>(self) -> Result<Self::Value, E>
+        where
+            E: serde::de::Error,
+        {
+            Ok(Vec::new())
+        }
+
+        fn visit_seq<A>(self, mut sequence: A) -> Result<Self::Value, A::Error>
+        where
+            A: serde::de::SeqAccess<'de>,
+        {
+            let mut shadows = Vec::new();
+            while let Some(shadow) = sequence.next_element()? {
+                shadows.push(shadow);
+            }
+            Ok(shadows)
+        }
+
+        fn visit_map<A>(self, map: A) -> Result<Self::Value, A::Error>
+        where
+            A: serde::de::MapAccess<'de>,
+        {
+            QiCutTextShadow::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+                .map(|shadow| vec![shadow])
+        }
+    }
+
+    deserializer.deserialize_any(QiCutTextShadowsVisitor)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
@@ -1883,9 +1936,16 @@ pub enum QiCutLayerContent {
         text_outline_width_px: Option<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         text_outline_color: Option<String>,
-        /// One native text shadow; CSS blur and multiple shadows are not represented yet.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        text_shadow: Option<QiCutTextShadow>,
+        /// Native shadows in CSS paint order; accepts the legacy `text_shadow` object when loading.
+        #[serde(
+            default,
+            rename = "text_shadows",
+            alias = "text_shadow",
+            deserialize_with = "qicut_deserialize_text_shadows",
+            skip_serializing_if = "Vec::is_empty"
+        )]
+        #[schemars(length(max = 8))]
+        text_shadows: Vec<QiCutTextShadow>,
         /// CSS-compatible font weight in the inclusive range 1..=1000.
         #[serde(default = "qicut_default_text_font_weight")]
         font_weight: f64,
@@ -4296,7 +4356,7 @@ fn validate_layer_content(
             letter_spacing_px,
             text_outline_width_px,
             text_outline_color,
-            text_shadow,
+            text_shadows,
             font_weight,
             color,
             text_align: _,
@@ -4347,18 +4407,22 @@ fn validate_layer_content(
                     "Text outline color must be a standard color name or a 3/4/6/8 digit hexadecimal color.",
                 );
             }
-            if let Some(shadow) = text_shadow
-                && (!shadow.offset_x_px.is_finite()
-                    || !shadow.offset_y_px.is_finite()
-                    || !(-64.0..=64.0).contains(&shadow.offset_x_px)
-                    || !(-64.0..=64.0).contains(&shadow.offset_y_px)
-                    || !qicut_color_is_valid(&shadow.color))
+            if text_shadows.len() > 8
+                || text_shadows.iter().any(|shadow| {
+                    !shadow.offset_x_px.is_finite()
+                        || !shadow.offset_y_px.is_finite()
+                        || !(-64.0..=64.0).contains(&shadow.offset_x_px)
+                        || !(-64.0..=64.0).contains(&shadow.offset_y_px)
+                        || !shadow.blur_radius_px.is_finite()
+                        || !(0.0..=64.0).contains(&shadow.blur_radius_px)
+                        || !qicut_color_is_valid(&shadow.color)
+                })
             {
                 push_diagnostic(
                     diagnostics,
                     "invalid_layer_text_shadow",
-                    &format!("{path}.content.text_shadow"),
-                    "A native text shadow needs finite x/y offsets from -64 to 64 px and a supported name or hexadecimal color.",
+                    &format!("{path}.content.text_shadows"),
+                    "Text layers support at most eight shadows; each needs finite x/y offsets from -64 to 64 px, blur from 0 to 64 px, and a supported name or hexadecimal color.",
                 );
             }
         }

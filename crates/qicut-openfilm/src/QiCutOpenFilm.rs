@@ -1736,7 +1736,7 @@ impl QiCutOpenFilmImporter {
                                 (None, None)
                             }
                         };
-                    let text_shadow = match qicut_resolve_page_text_shadow(
+                    let text_shadows = match qicut_resolve_page_text_shadow(
                         node_index,
                         &page.nodes,
                         &css_node_styles,
@@ -1753,7 +1753,7 @@ impl QiCutOpenFilmImporter {
                                 "text-shadow",
                                 &message,
                             );
-                            None
+                            Vec::new()
                         }
                     };
                     let font_weight = qicut_page_inherited_css_value(
@@ -1827,7 +1827,7 @@ impl QiCutOpenFilmImporter {
                                 letter_spacing_px,
                                 text_outline_width_px,
                                 text_outline_color,
-                                text_shadow,
+                                text_shadows,
                                 font_weight,
                                 font_style,
                                 color,
@@ -2817,16 +2817,32 @@ fn qicut_parse_page_text_shadow(
     value: &str,
     font_size_px: f64,
     viewport_dimensions: (u32, u32),
-) -> Result<Option<qicut_project::QiCutTextShadow>, String> {
+) -> Result<Vec<qicut_project::QiCutTextShadow>, String> {
     let value = value.trim();
     if value.eq_ignore_ascii_case("none") {
-        return Ok(None);
+        return Ok(Vec::new());
     }
-    if qicut_css_split_top_level(value, ',').len() > 1 {
-        return Err(
-            "only one text-shadow layer is supported; multiple shadows are omitted".to_owned(),
-        );
+    let entries = qicut_css_split_top_level(value, ',');
+    if entries.len() > 8 {
+        return Err("text-shadow supports at most eight layers".to_owned());
     }
+    if entries
+        .iter()
+        .any(|entry| entry.trim().eq_ignore_ascii_case("none"))
+    {
+        return Err("text-shadow none cannot be combined with shadow layers".to_owned());
+    }
+    entries
+        .iter()
+        .map(|entry| qicut_parse_page_text_shadow_layer(entry, font_size_px, viewport_dimensions))
+        .collect()
+}
+
+fn qicut_parse_page_text_shadow_layer(
+    value: &str,
+    font_size_px: f64,
+    viewport_dimensions: (u32, u32),
+) -> Result<qicut_project::QiCutTextShadow, String> {
     let mut lengths = Vec::new();
     let mut color = None;
     for token in qicut_css_whitespace_tokens(value) {
@@ -2854,7 +2870,7 @@ fn qicut_parse_page_text_shadow(
             }
         } else {
             return Err(
-                "text-shadow accepts two offsets, an optional zero blur, and one supported color"
+                "text-shadow accepts two offsets, an optional blur radius, and one supported color"
                     .to_owned(),
             );
         }
@@ -2862,8 +2878,9 @@ fn qicut_parse_page_text_shadow(
     if !(2..=3).contains(&lengths.len()) {
         return Err("text-shadow needs horizontal and vertical offsets".to_owned());
     }
-    if lengths.get(2).is_some_and(|blur_px| *blur_px != 0.0) {
-        return Err("blurred text-shadow is not represented by the native renderer".to_owned());
+    let blur_radius_px = lengths.get(2).copied().unwrap_or(0.0);
+    if !blur_radius_px.is_finite() || !(0.0..=64.0).contains(&blur_radius_px) {
+        return Err("text-shadow blur must resolve to a value from 0 to 64 px".to_owned());
     }
     let offset_x_px = lengths[0];
     let offset_y_px = lengths[1];
@@ -2874,11 +2891,12 @@ fn qicut_parse_page_text_shadow(
     {
         return Err("text-shadow offsets must resolve to values from -64 to 64 px".to_owned());
     }
-    Ok(Some(qicut_project::QiCutTextShadow {
+    Ok(qicut_project::QiCutTextShadow {
         offset_x_px,
         offset_y_px,
+        blur_radius_px,
         color: color.unwrap_or_else(|| "currentcolor".to_owned()),
-    }))
+    })
 }
 
 fn qicut_resolve_page_text_shadow(
@@ -2889,7 +2907,7 @@ fn qicut_resolve_page_text_shadow(
     current_font_size_px: f64,
     viewport_dimensions: (u32, u32),
     text_color: &str,
-) -> Result<Option<qicut_project::QiCutTextShadow>, String> {
+) -> Result<Vec<qicut_project::QiCutTextShadow>, String> {
     let Some((value, owner_node_index)) = qicut_page_inherited_css_source(
         node_index,
         nodes,
@@ -2897,7 +2915,7 @@ fn qicut_resolve_page_text_shadow(
         declarations,
         "text-shadow",
     ) else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
     let owner_font_size_px = qicut_page_css_owner_font_size_px(
         node_index,
@@ -2906,22 +2924,22 @@ fn qicut_resolve_page_text_shadow(
         css_node_styles,
         current_font_size_px,
     );
-    let Some(mut shadow) =
-        qicut_parse_page_text_shadow(&value, owner_font_size_px, viewport_dimensions)?
-    else {
-        return Ok(None);
-    };
-    if shadow.color.eq_ignore_ascii_case("currentcolor") {
-        shadow.color = text_color.to_owned();
-    }
-    let Some(native_color) = qicut_page_color_to_native(&shadow.color) else {
-        return Err(
-            "text-shadow color must be currentcolor, a CSS name, hexadecimal, rgb(), rgba(), hsl(), or hsla()"
-                .to_owned(),
-        );
-    };
-    shadow.color = native_color;
-    Ok(Some(shadow))
+    qicut_parse_page_text_shadow(&value, owner_font_size_px, viewport_dimensions)?
+        .into_iter()
+        .map(|mut shadow| {
+            if shadow.color.eq_ignore_ascii_case("currentcolor") {
+                shadow.color = text_color.to_owned();
+            }
+            let Some(native_color) = qicut_page_color_to_native(&shadow.color) else {
+                return Err(
+                    "text-shadow color must be currentcolor, a CSS name, hexadecimal, rgb(), rgba(), hsl(), or hsla()"
+                        .to_owned(),
+                );
+            };
+            shadow.color = native_color;
+            Ok(shadow)
+        })
+        .collect()
 }
 
 fn qicut_parse_page_text_align(value: &str) -> Option<QiCutTextAlign> {
@@ -8993,7 +9011,7 @@ fn qicut_append_static_page_pseudo_layers(
                     (None, None)
                 }
             };
-            let text_shadow = match qicut_resolve_page_text_shadow(
+            let text_shadows = match qicut_resolve_page_text_shadow(
                 node_index,
                 nodes,
                 node_styles,
@@ -9005,7 +9023,7 @@ fn qicut_append_static_page_pseudo_layers(
                 Ok(shadow) => shadow,
                 Err(message) => {
                     qicut_css_warning(diagnostics, &node.element, "text-shadow", &message);
-                    None
+                    Vec::new()
                 }
             };
             let font_weight = qicut_page_inherited_css_value(
@@ -9087,7 +9105,7 @@ fn qicut_append_static_page_pseudo_layers(
                         letter_spacing_px,
                         text_outline_width_px,
                         text_outline_color,
-                        text_shadow,
+                        text_shadows,
                         font_weight,
                         font_style,
                         color,

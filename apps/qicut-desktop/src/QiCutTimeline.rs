@@ -1,10 +1,24 @@
-use qicut_project::{QiCutAnimatedProperty, QiCutKeyframe, QiCutSequence};
-use std::sync::atomic::{AtomicI32, Ordering};
+use qicut_project::{
+    QiCutAnimatedProperty, QiCutAssetKind, QiCutClipSource, QiCutKeyframe, QiCutSequence,
+    QiCutTrackKind,
+};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::atomic::{AtomicI32, Ordering},
+};
+use windows_sys::Win32::Foundation::RECT;
 
-use super::qicut_editor::qicut_lock_state;
+use super::qicut_editor::{
+    QiCutDesktopState, QiCutMediaThumbnailKey, qicut_lock_state, qicut_timeline_preview_clip_range,
+    qicut_timeline_preview_clip_source_range,
+};
 
 pub(super) const QICUT_TIMELINE_KEYFRAME_MARKER_BUDGET: usize = 2048;
 pub(super) const QICUT_TIMELINE_MOTION_LANE_HEIGHT_PX: i32 = 18;
+const QICUT_TIMELINE_THUMBNAIL_CELL_WIDTH_PX: i32 = 96;
+const QICUT_TIMELINE_THUMBNAIL_MIN_CLIP_WIDTH_PX: i32 = 36;
+const QICUT_TIMELINE_THUMBNAIL_MAX_SAMPLES: usize = 8;
+const QICUT_TIMELINE_THUMBNAIL_CANDIDATE_LIMIT: usize = 96;
 const QICUT_TIMELINE_PANEL_HEIGHT_DEFAULT_PX: i32 = 250;
 const QICUT_EMPTY_TIMELINE_VIEW_DURATION_US: u64 = 30_000_000;
 static QICUT_TIMELINE_PANEL_HEIGHT_PX: AtomicI32 =
@@ -253,6 +267,155 @@ pub(super) fn qicut_timeline_view_range(duration_us: u64, zoom: f64, scroll_us: 
         .min(duration_us);
     let max_scroll_us = duration_us.saturating_sub(visible_duration_us);
     (scroll_us.min(max_scroll_us), visible_duration_us)
+}
+
+pub(super) fn qicut_timeline_thumbnail_sample_times(
+    clip_start_us: u64,
+    clip_duration_us: u64,
+    source_in_us: u64,
+    source_out_us: u64,
+    visible_start_us: u64,
+    visible_end_us: u64,
+    visible_width_px: i32,
+) -> Vec<u64> {
+    if clip_duration_us == 0
+        || source_out_us <= source_in_us
+        || visible_end_us <= visible_start_us
+        || visible_width_px < QICUT_TIMELINE_THUMBNAIL_MIN_CLIP_WIDTH_PX
+    {
+        return Vec::new();
+    }
+
+    let sample_count = visible_width_px.saturating_add(QICUT_TIMELINE_THUMBNAIL_CELL_WIDTH_PX - 1)
+        / QICUT_TIMELINE_THUMBNAIL_CELL_WIDTH_PX;
+    let sample_count = sample_count
+        .max(1)
+        .min(QICUT_TIMELINE_THUMBNAIL_MAX_SAMPLES as i32) as usize;
+    let source_duration_us = source_out_us - source_in_us;
+    let visible_duration_us = visible_end_us - visible_start_us;
+    let clip_end_us = clip_start_us.saturating_add(clip_duration_us);
+    let samples = (0..sample_count)
+        .map(|sample_index| {
+            let fraction_numerator = (sample_index * 2 + 1) as u128;
+            let fraction_denominator = (sample_count * 2) as u128;
+            let timeline_offset_us = (u128::from(visible_duration_us) * fraction_numerator
+                / fraction_denominator) as u64;
+            let timeline_time_us = visible_start_us
+                .saturating_add(timeline_offset_us)
+                .clamp(clip_start_us, clip_end_us);
+            let clip_offset_us = timeline_time_us.saturating_sub(clip_start_us);
+            let source_offset_us = (u128::from(source_duration_us)
+                * u128::from(clip_offset_us.min(clip_duration_us))
+                / u128::from(clip_duration_us)) as u64;
+            source_in_us.saturating_add(source_offset_us.min(source_duration_us))
+        })
+        .collect::<Vec<_>>();
+    samples.into_iter().fold(Vec::new(), |mut unique, sample| {
+        if unique.last() != Some(&sample) {
+            unique.push(sample);
+        }
+        unique
+    })
+}
+
+pub(super) fn qicut_timeline_thumbnail_candidates(
+    state: &QiCutDesktopState,
+    client: &RECT,
+) -> Vec<QiCutMediaThumbnailKey> {
+    if state.canvas_panel_open {
+        return Vec::new();
+    }
+    let Some(project) = state.project.as_ref() else {
+        return Vec::new();
+    };
+    let Some(sequence) = project
+        .sequences
+        .iter()
+        .find(|sequence| Some(&sequence.id) == state.selected_sequence_id.as_ref())
+    else {
+        return Vec::new();
+    };
+    let assets_by_id = project
+        .assets
+        .iter()
+        .map(|asset| (asset.id.as_str(), asset))
+        .collect::<HashMap<_, _>>();
+
+    let timeline_left = 390;
+    let preview_right = (client.right - 280).max(400);
+    let timeline_width = (preview_right - timeline_left - 12).max(1) as f64;
+    let display_duration_us = qicut_timeline_display_duration_us(sequence);
+    let (view_start_us, view_duration_us) = qicut_timeline_view_range(
+        display_duration_us,
+        state.timeline_zoom,
+        state.timeline_scroll_us,
+    );
+    let view_end_us = view_start_us.saturating_add(view_duration_us);
+    let rows =
+        qicut_visible_track_rows_for_state(sequence, state.timeline_track_scroll, state, None);
+    let mut candidates = Vec::new();
+    let mut seen = HashSet::new();
+    for row in rows {
+        let Some(track) = sequence.tracks.get(row.track_index) else {
+            continue;
+        };
+        if !matches!(track.kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay) || !track.enabled
+        {
+            continue;
+        }
+        for clip in &track.clips {
+            if !clip.enabled {
+                continue;
+            }
+            let (QiCutClipSource::Asset { asset_id }, Some(original_clip_duration)) =
+                (&clip.source, clip.timeline_duration_us())
+            else {
+                continue;
+            };
+            let Some(asset) = assets_by_id.get(asset_id.as_str()) else {
+                continue;
+            };
+            if asset.kind != QiCutAssetKind::Video {
+                continue;
+            }
+            let (clip_start_us, clip_duration_us) = qicut_timeline_preview_clip_range(state, clip)
+                .unwrap_or((clip.start_us, original_clip_duration));
+            let clip_end_us = clip_start_us.saturating_add(clip_duration_us);
+            if clip_end_us <= view_start_us || clip_start_us >= view_end_us {
+                continue;
+            }
+            let visible_start_us = clip_start_us.max(view_start_us);
+            let visible_end_us = clip_end_us.min(view_end_us);
+            let (source_in_us, source_out_us) =
+                qicut_timeline_preview_clip_source_range(state, clip);
+            let clip_left = timeline_left
+                + ((visible_start_us.saturating_sub(view_start_us) as f64
+                    / view_duration_us as f64)
+                    * timeline_width) as i32;
+            let clip_right = timeline_left
+                + ((visible_end_us.saturating_sub(view_start_us) as f64 / view_duration_us as f64)
+                    * timeline_width) as i32;
+            let visible_width_px = (clip_right - clip_left).max(0);
+            for time_us in qicut_timeline_thumbnail_sample_times(
+                clip_start_us,
+                clip_duration_us,
+                source_in_us,
+                source_out_us,
+                visible_start_us,
+                visible_end_us,
+                visible_width_px,
+            ) {
+                let key = (asset.id.clone(), asset.relative_path.clone(), time_us);
+                if seen.insert(key.clone()) {
+                    candidates.push(key);
+                    if candidates.len() >= QICUT_TIMELINE_THUMBNAIL_CANDIDATE_LIMIT {
+                        return candidates;
+                    }
+                }
+            }
+        }
+    }
+    candidates
 }
 
 pub(super) fn qicut_adjust_timeline_zoom(steps: i32) {

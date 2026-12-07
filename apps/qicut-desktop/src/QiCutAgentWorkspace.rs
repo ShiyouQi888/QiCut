@@ -81,6 +81,7 @@ const QICUT_AGENT_CONTROL_NEW_SESSION: u16 = 5208;
 const QICUT_AGENT_CONTROL_DELETE_SESSION: u16 = 5209;
 const QICUT_AGENT_CONTROL_CANCEL: u16 = 5210;
 const QICUT_AGENT_CONTROL_RUN_LOG: u16 = 5211;
+const QICUT_AGENT_CONTROL_MANAGE_SERVICES: u16 = 5212;
 const QICUT_AGENT_CBN_SELCHANGE: u16 = 1;
 const QICUT_AGENT_WM_APPROVAL: u32 = 0x8000 + 62;
 const QICUT_AGENT_WM_COMPLETE: u32 = 0x8000 + 63;
@@ -117,6 +118,7 @@ struct QiCutAgentWindowState {
     shared_result: Arc<Mutex<Option<Result<qicut_agent_runtime::QiCutAgentTurn, String>>>>,
     approval: Arc<Mutex<Option<QiCutAgentApproval>>>,
     cancelled: Arc<AtomicBool>,
+    mcp_process_slot: qicut_agent_runtime::QiCutAgentMcpProcessSlot,
 }
 
 struct QiCutAgentProjectSessions {
@@ -218,6 +220,10 @@ unsafe extern "system" fn qicut_agent_window_proc(
                     qicut_agent_show_run_log(hwnd);
                     return 0;
                 }
+                if notification == 0 && command == QICUT_AGENT_CONTROL_MANAGE_SERVICES {
+                    super::qicut_service_settings::qicut_open(hwnd);
+                    return 0;
+                }
                 if notification == QICUT_AGENT_CBN_SELCHANGE
                     && command == QICUT_AGENT_CONTROL_SESSION
                 {
@@ -250,6 +256,10 @@ unsafe extern "system" fn qicut_agent_window_proc(
             }
             QICUT_AGENT_WM_STREAM => {
                 qicut_agent_flush_stream(hwnd);
+                0
+            }
+            super::qicut_service_settings::QICUT_PROVIDER_REFRESH_MESSAGE => {
+                qicut_agent_refresh_services(hwnd);
                 0
             }
             WM_CLOSE => {
@@ -363,6 +373,7 @@ unsafe fn qicut_agent_initialize_window(hwnd: HWND) {
         shared_result: Arc::new(Mutex::new(None)),
         approval: Arc::new(Mutex::new(None)),
         cancelled: Arc::new(AtomicBool::new(false)),
+        mcp_process_slot: qicut_agent_runtime::qicut_agent_mcp_process_slot(),
     };
     let _ = QICUT_AGENT_WINDOWS
         .get_or_init(|| Mutex::new(HashMap::new()))
@@ -450,6 +461,13 @@ unsafe fn qicut_agent_create_controls(hwnd: HWND) {
             "Delete",
             WS_CHILD | WS_VISIBLE | WS_TABSTOP,
             QICUT_AGENT_CONTROL_DELETE_SESSION,
+        );
+        qicut_agent_create_control(
+            hwnd,
+            "BUTTON",
+            "Manage services",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+            QICUT_AGENT_CONTROL_MANAGE_SERVICES,
         );
         qicut_agent_create_control(
             hwnd,
@@ -545,6 +563,7 @@ unsafe fn qicut_agent_fill_service_combo(hwnd: HWND) {
         return;
     };
     let combo = unsafe { GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_SERVICE)) };
+    unsafe { SendMessageW(combo, 0x014b, 0, 0) };
     for (index, service) in services.iter().enumerate() {
         let suffix = if service.has_key {
             "key ready"
@@ -559,6 +578,34 @@ unsafe fn qicut_agent_fill_service_combo(hwnd: HWND) {
             }
         }
     }
+}
+
+unsafe fn qicut_agent_refresh_services(hwnd: HWND) {
+    let services = match qicut_agent_runtime::qicut_agent_services() {
+        Ok(services) => services,
+        Err(error) => {
+            unsafe {
+                qicut_agent_append_message(
+                    hwnd,
+                    &format!("QiCut services could not be refreshed: {error}"),
+                )
+            };
+            return;
+        }
+    };
+    let Some(mut windows) = QICUT_AGENT_WINDOWS
+        .get()
+        .and_then(|windows| windows.lock().ok())
+    else {
+        return;
+    };
+    let Some(state) = windows.get_mut(&(hwnd as isize)) else {
+        return;
+    };
+    state.services = services;
+    drop(windows);
+    unsafe { qicut_agent_fill_service_combo(hwnd) };
+    unsafe { qicut_agent_append_message(hwnd, "QiCut service list refreshed.") };
 }
 
 unsafe fn qicut_agent_fill_session_combo(hwnd: HWND) {
@@ -631,13 +678,21 @@ unsafe fn qicut_agent_layout(hwnd: HWND) {
             GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_SESSION)),
             margin,
             48,
-            width - margin * 3 - 190,
+            width - margin * 4 - 288,
+            28,
+            1,
+        );
+        MoveWindow(
+            GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_MANAGE_SERVICES)),
+            width - margin - 82 - 10 - 82 - 10 - 114,
+            48,
+            114,
             28,
             1,
         );
         MoveWindow(
             GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_NEW_SESSION)),
-            width - margin - 174,
+            width - margin - 82 - 10 - 82,
             48,
             82,
             28,
@@ -966,6 +1021,7 @@ unsafe fn qicut_agent_send(hwnd: HWND) {
         shared_result,
         approval,
         cancelled,
+        mcp_process_slot,
         stream_chunks,
     )) = QICUT_AGENT_WINDOWS
         .get()
@@ -996,6 +1052,9 @@ unsafe fn qicut_agent_send(hwnd: HWND) {
                 chunks.clear();
             }
             state.cancelled.store(false, Ordering::Relaxed);
+            if let Ok(mut process) = state.mcp_process_slot.lock() {
+                *process = None;
+            }
             state.transcript.push_str(&format!(
                 "You: {}\r\n\r\nQiCut is preparing an MCP request…\r\n\r\n",
                 prompt.trim()
@@ -1009,6 +1068,7 @@ unsafe fn qicut_agent_send(hwnd: HWND) {
                 Arc::clone(&state.shared_result),
                 Arc::clone(&state.approval),
                 Arc::clone(&state.cancelled),
+                Arc::clone(&state.mcp_process_slot),
                 Arc::clone(&state.stream_chunks),
             ))
         })
@@ -1101,6 +1161,7 @@ unsafe fn qicut_agent_send(hwnd: HWND) {
                     model: &model,
                     conversation: messages,
                     prompt: &prompt,
+                    mcp_process_slot: Arc::clone(&mcp_process_slot),
                 },
                 move |tool_name, arguments| {
                     if cancelled_for_approval.load(Ordering::Relaxed) {
@@ -1499,16 +1560,20 @@ unsafe fn qicut_agent_clear(hwnd: HWND) {
 }
 
 unsafe fn qicut_agent_cancel(hwnd: HWND) {
-    if let Some(cancelled) = QICUT_AGENT_WINDOWS
+    if let Some((cancelled, mcp_process_slot)) = QICUT_AGENT_WINDOWS
         .get()
         .and_then(|windows| windows.lock().ok())
         .and_then(|windows| {
-            windows
-                .get(&(hwnd as isize))
-                .map(|state| Arc::clone(&state.cancelled))
+            windows.get(&(hwnd as isize)).map(|state| {
+                (
+                    Arc::clone(&state.cancelled),
+                    Arc::clone(&state.mcp_process_slot),
+                )
+            })
         })
     {
         cancelled.store(true, Ordering::Relaxed);
+        qicut_agent_runtime::qicut_agent_cancel_mcp_process(&mcp_process_slot);
     }
 }
 
@@ -1542,6 +1607,7 @@ fn qicut_agent_set_pending(hwnd: HWND, pending: bool) {
             QICUT_AGENT_CONTROL_SESSION,
             QICUT_AGENT_CONTROL_NEW_SESSION,
             QICUT_AGENT_CONTROL_DELETE_SESSION,
+            QICUT_AGENT_CONTROL_MANAGE_SERVICES,
             QICUT_AGENT_CONTROL_PROMPT,
         ] {
             EnableWindow(GetDlgItem(hwnd, i32::from(control)), i32::from(!pending));

@@ -79,9 +79,9 @@ use qicut_project::{
     QiCutBlendMode, QiCutClip, QiCutClipSource, QiCutColorAdjust, QiCutColorWheels,
     QiCutComposition, QiCutCornerRadii, QiCutCrop, QiCutEffect, QiCutFontStyle, QiCutHueCurves,
     QiCutLayer, QiCutLayerContent, QiCutMask, QiCutObjectFit, QiCutProject, QiCutRational,
-    QiCutSequence, QiCutShape, QiCutTextAlign, QiCutTextAnimation, QiCutTextPreset, QiCutTextSplit,
-    QiCutTextUnit, QiCutTrack, QiCutTrackKind, QiCutTransform3d, QiCutTransformAnchor, QiCutValue,
-    QiCutWebVttDocument, qicut_parse_cube_lut,
+    QiCutSequence, QiCutShape, QiCutTextAlign, QiCutTextAnimation, QiCutTextPreset,
+    QiCutTextShadow, QiCutTextSplit, QiCutTextUnit, QiCutTrack, QiCutTrackKind, QiCutTransform3d,
+    QiCutTransformAnchor, QiCutValue, QiCutWebVttDocument, qicut_parse_cube_lut,
 };
 pub use qicut_proxy::{QiCutProxyError, QiCutProxyResult};
 use qicut_proxy::{
@@ -5383,7 +5383,7 @@ fn qicut_text_layer_filter(
         letter_spacing_px,
         text_outline_width_px,
         text_outline_color,
-        text_shadow,
+        text_shadows,
         font_weight,
         font_style,
         color,
@@ -5410,15 +5410,7 @@ fn qicut_text_layer_filter(
             letter_spacing_px: *letter_spacing_px,
             text_outline_width_px: text_outline_width_px.unwrap_or(0.0),
             text_outline_color: text_outline_color.as_deref().unwrap_or(color),
-            text_shadow_offset_x_px: text_shadow
-                .as_ref()
-                .map_or(0.0, |shadow| shadow.offset_x_px),
-            text_shadow_offset_y_px: text_shadow
-                .as_ref()
-                .map_or(0.0, |shadow| shadow.offset_y_px),
-            text_shadow_color: text_shadow
-                .as_ref()
-                .map_or(color.as_str(), |shadow| shadow.color.as_str()),
+            text_shadows,
             font_weight: *font_weight,
             font_style: *font_style,
             color,
@@ -5432,11 +5424,21 @@ fn qicut_text_layer_filter(
             segment_index: None,
         });
     }
-    let mut filter = format!(
-        "color=c=black@0:s={width}x{height}:r={}:d={},format=rgba",
-        qicut_rate(frame_rate),
-        qicut_seconds(duration_us)
-    );
+    let separate_shadows = !text_shadows.is_empty();
+    let mut active_label = separate_shadows.then(|| format!("qicut_text_base_{index}"));
+    let mut filter = if let Some(label) = &active_label {
+        format!(
+            "color=c=black@0:s={width}x{height}:r={}:d={},format=rgba[{label}]",
+            qicut_rate(frame_rate),
+            qicut_seconds(duration_us)
+        )
+    } else {
+        format!(
+            "color=c=black@0:s={width}x{height}:r={}:d={},format=rgba",
+            qicut_rate(frame_rate),
+            qicut_seconds(duration_us)
+        )
+    };
     let mut boundaries = vec![0, duration_us];
     if let Some(track) = text_track {
         boundaries.extend(
@@ -5489,30 +5491,84 @@ fn qicut_text_layer_filter(
                 .ok_or_else(|| {
                     QiCutRenderError::Media("temporary text filename is not valid UTF-8".to_owned())
                 })?;
-            filter.push_str(&format!(
-                ",drawtext=font='{}':textfile='{}':fontsize={}:spacing={}:borderw={}:bordercolor='{}':shadowcolor='{}':shadowx={}:shadowy={}:fontcolor='{}':x='{}':y={}:fix_bounds=1{}",
-                qicut_escape_filter_option(&font_selector),
-                file_name,
-                qicut_decimal(*font_size_px),
-                qicut_decimal(letter_spacing_px.unwrap_or(0.0)),
-                qicut_decimal(text_outline_width_px.unwrap_or(0.0)),
-                qicut_escape_filter_option(
-                    text_outline_color.as_deref().unwrap_or(color),
-                ),
-                qicut_escape_filter_option(
-                    text_shadow.as_ref().map_or(color.as_str(), |shadow| shadow.color.as_str()),
-                ),
-                qicut_decimal(text_shadow.as_ref().map_or(0.0, |shadow| shadow.offset_x_px)),
-                qicut_decimal(text_shadow.as_ref().map_or(0.0, |shadow| shadow.offset_y_px)),
-                qicut_escape_filter_option(color),
-                qicut_text_alignment_x_expression(*text_align),
-                qicut_decimal(line_index as f64 * line_height),
-                enable
-            ));
+            let x_expression = qicut_text_alignment_x_expression(*text_align);
+            let y_expression = qicut_decimal(line_index as f64 * line_height);
+            if separate_shadows {
+                let mut shadow_base = active_label
+                    .clone()
+                    .expect("separate text shadows use an explicit base label");
+                for (shadow_index, shadow) in text_shadows.iter().enumerate().rev() {
+                    let shadow_label = format!(
+                        "qicut_text_shadow_{index}_{segment_index}_{line_index}_{shadow_index}"
+                    );
+                    qicut_append_blurred_text_shadow(
+                        &mut filter,
+                        &shadow_base,
+                        &shadow_label,
+                        &format!(
+                            "qicut_text_shadow_graph_{index}_{segment_index}_{line_index}_{shadow_index}"
+                        ),
+                        file_name,
+                        &font_selector,
+                        *font_size_px,
+                        letter_spacing_px.unwrap_or(0.0),
+                        x_expression,
+                        &y_expression,
+                        None,
+                        &enable,
+                        shadow.offset_x_px,
+                        shadow.offset_y_px,
+                        shadow.blur_radius_px,
+                        &shadow.color,
+                        (width, height),
+                        duration_us,
+                        frame_rate,
+                    );
+                    shadow_base = shadow_label;
+                }
+                let foreground_label =
+                    format!("qicut_text_foreground_{index}_{segment_index}_{line_index}");
+                filter.push_str(&format!(
+                    ";[{shadow_base}]drawtext=font='{}':textfile='{}':fontsize={}:spacing={}:borderw={}:bordercolor='{}':fontcolor='{}':x='{}':y={}:fix_bounds=1{}[{foreground_label}]",
+                    qicut_escape_filter_option(&font_selector),
+                    qicut_escape_filter_option(file_name),
+                    qicut_decimal(*font_size_px),
+                    qicut_decimal(letter_spacing_px.unwrap_or(0.0)),
+                    qicut_decimal(text_outline_width_px.unwrap_or(0.0)),
+                    qicut_escape_filter_option(text_outline_color.as_deref().unwrap_or(color)),
+                    qicut_escape_filter_option(color),
+                    qicut_escape_filter_expression(x_expression),
+                    y_expression,
+                    enable
+                ));
+                active_label = Some(foreground_label);
+            } else {
+                filter.push_str(&format!(
+                    ",drawtext=font='{}':textfile='{}':fontsize={}:spacing={}:borderw={}:bordercolor='{}':fontcolor='{}':x='{}':y={}:fix_bounds=1{}",
+                    qicut_escape_filter_option(&font_selector),
+                    file_name,
+                    qicut_decimal(*font_size_px),
+                    qicut_decimal(letter_spacing_px.unwrap_or(0.0)),
+                    qicut_decimal(text_outline_width_px.unwrap_or(0.0)),
+                    qicut_escape_filter_option(
+                        text_outline_color.as_deref().unwrap_or(color),
+                    ),
+                    qicut_escape_filter_option(color),
+                    qicut_escape_filter_expression(x_expression),
+                    y_expression,
+                    enable
+                ));
+            }
             text_files.push(text_file);
         }
     }
-    filter.push_str(&format!("[qicut_layer_source_{index}]"));
+    if let Some(active_label) = active_label {
+        filter.push_str(&format!(
+            ";[{active_label}]format=rgba[qicut_layer_source_{index}]"
+        ));
+    } else {
+        filter.push_str(&format!("[qicut_layer_source_{index}]"));
+    }
     Ok(filter)
 }
 
@@ -5570,6 +5626,81 @@ struct QiCutTextDrawPart {
     animation_index: usize,
 }
 
+fn qicut_text_shadow_color_opacity(color: &str) -> f64 {
+    if color.eq_ignore_ascii_case("transparent") {
+        return 0.0;
+    }
+    let Some(hex) = color.strip_prefix('#') else {
+        return 1.0;
+    };
+    match hex.len() {
+        4 => hex
+            .as_bytes()
+            .get(3)
+            .and_then(|value| (*value as char).to_digit(16))
+            .map_or(1.0, |alpha| f64::from(alpha) / 15.0),
+        8 => hex
+            .get(6..8)
+            .and_then(|value| u8::from_str_radix(value, 16).ok())
+            .map_or(1.0, |alpha| f64::from(alpha) / 255.0),
+        _ => 1.0,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn qicut_append_blurred_text_shadow(
+    graph: &mut String,
+    base_label: &str,
+    output_label: &str,
+    graph_id: &str,
+    text_file: &str,
+    font_selector: &str,
+    font_size_px: f64,
+    letter_spacing_px: f64,
+    x_expression: &str,
+    y_expression: &str,
+    alpha_expression: Option<&str>,
+    enable_clause: &str,
+    offset_x_px: f64,
+    offset_y_px: f64,
+    blur_radius_px: f64,
+    color: &str,
+    size: (u32, u32),
+    duration_us: u64,
+    frame_rate: QiCutRational,
+) {
+    let mask_rgba = format!("{graph_id}_mask_rgba");
+    let blurred_mask = format!("{graph_id}_blurred_mask");
+    let color_source = format!("{graph_id}_color");
+    let shadow = format!("{graph_id}_shadow");
+    let alpha_clause = alpha_expression.map_or_else(String::new, |expression| {
+        format!(":alpha='{}'", qicut_escape_filter_expression(expression))
+    });
+    let x =
+        qicut_escape_filter_expression(&format!("({x_expression})+{}", qicut_decimal(offset_x_px)));
+    let y =
+        qicut_escape_filter_expression(&format!("({y_expression})+{}", qicut_decimal(offset_y_px)));
+    let shadow_color = qicut_escape_filter_option(color);
+    let shadow_opacity = qicut_decimal(qicut_text_shadow_color_opacity(color));
+    let blur_filter = if blur_radius_px > 0.0 {
+        format!(",gblur=sigma={}", qicut_decimal(blur_radius_px))
+    } else {
+        String::new()
+    };
+    let duration = qicut_seconds(duration_us);
+    let rate = qicut_rate(frame_rate);
+    let width = size.0;
+    let height = size.1;
+    graph.push_str(&format!(
+        ";color=c=black@0:s={width}x{height}:r={rate}:d={duration},format=rgba,drawtext=font='{}':textfile='{}':fontsize={}:spacing={}:fontcolor=white:x='{x}':y='{y}'{alpha_clause}:fix_bounds=1{enable_clause}[{mask_rgba}];[{mask_rgba}]alphaextract,format=gray{blur_filter}[{blurred_mask}];color=c='{}':s={width}x{height}:r={rate}:d={duration},format=rgba[{color_source}];[{color_source}][{blurred_mask}]alphamerge,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*({shadow_opacity})'[{shadow}];[{base_label}][{shadow}]overlay=x=0:y=0:eof_action=pass:shortest=1:format=auto,format=rgba[{output_label}]",
+        qicut_escape_filter_option(font_selector),
+        qicut_escape_filter_option(text_file),
+        qicut_decimal(font_size_px),
+        qicut_decimal(letter_spacing_px),
+        shadow_color,
+    ));
+}
+
 struct QiCutTextAnimationRenderContext<'a> {
     layer_id: &'a str,
     animation: &'a QiCutTextAnimation,
@@ -5581,9 +5712,7 @@ struct QiCutTextAnimationRenderContext<'a> {
     letter_spacing_px: Option<f64>,
     text_outline_width_px: f64,
     text_outline_color: &'a str,
-    text_shadow_offset_x_px: f64,
-    text_shadow_offset_y_px: f64,
-    text_shadow_color: &'a str,
+    text_shadows: &'a [QiCutTextShadow],
     font_weight: f64,
     font_style: QiCutFontStyle,
     color: &'a str,
@@ -5643,9 +5772,7 @@ fn qicut_text_split_animation_filter(
                 letter_spacing_px: context.letter_spacing_px,
                 text_outline_width_px: context.text_outline_width_px,
                 text_outline_color: context.text_outline_color,
-                text_shadow_offset_x_px: context.text_shadow_offset_x_px,
-                text_shadow_offset_y_px: context.text_shadow_offset_y_px,
-                text_shadow_color: context.text_shadow_color,
+                text_shadows: context.text_shadows,
                 font_weight: context.font_weight,
                 font_style: context.font_style,
                 color: context.color,
@@ -5698,9 +5825,7 @@ fn qicut_text_split_animation_segment_filter(
         letter_spacing_px,
         text_outline_width_px,
         text_outline_color,
-        text_shadow_offset_x_px,
-        text_shadow_offset_y_px,
-        text_shadow_color,
+        text_shadows,
         font_weight,
         font_style,
         color,
@@ -5751,20 +5876,13 @@ fn qicut_text_split_animation_segment_filter(
     let unit_start_times = animation.unit_start_times(text, layer_id);
     let background_label = format!("qicut_text_canvas_{graph_key}_background");
     let mut graph = format!(
-        "color=c=black@0:s={}x{}:r={}:d={},format=rgba",
+        "color=c=black@0:s={}x{}:r={}:d={},format=rgba[{background_label}]",
         size.0,
         size.1,
         qicut_rate(frame_rate),
         qicut_seconds(duration_us)
     );
-    let mut active_label = None;
-    if matches!(
-        animation.preset,
-        QiCutTextPreset::Pop | QiCutTextPreset::Blur
-    ) {
-        graph.push_str(&format!("[{background_label}]"));
-        active_label = Some(background_label);
-    }
+    let mut active_label = Some(background_label);
     for (part_number, part) in parts.iter().enumerate() {
         let Some(start_us) = unit_start_times.get(part.animation_index).copied() else {
             continue;
@@ -5782,16 +5900,13 @@ fn qicut_text_split_animation_segment_filter(
         text_files.push(text_file);
         let font_selector = qicut_text_font_selector(font_family, font_weight, font_style);
         let draw_text_base = format!(
-            "drawtext=font='{}':textfile='{}':fontsize={}:spacing={}:borderw={}:bordercolor='{}':shadowcolor='{}':shadowx={}:shadowy={}:fontcolor='{}'",
+            "drawtext=font='{}':textfile='{}':fontsize={}:spacing={}:borderw={}:bordercolor='{}':fontcolor='{}'",
             qicut_escape_filter_option(&font_selector),
-            file_name,
+            qicut_escape_filter_option(&file_name),
             qicut_decimal(font_size_px),
             qicut_decimal(letter_spacing_px.unwrap_or(0.0)),
             qicut_decimal(text_outline_width_px),
             qicut_escape_filter_option(text_outline_color),
-            qicut_escape_filter_option(text_shadow_color),
-            qicut_decimal(text_shadow_offset_x_px),
-            qicut_decimal(text_shadow_offset_y_px),
             qicut_escape_filter_option(color),
         );
         let escaped_alpha = qicut_escape_filter_expression(&alpha_expression);
@@ -5814,21 +5929,69 @@ fn qicut_text_split_animation_segment_filter(
                 | QiCutTextPreset::Typewriter
         ) {
             let label = format!("qicut_text_canvas_{graph_key}_{part_number}");
-            if let Some(previous) = active_label.replace(label.clone()) {
-                graph.push_str(&format!(";[{previous}]{draw_text}[{label}]"));
+            let previous = active_label
+                .take()
+                .expect("text animation canvas is initialized");
+            if !text_shadows.is_empty() {
+                let mut shadow_base = previous;
+                for (shadow_index, shadow) in text_shadows.iter().enumerate().rev() {
+                    let shadow_label = format!(
+                        "qicut_text_animation_shadow_{graph_key}_{part_number}_{shadow_index}"
+                    );
+                    qicut_append_blurred_text_shadow(
+                        &mut graph,
+                        &shadow_base,
+                        &shadow_label,
+                        &format!(
+                            "qicut_text_animation_shadow_graph_{graph_key}_{part_number}_{shadow_index}"
+                        ),
+                        &file_name,
+                        &font_selector,
+                        font_size_px,
+                        letter_spacing_px.unwrap_or(0.0),
+                        &qicut_decimal(part.x_px),
+                        &qicut_text_y_expression(
+                            animation.preset,
+                            part.y_px,
+                            font_size_px,
+                            &alpha_expression,
+                        ),
+                        Some(&alpha_expression),
+                        "",
+                        shadow.offset_x_px,
+                        shadow.offset_y_px,
+                        shadow.blur_radius_px,
+                        &shadow.color,
+                        size,
+                        duration_us,
+                        frame_rate,
+                    );
+                    shadow_base = shadow_label;
+                }
+                graph.push_str(&format!(";[{shadow_base}]{draw_text}[{label}]"));
             } else {
-                graph.push_str(&format!(",{draw_text}[{label}]"));
+                graph.push_str(&format!(";[{previous}]{draw_text}[{label}]"));
             }
+            active_label = Some(label);
             continue;
         }
 
-        let padding_px = if animation.preset == QiCutTextPreset::Blur {
+        let base_padding_px = if animation.preset == QiCutTextPreset::Blur {
             36_u32
         } else {
             (font_size_px.mul_add(0.25, part.width_px * 0.08))
                 .ceil()
                 .clamp(2.0, 1024.0) as u32
         };
+        let shadow_padding_px = text_shadows
+            .iter()
+            .map(|shadow| {
+                shadow.blur_radius_px * 3.0 + shadow.offset_x_px.abs().max(shadow.offset_y_px.abs())
+            })
+            .fold(0.0_f64, f64::max)
+            .ceil()
+            .clamp(0.0, 1024.0) as u32;
+        let padding_px = base_padding_px.saturating_add(shadow_padding_px).min(1024);
         let local_width_px = part.width_px + f64::from(padding_px.saturating_mul(2));
         let local_height_px = font_size_px * 1.5 + f64::from(padding_px.saturating_mul(2));
         if !local_width_px.is_finite()
@@ -5844,14 +6007,47 @@ fn qicut_text_split_animation_segment_filter(
         let local_width = local_width_px.ceil().max(1.0) as u32;
         let local_height = local_height_px.ceil().max(1.0) as u32;
         let part_label = format!("qicut_text_part_{graph_key}_{part_number}");
+        let local_base_label = format!("qicut_text_part_background_{graph_key}_{part_number}");
+        let mut local_active_label = local_base_label.clone();
+        graph.push_str(&format!(
+            ";color=c=black@0:s={local_width}x{local_height}:r={}:d={},format=rgba[{local_base_label}]",
+            qicut_rate(frame_rate),
+            qicut_seconds(duration_us)
+        ));
+        for (shadow_index, shadow) in text_shadows.iter().enumerate().rev() {
+            let shadow_label =
+                format!("qicut_text_part_shadow_{graph_key}_{part_number}_{shadow_index}");
+            qicut_append_blurred_text_shadow(
+                &mut graph,
+                &local_active_label,
+                &shadow_label,
+                &format!("qicut_text_part_shadow_graph_{graph_key}_{part_number}_{shadow_index}"),
+                &file_name,
+                &font_selector,
+                font_size_px,
+                letter_spacing_px.unwrap_or(0.0),
+                &padding_px.to_string(),
+                &padding_px.to_string(),
+                Some(&alpha_expression),
+                "",
+                shadow.offset_x_px,
+                shadow.offset_y_px,
+                shadow.blur_radius_px,
+                &shadow.color,
+                (local_width, local_height),
+                duration_us,
+                frame_rate,
+            );
+            local_active_label = shadow_label;
+        }
+        let local_text_label = format!("qicut_text_part_text_{graph_key}_{part_number}");
         let local_draw_text = format!(
             "{draw_text_base}:x={padding_px}:y={padding_px}:alpha='{escaped_alpha}':fix_bounds=1"
         );
         graph.push_str(&format!(
-            ";color=c=black@0:s={local_width}x{local_height}:r={}:d={},format=rgba,{local_draw_text}",
-            qicut_rate(frame_rate),
-            qicut_seconds(duration_us)
+            ";[{local_active_label}]{local_draw_text}[{local_text_label}]"
         ));
+        local_active_label = local_text_label;
         if animation.preset == QiCutTextPreset::Blur {
             let commands = qicut_text_blur_commands(
                 animation,
@@ -5871,7 +6067,7 @@ fn qicut_text_split_animation_segment_filter(
                 initial_sigma,
                 &commands,
             );
-            graph.push_str(&format!(",{blur}"));
+            graph.push_str(&format!(";[{local_active_label}]{blur}[{part_label}]"));
         } else {
             let zoom_expression = qicut_text_pop_zoom_expression(animation, start_us, frame_rate);
             let center_x = f64::from(padding_px) + part.width_px / 2.0;
@@ -5879,14 +6075,13 @@ fn qicut_text_split_animation_segment_filter(
             let zoom_x = format!("({center_x})-({center_x})/zoom");
             let zoom_y = format!("({center_y})-({center_y})/zoom");
             graph.push_str(&format!(
-                ",zoompan=z='{}':x='{}':y='{}':d=1:s={local_width}x{local_height}:fps={},format=rgba",
+                ";[{local_active_label}]zoompan=z='{}':x='{}':y='{}':d=1:s={local_width}x{local_height}:fps={},format=rgba[{part_label}]",
                 qicut_escape_filter_expression(&zoom_expression),
                 qicut_escape_filter_expression(&zoom_x),
                 qicut_escape_filter_expression(&zoom_y),
                 qicut_rate(frame_rate),
             ));
         }
-        graph.push_str(&format!("[{part_label}]"));
         let previous = active_label
             .take()
             .expect("text animation background label is initialized");

@@ -18,6 +18,8 @@ mod qicut_editor;
 mod qicut_library_preview;
 #[path = "QiCutPaint.rs"]
 mod qicut_paint;
+#[path = "QiCutServiceSettings.rs"]
+mod qicut_service_settings;
 #[path = "QiCutTimeline.rs"]
 mod qicut_timeline;
 #[path = "QiCutTimelineMarkerDialog.rs"]
