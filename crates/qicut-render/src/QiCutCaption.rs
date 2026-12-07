@@ -2,8 +2,8 @@
 //!
 //! OpenFilm stores caption appearance in WebVTT `STYLE` blocks. The native renderer translates
 //! the static WebVTT CSS subset that can be represented by ASS/libass, plus bounded `::cue`
-//! opacity, font-size, letter-spacing, color, background-color, text-shadow, font-style,
-//! text-decoration, and threshold-mapped font-weight keyframes, plus bounded static 2D
+//! opacity, font-size, letter-spacing, color, background-color, text-shadow, text-transform,
+//! font-style, text-decoration, and threshold-mapped font-weight keyframes, plus bounded static 2D
 //! scale/rotation transforms, rather than relying on a browser subtitle renderer.
 //! Unsupported animated CSS declarations are intentionally ignored.
 
@@ -18,6 +18,43 @@ use qicut_caption_animation::{
     qicut_caption_animation_tags, qicut_caption_has_state_animation,
     qicut_caption_important_animation_properties, qicut_caption_keyframes,
 };
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+enum QiCutCaptionTextTransform {
+    #[default]
+    None,
+    Capitalize,
+    Uppercase,
+    Lowercase,
+}
+
+impl QiCutCaptionTextTransform {
+    fn apply(self, text: &str) -> String {
+        match self {
+            Self::None => text.to_owned(),
+            Self::Capitalize => {
+                let mut at_word_start = true;
+                let mut transformed = String::with_capacity(text.len());
+                for character in text.chars() {
+                    if character.is_alphanumeric() {
+                        if at_word_start {
+                            transformed.extend(character.to_uppercase());
+                        } else {
+                            transformed.push(character);
+                        }
+                        at_word_start = false;
+                    } else {
+                        transformed.push(character);
+                        at_word_start = true;
+                    }
+                }
+                transformed
+            }
+            Self::Uppercase => text.chars().flat_map(char::to_uppercase).collect(),
+            Self::Lowercase => text.chars().flat_map(char::to_lowercase).collect(),
+        }
+    }
+}
 
 const QICUT_CAPTION_MAX_TEXT_RUNS: usize = 16_384;
 const QICUT_CAPTION_MAX_SEGMENTS_PER_CUE: usize = 4_096;
@@ -48,6 +85,7 @@ struct QiCutCaptionStyle {
     bold: bool,
     italic: bool,
     small_caps: bool,
+    text_transform: QiCutCaptionTextTransform,
     underline: bool,
     strike: bool,
     wrap_mode: u8,
@@ -77,6 +115,7 @@ impl QiCutCaptionStyle {
             bold: false,
             italic: false,
             small_caps: false,
+            text_transform: QiCutCaptionTextTransform::None,
             underline: false,
             strike: false,
             wrap_mode: 0,
@@ -125,6 +164,12 @@ impl QiCutCaptionStyle {
                 "font-variant" => match value.as_str() {
                     "small-caps" => self.small_caps = true,
                     "normal" => self.small_caps = false,
+                    _ => {}
+                },
+                "text-transform" => match value.trim().to_ascii_lowercase().as_str() {
+                    "none" => self.text_transform = QiCutCaptionTextTransform::None,
+                    "uppercase" => self.text_transform = QiCutCaptionTextTransform::Uppercase,
+                    "lowercase" => self.text_transform = QiCutCaptionTextTransform::Lowercase,
                     _ => {}
                 },
                 "font-weight" => match value.as_str() {
@@ -1474,19 +1519,26 @@ fn qicut_append_vtt_text_run(
         active_state,
         style.font_size_px,
     );
+    let mut animated_text_transform = None;
+    let animation_tags = qicut_caption_animation_tags(
+        &style,
+        animation_base_style,
+        animations,
+        animation_elapsed_us,
+        important_animation_properties,
+        &mut animated_text_transform,
+    );
     output.push_str(&format!(
         "{{\\r{}{}{}}}",
         context.cue_style_name,
         style.ass_override(),
-        qicut_caption_animation_tags(
-            &style,
-            animation_base_style,
-            animations,
-            animation_elapsed_us,
-            important_animation_properties,
-        )
+        animation_tags
     ));
-    qicut_ass_escape_text(&run.text, output)
+    qicut_ass_escape_text(
+        &run.text,
+        animated_text_transform.unwrap_or(style.text_transform),
+        output,
+    )
 }
 
 fn qicut_vtt_tag_parts(tag: &str) -> Option<(String, Vec<String>, String)> {
@@ -1505,9 +1557,13 @@ fn qicut_vtt_tag_parts(tag: &str) -> Option<(String, Vec<String>, String)> {
     Some((name, classes, annotation))
 }
 
-fn qicut_ass_escape_text(input: &str, output: &mut String) -> Result<(), String> {
+fn qicut_ass_escape_text(
+    input: &str,
+    text_transform: QiCutCaptionTextTransform,
+    output: &mut String,
+) -> Result<(), String> {
     let decoded = qicut_decode_vtt_entities(input);
-    for character in decoded.chars() {
+    for character in text_transform.apply(&decoded).chars() {
         match character {
             '\\' => output.push_str("\\\\"),
             '{' => output.push_str("\\{"),
