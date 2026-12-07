@@ -3467,6 +3467,79 @@ fn qicut_parse_page_layer_visual(
         height_px: Some(height_px),
         ..QiCutLayerVisual::default()
     };
+    let css_transform_origin =
+        qicut_page_css_value(declarations, "transform-origin").map(|value| {
+            qicut_parse_css_transform_origin(value, (width_px, height_px), viewport_dimensions)
+        });
+    let transform_box_is_supported = qicut_page_css_value(declarations, "transform-box")
+        .is_none_or(|value| value.trim().eq_ignore_ascii_case("border-box"));
+    let mut transform_origin = (f64::from(width_px) / 2.0, f64::from(height_px) / 2.0);
+    let mut transform_origin_is_supported = transform_box_is_supported;
+    if !transform_box_is_supported && css_transform_origin.is_none() {
+        qicut_css_warning(
+            diagnostics,
+            element,
+            "transform-box",
+            "only the border-box reference is represented",
+        );
+    }
+    if let Some(origin) = &css_transform_origin {
+        match origin {
+            Ok(origin) if transform_box_is_supported => {
+                transform_origin = *origin;
+                visual.anchor.x_offset_px = origin.0 - f64::from(width_px) / 2.0;
+                visual.anchor.y_offset_px = origin.1 - f64::from(height_px) / 2.0;
+            }
+            Ok(_) => {
+                transform_origin_is_supported = false;
+                qicut_css_warning(
+                    diagnostics,
+                    element,
+                    "transform-box",
+                    "only the border-box reference is represented",
+                );
+            }
+            Err(message) => {
+                transform_origin_is_supported = false;
+                qicut_css_warning(diagnostics, element, "transform-origin", message);
+            }
+        }
+    }
+    let has_explicit_css_anchor = ["--fx-ax", "--fx-ay"]
+        .into_iter()
+        .any(|property| qicut_page_css_value(declarations, property).is_some());
+    for (property, anchor) in [
+        ("--fx-ax", &mut visual.anchor.x_offset_px),
+        ("--fx-ay", &mut visual.anchor.y_offset_px),
+    ] {
+        if let Some(value) = qicut_page_css_value(declarations, property) {
+            *anchor = qicut_parse_css_length(value)?;
+            if anchor.abs() > 65_536.0 {
+                return Err(format!("{property} must be within -65536..=65536 px"));
+            }
+        }
+    }
+    if has_explicit_css_anchor {
+        let css_origin_is_center = css_transform_origin.as_ref().is_none_or(|origin| {
+            origin.as_ref().is_ok_and(|(x, y)| {
+                (*x - f64::from(width_px) / 2.0).abs() < 0.000_001
+                    && (*y - f64::from(height_px) / 2.0).abs() < 0.000_001
+            })
+        });
+        if !css_origin_is_center {
+            qicut_css_warning(
+                diagnostics,
+                element,
+                "transform-origin",
+                "the explicit OpenFilm --fx-ax/--fx-ay anchor takes precedence",
+            );
+        }
+        transform_origin = (
+            f64::from(width_px) / 2.0 + visual.anchor.x_offset_px,
+            f64::from(height_px) / 2.0 + visual.anchor.y_offset_px,
+        );
+        transform_origin_is_supported = true;
+    }
     let opacity = qicut_page_css_value(declarations, "opacity").unwrap_or("1");
     visual.opacity = opacity
         .parse::<f64>()
@@ -3501,10 +3574,6 @@ fn qicut_parse_page_layer_visual(
         let has_individual_transform = ["translate", "scale", "rotate"]
             .into_iter()
             .any(|property| qicut_page_css_value(declarations, property).is_some());
-        let origin_is_center = qicut_page_css_value(declarations, "transform-origin")
-            .is_none_or(qicut_css_transform_origin_is_center);
-        let box_is_supported = qicut_page_css_value(declarations, "transform-box")
-            .is_none_or(|value| value.trim().eq_ignore_ascii_case("border-box"));
         if has_individual_transform {
             qicut_css_warning(
                 diagnostics,
@@ -3512,20 +3581,8 @@ fn qicut_parse_page_layer_visual(
                 "transform",
                 "combining transform with individual translate/scale/rotate properties is not represented",
             );
-        } else if !origin_is_center {
-            qicut_css_warning(
-                diagnostics,
-                element,
-                "transform-origin",
-                "only the default center origin is represented",
-            );
-        } else if !box_is_supported {
-            qicut_css_warning(
-                diagnostics,
-                element,
-                "transform-box",
-                "only the border-box reference is represented",
-            );
+        } else if !transform_origin_is_supported {
+            // The invalid or unsupported origin has already been diagnosed above.
         } else {
             match qicut_parse_css_transform(value, viewport_dimensions).and_then(|transform| {
                 qicut_css_transform_geometry(
@@ -3534,6 +3591,7 @@ fn qicut_parse_page_layer_visual(
                     width_px,
                     height_px,
                     visual.rotation_deg,
+                    transform_origin,
                     transform,
                 )
             }) {
@@ -3543,6 +3601,8 @@ fn qicut_parse_page_layer_visual(
                     visual.width_px = Some(geometry.width_px);
                     visual.height_px = Some(geometry.height_px);
                     visual.rotation_deg = geometry.rotation_deg;
+                    visual.anchor.x_offset_px = geometry.anchor_x_offset_px;
+                    visual.anchor.y_offset_px = geometry.anchor_y_offset_px;
                     width_px = geometry.width_px;
                     height_px = geometry.height_px;
                 }
@@ -3607,17 +3667,6 @@ fn qicut_parse_page_layer_visual(
         visual.blend_mode = qicut_parse_css_blend_mode(blend_mode).ok_or_else(|| {
             "page mix-blend-mode is outside QiCut's supported CSS blend modes".to_owned()
         })?;
-    }
-    for (property, anchor) in [
-        ("--fx-ax", &mut visual.anchor.x_offset_px),
-        ("--fx-ay", &mut visual.anchor.y_offset_px),
-    ] {
-        if let Some(value) = qicut_page_css_value(declarations, property) {
-            *anchor = qicut_parse_css_length(value)?;
-            if anchor.abs() > 65_536.0 {
-                return Err(format!("{property} must be within -65536..=65536 px"));
-            }
-        }
     }
     if let Some(fit) = qicut_page_css_value(declarations, "object-fit") {
         visual.fit = match fit.to_ascii_lowercase().as_str() {
@@ -8556,7 +8605,6 @@ fn qicut_parse_clip_visual(
     let mut css_border_radius = None;
     let mut css_clip_path = None;
     let mut css_transform = None;
-    let mut css_transform_origin = None;
     let mut css_transform_box = None;
     let mut visual = QiCutClipVisual::default();
     for (property, value) in declarations {
@@ -8687,7 +8735,7 @@ fn qicut_parse_clip_visual(
                 );
             }
             "transform" => css_transform = Some(value.clone()),
-            "transform-origin" => css_transform_origin = Some(value.clone()),
+            "transform-origin" => {}
             "transform-box" => css_transform_box = Some(value.clone()),
             "mask" => {
                 qicut_css_warning(
@@ -8710,9 +8758,6 @@ fn qicut_parse_clip_visual(
         let has_individual_transform = ["translate", "scale", "rotate"]
             .into_iter()
             .any(|property| qicut_page_css_value(declarations, property).is_some());
-        let origin_is_center = css_transform_origin
-            .as_deref()
-            .is_none_or(qicut_css_transform_origin_is_center);
         let box_is_supported = css_transform_box
             .as_deref()
             .is_none_or(|value| value.trim().eq_ignore_ascii_case("border-box"));
@@ -8722,13 +8767,6 @@ fn qicut_parse_clip_visual(
                 element,
                 "transform",
                 "combining transform with individual translate/scale/rotate properties is not represented",
-            );
-        } else if !origin_is_center {
-            qicut_css_warning(
-                diagnostics,
-                element,
-                "transform-origin",
-                "only the default center origin is represented",
             );
         } else if !box_is_supported {
             qicut_css_warning(
@@ -8852,16 +8890,6 @@ fn qicut_parse_clip_visual(
     visual
 }
 
-fn qicut_css_transform_origin_is_center(value: &str) -> bool {
-    let values = value
-        .split_ascii_whitespace()
-        .map(str::to_ascii_lowercase)
-        .collect::<Vec<_>>();
-    matches!(values.as_slice(), [center] if center == "center")
-        || matches!(values.as_slice(), [first, second] if first == "center" && second == "center")
-        || matches!(values.as_slice(), [first, second] if first == "50%" && second == "50%")
-}
-
 #[derive(Clone, Copy)]
 struct QiCutCssTransformedGeometry {
     x_px: f64,
@@ -8869,6 +8897,144 @@ struct QiCutCssTransformedGeometry {
     width_px: u32,
     height_px: u32,
     rotation_deg: f64,
+    anchor_x_offset_px: f64,
+    anchor_y_offset_px: f64,
+}
+
+fn qicut_parse_css_transform_origin(
+    value: &str,
+    box_dimensions: (u32, u32),
+    viewport_dimensions: (u32, u32),
+) -> Result<(f64, f64), String> {
+    #[derive(Clone)]
+    enum OriginToken {
+        XKeyword(f64),
+        YKeyword(f64),
+        Center,
+        Length(String),
+    }
+
+    let mut tokens = value.split_ascii_whitespace().collect::<Vec<_>>();
+    if tokens.len() == 3 {
+        let depth = qicut_parse_css_stage_length(tokens[2], viewport_dimensions)?;
+        if depth != 0.0 {
+            return Err("non-zero 3D transform-origin depth is not represented".to_owned());
+        }
+        tokens.truncate(2);
+    }
+    if !(1..=2).contains(&tokens.len()) {
+        return Err("transform-origin accepts one or two 2D position values".to_owned());
+    }
+    let parse_token = |token: &str| {
+        let normalized = token.to_ascii_lowercase();
+        match normalized.as_str() {
+            "left" => OriginToken::XKeyword(0.0),
+            "right" => OriginToken::XKeyword(f64::from(box_dimensions.0)),
+            "top" => OriginToken::YKeyword(0.0),
+            "bottom" => OriginToken::YKeyword(f64::from(box_dimensions.1)),
+            "center" => OriginToken::Center,
+            _ => OriginToken::Length(token.to_owned()),
+        }
+    };
+    let parsed = tokens
+        .iter()
+        .map(|token| parse_token(token))
+        .collect::<Vec<_>>();
+    let mut x = None;
+    let mut y = None;
+    for token in &parsed {
+        match token {
+            OriginToken::XKeyword(value) if x.replace(*value).is_some() => {
+                return Err("transform-origin contains two horizontal positions".to_owned());
+            }
+            OriginToken::YKeyword(value) if y.replace(*value).is_some() => {
+                return Err("transform-origin contains two vertical positions".to_owned());
+            }
+            _ => {}
+        }
+    }
+    let mut pending_lengths = Vec::new();
+    let mut pending_centers = Vec::new();
+    for (index, token) in parsed.iter().enumerate() {
+        match token {
+            OriginToken::Length(value) => pending_lengths.push((index, value.clone())),
+            OriginToken::Center => pending_centers.push(index),
+            _ => {}
+        }
+    }
+    if tokens.len() == 1 && matches!(parsed.first(), Some(&OriginToken::Center)) {
+        x = Some(f64::from(box_dimensions.0) / 2.0);
+        y = Some(f64::from(box_dimensions.1) / 2.0);
+    } else {
+        for (index, token) in pending_lengths {
+            let preferred_axis = if tokens.len() == 1 || index == 0 {
+                0
+            } else {
+                1
+            };
+            let axis = if preferred_axis == 0 && x.is_none() {
+                0
+            } else if preferred_axis == 1 && y.is_none() {
+                1
+            } else if x.is_none() {
+                0
+            } else if y.is_none() {
+                1
+            } else {
+                return Err("transform-origin contains more than two positions".to_owned());
+            };
+            let axis_size = if axis == 0 {
+                f64::from(box_dimensions.0)
+            } else {
+                f64::from(box_dimensions.1)
+            };
+            let length = if let Some(percent) = token.strip_suffix('%') {
+                percent
+                    .trim()
+                    .parse::<f64>()
+                    .map_err(|_| "transform-origin percentage must be numeric".to_owned())?
+                    * axis_size
+                    / 100.0
+            } else {
+                qicut_parse_css_stage_length(&token, viewport_dimensions)?
+            };
+            if !length.is_finite() || length.abs() > 65_536.0 {
+                return Err("transform-origin position exceeds ±65536 px".to_owned());
+            }
+            if axis == 0 {
+                x = Some(length);
+            } else {
+                y = Some(length);
+            }
+        }
+        for index in pending_centers {
+            let preferred_axis = if tokens.len() == 1 || index == 0 {
+                0
+            } else {
+                1
+            };
+            let axis = if preferred_axis == 0 && x.is_none() {
+                0
+            } else if preferred_axis == 1 && y.is_none() {
+                1
+            } else if x.is_none() {
+                0
+            } else if y.is_none() {
+                1
+            } else {
+                return Err("transform-origin contains more than two positions".to_owned());
+            };
+            if axis == 0 {
+                x = Some(f64::from(box_dimensions.0) / 2.0);
+            } else {
+                y = Some(f64::from(box_dimensions.1) / 2.0);
+            }
+        }
+    }
+    Ok((
+        x.unwrap_or(f64::from(box_dimensions.0) / 2.0),
+        y.unwrap_or(f64::from(box_dimensions.1) / 2.0),
+    ))
 }
 
 fn qicut_css_transform_geometry(
@@ -8877,6 +9043,7 @@ fn qicut_css_transform_geometry(
     width_px: u32,
     height_px: u32,
     rotation_deg: f64,
+    origin_px: (f64, f64),
     transform: QiCutOpenFilmTransform,
 ) -> Result<QiCutCssTransformedGeometry, String> {
     let scaled_width = f64::from(width_px) * transform.scale_x;
@@ -8890,19 +9057,23 @@ fn qicut_css_transform_geometry(
     }
     let transformed_width = scaled_width.round().clamp(1.0, 16_384.0) as u32;
     let transformed_height = scaled_height.round().clamp(1.0, 16_384.0) as u32;
-    let transformed_x =
-        x_px + transform.translate_x_px + (f64::from(width_px) - scaled_width) / 2.0;
-    let transformed_y =
-        y_px + transform.translate_y_px + (f64::from(height_px) - scaled_height) / 2.0;
+    let transformed_x = x_px + transform.translate_x_px + origin_px.0 * (1.0 - transform.scale_x);
+    let transformed_y = y_px + transform.translate_y_px + origin_px.1 * (1.0 - transform.scale_y);
     let transformed_rotation = rotation_deg + transform.rotation_deg;
+    let anchor_x_offset_px = origin_px.0 * transform.scale_x - f64::from(transformed_width) / 2.0;
+    let anchor_y_offset_px = origin_px.1 * transform.scale_y - f64::from(transformed_height) / 2.0;
     if !transformed_x.is_finite()
         || !transformed_y.is_finite()
         || transformed_x.abs() > 65_536.0
         || transformed_y.abs() > 65_536.0
         || !transformed_rotation.is_finite()
         || transformed_rotation.abs() > 36_000.0
+        || !anchor_x_offset_px.is_finite()
+        || !anchor_y_offset_px.is_finite()
+        || anchor_x_offset_px.abs() > 65_536.0
+        || anchor_y_offset_px.abs() > 65_536.0
     {
-        return Err("transformed position or rotation exceeds QiCut's native bounds".to_owned());
+        return Err("transformed geometry exceeds QiCut's native bounds".to_owned());
     }
     Ok(QiCutCssTransformedGeometry {
         x_px: transformed_x,
@@ -8910,6 +9081,8 @@ fn qicut_css_transform_geometry(
         width_px: transformed_width,
         height_px: transformed_height,
         rotation_deg: transformed_rotation,
+        anchor_x_offset_px,
+        anchor_y_offset_px,
     })
 }
 
@@ -8934,6 +9107,10 @@ fn qicut_apply_static_css_transform(
         base_width,
         base_height,
         visual.rotation_deg,
+        (
+            f64::from(base_width) / 2.0 + visual.anchor.x_offset_px,
+            f64::from(base_height) / 2.0 + visual.anchor.y_offset_px,
+        ),
         transform,
     )?;
     visual.x_px = geometry.x_px;
@@ -8941,6 +9118,8 @@ fn qicut_apply_static_css_transform(
     visual.width_px = Some(geometry.width_px);
     visual.height_px = Some(geometry.height_px);
     visual.rotation_deg = geometry.rotation_deg;
+    visual.anchor.x_offset_px = geometry.anchor_x_offset_px;
+    visual.anchor.y_offset_px = geometry.anchor_y_offset_px;
     Ok(())
 }
 
