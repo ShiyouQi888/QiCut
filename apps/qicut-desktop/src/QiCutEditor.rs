@@ -10915,8 +10915,12 @@ pub(super) fn qicut_selected_clip_animation_value(
                     QiCutAnimatedProperty::FilterBlurPx,
                 ),
             }),
-            QiCutAnimatedProperty::FilterDropShadow => {
-                Some(qicut_clip_drop_shadow_value(&clip.visual.effects))
+            QiCutAnimatedProperty::FilterDropShadow
+            | QiCutAnimatedProperty::FilterDropShadowAt { .. } => {
+                Some(qicut_clip_drop_shadow_value_at(
+                    &clip.visual.effects,
+                    property.drop_shadow_index().unwrap_or_default(),
+                ))
             }
             QiCutAnimatedProperty::CustomMaskCss => Some(QiCutValue::CustomMaskCss {
                 value: clip.visual.custom_mask_css.clone(),
@@ -11008,7 +11012,8 @@ pub(super) fn qicut_selected_clip_static_transform_value(
         QiCutAnimatedProperty::BorderRadiusPercent => Some(qicut_format_corner_radii(
             clip.visual.border_radius_percent.unwrap_or_default(),
         )),
-        QiCutAnimatedProperty::FilterDropShadow => {
+        QiCutAnimatedProperty::FilterDropShadow
+        | QiCutAnimatedProperty::FilterDropShadowAt { .. } => {
             let QiCutValue::DropShadow {
                 offset_x_px,
                 offset_y_px,
@@ -11017,7 +11022,10 @@ pub(super) fn qicut_selected_clip_static_transform_value(
                 green,
                 blue,
                 alpha,
-            } = qicut_clip_drop_shadow_value(&clip.visual.effects)
+            } = qicut_clip_drop_shadow_value_at(
+                &clip.visual.effects,
+                property.drop_shadow_index().unwrap_or_default(),
+            )
             else {
                 return None;
             };
@@ -11170,28 +11178,17 @@ pub(super) fn qicut_set_selected_clip_static_transform(
                 "Set custom CSS mask".to_owned()
             }
             (
-                QiCutAnimatedProperty::FilterDropShadow,
-                QiCutValue::DropShadow {
+                property,
+                value @ QiCutValue::DropShadow {
                     offset_x_px,
                     offset_y_px,
-                    sigma_px,
-                    red,
-                    green,
-                    blue,
-                    alpha,
+                    ..
                 },
-            ) => {
-                qicut_set_clip_drop_shadow_effect(
+            ) if property.is_drop_shadow() => {
+                qicut_set_clip_drop_shadow_effect_at(
                     &mut visual.effects,
-                    QiCutValue::DropShadow {
-                        offset_x_px,
-                        offset_y_px,
-                        sigma_px,
-                        red,
-                        green,
-                        blue,
-                        alpha,
-                    },
+                    property.drop_shadow_index().unwrap_or_default(),
+                    value,
                 )?;
                 format!("Set clip drop shadow at ({offset_x_px:.3}, {offset_y_px:.3}) px")
             }
@@ -12114,7 +12111,8 @@ fn qicut_parse_clip_keyframe_value(
             }
             Ok(QiCutValue::Scalar { value })
         }
-        QiCutAnimatedProperty::FilterDropShadow => {
+        QiCutAnimatedProperty::FilterDropShadow
+        | QiCutAnimatedProperty::FilterDropShadowAt { .. } => {
             let values = value_text
                 .split(',')
                 .map(parse_number)
@@ -15638,8 +15636,12 @@ fn qicut_composition_layer_animation_baseline(
         | QiCutAnimatedProperty::FilterBlurPx => Some(QiCutValue::Scalar {
             value: qicut_clip_filter_effect_value(&visual.effects, property),
         }),
-        QiCutAnimatedProperty::FilterDropShadow => {
-            Some(qicut_clip_drop_shadow_value(&visual.effects))
+        QiCutAnimatedProperty::FilterDropShadow
+        | QiCutAnimatedProperty::FilterDropShadowAt { .. } => {
+            Some(qicut_clip_drop_shadow_value_at(
+                &visual.effects,
+                property.drop_shadow_index().unwrap_or_default(),
+            ))
         }
         QiCutAnimatedProperty::CustomMaskCss => Some(QiCutValue::CustomMaskCss {
             value: visual.custom_mask_css.clone(),
@@ -15701,7 +15703,8 @@ fn qicut_composition_layer_static_transform_value(
         QiCutAnimatedProperty::BorderRadiusPercent => Some(qicut_format_corner_radii(
             visual.border_radius_percent.unwrap_or_default(),
         )),
-        QiCutAnimatedProperty::FilterDropShadow => {
+        QiCutAnimatedProperty::FilterDropShadow
+        | QiCutAnimatedProperty::FilterDropShadowAt { .. } => {
             let QiCutValue::DropShadow {
                 offset_x_px,
                 offset_y_px,
@@ -15710,7 +15713,10 @@ fn qicut_composition_layer_static_transform_value(
                 green,
                 blue,
                 alpha,
-            } = qicut_clip_drop_shadow_value(&visual.effects)
+            } = qicut_clip_drop_shadow_value_at(
+                &visual.effects,
+                property.drop_shadow_index().unwrap_or_default(),
+            )
             else {
                 return None;
             };
@@ -15907,8 +15913,12 @@ fn qicut_set_selected_composition_layer_static_transform(
             visual.custom_mask_css = value;
             "Set composition layer custom CSS mask".to_owned()
         }
-        (QiCutAnimatedProperty::FilterDropShadow, value @ QiCutValue::DropShadow { .. }) => {
-            qicut_set_clip_drop_shadow_effect(&mut visual.effects, value)?;
+        (property, value @ QiCutValue::DropShadow { .. }) if property.is_drop_shadow() => {
+            qicut_set_clip_drop_shadow_effect_at(
+                &mut visual.effects,
+                property.drop_shadow_index().unwrap_or_default(),
+                value,
+            )?;
             "Set composition layer drop shadow".to_owned()
         }
         (property, QiCutValue::Scalar { value })
@@ -16205,16 +16215,16 @@ fn qicut_effect_name(effect: &QiCutEffect) -> &'static str {
     }
 }
 
-fn qicut_clip_drop_shadow_value(effects: &[QiCutEffect]) -> QiCutValue {
+fn qicut_clip_drop_shadow_value_at(effects: &[QiCutEffect], shadow_index: usize) -> QiCutValue {
     let parse_channel = |color: &str, byte_offset: usize| {
         color
             .get(byte_offset..byte_offset.saturating_add(2))
             .and_then(|channel| u8::from_str_radix(channel, 16).ok())
             .map(f64::from)
     };
-    effects
+    let shadow = effects
         .iter()
-        .find_map(|effect| match effect {
+        .filter_map(|effect| match effect {
             QiCutEffect::CssDropShadow {
                 offset_x_px,
                 offset_y_px,
@@ -16230,26 +16240,36 @@ fn qicut_clip_drop_shadow_value(effects: &[QiCutEffect]) -> QiCutValue {
                 blue: parse_channel(color, 4)?,
                 alpha: *alpha,
             }),
-            QiCutEffect::CssGlow { sigma_px } => Some(QiCutValue::DropShadow {
-                offset_x_px: 0.0,
-                offset_y_px: 0.0,
-                sigma_px: *sigma_px,
-                red: 255.0,
-                green: 255.0,
-                blue: 255.0,
-                alpha: 0.85,
-            }),
             _ => None,
         })
-        .unwrap_or(QiCutValue::DropShadow {
-            offset_x_px: 0.0,
-            offset_y_px: 0.0,
-            sigma_px: 0.0,
-            red: 0.0,
-            green: 0.0,
-            blue: 0.0,
-            alpha: 0.0,
-        })
+        .nth(shadow_index)
+        .or_else(|| {
+            if shadow_index == 0 {
+                effects.iter().find_map(|effect| match effect {
+                    QiCutEffect::CssGlow { sigma_px } => Some(QiCutValue::DropShadow {
+                        offset_x_px: 0.0,
+                        offset_y_px: 0.0,
+                        sigma_px: *sigma_px,
+                        red: 255.0,
+                        green: 255.0,
+                        blue: 255.0,
+                        alpha: 0.85,
+                    }),
+                    _ => None,
+                })
+            } else {
+                None
+            }
+        });
+    shadow.unwrap_or(QiCutValue::DropShadow {
+        offset_x_px: 0.0,
+        offset_y_px: 0.0,
+        sigma_px: 0.0,
+        red: 0.0,
+        green: 0.0,
+        blue: 0.0,
+        alpha: 0.0,
+    })
 }
 
 fn qicut_clip_filter_effect_value(effects: &[QiCutEffect], property: QiCutAnimatedProperty) -> f64 {
@@ -16349,8 +16369,9 @@ fn qicut_set_clip_filter_effect(
     Ok(())
 }
 
-fn qicut_set_clip_drop_shadow_effect(
+fn qicut_set_clip_drop_shadow_effect_at(
     effects: &mut Vec<QiCutEffect>,
+    shadow_index: usize,
     value: QiCutValue,
 ) -> Result<(), String> {
     let QiCutValue::DropShadow {
@@ -16392,15 +16413,26 @@ fn qicut_set_clip_drop_shadow_effect(
         color,
         alpha,
     };
-    if let Some(effect) = effects.iter_mut().find(|effect| {
-        matches!(
-            effect,
-            QiCutEffect::CssDropShadow { .. } | QiCutEffect::CssGlow { .. }
-        )
-    }) {
+    let drop_shadow_indices = effects
+        .iter()
+        .enumerate()
+        .filter_map(|(index, effect)| {
+            matches!(effect, QiCutEffect::CssDropShadow { .. }).then_some(index)
+        })
+        .collect::<Vec<_>>();
+    if let Some(effect_index) = drop_shadow_indices.get(shadow_index).copied() {
+        effects[effect_index] = replacement;
+    } else if shadow_index == 0
+        && let Some(effect) = effects
+            .iter_mut()
+            .find(|effect| matches!(effect, QiCutEffect::CssGlow { .. }))
+    {
         *effect = replacement;
-    } else if effects.len() < 64 {
+    } else if shadow_index == drop_shadow_indices.len() && shadow_index <= 15 && effects.len() < 64
+    {
         effects.push(replacement);
+    } else if effects.len() < 64 {
+        return Err("Drop shadow keyframes must target an existing ordered shadow slot".to_owned());
     } else {
         return Err("A clip can contain at most 64 effects".to_owned());
     }

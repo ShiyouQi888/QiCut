@@ -4861,12 +4861,15 @@ struct QiCutParsedCssKeyframeValues {
     invalid: Vec<QiCutAnimatedProperty>,
 }
 
-fn qicut_css_filter_keyframe_property(name: &str) -> Option<QiCutAnimatedProperty> {
+fn qicut_css_filter_keyframe_property(
+    name: &str,
+    drop_shadow_index: usize,
+) -> Option<QiCutAnimatedProperty> {
     Some(match name.trim().to_ascii_lowercase().as_str() {
         "blur" => QiCutAnimatedProperty::FilterBlurPx,
         "brightness" => QiCutAnimatedProperty::FilterBrightness,
         "contrast" => QiCutAnimatedProperty::FilterContrast,
-        "drop-shadow" => QiCutAnimatedProperty::FilterDropShadow,
+        "drop-shadow" => QiCutAnimatedProperty::drop_shadow_at(drop_shadow_index)?,
         "grayscale" => QiCutAnimatedProperty::FilterGrayscale,
         "hue-rotate" => QiCutAnimatedProperty::FilterHueDeg,
         "invert" => QiCutAnimatedProperty::FilterInvert,
@@ -4886,15 +4889,19 @@ fn qicut_css_filter_keyframe_signature(
         return Err("filter keyframes must contain 1-16 supported CSS filter functions".to_owned());
     }
     let mut properties = Vec::with_capacity(tokens.len());
+    let mut drop_shadow_index = 0;
     for token in tokens {
         let Some((name, _)) = token.split_once('(') else {
             return Err("filter keyframes must contain supported CSS filter functions".to_owned());
         };
-        let Some(property) = qicut_css_filter_keyframe_property(name) else {
+        let Some(property) = qicut_css_filter_keyframe_property(name, drop_shadow_index) else {
             return Err(format!(
                 "filter keyframes do not support the {name}() function"
             ));
         };
+        if name.trim().eq_ignore_ascii_case("drop-shadow") {
+            drop_shadow_index += 1;
+        }
         if !token.ends_with(')') || properties.contains(&property) {
             return Err(
                 "filter keyframes must close each function and use each supported filter at most once"
@@ -4911,7 +4918,7 @@ fn qicut_css_filter_keyframe_value(
     arguments: &str,
     declarations: &[(String, String)],
 ) -> Result<QiCutValue, String> {
-    if property == QiCutAnimatedProperty::FilterDropShadow {
+    if property.is_drop_shadow() {
         return qicut_parse_css_drop_shadow_value(arguments, declarations);
     }
     let (variable, fallback) = match property {
@@ -4944,7 +4951,8 @@ fn qicut_parse_css_filter_keyframe_values(
             .into_iter()
             .map(|property| {
                 let value = match property {
-                    QiCutAnimatedProperty::FilterDropShadow => QiCutValue::DropShadow {
+                    QiCutAnimatedProperty::FilterDropShadow
+                    | QiCutAnimatedProperty::FilterDropShadowAt { .. } => QiCutValue::DropShadow {
                         offset_x_px: 0.0,
                         offset_y_px: 0.0,
                         sigma_px: 0.0,
@@ -4969,6 +4977,7 @@ fn qicut_parse_css_filter_keyframe_values(
     }
     let mut values = Vec::with_capacity(tokens.len());
     let mut properties = Vec::with_capacity(tokens.len());
+    let mut drop_shadow_index = 0;
     for token in tokens {
         let Some((name, arguments)) = token.split_once('(') else {
             return Err("filter keyframes must contain supported CSS filter functions".to_owned());
@@ -4976,12 +4985,15 @@ fn qicut_parse_css_filter_keyframe_values(
         let Some(arguments) = arguments.strip_suffix(')') else {
             return Err(format!("{name}() has no closing parenthesis"));
         };
-        let Some(property) = qicut_css_filter_keyframe_property(name) else {
+        let Some(property) = qicut_css_filter_keyframe_property(name, drop_shadow_index) else {
             return Err(format!(
                 "filter keyframes do not support the {}() function",
                 name.trim()
             ));
         };
+        if name.trim().eq_ignore_ascii_case("drop-shadow") {
+            drop_shadow_index += 1;
+        }
         if properties.contains(&property) {
             return Err(format!(
                 "filter keyframes cannot repeat the {property:?} function"
@@ -7591,44 +7603,59 @@ fn qicut_css_visual_animation_baseline(
                 })
                 .unwrap_or(0.0),
         },
-        QiCutAnimatedProperty::FilterDropShadow => visual
-            .effects
-            .iter()
-            .find_map(|effect| match effect {
-                qicut_project::QiCutEffect::CssDropShadow {
-                    offset_x_px,
-                    offset_y_px,
-                    sigma_px,
-                    color,
-                    alpha,
-                } => {
-                    let channel = |start| {
-                        u8::from_str_radix(color.get(start..start + 2)?, 16)
-                            .ok()
-                            .map(f64::from)
-                    };
-                    Some(QiCutValue::DropShadow {
-                        offset_x_px: *offset_x_px,
-                        offset_y_px: *offset_y_px,
-                        sigma_px: *sigma_px,
-                        red: channel(0)?,
-                        green: channel(2)?,
-                        blue: channel(4)?,
-                        alpha: *alpha,
-                    })
-                }
-                qicut_project::QiCutEffect::CssGlow { sigma_px } => Some(QiCutValue::DropShadow {
-                    offset_x_px: 0.0,
-                    offset_y_px: 0.0,
-                    sigma_px: *sigma_px,
-                    red: 255.0,
-                    green: 255.0,
-                    blue: 255.0,
-                    alpha: 0.85,
-                }),
-                _ => None,
-            })
-            .unwrap_or(QiCutValue::DropShadow {
+        property @ (QiCutAnimatedProperty::FilterDropShadow
+        | QiCutAnimatedProperty::FilterDropShadowAt { .. }) => {
+            let shadow_index = property.drop_shadow_index().unwrap_or_default();
+            let shadow = visual
+                .effects
+                .iter()
+                .filter_map(|effect| match effect {
+                    qicut_project::QiCutEffect::CssDropShadow {
+                        offset_x_px,
+                        offset_y_px,
+                        sigma_px,
+                        color,
+                        alpha,
+                    } => {
+                        let channel = |start| {
+                            u8::from_str_radix(color.get(start..start + 2)?, 16)
+                                .ok()
+                                .map(f64::from)
+                        };
+                        Some(QiCutValue::DropShadow {
+                            offset_x_px: *offset_x_px,
+                            offset_y_px: *offset_y_px,
+                            sigma_px: *sigma_px,
+                            red: channel(0)?,
+                            green: channel(2)?,
+                            blue: channel(4)?,
+                            alpha: *alpha,
+                        })
+                    }
+                    _ => None,
+                })
+                .nth(shadow_index)
+                .or_else(|| {
+                    if shadow_index == 0 {
+                        visual.effects.iter().find_map(|effect| match effect {
+                            qicut_project::QiCutEffect::CssGlow { sigma_px } => {
+                                Some(QiCutValue::DropShadow {
+                                    offset_x_px: 0.0,
+                                    offset_y_px: 0.0,
+                                    sigma_px: *sigma_px,
+                                    red: 255.0,
+                                    green: 255.0,
+                                    blue: 255.0,
+                                    alpha: 0.85,
+                                })
+                            }
+                            _ => None,
+                        })
+                    } else {
+                        None
+                    }
+                });
+            shadow.unwrap_or(QiCutValue::DropShadow {
                 offset_x_px: 0.0,
                 offset_y_px: 0.0,
                 sigma_px: 0.0,
@@ -7636,7 +7663,8 @@ fn qicut_css_visual_animation_baseline(
                 green: 0.0,
                 blue: 0.0,
                 alpha: 0.0,
-            }),
+            })
+        }
         QiCutAnimatedProperty::Text => QiCutValue::Text {
             value: String::new(),
         },

@@ -2605,7 +2605,37 @@ pub enum QiCutAnimatedProperty {
     FilterBlurPx,
     FilterGlowPx,
     FilterDropShadow,
+    /// Additional CSS `drop-shadow()` filters, addressed by their zero-based shadow ordinal.
+    /// The serialized form is `{"filter_drop_shadow_at":{"index":1}}` for the second shadow;
+    /// valid indices are 1 through 15. Ordinal zero remains `FilterDropShadow` so existing
+    /// manifests stay compatible.
+    FilterDropShadowAt {
+        index: u8,
+    },
     Text,
+}
+
+impl QiCutAnimatedProperty {
+    /// Return the CSS drop-shadow ordinal when this property addresses one.
+    pub const fn drop_shadow_index(self) -> Option<usize> {
+        match self {
+            Self::FilterDropShadow => Some(0),
+            Self::FilterDropShadowAt { index } if index > 0 && index <= 15 => Some(index as usize),
+            _ => None,
+        }
+    }
+
+    pub const fn is_drop_shadow(self) -> bool {
+        self.drop_shadow_index().is_some()
+    }
+
+    pub const fn drop_shadow_at(index: usize) -> Option<Self> {
+        match index {
+            0 => Some(Self::FilterDropShadow),
+            1..=15 => Some(Self::FilterDropShadowAt { index: index as u8 }),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
@@ -4959,7 +4989,7 @@ fn validate_keyframe_value(
             value.is_finite() && (0.0..=64.0).contains(value)
         }
         (
-            QiCutAnimatedProperty::FilterDropShadow,
+            property,
             QiCutValue::DropShadow {
                 offset_x_px,
                 offset_y_px,
@@ -4969,7 +4999,7 @@ fn validate_keyframe_value(
                 blue,
                 alpha,
             },
-        ) => {
+        ) if property.is_drop_shadow() => {
             offset_x_px.is_finite()
                 && (-4096.0..=4096.0).contains(offset_x_px)
                 && offset_y_px.is_finite()
@@ -5055,34 +5085,35 @@ fn validate_clip_animations(
         }
         let is_visual_track = matches!(track_kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay);
         if !is_visual_track
-            || !matches!(
-                animation.property,
-                QiCutAnimatedProperty::Position
-                    | QiCutAnimatedProperty::Scale
-                    | QiCutAnimatedProperty::Anchor
-                    | QiCutAnimatedProperty::RotationDeg
-                    | QiCutAnimatedProperty::DepthPx
-                    | QiCutAnimatedProperty::RotationXDeg
-                    | QiCutAnimatedProperty::RotationYDeg
-                    | QiCutAnimatedProperty::Opacity
-                    | QiCutAnimatedProperty::MaskPosition
-                    | QiCutAnimatedProperty::MaskSize
-                    | QiCutAnimatedProperty::MaskRotationDeg
-                    | QiCutAnimatedProperty::MaskFeatherPercent
-                    | QiCutAnimatedProperty::MaskRadiusPercent
-                    | QiCutAnimatedProperty::MaskCornerRadiiPercent
-                    | QiCutAnimatedProperty::BorderRadiusPercent
-                    | QiCutAnimatedProperty::CustomMaskCss
-                    | QiCutAnimatedProperty::FilterBrightness
-                    | QiCutAnimatedProperty::FilterContrast
-                    | QiCutAnimatedProperty::FilterSaturation
-                    | QiCutAnimatedProperty::FilterHueDeg
-                    | QiCutAnimatedProperty::FilterGrayscale
-                    | QiCutAnimatedProperty::FilterInvert
-                    | QiCutAnimatedProperty::FilterBlurPx
-                    | QiCutAnimatedProperty::FilterGlowPx
-                    | QiCutAnimatedProperty::FilterDropShadow
-            )
+            || !(animation.property.is_drop_shadow()
+                || matches!(
+                    animation.property,
+                    QiCutAnimatedProperty::Position
+                        | QiCutAnimatedProperty::Scale
+                        | QiCutAnimatedProperty::Anchor
+                        | QiCutAnimatedProperty::RotationDeg
+                        | QiCutAnimatedProperty::DepthPx
+                        | QiCutAnimatedProperty::RotationXDeg
+                        | QiCutAnimatedProperty::RotationYDeg
+                        | QiCutAnimatedProperty::Opacity
+                        | QiCutAnimatedProperty::MaskPosition
+                        | QiCutAnimatedProperty::MaskSize
+                        | QiCutAnimatedProperty::MaskRotationDeg
+                        | QiCutAnimatedProperty::MaskFeatherPercent
+                        | QiCutAnimatedProperty::MaskRadiusPercent
+                        | QiCutAnimatedProperty::MaskCornerRadiiPercent
+                        | QiCutAnimatedProperty::BorderRadiusPercent
+                        | QiCutAnimatedProperty::CustomMaskCss
+                        | QiCutAnimatedProperty::FilterBrightness
+                        | QiCutAnimatedProperty::FilterContrast
+                        | QiCutAnimatedProperty::FilterSaturation
+                        | QiCutAnimatedProperty::FilterHueDeg
+                        | QiCutAnimatedProperty::FilterGrayscale
+                        | QiCutAnimatedProperty::FilterInvert
+                        | QiCutAnimatedProperty::FilterBlurPx
+                        | QiCutAnimatedProperty::FilterGlowPx
+                        | QiCutAnimatedProperty::FilterDropShadow
+                ))
         {
             push_diagnostic(
                 diagnostics,

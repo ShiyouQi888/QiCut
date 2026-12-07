@@ -304,7 +304,8 @@ fn qicut_motion_graph_component_label(
         .get(component)
         .copied()
         .unwrap_or("value"),
-        QiCutAnimatedProperty::FilterDropShadow => [
+        QiCutAnimatedProperty::FilterDropShadow
+        | QiCutAnimatedProperty::FilterDropShadowAt { .. } => [
             "offset X", "offset Y", "blur", "red", "green", "blue", "alpha",
         ]
         .get(component)
@@ -487,7 +488,8 @@ fn qicut_motion_graph_property_bounds(
         QiCutAnimatedProperty::FilterBlurPx | QiCutAnimatedProperty::FilterGlowPx => {
             Some((0.0, 64.0))
         }
-        QiCutAnimatedProperty::FilterDropShadow => match component {
+        QiCutAnimatedProperty::FilterDropShadow
+        | QiCutAnimatedProperty::FilterDropShadowAt { .. } => match component {
             0 | 1 => Some((-4_096.0, 4_096.0)),
             2 => Some((0.0, 64.0)),
             3..=5 => Some((0.0, 255.0)),

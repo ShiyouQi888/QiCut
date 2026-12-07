@@ -2286,6 +2286,15 @@ unsafe fn qicut_create_keyframe_controls(hwnd: HWND) {
             SendMessageW(combo, CB_ADDSTRING, 0, value.as_ptr() as LPARAM);
         }
     }
+    for index in 1..=15 {
+        let label = qicut_wide(&format!(
+            "CSS drop shadow {} (x,y,blur,R,G,B,alpha)",
+            index + 1
+        ));
+        unsafe {
+            SendMessageW(combo, CB_ADDSTRING, 0, label.as_ptr() as LPARAM);
+        }
+    }
     unsafe { SendMessageW(combo, CB_SETCURSEL, 0, 0) };
 
     let easing_combo = unsafe {
@@ -4415,6 +4424,9 @@ unsafe fn qicut_selected_keyframe_property(hwnd: HWND) -> qicut_project::QiCutAn
         22 => qicut_project::QiCutAnimatedProperty::BorderRadiusPercent,
         23 => qicut_project::QiCutAnimatedProperty::FilterDropShadow,
         24 => qicut_project::QiCutAnimatedProperty::CustomMaskCss,
+        index @ 25..=39 => qicut_project::QiCutAnimatedProperty::FilterDropShadowAt {
+            index: (index - 24) as u8,
+        },
         _ => qicut_project::QiCutAnimatedProperty::Position,
     }
 }
@@ -4445,6 +4457,9 @@ unsafe fn qicut_set_keyframe_property(hwnd: HWND, property: qicut_project::QiCut
         qicut_project::QiCutAnimatedProperty::MaskCornerRadiiPercent => 21,
         qicut_project::QiCutAnimatedProperty::BorderRadiusPercent => 22,
         qicut_project::QiCutAnimatedProperty::FilterDropShadow => 23,
+        qicut_project::QiCutAnimatedProperty::FilterDropShadowAt { index } => {
+            24 + usize::from(index)
+        }
         qicut_project::QiCutAnimatedProperty::CustomMaskCss => 24,
         qicut_project::QiCutAnimatedProperty::Text => return,
     };

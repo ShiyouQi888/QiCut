@@ -3835,16 +3835,10 @@ impl QiCutRenderEngine {
                 })
                 .count();
                 scalar_stages
-                    + if qicut_animated_filter_track(
-                        &layer.animations,
-                        QiCutAnimatedProperty::FilterDropShadow,
-                    )
-                    .is_some()
-                    {
-                        1
-                    } else {
-                        0
-                    }
+                    + qicut_animated_drop_shadow_tracks(&layer.animations)
+                        .iter()
+                        .flatten()
+                        .count()
             })
             .sum::<usize>()
             .max(1) as u128;
@@ -6785,11 +6779,9 @@ fn qicut_layer_visual_geometry(
         qicut_animated_filter_track(&layer.animations, QiCutAnimatedProperty::FilterBlurPx);
     let glow_track =
         qicut_animated_filter_track(&layer.animations, QiCutAnimatedProperty::FilterGlowPx);
-    let drop_shadow_track =
-        qicut_animated_filter_track(&layer.animations, QiCutAnimatedProperty::FilterDropShadow);
+    let drop_shadow_tracks = qicut_animated_drop_shadow_tracks(&layer.animations);
     let glow_max = glow_track.map(qicut_scalar_track_max).unwrap_or(0.0);
-    let drop_shadow_padding = drop_shadow_track.map(qicut_drop_shadow_track_padding);
-    let glow_padding = qicut_static_shadow_padding(&visual.effects, glow_max, drop_shadow_padding);
+    let glow_padding = qicut_static_shadow_padding(&visual.effects, glow_max, &drop_shadow_tracks);
     let render_width = width
         .checked_add(glow_padding.saturating_mul(2))
         .filter(|dimension| *dimension <= QICUT_RENDER_MAX_OUTPUT_DIMENSION)
@@ -6845,32 +6837,12 @@ fn qicut_layer_visual_geometry(
             height: render_height,
         });
     }
-    if let Some(drop_shadow_track) = drop_shadow_track {
-        if !shadow_padding_inserted {
-            filters.push(QiCutVisualFilter::Chain(format!(
-                "format=rgba,pad={render_width}:{render_height}:{glow_padding}:{glow_padding}:color=black@0"
-            )));
-            shadow_padding_inserted = true;
-        }
-        filters.push(qicut_animated_drop_shadow_filter(
-            drop_shadow_track,
-            QiCutAnimatedDropShadowContext {
-                time,
-                animation_offset_us: 0,
-                duration_us,
-                frame_rate,
-                object_id: &layer.id,
-                max_commands: filter_command_budget,
-                width: render_width,
-                height: render_height,
-            },
-        )?);
-    }
     filters.extend(
         qicut_animated_filter_tracks(&layer.animations, "t", &visual.effects)
             .into_iter()
             .map(QiCutVisualFilter::Chain),
     );
+    let mut drop_shadow_index = 0_usize;
     for effect in &visual.effects {
         match effect {
             QiCutEffect::GaussianBlur { sigma_px } => {
@@ -6910,13 +6882,29 @@ fn qicut_layer_visual_geometry(
                 color,
                 alpha,
             } => {
-                if drop_shadow_track.is_none() {
-                    if !shadow_padding_inserted {
-                        filters.push(QiCutVisualFilter::Chain(format!(
-                            "format=rgba,pad={render_width}:{render_height}:{glow_padding}:{glow_padding}:color=black@0"
-                        )));
-                        shadow_padding_inserted = true;
-                    }
+                let track = drop_shadow_tracks.get(drop_shadow_index).copied().flatten();
+                drop_shadow_index += 1;
+                if !shadow_padding_inserted {
+                    filters.push(QiCutVisualFilter::Chain(format!(
+                        "format=rgba,pad={render_width}:{render_height}:{glow_padding}:{glow_padding}:color=black@0"
+                    )));
+                    shadow_padding_inserted = true;
+                }
+                if let Some(track) = track {
+                    filters.push(qicut_animated_drop_shadow_filter(
+                        track,
+                        QiCutAnimatedDropShadowContext {
+                            time,
+                            animation_offset_us: 0,
+                            duration_us,
+                            frame_rate,
+                            object_id: &layer.id,
+                            max_commands: filter_command_budget,
+                            width: render_width,
+                            height: render_height,
+                        },
+                    )?);
+                } else {
                     filters.push(QiCutVisualFilter::CssGlow {
                         offset_x_expression: qicut_decimal(*offset_x_px),
                         offset_y_expression: qicut_decimal(*offset_y_px),
@@ -6981,6 +6969,27 @@ fn qicut_layer_visual_geometry(
                 }
             }
         }
+    }
+    for track in drop_shadow_tracks.iter().skip(drop_shadow_index).flatten() {
+        if !shadow_padding_inserted {
+            filters.push(QiCutVisualFilter::Chain(format!(
+                "format=rgba,pad={render_width}:{render_height}:{glow_padding}:{glow_padding}:color=black@0"
+            )));
+            shadow_padding_inserted = true;
+        }
+        filters.push(qicut_animated_drop_shadow_filter(
+            track,
+            QiCutAnimatedDropShadowContext {
+                time,
+                animation_offset_us: 0,
+                duration_us,
+                frame_rate,
+                object_id: &layer.id,
+                max_commands: filter_command_budget,
+                width: render_width,
+                height: render_height,
+            },
+        )?);
     }
     if let Some(mask) = visual.mask {
         let mask_expressions = qicut_mask_expressions(
@@ -7759,15 +7768,10 @@ fn qicut_visual_geometry(
         qicut_animated_filter_track(&clip.animations, QiCutAnimatedProperty::FilterBlurPx);
     let glow_track =
         qicut_animated_filter_track(&clip.animations, QiCutAnimatedProperty::FilterGlowPx);
-    let drop_shadow_track =
-        qicut_animated_filter_track(&clip.animations, QiCutAnimatedProperty::FilterDropShadow);
+    let drop_shadow_tracks = qicut_animated_drop_shadow_tracks(&clip.animations);
     let animated_glow_max = glow_track.map(qicut_scalar_track_max).unwrap_or(0.0);
-    let animated_drop_shadow_padding = drop_shadow_track.map(qicut_drop_shadow_track_padding);
-    let glow_padding = qicut_static_shadow_padding(
-        &visual.effects,
-        animated_glow_max,
-        animated_drop_shadow_padding,
-    );
+    let glow_padding =
+        qicut_static_shadow_padding(&visual.effects, animated_glow_max, &drop_shadow_tracks);
     let render_width = width
         .checked_add(glow_padding.saturating_mul(2))
         .filter(|dimension| *dimension <= 16_384)
@@ -7835,7 +7839,7 @@ fn qicut_visual_geometry(
     let mut glow_padding_inserted = false;
     let mut glow_effect_seen = false;
     let mut blur_effect_seen = false;
-    let mut drop_shadow_effect_seen = false;
+    let mut drop_shadow_index = 0_usize;
     let effect_time = format!("(t+{})", qicut_seconds(clip.animation_offset_us));
     let blur_effect_count = visual
         .effects
@@ -7855,7 +7859,7 @@ fn qicut_visual_geometry(
     let glow_stage_count = glow_track
         .filter(|track| qicut_scalar_track_max(track) > 0.0)
         .map_or(0, |_| glow_effect_count);
-    let drop_shadow_stage_count = if drop_shadow_track.is_some() { 1 } else { 0 };
+    let drop_shadow_stage_count = drop_shadow_tracks.iter().flatten().count() as u128;
     let filter_stage_count = (blur_stage_count + glow_stage_count + drop_shadow_stage_count).max(1);
     let filter_command_budget = QICUT_RENDER_MAX_ANIMATED_FILTER_COMMANDS
         / u128::from(filter_timing.graph_multiplicity.max(1))
@@ -7928,17 +7932,15 @@ fn qicut_visual_geometry(
             alpha,
         } = effect
         {
-            if drop_shadow_track.is_some() && drop_shadow_effect_seen {
-                continue;
-            }
-            drop_shadow_effect_seen = true;
+            let track = drop_shadow_tracks.get(drop_shadow_index).copied().flatten();
+            drop_shadow_index += 1;
             if !glow_padding_inserted {
                 filters.push(QiCutVisualFilter::Chain(format!(
                     "format=rgba,pad={render_width}:{render_height}:{glow_padding}:{glow_padding}:color=black@0"
                 )));
                 glow_padding_inserted = true;
             }
-            filters.push(match drop_shadow_track {
+            filters.push(match track {
                 Some(track) => qicut_animated_drop_shadow_filter(
                     track,
                     QiCutAnimatedDropShadowContext {
@@ -8200,11 +8202,12 @@ fn qicut_visual_geometry(
             height: render_height,
         });
     }
-    if !drop_shadow_effect_seen && let Some(track) = drop_shadow_track {
+    for track in drop_shadow_tracks.iter().skip(drop_shadow_index).flatten() {
         if !glow_padding_inserted {
             filters.push(QiCutVisualFilter::Chain(format!(
                 "format=rgba,pad={render_width}:{render_height}:{glow_padding}:{glow_padding}:color=black@0"
             )));
+            glow_padding_inserted = true;
         }
         filters.push(qicut_animated_drop_shadow_filter(
             track,
@@ -8832,34 +8835,47 @@ fn qicut_runtime_gblur_filter(
 fn qicut_static_shadow_padding(
     effects: &[QiCutEffect],
     animated_glow_max: f64,
-    animated_drop_shadow_padding: Option<f64>,
+    animated_drop_shadow_tracks: &[Option<&QiCutAnimationTrack>; 16],
 ) -> u32 {
     let mut has_glow_effect = false;
-    let static_shadow_padding = effects
-        .iter()
-        .filter_map(|effect| match effect {
+    let mut drop_shadow_index = 0_usize;
+    let mut shadow_padding = 0.0_f64;
+    for effect in effects {
+        match effect {
             QiCutEffect::CssGlow { sigma_px } => {
                 has_glow_effect = true;
-                Some(sigma_px.max(animated_glow_max) * 4.0)
+                shadow_padding += sigma_px.max(animated_glow_max) * 4.0;
             }
             QiCutEffect::CssDropShadow {
                 offset_x_px,
                 offset_y_px,
                 sigma_px,
                 ..
-            } if animated_drop_shadow_padding.is_none() => {
-                Some(offset_x_px.abs().max(offset_y_px.abs()) + sigma_px * 4.0)
+            } => {
+                let static_padding = offset_x_px.abs().max(offset_y_px.abs()) + sigma_px * 4.0;
+                shadow_padding += animated_drop_shadow_tracks
+                    .get(drop_shadow_index)
+                    .copied()
+                    .flatten()
+                    .map(|track| qicut_drop_shadow_track_padding(track).max(static_padding))
+                    .unwrap_or(static_padding);
+                drop_shadow_index += 1;
             }
-            _ => None,
-        })
+            _ => {}
+        }
+    }
+    shadow_padding += animated_drop_shadow_tracks
+        .iter()
+        .skip(drop_shadow_index)
+        .flatten()
+        .map(|track| qicut_drop_shadow_track_padding(track))
         .sum::<f64>();
     let unbound_animated_glow = if has_glow_effect {
         0.0
     } else {
         animated_glow_max * 4.0
     };
-    (static_shadow_padding + unbound_animated_glow + animated_drop_shadow_padding.unwrap_or(0.0))
-        .ceil() as u32
+    (shadow_padding + unbound_animated_glow).ceil() as u32
 }
 
 fn qicut_animated_filter_track(
@@ -8869,6 +8885,15 @@ fn qicut_animated_filter_track(
     animations
         .iter()
         .find(|track| track.property == property && !track.keyframes.is_empty())
+}
+
+fn qicut_animated_drop_shadow_tracks(
+    animations: &[QiCutAnimationTrack],
+) -> [Option<&QiCutAnimationTrack>; 16] {
+    std::array::from_fn(|index| {
+        QiCutAnimatedProperty::drop_shadow_at(index)
+            .and_then(|property| qicut_animated_filter_track(animations, property))
+    })
 }
 
 fn qicut_mask_expressions(

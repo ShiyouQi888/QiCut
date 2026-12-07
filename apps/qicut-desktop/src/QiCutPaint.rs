@@ -3407,6 +3407,7 @@ fn qicut_motion_graph_curve_color(property: QiCutAnimatedProperty, component: us
         QiCutAnimatedProperty::MaskCornerRadiiPercent
             | QiCutAnimatedProperty::BorderRadiusPercent
             | QiCutAnimatedProperty::FilterDropShadow
+            | QiCutAnimatedProperty::FilterDropShadowAt { .. }
     ) {
         return [
             0x006B6BFF, 0x005FD38D, 0x00FFA86A, 0x00F08AC5, 0x00A875F7, 0x003FD3E8, 0x00D9D9D9,
@@ -5174,12 +5175,17 @@ unsafe fn qicut_draw_track_row(
                         QICUT_PANEL
                     },
                 );
-                let label = qicut_timeline_motion_property_label(lane.property);
+                let label = match lane.property {
+                    QiCutAnimatedProperty::FilterDropShadowAt { index } => {
+                        format!("Shadow {}", index + 1)
+                    }
+                    _ => qicut_timeline_motion_property_label(lane.property).to_owned(),
+                };
                 qicut_draw_text(
                     hdc,
                     52,
                     row_top + 3,
-                    label,
+                    &label,
                     if property_selected {
                         QICUT_ACCENT
                     } else {
@@ -5352,6 +5358,7 @@ fn qicut_timeline_keyframe_color(property: QiCutAnimatedProperty) -> COLORREF {
         | QiCutAnimatedProperty::FilterBlurPx
         | QiCutAnimatedProperty::FilterGlowPx
         | QiCutAnimatedProperty::FilterDropShadow
+        | QiCutAnimatedProperty::FilterDropShadowAt { .. }
         | QiCutAnimatedProperty::CustomMaskCss => QICUT_VIDEO_TRACK,
     }
 }
@@ -5382,7 +5389,8 @@ fn qicut_timeline_motion_property_label(property: QiCutAnimatedProperty) -> &'st
         QiCutAnimatedProperty::FilterInvert => "Invert",
         QiCutAnimatedProperty::FilterBlurPx => "Blur",
         QiCutAnimatedProperty::FilterGlowPx => "Glow",
-        QiCutAnimatedProperty::FilterDropShadow => "Shadow",
+        QiCutAnimatedProperty::FilterDropShadow
+        | QiCutAnimatedProperty::FilterDropShadowAt { .. } => "Shadow",
         QiCutAnimatedProperty::Text => "Text",
     }
 }

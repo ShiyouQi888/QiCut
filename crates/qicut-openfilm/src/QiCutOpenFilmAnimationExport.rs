@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use qicut_project::{
     QiCutAnimatedProperty, QiCutAnimationTrack, QiCutClip, QiCutCustomMaskCss, QiCutEasing,
-    QiCutMask, QiCutMaskShape, QiCutRational, QiCutValue,
+    QiCutEffect, QiCutMask, QiCutMaskShape, QiCutRational, QiCutValue,
 };
 
 use super::qicut_openfilm_mask_export::{
@@ -75,6 +75,13 @@ pub fn qicut_serialize_openfilm_clip_animations(
     let mut diagnostics = Vec::new();
     let mut seen_properties = Vec::new();
     let mut mask_tracks = Vec::new();
+    let has_indexed_drop_shadow = clip.animations.iter().any(|track| {
+        matches!(
+            track.property,
+            QiCutAnimatedProperty::FilterDropShadowAt { .. }
+        )
+    });
+    let mut drop_shadow_tracks = Vec::new();
     let mut total_keyframes = 0_usize;
     let mut mask_animation = false;
     let has_custom_mask_animation = clip
@@ -105,6 +112,10 @@ pub fn qicut_serialize_openfilm_clip_animations(
             if !conflicting_mask_animations {
                 mask_tracks.push(track);
             }
+            continue;
+        }
+        if has_indexed_drop_shadow && track.property.is_drop_shadow() {
+            drop_shadow_tracks.push(track);
             continue;
         }
         if track.property == QiCutAnimatedProperty::CustomMaskCss {
@@ -199,6 +210,35 @@ pub fn qicut_serialize_openfilm_clip_animations(
             ));
         }
     }
+    if !drop_shadow_tracks.is_empty() {
+        match qicut_serialize_openfilm_drop_shadow_animation(
+            clip,
+            &drop_shadow_tracks,
+            clip_index,
+            animation_end_us,
+            duration_us,
+            QICUT_OPENFILM_ANIMATION_KEYFRAME_LIMIT.saturating_sub(total_keyframes),
+        ) {
+            Ok((definition, name, keyframe_count, submillisecond_times)) => {
+                total_keyframes = total_keyframes.saturating_add(keyframe_count);
+                keyframes.push(definition);
+                animations.push(format!(
+                    "{name} {}s linear both",
+                    qicut_openfilm_animation_number(duration_us as f64 / 1_000_000.0)
+                ));
+                if submillisecond_times {
+                    diagnostics.push(format!(
+                        "Clip '{}' drop-shadow keyframe times have sub-millisecond precision; OpenFilm imports animation times to milliseconds.",
+                        clip.id
+                    ));
+                }
+            }
+            Err(message) => diagnostics.push(format!(
+                "Clip '{}' indexed drop-shadow animations could not be exported together: {message}; all drop-shadow animation tracks are omitted.",
+                clip.id
+            )),
+        }
+    }
     if !mask_tracks.is_empty() {
         let serialized = qicut_serialize_openfilm_mask_animation(
             clip,
@@ -229,6 +269,200 @@ pub fn qicut_serialize_openfilm_clip_animations(
         diagnostics,
         mask_animation,
     }
+}
+
+fn qicut_serialize_openfilm_drop_shadow_animation(
+    clip: &QiCutClip,
+    tracks: &[&QiCutAnimationTrack],
+    clip_index: usize,
+    animation_end_us: u64,
+    duration_us: u64,
+    keyframe_budget: usize,
+) -> Result<(String, String, usize, bool), String> {
+    if tracks.is_empty() {
+        return Err("no shadow tracks were provided".to_owned());
+    }
+    if clip.visual.effects.iter().any(|effect| {
+        !matches!(
+            effect,
+            QiCutEffect::CssDropShadow { .. }
+                | QiCutEffect::CssGlow { .. }
+                | QiCutEffect::Lut3d { .. }
+        )
+    }) {
+        return Err(
+            "the clip also has non-shadow CSS filters, which share the same CSS filter property"
+                .to_owned(),
+        );
+    }
+
+    let mut static_shadows = Vec::new();
+    for effect in &clip.visual.effects {
+        let shadow = match effect {
+            QiCutEffect::CssGlow { sigma_px } => QiCutValue::DropShadow {
+                offset_x_px: 0.0,
+                offset_y_px: 0.0,
+                sigma_px: *sigma_px,
+                red: 255.0,
+                green: 255.0,
+                blue: 255.0,
+                alpha: 0.85,
+            },
+            QiCutEffect::CssDropShadow {
+                offset_x_px,
+                offset_y_px,
+                sigma_px,
+                color,
+                alpha,
+            } => {
+                let parse_channel = |start| {
+                    u8::from_str_radix(color.get(start..start + 2)?, 16)
+                        .ok()
+                        .map(f64::from)
+                };
+                QiCutValue::DropShadow {
+                    offset_x_px: *offset_x_px,
+                    offset_y_px: *offset_y_px,
+                    sigma_px: *sigma_px,
+                    red: parse_channel(0)
+                        .ok_or_else(|| "a static shadow has an invalid color".to_owned())?,
+                    green: parse_channel(2)
+                        .ok_or_else(|| "a static shadow has an invalid color".to_owned())?,
+                    blue: parse_channel(4)
+                        .ok_or_else(|| "a static shadow has an invalid color".to_owned())?,
+                    alpha: *alpha,
+                }
+            }
+            QiCutEffect::Lut3d { .. } => continue,
+            _ => return Err("the clip has an unsupported CSS filter effect".to_owned()),
+        };
+        static_shadows.push(shadow);
+    }
+
+    let mut points_by_index = Vec::with_capacity(tracks.len());
+    let mut shadow_count = static_shadows.len();
+    let mut keyframe_count = 0_usize;
+    for track in tracks {
+        let index = track
+            .property
+            .drop_shadow_index()
+            .ok_or_else(|| "a non-shadow property entered the shadow group".to_owned())?;
+        shadow_count = shadow_count.max(index + 1);
+        let points =
+            qicut_openfilm_animation_window(track, clip.animation_offset_us, animation_end_us)
+                .ok_or_else(|| {
+                    format!(
+                        "{:?} has invalid values or exceeds the keyframe bound",
+                        track.property
+                    )
+                })?;
+        keyframe_count = keyframe_count.saturating_add(points.len());
+        points_by_index.push((index, points));
+    }
+    if keyframe_count > keyframe_budget {
+        return Err(format!(
+            "the combined animation has {keyframe_count} keyframes but only {keyframe_budget} remain in the export budget"
+        ));
+    }
+    let reference = &points_by_index[0].1;
+    for (_, points) in points_by_index.iter().skip(1) {
+        if points.len() != reference.len()
+            || points.iter().zip(reference).any(|(point, reference)| {
+                point.local_time_us != reference.local_time_us
+                    || point.easing != reference.easing
+                    || point.bezier != reference.bezier
+            })
+        {
+            return Err("animated shadows have different keyframe times or easing".to_owned());
+        }
+    }
+
+    let name = format!("qicut_clip_{clip_index:04}_filter_drop_shadows");
+    let mut definition = format!("@keyframes {name} {{\n");
+    for (point_index, point) in reference.iter().enumerate() {
+        let mut shadows = static_shadows.clone();
+        shadows.resize_with(shadow_count, qicut_openfilm_identity_drop_shadow);
+        for (shadow_index, points) in &points_by_index {
+            let QiCutValue::DropShadow { .. } = points[point_index].value else {
+                return Err(format!("shadow {shadow_index} contains a non-shadow value"));
+            };
+            shadows[*shadow_index] = points[point_index].value.clone();
+        }
+        let mut filters = Vec::with_capacity(shadows.len());
+        for shadow in &shadows {
+            filters.push(
+                qicut_openfilm_css_drop_shadow(shadow)
+                    .ok_or_else(|| "an animated shadow contains a non-finite value".to_owned())?,
+            );
+        }
+        let percent = point.local_time_us as f64 / duration_us as f64 * 100.0;
+        definition.push_str("  ");
+        definition.push_str(&qicut_openfilm_animation_number(percent));
+        definition.push_str("% { filter: ");
+        definition.push_str(&filters.join(" "));
+        definition.push(';');
+        if point.local_time_us < duration_us {
+            definition.push_str(" animation-timing-function: ");
+            definition.push_str(&qicut_openfilm_animation_easing(point.easing, point.bezier));
+            definition.push(';');
+        }
+        definition.push_str(" }\n");
+    }
+    definition.push_str("}\n");
+    let submillisecond_times = !clip.animation_offset_us.is_multiple_of(1_000)
+        || reference
+            .iter()
+            .any(|point| !point.local_time_us.is_multiple_of(1_000));
+    Ok((definition, name, keyframe_count, submillisecond_times))
+}
+
+fn qicut_openfilm_identity_drop_shadow() -> QiCutValue {
+    QiCutValue::DropShadow {
+        offset_x_px: 0.0,
+        offset_y_px: 0.0,
+        sigma_px: 0.0,
+        red: 0.0,
+        green: 0.0,
+        blue: 0.0,
+        alpha: 0.0,
+    }
+}
+
+fn qicut_openfilm_css_drop_shadow(value: &QiCutValue) -> Option<String> {
+    let QiCutValue::DropShadow {
+        offset_x_px,
+        offset_y_px,
+        sigma_px,
+        red,
+        green,
+        blue,
+        alpha,
+    } = value
+    else {
+        return None;
+    };
+    let channels = [
+        *offset_x_px,
+        *offset_y_px,
+        *sigma_px,
+        *red,
+        *green,
+        *blue,
+        *alpha,
+    ];
+    if !channels.into_iter().all(f64::is_finite) {
+        return None;
+    }
+    Some(format!(
+        "drop-shadow({}px {}px {}px rgba({}, {}, {}, {}))",
+        qicut_openfilm_animation_number(*offset_x_px),
+        qicut_openfilm_animation_number(*offset_y_px),
+        qicut_openfilm_animation_number(*sigma_px),
+        qicut_openfilm_animation_number(*red),
+        qicut_openfilm_animation_number(*green),
+        qicut_openfilm_animation_number(*blue),
+        qicut_openfilm_animation_number(*alpha)
+    ))
 }
 
 #[derive(Default)]
@@ -736,6 +970,7 @@ fn qicut_openfilm_animation_property_name(property: QiCutAnimatedProperty) -> Op
         QiCutAnimatedProperty::FilterBlurPx => "filter_blur",
         QiCutAnimatedProperty::FilterGlowPx => "filter_glow",
         QiCutAnimatedProperty::FilterDropShadow => "filter_drop_shadow",
+        QiCutAnimatedProperty::FilterDropShadowAt { .. } => return None,
         QiCutAnimatedProperty::MaskPosition
         | QiCutAnimatedProperty::MaskSize
         | QiCutAnimatedProperty::MaskRotationDeg
@@ -971,6 +1206,7 @@ fn qicut_openfilm_animation_declaration(
                 qicut_openfilm_animation_number(*alpha)
             )
         }
+        QiCutAnimatedProperty::FilterDropShadowAt { .. } => return None,
         QiCutAnimatedProperty::CustomMaskCss => qicut_openfilm_custom_mask_css_declaration(value)?,
         QiCutAnimatedProperty::MaskPosition
         | QiCutAnimatedProperty::MaskSize
