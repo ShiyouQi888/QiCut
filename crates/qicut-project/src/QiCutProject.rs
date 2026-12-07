@@ -1879,7 +1879,7 @@ pub struct QiCutTextShadow {
     pub color: String,
 }
 
-/// One color stop in a linear glyph-fill gradient. Stop offsets are normalized to `0..=1`.
+/// One linear glyph-fill color stop. Offsets are normalized to `0..=1`; color alpha is preserved.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
 pub struct QiCutTextGradientStop {
     #[schemars(range(min = 0.0, max = 1.0))]
@@ -1888,7 +1888,7 @@ pub struct QiCutTextGradientStop {
     pub color: String,
 }
 
-/// Linear color fill clipped to composition text glyphs.
+/// Alpha-aware linear color fill clipped to composition text glyphs.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
 pub struct QiCutTextGradientFill {
     /// CSS angle convention: zero points up and ninety points right.
@@ -4532,7 +4532,7 @@ fn validate_layer_content(
                     diagnostics,
                     "invalid_layer_text_gradient_fill",
                     &format!("{path}.content.text_gradient_fill"),
-                    "Text gradient fill needs 2–16 ordered stops with supported opaque colors and a finite angle from 0 through 360 degrees; it cannot be combined with text_fill_color.",
+                    "Text gradient fill needs 2–16 ordered stops with supported CSS colors and a finite angle from 0 through 360 degrees; it cannot be combined with text_fill_color.",
                 );
             }
             if text_outline_color
@@ -4641,12 +4641,7 @@ fn qicut_text_gradient_color_is_valid(color: &str) -> bool {
     }
     if let Some(hex) = color.strip_prefix('#') {
         return matches!(hex.len(), 3 | 4 | 6 | 8)
-            && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
-            && match hex.len() {
-                4 => hex.ends_with('f') || hex.ends_with('F'),
-                8 => hex.ends_with("ff") || hex.ends_with("FF"),
-                _ => true,
-            };
+            && hex.bytes().all(|byte| byte.is_ascii_hexdigit());
     }
     matches!(
         color.to_ascii_lowercase().as_str(),
@@ -4660,6 +4655,7 @@ fn qicut_text_gradient_color_is_valid(color: &str) -> bool {
             | "aqua"
             | "magenta"
             | "fuchsia"
+            | "transparent"
             | "lime"
             | "gray"
             | "grey"

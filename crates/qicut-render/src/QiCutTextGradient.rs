@@ -54,12 +54,17 @@ pub(super) fn qicut_append_text_gradient_fill(
     let red = qicut_text_gradient_channel_expression(&filter.fill.stops, 0, &gradient_position)?;
     let green = qicut_text_gradient_channel_expression(&filter.fill.stops, 1, &gradient_position)?;
     let blue = qicut_text_gradient_channel_expression(&filter.fill.stops, 2, &gradient_position)?;
+    let alpha = qicut_text_gradient_channel_expression(&filter.fill.stops, 3, &gradient_position)?;
+    let red = qicut_text_gradient_unpremultiplied_channel(&red, &alpha);
+    let green = qicut_text_gradient_unpremultiplied_channel(&green, &alpha);
+    let blue = qicut_text_gradient_unpremultiplied_channel(&blue, &alpha);
     graph.push_str(&format!(
-        ";color=c=black@0:s={width}x{height}:r={rate}:d={duration},format=rgba,{}:fontcolor=white:borderw=0:bordercolor=white[{mask_rgba}];[{mask_rgba}]alphaextract,format=gray[{glyph_mask}];color=c=black:s={width}x{height}:r={rate}:d={duration},format=rgba,geq=r='{}':g='{}':b='{}':a=255[{gradient}];[{gradient}][{glyph_mask}]alphamerge[{gradient_fill}];[{}][{gradient_fill}]overlay=x=0:y=0:eof_action=pass:shortest=1:format=auto[{}]",
+        ";color=c=black@0:s={width}x{height}:r={rate}:d={duration},format=rgba,{}:fontcolor=white:borderw=0:bordercolor=white[{mask_rgba}];[{mask_rgba}]alphaextract,format=gray[{glyph_mask}];color=c=black:s={width}x{height}:r={rate}:d={duration},format=rgba,geq=r='{}':g='{}':b='{}':a=255[{gradient}];[{gradient}][{glyph_mask}]alphamerge,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*({}/255)'[{gradient_fill}];[{}][{gradient_fill}]overlay=x=0:y=0:eof_action=pass:shortest=1:format=auto[{}]",
         filter.draw_text,
         qicut_text_gradient_escape_expression(&red),
         qicut_text_gradient_escape_expression(&green),
         qicut_text_gradient_escape_expression(&blue),
+        qicut_text_gradient_escape_expression(&alpha),
         fill_base,
         filter.output_label
     ));
@@ -94,7 +99,14 @@ fn qicut_text_gradient_channel_expression(
         .iter()
         .map(|stop| {
             qicut_text_gradient_color(&stop.color)
-                .map(|color| (stop.offset, color[channel]))
+                .map(|color| {
+                    let value = if channel == 3 {
+                        color[3]
+                    } else {
+                        color[channel] * color[3] / 255.0
+                    };
+                    (stop.offset, value)
+                })
                 .ok_or_else(|| format!("unsupported gradient stop color `{}`", stop.color))
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -127,22 +139,27 @@ fn qicut_text_gradient_channel_expression(
     Ok(format!("max(0,min(255,{expression}))"))
 }
 
-fn qicut_text_gradient_color(color: &str) -> Option<[f64; 3]> {
+fn qicut_text_gradient_unpremultiplied_channel(premultiplied: &str, alpha: &str) -> String {
+    format!("if(gt(({alpha}),0),({premultiplied})*255/({alpha}),0)")
+}
+
+fn qicut_text_gradient_color(color: &str) -> Option<[f64; 4]> {
     let named = match color.to_ascii_lowercase().as_str() {
-        "black" => Some([0, 0, 0]),
-        "white" => Some([255, 255, 255]),
-        "red" => Some([255, 0, 0]),
-        "green" => Some([0, 128, 0]),
-        "blue" => Some([0, 0, 255]),
-        "yellow" => Some([255, 255, 0]),
-        "cyan" | "aqua" => Some([0, 255, 255]),
-        "magenta" | "fuchsia" => Some([255, 0, 255]),
-        "lime" => Some([0, 255, 0]),
-        "gray" | "grey" => Some([128, 128, 128]),
-        "silver" => Some([192, 192, 192]),
-        "navy" => Some([0, 0, 128]),
-        "orange" => Some([255, 165, 0]),
-        "purple" => Some([128, 0, 128]),
+        "black" => Some([0, 0, 0, 255]),
+        "white" => Some([255, 255, 255, 255]),
+        "red" => Some([255, 0, 0, 255]),
+        "green" => Some([0, 128, 0, 255]),
+        "blue" => Some([0, 0, 255, 255]),
+        "yellow" => Some([255, 255, 0, 255]),
+        "cyan" | "aqua" => Some([0, 255, 255, 255]),
+        "magenta" | "fuchsia" => Some([255, 0, 255, 255]),
+        "lime" => Some([0, 255, 0, 255]),
+        "gray" | "grey" => Some([128, 128, 128, 255]),
+        "silver" => Some([192, 192, 192, 255]),
+        "navy" => Some([0, 0, 128, 255]),
+        "orange" => Some([255, 165, 0, 255]),
+        "purple" => Some([128, 0, 128, 255]),
+        "transparent" => Some([0, 0, 0, 0]),
         _ => None,
     };
     if let Some(rgb) = named {
@@ -155,21 +172,25 @@ fn qicut_text_gradient_color(color: &str) -> Option<[f64; 3]> {
             f64::from(u8::from_str_radix(&hex[0..1].repeat(2), 16).ok()?),
             f64::from(u8::from_str_radix(&hex[1..2].repeat(2), 16).ok()?),
             f64::from(u8::from_str_radix(&hex[2..3].repeat(2), 16).ok()?),
+            255.0,
         ]),
-        4 if hex.ends_with('f') || hex.ends_with('F') => Some([
+        4 => Some([
             f64::from(u8::from_str_radix(&hex[0..1].repeat(2), 16).ok()?),
             f64::from(u8::from_str_radix(&hex[1..2].repeat(2), 16).ok()?),
             f64::from(u8::from_str_radix(&hex[2..3].repeat(2), 16).ok()?),
+            f64::from(u8::from_str_radix(&hex[3..4].repeat(2), 16).ok()?),
         ]),
         6 => Some([
             f64::from(pair(0)?),
             f64::from(pair(2)?),
             f64::from(pair(4)?),
+            255.0,
         ]),
-        8 if hex.ends_with("ff") || hex.ends_with("FF") => Some([
+        8 => Some([
             f64::from(pair(0)?),
             f64::from(pair(2)?),
             f64::from(pair(4)?),
+            f64::from(pair(6)?),
         ]),
         _ => None,
     }

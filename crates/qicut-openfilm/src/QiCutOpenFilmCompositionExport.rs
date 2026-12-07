@@ -462,12 +462,7 @@ fn qicut_openfilm_page_gradient_fill_is_supported(
 fn qicut_openfilm_page_gradient_color_is_supported(color: &str) -> bool {
     if let Some(hex) = color.strip_prefix('#') {
         return matches!(hex.len(), 3 | 4 | 6 | 8)
-            && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
-            && match hex.len() {
-                4 => hex.ends_with('f') || hex.ends_with('F'),
-                8 => hex.ends_with("ff") || hex.ends_with("FF"),
-                _ => true,
-            };
+            && hex.bytes().all(|byte| byte.is_ascii_hexdigit());
     }
     matches!(
         color.to_ascii_lowercase().as_str(),
@@ -481,6 +476,7 @@ fn qicut_openfilm_page_gradient_color_is_supported(color: &str) -> bool {
             | "aqua"
             | "magenta"
             | "fuchsia"
+            | "transparent"
             | "lime"
             | "gray"
             | "grey"
