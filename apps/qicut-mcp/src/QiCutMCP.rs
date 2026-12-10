@@ -107,8 +107,8 @@ use qicut_openrouter_video::{
 };
 use qicut_preferences::{QICUT_SAVED_CAPTION_LOOK_LIMIT, QiCutCaptionLookStore};
 use qicut_project::{
-    QICUT_PRODUCT_MARKER, QICUT_TRANSCRIPT_PAGE_LIMIT, QiCutAnimatedProperty, QiCutAsset,
-    QiCutAssetGeneration, QiCutAssetKind, QiCutAssetMediaProbe, QiCutAssetMetadata,
+    QICUT_PRODUCT_MARKER, QICUT_TRANSCRIPT_PAGE_LIMIT, QiCutAnimatedProperty, QiCutAnimationTrack,
+    QiCutAsset, QiCutAssetGeneration, QiCutAssetKind, QiCutAssetMediaProbe, QiCutAssetMetadata,
     QiCutAssetProvenance, QiCutBlendMode, QiCutCanvasBoard, QiCutCanvasEdit, QiCutCanvasNodeKind,
     QiCutCaptionAnimationEasing, QiCutCaptionAnimationPreset, QiCutCaptionCue, QiCutCaptionLook,
     QiCutCaptionPlacementEdit, QiCutCaptionVisualStyle, QiCutCaptionWordEffect, QiCutClip,
@@ -3136,6 +3136,17 @@ pub struct QiCutClipKeyframesSetInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutClipKeyframesBatchSetInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    pub clip_id: String,
+    /// Replace 1–32 distinct animation property tracks in one undoable edit.
+    #[schemars(length(min = 1, max = 32))]
+    pub animations: Vec<QiCutAnimationTrack>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutClipStateInput {
     pub project_id: String,
     pub expected_revision: u64,
@@ -4306,6 +4317,7 @@ impl QiCutMcpServer {
                 "clip.reset_color_grade",
                 "clip.export_color_lut",
                 "clip.set_keyframes",
+                "clip.set_keyframes_batch",
                 "clip.animation.sample",
                 "track.set_state",
                 "track.set_height",
@@ -4460,6 +4472,11 @@ impl QiCutMcpServer {
                     "time_us_origin": "current_timeline_clip_segment",
                     "split_clip_offset": "automatically_added_before_sampling_original_clip_keyframes",
                     "out_of_range": "rejected_when_time_us_exceeds_current_segment_duration"
+                },
+                "clip_keyframe_batch": {
+                    "tool": "clip.set_keyframes_batch",
+                    "maximum_properties": 32,
+                    "semantics": "replaces listed unique property tracks atomically and preserves omitted tracks; all keyframes are validated before the revision-checked undoable commit"
                 },
                 "supported_mask_keyframes": ["mask_position", "mask_size", "mask_rotation_deg", "mask_feather_percent", "mask_radius_percent", "mask_corner_radii_percent"],
                 "supported_style_keyframes": ["border_radius_percent"],
@@ -16229,6 +16246,33 @@ impl QiCutMcpServer {
             clip_id: input.clip_id,
             property: input.property,
             keyframes: input.keyframes,
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "clip.set_keyframes_batch",
+        description = "Atomically replace 1–32 distinct animation property tracks on one timeline clip in a single revision-checked undoable edit. Each supplied track replaces that property only; omitted properties and their keyframes are preserved. Keyframe values, easing, property-specific constraints, and clip lock state use the same validation as clip.set_keyframes."
+    )]
+    async fn clip_set_keyframes_batch(
+        &self,
+        Parameters(input): Parameters<QiCutClipKeyframesBatchSetInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let command = QiCutEditCommand::SetClipKeyframesBatch {
+            clip_id: input.clip_id,
+            animations: input.animations,
         };
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {

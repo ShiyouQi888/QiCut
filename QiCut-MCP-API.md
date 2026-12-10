@@ -220,6 +220,7 @@ The native **Package…** toolbar menu provides the same package format. Desktop
 | clip.match_color | Analyze a source clip against either another timeline clip or a registered still image, calculate a bounded RGB affine match, and replace the source clip's previous match in one undoable transaction. |
 | clip.balance_color | Analyze a visual clip at three timeline positions, recommend bounded white-balance/exposure values, and commit them as one revision-checked undoable edit. |
 | clip.set_keyframes | Set a timeline clip's 2D/3D transform, geometric mask, custom CSS mask, opacity, or CSS filter animation curve. `depth_px`, `rotation_x_deg`, and `rotation_y_deg` use scalar values; mask position/size use vector2 percentages; mask rotation is -180..180 degrees and feather/radius are 0..100. A geometric mask is required; radius is rectangle-only and feather excludes star/heart. |
+| clip.set_keyframes_batch | Replace 1–32 distinct animation property tracks on one clip in a single revision-checked undoable transaction; unlisted tracks remain unchanged, and all tracks are project-validated together. |
 | clip.set_state | Enable/disable a clip, set linear audio gain (0..100), or set stereo audio pan (-1..1); disabled clips still contribute to sequence duration. |
 | clip.set_audio_fades | Set fade-in and fade-out durations in timeline microseconds; project validation keeps the envelope within the original clip duration. |
 | clip.set_visual_fades | Set picture opacity fade-in and fade-out durations in timeline microseconds; preview and export sample the same envelope. |
@@ -356,6 +357,35 @@ Example `animation` payload:
   "stagger_us": 40000,
   "order": "forward",
   "direction": "in"
+}
+```
+
+### Atomic multi-property clip keyframes
+
+Use `clip.set_keyframes_batch` when one clip needs several properties changed as one coherent animation edit. Supply 1–32 `animations`, each containing one unique `property` and its complete replacement `keyframes` list. The command uses the same typed values, property constraints, lock checks, revision check, and undo history as `clip.set_keyframes`; animation properties omitted from the array are preserved. Duplicate properties or any invalid keyframe reject the entire operation.
+
+```json
+{
+  "project_id": "QiCut-Project",
+  "expected_revision": 12,
+  "operation_id": "animate-card-entrance-01",
+  "clip_id": "QiCut-Clip",
+  "animations": [
+    {
+      "property": "position",
+      "keyframes": [
+        {"at_us": 0, "value": {"kind": "vector2", "x": 320, "y": 480}, "easing": "bezier"},
+        {"at_us": 500000, "value": {"kind": "vector2", "x": 960, "y": 480}, "easing": "linear"}
+      ]
+    },
+    {
+      "property": "opacity",
+      "keyframes": [
+        {"at_us": 0, "value": {"kind": "scalar", "value": 0}, "easing": "linear"},
+        {"at_us": 500000, "value": {"kind": "scalar", "value": 1}, "easing": "linear"}
+      ]
+    }
+  ]
 }
 ```
 
