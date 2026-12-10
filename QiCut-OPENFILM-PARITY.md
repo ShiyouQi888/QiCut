@@ -1,3 +1,5 @@
+2026-12-11 OpenFilm 预设滤镜多镜头应用：新增 clip.apply_openfilm_filter_batch 与共享核心 ApplyOpenFilmFilterBatch；对 1–1024 个唯一视频/叠加轨视觉镜头在单次 revision/operation_id 撤销事务中追加同一自包含滤镜快照；媒体素材限视频/图片，嵌套合成镜头亦受支持。全部目标先行预检锁轨、素材类型、缺失 ID 与 64 项效果上限，任一目标无效则整批拒绝。
+
 2026-12-11 多镜头调色事务：新增 clip.set_color_adjust_batch 与 clip.set_color_wheels_batch，对 1–1024 个唯一解锁的视频/叠加镜头以同一 revision/operation_id 原子替换完整调色值；任何缺失、重复、锁轨或非视觉目标会拒绝整笔编辑。单镜头工具与现有 copy/reset 保持原有语义。
 
 2026-12-11 批量字幕 cue 删除事务：新增核心 `DeleteCaptionCues`，校验字幕轨、锁轨、最多 4096 个唯一 ID 且所有 cue 存在后统一移除；失败不产生部分变更。MCP `caption.delete_batch` 对应同一 revision/operation_id 撤销事务，API 清单与文档公开原子语义。Win32 Caption Inspector 新增可搜索、多选、定位及异步撤销删除浏览器；外部项目版本变化会刷新列表并要求重新选择。

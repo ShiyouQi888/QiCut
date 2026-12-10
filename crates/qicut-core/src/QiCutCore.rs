@@ -689,6 +689,10 @@ pub enum QiCutEditCommand {
         clip_ids: Vec<String>,
         color_wheels: QiCutColorWheels,
     },
+    ApplyOpenFilmFilterBatch {
+        clip_ids: Vec<String>,
+        filter_effect: QiCutEffect,
+    },
     CopyClipColorAdjust {
         source_clip_id: String,
         target_clip_ids: Vec<String>,
@@ -3237,6 +3241,109 @@ fn qicut_set_clip_color_batch(
     Ok(changed_ids)
 }
 
+fn qicut_apply_openfilm_filter_batch(
+    project: &mut QiCutProject,
+    clip_ids: Vec<String>,
+    filter_effect: QiCutEffect,
+) -> Result<Vec<String>, QiCutCoreError> {
+    if !matches!(&filter_effect, QiCutEffect::OpenFilmFilter { .. }) {
+        return Err(QiCutCoreError::InvalidOperation(
+            "batch preset application requires a self-contained OpenFilm filter".to_owned(),
+        ));
+    }
+    if clip_ids.is_empty() || clip_ids.len() > 1_024 {
+        return Err(QiCutCoreError::InvalidOperation(
+            "an OpenFilm filter batch must target between 1 and 1024 clips".to_owned(),
+        ));
+    }
+
+    let mut requested_ids = HashSet::with_capacity(clip_ids.len());
+    let mut targets = Vec::with_capacity(clip_ids.len());
+    for clip_id in clip_ids {
+        if !requested_ids.insert(clip_id.clone()) {
+            return Err(QiCutCoreError::InvalidOperation(format!(
+                "duplicate OpenFilm filter target: {clip_id}"
+            )));
+        }
+        let mut location = None;
+        for (sequence_index, sequence) in project.sequences.iter().enumerate() {
+            for (track_index, track) in sequence.tracks.iter().enumerate() {
+                if let Some(clip_index) = track.clips.iter().position(|clip| clip.id == clip_id) {
+                    if track.locked {
+                        return Err(QiCutCoreError::InvalidOperation(format!(
+                            "OpenFilm filters cannot edit locked track {}",
+                            track.id
+                        )));
+                    }
+                    if !matches!(track.kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay) {
+                        return Err(QiCutCoreError::InvalidOperation(format!(
+                            "OpenFilm filters require video or overlay clips: {clip_id}"
+                        )));
+                    }
+                    let clip = &track.clips[clip_index];
+                    match &clip.source {
+                        QiCutClipSource::Asset { asset_id } => {
+                            let asset =
+                                project
+                                    .assets
+                                    .iter()
+                                    .find(|asset| asset.id == *asset_id)
+                                    .ok_or_else(|| QiCutCoreError::NotFound(asset_id.clone()))?;
+                            if asset.kind == QiCutAssetKind::Audio {
+                                return Err(QiCutCoreError::InvalidOperation(format!(
+                                    "OpenFilm filters require video or image assets: {clip_id}"
+                                )));
+                            }
+                        }
+                        QiCutClipSource::Composition { composition_id } => {
+                            if !project
+                                .compositions
+                                .iter()
+                                .any(|composition| composition.id == *composition_id)
+                            {
+                                return Err(QiCutCoreError::NotFound(composition_id.clone()));
+                            }
+                        }
+                    }
+                    if clip.visual.effects.len() >= 64 {
+                        return Err(QiCutCoreError::InvalidOperation(format!(
+                            "clip already has the maximum of 64 effects: {clip_id}"
+                        )));
+                    }
+                    location = Some((
+                        sequence_index,
+                        track_index,
+                        clip_index,
+                        sequence.id.clone(),
+                        track.id.clone(),
+                        clip_id.clone(),
+                    ));
+                    break;
+                }
+            }
+            if location.is_some() {
+                break;
+            }
+        }
+        targets.push(location.ok_or(QiCutCoreError::NotFound(clip_id))?);
+    }
+
+    let mut seen_changed_ids = BTreeSet::new();
+    let mut changed_ids = Vec::with_capacity(targets.len().saturating_mul(3));
+    for (sequence_index, track_index, clip_index, sequence_id, track_id, clip_id) in targets {
+        project.sequences[sequence_index].tracks[track_index].clips[clip_index]
+            .visual
+            .effects
+            .push(filter_effect.clone());
+        for id in [sequence_id, track_id, clip_id] {
+            if seen_changed_ids.insert(id.clone()) {
+                changed_ids.push(id);
+            }
+        }
+    }
+    Ok(changed_ids)
+}
+
 fn apply_command(
     project: &mut QiCutProject,
     command: QiCutEditCommand,
@@ -4807,6 +4914,10 @@ fn apply_command(
         } => qicut_set_clip_color_batch(project, clip_ids, "color wheels", |clip| {
             clip.visual.color_wheels = Box::new(color_wheels);
         }),
+        QiCutEditCommand::ApplyOpenFilmFilterBatch {
+            clip_ids,
+            filter_effect,
+        } => qicut_apply_openfilm_filter_batch(project, clip_ids, filter_effect),
         QiCutEditCommand::CopyClipColorAdjust {
             source_clip_id,
             target_clip_ids,

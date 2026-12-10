@@ -2954,6 +2954,23 @@ pub struct QiCutClipApplyOpenFilmFilterInput {
     pub amount: f64,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutClipApplyOpenFilmFilterBatchInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    /// Unique visual clip IDs to update together.
+    #[schemars(length(min = 1, max = 1024))]
+    pub clip_ids: Vec<String>,
+    /// Exact preset ID returned by media.filter_search.
+    #[schemars(length(min = 1, max = 128))]
+    pub filter_id: String,
+    /// Preset strength from 0 (neutral) through 1 (full strength); defaults to 1.
+    #[serde(default = "qicut_default_openfilm_filter_amount")]
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub amount: f64,
+}
+
 fn qicut_default_openfilm_filter_amount() -> f64 {
     1.0
 }
@@ -4215,6 +4232,7 @@ impl QiCutMcpServer {
                 "clip.set_blend_mode",
                 "clip.set_effects",
                 "clip.apply_openfilm_filter",
+                "clip.apply_openfilm_filter_batch",
                 "clip.match_color",
                 "clip.balance_color",
                 "clip.set_color_adjust",
@@ -15289,6 +15307,47 @@ impl QiCutMcpServer {
         let command = QiCutEditCommand::SetClipEffects {
             clip_id: input.clip_id,
             effects,
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "clip.apply_openfilm_filter_batch",
+        description = "Append one self-contained OpenFilm picture-filter preset to 1–1024 unique visual clips in one revision-checked undoable transaction. Every target must be on an unlocked video/overlay track and have effect capacity; any invalid target rejects the complete batch."
+    )]
+    async fn clip_apply_openfilm_filter_batch(
+        &self,
+        Parameters(input): Parameters<QiCutClipApplyOpenFilmFilterBatchInput>,
+    ) -> Json<QiCutToolResponse> {
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        if project.revision != input.expected_revision {
+            return Self::response_error(
+                "REVISION_CONFLICT",
+                format!(
+                    "expected revision {}, current revision is {}",
+                    input.expected_revision, project.revision
+                ),
+            );
+        }
+        let filter_effect = match qicut_openfilm_filter_effect(&input.filter_id, input.amount) {
+            Ok(filter) => filter,
+            Err(error) => return Self::response_error("INVALID_FILTER", error.to_string()),
+        };
+        let command = QiCutEditCommand::ApplyOpenFilmFilterBatch {
+            clip_ids: input.clip_ids,
+            filter_effect,
         };
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {
