@@ -841,8 +841,10 @@ pub fn qicut_begin_motion_graph_drag(
     });
     if handle_index.is_none()
         && let QiCutMotionGraphTarget::Clip { track_id, clip_id } = &context.target
+        && let Some(sequence_id) = state.selected_sequence_id.clone()
         && !state.timeline_selected_keyframes.iter().any(|selected| {
-            selected.track_id == *track_id
+            selected.sequence_id == sequence_id
+                && selected.track_id == *track_id
                 && selected.clip_id == *clip_id
                 && selected.property == property
                 && selected.at_us == original_at_us
@@ -852,6 +854,7 @@ pub fn qicut_begin_motion_graph_drag(
         state
             .timeline_selected_keyframes
             .push(super::QiCutTimelineKeyframeSelection {
+                sequence_id,
                 track_id: track_id.clone(),
                 clip_id: clip_id.clone(),
                 property,

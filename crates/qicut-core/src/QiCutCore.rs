@@ -218,6 +218,14 @@ pub enum QiCutClipTrimEdge {
     End,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QiCutTimelineKeyframeRef {
+    pub track_id: String,
+    pub clip_id: String,
+    pub property: QiCutAnimatedProperty,
+    pub at_us: u64,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case")]
 pub enum QiCutEditCommand {
@@ -664,6 +672,11 @@ pub enum QiCutEditCommand {
     SetClipKeyframesBatch {
         clip_id: String,
         animations: Vec<QiCutAnimationTrack>,
+    },
+    MoveTimelineKeyframes {
+        sequence_id: String,
+        keyframes: Vec<QiCutTimelineKeyframeRef>,
+        delta_us: i64,
     },
     CreateComposition {
         composition: QiCutComposition,
@@ -4833,6 +4846,169 @@ fn apply_command(
                 }
             }
             Err(QiCutCoreError::NotFound(clip_id))
+        }
+        QiCutEditCommand::MoveTimelineKeyframes {
+            sequence_id,
+            keyframes,
+            delta_us,
+        } => {
+            if keyframes.is_empty() || keyframes.len() > 2048 {
+                return Err(QiCutCoreError::InvalidOperation(
+                    "a timeline keyframe move must include between 1 and 2048 keyframes".to_owned(),
+                ));
+            }
+            if delta_us == 0 {
+                return Err(QiCutCoreError::InvalidOperation(
+                    "a timeline keyframe move must use a nonzero time delta".to_owned(),
+                ));
+            }
+            let sequence = project
+                .sequences
+                .iter_mut()
+                .find(|sequence| sequence.id == sequence_id)
+                .ok_or_else(|| QiCutCoreError::NotFound(sequence_id.clone()))?;
+            let mut unique_keys = Vec::with_capacity(keyframes.len());
+            let mut moved = Vec::with_capacity(keyframes.len());
+            for keyframe in &keyframes {
+                let identity = (
+                    keyframe.track_id.as_str(),
+                    keyframe.clip_id.as_str(),
+                    keyframe.property,
+                    keyframe.at_us,
+                );
+                if unique_keys.contains(&identity) {
+                    return Err(QiCutCoreError::InvalidOperation(
+                        "a timeline keyframe move cannot list one keyframe more than once"
+                            .to_owned(),
+                    ));
+                }
+                unique_keys.push(identity);
+                let track = sequence
+                    .tracks
+                    .iter()
+                    .find(|track| track.id == keyframe.track_id)
+                    .ok_or_else(|| QiCutCoreError::NotFound(keyframe.track_id.clone()))?;
+                if track.locked {
+                    return Err(QiCutCoreError::InvalidOperation(format!(
+                        "track is locked: {}",
+                        track.id
+                    )));
+                }
+                let clip = track
+                    .clips
+                    .iter()
+                    .find(|clip| clip.id == keyframe.clip_id)
+                    .ok_or_else(|| QiCutCoreError::NotFound(keyframe.clip_id.clone()))?;
+                let duration_us = clip.timeline_duration_us().ok_or_else(|| {
+                    QiCutCoreError::InvalidOperation(
+                        "a keyframe's clip has an invalid timeline duration".to_owned(),
+                    )
+                })?;
+                let minimum_at_us = clip.animation_offset_us;
+                let maximum_at_us = minimum_at_us.saturating_add(duration_us);
+                let visible_animation_range = i128::from(minimum_at_us)..=i128::from(maximum_at_us);
+                let target_at_us = i128::from(keyframe.at_us).saturating_add(i128::from(delta_us));
+                if !visible_animation_range.contains(&i128::from(keyframe.at_us))
+                    || !visible_animation_range.contains(&target_at_us)
+                {
+                    return Err(QiCutCoreError::InvalidOperation(format!(
+                        "keyframe on clip {} would move outside its visible animation range",
+                        clip.id
+                    )));
+                }
+                let has_keyframe = clip.animations.iter().any(|animation| {
+                    animation.property == keyframe.property
+                        && animation
+                            .keyframes
+                            .iter()
+                            .any(|candidate| candidate.at_us == keyframe.at_us)
+                });
+                if !has_keyframe {
+                    return Err(QiCutCoreError::InvalidOperation(format!(
+                        "keyframe {:?} at {} was not found on clip {}",
+                        keyframe.property, keyframe.at_us, clip.id
+                    )));
+                }
+                moved.push((
+                    keyframe.track_id.clone(),
+                    keyframe.clip_id.clone(),
+                    keyframe.property,
+                    keyframe.at_us,
+                    target_at_us as u64,
+                ));
+            }
+
+            let mut processed_animations = Vec::new();
+            let mut affected_ids = vec![sequence.id.clone()];
+            for (track_id, clip_id, property, _, _) in &moved {
+                for id in [track_id, clip_id] {
+                    if !affected_ids.contains(id) {
+                        affected_ids.push(id.clone());
+                    }
+                }
+                if processed_animations.iter().any(
+                    |(processed_track, processed_clip, processed_property)| {
+                        processed_track == track_id
+                            && processed_clip == clip_id
+                            && processed_property == property
+                    },
+                ) {
+                    continue;
+                }
+                processed_animations.push((track_id.clone(), clip_id.clone(), *property));
+                let track = sequence
+                    .tracks
+                    .iter_mut()
+                    .find(|track| track.id == *track_id)
+                    .ok_or_else(|| QiCutCoreError::NotFound(track_id.clone()))?;
+                let clip = track
+                    .clips
+                    .iter_mut()
+                    .find(|clip| clip.id == *clip_id)
+                    .ok_or_else(|| QiCutCoreError::NotFound(clip_id.clone()))?;
+                let animation = clip
+                    .animations
+                    .iter_mut()
+                    .find(|animation| animation.property == *property)
+                    .ok_or_else(|| {
+                        QiCutCoreError::InvalidOperation(
+                            "a selected keyframe track no longer exists".to_owned(),
+                        )
+                    })?;
+                let moved_times = moved
+                    .iter()
+                    .filter(
+                        |(candidate_track, candidate_clip, candidate_property, _, _)| {
+                            candidate_track == track_id
+                                && candidate_clip == clip_id
+                                && candidate_property == property
+                        },
+                    )
+                    .map(|(_, _, _, from_us, to_us)| (*from_us, *to_us))
+                    .collect::<Vec<_>>();
+                let landed_times = moved_times
+                    .iter()
+                    .map(|(_, to_us)| *to_us)
+                    .collect::<HashSet<_>>();
+                animation.keyframes = std::mem::take(&mut animation.keyframes)
+                    .into_iter()
+                    .filter_map(|mut keyframe| {
+                        if let Some((_, target_at_us)) = moved_times
+                            .iter()
+                            .find(|(source_at_us, _)| *source_at_us == keyframe.at_us)
+                        {
+                            keyframe.at_us = *target_at_us;
+                            Some(keyframe)
+                        } else if landed_times.contains(&keyframe.at_us) {
+                            None
+                        } else {
+                            Some(keyframe)
+                        }
+                    })
+                    .collect();
+                animation.keyframes.sort_by_key(|keyframe| keyframe.at_us);
+            }
+            Ok(affected_ids)
         }
         QiCutEditCommand::SetTrackState {
             track_id,

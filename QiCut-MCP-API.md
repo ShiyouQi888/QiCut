@@ -53,6 +53,7 @@ The native **Package…** toolbar menu provides the same package format. Desktop
 | timeline.ripple_trim_end | Resize a clip end and move downstream linked groups on participant tracks as one revision-checked edit. |
 | timeline.ripple_trim_start | Trim or extend source head and ripple downstream linked groups while keeping the clip's timeline start fixed. |
 | timeline.ripple_trim_to_playhead | Trim a selected clip's source-in or source-out edge to the playhead, then ripple downstream clips atomically. |
+| timeline.move_keyframes | Move a Shift-selected group of clip keyframes across tracks/clips by one signed timeline delta in an atomic undoable edit. |
 | plugin.list / plugin.inspect | Read bounded OpenFilm-shaped project plugin metadata, safe MCP connector matches, and declared skill names. These calls never enable or execute a plugin. |
 | plugin.install | Atomically install an OpenFilm-shaped metadata/skill package and optional references to configured HTTP MCP services. This does not install executable code. |
 | plugin.uninstall | Move one project plugin out of discovery into the project-local recovery archive. |
@@ -175,6 +176,7 @@ The native **Package…** toolbar menu provides the same package format. Desktop
 | clip.set_playback_rate | Set rational playback speed from 0.1× to 100× while keeping the clip source range and timeline start; the command retimes the clip duration, visual keyframes, and fade envelope in one revision. Audio playback and export use a bounded FFmpeg atempo chain that preserves pitch. |
 | clip.move | Set a clip's timeline start in integer microseconds and move all group members by the same time offset; optionally set `destination_track_id` to move the selected clip to a compatible enabled, unlocked track in the same sequence. Lane changes preserve link-group timing but move only the selected clip, and reject clips/tracks owned by saved transitions. Optionally snap the selected clip edge to nearby clip/caption boundaries with a bounded tolerance. All affected tracks must be unlocked. |
 | timeline.move_clips | Atomically set exact timeline start times for up to 999 clips in one sequence; linked targets must share one time offset per group, expanded groups must fit within the batch limit, all affected tracks must be unlocked, and the final project is validated before commit. Optionally set `destination_track_id` to move every selected clip into one compatible enabled, unlocked lane in the same transaction; the media types and saved-transition ownership rules are checked for the whole batch. |
+| timeline.move_keyframes | Move 1–2048 keyframes across clips/tracks in one sequence by a common signed `delta_us`; each keyframe must still exist and remain in its clip's visible animation range, every track must be unlocked, and exact destination collisions replace unselected keys. The operation is revision-checked, atomic, undoable, and idempotent. |
 | timeline.close_gap | Close an exact gap between clips on one track and ripple downstream linked groups by the gap duration. |
 | timeline.close_track_gaps | Close all leading and interior gaps on a track, from right to left. |
 | timeline.close_main_gaps | Close all leading and interior gaps on the sequence's primary video track without requiring the caller to resolve a track ID. |
@@ -365,6 +367,36 @@ Position, scale, and anchor keyframes use `{ "kind": "vector2", "x": ..., "y": .
   "bezier": { "x1": 0.42, "y1": 0.0, "x2": 0.58, "y2": 1.0 }
 }
 ```
+
+### Moving timeline keyframe groups
+
+`timeline.move_keyframes` accepts a common signed time offset plus references to existing clip keyframes. `at_us` uses the clip's original animation clock, so the same offset produces the same absolute timeline shift even when clips have different `animation_offset_us` values. All references must belong to the requested sequence, identify existing keyframes, and fit within the visible animation range of their clips. Locked tracks, duplicate references, missing keys, or any target outside a clip's visible range reject the whole move. If a moved key lands on an unselected key in the same property track, the destination key is replaced; selected keys move together without deleting one another. The batch limit is 2048 keys.
+
+```json
+{
+  "project_id": "QiCut-Project",
+  "sequence_id": "QiCut-Sequence",
+  "expected_revision": 24,
+  "operation_id": "move-keyframe-group-01",
+  "delta_us": 100000,
+  "keyframes": [
+    {
+      "track_id": "QiCut-Video",
+      "clip_id": "QiCut-Clip-A",
+      "property": "position",
+      "at_us": 500000
+    },
+    {
+      "track_id": "QiCut-Overlay",
+      "clip_id": "QiCut-Clip-B",
+      "property": "opacity",
+      "at_us": 750000
+    }
+  ]
+}
+```
+
+In the native timeline, hold Shift and click keyframe markers across clips/tracks, then drag any selected marker. QiCut previews one shared, frame-snapped time offset and clamps it to the common valid range for every selected key. Releasing commits the same core operation as the MCP tool, in one revision-checked undo step.
 
 ### Basic clip color
 

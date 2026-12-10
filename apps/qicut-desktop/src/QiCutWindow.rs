@@ -8339,6 +8339,7 @@ unsafe fn qicut_handle_timeline_click(hwnd: HWND, lparam: LPARAM) -> bool {
                         keyframe_budget -= 1;
                         let preview_at_us = qicut_editor::qicut_timeline_keyframe_preview_at(
                             &state,
+                            &track.id,
                             &clip.id,
                             lane.property,
                             keyframe.at_us,

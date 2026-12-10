@@ -15,8 +15,9 @@ use qicut_core::{
     QICUT_DESKTOP_CONTEXT_FILE_NAME, QiCutClipMoveTarget, QiCutClipTrimEdge, QiCutClipTrimTarget,
     QiCutEditCommand, QiCutFreezeFrameMode, QiCutFreezeFrameRequest, QiCutLinkedAssetRelink,
     QiCutMediaAssetInfo, QiCutMediaImportBatchEntry, QiCutMediaImportRequest, QiCutMutationResult,
-    QiCutProjectStore, QiCutRippleTrimEdge, QiCutTimelineClipboard, QiCutTimelinePasteMode,
-    QiCutTrackClipBatch, QiCutUserMediaLocationStore, qicut_timeline_clipboard_with_captions,
+    QiCutProjectStore, QiCutRippleTrimEdge, QiCutTimelineClipboard, QiCutTimelineKeyframeRef,
+    QiCutTimelinePasteMode, QiCutTrackClipBatch, QiCutUserMediaLocationStore,
+    qicut_timeline_clipboard_with_captions,
 };
 use qicut_ipc::{
     QICUT_DESKTOP_IPC_SCHEMA_VERSION, QICUT_DESKTOP_PLAYBACK_SOLO_TRACK_LIMIT,
@@ -31,23 +32,23 @@ use qicut_media::{
     qicut_openfilm_library_item, qicut_search_local_media_index_page,
 };
 use qicut_project::{
-    QiCutAnimatedProperty, QiCutAnimationTrack, QiCutAsset, QiCutAssetGeneration, QiCutAssetKind,
-    QiCutAssetMetadata, QiCutAssetProvenance, QiCutBlendMode, QiCutCanvasAuthor, QiCutCanvasBoard,
-    QiCutCanvasColor, QiCutCanvasEdge, QiCutCanvasEdit, QiCutCanvasGeneration,
-    QiCutCanvasMediaKind, QiCutCanvasNode, QiCutCanvasNodeKind, QiCutCaptionAnimationEasing,
-    QiCutCaptionAnimationPreset, QiCutCaptionCue, QiCutCaptionVisualStyle, QiCutCaptionWordEffect,
-    QiCutClip, QiCutClipSource, QiCutClipVisual, QiCutColorAdjust, QiCutColorWheels,
-    QiCutCornerRadii, QiCutCornerRadius, QiCutEasing, QiCutEffect, QiCutFontStyle, QiCutKeyframe,
-    QiCutMask, QiCutMaskFade, QiCutMaskShape, QiCutMaskStroke, QiCutMaskStrokePosition,
-    QiCutProject, QiCutRational, QiCutReviewAnnotation, QiCutReviewRegion, QiCutReviewReply,
-    QiCutSequence, QiCutTextAlign, QiCutTextAnimation, QiCutTextTransform, QiCutTimelineMarker,
-    QiCutTimelineMarkerAnchor, QiCutTimelineMarkerColor, QiCutTimelineMovePreset,
-    QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrack, QiCutTrackKind,
-    QiCutTransformAnchor, QiCutValue, qicut_auto_time_caption_words, qicut_build_canvas_template,
-    qicut_caption_cue_id, qicut_caption_visual_style_from_styles, qicut_parse_webvtt_document,
-    qicut_snap_clip_start_excluding, qicut_snap_clip_start_for_duration,
-    qicut_timeline_marker_position_us, qicut_update_caption_animation_preset,
-    qicut_update_caption_visual_styles, qicut_update_caption_word_effect_styles,
+    QiCutAnimatedProperty, QiCutAsset, QiCutAssetGeneration, QiCutAssetKind, QiCutAssetMetadata,
+    QiCutAssetProvenance, QiCutBlendMode, QiCutCanvasAuthor, QiCutCanvasBoard, QiCutCanvasColor,
+    QiCutCanvasEdge, QiCutCanvasEdit, QiCutCanvasGeneration, QiCutCanvasMediaKind, QiCutCanvasNode,
+    QiCutCanvasNodeKind, QiCutCaptionAnimationEasing, QiCutCaptionAnimationPreset, QiCutCaptionCue,
+    QiCutCaptionVisualStyle, QiCutCaptionWordEffect, QiCutClip, QiCutClipSource, QiCutClipVisual,
+    QiCutColorAdjust, QiCutColorWheels, QiCutCornerRadii, QiCutCornerRadius, QiCutEasing,
+    QiCutEffect, QiCutFontStyle, QiCutKeyframe, QiCutMask, QiCutMaskFade, QiCutMaskShape,
+    QiCutMaskStroke, QiCutMaskStrokePosition, QiCutProject, QiCutRational, QiCutReviewAnnotation,
+    QiCutReviewRegion, QiCutReviewReply, QiCutSequence, QiCutTextAlign, QiCutTextAnimation,
+    QiCutTextTransform, QiCutTimelineMarker, QiCutTimelineMarkerAnchor, QiCutTimelineMarkerColor,
+    QiCutTimelineMovePreset, QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrack,
+    QiCutTrackKind, QiCutTransformAnchor, QiCutValue, qicut_auto_time_caption_words,
+    qicut_build_canvas_template, qicut_caption_cue_id, qicut_caption_visual_style_from_styles,
+    qicut_parse_webvtt_document, qicut_snap_clip_start_excluding,
+    qicut_snap_clip_start_for_duration, qicut_timeline_marker_position_us,
+    qicut_update_caption_animation_preset, qicut_update_caption_visual_styles,
+    qicut_update_caption_word_effect_styles,
 };
 use qicut_render::{
     QiCutAudioPcmStream, QiCutRenderEngine, QiCutRenderOptions, QiCutRenderSession,
@@ -1117,17 +1118,18 @@ pub(super) struct QiCutTimelineScrub {
 
 pub(super) struct QiCutTimelineKeyframeDrag {
     sequence_id: String,
-    track_id: String,
-    clip_id: String,
+    anchor_track_id: String,
+    anchor_clip_id: String,
     property: QiCutAnimatedProperty,
     original_at_us: u64,
     preview_at_us: u64,
-    selected_keys: Vec<(QiCutAnimatedProperty, u64)>,
+    selected_keys: Vec<QiCutTimelineKeyframeSelection>,
     original_playhead_us: u64,
-    clip_start_us: u64,
-    clip_duration_us: u64,
-    keyframe_min_at_us: u64,
-    keyframe_max_at_us: u64,
+    anchor_clip_start_us: u64,
+    anchor_clip_duration_us: u64,
+    anchor_animation_start_us: u64,
+    delta_min_us: i128,
+    delta_max_us: i128,
     timeline_left: i32,
     timeline_width_px: f64,
     view_start_us: u64,
@@ -1138,11 +1140,11 @@ pub(super) struct QiCutTimelineKeyframeDrag {
     dragged: bool,
     expected_revision: u64,
     manifest_path: PathBuf,
-    animations: Vec<QiCutAnimationTrack>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct QiCutTimelineKeyframeSelection {
+    pub(super) sequence_id: String,
     pub(super) track_id: String,
     pub(super) clip_id: String,
     pub(super) property: QiCutAnimatedProperty,
@@ -5110,23 +5112,18 @@ pub(super) fn qicut_select_timeline_keyframe(
     let Some(mut state) = qicut_lock_state() else {
         return false;
     };
+    let Some(sequence_id) = state.selected_sequence_id.clone() else {
+        return false;
+    };
     let selection = QiCutTimelineKeyframeSelection {
-        track_id: track_id.clone(),
-        clip_id: clip_id.clone(),
+        sequence_id: sequence_id.clone(),
+        track_id,
+        clip_id,
         property,
         at_us,
     };
     if !additive {
-        let same_key_scope = state
-            .timeline_selected_keyframes
-            .iter()
-            .all(|selected| selected.track_id == track_id && selected.clip_id == clip_id);
-        if same_key_scope
-            && state
-                .timeline_selected_keyframes
-                .iter()
-                .any(|selected| selected.property == property && selected.at_us == at_us)
-        {
+        if state.timeline_selected_keyframes.contains(&selection) {
             return true;
         }
         state.timeline_selected_keyframes.clear();
@@ -5136,11 +5133,16 @@ pub(super) fn qicut_select_timeline_keyframe(
     }
     state
         .timeline_selected_keyframes
-        .retain(|selected| selected.track_id == track_id && selected.clip_id == clip_id);
+        .retain(|selected| selected.sequence_id == sequence_id);
     if let Some(index) = state
         .timeline_selected_keyframes
         .iter()
-        .position(|selected| selected.property == property && selected.at_us == at_us)
+        .position(|selected| {
+            selected.track_id == selection.track_id
+                && selected.clip_id == selection.clip_id
+                && selected.property == property
+                && selected.at_us == at_us
+        })
     {
         state.timeline_selected_keyframes.remove(index);
         state.status = format!(
@@ -5151,7 +5153,7 @@ pub(super) fn qicut_select_timeline_keyframe(
     } else if state.timeline_selected_keyframes.len() < 2048 {
         state.timeline_selected_keyframes.push(selection);
         state.status = format!(
-            "Selected {} {property:?} keyframes · drag any selected point to move the group",
+            "Selected {} keyframe(s) across clips · drag any selected point to move the group",
             state.timeline_selected_keyframes.len()
         );
         true
@@ -5169,6 +5171,9 @@ pub(super) fn qicut_select_timeline_keyframes_for_property(
     let Some(mut state) = qicut_lock_state() else {
         return false;
     };
+    let Some(sequence_id) = state.selected_sequence_id.clone() else {
+        return false;
+    };
     let Some(keyframes) = state
         .project
         .as_ref()
@@ -5176,8 +5181,8 @@ pub(super) fn qicut_select_timeline_keyframes_for_property(
             project
                 .sequences
                 .iter()
-                .flat_map(|sequence| &sequence.tracks)
-                .find(|track| track.id == track_id)
+                .find(|sequence| sequence.id == sequence_id)
+                .and_then(|sequence| sequence.tracks.iter().find(|track| track.id == track_id))
                 .and_then(|track| track.clips.iter().find(|clip| clip.id == clip_id))
         })
         .and_then(|clip| {
@@ -5196,6 +5201,7 @@ pub(super) fn qicut_select_timeline_keyframes_for_property(
     state.timeline_selected_keyframes = keyframes
         .iter()
         .map(|keyframe| QiCutTimelineKeyframeSelection {
+            sequence_id: sequence_id.clone(),
             track_id: track_id.clone(),
             clip_id: clip_id.clone(),
             property,
@@ -5223,6 +5229,9 @@ pub(super) fn qicut_begin_timeline_keyframe_drag(start: QiCutTimelineKeyframeDra
         sequence_duration_us,
         frame_rate,
     } = start;
+    if !timeline_width_px.is_finite() || timeline_width_px <= 0.0 || view_duration_us == 0 {
+        return false;
+    }
     let Some(mut state) = qicut_lock_state() else {
         return false;
     };
@@ -5233,86 +5242,113 @@ pub(super) fn qicut_begin_timeline_keyframe_drag(start: QiCutTimelineKeyframeDra
         return false;
     };
     let expected_revision = snapshot.revision;
-    let project = &snapshot;
-    let Some(sequence) = project
+    let Some(sequence) = snapshot
         .sequences
         .iter()
         .find(|sequence| sequence.id == sequence_id)
     else {
         return false;
     };
-    let Some(track) = sequence.tracks.iter().find(|track| track.id == track_id) else {
+    let Some(anchor_track) = sequence.tracks.iter().find(|track| track.id == track_id) else {
         return false;
     };
-    if track.locked {
+    if anchor_track.locked {
         return false;
     }
-    let Some(clip) = track.clips.iter().find(|clip| clip.id == clip_id) else {
+    let Some(anchor_clip) = anchor_track.clips.iter().find(|clip| clip.id == clip_id) else {
         return false;
     };
-    let Some(clip_duration_us) = clip.timeline_duration_us() else {
+    let Some(anchor_clip_duration_us) = anchor_clip.timeline_duration_us() else {
         return false;
     };
-    let keyframe_min_at_us = clip.animation_offset_us;
-    let keyframe_max_at_us = clip.animation_offset_us.saturating_add(clip_duration_us);
-    if !clip.animations.iter().any(|animation| {
+    let anchor_animation_start_us = anchor_clip.animation_offset_us;
+    let anchor_animation_end_us = anchor_animation_start_us.saturating_add(anchor_clip_duration_us);
+    let has_anchor = anchor_clip.animations.iter().any(|animation| {
         animation.property == property
             && animation.keyframes.iter().any(|keyframe| {
                 keyframe.at_us == at_us
-                    && (keyframe_min_at_us..=keyframe_max_at_us).contains(&at_us)
+                    && (anchor_animation_start_us..=anchor_animation_end_us).contains(&at_us)
             })
-    }) {
+    });
+    if !has_anchor {
         return false;
     }
-    let mut selected_keys = state
-        .timeline_selected_keyframes
-        .iter()
-        .filter(|selected| selected.track_id == track_id && selected.clip_id == clip_id)
-        .map(|selected| (selected.property, selected.at_us))
-        .filter(|(selected_property, selected_at_us)| {
-            (keyframe_min_at_us..=keyframe_max_at_us).contains(selected_at_us)
-                && clip.animations.iter().any(|animation| {
-                    animation.property == *selected_property
-                        && animation
-                            .keyframes
-                            .iter()
-                            .any(|keyframe| keyframe.at_us == *selected_at_us)
-                })
-        })
-        .collect::<Vec<_>>();
-    if !selected_keys.contains(&(property, at_us)) {
-        selected_keys.clear();
-        selected_keys.push((property, at_us));
+
+    let mut selected_keys = Vec::new();
+    let mut delta_min_us = i128::MIN;
+    let mut delta_max_us = i128::MAX;
+    for selected in &state.timeline_selected_keyframes {
+        if selected.sequence_id != sequence_id {
+            continue;
+        }
+        let Some(track) = sequence
+            .tracks
+            .iter()
+            .find(|track| track.id == selected.track_id)
+        else {
+            continue;
+        };
+        if track.locked {
+            return false;
+        }
+        let Some(clip) = track.clips.iter().find(|clip| clip.id == selected.clip_id) else {
+            continue;
+        };
+        let Some(duration_us) = clip.timeline_duration_us() else {
+            continue;
+        };
+        let minimum_at_us = clip.animation_offset_us;
+        let maximum_at_us = minimum_at_us.saturating_add(duration_us);
+        let is_valid_keyframe = (minimum_at_us..=maximum_at_us).contains(&selected.at_us)
+            && clip.animations.iter().any(|animation| {
+                animation.property == selected.property
+                    && animation
+                        .keyframes
+                        .iter()
+                        .any(|keyframe| keyframe.at_us == selected.at_us)
+            });
+        if !is_valid_keyframe {
+            continue;
+        }
+        delta_min_us = delta_min_us.max(i128::from(minimum_at_us) - i128::from(selected.at_us));
+        delta_max_us = delta_max_us.min(i128::from(maximum_at_us) - i128::from(selected.at_us));
+        selected_keys.push(selected.clone());
     }
-    selected_keys.dedup();
-    let selected_properties = selected_keys
-        .iter()
-        .map(|(selected_property, _)| *selected_property)
-        .collect::<Vec<_>>();
-    let animations = clip
-        .animations
-        .iter()
-        .filter(|animation| selected_properties.contains(&animation.property))
-        .cloned()
-        .collect::<Vec<_>>();
+
+    let anchor_selection = QiCutTimelineKeyframeSelection {
+        sequence_id: sequence_id.clone(),
+        track_id: track_id.clone(),
+        clip_id: clip_id.clone(),
+        property,
+        at_us,
+    };
+    if !selected_keys.contains(&anchor_selection) {
+        selected_keys.clear();
+        selected_keys.push(anchor_selection);
+        delta_min_us = i128::from(anchor_animation_start_us) - i128::from(at_us);
+        delta_max_us = i128::from(anchor_animation_end_us) - i128::from(at_us);
+    }
+    if selected_keys.is_empty() || delta_min_us > delta_max_us {
+        return false;
+    }
     let Some(manifest_path) = state.manifest_path.clone() else {
         return false;
     };
-    let clip_start_us = clip.start_us;
-    let original_playhead_us = state.playhead_us;
+
     state.timeline_keyframe_drag = Some(QiCutTimelineKeyframeDrag {
         sequence_id,
-        track_id,
-        clip_id,
+        anchor_track_id: track_id,
+        anchor_clip_id: clip_id,
         property,
         original_at_us: at_us,
         preview_at_us: at_us,
         selected_keys,
-        original_playhead_us,
-        clip_start_us,
-        clip_duration_us,
-        keyframe_min_at_us,
-        keyframe_max_at_us,
+        original_playhead_us: state.playhead_us,
+        anchor_clip_start_us: anchor_clip.start_us,
+        anchor_clip_duration_us,
+        anchor_animation_start_us,
+        delta_min_us,
+        delta_max_us,
         timeline_left,
         timeline_width_px: timeline_width_px.max(1.0),
         view_start_us,
@@ -5323,7 +5359,6 @@ pub(super) fn qicut_begin_timeline_keyframe_drag(start: QiCutTimelineKeyframeDra
         dragged: false,
         expected_revision,
         manifest_path,
-        animations,
     });
     true
 }
@@ -5341,10 +5376,7 @@ pub(super) fn qicut_update_timeline_keyframe_drag(cursor_x: i32) {
         if !drag.dragged {
             return (
                 drag.original_playhead_us,
-                format!(
-                    "Selected {property:?} keyframe · drag to reposition",
-                    property = drag.property
-                ),
+                format!("Selected {:?} keyframe · drag to reposition", drag.property),
             );
         }
         let timeline_time_us = qicut_timeline_range_time_at_x(
@@ -5357,37 +5389,34 @@ pub(super) fn qicut_update_timeline_keyframe_drag(cursor_x: i32) {
             drag.frame_rate,
         );
         let timeline_elapsed_us = timeline_time_us
-            .saturating_sub(drag.clip_start_us)
-            .min(drag.clip_duration_us);
-        let target_at_us = drag.keyframe_min_at_us.saturating_add(timeline_elapsed_us);
+            .saturating_sub(drag.anchor_clip_start_us)
+            .min(drag.anchor_clip_duration_us);
+        let target_at_us = drag
+            .anchor_animation_start_us
+            .saturating_add(timeline_elapsed_us);
         let raw_delta = i128::from(target_at_us) - i128::from(drag.original_at_us);
         let snapped_delta = i128::from(qicut_snap_timeline_time_us(
             raw_delta.unsigned_abs().min(u128::from(u64::MAX)) as u64,
             drag.frame_rate,
             u64::MAX,
         )) * raw_delta.signum();
-        let selected_min = drag
-            .selected_keys
-            .iter()
-            .map(|(_, at_us)| *at_us)
-            .min()
-            .unwrap_or(drag.original_at_us);
-        let selected_max = drag
-            .selected_keys
-            .iter()
-            .map(|(_, at_us)| *at_us)
-            .max()
-            .unwrap_or(drag.original_at_us);
-        let delta_min = i128::from(drag.keyframe_min_at_us) - i128::from(selected_min);
-        let delta_max = i128::from(drag.keyframe_max_at_us) - i128::from(selected_max);
-        let delta_us = snapped_delta.clamp(delta_min, delta_max);
+        let delta_us = snapped_delta.clamp(drag.delta_min_us, drag.delta_max_us);
         drag.preview_at_us = (i128::from(drag.original_at_us) + delta_us) as u64;
+        let clip_count = drag
+            .selected_keys
+            .iter()
+            .map(|selected| selected.clip_id.as_str())
+            .collect::<HashSet<_>>()
+            .len();
         (
-            drag.clip_start_us
-                .saturating_add(drag.preview_at_us.saturating_sub(drag.keyframe_min_at_us)),
+            drag.anchor_clip_start_us.saturating_add(
+                drag.preview_at_us
+                    .saturating_sub(drag.anchor_animation_start_us),
+            ),
             format!(
-                "Move {} selected keyframe(s) to {:.3}s",
+                "Move {} selected keyframe(s) across {} clip(s) to {:.3}s",
                 drag.selected_keys.len(),
+                clip_count,
                 drag.preview_at_us as f64 / 1_000_000.0
             ),
         )
@@ -5400,19 +5429,22 @@ pub(super) fn qicut_update_timeline_keyframe_drag(cursor_x: i32) {
 
 pub(super) fn qicut_timeline_keyframe_preview_at(
     state: &QiCutDesktopState,
+    track_id: &str,
     clip_id: &str,
     property: QiCutAnimatedProperty,
     original_at_us: u64,
 ) -> Option<u64> {
     let drag = state.timeline_keyframe_drag.as_ref()?;
-    if drag.clip_id != clip_id || !drag.selected_keys.contains(&(property, original_at_us)) {
+    if !drag.selected_keys.iter().any(|selected| {
+        selected.track_id == track_id
+            && selected.clip_id == clip_id
+            && selected.property == property
+            && selected.at_us == original_at_us
+    }) {
         return None;
     }
     let delta_us = i128::from(drag.preview_at_us) - i128::from(drag.original_at_us);
-    let target_at_us = i128::from(original_at_us) + delta_us;
-    (i128::from(drag.keyframe_min_at_us)..=i128::from(drag.keyframe_max_at_us))
-        .contains(&target_at_us)
-        .then_some(target_at_us as u64)
+    u64::try_from(i128::from(original_at_us) + delta_us).ok()
 }
 
 pub(super) fn qicut_finish_timeline_keyframe_drag() -> Result<(), String> {
@@ -5433,63 +5465,43 @@ pub(super) fn qicut_finish_timeline_keyframe_drag() -> Result<(), String> {
         return Ok(());
     }
     let delta_us = i128::from(drag.preview_at_us) - i128::from(drag.original_at_us);
-    let moved_keyframe_times = drag
+    let Ok(delta_us_i64) = i64::try_from(delta_us) else {
+        if let Some(mut state) = qicut_lock_state()
+            && state.selected_sequence_id.as_deref() == Some(drag.sequence_id.as_str())
+        {
+            state.playhead_us = drag.original_playhead_us;
+        }
+        return Err("The keyframe movement exceeds the supported time range".to_owned());
+    };
+    let keyframe_count = drag.selected_keys.len();
+    let mut selected_clip_ids = drag
         .selected_keys
         .iter()
-        .map(|(property, original_at_us)| {
-            let target = i128::from(*original_at_us) + delta_us;
-            if !(i128::from(drag.keyframe_min_at_us)..=i128::from(drag.keyframe_max_at_us))
-                .contains(&target)
-            {
-                return Err("Selected keyframes would move outside the clip".to_owned());
-            }
-            Ok((*property, *original_at_us, target as u64))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let selected_keyframe_count = moved_keyframe_times.len();
-    let animations = drag
-        .animations
+        .map(|selected| selected.clip_id.clone())
+        .collect::<HashSet<_>>()
         .into_iter()
-        .map(|mut animation| {
-            let moved = moved_keyframe_times
-                .iter()
-                .filter(|(property, _, _)| *property == animation.property)
-                .map(|(_, original, target)| (*original, *target))
-                .collect::<Vec<_>>();
-            let landed_times = moved
-                .iter()
-                .map(|(_, target)| *target)
-                .collect::<HashSet<_>>();
-            animation.keyframes = animation
-                .keyframes
-                .into_iter()
-                .filter_map(|mut keyframe| {
-                    if let Some((_, target)) = moved
-                        .iter()
-                        .find(|(original, _)| *original == keyframe.at_us)
-                    {
-                        keyframe.at_us = *target;
-                        Some(keyframe)
-                    } else if landed_times.contains(&keyframe.at_us) {
-                        None
-                    } else {
-                        Some(keyframe)
-                    }
-                })
-                .collect();
-            animation.keyframes.sort_by_key(|keyframe| keyframe.at_us);
-            animation
-        })
         .collect::<Vec<_>>();
+    selected_clip_ids.sort_unstable();
+    let command = QiCutEditCommand::MoveTimelineKeyframes {
+        sequence_id: drag.sequence_id.clone(),
+        keyframes: drag
+            .selected_keys
+            .iter()
+            .map(|selected| QiCutTimelineKeyframeRef {
+                track_id: selected.track_id.clone(),
+                clip_id: selected.clip_id.clone(),
+                property: selected.property,
+                at_us: selected.at_us,
+            })
+            .collect(),
+        delta_us: delta_us_i64,
+    };
     if let Err(error) = qicut_apply_command_for_project_at_revision(
         &drag.manifest_path,
-        QiCutEditCommand::SetClipKeyframesBatch {
-            clip_id: drag.clip_id.clone(),
-            animations,
-        },
+        command,
         format!(
-            "Moved {selected_keyframe_count} selected keyframe(s) by {:.3}s",
-            delta_us.unsigned_abs() as f64 / 1_000_000.0
+            "Moved {keyframe_count} timeline keyframe(s) across {} clip(s)",
+            selected_clip_ids.len()
         ),
         drag.expected_revision,
         "desktop_timeline_keyframe_drag",
@@ -5505,24 +5517,23 @@ pub(super) fn qicut_finish_timeline_keyframe_drag() -> Result<(), String> {
         && state.selected_sequence_id.as_deref() == Some(drag.sequence_id.as_str())
     {
         for selected in &mut state.timeline_selected_keyframes {
-            if selected.track_id == drag.track_id
-                && selected.clip_id == drag.clip_id
-                && let Some((_, _, moved_at_us)) =
-                    moved_keyframe_times
-                        .iter()
-                        .find(|(property, original_at_us, _)| {
-                            *property == selected.property && *original_at_us == selected.at_us
-                        })
-            {
-                selected.at_us = *moved_at_us;
+            if let Some(moved) = drag.selected_keys.iter().find(|moved| {
+                moved.sequence_id == selected.sequence_id
+                    && moved.track_id == selected.track_id
+                    && moved.clip_id == selected.clip_id
+                    && moved.property == selected.property
+                    && moved.at_us == selected.at_us
+            }) {
+                selected.at_us = (i128::from(moved.at_us) + delta_us) as u64;
             }
         }
-        state.playhead_us = drag
-            .clip_start_us
-            .saturating_add(drag.preview_at_us.saturating_sub(drag.keyframe_min_at_us));
-        state.selected_track_id = Some(drag.track_id.clone());
-        state.selected_clip_id = Some(drag.clip_id.clone());
-        state.selected_clip_ids = vec![drag.clip_id];
+        state.playhead_us = drag.anchor_clip_start_us.saturating_add(
+            drag.preview_at_us
+                .saturating_sub(drag.anchor_animation_start_us),
+        );
+        state.selected_track_id = Some(drag.anchor_track_id);
+        state.selected_clip_id = Some(drag.anchor_clip_id);
+        state.selected_clip_ids = selected_clip_ids;
     }
     Ok(())
 }

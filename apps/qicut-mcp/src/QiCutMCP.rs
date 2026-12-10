@@ -71,8 +71,9 @@ use qicut_core::{
     QiCutClipTrimEdge, QiCutClipTrimTarget, QiCutEditCommand, QiCutFreezeFrameMode,
     QiCutFreezeFrameRequest, QiCutLinkedAssetRelink, QiCutMediaAssetInfo,
     QiCutMediaImportBatchEntry, QiCutMediaImportRequest, QiCutProjectStore, QiCutRippleTrimEdge,
-    QiCutTimelineClipboard, QiCutTimelinePasteMode, QiCutTrackCaptionBatch, QiCutTrackClipBatch,
-    QiCutTrackTransitionBatch, QiCutUserMediaLocationStore, qicut_timeline_clipboard_with_captions,
+    QiCutTimelineClipboard, QiCutTimelineKeyframeRef, QiCutTimelinePasteMode,
+    QiCutTrackCaptionBatch, QiCutTrackClipBatch, QiCutTrackTransitionBatch,
+    QiCutUserMediaLocationStore, qicut_timeline_clipboard_with_captions,
 };
 use qicut_ipc::{
     QICUT_DESKTOP_IPC_SCHEMA_VERSION, QICUT_DESKTOP_PLAYBACK_SOLO_TRACK_LIMIT,
@@ -2104,6 +2105,30 @@ pub struct QiCutTimelineMoveClipsInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutTimelineKeyframeMoveTargetInput {
+    #[schemars(length(min = 1, max = 128))]
+    pub track_id: String,
+    #[schemars(length(min = 1, max = 128))]
+    pub clip_id: String,
+    pub property: QiCutAnimatedProperty,
+    pub at_us: u64,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutTimelineMoveKeyframesInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    /// Sequence containing every moved clip.
+    #[schemars(length(min = 1, max = 128))]
+    pub sequence_id: String,
+    /// A common signed timeline-time delta applied atomically; at most 2048 unique keyframes.
+    pub delta_us: i64,
+    #[schemars(length(min = 1, max = 2048))]
+    pub keyframes: Vec<QiCutTimelineKeyframeMoveTargetInput>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutClipTrimTargetInput {
     pub clip_id: String,
     /// New source in for a start-edge trim or source out for an end-edge trim.
@@ -3800,6 +3825,7 @@ impl QiCutMcpServer {
                 "clip.set_playback_rate",
                 "clip.move",
                 "timeline.move_clips",
+                "timeline.move_keyframes",
                 "timeline.close_gap",
                 "timeline.close_track_gaps",
                 "timeline.close_main_gaps",
@@ -13736,6 +13762,43 @@ impl QiCutMcpServer {
                 sequence_id: input.sequence_id,
                 targets,
             },
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "timeline.move_keyframes",
+        description = "Move 1-2048 selected clip keyframes across clips and tracks in one sequence by one signed delta_us. Each reference identifies track_id, clip_id, property, and original at_us. All references must be unique, present, within their clip's visible animation range, and on unlocked tracks; if any item is invalid, the whole operation is rejected. Existing unselected keyframes at destination times are replaced. The revision-checked command is atomic, undoable, and idempotent. Use timeline.inspect to confirm the moved values."
+    )]
+    async fn timeline_move_keyframes(
+        &self,
+        Parameters(input): Parameters<QiCutTimelineMoveKeyframesInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let command = QiCutEditCommand::MoveTimelineKeyframes {
+            sequence_id: input.sequence_id,
+            keyframes: input
+                .keyframes
+                .into_iter()
+                .map(|keyframe| QiCutTimelineKeyframeRef {
+                    track_id: keyframe.track_id,
+                    clip_id: keyframe.clip_id,
+                    property: keyframe.property,
+                    at_us: keyframe.at_us,
+                })
+                .collect(),
+            delta_us: input.delta_us,
         };
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {

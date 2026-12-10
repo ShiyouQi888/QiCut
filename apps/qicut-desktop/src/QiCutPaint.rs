@@ -5087,6 +5087,7 @@ unsafe fn qicut_draw_track_row(
                         keyframe_marker_budget -= 1;
                         let keyframe_at_us = qicut_editor::qicut_timeline_keyframe_preview_at(
                             state,
+                            &track.id,
                             &clip.id,
                             animation.property,
                             keyframe.at_us,
@@ -5232,6 +5233,7 @@ unsafe fn qicut_draw_track_row(
                     keyframe_marker_budget -= 1;
                     let keyframe_at_us = qicut_editor::qicut_timeline_keyframe_preview_at(
                         state,
+                        &track.id,
                         &clip.id,
                         lane.property,
                         keyframe.at_us,
