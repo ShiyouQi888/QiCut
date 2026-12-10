@@ -5407,6 +5407,7 @@ enum QiCutFileDialogPurpose {
     OpenProjectPackage,
     ImportMedia,
     RelinkMedia,
+    ImportProjectFont,
     ImportCubeLut,
     ExportCubeLut,
 }
@@ -5441,6 +5442,10 @@ unsafe fn qicut_choose_file(hwnd: HWND, purpose: QiCutFileDialogPurpose) -> Opti
         }
         QiCutFileDialogPurpose::ImportMedia | QiCutFileDialogPurpose::RelinkMedia => (
             "Media and WebVTT files\0*.mp4;*.mov;*.mkv;*.webm;*.wav;*.mp3;*.m4a;*.aac;*.ogg;*.flac;*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.tif;*.tiff;*.avif;*.vtt\0All files\0*.*\0",
+            "",
+        ),
+        QiCutFileDialogPurpose::ImportProjectFont => (
+            "QiCut project font (.ttf, .otf)\0*.ttf;*.otf\0All files\0*.*\0",
             "",
         ),
         QiCutFileDialogPurpose::ImportCubeLut => (

@@ -1,4 +1,6 @@
-2026-12-11 工程字体资产闭环：项目 manifest 新增向后兼容的字体 face 表与受限 `media/fonts/<id>.ttf|otf` 路径；MCP `font.import` 解析单 face TTF/OTF（32 MiB 上限）并以 revision/operation_id 注册为可撤销事务，`font.project_list` 发现，`font.remove` 可撤销移除。Renderer 按 family/weight/style 选工程字体文件用于静态及动画合成文字，libass 字幕通过 fontsdir 读取；渲染 checkpoint 纳入字体文件元数据；`QICUTPK1` 精确收录当前登记字体，导入时校验 manifest 引用。更新 capability、工具目录、MCP-first prompt 与 API 文档。暂不支持 WOFF/WOFF2、字体集合、多 face 文件解析、OpenFilm HTML/CSS `@font-face` 自动发现、桌面字体选择器与 UI 文件导入；未运行图像级渲染验收。
+2026-12-11 原生工程字体导入：Win32 Composition 文本样式面板可通过 Import Project Font 导入单 face TTF/OTF（32 MiB 上限），复用工程字体事务；成功后自动填入字体族并更新编辑 revision，随后应用样式仍走共享撤销历史。完整字体族选择器与系统字体浏览仍待实现。
+
+2026-12-11 工程字体资产闭环：项目 manifest 新增向后兼容的字体 face 表与受限 `media/fonts/<id>.ttf|otf` 路径；MCP `font.import` 解析单 face TTF/OTF（32 MiB 上限）并以 revision/operation_id 注册为可撤销事务，`font.project_list` 发现，`font.remove` 可撤销移除。Renderer 按 family/weight/style 选工程字体文件用于静态及动画合成文字，libass 字幕通过 fontsdir 读取；渲染 checkpoint 纳入字体文件元数据；`QICUTPK1` 精确收录当前登记字体，导入时校验 manifest 引用。更新 capability、工具目录、MCP-first prompt 与 API 文档。暂不支持 WOFF/WOFF2、字体集合、多 face 文件解析、OpenFilm HTML/CSS `@font-face` 自动发现、完整字体族选择器与系统字体浏览；未运行图像级渲染验收。
 
 2026-12-11 MCP 系统字体发现：新增只读 `font.list`，从共享 `fontdb` 渲染字体库按 family 分组返回安装字体的数字 weight 与 normal/italic/oblique face，支持大小写不敏感检索与稳定分页；该工具仍只枚举系统字体，工程字体由上方独立 API 发现。
 

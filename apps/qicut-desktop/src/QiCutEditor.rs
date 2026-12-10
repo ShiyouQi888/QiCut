@@ -15895,6 +15895,96 @@ pub(super) fn qicut_set_composition_layer_text_style(
     )
 }
 
+pub(super) fn qicut_import_composition_font(
+    project_id: &str,
+    expected_revision: u64,
+    layer_id: &str,
+    source_path: &Path,
+) -> Result<(String, u64), String> {
+    let store = {
+        let mut state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        if state.busy {
+            return Err("Wait for the current render or import to finish".to_owned());
+        }
+        let project = state
+            .project
+            .as_ref()
+            .filter(|project| project.project_id == project_id)
+            .ok_or_else(|| {
+                "The active QiCut project changed while the font was being imported".to_owned()
+            })?;
+        if project.revision != expected_revision {
+            return Err(format!(
+                "Project revision changed from {expected_revision} to {}; reopen the text style editor before importing a font",
+                project.revision
+            ));
+        }
+        let layer = project
+            .compositions
+            .iter()
+            .flat_map(|composition| &composition.layers)
+            .find(|layer| layer.id == layer_id)
+            .ok_or_else(|| format!("Composition layer no longer exists: {layer_id}"))?;
+        if !matches!(layer.content, qicut_project::QiCutLayerContent::Text { .. }) {
+            return Err("Composition layer is no longer a text layer".to_owned());
+        }
+        qicut_stop_playback_locked(&mut state);
+        state
+            .store
+            .clone()
+            .ok_or_else(|| "Create or open a project first".to_owned())?
+    };
+
+    let project = store.snapshot().map_err(|error| error.to_string())?;
+    if project.project_id != project_id || project.revision != expected_revision {
+        return Err("Project changed while the font was being imported; reopen the text style editor and retry".to_owned());
+    }
+    let project_root = store
+        .manifest_path()
+        .parent()
+        .ok_or_else(|| "QiCut project manifest has no parent directory".to_owned())?;
+    let font_timestamp = qicut_timestamp();
+    let mut suffix = 0_u32;
+    let font_id = loop {
+        let candidate = format!("desktop_font_{font_timestamp:x}_{suffix:x}");
+        let registered = project.fonts.iter().any(|font| font.id == candidate);
+        let ttf_exists = project_root
+            .join("media")
+            .join("fonts")
+            .join(format!("{candidate}.ttf"))
+            .exists();
+        let otf_exists = project_root
+            .join("media")
+            .join("fonts")
+            .join(format!("{candidate}.otf"))
+            .exists();
+        if !registered && !ttf_exists && !otf_exists {
+            break candidate;
+        }
+        suffix = suffix
+            .checked_add(1)
+            .ok_or_else(|| "Could not allocate a unique QiCut font identifier".to_owned())?;
+    };
+    let operation_id = format!("desktop_font_import_{font_id}");
+    let (font, mutation) = store
+        .import_project_font_file(source_path, &font_id, expected_revision, &operation_id)
+        .map_err(|error| error.to_string())?;
+    let refreshed_project = store.snapshot().map_err(|error| error.to_string())?;
+    let mut state =
+        qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    if state
+        .store
+        .as_ref()
+        .is_some_and(|active_store| active_store.manifest_path() == store.manifest_path())
+    {
+        state.project = Some(refreshed_project);
+        state.preview = None;
+        state.status = format!("Imported QiCut project font: {}", font.family);
+    }
+    Ok((font.family, mutation.revision_after))
+}
+
 pub(super) fn qicut_delete_selected_composition_layer() -> Result<(), String> {
     let (composition_id, layer_id) = {
         let state =

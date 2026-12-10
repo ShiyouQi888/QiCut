@@ -68,6 +68,7 @@ const QICUT_CONTROL_COMPOSITION_TEXT_FILL_COLOR_LABEL: u16 = 4482;
 const QICUT_CONTROL_COMPOSITION_TEXT_FILL_COLOR: u16 = 4483;
 const QICUT_CONTROL_COMPOSITION_TEXT_GRADIENT_LABEL: u16 = 4484;
 const QICUT_CONTROL_COMPOSITION_TEXT_GRADIENT: u16 = 4485;
+const QICUT_CONTROL_COMPOSITION_IMPORT_FONT: u16 = 4486;
 
 const QICUT_MENU_LAYER_TEXT: i32 = 1;
 const QICUT_MENU_LAYER_RECTANGLE: i32 = 2;
@@ -100,6 +101,10 @@ pub(super) unsafe fn qicut_create_controls(hwnd: HWND) {
         (QICUT_CONTROL_COMPOSITION_CANCEL_TEXT, "Cancel"),
         (QICUT_CONTROL_COMPOSITION_APPLY_STYLE, "Apply Text Style"),
         (QICUT_CONTROL_COMPOSITION_CANCEL_STYLE, "Cancel"),
+        (
+            QICUT_CONTROL_COMPOSITION_IMPORT_FONT,
+            "Import Project Font...",
+        ),
     ] {
         let caption = super::qicut_wide(label);
         unsafe {
@@ -319,6 +324,8 @@ pub(super) unsafe fn qicut_layout_controls(hwnd: HWND) {
         unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_APPLY_STYLE)) };
     let cancel_style_button =
         unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_CANCEL_STYLE)) };
+    let import_font_button =
+        unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_IMPORT_FONT)) };
     let family_label =
         unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_FONT_FAMILY_LABEL)) };
     let size_label =
@@ -437,7 +444,7 @@ pub(super) unsafe fn qicut_layout_controls(hwnd: HWND) {
     let style_group_width = ((available_width - style_column_gap) / 2).max(1);
     let label_width = (style_group_width / 3).clamp(48, 60);
     let style_edit_width = (style_group_width - label_width).max(1);
-    let style_top = 512;
+    let style_top = 536;
     unsafe {
         MoveWindow(create_button, left + 16, 398, available_width, 24, 1);
         MoveWindow(add_button, left + 16, 486, available_width, 24, 1);
@@ -582,6 +589,14 @@ pub(super) unsafe fn qicut_layout_controls(hwnd: HWND) {
             24,
             1,
         );
+        MoveWindow(
+            import_font_button,
+            left + 16,
+            style_top - 24,
+            available_width,
+            20,
+            1,
+        );
         ShowWindow(
             create_button,
             if mode_available && !editing_any && qicut_editor::qicut_can_create_composition_clip() {
@@ -660,7 +675,7 @@ pub(super) unsafe fn qicut_layout_controls(hwnd: HWND) {
         ] {
             ShowWindow(
                 control,
-                if mode_available && timeline_top >= 748 && editing_style {
+                if mode_available && timeline_top >= 772 && editing_style {
                     SW_SHOW
                 } else {
                     SW_HIDE
@@ -670,10 +685,11 @@ pub(super) unsafe fn qicut_layout_controls(hwnd: HWND) {
         for (control, visible) in [
             (apply_style_button, editing_style),
             (cancel_style_button, editing_style),
+            (import_font_button, editing_style),
         ] {
             ShowWindow(
                 control,
-                if mode_available && timeline_top >= 748 && visible {
+                if mode_available && timeline_top >= 772 && visible {
                     SW_SHOW
                 } else {
                     SW_HIDE
@@ -776,6 +792,29 @@ pub(super) unsafe fn qicut_handle_command(hwnd: HWND, command: u16) -> bool {
             qicut_close_text_editor(hwnd);
             Some(Ok(()))
         }
+        QICUT_CONTROL_COMPOSITION_IMPORT_FONT => {
+            let Some(source_path) = (unsafe {
+                super::qicut_choose_file(hwnd, super::QiCutFileDialogPurpose::ImportProjectFont)
+            }) else {
+                return true;
+            };
+            Some((|| {
+                let (project_id, expected_revision, layer_id) = qicut_text_editor_target()
+                    .ok_or_else(|| "Text style editor target is no longer available".to_owned())?;
+                let (family, revision) = qicut_editor::qicut_import_composition_font(
+                    &project_id,
+                    expected_revision,
+                    &layer_id,
+                    &source_path,
+                )?;
+                let family_edit =
+                    unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_FONT_FAMILY)) };
+                let family = super::qicut_wide(&family);
+                unsafe { SetWindowTextW(family_edit, family.as_ptr()) };
+                qicut_set_text_editor_target((project_id, revision, layer_id));
+                Ok(())
+            })())
+        }
         _ => return false,
     };
     if let Some(Err(error)) = result {
@@ -810,9 +849,9 @@ unsafe fn qicut_open_text_editor(hwnd: HWND) -> Result<(), String> {
 unsafe fn qicut_open_text_style_editor(hwnd: HWND) -> Result<(), String> {
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
-    if qicut_timeline::qicut_timeline_top(client.bottom) < 748 {
+    if qicut_timeline::qicut_timeline_top(client.bottom) < 772 {
         return Err(
-            "Increase the available editor height above the timeline to at least 748 px before editing text style"
+            "Increase the available editor height above the timeline to at least 772 px before editing text style"
                 .to_owned(),
         );
     }
