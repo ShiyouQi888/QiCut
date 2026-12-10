@@ -73,6 +73,7 @@ The native **Package…** toolbar menu provides the same package format. Desktop
 | project.inspect | Read project identity, revision, sequences, registered media assets, 3D LUTs, summary, and any automatic legacy-schema migration report. |
 | asset.list | Read project assets in stable order with bounded pagination, relative paths, metadata, dimensions, cached stream counts, and provenance source; absolute linked paths are omitted. |
 | asset.inspect | Read one asset and its full last-successful FFprobe snapshot; use `media.probe` for a fresh source read. |
+| font.list | Discover installed system font families and available weights/styles before choosing a family for native composition text or captions. |
 | asset.refresh_probe | Reauthorize and probe the current source, then save stream facts, duration, and dimensions as one revision-checked, undoable asset update. |
 | project.package_export | Create a versioned `.qicutpkg` with the manifest, every registered media file, and every registered LUT; authorized linked media is copied into the package. |
 | project.package_import | Verify a `.qicutpkg` from the current project's `exports/` directory and create a new project under `projects/` with a fresh project ID. |
@@ -810,6 +811,8 @@ For a take, pass the original query, chosen type, and returned photo/video ID to
 ### Asset stream metadata
 
 `asset.list` accepts `project_id`, optional `offset` (0–100000, default 0), and optional `limit` (1–128, default 64). It returns the project revision, total count, next offset, and a stable page of assets. Each item includes its ID, project-relative path, kind, duration, user metadata, dimensions, optional audio/video stream counts, and provenance source. Authorized absolute link paths are never returned.
+
+`font.list` accepts an optional case-insensitive `query`, `offset` (0–100000, default 0), and `limit` (1–128, default 64). It lists the installed system font faces from the same `fontdb` database used by QiCut composition-text measurement, grouped by family with available numeric weights and `normal`/`italic`/`oblique` styles. Use a returned family name in `layer.set_content` or the caption visual-style tools. Project-local font files are not included in this system-font list.
 
 `asset.inspect` accepts `project_id` and `asset_id`. Its `media_probe` is the last successfully captured FFprobe snapshot, including container/format names, file size, bitrate, and typed audio/video stream details. Import, relink, and `asset.refresh_probe` update this project snapshot. It can be absent for legacy assets, manually registered assets, and generated assets that were not probed. A snapshot may become stale after the underlying file changes; call `media.probe` with the returned project-relative path to read the current source without changing the project.
 

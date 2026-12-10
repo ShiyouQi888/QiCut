@@ -131,7 +131,8 @@ use qicut_project::{
 };
 use qicut_render::{
     QiCutColorMatchReference, QiCutRenderEngine, QiCutRenderJobOptions, QiCutRenderOptions,
-    qicut_isolate_visual_clip_project, qicut_render_openfilm_animated_sticker,
+    qicut_isolate_visual_clip_project, qicut_list_system_fonts,
+    qicut_render_openfilm_animated_sticker,
 };
 use qicut_render_jobs::{
     QICUT_RENDER_JOB_ACTIVE_LIMIT, QICUT_RENDER_JOB_RETAIN_LIMIT, QICUT_RENDER_PRESET_LIMIT,
@@ -611,6 +612,22 @@ pub struct QiCutAssetListInput {
     pub offset: Option<usize>,
     /// Maximum number of assets to return; defaults to 64 and is capped at 128.
     #[schemars(range(min = 1, max = 128))]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutFontListInput {
+    /// Optional case-insensitive family-name filter.
+    #[schemars(length(max = 128))]
+    #[serde(default)]
+    pub query: Option<String>,
+    /// Zero-based offset in stable family-name order; defaults to 0.
+    #[schemars(range(max = 100_000))]
+    #[serde(default)]
+    pub offset: Option<usize>,
+    /// Number of font families to return; defaults to 64 and is capped at 128.
+    #[schemars(range(min = 1, max = 128))]
+    #[serde(default)]
     pub limit: Option<usize>,
 }
 
@@ -3680,6 +3697,48 @@ impl QiCutMcpServer {
 #[tool_router]
 impl QiCutMcpServer {
     #[tool(
+        name = "font.list",
+        description = "List installed system font families and their available numeric weights and normal/italic/oblique faces. Use the family string with layer.set_content or caption.set_visual_style. Results are case-insensitively filterable and stably paginated; project-local fonts are not included."
+    )]
+    fn font_list(
+        &self,
+        Parameters(input): Parameters<QiCutFontListInput>,
+    ) -> Json<QiCutToolResponse> {
+        let query = input.query.as_deref().unwrap_or_default().trim();
+        if query.len() > 128 {
+            return Self::response_error("INVALID_QUERY", "query must be at most 128 bytes");
+        }
+        let offset = input.offset.unwrap_or(0);
+        let limit = input.limit.unwrap_or(64);
+        if offset > 100_000 || !(1..=128).contains(&limit) {
+            return Self::response_error(
+                "INVALID_PAGINATION",
+                "offset must be 0–100000 and limit must be 1–128",
+            );
+        }
+        let query = query.to_lowercase();
+        let matching = qicut_list_system_fonts()
+            .into_iter()
+            .filter(|font| query.is_empty() || font.family.to_lowercase().contains(&query))
+            .collect::<Vec<_>>();
+        let total = matching.len();
+        let fonts = matching
+            .into_iter()
+            .skip(offset)
+            .take(limit)
+            .collect::<Vec<_>>();
+        let next_offset = (offset + fonts.len() < total).then_some(offset + fonts.len());
+        Self::response_ok(json!({
+            "total": total,
+            "offset": offset,
+            "limit": limit,
+            "next_offset": next_offset,
+            "query": if query.is_empty() { None } else { Some(query) },
+            "fonts": fonts
+        }))
+    }
+
+    #[tool(
         name = "engine.capabilities",
         description = "List implemented QiCut editing, animation, and media-service capabilities. Use this before proposing an operation the project may not support."
     )]
@@ -3764,6 +3823,13 @@ impl QiCutMcpServer {
                 "symlink_escape_outside_authorized_root": false,
                 "network_paths_supported": false
             },
+            "system_fonts": {
+                "available": true,
+                "list_tool": "font.list",
+                "source": "installed system font faces loaded by the shared QiCut renderer font database",
+                "returned_face_metadata": ["family", "available numeric weights", "normal/italic/oblique styles"],
+                "font_family_edit_tools": ["layer.set_content", "caption.set_visual_style", "caption.look.apply"]
+            },
             "openfilm_project_exchange": {
                 "import": "project.import_openfilm performs bounded static CSS conversion without executing browser/page code; independent CSS translate/rotate/scale properties compose in CSS order with transform; standalone translate keyframes accept X/Y percentages resolved against each target box; same-keyframe transform plus individual translate/rotate/scale declarations compose for the supported 2D subset; percentages in transform translate functions and independent translate declarations resolve against each target box; standalone rotateX()/rotateY() and pure X/Y-axis rotate3d() transform keyframes use native 3D tracks, while pure Z-axis rotate3d() uses native 2D rotation while perspective, mixed 3D lists, and axis changes within one animation remain diagnostic; 2D transform-property keyframes compose with successfully imported transform-only static transforms when the anchor is unchanged; 3D transform keyframes over non-none static transforms and animation over static independent transforms remain diagnostic",
                 "export": "project.export_openfilm writes editable film.html with copied media/WebVTT and standalone HTML pages for supported static text/shape/image compositions; unsupported animated, nested, SVG, masked, cropped, blended, or effected composition layers require explicit allow_lossy before alpha-capable MOV rendering. It also writes supported static geometry masks, fades, strokes, and frame-sampled geometric mask keyframes including OpenFilm's animated auxiliary stroke-mask layer; unsupported mask combinations are returned as diagnostics",
@@ -3808,6 +3874,7 @@ impl QiCutMcpServer {
                 "project.inspect",
                 "asset.list",
                 "asset.inspect",
+                "font.list",
                 "asset.refresh_probe",
                 "project.package_export",
                 "project.package_import",

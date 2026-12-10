@@ -147,6 +147,64 @@ static QICUT_MEDIA_ANALYSIS_SEMAPHORE: OnceLock<Semaphore> = OnceLock::new();
 static QICUT_MEDIA_CACHE_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 static QICUT_SYSTEM_FONT_DATABASE: OnceLock<QiCutFontDatabase> = OnceLock::new();
 
+#[derive(Clone, Debug, Serialize)]
+pub struct QiCutSystemFontFamily {
+    pub family: String,
+    pub weights: Vec<u16>,
+    pub styles: Vec<String>,
+}
+
+fn qicut_system_font_database() -> &'static QiCutFontDatabase {
+    QICUT_SYSTEM_FONT_DATABASE.get_or_init(|| {
+        let mut database = QiCutFontDatabase::new();
+        database.load_system_fonts();
+        database
+    })
+}
+
+/// List installed system font families with the exact faces used by QiCut text measurement.
+pub fn qicut_list_system_fonts() -> Vec<QiCutSystemFontFamily> {
+    let mut families = std::collections::BTreeMap::<
+        String,
+        (
+            String,
+            std::collections::BTreeSet<u16>,
+            std::collections::BTreeSet<String>,
+        ),
+    >::new();
+    for face in qicut_system_font_database().faces() {
+        let weight = face.weight.0;
+        let style = match face.style {
+            fontdb::Style::Normal => "normal",
+            fontdb::Style::Italic => "italic",
+            fontdb::Style::Oblique => "oblique",
+        };
+        for (family, _) in &face.families {
+            if family.starts_with('.') || family.trim().is_empty() {
+                continue;
+            }
+            let key = family.to_lowercase();
+            let entry = families.entry(key).or_insert_with(|| {
+                (
+                    family.clone(),
+                    std::collections::BTreeSet::new(),
+                    std::collections::BTreeSet::new(),
+                )
+            });
+            entry.1.insert(weight);
+            entry.2.insert(style.to_owned());
+        }
+    }
+    families
+        .into_values()
+        .map(|(family, weights, styles)| QiCutSystemFontFamily {
+            family,
+            weights: weights.into_iter().collect(),
+            styles: styles.into_iter().collect(),
+        })
+        .collect()
+}
+
 #[derive(Clone, Debug)]
 pub struct QiCutRenderEngine {
     ffmpeg_executable: PathBuf,
@@ -6326,11 +6384,7 @@ fn qicut_text_font_metrics(
     font_weight: f64,
     font_style: QiCutFontStyle,
 ) -> Option<QiCutTextFontMetrics> {
-    let database = QICUT_SYSTEM_FONT_DATABASE.get_or_init(|| {
-        let mut database = QiCutFontDatabase::new();
-        database.load_system_fonts();
-        database
-    });
+    let database = qicut_system_font_database();
     let font_names = font_family
         .split(',')
         .map(|family| family.trim().trim_matches(['\'', '"']))

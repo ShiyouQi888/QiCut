@@ -1,3 +1,5 @@
+2026-12-11 MCP 系统字体发现：新增只读 `font.list`，从共享 `fontdb` 渲染字体库按 family 分组返回安装字体的数字 weight 与 normal/italic/oblique face，支持大小写不敏感检索与稳定分页；工具目录、capability、API 文档和 MCP-first system prompt 均提示 AI 在给字幕/合成文字指定字体前先查询。该能力列出系统字体；工程内 `@font-face`/项目字体资产与桌面搜索选择器仍未实现。
+
 2026-12-11 WebVTT 多层阴影动画：字幕 `@keyframes` 的 `text-shadow` 列表支持最多 8 层，逐层插值偏移、颜色、透明度与模糊，并复用静态字幕阴影的独立 ASS shadow-only 分层事件；顶层逗号拆分会忽略 rgb()/rgba() 内部逗号。所有显式 keyframe 列表需层数兼容，基础样式需为空或层数相同；`none` 会按目标层数补为透明层。层数不兼容时仅禁用该动画属性，静态样式及其它动画属性继续渲染。主文字事件不会重复绘制动画阴影，分层 shadow-only override 也不会覆盖动画生成的阴影标签；模糊仍近似 ASS edge blur。MCP capability、`caption.set_styles` 工具说明与 API 文档已同步。`cargo fmt --all -- --check`、离线 locked workspace `cargo check`、严格 Clippy 与 `git diff --check` 通过；未运行测试或画面验收。
 
 2026-12-11 WebVTT 多层静态字幕阴影：`caption.set_styles` 与共享 ASS renderer 现解析 CSS `text-shadow` 顶层列表，最多 8 层并正确忽略 rgb()/rgba() 内部逗号；每层用相同字幕文本生成独立的 shadow-only ASS event，按 CSS 顺序置于主文字层下方，保留原文本布局并可与 cue 背景框并用。MCP capability、工具说明及 API 参考公开上限和边界；模糊仍近似 ASS edge blur，静态阴影本身不受同日动画层数增量限制。
