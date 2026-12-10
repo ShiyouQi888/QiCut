@@ -399,6 +399,11 @@ OpenFilm's `planCutRange` workflow now maps to the core `CutTimelineRange` trans
 2026-12-07 media.lut_import now accepts linear half-domain LUT1D operations with exactly 65,536 table entries, one- or three-component arrays, optional raw 16-bit half-float sample encodings, and CTF 1.4+ hueAdjust=dw3. Half-domain interpolation uses IEEE binary16 conversion and adjacent-code interpolation; hue adjustment restores the middle channel's original relative position after the per-channel lookups. The operation is sampled into the existing 65³ managed LUT, so the chain result remains an approximation. Other interpolation modes and unsupported operations remain diagnostic failures. MCP capability metadata, media.lut_import, this API reference, and the color parity matrix now describe the supported subset. Offline locked workspace check, formatting, and strict Clippy pass; tests and image comparisons were not run.
 
 
+## Static CSS transform composition
+
+2026-12-10 OpenFilm 静态媒体片段与页面图层现将独立 CSS `translate`、`rotate`、`scale` 按规范顺序组合到 `transform` 函数列表中，再分解为 QiCut 原生 2D 几何；translate 支持 px/vw/vh/零和相对于元素边框盒的百分比，rotate 支持角度单位及可表示的 z 轴写法，scale 支持 2D 因子。`translate` 的非零深度、`scale` 的非单位 z 因子、非零 x/y 旋转轴、剪切/反射和越界组合返回迁移诊断。静态变换结果仍可与受支持的同元素 `transform` 属性关键帧组合；独立属性动画冲突沿用现有诊断。MCP capability、导入工具说明、API 和复刻矩阵已同步。离线 locked workspace 编译、格式检查与严格 Clippy 通过；未运行测试或画面对比。
+
+
 ## Static page CSS transform origin
 
 2026-12-07 静态 OpenFilm 页面图层现在导入 border-box 	ransform-origin 方位关键字、百分比、px/vw/vh 长度，并将其映射到静态与动画共用的原生锚点；仅接受零值作为可选第三坐标，非零 3D 深度与其他单位返回迁移诊断。缩放会同步重定位图层和变换锚点，避免以图层中心替代 CSS 指定原点。媒体剪辑继续使用 OpenFilm 运行时 --fx-ax/--fx-ay pivot；运行时会覆盖 CSS 	ransform-origin，导入器按该实际行为处理。MCP import 描述、API 与复刻对照矩阵已更新。离线 workspace check、格式检查与严格 Clippy 通过；未运行测试或桌面视觉验收。

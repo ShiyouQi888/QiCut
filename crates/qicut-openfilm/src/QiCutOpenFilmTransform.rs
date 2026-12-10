@@ -45,6 +45,15 @@ pub(super) fn qicut_parse_css_transform(
     value: &str,
     stage_dimensions: (u32, u32),
 ) -> Result<QiCutOpenFilmTransform, String> {
+    qicut_parse_css_transform_with_limits(value, stage_dimensions, 4096, 16)
+}
+
+pub(super) fn qicut_parse_css_transform_with_limits(
+    value: &str,
+    stage_dimensions: (u32, u32),
+    maximum_bytes: usize,
+    maximum_functions: usize,
+) -> Result<QiCutOpenFilmTransform, String> {
     let value = value.trim();
     if value.eq_ignore_ascii_case("none") {
         return Ok(QiCutOpenFilmTransform {
@@ -55,8 +64,10 @@ pub(super) fn qicut_parse_css_transform(
             rotation_deg: 0.0,
         });
     }
-    if value.is_empty() || value.len() > 4096 {
-        return Err("transform must contain at most 4096 CSS bytes".to_owned());
+    if value.is_empty() || value.len() > maximum_bytes {
+        return Err(format!(
+            "transform must contain at most {maximum_bytes} CSS bytes"
+        ));
     }
 
     let mut matrix = QiCutOpenFilmTransformMatrix::IDENTITY;
@@ -64,8 +75,10 @@ pub(super) fn qicut_parse_css_transform(
     let mut function_count = 0_usize;
     while !remaining.trim().is_empty() {
         function_count += 1;
-        if function_count > 16 {
-            return Err("transform lists are limited to 16 functions".to_owned());
+        if function_count > maximum_functions {
+            return Err(format!(
+                "transform lists are limited to {maximum_functions} functions"
+            ));
         }
         remaining = remaining.trim_start();
         let open = remaining
