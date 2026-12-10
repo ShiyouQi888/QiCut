@@ -173,6 +173,7 @@ const QICUT_MENU_VISION_CUTOUT_VIDEO_CHROMA: u32 = 14_206;
 const QICUT_MENU_VISION_CUTOUT_VIDEO_VITMATTE: u32 = 14_207;
 const QICUT_MENU_VISION_CUTOUT_VIDEO_FAST: u32 = 14_208;
 const QICUT_MENU_CAPTION_ANIMATION_BASE: u32 = 14_300;
+const QICUT_MENU_CAPTION_LOOK_BASE: u32 = 14_320;
 const QICUT_MENU_OPENFILM_BASE: u32 = 5_000;
 const QICUT_MENU_OPENFILM_CATEGORY_BASE: u32 = 6_000;
 const QICUT_MENU_OPENFILM_GROUP_BASE: u32 = 6_100;
@@ -2103,7 +2104,7 @@ unsafe fn qicut_create_caption_controls(hwnd: HWND) {
         (QICUT_CONTROL_CAPTION_NEW, "New Cue"),
         (QICUT_CONTROL_CAPTION_STYLES_TOGGLE, "Edit CSS"),
         (QICUT_CONTROL_CAPTION_STYLES_APPLY, "Apply CSS"),
-        (QICUT_CONTROL_CAPTION_ANIMATION, "Animate"),
+        (QICUT_CONTROL_CAPTION_ANIMATION, "Look / FX"),
         (QICUT_CONTROL_CAPTION_VISUAL_APPLY, "Apply Visual"),
     ] {
         let class = qicut_wide("BUTTON");
@@ -5955,6 +5956,27 @@ fn qicut_show_caption_animation_menu(hwnd: HWND) -> Result<(), String> {
         qicut_wide("Word FX: Box"),
         qicut_wide("Word FX: Underline"),
     ];
+    let look_labels = [
+        qicut_wide("Look: Outline"),
+        qicut_wide("Look: Bar"),
+        qicut_wide("Look: Bold"),
+        qicut_wide("Look: Yellow"),
+        qicut_wide("Look: Clean"),
+        qicut_wide("Look: Soft Box"),
+        qicut_wide("Look: White Box"),
+        qicut_wide("Look: Yellow Box"),
+        qicut_wide("Look: News"),
+        qicut_wide("Look: Variety"),
+        qicut_wide("Look: Pink"),
+        qicut_wide("Look: Blue Edge"),
+        qicut_wide("Look: Gold"),
+        qicut_wide("Look: Block"),
+        qicut_wide("Look: Neon"),
+        qicut_wide("Look: Cinema"),
+        qicut_wide("Look: Typewriter"),
+        qicut_wide("Look: Thin"),
+        qicut_wide("Look: Renderer Default"),
+    ];
     let result = (|| {
         for (index, label) in labels.iter().enumerate() {
             if unsafe {
@@ -5995,6 +6017,22 @@ fn qicut_show_caption_animation_menu(hwnd: HWND) -> Result<(), String> {
                 return Err("Windows could not populate caption word effects".to_owned());
             }
         }
+        if unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) } == 0 {
+            return Err("Windows could not add the caption look menu section".to_owned());
+        }
+        for (index, label) in look_labels.iter().enumerate() {
+            if unsafe {
+                AppendMenuW(
+                    menu,
+                    MF_STRING,
+                    (QICUT_MENU_CAPTION_LOOK_BASE + index as u32) as usize,
+                    label.as_ptr(),
+                )
+            } == 0
+            {
+                return Err("Windows could not populate the caption look presets".to_owned());
+            }
+        }
         let mut point = POINT::default();
         if unsafe { GetCursorPos(&mut point) } == 0 {
             return Err("Windows could not read the caption animation menu position".to_owned());
@@ -6025,6 +6063,11 @@ fn qicut_show_caption_animation_menu(hwnd: HWND) -> Result<(), String> {
         let effect = qicut_project::QiCutCaptionWordEffect::ALL
             [(command - QICUT_MENU_CAPTION_ANIMATION_BASE - 6) as usize];
         return qicut_editor::qicut_apply_selected_caption_word_effect(effect);
+    }
+    if (QICUT_MENU_CAPTION_LOOK_BASE..QICUT_MENU_CAPTION_LOOK_BASE + 19).contains(&command) {
+        let look =
+            qicut_project::QiCutCaptionLook::ALL[(command - QICUT_MENU_CAPTION_LOOK_BASE) as usize];
+        return qicut_editor::qicut_apply_selected_caption_look(look);
     }
     let preset = match command.checked_sub(QICUT_MENU_CAPTION_ANIMATION_BASE) {
         Some(0) => qicut_project::QiCutCaptionAnimationPreset::FadeIn,

@@ -36,18 +36,19 @@ use qicut_project::{
     QiCutAssetProvenance, QiCutBlendMode, QiCutCanvasAuthor, QiCutCanvasBoard, QiCutCanvasColor,
     QiCutCanvasEdge, QiCutCanvasEdit, QiCutCanvasGeneration, QiCutCanvasMediaKind, QiCutCanvasNode,
     QiCutCanvasNodeKind, QiCutCaptionAnimationEasing, QiCutCaptionAnimationPreset, QiCutCaptionCue,
-    QiCutCaptionVisualStyle, QiCutCaptionWordEffect, QiCutClip, QiCutClipSource, QiCutClipVisual,
-    QiCutColorAdjust, QiCutColorWheels, QiCutCornerRadii, QiCutCornerRadius, QiCutEasing,
-    QiCutEffect, QiCutFontStyle, QiCutKeyframe, QiCutMask, QiCutMaskFade, QiCutMaskShape,
-    QiCutMaskStroke, QiCutMaskStrokePosition, QiCutProject, QiCutRational, QiCutReviewAnnotation,
-    QiCutReviewRegion, QiCutReviewReply, QiCutSequence, QiCutTextAlign, QiCutTextAnimation,
-    QiCutTextTransform, QiCutTimelineMarker, QiCutTimelineMarkerAnchor, QiCutTimelineMarkerColor,
-    QiCutTimelineMovePreset, QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrack,
-    QiCutTrackKind, QiCutTransformAnchor, QiCutValue, qicut_auto_time_caption_words,
-    qicut_build_canvas_template, qicut_caption_cue_id, qicut_caption_visual_style_from_styles,
-    qicut_parse_webvtt_document, qicut_snap_clip_start_excluding,
-    qicut_snap_clip_start_for_duration, qicut_timeline_marker_position_us,
-    qicut_update_caption_animation_preset, qicut_update_caption_visual_styles,
+    QiCutCaptionLook, QiCutCaptionVisualStyle, QiCutCaptionWordEffect, QiCutClip, QiCutClipSource,
+    QiCutClipVisual, QiCutColorAdjust, QiCutColorWheels, QiCutCornerRadii, QiCutCornerRadius,
+    QiCutEasing, QiCutEffect, QiCutFontStyle, QiCutKeyframe, QiCutMask, QiCutMaskFade,
+    QiCutMaskShape, QiCutMaskStroke, QiCutMaskStrokePosition, QiCutProject, QiCutRational,
+    QiCutReviewAnnotation, QiCutReviewRegion, QiCutReviewReply, QiCutSequence, QiCutTextAlign,
+    QiCutTextAnimation, QiCutTextTransform, QiCutTimelineMarker, QiCutTimelineMarkerAnchor,
+    QiCutTimelineMarkerColor, QiCutTimelineMovePreset, QiCutTimelineTransitionEdge,
+    QiCutTimelineTransitionKind, QiCutTrack, QiCutTrackKind, QiCutTransformAnchor, QiCutValue,
+    qicut_auto_time_caption_words, qicut_build_canvas_template, qicut_caption_cue_id,
+    qicut_caption_visual_style_from_styles, qicut_parse_webvtt_document,
+    qicut_snap_clip_start_excluding, qicut_snap_clip_start_for_duration,
+    qicut_timeline_marker_position_us, qicut_update_caption_animation_preset,
+    qicut_update_caption_look_styles, qicut_update_caption_visual_styles,
     qicut_update_caption_word_effect_styles,
 };
 use qicut_render::{
@@ -6280,6 +6281,61 @@ fn qicut_selected_caption_track_snapshot() -> Result<(String, QiCutTrack), Strin
         return Err(format!("Captions track is locked: {}", track.id));
     }
     Ok((sequence.id.clone(), track.clone()))
+}
+
+pub(super) fn qicut_apply_selected_caption_look(look: QiCutCaptionLook) -> Result<(), String> {
+    let state = qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    if state.busy {
+        return Err("Wait for the current render or import to finish".to_owned());
+    }
+    let project = state
+        .project
+        .as_ref()
+        .ok_or_else(|| "Create or open a project first".to_owned())?;
+    let sequence = project
+        .sequences
+        .iter()
+        .find(|sequence| Some(&sequence.id) == state.selected_sequence_id.as_ref())
+        .ok_or_else(|| "The selected sequence no longer exists".to_owned())?;
+    let track = state
+        .selected_caption_id
+        .as_ref()
+        .and_then(|caption_id| {
+            sequence.tracks.iter().find(|track| {
+                track
+                    .captions
+                    .iter()
+                    .any(|caption| &caption.id == caption_id)
+            })
+        })
+        .or_else(|| {
+            sequence
+                .tracks
+                .iter()
+                .find(|track| Some(&track.id) == state.selected_track_id.as_ref())
+        })
+        .filter(|track| track.kind == QiCutTrackKind::Captions)
+        .ok_or_else(|| "Select a captions track or one of its cues first".to_owned())?;
+    if track.locked {
+        return Err(format!("Captions track is locked: {}", track.id));
+    }
+    let sequence_id = sequence.id.clone();
+    let track_id = track.id.clone();
+    let styles = qicut_update_caption_look_styles(
+        &track.caption_styles,
+        look,
+        sequence.width,
+        sequence.height,
+    )?;
+    drop(state);
+    qicut_apply_command(
+        QiCutEditCommand::SetCaptionStyles {
+            sequence_id,
+            track_id,
+            styles,
+        },
+        format!("Applied caption look {}", look.id()),
+    )
 }
 
 pub(super) fn qicut_selected_caption_styles() -> Option<(String, Vec<String>, bool)> {

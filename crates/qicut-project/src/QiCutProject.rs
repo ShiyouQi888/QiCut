@@ -37,6 +37,12 @@ pub use qicut_caption_style::{
     QICUT_CAPTION_VISUAL_STYLE_MARKER, QiCutCaptionVisualStyle,
     qicut_caption_visual_style_from_styles, qicut_update_caption_visual_styles,
 };
+#[path = "QiCutCaptionLook.rs"]
+mod qicut_caption_look;
+pub use qicut_caption_look::{
+    QICUT_CAPTION_LOOK_MARKER, QiCutCaptionLook, QiCutCaptionLookDescriptor,
+    qicut_caption_look_catalog, qicut_update_caption_look_styles,
+};
 #[path = "QiCutCaptionAnimationPreset.rs"]
 mod qicut_caption_animation_preset;
 pub use qicut_caption_animation_preset::{

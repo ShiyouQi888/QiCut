@@ -109,19 +109,20 @@ use qicut_project::{
     QICUT_PRODUCT_MARKER, QICUT_TRANSCRIPT_PAGE_LIMIT, QiCutAnimatedProperty, QiCutAsset,
     QiCutAssetGeneration, QiCutAssetKind, QiCutAssetMetadata, QiCutAssetProvenance, QiCutBlendMode,
     QiCutCanvasBoard, QiCutCanvasEdit, QiCutCanvasNodeKind, QiCutCaptionAnimationEasing,
-    QiCutCaptionAnimationPreset, QiCutCaptionCue, QiCutCaptionVisualStyle, QiCutCaptionWordEffect,
-    QiCutClip, QiCutClipSource, QiCutClipVisual, QiCutColorAdjust, QiCutColorWheels,
-    QiCutComposition, QiCutCrop, QiCutCustomMaskCss, QiCutEffect, QiCutKeyframe, QiCutLayer,
-    QiCutLayerAnimationPreset, QiCutLayerContent, QiCutLayerVisual, QiCutMask, QiCutMaskFade,
-    QiCutMaskStroke, QiCutProject, QiCutRational, QiCutReviewAnnotation, QiCutReviewReply,
-    QiCutSequence, QiCutTextAnimation, QiCutTimelineMarker, QiCutTimelineMovePreset,
-    QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrack, QiCutTrackKind,
-    QiCutTransformAnchor, QiCutWebVttDocument, qicut_auto_time_caption_words,
+    QiCutCaptionAnimationPreset, QiCutCaptionCue, QiCutCaptionLook, QiCutCaptionVisualStyle,
+    QiCutCaptionWordEffect, QiCutClip, QiCutClipSource, QiCutClipVisual, QiCutColorAdjust,
+    QiCutColorWheels, QiCutComposition, QiCutCrop, QiCutCustomMaskCss, QiCutEffect, QiCutKeyframe,
+    QiCutLayer, QiCutLayerAnimationPreset, QiCutLayerContent, QiCutLayerVisual, QiCutMask,
+    QiCutMaskFade, QiCutMaskStroke, QiCutProject, QiCutRational, QiCutReviewAnnotation,
+    QiCutReviewReply, QiCutSequence, QiCutTextAnimation, QiCutTimelineMarker,
+    QiCutTimelineMovePreset, QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrack,
+    QiCutTrackKind, QiCutTransformAnchor, QiCutWebVttDocument, qicut_auto_time_caption_words,
     qicut_build_canvas_template, qicut_canvas_template_catalog, qicut_caption_cue_id,
-    qicut_format_webvtt_document, qicut_layer_animation_preset_catalog, qicut_parse_cube_lut,
-    qicut_parse_webvtt_document, qicut_step_frame_time_us, qicut_timeline_marker_position_us,
-    qicut_timeline_transition_is_current, qicut_transcript_page, qicut_transcript_selection_ranges,
-    qicut_update_caption_animation_preset, qicut_update_caption_visual_styles,
+    qicut_caption_look_catalog, qicut_format_webvtt_document, qicut_layer_animation_preset_catalog,
+    qicut_parse_cube_lut, qicut_parse_webvtt_document, qicut_step_frame_time_us,
+    qicut_timeline_marker_position_us, qicut_timeline_transition_is_current, qicut_transcript_page,
+    qicut_transcript_selection_ranges, qicut_update_caption_animation_preset,
+    qicut_update_caption_look_styles, qicut_update_caption_visual_styles,
     qicut_update_caption_word_effect_styles,
 };
 use qicut_render::{
@@ -2548,6 +2549,17 @@ pub struct QiCutCaptionVisualStyleSetInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutCaptionLookApplyInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    pub sequence_id: String,
+    pub track_id: String,
+    /// OpenFilm built-in look ID, or `none` to remove QiCut-generated look and visual overrides.
+    pub preset: QiCutCaptionLook,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutCaptionImportInput {
     pub project_id: String,
     pub expected_revision: u64,
@@ -3879,6 +3891,8 @@ impl QiCutMcpServer {
                 "caption.transcript.inspect",
                 "caption.transcript.cut_words",
                 "caption.animation.apply_preset",
+                "caption.look.catalog",
+                "caption.look.apply",
                 "caption.set_styles",
                 "caption.set_visual_style",
                 "caption.translate",
@@ -4255,6 +4269,15 @@ impl QiCutMcpServer {
             "shadow_offset_axis": "horizontal_and_vertical",
             "scope": "One captions track. The generated QiCut ::cue rule preserves all user-authored WebVTT STYLE blocks.",
             "mutation": "Revision-checked, undoable, shared by the Win32 editor and MCP."
+        });
+        capabilities["caption_looks"] = json!({
+            "catalog_tool": "caption.look.catalog",
+            "apply_tool": "caption.look.apply",
+            "source": "OpenFilm FILM_SUBTITLE_LOOKS",
+            "presets": QiCutCaptionLook::ALL,
+            "scope": "One captions track",
+            "mutation": "Revision-checked and undoable; replaces QiCut-generated caption look/visual overrides while preserving authored WebVTT styles.",
+            "renderer_limitations": "ASS rendering approximates separate CSS stroke/shadow colors and font stacks; cue box padding and radius are not represented."
         });
         capabilities["caption_word_effects"] = json!({
             "tools": ["caption.word_timing.auto", "caption.word_effect"],
@@ -16340,6 +16363,83 @@ impl QiCutMcpServer {
         .await
         {
             Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "caption.look.catalog",
+        description = "List OpenFilm's 18 built-in static caption looks plus the renderer-default reset action, including notes on native ASS rendering fidelity."
+    )]
+    async fn caption_look_catalog(&self) -> Json<QiCutToolResponse> {
+        Self::response_ok(json!({"looks": qicut_caption_look_catalog()}))
+    }
+
+    #[tool(
+        name = "caption.look.apply",
+        description = "Apply one OpenFilm built-in static caption look to a whole captions track. Presets are outline, bar, bold, yellow, clean, soft-box, white-box, yellow-box, news, variety, pink, blue-edge, gold, block, neon, cinema, type, thin, or none. `none` removes QiCut-generated look and typed visual overrides. Authored WebVTT STYLE rules remain; the change is revision-checked, undoable, and uses the shared native subtitle preview/export renderer. The native ASS renderer approximates separate outline/shadow colors and font stacks, and does not represent CSS box padding or radius."
+    )]
+    async fn caption_look_apply(
+        &self,
+        Parameters(input): Parameters<QiCutCaptionLookApplyInput>,
+    ) -> Json<QiCutToolResponse> {
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        let Some(sequence) = project
+            .sequences
+            .iter()
+            .find(|sequence| sequence.id == input.sequence_id)
+        else {
+            return Self::response_error(
+                "CAPTION_NOT_FOUND",
+                "sequence or caption track not found",
+            );
+        };
+        let Some(track) = sequence
+            .tracks
+            .iter()
+            .find(|track| track.id == input.track_id)
+        else {
+            return Self::response_error(
+                "CAPTION_NOT_FOUND",
+                "sequence or caption track not found",
+            );
+        };
+        if track.kind != QiCutTrackKind::Captions {
+            return Self::response_error("INVALID_CAPTION_TRACK", "track is not a captions track");
+        }
+        if track.locked {
+            return Self::response_error("TRACK_LOCKED", "captions track is locked");
+        }
+        let styles = match qicut_update_caption_look_styles(
+            &track.caption_styles,
+            input.preset,
+            sequence.width,
+            sequence.height,
+        ) {
+            Ok(styles) => styles,
+            Err(message) => return Self::response_error("INVALID_CAPTION_LOOK", message),
+        };
+        let look = input.preset;
+        let look_id = look.id();
+        let command = QiCutEditCommand::SetCaptionStyles {
+            sequence_id: input.sequence_id,
+            track_id: input.track_id,
+            styles,
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(mutation)) => Self::response_ok(json!({
+                "look": look_id,
+                "mutation": mutation
+            })),
             Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
             Err(error) => Self::response_error("INTERNAL", error.to_string()),
         }
