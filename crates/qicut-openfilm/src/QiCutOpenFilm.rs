@@ -5090,6 +5090,45 @@ fn qicut_parse_css_keyframes(
         };
         let mask_tracks = qicut_parse_css_mask_keyframes(body, name, diagnostics);
         let body_without_mask_metadata = qicut_css_strip_mask_key_comments(body);
+        // Euler tracks only match the native representation when every non-identity key uses one axis.
+        let (contains_3d_axis_rotation, incompatible_3d_transform_keyframes) = {
+            let mut rotation_axis = None;
+            let mut incompatible = false;
+            for (_, text) in qicut_css_blocks(&body_without_mask_metadata) {
+                let mut declarations = root_custom_properties.to_vec();
+                declarations.extend(qicut_parse_css_declarations(text));
+                qicut_resolve_css_custom_properties(&mut declarations);
+                let Some((_, transform_value)) = declarations
+                    .iter()
+                    .rev()
+                    .find(|(property, _)| property == "transform")
+                else {
+                    continue;
+                };
+                if transform_value.trim().eq_ignore_ascii_case("none") {
+                    continue;
+                }
+                let Some(Ok((property, degrees))) =
+                    qicut_parse_css_3d_axis_rotation(transform_value)
+                else {
+                    incompatible = true;
+                    continue;
+                };
+                if degrees.abs() <= f64::EPSILON {
+                    continue;
+                }
+                if !matches!(
+                    property,
+                    QiCutAnimatedProperty::RotationXDeg | QiCutAnimatedProperty::RotationYDeg
+                ) || rotation_axis.is_some_and(|axis| axis != property)
+                {
+                    incompatible = true;
+                } else {
+                    rotation_axis = Some(property);
+                }
+            }
+            (rotation_axis.is_some(), incompatible)
+        };
         let mut filter_properties = Vec::new();
         let mut filter_signature = None;
         let mut filter_signature_conflict = false;
@@ -5194,6 +5233,8 @@ fn qicut_parse_css_keyframes(
                 &declarations,
                 name,
                 (stage_width, stage_height),
+                contains_3d_axis_rotation,
+                incompatible_3d_transform_keyframes,
                 &filter_properties,
                 diagnostics,
             );
@@ -5250,6 +5291,9 @@ fn qicut_parse_css_keyframes(
                             QiCutAnimatedProperty::Position
                                 | QiCutAnimatedProperty::Scale
                                 | QiCutAnimatedProperty::RotationDeg
+                                | QiCutAnimatedProperty::DepthPx
+                                | QiCutAnimatedProperty::RotationXDeg
+                                | QiCutAnimatedProperty::RotationYDeg
                         );
                     let translate_percent_axes = if *property == QiCutAnimatedProperty::Position {
                         parsed_values.translate_percent_axes
@@ -5512,6 +5556,8 @@ fn qicut_parse_css_keyframe_values(
     declarations: &[(String, String)],
     animation_name: &str,
     stage_dimensions: (u32, u32),
+    include_3d_transform_channels: bool,
+    incompatible_3d_transform_keyframes: bool,
     filter_properties: &[QiCutAnimatedProperty],
     diagnostics: &mut Vec<QiCutDiagnostic>,
 ) -> QiCutParsedCssKeyframeValues {
@@ -5643,7 +5689,21 @@ fn qicut_parse_css_keyframe_values(
         } else {
             stage_dimensions
         };
-        let parsed_transform = if has_individual_transform {
+        let simple_3d_rotation = if has_individual_transform || has_percentage {
+            None
+        } else {
+            qicut_parse_css_3d_axis_rotation(value).and_then(Result::ok)
+        };
+        let identity_transform = value.trim().eq_ignore_ascii_case("none")
+            || simple_3d_rotation.is_some_and(|(_, degrees)| degrees.abs() <= f64::EPSILON);
+        let has_incompatible_3d_transform = include_3d_transform_channels
+            && incompatible_3d_transform_keyframes
+            && !identity_transform;
+        let parsed_transform = if has_incompatible_3d_transform {
+            Err("CSS 3D keyframes must use one standalone X or Y rotation axis".to_owned())
+        } else if simple_3d_rotation.is_some() {
+            qicut_parse_css_transform("none", stage_dimensions)
+        } else if has_individual_transform {
             qicut_parse_static_css_transform(declarations, stage_dimensions, reference_dimensions)
                 .map_err(|(_, message)| message)
         } else if has_percentage {
@@ -5689,10 +5749,52 @@ fn qicut_parse_css_keyframe_values(
                         QiCutAnimatedProperty::RotationDeg,
                         false,
                         QiCutValue::Scalar {
-                            value: transform.rotation_deg,
+                            value: if simple_3d_rotation.is_some_and(|(property, _)| {
+                                property == QiCutAnimatedProperty::RotationDeg
+                            }) {
+                                simple_3d_rotation
+                                    .map_or(transform.rotation_deg, |(_, value)| value)
+                            } else {
+                                transform.rotation_deg
+                            },
                         },
                     ),
                 ]);
+                if include_3d_transform_channels {
+                    values.extend([
+                        (
+                            QiCutAnimatedProperty::DepthPx,
+                            false,
+                            QiCutValue::Scalar { value: 0.0 },
+                        ),
+                        (
+                            QiCutAnimatedProperty::RotationXDeg,
+                            false,
+                            QiCutValue::Scalar {
+                                value: simple_3d_rotation.map_or(0.0, |(property, value)| {
+                                    if property == QiCutAnimatedProperty::RotationXDeg {
+                                        value
+                                    } else {
+                                        0.0
+                                    }
+                                }),
+                            },
+                        ),
+                        (
+                            QiCutAnimatedProperty::RotationYDeg,
+                            false,
+                            QiCutValue::Scalar {
+                                value: simple_3d_rotation.map_or(0.0, |(property, value)| {
+                                    if property == QiCutAnimatedProperty::RotationYDeg {
+                                        value
+                                    } else {
+                                        0.0
+                                    }
+                                }),
+                            },
+                        ),
+                    ]);
+                }
             }
             Err(message) => {
                 invalid.extend([
@@ -5700,6 +5802,13 @@ fn qicut_parse_css_keyframe_values(
                     QiCutAnimatedProperty::Scale,
                     QiCutAnimatedProperty::RotationDeg,
                 ]);
+                if include_3d_transform_channels {
+                    invalid.extend([
+                        QiCutAnimatedProperty::DepthPx,
+                        QiCutAnimatedProperty::RotationXDeg,
+                        QiCutAnimatedProperty::RotationYDeg,
+                    ]);
+                }
                 qicut_push_diagnostic(
                     diagnostics,
                     "invalid_css_keyframe_transform",
@@ -6772,17 +6881,31 @@ fn qicut_parse_css_visual_animation_from_declarations(
     let mut expanded_keyframe_total = 0_usize;
     let has_static_transform = qicut_page_css_value(declarations, "transform")
         .is_some_and(|value| !value.trim().eq_ignore_ascii_case("none"));
-    let has_static_individual_transform =
-        ["translate", "rotate", "scale"]
-            .into_iter()
-            .any(|property| {
-                qicut_page_css_value(declarations, property)
-                    .is_some_and(|value| !value.trim().eq_ignore_ascii_case("none"))
-            });
+    let has_static_individual_transform = [
+        "translate",
+        "rotate",
+        "scale",
+        "--fx-z",
+        "--fx-rx",
+        "--fx-ry",
+    ]
+    .into_iter()
+    .any(|property| {
+        qicut_page_css_value(declarations, property)
+            .is_some_and(|value| !value.trim().eq_ignore_ascii_case("none"))
+    });
     let has_anchor_animation = definition
         .tracks
         .iter()
         .any(|track| track.property == QiCutAnimatedProperty::Anchor);
+    let has_3d_transform_keyframes = definition.tracks.iter().any(|track| {
+        matches!(
+            track.property,
+            QiCutAnimatedProperty::DepthPx
+                | QiCutAnimatedProperty::RotationXDeg
+                | QiCutAnimatedProperty::RotationYDeg
+        )
+    });
     let mut static_transform_warning_emitted = false;
     let expansion = QiCutCssAnimationExpansion {
         duration_us,
@@ -6925,11 +7048,15 @@ fn qicut_parse_css_visual_animation_from_declarations(
             QiCutAnimatedProperty::Position
                 | QiCutAnimatedProperty::Scale
                 | QiCutAnimatedProperty::RotationDeg
+                | QiCutAnimatedProperty::DepthPx
+                | QiCutAnimatedProperty::RotationXDeg
+                | QiCutAnimatedProperty::RotationYDeg
         );
         let static_transform_composition_is_unsupported = is_transform_component
             && (has_static_individual_transform
                 || (has_static_transform
-                    && (!css_track.from_transform_property
+                    && (has_3d_transform_keyframes
+                        || !css_track.from_transform_property
                         || context.static_transform.is_none()
                         || has_anchor_animation)));
         if static_transform_composition_is_unsupported {
@@ -10482,6 +10609,76 @@ fn qicut_parse_css_dimension(value: &str) -> Result<u32, String> {
 
 fn qicut_parse_css_rotation(value: &str) -> Result<f64, String> {
     qicut_parse_css_individual_rotate(value)
+}
+
+fn qicut_parse_css_3d_axis_rotation(
+    value: &str,
+) -> Option<Result<(QiCutAnimatedProperty, f64), String>> {
+    let value = value.trim();
+    let open = value.find('(')?;
+    if !value.ends_with(')') || value[open + 1..value.len() - 1].contains(['(', ')']) {
+        return None;
+    }
+    let function = value[..open].trim().to_ascii_lowercase();
+    let arguments = value[open + 1..value.len() - 1].trim();
+    match function.as_str() {
+        "rotatex" | "rotatey" => Some(qicut_parse_css_rotation(arguments).map(|degrees| {
+            (
+                if function == "rotatex" {
+                    QiCutAnimatedProperty::RotationXDeg
+                } else {
+                    QiCutAnimatedProperty::RotationYDeg
+                },
+                degrees,
+            )
+        })),
+        "rotate3d" => {
+            let parts = qicut_css_split_top_level(arguments, ',');
+            if parts.len() != 4 {
+                return Some(Err(
+                    "rotate3d() needs three numeric axis values and one angle".to_owned(),
+                ));
+            }
+            let axis = parts[..3]
+                .iter()
+                .map(|part| part.trim().parse::<f64>())
+                .collect::<Result<Vec<_>, _>>();
+            let axis = match axis {
+                Ok(axis)
+                    if axis
+                        .iter()
+                        .all(|component| component.is_finite() && component.abs() <= 65_536.0) =>
+                {
+                    axis
+                }
+                _ => {
+                    return Some(Err(
+                        "rotate3d() axis values must be finite and bounded".to_owned()
+                    ));
+                }
+            };
+            let active_axis = axis
+                .iter()
+                .enumerate()
+                .filter(|(_, component)| component.abs() > f64::EPSILON)
+                .collect::<Vec<_>>();
+            if active_axis.len() != 1 {
+                return Some(Err(
+                    "rotate3d() is supported only for a pure X, Y, or Z axis".to_owned(),
+                ));
+            }
+            let (axis_index, component) = active_axis[0];
+            Some(qicut_parse_css_rotation(parts[3].trim()).map(|degrees| {
+                let property = match axis_index {
+                    0 => QiCutAnimatedProperty::RotationXDeg,
+                    1 => QiCutAnimatedProperty::RotationYDeg,
+                    _ => QiCutAnimatedProperty::RotationDeg,
+                };
+                (property, degrees * component.signum())
+            }))
+        }
+        _ => None,
+    }
 }
 
 fn qicut_parse_css_angle(value: &str) -> Result<f64, String> {
