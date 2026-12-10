@@ -1202,6 +1202,7 @@ version = "0.1.0"
 name = "qicut-core"
 version = "0.1.0"
 dependencies = [
+ "fontdb",
  "getrandom 0.4.3",
  "qicut-project",
  "schemars",

@@ -362,6 +362,10 @@ pub(crate) fn qicut_extract_project_package(
         qicut_package_path_is_valid(&lut.relative_path)?;
         expected_paths.insert(lut.relative_path.clone());
     }
+    for font in &project.fonts {
+        qicut_package_path_is_valid(&font.relative_path)?;
+        expected_paths.insert(font.relative_path.clone());
+    }
     let actual_paths = header
         .files
         .iter()
@@ -369,7 +373,8 @@ pub(crate) fn qicut_extract_project_package(
         .collect::<BTreeSet<_>>();
     if expected_paths != actual_paths {
         return Err(QiCutProjectPackageError::Invalid(
-            "package files do not exactly match the project asset and LUT references".to_owned(),
+            "package files do not exactly match the project asset, font, and LUT references"
+                .to_owned(),
         ));
     }
 

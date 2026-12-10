@@ -1,4 +1,6 @@
-2026-12-11 MCP 系统字体发现：新增只读 `font.list`，从共享 `fontdb` 渲染字体库按 family 分组返回安装字体的数字 weight 与 normal/italic/oblique face，支持大小写不敏感检索与稳定分页；工具目录、capability、API 文档和 MCP-first system prompt 均提示 AI 在给字幕/合成文字指定字体前先查询。该能力列出系统字体；工程内 `@font-face`/项目字体资产与桌面搜索选择器仍未实现。
+2026-12-11 工程字体资产闭环：项目 manifest 新增向后兼容的字体 face 表与受限 `media/fonts/<id>.ttf|otf` 路径；MCP `font.import` 解析单 face TTF/OTF（32 MiB 上限）并以 revision/operation_id 注册为可撤销事务，`font.project_list` 发现，`font.remove` 可撤销移除。Renderer 按 family/weight/style 选工程字体文件用于静态及动画合成文字，libass 字幕通过 fontsdir 读取；渲染 checkpoint 纳入字体文件元数据；`QICUTPK1` 精确收录当前登记字体，导入时校验 manifest 引用。更新 capability、工具目录、MCP-first prompt 与 API 文档。暂不支持 WOFF/WOFF2、字体集合、多 face 文件解析、OpenFilm HTML/CSS `@font-face` 自动发现、桌面字体选择器与 UI 文件导入；未运行图像级渲染验收。
+
+2026-12-11 MCP 系统字体发现：新增只读 `font.list`，从共享 `fontdb` 渲染字体库按 family 分组返回安装字体的数字 weight 与 normal/italic/oblique face，支持大小写不敏感检索与稳定分页；该工具仍只枚举系统字体，工程字体由上方独立 API 发现。
 
 2026-12-11 WebVTT 多层阴影动画：字幕 `@keyframes` 的 `text-shadow` 列表支持最多 8 层，逐层插值偏移、颜色、透明度与模糊，并复用静态字幕阴影的独立 ASS shadow-only 分层事件；顶层逗号拆分会忽略 rgb()/rgba() 内部逗号。所有显式 keyframe 列表需层数兼容，基础样式需为空或层数相同；`none` 会按目标层数补为透明层。层数不兼容时仅禁用该动画属性，静态样式及其它动画属性继续渲染。主文字事件不会重复绘制动画阴影，分层 shadow-only override 也不会覆盖动画生成的阴影标签；模糊仍近似 ASS edge blur。MCP capability、`caption.set_styles` 工具说明与 API 文档已同步。`cargo fmt --all -- --check`、离线 locked workspace `cargo check`、严格 Clippy 与 `git diff --check` 通过；未运行测试或画面验收。
 

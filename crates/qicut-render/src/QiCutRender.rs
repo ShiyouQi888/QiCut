@@ -3025,6 +3025,34 @@ impl QiCutRenderEngine {
             qicut_render_output_dimensions(&sequence, options.scale, options.four_k)?;
         let (motion_blur_samples, sampling_frame_rate, sample_offsets, shutter) =
             qicut_resolve_motion_blur(sequence.frame_rate, options)?;
+        let project_font_directory = if let Some(font) = project.fonts.first() {
+            let path = store
+                .resolve_asset_path(&font.relative_path)
+                .map_err(|error| QiCutRenderError::Media(error.to_string()))?;
+            Some(
+                path.parent()
+                    .ok_or_else(|| {
+                        QiCutRenderError::Media("project font has no parent directory".to_owned())
+                    })?
+                    .to_path_buf(),
+            )
+        } else {
+            None
+        };
+        for font in project.fonts.iter().skip(1) {
+            store
+                .resolve_asset_path(&font.relative_path)
+                .map_err(|error| QiCutRenderError::Media(error.to_string()))?;
+        }
+        let caption_fontsdir = project_font_directory
+            .as_deref()
+            .map(|directory| {
+                format!(
+                    ":fontsdir='{}'",
+                    qicut_escape_filter_option(&directory.to_string_lossy())
+                )
+            })
+            .unwrap_or_default();
 
         let mut composition_roots = Vec::new();
         for track in &sequence.tracks {
@@ -3668,7 +3696,7 @@ impl QiCutRenderEngine {
                 let mut caption_input_label = offset_label;
                 for (caption_index, _) in caption_ass.iter().enumerate() {
                     filter_graph.push_str(&format!(
-                        "[{caption_input_label}]ass=filename='{QICUT_CAPTION_FILE_TOKEN_PREFIX}{caption_index}'"
+                        "[{caption_input_label}]ass=filename='{QICUT_CAPTION_FILE_TOKEN_PREFIX}{caption_index}'{caption_fontsdir}"
                     ));
                     let is_last_caption = caption_index + 1 == caption_ass.len();
                     let next_label = if is_last_caption {
@@ -4009,19 +4037,34 @@ impl QiCutRenderEngine {
                         ),
                     )
                 }
-                QiCutLayerContent::Text { .. } => (
-                    layer.visual.width_px.unwrap_or(composition.width),
-                    layer.visual.height_px.unwrap_or(composition.height),
-                    qicut_text_layer_filter(
-                        layer,
-                        (composition.width, composition.height),
-                        composition.duration_us,
-                        frame_rate,
-                        workspace,
-                        &mut text_files,
-                        index,
-                    )?,
-                ),
+                QiCutLayerContent::Text {
+                    font_family,
+                    font_weight,
+                    font_style,
+                    ..
+                } => {
+                    let font_file = qicut_resolve_project_font_file(
+                        store,
+                        project,
+                        font_family,
+                        *font_weight,
+                        *font_style,
+                    )?;
+                    (
+                        layer.visual.width_px.unwrap_or(composition.width),
+                        layer.visual.height_px.unwrap_or(composition.height),
+                        qicut_text_layer_filter(
+                            layer,
+                            (composition.width, composition.height),
+                            composition.duration_us,
+                            frame_rate,
+                            workspace,
+                            &mut text_files,
+                            index,
+                            font_file.as_deref(),
+                        )?,
+                    )
+                }
                 QiCutLayerContent::Shape { shape, fill } => (
                     layer.visual.width_px.unwrap_or(composition.width),
                     layer.visual.height_px.unwrap_or(composition.height),
@@ -5248,6 +5291,18 @@ fn qicut_render_checkpoint_fingerprint(
         hasher.update((caption.len() as u64).to_be_bytes());
         hasher.update(caption.as_bytes());
     }
+    for font in &project.fonts {
+        hasher.update((font.id.len() as u64).to_be_bytes());
+        hasher.update(font.id.as_bytes());
+        hasher.update((font.family.len() as u64).to_be_bytes());
+        hasher.update(font.family.as_bytes());
+        hasher.update(font.weight.to_be_bytes());
+        hasher.update([font.style as u8]);
+        let path = store
+            .resolve_asset_path(&font.relative_path)
+            .map_err(|error| QiCutRenderError::Media(error.to_string()))?;
+        qicut_hash_render_input_metadata(&mut hasher, &path)?;
+    }
     let mut input_index = 0_usize;
     while input_index + 1 < plan.input_args.len() {
         if plan.input_args[input_index] == "-i" {
@@ -5437,6 +5492,53 @@ fn qicut_composition_order(
     Ok(order)
 }
 
+fn qicut_resolve_project_font_file(
+    store: &QiCutProjectStore,
+    project: &QiCutProject,
+    family_stack: &str,
+    weight: f64,
+    style: QiCutFontStyle,
+) -> Result<Option<PathBuf>, QiCutRenderError> {
+    let requested_families = family_stack
+        .split(',')
+        .map(|family| family.trim().trim_matches(['\'', '"']))
+        .filter(|family| !family.is_empty())
+        .collect::<Vec<_>>();
+    let Some(font) = project
+        .fonts
+        .iter()
+        .filter(|font| {
+            requested_families
+                .iter()
+                .any(|family| family.eq_ignore_ascii_case(&font.family))
+        })
+        .min_by_key(|font| {
+            (
+                u8::from(font.style != style),
+                (f64::from(font.weight) - weight).abs() as u32,
+            )
+        })
+    else {
+        return Ok(None);
+    };
+    store
+        .resolve_asset_path(&font.relative_path)
+        .map(Some)
+        .map_err(|error| QiCutRenderError::Media(error.to_string()))
+}
+
+fn qicut_text_draw_font_options(font_selector: &str, font_file: Option<&Path>) -> String {
+    if let Some(path) = font_file {
+        format!(
+            "fontfile='{}'",
+            qicut_escape_filter_option(&path.to_string_lossy())
+        )
+    } else {
+        format!("font='{}'", qicut_escape_filter_option(font_selector))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn qicut_text_layer_filter(
     layer: &QiCutLayer,
     composition_size: (u32, u32),
@@ -5445,6 +5547,7 @@ fn qicut_text_layer_filter(
     workspace: &std::path::Path,
     text_files: &mut Vec<NamedTempFile>,
     index: usize,
+    font_file: Option<&Path>,
 ) -> Result<String, QiCutRenderError> {
     let QiCutLayerContent::Text {
         text,
@@ -5472,6 +5575,8 @@ fn qicut_text_layer_filter(
         .animations
         .iter()
         .find(|animation| animation.property == QiCutAnimatedProperty::Text);
+    let font_selector = qicut_text_font_selector(font_family, *font_weight, *font_style);
+    let font_options = qicut_text_draw_font_options(&font_selector, font_file);
     if let Some(animation) = &layer.text_animation {
         return qicut_text_split_animation_filter(QiCutTextAnimationRenderContext {
             layer_id: &layer.id,
@@ -5479,6 +5584,7 @@ fn qicut_text_layer_filter(
             text,
             text_track,
             font_family,
+            font_file,
             font_size_px: *font_size_px,
             line_height_px: *line_height_px,
             letter_spacing_px: *letter_spacing_px,
@@ -5549,7 +5655,6 @@ fn qicut_text_layer_filter(
             qicut_seconds(start_us),
             qicut_seconds(end_us)
         );
-        let font_selector = qicut_text_font_selector(font_family, *font_weight, *font_style);
         let line_height = line_height_px.unwrap_or(*font_size_px * 1.2);
         for (line_index, line) in segment_text.split('\n').enumerate() {
             let line = line.trim_end_matches('\r');
@@ -5588,7 +5693,7 @@ fn qicut_text_layer_filter(
                             "qicut_text_shadow_graph_{index}_{segment_index}_{line_index}_{shadow_index}"
                         ),
                         file_name,
-                        &font_selector,
+                        &font_options,
                         *font_size_px,
                         letter_spacing_px.unwrap_or(0.0),
                         x_expression,
@@ -5611,8 +5716,8 @@ fn qicut_text_layer_filter(
                 format!("qicut_text_foreground_{index}_{segment_index}_{line_index}");
             if let Some(gradient_fill) = text_gradient_fill {
                 let text_draw = format!(
-                    "drawtext=font='{}':textfile='{}':fontsize={}:spacing={}:x='{}':y={}:fix_bounds=1{}",
-                    qicut_escape_filter_option(&font_selector),
+                    "drawtext={}:textfile='{}':fontsize={}:spacing={}:x='{}':y={}:fix_bounds=1{}",
+                    font_options,
                     qicut_escape_filter_option(file_name),
                     qicut_decimal(*font_size_px),
                     qicut_decimal(letter_spacing_px.unwrap_or(0.0)),
@@ -5646,9 +5751,9 @@ fn qicut_text_layer_filter(
                 active_label = Some(foreground_label);
             } else if separate_shadows {
                 filter.push_str(&format!(
-                    ";[{}]drawtext=font='{}':textfile='{}':fontsize={}:spacing={}:borderw={}:bordercolor='{}':fontcolor='{}':x='{}':y={}:fix_bounds=1{}[{foreground_label}]",
+                    ";[{}]drawtext={}:textfile='{}':fontsize={}:spacing={}:borderw={}:bordercolor='{}':fontcolor='{}':x='{}':y={}:fix_bounds=1{}[{foreground_label}]",
                     shadow_base.as_deref().expect("shadow layer has an explicit label"),
-                    qicut_escape_filter_option(&font_selector),
+                    font_options,
                     qicut_escape_filter_option(file_name),
                     qicut_decimal(*font_size_px),
                     qicut_decimal(letter_spacing_px.unwrap_or(0.0)),
@@ -5662,8 +5767,8 @@ fn qicut_text_layer_filter(
                 active_label = Some(foreground_label);
             } else {
                 filter.push_str(&format!(
-                    ",drawtext=font='{}':textfile='{}':fontsize={}:spacing={}:borderw={}:bordercolor='{}':fontcolor='{}':x='{}':y={}:fix_bounds=1{}",
-                    qicut_escape_filter_option(&font_selector),
+                    ",drawtext={}:textfile='{}':fontsize={}:spacing={}:borderw={}:bordercolor='{}':fontcolor='{}':x='{}':y={}:fix_bounds=1{}",
+                    font_options,
                     file_name,
                     qicut_decimal(*font_size_px),
                     qicut_decimal(letter_spacing_px.unwrap_or(0.0)),
@@ -5772,7 +5877,7 @@ fn qicut_append_blurred_text_shadow(
     output_label: &str,
     graph_id: &str,
     text_file: &str,
-    font_selector: &str,
+    font_options: &str,
     font_size_px: f64,
     letter_spacing_px: f64,
     x_expression: &str,
@@ -5810,8 +5915,8 @@ fn qicut_append_blurred_text_shadow(
     let width = size.0;
     let height = size.1;
     graph.push_str(&format!(
-        ";color=c=black@0:s={width}x{height}:r={rate}:d={duration},format=rgba,drawtext=font='{}':textfile='{}':fontsize={}:spacing={}:fontcolor=white:x='{x}':y='{y}'{alpha_clause}:fix_bounds=1{enable_clause}[{mask_rgba}];[{mask_rgba}]alphaextract,format=gray{blur_filter}[{blurred_mask}];color=c='{}':s={width}x{height}:r={rate}:d={duration},format=rgba[{color_source}];[{color_source}][{blurred_mask}]alphamerge,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*({shadow_opacity})'[{shadow}];[{base_label}][{shadow}]overlay=x=0:y=0:eof_action=pass:shortest=1:format=auto,format=rgba[{output_label}]",
-        qicut_escape_filter_option(font_selector),
+        ";color=c=black@0:s={width}x{height}:r={rate}:d={duration},format=rgba,drawtext={}:textfile='{}':fontsize={}:spacing={}:fontcolor=white:x='{x}':y='{y}'{alpha_clause}:fix_bounds=1{enable_clause}[{mask_rgba}];[{mask_rgba}]alphaextract,format=gray{blur_filter}[{blurred_mask}];color=c='{}':s={width}x{height}:r={rate}:d={duration},format=rgba[{color_source}];[{color_source}][{blurred_mask}]alphamerge,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*({shadow_opacity})'[{shadow}];[{base_label}][{shadow}]overlay=x=0:y=0:eof_action=pass:shortest=1:format=auto,format=rgba[{output_label}]",
+        font_options,
         qicut_escape_filter_option(text_file),
         qicut_decimal(font_size_px),
         qicut_decimal(letter_spacing_px),
@@ -5825,6 +5930,7 @@ struct QiCutTextAnimationRenderContext<'a> {
     text: &'a str,
     text_track: Option<&'a QiCutAnimationTrack>,
     font_family: &'a str,
+    font_file: Option<&'a Path>,
     font_size_px: f64,
     line_height_px: Option<f64>,
     letter_spacing_px: Option<f64>,
@@ -5887,6 +5993,7 @@ fn qicut_text_split_animation_filter(
                 text: &segment.text,
                 text_track: None,
                 font_family: context.font_family,
+                font_file: context.font_file,
                 font_size_px: context.font_size_px,
                 line_height_px: context.line_height_px,
                 letter_spacing_px: context.letter_spacing_px,
@@ -5942,6 +6049,7 @@ fn qicut_text_split_animation_segment_filter(
         text,
         text_track: _,
         font_family,
+        font_file,
         font_size_px,
         line_height_px,
         letter_spacing_px,
@@ -5983,6 +6091,7 @@ fn qicut_text_split_animation_segment_filter(
         text_outline_width_px,
         font_weight,
         font_style,
+        font_file,
     )
     .ok_or_else(|| QiCutRenderError::InvalidEffect {
         clip_id: layer_id.to_owned(),
@@ -6024,9 +6133,10 @@ fn qicut_text_split_animation_segment_filter(
             .to_owned();
         text_files.push(text_file);
         let font_selector = qicut_text_font_selector(font_family, font_weight, font_style);
+        let font_options = qicut_text_draw_font_options(&font_selector, font_file);
         let draw_text_base = format!(
-            "drawtext=font='{}':textfile='{}':fontsize={}:spacing={}",
-            qicut_escape_filter_option(&font_selector),
+            "drawtext={}:textfile='{}':fontsize={}:spacing={}",
+            font_options,
             qicut_escape_filter_option(&file_name),
             qicut_decimal(font_size_px),
             qicut_decimal(letter_spacing_px.unwrap_or(0.0)),
@@ -6074,7 +6184,7 @@ fn qicut_text_split_animation_segment_filter(
                             "qicut_text_animation_shadow_graph_{graph_key}_{part_number}_{shadow_index}"
                         ),
                         &file_name,
-                        &font_selector,
+                        &font_options,
                         font_size_px,
                         letter_spacing_px.unwrap_or(0.0),
                         &qicut_decimal(part.x_px),
@@ -6217,7 +6327,7 @@ fn qicut_text_split_animation_segment_filter(
                 &shadow_label,
                 &format!("qicut_text_part_shadow_graph_{graph_key}_{part_number}_{shadow_index}"),
                 &file_name,
-                &font_selector,
+                &font_options,
                 font_size_px,
                 letter_spacing_px.unwrap_or(0.0),
                 &padding_px.to_string(),
@@ -6375,6 +6485,7 @@ fn qicut_fontdb_text_style(font_style: QiCutFontStyle) -> fontdb::Style {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn qicut_text_font_metrics(
     font_family: &str,
     text: &str,
@@ -6383,8 +6494,15 @@ fn qicut_text_font_metrics(
     outline_width_px: f64,
     font_weight: f64,
     font_style: QiCutFontStyle,
+    font_file: Option<&Path>,
 ) -> Option<QiCutTextFontMetrics> {
-    let database = qicut_system_font_database();
+    let mut project_database = QiCutFontDatabase::new();
+    let database = if let Some(path) = font_file {
+        project_database.load_font_file(path).ok()?;
+        &project_database
+    } else {
+        qicut_system_font_database()
+    };
     let font_names = font_family
         .split(',')
         .map(|family| family.trim().trim_matches(['\'', '"']))

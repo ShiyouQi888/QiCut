@@ -16,11 +16,11 @@ use qicut_project::{
     QiCutAssetDimensions, QiCutAssetKind, QiCutAssetMediaProbe, QiCutAssetMetadata,
     QiCutAssetProvenance, QiCutCanvasBoard, QiCutCanvasEdit, QiCutCanvasNodeKind, QiCutCaptionCue,
     QiCutClip, QiCutClipSource, QiCutClipVisual, QiCutColorAdjust, QiCutColorWheels,
-    QiCutComposition, QiCutCrop, QiCutDiagnostic, QiCutEasing, QiCutEffect, QiCutKeyframe,
-    QiCutLayer, QiCutLayerAnimationPreset, QiCutLayerContent, QiCutLayerVisual, QiCutLut,
-    QiCutLutSourceFormat, QiCutMask, QiCutMaskFade, QiCutMaskStroke, QiCutProject, QiCutRational,
-    QiCutReviewAnnotation, QiCutReviewReply, QiCutSequence, QiCutTextAnimation,
-    QiCutTimelineMarker, QiCutTimelineMovePreset, QiCutTimelineTransitionEdge,
+    QiCutComposition, QiCutCrop, QiCutDiagnostic, QiCutEasing, QiCutEffect, QiCutFontStyle,
+    QiCutKeyframe, QiCutLayer, QiCutLayerAnimationPreset, QiCutLayerContent, QiCutLayerVisual,
+    QiCutLut, QiCutLutSourceFormat, QiCutMask, QiCutMaskFade, QiCutMaskStroke, QiCutProject,
+    QiCutProjectFont, QiCutRational, QiCutReviewAnnotation, QiCutReviewReply, QiCutSequence,
+    QiCutTextAnimation, QiCutTimelineMarker, QiCutTimelineMovePreset, QiCutTimelineTransitionEdge,
     QiCutTimelineTransitionKind, QiCutTrack, QiCutTrackKind, QiCutTransformAnchor,
     qicut_apply_canvas_edits, qicut_canvas_id_is_valid, qicut_canvas_node_asset_ids,
     qicut_convert_ctf_lut_to_cube, qicut_parse_cube_lut, qicut_snap_clip_start,
@@ -258,6 +258,12 @@ pub enum QiCutEditCommand {
     },
     RegisterAsset {
         asset: QiCutAsset,
+    },
+    RegisterProjectFont {
+        font: QiCutProjectFont,
+    },
+    RemoveProjectFont {
+        font_id: String,
     },
     RegisterAssets {
         assets: Vec<QiCutAsset>,
@@ -1038,7 +1044,8 @@ impl QiCutProjectStore {
     ) -> Result<QiCutProjectPackageExport, QiCutCoreError> {
         let mut project = self.snapshot()?;
         validate_project(&project)?;
-        let mut file_sources = Vec::with_capacity(project.assets.len() + project.luts.len());
+        let mut file_sources =
+            Vec::with_capacity(project.assets.len() + project.luts.len() + project.fonts.len());
         for asset in &mut project.assets {
             let source_path = self.resolve_asset_path(&asset.relative_path)?;
             if !asset.relative_path.starts_with("media/") {
@@ -1056,6 +1063,15 @@ impl QiCutProjectStore {
             file_sources.push((
                 lut.relative_path.clone(),
                 qicut_resolve_asset_path(&self.manifest_path, &lut.relative_path)?,
+            ));
+        }
+        for font in &project.fonts {
+            if !font.relative_path.starts_with("media/fonts/") {
+                return Err(QiCutCoreError::InvalidAssetPath(font.relative_path.clone()));
+            }
+            file_sources.push((
+                font.relative_path.clone(),
+                qicut_resolve_asset_path(&self.manifest_path, &font.relative_path)?,
             ));
         }
         qicut_project_package::qicut_write_project_package(
@@ -1473,6 +1489,119 @@ impl QiCutProjectStore {
         let mutation = self.apply(&request.operation_id, request.expected_revision, command);
         match mutation {
             Ok(mutation) => Ok((asset, mutation)),
+            Err(error) => {
+                if created_file {
+                    let _ = fs::remove_file(destination);
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// Import a TTF/OTF face into managed project storage and register it transactionally.
+    pub fn import_project_font_file(
+        &self,
+        source_path: impl AsRef<Path>,
+        font_id: &str,
+        expected_revision: u64,
+        operation_id: &str,
+    ) -> Result<(QiCutProjectFont, QiCutMutationResult), QiCutCoreError> {
+        qicut_validate_asset_id(font_id)?;
+        let source = qicut_canonicalize_local_media_source(source_path.as_ref())?;
+        let extension = source
+            .extension()
+            .and_then(|value| value.to_str())
+            .map(str::to_ascii_lowercase)
+            .ok_or_else(|| {
+                QiCutCoreError::InvalidOperation(
+                    "project font imports require a .ttf or .otf file".to_owned(),
+                )
+            })?;
+        if !matches!(extension.as_str(), "ttf" | "otf") {
+            return Err(QiCutCoreError::InvalidOperation(
+                "project font imports require a .ttf or .otf file; WOFF, WOFF2, and font collections are not supported yet".to_owned(),
+            ));
+        }
+        let metadata = fs::metadata(&source)?;
+        if metadata.len() == 0 || metadata.len() > 32 * 1024 * 1024 {
+            return Err(QiCutCoreError::InvalidOperation(
+                "project font must be between 1 byte and 33554432 bytes".to_owned(),
+            ));
+        }
+        let mut font_database = fontdb::Database::new();
+        font_database.load_font_file(&source).map_err(|error| {
+            QiCutCoreError::InvalidOperation(format!("font could not be parsed: {error}"))
+        })?;
+        let faces = font_database.faces().collect::<Vec<_>>();
+        if faces.len() != 1 {
+            return Err(QiCutCoreError::InvalidOperation(
+                "project font import requires a file containing exactly one usable face".to_owned(),
+            ));
+        }
+        let face = &faces[0];
+        let family = face
+            .families
+            .first()
+            .map(|(family, _)| family.trim().to_owned())
+            .filter(|family| !family.is_empty())
+            .ok_or_else(|| {
+                QiCutCoreError::InvalidOperation(
+                    "font file does not declare a usable family name".to_owned(),
+                )
+            })?;
+        let style = match face.style {
+            fontdb::Style::Normal => QiCutFontStyle::Normal,
+            fontdb::Style::Italic => QiCutFontStyle::Italic,
+            fontdb::Style::Oblique => QiCutFontStyle::Oblique,
+        };
+        let relative_path = format!("media/fonts/{font_id}.{extension}");
+        let project_root = self
+            .manifest_path
+            .parent()
+            .ok_or(QiCutCoreError::InvalidManifestName)?;
+        let requested_directory = project_root.join("media").join("fonts");
+        fs::create_dir_all(&requested_directory)?;
+        let font_directory = fs::canonicalize(requested_directory)?;
+        if !font_directory.starts_with(project_root) || !font_directory.is_dir() {
+            return Err(QiCutCoreError::InvalidAssetPath(relative_path));
+        }
+        let destination = font_directory.join(format!("{font_id}.{extension}"));
+        let mut created_file = false;
+        if destination.exists() {
+            let canonical = fs::canonicalize(&destination)
+                .map_err(|_| QiCutCoreError::InvalidAssetPath(relative_path.clone()))?;
+            if !canonical.starts_with(&font_directory)
+                || !canonical.is_file()
+                || !qicut_files_equal(&source, &canonical)?
+            {
+                return Err(QiCutCoreError::InvalidOperation(format!(
+                    "managed font path already contains different content: {relative_path}"
+                )));
+            }
+        } else {
+            let mut temporary = NamedTempFile::new_in(&font_directory)?;
+            let mut source_file = fs::File::open(&source)?;
+            std::io::copy(&mut source_file, temporary.as_file_mut())?;
+            temporary.as_file().sync_all()?;
+            temporary
+                .persist_noclobber(&destination)
+                .map_err(|error| QiCutCoreError::Io(error.error))?;
+            created_file = true;
+        }
+        let font = QiCutProjectFont {
+            id: font_id.to_owned(),
+            relative_path,
+            family,
+            weight: face.weight.0.clamp(1, 1000),
+            style,
+        };
+        let mutation = self.apply(
+            operation_id,
+            expected_revision,
+            QiCutEditCommand::RegisterProjectFont { font: font.clone() },
+        );
+        match mutation {
+            Ok(mutation) => Ok((font, mutation)),
             Err(error) => {
                 if created_file {
                     let _ = fs::remove_file(destination);
@@ -2110,6 +2239,9 @@ impl QiCutProjectStore {
             QiCutEditCommand::ImportAssetAndFreezeFrame { asset, .. } => {
                 qicut_resolve_asset_path(&self.manifest_path, &asset.relative_path)?;
             }
+            QiCutEditCommand::RegisterProjectFont { font } => {
+                qicut_resolve_asset_path(&self.manifest_path, &font.relative_path)?;
+            }
             QiCutEditCommand::RegisterLut { lut } => {
                 qicut_resolve_asset_path(&self.manifest_path, &lut.relative_path)?;
             }
@@ -2671,6 +2803,7 @@ fn qicut_project_contains_id(project: &QiCutProject, candidate: &str) -> bool {
     project.project_id == candidate
         || project.assets.iter().any(|asset| asset.id == candidate)
         || project.luts.iter().any(|lut| lut.id == candidate)
+        || project.fonts.iter().any(|font| font.id == candidate)
         || project.sequences.iter().any(|sequence| {
             sequence.id == candidate
                 || sequence.markers.iter().any(|marker| marker.id == candidate)
@@ -3131,6 +3264,28 @@ fn apply_command(
             let changed_id = asset.id.clone();
             project.assets.push(asset);
             Ok(vec![changed_id])
+        }
+        QiCutEditCommand::RegisterProjectFont { font } => {
+            qicut_validate_project_asset_id(&font.id)?;
+            if qicut_project_contains_id(project, &font.id) {
+                return Err(QiCutCoreError::InvalidOperation(format!(
+                    "object ID already exists: {}",
+                    font.id
+                )));
+            }
+            let changed_id = font.id.clone();
+            project.fonts.push(font);
+            Ok(vec![changed_id])
+        }
+        QiCutEditCommand::RemoveProjectFont { font_id } => {
+            qicut_validate_project_asset_id(&font_id)?;
+            let index = project
+                .fonts
+                .iter()
+                .position(|font| font.id == font_id)
+                .ok_or_else(|| QiCutCoreError::NotFound(font_id.clone()))?;
+            project.fonts.remove(index);
+            Ok(vec![font_id])
         }
         QiCutEditCommand::RegisterAssets { assets } => {
             if assets.is_empty() || assets.len() > QICUT_EDIT_ASSET_IMPORT_BATCH_LIMIT {

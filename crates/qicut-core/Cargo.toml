@@ -22,6 +22,7 @@ schemars.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 sha2.workspace = true
+fontdb.workspace = true
 
 [lints.rust]
 unsafe_code = "forbid"

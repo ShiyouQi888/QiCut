@@ -632,6 +632,42 @@ pub struct QiCutFontListInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutProjectFontListInput {
+    pub project_id: String,
+    #[schemars(length(max = 128))]
+    #[serde(default)]
+    pub query: Option<String>,
+    #[schemars(range(max = 100_000))]
+    #[serde(default)]
+    pub offset: Option<usize>,
+    #[schemars(range(min = 1, max = 128))]
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutProjectFontImportInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    #[schemars(length(min = 1, max = 64))]
+    pub font_id: String,
+    /// Absolute local TTF/OTF source path; the font is validated and copied into the project.
+    pub source_path: String,
+    #[schemars(length(min = 1, max = 128))]
+    pub operation_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutProjectFontRemoveInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    #[schemars(length(min = 1, max = 128))]
+    pub font_id: String,
+    #[schemars(length(min = 1, max = 128))]
+    pub operation_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutAssetInspectInput {
     /// Project ID returned by project.inspect.
     pub project_id: String,
@@ -3739,6 +3775,113 @@ impl QiCutMcpServer {
     }
 
     #[tool(
+        name = "font.project_list",
+        description = "List font faces registered in one QiCut project. These TTF/OTF faces are bundled with project packages and are available to composition text and rendered captions. Results are filterable and paginated."
+    )]
+    fn font_project_list(
+        &self,
+        Parameters(input): Parameters<QiCutProjectFontListInput>,
+    ) -> Json<QiCutToolResponse> {
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        let query = input.query.as_deref().unwrap_or_default().trim();
+        if query.len() > 128 {
+            return Self::response_error("INVALID_QUERY", "query must be at most 128 bytes");
+        }
+        let offset = input.offset.unwrap_or(0);
+        let limit = input.limit.unwrap_or(64);
+        if offset > 100_000 || !(1..=128).contains(&limit) {
+            return Self::response_error(
+                "INVALID_PAGINATION",
+                "offset must be 0–100000 and limit must be 1–128",
+            );
+        }
+        let query = query.to_lowercase();
+        let matching = project
+            .fonts
+            .iter()
+            .filter(|font| query.is_empty() || font.family.to_lowercase().contains(&query))
+            .collect::<Vec<_>>();
+        let total = matching.len();
+        let fonts = matching
+            .into_iter()
+            .skip(offset)
+            .take(limit)
+            .collect::<Vec<_>>();
+        Self::response_ok(json!({
+            "project_id": project.project_id,
+            "revision": project.revision,
+            "total": total,
+            "offset": offset,
+            "limit": limit,
+            "next_offset": (offset + fonts.len() < total).then_some(offset + fonts.len()),
+            "fonts": fonts
+        }))
+    }
+
+    #[tool(
+        name = "font.import",
+        description = "Validate a local single-face TTF/OTF font (maximum 32 MiB), copy it to QiCut-managed project storage, and register it with one revision-checked undoable operation. WOFF, WOFF2, and font collections are not supported yet."
+    )]
+    async fn font_import(
+        &self,
+        Parameters(input): Parameters<QiCutProjectFontImportInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.import_project_font_file(
+                &input.source_path,
+                &input.font_id,
+                input.expected_revision,
+                &input.operation_id,
+            )
+        })
+        .await
+        {
+            Ok(Ok((font, mutation))) => Self::response_ok(json!({
+                "font": font,
+                "mutation": mutation,
+            })),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "font.remove",
+        description = "Remove a registered project font through a revision-checked undoable command. The managed file is retained so undo can restore the face; packages include only currently registered fonts."
+    )]
+    async fn font_remove(
+        &self,
+        Parameters(input): Parameters<QiCutProjectFontRemoveInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(
+                &input.operation_id,
+                input.expected_revision,
+                QiCutEditCommand::RemoveProjectFont {
+                    font_id: input.font_id,
+                },
+            )
+        })
+        .await
+        {
+            Ok(Ok(mutation)) => Self::response_ok(mutation),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
         name = "engine.capabilities",
         description = "List implemented QiCut editing, animation, and media-service capabilities. Use this before proposing an operation the project may not support."
     )]
@@ -3830,6 +3973,18 @@ impl QiCutMcpServer {
                 "returned_face_metadata": ["family", "available numeric weights", "normal/italic/oblique styles"],
                 "font_family_edit_tools": ["layer.set_content", "caption.set_visual_style", "caption.look.apply"]
             },
+            "project_fonts": {
+                "available": true,
+                "list_tool": "font.project_list",
+                "import_tool": "font.import",
+                "remove_tool": "font.remove",
+                "formats": ["ttf", "otf"],
+                "face_limit": 256,
+                "maximum_file_bytes": 33554432,
+                "available_to": ["composition_text", "animated_composition_text", "rendered_webvtt_captions"],
+                "bundled_by_project_packages": true,
+                "limitations": ["single-face font files only", "woff and woff2 not supported", "desktop font picker is not implemented"]
+            },
             "openfilm_project_exchange": {
                 "import": "project.import_openfilm performs bounded static CSS conversion without executing browser/page code; independent CSS translate/rotate/scale properties compose in CSS order with transform; standalone translate keyframes accept X/Y percentages resolved against each target box; same-keyframe transform plus individual translate/rotate/scale declarations compose for the supported 2D subset; percentages in transform translate functions and independent translate declarations resolve against each target box; standalone rotateX()/rotateY() and pure X/Y-axis rotate3d() transform keyframes use native 3D tracks, while pure Z-axis rotate3d() uses native 2D rotation while perspective, mixed 3D lists, and axis changes within one animation remain diagnostic; 2D transform-property keyframes compose with successfully imported transform-only static transforms when the anchor is unchanged; 3D transform keyframes over non-none static transforms and animation over static independent transforms remain diagnostic",
                 "export": "project.export_openfilm writes editable film.html with copied media/WebVTT and standalone HTML pages for supported static text/shape/image compositions; unsupported animated, nested, SVG, masked, cropped, blended, or effected composition layers require explicit allow_lossy before alpha-capable MOV rendering. It also writes supported static geometry masks, fades, strokes, and frame-sampled geometric mask keyframes including OpenFilm's animated auxiliary stroke-mask layer; unsupported mask combinations are returned as diagnostics",
@@ -3839,7 +3994,7 @@ impl QiCutMcpServer {
             "project_package_exchange": {
                 "available": true,
                 "format": "versioned QICUTPK1 container with a bounded JSON index and SHA-256 for each file",
-                "includes": "QiCut.project.json, all registered media including authorized linked sources, and all registered LUT files",
+                "includes": "QiCut.project.json, all registered media including authorized linked sources, registered TTF/OTF project fonts, and all registered LUT files",
                 "omits": ["undo/redo history", "render proxies and caches", "external linked-source paths"],
                 "limits": {"files": 20000, "total_bytes": 274_877_906_944_u64, "manifest_bytes": 67_108_864_u64, "index_bytes": 33_554_432_u64},
                 "mcp_scope": "export creates one new exports/*.qicutpkg; import accepts only that exports folder and creates projects/<name>/QiCut.project.json",
@@ -3875,6 +4030,9 @@ impl QiCutMcpServer {
                 "asset.list",
                 "asset.inspect",
                 "font.list",
+                "font.project_list",
+                "font.import",
+                "font.remove",
                 "asset.refresh_probe",
                 "project.package_export",
                 "project.package_import",

@@ -37,7 +37,7 @@ For plugin-declared remote tools, call `plugin.tools` with the plugin ID and exa
 
 ## Portable QiCut project packages
 
-`project.package_export` writes one new `.qicutpkg` directly under the configured project's `exports/` directory. The versioned `QICUTPK1` container stores a bounded JSON file index followed by uncompressed file bytes; each entry records a project-relative path, byte count, and SHA-256 digest. The package includes `QiCut.project.json`, every registered media file, and every registered LUT. Authorized linked sources are copied into the package and their external absolute paths are cleared from the packaged manifest.
+`project.package_export` writes one new `.qicutpkg` directly under the configured project's `exports/` directory. The versioned `QICUTPK1` container stores a bounded JSON file index followed by uncompressed file bytes; each entry records a project-relative path, byte count, and SHA-256 digest. The package includes `QiCut.project.json`, every registered media file, every registered TTF/OTF project font, and every registered LUT. Authorized linked sources are copied into the package and their external absolute paths are cleared from the packaged manifest.
 
 `project.package_import` accepts a `.qicutpkg` directly under the current project's `exports/` and creates a new directory under `projects/<destination_directory_name>/`. It checks the package signature/version, path traversal, duplicate/unexpected files, file count and total-size limits, manifest references, and every SHA-256 digest before creating the project. The imported project gets a fresh project ID; sequence, asset, composition, Canvas and review IDs are preserved. The import does not switch the active MCP project. Open the returned manifest with `qicut open <manifest-path>` or restart the MCP host against it.
 
@@ -74,8 +74,11 @@ The native **Package…** toolbar menu provides the same package format. Desktop
 | asset.list | Read project assets in stable order with bounded pagination, relative paths, metadata, dimensions, cached stream counts, and provenance source; absolute linked paths are omitted. |
 | asset.inspect | Read one asset and its full last-successful FFprobe snapshot; use `media.probe` for a fresh source read. |
 | font.list | Discover installed system font families and available weights/styles before choosing a family for native composition text or captions. |
+| font.project_list | List font faces registered in the open project. |
+| font.import | Validate and copy one local TTF/OTF face into project-managed storage with an undoable revision-checked edit. |
+| font.remove | Remove a project font registration with an undoable revision-checked edit. |
 | asset.refresh_probe | Reauthorize and probe the current source, then save stream facts, duration, and dimensions as one revision-checked, undoable asset update. |
-| project.package_export | Create a versioned `.qicutpkg` with the manifest, every registered media file, and every registered LUT; authorized linked media is copied into the package. |
+| project.package_export | Create a versioned `.qicutpkg` with the manifest, registered media, project fonts, and LUTs; authorized linked media is copied into the package. |
 | project.package_import | Verify a `.qicutpkg` from the current project's `exports/` directory and create a new project under `projects/` with a fresh project ID. |
 | project.validate | Validate the current project and return structured diagnostics. |
 | canvas.inspect | Read Canvas board summaries or one complete typed board. |
@@ -812,7 +815,9 @@ For a take, pass the original query, chosen type, and returned photo/video ID to
 
 `asset.list` accepts `project_id`, optional `offset` (0–100000, default 0), and optional `limit` (1–128, default 64). It returns the project revision, total count, next offset, and a stable page of assets. Each item includes its ID, project-relative path, kind, duration, user metadata, dimensions, optional audio/video stream counts, and provenance source. Authorized absolute link paths are never returned.
 
-`font.list` accepts an optional case-insensitive `query`, `offset` (0–100000, default 0), and `limit` (1–128, default 64). It lists the installed system font faces from the same `fontdb` database used by QiCut composition-text measurement, grouped by family with available numeric weights and `normal`/`italic`/`oblique` styles. Use a returned family name in `layer.set_content` or the caption visual-style tools. Project-local font files are not included in this system-font list.
+`font.list` accepts an optional case-insensitive `query`, `offset` (0–100000, default 0), and `limit` (1–128, default 64). It lists installed system font faces from the same `fontdb` used by QiCut text measurement, grouped by family with numeric weights and `normal`/`italic`/`oblique` styles.
+
+`font.project_list` takes `project_id` and the same optional query and pagination fields. It returns the project revision and each registered face's `id`, `family`, `weight`, and `style`. `font.import` takes `project_id`, `expected_revision`, `font_id`, an absolute local `source_path`, and a unique `operation_id`. It accepts a single-face TTF or OTF file up to 32 MiB, parses its declared family, weight, and style, copies it into `media/fonts/`, and registers the face in one undoable project mutation. WOFF, WOFF2, font collections, and browser `@font-face` scanning are not supported. `font.remove` removes a registration with the same revision/undo rules; the managed file remains available for undo, while future packages include only registered fonts. Project fonts resolve by family name for composition text, animated composition text, and rendered WebVTT captions.
 
 `asset.inspect` accepts `project_id` and `asset_id`. Its `media_probe` is the last successfully captured FFprobe snapshot, including container/format names, file size, bitrate, and typed audio/video stream details. Import, relink, and `asset.refresh_probe` update this project snapshot. It can be absent for legacy assets, manually registered assets, and generated assets that were not probed. A snapshot may become stale after the underlying file changes; call `media.probe` with the returned project-relative path to read the current source without changing the project.
 

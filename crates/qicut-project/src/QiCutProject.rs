@@ -178,6 +178,9 @@ pub struct QiCutProject {
     pub name: String,
     pub revision: u64,
     pub assets: Vec<QiCutAsset>,
+    /// Font faces imported into the project and available to composition text and captions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fonts: Vec<QiCutProjectFont>,
     /// Imported, validated 3D color lookup tables stored under the project media folder.
     #[serde(default)]
     pub luts: Vec<QiCutLut>,
@@ -227,6 +230,16 @@ pub struct QiCutAsset {
     /// Linked or user-modified media may change later; callers must re-probe before relying on it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media_probe: Option<QiCutAssetMediaProbe>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+pub struct QiCutProjectFont {
+    pub id: String,
+    /// QiCut-managed TTF or OTF file, relative to the project manifest.
+    pub relative_path: String,
+    pub family: String,
+    pub weight: u16,
+    pub style: QiCutFontStyle,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -337,6 +350,7 @@ pub struct QiCutCubeLutMetadata {
 
 const QICUT_CUBE_LUT_MAX_BYTES: usize = 128 * 1024 * 1024;
 const QICUT_CUBE_LUT_MAX_EDGE: u32 = 129;
+const QICUT_PROJECT_FONT_LIMIT: usize = 256;
 
 /// Validate a bounded 3D `.cube` LUT and return its title and edge size.
 /// 1D LUTs, unknown directives, incomplete tables, and non-finite values are rejected.
@@ -3245,6 +3259,7 @@ impl QiCutProject {
             name: name.into(),
             revision: 0,
             assets: Vec::new(),
+            fonts: Vec::new(),
             luts: Vec::new(),
             color_management: QiCutColorManagement::default(),
             sequences: vec![QiCutSequence {
@@ -3454,6 +3469,42 @@ impl QiCutProject {
                     "3D LUT metadata must contain a 2-129 edge size and an optional title of at most 128 characters.",
                 );
             }
+        }
+
+        for (index, font) in self.fonts.iter().enumerate() {
+            let path = format!("fonts[{index}]");
+            claim_id(&font.id, &format!("{path}.id"), &mut ids, &mut diagnostics);
+            let valid_path = is_safe_relative_path(&font.relative_path)
+                && (font.relative_path == format!("media/fonts/{}.ttf", font.id)
+                    || font.relative_path == format!("media/fonts/{}.otf", font.id));
+            if !valid_path {
+                push_diagnostic(
+                    &mut diagnostics,
+                    "unsafe_project_font_path",
+                    &format!("{path}.relative_path"),
+                    "Project fonts must use a safe QiCut-managed TTF or OTF path under media/fonts/.",
+                );
+            }
+            if font.family.trim().is_empty()
+                || font.family.chars().count() > 256
+                || font.family.chars().any(char::is_control)
+                || !(1..=1000).contains(&font.weight)
+            {
+                push_diagnostic(
+                    &mut diagnostics,
+                    "invalid_project_font_face",
+                    &path,
+                    "Project font family and weight must be valid and bounded.",
+                );
+            }
+        }
+        if self.fonts.len() > QICUT_PROJECT_FONT_LIMIT {
+            push_diagnostic(
+                &mut diagnostics,
+                "too_many_project_fonts",
+                "fonts",
+                "A QiCut project may register at most 256 font faces.",
+            );
         }
 
         if let Some(lut_id) = self.color_management.output_transform_lut_id.as_ref()
