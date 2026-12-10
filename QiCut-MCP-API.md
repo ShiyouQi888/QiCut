@@ -221,6 +221,7 @@ The native **Package…** toolbar menu provides the same package format. Desktop
 | clip.balance_color | Analyze a visual clip at three timeline positions, recommend bounded white-balance/exposure values, and commit them as one revision-checked undoable edit. |
 | clip.set_keyframes | Set a timeline clip's 2D/3D transform, geometric mask, custom CSS mask, opacity, or CSS filter animation curve. `depth_px`, `rotation_x_deg`, and `rotation_y_deg` use scalar values; mask position/size use vector2 percentages; mask rotation is -180..180 degrees and feather/radius are 0..100. A geometric mask is required; radius is rectangle-only and feather excludes star/heart. |
 | clip.set_keyframes_batch | Replace 1–32 distinct animation property tracks on one clip in a single revision-checked undoable transaction; unlisted tracks remain unchanged, and all tracks are project-validated together. |
+| clip.motion_preset.catalog / clip.motion_preset.apply | Discover and apply the 27 OpenFilm clip In/Out/Loop motions. Applies ordinary typed keyframes on video/overlay clips; loops expand to a bounded 2,048 keys per property. An empty `clip.set_keyframes` keyframe list clears that entire property track, including keys outside the preset interval. |
 | clip.set_state | Enable/disable a clip, set linear audio gain (0..100), or set stereo audio pan (-1..1); disabled clips still contribute to sequence duration. |
 | clip.set_audio_fades | Set fade-in and fade-out durations in timeline microseconds; project validation keeps the envelope within the original clip duration. |
 | clip.set_visual_fades | Set picture opacity fade-in and fade-out durations in timeline microseconds; preview and export sample the same envelope. |
@@ -357,6 +358,21 @@ Example `animation` payload:
   "stagger_us": 40000,
   "order": "forward",
   "direction": "in"
+}
+```
+
+### OpenFilm clip motion presets
+
+Read `clip.motion_preset.catalog` before applying a clip motion. The catalog returns all 27 OpenFilm clip motions with canonical IDs, slots (`in`, `out`, `loop`), default durations, and the properties they animate. `clip.motion_preset.apply` writes ordinary typed keyframes through one revision-checked, undoable core edit, so preview, render, keyframe inspection, sampling, and split-time offsets use the same animation tracks as hand-authored edits. In motions align to the current clip segment start; Out motions align to its current segment endpoint; Loop duration is one cycle and repeats through the current clip segment. Durations use integer microseconds: all motions require at least 100,000 µs, omitted In/Out durations use the catalog value capped to segment length, loops are limited to 10,000,000 µs, and each resulting property track is limited to 2,048 keys. Existing keys outside each generated property interval are preserved. The slot name is catalog metadata only: the active preset is not persisted, reapplying a different motion does not remove prior generated tracks, and there is no slot-only clear operation yet. To clear a whole property track, replace its keyframe list with an empty list via `clip.set_keyframes`; this also removes all other keys on that property. The bounded loop expander and native easing model are not a frame-for-frame CSS infinite-animation engine; very long clips can be rejected at the keyframe budget, and the pop overshoot is approximated within QiCut's bounded Bezier range.
+
+```json
+{
+  "project_id": "QiCut-Project",
+  "expected_revision": 12,
+  "operation_id": "apply-clip-motion-01",
+  "clip_id": "QiCut-Clip",
+  "preset_id": "motions/in-fade",
+  "duration_us": 500000
 }
 ```
 

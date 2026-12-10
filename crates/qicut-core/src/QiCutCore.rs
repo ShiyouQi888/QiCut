@@ -23,9 +23,9 @@ use qicut_project::{
     QiCutMaskStroke, QiCutProject, QiCutProjectFont, QiCutRational, QiCutReviewAnnotation,
     QiCutReviewReply, QiCutSequence, QiCutTextAnimation, QiCutTimelineMarker,
     QiCutTimelineMovePreset, QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrack,
-    QiCutTrackKind, QiCutTransformAnchor, qicut_apply_canvas_edits, qicut_canvas_id_is_valid,
-    qicut_canvas_node_asset_ids, qicut_convert_ctf_lut_to_cube, qicut_effect_is_valid,
-    qicut_parse_cube_lut, qicut_snap_clip_start,
+    QiCutTrackKind, QiCutTransformAnchor, qicut_apply_canvas_edits, qicut_apply_clip_motion_preset,
+    qicut_canvas_id_is_valid, qicut_canvas_node_asset_ids, qicut_convert_ctf_lut_to_cube,
+    qicut_effect_is_valid, qicut_parse_cube_lut, qicut_snap_clip_start,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -734,6 +734,11 @@ pub enum QiCutEditCommand {
     SetClipKeyframesBatch {
         clip_id: String,
         animations: Vec<QiCutAnimationTrack>,
+    },
+    ApplyClipMotionPreset {
+        clip_id: String,
+        preset_id: String,
+        duration_us: Option<u64>,
     },
     MoveTimelineKeyframes {
         sequence_id: String,
@@ -5609,6 +5614,41 @@ fn apply_command(
                                 clip.animations.push(animation);
                             }
                         }
+                        return Ok(vec![sequence.id.clone(), track.id.clone(), clip_id]);
+                    }
+                }
+            }
+            Err(QiCutCoreError::NotFound(clip_id))
+        }
+        QiCutEditCommand::ApplyClipMotionPreset {
+            clip_id,
+            preset_id,
+            duration_us,
+        } => {
+            for sequence in &mut project.sequences {
+                let stage_width = sequence.width;
+                let stage_height = sequence.height;
+                for track in &mut sequence.tracks {
+                    if let Some(clip) = track.clips.iter_mut().find(|clip| clip.id == clip_id) {
+                        if track.locked {
+                            return Err(QiCutCoreError::InvalidOperation(format!(
+                                "track is locked: {}",
+                                track.id
+                            )));
+                        }
+                        if !matches!(track.kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay) {
+                            return Err(QiCutCoreError::InvalidOperation(
+                                "clip motion presets require a video or overlay track".to_owned(),
+                            ));
+                        }
+                        qicut_apply_clip_motion_preset(
+                            clip,
+                            &preset_id,
+                            duration_us,
+                            stage_width,
+                            stage_height,
+                        )
+                        .map_err(QiCutCoreError::InvalidOperation)?;
                         return Ok(vec![sequence.id.clone(), track.id.clone(), clip_id]);
                     }
                 }

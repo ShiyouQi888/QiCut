@@ -86,6 +86,12 @@ pub use qicut_animation_presets::{
     QiCutLayerAnimationPreset, QiCutLayerAnimationPresetDescriptor,
     qicut_apply_layer_animation_preset, qicut_layer_animation_preset_catalog,
 };
+#[path = "QiCutClipMotionPresets.rs"]
+mod qicut_clip_motion_presets;
+pub use qicut_clip_motion_presets::{
+    QiCutClipMotionPresetDescriptor, QiCutClipMotionSlot, qicut_apply_clip_motion_preset,
+    qicut_clip_motion_preset_catalog,
+};
 #[path = "QiCutTranscript.rs"]
 mod qicut_transcript;
 pub use qicut_transcript::{
