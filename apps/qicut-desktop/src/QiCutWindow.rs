@@ -10152,7 +10152,10 @@ fn qicut_show_lut_menu(hwnd: HWND, x: i32, y: i32) -> Result<(), String> {
                 .or_else(|| filter.names.get("zh-CN"))
                 .map(String::as_str)
                 .unwrap_or(&filter.id);
-            filter_labels.push(qicut_wide(&format!("Add: {title}  [{}]", filter.id)));
+            filter_labels.push(qicut_wide(&format!(
+                "Add to selection: {title}  [{}]",
+                filter.id
+            )));
             let label = filter_labels
                 .last()
                 .ok_or_else(|| "OpenFilm filter label was not created".to_owned())?;

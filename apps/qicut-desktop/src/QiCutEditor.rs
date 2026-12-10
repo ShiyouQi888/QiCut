@@ -12650,6 +12650,35 @@ fn qicut_parse_clip_keyframe_value(
 
 pub(super) fn qicut_add_selected_clip_effect(effect: QiCutEffect) -> Result<(), String> {
     let (clip, _, _, track_kind) = qicut_selected_clip_context()?;
+    let batch_clip_ids = if matches!(&effect, QiCutEffect::OpenFilmFilter { .. }) {
+        qicut_lock_state()
+            .map(|state| {
+                if state.selected_clip_ids.len() > 1 {
+                    let mut clip_ids = state.selected_clip_ids.clone();
+                    if !clip_ids.contains(&clip.id) {
+                        clip_ids.push(clip.id.clone());
+                    }
+                    clip_ids
+                } else {
+                    Vec::new()
+                }
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let effect_name = qicut_effect_name(&effect);
+    if !batch_clip_ids.is_empty() {
+        let target_count = batch_clip_ids.len();
+        return qicut_apply_command(
+            QiCutEditCommand::ApplyOpenFilmFilterBatch {
+                clip_ids: batch_clip_ids,
+                filter_effect: effect,
+            },
+            format!("Added {effect_name} effect to {target_count} selected clips"),
+        );
+    }
+
     qicut_require_visual_track(track_kind)?;
     let mut effects = clip.visual.effects.clone();
     if effects.len() >= 64 {
@@ -12660,7 +12689,6 @@ pub(super) fn qicut_add_selected_clip_effect(effect: QiCutEffect) -> Result<(), 
         QiCutEffect::RgbCurves { .. } | QiCutEffect::HueCurves { .. }
     )
     .then_some(effects.len());
-    let effect_name = qicut_effect_name(&effect);
     effects.push(effect);
     qicut_apply_command(
         QiCutEditCommand::SetClipEffects {
@@ -12677,7 +12705,6 @@ pub(super) fn qicut_add_selected_clip_effect(effect: QiCutEffect) -> Result<(), 
     }
     Ok(())
 }
-
 pub(super) fn qicut_apply_selected_clip_lut(lut_id: String) -> Result<(), String> {
     qicut_add_selected_clip_effect(QiCutEffect::Lut3d { lut_id })
 }
