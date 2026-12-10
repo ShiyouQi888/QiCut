@@ -812,6 +812,8 @@ For a take, pass the original query, chosen type, and returned photo/video ID to
 
 `asset.inspect` accepts `project_id` and `asset_id`. Its `media_probe` is the last successfully captured FFprobe snapshot, including container/format names, file size, bitrate, and typed audio/video stream details. Import and relink refresh this project snapshot. It can be absent for legacy assets, manually registered assets, and generated assets that were not probed. A snapshot may become stale after the underlying file changes; call `media.probe` with the returned project-relative path to read the current source. Neither inspection tool changes the project revision.
 
+In the native Media panel, right-click one asset and choose **Inspect Technical Details...** to read the same cached snapshot in a scrollable, read-only window. The window identifies linked media without showing its absolute source path and states that cached facts may be stale. It does not change the project.
+
 ### User-configured HTTP services
 
 Configure services with `qicut service add`, `qicut service update`, `qicut service list`, `qicut service remove`, and `qicut service remove-key`. Service endpoints and notes are stored in the current user's `%APPDATA%\QiCut\QiCut-Services.json`; service keys are encrypted with Windows DPAPI before storage. Pass a key through an environment variable name using `--key-env`; the CLI never accepts the literal key as an argument or prints it. `service.list` returns IDs, endpoints, notes, and a `has_key` flag, never credential values.

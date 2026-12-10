@@ -1,5 +1,7 @@
 #[path = "QiCutAgentWorkspace.rs"]
 mod qicut_agent_workspace;
+#[path = "QiCutAssetMediaInfoDialog.rs"]
+mod qicut_asset_media_info_dialog;
 #[path = "QiCutAssetMetadataDialog.rs"]
 mod qicut_asset_metadata_dialog;
 #[path = "QiCutAudioOutput.rs"]
@@ -7709,6 +7711,7 @@ fn qicut_track_library_menu(hwnd: HWND, menu: HMENU) -> Result<u32, String> {
     })
 }
 
+const QICUT_MEDIA_CONTEXT_INSPECT_INFO: i32 = 4_559;
 const QICUT_MEDIA_CONTEXT_EDIT_METADATA: i32 = 4_560;
 
 unsafe fn qicut_handle_media_context_click(hwnd: HWND, lparam: LPARAM) -> bool {
@@ -7750,13 +7753,20 @@ unsafe fn qicut_handle_media_context_click(hwnd: HWND, lparam: LPARAM) -> bool {
         qicut_set_status("Windows could not open the media context menu".to_owned());
         return true;
     }
-    let label = qicut_wide("Edit Asset Metadata...");
+    let inspect_label = qicut_wide("Inspect Technical Details...");
+    let metadata_label = qicut_wide("Edit Asset Metadata...");
     unsafe {
         AppendMenuW(
             menu,
             MF_STRING,
+            QICUT_MEDIA_CONTEXT_INSPECT_INFO as usize,
+            inspect_label.as_ptr(),
+        );
+        AppendMenuW(
+            menu,
+            MF_STRING,
             QICUT_MEDIA_CONTEXT_EDIT_METADATA as usize,
-            label.as_ptr(),
+            metadata_label.as_ptr(),
         );
     }
     let mut screen_point = POINT { x, y };
@@ -7773,7 +7783,11 @@ unsafe fn qicut_handle_media_context_click(hwnd: HWND, lparam: LPARAM) -> bool {
         )
     };
     unsafe { DestroyMenu(menu) };
-    if selected == QICUT_MEDIA_CONTEXT_EDIT_METADATA
+    if selected == QICUT_MEDIA_CONTEXT_INSPECT_INFO
+        && let Err(error) = qicut_asset_media_info_dialog::qicut_open(hwnd)
+    {
+        qicut_set_status(format!("Could not inspect asset details: {error}"));
+    } else if selected == QICUT_MEDIA_CONTEXT_EDIT_METADATA
         && let Err(error) = qicut_asset_metadata_dialog::qicut_open(hwnd)
     {
         qicut_set_status(format!("Could not edit asset metadata: {error}"));

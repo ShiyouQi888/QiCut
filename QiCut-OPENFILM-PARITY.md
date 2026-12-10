@@ -1,3 +1,5 @@
+2026-12-11 原生素材技术详情：媒体面板右键新增 **Inspect Technical Details...**，以可滚动只读窗口显示素材 ID、工程相对路径、来源类型、时长、尺寸和最近一次成功 FFprobe 的容器/文件属性、视频流 codec/帧率/pixel format 与音频采样率/声道布局；不展示外链绝对路径，并明确标注探测快照可能过期。无快照时解释旧工程/注册/生成媒体的未知状态，并指向 MCP `media.probe`。窗口复用 QiCut Win32 dialog 模块与项目快照，关闭后不产生工程变更；离线 workspace 编译、格式检查与严格 Clippy 通过，未运行测试或手工 UI 验收。
+
 2026-12-11 素材 FFprobe 快照与 AI 发现：工程资产增加兼容旧工程的可选媒体流快照，记录容器/格式、文件大小、码率及逐音视频流 codec、索引、尺寸/帧率、采样率/声道布局；单文件/批量导入、OpenFilm 导入及管理式/外链重连写入最近一次成功探测。MCP 增加分页 `asset.list` 与详细 `asset.inspect`，提供相对路径和流元数据但不泄露授权外链绝对路径；快照注明可能过期，实时探测使用 `media.probe`。手动注册、旧工程和未探测生成媒体允许保持未知。工程 schema 与历史重连命令保持向后兼容；离线 locked workspace 编译、格式检查与严格 Clippy 通过，未运行测试或 UI 验收。完整复刻继续推进。
 
 2026-12-11 OpenFilm 字幕位置与对齐：对照 `CaptionInspector.tsx` 的 left/center/right 对齐、top/middle/bottom 位置和“应用到所选 cue / 整条轨道”范围，新增共享 `QiCutCaptionPlacementEdit` 及 `caption.set_placement` MCP 工具，支持 0–100% 自定义竖直 line、三种对齐、重置 line/position/region，保留其它 WebVTT cue 设置，轨道批量用单一 undo 事务。原生 Win32 新增 **Align / Place** 菜单，可对当前 cue 或整轨应用常用对齐/位置/重置；精确百分比仍可在原生 cue placement 字段输入。MCP capabilities、API 参考已更新。离线 locked workspace 编译、格式检查和严格 Clippy 通过；未运行测试或桌面交互/画面验收。

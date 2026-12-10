@@ -33,16 +33,17 @@ use qicut_media::{
 };
 use qicut_preferences::{QiCutCaptionLookStore, QiCutSavedCaptionLook};
 use qicut_project::{
-    QiCutAnimatedProperty, QiCutAsset, QiCutAssetGeneration, QiCutAssetKind, QiCutAssetMetadata,
-    QiCutAssetProvenance, QiCutBlendMode, QiCutCanvasAuthor, QiCutCanvasBoard, QiCutCanvasColor,
-    QiCutCanvasEdge, QiCutCanvasEdit, QiCutCanvasGeneration, QiCutCanvasMediaKind, QiCutCanvasNode,
-    QiCutCanvasNodeKind, QiCutCaptionAnimationEasing, QiCutCaptionAnimationPreset, QiCutCaptionCue,
-    QiCutCaptionLook, QiCutCaptionPlacementEdit, QiCutCaptionVisualStyle, QiCutCaptionWordEffect,
-    QiCutClip, QiCutClipSource, QiCutClipVisual, QiCutColorAdjust, QiCutColorWheels,
-    QiCutCornerRadii, QiCutCornerRadius, QiCutEasing, QiCutEffect, QiCutFontStyle, QiCutKeyframe,
-    QiCutMask, QiCutMaskFade, QiCutMaskShape, QiCutMaskStroke, QiCutMaskStrokePosition,
-    QiCutProject, QiCutRational, QiCutReviewAnnotation, QiCutReviewRegion, QiCutReviewReply,
-    QiCutSequence, QiCutTextAlign, QiCutTextAnimation, QiCutTextTransform, QiCutTimelineMarker,
+    QiCutAnimatedProperty, QiCutAsset, QiCutAssetDimensions, QiCutAssetGeneration, QiCutAssetKind,
+    QiCutAssetMediaProbe, QiCutAssetMetadata, QiCutAssetProvenance, QiCutBlendMode,
+    QiCutCanvasAuthor, QiCutCanvasBoard, QiCutCanvasColor, QiCutCanvasEdge, QiCutCanvasEdit,
+    QiCutCanvasGeneration, QiCutCanvasMediaKind, QiCutCanvasNode, QiCutCanvasNodeKind,
+    QiCutCaptionAnimationEasing, QiCutCaptionAnimationPreset, QiCutCaptionCue, QiCutCaptionLook,
+    QiCutCaptionPlacementEdit, QiCutCaptionVisualStyle, QiCutCaptionWordEffect, QiCutClip,
+    QiCutClipSource, QiCutClipVisual, QiCutColorAdjust, QiCutColorWheels, QiCutCornerRadii,
+    QiCutCornerRadius, QiCutEasing, QiCutEffect, QiCutFontStyle, QiCutKeyframe, QiCutMask,
+    QiCutMaskFade, QiCutMaskShape, QiCutMaskStroke, QiCutMaskStrokePosition, QiCutProject,
+    QiCutRational, QiCutReviewAnnotation, QiCutReviewRegion, QiCutReviewReply, QiCutSequence,
+    QiCutTextAlign, QiCutTextAnimation, QiCutTextTransform, QiCutTimelineMarker,
     QiCutTimelineMarkerAnchor, QiCutTimelineMarkerColor, QiCutTimelineMovePreset,
     QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrack, QiCutTrackKind,
     QiCutTransformAnchor, QiCutValue, qicut_auto_time_caption_words, qicut_build_canvas_template,
@@ -2329,6 +2330,62 @@ pub(super) fn qicut_selected_asset_metadata_snapshot() -> Result<QiCutAssetMetad
         revision: project.revision,
         asset_id,
         metadata: asset.metadata.clone(),
+    })
+}
+
+pub(super) struct QiCutAssetMediaInfoSnapshot {
+    pub(super) title: String,
+    pub(super) asset_id: String,
+    pub(super) relative_path: String,
+    pub(super) kind: QiCutAssetKind,
+    pub(super) duration_us: Option<u64>,
+    pub(super) dimensions: Option<QiCutAssetDimensions>,
+    pub(super) linked_source: bool,
+    pub(super) media_probe: Option<QiCutAssetMediaProbe>,
+}
+
+pub(super) fn qicut_selected_asset_media_info_snapshot()
+-> Result<QiCutAssetMediaInfoSnapshot, String> {
+    let state = qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    if state.busy {
+        return Err("Wait for the current render or import to finish".to_owned());
+    }
+    if !state.selected_asset_ids.is_empty() && state.selected_asset_ids.len() != 1 {
+        return Err("Select exactly one media asset to inspect its details".to_owned());
+    }
+    let asset_id = state
+        .selected_asset_id
+        .clone()
+        .ok_or_else(|| "Select one media asset first".to_owned())?;
+    let project = state
+        .project
+        .as_ref()
+        .ok_or_else(|| "Create or open a project first".to_owned())?;
+    let asset = project
+        .assets
+        .iter()
+        .find(|asset| asset.id == asset_id)
+        .ok_or_else(|| "The selected media asset no longer exists".to_owned())?;
+    let title = asset.metadata.display_name.clone().unwrap_or_else(|| {
+        asset
+            .linked_source_path
+            .as_deref()
+            .and_then(|path| Path::new(path).file_name())
+            .or_else(|| Path::new(&asset.relative_path).file_name())
+            .map_or_else(
+                || asset.relative_path.clone(),
+                |name| name.to_string_lossy().into_owned(),
+            )
+    });
+    Ok(QiCutAssetMediaInfoSnapshot {
+        title,
+        asset_id,
+        relative_path: asset.relative_path.clone(),
+        kind: asset.kind,
+        duration_us: asset.duration_us,
+        dimensions: asset.media_dimensions,
+        linked_source: asset.linked_source_path.is_some(),
+        media_probe: asset.media_probe.clone(),
     })
 }
 
