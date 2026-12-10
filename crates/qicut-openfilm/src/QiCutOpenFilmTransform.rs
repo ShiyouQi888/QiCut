@@ -45,12 +45,27 @@ pub(super) fn qicut_parse_css_transform(
     value: &str,
     stage_dimensions: (u32, u32),
 ) -> Result<QiCutOpenFilmTransform, String> {
-    qicut_parse_css_transform_with_limits(value, stage_dimensions, 4096, 16)
+    qicut_parse_css_transform_with_reference_dimensions(value, stage_dimensions, stage_dimensions)
 }
 
-pub(super) fn qicut_parse_css_transform_with_limits(
+pub(super) fn qicut_parse_css_transform_with_reference_dimensions(
     value: &str,
     stage_dimensions: (u32, u32),
+    reference_dimensions: (u32, u32),
+) -> Result<QiCutOpenFilmTransform, String> {
+    qicut_parse_css_transform_with_reference_dimensions_and_limits(
+        value,
+        stage_dimensions,
+        reference_dimensions,
+        4096,
+        16,
+    )
+}
+
+pub(super) fn qicut_parse_css_transform_with_reference_dimensions_and_limits(
+    value: &str,
+    stage_dimensions: (u32, u32),
+    reference_dimensions: (u32, u32),
     maximum_bytes: usize,
     maximum_functions: usize,
 ) -> Result<QiCutOpenFilmTransform, String> {
@@ -90,7 +105,12 @@ pub(super) fn qicut_parse_css_transform_with_limits(
         }
         let close = qicut_transform_function_close(remaining, open)?;
         let arguments = &remaining[open + 1..close];
-        let function = qicut_parse_css_transform_function(&name, arguments, stage_dimensions)?;
+        let function = qicut_parse_css_transform_function(
+            &name,
+            arguments,
+            stage_dimensions,
+            reference_dimensions,
+        )?;
         matrix = matrix.qicut_multiply(function);
         remaining = &remaining[close + 1..];
     }
@@ -119,6 +139,7 @@ fn qicut_parse_css_transform_function(
     name: &str,
     arguments: &str,
     stage_dimensions: (u32, u32),
+    reference_dimensions: (u32, u32),
 ) -> Result<QiCutOpenFilmTransformMatrix, String> {
     let values = qicut_transform_arguments(arguments);
     match name {
@@ -126,9 +147,13 @@ fn qicut_parse_css_transform_function(
             if !(1..=2).contains(&values.len()) {
                 return Err("translate() accepts one or two 2D lengths".to_owned());
             }
-            let x = super::qicut_parse_css_stage_length(values[0], stage_dimensions)?;
+            let x = qicut_transform_translate_length(
+                values[0],
+                stage_dimensions,
+                reference_dimensions.0,
+            )?;
             let y = values.get(1).map_or(Ok(0.0), |value| {
-                super::qicut_parse_css_stage_length(value, stage_dimensions)
+                qicut_transform_translate_length(value, stage_dimensions, reference_dimensions.1)
             })?;
             Ok(QiCutOpenFilmTransformMatrix {
                 e: x,
@@ -140,7 +165,13 @@ fn qicut_parse_css_transform_function(
             if values.len() != 1 {
                 return Err(format!("{name}() accepts one 2D length"));
             }
-            let amount = super::qicut_parse_css_stage_length(values[0], stage_dimensions)?;
+            let reference_extent = if name == "translatex" {
+                reference_dimensions.0
+            } else {
+                reference_dimensions.1
+            };
+            let amount =
+                qicut_transform_translate_length(values[0], stage_dimensions, reference_extent)?;
             Ok(if name == "translatex" {
                 QiCutOpenFilmTransformMatrix {
                     e: amount,
@@ -223,6 +254,28 @@ fn qicut_parse_css_transform_function(
             "{name}() is outside QiCut's supported 2D transform subset"
         )),
     }
+}
+
+fn qicut_transform_translate_length(
+    value: &str,
+    stage_dimensions: (u32, u32),
+    reference_extent: u32,
+) -> Result<f64, String> {
+    let value = value.trim();
+    let length = if let Some(percent) = value.strip_suffix('%') {
+        let fraction = percent
+            .trim()
+            .parse::<f64>()
+            .map_err(|_| "transform translate percentages must be numeric".to_owned())?
+            / 100.0;
+        fraction * f64::from(reference_extent)
+    } else {
+        super::qicut_parse_css_stage_length(value, stage_dimensions)?
+    };
+    if !length.is_finite() || length.abs() > 65_536.0 {
+        return Err("transform translation must stay within ±65536 stage pixels".to_owned());
+    }
+    Ok(length)
 }
 
 fn qicut_transform_arguments(value: &str) -> Vec<&str> {

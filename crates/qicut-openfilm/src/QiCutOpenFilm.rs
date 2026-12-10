@@ -67,6 +67,7 @@ use std::{
     fs,
     io::Read,
     path::{Component, Path, PathBuf},
+    sync::Arc,
 };
 
 use html5ever::{
@@ -88,7 +89,9 @@ use qicut_openfilm_shadow::qicut_parse_css_drop_shadow_value;
 use qicut_openfilm_stylesheets::{QiCutOpenFilmStylesheetSource, qicut_load_openfilm_stylesheets};
 use qicut_openfilm_svg::qicut_serialize_openfilm_static_svg;
 use qicut_openfilm_transform::{
-    QiCutOpenFilmTransform, qicut_parse_css_transform, qicut_parse_css_transform_with_limits,
+    QiCutOpenFilmTransform, qicut_parse_css_transform,
+    qicut_parse_css_transform_with_reference_dimensions,
+    qicut_parse_css_transform_with_reference_dimensions_and_limits,
 };
 use qicut_project::{
     QiCutAnimatedProperty, QiCutAnimationTrack, QiCutAsset, QiCutAssetDimensions, QiCutAssetKind,
@@ -260,12 +263,14 @@ struct QiCutCssPropertyKeyframe {
     progress: f64,
     value: QiCutValue,
     translate_percent_axes: u8,
+    deferred_transform_declarations: Option<Arc<[(String, String)]>>,
     timing: Option<QiCutCssAnimationTiming>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct QiCutCssKeyframeMetadata {
     translate_percent_axes: u8,
+    deferred_transform_declarations: Option<Arc<[(String, String)]>>,
     timing: Option<QiCutCssAnimationTiming>,
 }
 
@@ -369,6 +374,7 @@ impl QiCutCssAnimationDirection {
 struct QiCutCssAnimationContext<'a> {
     keyframes: &'a [QiCutCssKeyframes],
     clip_duration_us: u64,
+    stage_dimensions: (u32, u32),
     base_dimensions: (u32, u32),
     transform_reference_dimensions: (u32, u32),
     base_visual: &'a QiCutClipVisual,
@@ -662,6 +668,7 @@ impl QiCutOpenFilmImporter {
                     QiCutCssAnimationContext {
                         keyframes: clip_css_keyframes,
                         clip_duration_us,
+                        stage_dimensions: (composition.width, composition.height),
                         base_dimensions: visual_dimensions,
                         transform_reference_dimensions,
                         base_visual: &visual,
@@ -961,6 +968,7 @@ impl QiCutOpenFilmImporter {
                     QiCutCssAnimationContext {
                         keyframes: clip_css_keyframes,
                         clip_duration_us,
+                        stage_dimensions: (sequence_width, sequence_height),
                         base_dimensions: base_visual_dimensions,
                         transform_reference_dimensions,
                         base_visual: &visual,
@@ -1500,6 +1508,7 @@ impl QiCutOpenFilmImporter {
                 QiCutCssAnimationContext {
                     keyframes: &css_keyframes,
                     clip_duration_us: page_duration_us,
+                    stage_dimensions: (page_width, page_height),
                     base_dimensions: (
                         layer_visual.width_px.unwrap_or(page_width),
                         layer_visual.height_px.unwrap_or(page_height),
@@ -5247,6 +5256,11 @@ fn qicut_parse_css_keyframes(
                     } else {
                         0
                     };
+                    let deferred_transform_declarations = if from_transform_property {
+                        parsed_values.deferred_transform_declarations.clone()
+                    } else {
+                        None
+                    };
                     qicut_css_push_keyframe(
                         &mut tracks,
                         *property,
@@ -5256,6 +5270,7 @@ fn qicut_parse_css_keyframes(
                         value.clone(),
                         QiCutCssKeyframeMetadata {
                             translate_percent_axes,
+                            deferred_transform_declarations,
                             timing: keyframe_timing,
                         },
                     );
@@ -5345,6 +5360,7 @@ struct QiCutParsedCssKeyframeValues {
     values: Vec<(QiCutAnimatedProperty, bool, QiCutValue)>,
     invalid: Vec<QiCutAnimatedProperty>,
     translate_percent_axes: u8,
+    deferred_transform_declarations: Option<Arc<[(String, String)]>>,
 }
 
 fn qicut_css_filter_keyframe_property(
@@ -5509,6 +5525,7 @@ fn qicut_parse_css_keyframe_values(
     let mut values = Vec::new();
     let mut invalid = Vec::new();
     let mut translate_percent_axes = 0_u8;
+    let mut deferred_transform_declarations = None;
     let animated_property = QiCutAnimatedProperty::Anchor;
     let first = declaration("--fx-ax");
     let second = declaration("--fx-ay");
@@ -5617,45 +5634,66 @@ fn qicut_parse_css_keyframe_values(
         let has_individual_transform = transform_properties
             .iter()
             .any(|property| declaration(property).is_some());
+        let has_percentage = ["transform", "translate", "rotate", "scale"]
+            .iter()
+            .filter_map(|property| declaration(property))
+            .any(|value| value.contains('%'));
+        let reference_dimensions = if has_percentage {
+            (0, 0)
+        } else {
+            stage_dimensions
+        };
         let parsed_transform = if has_individual_transform {
-            if declaration("translate").is_some_and(|value| value.contains('%')) {
-                Err(
-                    "percentage translate keyframes need the target element's box dimensions"
-                        .to_owned(),
-                )
-            } else {
-                qicut_parse_static_css_transform(declarations, stage_dimensions, stage_dimensions)
-                    .map_err(|(_, message)| message)
-            }
+            qicut_parse_static_css_transform(declarations, stage_dimensions, reference_dimensions)
+                .map_err(|(_, message)| message)
+        } else if has_percentage {
+            qicut_parse_css_transform_with_reference_dimensions(
+                value,
+                stage_dimensions,
+                reference_dimensions,
+            )
         } else {
             qicut_parse_css_transform(value, stage_dimensions)
         };
         match parsed_transform {
-            Ok(transform) => values.extend([
-                (
-                    QiCutAnimatedProperty::Position,
-                    true,
-                    QiCutValue::Vector2 {
-                        x: transform.translate_x_px,
-                        y: transform.translate_y_px,
-                    },
-                ),
-                (
-                    QiCutAnimatedProperty::Scale,
-                    true,
-                    QiCutValue::Vector2 {
-                        x: transform.scale_x,
-                        y: transform.scale_y,
-                    },
-                ),
-                (
-                    QiCutAnimatedProperty::RotationDeg,
-                    false,
-                    QiCutValue::Scalar {
-                        value: transform.rotation_deg,
-                    },
-                ),
-            ]),
+            Ok(transform) => {
+                if has_percentage {
+                    let declarations = ["transform", "translate", "rotate", "scale"]
+                        .iter()
+                        .filter_map(|property| {
+                            declaration(property)
+                                .map(|value| ((*property).to_owned(), value.to_owned()))
+                        })
+                        .collect::<Vec<_>>();
+                    deferred_transform_declarations =
+                        Some(Arc::from(declarations.into_boxed_slice()));
+                }
+                values.extend([
+                    (
+                        QiCutAnimatedProperty::Position,
+                        true,
+                        QiCutValue::Vector2 {
+                            x: transform.translate_x_px,
+                            y: transform.translate_y_px,
+                        },
+                    ),
+                    (
+                        QiCutAnimatedProperty::Scale,
+                        true,
+                        QiCutValue::Vector2 {
+                            x: transform.scale_x,
+                            y: transform.scale_y,
+                        },
+                    ),
+                    (
+                        QiCutAnimatedProperty::RotationDeg,
+                        false,
+                        QiCutValue::Scalar {
+                            value: transform.rotation_deg,
+                        },
+                    ),
+                ]);
+            }
             Err(message) => {
                 invalid.extend([
                     QiCutAnimatedProperty::Position,
@@ -5884,6 +5922,7 @@ fn qicut_parse_css_keyframe_values(
         values,
         invalid,
         translate_percent_axes,
+        deferred_transform_declarations,
     }
 }
 
@@ -5898,6 +5937,7 @@ fn qicut_css_push_keyframe(
 ) {
     let QiCutCssKeyframeMetadata {
         translate_percent_axes,
+        deferred_transform_declarations,
         timing,
     } = metadata;
     if let Some(track) = tracks.iter_mut().find(|track| {
@@ -5934,6 +5974,7 @@ fn qicut_css_push_keyframe(
             frame.progress == progress
                 && frame.value == value
                 && frame.translate_percent_axes == translate_percent_axes
+                && frame.deferred_transform_declarations == deferred_transform_declarations
         }) {
             if timing.is_some() {
                 existing.timing = timing;
@@ -5944,6 +5985,7 @@ fn qicut_css_push_keyframe(
             progress,
             value,
             translate_percent_axes,
+            deferred_transform_declarations,
             timing,
         };
         track.frames.push(frame);
@@ -5956,6 +5998,7 @@ fn qicut_css_push_keyframe(
                 progress,
                 value,
                 translate_percent_axes,
+                deferred_transform_declarations,
                 timing,
             }],
         });
@@ -6943,6 +6986,49 @@ fn qicut_parse_css_visual_animation_from_declarations(
             context.base_dimensions,
         );
         let mut frames = css_track.frames.clone();
+        let mut deferred_transform_valid = true;
+        if css_track.from_transform_property {
+            for frame in &mut frames {
+                let Some(declarations) = frame.deferred_transform_declarations.take() else {
+                    continue;
+                };
+                let transform = match qicut_parse_static_css_transform(
+                    &declarations,
+                    context.stage_dimensions,
+                    context.transform_reference_dimensions,
+                ) {
+                    Ok(transform) => transform,
+                    Err((property, message)) => {
+                        qicut_css_animation_warning(
+                            element,
+                            diagnostics,
+                            &format!(
+                                "CSS {property} transform could not be resolved against the target box: {message}"
+                            ),
+                        );
+                        deferred_transform_valid = false;
+                        break;
+                    }
+                };
+                frame.value = match css_track.property {
+                    QiCutAnimatedProperty::Position => QiCutValue::Vector2 {
+                        x: transform.translate_x_px,
+                        y: transform.translate_y_px,
+                    },
+                    QiCutAnimatedProperty::Scale => QiCutValue::Vector2 {
+                        x: transform.scale_x,
+                        y: transform.scale_y,
+                    },
+                    QiCutAnimatedProperty::RotationDeg => QiCutValue::Scalar {
+                        value: transform.rotation_deg,
+                    },
+                    _ => frame.value.clone(),
+                };
+            }
+        }
+        if !deferred_transform_valid {
+            continue;
+        }
         if css_track.property == QiCutAnimatedProperty::Position {
             for frame in &mut frames {
                 if frame.translate_percent_axes == 0 {
@@ -7018,6 +7104,7 @@ fn qicut_parse_css_visual_animation_from_declarations(
                     progress: 0.0,
                     value: baseline.clone(),
                     translate_percent_axes: 0,
+                    deferred_transform_declarations: None,
                     timing: None,
                 },
             );
@@ -7027,6 +7114,7 @@ fn qicut_parse_css_visual_animation_from_declarations(
                 progress: 1.0,
                 value: baseline.clone(),
                 translate_percent_axes: 0,
+                deferred_transform_declarations: None,
                 timing: None,
             });
         }
@@ -9311,11 +9399,19 @@ fn qicut_parse_static_css_transform(
         .any(|property| qicut_page_css_value(declarations, property).is_some());
     let transform_value = qicut_page_css_value(declarations, "transform").unwrap_or("none");
     if !has_individual_transform {
-        return qicut_parse_css_transform(transform_value, stage_dimensions)
-            .map_err(|message| ("transform".to_owned(), message));
+        return qicut_parse_css_transform_with_reference_dimensions(
+            transform_value,
+            stage_dimensions,
+            reference_dimensions,
+        )
+        .map_err(|message| ("transform".to_owned(), message));
     }
-    qicut_parse_css_transform(transform_value, stage_dimensions)
-        .map_err(|message| ("transform".to_owned(), message))?;
+    qicut_parse_css_transform_with_reference_dimensions(
+        transform_value,
+        stage_dimensions,
+        reference_dimensions,
+    )
+    .map_err(|message| ("transform".to_owned(), message))?;
     let mut functions = Vec::with_capacity(4);
     if let Some(value) = qicut_page_css_value(declarations, "translate") {
         let (x, y) =
@@ -9340,9 +9436,10 @@ fn qicut_parse_static_css_transform(
         functions.push("none".to_owned());
     }
     let combined = functions.join(" ");
-    qicut_parse_css_transform_with_limits(
+    qicut_parse_css_transform_with_reference_dimensions_and_limits(
         &combined,
         stage_dimensions,
+        reference_dimensions,
         QICUT_COMPOSED_CSS_TRANSFORM_MAX_BYTES,
         QICUT_COMPOSED_CSS_TRANSFORM_MAX_FUNCTIONS,
     )
@@ -10083,6 +10180,7 @@ fn qicut_append_static_page_pseudo_layers(
                 QiCutCssAnimationContext {
                     keyframes,
                     clip_duration_us: duration_us,
+                    stage_dimensions: viewport_dimensions,
                     base_dimensions: (
                         visual.width_px.unwrap_or(viewport_dimensions.0),
                         visual.height_px.unwrap_or(viewport_dimensions.1),
