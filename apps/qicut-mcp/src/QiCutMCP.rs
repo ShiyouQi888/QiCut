@@ -113,12 +113,12 @@ use qicut_project::{
     QiCutCaptionAnimationEasing, QiCutCaptionAnimationPreset, QiCutCaptionCue, QiCutCaptionLook,
     QiCutCaptionPlacementEdit, QiCutCaptionVisualStyle, QiCutCaptionWordEffect, QiCutClip,
     QiCutClipSource, QiCutClipVisual, QiCutColorAdjust, QiCutColorAdjustField, QiCutColorWheels,
-    QiCutComposition, QiCutCrop, QiCutCustomMaskCss, QiCutEffect, QiCutKeyframe, QiCutLayer,
-    QiCutLayerAnimationPreset, QiCutLayerContent, QiCutLayerVisual, QiCutMask, QiCutMaskFade,
-    QiCutMaskStroke, QiCutProject, QiCutRational, QiCutReviewAnnotation, QiCutReviewReply,
-    QiCutSequence, QiCutTextAnimation, QiCutTimelineMarker, QiCutTimelineMovePreset,
-    QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrack, QiCutTrackKind,
-    QiCutTransformAnchor, QiCutWebVttDocument, qicut_auto_time_caption_words,
+    QiCutColorWheelsPatch, QiCutComposition, QiCutCrop, QiCutCustomMaskCss, QiCutEffect,
+    QiCutKeyframe, QiCutLayer, QiCutLayerAnimationPreset, QiCutLayerContent, QiCutLayerVisual,
+    QiCutMask, QiCutMaskFade, QiCutMaskStroke, QiCutProject, QiCutRational, QiCutReviewAnnotation,
+    QiCutReviewReply, QiCutSequence, QiCutTextAnimation, QiCutTimelineMarker,
+    QiCutTimelineMovePreset, QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrack,
+    QiCutTrackKind, QiCutTransformAnchor, QiCutWebVttDocument, qicut_auto_time_caption_words,
     qicut_build_canvas_template, qicut_canvas_template_catalog, qicut_caption_cue_id,
     qicut_caption_look_catalog, qicut_format_webvtt_document, qicut_layer_animation_preset_catalog,
     qicut_parse_cube_lut, qicut_parse_webvtt_document, qicut_step_frame_time_us,
@@ -3040,6 +3040,17 @@ pub struct QiCutClipColorAdjustBatchSetInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutClipColorWheelsPatchBatchInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    /// Unique video/overlay clip IDs to update together.
+    #[schemars(length(min = 1, max = 1024))]
+    pub clip_ids: Vec<String>,
+    /// Set only supplied zone channels; omitted channels and zones stay unchanged.
+    pub patch: QiCutColorWheelsPatch,
+}
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutClipColorWheelsBatchSetInput {
     pub project_id: String,
     pub expected_revision: u64,
@@ -4253,6 +4264,7 @@ impl QiCutMcpServer {
                 "clip.set_color_adjust_batch",
                 "clip.patch_color_adjust_batch",
                 "clip.set_color_wheels_batch",
+                "clip.patch_color_wheels_batch",
                 "clip.set_input_color_transform",
                 "project.set_output_color_transform",
                 "clip.copy_color_adjust",
@@ -15483,6 +15495,32 @@ impl QiCutMcpServer {
         }
     }
 
+    #[tool(
+        name = "clip.patch_color_wheels_batch",
+        description = "Patch selected RGB/master channels of shadows, midtones, or highlights on 1–1024 unique unlocked video/overlay clips in one revision-checked undoable transaction. Omitted zones and channels on each clip remain unchanged. Shadows/highlights accept 0.2..1.8; midtones accept 0.1..1.9. Empty patches, empty zones, or any invalid target reject the whole operation."
+    )]
+    async fn clip_patch_color_wheels_batch(
+        &self,
+        Parameters(input): Parameters<QiCutClipColorWheelsPatchBatchInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let command = QiCutEditCommand::PatchClipsColorWheels {
+            clip_ids: input.clip_ids,
+            patch: input.patch,
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
     #[tool(
         name = "clip.set_color_wheels_batch",
         description = "Replace shadows, midtones, and highlights color-wheel gains on 1–1024 unique video/overlay clips in one revision-checked, undoable project mutation. All targets must be unlocked and valid; any invalid, duplicate, or missing target rejects the whole batch."

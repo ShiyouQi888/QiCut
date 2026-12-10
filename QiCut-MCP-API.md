@@ -212,6 +212,7 @@ The native **Package…** toolbar menu provides the same package format. Desktop
 | clip.patch_color_adjust_batch | Set one basic color field on 1–1024 unique video/overlay clips while preserving all other per-clip color values; any invalid target rejects the full transaction. |
 | clip.set_color_adjust_batch | Replace all seven basic color adjustments on 1–1024 unique unlocked video/overlay clips in one revision-checked, undoable transaction; invalid, missing, duplicate, or non-visual targets reject the full batch. |
 | clip.set_color_wheels_batch | Replace all three color-wheel zones on 1–1024 unique unlocked video/overlay clips in one revision-checked, undoable transaction; invalid, missing, duplicate, or non-visual targets reject the full batch. |
+| clip.patch_color_wheels_batch | Patch selected zones/channels on 1–1024 unique video/overlay clips while preserving omitted values; per-zone ranges and all-target validation apply atomically. |
 | clip.copy_color_adjust | Copy only those seven basic values from one video/overlay clip to up to 1024 targets in one undoable transaction. |
 | clip.copy_color_grade | Copy basic adjustments, color wheels, and color-grade effects to up to 1024 video/overlay targets in one transaction; preserve target input transforms and non-color effects. |
 | clip.reset_color_grade | Reset all selected visual clip grades atomically: basic adjustments, color wheels, OpenFilm filters, curves, color-match effects, and LUT effects; preserve input transforms and non-color effects. |
@@ -420,6 +421,8 @@ In the native timeline, hold Shift and click keyframe markers across clips/track
 ### Basic clip color
 
 clip.patch_color_adjust_batch takes project_id, expected_revision, operation_id, 1–1024 unique clip_ids, one field (temperature, tint, exposure, contrast, highlights, shadows, or saturation), and its value. It changes only that field on each target, preserving every other basic adjustment independently. Exposure is limited to -4..=4; all other fields are limited to -100..=100. The entire batch rejects duplicate, missing, locked, or non-video/overlay targets.
+
+clip.patch_color_wheels_batch accepts project_id, expected_revision, operation_id, 1–1024 unique clip_ids, and a patch with optional shadows/midtones/highlights objects. Each supplied zone can set red, green, blue, and/or master; omitted channels and zones remain unchanged on every target. At least one channel is required, and an empty zone object is rejected. Shadows/highlights use 0.2..=1.8; midtones use 0.1..=1.9.
 
 clip.set_color_adjust_batch and clip.set_color_wheels_batch accept project_id, expected_revision, operation_id, and 1–1024 unique project-wide clip_ids, plus the corresponding full color_adjust or color_wheels object. Both apply the same values to every target in one undoable transaction. Targets must all be video/overlay clips on unlocked tracks; the complete batch is rejected if any ID is duplicated, missing, or has an unsupported track kind. The seven-field adjustment and wheel ranges match their single-clip tools.
 

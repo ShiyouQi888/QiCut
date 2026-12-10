@@ -1387,6 +1387,22 @@ pub struct QiCutColorWheels {
     pub highlights: QiCutColorWheel,
 }
 
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct QiCutColorWheelPatch {
+    pub red: Option<f64>,
+    pub green: Option<f64>,
+    pub blue: Option<f64>,
+    pub master: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct QiCutColorWheelsPatch {
+    pub shadows: Option<QiCutColorWheelPatch>,
+    pub midtones: Option<QiCutColorWheelPatch>,
+    pub highlights: Option<QiCutColorWheelPatch>,
+}
 impl Default for QiCutColorAdjust {
     fn default() -> Self {
         Self {

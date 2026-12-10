@@ -1,3 +1,5 @@
+2026-12-11 多镜头色轮 patch：新增 clip.patch_color_wheels_batch 与共享 PatchClipsColorWheels；MCP 可按阴影/中间调/高光的指定 RGB/master 分量原子写入，并保留其它分量。Win32 Color Wheels 多选则复刻 OpenFilm：将活动镜头当前整个色区状态应用到选择；RGB puck、master 和 reset 共用范围校验并单步撤销。
+
 2026-12-11 多镜头基础调色字段 patch：新增 clip.patch_color_adjust_batch 与共享 PatchClipsColorAdjustField，对 1–1024 个唯一视频/叠加镜头按单字段原子写入；每条镜头未修改的基础调色值都保留。原生 Color 检查器的多选滑杆与 MCP 共用该 revision-checked 撤销事务。
 
 2026-12-11 OpenFilm 预设滤镜多镜头应用：新增 clip.apply_openfilm_filter_batch 与共享核心 ApplyOpenFilmFilterBatch；对 1–1024 个唯一视频/叠加轨视觉镜头在单次 revision/operation_id 撤销事务中追加同一自包含滤镜快照；媒体素材限视频/图片，嵌套合成镜头亦受支持。全部目标先行预检锁轨、素材类型、缺失 ID 与 64 项效果上限，任一目标无效则整批拒绝。Win32 OpenFilm Picture Filters 菜单在多选时调用同一事务，单选路径保持不变。

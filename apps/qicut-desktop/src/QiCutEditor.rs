@@ -39,11 +39,12 @@ use qicut_project::{
     QiCutCanvasGeneration, QiCutCanvasMediaKind, QiCutCanvasNode, QiCutCanvasNodeKind,
     QiCutCaptionAnimationEasing, QiCutCaptionAnimationPreset, QiCutCaptionCue, QiCutCaptionLook,
     QiCutCaptionPlacementEdit, QiCutCaptionVisualStyle, QiCutCaptionWordEffect, QiCutClip,
-    QiCutClipSource, QiCutClipVisual, QiCutColorAdjust, QiCutColorAdjustField, QiCutColorWheels,
-    QiCutCornerRadii, QiCutCornerRadius, QiCutEasing, QiCutEffect, QiCutFontStyle, QiCutKeyframe,
-    QiCutMask, QiCutMaskFade, QiCutMaskShape, QiCutMaskStroke, QiCutMaskStrokePosition,
-    QiCutProject, QiCutRational, QiCutReviewAnnotation, QiCutReviewRegion, QiCutReviewReply,
-    QiCutSequence, QiCutTextAlign, QiCutTextAnimation, QiCutTextTransform, QiCutTimelineMarker,
+    QiCutClipSource, QiCutClipVisual, QiCutColorAdjust, QiCutColorAdjustField,
+    QiCutColorWheelPatch, QiCutColorWheels, QiCutColorWheelsPatch, QiCutCornerRadii,
+    QiCutCornerRadius, QiCutEasing, QiCutEffect, QiCutFontStyle, QiCutKeyframe, QiCutMask,
+    QiCutMaskFade, QiCutMaskShape, QiCutMaskStroke, QiCutMaskStrokePosition, QiCutProject,
+    QiCutRational, QiCutReviewAnnotation, QiCutReviewRegion, QiCutReviewReply, QiCutSequence,
+    QiCutTextAlign, QiCutTextAnimation, QiCutTextTransform, QiCutTimelineMarker,
     QiCutTimelineMarkerAnchor, QiCutTimelineMarkerColor, QiCutTimelineMovePreset,
     QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrack, QiCutTrackKind,
     QiCutTransformAnchor, QiCutValue, qicut_auto_time_caption_words, qicut_build_canvas_template,
@@ -12943,6 +12944,15 @@ pub(super) fn qicut_set_inspector_mode(mode: QiCutDesktopInspectorMode) {
     }
 }
 
+fn qicut_selected_color_clip_ids(active_clip_id: &str) -> Vec<String> {
+    let mut clip_ids = qicut_lock_state()
+        .map(|state| state.selected_clip_ids.clone())
+        .unwrap_or_default();
+    if !clip_ids.iter().any(|clip_id| clip_id == active_clip_id) {
+        clip_ids.push(active_clip_id.to_owned());
+    }
+    clip_ids
+}
 pub(super) fn qicut_set_color_wheel_zone(zone: QiCutDesktopColorWheelZone) {
     if let Some(mut state) = qicut_lock_state() {
         state.inspector_color_wheel_zone = zone;
@@ -12958,32 +12968,39 @@ pub(super) fn qicut_adjust_selected_clip_color_wheel_master(
     }
     let (clip, _, _, track_kind) = qicut_selected_clip_context()?;
     qicut_require_visual_track(track_kind)?;
-    let mut visual = clip.visual;
     let wheel = match zone {
-        QiCutDesktopColorWheelZone::Shadows => &mut visual.color_wheels.shadows,
-        QiCutDesktopColorWheelZone::Midtones => &mut visual.color_wheels.midtones,
-        QiCutDesktopColorWheelZone::Highlights => &mut visual.color_wheels.highlights,
+        QiCutDesktopColorWheelZone::Shadows => &clip.visual.color_wheels.shadows,
+        QiCutDesktopColorWheelZone::Midtones => &clip.visual.color_wheels.midtones,
+        QiCutDesktopColorWheelZone::Highlights => &clip.visual.color_wheels.highlights,
     };
-    let gain = &mut wheel.master;
     let (minimum, maximum) = match zone {
         QiCutDesktopColorWheelZone::Midtones => (0.1, 1.9),
         QiCutDesktopColorWheelZone::Shadows | QiCutDesktopColorWheelZone::Highlights => (0.2, 1.8),
     };
-    let next = (*gain + f64::from(direction.signum()) * 0.02).clamp(minimum, maximum);
-    if (next - *gain).abs() < f64::EPSILON {
+    let next = (wheel.master + f64::from(direction.signum()) * 0.02).clamp(minimum, maximum);
+    if (next - wheel.master).abs() < f64::EPSILON {
         return Ok(());
     }
-    *gain = next;
-    let color_wheels = *visual.color_wheels;
+    let changes = QiCutColorWheelPatch {
+        red: Some(wheel.red),
+        green: Some(wheel.green),
+        blue: Some(wheel.blue),
+        master: Some(next),
+    };
+    let mut patch = QiCutColorWheelsPatch::default();
+    match zone {
+        QiCutDesktopColorWheelZone::Shadows => patch.shadows = Some(changes),
+        QiCutDesktopColorWheelZone::Midtones => patch.midtones = Some(changes),
+        QiCutDesktopColorWheelZone::Highlights => patch.highlights = Some(changes),
+    }
     qicut_apply_command(
-        QiCutEditCommand::SetClipColorWheels {
-            clip_id: clip.id,
-            color_wheels,
+        QiCutEditCommand::PatchClipsColorWheels {
+            clip_ids: qicut_selected_color_clip_ids(&clip.id),
+            patch,
         },
-        format!("Set {} {} wheel to {next:.2}", zone.qicut_label(), "master"),
+        format!("Set {} master wheel to {next:.2}", zone.qicut_label()),
     )
 }
-
 pub(super) fn qicut_set_selected_clip_color_wheel_puck(
     zone: QiCutDesktopColorWheelZone,
     hue: f64,
@@ -12994,24 +13011,18 @@ pub(super) fn qicut_set_selected_clip_color_wheel_puck(
     }
     let (clip, _, _, track_kind) = qicut_selected_clip_context()?;
     qicut_require_visual_track(track_kind)?;
-    let mut visual = clip.visual;
     let wheel = match zone {
-        QiCutDesktopColorWheelZone::Shadows => &mut visual.color_wheels.shadows,
-        QiCutDesktopColorWheelZone::Midtones => &mut visual.color_wheels.midtones,
-        QiCutDesktopColorWheelZone::Highlights => &mut visual.color_wheels.highlights,
+        QiCutDesktopColorWheelZone::Shadows => &clip.visual.color_wheels.shadows,
+        QiCutDesktopColorWheelZone::Midtones => &clip.visual.color_wheels.midtones,
+        QiCutDesktopColorWheelZone::Highlights => &clip.visual.color_wheels.highlights,
     };
     let mean = (wheel.red + wheel.green + wheel.blue) / 3.0;
     let angle = hue.rem_euclid(1.0) * std::f64::consts::TAU;
     let distance = far.clamp(0.0, 1.0) * 0.3 * (2.0 / 3.0);
-    let minimum = if matches!(zone, QiCutDesktopColorWheelZone::Midtones) {
-        0.1
+    let (minimum, maximum) = if matches!(zone, QiCutDesktopColorWheelZone::Midtones) {
+        (0.1, 1.9)
     } else {
-        0.2
-    };
-    let maximum = if matches!(zone, QiCutDesktopColorWheelZone::Midtones) {
-        1.9
-    } else {
-        1.8
+        (0.2, 1.8)
     };
     let gain = |axis: f64| ((mean + axis * distance) * 100_000.0).round() / 100_000.0;
     let red = gain(angle.cos()).clamp(minimum, maximum);
@@ -13023,35 +13034,42 @@ pub(super) fn qicut_set_selected_clip_color_wheel_puck(
     {
         return Ok(());
     }
-    wheel.red = red;
-    wheel.green = green;
-    wheel.blue = blue;
-    let color_wheels = *visual.color_wheels;
+    let changes = QiCutColorWheelPatch {
+        red: Some(red),
+        green: Some(green),
+        blue: Some(blue),
+        master: Some(wheel.master),
+    };
+    let mut patch = QiCutColorWheelsPatch::default();
+    match zone {
+        QiCutDesktopColorWheelZone::Shadows => patch.shadows = Some(changes),
+        QiCutDesktopColorWheelZone::Midtones => patch.midtones = Some(changes),
+        QiCutDesktopColorWheelZone::Highlights => patch.highlights = Some(changes),
+    }
     qicut_apply_command(
-        QiCutEditCommand::SetClipColorWheels {
-            clip_id: clip.id,
-            color_wheels,
+        QiCutEditCommand::PatchClipsColorWheels {
+            clip_ids: qicut_selected_color_clip_ids(&clip.id),
+            patch,
         },
         format!("Set {} color wheel position", zone.qicut_label()),
     )
 }
-
 pub(super) fn qicut_reset_selected_clip_color_wheels() -> Result<(), String> {
     let (clip, _, _, track_kind) = qicut_selected_clip_context()?;
     qicut_require_visual_track(track_kind)?;
+    let clip_ids = qicut_selected_color_clip_ids(&clip.id);
     let color_wheels = QiCutColorWheels::default();
-    if *clip.visual.color_wheels == color_wheels {
+    if clip_ids.len() == 1 && *clip.visual.color_wheels == color_wheels {
         return Ok(());
     }
     qicut_apply_command(
-        QiCutEditCommand::SetClipColorWheels {
-            clip_id: clip.id,
+        QiCutEditCommand::SetClipsColorWheels {
+            clip_ids,
             color_wheels,
         },
-        "Reset clip color wheels".to_owned(),
+        "Reset selected color wheels".to_owned(),
     )
 }
-
 pub(super) fn qicut_set_selected_clip_blend_mode(mode: QiCutBlendMode) -> Result<(), String> {
     let (clip, _, _, track_kind) = qicut_selected_clip_context()?;
     qicut_require_visual_track(track_kind)?;
@@ -13738,12 +13756,7 @@ pub(super) fn qicut_adjust_selected_clip_color(
         QiCutDesktopColorProperty::Shadows => QiCutColorAdjustField::Shadows,
         QiCutDesktopColorProperty::Saturation => QiCutColorAdjustField::Saturation,
     };
-    let mut clip_ids = qicut_lock_state()
-        .map(|state| state.selected_clip_ids.clone())
-        .unwrap_or_default();
-    if !clip_ids.contains(&clip.id) {
-        clip_ids.push(clip.id.clone());
-    }
+    let clip_ids = qicut_selected_color_clip_ids(&clip.id);
     let command = if clip_ids.len() > 1 {
         QiCutEditCommand::PatchClipsColorAdjustField {
             clip_ids,

@@ -16,15 +16,15 @@ use qicut_project::{
     QiCutAssetDimensions, QiCutAssetKind, QiCutAssetMediaProbe, QiCutAssetMetadata,
     QiCutAssetProvenance, QiCutCanvasBoard, QiCutCanvasEdit, QiCutCanvasNodeKind, QiCutCaptionCue,
     QiCutClip, QiCutClipSource, QiCutClipVisual, QiCutColorAdjust, QiCutColorAdjustField,
-    QiCutColorWheels, QiCutComposition, QiCutCrop, QiCutDiagnostic, QiCutEasing, QiCutEffect,
-    QiCutFontStyle, QiCutKeyframe, QiCutLayer, QiCutLayerAnimationPreset, QiCutLayerContent,
-    QiCutLayerVisual, QiCutLut, QiCutLutSourceFormat, QiCutMask, QiCutMaskFade, QiCutMaskStroke,
-    QiCutProject, QiCutProjectFont, QiCutRational, QiCutReviewAnnotation, QiCutReviewReply,
-    QiCutSequence, QiCutTextAnimation, QiCutTimelineMarker, QiCutTimelineMovePreset,
-    QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrack, QiCutTrackKind,
-    QiCutTransformAnchor, qicut_apply_canvas_edits, qicut_canvas_id_is_valid,
-    qicut_canvas_node_asset_ids, qicut_convert_ctf_lut_to_cube, qicut_parse_cube_lut,
-    qicut_snap_clip_start,
+    QiCutColorWheel, QiCutColorWheelPatch, QiCutColorWheels, QiCutColorWheelsPatch,
+    QiCutComposition, QiCutCrop, QiCutDiagnostic, QiCutEasing, QiCutEffect, QiCutFontStyle,
+    QiCutKeyframe, QiCutLayer, QiCutLayerAnimationPreset, QiCutLayerContent, QiCutLayerVisual,
+    QiCutLut, QiCutLutSourceFormat, QiCutMask, QiCutMaskFade, QiCutMaskStroke, QiCutProject,
+    QiCutProjectFont, QiCutRational, QiCutReviewAnnotation, QiCutReviewReply, QiCutSequence,
+    QiCutTextAnimation, QiCutTimelineMarker, QiCutTimelineMovePreset, QiCutTimelineTransitionEdge,
+    QiCutTimelineTransitionKind, QiCutTrack, QiCutTrackKind, QiCutTransformAnchor,
+    qicut_apply_canvas_edits, qicut_canvas_id_is_valid, qicut_canvas_node_asset_ids,
+    qicut_convert_ctf_lut_to_cube, qicut_parse_cube_lut, qicut_snap_clip_start,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -694,6 +694,10 @@ pub enum QiCutEditCommand {
     SetClipsColorWheels {
         clip_ids: Vec<String>,
         color_wheels: QiCutColorWheels,
+    },
+    PatchClipsColorWheels {
+        clip_ids: Vec<String>,
+        patch: QiCutColorWheelsPatch,
     },
     ApplyOpenFilmFilterBatch {
         clip_ids: Vec<String>,
@@ -3283,6 +3287,73 @@ fn qicut_patch_clip_color_adjust_batch(
     )
 }
 
+fn qicut_patch_clip_color_wheels_batch(
+    project: &mut QiCutProject,
+    clip_ids: Vec<String>,
+    patch: QiCutColorWheelsPatch,
+) -> Result<Vec<String>, QiCutCoreError> {
+    let zones = [
+        ("shadows", patch.shadows, 0.2, 1.8),
+        ("midtones", patch.midtones, 0.1, 1.9),
+        ("highlights", patch.highlights, 0.2, 1.8),
+    ];
+    let mut has_value = false;
+    for (zone, zone_patch, minimum, maximum) in zones {
+        let Some(zone_patch) = zone_patch else {
+            continue;
+        };
+        let values = [
+            zone_patch.red,
+            zone_patch.green,
+            zone_patch.blue,
+            zone_patch.master,
+        ];
+        if values.iter().all(Option::is_none) {
+            return Err(QiCutCoreError::InvalidOperation(format!(
+                "color wheel patch for {zone} must set at least one channel"
+            )));
+        }
+        for value in values.into_iter().flatten() {
+            has_value = true;
+            if !value.is_finite() || !(minimum..=maximum).contains(&value) {
+                return Err(QiCutCoreError::InvalidOperation(format!(
+                    "color wheel patch for {zone} must be finite and within {minimum}..={maximum}"
+                )));
+            }
+        }
+    }
+    if !has_value {
+        return Err(QiCutCoreError::InvalidOperation(
+            "a color wheel patch must set at least one channel".to_owned(),
+        ));
+    }
+
+    qicut_set_clip_color_batch(project, clip_ids, "color wheel patch", |clip| {
+        let apply = |wheel: &mut QiCutColorWheel, changes: QiCutColorWheelPatch| {
+            if let Some(value) = changes.red {
+                wheel.red = value;
+            }
+            if let Some(value) = changes.green {
+                wheel.green = value;
+            }
+            if let Some(value) = changes.blue {
+                wheel.blue = value;
+            }
+            if let Some(value) = changes.master {
+                wheel.master = value;
+            }
+        };
+        if let Some(changes) = patch.shadows {
+            apply(&mut clip.visual.color_wheels.shadows, changes);
+        }
+        if let Some(changes) = patch.midtones {
+            apply(&mut clip.visual.color_wheels.midtones, changes);
+        }
+        if let Some(changes) = patch.highlights {
+            apply(&mut clip.visual.color_wheels.highlights, changes);
+        }
+    })
+}
 fn qicut_apply_openfilm_filter_batch(
     project: &mut QiCutProject,
     clip_ids: Vec<String>,
@@ -4961,6 +5032,9 @@ fn apply_command(
         } => qicut_set_clip_color_batch(project, clip_ids, "color wheels", |clip| {
             clip.visual.color_wheels = Box::new(color_wheels);
         }),
+        QiCutEditCommand::PatchClipsColorWheels { clip_ids, patch } => {
+            qicut_patch_clip_color_wheels_batch(project, clip_ids, patch)
+        }
         QiCutEditCommand::ApplyOpenFilmFilterBatch {
             clip_ids,
             filter_effect,
