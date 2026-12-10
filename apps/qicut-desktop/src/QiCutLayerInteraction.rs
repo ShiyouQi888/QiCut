@@ -317,8 +317,11 @@ fn qicut_composition_layer_viewport(
             (
                 scale,
                 scale,
-                (canvas_width - composition_width * scale) / 2.0,
-                (canvas_height - composition_height * scale) / 2.0,
+                (canvas_width - composition_width * scale) * clip.visual.object_position.x_percent
+                    / 100.0,
+                (canvas_height - composition_height * scale)
+                    * clip.visual.object_position.y_percent
+                    / 100.0,
             )
         }
         qicut_project::QiCutObjectFit::Cover => {
@@ -326,8 +329,11 @@ fn qicut_composition_layer_viewport(
             (
                 scale,
                 scale,
-                (canvas_width - composition_width * scale) / 2.0,
-                (canvas_height - composition_height * scale) / 2.0,
+                (canvas_width - composition_width * scale) * clip.visual.object_position.x_percent
+                    / 100.0,
+                (canvas_height - composition_height * scale)
+                    * clip.visual.object_position.y_percent
+                    / 100.0,
             )
         }
         qicut_project::QiCutObjectFit::Fill => (

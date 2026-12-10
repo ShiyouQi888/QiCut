@@ -977,6 +977,13 @@ fn qicut_openfilm_clip_style(
             }
         ));
     }
+    if visual.object_position != Default::default() {
+        declarations.push(format!(
+            "object-position: {}% {}%",
+            qicut_openfilm_number(visual.object_position.x_percent),
+            qicut_openfilm_number(visual.object_position.y_percent)
+        ));
+    }
     if visual.blend_mode != Default::default() {
         declarations.push(format!(
             "mix-blend-mode: {}",
@@ -1436,7 +1443,7 @@ fn qicut_openfilm_seconds(microseconds: u64) -> String {
     qicut_openfilm_number(microseconds as f64 / 1_000_000.0)
 }
 
-fn qicut_openfilm_number(value: f64) -> String {
+pub(super) fn qicut_openfilm_number(value: f64) -> String {
     let mut value = format!("{value:.6}");
     while value.contains('.') && value.ends_with('0') {
         value.pop();

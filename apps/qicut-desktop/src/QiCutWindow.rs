@@ -9209,6 +9209,26 @@ fn qicut_handle_crop_inspector_click(x: i32, y: i32, right: i32, client_height: 
         1 => qicut_editor::QiCutDesktopCropEdge::Right,
         2 => qicut_editor::QiCutDesktopCropEdge::Bottom,
         3 => qicut_editor::QiCutDesktopCropEdge::Left,
+        4 | 5 => {
+            let axis = if row == 4 {
+                qicut_editor::QiCutDesktopObjectPositionAxis::X
+            } else {
+                qicut_editor::QiCutDesktopObjectPositionAxis::Y
+            };
+            let direction = if (right - 56..right - 34).contains(&x) {
+                -1
+            } else if (right - 30..right - 8).contains(&x) {
+                1
+            } else {
+                return true;
+            };
+            if let Err(error) =
+                qicut_editor::qicut_adjust_selected_clip_object_position(axis, direction)
+            {
+                qicut_set_status(format!("Framing adjustment failed: {error}"));
+            }
+            return true;
+        }
         _ => return true,
     };
     let direction = if (right - 56..right - 34).contains(&x) {

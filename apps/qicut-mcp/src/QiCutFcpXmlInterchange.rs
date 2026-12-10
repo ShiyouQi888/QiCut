@@ -915,6 +915,12 @@ fn qicut_fcpxml_visual_adjustments(
     };
     let source_width = f64::from(resource.width);
     let source_height = f64::from(resource.height);
+    if visual.object_position != Default::default() {
+        diagnostics.insert(format!(
+            "Clip '{}' uses non-center object-position; FCPXML does not preserve QiCut media framing.",
+            qicut_fcpxml_comment(&clip.id)
+        ));
+    }
     let (scale_x, scale_y) = match visual.fit {
         QiCutObjectFit::Contain => {
             let scale = (box_width / source_width).min(box_height / source_height);

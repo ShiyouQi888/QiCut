@@ -1672,9 +1672,14 @@ unsafe fn qicut_draw_inspector(
                         clip.visual.blend_mode,
                     )
                 }
-                super::qicut_editor::QiCutDesktopInspectorMode::Crop => {
-                    qicut_draw_inspector_crop(hdc, left, right, bottom, clip.visual.crop)
-                }
+                super::qicut_editor::QiCutDesktopInspectorMode::Crop => qicut_draw_inspector_crop(
+                    hdc,
+                    left,
+                    right,
+                    bottom,
+                    clip.visual.crop,
+                    clip.visual.object_position,
+                ),
                 super::qicut_editor::QiCutDesktopInspectorMode::Mask => {
                     let (sequence_width, sequence_height) = state
                         .project
@@ -2211,6 +2216,7 @@ unsafe fn qicut_draw_inspector_crop(
     right: i32,
     timeline_top: i32,
     crop: qicut_project::QiCutCrop,
+    object_position: qicut_project::QiCutObjectPosition,
 ) {
     use super::qicut_editor::{
         QICUT_INSPECTOR_CROP_LIST_TOP, QICUT_INSPECTOR_CROP_ROW_HEIGHT, QICUT_INSPECTOR_PANEL_TOP,
@@ -2221,7 +2227,7 @@ unsafe fn qicut_draw_inspector_crop(
             hdc,
             left + 16,
             QICUT_INSPECTOR_PANEL_TOP,
-            "RECTANGULAR CROP · INSET (%)",
+            "CROP & FRAME · INSET / PAN (%)",
             QICUT_TEXT,
         );
         qicut_draw_inspector_button(
@@ -2236,14 +2242,18 @@ unsafe fn qicut_draw_inspector_crop(
             QICUT_TEXT_MUTED,
         );
         let rows = [
-            ("Top", crop.top_percent),
-            ("Right", crop.right_percent),
-            ("Bottom", crop.bottom_percent),
-            ("Left", crop.left_percent),
+            ("Top", crop.top_percent, false),
+            ("Right", crop.right_percent, false),
+            ("Bottom", crop.bottom_percent, false),
+            ("Left", crop.left_percent, false),
+            ("Frame X", object_position.x_percent, true),
+            ("Frame Y", object_position.y_percent, true),
         ];
         let visible_rows = (timeline_top - 10 - QICUT_INSPECTOR_CROP_LIST_TOP).max(0)
             / QICUT_INSPECTOR_CROP_ROW_HEIGHT;
-        for (row, (label, value)) in rows.iter().take(visible_rows as usize).enumerate() {
+        for (row, (label, value, is_position)) in
+            rows.iter().take(visible_rows as usize).enumerate()
+        {
             let row_top =
                 QICUT_INSPECTOR_CROP_LIST_TOP + row as i32 * QICUT_INSPECTOR_CROP_ROW_HEIGHT;
             qicut_fill_rect(
@@ -2264,7 +2274,11 @@ unsafe fn qicut_draw_inspector_crop(
                 hdc,
                 left + 16,
                 row_top + 4,
-                &format!("{label}: {value:+.1}%"),
+                &if *is_position {
+                    format!("{label}: {value:.1}%")
+                } else {
+                    format!("{label}: {value:+.1}%")
+                },
                 QICUT_TEXT,
             );
             for (button_left, button_label) in [(right - 56, "−"), (right - 30, "+")] {
@@ -2284,8 +2298,8 @@ unsafe fn qicut_draw_inspector_crop(
         qicut_draw_text(
             hdc,
             left + 16,
-            QICUT_INSPECTOR_CROP_LIST_TOP + QICUT_INSPECTOR_CROP_ROW_HEIGHT * 4 + 2,
-            "Insets are relative to the fitted clip box.",
+            QICUT_INSPECTOR_CROP_LIST_TOP + QICUT_INSPECTOR_CROP_ROW_HEIGHT * 6 + 2,
+            "Frame X/Y use 0–100%.",
             QICUT_TEXT_MUTED,
         );
     }

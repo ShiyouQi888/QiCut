@@ -613,6 +613,12 @@ pub(super) enum QiCutDesktopCropEdge {
 }
 
 #[derive(Clone, Copy, Debug)]
+pub(super) enum QiCutDesktopObjectPositionAxis {
+    X,
+    Y,
+}
+
+#[derive(Clone, Copy, Debug)]
 pub(super) enum QiCutDesktopAnchorAxis {
     X,
     Y,
@@ -13518,16 +13524,48 @@ pub(super) fn qicut_adjust_selected_clip_crop(
 pub(super) fn qicut_reset_selected_clip_crop() -> Result<(), String> {
     let (clip, _, _, track_kind) = qicut_selected_clip_context()?;
     qicut_require_visual_track(track_kind)?;
+    let mut visual = clip.visual;
     let crop = qicut_project::QiCutCrop::default();
-    if clip.visual.crop == crop {
+    let object_position = qicut_project::QiCutObjectPosition::default();
+    if visual.crop == crop && visual.object_position == object_position {
         return Ok(());
     }
+    visual.crop = crop;
+    visual.object_position = object_position;
     qicut_apply_command(
-        QiCutEditCommand::SetClipCrop {
+        QiCutEditCommand::SetClipVisual {
             clip_id: clip.id,
-            crop,
+            visual,
         },
-        "Reset clip crop".to_owned(),
+        "Reset clip crop and framing".to_owned(),
+    )
+}
+
+pub(super) fn qicut_adjust_selected_clip_object_position(
+    axis: QiCutDesktopObjectPositionAxis,
+    direction: i32,
+) -> Result<(), String> {
+    if direction == 0 {
+        return Ok(());
+    }
+    let (clip, _, _, track_kind) = qicut_selected_clip_context()?;
+    qicut_require_visual_track(track_kind)?;
+    let mut visual = clip.visual;
+    let value = match axis {
+        QiCutDesktopObjectPositionAxis::X => &mut visual.object_position.x_percent,
+        QiCutDesktopObjectPositionAxis::Y => &mut visual.object_position.y_percent,
+    };
+    let next = (*value + f64::from(direction.signum())).clamp(0.0, 100.0);
+    if (next - *value).abs() < f64::EPSILON {
+        return Ok(());
+    }
+    *value = next;
+    qicut_apply_command(
+        QiCutEditCommand::SetClipVisual {
+            clip_id: clip.id,
+            visual,
+        },
+        format!("Set clip object-position {axis:?} to {next:.1}%"),
     )
 }
 

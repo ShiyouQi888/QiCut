@@ -80,10 +80,10 @@ use qicut_project::{
     QiCutAnimatedProperty, QiCutAnimationTrack, QiCutAsset, QiCutAssetKind, QiCutBezierCurve,
     QiCutBlendMode, QiCutClip, QiCutClipSource, QiCutColorAdjust, QiCutColorWheels,
     QiCutComposition, QiCutCornerRadii, QiCutCrop, QiCutEffect, QiCutFontStyle, QiCutHueCurves,
-    QiCutLayer, QiCutLayerContent, QiCutMask, QiCutObjectFit, QiCutProject, QiCutRational,
-    QiCutSequence, QiCutShape, QiCutTextAlign, QiCutTextAnimation, QiCutTextGradientFill,
-    QiCutTextPreset, QiCutTextShadow, QiCutTextSplit, QiCutTextTransform, QiCutTextUnit,
-    QiCutTrack, QiCutTrackKind, QiCutTransform3d, QiCutTransformAnchor, QiCutValue,
+    QiCutLayer, QiCutLayerContent, QiCutMask, QiCutObjectFit, QiCutObjectPosition, QiCutProject,
+    QiCutRational, QiCutSequence, QiCutShape, QiCutTextAlign, QiCutTextAnimation,
+    QiCutTextGradientFill, QiCutTextPreset, QiCutTextShadow, QiCutTextSplit, QiCutTextTransform,
+    QiCutTextUnit, QiCutTrack, QiCutTrackKind, QiCutTransform3d, QiCutTransformAnchor, QiCutValue,
     QiCutWebVttDocument, qicut_parse_cube_lut,
 };
 pub use qicut_proxy::{QiCutProxyError, QiCutProxyResult};
@@ -3892,7 +3892,12 @@ impl QiCutRenderEngine {
                         width,
                         height,
                     );
-                    let fit = qicut_layer_fit_filter(layer.visual.fit, width_px, height_px);
+                    let fit = qicut_object_fit_filter(
+                        layer.visual.fit,
+                        layer.visual.object_position,
+                        width_px,
+                        height_px,
+                    );
                     (
                         width_px,
                         height_px,
@@ -3931,7 +3936,12 @@ impl QiCutRenderEngine {
                         width,
                         height,
                     );
-                    let fit = qicut_layer_fit_filter(layer.visual.fit, width_px, height_px);
+                    let fit = qicut_object_fit_filter(
+                        layer.visual.fit,
+                        layer.visual.object_position,
+                        width_px,
+                        height_px,
+                    );
                     (
                         width_px,
                         height_px,
@@ -3988,7 +3998,12 @@ impl QiCutRenderEngine {
                         width,
                         height,
                     );
-                    let fit = qicut_layer_fit_filter(layer.visual.fit, width_px, height_px);
+                    let fit = qicut_object_fit_filter(
+                        layer.visual.fit,
+                        layer.visual.object_position,
+                        width_px,
+                        height_px,
+                    );
                     (
                         width_px,
                         height_px,
@@ -6786,13 +6801,26 @@ fn qicut_color_adjust_filters(adjust: &QiCutColorAdjust) -> Vec<String> {
     filters
 }
 
-fn qicut_layer_fit_filter(fit: QiCutObjectFit, width: u32, height: u32) -> String {
+fn qicut_object_fit_filter(
+    fit: QiCutObjectFit,
+    position: QiCutObjectPosition,
+    width: u32,
+    height: u32,
+) -> String {
+    let x_percent = position.x_percent / 100.0;
+    let y_percent = position.y_percent / 100.0;
     match fit {
-        QiCutObjectFit::Contain => format!(
+        QiCutObjectFit::Contain if position == QiCutObjectPosition::default() => format!(
             "scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black@0"
         ),
-        QiCutObjectFit::Cover => format!(
+        QiCutObjectFit::Contain => format!(
+            "scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)*{x_percent:.6}:(oh-ih)*{y_percent:.6}:color=black@0"
+        ),
+        QiCutObjectFit::Cover if position == QiCutObjectPosition::default() => format!(
             "scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height}"
+        ),
+        QiCutObjectFit::Cover => format!(
+            "scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height}:(iw-ow)*{x_percent:.6}:(ih-oh)*{y_percent:.6}"
         ),
         QiCutObjectFit::Fill => format!("scale={width}:{height}"),
     }
@@ -7948,15 +7976,7 @@ fn qicut_visual_geometry(
             message: "CSS shadow expansion exceeds the 16384-pixel render bound".to_owned(),
         })?;
 
-    let fit_filter = match visual.fit {
-        QiCutObjectFit::Contain => format!(
-            "scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black@0"
-        ),
-        QiCutObjectFit::Cover => format!(
-            "scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height}"
-        ),
-        QiCutObjectFit::Fill => format!("scale={width}:{height}"),
-    };
+    let fit_filter = qicut_object_fit_filter(visual.fit, visual.object_position, width, height);
 
     let mut filters = Vec::new();
     for effect in &visual.effects {

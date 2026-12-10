@@ -1276,6 +1276,9 @@ pub struct QiCutClipVisual {
     pub transform_3d: QiCutTransform3d,
     pub opacity: f64,
     pub fit: QiCutObjectFit,
+    /// CSS `object-position`, in percentages of the free fit space on each axis.
+    #[serde(default)]
+    pub object_position: QiCutObjectPosition,
     /// CSS `clip-path: inset(...)` crop, in top/right/bottom/left percentages.
     #[serde(default)]
     pub crop: QiCutCrop,
@@ -1551,6 +1554,7 @@ impl Default for QiCutClipVisual {
             transform_3d: QiCutTransform3d::default(),
             opacity: 1.0,
             fit: QiCutObjectFit::Contain,
+            object_position: QiCutObjectPosition::default(),
             crop: QiCutCrop::default(),
             mask: None,
             custom_mask_css: None,
@@ -1792,6 +1796,24 @@ pub enum QiCutObjectFit {
     Fill,
 }
 
+/// OpenFilm CSS `object-position` as percentages across and down the fitted media box.
+/// The default is centered framing, matching CSS and OpenFilm's inspector behavior.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[serde(default)]
+pub struct QiCutObjectPosition {
+    pub x_percent: f64,
+    pub y_percent: f64,
+}
+
+impl Default for QiCutObjectPosition {
+    fn default() -> Self {
+        Self {
+            x_percent: 50.0,
+            y_percent: 50.0,
+        }
+    }
+}
+
 /// OpenFilm CSS `mix-blend-mode` values supported by the project format.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
@@ -1917,6 +1939,9 @@ pub struct QiCutLayerVisual {
     pub anchor: QiCutTransformAnchor,
     pub opacity: f64,
     pub fit: QiCutObjectFit,
+    /// CSS `object-position`, in percentages of the free fit space on each axis.
+    #[serde(default)]
+    pub object_position: QiCutObjectPosition,
     /// CSS `clip-path: inset(...)` crop, in top/right/bottom/left percentages.
     #[serde(default)]
     pub crop: QiCutCrop,
@@ -1955,6 +1980,7 @@ impl Default for QiCutLayerVisual {
             anchor: QiCutTransformAnchor::default(),
             opacity: 1.0,
             fit: QiCutObjectFit::Contain,
+            object_position: QiCutObjectPosition::default(),
             crop: QiCutCrop::default(),
             mask: None,
             custom_mask_css: None,
@@ -3727,6 +3753,7 @@ impl QiCutProject {
                             .visual
                             .height_px
                             .is_some_and(|height| height == 0 || height > 16_384)
+                        || !qicut_object_position_is_valid(clip.visual.object_position)
                         || !qicut_crop_is_valid(clip.visual.crop)
                         || !clip.visual.mask.as_ref().is_none_or(qicut_mask_is_valid)
                         || !clip
@@ -4818,6 +4845,7 @@ fn qicut_layer_visual_is_valid(visual: &QiCutLayerVisual) -> bool {
         && visual
             .height_px
             .is_none_or(|dimension| (1..=16_384).contains(&dimension))
+        && qicut_object_position_is_valid(visual.object_position)
         && qicut_crop_is_valid(visual.crop)
         && visual.mask.as_ref().is_none_or(qicut_mask_is_valid)
         && visual
@@ -4961,6 +4989,13 @@ fn qicut_mask_is_valid(mask: &QiCutMask) -> bool {
                 && radii.top_left.y_percent + radii.bottom_left.y_percent <= 100.0 + 1e-9
                 && radii.top_right.y_percent + radii.bottom_right.y_percent <= 100.0 + 1e-9
         })
+}
+
+fn qicut_object_position_is_valid(position: QiCutObjectPosition) -> bool {
+    position.x_percent.is_finite()
+        && position.y_percent.is_finite()
+        && (0.0..=100.0).contains(&position.x_percent)
+        && (0.0..=100.0).contains(&position.y_percent)
 }
 
 fn qicut_crop_is_valid(crop: QiCutCrop) -> bool {

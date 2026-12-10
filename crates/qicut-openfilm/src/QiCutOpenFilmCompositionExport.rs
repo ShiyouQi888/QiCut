@@ -5,7 +5,7 @@ use qicut_project::{
     QiCutShape, QiCutTextAlign, QiCutTextTransform,
 };
 
-use super::qicut_openfilm_export::qicut_openfilm_append_custom_mask_css;
+use super::qicut_openfilm_export::{qicut_openfilm_append_custom_mask_css, qicut_openfilm_number};
 
 const QICUT_OPENFILM_PAGE_MAX_BYTES: usize = 8 * 1024 * 1024;
 
@@ -41,6 +41,10 @@ pub(super) fn qicut_openfilm_static_composition_asset_ids(
             || visual.rotation_deg.abs() > 36_000.0
             || !visual.opacity.is_finite()
             || !(0.0..=1.0).contains(&visual.opacity)
+            || !visual.object_position.x_percent.is_finite()
+            || !visual.object_position.y_percent.is_finite()
+            || !(0.0..=100.0).contains(&visual.object_position.x_percent)
+            || !(0.0..=100.0).contains(&visual.object_position.y_percent)
             || !visual.anchor.x_offset_px.is_finite()
             || !visual.anchor.y_offset_px.is_finite()
             || visual.anchor.x_offset_px.abs() > 65_536.0
@@ -428,6 +432,13 @@ pub(super) fn qicut_openfilm_static_composition_page(
                     qicut_project::QiCutObjectFit::Cover => "object-fit:cover".to_owned(),
                     qicut_project::QiCutObjectFit::Fill => "object-fit:fill".to_owned(),
                 });
+                if visual.object_position != Default::default() {
+                    styles.push(format!(
+                        "object-position:{}% {}%",
+                        qicut_openfilm_number(visual.object_position.x_percent),
+                        qicut_openfilm_number(visual.object_position.y_percent)
+                    ));
+                }
                 page.push_str(&format!(
                     "<img id=\"qicut-layer-{index:04}\" src=\"{}\" alt=\"\" style=\"{}\">\n",
                     qicut_openfilm_page_escape_attribute(relative_path),

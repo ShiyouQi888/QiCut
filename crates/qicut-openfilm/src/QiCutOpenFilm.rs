@@ -98,11 +98,12 @@ use qicut_project::{
     QiCutBezierCurve, QiCutBlendMode, QiCutClip, QiCutClipSource, QiCutClipVisual,
     QiCutComposition, QiCutCornerRadii, QiCutCornerRadius, QiCutCrop, QiCutCustomMaskCss,
     QiCutDiagnostic, QiCutEasing, QiCutEffect, QiCutFontStyle, QiCutKeyframe, QiCutLayer,
-    QiCutLayerContent, QiCutLayerVisual, QiCutMask, QiCutMaskShape, QiCutObjectFit, QiCutProject,
-    QiCutRational, QiCutShape, QiCutTextAlign, QiCutTextAnimation, QiCutTextDirection,
-    QiCutTextGradientFill, QiCutTextGradientKind, QiCutTextGradientRadialShape,
-    QiCutTextGradientStop, QiCutTextOrder, QiCutTextPreset, QiCutTextSplit, QiCutTextTransform,
-    QiCutTrack, QiCutTrackKind, QiCutValue, qicut_parse_webvtt_document,
+    QiCutLayerContent, QiCutLayerVisual, QiCutMask, QiCutMaskShape, QiCutObjectFit,
+    QiCutObjectPosition, QiCutProject, QiCutRational, QiCutShape, QiCutTextAlign,
+    QiCutTextAnimation, QiCutTextDirection, QiCutTextGradientFill, QiCutTextGradientKind,
+    QiCutTextGradientRadialShape, QiCutTextGradientStop, QiCutTextOrder, QiCutTextPreset,
+    QiCutTextSplit, QiCutTextTransform, QiCutTrack, QiCutTrackKind, QiCutValue,
+    qicut_parse_webvtt_document,
 };
 use serde_json::Value;
 use thiserror::Error;
@@ -3742,6 +3743,11 @@ fn qicut_parse_page_layer_visual(
             _ => return Err("page object-fit must be contain, cover, or fill".to_owned()),
         };
     }
+    if let Some(position) = qicut_page_css_value(declarations, "object-position")
+        && let Some(position) = qicut_parse_css_object_position(position)
+    {
+        visual.object_position = position;
+    }
     for (property, value) in declarations {
         let unsupported = match property.as_str() {
             "position" => !matches!(value.as_str(), "absolute" | "fixed"),
@@ -3771,7 +3777,7 @@ fn qicut_parse_page_layer_visual(
             ),
             "text-shadow" => !qicut_page_text_shadow_syntax_is_supported(value),
             "right" | "bottom" | "margin" | "padding" | "border" | "box-shadow" | "overflow"
-            | "font" | "object-position" | "background-image" => true,
+            | "font" | "background-image" => true,
             "left"
             | "top"
             | "width"
@@ -3810,6 +3816,7 @@ fn qicut_parse_page_layer_visual(
             | "--fx-z"
             | "--fx-rx"
             | "--fx-ry" => false,
+            "object-position" => qicut_parse_css_object_position(value).is_none(),
             _ => true,
         };
         if unsupported {
@@ -3831,6 +3838,7 @@ fn qicut_parse_page_layer_visual(
         anchor: visual.anchor,
         opacity: visual.opacity,
         fit: visual.fit,
+        object_position: visual.object_position,
         crop: visual.crop,
         border_radius_percent: visual.border_radius_percent,
         blend_mode: visual.blend_mode,
@@ -9000,6 +9008,56 @@ fn qicut_parse_css_blend_mode(value: &str) -> Option<QiCutBlendMode> {
     })
 }
 
+fn qicut_parse_css_object_position(value: &str) -> Option<QiCutObjectPosition> {
+    let words = value.trim().to_ascii_lowercase();
+    let words = words.split_whitespace().collect::<Vec<_>>();
+    if words.is_empty() || words.len() > 2 {
+        return None;
+    }
+    let read = |word: &str| -> Option<f64> {
+        let value: f64 = match word {
+            "left" | "top" => 0.0,
+            "center" => 50.0,
+            "right" | "bottom" => 100.0,
+            "0" => 0.0,
+            percent if percent.ends_with('%') => {
+                percent[..percent.len() - 1].parse::<f64>().ok()?
+            }
+            _ => return None,
+        };
+        (value.is_finite() && (0.0..=100.0).contains(&value)).then_some(value)
+    };
+    let axis = |word: &str| match word {
+        "left" | "right" => Some('x'),
+        "top" | "bottom" => Some('y'),
+        _ => None,
+    };
+    let (x_percent, y_percent) = match words.as_slice() {
+        [word] => {
+            let value = read(word)?;
+            if matches!(*word, "top" | "bottom") {
+                (50.0, value)
+            } else {
+                (value, 50.0)
+            }
+        }
+        [first, second] => {
+            let first_value = read(first)?;
+            let second_value = read(second)?;
+            if axis(first) == Some('y') || axis(second) == Some('x') {
+                (second_value, first_value)
+            } else {
+                (first_value, second_value)
+            }
+        }
+        _ => return None,
+    };
+    Some(QiCutObjectPosition {
+        x_percent,
+        y_percent,
+    })
+}
+
 fn qicut_parse_clip_visual(
     element: &QiCutOpenFilmElement,
     declarations: &[(String, String)],
@@ -9108,6 +9166,15 @@ fn qicut_parse_clip_visual(
                     }
                 };
             }
+            "object-position" => match qicut_parse_css_object_position(value) {
+                Some(position) => visual.object_position = position,
+                None => qicut_css_warning(
+                    diagnostics,
+                    element,
+                    property,
+                    "expected one or two CSS keywords or percentages in the 0..=100 range",
+                ),
+            },
             "clip-path" => css_clip_path = Some(value.clone()),
             "border-radius" => css_border_radius = Some(value.clone()),
             "mix-blend-mode" => match qicut_parse_css_blend_mode(value) {
@@ -9133,8 +9200,7 @@ fn qicut_parse_clip_visual(
             | "animation-iteration-count"
             | "animation-direction"
             | "animation-play-state" => {}
-            "overflow" | "margin" | "padding" | "border" | "background" | "color" | "font"
-            | "object-position" => {
+            "overflow" | "margin" | "padding" | "border" | "background" | "color" | "font" => {
                 qicut_css_warning(
                     diagnostics,
                     element,
