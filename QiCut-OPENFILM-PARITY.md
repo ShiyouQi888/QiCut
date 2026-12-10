@@ -1,3 +1,5 @@
+2026-12-11 原生字幕字体选择：Caption Visual Style 的 Font 字段改用共享 `QiCutFontPicker.rs`，列出工程登记字体与 renderer/MCP 共用的已安装系统字体，并允许输入其它 CSS fallback family；保存仍经 `caption.set_visual_style` 共用的 cue 样式事务。OpenFilm 的悬停字体预览、最近使用/CJK 分组和页面 `@font-face` 自动发现仍待实现。
+
 2026-12-11 原生工程字体族选择：Win32 Composition 文本样式面板将字体族字段升级为可编辑下拉框，优先列出当前工程登记字体，再复用 renderer/MCP 共用的系统字体目录列出本机 family；保留自由输入以兼容未安装或外部 fallback family。项目字体在样式面板打开和导入后刷新目录。桌面没有额外的字体安装/卸载管理器，OpenFilm CSS `@font-face` 自动导入仍待实现。
 
 2026-12-11 原生工程字体导入：Win32 Composition 文本样式面板可通过 Import Project Font 导入单 face TTF/OTF（32 MiB 上限），复用工程字体事务；成功后自动填入字体族并更新编辑 revision，随后应用样式仍走共享撤销历史。

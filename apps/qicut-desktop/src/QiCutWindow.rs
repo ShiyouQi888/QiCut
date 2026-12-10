@@ -16,6 +16,8 @@ mod qicut_color_scopes_view;
 mod qicut_composition_workspace;
 #[path = "QiCutEditor.rs"]
 mod qicut_editor;
+#[path = "QiCutFontPicker.rs"]
+mod qicut_font_picker;
 #[path = "QiCutLibraryPreview.rs"]
 mod qicut_library_preview;
 #[path = "QiCutPaint.rs"]
@@ -1993,7 +1995,6 @@ unsafe fn qicut_create_caption_controls(hwnd: HWND) {
         }
     }
     for id in [
-        QICUT_CONTROL_CAPTION_VISUAL_FONT,
         QICUT_CONTROL_CAPTION_VISUAL_SIZE,
         QICUT_CONTROL_CAPTION_VISUAL_COLOR,
         QICUT_CONTROL_CAPTION_VISUAL_BACKGROUND,
@@ -2029,6 +2030,7 @@ unsafe fn qicut_create_caption_controls(hwnd: HWND) {
             );
         }
     }
+    unsafe { qicut_font_picker::qicut_create_font_picker(hwnd, QICUT_CONTROL_CAPTION_VISUAL_FONT) };
     for (id, label) in [
         (QICUT_CONTROL_CAPTION_SETTINGS_LABEL, "Cue placement"),
         (QICUT_CONTROL_CAPTION_VISUAL_FONT_LABEL, "Font family"),
@@ -3389,7 +3391,7 @@ unsafe fn qicut_layout_caption_controls(hwnd: HWND) {
                 cell_left + 76,
                 row_y,
                 (cell_width - 78).max(1),
-                24,
+                if index == 0 { 160 } else { 24 },
                 1,
             );
             ShowWindow(
@@ -4255,6 +4257,7 @@ unsafe fn qicut_sync_caption_style_controls(hwnd: HWND) {
         .unwrap_or_default();
     let control = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_CAPTION_STYLES_TEXT)) };
     unsafe { SetWindowTextW(control, qicut_wide(&css).as_ptr()) };
+    qicut_font_picker::qicut_populate_font_picker(hwnd, QICUT_CONTROL_CAPTION_VISUAL_FONT);
     let values = qicut_editor::qicut_selected_caption_visual_values().unwrap_or_default();
     for (id, value) in [
         QICUT_CONTROL_CAPTION_VISUAL_FONT,
