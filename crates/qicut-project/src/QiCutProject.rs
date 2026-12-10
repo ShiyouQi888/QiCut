@@ -41,7 +41,8 @@ pub use qicut_caption_style::{
 mod qicut_caption_look;
 pub use qicut_caption_look::{
     QICUT_CAPTION_LOOK_MARKER, QiCutCaptionLook, QiCutCaptionLookDescriptor,
-    qicut_caption_look_catalog, qicut_update_caption_look_styles,
+    qicut_caption_look_catalog, qicut_update_caption_look_for_cue,
+    qicut_update_caption_look_styles,
 };
 #[path = "QiCutCaptionAnimationPreset.rs"]
 mod qicut_caption_animation_preset;
@@ -78,6 +79,14 @@ pub use qicut_transcript::{
     QICUT_TRANSCRIPT_WORD_LIMIT, QiCutTranscriptSelection, QiCutTranscriptWord,
     qicut_transcript_page, qicut_transcript_selection_ranges,
 };
+
+pub(crate) fn qicut_is_css_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 256
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
 
 pub const QICUT_PRODUCT_MARKER: &str = "QiCut";
 pub const QICUT_FORMAT_ID: &str = "qicut.project";

@@ -1,3 +1,5 @@
+2026-12-10 OpenFilm 逐 cue 字幕 look：MCP `caption.look.apply` 增加可选 `cue_id`，Win32 Look / FX 菜单在 cue 被选中时应用逐条样式、未选中 cue 时保留全轨行为。逐 cue look 复用 renderer 已支持的 WebVTT `::cue(#id)` 级联；缺少源 WebVTT ID 的 cue 会在同一事务中获得稳定 `qicutlook_*` ID，替换当前 cue 的 QiCut look 而保留全轨 look、其它 cue look、作者 CSS 与动画/词效；`none` 按请求作用域移除样式。cue 与 STYLE 一起经 `SetCaptionCueAndStyles` revision 检查和撤销。MCP capability 与 API 参考已更新。离线 locked workspace `cargo check`、格式检查和严格 Clippy 通过；未运行测试或逐帧视觉验收。
+
 2026-12-10 WebVTT 画布相对字号：原生字幕默认字号从高度的 5% 改为 OpenFilm 的 `4cqmin` 短边比例；静态 `font-size` 和 `font` shorthand 支持 `cqmin`，包括 `4cqmin/1.45` line-height 语法，字幕 `em` 字距、描边与投影长度按最终字号换算。动画字体关键帧和 `!important` 过滤也使用序列短边，不再以竖屏画面高度错误放大字幕。此变更让横/竖画幅在缩放和 4K 导出时共享一致字号比例。离线 workspace 编译与严格 Clippy 通过；未运行测试或截图验收。
 
 2026-12-10 WebVTT 字幕描边/投影分离：字幕渲染器新增独立的静态投影状态，`-webkit-text-stroke` 和 `outline` 控制 ASS 描边色/宽度，`text-shadow` 控制 BackColour、alpha 与 X/Y 投影，不再把 blur 当描边宽度；阴影及动画以 ASS `\\4c`/`\\4a`、`\\xshad`/`\\yshad` 输出，`outline` 保持 `\\3c`/`\\bord`。ASS `\\be` 近似 CSS 阴影模糊；第一层投影可解析 px/em/pt 和 alpha 色。含非透明 cue 背景规则的轨道优先保留字幕框并停用独立阴影，以避免 BackColour 被错误解释成整行投影；额外逗号分层不渲染。无盒子规则时 OpenFilm 字幕 look 可分别保留描边和投影颜色。离线 locked workspace 编译与严格 Clippy 通过；未运行测试或逐帧视觉验收。

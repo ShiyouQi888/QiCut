@@ -122,8 +122,8 @@ use qicut_project::{
     qicut_parse_cube_lut, qicut_parse_webvtt_document, qicut_step_frame_time_us,
     qicut_timeline_marker_position_us, qicut_timeline_transition_is_current, qicut_transcript_page,
     qicut_transcript_selection_ranges, qicut_update_caption_animation_preset,
-    qicut_update_caption_look_styles, qicut_update_caption_visual_styles,
-    qicut_update_caption_word_effect_styles,
+    qicut_update_caption_look_for_cue, qicut_update_caption_look_styles,
+    qicut_update_caption_visual_styles, qicut_update_caption_word_effect_styles,
 };
 use qicut_render::{
     QiCutColorMatchReference, QiCutRenderEngine, QiCutRenderJobOptions, QiCutRenderOptions,
@@ -2555,7 +2555,11 @@ pub struct QiCutCaptionLookApplyInput {
     pub operation_id: String,
     pub sequence_id: String,
     pub track_id: String,
-    /// OpenFilm built-in look ID, or `none` to remove QiCut-generated look and visual overrides.
+    /// Optional QiCut cue ID. Omit it for the whole track; provide it to style one cue.
+    #[schemars(length(max = 128))]
+    #[serde(default)]
+    pub cue_id: Option<String>,
+    /// OpenFilm built-in look ID, or `none` to remove the look at the requested scope.
     pub preset: QiCutCaptionLook,
 }
 
@@ -4275,8 +4279,8 @@ impl QiCutMcpServer {
             "apply_tool": "caption.look.apply",
             "source": "OpenFilm FILM_SUBTITLE_LOOKS",
             "presets": QiCutCaptionLook::ALL,
-            "scope": "One captions track",
-            "mutation": "Revision-checked and undoable; replaces QiCut-generated caption look/visual overrides while preserving authored WebVTT styles.",
+            "scope": "One captions track by default; optional cue_id targets one native caption cue using ::cue(#id).",
+            "mutation": "Revision-checked and undoable; track scope replaces QiCut-generated look/visual overrides, cue scope replaces only that cue's generated look while preserving authored WebVTT styles.",
             "renderer_limitations": "Separate outline/shadow colors map to ASS. ASS edge blur approximates CSS shadow blur; tracks with nontransparent cue-background rules reserve ASS BackColour for boxes and suppress separate shadow tags. Font stacks reduce to a platform font; cue box padding/radius are not represented."
         });
         capabilities["caption_word_effects"] = json!({
@@ -16378,7 +16382,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "caption.look.apply",
-        description = "Apply one OpenFilm built-in static caption look to a whole captions track. Presets are outline, bar, bold, yellow, clean, soft-box, white-box, yellow-box, news, variety, pink, blue-edge, gold, block, neon, cinema, type, thin, or none. `none` removes QiCut-generated look and typed visual overrides. Authored WebVTT STYLE rules remain; the change is revision-checked, undoable, and uses the shared native subtitle preview/export renderer. Outline and shadow colors map separately; ASS edge blur approximates CSS shadow blur. A track with nontransparent cue-background CSS reserves ASS BackColour for boxes, suppressing separate shadow tags. Font stacks reduce to a platform font, and CSS box padding/radius are omitted."
+        description = "Apply one OpenFilm built-in static caption look to a captions track, or set cue_id to target one native caption cue. Presets are outline, bar, bold, yellow, clean, soft-box, white-box, yellow-box, news, variety, pink, blue-edge, gold, block, neon, cinema, type, thin, or none. Without cue_id, `none` removes all QiCut-generated track and cue looks plus typed visual overrides. With cue_id, `none` removes only that cue's generated look. Authored WebVTT STYLE rules remain; the change is revision-checked, undoable, and uses the shared native subtitle preview/export renderer. A cue without a WebVTT selector ID receives a stable QiCut ID in the same transaction. Outline and shadow colors map separately; ASS edge blur approximates CSS shadow blur. A track with nontransparent cue-background CSS reserves ASS BackColour for boxes, suppressing separate shadow tags. Font stacks reduce to a platform font, and CSS box padding/radius are omitted."
     )]
     async fn caption_look_apply(
         &self,
@@ -16414,17 +16418,36 @@ impl QiCutMcpServer {
         if track.locked {
             return Self::response_error("TRACK_LOCKED", "captions track is locked");
         }
-        let styles = match qicut_update_caption_look_styles(&track.caption_styles, input.preset) {
-            Ok(styles) => styles,
-            Err(message) => return Self::response_error("INVALID_CAPTION_LOOK", message),
+        let command = if let Some(caption_id) = input.cue_id.as_deref() {
+            let (cue, styles) =
+                match qicut_update_caption_look_for_cue(track, caption_id, input.preset) {
+                    Ok(updated) => updated,
+                    Err(message) => return Self::response_error("INVALID_CAPTION_LOOK", message),
+                };
+            QiCutEditCommand::SetCaptionCueAndStyles {
+                sequence_id: input.sequence_id.clone(),
+                track_id: input.track_id.clone(),
+                cue,
+                styles,
+            }
+        } else {
+            let styles = match qicut_update_caption_look_styles(&track.caption_styles, input.preset)
+            {
+                Ok(styles) => styles,
+                Err(message) => return Self::response_error("INVALID_CAPTION_LOOK", message),
+            };
+            QiCutEditCommand::SetCaptionStyles {
+                sequence_id: input.sequence_id.clone(),
+                track_id: input.track_id.clone(),
+                styles,
+            }
         };
         let look = input.preset;
         let look_id = look.id();
-        let command = QiCutEditCommand::SetCaptionStyles {
-            sequence_id: input.sequence_id,
-            track_id: input.track_id,
-            styles,
-        };
+        let scope = input.cue_id.as_deref().map_or_else(
+            || json!({"kind": "track", "track_id": input.track_id}),
+            |cue_id| json!({"kind": "cue", "cue_id": cue_id}),
+        );
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {
             store.apply(&input.operation_id, input.expected_revision, command)
@@ -16433,6 +16456,7 @@ impl QiCutMcpServer {
         {
             Ok(Ok(mutation)) => Self::response_ok(json!({
                 "look": look_id,
+                "scope": scope,
                 "mutation": mutation
             })),
             Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),

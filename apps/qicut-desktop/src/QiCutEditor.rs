@@ -48,8 +48,8 @@ use qicut_project::{
     qicut_caption_visual_style_from_styles, qicut_parse_webvtt_document,
     qicut_snap_clip_start_excluding, qicut_snap_clip_start_for_duration,
     qicut_timeline_marker_position_us, qicut_update_caption_animation_preset,
-    qicut_update_caption_look_styles, qicut_update_caption_visual_styles,
-    qicut_update_caption_word_effect_styles,
+    qicut_update_caption_look_for_cue, qicut_update_caption_look_styles,
+    qicut_update_caption_visual_styles, qicut_update_caption_word_effect_styles,
 };
 use qicut_render::{
     QiCutAudioPcmStream, QiCutRenderEngine, QiCutRenderOptions, QiCutRenderSession,
@@ -6321,16 +6321,30 @@ pub(super) fn qicut_apply_selected_caption_look(look: QiCutCaptionLook) -> Resul
     }
     let sequence_id = sequence.id.clone();
     let track_id = track.id.clone();
-    let styles = qicut_update_caption_look_styles(&track.caption_styles, look)?;
-    drop(state);
-    qicut_apply_command(
+    let selected_cue = state.selected_caption_id.as_deref().filter(|caption_id| {
+        track
+            .captions
+            .iter()
+            .any(|cue| cue.id.as_str() == *caption_id)
+    });
+    let command = if let Some(caption_id) = selected_cue {
+        let (cue, styles) = qicut_update_caption_look_for_cue(track, caption_id, look)?;
+        QiCutEditCommand::SetCaptionCueAndStyles {
+            sequence_id,
+            track_id,
+            cue,
+            styles,
+        }
+    } else {
+        let styles = qicut_update_caption_look_styles(&track.caption_styles, look)?;
         QiCutEditCommand::SetCaptionStyles {
             sequence_id,
             track_id,
             styles,
-        },
-        format!("Applied caption look {}", look.id()),
-    )
+        }
+    };
+    drop(state);
+    qicut_apply_command(command, format!("Applied caption look {}", look.id()))
 }
 
 pub(super) fn qicut_selected_caption_styles() -> Option<(String, Vec<String>, bool)> {

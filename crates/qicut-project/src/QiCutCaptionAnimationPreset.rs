@@ -83,7 +83,7 @@ pub fn qicut_update_caption_animation_preset(
 
     let mut updated_cue = cue;
     let selector_id = match updated_cue.webvtt_id.as_deref() {
-        Some(id) if qicut_is_css_identifier(id) => {
+        Some(id) if super::qicut_is_css_identifier(id) => {
             let is_duplicated = track
                 .captions
                 .iter()
@@ -208,12 +208,4 @@ fn qicut_caption_id_hex(caption_id: &str) -> String {
         let _ = write!(marker, "{byte:02x}");
     }
     marker
-}
-
-fn qicut_is_css_identifier(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 256
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
 }

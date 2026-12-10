@@ -7,6 +7,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::{QiCutCaptionCue, QiCutTrack, qicut_is_css_identifier};
+
 pub const QICUT_CAPTION_LOOK_MARKER: &str = "/* QiCut caption look:";
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
@@ -157,6 +159,133 @@ pub fn qicut_update_caption_look_styles(
         return Ok(updated);
     }
 
+    let declarations = qicut_caption_look_declarations(look);
+    updated.push(format!(
+        "{QICUT_CAPTION_LOOK_MARKER} {} */\n::cue {{\n{}\n}}",
+        look.id(),
+        declarations.join("\n")
+    ));
+    qicut_validate_caption_style_blocks(&updated)?;
+    Ok(updated)
+}
+
+/// Apply a generated look to one cue while keeping track-level and other cue styles intact.
+///
+/// Cues without a source WebVTT ID receive a stable QiCut ID so the renderer can target the cue
+/// through the same `::cue(#id)` cascade used by imported OpenFilm styles and cue animations.
+pub fn qicut_update_caption_look_for_cue(
+    track: &QiCutTrack,
+    caption_id: &str,
+    look: QiCutCaptionLook,
+) -> Result<(QiCutCaptionCue, Vec<String>), String> {
+    if caption_id.is_empty()
+        || caption_id.len() > 128
+        || !caption_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+    {
+        return Err("caption cue ID must be a valid QiCut project ID".to_owned());
+    }
+    let cue = track
+        .captions
+        .iter()
+        .find(|cue| cue.id == caption_id)
+        .cloned()
+        .ok_or_else(|| "caption cue not found".to_owned())?;
+    let cue_marker = qicut_caption_cue_look_marker(&cue.id);
+    let mut styles = track
+        .caption_styles
+        .iter()
+        .filter(|style| !style.trim_start().starts_with(&cue_marker))
+        .cloned()
+        .collect::<Vec<_>>();
+    if look == QiCutCaptionLook::None {
+        return Ok((cue, styles));
+    }
+
+    let mut updated_cue = cue;
+    let selector_id = match updated_cue.webvtt_id.as_deref() {
+        Some(id) if qicut_is_css_identifier(id) => {
+            if track
+                .captions
+                .iter()
+                .any(|other| other.id != caption_id && other.webvtt_id.as_deref() == Some(id))
+            {
+                return Err(format!(
+                    "caption cue ID `{id}` is shared by another cue; assign unique WebVTT IDs before applying a look to one cue"
+                ));
+            }
+            id.to_owned()
+        }
+        Some(_) => {
+            return Err(
+                "caption cue has a WebVTT ID that cannot be targeted by QiCut's supported CSS selector syntax"
+                    .to_owned(),
+            );
+        }
+        None => {
+            let hash = qicut_caption_id_hash(&updated_cue.id);
+            let base_id = format!("qicutlook_{hash:016x}");
+            let mut id = base_id.clone();
+            let mut suffix = 0_u32;
+            while track
+                .captions
+                .iter()
+                .any(|other| other.id != caption_id && other.webvtt_id.as_deref() == Some(&id))
+            {
+                suffix = suffix.saturating_add(1);
+                id = format!("{base_id}_{suffix}");
+            }
+            updated_cue.webvtt_id = Some(id.clone());
+            id
+        }
+    };
+
+    let declarations = qicut_caption_look_declarations(look);
+    styles.push(format!(
+        "{cue_marker}{} */\n::cue(#{selector_id}) {{\n{}\n}}",
+        look.id(),
+        declarations.join("\n")
+    ));
+    qicut_validate_caption_style_blocks(&styles)?;
+    Ok((updated_cue, styles))
+}
+
+fn qicut_caption_cue_look_marker(caption_id: &str) -> String {
+    let mut encoded_id = String::with_capacity(caption_id.len().saturating_mul(2));
+    for byte in caption_id.bytes() {
+        use std::fmt::Write as _;
+        let _ = write!(encoded_id, "{byte:02x}");
+    }
+    format!("{QICUT_CAPTION_LOOK_MARKER} cue={encoded_id} ")
+}
+
+fn qicut_caption_id_hash(caption_id: &str) -> u64 {
+    caption_id
+        .as_bytes()
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
+        })
+}
+
+fn qicut_validate_caption_style_blocks(styles: &[String]) -> Result<(), String> {
+    let total_bytes = styles
+        .iter()
+        .fold(0_usize, |total, style| total.saturating_add(style.len()));
+    if styles.len() > super::QICUT_WEBVTT_MAX_METADATA_BLOCKS
+        || styles
+            .iter()
+            .any(|style| style.len() > super::QICUT_WEBVTT_MAX_STYLE_BYTES)
+        || total_bytes
+            > super::QICUT_WEBVTT_MAX_METADATA_BLOCKS * super::QICUT_WEBVTT_MAX_STYLE_BYTES
+    {
+        return Err("updated caption styles exceed QiCut's WebVTT metadata limits".to_owned());
+    }
+    Ok(())
+}
+
+fn qicut_caption_look_declarations(look: QiCutCaptionLook) -> Vec<String> {
     let (family, weight, spacing_em, fill, box_color, stroke, shadow) = match look {
         QiCutCaptionLook::Outline => (
             "Arial",
@@ -329,10 +458,5 @@ pub fn qicut_update_caption_look_styles(
     } else {
         declarations.push("  outline: 0px transparent;".to_owned());
     }
-    updated.push(format!(
-        "{QICUT_CAPTION_LOOK_MARKER} {} */\n::cue {{\n{}\n}}",
-        look.id(),
-        declarations.join("\n")
-    ));
-    Ok(updated)
+    declarations
 }
