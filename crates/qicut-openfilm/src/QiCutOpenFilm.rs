@@ -5420,6 +5420,7 @@ fn qicut_css_filter_keyframe_property(
         "hue-rotate" => QiCutAnimatedProperty::FilterHueDeg,
         "invert" => QiCutAnimatedProperty::FilterInvert,
         "saturate" => QiCutAnimatedProperty::FilterSaturation,
+        "sepia" => QiCutAnimatedProperty::FilterSepia,
         _ => return None,
     })
 }
@@ -5475,6 +5476,7 @@ fn qicut_css_filter_keyframe_value(
         QiCutAnimatedProperty::FilterHueDeg => ("--fx-hue", "0deg"),
         QiCutAnimatedProperty::FilterInvert => ("--fx-invert", "0%"),
         QiCutAnimatedProperty::FilterSaturation => ("--fx-saturate", "100%"),
+        QiCutAnimatedProperty::FilterSepia => ("--fx-sepia", "0%"),
         _ => return Err("property is not a supported CSS filter animation".to_owned()),
     };
     let resolved = qicut_css_resolve_filter_value(arguments, variable, fallback, declarations)?;
@@ -6560,6 +6562,7 @@ fn qicut_is_css_filter_animation(property: QiCutAnimatedProperty) -> bool {
             | QiCutAnimatedProperty::FilterSaturation
             | QiCutAnimatedProperty::FilterHueDeg
             | QiCutAnimatedProperty::FilterGrayscale
+            | QiCutAnimatedProperty::FilterSepia
             | QiCutAnimatedProperty::FilterInvert
             | QiCutAnimatedProperty::FilterBlurPx
             | QiCutAnimatedProperty::FilterGlowPx
@@ -6573,6 +6576,7 @@ fn qicut_css_filter_references_property(filter: &str, property: QiCutAnimatedPro
         QiCutAnimatedProperty::FilterSaturation => "--fx-saturate",
         QiCutAnimatedProperty::FilterHueDeg => "--fx-hue",
         QiCutAnimatedProperty::FilterGrayscale => "--fx-grayscale",
+        QiCutAnimatedProperty::FilterSepia => "--fx-sepia",
         QiCutAnimatedProperty::FilterInvert => "--fx-invert",
         QiCutAnimatedProperty::FilterBlurPx => "--fx-blur",
         QiCutAnimatedProperty::FilterGlowPx => "--fx-glow",
@@ -8371,6 +8375,16 @@ fn qicut_css_visual_animation_baseline(
                 })
                 .unwrap_or(0.0),
         },
+        QiCutAnimatedProperty::FilterSepia => QiCutValue::Scalar {
+            value: visual
+                .effects
+                .iter()
+                .find_map(|effect| match effect {
+                    qicut_project::QiCutEffect::FilterSepia { amount } => Some(*amount),
+                    _ => None,
+                })
+                .unwrap_or(0.0),
+        },
         QiCutAnimatedProperty::FilterInvert => QiCutValue::Scalar {
             value: visual
                 .effects
@@ -8820,9 +8834,9 @@ fn qicut_parse_css_filter_animation_value(
             }
             Ok(degrees)
         }
-        QiCutAnimatedProperty::FilterGrayscale | QiCutAnimatedProperty::FilterInvert => {
-            qicut_css_parse_fraction(value)
-        }
+        QiCutAnimatedProperty::FilterGrayscale
+        | QiCutAnimatedProperty::FilterSepia
+        | QiCutAnimatedProperty::FilterInvert => qicut_css_parse_fraction(value),
         QiCutAnimatedProperty::FilterGlowPx => {
             let value = value.trim();
             let pixels = value.strip_suffix("px").map(str::trim).unwrap_or(value);
@@ -8932,6 +8946,9 @@ fn qicut_parse_css_filter_effects(
                     .and_then(|resolved| qicut_css_parse_fraction(&resolved))
                     .map(|amount| QiCutEffect::FilterGrayscale { amount })
             }
+            "sepia" => qicut_css_resolve_filter_value(arguments, "--fx-sepia", "0%", declarations)
+                .and_then(|resolved| qicut_css_parse_fraction(&resolved))
+                .map(|amount| QiCutEffect::FilterSepia { amount }),
             "invert" => {
                 qicut_css_resolve_filter_value(arguments, "--fx-invert", "0%", declarations)
                     .and_then(|resolved| qicut_css_parse_fraction(&resolved))

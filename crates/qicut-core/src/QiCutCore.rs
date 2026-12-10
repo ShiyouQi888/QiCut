@@ -2723,6 +2723,7 @@ fn qicut_effect_is_color_grade(effect: &QiCutEffect) -> bool {
             | QiCutEffect::FilterContrast { .. }
             | QiCutEffect::FilterSaturation { .. }
             | QiCutEffect::FilterGrayscale { .. }
+            | QiCutEffect::FilterSepia { .. }
             | QiCutEffect::FilterInvert { .. }
             | QiCutEffect::OpenFilmFilter { .. }
             | QiCutEffect::RgbCurves { .. }

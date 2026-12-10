@@ -482,9 +482,9 @@ fn qicut_motion_graph_property_bounds(
         }
         QiCutAnimatedProperty::FilterSaturation => Some((0.0, 3.0)),
         QiCutAnimatedProperty::FilterHueDeg => Some((-36_000.0, 36_000.0)),
-        QiCutAnimatedProperty::FilterGrayscale | QiCutAnimatedProperty::FilterInvert => {
-            Some((0.0, 1.0))
-        }
+        QiCutAnimatedProperty::FilterGrayscale
+        | QiCutAnimatedProperty::FilterSepia
+        | QiCutAnimatedProperty::FilterInvert => Some((0.0, 1.0)),
         QiCutAnimatedProperty::FilterBlurPx | QiCutAnimatedProperty::FilterGlowPx => {
             Some((0.0, 64.0))
         }

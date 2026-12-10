@@ -966,6 +966,7 @@ fn qicut_openfilm_animation_property_name(property: QiCutAnimatedProperty) -> Op
         QiCutAnimatedProperty::FilterSaturation => "filter_saturation",
         QiCutAnimatedProperty::FilterHueDeg => "filter_hue",
         QiCutAnimatedProperty::FilterGrayscale => "filter_grayscale",
+        QiCutAnimatedProperty::FilterSepia => "filter_sepia",
         QiCutAnimatedProperty::FilterInvert => "filter_invert",
         QiCutAnimatedProperty::FilterBlurPx => "filter_blur",
         QiCutAnimatedProperty::FilterGlowPx => "filter_glow",
@@ -1170,6 +1171,10 @@ fn qicut_openfilm_animation_declaration(
         }
         QiCutAnimatedProperty::FilterGrayscale => format!(
             "--fx-grayscale: {}%;",
+            qicut_openfilm_animation_number(scalar? * 100.0)
+        ),
+        QiCutAnimatedProperty::FilterSepia => format!(
+            "--fx-sepia: {}%;",
             qicut_openfilm_animation_number(scalar? * 100.0)
         ),
         QiCutAnimatedProperty::FilterInvert => format!(

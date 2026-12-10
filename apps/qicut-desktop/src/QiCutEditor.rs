@@ -10945,6 +10945,12 @@ pub(super) fn qicut_selected_clip_animation_value(
                     QiCutAnimatedProperty::FilterGrayscale,
                 ),
             }),
+            QiCutAnimatedProperty::FilterSepia => Some(QiCutValue::Scalar {
+                value: qicut_clip_filter_effect_value(
+                    &clip.visual.effects,
+                    QiCutAnimatedProperty::FilterSepia,
+                ),
+            }),
             QiCutAnimatedProperty::FilterInvert => Some(QiCutValue::Scalar {
                 value: qicut_clip_filter_effect_value(
                     &clip.visual.effects,
@@ -11086,6 +11092,7 @@ pub(super) fn qicut_selected_clip_static_transform_value(
         | QiCutAnimatedProperty::FilterSaturation
         | QiCutAnimatedProperty::FilterHueDeg
         | QiCutAnimatedProperty::FilterGrayscale
+        | QiCutAnimatedProperty::FilterSepia
         | QiCutAnimatedProperty::FilterInvert
         | QiCutAnimatedProperty::FilterGlowPx
         | QiCutAnimatedProperty::FilterBlurPx => Some(format!(
@@ -11248,6 +11255,7 @@ pub(super) fn qicut_set_selected_clip_static_transform(
                         | QiCutAnimatedProperty::FilterSaturation
                         | QiCutAnimatedProperty::FilterHueDeg
                         | QiCutAnimatedProperty::FilterGrayscale
+                        | QiCutAnimatedProperty::FilterSepia
                         | QiCutAnimatedProperty::FilterInvert
                         | QiCutAnimatedProperty::FilterBlurPx
                         | QiCutAnimatedProperty::FilterGlowPx
@@ -12138,10 +12146,14 @@ fn qicut_parse_clip_keyframe_value(
             }
             Ok(QiCutValue::Scalar { value })
         }
-        QiCutAnimatedProperty::FilterGrayscale | QiCutAnimatedProperty::FilterInvert => {
+        QiCutAnimatedProperty::FilterGrayscale
+        | QiCutAnimatedProperty::FilterSepia
+        | QiCutAnimatedProperty::FilterInvert => {
             let value = parse_number(value_text)?;
             if !(0.0..=1.0).contains(&value) {
-                return Err("Grayscale and invert filter values must be between 0 and 1".to_owned());
+                return Err(
+                    "Grayscale, sepia, and invert filter values must be between 0 and 1".to_owned(),
+                );
             }
             Ok(QiCutValue::Scalar { value })
         }
@@ -13480,7 +13492,9 @@ pub(super) fn qicut_adjust_selected_clip_effect(
             *factor = next;
             changed
         }
-        QiCutEffect::FilterGrayscale { amount } | QiCutEffect::FilterInvert { amount } => {
+        QiCutEffect::FilterGrayscale { amount }
+        | QiCutEffect::FilterSepia { amount }
+        | QiCutEffect::FilterInvert { amount } => {
             let next = (*amount + direction * 0.05).clamp(0.0, 1.0);
             let changed = (next - *amount).abs() >= f64::EPSILON;
             *amount = next;
@@ -15701,6 +15715,7 @@ fn qicut_composition_layer_animation_baseline(
         | QiCutAnimatedProperty::FilterSaturation
         | QiCutAnimatedProperty::FilterHueDeg
         | QiCutAnimatedProperty::FilterGrayscale
+        | QiCutAnimatedProperty::FilterSepia
         | QiCutAnimatedProperty::FilterInvert
         | QiCutAnimatedProperty::FilterGlowPx
         | QiCutAnimatedProperty::FilterBlurPx => Some(QiCutValue::Scalar {
@@ -15799,6 +15814,7 @@ fn qicut_composition_layer_static_transform_value(
         | QiCutAnimatedProperty::FilterSaturation
         | QiCutAnimatedProperty::FilterHueDeg
         | QiCutAnimatedProperty::FilterGrayscale
+        | QiCutAnimatedProperty::FilterSepia
         | QiCutAnimatedProperty::FilterInvert
         | QiCutAnimatedProperty::FilterGlowPx
         | QiCutAnimatedProperty::FilterBlurPx => Some(format!(
@@ -15999,6 +16015,7 @@ fn qicut_set_selected_composition_layer_static_transform(
                     | QiCutAnimatedProperty::FilterSaturation
                     | QiCutAnimatedProperty::FilterHueDeg
                     | QiCutAnimatedProperty::FilterGrayscale
+                    | QiCutAnimatedProperty::FilterSepia
                     | QiCutAnimatedProperty::FilterInvert
                     | QiCutAnimatedProperty::FilterBlurPx
                     | QiCutAnimatedProperty::FilterGlowPx
@@ -16034,6 +16051,7 @@ fn qicut_layer_effect_is_supported(effect: &QiCutEffect) -> bool {
             | QiCutEffect::FilterContrast { .. }
             | QiCutEffect::FilterSaturation { .. }
             | QiCutEffect::FilterGrayscale { .. }
+            | QiCutEffect::FilterSepia { .. }
             | QiCutEffect::FilterInvert { .. }
     )
 }
@@ -16126,7 +16144,9 @@ pub(super) fn qicut_adjust_selected_composition_layer_effect(
             *factor = next;
             changed
         }
-        QiCutEffect::FilterGrayscale { amount } | QiCutEffect::FilterInvert { amount } => {
+        QiCutEffect::FilterGrayscale { amount }
+        | QiCutEffect::FilterSepia { amount }
+        | QiCutEffect::FilterInvert { amount } => {
             let next = (*amount + direction * 0.05).clamp(0.0, 1.0);
             let changed = (next - *amount).abs() >= f64::EPSILON;
             *amount = next;
@@ -16274,6 +16294,7 @@ fn qicut_effect_name(effect: &QiCutEffect) -> &'static str {
         QiCutEffect::FilterContrast { .. } => "CSS contrast",
         QiCutEffect::FilterSaturation { .. } => "CSS saturate",
         QiCutEffect::FilterGrayscale { .. } => "CSS grayscale",
+        QiCutEffect::FilterSepia { .. } => "CSS sepia",
         QiCutEffect::FilterInvert { .. } => "CSS invert",
         QiCutEffect::OpenFilmFilter { .. } => "OpenFilm filter",
         QiCutEffect::ChromaKey { .. } => "Chroma key",
@@ -16363,6 +16384,10 @@ fn qicut_clip_filter_effect_value(effects: &[QiCutEffect], property: QiCutAnimat
                 QiCutAnimatedProperty::FilterGrayscale,
                 QiCutEffect::FilterGrayscale { amount },
             )
+            | (
+                QiCutAnimatedProperty::FilterSepia,
+                QiCutEffect::FilterSepia { amount },
+            )
             | (QiCutAnimatedProperty::FilterInvert, QiCutEffect::FilterInvert { amount }) => {
                 Some(*amount)
             }
@@ -16393,6 +16418,7 @@ fn qicut_set_clip_filter_effect(
         QiCutAnimatedProperty::FilterSaturation => QiCutEffect::FilterSaturation { factor: value },
         QiCutAnimatedProperty::FilterHueDeg => QiCutEffect::Hue { degrees: value },
         QiCutAnimatedProperty::FilterGrayscale => QiCutEffect::FilterGrayscale { amount: value },
+        QiCutAnimatedProperty::FilterSepia => QiCutEffect::FilterSepia { amount: value },
         QiCutAnimatedProperty::FilterInvert => QiCutEffect::FilterInvert { amount: value },
         QiCutAnimatedProperty::FilterGlowPx => QiCutEffect::CssGlow { sigma_px: value },
         QiCutAnimatedProperty::FilterBlurPx => QiCutEffect::GaussianBlur { sigma_px: value },
@@ -16414,6 +16440,10 @@ fn qicut_set_clip_filter_effect(
                 | (
                     QiCutAnimatedProperty::FilterGrayscale,
                     QiCutEffect::FilterGrayscale { .. }
+                )
+                | (
+                    QiCutAnimatedProperty::FilterSepia,
+                    QiCutEffect::FilterSepia { .. }
                 )
                 | (
                     QiCutAnimatedProperty::FilterInvert,

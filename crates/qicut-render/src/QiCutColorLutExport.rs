@@ -237,6 +237,10 @@ fn qicut_clip_color_lut_filters(
                 QiCutAnimatedProperty::FilterGrayscale,
                 &qicut_decimal(*amount),
             )),
+            QiCutEffect::FilterSepia { amount } => Some(qicut_filter_animation(
+                QiCutAnimatedProperty::FilterSepia,
+                &qicut_decimal(*amount),
+            )),
             QiCutEffect::FilterInvert { amount } => Some(qicut_filter_animation(
                 QiCutAnimatedProperty::FilterInvert,
                 &qicut_decimal(*amount),

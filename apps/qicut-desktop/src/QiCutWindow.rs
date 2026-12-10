@@ -2302,6 +2302,10 @@ unsafe fn qicut_create_keyframe_controls(hwnd: HWND) {
             SendMessageW(combo, CB_ADDSTRING, 0, label.as_ptr() as LPARAM);
         }
     }
+    let sepia_label = qicut_wide("Sepia filter (0–1)");
+    unsafe {
+        SendMessageW(combo, CB_ADDSTRING, 0, sepia_label.as_ptr() as LPARAM);
+    }
     unsafe { SendMessageW(combo, CB_SETCURSEL, 0, 0) };
 
     let easing_combo = unsafe {
@@ -4434,6 +4438,7 @@ unsafe fn qicut_selected_keyframe_property(hwnd: HWND) -> qicut_project::QiCutAn
         11 => qicut_project::QiCutAnimatedProperty::FilterHueDeg,
         12 => qicut_project::QiCutAnimatedProperty::FilterGrayscale,
         13 => qicut_project::QiCutAnimatedProperty::FilterInvert,
+        40 => qicut_project::QiCutAnimatedProperty::FilterSepia,
         14 => qicut_project::QiCutAnimatedProperty::FilterGlowPx,
         15 => qicut_project::QiCutAnimatedProperty::FilterBlurPx,
         16 => qicut_project::QiCutAnimatedProperty::MaskPosition,
@@ -4468,6 +4473,7 @@ unsafe fn qicut_set_keyframe_property(hwnd: HWND, property: qicut_project::QiCut
         qicut_project::QiCutAnimatedProperty::FilterHueDeg => 11,
         qicut_project::QiCutAnimatedProperty::FilterGrayscale => 12,
         qicut_project::QiCutAnimatedProperty::FilterInvert => 13,
+        qicut_project::QiCutAnimatedProperty::FilterSepia => 40,
         qicut_project::QiCutAnimatedProperty::FilterGlowPx => 14,
         qicut_project::QiCutAnimatedProperty::FilterBlurPx => 15,
         qicut_project::QiCutAnimatedProperty::MaskPosition => 16,
@@ -10184,6 +10190,7 @@ fn qicut_show_composition_layer_effect_menu(hwnd: HWND, x: i32, y: i32) -> Resul
             "Add CSS saturate",
             "Add CSS hue rotate",
             "Add CSS grayscale",
+            "Add CSS sepia",
             "Add CSS invert",
         ];
         let mut labels = Vec::with_capacity(options.len());
@@ -10230,7 +10237,8 @@ fn qicut_show_composition_layer_effect_menu(hwnd: HWND, x: i32, y: i32) -> Resul
         Some(5) => Some(QiCutEffect::FilterSaturation { factor: 1.0 }),
         Some(6) => Some(QiCutEffect::Hue { degrees: 0.0 }),
         Some(7) => Some(QiCutEffect::FilterGrayscale { amount: 0.0 }),
-        Some(8) => Some(QiCutEffect::FilterInvert { amount: 0.0 }),
+        Some(8) => Some(QiCutEffect::FilterSepia { amount: 0.0 }),
+        Some(9) => Some(QiCutEffect::FilterInvert { amount: 0.0 }),
         _ => None,
     };
     if let Some(effect) = effect {

@@ -7115,6 +7115,10 @@ fn qicut_layer_visual_geometry(
                         QiCutAnimatedProperty::FilterGrayscale,
                         &qicut_decimal(*amount),
                     )),
+                    QiCutEffect::FilterSepia { amount } => Some(qicut_filter_animation(
+                        QiCutAnimatedProperty::FilterSepia,
+                        &qicut_decimal(*amount),
+                    )),
                     QiCutEffect::FilterInvert { amount } => Some(qicut_filter_animation(
                         QiCutAnimatedProperty::FilterInvert,
                         &qicut_decimal(*amount),
@@ -8228,6 +8232,10 @@ fn qicut_visual_geometry(
                 )),
                 QiCutEffect::FilterGrayscale { amount } => Some(qicut_filter_animation(
                     QiCutAnimatedProperty::FilterGrayscale,
+                    &qicut_decimal(*amount),
+                )),
+                QiCutEffect::FilterSepia { amount } => Some(qicut_filter_animation(
+                    QiCutAnimatedProperty::FilterSepia,
                     &qicut_decimal(*amount),
                 )),
                 QiCutEffect::FilterInvert { amount } => Some(qicut_filter_animation(
@@ -9381,6 +9389,7 @@ fn qicut_animated_filter_for_effect(
         QiCutEffect::FilterContrast { .. } => QiCutAnimatedProperty::FilterContrast,
         QiCutEffect::FilterSaturation { .. } => QiCutAnimatedProperty::FilterSaturation,
         QiCutEffect::FilterGrayscale { .. } => QiCutAnimatedProperty::FilterGrayscale,
+        QiCutEffect::FilterSepia { .. } => QiCutAnimatedProperty::FilterSepia,
         QiCutEffect::FilterInvert { .. } => QiCutAnimatedProperty::FilterInvert,
         _ => return None,
     };
@@ -9404,6 +9413,7 @@ fn qicut_animated_filter_tracks(
                     | QiCutAnimatedProperty::FilterSaturation
                     | QiCutAnimatedProperty::FilterHueDeg
                     | QiCutAnimatedProperty::FilterGrayscale
+                    | QiCutAnimatedProperty::FilterSepia
                     | QiCutAnimatedProperty::FilterInvert
             ) || effects
                 .iter()
@@ -9463,6 +9473,25 @@ fn qicut_filter_animation(property: QiCutAnimatedProperty, value: &str) -> Strin
         }
         QiCutAnimatedProperty::FilterGrayscale => {
             qicut_css_saturation_filter(&format!("(1-({value}))"))
+        }
+        QiCutAnimatedProperty::FilterSepia => {
+            let red_to_green = format!("(0.349*({value}))");
+            let red_to_blue = format!("(0.272*({value}))");
+            let green_to_red = format!("(0.769*({value}))");
+            let green_to_blue = format!("(0.534*({value}))");
+            let blue_to_red = format!("(0.189*({value}))");
+            let blue_to_green = format!("(0.168*({value}))");
+            qicut_geq_rgb_filter(
+                &format!(
+                    "clip({red}*(1-0.607*({value}))+{green}*{green_to_red}+{blue}*{blue_to_red},0,255)"
+                ),
+                &format!(
+                    "clip({red}*{red_to_green}+{green}*(1-0.314*({value}))+{blue}*{blue_to_green},0,255)"
+                ),
+                &format!(
+                    "clip({red}*{red_to_blue}+{green}*{green_to_blue}+{blue}*(1-0.869*({value})),0,255)"
+                ),
+            )
         }
         QiCutAnimatedProperty::FilterInvert => qicut_geq_rgb_filter(
             &format!("clip({red}*(1-2*({value}))+255*({value}),0,255)"),

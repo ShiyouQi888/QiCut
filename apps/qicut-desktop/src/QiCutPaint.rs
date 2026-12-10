@@ -3437,6 +3437,7 @@ fn qicut_motion_graph_curve_color(property: QiCutAnimatedProperty, component: us
         | QiCutAnimatedProperty::FilterSaturation
         | QiCutAnimatedProperty::FilterHueDeg
         | QiCutAnimatedProperty::FilterGrayscale
+        | QiCutAnimatedProperty::FilterSepia
         | QiCutAnimatedProperty::FilterInvert
         | QiCutAnimatedProperty::FilterBlurPx
         | QiCutAnimatedProperty::FilterGlowPx => 0x00F08AC5,
@@ -3873,6 +3874,7 @@ fn qicut_effect_inspector_label(
         QiCutEffect::FilterContrast { factor } => format!("CSS contrast {factor:.2}"),
         QiCutEffect::FilterSaturation { factor } => format!("CSS saturation {factor:.2}"),
         QiCutEffect::FilterGrayscale { amount } => format!("CSS grayscale {amount:.2}"),
+        QiCutEffect::FilterSepia { amount } => format!("CSS sepia {amount:.2}"),
         QiCutEffect::FilterInvert { amount } => format!("CSS invert {amount:.2}"),
         QiCutEffect::OpenFilmFilter {
             filter_id, amount, ..
@@ -5354,6 +5356,7 @@ fn qicut_timeline_keyframe_color(property: QiCutAnimatedProperty) -> COLORREF {
         | QiCutAnimatedProperty::FilterSaturation
         | QiCutAnimatedProperty::FilterHueDeg
         | QiCutAnimatedProperty::FilterGrayscale
+        | QiCutAnimatedProperty::FilterSepia
         | QiCutAnimatedProperty::FilterInvert
         | QiCutAnimatedProperty::FilterBlurPx
         | QiCutAnimatedProperty::FilterGlowPx
@@ -5386,6 +5389,7 @@ fn qicut_timeline_motion_property_label(property: QiCutAnimatedProperty) -> &'st
         QiCutAnimatedProperty::FilterSaturation => "Saturation",
         QiCutAnimatedProperty::FilterHueDeg => "Hue",
         QiCutAnimatedProperty::FilterGrayscale => "Grayscale",
+        QiCutAnimatedProperty::FilterSepia => "Sepia",
         QiCutAnimatedProperty::FilterInvert => "Invert",
         QiCutAnimatedProperty::FilterBlurPx => "Blur",
         QiCutAnimatedProperty::FilterGlowPx => "Glow",

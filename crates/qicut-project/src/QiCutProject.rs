@@ -1366,6 +1366,9 @@ pub enum QiCutEffect {
     FilterGrayscale {
         amount: f64,
     },
+    FilterSepia {
+        amount: f64,
+    },
     FilterInvert {
         amount: f64,
     },
@@ -2714,6 +2717,7 @@ pub enum QiCutAnimatedProperty {
     FilterSaturation,
     FilterHueDeg,
     FilterGrayscale,
+    FilterSepia,
     FilterInvert,
     FilterBlurPx,
     FilterGlowPx,
@@ -4750,6 +4754,7 @@ fn qicut_layer_visual_effect_is_valid(effect: &QiCutEffect) -> bool {
             | QiCutEffect::FilterContrast { .. }
             | QiCutEffect::FilterSaturation { .. }
             | QiCutEffect::FilterGrayscale { .. }
+            | QiCutEffect::FilterSepia { .. }
             | QiCutEffect::FilterInvert { .. }
     ) && qicut_effect_is_valid(effect)
 }
@@ -4919,7 +4924,9 @@ pub(crate) fn qicut_effect_is_valid(effect: &QiCutEffect) -> bool {
         QiCutEffect::FilterSaturation { factor } => {
             factor.is_finite() && (0.0..=3.0).contains(factor)
         }
-        QiCutEffect::FilterGrayscale { amount } | QiCutEffect::FilterInvert { amount } => {
+        QiCutEffect::FilterGrayscale { amount }
+        | QiCutEffect::FilterSepia { amount }
+        | QiCutEffect::FilterInvert { amount } => {
             amount.is_finite() && (0.0..=1.0).contains(amount)
         }
         QiCutEffect::OpenFilmFilter {
@@ -5164,6 +5171,7 @@ fn validate_keyframe_value(
             value.is_finite() && (-36_000.0..=36_000.0).contains(value)
         }
         (QiCutAnimatedProperty::FilterGrayscale, QiCutValue::Scalar { value })
+        | (QiCutAnimatedProperty::FilterSepia, QiCutValue::Scalar { value })
         | (QiCutAnimatedProperty::FilterInvert, QiCutValue::Scalar { value }) => {
             value.is_finite() && (0.0..=1.0).contains(value)
         }
@@ -5294,6 +5302,7 @@ fn validate_clip_animations(
                         | QiCutAnimatedProperty::FilterSaturation
                         | QiCutAnimatedProperty::FilterHueDeg
                         | QiCutAnimatedProperty::FilterGrayscale
+                        | QiCutAnimatedProperty::FilterSepia
                         | QiCutAnimatedProperty::FilterInvert
                         | QiCutAnimatedProperty::FilterBlurPx
                         | QiCutAnimatedProperty::FilterGlowPx

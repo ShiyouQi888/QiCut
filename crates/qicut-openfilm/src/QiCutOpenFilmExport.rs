@@ -1170,7 +1170,7 @@ fn qicut_openfilm_filter_chain(
     let mut lut_urls = Vec::new();
     let mut has_omitted_effects = false;
     let mut lut_order_changes = false;
-    let mut animated_used = [false; 8];
+    let mut animated_used = [false; 9];
     for effect in effects {
         if let QiCutEffect::Lut3d { lut_id } | QiCutEffect::ColorInputTransform { lut_id } = effect
         {
@@ -1211,6 +1211,7 @@ fn qicut_openfilm_filter_chain(
         QiCutAnimatedProperty::FilterSaturation,
         QiCutAnimatedProperty::FilterHueDeg,
         QiCutAnimatedProperty::FilterGrayscale,
+        QiCutAnimatedProperty::FilterSepia,
         QiCutAnimatedProperty::FilterInvert,
         QiCutAnimatedProperty::FilterBlurPx,
         QiCutAnimatedProperty::FilterGlowPx,
@@ -1295,6 +1296,10 @@ fn qicut_openfilm_static_filter(
             "grayscale({}%)",
             qicut_openfilm_number(*amount * 100.0)
         )),
+        QiCutEffect::FilterSepia { amount } if amount.abs() > f64::EPSILON => Some(format!(
+            "sepia({}%)",
+            qicut_openfilm_number(*amount * 100.0)
+        )),
         QiCutEffect::FilterInvert { amount } if amount.abs() > f64::EPSILON => Some(format!(
             "invert({}%)",
             qicut_openfilm_number(*amount * 100.0)
@@ -1306,6 +1311,7 @@ fn qicut_openfilm_static_filter(
         | QiCutEffect::FilterContrast { .. }
         | QiCutEffect::FilterSaturation { .. }
         | QiCutEffect::FilterGrayscale { .. }
+        | QiCutEffect::FilterSepia { .. }
         | QiCutEffect::FilterInvert { .. } => None,
         _ => {
             *has_omitted_effects = true;
@@ -1331,6 +1337,7 @@ fn qicut_openfilm_filter_animation_index(property: QiCutAnimatedProperty) -> Opt
         QiCutAnimatedProperty::FilterInvert => 5,
         QiCutAnimatedProperty::FilterBlurPx => 6,
         QiCutAnimatedProperty::FilterGlowPx => 7,
+        QiCutAnimatedProperty::FilterSepia => 8,
         _ => return None,
     })
 }
@@ -1352,6 +1359,7 @@ fn qicut_openfilm_effect_animation_value(
         QiCutEffect::FilterGrayscale { amount } => {
             (QiCutAnimatedProperty::FilterGrayscale, *amount)
         }
+        QiCutEffect::FilterSepia { amount } => (QiCutAnimatedProperty::FilterSepia, *amount),
         QiCutEffect::FilterInvert { amount } => (QiCutAnimatedProperty::FilterInvert, *amount),
         _ => return None,
     })
@@ -1387,6 +1395,12 @@ fn qicut_openfilm_filter_animation_function(
         QiCutAnimatedProperty::FilterGrayscale => {
             format!(
                 "grayscale(var(--fx-grayscale, {}%))",
+                qicut_openfilm_number(fallback * 100.0)
+            )
+        }
+        QiCutAnimatedProperty::FilterSepia => {
+            format!(
+                "sepia(var(--fx-sepia, {}%))",
                 qicut_openfilm_number(fallback * 100.0)
             )
         }

@@ -599,6 +599,9 @@ fn qicut_openfilm_page_filter(effects: &[QiCutEffect]) -> Option<String> {
                 QiCutEffect::FilterGrayscale { amount } => {
                     format!("grayscale({})", qicut_openfilm_page_number(*amount))
                 }
+                QiCutEffect::FilterSepia { amount } => {
+                    format!("sepia({})", qicut_openfilm_page_number(*amount))
+                }
                 QiCutEffect::FilterInvert { amount } => {
                     format!("invert({})", qicut_openfilm_page_number(*amount))
                 }
