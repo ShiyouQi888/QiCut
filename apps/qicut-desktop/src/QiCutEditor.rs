@@ -39,11 +39,11 @@ use qicut_project::{
     QiCutCanvasGeneration, QiCutCanvasMediaKind, QiCutCanvasNode, QiCutCanvasNodeKind,
     QiCutCaptionAnimationEasing, QiCutCaptionAnimationPreset, QiCutCaptionCue, QiCutCaptionLook,
     QiCutCaptionPlacementEdit, QiCutCaptionVisualStyle, QiCutCaptionWordEffect, QiCutClip,
-    QiCutClipSource, QiCutClipVisual, QiCutColorAdjust, QiCutColorWheels, QiCutCornerRadii,
-    QiCutCornerRadius, QiCutEasing, QiCutEffect, QiCutFontStyle, QiCutKeyframe, QiCutMask,
-    QiCutMaskFade, QiCutMaskShape, QiCutMaskStroke, QiCutMaskStrokePosition, QiCutProject,
-    QiCutRational, QiCutReviewAnnotation, QiCutReviewRegion, QiCutReviewReply, QiCutSequence,
-    QiCutTextAlign, QiCutTextAnimation, QiCutTextTransform, QiCutTimelineMarker,
+    QiCutClipSource, QiCutClipVisual, QiCutColorAdjust, QiCutColorAdjustField, QiCutColorWheels,
+    QiCutCornerRadii, QiCutCornerRadius, QiCutEasing, QiCutEffect, QiCutFontStyle, QiCutKeyframe,
+    QiCutMask, QiCutMaskFade, QiCutMaskShape, QiCutMaskStroke, QiCutMaskStrokePosition,
+    QiCutProject, QiCutRational, QiCutReviewAnnotation, QiCutReviewRegion, QiCutReviewReply,
+    QiCutSequence, QiCutTextAlign, QiCutTextAnimation, QiCutTextTransform, QiCutTimelineMarker,
     QiCutTimelineMarkerAnchor, QiCutTimelineMarkerColor, QiCutTimelineMovePreset,
     QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrack, QiCutTrackKind,
     QiCutTransformAnchor, QiCutValue, qicut_auto_time_caption_words, qicut_build_canvas_template,
@@ -13729,15 +13729,35 @@ pub(super) fn qicut_adjust_selected_clip_color(
     } else {
         format!("{next:.0}")
     };
-    qicut_apply_command(
+    let field = match property {
+        QiCutDesktopColorProperty::Temperature => QiCutColorAdjustField::Temperature,
+        QiCutDesktopColorProperty::Tint => QiCutColorAdjustField::Tint,
+        QiCutDesktopColorProperty::Exposure => QiCutColorAdjustField::Exposure,
+        QiCutDesktopColorProperty::Contrast => QiCutColorAdjustField::Contrast,
+        QiCutDesktopColorProperty::Highlights => QiCutColorAdjustField::Highlights,
+        QiCutDesktopColorProperty::Shadows => QiCutColorAdjustField::Shadows,
+        QiCutDesktopColorProperty::Saturation => QiCutColorAdjustField::Saturation,
+    };
+    let mut clip_ids = qicut_lock_state()
+        .map(|state| state.selected_clip_ids.clone())
+        .unwrap_or_default();
+    if !clip_ids.contains(&clip.id) {
+        clip_ids.push(clip.id.clone());
+    }
+    let command = if clip_ids.len() > 1 {
+        QiCutEditCommand::PatchClipsColorAdjustField {
+            clip_ids,
+            field,
+            value: next,
+        }
+    } else {
         QiCutEditCommand::SetClipColorAdjust {
             clip_id: clip.id,
             color_adjust,
-        },
-        format!("Set clip {label} to {value}"),
-    )
+        }
+    };
+    qicut_apply_command(command, format!("Set clip {label} to {value}"))
 }
-
 pub(super) fn qicut_reset_selected_clip_color() -> Result<(), String> {
     let (clip, _, _, track_kind) = qicut_selected_clip_context()?;
     qicut_require_visual_track(track_kind)?;

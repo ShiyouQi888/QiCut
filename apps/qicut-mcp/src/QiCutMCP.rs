@@ -112,8 +112,8 @@ use qicut_project::{
     QiCutAssetProvenance, QiCutBlendMode, QiCutCanvasBoard, QiCutCanvasEdit, QiCutCanvasNodeKind,
     QiCutCaptionAnimationEasing, QiCutCaptionAnimationPreset, QiCutCaptionCue, QiCutCaptionLook,
     QiCutCaptionPlacementEdit, QiCutCaptionVisualStyle, QiCutCaptionWordEffect, QiCutClip,
-    QiCutClipSource, QiCutClipVisual, QiCutColorAdjust, QiCutColorWheels, QiCutComposition,
-    QiCutCrop, QiCutCustomMaskCss, QiCutEffect, QiCutKeyframe, QiCutLayer,
+    QiCutClipSource, QiCutClipVisual, QiCutColorAdjust, QiCutColorAdjustField, QiCutColorWheels,
+    QiCutComposition, QiCutCrop, QiCutCustomMaskCss, QiCutEffect, QiCutKeyframe, QiCutLayer,
     QiCutLayerAnimationPreset, QiCutLayerContent, QiCutLayerVisual, QiCutMask, QiCutMaskFade,
     QiCutMaskStroke, QiCutProject, QiCutRational, QiCutReviewAnnotation, QiCutReviewReply,
     QiCutSequence, QiCutTextAnimation, QiCutTimelineMarker, QiCutTimelineMovePreset,
@@ -3015,6 +3015,19 @@ pub struct QiCutProjectOutputColorTransformSetInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutClipColorAdjustFieldBatchInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    /// Unique video/overlay clip IDs to update together.
+    #[schemars(length(min = 1, max = 1024))]
+    pub clip_ids: Vec<String>,
+    /// The one basic color field to patch on each target, leaving all other fields untouched.
+    pub field: QiCutColorAdjustField,
+    /// Value range is -4..=4 for exposure and -100..=100 for every other field.
+    pub value: f64,
+}
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutClipColorAdjustBatchSetInput {
     pub project_id: String,
     pub expected_revision: u64,
@@ -4238,6 +4251,7 @@ impl QiCutMcpServer {
                 "clip.set_color_adjust",
                 "clip.set_color_wheels",
                 "clip.set_color_adjust_batch",
+                "clip.patch_color_adjust_batch",
                 "clip.set_color_wheels_batch",
                 "clip.set_input_color_transform",
                 "project.set_output_color_transform",
@@ -15415,6 +15429,33 @@ impl QiCutMcpServer {
         }
     }
 
+    #[tool(
+        name = "clip.patch_color_adjust_batch",
+        description = "Patch one basic color field on 1–1024 unique unlocked video/overlay clips in a single revision-checked undoable transaction. Only the requested property changes; all other values on each clip are preserved. Exposure accepts -4..4; other fields accept -100..100. Any missing, duplicate, locked, or non-visual target rejects the whole batch."
+    )]
+    async fn clip_patch_color_adjust_batch(
+        &self,
+        Parameters(input): Parameters<QiCutClipColorAdjustFieldBatchInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let command = QiCutEditCommand::PatchClipsColorAdjustField {
+            clip_ids: input.clip_ids,
+            field: input.field,
+            value: input.value,
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
     #[tool(
         name = "clip.set_color_adjust_batch",
         description = "Replace the seven OpenFilm-style basic color values on 1–1024 unique video/overlay clips in one revision-checked, undoable project mutation. All targets must be unlocked and valid; any invalid, duplicate, or missing target rejects the whole batch."

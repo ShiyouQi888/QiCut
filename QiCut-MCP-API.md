@@ -209,6 +209,7 @@ The native **Package…** toolbar menu provides the same package format. Desktop
 | clip.apply_openfilm_filter_batch | Append one OpenFilm filter snapshot to 1–1024 unique visual clips atomically; all targets must be unlocked video/overlay clips, and asset-backed clips must use video/image assets. Any missing, duplicate, or full-stack target rejects the batch. |
 | clip.set_color_adjust | Atomically replace the seven OpenFilm-style basic clip-color values; zero is neutral, ranges are validated, and preview/export share QiCut's SDR approximation. |
 | clip.set_color_wheels | Replace shadows/midtones/highlights RGB/master gains in one undoable transaction; preview/export share the OpenFilm GradingTone curve port sampled into QiCut's SDR domain. |
+| clip.patch_color_adjust_batch | Set one basic color field on 1–1024 unique video/overlay clips while preserving all other per-clip color values; any invalid target rejects the full transaction. |
 | clip.set_color_adjust_batch | Replace all seven basic color adjustments on 1–1024 unique unlocked video/overlay clips in one revision-checked, undoable transaction; invalid, missing, duplicate, or non-visual targets reject the full batch. |
 | clip.set_color_wheels_batch | Replace all three color-wheel zones on 1–1024 unique unlocked video/overlay clips in one revision-checked, undoable transaction; invalid, missing, duplicate, or non-visual targets reject the full batch. |
 | clip.copy_color_adjust | Copy only those seven basic values from one video/overlay clip to up to 1024 targets in one undoable transaction. |
@@ -417,6 +418,8 @@ Position, scale, and anchor keyframes use `{ "kind": "vector2", "x": ..., "y": .
 In the native timeline, hold Shift and click keyframe markers across clips/tracks, then drag any selected marker. QiCut previews one shared, frame-snapped time offset and clamps it to the common valid range for every selected key. Releasing commits the same core operation as the MCP tool, in one revision-checked undo step.
 
 ### Basic clip color
+
+clip.patch_color_adjust_batch takes project_id, expected_revision, operation_id, 1–1024 unique clip_ids, one field (temperature, tint, exposure, contrast, highlights, shadows, or saturation), and its value. It changes only that field on each target, preserving every other basic adjustment independently. Exposure is limited to -4..=4; all other fields are limited to -100..=100. The entire batch rejects duplicate, missing, locked, or non-video/overlay targets.
 
 clip.set_color_adjust_batch and clip.set_color_wheels_batch accept project_id, expected_revision, operation_id, and 1–1024 unique project-wide clip_ids, plus the corresponding full color_adjust or color_wheels object. Both apply the same values to every target in one undoable transaction. Targets must all be video/overlay clips on unlocked tracks; the complete batch is rejected if any ID is duplicated, missing, or has an unsupported track kind. The seven-field adjustment and wheel ranges match their single-clip tools.
 

@@ -15,15 +15,16 @@ use qicut_project::{
     QICUT_TRACK_HEIGHT_MIN_PX, QiCutAnimatedProperty, QiCutAnimationTrack, QiCutAsset,
     QiCutAssetDimensions, QiCutAssetKind, QiCutAssetMediaProbe, QiCutAssetMetadata,
     QiCutAssetProvenance, QiCutCanvasBoard, QiCutCanvasEdit, QiCutCanvasNodeKind, QiCutCaptionCue,
-    QiCutClip, QiCutClipSource, QiCutClipVisual, QiCutColorAdjust, QiCutColorWheels,
-    QiCutComposition, QiCutCrop, QiCutDiagnostic, QiCutEasing, QiCutEffect, QiCutFontStyle,
-    QiCutKeyframe, QiCutLayer, QiCutLayerAnimationPreset, QiCutLayerContent, QiCutLayerVisual,
-    QiCutLut, QiCutLutSourceFormat, QiCutMask, QiCutMaskFade, QiCutMaskStroke, QiCutProject,
-    QiCutProjectFont, QiCutRational, QiCutReviewAnnotation, QiCutReviewReply, QiCutSequence,
-    QiCutTextAnimation, QiCutTimelineMarker, QiCutTimelineMovePreset, QiCutTimelineTransitionEdge,
-    QiCutTimelineTransitionKind, QiCutTrack, QiCutTrackKind, QiCutTransformAnchor,
-    qicut_apply_canvas_edits, qicut_canvas_id_is_valid, qicut_canvas_node_asset_ids,
-    qicut_convert_ctf_lut_to_cube, qicut_parse_cube_lut, qicut_snap_clip_start,
+    QiCutClip, QiCutClipSource, QiCutClipVisual, QiCutColorAdjust, QiCutColorAdjustField,
+    QiCutColorWheels, QiCutComposition, QiCutCrop, QiCutDiagnostic, QiCutEasing, QiCutEffect,
+    QiCutFontStyle, QiCutKeyframe, QiCutLayer, QiCutLayerAnimationPreset, QiCutLayerContent,
+    QiCutLayerVisual, QiCutLut, QiCutLutSourceFormat, QiCutMask, QiCutMaskFade, QiCutMaskStroke,
+    QiCutProject, QiCutProjectFont, QiCutRational, QiCutReviewAnnotation, QiCutReviewReply,
+    QiCutSequence, QiCutTextAnimation, QiCutTimelineMarker, QiCutTimelineMovePreset,
+    QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrack, QiCutTrackKind,
+    QiCutTransformAnchor, qicut_apply_canvas_edits, qicut_canvas_id_is_valid,
+    qicut_canvas_node_asset_ids, qicut_convert_ctf_lut_to_cube, qicut_parse_cube_lut,
+    qicut_snap_clip_start,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -684,6 +685,11 @@ pub enum QiCutEditCommand {
     SetClipsColorAdjust {
         clip_ids: Vec<String>,
         color_adjust: QiCutColorAdjust,
+    },
+    PatchClipsColorAdjustField {
+        clip_ids: Vec<String>,
+        field: QiCutColorAdjustField,
+        value: f64,
     },
     SetClipsColorWheels {
         clip_ids: Vec<String>,
@@ -3241,6 +3247,42 @@ fn qicut_set_clip_color_batch(
     Ok(changed_ids)
 }
 
+fn qicut_patch_clip_color_adjust_batch(
+    project: &mut QiCutProject,
+    clip_ids: Vec<String>,
+    field: QiCutColorAdjustField,
+    value: f64,
+) -> Result<Vec<String>, QiCutCoreError> {
+    let (minimum, maximum) = match field {
+        QiCutColorAdjustField::Temperature
+        | QiCutColorAdjustField::Tint
+        | QiCutColorAdjustField::Contrast
+        | QiCutColorAdjustField::Highlights
+        | QiCutColorAdjustField::Shadows
+        | QiCutColorAdjustField::Saturation => (-100.0, 100.0),
+        QiCutColorAdjustField::Exposure => (-4.0, 4.0),
+    };
+    if !value.is_finite() || !(minimum..=maximum).contains(&value) {
+        return Err(QiCutCoreError::InvalidOperation(format!(
+            "color adjustment field {field:?} must be finite and within {minimum}..={maximum}"
+        )));
+    }
+    qicut_set_clip_color_batch(
+        project,
+        clip_ids,
+        "color adjustment patch",
+        |clip| match field {
+            QiCutColorAdjustField::Temperature => clip.visual.color_adjust.temperature = value,
+            QiCutColorAdjustField::Tint => clip.visual.color_adjust.tint = value,
+            QiCutColorAdjustField::Exposure => clip.visual.color_adjust.exposure = value,
+            QiCutColorAdjustField::Contrast => clip.visual.color_adjust.contrast = value,
+            QiCutColorAdjustField::Highlights => clip.visual.color_adjust.highlights = value,
+            QiCutColorAdjustField::Shadows => clip.visual.color_adjust.shadows = value,
+            QiCutColorAdjustField::Saturation => clip.visual.color_adjust.saturation = value,
+        },
+    )
+}
+
 fn qicut_apply_openfilm_filter_batch(
     project: &mut QiCutProject,
     clip_ids: Vec<String>,
@@ -4908,6 +4950,11 @@ fn apply_command(
         } => qicut_set_clip_color_batch(project, clip_ids, "color adjustment", |clip| {
             clip.visual.color_adjust = color_adjust.clone();
         }),
+        QiCutEditCommand::PatchClipsColorAdjustField {
+            clip_ids,
+            field,
+            value,
+        } => qicut_patch_clip_color_adjust_batch(project, clip_ids, field, value),
         QiCutEditCommand::SetClipsColorWheels {
             clip_ids,
             color_wheels,

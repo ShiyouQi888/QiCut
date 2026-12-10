@@ -1346,6 +1346,18 @@ pub struct QiCutColorAdjust {
     pub saturation: f64,
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum QiCutColorAdjustField {
+    Temperature,
+    Tint,
+    Exposure,
+    Contrast,
+    Highlights,
+    Shadows,
+    Saturation,
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
 #[serde(default)]
 pub struct QiCutColorWheel {
