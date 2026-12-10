@@ -3039,7 +3039,9 @@ fn qicut_caption_animation_text_shadow_at(
 
 fn qicut_caption_animation_shadow_from_style(style: &QiCutCaptionStyle) -> QiCutCaptionTextShadow {
     style
-        .shadow
+        .shadows
+        .first()
+        .copied()
         .map_or_else(QiCutCaptionTextShadow::default, |shadow| {
             QiCutCaptionTextShadow {
                 blur_px: f64::from(shadow.blur_px),
@@ -3347,7 +3349,8 @@ fn qicut_caption_opacity_tags(
         background_color.alpha
     } else {
         style
-            .shadow
+            .shadows
+            .first()
             .map_or(background_color.alpha, |shadow| shadow.color.alpha)
     };
     format!(

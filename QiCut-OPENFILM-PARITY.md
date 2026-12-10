@@ -1,3 +1,5 @@
+2026-12-11 WebVTT 多层静态字幕阴影：`caption.set_styles` 与共享 ASS renderer 现解析 CSS `text-shadow` 顶层列表，最多 8 层并正确忽略 rgb()/rgba() 内部逗号；每层用相同字幕文本生成独立的 shadow-only ASS event，按 CSS 顺序置于主文字层下方，保留原文本布局并可与 cue 背景框并用。MCP capability、工具说明及 API 参考公开上限和边界；模糊仍近似 ASS edge blur，动画 `text-shadow` 仍为单层插值。离线 locked workspace 编译、格式检查与严格 Clippy 通过；未运行测试或画面验收。
+
 2026-12-11 OpenFilm 当前词歌词高亮：源实现用逐词时间范围只装饰当前词，和 WebVTT 的 :past/:future 累积态不同。QiCut 为共享字幕 renderer 增加 :current 时间段状态，并将 karaoke_color/karaoke_box/karaoke_pop 接入 MCP caption.word_effect 与 Win32 Animate 菜单；颜色、对比度自适应底框和轻微缩放仅作用于当前时间戳 run，预览与 ASS 导出共享分段结果。复用 caption.word_timing.auto 的词长估时及 CJK 单字计时。:current 是 QiCut renderer extension，外部 WebVTT 客户端可能忽略；ASS 的底框 padding/圆角与缩放仍属近似。离线 workspace 编译、格式检查和严格 Clippy 通过；未运行测试或字幕画面验收。
 
 2026-12-11 原生素材探测持久刷新：详情窗 Refresh & Save Probe 通过当前用户授权路径在后台重新分析媒体，校验素材类型、项目路径与 ID 后，以打开时的 project revision 调用 SetAssetMediaProbe；工程 revision 过期时拒绝写入并明确展示未保存的实时结果。成功刷新将更新容器/文件属性、逐流元数据、时长与尺寸，进入撤销历史并使预览缓存失效；刷新控件和 MCP asset.refresh_probe 共用领域事务。离线 workspace 编译、格式检查和严格 Clippy 通过；未运行测试或 UI/媒体手工验收。
@@ -16,7 +18,7 @@
 
 2026-12-10 WebVTT 画布相对字号：原生字幕默认字号从高度的 5% 改为 OpenFilm 的 `4cqmin` 短边比例；静态 `font-size` 和 `font` shorthand 支持 `cqmin`，包括 `4cqmin/1.45` line-height 语法，字幕 `em` 字距、描边与投影长度按最终字号换算。动画字体关键帧和 `!important` 过滤也使用序列短边，不再以竖屏画面高度错误放大字幕。此变更让横/竖画幅在缩放和 4K 导出时共享一致字号比例。离线 workspace 编译与严格 Clippy 通过；未运行测试或截图验收。
 
-2026-12-10 WebVTT 字幕描边/投影分离：字幕渲染器新增独立的静态投影状态，`-webkit-text-stroke` 和 `outline` 控制 ASS 描边色/宽度，`text-shadow` 控制 BackColour、alpha 与 X/Y 投影，不再把 blur 当描边宽度；阴影及动画以 ASS `\\4c`/`\\4a`、`\\xshad`/`\\yshad` 输出，`outline` 保持 `\\3c`/`\\bord`。ASS `\\be` 近似 CSS 阴影模糊；第一层投影可解析 px/em/pt 和 alpha 色。含非透明 cue 背景规则的轨道优先保留字幕框并停用独立阴影，以避免 BackColour 被错误解释成整行投影；额外逗号分层不渲染。无盒子规则时 OpenFilm 字幕 look 可分别保留描边和投影颜色。离线 locked workspace 编译与严格 Clippy 通过；未运行测试或逐帧视觉验收。
+2026-12-10 WebVTT 字幕描边/投影分离：字幕渲染器新增独立的静态投影状态，`-webkit-text-stroke` 和 `outline` 控制 ASS 描边色/宽度，`text-shadow` 控制 BackColour、alpha 与 X/Y 投影，不再把 blur 当描边宽度；阴影及动画以 ASS `\\4c`/`\\4a`、`\\xshad`/`\\yshad` 输出，`outline` 保持 `\\3c`/`\\bord`。ASS `\\be` 近似 CSS 阴影模糊；第一层投影可解析 px/em/pt 和 alpha 色。该轮非透明 cue 背景与独立阴影受 ASS BackColour 共用限制，额外逗号分层当时未渲染；两项由 2026-12-11 多层字幕阴影增量闭环。无盒子规则时 OpenFilm 字幕 look 可分别保留描边和投影颜色。离线 locked workspace 编译与严格 Clippy 通过；未运行测试或逐帧视觉验收。
 
 2026-12-10 OpenFilm 字幕视觉 look 预设：按 OpenFilm `FILM_SUBTITLE_LOOKS` 对照移植 18 个固定 look 与 `none` 默认重置，MCP `caption.look.catalog/apply` 和 Win32 `Look / FX` 菜单共用 `qicut-project` 预设表、按序列短边换算字号、标记式样式写入以及共享预览/导出 ASS 渲染路径；应用预设保留作者 WebVTT CSS 和 caption 动画/词效，替换 QiCut 自己生成的 look/视觉覆盖，走单笔 revision 检查与 undo。ASS 子集不能表达原始多字体 fallback、背景盒 padding 与圆角，映射结果为明确记录的近似。per-user 自定义 look 与逐 cue look 已由 2026-12-10 后续增量闭环；位置/对齐与当前词歌词高亮已由 2026-12-11 后续增量闭环，静态字幕样式工作台仍待实现。离线 locked workspace 编译、格式检查和严格 Clippy 通过；未运行测试或 Win32 视觉验收。
 
