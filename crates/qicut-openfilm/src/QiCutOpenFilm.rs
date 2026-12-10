@@ -3615,7 +3615,18 @@ fn qicut_parse_page_layer_visual(
                 .map_err(|message| ("transform".to_owned(), message))
             }) {
                 Ok((transform, geometry)) => {
-                    applied_static_transform = Some(transform);
+                    let transform_property_is_present =
+                        qicut_page_css_value(declarations, "transform")
+                            .is_some_and(|value| !value.trim().eq_ignore_ascii_case("none"));
+                    let individual_transform_is_present = ["translate", "rotate", "scale"]
+                        .into_iter()
+                        .any(|property| {
+                            qicut_page_css_value(declarations, property)
+                                .is_some_and(|value| !value.trim().eq_ignore_ascii_case("none"))
+                        });
+                    if transform_property_is_present && !individual_transform_is_present {
+                        applied_static_transform = Some(transform);
+                    }
                     visual.x_px = geometry.x_px;
                     visual.y_px = geometry.y_px;
                     visual.width_px = Some(geometry.width_px);
@@ -5497,7 +5508,9 @@ fn qicut_parse_css_keyframe_values(
             );
         }
     }
-    if let Some(value) = declaration("translate") {
+    if declaration("transform").is_none()
+        && let Some(value) = declaration("translate")
+    {
         match qicut_parse_css_translate(value, stage_dimensions) {
             Ok((x, y)) => values.push((
                 QiCutAnimatedProperty::Position,
@@ -5517,7 +5530,9 @@ fn qicut_parse_css_keyframe_values(
             }
         }
     }
-    if let Some(value) = declaration("scale") {
+    if declaration("transform").is_none()
+        && let Some(value) = declaration("scale")
+    {
         match qicut_parse_css_scale(value) {
             Ok((x, y)) => values.push((
                 QiCutAnimatedProperty::Scale,
@@ -5535,7 +5550,9 @@ fn qicut_parse_css_keyframe_values(
             }
         }
     }
-    if let Some(value) = declaration("rotate") {
+    if declaration("transform").is_none()
+        && let Some(value) = declaration("rotate")
+    {
         match qicut_parse_css_rotation(value) {
             Ok(degrees) => values.push((
                 QiCutAnimatedProperty::RotationDeg,
@@ -5557,65 +5574,62 @@ fn qicut_parse_css_keyframe_values(
     }
     if let Some(value) = declaration("transform") {
         let transform_properties = ["translate", "scale", "rotate"];
-        if transform_properties
+        let has_individual_transform = transform_properties
             .iter()
-            .any(|property| declaration(property).is_some())
-        {
-            invalid.extend([
-                QiCutAnimatedProperty::Position,
-                QiCutAnimatedProperty::Scale,
-                QiCutAnimatedProperty::RotationDeg,
-            ]);
-            qicut_push_diagnostic(
-                diagnostics,
-                "conflicting_css_transform_keyframe",
-                1,
-                format!(
-                    "@keyframes {animation_name} combines transform with individual translate/scale/rotate properties, which cannot be composed by the native transform model."
-                ),
-            );
+            .any(|property| declaration(property).is_some());
+        let parsed_transform = if has_individual_transform {
+            if declaration("translate").is_some_and(|value| value.contains('%')) {
+                Err(
+                    "percentage translate keyframes need the target element's box dimensions"
+                        .to_owned(),
+                )
+            } else {
+                qicut_parse_static_css_transform(declarations, stage_dimensions, stage_dimensions)
+                    .map_err(|(_, message)| message)
+            }
         } else {
-            match qicut_parse_css_transform(value, stage_dimensions) {
-                Ok(transform) => values.extend([
-                    (
-                        QiCutAnimatedProperty::Position,
-                        true,
-                        QiCutValue::Vector2 {
-                            x: transform.translate_x_px,
-                            y: transform.translate_y_px,
-                        },
+            qicut_parse_css_transform(value, stage_dimensions)
+        };
+        match parsed_transform {
+            Ok(transform) => values.extend([
+                (
+                    QiCutAnimatedProperty::Position,
+                    true,
+                    QiCutValue::Vector2 {
+                        x: transform.translate_x_px,
+                        y: transform.translate_y_px,
+                    },
+                ),
+                (
+                    QiCutAnimatedProperty::Scale,
+                    true,
+                    QiCutValue::Vector2 {
+                        x: transform.scale_x,
+                        y: transform.scale_y,
+                    },
+                ),
+                (
+                    QiCutAnimatedProperty::RotationDeg,
+                    false,
+                    QiCutValue::Scalar {
+                        value: transform.rotation_deg,
+                    },
+                ),
+            ]),
+            Err(message) => {
+                invalid.extend([
+                    QiCutAnimatedProperty::Position,
+                    QiCutAnimatedProperty::Scale,
+                    QiCutAnimatedProperty::RotationDeg,
+                ]);
+                qicut_push_diagnostic(
+                    diagnostics,
+                    "invalid_css_keyframe_transform",
+                    1,
+                    format!(
+                        "@keyframes {animation_name} has a transform composition that QiCut cannot represent: {message}."
                     ),
-                    (
-                        QiCutAnimatedProperty::Scale,
-                        true,
-                        QiCutValue::Vector2 {
-                            x: transform.scale_x,
-                            y: transform.scale_y,
-                        },
-                    ),
-                    (
-                        QiCutAnimatedProperty::RotationDeg,
-                        false,
-                        QiCutValue::Scalar {
-                            value: transform.rotation_deg,
-                        },
-                    ),
-                ]),
-                Err(message) => {
-                    invalid.extend([
-                        QiCutAnimatedProperty::Position,
-                        QiCutAnimatedProperty::Scale,
-                        QiCutAnimatedProperty::RotationDeg,
-                    ]);
-                    qicut_push_diagnostic(
-                        diagnostics,
-                        "invalid_css_keyframe_transform",
-                        1,
-                        format!(
-                            "@keyframes {animation_name} has a transform that QiCut cannot represent: {message}."
-                        ),
-                    );
-                }
+                );
             }
         }
     }
@@ -5966,13 +5980,21 @@ fn qicut_parse_css_translate(
         return Ok((0.0, 0.0));
     }
     let parts = value.split_ascii_whitespace().collect::<Vec<_>>();
-    if !(1..=2).contains(&parts.len()) {
-        return Err("translate accepts one or two stage-space lengths".to_owned());
+    if !(1..=3).contains(&parts.len()) {
+        return Err(
+            "translate accepts one or two stage-space lengths and an optional zero depth"
+                .to_owned(),
+        );
     }
     let x = qicut_parse_css_stage_length(parts[0], stage_dimensions)?;
     let y = parts.get(1).map_or(Ok(0.0), |part| {
         qicut_parse_css_stage_length(part, stage_dimensions)
     })?;
+    if let Some(z) = parts.get(2)
+        && qicut_parse_css_stage_length(z, stage_dimensions)?.abs() > f64::EPSILON
+    {
+        return Err("non-zero 3D translate depth is not represented".to_owned());
+    }
     Ok((x, y))
 }
 
@@ -6002,22 +6024,7 @@ fn qicut_parse_css_stage_length(value: &str, stage_dimensions: (u32, u32)) -> Re
 }
 
 fn qicut_parse_css_scale(value: &str) -> Result<(f64, f64), String> {
-    let parts = value.split_ascii_whitespace().collect::<Vec<_>>();
-    if !(1..=2).contains(&parts.len()) {
-        return Err("scale accepts one or two positive factors".to_owned());
-    }
-    let parse_factor = |part: &str| {
-        let factor = part
-            .parse::<f64>()
-            .map_err(|_| "scale factors must be numeric".to_owned())?;
-        if !factor.is_finite() || !(0.01..=32.0).contains(&factor) {
-            return Err("scale factors must be within 0.01..=32".to_owned());
-        }
-        Ok(factor)
-    };
-    let x = parse_factor(parts[0])?;
-    let y = parts.get(1).map_or(Ok(x), |part| parse_factor(part))?;
-    Ok((x, y))
+    qicut_parse_css_individual_scale(value)
 }
 
 fn qicut_css_split_top_level(value: &str, delimiter: char) -> Vec<&str> {
@@ -6654,11 +6661,15 @@ fn qicut_parse_css_visual_animation_from_declarations(
     }
     let mut converted_tracks = Vec::new();
     let mut expanded_keyframe_total = 0_usize;
-    let has_static_transform = declarations
-        .iter()
-        .rev()
-        .find(|(property, _)| property == "transform")
-        .is_some_and(|(_, value)| !value.trim().eq_ignore_ascii_case("none"));
+    let has_static_transform = qicut_page_css_value(declarations, "transform")
+        .is_some_and(|value| !value.trim().eq_ignore_ascii_case("none"));
+    let has_static_individual_transform =
+        ["translate", "rotate", "scale"]
+            .into_iter()
+            .any(|property| {
+                qicut_page_css_value(declarations, property)
+                    .is_some_and(|value| !value.trim().eq_ignore_ascii_case("none"))
+            });
     let has_anchor_animation = definition
         .tracks
         .iter()
@@ -6806,17 +6817,18 @@ fn qicut_parse_css_visual_animation_from_declarations(
                 | QiCutAnimatedProperty::Scale
                 | QiCutAnimatedProperty::RotationDeg
         );
-        if has_static_transform
-            && is_transform_component
-            && (!css_track.from_transform_property
-                || context.static_transform.is_none()
-                || has_anchor_animation)
-        {
+        let static_transform_composition_is_unsupported = is_transform_component
+            && (has_static_individual_transform
+                || (has_static_transform
+                    && (!css_track.from_transform_property
+                        || context.static_transform.is_none()
+                        || has_anchor_animation)));
+        if static_transform_composition_is_unsupported {
             if !static_transform_warning_emitted {
                 qicut_css_animation_warning(
                     element,
                     diagnostics,
-                    "static transform can only be composed with transform-property keyframes when the static transform was converted and the anchor is unchanged",
+                    "transform keyframes cannot be composed with static independent transform properties; static transform-property animation requires a converted static transform and unchanged anchor",
                 );
                 static_transform_warning_emitted = true;
             }
@@ -8862,7 +8874,20 @@ fn qicut_parse_clip_visual(
                     source_width,
                     source_height,
                 ) {
-                    Ok(()) => applied_static_transform = Some(transform),
+                    Ok(()) => {
+                        let transform_property_is_present =
+                            qicut_page_css_value(declarations, "transform")
+                                .is_some_and(|value| !value.trim().eq_ignore_ascii_case("none"));
+                        let individual_transform_is_present = ["translate", "rotate", "scale"]
+                            .into_iter()
+                            .any(|property| {
+                                qicut_page_css_value(declarations, property)
+                                    .is_some_and(|value| !value.trim().eq_ignore_ascii_case("none"))
+                            });
+                        if transform_property_is_present && !individual_transform_is_present {
+                            applied_static_transform = Some(transform);
+                        }
+                    }
                     Err(message) => qicut_css_warning(diagnostics, element, "transform", &message),
                 },
                 Err((property, message)) => {
@@ -10252,17 +10277,7 @@ fn qicut_parse_css_dimension(value: &str) -> Result<u32, String> {
 }
 
 fn qicut_parse_css_rotation(value: &str) -> Result<f64, String> {
-    let raw = value.trim();
-    let degrees = raw
-        .strip_suffix("deg")
-        .ok_or_else(|| "rotation must use degrees".to_owned())?
-        .trim()
-        .parse::<f64>()
-        .map_err(|_| "rotation must be a number of degrees".to_owned())?;
-    if !degrees.is_finite() || degrees.abs() > 36_000.0 {
-        return Err("rotation is outside the supported range".to_owned());
-    }
-    Ok(degrees)
+    qicut_parse_css_individual_rotate(value)
 }
 
 fn qicut_parse_css_angle(value: &str) -> Result<f64, String> {
