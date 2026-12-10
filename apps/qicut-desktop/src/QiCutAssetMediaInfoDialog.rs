@@ -1,4 +1,4 @@
-//! Read-only native view of the selected asset's technical media metadata.
+//! Native asset technical details with persistent, revision-checked probe refresh.
 
 use std::{
     ffi::c_void,
@@ -8,7 +8,7 @@ use std::{
     thread,
 };
 
-use qicut_media::{QiCutMediaInfo, QiCutMediaProbe};
+use qicut_media::{QiCutMediaImportAnalysis, QiCutMediaProbe};
 use qicut_project::{QiCutAssetAudioStream, QiCutAssetVideoStream};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, WPARAM},
@@ -47,7 +47,8 @@ struct QiCutAssetMediaInfoDialogState {
     snapshot: qicut_editor::QiCutAssetMediaInfoSnapshot,
     details: String,
     is_fresh_read: bool,
-    probe_receiver: Option<Receiver<Result<QiCutMediaInfo, String>>>,
+    is_saved: bool,
+    probe_receiver: Option<Receiver<Result<QiCutMediaImportAnalysis, String>>>,
 }
 
 pub(super) fn qicut_open(parent: HWND) -> Result<(), String> {
@@ -64,7 +65,8 @@ pub(super) fn qicut_open(parent: HWND) -> Result<(), String> {
 
     let snapshot = qicut_editor::qicut_selected_asset_media_info_snapshot()?;
     let window_title = format!("QiCut — Technical Details: {}", snapshot.title);
-    let details = qicut_format_asset_details(&snapshot, false);
+    let is_saved = snapshot.media_probe.is_some();
+    let details = qicut_format_asset_details(&snapshot, false, is_saved);
     *qicut_media_info_context()
         .lock()
         .map_err(|_| "QiCut asset details window is unavailable".to_owned())? =
@@ -74,6 +76,7 @@ pub(super) fn qicut_open(parent: HWND) -> Result<(), String> {
             snapshot,
             details,
             is_fresh_read: false,
+            is_saved,
             probe_receiver: None,
         });
 
@@ -260,7 +263,7 @@ unsafe fn qicut_create_controls(window: HWND) {
             instance,
             null(),
         );
-        let refresh_label = qicut_wide("Refresh Probe");
+        let refresh_label = qicut_wide("Refresh & Save Probe");
         CreateWindowExW(
             0,
             qicut_wide("BUTTON").as_ptr(),
@@ -358,6 +361,7 @@ unsafe fn qicut_layout_controls(window: HWND) {
 fn qicut_format_asset_details(
     snapshot: &qicut_editor::QiCutAssetMediaInfoSnapshot,
     is_fresh_read: bool,
+    is_saved: bool,
 ) -> String {
     let mut lines = vec![
         format!("Name: {}", snapshot.title),
@@ -382,10 +386,12 @@ fn qicut_format_asset_details(
     ];
     lines.push(format!(
         "  Probe state: {}",
-        if is_fresh_read {
-            "fresh read from the current source; not saved into the project"
+        if is_fresh_read && is_saved {
+            "fresh read from the current source and saved into the project"
+        } else if is_fresh_read {
+            "fresh read from the current source; project save failed"
         } else if snapshot.media_probe.is_some() {
-            "cached from the last successful import or relink; may be stale"
+            "saved from the last successful import, relink, or refresh; may be stale"
         } else {
             "no cached snapshot"
         }
@@ -417,7 +423,7 @@ fn qicut_format_asset_details(
             "  No FFprobe snapshot is stored for this asset.".to_owned(),
             String::new(),
             "Legacy projects, manually registered media, and generated outputs may not have a snapshot.".to_owned(),
-            "Use Refresh Probe to inspect the current source without changing the project.".to_owned(),
+            "Use Refresh & Save Probe to update this snapshot in the project and undo history.".to_owned(),
         ]);
     }
     lines.join("\r\n")
@@ -539,7 +545,10 @@ fn qicut_refresh_current_media(window: HWND) {
     }
     let refresh_button = unsafe { GetDlgItem(window, i32::from(QICUT_MEDIA_INFO_REFRESH)) };
     unsafe { EnableWindow(refresh_button, 0) };
-    qicut_set_status(window, "Reading the current media source…");
+    qicut_set_status(
+        window,
+        "Reading the current source before saving its probe…",
+    );
     let worker = thread::Builder::new()
         .name("qicut-asset-media-probe".to_owned())
         .spawn(move || {
@@ -548,7 +557,10 @@ fn qicut_refresh_current_media(window: HWND) {
                 .build()
             {
                 Ok(runtime) => runtime
-                    .block_on(QiCutMediaProbe::from_environment().probe_file(source_path))
+                    .block_on(qicut_media::qicut_analyze_media_import(
+                        &QiCutMediaProbe::from_environment(),
+                        source_path,
+                    ))
                     .map_err(|error| error.to_string()),
                 Err(error) => Err(format!("Could not start the media probe: {error}")),
             };
@@ -599,24 +611,54 @@ fn qicut_receive_probe_result(window: HWND) {
     }
 }
 
-fn qicut_finish_probe(window: HWND, result: Result<QiCutMediaInfo, String>) {
+fn qicut_finish_probe(window: HWND, result: Result<QiCutMediaImportAnalysis, String>) {
     unsafe { KillTimer(window, QICUT_MEDIA_INFO_TIMER) };
     let refresh_button = unsafe { GetDlgItem(window, i32::from(QICUT_MEDIA_INFO_REFRESH)) };
     unsafe { EnableWindow(refresh_button, 1) };
     match result {
-        Ok(info) => {
+        Ok(analysis) => {
+            let snapshot = qicut_media_info_context()
+                .lock()
+                .ok()
+                .and_then(|context| context.as_ref().map(|state| state.snapshot.clone()));
+            let Some(snapshot) = snapshot else {
+                qicut_set_status(window, "Asset details are no longer available");
+                qicut_clear_probe_receiver();
+                return;
+            };
+            let persist_result =
+                qicut_editor::qicut_persist_asset_media_probe(&snapshot, &analysis);
+            let saved_revision = persist_result.as_ref().ok().copied();
+            let status = match &persist_result {
+                Ok(_) => "Probe snapshot saved to the project. Undo is available.".to_owned(),
+                Err(error) => format!("Fresh probe read; QiCut could not save it: {error}"),
+            };
             let details = if let Ok(mut context) = qicut_media_info_context().lock()
                 && let Some(context) = context.as_mut()
             {
-                context.snapshot.duration_us = info.duration_us.filter(|duration| *duration > 0);
-                context.snapshot.dimensions = info.video_streams.first().and_then(|stream| {
-                    stream.width.zip(stream.height).map(|(width, height)| {
-                        qicut_project::QiCutAssetDimensions { width, height }
-                    })
-                });
-                context.snapshot.media_probe = Some((&info).into());
+                context.snapshot.duration_us =
+                    analysis.duration_us.filter(|duration| *duration > 0);
+                context.snapshot.dimensions =
+                    analysis
+                        .media_info
+                        .video_streams
+                        .first()
+                        .and_then(|stream| {
+                            stream.width.zip(stream.height).map(|(width, height)| {
+                                qicut_project::QiCutAssetDimensions { width, height }
+                            })
+                        });
+                context.snapshot.media_probe = Some((&analysis.media_info).into());
+                if let Some(revision) = saved_revision {
+                    context.snapshot.revision = revision;
+                }
                 context.is_fresh_read = true;
-                let details = qicut_format_asset_details(&context.snapshot, true);
+                context.is_saved = persist_result.is_ok();
+                let details = qicut_format_asset_details(
+                    &context.snapshot,
+                    context.is_fresh_read,
+                    context.is_saved,
+                );
                 context.details = details.clone();
                 Some(details)
             } else {
@@ -631,13 +673,14 @@ fn qicut_finish_probe(window: HWND, result: Result<QiCutMediaInfo, String>) {
                 }
             }
             qicut_update_header(window);
-            qicut_set_status(
-                window,
-                "Current source read complete. The project was not changed.",
-            );
+            qicut_set_status(window, &status);
         }
         Err(error) => qicut_set_status(window, &format!("Probe failed: {error}")),
     }
+    qicut_clear_probe_receiver();
+}
+
+fn qicut_clear_probe_receiver() {
     if let Ok(mut context) = qicut_media_info_context().lock()
         && let Some(context) = context.as_mut()
     {
@@ -646,15 +689,21 @@ fn qicut_finish_probe(window: HWND, result: Result<QiCutMediaInfo, String>) {
 }
 
 fn qicut_update_header(window: HWND) {
-    let is_fresh_read = qicut_media_info_context()
+    let (is_fresh_read, is_saved) = qicut_media_info_context()
         .lock()
         .ok()
-        .and_then(|context| context.as_ref().map(|state| state.is_fresh_read))
-        .unwrap_or(false);
-    let header = if is_fresh_read {
-        "Fresh FFprobe read from the current source. This result is not saved into the project."
+        .and_then(|context| {
+            context
+                .as_ref()
+                .map(|state| (state.is_fresh_read, state.is_saved))
+        })
+        .unwrap_or((false, false));
+    let header = if is_fresh_read && is_saved {
+        "Fresh FFprobe metadata is saved into the project as an undoable edit."
+    } else if is_fresh_read {
+        "Fresh FFprobe metadata is shown, but the project save failed."
     } else {
-        "Cached FFprobe facts may be stale. Refresh reads the current source without changing the project."
+        "Cached FFprobe facts may be stale. Refresh reads, validates, and saves the current source."
     };
     unsafe {
         SetWindowTextW(

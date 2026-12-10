@@ -27,9 +27,9 @@ use qicut_ipc::{
 };
 use qicut_media::{
     QICUT_LOCAL_MEDIA_INDEX_FILENAME, QiCutBuiltinSound, QiCutLocalMediaIndexSearchResponse,
-    QiCutLocalMediaIndexSearchResult, QiCutMediaProbe, QiCutOpenFilmLibrarySearchResult,
-    qicut_analyze_media_import, qicut_build_local_media_index, qicut_builtin_sound,
-    qicut_openfilm_library_item, qicut_search_local_media_index_page,
+    QiCutLocalMediaIndexSearchResult, QiCutMediaImportAnalysis, QiCutMediaProbe,
+    QiCutOpenFilmLibrarySearchResult, qicut_analyze_media_import, qicut_build_local_media_index,
+    qicut_builtin_sound, qicut_openfilm_library_item, qicut_search_local_media_index_page,
 };
 use qicut_preferences::{QiCutCaptionLookStore, QiCutSavedCaptionLook};
 use qicut_project::{
@@ -2333,9 +2333,13 @@ pub(super) fn qicut_selected_asset_metadata_snapshot() -> Result<QiCutAssetMetad
     })
 }
 
+#[derive(Clone)]
 pub(super) struct QiCutAssetMediaInfoSnapshot {
     pub(super) title: String,
     pub(super) asset_id: String,
+    pub(super) project_id: String,
+    pub(super) manifest_path: PathBuf,
+    pub(super) revision: u64,
     pub(super) relative_path: String,
     pub(super) kind: QiCutAssetKind,
     pub(super) duration_us: Option<u64>,
@@ -2380,6 +2384,12 @@ pub(super) fn qicut_selected_asset_media_info_snapshot()
     Ok(QiCutAssetMediaInfoSnapshot {
         title,
         asset_id,
+        project_id: project.project_id.clone(),
+        manifest_path: state
+            .manifest_path
+            .clone()
+            .ok_or_else(|| "Save the project before refreshing asset media details".to_owned())?,
+        revision: project.revision,
         relative_path: asset.relative_path.clone(),
         kind: asset.kind,
         duration_us: asset.duration_us,
@@ -2387,6 +2397,50 @@ pub(super) fn qicut_selected_asset_media_info_snapshot()
         linked_source: asset.linked_source_path.is_some(),
         media_probe: asset.media_probe.clone(),
     })
+}
+
+pub(super) fn qicut_persist_asset_media_probe(
+    snapshot: &QiCutAssetMediaInfoSnapshot,
+    analysis: &QiCutMediaImportAnalysis,
+) -> Result<u64, String> {
+    if analysis.kind != snapshot.kind {
+        return Err(
+            "The current source no longer matches this asset kind; relink it instead".to_owned(),
+        );
+    }
+    {
+        let state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        if state.manifest_path.as_deref() != Some(snapshot.manifest_path.as_path())
+            || state
+                .project
+                .as_ref()
+                .is_none_or(|project| project.project_id != snapshot.project_id)
+        {
+            return Err("The active project changed while the media probe was running".to_owned());
+        }
+    }
+    let media_dimensions = analysis
+        .media_info
+        .video_streams
+        .first()
+        .and_then(|stream| {
+            stream
+                .width
+                .zip(stream.height)
+                .map(|(width, height)| QiCutAssetDimensions { width, height })
+        });
+    let mutation = qicut_apply_command_at_revision_with_result(
+        QiCutEditCommand::SetAssetMediaProbe {
+            asset_id: snapshot.asset_id.clone(),
+            media_probe: (&analysis.media_info).into(),
+            duration_us: analysis.duration_us.filter(|duration| *duration > 0),
+            media_dimensions,
+        },
+        format!("Refreshed media probe for {}", snapshot.asset_id),
+        snapshot.revision,
+    )?;
+    Ok(mutation.revision_after)
 }
 
 pub(super) fn qicut_resolve_asset_media_info_path(asset_id: &str) -> Result<PathBuf, String> {

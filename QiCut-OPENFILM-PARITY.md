@@ -1,6 +1,8 @@
+2026-12-11 原生素材探测持久刷新：详情窗 Refresh & Save Probe 通过当前用户授权路径在后台重新分析媒体，校验素材类型、项目路径与 ID 后，以打开时的 project revision 调用 SetAssetMediaProbe；工程 revision 过期时拒绝写入并明确展示未保存的实时结果。成功刷新将更新容器/文件属性、逐流元数据、时长与尺寸，进入撤销历史并使预览缓存失效；刷新控件和 MCP asset.refresh_probe 共用领域事务。离线 workspace 编译、格式检查和严格 Clippy 通过；未运行测试或 UI/媒体手工验收。
+
 2026-12-11 资产探测持久刷新与 Detach Audio 校验：新增 MCP `asset.refresh_probe`，重新授权并探测已登记的当前源，要求资产类型不变后，经 revision-checked 可撤销工程命令更新格式/文件大小/码率/逐流元数据、时长和尺寸；与只读 `media.probe` 区分，外链绝对路径不返回。核心命令验证流类型与资产种类相符。`timeline.detach_audio` 现在在最近保存的探测快照明确没有音轨时拒绝整笔事务；未探测旧资产保持兼容，源文件之后改变时可先刷新快照。离线 workspace 编译、格式检查和严格 Clippy 通过；未运行测试或 UI/媒体手工验收。
 
-2026-12-11 原生素材技术详情：媒体面板右键新增 **Inspect Technical Details...**，以可滚动只读窗口显示素材 ID、工程相对路径、来源类型、时长、尺寸和最近一次成功 FFprobe 的容器/文件属性、视频流 codec/帧率/pixel format 与音频采样率/声道布局；不展示外链绝对路径，并明确标注探测快照可能过期。**Refresh Probe** 通过当前用户授权路径在后台读取实时 FFprobe 结果，仅刷新打开的窗口，不写工程或撤销历史；缺失快照时可直接刷新。窗口复用 QiCut Win32 dialog 模块与项目快照；离线 workspace 编译、格式检查与严格 Clippy 通过，未运行测试或手工 UI 验收。
+2026-12-11 原生素材技术详情：媒体面板右键新增 Inspect Technical Details...，以可滚动只读窗口显示素材 ID、工程相对路径、来源类型、时长、尺寸和最近一次成功 FFprobe 的容器/文件属性、视频流 codec/帧率/pixel format 与音频采样率/声道布局；不展示外链绝对路径，并明确标注探测快照可能过期。Refresh & Save Probe 通过当前用户授权路径在后台运行实时 FFprobe 与共享媒体类型分析，校验素材类型后以 revision-checked、可撤销工程命令保存容器/文件属性、逐流元数据、时长和尺寸；revision 冲突时不保存并提示刷新结果仅在窗口中。离线 workspace 编译、格式检查与严格 Clippy 通过，未运行测试或手工 UI 验收。
 
 2026-12-11 素材 FFprobe 快照与 AI 发现：工程资产增加兼容旧工程的可选媒体流快照，记录容器/格式、文件大小、码率及逐音视频流 codec、索引、尺寸/帧率、采样率/声道布局；单文件/批量导入、OpenFilm 导入及管理式/外链重连写入最近一次成功探测。MCP 增加分页 `asset.list` 与详细 `asset.inspect`，提供相对路径和流元数据但不泄露授权外链绝对路径；快照注明可能过期，实时探测使用 `media.probe`。手动注册、旧工程和未探测生成媒体允许保持未知。工程 schema 与历史重连命令保持向后兼容；离线 locked workspace 编译、格式检查与严格 Clippy 通过，未运行测试或 UI 验收。完整复刻继续推进。
 
