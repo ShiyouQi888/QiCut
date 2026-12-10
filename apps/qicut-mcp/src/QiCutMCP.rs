@@ -4277,7 +4277,7 @@ impl QiCutMcpServer {
                     "storage": "standard inline WebVTT timestamp tags inside cue text",
                     "timestamp_precision_us": 1_000,
                     "token_matching": "ordered exact Unicode substrings of the existing cue text",
-                    "style_states": ["::cue(:past)", "::cue(:future)"],
+                    "style_states": ["::cue(:past)", "::cue(:future)", "::cue(:current)"],
                     "clear": "pass an empty words list",
                     "limitations": "cues with inline markup other than WebVTT timestamps must be simplified before retiming words"
                 },
@@ -4356,7 +4356,7 @@ impl QiCutMcpServer {
             "text_transform_constraints": "Unicode case mapping uses deterministic alphanumeric word boundaries for capitalize; locale-specific casing and full-width/full-size-kana are not modeled.",
             "font_variant_constraints": "Only normal and small-caps map to ASS; all-small-caps, petite-caps, unicase, titling-caps, and numeric variants are not modeled.",
             "transform_functions": ["scale", "scaleX", "scaleY", "rotate", "rotateZ", "matrix"],
-            "static_transform_support": "caption.set_styles can assign bounded transform declarations to cue and inline span selectors. Timestamped WebVTT runs re-evaluate :past/:future selectors, so those selectors can scale or rotate the active word segment in preview and export.",
+            "static_transform_support": "caption.set_styles can assign bounded transform declarations to cue and inline span selectors. Timestamped WebVTT runs re-evaluate :past/:future selectors, and QiCut word effects use the QiCut-only :current state for current-word color, box, and scale styling in preview and export.",
             "transform_constraints": "Positive determinant, no reflection, translation, or skew; matrix() translation must be zero. CSS transform-origin is not modeled. Missing keyframe endpoints use identity and libass rotation follows the existing ASS cue anchor. CSS transform lists are decomposed into ASS scale and rotation; unsupported functions are ignored by the bounded CSS animation parser.",
             "animation_limits": "At most 8 matching ::cue animations, 64 keyframe stops per animation, 16 transform functions per keyframe, 512 transform characters per keyframe, and 36,000 degrees of rotation.",
             "timing": "Shared WebVTT caption animation renderer; cue-level and timestamped-run ::cue(:past)/::cue(:future) animations support finite/infinite iterations, delay, fill, direction, per-keyframe easing, and bounded ASS sampling."
@@ -4412,7 +4412,7 @@ impl QiCutMcpServer {
             "effects": QiCutCaptionWordEffect::ALL.map(QiCutCaptionWordEffect::id),
             "timing": "Automatic cue-length-weighted estimates with one-millisecond timestamps; CJK characters are separate units and untimed inline markup is rejected.",
             "color": "Optional six-digit hexadecimal RGB, default #ffd400.",
-            "rendering": "Track-wide ::cue(:past)/::cue(:future) styles and per-word animation are sampled by the shared subtitle renderer in preview and export.",
+            "rendering": "Track-wide ::cue(:past)/::cue(:future) styles and per-word animation are sampled by the shared subtitle renderer in preview and export. karaoke_color, karaoke_box, and karaoke_pop target only the current timestamped word using QiCut's ::cue(:current) state.",
             "atomicity": "Each tool commits through one revision-checked, undoable captions-track transaction."
         });
         capabilities["composition_text_styles"] = json!({
@@ -16421,7 +16421,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "caption.word_timing",
-        description = "Set inline WebVTT timestamps on ordered text tokens in one caption cue. Tokens must match the cue text in order; timestamps are absolute sequence microseconds aligned to milliseconds and inside the cue. Preview/export can style timed runs with ::cue(:past) and ::cue(:future). An empty words list removes timing tags. Cues with other inline markup must be simplified first."
+        description = "Set inline WebVTT timestamps on ordered text tokens in one caption cue. Tokens must match the cue text in order; timestamps are absolute sequence microseconds aligned to milliseconds and inside the cue. Preview/export can style timed runs with ::cue(:past) and ::cue(:future), and QiCut word effects can target the current run with its ::cue(:current) extension. An empty words list removes timing tags. Cues with other inline markup must be simplified first."
     )]
     async fn caption_word_timing(
         &self,
@@ -16567,7 +16567,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "caption.word_effect",
-        description = "Apply one OpenFilm-style track-wide word effect to timestamped WebVTT runs: none, color, reveal, fade, rise, pop, blur, grow, bump, mark, box, or underline. Optional six-digit hexadecimal RGB color defaults to #ffd400. CSS and keyframe rules are stored as a QiCut-owned STYLE block while authored caption styles remain intact; timestamped runs are rendered through the shared preview/export subtitle engine. Use caption.word_timing or caption.word_timing.auto first for word-level timing."
+        description = "Apply one OpenFilm-style track-wide word effect to timestamped WebVTT runs: none, color, reveal, fade, rise, pop, blur, grow, bump, mark, box, underline, karaoke_color, karaoke_box, or karaoke_pop. The karaoke modes style only the current timestamped word; other effects retain their past/future semantics. Optional six-digit hexadecimal RGB color defaults to #ffd400. CSS and keyframe rules are stored as a QiCut-owned STYLE block while authored caption styles remain intact; timestamped runs are rendered through the shared preview/export subtitle engine. Use caption.word_timing or caption.word_timing.auto first for word-level timing."
     )]
     async fn caption_word_effect(
         &self,
@@ -16771,7 +16771,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "caption.set_styles",
-        description = "Replace WebVTT STYLE blocks for one captions track without changing cues or other metadata. Provide raw CSS contents, not STYLE wrappers. Changes use revision-checked undo history. The native ASS renderer supports bounded CSS cue animations including opacity, size, spacing, colors, shadow, blur, 2D transforms, discrete text-transform (none/capitalize/uppercase/lowercase), font-variant/font-variant-caps (normal/small-caps), font-style (normal/italic/oblique), text-decoration (none/underline/line-through), and numeric font-weight mapped to regular/bold at the 600 threshold. Discrete changes split subtitle events at eased thresholds. Static text-transform and small-caps also apply to recognized ::cue and inline-span declarations. Inline-timestamp :past/:future states are supported. Capitalization uses deterministic Unicode alphanumeric word boundaries rather than locale-sensitive browser segmentation; other font-variant-caps values, variable-font interpolation, and the full CSS cascade/layout engine are unsupported."
+        description = "Replace WebVTT STYLE blocks for one captions track without changing cues or other metadata. Provide raw CSS contents, not STYLE wrappers. Changes use revision-checked undo history. The native ASS renderer supports bounded CSS cue animations including opacity, size, spacing, colors, shadow, blur, 2D transforms, discrete text-transform (none/capitalize/uppercase/lowercase), font-variant/font-variant-caps (normal/small-caps), font-style (normal/italic/oblique), text-decoration (none/underline/line-through), and numeric font-weight mapped to regular/bold at the 600 threshold. Discrete changes split subtitle events at eased thresholds. Static text-transform and small-caps also apply to recognized ::cue and inline-span declarations. Inline-timestamp :past/:future states and QiCut's static :current word state are supported. Capitalization uses deterministic Unicode alphanumeric word boundaries rather than locale-sensitive browser segmentation; other font-variant-caps values, variable-font interpolation, and the full CSS cascade/layout engine are unsupported."
     )]
     async fn caption_set_styles(
         &self,

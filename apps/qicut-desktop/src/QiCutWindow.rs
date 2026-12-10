@@ -175,13 +175,13 @@ const QICUT_MENU_VISION_CUTOUT_VIDEO_CHROMA: u32 = 14_206;
 const QICUT_MENU_VISION_CUTOUT_VIDEO_VITMATTE: u32 = 14_207;
 const QICUT_MENU_VISION_CUTOUT_VIDEO_FAST: u32 = 14_208;
 const QICUT_MENU_CAPTION_ANIMATION_BASE: u32 = 14_300;
-const QICUT_MENU_CAPTION_LOOK_BASE: u32 = 14_320;
-const QICUT_MENU_CAPTION_SAVED_LOOK_BASE: u32 = 14_340;
-const QICUT_MENU_CAPTION_SAVE_LOOK: u32 = 14_364;
-const QICUT_MENU_CAPTION_DELETE_LOOK_BASE: u32 = 14_365;
+const QICUT_MENU_CAPTION_LOOK_BASE: u32 = 14_324;
+const QICUT_MENU_CAPTION_SAVED_LOOK_BASE: u32 = 14_344;
+const QICUT_MENU_CAPTION_SAVE_LOOK: u32 = 14_368;
+const QICUT_MENU_CAPTION_DELETE_LOOK_BASE: u32 = 14_369;
 const QICUT_MENU_CAPTION_SAVED_LOOK_LIMIT: u32 = 24;
-const QICUT_MENU_CAPTION_CUE_PLACEMENT_BASE: u32 = 14_400;
-const QICUT_MENU_CAPTION_TRACK_PLACEMENT_BASE: u32 = 14_410;
+const QICUT_MENU_CAPTION_CUE_PLACEMENT_BASE: u32 = 14_404;
+const QICUT_MENU_CAPTION_TRACK_PLACEMENT_BASE: u32 = 14_414;
 const QICUT_MENU_OPENFILM_BASE: u32 = 5_000;
 const QICUT_MENU_OPENFILM_CATEGORY_BASE: u32 = 6_000;
 const QICUT_MENU_OPENFILM_GROUP_BASE: u32 = 6_100;
@@ -6123,6 +6123,9 @@ fn qicut_show_caption_animation_menu(hwnd: HWND) -> Result<(), String> {
         qicut_wide("Word FX: Mark"),
         qicut_wide("Word FX: Box"),
         qicut_wide("Word FX: Underline"),
+        qicut_wide("Karaoke: Current Word Color"),
+        qicut_wide("Karaoke: Current Word Box"),
+        qicut_wide("Karaoke: Current Word Pop"),
     ];
     let look_labels = [
         qicut_wide("Look: Outline"),
@@ -6278,7 +6281,7 @@ fn qicut_show_caption_animation_menu(hwnd: HWND) -> Result<(), String> {
     if command == QICUT_MENU_CAPTION_ANIMATION_BASE + 5 {
         return qicut_editor::qicut_auto_time_selected_caption_words();
     }
-    if (QICUT_MENU_CAPTION_ANIMATION_BASE + 6..QICUT_MENU_CAPTION_ANIMATION_BASE + 18)
+    if (QICUT_MENU_CAPTION_ANIMATION_BASE + 6..QICUT_MENU_CAPTION_ANIMATION_BASE + 21)
         .contains(&command)
     {
         let effect = qicut_project::QiCutCaptionWordEffect::ALL

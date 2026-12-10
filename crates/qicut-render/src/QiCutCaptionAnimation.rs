@@ -424,6 +424,7 @@ pub(super) fn qicut_caption_important_animation_properties(
     cue_id: &str,
     spans: &[super::QiCutCaptionTextSpan],
     active_state: Option<QiCutCaptionPseudoState>,
+    is_current: bool,
     base_font_size: u32,
     canvas_short_edge_px: u32,
 ) -> QiCutCaptionAnimationProperties {
@@ -433,11 +434,18 @@ pub(super) fn qicut_caption_important_animation_properties(
             continue;
         }
         let selector_applies = if rule.selector.is_root_selector() {
-            rule.selector.state.is_none() || rule.selector.state == active_state
+            rule.selector.state.is_none_or(|expected| {
+                super::qicut_caption_pseudo_state_matches(expected, active_state, is_current)
+            })
         } else {
             spans.iter().any(|span| {
-                rule.selector
-                    .matches_span(&span.tag, &span.classes, &span.annotation, active_state)
+                rule.selector.matches_span(
+                    &span.tag,
+                    &span.classes,
+                    &span.annotation,
+                    active_state,
+                    is_current,
+                )
             })
         };
         if !selector_applies {

@@ -29,6 +29,9 @@ pub enum QiCutCaptionWordEffect {
     Mark,
     Box,
     Underline,
+    KaraokeColor,
+    KaraokeBox,
+    KaraokePop,
 }
 
 impl QiCutCaptionWordEffect {
@@ -46,10 +49,13 @@ impl QiCutCaptionWordEffect {
             Self::Mark => "mark",
             Self::Box => "box",
             Self::Underline => "underline",
+            Self::KaraokeColor => "karaoke_color",
+            Self::KaraokeBox => "karaoke_box",
+            Self::KaraokePop => "karaoke_pop",
         }
     }
 
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 15] = [
         Self::None,
         Self::Color,
         Self::Reveal,
@@ -62,12 +68,23 @@ impl QiCutCaptionWordEffect {
         Self::Mark,
         Self::Box,
         Self::Underline,
+        Self::KaraokeColor,
+        Self::KaraokeBox,
+        Self::KaraokePop,
     ];
 
     fn uses_color(self) -> bool {
         matches!(
             self,
-            Self::Color | Self::Grow | Self::Bump | Self::Mark | Self::Box | Self::Underline
+            Self::Color
+                | Self::Grow
+                | Self::Bump
+                | Self::Mark
+                | Self::Box
+                | Self::Underline
+                | Self::KaraokeColor
+                | Self::KaraokeBox
+                | Self::KaraokePop
         )
     }
 }
@@ -123,6 +140,16 @@ pub fn qicut_update_caption_word_effect_styles(
         }
         QiCutCaptionWordEffect::Underline => format!(
             "::cue(:past) {{ text-decoration: underline {color}; text-decoration-thickness: 0.1em; text-underline-offset: 0.15em; }}"
+        ),
+        QiCutCaptionWordEffect::KaraokeColor => {
+            format!("::cue(:current) {{ color: {color}; }}")
+        }
+        QiCutCaptionWordEffect::KaraokeBox => format!(
+            "::cue(:current) {{ background-color: {color}; color: {}; }}",
+            qicut_caption_word_contrast_text_color(color)
+        ),
+        QiCutCaptionWordEffect::KaraokePop => format!(
+            "::cue(:current) {{ color: {color}; transform: scale(1.08); transform-origin: 50% 60%; }}"
         ),
     };
     updated.push(format!("{QICUT_CAPTION_WORD_EFFECT_MARKER}\n{css}"));
@@ -228,6 +255,23 @@ pub fn qicut_auto_time_caption_words(
         }
     }
     Ok((updated, timed_count))
+}
+
+fn qicut_caption_word_contrast_text_color(background_color: &str) -> &'static str {
+    let Some(hex) = background_color.strip_prefix('#') else {
+        return "#000000";
+    };
+    let Ok(rgb) = u32::from_str_radix(hex, 16) else {
+        return "#000000";
+    };
+    let red = f64::from((rgb >> 16) & 0xff);
+    let green = f64::from((rgb >> 8) & 0xff);
+    let blue = f64::from(rgb & 0xff);
+    if 0.299 * red + 0.587 * green + 0.114 * blue > 150.0 {
+        "#000000"
+    } else {
+        "#ffffff"
+    }
 }
 
 fn qicut_caption_word_color_is_valid(color: &str) -> bool {

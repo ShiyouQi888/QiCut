@@ -388,6 +388,7 @@ struct QiCutCaptionSelector {
 enum QiCutCaptionPseudoState {
     Past,
     Future,
+    Current,
 }
 
 #[derive(Clone, Debug)]
@@ -412,6 +413,8 @@ struct QiCutCaptionRunContext<'a> {
     cue_id: &'a str,
     sample_us: u64,
     has_timed_text: bool,
+    current_timestamp_us: Option<u64>,
+    current_preamble_active: bool,
     animations: &'a [QiCutCaptionAnimation],
     past_animations: &'a [QiCutCaptionAnimation],
     future_animations: &'a [QiCutCaptionAnimation],
@@ -441,6 +444,7 @@ impl QiCutCaptionSelector {
         classes: &[String],
         annotation: &str,
         active_state: Option<QiCutCaptionPseudoState>,
+        is_current: bool,
     ) -> bool {
         self.tag.as_deref().is_none_or(|expected| expected == tag)
             && self
@@ -455,9 +459,9 @@ impl QiCutCaptionSelector {
                 .language
                 .as_deref()
                 .is_none_or(|expected| tag == "lang" && annotation.eq_ignore_ascii_case(expected))
-            && self
-                .state
-                .is_none_or(|expected| Some(expected) == active_state)
+            && self.state.is_none_or(|expected| {
+                qicut_caption_pseudo_state_matches(expected, active_state, is_current)
+            })
     }
 }
 
@@ -536,7 +540,7 @@ pub(super) fn qicut_webvtt_to_ass(
     let mut styles = String::new();
     let mut events = String::new();
     let mut rendered_ass_bytes = 0_usize;
-    let has_past_future_rules = rules.iter().any(|rule| rule.selector.state.is_some());
+    let has_timestamp_state_rules = rules.iter().any(|rule| rule.selector.state.is_some());
     for (cue_index, cue) in document.cues.iter().enumerate() {
         if cue.end_us <= cue.start_us {
             continue;
@@ -683,7 +687,7 @@ pub(super) fn qicut_webvtt_to_ass(
                 ));
             }
         }
-        if has_timed_text && has_past_future_rules {
+        if has_timed_text && has_timestamp_state_rules {
             segment_starts.extend(runs.iter().filter_map(|run| {
                 run.timestamp_us
                     .filter(|timestamp| *timestamp > cue.start_us && *timestamp < cue.end_us)
@@ -727,6 +731,17 @@ pub(super) fn qicut_webvtt_to_ass(
                 cue_id: source_id,
                 sample_us: segment_start_us,
                 has_timed_text,
+                current_timestamp_us: runs
+                    .iter()
+                    .filter_map(|run| run.timestamp_us)
+                    .filter(|timestamp_us| *timestamp_us <= segment_start_us)
+                    .max(),
+                current_preamble_active: has_timed_text
+                    && !runs.iter().any(|run| {
+                        run.timestamp_us
+                            .is_some_and(|timestamp_us| timestamp_us <= segment_start_us)
+                    })
+                    && runs.iter().any(|run| run.timestamp_us.is_none()),
                 animations: &animations,
                 past_animations: &past_animations,
                 future_animations: &future_animations,
@@ -973,6 +988,7 @@ fn qicut_parse_caption_selector(input: &str) -> Option<QiCutCaptionSelector> {
             let state = match pseudo.trim() {
                 "past" => Some(QiCutCaptionPseudoState::Past),
                 "future" => Some(QiCutCaptionPseudoState::Future),
+                "current" => Some(QiCutCaptionPseudoState::Current),
                 _ => None,
             };
             if state.is_some() {
@@ -1608,6 +1624,18 @@ fn qicut_parse_vtt_timestamp(value: &str) -> Option<u64> {
         .checked_add(millis.checked_mul(1_000)?)
 }
 
+fn qicut_caption_pseudo_state_matches(
+    expected: QiCutCaptionPseudoState,
+    active_state: Option<QiCutCaptionPseudoState>,
+    is_current: bool,
+) -> bool {
+    match expected {
+        QiCutCaptionPseudoState::Past => active_state == Some(QiCutCaptionPseudoState::Past),
+        QiCutCaptionPseudoState::Future => active_state == Some(QiCutCaptionPseudoState::Future),
+        QiCutCaptionPseudoState::Current => is_current,
+    }
+}
+
 fn qicut_append_vtt_text_run(
     run: &QiCutCaptionTextRun,
     context: &QiCutCaptionRunContext<'_>,
@@ -1620,6 +1648,11 @@ fn qicut_append_vtt_text_run(
             QiCutCaptionPseudoState::Future
         }
     });
+    let is_current = context.has_timed_text
+        && context.current_timestamp_us.map_or_else(
+            || context.current_preamble_active && run.timestamp_us.is_none(),
+            |timestamp_us| run.timestamp_us.unwrap_or(context.cue.start_us) == timestamp_us,
+        );
     let mut style = context.cue_style.clone();
     let root_rules = context
         .rules
@@ -1628,7 +1661,9 @@ fn qicut_append_vtt_text_run(
             rule.selector.is_root_selector()
                 && rule.selector.state.is_some()
                 && rule.selector.matches_cue(context.cue_id)
-                && rule.selector.state == active_state
+                && rule.selector.state.is_some_and(|expected| {
+                    qicut_caption_pseudo_state_matches(expected, active_state, is_current)
+                })
         })
         .collect::<Vec<_>>();
     qicut_apply_caption_rules(&mut style, root_rules, context.cue_style.font_size_px);
@@ -1667,15 +1702,15 @@ fn qicut_append_vtt_text_run(
             .filter(|rule| {
                 rule.selector.matches_cue(context.cue_id)
                     && !rule.selector.is_root_selector()
-                    && rule
-                        .selector
-                        .state
-                        .is_none_or(|expected| Some(expected) == active_state)
+                    && rule.selector.state.is_none_or(|expected| {
+                        qicut_caption_pseudo_state_matches(expected, active_state, is_current)
+                    })
                     && rule.selector.matches_span(
                         &span.tag,
                         &span.classes,
                         &span.annotation,
                         active_state,
+                        is_current,
                     )
             })
             .collect::<Vec<_>>();
@@ -1686,6 +1721,7 @@ fn qicut_append_vtt_text_run(
         context.cue_id,
         &run.spans,
         active_state,
+        is_current,
         style.font_size_px,
         style.canvas_short_edge_px,
     );
