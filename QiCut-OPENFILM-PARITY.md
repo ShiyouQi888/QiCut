@@ -1,4 +1,6 @@
-2026-12-11 WebVTT 多层静态字幕阴影：`caption.set_styles` 与共享 ASS renderer 现解析 CSS `text-shadow` 顶层列表，最多 8 层并正确忽略 rgb()/rgba() 内部逗号；每层用相同字幕文本生成独立的 shadow-only ASS event，按 CSS 顺序置于主文字层下方，保留原文本布局并可与 cue 背景框并用。MCP capability、工具说明及 API 参考公开上限和边界；模糊仍近似 ASS edge blur，动画 `text-shadow` 仍为单层插值。离线 locked workspace 编译、格式检查与严格 Clippy 通过；未运行测试或画面验收。
+2026-12-11 WebVTT 多层阴影动画：字幕 `@keyframes` 的 `text-shadow` 列表支持最多 8 层，逐层插值偏移、颜色、透明度与模糊，并复用静态字幕阴影的独立 ASS shadow-only 分层事件；顶层逗号拆分会忽略 rgb()/rgba() 内部逗号。所有显式 keyframe 列表需层数兼容，基础样式需为空或层数相同；`none` 会按目标层数补为透明层。层数不兼容时仅禁用该动画属性，静态样式及其它动画属性继续渲染。主文字事件不会重复绘制动画阴影，分层 shadow-only override 也不会覆盖动画生成的阴影标签；模糊仍近似 ASS edge blur。MCP capability、`caption.set_styles` 工具说明与 API 文档已同步。`cargo fmt --all -- --check`、离线 locked workspace `cargo check`、严格 Clippy 与 `git diff --check` 通过；未运行测试或画面验收。
+
+2026-12-11 WebVTT 多层静态字幕阴影：`caption.set_styles` 与共享 ASS renderer 现解析 CSS `text-shadow` 顶层列表，最多 8 层并正确忽略 rgb()/rgba() 内部逗号；每层用相同字幕文本生成独立的 shadow-only ASS event，按 CSS 顺序置于主文字层下方，保留原文本布局并可与 cue 背景框并用。MCP capability、工具说明及 API 参考公开上限和边界；模糊仍近似 ASS edge blur，静态阴影本身不受同日动画层数增量限制。
 
 2026-12-11 OpenFilm 当前词歌词高亮：源实现用逐词时间范围只装饰当前词，和 WebVTT 的 :past/:future 累积态不同。QiCut 为共享字幕 renderer 增加 :current 时间段状态，并将 karaoke_color/karaoke_box/karaoke_pop 接入 MCP caption.word_effect 与 Win32 Animate 菜单；颜色、对比度自适应底框和轻微缩放仅作用于当前时间戳 run，预览与 ASS 导出共享分段结果。复用 caption.word_timing.auto 的词长估时及 CJK 单字计时。:current 是 QiCut renderer extension，外部 WebVTT 客户端可能忽略；ASS 的底框 padding/圆角与缩放仍属近似。离线 workspace 编译、格式检查和严格 Clippy 通过；未运行测试或字幕画面验收。
 

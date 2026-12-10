@@ -13,10 +13,11 @@ use qicut_project::{QiCutCaptionCue, QiCutWebVttDocument};
 #[path = "QiCutCaptionAnimation.rs"]
 mod qicut_caption_animation;
 use qicut_caption_animation::{
-    QiCutCaptionAnimation, qicut_caption_animation_discrete_boundaries,
-    qicut_caption_animation_for_cue, qicut_caption_animation_static_transform_tags,
-    qicut_caption_animation_tags, qicut_caption_has_state_animation,
-    qicut_caption_important_animation_properties, qicut_caption_keyframes,
+    QiCutCaptionAnimation, QiCutCaptionAnimationShadowTarget,
+    qicut_caption_animation_discrete_boundaries, qicut_caption_animation_for_cue,
+    qicut_caption_animation_static_transform_tags, qicut_caption_animation_tags,
+    qicut_caption_has_state_animation, qicut_caption_important_animation_properties,
+    qicut_caption_keyframes,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -325,22 +326,7 @@ impl QiCutCaptionStyle {
     }
 
     fn ass_shadow_only_override(&self) -> String {
-        let mut tags = String::from("\\1a&HFF&\\3a&HFF&\\bord0\\u0\\s0");
-        if let Some(shadow) = self.shadows.first().copied() {
-            tags.push_str(&format!(
-                "\\4c{}\\4a&H{:02X}&\\xshad{}\\yshad{}",
-                shadow.color.ass_bgr(),
-                255_u8.saturating_sub(qicut_multiply_alpha(shadow.color.alpha, self.opacity)),
-                shadow.offset_x_px,
-                shadow.offset_y_px,
-            ));
-            if shadow.blur_px > 0 {
-                tags.push_str(&format!("\\be{}", shadow.blur_px));
-            }
-        } else {
-            tags.push_str("\\4a&HFF&\\xshad0\\yshad0\\blur0");
-        }
-        tags
+        "\\1a&HFF&\\3a&HFF&\\bord0\\u0\\s0".to_owned()
     }
 
     fn ass_style_line(&self, name: &str, default_alignment: u8, default_margin: u32) -> String {
@@ -570,7 +556,7 @@ pub(super) fn qicut_webvtt_to_ass(
         }
         let source_id = cue.webvtt_id.as_deref().unwrap_or(&cue.id);
         let cue_style = qicut_resolve_cue_style(&default_style, &rules, source_id);
-        let needs_shadow_layer_style = !cue_style.shadows.is_empty()
+        let has_static_shadow_layer_style = !cue_style.shadows.is_empty()
             || rules
                 .iter()
                 .filter(|rule| rule.selector.matches_cue(source_id))
@@ -620,6 +606,22 @@ pub(super) fn qicut_webvtt_to_ass(
             cue.end_us - cue.start_us,
             Some(QiCutCaptionPseudoState::Future),
         );
+        let needs_shadow_layer_style = has_static_shadow_layer_style
+            || [
+                (&animations, &cue_style),
+                (&past_animations, &past_style),
+                (&future_animations, &future_style),
+            ]
+            .iter()
+            .any(|(animations, style)| {
+                animations.iter().any(|animation| {
+                    animation.animate_text_shadow
+                        && (animation.text_shadow_layer_count > 1
+                            || animation.animate_background_color
+                            || style.background.is_some()
+                            || style.background_box_may_be_used)
+                })
+            });
         let past_animation_is_word_scoped =
             qicut_caption_has_state_animation(&rules, source_id, QiCutCaptionPseudoState::Past);
         let future_animation_is_word_scoped =
@@ -1479,39 +1481,6 @@ fn qicut_caption_parse_text_stroke(
         .then_some((width_px.round() as u8, color))
 }
 
-fn qicut_parse_text_shadow(value: &str) -> Option<(u8, i8, i8, QiCutCaptionColor)> {
-    if value == "none" {
-        return Some((0, 0, 0, QiCutCaptionColor::default()));
-    }
-    let parts = value.split_ascii_whitespace().collect::<Vec<_>>();
-    let lengths = parts
-        .iter()
-        .filter_map(|part| {
-            part.strip_suffix("px")
-                .or_else(|| (*part == "0").then_some(*part))
-                .and_then(|number| number.parse::<f64>().ok())
-                .filter(|number| number.is_finite())
-        })
-        .collect::<Vec<_>>();
-    if lengths.len() < 2 {
-        return None;
-    }
-    let color = parts.iter().find_map(|part| qicut_parse_css_color(part))?;
-    let blur = lengths.get(2).copied().unwrap_or(0.0);
-    if blur < 0.0 {
-        return None;
-    }
-    let offset_x = lengths[0].clamp(-8.0, 8.0);
-    let offset_y = lengths[1].clamp(-8.0, 8.0);
-    let blur = blur.clamp(0.0, 8.0);
-    Some((
-        (blur + 1.0).round() as u8,
-        offset_x.round() as i8,
-        offset_y.round() as i8,
-        color,
-    ))
-}
-
 fn qicut_parse_css_color(value: &str) -> Option<QiCutCaptionColor> {
     let value = value.trim().to_ascii_lowercase();
     let named = match value.as_str() {
@@ -1827,7 +1796,6 @@ fn qicut_append_vtt_text_run(
     let selected_shadow = context
         .shadow_layer_index
         .and_then(|shadow_index| style.shadows.get(shadow_index).copied());
-    let has_shadow = selected_shadow.is_some();
     let mut animation_style = style.clone();
     if context.shadow_layer_index.is_some() {
         style.shadows.clear();
@@ -1849,6 +1817,13 @@ fn qicut_append_vtt_text_run(
         style.font_size_px,
         style.canvas_short_edge_px,
     );
+    let has_animated_shadow = context.shadow_layer_index.is_some_and(|shadow_index| {
+        !important_animation_properties.text_shadow
+            && animations.iter().any(|animation| {
+                animation.animate_text_shadow && shadow_index < animation.text_shadow_layer_count
+            })
+    });
+    let has_shadow = selected_shadow.is_some() || has_animated_shadow;
     let mut animated_text_transform = None;
     let animation_tags = qicut_caption_animation_tags(
         &animation_style,
@@ -1856,6 +1831,16 @@ fn qicut_append_vtt_text_run(
         animations,
         animation_elapsed_us,
         important_animation_properties,
+        context.shadow_layer_index.map_or_else(
+            || {
+                if context.shadow_style_name.is_some() {
+                    QiCutCaptionAnimationShadowTarget::SplitMain
+                } else {
+                    QiCutCaptionAnimationShadowTarget::Main
+                }
+            },
+            QiCutCaptionAnimationShadowTarget::Layer,
+        ),
         &mut animated_text_transform,
     );
     let run_style_name = if context.shadow_layer_index.is_some() {
