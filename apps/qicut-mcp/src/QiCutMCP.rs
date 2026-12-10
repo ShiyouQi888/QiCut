@@ -108,25 +108,26 @@ use qicut_openrouter_video::{
 use qicut_preferences::{QICUT_SAVED_CAPTION_LOOK_LIMIT, QiCutCaptionLookStore};
 use qicut_project::{
     QICUT_PRODUCT_MARKER, QICUT_TRANSCRIPT_PAGE_LIMIT, QiCutAnimatedProperty, QiCutAsset,
-    QiCutAssetGeneration, QiCutAssetKind, QiCutAssetMetadata, QiCutAssetProvenance, QiCutBlendMode,
-    QiCutCanvasBoard, QiCutCanvasEdit, QiCutCanvasNodeKind, QiCutCaptionAnimationEasing,
-    QiCutCaptionAnimationPreset, QiCutCaptionCue, QiCutCaptionLook, QiCutCaptionPlacementEdit,
-    QiCutCaptionVisualStyle, QiCutCaptionWordEffect, QiCutClip, QiCutClipSource, QiCutClipVisual,
-    QiCutColorAdjust, QiCutColorWheels, QiCutComposition, QiCutCrop, QiCutCustomMaskCss,
-    QiCutEffect, QiCutKeyframe, QiCutLayer, QiCutLayerAnimationPreset, QiCutLayerContent,
-    QiCutLayerVisual, QiCutMask, QiCutMaskFade, QiCutMaskStroke, QiCutProject, QiCutRational,
-    QiCutReviewAnnotation, QiCutReviewReply, QiCutSequence, QiCutTextAnimation,
-    QiCutTimelineMarker, QiCutTimelineMovePreset, QiCutTimelineTransitionEdge,
-    QiCutTimelineTransitionKind, QiCutTrack, QiCutTrackKind, QiCutTransformAnchor,
-    QiCutWebVttDocument, qicut_auto_time_caption_words, qicut_build_canvas_template,
-    qicut_canvas_template_catalog, qicut_caption_cue_id, qicut_caption_look_catalog,
-    qicut_format_webvtt_document, qicut_layer_animation_preset_catalog, qicut_parse_cube_lut,
-    qicut_parse_webvtt_document, qicut_step_frame_time_us, qicut_timeline_marker_position_us,
-    qicut_timeline_transition_is_current, qicut_transcript_page, qicut_transcript_selection_ranges,
-    qicut_update_caption_animation_preset, qicut_update_caption_cue_placement,
-    qicut_update_caption_look_for_cue, qicut_update_caption_look_styles,
-    qicut_update_caption_visual_styles, qicut_update_caption_visual_styles_for_cue,
-    qicut_update_caption_visual_styles_for_track, qicut_update_caption_word_effect_styles,
+    QiCutAssetGeneration, QiCutAssetKind, QiCutAssetMediaProbe, QiCutAssetMetadata,
+    QiCutAssetProvenance, QiCutBlendMode, QiCutCanvasBoard, QiCutCanvasEdit, QiCutCanvasNodeKind,
+    QiCutCaptionAnimationEasing, QiCutCaptionAnimationPreset, QiCutCaptionCue, QiCutCaptionLook,
+    QiCutCaptionPlacementEdit, QiCutCaptionVisualStyle, QiCutCaptionWordEffect, QiCutClip,
+    QiCutClipSource, QiCutClipVisual, QiCutColorAdjust, QiCutColorWheels, QiCutComposition,
+    QiCutCrop, QiCutCustomMaskCss, QiCutEffect, QiCutKeyframe, QiCutLayer,
+    QiCutLayerAnimationPreset, QiCutLayerContent, QiCutLayerVisual, QiCutMask, QiCutMaskFade,
+    QiCutMaskStroke, QiCutProject, QiCutRational, QiCutReviewAnnotation, QiCutReviewReply,
+    QiCutSequence, QiCutTextAnimation, QiCutTimelineMarker, QiCutTimelineMovePreset,
+    QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrack, QiCutTrackKind,
+    QiCutTransformAnchor, QiCutWebVttDocument, qicut_auto_time_caption_words,
+    qicut_build_canvas_template, qicut_canvas_template_catalog, qicut_caption_cue_id,
+    qicut_caption_look_catalog, qicut_format_webvtt_document, qicut_layer_animation_preset_catalog,
+    qicut_parse_cube_lut, qicut_parse_webvtt_document, qicut_step_frame_time_us,
+    qicut_timeline_marker_position_us, qicut_timeline_transition_is_current, qicut_transcript_page,
+    qicut_transcript_selection_ranges, qicut_update_caption_animation_preset,
+    qicut_update_caption_cue_placement, qicut_update_caption_look_for_cue,
+    qicut_update_caption_look_styles, qicut_update_caption_visual_styles,
+    qicut_update_caption_visual_styles_for_cue, qicut_update_caption_visual_styles_for_track,
+    qicut_update_caption_word_effect_styles,
 };
 use qicut_render::{
     QiCutColorMatchReference, QiCutRenderEngine, QiCutRenderJobOptions, QiCutRenderOptions,
@@ -618,6 +619,17 @@ pub struct QiCutAssetInspectInput {
     /// Project ID returned by project.inspect.
     pub project_id: String,
     /// Stable asset ID returned by asset.list or timeline.inspect.
+    #[schemars(length(min = 1, max = 128))]
+    pub asset_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutAssetRefreshProbeInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    /// Stable asset ID returned by asset.list or asset.inspect.
     #[schemars(length(min = 1, max = 128))]
     pub asset_id: String,
 }
@@ -3796,6 +3808,7 @@ impl QiCutMcpServer {
                 "project.inspect",
                 "asset.list",
                 "asset.inspect",
+                "asset.refresh_probe",
                 "project.package_export",
                 "project.package_import",
                 "desktop.selection_context",
@@ -4245,8 +4258,9 @@ impl QiCutMcpServer {
                 "asset_media_metadata": {
                     "list_tool": "asset.list",
                     "inspect_tool": "asset.inspect",
-                    "refresh_tool": "media.probe",
-                    "snapshot_refreshed_on": ["media import", "media relink"],
+                    "refresh_tool": "asset.refresh_probe",
+                    "read_tool": "media.probe",
+                    "snapshot_refreshed_on": ["media import", "media relink", "asset.refresh_probe"],
                     "snapshot_may_be_stale": true,
                     "absolute_link_paths_exposed": false
                 },
@@ -13605,7 +13619,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "asset.inspect",
-        description = "Inspect one registered QiCut media asset, including its last successful FFprobe snapshot: stream indexes, codecs, video dimensions/frame rates/pixel formats, audio sample rates/channel layouts, file size, bitrate, and container formats. Absolute linked source paths are omitted. The cached snapshot is refreshed on import/relink and may become stale if a linked or managed file changes; call media.probe with the returned project-relative path for a fresh read."
+        description = "Inspect one registered QiCut media asset, including its last successful FFprobe snapshot: stream indexes, codecs, video dimensions/frame rates/pixel formats, audio sample rates/channel layouts, file size, bitrate, and container formats. Absolute linked source paths are omitted. The cached snapshot is refreshed on import/relink and may become stale if a linked or managed file changes; use media.probe for a non-mutating fresh read or asset.refresh_probe to persist updated facts."
     )]
     fn asset_inspect(
         &self,
@@ -13640,8 +13654,93 @@ impl QiCutMcpServer {
                 "media_probe": asset.media_probe
             },
             "media_probe_is_snapshot": true,
-            "refresh_with": "media.probe"
+            "refresh_with": "asset.refresh_probe",
+            "read_current_with": "media.probe"
         }))
+    }
+
+    #[tool(
+        name = "asset.refresh_probe",
+        description = "Reauthorize and FFprobe one registered asset's current source, then save its technical stream snapshot, duration, and dimensions through one revision-checked undoable project edit. Unlike media.probe, this changes the project revision. The replacement media kind must still match the registered asset; absolute linked paths are never returned."
+    )]
+    async fn asset_refresh_probe(
+        &self,
+        Parameters(input): Parameters<QiCutAssetRefreshProbeInput>,
+    ) -> Json<QiCutToolResponse> {
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        let Some(asset) = project
+            .assets
+            .iter()
+            .find(|asset| asset.id == input.asset_id)
+        else {
+            return Self::response_error(
+                "ASSET_NOT_FOUND",
+                "asset ID was not found in the project",
+            );
+        };
+        let relative_path = asset.relative_path.clone();
+        let asset_kind = asset.kind;
+        let media_path = match self.store.resolve_asset_path(&relative_path) {
+            Ok(path) => path,
+            Err(error) => return Self::response_error(error.code(), error.to_string()),
+        };
+        let analysis = match qicut_analyze_media_import(
+            &QiCutMediaProbe::from_environment(),
+            media_path,
+        )
+        .await
+        {
+            Ok(analysis) => analysis,
+            Err(error) => return Self::response_error("MEDIA_PROBE_FAILED", error.to_string()),
+        };
+        if analysis.kind != asset_kind {
+            return Self::response_error(
+                "ASSET_KIND_MISMATCH",
+                "the current source no longer matches the registered asset kind; relink it instead",
+            );
+        }
+        let media_dimensions = analysis
+            .media_info
+            .video_streams
+            .first()
+            .and_then(|stream| {
+                stream
+                    .width
+                    .zip(stream.height)
+                    .map(|(width, height)| qicut_project::QiCutAssetDimensions { width, height })
+            });
+        let media_probe: QiCutAssetMediaProbe = (&analysis.media_info).into();
+        let duration_us = analysis.duration_us.filter(|duration| *duration > 0);
+        let command = QiCutEditCommand::SetAssetMediaProbe {
+            asset_id: input.asset_id.clone(),
+            media_probe: media_probe.clone(),
+            duration_us,
+            media_dimensions,
+        };
+        let store = self.store.clone();
+        let expected_revision = input.expected_revision;
+        let operation_id = input.operation_id;
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&operation_id, expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(mutation)) => Self::response_ok(json!({
+                "asset_id": input.asset_id,
+                "relative_path": relative_path,
+                "kind": asset_kind,
+                "duration_us": duration_us,
+                "media_dimensions": media_dimensions,
+                "media_probe": media_probe,
+                "mutation": mutation,
+                "undo_available": true
+            })),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
     }
 
     #[tool(
@@ -14220,7 +14319,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "timeline.detach_audio",
-        description = "Separate audio from 1-999 selected video or overlay clips as one undoable, revision-checked edit. Each audio segment uses the same source, source range, timeline start, and playback rate, preserves gain, pan, and audio fades, is placed on an unlocked audio track with no overlap or a newly created track, and is linked to its silent video clip. Locked source tracks, duplicate detachments, or clips owned by saved transitions reject the entire batch."
+        description = "Separate audio from 1-999 selected video or overlay clips as one undoable, revision-checked edit. Each audio segment uses the same source, source range, timeline start, and playback rate, preserves gain, pan, and audio fades, is placed on an unlocked audio track with no overlap or a newly created track, and is linked to its silent video clip. A saved probe that reports no audio stream rejects the entire batch; unprobed legacy assets remain eligible. Locked source tracks, duplicate detachments, or clips owned by saved transitions also reject the entire batch."
     )]
     async fn timeline_detach_audio(
         &self,

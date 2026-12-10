@@ -281,6 +281,14 @@ pub enum QiCutEditCommand {
         asset_id: String,
         metadata: QiCutAssetMetadata,
     },
+    SetAssetMediaProbe {
+        asset_id: String,
+        media_probe: QiCutAssetMediaProbe,
+        #[serde(default)]
+        duration_us: Option<u64>,
+        #[serde(default)]
+        media_dimensions: Option<QiCutAssetDimensions>,
+    },
     RegisterLut {
         lut: QiCutLut,
     },
@@ -3236,6 +3244,38 @@ fn apply_command(
                 .find(|asset| asset.id == asset_id)
                 .ok_or_else(|| QiCutCoreError::NotFound(asset_id.clone()))?;
             asset.metadata = metadata;
+            Ok(vec![asset_id])
+        }
+        QiCutEditCommand::SetAssetMediaProbe {
+            asset_id,
+            media_probe,
+            duration_us,
+            media_dimensions,
+        } => {
+            qicut_validate_project_asset_id(&asset_id)?;
+            media_probe
+                .validate()
+                .map_err(QiCutCoreError::InvalidOperation)?;
+            let asset = project
+                .assets
+                .iter_mut()
+                .find(|asset| asset.id == asset_id)
+                .ok_or_else(|| QiCutCoreError::NotFound(asset_id.clone()))?;
+            let has_expected_stream = match asset.kind {
+                QiCutAssetKind::Video | QiCutAssetKind::Image => {
+                    !media_probe.video_streams.is_empty()
+                }
+                QiCutAssetKind::Audio => !media_probe.audio_streams.is_empty(),
+            };
+            if !has_expected_stream {
+                return Err(QiCutCoreError::InvalidOperation(format!(
+                    "the refreshed probe no longer contains the registered {:?} stream for asset {asset_id}",
+                    asset.kind
+                )));
+            }
+            asset.media_probe = Some(media_probe);
+            asset.duration_us = duration_us;
+            asset.media_dimensions = media_dimensions;
             Ok(vec![asset_id])
         }
         QiCutEditCommand::RegisterLut { lut } => {
@@ -8824,6 +8864,16 @@ fn qicut_apply_audio_detach(
                 if asset.kind != QiCutAssetKind::Video {
                     return Err(QiCutCoreError::InvalidOperation(format!(
                         "audio can only be detached from video media: {}",
+                        asset.id
+                    )));
+                }
+                if asset
+                    .media_probe
+                    .as_ref()
+                    .is_some_and(|probe| probe.audio_streams.is_empty())
+                {
+                    return Err(QiCutCoreError::InvalidOperation(format!(
+                        "the latest media probe reports no audio stream for asset {}; use asset.refresh_probe after changing the source",
                         asset.id
                     )));
                 }
