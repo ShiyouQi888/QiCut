@@ -23,6 +23,24 @@ pub enum QiCutClipMotionSlot {
     Loop,
 }
 
+/// Original keyframes replaced by one generated motion property's bounded time interval.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
+pub struct QiCutClipMotionPropertySnapshot {
+    pub property: QiCutAnimatedProperty,
+    pub start_us: u64,
+    pub end_us: u64,
+    pub previous_keyframes: Vec<QiCutKeyframe>,
+}
+
+/// Persisted editor state for one replaceable OpenFilm-compatible clip motion slot.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
+pub struct QiCutClipMotionSlotState {
+    pub slot: QiCutClipMotionSlot,
+    pub preset_id: String,
+    pub duration_us: u64,
+    pub properties: Vec<QiCutClipMotionPropertySnapshot>,
+}
+
 #[derive(Clone, Copy, Debug, Serialize, JsonSchema, PartialEq, Eq)]
 pub struct QiCutClipMotionPresetDescriptor {
     pub id: &'static str,
@@ -350,9 +368,11 @@ pub fn qicut_apply_clip_motion_preset(
         return Err("clip motion duration cannot exceed the clip duration".to_owned());
     }
 
+    let mut staged_clip = clip.clone();
+    qicut_clear_clip_motion_preset(&mut staged_clip, descriptor.slot)?;
     let mut generated = match descriptor.slot {
         QiCutClipMotionSlot::In => qicut_generate_clip_motion_edge(
-            clip,
+            &staged_clip,
             descriptor,
             clip.animation_offset_us,
             clip.animation_offset_us + duration_us,
@@ -360,7 +380,7 @@ pub fn qicut_apply_clip_motion_preset(
             stage_height,
         )?,
         QiCutClipMotionSlot::Out => qicut_generate_clip_motion_edge(
-            clip,
+            &staged_clip,
             descriptor,
             animation_end_us - duration_us,
             animation_end_us,
@@ -368,7 +388,7 @@ pub fn qicut_apply_clip_motion_preset(
             stage_height,
         )?,
         QiCutClipMotionSlot::Loop => qicut_generate_clip_motion_loop(
-            clip,
+            &staged_clip,
             descriptor,
             duration_us,
             animation_end_us,
@@ -381,7 +401,240 @@ pub fn qicut_apply_clip_motion_preset(
             keyframe.at_us = keyframe.at_us.min(animation_end_us);
         }
     }
-    qicut_merge_clip_motion_tracks(clip, generated)
+    let snapshots = qicut_capture_motion_snapshots(&staged_clip, &generated)?;
+    for snapshot in &snapshots {
+        for active in &staged_clip.motion_presets {
+            if active.properties.iter().any(|existing| {
+                existing.property == snapshot.property
+                    && existing.start_us <= snapshot.end_us
+                    && snapshot.start_us <= existing.end_us
+            }) {
+                return Err(format!(
+                    "clip motion slot {:?} overlaps active preset {} on {:?}; clear or shorten one motion first",
+                    active.slot, active.preset_id, snapshot.property
+                ));
+            }
+        }
+    }
+    let changed = qicut_merge_clip_motion_tracks(&mut staged_clip, generated)?;
+    staged_clip.motion_presets.push(QiCutClipMotionSlotState {
+        slot: descriptor.slot,
+        preset_id: descriptor.id.to_owned(),
+        duration_us,
+        properties: snapshots,
+    });
+    *clip = staged_clip;
+    Ok(changed)
+}
+
+/// Restore and remove one In, Out, or Loop slot without disturbing keys beyond its overwrite window.
+/// Returns `false` when the requested slot is already empty.
+pub fn qicut_clear_clip_motion_preset(
+    clip: &mut QiCutClip,
+    slot: QiCutClipMotionSlot,
+) -> Result<bool, String> {
+    let Some(index) = clip
+        .motion_presets
+        .iter()
+        .position(|state| state.slot == slot)
+    else {
+        return Ok(false);
+    };
+    let state = clip.motion_presets.remove(index);
+    for snapshot in state.properties {
+        if let Some(track_index) = clip
+            .animations
+            .iter()
+            .position(|track| track.property == snapshot.property)
+        {
+            let track = &mut clip.animations[track_index];
+            track.keyframes.retain(|keyframe| {
+                keyframe.at_us < snapshot.start_us || keyframe.at_us > snapshot.end_us
+            });
+            track.keyframes.extend(snapshot.previous_keyframes);
+            track.keyframes.sort_by_key(|keyframe| keyframe.at_us);
+            if track.keyframes.is_empty() {
+                clip.animations.remove(track_index);
+            }
+        } else if !snapshot.previous_keyframes.is_empty() {
+            clip.animations.push(QiCutAnimationTrack {
+                property: snapshot.property,
+                keyframes: snapshot.previous_keyframes,
+            });
+        }
+    }
+    Ok(true)
+}
+
+/// Detach hand-edited properties from active slot snapshots so later clears cannot erase edits.
+pub fn qicut_forget_clip_motion_properties(
+    clip: &mut QiCutClip,
+    properties: &[QiCutAnimatedProperty],
+) {
+    for state in &mut clip.motion_presets {
+        state
+            .properties
+            .retain(|snapshot| !properties.contains(&snapshot.property));
+    }
+    clip.motion_presets
+        .retain(|state| !state.properties.is_empty());
+}
+
+/// Check that serialized slot snapshots refer to supported, unique catalog properties and bounded
+/// keyframes. This keeps project files safe to edit even when loaded from an older or hand-written source.
+pub fn qicut_validate_clip_motion_states(clip: &QiCutClip) -> Result<(), String> {
+    if clip.motion_presets.len() > 3 {
+        return Err("a clip may persist at most three motion slots".to_owned());
+    }
+    for (index, state) in clip.motion_presets.iter().enumerate() {
+        if clip.motion_presets[..index]
+            .iter()
+            .any(|previous| previous.slot == state.slot)
+        {
+            return Err(format!("duplicate {:?} clip motion slot", state.slot));
+        }
+        let descriptor = qicut_motion_descriptor(&state.preset_id)
+            .ok_or_else(|| format!("unknown stored clip motion preset: {}", state.preset_id))?;
+        if descriptor.slot != state.slot || state.duration_us < QICUT_CLIP_MOTION_MIN_DURATION_US {
+            return Err(format!(
+                "invalid stored clip motion slot {}",
+                state.preset_id
+            ));
+        }
+        let clip_duration_us = clip
+            .timeline_duration_us()
+            .ok_or_else(|| "stored clip motion belongs to an invalid clip range".to_owned())?;
+        if (state.slot == QiCutClipMotionSlot::Loop
+            && state.duration_us > QICUT_CLIP_MOTION_MAX_LOOP_US)
+            || (state.slot != QiCutClipMotionSlot::Loop && state.duration_us > clip_duration_us)
+        {
+            return Err(format!(
+                "invalid duration for stored clip motion {}",
+                state.preset_id
+            ));
+        }
+        let animation_end_us = clip
+            .animation_offset_us
+            .checked_add(clip_duration_us)
+            .ok_or_else(|| "stored clip motion exceeds the clip animation range".to_owned())?;
+        let (generated_start_us, generated_end_us) = match state.slot {
+            QiCutClipMotionSlot::In => (
+                qicut_motion_keyframe_time_us(clip.animation_offset_us).min(animation_end_us),
+                qicut_motion_keyframe_time_us(
+                    clip.animation_offset_us
+                        .checked_add(state.duration_us)
+                        .ok_or_else(|| "stored In motion range overflows".to_owned())?,
+                )
+                .min(animation_end_us),
+            ),
+            QiCutClipMotionSlot::Out => (
+                qicut_motion_keyframe_time_us(animation_end_us - state.duration_us)
+                    .min(animation_end_us),
+                qicut_motion_keyframe_time_us(animation_end_us).min(animation_end_us),
+            ),
+            QiCutClipMotionSlot::Loop => (
+                qicut_motion_keyframe_time_us(clip.animation_offset_us).min(animation_end_us),
+                qicut_motion_keyframe_time_us(animation_end_us).min(animation_end_us),
+            ),
+        };
+        let expected_snapshot_start_us =
+            generated_start_us.saturating_sub(QICUT_CLIP_MOTION_TIME_QUANTUM_US);
+        let expected_snapshot_end_us =
+            generated_end_us.saturating_add(QICUT_CLIP_MOTION_TIME_QUANTUM_US);
+        for (property_index, snapshot) in state.properties.iter().enumerate() {
+            if !descriptor.properties.contains(&snapshot.property)
+                || state.properties[..property_index]
+                    .iter()
+                    .any(|previous| previous.property == snapshot.property)
+                || snapshot.start_us != expected_snapshot_start_us
+                || snapshot.end_us != expected_snapshot_end_us
+            {
+                return Err(format!(
+                    "invalid stored property snapshot in clip motion {}",
+                    state.preset_id
+                ));
+            }
+            if clip.motion_presets[..index]
+                .iter()
+                .flat_map(|previous| &previous.properties)
+                .any(|previous| {
+                    previous.property == snapshot.property
+                        && previous.start_us <= snapshot.end_us
+                        && snapshot.start_us <= previous.end_us
+                })
+            {
+                return Err(format!(
+                    "overlapping stored snapshots for {:?}",
+                    snapshot.property
+                ));
+            }
+            let mut previous_time = None;
+            if snapshot.previous_keyframes.len() > QICUT_CLIP_MOTION_KEYFRAME_LIMIT {
+                return Err(format!(
+                    "original keyframe snapshot exceeds the limit in clip motion {}",
+                    state.preset_id
+                ));
+            }
+            for keyframe in &snapshot.previous_keyframes {
+                if keyframe.at_us < snapshot.start_us
+                    || keyframe.at_us > snapshot.end_us
+                    || previous_time.is_some_and(|time| keyframe.at_us <= time)
+                {
+                    return Err(format!(
+                        "invalid original keyframe snapshot in clip motion {}",
+                        state.preset_id
+                    ));
+                }
+                previous_time = Some(keyframe.at_us);
+            }
+        }
+        if state.properties.is_empty() {
+            return Err(format!("empty stored clip motion slot {}", state.preset_id));
+        }
+    }
+    Ok(())
+}
+
+fn qicut_capture_motion_snapshots(
+    clip: &QiCutClip,
+    generated: &[QiCutAnimationTrack],
+) -> Result<Vec<QiCutClipMotionPropertySnapshot>, String> {
+    generated
+        .iter()
+        .map(|generated_track| {
+            let first_us = generated_track
+                .keyframes
+                .first()
+                .map(|keyframe| keyframe.at_us)
+                .ok_or_else(|| "clip motion generated an empty property track".to_owned())?;
+            let last_us = generated_track
+                .keyframes
+                .last()
+                .map(|keyframe| keyframe.at_us)
+                .ok_or_else(|| "clip motion generated an empty property track".to_owned())?;
+            let start_us = first_us.saturating_sub(QICUT_CLIP_MOTION_TIME_QUANTUM_US);
+            let end_us = last_us.saturating_add(QICUT_CLIP_MOTION_TIME_QUANTUM_US);
+            let previous_keyframes = clip
+                .animations
+                .iter()
+                .find(|track| track.property == generated_track.property)
+                .map(|track| {
+                    track
+                        .keyframes
+                        .iter()
+                        .filter(|keyframe| keyframe.at_us >= start_us && keyframe.at_us <= end_us)
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            Ok(QiCutClipMotionPropertySnapshot {
+                property: generated_track.property,
+                start_us,
+                end_us,
+                previous_keyframes,
+            })
+        })
+        .collect()
 }
 
 fn qicut_motion_descriptor(preset_id: &str) -> Option<&'static QiCutClipMotionPresetDescriptor> {
@@ -912,9 +1165,7 @@ fn qicut_motion_key(
     bezier: Option<QiCutBezierCurve>,
 ) -> QiCutKeyframe {
     QiCutKeyframe {
-        at_us: at_us.saturating_add(QICUT_CLIP_MOTION_TIME_QUANTUM_US / 2)
-            / QICUT_CLIP_MOTION_TIME_QUANTUM_US
-            * QICUT_CLIP_MOTION_TIME_QUANTUM_US,
+        at_us: qicut_motion_keyframe_time_us(at_us),
         value,
         easing: if bezier.is_some() {
             QiCutEasing::Bezier
@@ -923,6 +1174,11 @@ fn qicut_motion_key(
         },
         bezier,
     }
+}
+
+fn qicut_motion_keyframe_time_us(at_us: u64) -> u64 {
+    at_us.saturating_add(QICUT_CLIP_MOTION_TIME_QUANTUM_US / 2) / QICUT_CLIP_MOTION_TIME_QUANTUM_US
+        * QICUT_CLIP_MOTION_TIME_QUANTUM_US
 }
 
 fn qicut_ease_in() -> QiCutBezierCurve {

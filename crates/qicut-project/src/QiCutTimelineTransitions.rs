@@ -976,6 +976,7 @@ fn qicut_white_overlay_is_current(
         visual_fade_offset_us: 0,
         visual: super::QiCutClipVisual::default(),
         animations: Vec::new(),
+        motion_presets: Vec::new(),
         animation_offset_us: 0,
     };
     if overlay_clip != &expected_clip {

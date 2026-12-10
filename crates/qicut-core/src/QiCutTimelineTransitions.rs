@@ -1252,6 +1252,7 @@ fn qicut_transition_make_overlap_clips(
         original.visual_fade_origin_duration_us
     };
     let mut head = original.clone();
+    head.motion_presets.clear();
     head.start_us = head_start_us;
     head.source_out_us = source_cut;
     head.audio_fade_origin_duration_us = audio_origin;
@@ -1260,6 +1261,7 @@ fn qicut_transition_make_overlap_clips(
     head.visual_fade_offset_us = original.visual_fade_offset_us;
 
     let mut rest = original.clone();
+    rest.motion_presets.clear();
     rest.id = rest_clip_id.to_owned();
     rest.start_us = cut_us;
     rest.source_in_us = source_cut;
@@ -2676,6 +2678,7 @@ fn qicut_transition_add_white_overlay(
         visual_fade_offset_us: 0,
         visual: QiCutClipVisual::default(),
         animations: Vec::new(),
+        motion_presets: Vec::new(),
         animation_offset_us: 0,
     };
     let sequence = project

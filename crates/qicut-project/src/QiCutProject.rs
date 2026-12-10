@@ -89,8 +89,10 @@ pub use qicut_animation_presets::{
 #[path = "QiCutClipMotionPresets.rs"]
 mod qicut_clip_motion_presets;
 pub use qicut_clip_motion_presets::{
-    QiCutClipMotionPresetDescriptor, QiCutClipMotionSlot, qicut_apply_clip_motion_preset,
-    qicut_clip_motion_preset_catalog,
+    QiCutClipMotionPresetDescriptor, QiCutClipMotionPropertySnapshot, QiCutClipMotionSlot,
+    QiCutClipMotionSlotState, qicut_apply_clip_motion_preset, qicut_clear_clip_motion_preset,
+    qicut_clip_motion_preset_catalog, qicut_forget_clip_motion_properties,
+    qicut_validate_clip_motion_states,
 };
 #[path = "QiCutTranscript.rs"]
 mod qicut_transcript;
@@ -1263,6 +1265,9 @@ pub struct QiCutClip {
     pub visual: QiCutClipVisual,
     #[serde(default)]
     pub animations: Vec<QiCutAnimationTrack>,
+    /// Replaceable In, Out, and Loop motion slots with the keyframes each slot temporarily replaced.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub motion_presets: Vec<QiCutClipMotionSlotState>,
     /// Composition-local timeline offset retained when a keyed clip is split.
     #[serde(default)]
     pub animation_offset_us: u64,
@@ -4056,6 +4061,46 @@ impl QiCutProject {
                             "Clip animation offset plus duration exceeds the supported time range.",
                         ),
                         None => {}
+                    }
+                    if !clip.motion_presets.is_empty()
+                        && !matches!(track.kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay)
+                    {
+                        push_diagnostic(
+                            &mut diagnostics,
+                            "clip_motion_slot_on_non_visual_track",
+                            &format!("{clip_path}.motion_presets"),
+                            "Clip motion slots require a video or overlay track.",
+                        );
+                    }
+                    if let Err(message) = qicut_validate_clip_motion_states(clip) {
+                        push_diagnostic(
+                            &mut diagnostics,
+                            "invalid_clip_motion_slot_state",
+                            &format!("{clip_path}.motion_presets"),
+                            &message,
+                        );
+                    }
+                    for (state_index, state) in clip.motion_presets.iter().enumerate() {
+                        for (property_index, snapshot) in state.properties.iter().enumerate() {
+                            for (keyframe_index, keyframe) in
+                                snapshot.previous_keyframes.iter().enumerate()
+                            {
+                                let keyframe_path = format!(
+                                    "{clip_path}.motion_presets[{state_index}].properties[{property_index}].previous_keyframes[{keyframe_index}]"
+                                );
+                                validate_keyframe_value(
+                                    snapshot.property,
+                                    &keyframe.value,
+                                    &format!("{keyframe_path}.value"),
+                                    &mut diagnostics,
+                                );
+                                validate_keyframe_easing(
+                                    keyframe,
+                                    &keyframe_path,
+                                    &mut diagnostics,
+                                );
+                            }
+                        }
                     }
                     match &clip.source {
                         QiCutClipSource::Asset { asset_id } => {

@@ -24,8 +24,9 @@ use qicut_project::{
     QiCutReviewReply, QiCutSequence, QiCutTextAnimation, QiCutTimelineMarker,
     QiCutTimelineMovePreset, QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrack,
     QiCutTrackKind, QiCutTransformAnchor, qicut_apply_canvas_edits, qicut_apply_clip_motion_preset,
-    qicut_canvas_id_is_valid, qicut_canvas_node_asset_ids, qicut_convert_ctf_lut_to_cube,
-    qicut_effect_is_valid, qicut_parse_cube_lut, qicut_snap_clip_start,
+    qicut_canvas_id_is_valid, qicut_canvas_node_asset_ids, qicut_clear_clip_motion_preset,
+    qicut_convert_ctf_lut_to_cube, qicut_effect_is_valid, qicut_forget_clip_motion_properties,
+    qicut_parse_cube_lut, qicut_snap_clip_start,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -739,6 +740,10 @@ pub enum QiCutEditCommand {
         clip_id: String,
         preset_id: String,
         duration_us: Option<u64>,
+    },
+    ClearClipMotionPreset {
+        clip_id: String,
+        slot: qicut_project::QiCutClipMotionSlot,
     },
     MoveTimelineKeyframes {
         sequence_id: String,
@@ -4782,6 +4787,7 @@ fn apply_command(
                     }
 
                     let animation_offset_us = clip.animation_offset_us;
+                    clip.motion_presets.clear();
                     clip.playback_rate = playback_rate;
                     let new_duration = clip.timeline_duration_us().ok_or_else(|| {
                         QiCutCoreError::InvalidOperation(
@@ -5557,6 +5563,7 @@ fn apply_command(
                                 track.id
                             )));
                         }
+                        qicut_forget_clip_motion_properties(clip, std::slice::from_ref(&property));
                         if let Some(animation) = clip
                             .animations
                             .iter_mut()
@@ -5603,6 +5610,11 @@ fn apply_command(
                                 track.id
                             )));
                         }
+                        let edited_properties = animations
+                            .iter()
+                            .map(|animation| animation.property)
+                            .collect::<Vec<_>>();
+                        qicut_forget_clip_motion_properties(clip, &edited_properties);
                         for animation in animations {
                             if let Some(existing) = clip
                                 .animations
@@ -5649,6 +5661,29 @@ fn apply_command(
                             stage_height,
                         )
                         .map_err(QiCutCoreError::InvalidOperation)?;
+                        return Ok(vec![sequence.id.clone(), track.id.clone(), clip_id]);
+                    }
+                }
+            }
+            Err(QiCutCoreError::NotFound(clip_id))
+        }
+        QiCutEditCommand::ClearClipMotionPreset { clip_id, slot } => {
+            for sequence in &mut project.sequences {
+                for track in &mut sequence.tracks {
+                    if let Some(clip) = track.clips.iter_mut().find(|clip| clip.id == clip_id) {
+                        if track.locked {
+                            return Err(QiCutCoreError::InvalidOperation(format!(
+                                "track is locked: {}",
+                                track.id
+                            )));
+                        }
+                        if !matches!(track.kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay) {
+                            return Err(QiCutCoreError::InvalidOperation(
+                                "clip motion presets require a video or overlay track".to_owned(),
+                            ));
+                        }
+                        qicut_clear_clip_motion_preset(clip, slot)
+                            .map_err(QiCutCoreError::InvalidOperation)?;
                         return Ok(vec![sequence.id.clone(), track.id.clone(), clip_id]);
                     }
                 }
@@ -5774,6 +5809,7 @@ fn apply_command(
                     .iter_mut()
                     .find(|clip| clip.id == *clip_id)
                     .ok_or_else(|| QiCutCoreError::NotFound(clip_id.clone()))?;
+                qicut_forget_clip_motion_properties(clip, std::slice::from_ref(property));
                 let animation = clip
                     .animations
                     .iter_mut()
@@ -6578,6 +6614,7 @@ fn apply_command(
                     visual_fade_offset_us: 0,
                     visual: QiCutClipVisual::default(),
                     animations: Vec::new(),
+                    motion_presets: Vec::new(),
                     animation_offset_us: 0,
                 });
                 next_start_us = next_end_us;
@@ -6895,6 +6932,7 @@ fn apply_command(
                 visual_fade_offset_us: 0,
                 visual: QiCutClipVisual::default(),
                 animations: Vec::new(),
+                motion_presets: Vec::new(),
                 animation_offset_us: 0,
             };
             project.compositions.push(composition);
@@ -7846,6 +7884,7 @@ fn qicut_trim_clip_start(clip: &QiCutClip, source_in_us: u64) -> Result<QiCutCli
         QiCutCoreError::InvalidOperation("clip has an invalid source range".to_owned())
     })?;
     let mut trimmed_clip = clip.clone();
+    trimmed_clip.motion_presets.clear();
     trimmed_clip.source_in_us = source_in_us;
     let new_duration = trimmed_clip.timeline_duration_us().ok_or_else(|| {
         QiCutCoreError::InvalidOperation("clip has an invalid source range".to_owned())
@@ -8325,10 +8364,12 @@ fn qicut_apply_clip_split(
                 clip.visual_fade_origin_duration_us
             };
             let mut left_clip = clip.clone();
+            left_clip.motion_presets.clear();
             left_clip.audio_fade_origin_duration_us = audio_fade_origin_duration_us;
             left_clip.visual_fade_origin_duration_us = visual_fade_origin_duration_us;
             left_clip.source_out_us = source_cut_us;
             let mut right_clip = clip.clone();
+            right_clip.motion_presets.clear();
             right_clip.start_us = split_at_us;
             right_clip.source_in_us = source_cut_us;
             right_clip.audio_fade_origin_duration_us = audio_fade_origin_duration_us;
@@ -8814,6 +8855,7 @@ fn qicut_apply_freeze_frame_insert(
         visual_fade_offset_us: 0,
         visual: freeze_visual,
         animations: Vec::new(),
+        motion_presets: Vec::new(),
         animation_offset_us: 0,
     };
     let track = sequence

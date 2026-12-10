@@ -412,6 +412,7 @@ pub fn qicut_import_cmx3600_edl(
             visual_fade_offset_us: 0,
             visual: Default::default(),
             animations: Vec::new(),
+            motion_presets: Vec::new(),
             animation_offset_us: 0,
         });
     }

@@ -909,6 +909,7 @@ fn qicut_fcpxml_import_media_item(
         visual_fade_offset_us: 0,
         visual,
         animations: Vec::new(),
+        motion_presets: Vec::new(),
         animation_offset_us: 0,
     };
     Ok(Some((track.id.clone(), clip)))

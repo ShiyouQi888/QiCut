@@ -112,7 +112,7 @@ use qicut_project::{
     QiCutAssetProvenance, QiCutBlendMode, QiCutCanvasBoard, QiCutCanvasEdit, QiCutCanvasNodeKind,
     QiCutCaptionAnimationEasing, QiCutCaptionAnimationPreset, QiCutCaptionCue, QiCutCaptionLook,
     QiCutCaptionPlacementEdit, QiCutCaptionVisualStyle, QiCutCaptionWordEffect, QiCutClip,
-    QiCutClipSource, QiCutClipVisual, QiCutColorAdjust, QiCutColorAdjustField,
+    QiCutClipMotionSlot, QiCutClipSource, QiCutClipVisual, QiCutColorAdjust, QiCutColorAdjustField,
     QiCutColorCurveChannel, QiCutColorCurveKind, QiCutColorWheels, QiCutColorWheelsPatch,
     QiCutComposition, QiCutCrop, QiCutCustomMaskCss, QiCutEffect, QiCutKeyframe, QiCutLayer,
     QiCutLayerAnimationPreset, QiCutLayerContent, QiCutLayerVisual, QiCutMask, QiCutMaskFade,
@@ -3159,6 +3159,15 @@ pub struct QiCutClipMotionPresetApplyInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutClipMotionPresetClearInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    pub clip_id: String,
+    pub slot: QiCutClipMotionSlot,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutClipStateInput {
     pub project_id: String,
     pub expected_revision: u64,
@@ -3703,6 +3712,7 @@ fn qicut_plan_media_import_timeline_batches(
                 visual_fade_offset_us: 0,
                 visual: Default::default(),
                 animations: Vec::new(),
+                motion_presets: Vec::new(),
                 animation_offset_us: 0,
             });
         track_end_us.insert(track.id.clone(), end_us);
@@ -4332,6 +4342,7 @@ impl QiCutMcpServer {
                 "clip.set_keyframes_batch",
                 "clip.motion_preset.catalog",
                 "clip.motion_preset.apply",
+                "clip.motion_preset.clear",
                 "clip.animation.sample",
                 "track.set_state",
                 "track.set_height",
@@ -4496,14 +4507,15 @@ impl QiCutMcpServer {
                     "available": true,
                     "catalog_tool": "clip.motion_preset.catalog",
                     "apply_tool": "clip.motion_preset.apply",
+                    "clear_tool": "clip.motion_preset.clear",
                     "preset_count": 27,
                     "slots": ["in", "out", "loop"],
-                    "slot_state_persisted": false,
-                    "storage": "ordinary typed clip animation keyframes evaluated by the shared preview/export renderer",
+                    "slot_state_persisted": true,
+                    "storage": "ordinary typed clip animation keyframes plus per-slot original-keyframe snapshots saved in the project and evaluated by the shared preview/export renderer",
                     "timebase": "original_clip_local_integer_microseconds_with_split_offsets",
                     "maximum_loop_period_us": 10000000,
                     "maximum_expanded_keyframes_per_property": 2048,
-                    "clear": "replace an entire generated property track with an empty keyframe list using clip.set_keyframes; this clears every key on that property"
+                    "clear": "clip.motion_preset.clear restores only keyframes replaced by the selected slot and preserves keys outside its overwrite window; direct edits detach snapshots for the edited properties"
                 },
                 "supported_mask_keyframes": ["mask_position", "mask_size", "mask_rotation_deg", "mask_feather_percent", "mask_radius_percent", "mask_corner_radii_percent"],
                 "supported_style_keyframes": ["border_radius_percent"],
@@ -14209,6 +14221,7 @@ impl QiCutMcpServer {
                 visual_fade_offset_us: 0,
                 visual: input.visual,
                 animations: Vec::new(),
+                motion_presets: Vec::new(),
                 animation_offset_us: 0,
             },
         };
@@ -16315,7 +16328,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "clip.motion_preset.catalog",
-        description = "List the 27 OpenFilm clip In, Out, and Loop motion presets with canonical library IDs, default durations, target property tracks, and slot names. In and Out defaults are capped to the current clip segment; all durations have a 0.1-second minimum. Loop duration is one cycle, with a 10-second maximum."
+        description = "List the 27 OpenFilm clip In, Out, and Loop motion presets with canonical library IDs, default durations, target property tracks, and slot names. Slot state is saved with the project and can be replaced by applying another preset in the same slot or restored with clip.motion_preset.clear. In and Out defaults are capped to the current clip segment; all durations have a 0.1-second minimum. Loop duration is one cycle, with a 10-second maximum."
     )]
     fn clip_motion_preset_catalog(&self) -> Json<QiCutToolResponse> {
         Self::response_ok(json!({
@@ -16323,14 +16336,14 @@ impl QiCutMcpServer {
             "minimum_duration_us": 100_000,
             "maximum_loop_duration_us": 10_000_000,
             "maximum_keyframes_per_property": 2_048,
-            "slot_state_persisted": false,
+            "slot_state_persisted": true,
             "presets": qicut_clip_motion_preset_catalog()
         }))
     }
 
     #[tool(
         name = "clip.motion_preset.apply",
-        description = "Generate an OpenFilm clip In, Out, or Loop motion as ordinary typed keyframes on a video or overlay clip. Use the canonical preset ID from clip.motion_preset.catalog. In starts at the current clip segment's beginning; Out is aligned to its segment end; Loop repeats its period across that segment. Stage-sized translations, opacity, scale, rotation, and blur use the clip's current animated value as their rest pose. Existing keyframes outside each generated property interval are preserved. Each loop expansion is bounded to 2,048 keyframes per property. Presets are written as ordinary editable tracks and are not stored as replaceable slot state; replacing a property's keyframe list with an empty list clears that entire property track. The edit is revision-checked and undoable."
+        description = "Generate or replace one persisted OpenFilm clip In, Out, or Loop motion slot as ordinary typed keyframes on a video or overlay clip. Use the canonical preset ID from clip.motion_preset.catalog. In starts at the current clip segment's beginning; Out is aligned to its segment end; Loop repeats its period across that segment. Reapplying a slot restores the old slot snapshot before applying the replacement. Stage-sized translations, opacity, scale, rotation, and blur use the clip's current animated value as their rest pose. Existing keyframes outside each generated property interval are preserved. Each loop expansion is bounded to 2,048 keyframes per property. Use clip.motion_preset.clear to restore the original keyframes in only that slot's replaced interval. The edit is revision-checked and undoable."
     )]
     async fn clip_motion_preset_apply(
         &self,
@@ -16383,10 +16396,43 @@ impl QiCutMcpServer {
             "timeline": "original_clip_local_integer_microseconds_with_segment_offset",
             "inspect_tool": "animation.inspect",
             "sample_tool": "clip.animation.sample",
-            "clear_tool": "clip.set_keyframes",
-            "clear_scope": "empty keyframes clear the whole property track, including keys outside the generated preset interval",
-            "slot_state_persisted": false
+            "clear_tool": "clip.motion_preset.clear",
+            "clear_scope": "restores the selected slot's original keyframes only inside each overwritten property interval and preserves all outside keys",
+            "slot_state_persisted": true
         }))
+    }
+
+    #[tool(
+        name = "clip.motion_preset.clear",
+        description = "Clear one OpenFilm In, Out, or Loop motion slot from a video or overlay clip. Restores the original keyframes replaced by that slot in each affected property's overwrite interval, preserves keyframes outside those intervals, and is idempotent when the slot is already empty. Direct edits to a property detach that property's restore snapshot so a later clear cannot erase hand-authored keyframes. This is a revision-checked, undoable project edit."
+    )]
+    async fn clip_motion_preset_clear(
+        &self,
+        Parameters(input): Parameters<QiCutClipMotionPresetClearInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let command = QiCutEditCommand::ClearClipMotionPreset {
+            clip_id: input.clip_id.clone(),
+            slot: input.slot,
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(mutation)) => Self::response_ok(json!({
+                "mutation": mutation,
+                "clip_id": input.clip_id,
+                "slot": input.slot,
+                "restored_scope": "the selected slot's replaced time interval for each affected property",
+                "idempotent": true
+            })),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
     }
 
     #[tool(

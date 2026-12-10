@@ -722,6 +722,7 @@ impl QiCutOpenFilmImporter {
                     visual_fade_offset_us: 0,
                     visual,
                     animations,
+                    motion_presets: Vec::new(),
                     animation_offset_us: 0,
                 };
                 project.compositions.push(composition);
@@ -1018,6 +1019,7 @@ impl QiCutOpenFilmImporter {
                 visual_fade_offset_us: 0,
                 visual,
                 animations,
+                motion_presets: Vec::new(),
                 animation_offset_us: 0,
             };
             let section = &mut scan.sections[section_index];

@@ -8128,6 +8128,7 @@ fn qicut_add_asset_clip_to_track(
                 visual_fade_offset_us: 0,
                 visual: Default::default(),
                 animations: Vec::new(),
+                motion_presets: Vec::new(),
                 animation_offset_us: 0,
             },
         },
@@ -17576,6 +17577,7 @@ fn qicut_import_media_files_into_timeline(
                 visual_fade_offset_us: 0,
                 visual: Default::default(),
                 animations: Vec::new(),
+                motion_presets: Vec::new(),
                 animation_offset_us: 0,
             });
         track_end_us.insert(track.id.clone(), next_end_us);
@@ -18846,6 +18848,7 @@ fn qicut_place_imported_media_on_timeline(
         visual_fade_offset_us: 0,
         visual: Default::default(),
         animations: Vec::new(),
+        motion_presets: Vec::new(),
         animation_offset_us: 0,
     };
     store
