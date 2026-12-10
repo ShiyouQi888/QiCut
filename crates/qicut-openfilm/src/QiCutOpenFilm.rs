@@ -18,6 +18,8 @@ mod qicut_openfilm_css_layout;
 mod qicut_openfilm_css_variables;
 #[path = "QiCutOpenFilmExport.rs"]
 mod qicut_openfilm_export;
+#[path = "QiCutOpenFilmFonts.rs"]
+mod qicut_openfilm_fonts;
 #[path = "QiCutOpenFilmLut.rs"]
 mod qicut_openfilm_lut;
 #[path = "QiCutOpenFilmMarkers.rs"]
@@ -54,6 +56,10 @@ pub use qicut_openfilm_export::{
     qicut_export_openfilm_sequence_with_dimensions, qicut_openfilm_export_asset_ids,
     qicut_openfilm_export_composition_ids, qicut_openfilm_export_editable_composition_ids,
     qicut_openfilm_export_lut_ids,
+};
+use qicut_openfilm_fonts::{
+    QiCutOpenFilmFontBudget, QiCutOpenFilmFontFiles, QiCutOpenFilmFontImport,
+    qicut_import_openfilm_css_fonts,
 };
 use qicut_openfilm_selectors::{
     QiCutCssPseudoElement, QiCutCssSelector, qicut_css_parse_selector,
@@ -99,7 +105,7 @@ use qicut_project::{
     QiCutComposition, QiCutCornerRadii, QiCutCornerRadius, QiCutCrop, QiCutCustomMaskCss,
     QiCutDiagnostic, QiCutEasing, QiCutEffect, QiCutFontStyle, QiCutKeyframe, QiCutLayer,
     QiCutLayerContent, QiCutLayerVisual, QiCutMask, QiCutMaskShape, QiCutObjectFit,
-    QiCutObjectPosition, QiCutProject, QiCutRational, QiCutShape, QiCutTextAlign,
+    QiCutObjectPosition, QiCutProject, QiCutProjectFont, QiCutRational, QiCutShape, QiCutTextAlign,
     QiCutTextAnimation, QiCutTextDirection, QiCutTextGradientFill, QiCutTextGradientKind,
     QiCutTextGradientRadialShape, QiCutTextGradientStop, QiCutTextOrder, QiCutTextPreset,
     QiCutTextSplit, QiCutTextTransform, QiCutTrack, QiCutTrackKind, QiCutValue,
@@ -137,6 +143,8 @@ pub struct QiCutOpenFilmImportResult {
     pub skipped_element_count: usize,
     /// New managed LUT files; callers remove them if the project mutation does not commit.
     pub created_lut_files: Vec<PathBuf>,
+    /// New managed font files; callers remove them if the project mutation does not commit.
+    pub created_font_files: Vec<PathBuf>,
 }
 
 #[derive(Debug, Error)]
@@ -238,6 +246,9 @@ struct QiCutPageImportContext<'a> {
     assets: &'a mut Vec<QiCutAsset>,
     asset_indices: &'a mut HashMap<String, usize>,
     media_infos: &'a mut HashMap<String, QiCutMediaInfo>,
+    project_fonts: &'a mut Vec<QiCutProjectFont>,
+    font_budget: &'a mut QiCutOpenFilmFontBudget,
+    created_font_files: &'a mut QiCutOpenFilmFontFiles,
 }
 
 struct QiCutOpenFilmTokenSink {
@@ -423,13 +434,14 @@ impl QiCutOpenFilmImporter {
         let root = film_path
             .parent()
             .ok_or(QiCutOpenFilmError::InvalidFilmPath)?;
-        let (loaded_css, stylesheet_diagnostics) = qicut_load_openfilm_stylesheets(
-            root,
-            "film.html",
-            root,
-            (scan.width.unwrap_or(1920), scan.height.unwrap_or(1080)),
-            &scan.stylesheet_sources,
-        );
+        let (loaded_css, stylesheet_documents, stylesheet_diagnostics) =
+            qicut_load_openfilm_stylesheets(
+                root,
+                "film.html",
+                root,
+                (scan.width.unwrap_or(1920), scan.height.unwrap_or(1080)),
+                &scan.stylesheet_sources,
+            );
         scan.diagnostics
             .extend(
                 stylesheet_diagnostics
@@ -463,6 +475,8 @@ impl QiCutOpenFilmImporter {
             HashMap::<Vec<(String, String)>, Vec<QiCutCssKeyframes>>::new();
         let mut css_keyframe_variable_scope_limit_reported = false;
         let mut created_lut_files = QiCutOpenFilmLutFiles::default();
+        let mut created_font_files = QiCutOpenFilmFontFiles::default();
+        let mut font_budget = QiCutOpenFilmFontBudget::default();
         let mut project = QiCutProject::empty(project_id, project_name);
         let (sequence_id, sequence_width, sequence_height) = {
             let sequence = project
@@ -482,6 +496,16 @@ impl QiCutOpenFilmImporter {
         let mut used_ids = BTreeSet::new();
         used_ids.insert(project.project_id.clone());
         used_ids.insert(sequence_id);
+        qicut_import_openfilm_css_fonts(QiCutOpenFilmFontImport {
+            project_root: root,
+            documents: &stylesheet_documents,
+            viewport: (sequence_width, sequence_height),
+            project_fonts: &mut project.fonts,
+            used_ids: &mut used_ids,
+            budget: &mut font_budget,
+            created_files: &mut created_font_files,
+            diagnostics: &mut scan.diagnostics,
+        });
         let mut imported_clip_count = 0_usize;
         let mut skipped_element_count = 0_usize;
 
@@ -623,6 +647,9 @@ impl QiCutOpenFilmImporter {
                         assets: &mut assets,
                         asset_indices: &mut asset_indices,
                         media_infos: &mut media_infos,
+                        project_fonts: &mut project.fonts,
+                        font_budget: &mut font_budget,
+                        created_font_files: &mut created_font_files,
                     })
                     .await
                 {
@@ -1236,6 +1263,7 @@ impl QiCutOpenFilmImporter {
             imported_clip_count,
             skipped_element_count,
             created_lut_files: created_lut_files.commit(),
+            created_font_files: created_font_files.commit(),
         })
     }
 
@@ -1255,6 +1283,9 @@ impl QiCutOpenFilmImporter {
             assets,
             asset_indices,
             media_infos,
+            project_fonts,
+            font_budget,
+            created_font_files,
         } = context;
         let (fallback_width, fallback_height) = fallback_dimensions;
         let page_relative_path = page_source.relative_path;
@@ -1278,13 +1309,24 @@ impl QiCutOpenFilmImporter {
         let page_dir = page_path
             .parent()
             .ok_or_else(|| "page source has no parent directory".to_owned())?;
-        let (loaded_css, stylesheet_diagnostics) = qicut_load_openfilm_stylesheets(
-            root,
-            &page_relative_path,
-            page_dir,
-            (page_width, page_height),
-            &page.stylesheet_sources,
-        );
+        let (loaded_css, stylesheet_documents, stylesheet_diagnostics) =
+            qicut_load_openfilm_stylesheets(
+                root,
+                &page_relative_path,
+                page_dir,
+                (page_width, page_height),
+                &page.stylesheet_sources,
+            );
+        qicut_import_openfilm_css_fonts(QiCutOpenFilmFontImport {
+            project_root: root,
+            documents: &stylesheet_documents,
+            viewport: (page_width, page_height),
+            project_fonts,
+            used_ids,
+            budget: font_budget,
+            created_files: created_font_files,
+            diagnostics: &mut page.diagnostics,
+        });
         page.diagnostics
             .extend(
                 stylesheet_diagnostics

@@ -1299,6 +1299,7 @@ name = "qicut-openfilm"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "fontdb",
  "html5ever",
  "qicut-media",
  "qicut-project",

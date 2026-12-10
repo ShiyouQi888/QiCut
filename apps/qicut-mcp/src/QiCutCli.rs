@@ -1173,10 +1173,11 @@ async fn qicut_import_openfilm(
         .import_file(&film_path, project_id, name)
         .await?;
     let created_lut_files = imported.created_lut_files.clone();
+    let created_font_files = imported.created_font_files.clone();
     let _store = match QiCutProjectStore::create(&manifest, imported.project.clone()) {
         Ok(store) => store,
         Err(error) => {
-            for path in created_lut_files {
+            for path in created_lut_files.into_iter().chain(created_font_files) {
                 let _ = std::fs::remove_file(path);
             }
             return Err(error.into());

@@ -241,6 +241,8 @@ pub enum QiCutEditCommand {
     Redo,
     ReplaceProjectContent {
         assets: Vec<QiCutAsset>,
+        #[serde(default)]
+        fonts: Vec<QiCutProjectFont>,
         luts: Vec<qicut_project::QiCutLut>,
         sequences: Vec<qicut_project::QiCutSequence>,
         compositions: Vec<QiCutComposition>,
@@ -3689,11 +3691,17 @@ fn apply_command(
         )),
         QiCutEditCommand::ReplaceProjectContent {
             assets,
+            fonts,
             luts,
             sequences,
             compositions,
         } => {
             project.assets = assets;
+            for font in fonts {
+                if !project.fonts.iter().any(|existing| existing.id == font.id) {
+                    project.fonts.push(font);
+                }
+            }
             project.luts = luts;
             project.color_management = Default::default();
             project.sequences = sequences;

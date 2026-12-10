@@ -12,6 +12,12 @@ const QICUT_OPENFILM_MAX_IMPORT_DEPTH: usize = 8;
 const QICUT_OPENFILM_MAX_STYLESHEET_DIAGNOSTICS: usize = 256;
 
 #[derive(Clone, Debug)]
+pub(super) struct QiCutOpenFilmCssDocument {
+    pub(super) relative_path: String,
+    pub(super) css: String,
+}
+
+#[derive(Clone, Debug)]
 pub(super) enum QiCutOpenFilmStylesheetSource {
     Inline {
         css: String,
@@ -44,6 +50,7 @@ struct QiCutOpenFilmStylesheetContext {
     budget: QiCutOpenFilmStylesheetBudget,
     import_stack: Vec<PathBuf>,
     diagnostics: Vec<QiCutOpenFilmStylesheetDiagnostic>,
+    documents: Vec<QiCutOpenFilmCssDocument>,
 }
 
 pub(super) fn qicut_load_openfilm_stylesheets(
@@ -52,7 +59,11 @@ pub(super) fn qicut_load_openfilm_stylesheets(
     document_dir: &Path,
     viewport: (u32, u32),
     sources: &[QiCutOpenFilmStylesheetSource],
-) -> (String, Vec<QiCutOpenFilmStylesheetDiagnostic>) {
+) -> (
+    String,
+    Vec<QiCutOpenFilmCssDocument>,
+    Vec<QiCutOpenFilmStylesheetDiagnostic>,
+) {
     let mut context = QiCutOpenFilmStylesheetContext {
         project_root: project_root.to_path_buf(),
         document_path: document_path.to_owned(),
@@ -60,9 +71,10 @@ pub(super) fn qicut_load_openfilm_stylesheets(
         budget: QiCutOpenFilmStylesheetBudget::default(),
         import_stack: Vec::new(),
         diagnostics: Vec::new(),
+        documents: Vec::new(),
     };
     let css = qicut_load_stylesheet_sources(&mut context, document_dir, sources);
-    (css, context.diagnostics)
+    (css, context.documents, context.diagnostics)
 }
 
 fn qicut_load_stylesheet_sources(
@@ -96,6 +108,10 @@ fn qicut_load_stylesheet_sources(
                     );
                     break;
                 }
+                context.documents.push(QiCutOpenFilmCssDocument {
+                    relative_path: context.document_path.clone(),
+                    css: css.clone(),
+                });
                 let expanded = qicut_expand_css_imports(context, document_dir, css, *line, 0);
                 output.push_str(&expanded);
                 output.push('\n');
@@ -265,6 +281,14 @@ fn qicut_load_css_file(
         );
         return None;
     }
+    let relative_path = path
+        .strip_prefix(&project_root)
+        .map(|relative| relative.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_default();
+    context.documents.push(QiCutOpenFilmCssDocument {
+        relative_path,
+        css: css.clone(),
+    });
     context.import_stack.push(path.clone());
     let css = css.strip_prefix('\u{feff}').unwrap_or(&css);
     let expanded = qicut_expand_css_imports(
@@ -429,7 +453,7 @@ fn qicut_parse_css_quoted_string(value: &str) -> Result<(String, &str), String> 
     Ok((decoded, &value[end + 1..]))
 }
 
-fn qicut_decode_css_escapes(value: &str) -> Result<String, String> {
+pub(super) fn qicut_decode_css_escapes(value: &str) -> Result<String, String> {
     let mut output = String::with_capacity(value.len());
     let mut cursor = 0;
     while cursor < value.len() {
@@ -479,7 +503,7 @@ fn qicut_decode_css_escapes(value: &str) -> Result<String, String> {
     Ok(output)
 }
 
-fn qicut_css_at_rule_at(css: &str, start: usize, name: &str) -> bool {
+pub(super) fn qicut_css_at_rule_at(css: &str, start: usize, name: &str) -> bool {
     let Some(rule) = css.get(start..) else {
         return false;
     };
@@ -492,7 +516,7 @@ fn qicut_css_at_rule_at(css: &str, start: usize, name: &str) -> bool {
             .is_none_or(|byte| byte.is_ascii_whitespace() || *byte == b';')
 }
 
-fn qicut_skip_css_trivia(css: &str, mut cursor: usize) -> usize {
+pub(super) fn qicut_skip_css_trivia(css: &str, mut cursor: usize) -> usize {
     let bytes = css.as_bytes();
     loop {
         while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
@@ -508,7 +532,7 @@ fn qicut_skip_css_trivia(css: &str, mut cursor: usize) -> usize {
     }
 }
 
-fn qicut_css_statement_end(css: &str, start: usize) -> Option<usize> {
+pub(super) fn qicut_css_statement_end(css: &str, start: usize) -> Option<usize> {
     let bytes = css.as_bytes();
     let mut quote = None;
     let mut escaped = false;
@@ -539,7 +563,7 @@ fn qicut_css_statement_end(css: &str, start: usize) -> Option<usize> {
     None
 }
 
-fn qicut_css_function_end(value: &str) -> Option<usize> {
+pub(super) fn qicut_css_function_end(value: &str) -> Option<usize> {
     let bytes = value.as_bytes();
     let mut quote = None;
     let mut escaped = false;
@@ -574,13 +598,13 @@ fn qicut_css_function_end(value: &str) -> Option<usize> {
     None
 }
 
-fn qicut_resolve_css_path(
+pub(super) fn qicut_resolve_css_path(
     project_root: &Path,
     base_dir: &Path,
     href: &str,
 ) -> Result<PathBuf, String> {
     if href.len() > 4096 {
-        return Err("stylesheet paths are limited to 4096 UTF-8 bytes".to_owned());
+        return Err("project-local paths are limited to 4096 UTF-8 bytes".to_owned());
     }
     let path_part = href
         .split_once('#')
@@ -603,7 +627,7 @@ fn qicut_resolve_css_path(
             )
         })
     {
-        return Err("only project-local relative stylesheet paths are supported".to_owned());
+        return Err("only project-local relative files are supported".to_owned());
     }
     let canonical = fs::canonicalize(base_dir.join(relative))
         .map_err(|error| format!("the local file could not be resolved: {error}"))?;

@@ -15,6 +15,7 @@ path = "src/QiCutOpenFilm.rs"
 
 [dependencies]
 base64.workspace = true
+fontdb.workspace = true
 html5ever.workspace = true
 qicut-media.workspace = true
 qicut-project.workspace = true
