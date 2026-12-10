@@ -1023,7 +1023,7 @@ fn qicut_edge_motion(
         ),
         "motions/in-drop" => (
             offset!(translate_y = -height * 0.40, opacity = 0.0),
-            qicut_curve(0.34, 1.0, 0.64, 1.0),
+            qicut_curve(0.34, 1.56, 0.64, 1.0),
             None,
         ),
         "motions/in-spin" => (
@@ -1047,7 +1047,7 @@ fn qicut_edge_motion(
                 translate_y = height * 0.10,
                 opacity = 0.0
             ),
-            qicut_curve(0.34, 1.0, 0.64, 1.0),
+            qicut_curve(0.34, 1.56, 0.64, 1.0),
             None,
         ),
         "motions/out-fade" => (offset!(opacity = 0.0), qicut_ease_in(), None),

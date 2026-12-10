@@ -470,3 +470,5 @@ OpenFilm's `planCutRange` workflow now maps to the core `CutTimelineRange` trans
 ## Static page CSS transform origin
 
 2026-12-07 静态 OpenFilm 页面图层现在导入 border-box transform-origin 方位关键字、百分比、px/vw/vh 长度，并将其映射到静态与动画共用的原生锚点；仅接受零值作为可选第三坐标，非零 3D 深度与其他单位返回迁移诊断。缩放会同步重定位图层和变换锚点，避免以图层中心替代 CSS 指定原点。媒体剪辑继续使用 OpenFilm 运行时 --fx-ax/--fx-ay pivot；运行时会覆盖 CSS transform-origin，导入器按该实际行为处理。MCP import 描述、API 与复刻对照矩阵已更新。离线 workspace check、格式检查与严格 Clippy 通过；未运行测试或桌面视觉验收。
+
+2026-12-11 Motion catalog parity audit: all 27 OpenFilm clip In/Out/Loop presets match QiCut on slot, duration, animated properties, values, and loop stops. Corrected motions/in-drop and motions/in-swing to preserve OpenFilm's cubic-bezier(0.34, 1.56, 0.64, 1) overshoot; the bounded Bezier schema, preview/export sampler, and MCP keyframe contract support this curve. Offline locked workspace check, strict Clippy, formatting, and diff checks pass; no tests or visual comparison were run.
