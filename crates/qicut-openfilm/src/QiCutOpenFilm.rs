@@ -6453,9 +6453,9 @@ fn qicut_parse_css_animation_timing(value: &str) -> Option<QiCutCssAnimationTimi
         }
     };
     ((0.0..=1.0).contains(&curve.x1)
-        && (0.0..=1.0).contains(&curve.y1)
+        && (0.0..=2.0).contains(&curve.y1)
         && (0.0..=1.0).contains(&curve.x2)
-        && (0.0..=1.0).contains(&curve.y2))
+        && (0.0..=2.0).contains(&curve.y2))
     .then_some(QiCutCssAnimationTiming {
         easing: QiCutEasing::Bezier,
         bezier: Some(curve),
@@ -8035,9 +8035,10 @@ fn qicut_css_animation_truncated_timing(
         x2: r0.0 / end.0,
         y2: r0.1 / end.1,
     };
-    if [truncated.x1, truncated.y1, truncated.x2, truncated.y2]
-        .iter()
-        .any(|coordinate| !(0.0..=1.0).contains(coordinate))
+    if !(0.0..=1.0).contains(&truncated.x1)
+        || !(0.0..=2.0).contains(&truncated.y1)
+        || !(0.0..=1.0).contains(&truncated.x2)
+        || !(0.0..=2.0).contains(&truncated.y2)
     {
         return None;
     }

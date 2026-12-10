@@ -9751,7 +9751,7 @@ fn qicut_clip_crop_filter_with_padding(
     )
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum QiCutAnimationComponent {
     X,
     Y,
@@ -9816,11 +9816,20 @@ fn qicut_animation_expression(
             qicut_seconds(right.at_us)
         );
     }
-    Some(format!(
+    let expression = format!(
         "if(lt({time},{}),{first_value},{expression})",
         qicut_seconds(first.at_us),
         first_value = value(&first.value)?,
-    ))
+    );
+    Some(
+        if track.property == QiCutAnimatedProperty::Opacity
+            && component == QiCutAnimationComponent::Scalar
+        {
+            format!("max(0,min(1,({expression})))")
+        } else {
+            expression
+        },
+    )
 }
 
 fn qicut_animation_component_value(

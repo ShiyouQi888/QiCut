@@ -1003,8 +1003,8 @@ fn qicut_edge_motion(
         ),
         "motions/in-pop" => (
             offset!(scale = 0.2, opacity = 0.0),
-            qicut_curve(0.34, 1.0, 0.64, 1.0),
-            Some((75, offset!(scale = 1.08, opacity = 0.92))),
+            qicut_curve(0.34, 1.56, 0.64, 1.0),
+            None,
         ),
         "motions/in-slide-left" => (
             offset!(translate_x = width),

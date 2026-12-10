@@ -2752,6 +2752,9 @@ impl QiCutAnimationTrack {
         if left.easing == QiCutEasing::Bezier {
             amount = left.bezier.unwrap_or_default().sample(amount);
         }
+        if self.property == QiCutAnimatedProperty::Opacity {
+            amount = amount.clamp(0.0, 1.0);
+        }
 
         match (&left.value, &right.value) {
             (
@@ -2976,15 +2979,20 @@ pub struct QiCutKeyframe {
     pub at_us: u64,
     pub value: QiCutValue,
     pub easing: QiCutEasing,
+    /// Cubic-Bezier controls: x values are 0..=1; y values are 0..=2 to support bounded overshoot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bezier: Option<QiCutBezierCurve>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
 pub struct QiCutBezierCurve {
+    #[schemars(range(min = 0.0, max = 1.0))]
     pub x1: f64,
+    #[schemars(range(min = 0.0, max = 2.0))]
     pub y1: f64,
+    #[schemars(range(min = 0.0, max = 1.0))]
     pub x2: f64,
+    #[schemars(range(min = 0.0, max = 2.0))]
     pub y2: f64,
 }
 
@@ -3002,9 +3010,9 @@ impl Default for QiCutBezierCurve {
 impl QiCutBezierCurve {
     fn is_valid(self) -> bool {
         (0.0..=1.0).contains(&self.x1)
-            && (0.0..=1.0).contains(&self.y1)
+            && (0.0..=2.0).contains(&self.y1)
             && (0.0..=1.0).contains(&self.x2)
-            && (0.0..=1.0).contains(&self.y2)
+            && (0.0..=2.0).contains(&self.y2)
     }
 
     /// Evaluate the cubic Bézier easing curve for normalized time in `0..=1`.
@@ -5547,7 +5555,7 @@ fn validate_keyframe_easing(
             diagnostics,
             "invalid_keyframe_bezier",
             &format!("{path}.bezier"),
-            "Bezier control points must contain finite x and y coordinates within 0..=1.",
+            "Bezier x control points must be within 0..=1 and y control points within 0..=2.",
         ),
         (QiCutEasing::Bezier, _) | (_, None) => {}
         (_, Some(_)) => push_diagnostic(
