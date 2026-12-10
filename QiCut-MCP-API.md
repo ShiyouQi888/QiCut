@@ -812,7 +812,7 @@ For a take, pass the original query, chosen type, and returned photo/video ID to
 
 `asset.inspect` accepts `project_id` and `asset_id`. Its `media_probe` is the last successfully captured FFprobe snapshot, including container/format names, file size, bitrate, and typed audio/video stream details. Import and relink refresh this project snapshot. It can be absent for legacy assets, manually registered assets, and generated assets that were not probed. A snapshot may become stale after the underlying file changes; call `media.probe` with the returned project-relative path to read the current source. Neither inspection tool changes the project revision.
 
-In the native Media panel, right-click one asset and choose **Inspect Technical Details...** to read the same cached snapshot in a scrollable, read-only window. The window identifies linked media without showing its absolute source path and states that cached facts may be stale. It does not change the project.
+In the native Media panel, right-click one asset and choose **Inspect Technical Details...** to read the same cached snapshot in a scrollable, read-only window. **Refresh Probe** reauthorizes and reads the current source on a background worker, then updates only the open window; the fresh result is not written to the project or undo history. The window identifies linked media without showing its absolute source path and distinguishes fresh reads from potentially stale cached facts.
 
 ### User-configured HTTP services
 

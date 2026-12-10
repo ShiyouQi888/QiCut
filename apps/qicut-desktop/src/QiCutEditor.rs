@@ -2389,6 +2389,26 @@ pub(super) fn qicut_selected_asset_media_info_snapshot()
     })
 }
 
+pub(super) fn qicut_resolve_asset_media_info_path(asset_id: &str) -> Result<PathBuf, String> {
+    let (store, relative_path) = {
+        let state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        let store = state
+            .store
+            .clone()
+            .ok_or_else(|| "Open a QiCut project before refreshing media details".to_owned())?;
+        let asset = state
+            .project
+            .as_ref()
+            .and_then(|project| project.assets.iter().find(|asset| asset.id == asset_id))
+            .ok_or_else(|| "The media asset no longer exists in the active project".to_owned())?;
+        (store, asset.relative_path.clone())
+    };
+    store
+        .resolve_asset_path(&relative_path)
+        .map_err(|error| format!("Could not resolve the authorized media source: {error}"))
+}
+
 pub(super) fn qicut_set_asset_metadata_for_revision(
     manifest_path: &Path,
     project_id: &str,
