@@ -131,8 +131,8 @@ use qicut_project::{
     qicut_update_caption_visual_styles_for_track, qicut_update_caption_word_effect_styles,
 };
 use qicut_render::{
-    QiCutColorMatchReference, QiCutRenderEngine, QiCutRenderJobOptions, QiCutRenderOptions,
-    qicut_isolate_visual_clip_project, qicut_list_system_fonts,
+    QiCutAudioExportOptions, QiCutColorMatchReference, QiCutRenderEngine, QiCutRenderJobOptions,
+    QiCutRenderOptions, qicut_isolate_visual_clip_project, qicut_list_system_fonts,
     qicut_render_openfilm_animated_sticker,
 };
 use qicut_render_jobs::{
@@ -193,6 +193,25 @@ fn qicut_project_package_file_name_is_valid(file_name: &str) -> bool {
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
     })
+}
+
+fn qicut_audio_export_file_name_is_valid(file_name: &str) -> bool {
+    let supported_extension = ["wav", "m4a", "mp3"].iter().any(|extension| {
+        file_name
+            .rsplit_once('.')
+            .is_some_and(|(_, actual)| actual.eq_ignore_ascii_case(extension))
+    });
+    supported_extension
+        && !file_name.is_empty()
+        && file_name.len() <= 128
+        && file_name.trim() == file_name
+        && !file_name
+            .bytes()
+            .any(|byte| byte.is_ascii_control() || b"/\\<>:\"|?*".contains(&byte))
+        && !matches!(
+            file_name,
+            ".wav" | ".m4a" | ".mp3" | "..wav" | "..m4a" | "..mp3"
+        )
 }
 
 #[derive(Clone)]
@@ -1925,6 +1944,23 @@ pub struct QiCutRenderInput {
     /// Exposure as a fraction of one frame, from 0 through 1; defaults to 0.5.
     pub shutter: Option<f64>,
     /// Normalize the final sequence mix to an integrated loudness target from -70 through -5 LUFS.
+    pub loudness_lufs: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutAudioExportInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub sequence_id: String,
+    /// Plain output filename under the project's exports folder; extension selects WAV, M4A, or MP3.
+    #[schemars(length(min = 5, max = 128))]
+    pub output_name: String,
+    pub overwrite: bool,
+    /// Inclusive range start in timeline microseconds. Supply this together with to_us.
+    pub from_us: Option<u64>,
+    /// Exclusive range end in timeline microseconds. Supply this together with from_us.
+    pub to_us: Option<u64>,
+    /// Optional final-mix integrated loudness target from -70 through -5 LUFS.
     pub loudness_lufs: Option<f64>,
 }
 
@@ -4249,6 +4285,7 @@ impl QiCutMcpServer {
                 "media.thumbnail",
                 "media.waveform",
                 "audio.loudness_analysis",
+                "audio.export",
                 "audio.transcribe",
                 "audio.synthesize",
                 "audio.voice_catalog",
@@ -4480,7 +4517,8 @@ impl QiCutMcpServer {
                 "motion_blur": "Set motion_blur=true or samples>1 for temporal supersampling; samples may be 1 through 64 (default 8 when motion_blur is enabled), shutter is a 0..1 fraction of one frame (default 0.5)",
                 "motion_blur_pipeline": "Every centered temporal sample uses the shared timeline graph and is frame-aligned before linear accumulation; transparent output uses premultiplied alpha, audio remains at the sequence sample rate, and output metadata reports the effective sample count and shutter",
                 "loudness_analysis": "audio.loudness_analysis measures a sequence mix or bounded timeline range with FFmpeg EBU R128 integrated loudness, loudness range, and true peak",
-                "loudness_normalization": "Set loudness_lufs from -70 through -5 on render.export or render.start; FFmpeg loudnorm normalizes the final audio mix, and the result reports before/after measurements and target status",
+                "audio_only_export": "audio.export writes the shared final mixed audio bus as stereo 48 kHz WAV, M4A, or MP3; optional timeline ranges and -70 through -5 LUFS targets are supported",
+                "loudness_normalization": "Set loudness_lufs from -70 through -5 on render.export, render.start, or audio.export; encoded output is remeasured and corrected, with before/after measurements and target status returned",
                 "frame_preview": "PNG image content returned to the caller",
                 "supported_media": ["video", "image", "audio"],
                 "supported_audio_clip_controls": {
@@ -11817,6 +11855,74 @@ impl QiCutMcpServer {
             .await
         {
             Ok(result) => Self::response_ok(json!(result)),
+            Err(error) => Self::response_error(error.code(), error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "audio.export",
+        description = "Export the sequence's complete mixed audio bus, or a bounded timeline range, as stereo 48 kHz 24-bit WAV, 320 kbps MP3, or 256 kbps AAC in M4A. This includes enabled audio-track clips and source audio routed through visual clips using the same timeline graph as video export. The shared true-peak limiter is applied; optional loudness_lufs targets -70 through -5 LUFS and returns before/after EBU R128 measurements. Writes atomically inside the project's exports folder and refuses overwrite unless requested. Supply the current expected_revision."
+    )]
+    async fn audio_export(
+        &self,
+        Parameters(input): Parameters<QiCutAudioExportInput>,
+    ) -> Json<QiCutToolResponse> {
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        if project.revision != input.expected_revision {
+            return Self::response_error(
+                "REVISION_CONFLICT",
+                format!(
+                    "expected revision {}, actual {}",
+                    input.expected_revision, project.revision
+                ),
+            );
+        }
+        if !qicut_audio_export_file_name_is_valid(&input.output_name) {
+            return Self::response_error(
+                "INVALID_AUDIO_OUTPUT",
+                "output_name must be a plain .wav, .m4a, or .mp3 filename without path separators, reserved filename characters, or control characters",
+            );
+        }
+        if !qicut_render_range_input_is_valid(input.from_us, input.to_us) {
+            return Self::response_error(
+                "INVALID_TIME_RANGE",
+                "from_us and to_us must be supplied together, with from_us less than to_us",
+            );
+        }
+        if input
+            .loudness_lufs
+            .is_some_and(|target| !target.is_finite() || !(-70.0..=-5.0).contains(&target))
+        {
+            return Self::response_error(
+                "INVALID_LOUDNESS_TARGET",
+                "loudness_lufs must be a finite value from -70 through -5",
+            );
+        }
+        let _render_slot = match self.render_jobs.acquire_render_slot().await {
+            Ok(permit) => permit,
+            Err(code) => return Self::response_error(code, "render capacity is unavailable"),
+        };
+        let engine = QiCutRenderEngine::from_environment();
+        let output_relative_path = format!("exports/{}", input.output_name);
+        match engine
+            .export_sequence_audio(
+                &self.store,
+                &project,
+                &input.sequence_id,
+                &output_relative_path,
+                input.overwrite,
+                QiCutAudioExportOptions {
+                    from_us: input.from_us,
+                    to_us: input.to_us,
+                    loudness_lufs: input.loudness_lufs,
+                },
+            )
+            .await
+        {
+            Ok(result) => Self::response_ok(result),
             Err(error) => Self::response_error(error.code(), error.to_string()),
         }
     }

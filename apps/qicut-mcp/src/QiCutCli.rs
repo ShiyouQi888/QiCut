@@ -24,7 +24,10 @@ use qicut_project::{
     QiCutAssetDimensions, QiCutAssetKind, QiCutAssetProvenance, QiCutSequence,
     qicut_build_canvas_template, qicut_canvas_template_catalog,
 };
-use qicut_render::{QiCutRenderEngine, QiCutRenderOptions, qicut_render_openfilm_animated_sticker};
+use qicut_render::{
+    QiCutAudioExportOptions, QiCutRenderEngine, QiCutRenderOptions,
+    qicut_render_openfilm_animated_sticker,
+};
 use qicut_services::{
     QiCutServiceConfigInput, QiCutServiceStore, qicut_fetch_openfilm_library_file,
 };
@@ -184,6 +187,27 @@ enum QiCutCliCommand {
         /// Exposure as a fraction of one frame, from 0 through 1; defaults to 0.5.
         #[arg(long)]
         shutter: Option<f64>,
+        /// Normalize the mix to an integrated loudness target from -70 through -5 LUFS.
+        #[arg(long = "loudness-lufs")]
+        loudness_lufs: Option<f64>,
+        #[arg(long)]
+        overwrite: bool,
+    },
+    /// Export the sequence's mixed audio bus to WAV, M4A, or MP3.
+    ExportAudio {
+        #[arg(long, default_value = "QiCut.project.json")]
+        project: PathBuf,
+        #[arg(long)]
+        sequence_id: String,
+        /// Defaults to QiCut-audio-mix.wav. The extension selects wav, m4a, or mp3.
+        #[arg(long)]
+        output_name: Option<String>,
+        /// Inclusive timeline range start in microseconds; requires --to-us.
+        #[arg(long)]
+        from_us: Option<u64>,
+        /// Exclusive timeline range end in microseconds; requires --from-us.
+        #[arg(long)]
+        to_us: Option<u64>,
         /// Normalize the mix to an integrated loudness target from -70 through -5 LUFS.
         #[arg(long = "loudness-lufs")]
         loudness_lufs: Option<f64>,
@@ -492,6 +516,26 @@ async fn qicut_run(cli: QiCutCli) -> anyhow::Result<ExitCode> {
                     loudness_lufs,
                 },
             })
+            .await
+        }
+        QiCutCliCommand::ExportAudio {
+            project,
+            sequence_id,
+            output_name,
+            from_us,
+            to_us,
+            loudness_lufs,
+            overwrite,
+        } => {
+            qicut_export_audio(
+                &project,
+                &sequence_id,
+                output_name.as_deref(),
+                from_us,
+                to_us,
+                loudness_lufs,
+                overwrite,
+            )
             .await
         }
         QiCutCliCommand::ImportOpenFilm {
@@ -1543,6 +1587,47 @@ async fn qicut_render(request: QiCutCliRenderRequest<'_>) -> anyhow::Result<Exit
             &output_path,
             overwrite,
             options,
+        )
+        .await?;
+    println!("{}", serde_json::to_string_pretty(&result)?);
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn qicut_export_audio(
+    manifest: &Path,
+    sequence_id: &str,
+    output_name: Option<&str>,
+    from_us: Option<u64>,
+    to_us: Option<u64>,
+    loudness_lufs: Option<f64>,
+    overwrite: bool,
+) -> anyhow::Result<ExitCode> {
+    anyhow::ensure!(
+        (from_us.is_some() == to_us.is_some())
+            && from_us.zip(to_us).is_none_or(|(from, to)| from < to),
+        "--from-us and --to-us must be supplied together with from-us less than to-us"
+    );
+    anyhow::ensure!(
+        loudness_lufs.is_none_or(|target| target.is_finite() && (-70.0..=-5.0).contains(&target)),
+        "--loudness-lufs must be between -70 and -5"
+    );
+    let store = QiCutProjectStore::open(manifest)?;
+    let project = store.snapshot()?;
+    let engine = QiCutRenderEngine::from_environment();
+    let output_name = output_name.unwrap_or("QiCut-audio-mix.wav");
+    let output_path = format!("exports/{output_name}");
+    let result = engine
+        .export_sequence_audio(
+            &store,
+            &project,
+            sequence_id,
+            &output_path,
+            overwrite,
+            QiCutAudioExportOptions {
+                from_us,
+                to_us,
+                loudness_lufs,
+            },
         )
         .await?;
     println!("{}", serde_json::to_string_pretty(&result)?);

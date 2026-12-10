@@ -149,6 +149,9 @@ const QICUT_MENU_EXPORT_SELECTED_RANGE_MP4: u32 = 13;
 const QICUT_MENU_EXPORT_MOTION_BLUR_MP4: u32 = 14;
 const QICUT_MENU_EXPORT_LOUDNESS_MP4: u32 = 15;
 const QICUT_MENU_EXPORT_MARKED_RANGE_MP4: u32 = 16;
+const QICUT_MENU_EXPORT_AUDIO_WAV: u32 = 14_300;
+const QICUT_MENU_EXPORT_AUDIO_M4A: u32 = 14_301;
+const QICUT_MENU_EXPORT_AUDIO_MP3: u32 = 14_302;
 const QICUT_MENU_PROJECT_PACKAGE_EXPORT: u32 = 14_500;
 const QICUT_MENU_PROJECT_PACKAGE_IMPORT: u32 = 14_501;
 const QICUT_MENU_ADD_CSS_DROP_SHADOW: u32 = 17;
@@ -6747,6 +6750,9 @@ fn qicut_show_export_menu(hwnd: HWND) -> Result<(), String> {
         qicut_wide("4K H.264/AAC MP4 (3840 px wide)"),
         qicut_wide("Normalize to -14 LUFS MP4"),
         qicut_wide("Transparent QTRLE/ARGB MOV"),
+        qicut_wide("Mixed sequence audio — WAV"),
+        qicut_wide("Mixed sequence audio — M4A"),
+        qicut_wide("Mixed sequence audio — MP3"),
     ];
     let result = (|| {
         if unsafe {
@@ -6806,6 +6812,31 @@ fn qicut_show_export_menu(hwnd: HWND) -> Result<(), String> {
                     labels[6].as_ptr(),
                 )
             } == 0
+            || unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) } == 0
+            || unsafe {
+                AppendMenuW(
+                    menu,
+                    MF_STRING,
+                    QICUT_MENU_EXPORT_AUDIO_WAV as usize,
+                    labels[7].as_ptr(),
+                )
+            } == 0
+            || unsafe {
+                AppendMenuW(
+                    menu,
+                    MF_STRING,
+                    QICUT_MENU_EXPORT_AUDIO_M4A as usize,
+                    labels[8].as_ptr(),
+                )
+            } == 0
+            || unsafe {
+                AppendMenuW(
+                    menu,
+                    MF_STRING,
+                    QICUT_MENU_EXPORT_AUDIO_MP3 as usize,
+                    labels[9].as_ptr(),
+                )
+            } == 0
         {
             return Err("Windows could not populate the export menu".to_owned());
         }
@@ -6836,6 +6867,15 @@ fn qicut_show_export_menu(hwnd: HWND) -> Result<(), String> {
         QICUT_MENU_EXPORT_4K_MP4 => qicut_editor::qicut_spawn_4k_export(hwnd),
         QICUT_MENU_EXPORT_LOUDNESS_MP4 => qicut_editor::qicut_spawn_loudness_export(hwnd),
         QICUT_MENU_EXPORT_ALPHA_MOV => qicut_editor::qicut_spawn_alpha_export(hwnd),
+        QICUT_MENU_EXPORT_AUDIO_WAV => {
+            qicut_editor::qicut_spawn_audio_export(hwnd, qicut_render::QiCutAudioExportFormat::Wav)
+        }
+        QICUT_MENU_EXPORT_AUDIO_M4A => {
+            qicut_editor::qicut_spawn_audio_export(hwnd, qicut_render::QiCutAudioExportFormat::M4a)
+        }
+        QICUT_MENU_EXPORT_AUDIO_MP3 => {
+            qicut_editor::qicut_spawn_audio_export(hwnd, qicut_render::QiCutAudioExportFormat::Mp3)
+        }
         _ => Ok(()),
     }
 }

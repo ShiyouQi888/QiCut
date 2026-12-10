@@ -2,6 +2,8 @@
 
 #[path = "QiCutAnimatedSticker.rs"]
 mod qicut_animated_sticker;
+#[path = "QiCutAudioExport.rs"]
+mod qicut_audio_export;
 #[path = "QiCutBlend.rs"]
 mod qicut_blend;
 #[path = "QiCutCaption.rs"]
@@ -256,6 +258,38 @@ pub struct QiCutRenderResult {
     pub width: u32,
     pub height: u32,
     pub frame_rate: QiCutRational,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub loudness: Option<QiCutRenderLoudness>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QiCutAudioExportFormat {
+    Wav,
+    M4a,
+    Mp3,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub struct QiCutAudioExportOptions {
+    /// Optional half-open timeline range [from_us, to_us).
+    pub from_us: Option<u64>,
+    pub to_us: Option<u64>,
+    /// Optional integrated loudness target from -70 through -5 LUFS.
+    pub loudness_lufs: Option<f64>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct QiCutAudioExportResult {
+    pub project_id: String,
+    pub project_revision: u64,
+    pub sequence_id: String,
+    pub output_relative_path: String,
+    pub format: QiCutAudioExportFormat,
+    pub start_us: u64,
+    pub duration_us: u64,
+    pub sample_rate_hz: u32,
+    pub channels: u8,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub loudness: Option<QiCutRenderLoudness>,
 }
@@ -642,6 +676,8 @@ pub enum QiCutRenderError {
     OutputExists(String),
     #[error("video export requires .mp4 for standard output or .mov for alpha output")]
     InvalidVideoOutput,
+    #[error("audio export requires a .wav, .m4a, or .mp3 output path")]
+    InvalidAudioOutput,
     #[error("render range requires both from_us and to_us, with from_us less than to_us")]
     InvalidRenderRange,
     #[error("render range end {end_us} us exceeds sequence duration {duration_us} us")]
@@ -766,6 +802,7 @@ impl QiCutRenderError {
             Self::UnsupportedBlendMode(_) => "UNSUPPORTED_BLEND_MODE",
             Self::OutputExists(_) => "OUTPUT_EXISTS",
             Self::InvalidVideoOutput => "INVALID_VIDEO_OUTPUT",
+            Self::InvalidAudioOutput => "INVALID_AUDIO_OUTPUT",
             Self::InvalidRenderRange => "INVALID_TIME_RANGE",
             Self::RenderRangeOutOfBounds { .. } => "TIME_OUT_OF_RANGE",
             Self::InvalidRenderScale => "INVALID_RENDER_SCALE",

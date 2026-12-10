@@ -58,9 +58,9 @@ use qicut_project::{
     qicut_update_caption_word_effect_styles,
 };
 use qicut_render::{
-    QiCutAudioPcmStream, QiCutRenderEngine, QiCutRenderOptions, QiCutRenderSession,
-    QiCutVideoFrame, QiCutVideoFrameStream, QiCutWaveformPoint, qicut_isolate_visual_clip_project,
-    qicut_render_openfilm_animated_sticker,
+    QiCutAudioExportFormat, QiCutAudioExportOptions, QiCutAudioPcmStream, QiCutRenderEngine,
+    QiCutRenderOptions, QiCutRenderSession, QiCutVideoFrame, QiCutVideoFrameStream,
+    QiCutWaveformPoint, qicut_isolate_visual_clip_project, qicut_render_openfilm_animated_sticker,
 };
 use qicut_services::qicut_fetch_openfilm_library_file;
 use tokio::{net::TcpListener, sync::Semaphore, time::timeout};
@@ -20327,6 +20327,25 @@ pub(super) fn qicut_spawn_loudness_export(hwnd: HWND) -> Result<(), String> {
     )
 }
 
+pub(super) fn qicut_spawn_audio_export(
+    hwnd: HWND,
+    format: QiCutAudioExportFormat,
+) -> Result<(), String> {
+    let (store, project, sequence_id) = qicut_operation_context()?;
+    let format_name = match format {
+        QiCutAudioExportFormat::Wav => "WAV",
+        QiCutAudioExportFormat::M4a => "M4A",
+        QiCutAudioExportFormat::Mp3 => "MP3",
+    };
+    qicut_mark_busy(&format!("Exporting sequence audio as {format_name}…"))?;
+    let hwnd_token = hwnd as usize;
+    thread::spawn(move || {
+        let result = qicut_export_audio(&store, &project, &sequence_id, format);
+        qicut_finish_operation(hwnd_token as HWND, result);
+    });
+    Ok(())
+}
+
 fn qicut_spawn_export_mode(hwnd: HWND, render_options: QiCutRenderOptions) -> Result<(), String> {
     let (store, project, sequence_id) = qicut_operation_context()?;
     qicut_spawn_export_with_context(hwnd, store, project, sequence_id, render_options)
@@ -20421,6 +20440,51 @@ fn qicut_export(
     };
     Ok(QiCutUiOperationResult {
         status,
+        project: None,
+        selected_track_id: None,
+        selected_clip_id: None,
+        playhead_us: None,
+        preview: None,
+    })
+}
+
+fn qicut_export_audio(
+    store: &QiCutProjectStore,
+    project: &QiCutProject,
+    sequence_id: &str,
+    format: QiCutAudioExportFormat,
+) -> Result<QiCutUiOperationResult, String> {
+    let extension = match format {
+        QiCutAudioExportFormat::Wav => "wav",
+        QiCutAudioExportFormat::M4a => "m4a",
+        QiCutAudioExportFormat::Mp3 => "mp3",
+    };
+    let output = format!(
+        "exports/qicut-audio-mix-{:x}.{extension}",
+        qicut_timestamp()
+    );
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())?;
+    let result = runtime
+        .block_on(QiCutRenderEngine::from_environment().export_sequence_audio(
+            store,
+            project,
+            sequence_id,
+            &output,
+            false,
+            QiCutAudioExportOptions::default(),
+        ))
+        .map_err(|error| error.to_string())?;
+    Ok(QiCutUiOperationResult {
+        status: format!(
+            "Exported {} mixed sequence audio ({}, {} Hz, {} channels)",
+            result.output_relative_path,
+            extension.to_ascii_uppercase(),
+            result.sample_rate_hz,
+            result.channels
+        ),
         project: None,
         selected_track_id: None,
         selected_clip_id: None,
