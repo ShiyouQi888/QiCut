@@ -1223,6 +1223,7 @@ dependencies = [
  "qicut-core",
  "qicut-ipc",
  "qicut-media",
+ "qicut-preferences",
  "qicut-project",
  "qicut-render",
  "qicut-services",
@@ -1257,6 +1258,7 @@ dependencies = [
  "qicut-ipc",
  "qicut-media",
  "qicut-openfilm",
+ "qicut-preferences",
  "qicut-project",
  "qicut-render",
  "qicut-services",
@@ -1304,6 +1306,17 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+]
+
+[[package]]
+name = "qicut-preferences"
+version = "0.1.0"
+dependencies = [
+ "qicut-project",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
 ]
 
 [[package]]

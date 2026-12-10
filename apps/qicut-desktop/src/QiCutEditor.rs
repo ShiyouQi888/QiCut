@@ -31,6 +31,7 @@ use qicut_media::{
     qicut_analyze_media_import, qicut_build_local_media_index, qicut_builtin_sound,
     qicut_openfilm_library_item, qicut_search_local_media_index_page,
 };
+use qicut_preferences::{QiCutCaptionLookStore, QiCutSavedCaptionLook};
 use qicut_project::{
     QiCutAnimatedProperty, QiCutAsset, QiCutAssetGeneration, QiCutAssetKind, QiCutAssetMetadata,
     QiCutAssetProvenance, QiCutBlendMode, QiCutCanvasAuthor, QiCutCanvasBoard, QiCutCanvasColor,
@@ -45,11 +46,13 @@ use qicut_project::{
     QiCutTimelineMarkerColor, QiCutTimelineMovePreset, QiCutTimelineTransitionEdge,
     QiCutTimelineTransitionKind, QiCutTrack, QiCutTrackKind, QiCutTransformAnchor, QiCutValue,
     qicut_auto_time_caption_words, qicut_build_canvas_template, qicut_caption_cue_id,
-    qicut_caption_visual_style_from_styles, qicut_parse_webvtt_document,
-    qicut_snap_clip_start_excluding, qicut_snap_clip_start_for_duration,
-    qicut_timeline_marker_position_us, qicut_update_caption_animation_preset,
-    qicut_update_caption_look_for_cue, qicut_update_caption_look_styles,
-    qicut_update_caption_visual_styles, qicut_update_caption_word_effect_styles,
+    qicut_caption_visual_style_for_cue, qicut_caption_visual_style_from_styles,
+    qicut_parse_webvtt_document, qicut_snap_clip_start_excluding,
+    qicut_snap_clip_start_for_duration, qicut_timeline_marker_position_us,
+    qicut_update_caption_animation_preset, qicut_update_caption_look_for_cue,
+    qicut_update_caption_look_styles, qicut_update_caption_visual_styles,
+    qicut_update_caption_visual_styles_for_cue, qicut_update_caption_visual_styles_for_track,
+    qicut_update_caption_word_effect_styles,
 };
 use qicut_render::{
     QiCutAudioPcmStream, QiCutRenderEngine, QiCutRenderOptions, QiCutRenderSession,
@@ -6204,7 +6207,7 @@ pub(super) fn qicut_apply_selected_caption_animation_preset(
 pub(super) fn qicut_apply_selected_caption_word_effect(
     effect: QiCutCaptionWordEffect,
 ) -> Result<(), String> {
-    let (sequence_id, track) = qicut_selected_caption_track_snapshot()?;
+    let (sequence_id, track, _) = qicut_selected_caption_track_snapshot()?;
     let styles = qicut_update_caption_word_effect_styles(
         &track.caption_styles,
         effect,
@@ -6222,7 +6225,7 @@ pub(super) fn qicut_apply_selected_caption_word_effect(
 }
 
 pub(super) fn qicut_auto_time_selected_caption_words() -> Result<(), String> {
-    let (sequence_id, track) = qicut_selected_caption_track_snapshot()?;
+    let (sequence_id, track, _) = qicut_selected_caption_track_snapshot()?;
     let (captions, timed_word_count) = qicut_auto_time_caption_words(&track.captions)?;
     if timed_word_count == 0 {
         return Err("The captions track has no untimed words to estimate".to_owned());
@@ -6244,7 +6247,7 @@ pub(super) fn qicut_auto_time_selected_caption_words() -> Result<(), String> {
     )
 }
 
-fn qicut_selected_caption_track_snapshot() -> Result<(String, QiCutTrack), String> {
+fn qicut_selected_caption_track_snapshot() -> Result<(String, QiCutTrack, Option<String>), String> {
     let state = qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
     if state.busy {
         return Err("Wait for the current render or import to finish".to_owned());
@@ -6280,7 +6283,71 @@ fn qicut_selected_caption_track_snapshot() -> Result<(String, QiCutTrack), Strin
     if track.locked {
         return Err(format!("Captions track is locked: {}", track.id));
     }
-    Ok((sequence.id.clone(), track.clone()))
+    let selected_cue_id = state
+        .selected_caption_id
+        .as_ref()
+        .filter(|caption_id| track.captions.iter().any(|cue| &cue.id == *caption_id))
+        .cloned();
+    Ok((sequence.id.clone(), track.clone(), selected_cue_id))
+}
+
+pub(super) fn qicut_saved_caption_looks() -> Result<Vec<QiCutSavedCaptionLook>, String> {
+    QiCutCaptionLookStore::for_current_user()
+        .and_then(|store| store.list())
+        .map_err(|error| error.to_string())
+}
+
+pub(super) fn qicut_save_selected_caption_look() -> Result<QiCutSavedCaptionLook, String> {
+    let (_, track, selected_cue_id) = qicut_selected_caption_track_snapshot()?;
+    let style = selected_cue_id.as_deref().map_or_else(
+        || qicut_caption_visual_style_from_styles(&track.caption_styles),
+        |caption_id| qicut_caption_visual_style_for_cue(&track.caption_styles, caption_id),
+    );
+    let store = QiCutCaptionLookStore::for_current_user().map_err(|error| error.to_string())?;
+    let looks = store.list().map_err(|error| error.to_string())?;
+    let mut suffix = 1_u32;
+    let name = loop {
+        let candidate = format!("My Look {suffix}");
+        if !looks.iter().any(|look| look.name == candidate) {
+            break candidate;
+        }
+        suffix = suffix
+            .checked_add(1)
+            .ok_or_else(|| "No available saved-look name remains".to_owned())?;
+    };
+    store.save(&name, style).map_err(|error| error.to_string())
+}
+
+pub(super) fn qicut_apply_selected_saved_caption_look(look_id: &str) -> Result<(), String> {
+    let look = QiCutCaptionLookStore::for_current_user()
+        .and_then(|store| store.get(look_id))
+        .map_err(|error| error.to_string())?;
+    let (sequence_id, track, selected_cue_id) = qicut_selected_caption_track_snapshot()?;
+    let track_id = track.id.clone();
+    let command = if let Some(caption_id) = selected_cue_id {
+        let (cue, styles) =
+            qicut_update_caption_visual_styles_for_cue(&track, &caption_id, &look.style)?;
+        QiCutEditCommand::SetCaptionCueAndStyles {
+            sequence_id,
+            track_id,
+            cue,
+            styles,
+        }
+    } else {
+        let styles = qicut_update_caption_visual_styles_for_track(&track, &look.style)?;
+        QiCutEditCommand::SetCaptionStyles {
+            sequence_id,
+            track_id,
+            styles,
+        }
+    };
+    qicut_apply_command(command, format!("Applied saved caption look {}", look.name))
+}
+
+pub(super) fn qicut_delete_saved_caption_look(look_id: &str) -> Result<(), String> {
+    QiCutCaptionLookStore::for_current_user()
+        .and_then(|store| store.delete(look_id))
+        .map_err(|error| error.to_string())
 }
 
 pub(super) fn qicut_apply_selected_caption_look(look: QiCutCaptionLook) -> Result<(), String> {
@@ -6482,7 +6549,11 @@ fn qicut_caption_transcript_snapshot(
 
 pub(super) fn qicut_selected_caption_visual_values() -> Option<[String; 16]> {
     let (_, styles, _) = qicut_selected_caption_styles()?;
-    let visual = qicut_caption_visual_style_from_styles(&styles);
+    let selected_caption_id = qicut_lock_state()?.selected_caption_id.clone();
+    let visual = selected_caption_id.as_deref().map_or_else(
+        || qicut_caption_visual_style_from_styles(&styles),
+        |caption_id| qicut_caption_visual_style_for_cue(&styles, caption_id),
+    );
     Some([
         visual.font_family.unwrap_or_default(),
         visual
@@ -6502,25 +6573,50 @@ pub(super) fn qicut_selected_caption_visual_values() -> Option<[String; 16]> {
         visual
             .strike
             .map_or_else(String::new, |strike| strike.to_string()),
-        visual
-            .outline_width_px
-            .map_or_else(String::new, |width| width.to_string()),
+        visual.outline_width_px.map_or_else(
+            || {
+                visual
+                    .outline_width_em
+                    .map_or_else(String::new, |width| format!("{width:.3}em"))
+            },
+            |width| width.to_string(),
+        ),
         visual.outline_color.unwrap_or_default(),
         visual
             .opacity_percent
             .map_or_else(String::new, |opacity| opacity.to_string()),
-        visual
-            .letter_spacing_px
-            .map_or_else(String::new, |spacing| format!("{spacing:.2}")),
-        visual
-            .shadow_offset_x_px
-            .map_or_else(String::new, |offset| offset.to_string()),
-        visual
-            .shadow_offset_y_px
-            .map_or_else(String::new, |offset| offset.to_string()),
-        visual
-            .shadow_blur_px
-            .map_or_else(String::new, |blur| blur.to_string()),
+        visual.letter_spacing_px.map_or_else(
+            || {
+                visual
+                    .letter_spacing_em
+                    .map_or_else(String::new, |spacing| format!("{spacing:.3}em"))
+            },
+            |spacing| format!("{spacing:.2}"),
+        ),
+        visual.shadow_offset_x_px.map_or_else(
+            || {
+                visual
+                    .shadow_offset_x_em
+                    .map_or_else(String::new, |offset| format!("{offset:.3}em"))
+            },
+            |offset| offset.to_string(),
+        ),
+        visual.shadow_offset_y_px.map_or_else(
+            || {
+                visual
+                    .shadow_offset_y_em
+                    .map_or_else(String::new, |offset| format!("{offset:.3}em"))
+            },
+            |offset| offset.to_string(),
+        ),
+        visual.shadow_blur_px.map_or_else(
+            || {
+                visual
+                    .shadow_blur_em
+                    .map_or_else(String::new, |blur| format!("{blur:.3}em"))
+            },
+            |blur| blur.to_string(),
+        ),
         visual.shadow_color.unwrap_or_default(),
     ])
 }
@@ -6578,8 +6674,16 @@ pub(super) fn qicut_apply_selected_caption_visual_style(
         )
     };
     let letter_spacing = letter_spacing.trim();
-    let letter_spacing_px = if letter_spacing.is_empty() {
-        None
+    let (letter_spacing_px, letter_spacing_em) = if letter_spacing.is_empty() {
+        (None, None)
+    } else if let Some(number) = letter_spacing.strip_suffix("em") {
+        let number = number
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|value| value.is_finite() && (-1.0..=1.0).contains(value))
+            .ok_or_else(|| "Letter spacing must be from -1 to 1 em".to_owned())?;
+        (None, Some(number))
     } else {
         let number = letter_spacing
             .strip_suffix("px")
@@ -6588,8 +6692,10 @@ pub(super) fn qicut_apply_selected_caption_visual_style(
             .parse::<f64>()
             .ok()
             .filter(|value| value.is_finite() && (-64.0..=64.0).contains(value))
-            .ok_or_else(|| "Letter spacing must be from -64 to 64 pixels".to_owned())?;
-        Some(number)
+            .ok_or_else(|| {
+                "Letter spacing must be from -64 to 64 pixels or -1 to 1 em".to_owned()
+            })?;
+        (Some(number), None)
     };
     let font_weight = font_weight.trim();
     let font_weight = if font_weight.is_empty() {
@@ -6615,8 +6721,16 @@ pub(super) fn qicut_apply_selected_caption_visual_style(
     let underline = parse_optional_bool(&underline, "Underline")?;
     let strike = parse_optional_bool(&strike, "Strike")?;
     let outline_width = outline_width.trim();
-    let outline_width_px = if outline_width.is_empty() {
-        None
+    let (outline_width_px, outline_width_em) = if outline_width.is_empty() {
+        (None, None)
+    } else if let Some(value) = outline_width.strip_suffix("em") {
+        let value = value
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|value| value.is_finite() && (0.0..=0.4).contains(value))
+            .ok_or_else(|| "Outline width must be from 0 to 0.4 em".to_owned())?;
+        (None, Some(value))
     } else {
         let value = outline_width
             .strip_suffix("px")
@@ -6625,30 +6739,49 @@ pub(super) fn qicut_apply_selected_caption_visual_style(
             .parse::<f64>()
             .ok()
             .filter(|value| value.is_finite() && (0.0..=16.0).contains(value))
-            .ok_or_else(|| "Outline width must be from 0 to 16 pixels".to_owned())?;
-        Some(value.round() as u8)
+            .ok_or_else(|| "Outline width must be from 0 to 16 pixels or 0 to 0.4 em".to_owned())?;
+        (Some(value.round() as u8), None)
     };
     let outline_color = outline_color.trim();
     let outline_color = (!outline_color.is_empty()).then(|| outline_color.to_owned());
-    let parse_shadow_offset = |value: &str, label: &str| -> Result<Option<i8>, String> {
+    let parse_shadow_offset =
+        |value: &str, label: &str| -> Result<(Option<i8>, Option<f64>), String> {
+            let value = value.trim();
+            if value.is_empty() {
+                return Ok((None, None));
+            }
+            if let Some(number) = value.strip_suffix("em") {
+                let number = number
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|value| value.is_finite() && (-2.0..=2.0).contains(value))
+                    .ok_or_else(|| format!("{label} must be from -2 to 2 em"))?;
+                return Ok((None, Some(number)));
+            }
+            let value = value
+                .strip_suffix("px")
+                .unwrap_or(value)
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|value| value.is_finite() && (-8.0..=8.0).contains(value))
+                .ok_or_else(|| format!("{label} must be from -8 to 8 pixels or -2 to 2 em"))?;
+            Ok((Some(value.round() as i8), None))
+        };
+    let parse_shadow_blur = |value: &str| -> Result<(Option<u8>, Option<f64>), String> {
         let value = value.trim();
         if value.is_empty() {
-            return Ok(None);
+            return Ok((None, None));
         }
-        let value = value
-            .strip_suffix("px")
-            .unwrap_or(value)
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .filter(|value| value.is_finite() && (-8.0..=8.0).contains(value))
-            .ok_or_else(|| format!("{label} must be from -8 to 8 pixels"))?;
-        Ok(Some(value.round() as i8))
-    };
-    let parse_shadow_blur = |value: &str| -> Result<Option<u8>, String> {
-        let value = value.trim();
-        if value.is_empty() {
-            return Ok(None);
+        if let Some(number) = value.strip_suffix("em") {
+            let number = number
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|value| value.is_finite() && (0.0..=2.0).contains(value))
+                .ok_or_else(|| "Shadow blur must be from 0 to 2 em".to_owned())?;
+            return Ok((None, Some(number)));
         }
         let value = value
             .strip_suffix("px")
@@ -6657,12 +6790,14 @@ pub(super) fn qicut_apply_selected_caption_visual_style(
             .parse::<f64>()
             .ok()
             .filter(|value| value.is_finite() && (0.0..=8.0).contains(value))
-            .ok_or_else(|| "Shadow blur must be from 0 to 8 pixels".to_owned())?;
-        Ok(Some(value.round() as u8))
+            .ok_or_else(|| "Shadow blur must be from 0 to 8 pixels or 0 to 2 em".to_owned())?;
+        Ok((Some(value.round() as u8), None))
     };
-    let shadow_offset_x_px = parse_shadow_offset(&shadow_offset_x, "Shadow X offset")?;
-    let shadow_offset_y_px = parse_shadow_offset(&shadow_offset_y, "Shadow Y offset")?;
-    let shadow_blur_px = parse_shadow_blur(&shadow_blur)?;
+    let (shadow_offset_x_px, shadow_offset_x_em) =
+        parse_shadow_offset(&shadow_offset_x, "Shadow X offset")?;
+    let (shadow_offset_y_px, shadow_offset_y_em) =
+        parse_shadow_offset(&shadow_offset_y, "Shadow Y offset")?;
+    let (shadow_blur_px, shadow_blur_em) = parse_shadow_blur(&shadow_blur)?;
     let shadow_color = shadow_color.trim();
     let shadow_color = (!shadow_color.is_empty()).then(|| shadow_color.to_owned());
 
@@ -6700,36 +6835,53 @@ pub(super) fn qicut_apply_selected_caption_visual_style(
     }
     let sequence_id = sequence.id.clone();
     let track_id = track.id.clone();
-    let styles = qicut_update_caption_visual_styles(
-        &track.caption_styles,
-        &QiCutCaptionVisualStyle {
-            font_family,
-            font_size_px: font_size,
-            text_color,
-            background_color,
-            opacity_percent,
-            letter_spacing_px,
-            font_weight,
-            italic,
-            underline,
-            strike,
-            outline_width_px,
-            outline_color,
-            shadow_offset_x_px,
-            shadow_offset_y_px,
-            shadow_blur_px,
-            shadow_color,
-        },
-    )?;
-    drop(state);
-    qicut_apply_command(
+    let visual = QiCutCaptionVisualStyle {
+        font_family,
+        font_size_px: font_size,
+        text_color,
+        background_color,
+        opacity_percent,
+        letter_spacing_px,
+        letter_spacing_em,
+        font_weight,
+        italic,
+        underline,
+        strike,
+        outline_width_px,
+        outline_width_em,
+        outline_color,
+        shadow_offset_x_px,
+        shadow_offset_x_em,
+        shadow_offset_y_px,
+        shadow_offset_y_em,
+        shadow_blur_px,
+        shadow_blur_em,
+        shadow_color,
+    };
+    let selected_caption_id = state.selected_caption_id.as_deref().filter(|caption_id| {
+        track
+            .captions
+            .iter()
+            .any(|cue| cue.id.as_str() == *caption_id)
+    });
+    let command = if let Some(caption_id) = selected_caption_id {
+        let (cue, styles) = qicut_update_caption_visual_styles_for_cue(track, caption_id, &visual)?;
+        QiCutEditCommand::SetCaptionCueAndStyles {
+            sequence_id,
+            track_id,
+            cue,
+            styles,
+        }
+    } else {
+        let styles = qicut_update_caption_visual_styles(&track.caption_styles, &visual)?;
         QiCutEditCommand::SetCaptionStyles {
             sequence_id,
             track_id,
             styles,
-        },
-        "Updated visual caption style".to_owned(),
-    )
+        }
+    };
+    drop(state);
+    qicut_apply_command(command, "Updated visual caption style".to_owned())
 }
 
 pub(super) fn qicut_save_selected_caption_styles(css: String) -> Result<(), String> {

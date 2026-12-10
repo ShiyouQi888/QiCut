@@ -10,6 +10,7 @@ members = [
     "crates/qicut-vision",
     "crates/qicut-render",
     "crates/qicut-openfilm",
+    "crates/qicut-preferences",
     "crates/qicut-services",
     "apps/qicut-mcp",
     "apps/qicut-desktop",
@@ -40,6 +41,7 @@ qicut-media = { path = "crates/qicut-media" }
 qicut-mediapipe-vision = { path = "crates/qicut-mediapipe-vision" }
 qicut-vision = { path = "crates/qicut-vision" }
 qicut-openfilm = { path = "crates/qicut-openfilm" }
+qicut-preferences = { path = "crates/qicut-preferences" }
 qicut-render = { path = "crates/qicut-render" }
 qicut-services = { path = "crates/qicut-services" }
 qicut-project = { path = "crates/qicut-project" }

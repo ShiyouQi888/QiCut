@@ -7,7 +7,10 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{QiCutCaptionCue, QiCutTrack, qicut_is_css_identifier};
+use super::{
+    QICUT_CAPTION_CUE_VISUAL_STYLE_MARKER, QiCutCaptionCue, QiCutTrack, qicut_caption_scope_key,
+    qicut_caption_selector_id, qicut_is_project_id,
+};
 
 pub const QICUT_CAPTION_LOOK_MARKER: &str = "/* QiCut caption look:";
 
@@ -152,6 +155,9 @@ pub fn qicut_update_caption_look_styles(
                 && !style
                     .trim_start()
                     .starts_with("/* QiCut visual caption style */")
+                && !style
+                    .trim_start()
+                    .starts_with(QICUT_CAPTION_CUE_VISUAL_STYLE_MARKER)
         })
         .cloned()
         .collect::<Vec<_>>();
@@ -178,12 +184,7 @@ pub fn qicut_update_caption_look_for_cue(
     caption_id: &str,
     look: QiCutCaptionLook,
 ) -> Result<(QiCutCaptionCue, Vec<String>), String> {
-    if caption_id.is_empty()
-        || caption_id.len() > 128
-        || !caption_id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
-    {
+    if !qicut_is_project_id(caption_id) {
         return Err("caption cue ID must be a valid QiCut project ID".to_owned());
     }
     let cue = track
@@ -193,10 +194,14 @@ pub fn qicut_update_caption_look_for_cue(
         .cloned()
         .ok_or_else(|| "caption cue not found".to_owned())?;
     let cue_marker = qicut_caption_cue_look_marker(&cue.id);
+    let cue_visual_marker = qicut_caption_cue_visual_marker(&cue.id);
     let mut styles = track
         .caption_styles
         .iter()
-        .filter(|style| !style.trim_start().starts_with(&cue_marker))
+        .filter(|style| {
+            let style = style.trim_start();
+            !style.starts_with(&cue_marker) && !style.starts_with(&cue_visual_marker)
+        })
         .cloned()
         .collect::<Vec<_>>();
     if look == QiCutCaptionLook::None {
@@ -204,42 +209,7 @@ pub fn qicut_update_caption_look_for_cue(
     }
 
     let mut updated_cue = cue;
-    let selector_id = match updated_cue.webvtt_id.as_deref() {
-        Some(id) if qicut_is_css_identifier(id) => {
-            if track
-                .captions
-                .iter()
-                .any(|other| other.id != caption_id && other.webvtt_id.as_deref() == Some(id))
-            {
-                return Err(format!(
-                    "caption cue ID `{id}` is shared by another cue; assign unique WebVTT IDs before applying a look to one cue"
-                ));
-            }
-            id.to_owned()
-        }
-        Some(_) => {
-            return Err(
-                "caption cue has a WebVTT ID that cannot be targeted by QiCut's supported CSS selector syntax"
-                    .to_owned(),
-            );
-        }
-        None => {
-            let hash = qicut_caption_id_hash(&updated_cue.id);
-            let base_id = format!("qicutlook_{hash:016x}");
-            let mut id = base_id.clone();
-            let mut suffix = 0_u32;
-            while track
-                .captions
-                .iter()
-                .any(|other| other.id != caption_id && other.webvtt_id.as_deref() == Some(&id))
-            {
-                suffix = suffix.saturating_add(1);
-                id = format!("{base_id}_{suffix}");
-            }
-            updated_cue.webvtt_id = Some(id.clone());
-            id
-        }
-    };
+    let selector_id = qicut_caption_selector_id(track, &mut updated_cue)?;
 
     let declarations = qicut_caption_look_declarations(look);
     styles.push(format!(
@@ -252,21 +222,17 @@ pub fn qicut_update_caption_look_for_cue(
 }
 
 fn qicut_caption_cue_look_marker(caption_id: &str) -> String {
-    let mut encoded_id = String::with_capacity(caption_id.len().saturating_mul(2));
-    for byte in caption_id.bytes() {
-        use std::fmt::Write as _;
-        let _ = write!(encoded_id, "{byte:02x}");
-    }
-    format!("{QICUT_CAPTION_LOOK_MARKER} cue={encoded_id} ")
+    format!(
+        "{QICUT_CAPTION_LOOK_MARKER} cue={} ",
+        qicut_caption_scope_key(caption_id)
+    )
 }
 
-fn qicut_caption_id_hash(caption_id: &str) -> u64 {
-    caption_id
-        .as_bytes()
-        .iter()
-        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
-            (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
-        })
+fn qicut_caption_cue_visual_marker(caption_id: &str) -> String {
+    format!(
+        "{QICUT_CAPTION_CUE_VISUAL_STYLE_MARKER} cue={} ",
+        qicut_caption_scope_key(caption_id)
+    )
 }
 
 fn qicut_validate_caption_style_blocks(styles: &[String]) -> Result<(), String> {

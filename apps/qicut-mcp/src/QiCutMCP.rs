@@ -105,6 +105,7 @@ use qicut_openrouter_video::{
     qicut_openrouter_task_id, qicut_openrouter_validate_video_request,
     qicut_openrouter_video_models,
 };
+use qicut_preferences::{QICUT_SAVED_CAPTION_LOOK_LIMIT, QiCutCaptionLookStore};
 use qicut_project::{
     QICUT_PRODUCT_MARKER, QICUT_TRANSCRIPT_PAGE_LIMIT, QiCutAnimatedProperty, QiCutAsset,
     QiCutAssetGeneration, QiCutAssetKind, QiCutAssetMetadata, QiCutAssetProvenance, QiCutBlendMode,
@@ -123,7 +124,8 @@ use qicut_project::{
     qicut_timeline_marker_position_us, qicut_timeline_transition_is_current, qicut_transcript_page,
     qicut_transcript_selection_ranges, qicut_update_caption_animation_preset,
     qicut_update_caption_look_for_cue, qicut_update_caption_look_styles,
-    qicut_update_caption_visual_styles, qicut_update_caption_word_effect_styles,
+    qicut_update_caption_visual_styles, qicut_update_caption_visual_styles_for_cue,
+    qicut_update_caption_visual_styles_for_track, qicut_update_caption_word_effect_styles,
 };
 use qicut_render::{
     QiCutColorMatchReference, QiCutRenderEngine, QiCutRenderJobOptions, QiCutRenderOptions,
@@ -2564,6 +2566,34 @@ pub struct QiCutCaptionLookApplyInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutCaptionSavedLookSaveInput {
+    #[schemars(length(min = 1, max = 48))]
+    pub name: String,
+    /// Typed, validated look variables. OpenFilm look size is intentionally not saved.
+    pub style: QiCutCaptionVisualStyle,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutCaptionSavedLookDeleteInput {
+    #[schemars(length(min = 1, max = 64))]
+    pub look_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutCaptionSavedLookApplyInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    pub sequence_id: String,
+    pub track_id: String,
+    #[schemars(length(max = 128))]
+    #[serde(default)]
+    pub cue_id: Option<String>,
+    #[schemars(length(min = 1, max = 64))]
+    pub look_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutCaptionImportInput {
     pub project_id: String,
     pub expected_revision: u64,
@@ -3897,6 +3927,10 @@ impl QiCutMcpServer {
                 "caption.animation.apply_preset",
                 "caption.look.catalog",
                 "caption.look.apply",
+                "caption.look.saved.list",
+                "caption.look.saved.save",
+                "caption.look.saved.delete",
+                "caption.look.saved.apply",
                 "caption.set_styles",
                 "caption.set_visual_style",
                 "caption.translate",
@@ -4282,6 +4316,26 @@ impl QiCutMcpServer {
             "scope": "One captions track by default; optional cue_id targets one native caption cue using ::cue(#id).",
             "mutation": "Revision-checked and undoable; track scope replaces QiCut-generated look/visual overrides, cue scope replaces only that cue's generated look while preserving authored WebVTT styles.",
             "renderer_limitations": "Separate outline/shadow colors map to ASS. ASS edge blur approximates CSS shadow blur; tracks with nontransparent cue-background rules reserve ASS BackColour for boxes and suppress separate shadow tags. Font stacks reduce to a platform font; cue box padding/radius are not represented."
+        });
+        capabilities["caption_saved_looks"] = json!({
+            "scope": "Per-user and shared across projects",
+            "tools": [
+                "caption.look.saved.list",
+                "caption.look.saved.save",
+                "caption.look.saved.delete",
+                "caption.look.saved.apply"
+            ],
+            "limit": QICUT_SAVED_CAPTION_LOOK_LIMIT,
+            "saved_properties": [
+                "font_family", "font_weight", "italic", "text_color", "background_color",
+                "outline_width_px", "outline_width_em", "outline_color",
+                "shadow_offset_x_px", "shadow_offset_x_em", "shadow_offset_y_px",
+                "shadow_offset_y_em", "shadow_blur_px", "shadow_blur_em", "shadow_color",
+                "letter_spacing_px", "letter_spacing_em"
+            ],
+            "preserves_caption_size": true,
+            "mutation": "Saved profile data uses a cross-process lock and atomic replace; applying a look is revision-checked and undoable.",
+            "limitations": "ASS approximates CSS relative em stroke/spacing and does not represent OpenFilm box padding/radius or glow."
         });
         capabilities["caption_word_effects"] = json!({
             "tools": ["caption.word_timing.auto", "caption.word_effect"],
@@ -16456,6 +16510,140 @@ impl QiCutMcpServer {
         {
             Ok(Ok(mutation)) => Self::response_ok(json!({
                 "look": look_id,
+                "scope": scope,
+                "mutation": mutation
+            })),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "caption.look.saved.list",
+        description = "List up to 24 per-user caption looks saved for reuse across QiCut projects. Each saved look contains typed font, color, box, spacing, outline, shadow, and italic values; caption size is not changed by applying a saved look."
+    )]
+    async fn caption_saved_look_list(&self) -> Json<QiCutToolResponse> {
+        match QiCutCaptionLookStore::for_current_user().and_then(|store| store.list()) {
+            Ok(looks) => Self::response_ok(json!({
+                "looks": looks,
+                "limit": QICUT_SAVED_CAPTION_LOOK_LIMIT
+            })),
+            Err(error) => Self::response_error("CAPTION_LOOK_STORE_ERROR", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "caption.look.saved.save",
+        description = "Save a per-user caption look for reuse across QiCut projects. Provide a name up to 48 characters and a typed QiCutCaptionVisualStyle. The latest 24 looks are retained. OpenFilm look variables are mapped to QiCut's supported typed fields; font size, underline, and strike are excluded so applying the saved look does not change caption size or placement."
+    )]
+    async fn caption_saved_look_save(
+        &self,
+        Parameters(input): Parameters<QiCutCaptionSavedLookSaveInput>,
+    ) -> Json<QiCutToolResponse> {
+        match QiCutCaptionLookStore::for_current_user()
+            .and_then(|store| store.save(&input.name, input.style))
+        {
+            Ok(look) => Self::response_ok(json!({"look": look})),
+            Err(error) => Self::response_error("INVALID_CAPTION_LOOK", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "caption.look.saved.delete",
+        description = "Delete one per-user saved caption look by look_id. This changes only the user's QiCut preferences, not an open project."
+    )]
+    async fn caption_saved_look_delete(
+        &self,
+        Parameters(input): Parameters<QiCutCaptionSavedLookDeleteInput>,
+    ) -> Json<QiCutToolResponse> {
+        match QiCutCaptionLookStore::for_current_user()
+            .and_then(|store| store.delete(&input.look_id))
+        {
+            Ok(()) => Self::response_ok(json!({"deleted_look_id": input.look_id})),
+            Err(error) => Self::response_error("CAPTION_LOOK_NOT_FOUND", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "caption.look.saved.apply",
+        description = "Apply a saved per-user caption look to a captions track, or provide cue_id to apply it to one native cue. Caption size remains unchanged. Cue and style are assigned atomically through one revision-checked, undoable project mutation; a cue without a WebVTT ID receives a stable QiCut selector ID. Authored CSS and independent animation/word-effect styles remain intact. Track scope replaces QiCut-generated looks on all cues; cue scope changes only the selected cue. ASS approximates CSS em stroke/spacing and omits OpenFilm box padding/radius and glow."
+    )]
+    async fn caption_saved_look_apply(
+        &self,
+        Parameters(input): Parameters<QiCutCaptionSavedLookApplyInput>,
+    ) -> Json<QiCutToolResponse> {
+        let look = match QiCutCaptionLookStore::for_current_user()
+            .and_then(|store| store.get(&input.look_id))
+        {
+            Ok(look) => look,
+            Err(error) => return Self::response_error("CAPTION_LOOK_NOT_FOUND", error.to_string()),
+        };
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        let Some(sequence) = project
+            .sequences
+            .iter()
+            .find(|sequence| sequence.id == input.sequence_id)
+        else {
+            return Self::response_error(
+                "CAPTION_NOT_FOUND",
+                "sequence or caption track not found",
+            );
+        };
+        let Some(track) = sequence
+            .tracks
+            .iter()
+            .find(|track| track.id == input.track_id)
+        else {
+            return Self::response_error(
+                "CAPTION_NOT_FOUND",
+                "sequence or caption track not found",
+            );
+        };
+        if track.kind != QiCutTrackKind::Captions {
+            return Self::response_error("INVALID_CAPTION_TRACK", "track is not a captions track");
+        }
+        if track.locked {
+            return Self::response_error("TRACK_LOCKED", "captions track is locked");
+        }
+        let command = if let Some(caption_id) = input.cue_id.as_deref() {
+            let (cue, styles) =
+                match qicut_update_caption_visual_styles_for_cue(track, caption_id, &look.style) {
+                    Ok(updated) => updated,
+                    Err(message) => return Self::response_error("INVALID_CAPTION_LOOK", message),
+                };
+            QiCutEditCommand::SetCaptionCueAndStyles {
+                sequence_id: input.sequence_id.clone(),
+                track_id: input.track_id.clone(),
+                cue,
+                styles,
+            }
+        } else {
+            let styles = match qicut_update_caption_visual_styles_for_track(track, &look.style) {
+                Ok(styles) => styles,
+                Err(message) => return Self::response_error("INVALID_CAPTION_LOOK", message),
+            };
+            QiCutEditCommand::SetCaptionStyles {
+                sequence_id: input.sequence_id.clone(),
+                track_id: input.track_id.clone(),
+                styles,
+            }
+        };
+        let scope = input.cue_id.as_deref().map_or_else(
+            || json!({"kind": "track", "track_id": input.track_id}),
+            |cue_id| json!({"kind": "cue", "cue_id": cue_id}),
+        );
+        let look_id = look.id;
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(mutation)) => Self::response_ok(json!({
+                "look_id": look_id,
                 "scope": scope,
                 "mutation": mutation
             })),

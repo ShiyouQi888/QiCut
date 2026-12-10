@@ -174,6 +174,10 @@ const QICUT_MENU_VISION_CUTOUT_VIDEO_VITMATTE: u32 = 14_207;
 const QICUT_MENU_VISION_CUTOUT_VIDEO_FAST: u32 = 14_208;
 const QICUT_MENU_CAPTION_ANIMATION_BASE: u32 = 14_300;
 const QICUT_MENU_CAPTION_LOOK_BASE: u32 = 14_320;
+const QICUT_MENU_CAPTION_SAVED_LOOK_BASE: u32 = 14_340;
+const QICUT_MENU_CAPTION_SAVE_LOOK: u32 = 14_364;
+const QICUT_MENU_CAPTION_DELETE_LOOK_BASE: u32 = 14_365;
+const QICUT_MENU_CAPTION_SAVED_LOOK_LIMIT: u32 = 24;
 const QICUT_MENU_OPENFILM_BASE: u32 = 5_000;
 const QICUT_MENU_OPENFILM_CATEGORY_BASE: u32 = 6_000;
 const QICUT_MENU_OPENFILM_GROUP_BASE: u32 = 6_100;
@@ -2032,7 +2036,7 @@ unsafe fn qicut_create_caption_controls(hwnd: HWND) {
         (QICUT_CONTROL_CAPTION_VISUAL_STRIKE_LABEL, "Strike"),
         (
             QICUT_CONTROL_CAPTION_VISUAL_OUTLINE_WIDTH_LABEL,
-            "Outline px",
+            "Outline px/em",
         ),
         (
             QICUT_CONTROL_CAPTION_VISUAL_OUTLINE_COLOR_LABEL,
@@ -2041,19 +2045,19 @@ unsafe fn qicut_create_caption_controls(hwnd: HWND) {
         (QICUT_CONTROL_CAPTION_VISUAL_OPACITY_LABEL, "Opacity %"),
         (
             QICUT_CONTROL_CAPTION_VISUAL_LETTER_SPACING_LABEL,
-            "Tracking px",
+            "Tracking px/em",
         ),
         (
             QICUT_CONTROL_CAPTION_VISUAL_SHADOW_OFFSET_LABEL,
-            "Shadow X px",
+            "Shadow X px/em",
         ),
         (
             QICUT_CONTROL_CAPTION_VISUAL_SHADOW_OFFSET_Y_LABEL,
-            "Shadow Y px",
+            "Shadow Y px/em",
         ),
         (
             QICUT_CONTROL_CAPTION_VISUAL_SHADOW_BLUR_LABEL,
-            "Shadow blur",
+            "Shadow blur px/em",
         ),
         (
             QICUT_CONTROL_CAPTION_VISUAL_SHADOW_COLOR_LABEL,
@@ -5977,6 +5981,10 @@ fn qicut_show_caption_animation_menu(hwnd: HWND) -> Result<(), String> {
         qicut_wide("Look: Thin"),
         qicut_wide("Look: Renderer Default"),
     ];
+    let saved_looks = qicut_editor::qicut_saved_caption_looks()?;
+    if saved_looks.len() > QICUT_MENU_CAPTION_SAVED_LOOK_LIMIT as usize {
+        return Err("QiCut returned more saved caption looks than the menu can display".to_owned());
+    }
     let result = (|| {
         for (index, label) in labels.iter().enumerate() {
             if unsafe {
@@ -6033,6 +6041,55 @@ fn qicut_show_caption_animation_menu(hwnd: HWND) -> Result<(), String> {
                 return Err("Windows could not populate the caption look presets".to_owned());
             }
         }
+        if unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) } == 0 {
+            return Err("Windows could not add the saved caption looks section".to_owned());
+        }
+        for (index, look) in saved_looks.iter().enumerate() {
+            let label = qicut_wide(&format!("Saved look: {}", look.name));
+            if unsafe {
+                AppendMenuW(
+                    menu,
+                    MF_STRING,
+                    (QICUT_MENU_CAPTION_SAVED_LOOK_BASE + index as u32) as usize,
+                    label.as_ptr(),
+                )
+            } == 0
+            {
+                return Err("Windows could not populate saved caption looks".to_owned());
+            }
+        }
+        if unsafe {
+            AppendMenuW(
+                menu,
+                MF_STRING,
+                QICUT_MENU_CAPTION_SAVE_LOOK as usize,
+                qicut_wide("Save current look").as_ptr(),
+            )
+        } == 0
+        {
+            return Err("Windows could not add the save caption look action".to_owned());
+        }
+        if !saved_looks.is_empty() {
+            if unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) } == 0 {
+                return Err("Windows could not add saved look management actions".to_owned());
+            }
+            for (index, look) in saved_looks.iter().enumerate() {
+                let label = qicut_wide(&format!("Delete saved look: {}", look.name));
+                if unsafe {
+                    AppendMenuW(
+                        menu,
+                        MF_STRING,
+                        (QICUT_MENU_CAPTION_DELETE_LOOK_BASE + index as u32) as usize,
+                        label.as_ptr(),
+                    )
+                } == 0
+                {
+                    return Err(
+                        "Windows could not populate saved look management actions".to_owned()
+                    );
+                }
+            }
+        }
         let mut point = POINT::default();
         if unsafe { GetCursorPos(&mut point) } == 0 {
             return Err("Windows could not read the caption animation menu position".to_owned());
@@ -6068,6 +6125,33 @@ fn qicut_show_caption_animation_menu(hwnd: HWND) -> Result<(), String> {
         let look =
             qicut_project::QiCutCaptionLook::ALL[(command - QICUT_MENU_CAPTION_LOOK_BASE) as usize];
         return qicut_editor::qicut_apply_selected_caption_look(look);
+    }
+    if (QICUT_MENU_CAPTION_SAVED_LOOK_BASE
+        ..QICUT_MENU_CAPTION_SAVED_LOOK_BASE + QICUT_MENU_CAPTION_SAVED_LOOK_LIMIT)
+        .contains(&command)
+    {
+        let index = (command - QICUT_MENU_CAPTION_SAVED_LOOK_BASE) as usize;
+        let look = saved_looks
+            .get(index)
+            .ok_or_else(|| "The selected saved caption look is no longer available".to_owned())?;
+        return qicut_editor::qicut_apply_selected_saved_caption_look(&look.id);
+    }
+    if command == QICUT_MENU_CAPTION_SAVE_LOOK {
+        let look = qicut_editor::qicut_save_selected_caption_look()?;
+        qicut_set_status(format!("Saved caption look {}", look.name));
+        return Ok(());
+    }
+    if (QICUT_MENU_CAPTION_DELETE_LOOK_BASE
+        ..QICUT_MENU_CAPTION_DELETE_LOOK_BASE + QICUT_MENU_CAPTION_SAVED_LOOK_LIMIT)
+        .contains(&command)
+    {
+        let index = (command - QICUT_MENU_CAPTION_DELETE_LOOK_BASE) as usize;
+        let look = saved_looks
+            .get(index)
+            .ok_or_else(|| "The selected saved caption look is no longer available".to_owned())?;
+        qicut_editor::qicut_delete_saved_caption_look(&look.id)?;
+        qicut_set_status(format!("Deleted saved caption look {}", look.name));
+        return Ok(());
     }
     let preset = match command.checked_sub(QICUT_MENU_CAPTION_ANIMATION_BASE) {
         Some(0) => qicut_project::QiCutCaptionAnimationPreset::FadeIn,

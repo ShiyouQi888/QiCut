@@ -1,0 +1,40 @@
+//! Per-user QiCut preferences, independent of any one project manifest.
+
+use std::{env, path::PathBuf};
+
+use thiserror::Error;
+
+#[path = "QiCutCaptionLooks.rs"]
+mod qicut_caption_looks;
+pub use qicut_caption_looks::{
+    QICUT_SAVED_CAPTION_LOOK_LIMIT, QiCutCaptionLookStore, QiCutSavedCaptionLook,
+};
+
+#[derive(Debug, Error)]
+pub enum QiCutPreferencesError {
+    #[error("QiCut preferences are unavailable: {0}")]
+    Unavailable(String),
+    #[error("QiCut preferences I/O failed: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("QiCut preferences JSON is invalid: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("invalid saved QiCut caption look: {0}")]
+    InvalidCaptionLook(String),
+    #[error("saved QiCut caption look was not found: {0}")]
+    CaptionLookNotFound(String),
+}
+
+pub(crate) fn qicut_user_config_directory() -> Result<PathBuf, QiCutPreferencesError> {
+    if let Some(app_data) = env::var_os("APPDATA") {
+        return Ok(PathBuf::from(app_data).join("QiCut"));
+    }
+    if let Some(config_home) = env::var_os("XDG_CONFIG_HOME") {
+        return Ok(PathBuf::from(config_home).join("qicut"));
+    }
+    if let Some(home) = env::var_os("USERPROFILE").or_else(|| env::var_os("HOME")) {
+        return Ok(PathBuf::from(home).join(".config").join("qicut"));
+    }
+    Err(QiCutPreferencesError::Unavailable(
+        "neither APPDATA nor a user home directory is available".to_owned(),
+    ))
+}

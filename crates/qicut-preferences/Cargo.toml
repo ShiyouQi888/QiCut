@@ -1,0 +1,24 @@
+[package]
+name = "qicut-preferences"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "QiCut per-user preferences and saved creative presets"
+
+[package.metadata.qicut]
+product_name = "QiCut"
+config_file = "QiCut-Caption-Looks.json"
+
+[lib]
+path = "src/QiCutPreferences.rs"
+
+[dependencies]
+qicut-project.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"

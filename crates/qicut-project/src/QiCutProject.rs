@@ -34,8 +34,10 @@ pub use qicut_color_transform::{
 #[path = "QiCutCaptionStyle.rs"]
 mod qicut_caption_style;
 pub use qicut_caption_style::{
-    QICUT_CAPTION_VISUAL_STYLE_MARKER, QiCutCaptionVisualStyle,
+    QICUT_CAPTION_CUE_VISUAL_STYLE_MARKER, QICUT_CAPTION_VISUAL_STYLE_MARKER,
+    QiCutCaptionVisualStyle, qicut_caption_visual_style_for_cue,
     qicut_caption_visual_style_from_styles, qicut_update_caption_visual_styles,
+    qicut_update_caption_visual_styles_for_cue, qicut_update_caption_visual_styles_for_track,
 };
 #[path = "QiCutCaptionLook.rs"]
 mod qicut_caption_look;
@@ -86,6 +88,66 @@ pub(crate) fn qicut_is_css_identifier(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
+pub(crate) fn qicut_is_project_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+}
+
+pub(crate) fn qicut_caption_scope_key(caption_id: &str) -> String {
+    let mut encoded_id = String::with_capacity(caption_id.len().saturating_mul(2));
+    for byte in caption_id.bytes() {
+        use std::fmt::Write as _;
+        let _ = write!(encoded_id, "{byte:02x}");
+    }
+    encoded_id
+}
+
+pub(crate) fn qicut_caption_selector_id(
+    track: &QiCutTrack,
+    cue: &mut QiCutCaptionCue,
+) -> Result<String, String> {
+    match cue.webvtt_id.as_deref() {
+        Some(id) if qicut_is_css_identifier(id) => {
+            if track
+                .captions
+                .iter()
+                .any(|other| other.id != cue.id && other.webvtt_id.as_deref() == Some(id))
+            {
+                return Err(format!(
+                    "caption cue ID `{id}` is shared by another cue; assign unique WebVTT IDs before applying a cue style"
+                ));
+            }
+            Ok(id.to_owned())
+        }
+        Some(_) => Err(
+            "caption cue has a WebVTT ID that cannot be targeted by QiCut's supported CSS selector syntax"
+                .to_owned(),
+        ),
+        None => {
+            let hash = cue.id.as_bytes().iter().fold(
+                0xcbf2_9ce4_8422_2325_u64,
+                |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3),
+            );
+            let base_id = format!("qicutlook_{hash:016x}");
+            let mut id = base_id.clone();
+            let mut suffix = 0_u32;
+            while track
+                .captions
+                .iter()
+                .any(|other| other.id != cue.id && other.webvtt_id.as_deref() == Some(&id))
+            {
+                suffix = suffix.saturating_add(1);
+                id = format!("{base_id}_{suffix}");
+            }
+            cue.webvtt_id = Some(id.clone());
+            Ok(id)
+        }
+    }
 }
 
 pub const QICUT_PRODUCT_MARKER: &str = "QiCut";
@@ -5443,11 +5505,7 @@ fn claim_id(
     ids: &mut BTreeSet<String>,
     diagnostics: &mut Vec<QiCutDiagnostic>,
 ) {
-    let valid = !id.is_empty()
-        && id.len() <= 128
-        && id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'));
+    let valid = qicut_is_project_id(id);
     if !valid {
         push_diagnostic(
             diagnostics,
