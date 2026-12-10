@@ -16,15 +16,16 @@ use qicut_project::{
     QiCutAssetDimensions, QiCutAssetKind, QiCutAssetMediaProbe, QiCutAssetMetadata,
     QiCutAssetProvenance, QiCutCanvasBoard, QiCutCanvasEdit, QiCutCanvasNodeKind, QiCutCaptionCue,
     QiCutClip, QiCutClipSource, QiCutClipVisual, QiCutColorAdjust, QiCutColorAdjustField,
-    QiCutColorWheel, QiCutColorWheelPatch, QiCutColorWheels, QiCutColorWheelsPatch,
-    QiCutComposition, QiCutCrop, QiCutDiagnostic, QiCutEasing, QiCutEffect, QiCutFontStyle,
-    QiCutKeyframe, QiCutLayer, QiCutLayerAnimationPreset, QiCutLayerContent, QiCutLayerVisual,
-    QiCutLut, QiCutLutSourceFormat, QiCutMask, QiCutMaskFade, QiCutMaskStroke, QiCutProject,
-    QiCutProjectFont, QiCutRational, QiCutReviewAnnotation, QiCutReviewReply, QiCutSequence,
-    QiCutTextAnimation, QiCutTimelineMarker, QiCutTimelineMovePreset, QiCutTimelineTransitionEdge,
-    QiCutTimelineTransitionKind, QiCutTrack, QiCutTrackKind, QiCutTransformAnchor,
-    qicut_apply_canvas_edits, qicut_canvas_id_is_valid, qicut_canvas_node_asset_ids,
-    qicut_convert_ctf_lut_to_cube, qicut_parse_cube_lut, qicut_snap_clip_start,
+    QiCutColorCurveChannel, QiCutColorCurveKind, QiCutColorWheel, QiCutColorWheelPatch,
+    QiCutColorWheels, QiCutColorWheelsPatch, QiCutComposition, QiCutCrop, QiCutDiagnostic,
+    QiCutEasing, QiCutEffect, QiCutFontStyle, QiCutKeyframe, QiCutLayer, QiCutLayerAnimationPreset,
+    QiCutLayerContent, QiCutLayerVisual, QiCutLut, QiCutLutSourceFormat, QiCutMask, QiCutMaskFade,
+    QiCutMaskStroke, QiCutProject, QiCutProjectFont, QiCutRational, QiCutReviewAnnotation,
+    QiCutReviewReply, QiCutSequence, QiCutTextAnimation, QiCutTimelineMarker,
+    QiCutTimelineMovePreset, QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrack,
+    QiCutTrackKind, QiCutTransformAnchor, qicut_apply_canvas_edits, qicut_canvas_id_is_valid,
+    qicut_canvas_node_asset_ids, qicut_convert_ctf_lut_to_cube, qicut_effect_is_valid,
+    qicut_parse_cube_lut, qicut_snap_clip_start,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -698,6 +699,17 @@ pub enum QiCutEditCommand {
     PatchClipsColorWheels {
         clip_ids: Vec<String>,
         patch: QiCutColorWheelsPatch,
+    },
+    AddClipsColorCurve {
+        clip_ids: Vec<String>,
+        curve_kind: QiCutColorCurveKind,
+    },
+    PatchClipsColorCurve {
+        clip_ids: Vec<String>,
+        /// Zero addresses the most recently appended effect of the matching curve family.
+        curve_ordinal_from_end: u32,
+        channel: QiCutColorCurveChannel,
+        points: Vec<[f64; 2]>,
     },
     ApplyOpenFilmFilterBatch {
         clip_ids: Vec<String>,
@@ -3186,16 +3198,25 @@ fn qicut_atomic_write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), Q
     Ok(())
 }
 
-fn qicut_set_clip_color_batch(
-    project: &mut QiCutProject,
-    clip_ids: Vec<String>,
+#[derive(Clone)]
+struct QiCutClipBatchTarget {
+    sequence_index: usize,
+    track_index: usize,
+    clip_index: usize,
+    sequence_id: String,
+    track_id: String,
+    clip_id: String,
+}
+
+fn qicut_clip_batch_targets(
+    project: &QiCutProject,
+    clip_ids: &[String],
     color_operation: &str,
-    update: impl Fn(&mut QiCutClip),
-) -> Result<Vec<String>, QiCutCoreError> {
+) -> Result<Vec<QiCutClipBatchTarget>, QiCutCoreError> {
     if clip_ids.is_empty() || clip_ids.len() > 1_024 {
-        return Err(QiCutCoreError::InvalidOperation(
-            "a color batch edit must target between 1 and 1024 clips".to_owned(),
-        ));
+        return Err(QiCutCoreError::InvalidOperation(format!(
+            "a {color_operation} batch edit must target between 1 and 1024 clips"
+        )));
     }
     let mut requested_ids = HashSet::with_capacity(clip_ids.len());
     let mut targets = Vec::with_capacity(clip_ids.len());
@@ -3208,7 +3229,7 @@ fn qicut_set_clip_color_batch(
         let mut location = None;
         for (sequence_index, sequence) in project.sequences.iter().enumerate() {
             for (track_index, track) in sequence.tracks.iter().enumerate() {
-                if let Some(clip_index) = track.clips.iter().position(|clip| clip.id == clip_id) {
+                if let Some(clip_index) = track.clips.iter().position(|clip| clip.id == *clip_id) {
                     if track.locked {
                         return Err(QiCutCoreError::InvalidOperation(format!(
                             "{color_operation} cannot edit locked track {}",
@@ -3220,14 +3241,14 @@ fn qicut_set_clip_color_batch(
                             "{color_operation} requires video or overlay clips: {clip_id}"
                         )));
                     }
-                    location = Some((
+                    location = Some(QiCutClipBatchTarget {
                         sequence_index,
                         track_index,
                         clip_index,
-                        sequence.id.clone(),
-                        track.id.clone(),
-                        clip_id.clone(),
-                    ));
+                        sequence_id: sequence.id.clone(),
+                        track_id: track.id.clone(),
+                        clip_id: clip_id.clone(),
+                    });
                     break;
                 }
             }
@@ -3235,17 +3256,208 @@ fn qicut_set_clip_color_batch(
                 break;
             }
         }
-        targets.push(location.ok_or(QiCutCoreError::NotFound(clip_id))?);
+        targets.push(location.ok_or_else(|| QiCutCoreError::NotFound(clip_id.clone()))?);
     }
+    Ok(targets)
+}
 
+fn qicut_clip_batch_changed_ids(targets: &[QiCutClipBatchTarget]) -> Vec<String> {
     let mut seen_changed_ids = BTreeSet::new();
     let mut changed_ids = Vec::with_capacity(targets.len().saturating_mul(3));
-    for (sequence_index, track_index, clip_index, sequence_id, track_id, clip_id) in targets {
-        update(&mut project.sequences[sequence_index].tracks[track_index].clips[clip_index]);
-        for id in [sequence_id, track_id, clip_id] {
+    for target in targets {
+        for id in [&target.sequence_id, &target.track_id, &target.clip_id] {
             if seen_changed_ids.insert(id.clone()) {
-                changed_ids.push(id);
+                changed_ids.push(id.clone());
             }
+        }
+    }
+    changed_ids
+}
+
+fn qicut_set_clip_color_batch(
+    project: &mut QiCutProject,
+    clip_ids: Vec<String>,
+    color_operation: &str,
+    update: impl Fn(&mut QiCutClip),
+) -> Result<Vec<String>, QiCutCoreError> {
+    let targets = qicut_clip_batch_targets(project, &clip_ids, color_operation)?;
+    let changed_ids = qicut_clip_batch_changed_ids(&targets);
+    for target in targets {
+        update(
+            &mut project.sequences[target.sequence_index].tracks[target.track_index].clips
+                [target.clip_index],
+        );
+    }
+    Ok(changed_ids)
+}
+
+fn qicut_color_curve_effect_matches(effect: &QiCutEffect, curve_kind: QiCutColorCurveKind) -> bool {
+    matches!(
+        (effect, curve_kind),
+        (QiCutEffect::RgbCurves { .. }, QiCutColorCurveKind::Rgb)
+            | (QiCutEffect::HueCurves { .. }, QiCutColorCurveKind::Hue)
+    )
+}
+
+fn qicut_color_curve_effect_index_from_end(
+    effects: &[QiCutEffect],
+    curve_kind: QiCutColorCurveKind,
+    curve_ordinal_from_end: u32,
+) -> Option<usize> {
+    effects
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(_, effect)| qicut_color_curve_effect_matches(effect, curve_kind))
+        .nth(curve_ordinal_from_end as usize)
+        .map(|(index, _)| index)
+}
+
+fn qicut_replace_color_curve_points(
+    effect: &mut QiCutEffect,
+    channel: QiCutColorCurveChannel,
+    points: &[[f64; 2]],
+) -> bool {
+    match (effect, channel) {
+        (QiCutEffect::RgbCurves { master, .. }, QiCutColorCurveChannel::RgbMaster) => {
+            *master = points.to_vec();
+        }
+        (QiCutEffect::RgbCurves { red, .. }, QiCutColorCurveChannel::RgbRed) => {
+            *red = points.to_vec();
+        }
+        (QiCutEffect::RgbCurves { green, .. }, QiCutColorCurveChannel::RgbGreen) => {
+            *green = points.to_vec();
+        }
+        (QiCutEffect::RgbCurves { blue, .. }, QiCutColorCurveChannel::RgbBlue) => {
+            *blue = points.to_vec();
+        }
+        (QiCutEffect::HueCurves { curves }, QiCutColorCurveChannel::HueHue) => {
+            curves.hue_hue = points.to_vec();
+        }
+        (QiCutEffect::HueCurves { curves }, QiCutColorCurveChannel::HueSat) => {
+            curves.hue_sat = points.to_vec();
+        }
+        (QiCutEffect::HueCurves { curves }, QiCutColorCurveChannel::HueLum) => {
+            curves.hue_lum = points.to_vec();
+        }
+        (QiCutEffect::HueCurves { curves }, QiCutColorCurveChannel::LumSat) => {
+            curves.lum_sat = points.to_vec();
+        }
+        (QiCutEffect::HueCurves { curves }, QiCutColorCurveChannel::SatSat) => {
+            curves.sat_sat = points.to_vec();
+        }
+        (QiCutEffect::HueCurves { curves }, QiCutColorCurveChannel::LumLum) => {
+            curves.lum_lum = points.to_vec();
+        }
+        (QiCutEffect::HueCurves { curves }, QiCutColorCurveChannel::SatLum) => {
+            curves.sat_lum = points.to_vec();
+        }
+        (QiCutEffect::HueCurves { curves }, QiCutColorCurveChannel::HueFx) => {
+            curves.hue_fx = points.to_vec();
+        }
+        _ => return false,
+    }
+    true
+}
+
+fn qicut_add_clip_color_curve_batch(
+    project: &mut QiCutProject,
+    clip_ids: Vec<String>,
+    curve_kind: QiCutColorCurveKind,
+) -> Result<Vec<String>, QiCutCoreError> {
+    let targets = qicut_clip_batch_targets(project, &clip_ids, "color curve add")?;
+    for target in &targets {
+        let clip = &project.sequences[target.sequence_index].tracks[target.track_index].clips
+            [target.clip_index];
+        if clip.visual.effects.len() >= 64 {
+            return Err(QiCutCoreError::InvalidOperation(format!(
+                "clip {} already has the maximum of 64 effects",
+                clip.id
+            )));
+        }
+    }
+    let changed_ids = qicut_clip_batch_changed_ids(&targets);
+    for target in targets {
+        let clip = &mut project.sequences[target.sequence_index].tracks[target.track_index].clips
+            [target.clip_index];
+        clip.visual.effects.push(match curve_kind {
+            QiCutColorCurveKind::Rgb => QiCutEffect::qicut_identity_rgb_curves(),
+            QiCutColorCurveKind::Hue => QiCutEffect::qicut_identity_hue_curves(),
+        });
+    }
+    Ok(changed_ids)
+}
+
+fn qicut_patch_clip_color_curve_batch(
+    project: &mut QiCutProject,
+    clip_ids: Vec<String>,
+    curve_ordinal_from_end: u32,
+    channel: QiCutColorCurveChannel,
+    points: Vec<[f64; 2]>,
+) -> Result<Vec<String>, QiCutCoreError> {
+    if curve_ordinal_from_end >= 64 {
+        return Err(QiCutCoreError::InvalidOperation(
+            "curve_ordinal_from_end must be between 0 and 63".to_owned(),
+        ));
+    }
+    if !(2..=32).contains(&points.len()) {
+        return Err(QiCutCoreError::InvalidOperation(
+            "a curve patch must contain 2-32 control points".to_owned(),
+        ));
+    }
+    let curve_kind = channel.qicut_curve_kind();
+    let mut probe = match curve_kind {
+        QiCutColorCurveKind::Rgb => QiCutEffect::qicut_identity_rgb_curves(),
+        QiCutColorCurveKind::Hue => QiCutEffect::qicut_identity_hue_curves(),
+    };
+    if !qicut_replace_color_curve_points(&mut probe, channel, &points)
+        || !qicut_effect_is_valid(&probe)
+    {
+        return Err(QiCutCoreError::InvalidOperation(format!(
+            "control points are invalid for the {channel:?} curve"
+        )));
+    }
+
+    let targets = qicut_clip_batch_targets(project, &clip_ids, "color curve patch")?;
+    let mut effect_indices = Vec::with_capacity(targets.len());
+    for target in &targets {
+        let clip = &project.sequences[target.sequence_index].tracks[target.track_index].clips
+            [target.clip_index];
+        let Some(effect_index) = qicut_color_curve_effect_index_from_end(
+            &clip.visual.effects,
+            curve_kind,
+            curve_ordinal_from_end,
+        ) else {
+            return Err(QiCutCoreError::InvalidOperation(format!(
+                "clip {} does not contain color curve ordinal {curve_ordinal_from_end} from the end",
+                clip.id
+            )));
+        };
+        let mut candidate = clip.visual.effects[effect_index].clone();
+        if !qicut_replace_color_curve_points(&mut candidate, channel, &points)
+            || !qicut_effect_is_valid(&candidate)
+        {
+            return Err(QiCutCoreError::InvalidOperation(format!(
+                "control points are invalid for clip {}'s {channel:?} curve",
+                clip.id
+            )));
+        }
+        effect_indices.push(effect_index);
+    }
+
+    let changed_ids = qicut_clip_batch_changed_ids(&targets);
+    for (target, effect_index) in targets.into_iter().zip(effect_indices) {
+        let clip = &mut project.sequences[target.sequence_index].tracks[target.track_index].clips
+            [target.clip_index];
+        if !qicut_replace_color_curve_points(
+            &mut clip.visual.effects[effect_index],
+            channel,
+            &points,
+        ) {
+            return Err(QiCutCoreError::InvalidOperation(format!(
+                "clip {} no longer has the requested curve channel",
+                clip.id
+            )));
         }
     }
     Ok(changed_ids)
@@ -5035,6 +5247,22 @@ fn apply_command(
         QiCutEditCommand::PatchClipsColorWheels { clip_ids, patch } => {
             qicut_patch_clip_color_wheels_batch(project, clip_ids, patch)
         }
+        QiCutEditCommand::AddClipsColorCurve {
+            clip_ids,
+            curve_kind,
+        } => qicut_add_clip_color_curve_batch(project, clip_ids, curve_kind),
+        QiCutEditCommand::PatchClipsColorCurve {
+            clip_ids,
+            curve_ordinal_from_end,
+            channel,
+            points,
+        } => qicut_patch_clip_color_curve_batch(
+            project,
+            clip_ids,
+            curve_ordinal_from_end,
+            channel,
+            points,
+        ),
         QiCutEditCommand::ApplyOpenFilmFilterBatch {
             clip_ids,
             filter_effect,

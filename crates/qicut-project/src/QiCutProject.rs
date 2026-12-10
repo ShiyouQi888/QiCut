@@ -1358,6 +1358,50 @@ pub enum QiCutColorAdjustField {
     Saturation,
 }
 
+/// A curve effect family, used when appending a neutral RGB or hue curve to clips.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum QiCutColorCurveKind {
+    Rgb,
+    Hue,
+}
+
+/// One editable channel in an RGB tone-curve or OpenFilm hue-curve effect.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum QiCutColorCurveChannel {
+    RgbMaster,
+    RgbRed,
+    RgbGreen,
+    RgbBlue,
+    HueHue,
+    HueSat,
+    HueLum,
+    LumSat,
+    SatSat,
+    LumLum,
+    SatLum,
+    HueFx,
+}
+
+impl QiCutColorCurveChannel {
+    pub const fn qicut_curve_kind(self) -> QiCutColorCurveKind {
+        match self {
+            Self::RgbMaster | Self::RgbRed | Self::RgbGreen | Self::RgbBlue => {
+                QiCutColorCurveKind::Rgb
+            }
+            Self::HueHue
+            | Self::HueSat
+            | Self::HueLum
+            | Self::LumSat
+            | Self::SatSat
+            | Self::LumLum
+            | Self::SatLum
+            | Self::HueFx => QiCutColorCurveKind::Hue,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
 #[serde(default)]
 pub struct QiCutColorWheel {
@@ -5103,7 +5147,7 @@ fn qicut_transform_3d_is_valid(transform: QiCutTransform3d) -> bool {
         && transform.rotate_y_deg.abs() <= 36_000.0
 }
 
-pub(crate) fn qicut_effect_is_valid(effect: &QiCutEffect) -> bool {
+pub fn qicut_effect_is_valid(effect: &QiCutEffect) -> bool {
     match effect {
         QiCutEffect::Brightness { value } => value.is_finite() && (-1.0..=1.0).contains(value),
         QiCutEffect::Contrast { value } => value.is_finite() && (0.0..=4.0).contains(value),

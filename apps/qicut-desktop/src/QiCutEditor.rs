@@ -40,15 +40,15 @@ use qicut_project::{
     QiCutCaptionAnimationEasing, QiCutCaptionAnimationPreset, QiCutCaptionCue, QiCutCaptionLook,
     QiCutCaptionPlacementEdit, QiCutCaptionVisualStyle, QiCutCaptionWordEffect, QiCutClip,
     QiCutClipSource, QiCutClipVisual, QiCutColorAdjust, QiCutColorAdjustField,
-    QiCutColorWheelPatch, QiCutColorWheels, QiCutColorWheelsPatch, QiCutCornerRadii,
-    QiCutCornerRadius, QiCutEasing, QiCutEffect, QiCutFontStyle, QiCutKeyframe, QiCutMask,
-    QiCutMaskFade, QiCutMaskShape, QiCutMaskStroke, QiCutMaskStrokePosition, QiCutProject,
-    QiCutRational, QiCutReviewAnnotation, QiCutReviewRegion, QiCutReviewReply, QiCutSequence,
-    QiCutTextAlign, QiCutTextAnimation, QiCutTextTransform, QiCutTimelineMarker,
-    QiCutTimelineMarkerAnchor, QiCutTimelineMarkerColor, QiCutTimelineMovePreset,
-    QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrack, QiCutTrackKind,
-    QiCutTransformAnchor, QiCutValue, qicut_auto_time_caption_words, qicut_build_canvas_template,
-    qicut_caption_cue_id, qicut_caption_visual_style_for_cue,
+    QiCutColorCurveChannel, QiCutColorCurveKind, QiCutColorWheelPatch, QiCutColorWheels,
+    QiCutColorWheelsPatch, QiCutCornerRadii, QiCutCornerRadius, QiCutEasing, QiCutEffect,
+    QiCutFontStyle, QiCutKeyframe, QiCutMask, QiCutMaskFade, QiCutMaskShape, QiCutMaskStroke,
+    QiCutMaskStrokePosition, QiCutProject, QiCutRational, QiCutReviewAnnotation, QiCutReviewRegion,
+    QiCutReviewReply, QiCutSequence, QiCutTextAlign, QiCutTextAnimation, QiCutTextTransform,
+    QiCutTimelineMarker, QiCutTimelineMarkerAnchor, QiCutTimelineMarkerColor,
+    QiCutTimelineMovePreset, QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrack,
+    QiCutTrackKind, QiCutTransformAnchor, QiCutValue, qicut_auto_time_caption_words,
+    qicut_build_canvas_template, qicut_caption_cue_id, qicut_caption_visual_style_for_cue,
     qicut_caption_visual_style_from_styles, qicut_parse_webvtt_document,
     qicut_snap_clip_start_excluding, qicut_snap_clip_start_for_duration,
     qicut_timeline_marker_position_us, qicut_update_caption_animation_preset,
@@ -912,9 +912,60 @@ pub(super) enum QiCutCurveChannelSelection {
     Hue(QiCutHueCurveChannel),
 }
 
+fn qicut_color_curve_kind_for_effect(effect: &QiCutEffect) -> Option<QiCutColorCurveKind> {
+    match effect {
+        QiCutEffect::RgbCurves { .. } => Some(QiCutColorCurveKind::Rgb),
+        QiCutEffect::HueCurves { .. } => Some(QiCutColorCurveKind::Hue),
+        _ => None,
+    }
+}
+
+fn qicut_color_curve_channel(channel: QiCutCurveChannelSelection) -> QiCutColorCurveChannel {
+    match channel {
+        QiCutCurveChannelSelection::Rgb(QiCutRgbCurveChannel::Master) => {
+            QiCutColorCurveChannel::RgbMaster
+        }
+        QiCutCurveChannelSelection::Rgb(QiCutRgbCurveChannel::Red) => {
+            QiCutColorCurveChannel::RgbRed
+        }
+        QiCutCurveChannelSelection::Rgb(QiCutRgbCurveChannel::Green) => {
+            QiCutColorCurveChannel::RgbGreen
+        }
+        QiCutCurveChannelSelection::Rgb(QiCutRgbCurveChannel::Blue) => {
+            QiCutColorCurveChannel::RgbBlue
+        }
+        QiCutCurveChannelSelection::Hue(QiCutHueCurveChannel::HueHue) => {
+            QiCutColorCurveChannel::HueHue
+        }
+        QiCutCurveChannelSelection::Hue(QiCutHueCurveChannel::HueSat) => {
+            QiCutColorCurveChannel::HueSat
+        }
+        QiCutCurveChannelSelection::Hue(QiCutHueCurveChannel::HueLum) => {
+            QiCutColorCurveChannel::HueLum
+        }
+        QiCutCurveChannelSelection::Hue(QiCutHueCurveChannel::LumSat) => {
+            QiCutColorCurveChannel::LumSat
+        }
+        QiCutCurveChannelSelection::Hue(QiCutHueCurveChannel::SatSat) => {
+            QiCutColorCurveChannel::SatSat
+        }
+        QiCutCurveChannelSelection::Hue(QiCutHueCurveChannel::LumLum) => {
+            QiCutColorCurveChannel::LumLum
+        }
+        QiCutCurveChannelSelection::Hue(QiCutHueCurveChannel::SatLum) => {
+            QiCutColorCurveChannel::SatLum
+        }
+        QiCutCurveChannelSelection::Hue(QiCutHueCurveChannel::HueFx) => {
+            QiCutColorCurveChannel::HueFx
+        }
+    }
+}
+
 pub(super) struct QiCutCurveGraphDrag {
     pub(super) clip_id: String,
+    pub(super) clip_ids: Vec<String>,
     pub(super) effect_index: usize,
+    pub(super) curve_ordinal_from_end: u32,
     pub(super) point_index: usize,
     pub(super) expected_revision: u64,
     pub(super) channel: QiCutCurveChannelSelection,
@@ -12651,7 +12702,13 @@ fn qicut_parse_clip_keyframe_value(
 
 pub(super) fn qicut_add_selected_clip_effect(effect: QiCutEffect) -> Result<(), String> {
     let (clip, _, _, track_kind) = qicut_selected_clip_context()?;
-    let batch_clip_ids = if matches!(&effect, QiCutEffect::OpenFilmFilter { .. }) {
+    let supports_batch_add = matches!(
+        &effect,
+        QiCutEffect::OpenFilmFilter { .. }
+            | QiCutEffect::RgbCurves { .. }
+            | QiCutEffect::HueCurves { .. }
+    );
+    let batch_clip_ids = if supports_batch_add {
         qicut_lock_state()
             .map(|state| {
                 if state.selected_clip_ids.len() > 1 {
@@ -12671,13 +12728,34 @@ pub(super) fn qicut_add_selected_clip_effect(effect: QiCutEffect) -> Result<(), 
     let effect_name = qicut_effect_name(&effect);
     if !batch_clip_ids.is_empty() {
         let target_count = batch_clip_ids.len();
-        return qicut_apply_command(
-            QiCutEditCommand::ApplyOpenFilmFilterBatch {
+        let curve_index =
+            qicut_color_curve_kind_for_effect(&effect).map(|_| clip.visual.effects.len());
+        let command = match &effect {
+            QiCutEffect::OpenFilmFilter { .. } => QiCutEditCommand::ApplyOpenFilmFilterBatch {
                 clip_ids: batch_clip_ids,
-                filter_effect: effect,
+                filter_effect: effect.clone(),
             },
+            QiCutEffect::RgbCurves { .. } => QiCutEditCommand::AddClipsColorCurve {
+                clip_ids: batch_clip_ids,
+                curve_kind: QiCutColorCurveKind::Rgb,
+            },
+            QiCutEffect::HueCurves { .. } => QiCutEditCommand::AddClipsColorCurve {
+                clip_ids: batch_clip_ids,
+                curve_kind: QiCutColorCurveKind::Hue,
+            },
+            _ => return Err("This effect does not support batch insertion".to_owned()),
+        };
+        qicut_apply_command(
+            command,
             format!("Added {effect_name} effect to {target_count} selected clips"),
-        );
+        )?;
+        if let Some(mut state) = qicut_lock_state() {
+            state.inspector_curve_effect_index = curve_index;
+            if let Some(index) = curve_index {
+                state.inspector_effect_scroll = index;
+            }
+        }
+        return Ok(());
     }
 
     qicut_require_visual_track(track_kind)?;
@@ -14592,7 +14670,7 @@ pub(super) fn qicut_begin_curve_graph_drag(
     plot: RECT,
     draw_freehand: bool,
 ) -> Result<bool, String> {
-    let (clip, effect_index, revision, channel, effect) = {
+    let (clip, clip_ids, effect_index, curve_ordinal_from_end, revision, channel, effect) = {
         let state =
             qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
         if state.busy {
@@ -14644,9 +14722,25 @@ pub(super) fn qicut_begin_curve_graph_drag(
             }
             _ => return Err("Select an RGB or hue curve effect first".to_owned()),
         };
+        let curve_kind = qicut_color_curve_kind_for_effect(&effect)
+            .ok_or_else(|| "Select an RGB or hue curve effect first".to_owned())?;
+        let curve_ordinal_from_end = clip
+            .0
+            .visual
+            .effects
+            .iter()
+            .skip(effect_index + 1)
+            .filter(|candidate| qicut_color_curve_kind_for_effect(candidate) == Some(curve_kind))
+            .count() as u32;
+        let mut clip_ids = state.selected_clip_ids.clone();
+        if !clip_ids.iter().any(|selected_id| selected_id == clip_id) {
+            clip_ids.push(clip_id.to_owned());
+        }
         (
             clip.0.clone(),
+            clip_ids,
             effect_index,
+            curve_ordinal_from_end,
             project.revision,
             channel,
             effect,
@@ -14735,7 +14829,9 @@ pub(super) fn qicut_begin_curve_graph_drag(
     }
     state.inspector_curve_graph_drag = Some(QiCutCurveGraphDrag {
         clip_id: clip.id,
+        clip_ids,
         effect_index,
+        curve_ordinal_from_end,
         point_index,
         expected_revision: revision,
         channel,
@@ -14853,10 +14949,18 @@ pub(super) fn qicut_finish_curve_graph_drag() -> Result<(), String> {
     if drag.original_effects == drag.preview_effects {
         return Ok(());
     }
+    let points = drag
+        .preview_effects
+        .get(drag.effect_index)
+        .and_then(|effect| qicut_curve_points(effect, drag.channel))
+        .cloned()
+        .ok_or_else(|| "The edited curve channel is no longer available".to_owned())?;
     qicut_apply_command_at_revision(
-        QiCutEditCommand::SetClipEffects {
-            clip_id: drag.clip_id,
-            effects: drag.preview_effects,
+        QiCutEditCommand::PatchClipsColorCurve {
+            clip_ids: drag.clip_ids,
+            curve_ordinal_from_end: drag.curve_ordinal_from_end,
+            channel: qicut_color_curve_channel(drag.channel),
+            points,
         },
         if drag.freehand_rgb {
             "Drew RGB curve".to_owned()
@@ -14945,8 +15049,20 @@ pub(super) fn qicut_remove_curve_graph_point(x: i32, y: i32, plot: RECT) -> Resu
     let effect_index = state
         .inspector_curve_effect_index
         .ok_or_else(|| "Select an RGB or hue curve effect first".to_owned())?;
-    let effects = clip.visual.effects.clone();
-    let mut effects = effects;
+    let mut clip_ids = state.selected_clip_ids.clone();
+    if !clip_ids.iter().any(|selected_id| selected_id == &clip_id) {
+        clip_ids.push(clip_id);
+    }
+    let mut effects = clip.visual.effects.clone();
+    let curve_kind = effects
+        .get(effect_index)
+        .and_then(qicut_color_curve_kind_for_effect)
+        .ok_or_else(|| "Selected curve effect no longer exists".to_owned())?;
+    let curve_ordinal_from_end = effects
+        .iter()
+        .skip(effect_index + 1)
+        .filter(|candidate| qicut_color_curve_kind_for_effect(candidate) == Some(curve_kind))
+        .count() as u32;
     let effect = effects
         .get_mut(effect_index)
         .ok_or_else(|| "Selected curve effect no longer exists".to_owned())?;
@@ -14985,9 +15101,17 @@ pub(super) fn qicut_remove_curve_graph_point(x: i32, y: i32, plot: RECT) -> Resu
         return Ok(true);
     }
     points.remove(index);
+    let points = qicut_curve_points(&effects[effect_index], channel)
+        .cloned()
+        .ok_or_else(|| "The edited curve channel is no longer available".to_owned())?;
     drop(state);
     qicut_apply_command_at_revision(
-        QiCutEditCommand::SetClipEffects { clip_id, effects },
+        QiCutEditCommand::PatchClipsColorCurve {
+            clip_ids,
+            curve_ordinal_from_end,
+            channel: qicut_color_curve_channel(channel),
+            points,
+        },
         "Removed curve control point".to_owned(),
         revision,
     )?;

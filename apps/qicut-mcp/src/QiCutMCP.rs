@@ -112,13 +112,14 @@ use qicut_project::{
     QiCutAssetProvenance, QiCutBlendMode, QiCutCanvasBoard, QiCutCanvasEdit, QiCutCanvasNodeKind,
     QiCutCaptionAnimationEasing, QiCutCaptionAnimationPreset, QiCutCaptionCue, QiCutCaptionLook,
     QiCutCaptionPlacementEdit, QiCutCaptionVisualStyle, QiCutCaptionWordEffect, QiCutClip,
-    QiCutClipSource, QiCutClipVisual, QiCutColorAdjust, QiCutColorAdjustField, QiCutColorWheels,
-    QiCutColorWheelsPatch, QiCutComposition, QiCutCrop, QiCutCustomMaskCss, QiCutEffect,
-    QiCutKeyframe, QiCutLayer, QiCutLayerAnimationPreset, QiCutLayerContent, QiCutLayerVisual,
-    QiCutMask, QiCutMaskFade, QiCutMaskStroke, QiCutProject, QiCutRational, QiCutReviewAnnotation,
-    QiCutReviewReply, QiCutSequence, QiCutTextAnimation, QiCutTimelineMarker,
-    QiCutTimelineMovePreset, QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrack,
-    QiCutTrackKind, QiCutTransformAnchor, QiCutWebVttDocument, qicut_auto_time_caption_words,
+    QiCutClipSource, QiCutClipVisual, QiCutColorAdjust, QiCutColorAdjustField,
+    QiCutColorCurveChannel, QiCutColorCurveKind, QiCutColorWheels, QiCutColorWheelsPatch,
+    QiCutComposition, QiCutCrop, QiCutCustomMaskCss, QiCutEffect, QiCutKeyframe, QiCutLayer,
+    QiCutLayerAnimationPreset, QiCutLayerContent, QiCutLayerVisual, QiCutMask, QiCutMaskFade,
+    QiCutMaskStroke, QiCutProject, QiCutRational, QiCutReviewAnnotation, QiCutReviewReply,
+    QiCutSequence, QiCutTextAnimation, QiCutTimelineMarker, QiCutTimelineMovePreset,
+    QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrack, QiCutTrackKind,
+    QiCutTransformAnchor, QiCutWebVttDocument, qicut_auto_time_caption_words,
     qicut_build_canvas_template, qicut_canvas_template_catalog, qicut_caption_cue_id,
     qicut_caption_look_catalog, qicut_format_webvtt_document, qicut_layer_animation_preset_catalog,
     qicut_parse_cube_lut, qicut_parse_webvtt_document, qicut_step_frame_time_us,
@@ -3061,6 +3062,37 @@ pub struct QiCutClipColorWheelsBatchSetInput {
     /// Replace all three OpenFilm-style color-wheel zones on each target clip.
     pub color_wheels: QiCutColorWheels,
 }
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutClipColorCurveBatchAddInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    /// Unique unlocked video/overlay clip IDs to update together.
+    #[schemars(length(min = 1, max = 1024))]
+    pub clip_ids: Vec<String>,
+    /// Append a neutral RGB tone curve or OpenFilm hue curve to every target.
+    pub curve_kind: QiCutColorCurveKind,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutClipColorCurveBatchPatchInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    /// Unique unlocked video/overlay clip IDs to update together.
+    #[schemars(length(min = 1, max = 1024))]
+    pub clip_ids: Vec<String>,
+    /// Zero is the latest curve effect of the channel's family; the maximum effect stack is 64.
+    #[schemars(range(min = 0, max = 63))]
+    pub curve_ordinal_from_end: u32,
+    /// RGB master/red/green/blue or one of OpenFilm's eight hue grading channels.
+    pub channel: QiCutColorCurveChannel,
+    /// Normalized control points. The core enforces channel-specific ranges and ordering.
+    #[schemars(length(min = 2, max = 32))]
+    pub points: Vec<[f64; 2]>,
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutClipColorAdjustCopyInput {
     pub project_id: String,
@@ -4265,6 +4297,8 @@ impl QiCutMcpServer {
                 "clip.patch_color_adjust_batch",
                 "clip.set_color_wheels_batch",
                 "clip.patch_color_wheels_batch",
+                "clip.add_color_curve_batch",
+                "clip.patch_color_curve_batch",
                 "clip.set_input_color_transform",
                 "project.set_output_color_transform",
                 "clip.copy_color_adjust",
@@ -4499,6 +4533,13 @@ impl QiCutMcpServer {
                 "css_border_radius": {"field": "visual.border_radius_percent", "corner_order": ["top_left", "top_right", "bottom_right", "bottom_left"], "x_percent_basis": "element box width", "y_percent_basis": "element box height", "adjacent_sums_max": 100.0, "static_tools": ["clip.set_visual", "layer.set_visual"], "keyframe_property": "border_radius_percent", "intersects_geometric_mask": true, "rendered_in": ["preview", "export"]},
                 "mask_keyframe_constraints": "Requires a geometric mask; mask_position and mask_size are vector2 percentages; mask_rotation_deg is unavailable for ellipse; mask_radius_percent is available only for rect masks without custom corner_radii_percent; mask_corner_radii_percent uses {kind:corner_radii,value:{top_left:{x_percent,y_percent},top_right:{x_percent,y_percent},bottom_right:{x_percent,y_percent},bottom_left:{x_percent,y_percent}}}, with each component 0..100 and adjacent edge sums <=100, and is available only for rect masks; mask_feather_percent is unavailable for star and heart; clip times use original clip-local microseconds and composition-layer times use composition-local microseconds",
                 "supported_clip_color_wheels": ["shadows", "midtones", "highlights"],
+                "clip_color_curve_batch": {
+                    "curve_kinds": ["rgb", "hue"],
+                    "channels": ["rgb_master", "rgb_red", "rgb_green", "rgb_blue", "hue_hue", "hue_sat", "hue_lum", "lum_sat", "sat_sat", "lum_lum", "sat_lum", "hue_fx"],
+                    "target_limit": 1024,
+                    "curve_ordinal_from_end": "zero selects the latest effect of the channel's curve family",
+                    "semantics": "Add and field-level patch operations are revision-checked, atomic, undoable, and preserve every other effect and curve channel"
+                },
                 "color_management": {
                     "input_transform": "One registered .cube/.ctf/.clf transform per video/overlay clip; applied before the clip's grade and visual effects",
                     "output_transform": "One registered .cube/.ctf/.clf transform per project; applied after the sequence has composited every layer and caption in preview, scopes, playback and export",
@@ -15547,6 +15588,63 @@ impl QiCutMcpServer {
             Err(error) => Self::response_error("INTERNAL", error.to_string()),
         }
     }
+
+    #[tool(
+        name = "clip.add_color_curve_batch",
+        description = "Append one neutral RGB tone-curve or OpenFilm hue-curve effect to 1–1024 unique unlocked video/overlay clips in one revision-checked, undoable transaction. Any missing, duplicate, locked, non-visual, or full effect-stack target rejects the whole batch."
+    )]
+    async fn clip_add_color_curve_batch(
+        &self,
+        Parameters(input): Parameters<QiCutClipColorCurveBatchAddInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let command = QiCutEditCommand::AddClipsColorCurve {
+            clip_ids: input.clip_ids,
+            curve_kind: input.curve_kind,
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "clip.patch_color_curve_batch",
+        description = "Replace one RGB or OpenFilm hue curve channel on 1–1024 unique unlocked video/overlay clips in one revision-checked undoable transaction. curve_ordinal_from_end=0 selects the latest curve effect of that family on each clip. Each curve must contain 2–32 points and pass the project's channel-specific validation. Other channels and effects are preserved; any target missing its corresponding curve rejects the whole batch."
+    )]
+    async fn clip_patch_color_curve_batch(
+        &self,
+        Parameters(input): Parameters<QiCutClipColorCurveBatchPatchInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let command = QiCutEditCommand::PatchClipsColorCurve {
+            clip_ids: input.clip_ids,
+            curve_ordinal_from_end: input.curve_ordinal_from_end,
+            channel: input.channel,
+            points: input.points,
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
     #[tool(
         name = "clip.set_input_color_transform",
         description = "Set or clear a video source clip on a video/overlay track's input transform by registered LUT ID. Import .cube, .ctf, or .clf with media.lut_import first; CTF/CLF transforms are baked to a bounded 65-cubed tetrahedral LUT. The selected transform runs before clip grading and visual effects in shared preview/export."
