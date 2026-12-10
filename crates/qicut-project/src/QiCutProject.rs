@@ -15,6 +15,13 @@ const QICUT_CUSTOM_MASK_CSS_ANIMATION_BYTES_LIMIT: usize = 262_144;
 mod qicut_asset_metadata;
 pub use qicut_asset_metadata::QiCutAssetMetadata;
 
+#[path = "QiCutAssetMediaProbe.rs"]
+mod qicut_asset_media_probe;
+pub use qicut_asset_media_probe::{
+    QICUT_ASSET_MEDIA_STREAM_LIMIT, QiCutAssetAudioStream, QiCutAssetMediaProbe,
+    QiCutAssetVideoStream,
+};
+
 #[path = "QiCutCanvas.rs"]
 mod qicut_canvas;
 pub use qicut_canvas::*;
@@ -216,6 +223,10 @@ pub struct QiCutAsset {
     /// Probe-derived source dimensions used to match clip geometry and preview handles.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media_dimensions: Option<QiCutAssetDimensions>,
+    /// Technical stream facts captured by FFprobe at the last successful import or relink.
+    /// Linked or user-modified media may change later; callers must re-probe before relying on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_probe: Option<QiCutAssetMediaProbe>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -3325,6 +3336,18 @@ impl QiCutProject {
                     "invalid_asset_media_dimensions",
                     &format!("{path}.media_dimensions"),
                     "Asset media dimensions must both be nonzero.",
+                );
+            }
+            if asset
+                .media_probe
+                .as_ref()
+                .is_some_and(|probe| probe.validate().is_err())
+            {
+                push_diagnostic(
+                    &mut diagnostics,
+                    "invalid_asset_media_probe",
+                    &format!("{path}.media_probe"),
+                    "Asset media probe metadata must use bounded formats and unique, valid stream details.",
                 );
             }
             if !is_safe_relative_path(&asset.relative_path) {

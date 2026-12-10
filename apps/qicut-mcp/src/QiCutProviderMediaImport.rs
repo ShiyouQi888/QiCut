@@ -108,12 +108,14 @@ pub async fn qicut_import_provider_media(
                 .zip(stream.height)
                 .map(|(width, height)| qicut_project::QiCutAssetDimensions { width, height })
         });
+    let media_probe = Some((&analysis.media_info).into());
     let media_info = analysis.media_info;
     let import_result = tokio::task::spawn_blocking(move || {
         store.import_media_file_with_provenance(
             temporary.path(),
             QiCutMediaImportRequest {
                 media_dimensions,
+                media_probe,
                 asset_id: request.asset_id,
                 kind: analysis.kind,
                 duration_us: analysis.duration_us,

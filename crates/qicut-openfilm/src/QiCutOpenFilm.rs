@@ -823,6 +823,7 @@ impl QiCutOpenFilmImporter {
                             .zip(stream.height)
                             .map(|(width, height)| QiCutAssetDimensions { width, height })
                     }),
+                    media_probe: Some((&media).into()),
                 });
                 asset_indices.insert(asset_key.clone(), index);
                 media_infos.insert(asset_key.clone(), media);
@@ -1656,6 +1657,7 @@ impl QiCutOpenFilmImporter {
                                 .zip(stream.height)
                                 .map(|(width, height)| QiCutAssetDimensions { width, height })
                         }),
+                        media_probe: Some((&media).into()),
                     });
                     asset_indices.insert(asset_key.clone(), index);
                     media_infos.insert(asset_key, media);

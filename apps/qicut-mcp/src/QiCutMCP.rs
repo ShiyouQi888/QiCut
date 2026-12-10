@@ -602,6 +602,27 @@ pub struct QiCutAssetRegisterInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutAssetListInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+    /// Zero-based offset in the project's stable asset order; defaults to 0.
+    #[schemars(range(max = 100_000))]
+    pub offset: Option<usize>,
+    /// Maximum number of assets to return; defaults to 64 and is capped at 128.
+    #[schemars(range(min = 1, max = 128))]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutAssetInspectInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+    /// Stable asset ID returned by asset.list or timeline.inspect.
+    #[schemars(length(min = 1, max = 128))]
+    pub asset_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutAssetMetadataSetInput {
     pub project_id: String,
     pub expected_revision: u64,
@@ -3773,6 +3794,8 @@ impl QiCutMcpServer {
             "available": [
                 "engine.capabilities",
                 "project.inspect",
+                "asset.list",
+                "asset.inspect",
                 "project.package_export",
                 "project.package_import",
                 "desktop.selection_context",
@@ -4219,6 +4242,14 @@ impl QiCutMcpServer {
                 "animated_clip_properties": ["position", "scale", "anchor", "rotation_deg", "depth_px", "rotation_x_deg", "rotation_y_deg", "opacity", "filter_brightness", "filter_contrast", "filter_saturation", "filter_hue_deg", "filter_grayscale", "filter_sepia", "filter_invert", "filter_blur_px", "filter_glow_px", "filter_drop_shadow", "filter_drop_shadow_at"],
                 "audio_clip_properties": ["gain", "fade_in", "fade_out"],
                 "caption_tracks": "WebVTT cue import, editing, and export with preserved cue placement settings; preview/export requires an FFmpeg build with the libass subtitles filter",
+                "asset_media_metadata": {
+                    "list_tool": "asset.list",
+                    "inspect_tool": "asset.inspect",
+                    "refresh_tool": "media.probe",
+                    "snapshot_refreshed_on": ["media import", "media relink"],
+                    "snapshot_may_be_stale": true,
+                    "absolute_link_paths_exposed": false
+                },
                 "caption_placement": {
                     "tool": "caption.set_placement",
                     "scope": ["one cue by cue_id", "all cues on the track when cue_id is omitted"],
@@ -8912,15 +8943,20 @@ impl QiCutMcpServer {
                     .zip(stream.height)
                     .map(|(width, height)| qicut_project::QiCutAssetDimensions { width, height })
             });
+        let media_probe = Some((&analysis.media_info).into());
+        let media_info = analysis.media_info.clone();
+        let kind = analysis.kind;
+        let duration_us = analysis.duration_us;
         let store = self.store.clone();
         let result = tokio::task::spawn_blocking(move || {
             store.import_media_file_with_provenance(
                 temporary.path(),
                 QiCutMediaImportRequest {
                     media_dimensions,
+                    media_probe,
                     asset_id,
-                    kind: analysis.kind,
-                    duration_us: analysis.duration_us,
+                    kind,
+                    duration_us,
                     expected_revision: project.revision,
                     operation_id: format!("service-{service_id}-{}-{timestamp}", project.revision),
                     provenance: Some(QiCutAssetProvenance {
@@ -8941,7 +8977,7 @@ impl QiCutMcpServer {
                 "response_bytes": response.body.len(),
                 "asset": asset,
                 "mutation": mutation,
-                "media_info": analysis.media_info
+                "media_info": media_info
             })),
             Ok(Err(error)) => {
                 Self::response_error("SERVICE_RESPONSE_IMPORT_FAILED", error.to_string())
@@ -10019,6 +10055,7 @@ impl QiCutMcpServer {
                         temporary.path(),
                         QiCutMediaImportRequest {
                             media_dimensions: None,
+                            media_probe: None,
                             asset_id: input.asset_id,
                             kind: QiCutAssetKind::Audio,
                             duration_us: Some(sound.duration_us),
@@ -10081,6 +10118,7 @@ impl QiCutMcpServer {
                                 width: rendered.width,
                                 height: rendered.height,
                             }),
+                            media_probe: None,
                             asset_id,
                             kind: QiCutAssetKind::Video,
                             duration_us: Some(rendered.duration_us),
@@ -10233,6 +10271,7 @@ impl QiCutMcpServer {
                     .zip(stream.height)
                     .map(|(width, height)| qicut_project::QiCutAssetDimensions { width, height })
             });
+        let media_probe = Some((&analysis.media_info).into());
         let media_info = analysis.media_info;
         let provenance = QiCutAssetProvenance {
             source: format!("qicut://library/openfilm/{}", library_item.id),
@@ -10246,6 +10285,7 @@ impl QiCutMcpServer {
                 temporary.path(),
                 QiCutMediaImportRequest {
                     media_dimensions,
+                    media_probe,
                     asset_id,
                     kind,
                     duration_us,
@@ -11590,6 +11630,7 @@ impl QiCutMcpServer {
                         qicut_project::QiCutAssetDimensions { width, height }
                     })
                 }),
+            media_probe: Some((&analysis.media_info).into()),
             asset_id: input.asset_id.clone(),
             kind: QiCutAssetKind::Image,
             duration_us: None,
@@ -11690,6 +11731,7 @@ impl QiCutMcpServer {
             });
         let request = QiCutMediaImportRequest {
             media_dimensions,
+            media_probe: Some((&analysis.media_info).into()),
             asset_id,
             kind: analysis.kind,
             duration_us: analysis.duration_us,
@@ -11815,6 +11857,7 @@ impl QiCutMcpServer {
                             qicut_project::QiCutAssetDimensions { width, height }
                         })
                     }),
+                media_probe: Some((&analysis.media_info).into()),
             });
             imported_files.push(json!({
                 "asset_id": entry.asset_id,
@@ -11931,14 +11974,19 @@ impl QiCutMcpServer {
                     .zip(stream.height)
                     .map(|(width, height)| qicut_project::QiCutAssetDimensions { width, height })
             });
+        let media_probe = Some((&analysis.media_info).into());
+        let media_info = analysis.media_info.clone();
+        let kind = analysis.kind;
+        let duration_us = analysis.duration_us;
         match tokio::task::spawn_blocking(move || {
             store.link_media_file(
                 source_path,
                 &asset_id,
                 QiCutMediaAssetInfo {
-                    kind: analysis.kind,
-                    duration_us: analysis.duration_us,
+                    kind,
+                    duration_us,
                     dimensions: media_dimensions,
+                    media_probe,
                 },
                 expected_revision,
                 &operation_id,
@@ -11949,7 +11997,7 @@ impl QiCutMcpServer {
             Ok(Ok((asset, mutation))) => Self::response_ok(json!({
                 "asset": asset,
                 "mutation": mutation,
-                "media_info": analysis.media_info,
+                "media_info": media_info,
                 "copied": false
             })),
             Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
@@ -12183,6 +12231,7 @@ impl QiCutMcpServer {
                 .zip(stream.height)
                 .map(|(width, height)| qicut_project::QiCutAssetDimensions { width, height })
         });
+        let media_probe = Some((&info).into());
         let store = self.store.clone();
         let asset_id = input.asset_id;
         let operation_id = input.operation_id;
@@ -12195,6 +12244,7 @@ impl QiCutMcpServer {
                     kind,
                     duration_us,
                     dimensions: media_dimensions,
+                    media_probe,
                 },
                 expected_revision,
                 &operation_id,
@@ -12272,14 +12322,19 @@ impl QiCutMcpServer {
                     .zip(stream.height)
                     .map(|(width, height)| qicut_project::QiCutAssetDimensions { width, height })
             });
+        let media_probe = Some((&analysis.media_info).into());
+        let media_info = analysis.media_info.clone();
+        let kind = analysis.kind;
+        let duration_us = analysis.duration_us;
         match tokio::task::spawn_blocking(move || {
             store.relink_linked_media_file(
                 source_path,
                 &asset_id,
                 QiCutMediaAssetInfo {
-                    kind: analysis.kind,
-                    duration_us: analysis.duration_us,
+                    kind,
+                    duration_us,
                     dimensions: media_dimensions,
+                    media_probe,
                 },
                 expected_revision,
                 &operation_id,
@@ -12290,7 +12345,7 @@ impl QiCutMcpServer {
             Ok(Ok((asset, mutation))) => Self::response_ok(json!({
                 "asset": asset,
                 "mutation": mutation,
-                "media_info": analysis.media_info,
+                "media_info": media_info,
                 "copied": false
             })),
             Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
@@ -12432,6 +12487,7 @@ impl QiCutMcpServer {
                             qicut_project::QiCutAssetDimensions { width, height }
                         })
                     }),
+                media_probe: Some((&analysis.media_info).into()),
             });
             linked_files.push(json!({
                 "asset_id": relink.asset_id,
@@ -13490,6 +13546,105 @@ impl QiCutMcpServer {
     }
 
     #[tool(
+        name = "asset.list",
+        description = "List registered QiCut media assets in stable project order using bounded pagination. Returns only project-relative paths, library metadata, dimensions, duration, and cached audio/video stream counts; it never exposes authorized absolute link paths. Use asset.inspect for the complete last-probed stream details, or media.probe to inspect the current source file again."
+    )]
+    fn asset_list(
+        &self,
+        Parameters(input): Parameters<QiCutAssetListInput>,
+    ) -> Json<QiCutToolResponse> {
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        let offset = input.offset.unwrap_or(0);
+        let limit = input.limit.unwrap_or(64);
+        if offset > 100_000 || !(1..=128).contains(&limit) {
+            return Self::response_error(
+                "INVALID_PAGINATION",
+                "offset must be 0–100000 and limit must be 1–128",
+            );
+        }
+        let total = project.assets.len();
+        let assets = project
+            .assets
+            .iter()
+            .skip(offset)
+            .take(limit)
+            .map(|asset| {
+                let stream_counts = asset.media_probe.as_ref().map(|probe| {
+                    json!({
+                        "video": probe.video_streams.len(),
+                        "audio": probe.audio_streams.len()
+                    })
+                });
+                json!({
+                    "asset_id": asset.id,
+                    "relative_path": asset.relative_path,
+                    "kind": asset.kind,
+                    "duration_us": asset.duration_us,
+                    "metadata": asset.metadata,
+                    "media_dimensions": asset.media_dimensions,
+                    "media_probe_available": asset.media_probe.is_some(),
+                    "stream_counts": stream_counts,
+                    "provenance_source": asset.provenance.as_ref().map(|source| &source.source)
+                })
+            })
+            .collect::<Vec<_>>();
+        let next_offset = (offset + assets.len() < total).then_some(offset + assets.len());
+        Self::response_ok(json!({
+            "project_id": project.project_id,
+            "revision": project.revision,
+            "total": total,
+            "offset": offset,
+            "limit": limit,
+            "next_offset": next_offset,
+            "assets": assets
+        }))
+    }
+
+    #[tool(
+        name = "asset.inspect",
+        description = "Inspect one registered QiCut media asset, including its last successful FFprobe snapshot: stream indexes, codecs, video dimensions/frame rates/pixel formats, audio sample rates/channel layouts, file size, bitrate, and container formats. Absolute linked source paths are omitted. The cached snapshot is refreshed on import/relink and may become stale if a linked or managed file changes; call media.probe with the returned project-relative path for a fresh read."
+    )]
+    fn asset_inspect(
+        &self,
+        Parameters(input): Parameters<QiCutAssetInspectInput>,
+    ) -> Json<QiCutToolResponse> {
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        let Some(asset) = project
+            .assets
+            .iter()
+            .find(|asset| asset.id == input.asset_id)
+        else {
+            return Self::response_error(
+                "ASSET_NOT_FOUND",
+                "asset ID was not found in the project",
+            );
+        };
+        Self::response_ok(json!({
+            "project_id": project.project_id,
+            "revision": project.revision,
+            "asset": {
+                "id": asset.id,
+                "relative_path": asset.relative_path,
+                "kind": asset.kind,
+                "duration_us": asset.duration_us,
+                "metadata": asset.metadata,
+                "media_dimensions": asset.media_dimensions,
+                "provenance": asset.provenance,
+                "linked_source": asset.linked_source_path.is_some(),
+                "media_probe": asset.media_probe
+            },
+            "media_probe_is_snapshot": true,
+            "refresh_with": "media.probe"
+        }))
+    }
+
+    #[tool(
         name = "asset.register",
         description = "Register an existing media file under the project directory so clips can reference it. Paths that escape the project, including through symlinks, are rejected. This does not copy, probe, or transcode the media."
     )]
@@ -13510,6 +13665,7 @@ impl QiCutMcpServer {
                 linked_source_path: None,
                 provenance: None,
                 media_dimensions: None,
+                media_probe: None,
             },
         };
         let store = self.store.clone();
@@ -17256,6 +17412,7 @@ impl QiCutMcpServer {
                     width: composition.width,
                     height: composition.height,
                 }),
+                media_probe: None,
             });
             composition_asset_ids.insert(composition_id, asset_id);
         }
@@ -17680,6 +17837,7 @@ impl QiCutMcpServer {
                         width: composition.width,
                         height: composition.height,
                     }),
+                    media_probe: None,
                 });
                 composition_asset_ids.insert(composition_id.clone(), asset_id.clone());
                 asset_dimensions.insert(asset_id.clone(), (composition.width, composition.height));

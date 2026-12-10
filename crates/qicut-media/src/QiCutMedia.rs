@@ -9,7 +9,10 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use qicut_project::{QiCutAssetKind, QiCutRational};
+use qicut_project::{
+    QiCutAssetAudioStream, QiCutAssetKind, QiCutAssetMediaProbe, QiCutAssetVideoStream,
+    QiCutRational,
+};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::{process::Command, time::timeout};
@@ -44,6 +47,40 @@ pub struct QiCutMediaInfo {
     pub format_names: Vec<String>,
     pub video_streams: Vec<QiCutVideoStream>,
     pub audio_streams: Vec<QiCutAudioStream>,
+}
+
+impl From<&QiCutMediaInfo> for QiCutAssetMediaProbe {
+    fn from(info: &QiCutMediaInfo) -> Self {
+        Self {
+            size_bytes: info.size_bytes,
+            bit_rate_bps: info.bit_rate_bps,
+            format_names: info.format_names.clone(),
+            video_streams: info
+                .video_streams
+                .iter()
+                .map(|stream| QiCutAssetVideoStream {
+                    index: stream.index,
+                    codec: stream.codec.clone(),
+                    width: stream.width,
+                    height: stream.height,
+                    frame_rate: stream.frame_rate,
+                    pixel_format: stream.pixel_format.clone(),
+                    duration_us: stream.duration_us,
+                })
+                .collect(),
+            audio_streams: info
+                .audio_streams
+                .iter()
+                .map(|stream| QiCutAssetAudioStream {
+                    index: stream.index,
+                    codec: stream.codec.clone(),
+                    sample_rate_hz: stream.sample_rate_hz,
+                    channels: stream.channels,
+                    channel_layout: stream.channel_layout.clone(),
+                })
+                .collect(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]

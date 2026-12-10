@@ -17087,6 +17087,7 @@ fn qicut_import_media_files_into_timeline(
                         qicut_project::QiCutAssetDimensions { width, height }
                     })
                 }),
+            media_probe: Some((&analysis.media_info).into()),
         });
         planned_clips
             .entry(track.id.clone())
@@ -17521,6 +17522,7 @@ fn qicut_relink_link_media_files(
                         qicut_project::QiCutAssetDimensions { width, height }
                     })
                 }),
+            media_probe: Some((&analysis.media_info).into()),
         });
     }
     store
@@ -17579,6 +17581,7 @@ fn qicut_link_media_file(
                     kind,
                     duration_us,
                     dimensions: media_dimensions,
+                    media_probe: Some((&media).into()),
                 },
                 initial_project.revision,
                 &format!("desktop_relink_linked_asset_{stamp:x}"),
@@ -17595,6 +17598,7 @@ fn qicut_link_media_file(
                     kind,
                     duration_us,
                     dimensions: media_dimensions,
+                    media_probe: Some((&media).into()),
                 },
                 initial_project.revision,
                 &format!("desktop_link_asset_{stamp:x}"),
@@ -17651,6 +17655,7 @@ fn qicut_relink_media_file(
                 kind,
                 duration_us,
                 dimensions: media_dimensions,
+                media_probe: Some((&media).into()),
             },
             project.revision,
             &format!("desktop_relink_asset_{stamp:x}"),
@@ -18111,6 +18116,7 @@ fn qicut_take_openfilm_library_asset(
                             qicut_project::QiCutAssetDimensions { width, height }
                         })
                     }),
+                media_probe: Some((&analysis.media_info).into()),
                 asset_id: asset_id.clone(),
                 kind: analysis.kind,
                 duration_us: Some(duration_us),
@@ -18180,6 +18186,7 @@ fn qicut_take_openfilm_animated_sticker(
                             qicut_project::QiCutAssetDimensions { width, height }
                         })
                     }),
+                media_probe: Some((&analysis.media_info).into()),
                 asset_id: asset_id.clone(),
                 kind: QiCutAssetKind::Video,
                 duration_us: Some(duration_us),
@@ -18230,6 +18237,7 @@ fn qicut_take_builtin_sound_and_place(
             temporary.path(),
             QiCutMediaImportRequest {
                 media_dimensions: None,
+                media_probe: None,
                 asset_id: asset_id.clone(),
                 kind: QiCutAssetKind::Audio,
                 duration_us: Some(sound.duration_us),
@@ -18287,6 +18295,7 @@ fn qicut_import_into_timeline(
                 .zip(stream.height)
                 .map(|(width, height)| qicut_project::QiCutAssetDimensions { width, height })
         }),
+        media_probe: Some((&media).into()),
         asset_id: asset_id.clone(),
         kind,
         duration_us: Some(duration_us),
@@ -19595,6 +19604,7 @@ fn qicut_create_freeze_frame(
     provenance_parameters.insert("rendered_visual".to_owned(), "true".to_owned());
     let import_request = QiCutMediaImportRequest {
         media_dimensions: Some(qicut_project::QiCutAssetDimensions { width, height }),
+        media_probe: None,
         asset_id,
         kind: QiCutAssetKind::Image,
         duration_us: None,

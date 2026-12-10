@@ -71,6 +71,8 @@ The native **Package…** toolbar menu provides the same package format. Desktop
 | audio.synthesize | Generate a voice-over through configured OpenAI-compatible, ElevenLabs, Inworld, Cartesia, Doubao, or Google Gemini adapters; import verified audio and retain prompt/provider/model/voice provenance. |
 | image.generate | Generate a raster image or edit registered image references through an OpenAI-compatible service, then import and retain prompt/provider/model/options provenance. |
 | project.inspect | Read project identity, revision, sequences, registered media assets, 3D LUTs, summary, and any automatic legacy-schema migration report. |
+| asset.list | Read project assets in stable order with bounded pagination, relative paths, metadata, dimensions, cached stream counts, and provenance source; absolute linked paths are omitted. |
+| asset.inspect | Read one asset and its full last-successful FFprobe snapshot; use `media.probe` for a fresh source read. |
 | project.package_export | Create a versioned `.qicutpkg` with the manifest, every registered media file, and every registered LUT; authorized linked media is copied into the package. |
 | project.package_import | Verify a `.qicutpkg` from the current project's `exports/` directory and create a new project under `projects/` with a fresh project ID. |
 | project.validate | Validate the current project and return structured diagnostics. |
@@ -803,6 +805,12 @@ For a take, pass the original query, chosen type, and returned photo/video ID to
 `asset.remove_batch` accepts `project_id`, `expected_revision`, `asset_ids` (1–32 unique IDs), and `operation_id`. QiCut validates every ID and reference before mutating the project, so one invalid, missing, duplicated, or referenced asset rejects the entire batch. Success returns the removed IDs/count and an undoable mutation; managed media and external linked files are retained.
 
 `asset.metadata.set` accepts `project_id`, `expected_revision`, `asset_id`, `metadata`, and `operation_id`. `metadata.display_name` is optional (omit it to use the media filename; an empty value clears a saved name), `metadata.notes` is optional, and `metadata.tags` accepts at most 32 unique labels. Names are limited to 256 printable characters, notes to 4096, and tags to 64 each; tag uniqueness is case-insensitive and leading/trailing whitespace is trimmed from names and tags. In the native Media panel, right-click one registered asset and choose **Edit Asset Metadata...** to edit its name, notes, and newline-separated tags in a revision-checked dialog; the compact panel name field remains available. Display name, notes, and tags are included in project inspection and participate in project validation; legacy manifests without metadata load with empty values.
+
+### Asset stream metadata
+
+`asset.list` accepts `project_id`, optional `offset` (0–100000, default 0), and optional `limit` (1–128, default 64). It returns the project revision, total count, next offset, and a stable page of assets. Each item includes its ID, project-relative path, kind, duration, user metadata, dimensions, optional audio/video stream counts, and provenance source. Authorized absolute link paths are never returned.
+
+`asset.inspect` accepts `project_id` and `asset_id`. Its `media_probe` is the last successfully captured FFprobe snapshot, including container/format names, file size, bitrate, and typed audio/video stream details. Import and relink refresh this project snapshot. It can be absent for legacy assets, manually registered assets, and generated assets that were not probed. A snapshot may become stale after the underlying file changes; call `media.probe` with the returned project-relative path to read the current source. Neither inspection tool changes the project revision.
 
 ### User-configured HTTP services
 

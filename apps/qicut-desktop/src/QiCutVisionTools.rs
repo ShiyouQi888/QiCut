@@ -262,6 +262,7 @@ pub(super) fn qicut_create_background_cutout(
     let operation_id = format!("desktop_vision_cutout_{token}");
     let request = QiCutMediaImportRequest {
         media_dimensions,
+        media_probe: None,
         asset_id: format!("vision_cutout_asset_{token}"),
         kind: asset_kind,
         duration_us,

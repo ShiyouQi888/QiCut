@@ -13,17 +13,17 @@ use qicut_project::{
     QICUT_CANVAS_BOARD_LIMIT, QICUT_MAIN_VIDEO_TRACK_HEIGHT_MIN_PX, QICUT_PRODUCT_MARKER,
     QICUT_REVIEW_REPLY_LIMIT, QICUT_SCHEMA_VERSION, QICUT_TRACK_HEIGHT_MAX_PX,
     QICUT_TRACK_HEIGHT_MIN_PX, QiCutAnimatedProperty, QiCutAnimationTrack, QiCutAsset,
-    QiCutAssetDimensions, QiCutAssetKind, QiCutAssetMetadata, QiCutAssetProvenance,
-    QiCutCanvasBoard, QiCutCanvasEdit, QiCutCanvasNodeKind, QiCutCaptionCue, QiCutClip,
-    QiCutClipSource, QiCutClipVisual, QiCutColorAdjust, QiCutColorWheels, QiCutComposition,
-    QiCutCrop, QiCutDiagnostic, QiCutEasing, QiCutEffect, QiCutKeyframe, QiCutLayer,
-    QiCutLayerAnimationPreset, QiCutLayerContent, QiCutLayerVisual, QiCutLut, QiCutLutSourceFormat,
-    QiCutMask, QiCutMaskFade, QiCutMaskStroke, QiCutProject, QiCutRational, QiCutReviewAnnotation,
-    QiCutReviewReply, QiCutSequence, QiCutTextAnimation, QiCutTimelineMarker,
-    QiCutTimelineMovePreset, QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrack,
-    QiCutTrackKind, QiCutTransformAnchor, qicut_apply_canvas_edits, qicut_canvas_id_is_valid,
-    qicut_canvas_node_asset_ids, qicut_convert_ctf_lut_to_cube, qicut_parse_cube_lut,
-    qicut_snap_clip_start,
+    QiCutAssetDimensions, QiCutAssetKind, QiCutAssetMediaProbe, QiCutAssetMetadata,
+    QiCutAssetProvenance, QiCutCanvasBoard, QiCutCanvasEdit, QiCutCanvasNodeKind, QiCutCaptionCue,
+    QiCutClip, QiCutClipSource, QiCutClipVisual, QiCutColorAdjust, QiCutColorWheels,
+    QiCutComposition, QiCutCrop, QiCutDiagnostic, QiCutEasing, QiCutEffect, QiCutKeyframe,
+    QiCutLayer, QiCutLayerAnimationPreset, QiCutLayerContent, QiCutLayerVisual, QiCutLut,
+    QiCutLutSourceFormat, QiCutMask, QiCutMaskFade, QiCutMaskStroke, QiCutProject, QiCutRational,
+    QiCutReviewAnnotation, QiCutReviewReply, QiCutSequence, QiCutTextAnimation,
+    QiCutTimelineMarker, QiCutTimelineMovePreset, QiCutTimelineTransitionEdge,
+    QiCutTimelineTransitionKind, QiCutTrack, QiCutTrackKind, QiCutTransformAnchor,
+    qicut_apply_canvas_edits, qicut_canvas_id_is_valid, qicut_canvas_node_asset_ids,
+    qicut_convert_ctf_lut_to_cube, qicut_parse_cube_lut, qicut_snap_clip_start,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -75,6 +75,7 @@ pub struct QiCutMediaImportRequest {
     pub operation_id: String,
     pub provenance: Option<QiCutAssetProvenance>,
     pub media_dimensions: Option<QiCutAssetDimensions>,
+    pub media_probe: Option<QiCutAssetMediaProbe>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -106,13 +107,15 @@ pub struct QiCutMediaImportBatchEntry {
     pub kind: QiCutAssetKind,
     pub duration_us: Option<u64>,
     pub media_dimensions: Option<QiCutAssetDimensions>,
+    pub media_probe: Option<QiCutAssetMediaProbe>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QiCutMediaAssetInfo {
     pub kind: QiCutAssetKind,
     pub duration_us: Option<u64>,
     pub dimensions: Option<QiCutAssetDimensions>,
+    pub media_probe: Option<QiCutAssetMediaProbe>,
 }
 
 /// One pre-probed linked-media replacement in an atomic asset relink operation.
@@ -124,6 +127,8 @@ pub struct QiCutLinkedAssetRelink {
     pub duration_us: Option<u64>,
     #[serde(default)]
     pub media_dimensions: Option<QiCutAssetDimensions>,
+    #[serde(default)]
+    pub media_probe: Option<QiCutAssetMediaProbe>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -292,6 +297,8 @@ pub enum QiCutEditCommand {
         duration_us: Option<u64>,
         #[serde(default)]
         media_dimensions: Option<QiCutAssetDimensions>,
+        #[serde(default)]
+        media_probe: Option<QiCutAssetMediaProbe>,
     },
     RelinkLinkedAsset {
         asset_id: String,
@@ -301,6 +308,8 @@ pub enum QiCutEditCommand {
         duration_us: Option<u64>,
         #[serde(default)]
         media_dimensions: Option<QiCutAssetDimensions>,
+        #[serde(default)]
+        media_probe: Option<QiCutAssetMediaProbe>,
     },
     RelinkLinkedAssets {
         relinks: Vec<QiCutLinkedAssetRelink>,
@@ -1184,6 +1193,7 @@ impl QiCutProjectStore {
                 operation_id: operation_id.to_owned(),
                 provenance: None,
                 media_dimensions: None,
+                media_probe: None,
             },
             None,
         )
@@ -1336,6 +1346,7 @@ impl QiCutProjectStore {
                     linked_source_path: None,
                     provenance: None,
                     media_dimensions: entry.media_dimensions,
+                    media_probe: entry.media_probe,
                 });
             }
 
@@ -1440,6 +1451,7 @@ impl QiCutProjectStore {
             linked_source_path: None,
             provenance: request.provenance,
             media_dimensions: request.media_dimensions,
+            media_probe: request.media_probe,
         };
         let command = freeze.map_or_else(
             || QiCutEditCommand::RegisterAsset {
@@ -1667,6 +1679,7 @@ impl QiCutProjectStore {
             linked_source_path: Some(source.to_string_lossy().into_owned()),
             provenance: None,
             media_dimensions: media.dimensions,
+            media_probe: media.media_probe.clone(),
         };
         let mutation = self.apply(
             operation_id,
@@ -1728,6 +1741,7 @@ impl QiCutProjectStore {
         asset.duration_us = media.duration_us;
         asset.linked_source_path = Some(source.to_string_lossy().into_owned());
         asset.media_dimensions = media.dimensions.or(previous.media_dimensions);
+        asset.media_probe = media.media_probe.clone();
         let mutation = self.apply(
             operation_id,
             expected_revision,
@@ -1738,6 +1752,7 @@ impl QiCutProjectStore {
                 kind: media.kind,
                 duration_us: media.duration_us,
                 media_dimensions: asset.media_dimensions,
+                media_probe: asset.media_probe.clone(),
             },
         )?;
         Ok((asset, mutation))
@@ -1801,6 +1816,7 @@ impl QiCutProjectStore {
             asset.duration_us = relink.duration_us;
             asset.linked_source_path = Some(source_path);
             asset.media_dimensions = relink.media_dimensions;
+            asset.media_probe = relink.media_probe.clone();
             updated_assets.push(asset);
             prepared.push(relink);
         }
@@ -1857,6 +1873,7 @@ impl QiCutProjectStore {
             linked_source_path: None,
             provenance: previous.provenance.clone(),
             media_dimensions: media.dimensions.or(previous.media_dimensions),
+            media_probe: media.media_probe.clone(),
         };
         let mutation = self.apply(
             operation_id,
@@ -1867,6 +1884,7 @@ impl QiCutProjectStore {
                 kind: media.kind,
                 duration_us: media.duration_us,
                 media_dimensions: asset.media_dimensions,
+                media_probe: asset.media_probe.clone(),
             },
         );
         match mutation {
@@ -3272,6 +3290,7 @@ fn apply_command(
             kind,
             duration_us,
             media_dimensions,
+            media_probe,
         } => {
             let asset = project
                 .assets
@@ -3288,6 +3307,7 @@ fn apply_command(
             asset.duration_us = duration_us;
             asset.linked_source_path = None;
             asset.media_dimensions = media_dimensions;
+            asset.media_probe = media_probe;
             Ok(vec![asset_id])
         }
         QiCutEditCommand::RelinkLinkedAsset {
@@ -3297,6 +3317,7 @@ fn apply_command(
             kind,
             duration_us,
             media_dimensions,
+            media_probe,
         } => {
             let asset = project
                 .assets
@@ -3313,6 +3334,7 @@ fn apply_command(
             asset.linked_source_path = Some(source_path);
             asset.duration_us = duration_us;
             asset.media_dimensions = media_dimensions;
+            asset.media_probe = media_probe;
             Ok(vec![asset_id])
         }
         QiCutEditCommand::RelinkLinkedAssets { relinks } => {
@@ -3363,6 +3385,7 @@ fn apply_command(
                 asset.linked_source_path = Some(relink.source_path);
                 asset.duration_us = relink.duration_us;
                 asset.media_dimensions = relink.media_dimensions;
+                asset.media_probe = relink.media_probe.clone();
             }
             Ok(changed_ids)
         }

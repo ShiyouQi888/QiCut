@@ -774,6 +774,7 @@ async fn qicut_get(command: QiCutGetCommand) -> anyhow::Result<ExitCode> {
                     temporary.path(),
                     QiCutMediaImportRequest {
                         media_dimensions: None,
+                        media_probe: None,
                         asset_id,
                         kind: QiCutAssetKind::Audio,
                         duration_us: Some(sound.duration_us),
@@ -809,6 +810,7 @@ async fn qicut_get(command: QiCutGetCommand) -> anyhow::Result<ExitCode> {
                     &rendered.path,
                     QiCutMediaImportRequest {
                         media_dimensions: None,
+                        media_probe: None,
                         asset_id,
                         kind: QiCutAssetKind::Video,
                         duration_us: Some(rendered.duration_us),
@@ -905,6 +907,7 @@ async fn qicut_get(command: QiCutGetCommand) -> anyhow::Result<ExitCode> {
                                 .map(|(width, height)| QiCutAssetDimensions { width, height })
                         },
                     ),
+                    media_probe: Some((&analysis.media_info).into()),
                     asset_id,
                     kind: analysis.kind,
                     duration_us: analysis.duration_us,
@@ -956,6 +959,7 @@ async fn qicut_get(command: QiCutGetCommand) -> anyhow::Result<ExitCode> {
                 source_path,
                 QiCutMediaImportRequest {
                     media_dimensions,
+                    media_probe: Some((&analysis.media_info).into()),
                     asset_id,
                     kind: analysis.kind,
                     duration_us: analysis.duration_us,
