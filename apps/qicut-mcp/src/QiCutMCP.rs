@@ -2616,6 +2616,20 @@ pub struct QiCutCaptionDeleteInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutCaptionDeleteBatchInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    /// Unique operation key. Retrying the same key and arguments returns the prior mutation receipt.
+    #[schemars(length(min = 1, max = 128))]
+    pub operation_id: String,
+    pub sequence_id: String,
+    pub track_id: String,
+    /// Distinct cue IDs to remove together in one undoable transaction.
+    #[schemars(length(min = 1, max = 4096))]
+    pub caption_ids: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutCaptionStylesSetInput {
     pub project_id: String,
     pub expected_revision: u64,
@@ -4213,6 +4227,7 @@ impl QiCutMcpServer {
                 "caption.set_visual_style",
                 "caption.translate",
                 "caption.delete",
+                "caption.delete_batch",
                 "caption.import_vtt",
                 "caption.export_vtt",
                 "nle.export_edl",
@@ -17404,6 +17419,34 @@ impl QiCutMcpServer {
             sequence_id: input.sequence_id,
             track_id: input.track_id,
             caption_id: input.caption_id,
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "caption.delete_batch",
+        description = "Delete 1–4096 distinct caption cue IDs from one captions track atomically in a single revision-checked undoable project mutation. If any cue is missing, duplicated, or the track is locked, nothing is deleted."
+    )]
+    async fn caption_delete_batch(
+        &self,
+        Parameters(input): Parameters<QiCutCaptionDeleteBatchInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let command = QiCutEditCommand::DeleteCaptionCues {
+            sequence_id: input.sequence_id,
+            track_id: input.track_id,
+            caption_ids: input.caption_ids,
         };
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {

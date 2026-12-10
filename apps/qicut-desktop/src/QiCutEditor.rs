@@ -5947,6 +5947,21 @@ pub(super) fn qicut_cancel_timeline_fade_drag() {
     }
 }
 
+pub(super) fn qicut_clear_deleted_caption_selection(caption_ids: &[String]) {
+    if let Some(mut state) = qicut_lock_state()
+        && state
+            .selected_caption_id
+            .as_ref()
+            .is_some_and(|selected_id| {
+                caption_ids
+                    .iter()
+                    .any(|caption_id| caption_id == selected_id)
+            })
+    {
+        state.selected_caption_id = None;
+    }
+}
+
 pub(super) fn qicut_select_caption(caption_id: String, start_us: u64) {
     if let Some(mut state) = qicut_lock_state() {
         state.selected_caption_id = Some(caption_id);

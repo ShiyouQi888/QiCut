@@ -6,6 +6,8 @@ mod qicut_asset_media_info_dialog;
 mod qicut_asset_metadata_dialog;
 #[path = "QiCutAudioOutput.rs"]
 mod qicut_audio_output;
+#[path = "QiCutCaptionBrowser.rs"]
+mod qicut_caption_browser;
 #[path = "QiCutColorBalanceView.rs"]
 mod qicut_color_balance_view;
 #[path = "QiCutColorMatchView.rs"]
@@ -249,6 +251,7 @@ const QICUT_CONTROL_CAPTION_VISUAL_SHADOW_COLOR_LABEL: u16 = 4435;
 const QICUT_CONTROL_CAPTION_VISUAL_SHADOW_OFFSET_Y: u16 = 4436;
 const QICUT_CONTROL_CAPTION_VISUAL_SHADOW_OFFSET_Y_LABEL: u16 = 4437;
 const QICUT_CONTROL_CAPTION_SETTINGS: u16 = 4440;
+const QICUT_CONTROL_CAPTION_BROWSER: u16 = 4450;
 const QICUT_CONTROL_CAPTION_SETTINGS_LABEL: u16 = 4441;
 const QICUT_EM_SETLIMITTEXT: u32 = 0x00c5;
 const QICUT_CAPTION_STYLES_TEXT_LIMIT: usize = 65_536;
@@ -2112,6 +2115,7 @@ unsafe fn qicut_create_caption_controls(hwnd: HWND) {
     }
     for (id, label) in [
         (QICUT_CONTROL_CAPTION_SAVE, "Save Cue"),
+        (QICUT_CONTROL_CAPTION_BROWSER, "Browse Cues…"),
         (QICUT_CONTROL_CAPTION_NEW, "New Cue"),
         (QICUT_CONTROL_CAPTION_STYLES_TOGGLE, "Edit CSS"),
         (QICUT_CONTROL_CAPTION_STYLES_APPLY, "Apply CSS"),
@@ -3268,6 +3272,7 @@ unsafe fn qicut_layout_caption_controls(hwnd: HWND) {
     let start = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_CAPTION_START)) };
     let end = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_CAPTION_END)) };
     let save = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_CAPTION_SAVE)) };
+    let caption_browser = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_CAPTION_BROWSER)) };
     let new_cue = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_CAPTION_NEW)) };
     let styles_toggle = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_CAPTION_STYLES_TOGGLE)) };
     let styles_apply = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_CAPTION_STYLES_APPLY)) };
@@ -3380,6 +3385,7 @@ unsafe fn qicut_layout_caption_controls(hwnd: HWND) {
         MoveWindow(new_cue, left + 16, 136, 120, 28, 1);
         MoveWindow(styles_apply, left + 16, timeline_top - 74, 108, 28, 1);
         MoveWindow(visual_apply, left + 16, 376, 108, 28, 1);
+        MoveWindow(caption_browser, left + 16, 340, available_width, 28, 1);
         for index in 0..visual_fields.len() {
             let row_y = 136 + (index / 2) as i32 * 30;
             let column = (index % 2) as i32;
@@ -3430,6 +3436,14 @@ unsafe fn qicut_layout_caption_controls(hwnd: HWND) {
         ShowWindow(start, if show_caption { SW_SHOW } else { SW_HIDE });
         ShowWindow(end, if show_caption { SW_SHOW } else { SW_HIDE });
         ShowWindow(save, if show_caption { SW_SHOW } else { SW_HIDE });
+        ShowWindow(
+            caption_browser,
+            if show_styles_toggle && !style_editor_open && timeline_top >= 376 {
+                SW_SHOW
+            } else {
+                SW_HIDE
+            },
+        );
         ShowWindow(
             animation,
             if show_caption_animation {
@@ -5111,6 +5125,7 @@ unsafe fn qicut_handle_command(hwnd: HWND, command: u16) {
         }
         QICUT_CONTROL_CAPTION_NEW => qicut_editor::qicut_create_caption_at_playhead(),
         QICUT_CONTROL_CAPTION_SAVE => unsafe { qicut_save_caption_from_controls(hwnd) },
+        QICUT_CONTROL_CAPTION_BROWSER => qicut_caption_browser::qicut_open(hwnd),
         QICUT_CONTROL_CAPTION_STYLES_TOGGLE => {
             let open = !QICUT_CAPTION_STYLE_EDITOR_OPEN.load(Ordering::Relaxed);
             QICUT_CAPTION_STYLE_EDITOR_OPEN.store(open, Ordering::Relaxed);

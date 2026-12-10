@@ -1,7 +1,7 @@
 //! QiCut project store and transactional editing operations.
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
     fs::{self, OpenOptions},
     io::{Read, Write},
     path::{Component, Path, PathBuf},
@@ -533,6 +533,11 @@ pub enum QiCutEditCommand {
         sequence_id: String,
         track_id: String,
         caption_id: String,
+    },
+    DeleteCaptionCues {
+        sequence_id: String,
+        track_id: String,
+        caption_ids: Vec<String>,
     },
     SetReviewAnnotation {
         annotation: QiCutReviewAnnotation,
@@ -5565,6 +5570,56 @@ fn apply_command(
                 .ok_or_else(|| QiCutCoreError::NotFound(caption_id.clone()))?;
             track.captions.remove(cue_index);
             Ok(vec![sequence_id, track_id, caption_id])
+        }
+        QiCutEditCommand::DeleteCaptionCues {
+            sequence_id,
+            track_id,
+            caption_ids,
+        } => {
+            if caption_ids.is_empty() || caption_ids.len() > 4_096 {
+                return Err(QiCutCoreError::InvalidOperation(
+                    "caption_ids must contain 1–4096 cue IDs".to_owned(),
+                ));
+            }
+            let mut unique_caption_ids = BTreeSet::new();
+            for caption_id in &caption_ids {
+                if !unique_caption_ids.insert(caption_id.as_str()) {
+                    return Err(QiCutCoreError::InvalidOperation(format!(
+                        "caption_ids contains a duplicate cue ID: {caption_id}"
+                    )));
+                }
+            }
+            let sequence = project
+                .sequences
+                .iter_mut()
+                .find(|sequence| sequence.id == sequence_id)
+                .ok_or_else(|| QiCutCoreError::NotFound(sequence_id.clone()))?;
+            let track = sequence
+                .tracks
+                .iter_mut()
+                .find(|track| track.id == track_id)
+                .ok_or_else(|| QiCutCoreError::NotFound(track_id.clone()))?;
+            if track.kind != QiCutTrackKind::Captions {
+                return Err(QiCutCoreError::InvalidOperation(format!(
+                    "track {track_id} is not a captions track"
+                )));
+            }
+            if track.locked {
+                return Err(QiCutCoreError::InvalidOperation(format!(
+                    "track is locked: {track_id}"
+                )));
+            }
+            for caption_id in &caption_ids {
+                if !track.captions.iter().any(|cue| cue.id == *caption_id) {
+                    return Err(QiCutCoreError::NotFound(caption_id.clone()));
+                }
+            }
+            track
+                .captions
+                .retain(|cue| !unique_caption_ids.contains(cue.id.as_str()));
+            let mut changed_ids = vec![sequence_id, track_id];
+            changed_ids.extend(caption_ids);
+            Ok(changed_ids)
         }
         QiCutEditCommand::SetReviewAnnotation { annotation } => {
             let annotation_id = annotation.id.clone();
