@@ -4277,7 +4277,7 @@ impl QiCutMcpServer {
             "presets": QiCutCaptionLook::ALL,
             "scope": "One captions track",
             "mutation": "Revision-checked and undoable; replaces QiCut-generated caption look/visual overrides while preserving authored WebVTT styles.",
-            "renderer_limitations": "ASS rendering approximates separate CSS stroke/shadow colors and font stacks; cue box padding and radius are not represented."
+            "renderer_limitations": "Separate outline/shadow colors map to ASS. ASS edge blur approximates CSS shadow blur; tracks with nontransparent cue-background rules reserve ASS BackColour for boxes and suppress separate shadow tags. Font stacks reduce to a platform font; cue box padding/radius are not represented."
         });
         capabilities["caption_word_effects"] = json!({
             "tools": ["caption.word_timing.auto", "caption.word_effect"],
@@ -16378,7 +16378,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "caption.look.apply",
-        description = "Apply one OpenFilm built-in static caption look to a whole captions track. Presets are outline, bar, bold, yellow, clean, soft-box, white-box, yellow-box, news, variety, pink, blue-edge, gold, block, neon, cinema, type, thin, or none. `none` removes QiCut-generated look and typed visual overrides. Authored WebVTT STYLE rules remain; the change is revision-checked, undoable, and uses the shared native subtitle preview/export renderer. The native ASS renderer approximates separate outline/shadow colors and font stacks, and does not represent CSS box padding or radius."
+        description = "Apply one OpenFilm built-in static caption look to a whole captions track. Presets are outline, bar, bold, yellow, clean, soft-box, white-box, yellow-box, news, variety, pink, blue-edge, gold, block, neon, cinema, type, thin, or none. `none` removes QiCut-generated look and typed visual overrides. Authored WebVTT STYLE rules remain; the change is revision-checked, undoable, and uses the shared native subtitle preview/export renderer. Outline and shadow colors map separately; ASS edge blur approximates CSS shadow blur. A track with nontransparent cue-background CSS reserves ASS BackColour for boxes, suppressing separate shadow tags. Font stacks reduce to a platform font, and CSS box padding/radius are omitted."
     )]
     async fn caption_look_apply(
         &self,
@@ -16414,12 +16414,7 @@ impl QiCutMcpServer {
         if track.locked {
             return Self::response_error("TRACK_LOCKED", "captions track is locked");
         }
-        let styles = match qicut_update_caption_look_styles(
-            &track.caption_styles,
-            input.preset,
-            sequence.width,
-            sequence.height,
-        ) {
+        let styles = match qicut_update_caption_look_styles(&track.caption_styles, input.preset) {
             Ok(styles) => styles,
             Err(message) => return Self::response_error("INVALID_CAPTION_LOOK", message),
         };

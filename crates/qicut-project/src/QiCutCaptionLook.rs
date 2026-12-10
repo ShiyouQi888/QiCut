@@ -1,8 +1,8 @@
 //! OpenFilm-compatible caption look presets for QiCut's native ASS renderer.
 //!
 //! The preset IDs and visual values follow `FILM_SUBTITLE_LOOKS` in OpenFilm's
-//! `studio/server/film-subtitle.mjs`. CSS is generated at the active frame's
-//! short-edge size because WebVTT's `cqmin` unit is not available in libass.
+//! `studio/server/film-subtitle.mjs`. Short-edge-relative `cqmin` and `em` values
+//! are kept in the WebVTT STYLE block and resolved against the active render frame.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -132,7 +132,7 @@ pub fn qicut_caption_look_catalog() -> Vec<QiCutCaptionLookDescriptor> {
             fidelity_notes: match id {
                 QiCutCaptionLook::None => "Removes QiCut-generated look and visual overrides; keeps authored WebVTT styles.".to_owned(),
                 QiCutCaptionLook::Bar | QiCutCaptionLook::SoftBox | QiCutCaptionLook::WhiteBox | QiCutCaptionLook::YellowBox | QiCutCaptionLook::News | QiCutCaptionLook::Type => "Text, weight, color, and cue background are mapped. CSS box padding and corner radius are not represented by the ASS renderer.".to_owned(),
-                _ => "Text color, weight, spacing, outline, and shadow are mapped to the native ASS subset. When a look uses different outline and shadow colors, the renderer uses one shared edge/shadow color; CSS font stacks are reduced to a platform font.".to_owned(),
+                _ => "Text color, weight, spacing, outline, and shadow use separate native ASS colors. ASS edge blur approximates CSS shadow blur; CSS font stacks are reduced to a platform font. A track with nontransparent cue-background rules reserves ASS BackColour for those boxes, so separate shadow tags are suppressed to preserve them.".to_owned(),
             },
         })
         .collect()
@@ -142,15 +142,7 @@ pub fn qicut_caption_look_catalog() -> Vec<QiCutCaptionLookDescriptor> {
 pub fn qicut_update_caption_look_styles(
     styles: &[String],
     look: QiCutCaptionLook,
-    frame_width_px: u32,
-    frame_height_px: u32,
 ) -> Result<Vec<String>, String> {
-    if !(1..=16_384).contains(&frame_width_px) || !(1..=16_384).contains(&frame_height_px) {
-        return Err(
-            "caption look needs a frame width and height from 1 to 16384 pixels".to_owned(),
-        );
-    }
-
     let mut updated = styles
         .iter()
         .filter(|style| {
@@ -164,10 +156,6 @@ pub fn qicut_update_caption_look_styles(
     if look == QiCutCaptionLook::None {
         return Ok(updated);
     }
-
-    let short_edge = frame_width_px.min(frame_height_px) as f64;
-    let font_size = (short_edge * 0.04).round().clamp(6.0, 400.0);
-    let px = |em: f64| (em * font_size).round().clamp(-64.0, 64.0);
 
     let (family, weight, spacing_em, fill, box_color, stroke, shadow) = match look {
         QiCutCaptionLook::Outline => (
@@ -321,9 +309,9 @@ pub fn qicut_update_caption_look_styles(
 
     let mut declarations = vec![
         format!("  font-family: {family};"),
-        format!("  font-size: {font_size:.0}px;"),
+        "  font-size: 4cqmin;".to_owned(),
         format!("  font-weight: {weight};"),
-        format!("  letter-spacing: {:.2}px;", px(spacing_em)),
+        format!("  letter-spacing: {spacing_em:.3}em;"),
         format!("  color: {fill};"),
     ];
     if let Some(color) = box_color {
@@ -333,17 +321,13 @@ pub fn qicut_update_caption_look_styles(
     }
     if let Some((dx_em, dy_em, blur_em, color)) = shadow {
         declarations.push(format!(
-            "  text-shadow: {:.0}px {:.0}px {:.0}px {color};",
-            px(dx_em),
-            px(dy_em),
-            px(blur_em)
+            "  text-shadow: {dx_em:.3}em {dy_em:.3}em {blur_em:.3}em {color};"
         ));
     }
     if let Some((width_em, color)) = stroke {
-        declarations.push(format!(
-            "  outline: {:.0}px {color};",
-            (width_em * font_size).round().clamp(0.0, 16.0)
-        ));
+        declarations.push(format!("  outline: {width_em:.3}em {color};"));
+    } else {
+        declarations.push("  outline: 0px transparent;".to_owned());
     }
     updated.push(format!(
         "{QICUT_CAPTION_LOOK_MARKER} {} */\n::cue {{\n{}\n}}",

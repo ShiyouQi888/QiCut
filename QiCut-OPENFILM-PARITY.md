@@ -1,3 +1,7 @@
+2026-12-10 WebVTT 画布相对字号：原生字幕默认字号从高度的 5% 改为 OpenFilm 的 `4cqmin` 短边比例；静态 `font-size` 和 `font` shorthand 支持 `cqmin`，包括 `4cqmin/1.45` line-height 语法，字幕 `em` 字距、描边与投影长度按最终字号换算。动画字体关键帧和 `!important` 过滤也使用序列短边，不再以竖屏画面高度错误放大字幕。此变更让横/竖画幅在缩放和 4K 导出时共享一致字号比例。离线 workspace 编译与严格 Clippy 通过；未运行测试或截图验收。
+
+2026-12-10 WebVTT 字幕描边/投影分离：字幕渲染器新增独立的静态投影状态，`-webkit-text-stroke` 和 `outline` 控制 ASS 描边色/宽度，`text-shadow` 控制 BackColour、alpha 与 X/Y 投影，不再把 blur 当描边宽度；阴影及动画以 ASS `\\4c`/`\\4a`、`\\xshad`/`\\yshad` 输出，`outline` 保持 `\\3c`/`\\bord`。ASS `\\be` 近似 CSS 阴影模糊；第一层投影可解析 px/em/pt 和 alpha 色。含非透明 cue 背景规则的轨道优先保留字幕框并停用独立阴影，以避免 BackColour 被错误解释成整行投影；额外逗号分层不渲染。无盒子规则时 OpenFilm 字幕 look 可分别保留描边和投影颜色。离线 locked workspace 编译与严格 Clippy 通过；未运行测试或逐帧视觉验收。
+
 2026-12-10 OpenFilm 字幕视觉 look 预设：按 OpenFilm `FILM_SUBTITLE_LOOKS` 对照移植 18 个固定 look 与 `none` 默认重置，MCP `caption.look.catalog/apply` 和 Win32 `Look / FX` 菜单共用 `qicut-project` 预设表、按序列短边换算字号、标记式样式写入以及共享预览/导出 ASS 渲染路径；应用预设保留作者 WebVTT CSS 和 caption 动画/词效，替换 QiCut 自己生成的 look/视觉覆盖，走单笔 revision 检查与 undo。ASS 子集不能表达独立描边/阴影颜色、原始多字体 fallback、背景盒 padding 与圆角，映射结果为明确记录的近似；OpenFilm per-user 保存自定义 look、逐 cue look、位置/对齐/歌词高亮等静态字幕工作台仍待实现。离线 locked workspace 编译、格式检查和严格 Clippy 通过；未运行测试或 Win32 视觉验收。
 
 2026-12-10 原生时间线跨剪辑关键帧组移动：Shift 多选现在可跨同一序列的不同轨道、剪辑和属性；拖任一选中点时，共同 delta 按所有选中点的可见动画范围求交并吸附到序列帧，逐点预览与提交使用同一映射。松手以 revision 检查调用核心 MoveTimelineKeyframes，锁轨、失效引用或任一点越界会整组拒绝；精确撞上未选关键帧时替换目标键，组内选中键不会互相删除。MCP timeline.move_keyframes 同一事务最多移动 2048 个关键帧，AI 与 Win32 共用领域校验、撤销和幂等 operation ID。离线 locked workspace cargo check、格式检查与严格 Clippy 通过；未运行测试或桌面手工拖动验收。

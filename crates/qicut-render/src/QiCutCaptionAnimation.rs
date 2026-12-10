@@ -6,7 +6,7 @@ use super::{
     QiCutCaptionColor, QiCutCaptionPseudoState, QiCutCaptionRule, QiCutCaptionStyle,
     QiCutCaptionTextTransform, qicut_caption_filter_blur_px,
     qicut_css_declarations as qicut_caption_style_css_declarations,
-    qicut_css_font_size as qicut_caption_style_css_font_size,
+    qicut_css_font_size_for_canvas as qicut_caption_style_css_font_size,
     qicut_css_identifier as qicut_caption_style_css_identifier,
     qicut_css_letter_spacing as qicut_caption_style_css_letter_spacing,
     qicut_multiply_alpha as qicut_caption_style_multiply_alpha,
@@ -317,9 +317,9 @@ impl QiCutCaptionTransform {
     };
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 struct QiCutCaptionTextShadow {
-    outline_px: f64,
+    blur_px: f64,
     shadow_x_px: f64,
     shadow_y_px: f64,
     color: QiCutCaptionColor,
@@ -425,6 +425,7 @@ pub(super) fn qicut_caption_important_animation_properties(
     spans: &[super::QiCutCaptionTextSpan],
     active_state: Option<QiCutCaptionPseudoState>,
     base_font_size: u32,
+    canvas_short_edge_px: u32,
 ) -> QiCutCaptionAnimationProperties {
     let mut properties = QiCutCaptionAnimationProperties::default();
     for rule in rules {
@@ -469,13 +470,24 @@ pub(super) fn qicut_caption_important_animation_properties(
                     properties.opacity = true;
                 }
                 "font-size"
-                    if qicut_caption_style_css_font_size(value, base_font_size).is_some() =>
+                    if qicut_caption_style_css_font_size(
+                        value,
+                        base_font_size,
+                        canvas_short_edge_px,
+                    )
+                    .is_some() =>
                 {
                     properties.font_size = true;
                 }
                 "font"
                     if value.split_ascii_whitespace().any(|part| {
-                        qicut_caption_style_css_font_size(part, base_font_size).is_some()
+                        let size = part.split('/').next().unwrap_or(part);
+                        qicut_caption_style_css_font_size(
+                            size,
+                            base_font_size,
+                            canvas_short_edge_px,
+                        )
+                        .is_some()
                     }) =>
                 {
                     properties.font_size = true;
@@ -639,7 +651,7 @@ fn qicut_caption_parse_keyframe_body(body: &str) -> Vec<QiCutCaptionAnimationKey
             .and_then(|(_, value)| qicut_caption_style_parse_text_shadow(value))
             .map(
                 |(outline_px, shadow_x_px, shadow_y_px, color)| QiCutCaptionTextShadow {
-                    outline_px: f64::from(outline_px),
+                    blur_px: f64::from(outline_px.saturating_sub(1)),
                     shadow_x_px: f64::from(shadow_x_px),
                     shadow_y_px: f64::from(shadow_y_px),
                     color,
@@ -1063,7 +1075,13 @@ pub(super) fn qicut_caption_animation_for_cue(
             frame.font_size_px = frame
                 .font_size_css
                 .as_deref()
-                .and_then(|value| qicut_caption_style_css_font_size(value, base_style.font_size_px))
+                .and_then(|value| {
+                    qicut_caption_style_css_font_size(
+                        value,
+                        base_style.font_size_px,
+                        base_style.canvas_short_edge_px,
+                    )
+                })
                 .map(f64::from);
             frame.letter_spacing_px = frame
                 .letter_spacing_css
@@ -1193,12 +1211,7 @@ pub(super) fn qicut_caption_animation_for_cue(
             qicut_caption_ensure_background_color_endpoint(&mut keyframes, 1.0, baseline);
         }
         if animate_text_shadow {
-            let baseline = QiCutCaptionTextShadow {
-                outline_px: f64::from(base_style.outline_px),
-                shadow_x_px: f64::from(base_style.shadow_x_px),
-                shadow_y_px: f64::from(base_style.shadow_y_px),
-                color: base_style.outline_color,
-            };
+            let baseline = qicut_caption_animation_shadow_from_style(base_style);
             qicut_caption_ensure_text_shadow_endpoint(&mut keyframes, 0.0, baseline);
             qicut_caption_ensure_text_shadow_endpoint(&mut keyframes, 1.0, baseline);
         }
@@ -2728,12 +2741,7 @@ fn qicut_caption_animation_group_values_at(
         letter_spacing_px: f64::from(style.letter_spacing_hundredths_px) / 100.0,
         color: style.color,
         background_color: style.background.unwrap_or_default(),
-        text_shadow: QiCutCaptionTextShadow {
-            outline_px: f64::from(style.outline_px),
-            shadow_x_px: f64::from(style.shadow_x_px),
-            shadow_y_px: f64::from(style.shadow_y_px),
-            color: style.outline_color,
-        },
+        text_shadow: qicut_caption_animation_shadow_from_style(style),
         blur_px: f64::from(style.blur_hundredths_px) / 100.0,
         transform: QiCutCaptionTransform::IDENTITY,
     };
@@ -2933,22 +2941,12 @@ fn qicut_caption_animation_values_at(
         qicut_caption_animation_text_shadow_at(
             animation,
             progress,
-            QiCutCaptionTextShadow {
-                outline_px: f64::from(base_style.outline_px),
-                shadow_x_px: f64::from(base_style.shadow_x_px),
-                shadow_y_px: f64::from(base_style.shadow_y_px),
-                color: base_style.outline_color,
-            },
+            qicut_caption_animation_shadow_from_style(base_style),
             reverse_easing,
             before_timing,
         )
     } else {
-        QiCutCaptionTextShadow {
-            outline_px: f64::from(style.outline_px),
-            shadow_x_px: f64::from(style.shadow_x_px),
-            shadow_y_px: f64::from(style.shadow_y_px),
-            color: style.outline_color,
-        }
+        qicut_caption_animation_shadow_from_style(style)
     };
     let blur_px = if animation.animate_blur {
         qicut_caption_animation_number_at(
@@ -3024,11 +3022,24 @@ fn qicut_caption_animation_text_shadow_at(
         |frame| frame.text_shadow.map(|shadow| shadow.color),
     );
     QiCutCaptionTextShadow {
-        outline_px: number(baseline, |shadow| shadow.outline_px).clamp(0.0, 16.0),
+        blur_px: number(baseline, |shadow| shadow.blur_px).clamp(0.0, 8.0),
         shadow_x_px: number(baseline, |shadow| shadow.shadow_x_px).clamp(-8.0, 8.0),
         shadow_y_px: number(baseline, |shadow| shadow.shadow_y_px).clamp(-8.0, 8.0),
         color,
     }
+}
+
+fn qicut_caption_animation_shadow_from_style(style: &QiCutCaptionStyle) -> QiCutCaptionTextShadow {
+    style
+        .shadow
+        .map_or_else(QiCutCaptionTextShadow::default, |shadow| {
+            QiCutCaptionTextShadow {
+                blur_px: f64::from(shadow.blur_px),
+                shadow_x_px: f64::from(shadow.offset_x_px),
+                shadow_y_px: f64::from(shadow.offset_y_px),
+                color: shadow.color,
+            }
+        })
 }
 
 fn qicut_caption_animation_number_at(
@@ -3270,22 +3281,35 @@ fn qicut_caption_animation_value_tags(
             values.opacity,
             values.color,
             values.background_color,
+            style.background.is_some() || properties.background_color,
         ));
     }
     if properties.text_shadow {
         let opacity = (values.opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
-        let outline_alpha = 255_u8.saturating_sub(qicut_caption_style_multiply_alpha(
+        let shadow_alpha = 255_u8.saturating_sub(qicut_caption_style_multiply_alpha(
             values.text_shadow.color.alpha,
             opacity,
         ));
         tags.push_str(&format!(
-            "\\bord{:.2}\\xshad{:.2}\\yshad{:.2}\\3c{}\\3a&H{:02X}&",
-            values.text_shadow.outline_px.clamp(0.0, 16.0),
+            "\\blur{:.2}\\xshad{:.2}\\yshad{:.2}",
+            values.text_shadow.blur_px.clamp(0.0, 8.0),
             values.text_shadow.shadow_x_px.clamp(-8.0, 8.0),
             values.text_shadow.shadow_y_px.clamp(-8.0, 8.0),
-            values.text_shadow.color.ass_bgr(),
-            outline_alpha,
         ));
+        tags.push_str(&format!(
+            "\\be{}",
+            values.text_shadow.blur_px.round().clamp(0.0, 8.0) as u8,
+        ));
+        if style.background.is_none()
+            && !style.background_box_may_be_used
+            && !properties.background_color
+        {
+            tags.push_str(&format!(
+                "\\4c{}\\4a&H{:02X}&",
+                values.text_shadow.color.ass_bgr(),
+                shadow_alpha,
+            ));
+        }
     }
     if properties.blur {
         tags.push_str(&format!("\\blur{:.2}", values.blur_px.clamp(0.0, 64.0)));
@@ -3306,15 +3330,23 @@ fn qicut_caption_opacity_tags(
     opacity: f64,
     primary_color: QiCutCaptionColor,
     background_color: QiCutCaptionColor,
+    back_color_is_background: bool,
 ) -> String {
     let opacity = (opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
     let alpha_tag =
         |alpha: u8| 255_u8.saturating_sub(qicut_caption_style_multiply_alpha(alpha, opacity));
+    let back_color_alpha = if back_color_is_background {
+        background_color.alpha
+    } else {
+        style
+            .shadow
+            .map_or(background_color.alpha, |shadow| shadow.color.alpha)
+    };
     format!(
         "\\1a&H{:02X}&\\3a&H{:02X}&\\4a&H{:02X}&",
         alpha_tag(primary_color.alpha),
         alpha_tag(style.outline_color.alpha),
-        alpha_tag(background_color.alpha),
+        alpha_tag(back_color_alpha),
     )
 }
 

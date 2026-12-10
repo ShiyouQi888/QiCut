@@ -6321,12 +6321,7 @@ pub(super) fn qicut_apply_selected_caption_look(look: QiCutCaptionLook) -> Resul
     }
     let sequence_id = sequence.id.clone();
     let track_id = track.id.clone();
-    let styles = qicut_update_caption_look_styles(
-        &track.caption_styles,
-        look,
-        sequence.width,
-        sequence.height,
-    )?;
+    let styles = qicut_update_caption_look_styles(&track.caption_styles, look)?;
     drop(state);
     qicut_apply_command(
         QiCutEditCommand::SetCaptionStyles {
