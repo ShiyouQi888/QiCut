@@ -1,3 +1,5 @@
+2026-12-11 多镜头调色事务：新增 clip.set_color_adjust_batch 与 clip.set_color_wheels_batch，对 1–1024 个唯一解锁的视频/叠加镜头以同一 revision/operation_id 原子替换完整调色值；任何缺失、重复、锁轨或非视觉目标会拒绝整笔编辑。单镜头工具与现有 copy/reset 保持原有语义。
+
 2026-12-11 批量字幕 cue 删除事务：新增核心 `DeleteCaptionCues`，校验字幕轨、锁轨、最多 4096 个唯一 ID 且所有 cue 存在后统一移除；失败不产生部分变更。MCP `caption.delete_batch` 对应同一 revision/operation_id 撤销事务，API 清单与文档公开原子语义。Win32 Caption Inspector 新增可搜索、多选、定位及异步撤销删除浏览器；外部项目版本变化会刷新列表并要求重新选择。
 
 2026-12-11 原生字幕字体选择：Caption Visual Style 的 Font 字段改用共享 `QiCutFontPicker.rs`，列出工程登记字体与 renderer/MCP 共用的已安装系统字体，并允许输入其它 CSS fallback family；保存仍经 `caption.set_visual_style` 共用的 cue 样式事务。OpenFilm 的悬停字体预览、最近使用/CJK 分组和页面 `@font-face` 自动发现仍待实现。

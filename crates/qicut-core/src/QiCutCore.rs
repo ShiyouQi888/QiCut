@@ -681,6 +681,14 @@ pub enum QiCutEditCommand {
         clip_id: String,
         color_wheels: QiCutColorWheels,
     },
+    SetClipsColorAdjust {
+        clip_ids: Vec<String>,
+        color_adjust: QiCutColorAdjust,
+    },
+    SetClipsColorWheels {
+        clip_ids: Vec<String>,
+        color_wheels: QiCutColorWheels,
+    },
     CopyClipColorAdjust {
         source_clip_id: String,
         target_clip_ids: Vec<String>,
@@ -3164,6 +3172,71 @@ fn qicut_atomic_write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), Q
     Ok(())
 }
 
+fn qicut_set_clip_color_batch(
+    project: &mut QiCutProject,
+    clip_ids: Vec<String>,
+    color_operation: &str,
+    update: impl Fn(&mut QiCutClip),
+) -> Result<Vec<String>, QiCutCoreError> {
+    if clip_ids.is_empty() || clip_ids.len() > 1_024 {
+        return Err(QiCutCoreError::InvalidOperation(
+            "a color batch edit must target between 1 and 1024 clips".to_owned(),
+        ));
+    }
+    let mut requested_ids = HashSet::with_capacity(clip_ids.len());
+    let mut targets = Vec::with_capacity(clip_ids.len());
+    for clip_id in clip_ids {
+        if !requested_ids.insert(clip_id.clone()) {
+            return Err(QiCutCoreError::InvalidOperation(format!(
+                "duplicate {color_operation} target: {clip_id}"
+            )));
+        }
+        let mut location = None;
+        for (sequence_index, sequence) in project.sequences.iter().enumerate() {
+            for (track_index, track) in sequence.tracks.iter().enumerate() {
+                if let Some(clip_index) = track.clips.iter().position(|clip| clip.id == clip_id) {
+                    if track.locked {
+                        return Err(QiCutCoreError::InvalidOperation(format!(
+                            "{color_operation} cannot edit locked track {}",
+                            track.id
+                        )));
+                    }
+                    if !matches!(track.kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay) {
+                        return Err(QiCutCoreError::InvalidOperation(format!(
+                            "{color_operation} requires video or overlay clips: {clip_id}"
+                        )));
+                    }
+                    location = Some((
+                        sequence_index,
+                        track_index,
+                        clip_index,
+                        sequence.id.clone(),
+                        track.id.clone(),
+                        clip_id.clone(),
+                    ));
+                    break;
+                }
+            }
+            if location.is_some() {
+                break;
+            }
+        }
+        targets.push(location.ok_or(QiCutCoreError::NotFound(clip_id))?);
+    }
+
+    let mut seen_changed_ids = BTreeSet::new();
+    let mut changed_ids = Vec::with_capacity(targets.len().saturating_mul(3));
+    for (sequence_index, track_index, clip_index, sequence_id, track_id, clip_id) in targets {
+        update(&mut project.sequences[sequence_index].tracks[track_index].clips[clip_index]);
+        for id in [sequence_id, track_id, clip_id] {
+            if seen_changed_ids.insert(id.clone()) {
+                changed_ids.push(id);
+            }
+        }
+    }
+    Ok(changed_ids)
+}
+
 fn apply_command(
     project: &mut QiCutProject,
     command: QiCutEditCommand,
@@ -4722,6 +4795,18 @@ fn apply_command(
             }
             Err(QiCutCoreError::NotFound(clip_id))
         }
+        QiCutEditCommand::SetClipsColorAdjust {
+            clip_ids,
+            color_adjust,
+        } => qicut_set_clip_color_batch(project, clip_ids, "color adjustment", |clip| {
+            clip.visual.color_adjust = color_adjust.clone();
+        }),
+        QiCutEditCommand::SetClipsColorWheels {
+            clip_ids,
+            color_wheels,
+        } => qicut_set_clip_color_batch(project, clip_ids, "color wheels", |clip| {
+            clip.visual.color_wheels = Box::new(color_wheels);
+        }),
         QiCutEditCommand::CopyClipColorAdjust {
             source_clip_id,
             target_clip_ids,

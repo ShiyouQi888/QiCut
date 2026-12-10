@@ -2998,6 +2998,29 @@ pub struct QiCutProjectOutputColorTransformSetInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutClipColorAdjustBatchSetInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    /// Unique video/overlay clip IDs to update together.
+    #[schemars(length(min = 1, max = 1024))]
+    pub clip_ids: Vec<String>,
+    /// Replace all seven basic adjustments on each target clip.
+    pub color_adjust: QiCutColorAdjust,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutClipColorWheelsBatchSetInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    /// Unique video/overlay clip IDs to update together.
+    #[schemars(length(min = 1, max = 1024))]
+    pub clip_ids: Vec<String>,
+    /// Replace all three OpenFilm-style color-wheel zones on each target clip.
+    pub color_wheels: QiCutColorWheels,
+}
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutClipColorAdjustCopyInput {
     pub project_id: String,
     pub expected_revision: u64,
@@ -4196,6 +4219,8 @@ impl QiCutMcpServer {
                 "clip.balance_color",
                 "clip.set_color_adjust",
                 "clip.set_color_wheels",
+                "clip.set_color_adjust_batch",
+                "clip.set_color_wheels_batch",
                 "clip.set_input_color_transform",
                 "project.set_output_color_transform",
                 "clip.copy_color_adjust",
@@ -15331,6 +15356,59 @@ impl QiCutMcpServer {
         }
     }
 
+    #[tool(
+        name = "clip.set_color_adjust_batch",
+        description = "Replace the seven OpenFilm-style basic color values on 1–1024 unique video/overlay clips in one revision-checked, undoable project mutation. All targets must be unlocked and valid; any invalid, duplicate, or missing target rejects the whole batch."
+    )]
+    async fn clip_set_color_adjust_batch(
+        &self,
+        Parameters(input): Parameters<QiCutClipColorAdjustBatchSetInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let command = QiCutEditCommand::SetClipsColorAdjust {
+            clip_ids: input.clip_ids,
+            color_adjust: input.color_adjust,
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "clip.set_color_wheels_batch",
+        description = "Replace shadows, midtones, and highlights color-wheel gains on 1–1024 unique video/overlay clips in one revision-checked, undoable project mutation. All targets must be unlocked and valid; any invalid, duplicate, or missing target rejects the whole batch."
+    )]
+    async fn clip_set_color_wheels_batch(
+        &self,
+        Parameters(input): Parameters<QiCutClipColorWheelsBatchSetInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let command = QiCutEditCommand::SetClipsColorWheels {
+            clip_ids: input.clip_ids,
+            color_wheels: input.color_wheels,
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
     #[tool(
         name = "clip.set_input_color_transform",
         description = "Set or clear a video source clip on a video/overlay track's input transform by registered LUT ID. Import .cube, .ctf, or .clf with media.lut_import first; CTF/CLF transforms are baked to a bounded 65-cubed tetrahedral LUT. The selected transform runs before clip grading and visual effects in shared preview/export."

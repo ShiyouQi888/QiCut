@@ -208,6 +208,8 @@ The native **Package…** toolbar menu provides the same package format. Desktop
 | clip.apply_openfilm_filter | Append an OpenFilm picture preset to a video/image clip at a chosen strength without replacing existing effects. |
 | clip.set_color_adjust | Atomically replace the seven OpenFilm-style basic clip-color values; zero is neutral, ranges are validated, and preview/export share QiCut's SDR approximation. |
 | clip.set_color_wheels | Replace shadows/midtones/highlights RGB/master gains in one undoable transaction; preview/export share the OpenFilm GradingTone curve port sampled into QiCut's SDR domain. |
+| clip.set_color_adjust_batch | Replace all seven basic color adjustments on 1–1024 unique unlocked video/overlay clips in one revision-checked, undoable transaction; invalid, missing, duplicate, or non-visual targets reject the full batch. |
+| clip.set_color_wheels_batch | Replace all three color-wheel zones on 1–1024 unique unlocked video/overlay clips in one revision-checked, undoable transaction; invalid, missing, duplicate, or non-visual targets reject the full batch. |
 | clip.copy_color_adjust | Copy only those seven basic values from one video/overlay clip to up to 1024 targets in one undoable transaction. |
 | clip.copy_color_grade | Copy basic adjustments, color wheels, and color-grade effects to up to 1024 video/overlay targets in one transaction; preserve target input transforms and non-color effects. |
 | clip.reset_color_grade | Reset all selected visual clip grades atomically: basic adjustments, color wheels, OpenFilm filters, curves, color-match effects, and LUT effects; preserve input transforms and non-color effects. |
@@ -414,6 +416,8 @@ Position, scale, and anchor keyframes use `{ "kind": "vector2", "x": ..., "y": .
 In the native timeline, hold Shift and click keyframe markers across clips/tracks, then drag any selected marker. QiCut previews one shared, frame-snapped time offset and clamps it to the common valid range for every selected key. Releasing commits the same core operation as the MCP tool, in one revision-checked undo step.
 
 ### Basic clip color
+
+clip.set_color_adjust_batch and clip.set_color_wheels_batch accept project_id, expected_revision, operation_id, and 1–1024 unique project-wide clip_ids, plus the corresponding full color_adjust or color_wheels object. Both apply the same values to every target in one undoable transaction. Targets must all be video/overlay clips on unlocked tracks; the complete batch is rejected if any ID is duplicated, missing, or has an unsupported track kind. The seven-field adjustment and wheel ranges match their single-clip tools.
 
 `clip.set_color_adjust` accepts a full replacement object in the `color_adjust` field. Every field is optional inside that object and omitted fields become neutral; the current project model serializes all seven fields for predictable agent round trips. `clip.copy_color_adjust` copies those seven fields only. Use `clip.copy_color_grade` to copy the source's seven adjustments, three color-wheel zones, and color-grade effects (including OpenFilm filters, RGB/HSY curves, color match, and LUT effects). It replaces target color-grade effects at their first grade slot, while preserving each target's input transform and non-color effects. The project output transform is shared project state and is not changed. Targets must be unique, visual, and unlocked; the source is excluded from targets, and a resulting effect stack over 64 is rejected.
 
