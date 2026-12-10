@@ -1,10 +1,10 @@
 //! Native composition authoring controls for QiCut's Layer Effects inspector.
 
-use std::ptr::null;
 use std::sync::{
     Mutex, OnceLock,
     atomic::{AtomicBool, Ordering},
 };
+use std::{collections::BTreeSet, ptr::null};
 
 use windows_sys::Win32::{
     Foundation::{HWND, POINT, RECT},
@@ -12,12 +12,12 @@ use windows_sys::Win32::{
     System::LibraryLoader::GetModuleHandleW,
     UI::Input::KeyboardAndMouse::SetFocus,
     UI::WindowsAndMessaging::{
-        AppendMenuW, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CBS_DROPDOWNLIST, CBS_HASSTRINGS,
-        CreatePopupMenu, CreateWindowExW, DestroyMenu, ES_AUTOHSCROLL, ES_AUTOVSCROLL,
-        ES_MULTILINE, ES_WANTRETURN, GetClientRect, GetCursorPos, GetDlgItem, GetWindowTextLengthW,
-        GetWindowTextW, MF_STRING, MoveWindow, SW_HIDE, SW_SHOW, SendMessageW, SetWindowTextW,
-        ShowWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WS_BORDER, WS_CHILD,
-        WS_EX_CLIENTEDGE, WS_TABSTOP, WS_VSCROLL,
+        AppendMenuW, CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL, CBS_AUTOHSCROLL,
+        CBS_DROPDOWN, CBS_DROPDOWNLIST, CBS_HASSTRINGS, CreatePopupMenu, CreateWindowExW,
+        DestroyMenu, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_WANTRETURN, GetClientRect,
+        GetCursorPos, GetDlgItem, GetWindowTextLengthW, GetWindowTextW, MF_STRING, MoveWindow,
+        SW_HIDE, SW_SHOW, SendMessageW, SetWindowTextW, ShowWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+        TrackPopupMenu, WS_BORDER, WS_CHILD, WS_EX_CLIENTEDGE, WS_TABSTOP, WS_VSCROLL,
     },
 };
 
@@ -206,7 +206,6 @@ pub(super) unsafe fn qicut_create_controls(hwnd: HWND) {
         }
     }
     for id in [
-        QICUT_CONTROL_COMPOSITION_FONT_FAMILY,
         QICUT_CONTROL_COMPOSITION_FONT_SIZE,
         QICUT_CONTROL_COMPOSITION_TEXT_COLOR,
         QICUT_CONTROL_COMPOSITION_FONT_WEIGHT,
@@ -238,6 +237,7 @@ pub(super) unsafe fn qicut_create_controls(hwnd: HWND) {
             );
         }
     }
+    unsafe { qicut_create_composition_font_picker(hwnd) };
     unsafe {
         qicut_create_composition_dropdown(
             hwnd,
@@ -254,6 +254,60 @@ pub(super) unsafe fn qicut_create_controls(hwnd: HWND) {
             QICUT_CONTROL_COMPOSITION_TEXT_TRANSFORM,
             &["None", "Capitalize", "Uppercase", "Lowercase"],
         );
+    }
+}
+
+unsafe fn qicut_create_composition_font_picker(hwnd: HWND) {
+    let combo_class = super::qicut_wide("COMBOBOX");
+    let empty = super::qicut_wide("");
+    unsafe {
+        CreateWindowExW(
+            0,
+            combo_class.as_ptr(),
+            empty.as_ptr(),
+            WS_CHILD
+                | WS_TABSTOP
+                | WS_VSCROLL
+                | CBS_DROPDOWN as u32
+                | CBS_HASSTRINGS as u32
+                | CBS_AUTOHSCROLL as u32,
+            0,
+            0,
+            0,
+            0,
+            hwnd,
+            QICUT_CONTROL_COMPOSITION_FONT_FAMILY as usize as *mut _,
+            GetModuleHandleW(null()),
+            null(),
+        );
+    }
+}
+
+fn qicut_populate_composition_font_picker(hwnd: HWND) {
+    let combo = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_FONT_FAMILY)) };
+    unsafe { SendMessageW(combo, CB_RESETCONTENT, 0, 0) };
+    let mut families = qicut_editor::qicut_operation_context()
+        .ok()
+        .map(|(_, project, _)| {
+            project
+                .fonts
+                .into_iter()
+                .map(|font| font.family)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    families.extend(
+        qicut_render::qicut_list_system_fonts()
+            .into_iter()
+            .map(|font| font.family),
+    );
+    let mut seen = BTreeSet::new();
+    for family in families {
+        if family.trim().is_empty() || !seen.insert(family.to_lowercase()) {
+            continue;
+        }
+        let family = super::qicut_wide(&family);
+        unsafe { SendMessageW(combo, CB_ADDSTRING, 0, family.as_ptr() as isize) };
     }
 }
 
@@ -516,7 +570,7 @@ pub(super) unsafe fn qicut_layout_controls(hwnd: HWND) {
                     column_left + label_width,
                     top,
                     style_edit_width,
-                    18,
+                    if control == family_edit { 150 } else { 18 },
                     1,
                 );
             }
@@ -807,6 +861,7 @@ pub(super) unsafe fn qicut_handle_command(hwnd: HWND, command: u16) -> bool {
                     &layer_id,
                     &source_path,
                 )?;
+                qicut_populate_composition_font_picker(hwnd);
                 let family_edit =
                     unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_FONT_FAMILY)) };
                 let family = super::qicut_wide(&family);
@@ -857,6 +912,7 @@ unsafe fn qicut_open_text_style_editor(hwnd: HWND) -> Result<(), String> {
     }
     let target = qicut_editor::qicut_selected_composition_text_style()
         .ok_or_else(|| "Select a text layer before editing its style".to_owned())?;
+    qicut_populate_composition_font_picker(hwnd);
     for (control_id, value) in [
         (
             QICUT_CONTROL_COMPOSITION_FONT_FAMILY,
