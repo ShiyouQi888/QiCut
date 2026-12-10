@@ -178,6 +178,8 @@ const QICUT_MENU_CAPTION_SAVED_LOOK_BASE: u32 = 14_340;
 const QICUT_MENU_CAPTION_SAVE_LOOK: u32 = 14_364;
 const QICUT_MENU_CAPTION_DELETE_LOOK_BASE: u32 = 14_365;
 const QICUT_MENU_CAPTION_SAVED_LOOK_LIMIT: u32 = 24;
+const QICUT_MENU_CAPTION_CUE_PLACEMENT_BASE: u32 = 14_400;
+const QICUT_MENU_CAPTION_TRACK_PLACEMENT_BASE: u32 = 14_410;
 const QICUT_MENU_OPENFILM_BASE: u32 = 5_000;
 const QICUT_MENU_OPENFILM_CATEGORY_BASE: u32 = 6_000;
 const QICUT_MENU_OPENFILM_GROUP_BASE: u32 = 6_100;
@@ -208,6 +210,7 @@ const QICUT_CONTROL_CAPTION_STYLES_TEXT: u16 = 4206;
 const QICUT_CONTROL_CAPTION_STYLES_TOGGLE: u16 = 4207;
 const QICUT_CONTROL_CAPTION_STYLES_APPLY: u16 = 4208;
 const QICUT_CONTROL_CAPTION_ANIMATION: u16 = 4209;
+const QICUT_CONTROL_CAPTION_PLACEMENT: u16 = 4210;
 const QICUT_CONTROL_CAPTION_VISUAL_FONT: u16 = 4290;
 const QICUT_CONTROL_CAPTION_VISUAL_SIZE: u16 = 4291;
 const QICUT_CONTROL_CAPTION_VISUAL_COLOR: u16 = 4292;
@@ -2109,6 +2112,7 @@ unsafe fn qicut_create_caption_controls(hwnd: HWND) {
         (QICUT_CONTROL_CAPTION_STYLES_TOGGLE, "Edit CSS"),
         (QICUT_CONTROL_CAPTION_STYLES_APPLY, "Apply CSS"),
         (QICUT_CONTROL_CAPTION_ANIMATION, "Look / FX"),
+        (QICUT_CONTROL_CAPTION_PLACEMENT, "Align / Place"),
         (QICUT_CONTROL_CAPTION_VISUAL_APPLY, "Apply Visual"),
     ] {
         let class = qicut_wide("BUTTON");
@@ -3255,6 +3259,7 @@ unsafe fn qicut_layout_caption_controls(hwnd: HWND) {
     let settings = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_CAPTION_SETTINGS)) };
     let settings_label =
         unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_CAPTION_SETTINGS_LABEL)) };
+    let placement = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_CAPTION_PLACEMENT)) };
     let styles_text = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_CAPTION_STYLES_TEXT)) };
     let start = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_CAPTION_START)) };
     let end = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_CAPTION_END)) };
@@ -3321,6 +3326,13 @@ unsafe fn qicut_layout_caption_controls(hwnd: HWND) {
     } else {
         "Edit CSS"
     });
+    let show_caption_placement =
+        panel_visible && has_caption_track && !style_editor_open && available_width >= 300;
+    let settings_width = if show_caption_placement {
+        available_width - 182
+    } else {
+        (available_width - 88).max(1)
+    };
     unsafe {
         MoveWindow(text, left + 16, 136, available_width, 94, 1);
         MoveWindow(
@@ -3332,14 +3344,8 @@ unsafe fn qicut_layout_caption_controls(hwnd: HWND) {
             1,
         );
         MoveWindow(settings_label, left + 16, 239, 84, 20, 1);
-        MoveWindow(
-            settings,
-            left + 104,
-            236,
-            (available_width - 88).max(1),
-            24,
-            1,
-        );
+        MoveWindow(settings, left + 104, 236, settings_width, 24, 1);
+        MoveWindow(placement, left + 16 + available_width - 88, 236, 88, 24, 1);
         MoveWindow(start, left + 16, 264, field_width, 24, 1);
         MoveWindow(end, left + 22 + field_width, 264, field_width, 24, 1);
         if show_caption_animation {
@@ -3405,6 +3411,14 @@ unsafe fn qicut_layout_caption_controls(hwnd: HWND) {
         ShowWindow(text, if show_caption { SW_SHOW } else { SW_HIDE });
         ShowWindow(settings_label, if show_caption { SW_SHOW } else { SW_HIDE });
         ShowWindow(settings, if show_caption { SW_SHOW } else { SW_HIDE });
+        ShowWindow(
+            placement,
+            if show_caption_placement {
+                SW_SHOW
+            } else {
+                SW_HIDE
+            },
+        );
         ShowWindow(
             styles_text,
             if show_styles_editor { SW_SHOW } else { SW_HIDE },
@@ -5101,6 +5115,7 @@ unsafe fn qicut_handle_command(hwnd: HWND, command: u16) {
             qicut_save_caption_styles_from_controls(hwnd)
         },
         QICUT_CONTROL_CAPTION_ANIMATION => qicut_show_caption_animation_menu(hwnd),
+        QICUT_CONTROL_CAPTION_PLACEMENT => qicut_show_caption_placement_menu(hwnd),
         QICUT_CONTROL_CAPTION_VISUAL_APPLY => unsafe {
             qicut_save_caption_visual_from_controls(hwnd)
         },
@@ -5293,6 +5308,12 @@ unsafe fn qicut_handle_command(hwnd: HWND, command: u16) {
                 unsafe { qicut_sync_caption_style_controls(hwnd) };
                 if let Err(error) = qicut_editor::qicut_spawn_preview(hwnd) {
                     qicut_set_status(format!("Caption style saved; preview failed: {error}"));
+                }
+            }
+            if command == QICUT_CONTROL_CAPTION_PLACEMENT {
+                unsafe { qicut_sync_caption_controls(hwnd) };
+                if let Err(error) = qicut_editor::qicut_spawn_preview(hwnd) {
+                    qicut_set_status(format!("Caption placement saved; preview failed: {error}"));
                 }
             }
             if matches!(
@@ -5931,6 +5952,147 @@ fn qicut_show_canvas_provider_menu(hwnd: HWND) -> Result<(), String> {
     ));
     unsafe { InvalidateRect(hwnd, null(), 0) };
     Ok(())
+}
+
+fn qicut_append_caption_placement_group(
+    menu: HMENU,
+    command_base: u32,
+    labels: [&str; 7],
+) -> Result<(), String> {
+    for (index, label) in labels.iter().enumerate() {
+        let label = qicut_wide(label);
+        if unsafe {
+            AppendMenuW(
+                menu,
+                MF_STRING,
+                (command_base + index as u32) as usize,
+                label.as_ptr(),
+            )
+        } == 0
+        {
+            return Err("Windows could not populate caption placement actions".to_owned());
+        }
+    }
+    Ok(())
+}
+
+fn qicut_show_caption_placement_menu(hwnd: HWND) -> Result<(), String> {
+    if qicut_editor::qicut_selected_caption_styles().is_none() {
+        return Err("Select a captions track or one of its cues first".to_owned());
+    }
+    let has_selected_cue =
+        qicut_editor::qicut_lock_state().is_some_and(|state| state.selected_caption_id.is_some());
+    let menu = unsafe { CreatePopupMenu() };
+    if menu.is_null() {
+        return Err("Windows could not create the caption placement menu".to_owned());
+    }
+    let result = (|| {
+        if has_selected_cue {
+            let heading = qicut_wide("Selected cue");
+            if unsafe { AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, heading.as_ptr()) } == 0 {
+                return Err(
+                    "Windows could not create the selected cue placement section".to_owned(),
+                );
+            }
+            qicut_append_caption_placement_group(
+                menu,
+                QICUT_MENU_CAPTION_CUE_PLACEMENT_BASE,
+                [
+                    "Align left",
+                    "Align center",
+                    "Align right",
+                    "Place top (12%)",
+                    "Place middle (55%)",
+                    "Place bottom (90%)",
+                    "Reset vertical position",
+                ],
+            )?;
+            if unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) } == 0 {
+                return Err("Windows could not separate cue and track placement".to_owned());
+            }
+        }
+        let heading = qicut_wide("Entire captions track");
+        if unsafe { AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, heading.as_ptr()) } == 0 {
+            return Err("Windows could not create the track placement section".to_owned());
+        }
+        qicut_append_caption_placement_group(
+            menu,
+            QICUT_MENU_CAPTION_TRACK_PLACEMENT_BASE,
+            [
+                "Align all left",
+                "Align all center",
+                "Align all right",
+                "Place all top (12%)",
+                "Place all middle (55%)",
+                "Place all bottom (90%)",
+                "Reset all vertical positions",
+            ],
+        )?;
+        let mut point = POINT::default();
+        if unsafe { GetCursorPos(&mut point) } == 0 {
+            return Err("Windows could not read the caption placement menu position".to_owned());
+        }
+        Ok(unsafe {
+            TrackPopupMenu(
+                menu,
+                TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                point.x,
+                point.y,
+                0,
+                hwnd,
+                null(),
+            ) as u32
+        })
+    })();
+    unsafe { DestroyMenu(menu) };
+    let command = result?;
+    if command == 0 {
+        return Ok(());
+    }
+    let (command_base, apply_to_track) = if (QICUT_MENU_CAPTION_CUE_PLACEMENT_BASE
+        ..QICUT_MENU_CAPTION_CUE_PLACEMENT_BASE + 7)
+        .contains(&command)
+    {
+        (QICUT_MENU_CAPTION_CUE_PLACEMENT_BASE, false)
+    } else if (QICUT_MENU_CAPTION_TRACK_PLACEMENT_BASE..QICUT_MENU_CAPTION_TRACK_PLACEMENT_BASE + 7)
+        .contains(&command)
+    {
+        (QICUT_MENU_CAPTION_TRACK_PLACEMENT_BASE, true)
+    } else {
+        return Err("Windows returned an unknown caption placement command".to_owned());
+    };
+    let edit = match command - command_base {
+        0 => qicut_project::QiCutCaptionPlacementEdit {
+            alignment: Some(qicut_project::QiCutCaptionAlignment::Start),
+            ..Default::default()
+        },
+        1 => qicut_project::QiCutCaptionPlacementEdit {
+            alignment: Some(qicut_project::QiCutCaptionAlignment::Center),
+            ..Default::default()
+        },
+        2 => qicut_project::QiCutCaptionPlacementEdit {
+            alignment: Some(qicut_project::QiCutCaptionAlignment::End),
+            ..Default::default()
+        },
+        3 => qicut_project::QiCutCaptionPlacementEdit {
+            line_percent: Some(12.0),
+            ..Default::default()
+        },
+        4 => qicut_project::QiCutCaptionPlacementEdit {
+            line_percent: Some(55.0),
+            ..Default::default()
+        },
+        5 => qicut_project::QiCutCaptionPlacementEdit {
+            line_percent: Some(90.0),
+            ..Default::default()
+        },
+        6 => qicut_project::QiCutCaptionPlacementEdit {
+            reset_vertical: true,
+            ..Default::default()
+        },
+        _ => return Err("Windows returned an unknown caption placement action".to_owned()),
+    };
+    qicut_editor::qicut_apply_selected_caption_placement(edit, apply_to_track)
 }
 
 fn qicut_show_caption_animation_menu(hwnd: HWND) -> Result<(), String> {

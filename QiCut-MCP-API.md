@@ -217,6 +217,7 @@ The native **Package…** toolbar menu provides the same package format. Desktop
 | track.move | Reorder a track within its sequence; this changes lane and visual stacking order without moving clips in time. |
 | track.delete | Remove an empty track while retaining at least one track per sequence. |
 | caption.set | Add or replace one caption cue with a unique ID and integer-microsecond bounds. `cue.settings` retains validated WebVTT placement tokens such as `line`, `position`, `size`, `align`, `vertical`, and `region`; use `""` to clear them. |
+| caption.set_placement | Set one cue's alignment or vertical position, or apply the same edit to the whole captions track while preserving unrelated cue settings. |
 | caption.word_timing | Set or clear ordered inline WebVTT word timestamps on one cue, using exact Unicode text tokens and millisecond precision. |
 | caption.word_timing.auto | Estimate length-weighted word timestamps for untimed plain-text cues across a captions track; preserve cues that are already timed. |
 | caption.word_effect | Apply or remove an OpenFilm-style track-wide word effect on timestamped runs. |
@@ -492,6 +493,8 @@ When the input already contains alpha, chroma mode multiplies that source alpha 
 Each returned point has `start_us`, `end_us`, `min_amplitude`, `max_amplitude`, and `rms_amplitude`. Use `project.inspect` first to obtain a registered asset ID, then request smaller windows when examining long recordings.
 
 ## Caption workflow
+
+`caption.set_placement` accepts `project_id`, `expected_revision`, `operation_id`, `sequence_id`, `track_id`, an optional `cue_id`, and a `placement` object. Set `alignment` to `start`, `center`, or `end`; set `line_percent` from 0 to 100 for a vertical line position; or set `reset_vertical: true` to remove `line`, `position`, and `region`. A new line position also clears old `position` and `region`, matching OpenFilm's placement controls. Existing alignment is preserved when only position changes, and unrelated WebVTT settings such as `size` and `vertical` are retained. Omit `cue_id` to update every cue on the track in one revision-checked, undoable edit. The native **Align / Place** menu exposes left/center/right alignment, top/middle/bottom placement (12/55/90%), and reset for the selected cue or whole track; arbitrary percentages can also be entered in the existing cue placement settings field.
 
 Supported caption CSS declarations in recognized `::cue` selectors honor `!important`; normal and important declarations are applied by selector specificity and stylesheet source order. A valid important declaration for a property suppresses its keyframe animation on matching cues and spans. This is limited to QiCut-rendered properties and selectors, not a full browser CSS cascade, inheritance, or layout engine.
 

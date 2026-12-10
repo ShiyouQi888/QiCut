@@ -110,19 +110,20 @@ use qicut_project::{
     QICUT_PRODUCT_MARKER, QICUT_TRANSCRIPT_PAGE_LIMIT, QiCutAnimatedProperty, QiCutAsset,
     QiCutAssetGeneration, QiCutAssetKind, QiCutAssetMetadata, QiCutAssetProvenance, QiCutBlendMode,
     QiCutCanvasBoard, QiCutCanvasEdit, QiCutCanvasNodeKind, QiCutCaptionAnimationEasing,
-    QiCutCaptionAnimationPreset, QiCutCaptionCue, QiCutCaptionLook, QiCutCaptionVisualStyle,
-    QiCutCaptionWordEffect, QiCutClip, QiCutClipSource, QiCutClipVisual, QiCutColorAdjust,
-    QiCutColorWheels, QiCutComposition, QiCutCrop, QiCutCustomMaskCss, QiCutEffect, QiCutKeyframe,
-    QiCutLayer, QiCutLayerAnimationPreset, QiCutLayerContent, QiCutLayerVisual, QiCutMask,
-    QiCutMaskFade, QiCutMaskStroke, QiCutProject, QiCutRational, QiCutReviewAnnotation,
-    QiCutReviewReply, QiCutSequence, QiCutTextAnimation, QiCutTimelineMarker,
-    QiCutTimelineMovePreset, QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrack,
-    QiCutTrackKind, QiCutTransformAnchor, QiCutWebVttDocument, qicut_auto_time_caption_words,
-    qicut_build_canvas_template, qicut_canvas_template_catalog, qicut_caption_cue_id,
-    qicut_caption_look_catalog, qicut_format_webvtt_document, qicut_layer_animation_preset_catalog,
-    qicut_parse_cube_lut, qicut_parse_webvtt_document, qicut_step_frame_time_us,
-    qicut_timeline_marker_position_us, qicut_timeline_transition_is_current, qicut_transcript_page,
-    qicut_transcript_selection_ranges, qicut_update_caption_animation_preset,
+    QiCutCaptionAnimationPreset, QiCutCaptionCue, QiCutCaptionLook, QiCutCaptionPlacementEdit,
+    QiCutCaptionVisualStyle, QiCutCaptionWordEffect, QiCutClip, QiCutClipSource, QiCutClipVisual,
+    QiCutColorAdjust, QiCutColorWheels, QiCutComposition, QiCutCrop, QiCutCustomMaskCss,
+    QiCutEffect, QiCutKeyframe, QiCutLayer, QiCutLayerAnimationPreset, QiCutLayerContent,
+    QiCutLayerVisual, QiCutMask, QiCutMaskFade, QiCutMaskStroke, QiCutProject, QiCutRational,
+    QiCutReviewAnnotation, QiCutReviewReply, QiCutSequence, QiCutTextAnimation,
+    QiCutTimelineMarker, QiCutTimelineMovePreset, QiCutTimelineTransitionEdge,
+    QiCutTimelineTransitionKind, QiCutTrack, QiCutTrackKind, QiCutTransformAnchor,
+    QiCutWebVttDocument, qicut_auto_time_caption_words, qicut_build_canvas_template,
+    qicut_canvas_template_catalog, qicut_caption_cue_id, qicut_caption_look_catalog,
+    qicut_format_webvtt_document, qicut_layer_animation_preset_catalog, qicut_parse_cube_lut,
+    qicut_parse_webvtt_document, qicut_step_frame_time_us, qicut_timeline_marker_position_us,
+    qicut_timeline_transition_is_current, qicut_transcript_page, qicut_transcript_selection_ranges,
+    qicut_update_caption_animation_preset, qicut_update_caption_cue_placement,
     qicut_update_caption_look_for_cue, qicut_update_caption_look_styles,
     qicut_update_caption_visual_styles, qicut_update_caption_visual_styles_for_cue,
     qicut_update_caption_visual_styles_for_track, qicut_update_caption_word_effect_styles,
@@ -2551,6 +2552,21 @@ pub struct QiCutCaptionVisualStyleSetInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutCaptionPlacementSetInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    pub sequence_id: String,
+    pub track_id: String,
+    /// Optional cue ID; when omitted the placement edit applies to every cue on the track.
+    #[schemars(length(max = 128))]
+    #[serde(default)]
+    pub cue_id: Option<String>,
+    /// Set line/vertical position, alignment, and/or reset existing line/position/region settings.
+    pub placement: QiCutCaptionPlacementEdit,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutCaptionLookApplyInput {
     pub project_id: String,
     pub expected_revision: u64,
@@ -3919,6 +3935,7 @@ impl QiCutMcpServer {
                 "track.delete",
                 "track.move",
                 "caption.set",
+                "caption.set_placement",
                 "caption.word_timing",
                 "caption.word_timing.auto",
                 "caption.word_effect",
@@ -4202,6 +4219,14 @@ impl QiCutMcpServer {
                 "animated_clip_properties": ["position", "scale", "anchor", "rotation_deg", "depth_px", "rotation_x_deg", "rotation_y_deg", "opacity", "filter_brightness", "filter_contrast", "filter_saturation", "filter_hue_deg", "filter_grayscale", "filter_sepia", "filter_invert", "filter_blur_px", "filter_glow_px", "filter_drop_shadow", "filter_drop_shadow_at"],
                 "audio_clip_properties": ["gain", "fade_in", "fade_out"],
                 "caption_tracks": "WebVTT cue import, editing, and export with preserved cue placement settings; preview/export requires an FFmpeg build with the libass subtitles filter",
+                "caption_placement": {
+                    "tool": "caption.set_placement",
+                    "scope": ["one cue by cue_id", "all cues on the track when cue_id is omitted"],
+                    "line_percent": [0.0, 100.0],
+                    "alignment": ["start", "center", "end"],
+                    "preserves_other_cue_settings": true,
+                    "transaction": "one revision-checked undoable mutation"
+                },
                 "caption_word_timing": {
                     "tool": "caption.word_timing",
                     "storage": "standard inline WebVTT timestamp tags inside cue text",
@@ -16030,6 +16055,110 @@ impl QiCutMcpServer {
         .await
         {
             Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "caption.set_placement",
+        description = "Set caption alignment and/or vertical line position without replacing cue text or other WebVTT settings. Provide cue_id to edit one cue; omit it to apply the same placement to the whole captions track. line_percent accepts 0–100 and clears prior line/position/region placement, alignment accepts start/center/end, and reset_vertical clears line/position/region while preserving alignment. One revision-checked undoable mutation is committed."
+    )]
+    async fn caption_set_placement(
+        &self,
+        Parameters(input): Parameters<QiCutCaptionPlacementSetInput>,
+    ) -> Json<QiCutToolResponse> {
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        let Some(track) = project
+            .sequences
+            .iter()
+            .find(|sequence| sequence.id == input.sequence_id)
+            .and_then(|sequence| {
+                sequence
+                    .tracks
+                    .iter()
+                    .find(|track| track.id == input.track_id)
+            })
+        else {
+            return Self::response_error(
+                "CAPTION_NOT_FOUND",
+                "sequence or caption track not found",
+            );
+        };
+        if track.kind != QiCutTrackKind::Captions {
+            return Self::response_error("INVALID_CAPTION_TRACK", "track is not a captions track");
+        }
+        if track.locked {
+            return Self::response_error("TRACK_LOCKED", "captions track is locked");
+        }
+        let (command, affected_cues) = if let Some(cue_id) = input.cue_id.as_deref() {
+            let Some(cue) = track.captions.iter().find(|cue| cue.id == cue_id) else {
+                return Self::response_error("CAPTION_NOT_FOUND", "caption cue not found");
+            };
+            let cue = match qicut_update_caption_cue_placement(cue, &input.placement) {
+                Ok(cue) => cue,
+                Err(message) => return Self::response_error("INVALID_CAPTION_PLACEMENT", message),
+            };
+            (
+                QiCutEditCommand::SetCaptionCue {
+                    sequence_id: input.sequence_id.clone(),
+                    track_id: input.track_id.clone(),
+                    cue,
+                },
+                1,
+            )
+        } else {
+            if track.captions.is_empty() {
+                return Self::response_error(
+                    "CAPTION_NOT_FOUND",
+                    "captions track has no cues to update",
+                );
+            }
+            let mut captions = track.captions.clone();
+            for cue in &mut captions {
+                *cue = match qicut_update_caption_cue_placement(cue, &input.placement) {
+                    Ok(cue) => cue,
+                    Err(message) => {
+                        return Self::response_error("INVALID_CAPTION_PLACEMENT", message);
+                    }
+                };
+            }
+            let affected_cues = captions.len();
+            (
+                QiCutEditCommand::ReplaceTrackCaptions {
+                    sequence_id: input.sequence_id.clone(),
+                    track_id: input.track_id.clone(),
+                    captions,
+                    caption_header: track.caption_header.clone(),
+                    caption_language: track.caption_language.clone(),
+                    caption_label: track.caption_label.clone(),
+                    caption_notes: track.caption_notes.clone(),
+                    caption_regions: track.caption_regions.clone(),
+                    caption_styles: track.caption_styles.clone(),
+                },
+                affected_cues,
+            )
+        };
+        let scope = input.cue_id.as_ref().map_or_else(
+            || json!({"kind": "track", "track_id": input.track_id}),
+            |cue_id| json!({"kind": "cue", "cue_id": cue_id}),
+        );
+        let operation_id = input.operation_id;
+        let expected_revision = input.expected_revision;
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&operation_id, expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(mutation)) => Self::response_ok(json!({
+                "scope": scope,
+                "affected_cues": affected_cues,
+                "mutation": mutation
+            })),
             Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
             Err(error) => Self::response_error("INTERNAL", error.to_string()),
         }

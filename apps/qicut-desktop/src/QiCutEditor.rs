@@ -37,19 +37,20 @@ use qicut_project::{
     QiCutAssetProvenance, QiCutBlendMode, QiCutCanvasAuthor, QiCutCanvasBoard, QiCutCanvasColor,
     QiCutCanvasEdge, QiCutCanvasEdit, QiCutCanvasGeneration, QiCutCanvasMediaKind, QiCutCanvasNode,
     QiCutCanvasNodeKind, QiCutCaptionAnimationEasing, QiCutCaptionAnimationPreset, QiCutCaptionCue,
-    QiCutCaptionLook, QiCutCaptionVisualStyle, QiCutCaptionWordEffect, QiCutClip, QiCutClipSource,
-    QiCutClipVisual, QiCutColorAdjust, QiCutColorWheels, QiCutCornerRadii, QiCutCornerRadius,
-    QiCutEasing, QiCutEffect, QiCutFontStyle, QiCutKeyframe, QiCutMask, QiCutMaskFade,
-    QiCutMaskShape, QiCutMaskStroke, QiCutMaskStrokePosition, QiCutProject, QiCutRational,
-    QiCutReviewAnnotation, QiCutReviewRegion, QiCutReviewReply, QiCutSequence, QiCutTextAlign,
-    QiCutTextAnimation, QiCutTextTransform, QiCutTimelineMarker, QiCutTimelineMarkerAnchor,
-    QiCutTimelineMarkerColor, QiCutTimelineMovePreset, QiCutTimelineTransitionEdge,
-    QiCutTimelineTransitionKind, QiCutTrack, QiCutTrackKind, QiCutTransformAnchor, QiCutValue,
-    qicut_auto_time_caption_words, qicut_build_canvas_template, qicut_caption_cue_id,
-    qicut_caption_visual_style_for_cue, qicut_caption_visual_style_from_styles,
-    qicut_parse_webvtt_document, qicut_snap_clip_start_excluding,
-    qicut_snap_clip_start_for_duration, qicut_timeline_marker_position_us,
-    qicut_update_caption_animation_preset, qicut_update_caption_look_for_cue,
+    QiCutCaptionLook, QiCutCaptionPlacementEdit, QiCutCaptionVisualStyle, QiCutCaptionWordEffect,
+    QiCutClip, QiCutClipSource, QiCutClipVisual, QiCutColorAdjust, QiCutColorWheels,
+    QiCutCornerRadii, QiCutCornerRadius, QiCutEasing, QiCutEffect, QiCutFontStyle, QiCutKeyframe,
+    QiCutMask, QiCutMaskFade, QiCutMaskShape, QiCutMaskStroke, QiCutMaskStrokePosition,
+    QiCutProject, QiCutRational, QiCutReviewAnnotation, QiCutReviewRegion, QiCutReviewReply,
+    QiCutSequence, QiCutTextAlign, QiCutTextAnimation, QiCutTextTransform, QiCutTimelineMarker,
+    QiCutTimelineMarkerAnchor, QiCutTimelineMarkerColor, QiCutTimelineMovePreset,
+    QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrack, QiCutTrackKind,
+    QiCutTransformAnchor, QiCutValue, qicut_auto_time_caption_words, qicut_build_canvas_template,
+    qicut_caption_cue_id, qicut_caption_visual_style_for_cue,
+    qicut_caption_visual_style_from_styles, qicut_parse_webvtt_document,
+    qicut_snap_clip_start_excluding, qicut_snap_clip_start_for_duration,
+    qicut_timeline_marker_position_us, qicut_update_caption_animation_preset,
+    qicut_update_caption_cue_placement, qicut_update_caption_look_for_cue,
     qicut_update_caption_look_styles, qicut_update_caption_visual_styles,
     qicut_update_caption_visual_styles_for_cue, qicut_update_caption_visual_styles_for_track,
     qicut_update_caption_word_effect_styles,
@@ -6245,6 +6246,56 @@ pub(super) fn qicut_auto_time_selected_caption_words() -> Result<(), String> {
         },
         format!("Estimated timestamps for {timed_word_count} caption words"),
     )
+}
+
+pub(super) fn qicut_apply_selected_caption_placement(
+    placement: QiCutCaptionPlacementEdit,
+    apply_to_track: bool,
+) -> Result<(), String> {
+    let (sequence_id, track, selected_cue_id) = qicut_selected_caption_track_snapshot()?;
+    let track_id = track.id.clone();
+    if apply_to_track {
+        if track.captions.is_empty() {
+            return Err("The captions track has no cues to update".to_owned());
+        }
+        let captions = track
+            .captions
+            .iter()
+            .map(|cue| qicut_update_caption_cue_placement(cue, &placement))
+            .collect::<Result<Vec<_>, _>>()?;
+        qicut_apply_command(
+            QiCutEditCommand::ReplaceTrackCaptions {
+                sequence_id,
+                track_id,
+                captions,
+                caption_header: track.caption_header,
+                caption_language: track.caption_language,
+                caption_label: track.caption_label,
+                caption_notes: track.caption_notes,
+                caption_regions: track.caption_regions,
+                caption_styles: track.caption_styles,
+            },
+            "Updated placement for all captions".to_owned(),
+        )
+    } else {
+        let caption_id = selected_cue_id.ok_or_else(|| {
+            "Select one caption cue or apply the placement to the track".to_owned()
+        })?;
+        let cue = track
+            .captions
+            .iter()
+            .find(|cue| cue.id == caption_id)
+            .ok_or_else(|| "Selected caption cue no longer exists".to_owned())?;
+        let cue = qicut_update_caption_cue_placement(cue, &placement)?;
+        qicut_apply_command(
+            QiCutEditCommand::SetCaptionCue {
+                sequence_id,
+                track_id,
+                cue,
+            },
+            "Updated caption placement".to_owned(),
+        )
+    }
 }
 
 fn qicut_selected_caption_track_snapshot() -> Result<(String, QiCutTrack, Option<String>), String> {

@@ -46,6 +46,11 @@ pub use qicut_caption_look::{
     qicut_caption_look_catalog, qicut_update_caption_look_for_cue,
     qicut_update_caption_look_styles,
 };
+#[path = "QiCutCaptionPlacement.rs"]
+mod qicut_caption_placement;
+pub use qicut_caption_placement::{
+    QiCutCaptionAlignment, QiCutCaptionPlacementEdit, qicut_update_caption_cue_placement,
+};
 #[path = "QiCutCaptionAnimationPreset.rs"]
 mod qicut_caption_animation_preset;
 pub use qicut_caption_animation_preset::{
