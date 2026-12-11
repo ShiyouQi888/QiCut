@@ -135,7 +135,7 @@ const QICUT_DESKTOP_ASSET_SELECTION_LIMIT: usize = 32;
 
 pub(super) const QICUT_INSPECTOR_EFFECTS_TOP: i32 = 444;
 pub(super) const QICUT_INSPECTOR_MODE_TOP: i32 = 414;
-pub(super) const QICUT_INSPECTOR_MODE_TAB_WIDTH: i32 = 24;
+pub(super) const QICUT_INSPECTOR_MODE_TAB_WIDTH: i32 = 22;
 pub(super) const QICUT_INSPECTOR_PANEL_TOP: i32 = 444;
 pub(super) const QICUT_INSPECTOR_COLOR_LIST_TOP: i32 = 468;
 pub(super) const QICUT_INSPECTOR_COLOR_ROW_HEIGHT: i32 = 22;
@@ -150,6 +150,13 @@ pub(super) const QICUT_INSPECTOR_LAYER_EFFECT_LIST_TOP: i32 = 512;
 pub(super) const QICUT_INSPECTOR_EFFECT_ROW_HEIGHT: i32 = 22;
 pub(super) const QICUT_INSPECTOR_CURVE_GRAPH_TOP: i32 = 494;
 pub(super) const QICUT_INSPECTOR_CURVE_GRAPH_HEIGHT: i32 = 80;
+pub(super) const QICUT_INSPECTOR_CURVE_PICKER_TOP: i32 = 466;
+pub(super) const QICUT_INSPECTOR_CURVE_CHANNEL_TOP: i32 = 490;
+pub(super) const QICUT_INSPECTOR_CURVE_CHANNEL_ROW_HEIGHT: i32 = 18;
+pub(super) const QICUT_INSPECTOR_CURVE_CHANNEL_BUTTON_WIDTH: i32 = 54;
+pub(super) const QICUT_INSPECTOR_CURVE_CHANNEL_BUTTON_GAP: i32 = 6;
+pub(super) const QICUT_INSPECTOR_COLOR_CURVE_RGB_GRAPH_TOP: i32 = 514;
+pub(super) const QICUT_INSPECTOR_COLOR_CURVE_HUE_GRAPH_TOP: i32 = 534;
 const QICUT_KEYFRAME_BEZIER_GRAPH_PANEL_TOP: i32 = 614;
 pub(super) const QICUT_INSPECTOR_CURVE_LIST_TOP: i32 = 580;
 const QICUT_CURVE_CONTROL_POINT_MIN_X_GAP: f64 = 0.005;
@@ -437,6 +444,7 @@ pub(super) enum QiCutDesktopInspectorMode {
     Color,
     ColorScopes,
     ColorWheels,
+    ColorCurves,
     Effects,
     Blend,
     Crop,
@@ -14673,12 +14681,39 @@ pub(super) fn qicut_effect_inspector_list_top(
 }
 
 pub(super) fn qicut_curve_graph_plot_rect(left: i32, right: i32) -> RECT {
+    qicut_curve_graph_plot_rect_at(
+        left,
+        right,
+        QICUT_INSPECTOR_CURVE_GRAPH_TOP,
+        QICUT_INSPECTOR_CURVE_GRAPH_HEIGHT,
+    )
+}
+
+pub(super) fn qicut_curve_graph_plot_rect_at(
+    left: i32,
+    right: i32,
+    graph_top: i32,
+    graph_height: i32,
+) -> RECT {
     RECT {
         left: left + 18,
-        top: QICUT_INSPECTOR_CURVE_GRAPH_TOP + 20,
+        top: graph_top + 20,
         right: right - 18,
-        bottom: QICUT_INSPECTOR_CURVE_GRAPH_TOP + QICUT_INSPECTOR_CURVE_GRAPH_HEIGHT - 12,
+        bottom: graph_top + graph_height - 12,
     }
+}
+
+pub(super) fn qicut_color_curve_graph_geometry(
+    timeline_top: i32,
+    effect: &QiCutEffect,
+) -> Option<(i32, i32)> {
+    let graph_top = match effect {
+        QiCutEffect::RgbCurves { .. } => QICUT_INSPECTOR_COLOR_CURVE_RGB_GRAPH_TOP,
+        QiCutEffect::HueCurves { .. } => QICUT_INSPECTOR_COLOR_CURVE_HUE_GRAPH_TOP,
+        _ => return None,
+    };
+    let available_height = timeline_top - graph_top - 8;
+    (available_height >= 64).then_some((graph_top, available_height.min(360)))
 }
 
 pub(super) fn qicut_curve_points_for_inspector(
@@ -15189,6 +15224,55 @@ pub(super) fn qicut_remove_curve_graph_point(x: i32, y: i32, plot: RECT) -> Resu
         revision,
     )?;
     Ok(true)
+}
+
+pub(super) fn qicut_cycle_selected_curve_effect(step: isize) {
+    let Some(mut state) = qicut_lock_state() else {
+        return;
+    };
+    let Some(clip_id) = state.selected_clip_id.as_deref() else {
+        return;
+    };
+    let Some(effects) = state.project.as_ref().and_then(|project| {
+        project
+            .sequences
+            .iter()
+            .flat_map(|sequence| &sequence.tracks)
+            .flat_map(|track| &track.clips)
+            .find(|clip| clip.id == clip_id)
+            .map(|clip| clip.visual.effects.clone())
+    }) else {
+        return;
+    };
+    let curve_effects = effects
+        .iter()
+        .enumerate()
+        .filter_map(|(index, effect)| {
+            matches!(
+                effect,
+                QiCutEffect::RgbCurves { .. } | QiCutEffect::HueCurves { .. }
+            )
+            .then_some(index)
+        })
+        .collect::<Vec<_>>();
+    if curve_effects.is_empty() {
+        state.inspector_curve_effect_index = None;
+        return;
+    }
+    let current_position = state.inspector_curve_effect_index.and_then(|index| {
+        curve_effects
+            .iter()
+            .position(|candidate| *candidate == index)
+    });
+    let next_position = match current_position {
+        Some(position) => {
+            (position as isize + step.signum()).rem_euclid(curve_effects.len() as isize) as usize
+        }
+        None if step < 0 => curve_effects.len() - 1,
+        None => 0,
+    };
+    state.inspector_curve_effect_index = Some(curve_effects[next_position]);
+    state.inspector_curve_graph_drag = None;
 }
 
 pub(super) fn qicut_select_curve_effect(index: usize) {

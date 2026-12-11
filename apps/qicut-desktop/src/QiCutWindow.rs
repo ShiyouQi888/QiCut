@@ -924,11 +924,10 @@ unsafe extern "system" fn qicut_window_proc(
                 if qicut_editor::qicut_curve_graph_drag_active() {
                     let mut client = RECT::default();
                     GetClientRect(hwnd, &mut client);
-                    let left = (client.right - 280).max(390);
                     qicut_editor::qicut_update_curve_graph_drag(
                         (lparam as i16) as i32,
                         ((lparam >> 16) as i16) as i32,
-                        qicut_editor::qicut_curve_graph_plot_rect(left, client.right),
+                        qicut_active_curve_graph_plot_rect(client.right, client.bottom),
                     );
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
@@ -1183,11 +1182,10 @@ unsafe extern "system" fn qicut_window_proc(
                 if qicut_editor::qicut_curve_graph_drag_active() {
                     let mut client = RECT::default();
                     GetClientRect(hwnd, &mut client);
-                    let left = (client.right - 280).max(390);
                     qicut_editor::qicut_update_curve_graph_drag(
                         (lparam as i16) as i32,
                         ((lparam >> 16) as i16) as i32,
-                        qicut_editor::qicut_curve_graph_plot_rect(left, client.right),
+                        qicut_active_curve_graph_plot_rect(client.right, client.bottom),
                     );
                     if let Err(error) = qicut_editor::qicut_finish_curve_graph_drag() {
                         qicut_set_status(format!("Curve edit failed: {error}"));
@@ -9282,7 +9280,7 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
         {
             let tab_offset = x - left - 8;
             let tab_width = qicut_editor::QICUT_INSPECTOR_MODE_TAB_WIDTH;
-            let mode = if (0..11 * tab_width).contains(&tab_offset)
+            let mode = if (0..12 * tab_width).contains(&tab_offset)
                 && tab_offset % tab_width < tab_width - 1
             {
                 match (tab_offset / tab_width) as usize {
@@ -9291,12 +9289,13 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
                     2 => Some(qicut_editor::QiCutDesktopInspectorMode::Color),
                     3 => Some(qicut_editor::QiCutDesktopInspectorMode::ColorScopes),
                     4 => Some(qicut_editor::QiCutDesktopInspectorMode::ColorWheels),
-                    5 => Some(qicut_editor::QiCutDesktopInspectorMode::Effects),
-                    6 => Some(qicut_editor::QiCutDesktopInspectorMode::LayerEffects),
-                    7 => Some(qicut_editor::QiCutDesktopInspectorMode::Blend),
-                    8 => Some(qicut_editor::QiCutDesktopInspectorMode::Crop),
-                    9 => Some(qicut_editor::QiCutDesktopInspectorMode::Mask),
-                    10 => Some(qicut_editor::QiCutDesktopInspectorMode::Transform),
+                    5 => Some(qicut_editor::QiCutDesktopInspectorMode::ColorCurves),
+                    6 => Some(qicut_editor::QiCutDesktopInspectorMode::Effects),
+                    7 => Some(qicut_editor::QiCutDesktopInspectorMode::LayerEffects),
+                    8 => Some(qicut_editor::QiCutDesktopInspectorMode::Blend),
+                    9 => Some(qicut_editor::QiCutDesktopInspectorMode::Crop),
+                    10 => Some(qicut_editor::QiCutDesktopInspectorMode::Mask),
+                    11 => Some(qicut_editor::QiCutDesktopInspectorMode::Transform),
                     _ => None,
                 }
             } else {
@@ -9332,6 +9331,9 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
             }
             qicut_editor::QiCutDesktopInspectorMode::ColorWheels => {
                 qicut_handle_color_wheels_inspector_click(x, y, right)
+            }
+            qicut_editor::QiCutDesktopInspectorMode::ColorCurves => {
+                qicut_handle_color_curves_inspector_click(hwnd, x, y, right, client.bottom)
             }
             qicut_editor::QiCutDesktopInspectorMode::Effects => {
                 qicut_handle_effect_inspector_click(hwnd, x, y, right, client.bottom, false, false)
@@ -9970,6 +9972,166 @@ fn qicut_handle_keyframe_bezier_graph_click(
     }
 }
 
+fn qicut_handle_color_curves_inspector_click(
+    hwnd: HWND,
+    x: i32,
+    y: i32,
+    right: i32,
+    client_height: i32,
+) -> bool {
+    use qicut_editor::{
+        QICUT_INSPECTOR_CURVE_CHANNEL_BUTTON_GAP, QICUT_INSPECTOR_CURVE_CHANNEL_BUTTON_WIDTH,
+        QICUT_INSPECTOR_CURVE_CHANNEL_ROW_HEIGHT, QICUT_INSPECTOR_CURVE_CHANNEL_TOP,
+        QICUT_INSPECTOR_CURVE_PICKER_TOP,
+    };
+
+    let left = (right - 280).max(390);
+    if (QICUT_INSPECTOR_CURVE_PICKER_TOP..QICUT_INSPECTOR_CURVE_PICKER_TOP + 20).contains(&y) {
+        let step = if (right - 58..right - 36).contains(&x) {
+            -1
+        } else if (right - 30..right - 8).contains(&x) {
+            1
+        } else {
+            return false;
+        };
+        qicut_editor::qicut_cycle_selected_curve_effect(step);
+        unsafe { InvalidateRect(hwnd, null(), 0) };
+        return true;
+    }
+    let timeline_top = qicut_timeline::qicut_timeline_top(client_height);
+    let Some(state) = qicut_editor::qicut_lock_state() else {
+        return false;
+    };
+    let effects = state
+        .project
+        .as_ref()
+        .and_then(|project| {
+            let clip_id = state.selected_clip_id.as_deref()?;
+            project
+                .sequences
+                .iter()
+                .flat_map(|sequence| &sequence.tracks)
+                .flat_map(|track| &track.clips)
+                .find(|clip| clip.id == clip_id)
+        })
+        .map_or_else(Vec::new, |clip| clip.visual.effects.clone());
+    let effect = qicut_editor::qicut_curve_effect_selected(&state, &effects)
+        .and_then(|index| effects.get(index))
+        .cloned();
+    drop(state);
+    let Some(effect) = effect else {
+        return false;
+    };
+    let channel_rows = match &effect {
+        qicut_project::QiCutEffect::RgbCurves { .. } => 1,
+        qicut_project::QiCutEffect::HueCurves { .. } => 2,
+        _ => return false,
+    };
+    let channel_bottom = QICUT_INSPECTOR_CURVE_CHANNEL_TOP
+        + channel_rows * (QICUT_INSPECTOR_CURVE_CHANNEL_ROW_HEIGHT + 2);
+    if (QICUT_INSPECTOR_CURVE_CHANNEL_TOP..channel_bottom).contains(&y) {
+        let relative_x = x - (left + 16);
+        let column_width =
+            QICUT_INSPECTOR_CURVE_CHANNEL_BUTTON_WIDTH + QICUT_INSPECTOR_CURVE_CHANNEL_BUTTON_GAP;
+        if relative_x < 0 || relative_x >= 4 * column_width {
+            return false;
+        }
+        let column = relative_x / column_width;
+        if relative_x % column_width >= QICUT_INSPECTOR_CURVE_CHANNEL_BUTTON_WIDTH {
+            return false;
+        }
+        let row = (y - QICUT_INSPECTOR_CURVE_CHANNEL_TOP)
+            / (QICUT_INSPECTOR_CURVE_CHANNEL_ROW_HEIGHT + 2);
+        if (y - QICUT_INSPECTOR_CURVE_CHANNEL_TOP) % (QICUT_INSPECTOR_CURVE_CHANNEL_ROW_HEIGHT + 2)
+            >= QICUT_INSPECTOR_CURVE_CHANNEL_ROW_HEIGHT
+        {
+            return false;
+        }
+        match &effect {
+            qicut_project::QiCutEffect::RgbCurves { .. } if row == 0 => {
+                let channel = match column {
+                    0 => qicut_editor::QiCutRgbCurveChannel::Master,
+                    1 => qicut_editor::QiCutRgbCurveChannel::Red,
+                    2 => qicut_editor::QiCutRgbCurveChannel::Green,
+                    3 => qicut_editor::QiCutRgbCurveChannel::Blue,
+                    _ => return false,
+                };
+                qicut_editor::qicut_set_rgb_curve_channel(channel);
+            }
+            qicut_project::QiCutEffect::HueCurves { .. } => {
+                let index = row * 4 + column;
+                let channel = match index {
+                    0 => qicut_editor::QiCutHueCurveChannel::HueHue,
+                    1 => qicut_editor::QiCutHueCurveChannel::HueSat,
+                    2 => qicut_editor::QiCutHueCurveChannel::HueLum,
+                    3 => qicut_editor::QiCutHueCurveChannel::LumSat,
+                    4 => qicut_editor::QiCutHueCurveChannel::SatSat,
+                    5 => qicut_editor::QiCutHueCurveChannel::LumLum,
+                    6 => qicut_editor::QiCutHueCurveChannel::SatLum,
+                    7 => qicut_editor::QiCutHueCurveChannel::HueFx,
+                    _ => return false,
+                };
+                qicut_editor::qicut_set_hue_curve_channel(channel);
+            }
+            _ => return false,
+        }
+        unsafe { InvalidateRect(hwnd, null(), 0) };
+        return true;
+    }
+    let Some((graph_top, graph_height)) =
+        qicut_editor::qicut_color_curve_graph_geometry(timeline_top, &effect)
+    else {
+        return false;
+    };
+    if x < left || x >= right || !(graph_top..graph_top + graph_height).contains(&y) {
+        return false;
+    }
+    let plot = qicut_editor::qicut_curve_graph_plot_rect_at(left, right, graph_top, graph_height);
+    let draw_freehand = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
+    match qicut_editor::qicut_begin_curve_graph_drag(x, y, plot, draw_freehand) {
+        Ok(true) => {
+            if qicut_editor::qicut_curve_graph_drag_active() {
+                unsafe { SetCapture(hwnd) };
+            }
+        }
+        Ok(false) => {}
+        Err(error) => qicut_set_status(format!("Curve edit failed: {error}")),
+    }
+    unsafe { InvalidateRect(hwnd, null(), 0) };
+    true
+}
+
+fn qicut_active_curve_graph_plot_rect(right: i32, client_height: i32) -> RECT {
+    let left = (right - 280).max(390);
+    let timeline_top = qicut_timeline::qicut_timeline_top(client_height);
+    let selected = qicut_editor::qicut_lock_state().and_then(|state| {
+        if state.inspector_mode != qicut_editor::QiCutDesktopInspectorMode::ColorCurves {
+            return None;
+        }
+        let effects = state
+            .project
+            .as_ref()
+            .and_then(|project| {
+                let clip_id = state.selected_clip_id.as_deref()?;
+                project
+                    .sequences
+                    .iter()
+                    .flat_map(|sequence| &sequence.tracks)
+                    .flat_map(|track| &track.clips)
+                    .find(|clip| clip.id == clip_id)
+            })
+            .map(|clip| clip.visual.effects.clone())?;
+        let effect = qicut_editor::qicut_curve_effect_selected(&state, &effects)
+            .and_then(|index| effects.get(index))?;
+        qicut_editor::qicut_color_curve_graph_geometry(timeline_top, effect)
+    });
+    if let Some((graph_top, graph_height)) = selected {
+        qicut_editor::qicut_curve_graph_plot_rect_at(left, right, graph_top, graph_height)
+    } else {
+        qicut_editor::qicut_curve_graph_plot_rect(left, right)
+    }
+}
+
 fn qicut_handle_effect_inspector_click(
     hwnd: HWND,
     x: i32,
@@ -10204,11 +10366,15 @@ fn qicut_handle_curve_graph_context_click(hwnd: HWND, lparam: LPARAM) -> bool {
     let y = ((lparam >> 16) as i16) as i32;
     let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
     let left = (client.right - 280).max(390);
-    let plot = qicut_editor::qicut_curve_graph_plot_rect(left, client.right);
     let Some(state) = qicut_editor::qicut_lock_state() else {
         return false;
     };
-    if state.inspector_mode != qicut_editor::QiCutDesktopInspectorMode::Effects {
+    let mode = state.inspector_mode;
+    if !matches!(
+        mode,
+        qicut_editor::QiCutDesktopInspectorMode::Effects
+            | qicut_editor::QiCutDesktopInspectorMode::ColorCurves
+    ) {
         return false;
     }
     let effects = state
@@ -10224,10 +10390,23 @@ fn qicut_handle_curve_graph_context_click(hwnd: HWND, lparam: LPARAM) -> bool {
                 .find(|clip| clip.id == clip_id)
         })
         .map_or_else(Vec::new, |clip| clip.visual.effects.clone());
-    let graph_is_open = qicut_editor::qicut_curve_effect_selected(&state, &effects).is_some()
-        && qicut_editor::qicut_effect_inspector_list_top(&state, &effects, timeline_top)
-            == qicut_editor::QICUT_INSPECTOR_CURVE_LIST_TOP;
+    let selected_index = qicut_editor::qicut_curve_effect_selected(&state, &effects);
+    let selected_effect = selected_index.and_then(|index| effects.get(index)).cloned();
+    let graph_is_open = selected_index.is_some()
+        && (mode == qicut_editor::QiCutDesktopInspectorMode::ColorCurves
+            || qicut_editor::qicut_effect_inspector_list_top(&state, &effects, timeline_top)
+                == qicut_editor::QICUT_INSPECTOR_CURVE_LIST_TOP);
     drop(state);
+    let plot = if mode == qicut_editor::QiCutDesktopInspectorMode::ColorCurves {
+        let Some((graph_top, graph_height)) = selected_effect.as_ref().and_then(|effect| {
+            qicut_editor::qicut_color_curve_graph_geometry(timeline_top, effect)
+        }) else {
+            return false;
+        };
+        qicut_editor::qicut_curve_graph_plot_rect_at(left, client.right, graph_top, graph_height)
+    } else {
+        qicut_editor::qicut_curve_graph_plot_rect(left, client.right)
+    };
     if !graph_is_open || x < plot.left || x >= plot.right || y < plot.top || y >= plot.bottom {
         return false;
     }

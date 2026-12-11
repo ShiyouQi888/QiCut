@@ -11,6 +11,10 @@
 
 The source of truth is a portable QiCut project manifest plus referenced assets. The first manifest is named QiCut.project.json and declares schema version 1.
 
+## Native Color Curves inspector
+
+The Win32 inspector keeps effect-stack management in `FX` and exposes a separate `CV` page for curve grading. `CV` cycles through the selected clip's RGB/Hue curve effects, selects the four RGB channels or eight Hue/OCIO channels, and expands the shared control-point graph to the available inspector height. Point edits, freehand RGB drawing, context deletion, capture-loss cancellation, and revision-checked undo all use the existing curve transaction path. The page is an incremental native workflow; the unified OpenFilm ColorDesk workbench is still outstanding.
+
 ## Portable project packages
 
 `qicut-core::QiCutProjectStore::export_project_package` writes a versioned `QICUTPK1` package with a bounded JSON index and SHA-256 digests for the QiCut manifest, every registered media asset, and every LUT. Export resolves linked assets through the current user's canonical media allowlist and clears external source paths in the packaged manifest. Import validates container version, file bounds, path safety, digest integrity, and exact manifest-to-file references in a same-volume staging directory, creates a new project ID, then atomically publishes the directory. Sequence/asset/object IDs remain stable. Undo history, render jobs, proxy/cache files, and desktop settings remain local to the original project. MCP scopes package import to `exports/` and creates the result under `projects/`; CLI package import/export share the same core API.

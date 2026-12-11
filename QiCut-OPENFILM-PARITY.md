@@ -1,3 +1,5 @@
+2026-12-11 原生 Color Curves 检查器页：为 Win32 inspector 增加独立 CV 页，可在已添加的 RGB/Hue 曲线效果间循环选择，并提供 4 个 RGB 通道、8 个 hue/OCIO 扩展通道的原生选择按钮；曲线图按可用面板高度展开。控制点拖动、Shift 自由绘制、右键删除、鼠标捕获取消与 revision-checked 单笔撤销事务复用现有共享曲线编辑路径；Effects 页仍负责效果栈管理。`cargo check --workspace --locked --offline` 与 strict Clippy 通过；未运行测试或桌面视觉/交互验收。OpenFilm `ColorDesk` 的 scopes、wheels、basic grading、RGB/hue curves 同页工作台仍未完全复刻。
+
 2026-12-11 原生字幕 CSS `line-height`：共享 WebVTT/ASS 渲染器现在解析 unitless、px、em、% 行高（0.5–5 倍字号），对无动画/变换、无 region/背景/阴影/blur 的静态 cue 级多行文本，在每行保守宽度估算可容纳时拆成独立 ASS 事件并按 CSS 行距定位（最多 256 行），预览和所有导出共用该路径；CRLF 与顶部/中部/底部锚点均纳入定位。自动换行、`<br>`/富文本、多行盒子/阴影、动画和超过宽度估算的行仍走原 ASS 排版，采用 libass 默认行距。MCP capability、工具/API 文档与 Editing Skill 已说明范围。离线 workspace 编译、格式检查和严格 Clippy 通过；未运行测试或画面对比。
 
 2026-12-11 原生逐轨 stems 导出：Win32 Export 菜单新增独立逐轨 WAV 选项，调用与 MCP/CLI 共用的 `QiCutAudioStemGrouping::Track` 渲染入口，按轨道顺序输出并在状态栏列出前六个结果、汇总其余文件数；现有 role stem 菜单项保持原样。MCP/API、架构与 Editing Skill 已同步。离线 workspace 编译、格式检查、严格 Clippy 和 diff 检查通过；未运行测试或人工 Export 菜单交互验收。

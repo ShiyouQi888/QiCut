@@ -1652,6 +1652,16 @@ unsafe fn qicut_draw_inspector(
                         &clip.visual.color_wheels,
                     )
                 }
+                super::qicut_editor::QiCutDesktopInspectorMode::ColorCurves => {
+                    let effects = state
+                        .inspector_curve_graph_drag
+                        .as_ref()
+                        .filter(|drag| drag.clip_id == clip.id)
+                        .map_or(clip.visual.effects.as_slice(), |drag| {
+                            drag.preview_effects.as_slice()
+                        });
+                    qicut_draw_inspector_color_curves(hdc, state, left, right, bottom, effects);
+                }
                 super::qicut_editor::QiCutDesktopInspectorMode::Effects => {
                     let effects = state
                         .inspector_curve_graph_drag
@@ -1882,6 +1892,7 @@ unsafe fn qicut_draw_inspector_mode_tabs(
         (QiCutDesktopInspectorMode::Color, "CL"),
         (QiCutDesktopInspectorMode::ColorScopes, "SC"),
         (QiCutDesktopInspectorMode::ColorWheels, "WH"),
+        (QiCutDesktopInspectorMode::ColorCurves, "CV"),
         (QiCutDesktopInspectorMode::Effects, "FX"),
         (QiCutDesktopInspectorMode::LayerEffects, "LY"),
         (QiCutDesktopInspectorMode::Blend, "BL"),
@@ -1910,6 +1921,156 @@ unsafe fn qicut_draw_inspector_mode_tabs(
                     QICUT_TEXT_MUTED
                 },
             );
+        }
+    }
+}
+
+unsafe fn qicut_draw_inspector_color_curves(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    state: &QiCutDesktopState,
+    left: i32,
+    right: i32,
+    timeline_top: i32,
+    effects: &[QiCutEffect],
+) {
+    use super::qicut_editor::{
+        QICUT_INSPECTOR_CURVE_CHANNEL_BUTTON_GAP, QICUT_INSPECTOR_CURVE_CHANNEL_BUTTON_WIDTH,
+        QICUT_INSPECTOR_CURVE_CHANNEL_ROW_HEIGHT, QICUT_INSPECTOR_CURVE_CHANNEL_TOP,
+        QICUT_INSPECTOR_CURVE_PICKER_TOP,
+    };
+
+    unsafe {
+        qicut_draw_text(
+            hdc,
+            left + 16,
+            440,
+            "COLOR CURVES · edit clip grading",
+            QICUT_TEXT_MUTED,
+        );
+    }
+    let curve_effects = effects
+        .iter()
+        .enumerate()
+        .filter_map(|(index, effect)| {
+            matches!(
+                effect,
+                QiCutEffect::RgbCurves { .. } | QiCutEffect::HueCurves { .. }
+            )
+            .then_some((index, effect))
+        })
+        .collect::<Vec<_>>();
+    let selected_index = qicut_editor::qicut_curve_effect_selected(state, effects);
+    let selected_effect = selected_index.and_then(|index| effects.get(index));
+    let selected_position = selected_index.and_then(|index| {
+        curve_effects
+            .iter()
+            .position(|(candidate, _)| *candidate == index)
+    });
+    let picker_label = match (selected_effect, selected_position) {
+        (Some(QiCutEffect::RgbCurves { .. }), Some(position)) => {
+            format!("RGB CURVES  {}/{}", position + 1, curve_effects.len())
+        }
+        (Some(QiCutEffect::HueCurves { .. }), Some(position)) => {
+            format!("HUE CURVES  {}/{}", position + 1, curve_effects.len())
+        }
+        _ => "No curve selected · add or select one in FX".to_owned(),
+    };
+    unsafe {
+        qicut_draw_text(
+            hdc,
+            left + 16,
+            QICUT_INSPECTOR_CURVE_PICKER_TOP + 3,
+            &picker_label,
+            QICUT_TEXT,
+        );
+        for (button_left, label) in [(right - 58, "‹"), (right - 30, "›")] {
+            qicut_draw_inspector_button(
+                hdc,
+                RECT {
+                    left: button_left,
+                    top: QICUT_INSPECTOR_CURVE_PICKER_TOP,
+                    right: button_left + 22,
+                    bottom: QICUT_INSPECTOR_CURVE_PICKER_TOP + 20,
+                },
+                label,
+                QICUT_ACCENT,
+            );
+        }
+    }
+    let Some(effect) = selected_effect else {
+        unsafe {
+            qicut_draw_text(
+                hdc,
+                left + 16,
+                QICUT_INSPECTOR_CURVE_CHANNEL_TOP + 8,
+                "Add RGB Curves or Hue Curves from the FX tab, then select it here.",
+                QICUT_TEXT_MUTED,
+            );
+        }
+        return;
+    };
+    let (labels, selected_channel_index) = match effect {
+        QiCutEffect::RgbCurves { .. } => (
+            ["Master", "Red", "Green", "Blue", "", "", "", ""],
+            match state.inspector_rgb_curve_channel {
+                qicut_editor::QiCutRgbCurveChannel::Master => 0,
+                qicut_editor::QiCutRgbCurveChannel::Red => 1,
+                qicut_editor::QiCutRgbCurveChannel::Green => 2,
+                qicut_editor::QiCutRgbCurveChannel::Blue => 3,
+            },
+        ),
+        QiCutEffect::HueCurves { .. } => (
+            ["H-H", "H-S", "H-L", "L-S", "S-S", "L-L", "S-L", "H-Fx"],
+            match state.inspector_hue_curve_channel {
+                qicut_editor::QiCutHueCurveChannel::HueHue => 0,
+                qicut_editor::QiCutHueCurveChannel::HueSat => 1,
+                qicut_editor::QiCutHueCurveChannel::HueLum => 2,
+                qicut_editor::QiCutHueCurveChannel::LumSat => 3,
+                qicut_editor::QiCutHueCurveChannel::SatSat => 4,
+                qicut_editor::QiCutHueCurveChannel::LumLum => 5,
+                qicut_editor::QiCutHueCurveChannel::SatLum => 6,
+                qicut_editor::QiCutHueCurveChannel::HueFx => 7,
+            },
+        ),
+        _ => return,
+    };
+    for (index, label) in labels
+        .into_iter()
+        .enumerate()
+        .filter(|(_, label)| !label.is_empty())
+    {
+        let column = (index % 4) as i32;
+        let row = (index / 4) as i32;
+        let button_left = left
+            + 16
+            + column
+                * (QICUT_INSPECTOR_CURVE_CHANNEL_BUTTON_WIDTH
+                    + QICUT_INSPECTOR_CURVE_CHANNEL_BUTTON_GAP);
+        let button_top = QICUT_INSPECTOR_CURVE_CHANNEL_TOP
+            + row * (QICUT_INSPECTOR_CURVE_CHANNEL_ROW_HEIGHT + 2);
+        unsafe {
+            qicut_draw_inspector_button(
+                hdc,
+                RECT {
+                    left: button_left,
+                    top: button_top,
+                    right: button_left + QICUT_INSPECTOR_CURVE_CHANNEL_BUTTON_WIDTH,
+                    bottom: button_top + QICUT_INSPECTOR_CURVE_CHANNEL_ROW_HEIGHT,
+                },
+                label,
+                if index == selected_channel_index {
+                    QICUT_ACCENT
+                } else {
+                    QICUT_TEXT_MUTED
+                },
+            );
+        }
+    }
+    if let Some((graph_top, graph_height)) =
+        qicut_editor::qicut_color_curve_graph_geometry(timeline_top, effect)
+    {
+        unsafe {
+            qicut_draw_curve_graph(hdc, state, left, right, effect, graph_top, graph_height);
         }
     }
 }
@@ -3492,7 +3653,17 @@ unsafe fn qicut_draw_inspector_effects(
         && let Some(effect_index) = super::qicut_editor::qicut_curve_effect_selected(state, effects)
         && let Some(effect) = effects.get(effect_index)
     {
-        unsafe { qicut_draw_curve_graph(hdc, state, left, right, effect) };
+        unsafe {
+            qicut_draw_curve_graph(
+                hdc,
+                state,
+                left,
+                right,
+                effect,
+                super::qicut_editor::QICUT_INSPECTOR_CURVE_GRAPH_TOP,
+                super::qicut_editor::QICUT_INSPECTOR_CURVE_GRAPH_HEIGHT,
+            )
+        };
     }
     unsafe {
         qicut_draw_text(
@@ -3697,6 +3868,8 @@ unsafe fn qicut_draw_curve_graph(
     left: i32,
     right: i32,
     effect: &QiCutEffect,
+    graph_top: i32,
+    graph_height: i32,
 ) {
     let Some(points) = qicut_editor::qicut_curve_points_for_inspector(
         effect,
@@ -3705,9 +3878,8 @@ unsafe fn qicut_draw_curve_graph(
     ) else {
         return;
     };
-    let graph_top = qicut_editor::QICUT_INSPECTOR_CURVE_GRAPH_TOP;
-    let graph_bottom = graph_top + qicut_editor::QICUT_INSPECTOR_CURVE_GRAPH_HEIGHT - 5;
-    let plot = qicut_editor::qicut_curve_graph_plot_rect(left, right);
+    let graph_bottom = graph_top + graph_height - 5;
+    let plot = qicut_editor::qicut_curve_graph_plot_rect_at(left, right, graph_top, graph_height);
     let (minimum_y, maximum_y, channel_label) = match effect {
         QiCutEffect::RgbCurves { .. } => {
             (0.0, 1.0, state.inspector_rgb_curve_channel.qicut_label())
