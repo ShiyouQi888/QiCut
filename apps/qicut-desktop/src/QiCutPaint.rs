@@ -35,6 +35,7 @@ const QICUT_CLIP_DISABLED: COLORREF = 0x003B3936;
 const QICUT_TEXT: COLORREF = 0x00E6E1DC;
 const QICUT_TEXT_MUTED: COLORREF = 0x00958F89;
 const QICUT_BORDER: COLORREF = 0x00383430;
+const QICUT_COLOR_SCOPE_SIDECAR_WIDTH: i32 = 232;
 
 struct QiCutMaskInspectorView<'a> {
     mask: Option<qicut_project::QiCutMask>,
@@ -1148,14 +1149,16 @@ unsafe fn qicut_draw_preview_panel(
             (None, _) => format!("PLAYHEAD · {} us", state.playhead_us),
         };
         qicut_draw_text(hdc, left + 18, top + 42, &preview_label, QICUT_TEXT_MUTED);
-        let filmstrip_bounds = (state.inspector_mode
-            == qicut_editor::QiCutDesktopInspectorMode::ColorShots)
+        let filmstrip_bounds = qicut_editor::qicut_color_desk_mode(state.inspector_mode)
             .then(|| qicut_editor::qicut_preview_color_shot_filmstrip_bounds(client_width, bottom))
             .flatten();
+        let scope_bounds = qicut_color_scope_sidecar_bounds(state, client_width, bottom);
         let frame_rect = RECT {
             left: left + 18,
             top: top + 60,
-            right: (right - 18).max(left + 40),
+            right: scope_bounds
+                .map_or(right - 18, |bounds| bounds.left - 14)
+                .max(left + 40),
             bottom: filmstrip_bounds
                 .map_or(bottom - 18, |(_, strip_top, _, _)| strip_top - 8)
                 .max(top + 100),
@@ -1235,7 +1238,43 @@ unsafe fn qicut_draw_preview_panel(
                 strip_bottom,
             );
         }
+        if let Some(bounds) = scope_bounds {
+            super::qicut_color_scopes_view::qicut_draw_color_scope_sidecar(hdc, state, bounds);
+        }
     }
+}
+
+pub(super) fn qicut_color_scope_sidecar_bounds(
+    state: &QiCutDesktopState,
+    width: i32,
+    height: i32,
+) -> Option<RECT> {
+    if !matches!(
+        state.inspector_mode,
+        qicut_editor::QiCutDesktopInspectorMode::Color
+            | qicut_editor::QiCutDesktopInspectorMode::ColorWheels
+            | qicut_editor::QiCutDesktopInspectorMode::ColorCurves
+    ) {
+        return None;
+    }
+    let preview_right = (width - 280).max(400);
+    let right = preview_right - 18;
+    let left = right - QICUT_COLOR_SCOPE_SIDECAR_WIDTH;
+    let top = 106;
+    let bottom = qicut_editor::qicut_preview_color_shot_filmstrip_bounds(width, height)
+        .map_or_else(
+            || super::qicut_timeline::qicut_timeline_top(height) - 18,
+            |(_, strip_top, _, _)| strip_top - 12,
+        );
+    let preview_frame_left = 238;
+    let preview_frame_right = left - 14;
+    (preview_frame_right - preview_frame_left >= 300 && bottom - top >= 180 && bottom <= height)
+        .then_some(RECT {
+            left,
+            top,
+            right,
+            bottom,
+        })
 }
 
 unsafe fn qicut_draw_preview_color_shot_filmstrip(

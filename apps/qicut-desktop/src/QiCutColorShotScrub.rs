@@ -48,7 +48,7 @@ pub(super) fn qicut_begin(hwnd: HWND, lparam: LPARAM) -> bool {
     let Some(state) = qicut_editor::qicut_lock_state() else {
         return false;
     };
-    if state.inspector_mode != qicut_editor::QiCutDesktopInspectorMode::ColorShots {
+    if !qicut_editor::qicut_color_desk_mode(state.inspector_mode) {
         return false;
     }
     let shots = qicut_editor::qicut_color_shots(&state);

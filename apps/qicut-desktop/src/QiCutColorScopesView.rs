@@ -71,7 +71,7 @@ struct QiCutScopeDrawContext<'a> {
     vector_average_rgb: Option<&'a [[f32; 3]]>,
 }
 
-/// Queue the current paused playhead frame for native scope analysis. WM_PAINT never starts work.
+/// Queue the active color target at the playhead for native scope analysis. WM_PAINT never starts work.
 pub(super) fn qicut_request_color_scopes(hwnd: HWND) {
     let job = {
         let Some(mut state) = qicut_editor::qicut_lock_state() else {
@@ -81,7 +81,9 @@ pub(super) fn qicut_request_color_scopes(hwnd: HWND) {
             qicut_editor::QiCutDesktopInspectorMode::ColorScopes => {
                 state.inspector_color_scope_target
             }
-            qicut_editor::QiCutDesktopInspectorMode::ColorCurves => {
+            qicut_editor::QiCutDesktopInspectorMode::Color
+            | qicut_editor::QiCutDesktopInspectorMode::ColorWheels
+            | qicut_editor::QiCutDesktopInspectorMode::ColorCurves => {
                 QiCutDesktopColorScopeTarget::Clip
             }
             _ => return,
@@ -800,6 +802,164 @@ unsafe fn qicut_draw_ire_graticule(
                 (x, plot_rect.bottom),
                 QICUT_SCOPE_GRID,
                 1,
+            );
+        }
+    }
+}
+
+pub(super) fn qicut_scope_sidecar_view_from_click(
+    x: i32,
+    y: i32,
+    bounds: RECT,
+) -> Option<QiCutDesktopColorScopeView> {
+    let top = bounds.top + 24;
+    let bottom = top + 20;
+    if !(top..bottom).contains(&y) {
+        return None;
+    }
+    let tab_width = (bounds.right - bounds.left - 16) / 3;
+    if tab_width <= 0 {
+        return None;
+    }
+    let offset = x - (bounds.left + 8);
+    if offset < 0 || offset >= tab_width * 3 || offset % tab_width >= tab_width - 2 {
+        return None;
+    }
+    match offset / tab_width {
+        0 => Some(QiCutDesktopColorScopeView::Waveform),
+        1 => Some(QiCutDesktopColorScopeView::Histogram),
+        2 => Some(QiCutDesktopColorScopeView::RgbParade),
+        _ => None,
+    }
+}
+
+pub(super) unsafe fn qicut_draw_color_scope_sidecar(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    state: &QiCutDesktopState,
+    bounds: RECT,
+) {
+    let selected_view = match state.inspector_color_scope_view {
+        QiCutDesktopColorScopeView::Vectorscope => QiCutDesktopColorScopeView::Waveform,
+        view => view,
+    };
+    unsafe {
+        qicut_scope_fill(hdc, bounds, QICUT_SCOPE_BACKGROUND);
+        qicut_scope_outline(hdc, bounds, QICUT_SCOPE_BORDER);
+        qicut_scope_text(
+            hdc,
+            bounds.left + 8,
+            bounds.top + 14,
+            "COLOR SCOPE",
+            QICUT_SCOPE_TEXT,
+        );
+        for (index, (view, label)) in [
+            (QiCutDesktopColorScopeView::Waveform, "WAVE"),
+            (QiCutDesktopColorScopeView::Histogram, "HIST"),
+            (QiCutDesktopColorScopeView::RgbParade, "RGB"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let tab_width = (bounds.right - bounds.left - 16) / 3;
+            let tab_left = bounds.left + 8 + index as i32 * tab_width;
+            qicut_scope_button(
+                hdc,
+                RECT {
+                    left: tab_left,
+                    top: bounds.top + 24,
+                    right: tab_left + tab_width - 2,
+                    bottom: bounds.top + 44,
+                },
+                label,
+                if selected_view == view {
+                    QICUT_SCOPE_ACCENT
+                } else {
+                    QICUT_SCOPE_MUTED
+                },
+            );
+        }
+
+        let content_top = bounds.top + 50;
+        let content_bottom = bounds.bottom - 8;
+        let gap = 8;
+        let pane_height = ((content_bottom - content_top - gap) / 2).max(36);
+        let waveform_pane = RECT {
+            left: bounds.left + 6,
+            top: content_top,
+            right: bounds.right - 6,
+            bottom: content_top + pane_height,
+        };
+        let vectorscope_pane = RECT {
+            left: bounds.left + 6,
+            top: waveform_pane.bottom + gap,
+            right: bounds.right - 6,
+            bottom: content_bottom,
+        };
+        qicut_scope_fill(hdc, waveform_pane, QICUT_SCOPE_BACKGROUND);
+        qicut_scope_outline(hdc, waveform_pane, QICUT_SCOPE_BORDER);
+        qicut_scope_fill(hdc, vectorscope_pane, QICUT_SCOPE_BACKGROUND);
+        qicut_scope_outline(hdc, vectorscope_pane, QICUT_SCOPE_BORDER);
+
+        if let Some(result) = qicut_current_clip_scope_result(state) {
+            let measurements = &result.scopes.measurements.luma_ire;
+            qicut_scope_text(
+                hdc,
+                waveform_pane.left + 6,
+                waveform_pane.top + 13,
+                &format!(
+                    "{} · {:.0}/{:.0}/{:.0} IRE",
+                    match selected_view {
+                        QiCutDesktopColorScopeView::Waveform => "WAVE",
+                        QiCutDesktopColorScopeView::Histogram => "HIST",
+                        QiCutDesktopColorScopeView::RgbParade => "RGB",
+                        QiCutDesktopColorScopeView::Vectorscope => "WAVE",
+                    },
+                    measurements.low,
+                    measurements.mean,
+                    measurements.high
+                ),
+                QICUT_SCOPE_TEXT,
+            );
+            let graph = RECT {
+                left: waveform_pane.left + 4,
+                top: waveform_pane.top + 18,
+                right: waveform_pane.right - 4,
+                bottom: waveform_pane.bottom - 4,
+            };
+            match selected_view {
+                QiCutDesktopColorScopeView::Waveform => qicut_draw_waveform(hdc, graph, result),
+                QiCutDesktopColorScopeView::Histogram => qicut_draw_histogram(hdc, graph, result),
+                QiCutDesktopColorScopeView::RgbParade => qicut_draw_rgb_parade(hdc, graph, result),
+                QiCutDesktopColorScopeView::Vectorscope => qicut_draw_waveform(hdc, graph, result),
+            }
+            qicut_scope_text(
+                hdc,
+                vectorscope_pane.left + 6,
+                vectorscope_pane.top + 13,
+                "VECTOR",
+                QICUT_SCOPE_TEXT,
+            );
+            let vector_graph = RECT {
+                left: vectorscope_pane.left + 4,
+                top: vectorscope_pane.top + 18,
+                right: vectorscope_pane.right - 4,
+                bottom: vectorscope_pane.bottom - 4,
+            };
+            qicut_draw_vectorscope(hdc, vector_graph, result);
+        } else {
+            let message = if state.color_scope_error.is_some() {
+                "SCOPE ANALYSIS FAILED"
+            } else if state.selected_clip_id.is_none() {
+                "SELECT A VIDEO CLIP"
+            } else {
+                "ANALYZING CURRENT FRAME"
+            };
+            qicut_scope_text(
+                hdc,
+                waveform_pane.left + 8,
+                waveform_pane.top + 34,
+                message,
+                QICUT_SCOPE_MUTED,
             );
         }
     }

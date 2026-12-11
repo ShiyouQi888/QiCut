@@ -486,6 +486,18 @@ pub(super) enum QiCutDesktopInspectorMode {
     Transform,
 }
 
+pub(super) fn qicut_color_desk_mode(mode: QiCutDesktopInspectorMode) -> bool {
+    matches!(
+        mode,
+        QiCutDesktopInspectorMode::Color
+            | QiCutDesktopInspectorMode::ColorScopes
+            | QiCutDesktopInspectorMode::ColorWheels
+            | QiCutDesktopInspectorMode::ColorCurves
+            | QiCutDesktopInspectorMode::ColorGradeLayers
+            | QiCutDesktopInspectorMode::ColorShots
+    )
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct QiCutDesktopColorShot {
     pub(super) clip_id: String,
@@ -2406,7 +2418,7 @@ pub(super) fn qicut_request_color_shot_thumbnails(hwnd: HWND) {
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
     let active_path = qicut_lock_state().and_then(|state| {
-        (state.inspector_mode != QiCutDesktopInspectorMode::ColorShots)
+        (!qicut_color_desk_mode(state.inspector_mode))
             .then(|| state.manifest_path.clone())
             .flatten()
     });
@@ -2429,10 +2441,17 @@ pub(super) fn qicut_request_color_shot_thumbnails(hwnd: HWND) {
         };
         let project = Arc::new(project.clone());
         let shots = qicut_color_shots(&state);
-        let comparison_ids = qicut_color_shot_comparison_ids(&state, &shots);
+        let inspector_shots_visible = state.inspector_mode == QiCutDesktopInspectorMode::ColorShots;
+        let comparison_ids = inspector_shots_visible
+            .then(|| qicut_color_shot_comparison_ids(&state, &shots))
+            .flatten();
         let list_top = qicut_color_shot_list_top(comparison_ids.is_some());
         let panel_left = (client.right - 280).max(390);
-        let strip_visible_count = qicut_color_shot_strip_visible_count(panel_left, client.right);
+        let strip_visible_count = if inspector_shots_visible {
+            qicut_color_shot_strip_visible_count(panel_left, client.right)
+        } else {
+            0
+        };
         let strip_first_shot = state
             .inspector_color_shot_strip_scroll
             .min(shots.len().saturating_sub(strip_visible_count));
@@ -2444,8 +2463,11 @@ pub(super) fn qicut_request_color_shot_thumbnails(hwnd: HWND) {
             .collect::<Vec<_>>();
         let rows_top = list_top + QICUT_INSPECTOR_COLOR_SHOT_CARD_HEIGHT + 6;
         let timeline_top = super::qicut_timeline::qicut_timeline_top(client.bottom);
-        let visible_rows =
-            (timeline_top - 10 - rows_top).max(0) / QICUT_INSPECTOR_COLOR_SHOT_ROW_HEIGHT;
+        let visible_rows = if inspector_shots_visible {
+            (timeline_top - 10 - rows_top).max(0) / QICUT_INSPECTOR_COLOR_SHOT_ROW_HEIGHT
+        } else {
+            0
+        };
         let first_row = state
             .inspector_color_shot_scroll
             .min(shots.len().saturating_sub(visible_rows as usize));

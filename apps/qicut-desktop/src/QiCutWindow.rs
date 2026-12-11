@@ -713,6 +713,27 @@ unsafe extern "system" fn qicut_window_proc(
                 ) {
                     return 0;
                 }
+                let mut scope_client = RECT::default();
+                GetClientRect(hwnd, &mut scope_client);
+                let scope_view = qicut_editor::qicut_lock_state().and_then(|state| {
+                    qicut_paint::qicut_color_scope_sidecar_bounds(
+                        &state,
+                        scope_client.right,
+                        scope_client.bottom,
+                    )
+                    .and_then(|bounds| {
+                        qicut_color_scopes_view::qicut_scope_sidecar_view_from_click(
+                            (lparam as i16) as i32,
+                            ((lparam >> 16) as i16) as i32,
+                            bounds,
+                        )
+                    })
+                });
+                if let Some(view) = scope_view {
+                    qicut_color_scopes_view::qicut_set_color_scope_view(view);
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
                 if qicut_editor::qicut_color_match_value_entry_active()
                     && let Err(error) = qicut_editor::qicut_commit_color_match_value_entry()
                 {
@@ -10006,7 +10027,13 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
             };
             if let Some(mode) = mode {
                 qicut_editor::qicut_set_inspector_mode(mode);
-                if mode == qicut_editor::QiCutDesktopInspectorMode::ColorCurves {
+                if matches!(
+                    mode,
+                    qicut_editor::QiCutDesktopInspectorMode::Color
+                        | qicut_editor::QiCutDesktopInspectorMode::ColorScopes
+                        | qicut_editor::QiCutDesktopInspectorMode::ColorWheels
+                        | qicut_editor::QiCutDesktopInspectorMode::ColorCurves
+                ) {
                     qicut_color_scopes_view::qicut_request_color_scopes(hwnd);
                 }
                 unsafe {
@@ -12084,37 +12111,38 @@ unsafe fn qicut_handle_inspector_wheel(
         return false;
     };
     let mode = state.inspector_mode;
-    if mode == qicut_editor::QiCutDesktopInspectorMode::ColorShots {
-        if let Some((strip_left, strip_top, strip_right, strip_bottom)) =
+    if qicut_editor::qicut_color_desk_mode(mode)
+        && let Some((strip_left, strip_top, strip_right, strip_bottom)) =
             qicut_editor::qicut_preview_color_shot_filmstrip_bounds(client.right, client.bottom)
-            && point.x >= strip_left
-            && point.x < strip_right
-            && point.y >= strip_top
-            && point.y < strip_bottom
+        && point.x >= strip_left
+        && point.x < strip_right
+        && point.y >= strip_top
+        && point.y < strip_bottom
+    {
+        drop(state);
+        let delta = ((wparam >> 16) as i16) as i32;
+        let steps = qicut_editor::qicut_inspector_effect_wheel_steps(delta);
+        if steps != 0
+            && let Some(mut state) = qicut_editor::qicut_lock_state()
         {
-            drop(state);
-            let delta = ((wparam >> 16) as i16) as i32;
-            let steps = qicut_editor::qicut_inspector_effect_wheel_steps(delta);
-            if steps != 0
-                && let Some(mut state) = qicut_editor::qicut_lock_state()
-            {
-                let total = qicut_editor::qicut_color_shots(&state).len();
-                let visible = qicut_editor::qicut_preview_color_shot_strip_visible_count(
-                    client.right,
-                    client.bottom,
-                );
-                let maximum = total.saturating_sub(visible) as isize;
-                let movement = if message == WM_MOUSEHWHEEL {
-                    steps as isize
-                } else {
-                    -(steps as isize)
-                };
-                let next =
-                    (state.preview_color_shot_strip_scroll as isize + movement).clamp(0, maximum);
-                state.preview_color_shot_strip_scroll = next as usize;
-            }
-            return true;
+            let total = qicut_editor::qicut_color_shots(&state).len();
+            let visible = qicut_editor::qicut_preview_color_shot_strip_visible_count(
+                client.right,
+                client.bottom,
+            );
+            let maximum = total.saturating_sub(visible) as isize;
+            let movement = if message == WM_MOUSEHWHEEL {
+                steps as isize
+            } else {
+                -(steps as isize)
+            };
+            let next =
+                (state.preview_color_shot_strip_scroll as isize + movement).clamp(0, maximum);
+            state.preview_color_shot_strip_scroll = next as usize;
         }
+        return true;
+    }
+    if mode == qicut_editor::QiCutDesktopInspectorMode::ColorShots {
         let shots = qicut_editor::qicut_color_shots(&state);
         let strip_top = qicut_editor::qicut_color_shot_list_top(
             qicut_editor::qicut_color_shot_comparison_ids(&state, &shots).is_some(),
