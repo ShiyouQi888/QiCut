@@ -387,7 +387,7 @@ pub(super) fn qicut_canvas_video_asset_matches(
     {
         return false;
     }
-    if plan
+    !(plan
         .first_frame_asset_id
         .as_ref()
         .is_some_and(|asset_id| parameters.get("first_frame_asset_id") != Some(asset_id))
@@ -403,11 +403,7 @@ pub(super) fn qicut_canvas_video_asset_matches(
         || plan
             .reference_video_asset_id
             .as_ref()
-            .is_some_and(|asset_id| parameters.get("reference_video_asset_id") != Some(asset_id))
-    {
-        return false;
-    }
-    true
+            .is_some_and(|asset_id| parameters.get("reference_video_asset_id") != Some(asset_id)))
 }
 
 pub(super) fn qicut_canvas_video_plan_matches(

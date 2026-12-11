@@ -48,7 +48,7 @@ fn qicut_write_svg_node(
     output.push('<');
     output.push_str(tag);
     let mut attributes = node.element.attrs.iter().collect::<Vec<_>>();
-    attributes.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
+    attributes.sort_unstable_by_key(|(name, _)| name.as_str());
     for (name, value) in attributes {
         let name = qicut_svg_attribute_name(name);
         output.push(' ');

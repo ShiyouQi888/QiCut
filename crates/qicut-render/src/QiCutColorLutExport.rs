@@ -421,7 +421,7 @@ fn qicut_format_color_lut(clip_id: &str, rgb: &[u8]) -> String {
     cube.push_str(&format!(
         "TITLE \"QiCut static grade {title}\"\nLUT_3D_SIZE {QICUT_COLOR_LUT_EDGE}\nDOMAIN_MIN 0 0 0\nDOMAIN_MAX 1 1 1\n"
     ));
-    for sample in rgb.chunks_exact(3) {
+    for sample in rgb.as_chunks::<3>().0 {
         cube.push_str(&format!(
             "{:.9} {:.9} {:.9}\n",
             f64::from(sample[0]) / 255.0,

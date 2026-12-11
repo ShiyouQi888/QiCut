@@ -846,10 +846,8 @@ fn qicut_parse_css_angle(value: &str) -> Option<f64> {
         (value, 360.0)
     } else if let Some(value) = value.strip_suffix("rad") {
         (value, 180.0 / std::f64::consts::PI)
-    } else if let Some(value) = value.strip_suffix("grad") {
-        (value, 0.9)
     } else {
-        return None;
+        (value.strip_suffix("grad")?, 0.9)
     };
     let angle = number.trim().parse::<f64>().ok()? * scale;
     angle.is_finite().then_some(angle)

@@ -239,17 +239,17 @@ fn qicut_css_split_media_conjunctions(input: &str) -> Option<Vec<&str>> {
                 depth = depth.checked_sub(1)?;
             }
             b'a' | b'A'
-                if depth == 0 && index > start && bytes[index - 1].is_ascii_whitespace() =>
+                if depth == 0
+                    && index > start
+                    && bytes[index - 1].is_ascii_whitespace()
+                    && bytes
+                        .get(index..index + 3)
+                        .is_some_and(|token| token.eq_ignore_ascii_case(b"and"))
+                    && bytes.get(index + 3).is_some_and(u8::is_ascii_whitespace) =>
             {
-                if bytes
-                    .get(index..index + 3)
-                    .is_some_and(|token| token.eq_ignore_ascii_case(b"and"))
-                    && bytes.get(index + 3).is_some_and(u8::is_ascii_whitespace)
-                {
-                    parts.push(input[start..index].trim());
-                    index += 3;
-                    start = index;
-                }
+                parts.push(input[start..index].trim());
+                index += 3;
+                start = index;
             }
             _ => {}
         }

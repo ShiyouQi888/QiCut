@@ -1313,10 +1313,8 @@ fn qicut_css_font_size(value: &str, base_size: u32) -> Option<u32> {
         (number, 96.0 / 72.0)
     } else if let Some(number) = value.strip_suffix("em") {
         (number, f64::from(base_size))
-    } else if let Some(number) = value.strip_suffix('%') {
-        (number, f64::from(base_size) / 100.0)
     } else {
-        return None;
+        (value.strip_suffix('%')?, f64::from(base_size) / 100.0)
     };
     let size = number.parse::<f64>().ok()? * multiplier;
     (size.is_finite() && (6.0..=400.0).contains(&size)).then_some(size.round() as u32)
@@ -1454,10 +1452,8 @@ fn qicut_caption_shadow_length_px(value: &str, font_size_px: u32) -> Option<f64>
         (number, 1.0)
     } else if let Some(number) = value.strip_suffix("em") {
         (number, f64::from(font_size_px))
-    } else if let Some(number) = value.strip_suffix("pt") {
-        (number, 96.0 / 72.0)
     } else {
-        return None;
+        (value.strip_suffix("pt")?, 96.0 / 72.0)
     };
     let number = number.parse::<f64>().ok()? * multiplier;
     number.is_finite().then_some(number)

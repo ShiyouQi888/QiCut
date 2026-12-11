@@ -238,18 +238,13 @@ pub struct QiCutRenderEngine {
 }
 
 /// H.264 rate control choices shared by QiCut UI, CLI, MCP, and asynchronous render jobs.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum QiCutRenderQuality {
     Standard,
+    #[default]
     High,
     Master,
-}
-
-impl Default for QiCutRenderQuality {
-    fn default() -> Self {
-        Self::High
-    }
 }
 
 impl QiCutRenderQuality {
@@ -560,7 +555,7 @@ impl QiCutAudioPcmStream {
     }
 
     fn qicut_append_playback_pcm(&mut self, float_pcm: &[u8]) {
-        for sample_bytes in float_pcm.chunks_exact(4) {
+        for sample_bytes in float_pcm.as_chunks::<4>().0 {
             let sample = f32::from_le_bytes([
                 sample_bytes[0],
                 sample_bytes[1],

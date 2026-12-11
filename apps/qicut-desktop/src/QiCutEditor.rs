@@ -21082,7 +21082,7 @@ fn qicut_load_preview(path: &Path) -> Result<QiCutPreviewFrame, String> {
         .to_rgba8();
     let (width, height) = image.dimensions();
     let mut bgra_pixels = image.into_raw();
-    for pixel in bgra_pixels.chunks_exact_mut(4) {
+    for pixel in bgra_pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     Ok(QiCutPreviewFrame {
@@ -21112,7 +21112,7 @@ fn qicut_load_thumbnail_preview(path: &Path) -> Result<QiCutPreviewFrame, String
         return Err("The thumbnail image has invalid dimensions".to_owned());
     }
     let mut bgra_pixels = image.into_raw();
-    for pixel in bgra_pixels.chunks_exact_mut(4) {
+    for pixel in bgra_pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     Ok(QiCutPreviewFrame {

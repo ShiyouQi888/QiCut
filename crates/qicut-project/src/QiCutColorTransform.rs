@@ -2833,7 +2833,7 @@ fn qicut_parse_grading_curve_channel(
                 ));
             }
             let mut points = Vec::with_capacity(values.len() / 2);
-            for pair in values.chunks_exact(2) {
+            for pair in values.as_chunks::<2>().0 {
                 points.push([
                     qicut_finite_f32(pair[0], &format!("{operation} control point x"))?,
                     qicut_finite_f32(pair[1], &format!("{operation} control point y"))?,

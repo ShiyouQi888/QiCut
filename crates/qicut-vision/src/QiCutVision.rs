@@ -1770,7 +1770,7 @@ fn qicut_person_components(
         })
         .collect();
     let mut foreground = 0.0_f64;
-    for index in 0..elements {
+    for (index, mask_byte) in mask.bytes.iter_mut().enumerate() {
         let x = index % width;
         let neighbors = [
             Some(index),
@@ -1784,9 +1784,9 @@ fn qicut_person_components(
             keep.get(component).copied().unwrap_or(false)
         });
         if !belongs_to_kept_component {
-            mask.bytes[index] = 0;
+            *mask_byte = 0;
         }
-        foreground += f64::from(mask.bytes[index]) / 255.0;
+        foreground += f64::from(*mask_byte) / 255.0;
     }
     mask.foreground_coverage = foreground / elements as f64;
     Ok(mask)
@@ -1939,8 +1939,10 @@ fn qicut_stabilize_video_mask(
     }
 
     let mean_rgb_delta = current_rgb
-        .chunks_exact(3)
-        .zip(previous_rgb.chunks_exact(3))
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .zip(previous_rgb.as_chunks::<3>().0.iter())
         .map(|(current, previous)| {
             u64::from(
                 current[0]
@@ -1988,7 +1990,7 @@ fn qicut_rgb24_from_rgba(rgba: &[u8]) -> Result<Vec<u8>, QiCutVisionError> {
         .and_then(|pixels| pixels.checked_mul(3))
         .ok_or_else(|| QiCutVisionError::InvalidInput("RGB frame size overflow".to_owned()))?;
     let mut rgb = Vec::with_capacity(capacity);
-    for pixel in rgba.chunks_exact(4) {
+    for pixel in rgba.as_chunks::<4>().0 {
         rgb.extend_from_slice(&pixel[..3]);
     }
     Ok(rgb)
@@ -2017,7 +2019,7 @@ fn qicut_run_chroma_key(
     let upper = lower + 0.005 + settings.softness * 0.45;
     let mut bytes = Vec::with_capacity(elements);
     let mut foreground = 0.0_f64;
-    for pixel in rgb.chunks_exact(3) {
+    for pixel in rgb.as_chunks::<3>().0 {
         let red = f32::from(pixel[0]) / 255.0;
         let green = f32::from(pixel[1]) / 255.0;
         let blue = f32::from(pixel[2]) / 255.0;
@@ -2062,7 +2064,7 @@ fn qicut_chroma_key_rgba(
     let key_blue = f32::from(settings.key_color_rgb[2]) / 255.0;
     let despill_key_channel = (key_green - key_red.max(key_blue)).max(0.0);
     let mut output = Vec::with_capacity(output_length);
-    for (pixel, alpha) in source_rgba.chunks_exact(4).zip(alpha) {
+    for (pixel, alpha) in source_rgba.as_chunks::<4>().0.iter().zip(alpha) {
         let red = f32::from(pixel[0]) / 255.0;
         let green = f32::from(pixel[1]) / 255.0;
         let blue = f32::from(pixel[2]) / 255.0;

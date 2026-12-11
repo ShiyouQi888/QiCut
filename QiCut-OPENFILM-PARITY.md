@@ -1,3 +1,5 @@
+2026-12-11 QiCut workspace CI 修复：首次远端 Windows CI 的格式和 workspace 编译步骤通过，但 strict Clippy 失败。按诊断修正了固定宽度数组迭代、切片分组、选项解析、哈希属性排序、Box 内值复用和布尔谓词表达；未放宽 lint。当前本地 `cargo fmt --all -- --check`、`cargo check --workspace --locked --offline` 与 CI 同级的 `cargo clippy --workspace --locked --offline -- -D warnings` 均通过，等待修复提交触发远端重跑。
+
 2026-12-11 OpenFilm 视频导出配置原生闭环：对照 `ExportCenter.tsx`，原生 Export 配置窗口可选原生/480/720/1080/1440/2160 短边、全序列/当前选中片段/标记范围、motion blur 采样数、-14/-16/-23 LUFS、字幕轨烧录、H.264 standard/high/master（CRF 23/18/14）、目标码率和是否包含 AAC 音轨。持久化用户配置兼容旧设置；桌面、CLI、MCP 即时/异步任务和可复用预设共用同一渲染选项与验证，预览与导出仍调用同一个确定性时间轴图。帧率取序列，目标目录为工程 exports；alpha MOV 保持 QTRLE/ARGB，不接受 H.264 码控选项。
 
 2026-12-11 OpenFilm CMX 3600 桌面交接导出：把原 MCP 私有 EDL 引擎抽为 `qicut-nle-interchange`，供 MCP 与原生桌面共用。桌面 Export 菜单可将当前序列的所选轨道保存为 `.edl`，保存对话框确认覆盖，结果通过同目录暂存和原子替换写入；复用原有 23.976/29.97/59.94 及 DF/NDF 时码规则、图像事件和兼容性诊断，状态栏提示事件数及限制。能力仍限 CMX 3600 可表达的单轨直切，不承载效果、动画、转场或多轨工程。

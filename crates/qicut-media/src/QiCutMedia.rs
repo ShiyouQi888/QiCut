@@ -2075,7 +2075,7 @@ impl From<QiCutRawProbe> for QiCutMediaInfo {
 }
 
 fn qicut_parse_rational(value: &str) -> Option<QiCutRational> {
-    let (numerator, denominator) = value.split_once('/').map_or((value, "1"), |parts| parts);
+    let (numerator, denominator) = value.split_once('/').unwrap_or((value, "1"));
     let rational = QiCutRational {
         numerator: numerator.parse().ok()?,
         denominator: denominator.parse().ok()?,
@@ -2088,7 +2088,7 @@ fn qicut_seconds_to_microseconds(value: &str) -> Option<u64> {
     if value.is_empty() || value.starts_with('-') {
         return None;
     }
-    let (seconds, fraction) = value.split_once('.').map_or((value, ""), |parts| parts);
+    let (seconds, fraction) = value.split_once('.').unwrap_or((value, ""));
     let whole_seconds: u64 = seconds.parse().ok()?;
     if !fraction.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;

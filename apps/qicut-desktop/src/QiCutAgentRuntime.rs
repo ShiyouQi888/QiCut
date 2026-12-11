@@ -210,7 +210,7 @@ pub(super) fn qicut_agent_services() -> Result<Vec<QiCutAgentService>, String> {
             has_key: service.has_key,
         })
         .collect::<Vec<_>>();
-    services.sort_by(|left, right| left.name.to_lowercase().cmp(&right.name.to_lowercase()));
+    services.sort_by_key(|service| service.name.to_lowercase());
     Ok(services)
 }
 

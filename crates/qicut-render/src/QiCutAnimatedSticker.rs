@@ -377,7 +377,7 @@ fn qicut_cubic_bezier(progress: f64, x1: f64, y1: f64, x2: f64, y2: f64) -> f64 
 }
 
 fn qicut_unpremultiply_rgba(pixels: &mut [u8]) {
-    for pixel in pixels.chunks_exact_mut(4) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
         let alpha = u16::from(pixel[3]);
         if alpha == 0 || alpha == 255 {
             continue;

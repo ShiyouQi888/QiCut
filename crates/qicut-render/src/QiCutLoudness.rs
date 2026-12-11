@@ -109,7 +109,10 @@ pub(crate) fn qicut_process_f32le_file(
         let block_bytes = block_frames * QICUT_LOUDNESS_CHANNEL_FRAME_BYTES;
         reader.read_exact(&mut input_bytes[..block_bytes])?;
         output_bytes.clear();
-        for frame in input_bytes[..block_bytes].chunks_exact(QICUT_LOUDNESS_CHANNEL_FRAME_BYTES) {
+        for frame in input_bytes[..block_bytes]
+            .as_chunks::<QICUT_LOUDNESS_CHANNEL_FRAME_BYTES>()
+            .0
+        {
             let left = f32::from_le_bytes(frame[..4].try_into().expect("four-byte left sample"));
             let right = f32::from_le_bytes(frame[4..].try_into().expect("four-byte right sample"));
             if let Some((left, right)) =
@@ -184,7 +187,7 @@ impl QiCutAudioPlaybackBus {
             Vec::with_capacity(input.len().saturating_add(
                 self.limiter.latency as usize * QICUT_LOUDNESS_CHANNEL_FRAME_BYTES,
             ));
-        for frame in input.chunks_exact(QICUT_LOUDNESS_CHANNEL_FRAME_BYTES) {
+        for frame in input.as_chunks::<QICUT_LOUDNESS_CHANNEL_FRAME_BYTES>().0 {
             let left = f32::from_le_bytes(frame[..4].try_into().expect("four-byte left sample"));
             let right = f32::from_le_bytes(frame[4..].try_into().expect("four-byte right sample"));
             self.qicut_push_frame(

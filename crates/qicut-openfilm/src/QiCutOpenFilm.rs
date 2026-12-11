@@ -8743,10 +8743,8 @@ fn qicut_parse_css_time_with_zero(value: &str, allow_zero: bool) -> Option<u64> 
     let value = value.trim().to_ascii_lowercase();
     let (number, multiplier) = if let Some(number) = value.strip_suffix("ms") {
         (number, 1_000.0_f64)
-    } else if let Some(number) = value.strip_suffix('s') {
-        (number, 1_000_000.0_f64)
     } else {
-        return None;
+        (value.strip_suffix('s')?, 1_000_000.0_f64)
     };
     let micros = number.trim().parse::<f64>().ok()? * multiplier;
     let minimum = if allow_zero { 0.0 } else { 1.0 };

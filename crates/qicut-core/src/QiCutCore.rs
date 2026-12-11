@@ -5239,7 +5239,7 @@ fn apply_command(
                                 track.id
                             )));
                         }
-                        clip.visual.color_wheels = Box::new(color_wheels);
+                        *clip.visual.color_wheels = color_wheels;
                         return Ok(vec![sequence.id.clone(), track.id.clone(), clip_id]);
                     }
                 }
@@ -5261,7 +5261,7 @@ fn apply_command(
             clip_ids,
             color_wheels,
         } => qicut_set_clip_color_batch(project, clip_ids, "color wheels", |clip| {
-            clip.visual.color_wheels = Box::new(color_wheels);
+            *clip.visual.color_wheels = color_wheels;
         }),
         QiCutEditCommand::PatchClipsColorWheels { clip_ids, patch } => {
             qicut_patch_clip_color_wheels_batch(project, clip_ids, patch)
@@ -5422,7 +5422,7 @@ fn apply_command(
                     for clip in &mut track.clips {
                         if seen.contains(&clip.id) {
                             clip.visual.color_adjust = QiCutColorAdjust::default();
-                            clip.visual.color_wheels = Box::default();
+                            *clip.visual.color_wheels = Default::default();
                             clip.visual
                                 .effects
                                 .retain(|effect| !qicut_effect_is_color_grade(effect));

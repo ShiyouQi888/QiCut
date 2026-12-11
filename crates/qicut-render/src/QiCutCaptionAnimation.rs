@@ -2419,10 +2419,8 @@ fn qicut_caption_animation_time(value: &str) -> Option<u64> {
     let value = normalized.as_str();
     let (number, scale) = if let Some(number) = value.strip_suffix("ms") {
         (number.trim(), 1_000.0)
-    } else if let Some(number) = value.strip_suffix('s') {
-        (number.trim(), 1_000_000.0)
     } else {
-        return None;
+        (value.strip_suffix('s')?.trim(), 1_000_000.0)
     };
     let microseconds = number.parse::<f64>().ok()? * scale;
     (microseconds.is_finite() && (0.0..=86_400_000_000.0).contains(&microseconds))
@@ -3196,7 +3194,12 @@ fn qicut_caption_animation_text_shadow_at(
         len: animation.text_shadow_layer_count,
         ..QiCutCaptionTextShadowList::default()
     };
-    for index in 0..animation.text_shadow_layer_count {
+    for (index, shadow) in shadows
+        .layers
+        .iter_mut()
+        .enumerate()
+        .take(animation.text_shadow_layer_count)
+    {
         let baseline = baseline.get(index).unwrap_or_default();
         let number = |baseline, value: fn(QiCutCaptionTextShadow) -> f64| {
             qicut_caption_animation_number_at(
@@ -3226,7 +3229,7 @@ fn qicut_caption_animation_text_shadow_at(
                     .map(|shadow| shadow.color)
             },
         );
-        shadows.layers[index] = QiCutCaptionTextShadow {
+        *shadow = QiCutCaptionTextShadow {
             blur_px: number(baseline, |shadow| shadow.blur_px).clamp(0.0, 8.0),
             shadow_x_px: number(baseline, |shadow| shadow.shadow_x_px).clamp(-8.0, 8.0),
             shadow_y_px: number(baseline, |shadow| shadow.shadow_y_px).clamp(-8.0, 8.0),

@@ -194,7 +194,7 @@ fn qicut_rasterize_polygon(points: &[(f32, f32)], width: usize, height: usize, o
             }
         }
         intersections.sort_by(f32::total_cmp);
-        for interval in intersections.chunks_exact(2) {
+        for interval in intersections.as_chunks::<2>().0 {
             let start = (interval[0] - 0.5).ceil().clamp(0.0, width as f32) as usize;
             let end = (interval[1] - 0.5).ceil().clamp(0.0, width as f32) as usize;
             output[y * width + start..y * width + end].fill(255);

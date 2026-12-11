@@ -178,7 +178,7 @@ pub fn qicut_analyze_color_scopes(
     let mut saturation_histogram = [0_u64; QICUT_SCOPE_HISTOGRAM_BINS];
     let mut analyzed_pixels = 0_u64;
 
-    for (pixel_index, pixel) in rgba.chunks_exact(4).enumerate() {
+    for (pixel_index, pixel) in rgba.as_chunks::<4>().0.iter().enumerate() {
         let [red, green, blue, alpha] = [pixel[0], pixel[1], pixel[2], pixel[3]];
         if alpha == 0 {
             continue;
