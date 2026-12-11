@@ -175,13 +175,29 @@ const QICUT_RENDER_MAX_UNIQUE_OPENFILM_FILTER_CURVES: usize = 128;
 static QICUT_MEDIA_ANALYSIS_SEMAPHORE: OnceLock<Semaphore> = OnceLock::new();
 static QICUT_MEDIA_CACHE_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 static QICUT_SYSTEM_FONT_DATABASE: OnceLock<QiCutFontDatabase> = OnceLock::new();
+static QICUT_SYSTEM_FONT_FAMILIES: OnceLock<Vec<QiCutSystemFontFamily>> = OnceLock::new();
 static QICUT_SYSTEM_FONT_CJK_PRIORITIES: OnceLock<HashMap<String, u8>> = OnceLock::new();
 
 #[derive(Clone, Debug, Serialize)]
 pub struct QiCutSystemFontFamily {
     pub family: String,
+    pub locale: &'static str,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sample: Option<String>,
     pub weights: Vec<u16>,
     pub styles: Vec<String>,
+}
+
+#[derive(Default)]
+struct QiCutSystemFontFamilyBuilder {
+    family: String,
+    locale: &'static str,
+    aliases: std::collections::BTreeSet<String>,
+    weights: std::collections::BTreeSet<u16>,
+    styles: std::collections::BTreeSet<String>,
+    sample: Option<String>,
 }
 
 fn qicut_system_font_database() -> &'static QiCutFontDatabase {
@@ -194,45 +210,115 @@ fn qicut_system_font_database() -> &'static QiCutFontDatabase {
 
 /// List installed system font families with the exact faces used by QiCut text measurement.
 pub fn qicut_list_system_fonts() -> Vec<QiCutSystemFontFamily> {
-    let mut families = std::collections::BTreeMap::<
-        String,
-        (
-            String,
-            std::collections::BTreeSet<u16>,
-            std::collections::BTreeSet<String>,
-        ),
-    >::new();
-    for face in qicut_system_font_database().faces() {
+    QICUT_SYSTEM_FONT_FAMILIES
+        .get_or_init(qicut_build_system_font_families)
+        .clone()
+}
+
+fn qicut_build_system_font_families() -> Vec<QiCutSystemFontFamily> {
+    let database = qicut_system_font_database();
+    let mut families = std::collections::BTreeMap::<String, QiCutSystemFontFamilyBuilder>::new();
+    for face in database.faces() {
         let weight = face.weight.0;
         let style = match face.style {
             fontdb::Style::Normal => "normal",
             fontdb::Style::Italic => "italic",
             fontdb::Style::Oblique => "oblique",
         };
-        for (family, _) in &face.families {
-            if family.starts_with('.') || family.trim().is_empty() {
-                continue;
-            }
-            let key = family.to_lowercase();
-            let entry = families.entry(key).or_insert_with(|| {
-                (
-                    family.clone(),
-                    std::collections::BTreeSet::new(),
-                    std::collections::BTreeSet::new(),
-                )
+        let (locale, sample) = qicut_font_locale_and_sample(database, face);
+        let Some((family, _)) = face.families.first() else {
+            continue;
+        };
+        if family.starts_with('.') || family.trim().is_empty() {
+            continue;
+        }
+        let key = family.to_lowercase();
+        let entry = families
+            .entry(key)
+            .or_insert_with(|| QiCutSystemFontFamilyBuilder {
+                family: family.clone(),
+                locale: "latin",
+                ..QiCutSystemFontFamilyBuilder::default()
             });
-            entry.1.insert(weight);
-            entry.2.insert(style.to_owned());
+        if entry.locale == "latin" && locale != "latin" {
+            entry.locale = locale;
+        }
+        if entry.sample.is_none() {
+            entry.sample = sample;
+        }
+        entry.weights.insert(weight);
+        entry.styles.insert(style.to_owned());
+        for (alias, _) in face.families.iter().skip(1) {
+            if !alias.eq_ignore_ascii_case(&entry.family) {
+                entry.aliases.insert(alias.clone());
+            }
         }
     }
+
     families
         .into_values()
-        .map(|(family, weights, styles)| QiCutSystemFontFamily {
-            family,
-            weights: weights.into_iter().collect(),
-            styles: styles.into_iter().collect(),
+        .map(|family| QiCutSystemFontFamily {
+            family: family.family,
+            locale: family.locale,
+            aliases: family.aliases.into_iter().collect(),
+            sample: family.sample,
+            weights: family.weights.into_iter().collect(),
+            styles: family.styles.into_iter().collect(),
         })
         .collect()
+}
+
+fn qicut_font_locale_and_sample(
+    database: &QiCutFontDatabase,
+    face: &fontdb::FaceInfo,
+) -> (&'static str, Option<String>) {
+    const SCRIPTS: [(&str, char, [char; 4]); 3] = [
+        ("zh-CN", '永', ['中', '国', '汉', '语']),
+        ("ja-JP", 'あ', ['日', '本', '語', 'ア']),
+        ("ko-KR", '한', ['한', '글', '가', '나']),
+    ];
+
+    let declared_locale = face.families.iter().find_map(|(_, language)| {
+        match (language.primary_language(), language.region()) {
+            ("zh", _) => Some("zh-CN"),
+            ("ja", _) => Some("ja-JP"),
+            ("ko", _) => Some("ko-KR"),
+            _ => None,
+        }
+    });
+    let covered_locale = || {
+        database
+            .with_face_data(face.id, |data, face_index| {
+                let font = FontRef::from_index(data, face_index).ok()?;
+                let cmap = font.cmap().ok()?;
+                SCRIPTS
+                    .iter()
+                    .find(|(_, _, required)| {
+                        required
+                            .iter()
+                            .all(|character| cmap.map_codepoint(*character as u32).is_some())
+                    })
+                    .map(|(locale, _, _)| *locale)
+            })
+            .flatten()
+    };
+    let Some(locale) = declared_locale.or_else(covered_locale) else {
+        return ("latin", None);
+    };
+    let sample = SCRIPTS
+        .iter()
+        .find(|(candidate, _, _)| *candidate == locale)
+        .and_then(|(_, sample, _)| {
+            database
+                .with_face_data(face.id, |data, face_index| {
+                    let font = FontRef::from_index(data, face_index).ok()?;
+                    let cmap = font.cmap().ok()?;
+                    cmap.map_codepoint(*sample as u32)
+                        .map(|_| sample.to_string())
+                })
+                .flatten()
+        });
+    (locale, sample)
 }
 
 /// List system fonts with verified Simplified Chinese, Japanese, and Korean coverage first.

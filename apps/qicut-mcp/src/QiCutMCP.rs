@@ -749,6 +749,10 @@ pub struct QiCutFontListInput {
     #[schemars(length(max = 128))]
     #[serde(default)]
     pub query: Option<String>,
+    /// Optional exact script group: latin, zh-CN, ja-JP, or ko-KR.
+    #[schemars(length(min = 5, max = 5))]
+    #[serde(default)]
+    pub locale: Option<String>,
     /// Zero-based offset in stable family-name order; defaults to 0.
     #[schemars(range(max = 100_000))]
     #[serde(default)]
@@ -4383,7 +4387,7 @@ impl QiCutMcpServer {
 impl QiCutMcpServer {
     #[tool(
         name = "font.list",
-        description = "List installed system font families and their available numeric weights and normal/italic/oblique faces. Use the family string with layer.set_content or caption.set_visual_style. Results are case-insensitively filterable and stably paginated; project-local fonts are not included."
+        description = "List installed system font families with actual available weights/styles, localized aliases, a script locale (latin, zh-CN, ja-JP, or ko-KR), and a representative glyph sample when the font character map contains it. Filter by family name/alias and optional exact locale, then pass the family name to layer.set_content or caption.set_visual_style. Results are stably paginated; project-local fonts are not included."
     )]
     fn font_list(
         &self,
@@ -4392,6 +4396,13 @@ impl QiCutMcpServer {
         let query = input.query.as_deref().unwrap_or_default().trim();
         if query.len() > 128 {
             return Self::response_error("INVALID_QUERY", "query must be at most 128 bytes");
+        }
+        let locale = input.locale.as_deref();
+        if locale.is_some_and(|locale| !["latin", "zh-CN", "ja-JP", "ko-KR"].contains(&locale)) {
+            return Self::response_error(
+                "INVALID_LOCALE",
+                "locale must be one of latin, zh-CN, ja-JP, or ko-KR",
+            );
         }
         let offset = input.offset.unwrap_or(0);
         let limit = input.limit.unwrap_or(64);
@@ -4404,7 +4415,18 @@ impl QiCutMcpServer {
         let query = query.to_lowercase();
         let matching = qicut_list_system_fonts()
             .into_iter()
-            .filter(|font| query.is_empty() || font.family.to_lowercase().contains(&query))
+            .filter(|font| match locale {
+                Some(locale) => font.locale == locale,
+                None => true,
+            })
+            .filter(|font| {
+                query.is_empty()
+                    || font.family.to_lowercase().contains(&query)
+                    || font
+                        .aliases
+                        .iter()
+                        .any(|alias| alias.to_lowercase().contains(&query))
+            })
             .collect::<Vec<_>>();
         let total = matching.len();
         let fonts = matching
@@ -4622,7 +4644,9 @@ impl QiCutMcpServer {
                 "available": true,
                 "list_tool": "font.list",
                 "source": "installed system font faces loaded by the shared QiCut renderer font database",
-                "returned_face_metadata": ["family", "available numeric weights", "normal/italic/oblique styles"],
+                "locales": ["latin", "zh-CN", "ja-JP", "ko-KR"],
+                "returned_face_metadata": ["family", "localized aliases", "script locale", "verified sample glyph", "available numeric weights", "normal/italic/oblique styles"],
+                "query_matches_localized_aliases": true,
                 "font_family_edit_tools": ["layer.set_content", "caption.set_visual_style", "caption.look.apply"]
             },
             "project_fonts": {
