@@ -44,10 +44,7 @@ pub(super) fn qicut_begin(hwnd: HWND, lparam: LPARAM) -> bool {
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
     let right = client.right;
-    let left = (right - 280).max(390);
-    if x < left || x >= right {
-        return false;
-    }
+    let panel_left = (right - 280).max(390);
     let Some(state) = qicut_editor::qicut_lock_state() else {
         return false;
     };
@@ -55,25 +52,74 @@ pub(super) fn qicut_begin(hwnd: HWND, lparam: LPARAM) -> bool {
         return false;
     }
     let shots = qicut_editor::qicut_color_shots(&state);
-    let strip_top = qicut_editor::qicut_color_shot_list_top(
-        qicut_editor::qicut_color_shot_comparison_ids(&state, &shots).is_some(),
-    );
-    if !(strip_top + 3..strip_top + 30).contains(&y) {
-        return false;
-    }
-    let visible_count = qicut_editor::qicut_color_shot_strip_visible_count(left, right);
-    let first_shot = state
-        .inspector_color_shot_strip_scroll
-        .min(shots.len().saturating_sub(visible_count));
-    let stride = qicut_editor::QICUT_INSPECTOR_COLOR_SHOT_CARD_WIDTH
-        + qicut_editor::QICUT_INSPECTOR_COLOR_SHOT_CARD_GAP;
-    let relative_x = x - (left + 12);
+    let preview_strip_bounds =
+        qicut_editor::qicut_preview_color_shot_filmstrip_bounds(client.right, client.bottom);
+    let in_preview_strip = preview_strip_bounds.is_some_and(|(left, top, right, bottom)| {
+        x >= left && x < right && y >= top + 22 && y < bottom - 20
+    });
+    let (
+        content_left,
+        visible_count,
+        first_shot,
+        card_width,
+        stride,
+        frame_left_offset,
+        frame_top,
+        frame_bottom,
+    ) = if in_preview_strip {
+        let Some((left, _, _, _)) = preview_strip_bounds else {
+            return false;
+        };
+        let visible_count =
+            qicut_editor::qicut_preview_color_shot_strip_visible_count(client.right, client.bottom);
+        let first_shot = state
+            .preview_color_shot_strip_scroll
+            .min(shots.len().saturating_sub(visible_count));
+        (
+            left,
+            visible_count,
+            first_shot,
+            qicut_editor::QICUT_PREVIEW_COLOR_SHOT_CARD_WIDTH,
+            qicut_editor::QICUT_PREVIEW_COLOR_SHOT_CARD_WIDTH
+                + qicut_editor::QICUT_PREVIEW_COLOR_SHOT_CARD_GAP,
+            3,
+            preview_strip_bounds.map_or(0, |(_, top, _, _)| top + 22),
+            preview_strip_bounds.map_or(0, |(_, top, _, _)| top + 65),
+        )
+    } else {
+        if x < panel_left || x >= right {
+            return false;
+        }
+        let strip_top = qicut_editor::qicut_color_shot_list_top(
+            qicut_editor::qicut_color_shot_comparison_ids(&state, &shots).is_some(),
+        );
+        if !(strip_top + 3..strip_top + 30).contains(&y) {
+            return false;
+        }
+        let visible_count = qicut_editor::qicut_color_shot_strip_visible_count(panel_left, right);
+        let first_shot = state
+            .inspector_color_shot_strip_scroll
+            .min(shots.len().saturating_sub(visible_count));
+        let card_width = qicut_editor::QICUT_INSPECTOR_COLOR_SHOT_CARD_WIDTH;
+        (
+            panel_left + 12,
+            visible_count,
+            first_shot,
+            card_width,
+            card_width + qicut_editor::QICUT_INSPECTOR_COLOR_SHOT_CARD_GAP,
+            1,
+            strip_top + 3,
+            strip_top + 30,
+        )
+    };
+    let relative_x = x - content_left;
     if relative_x < 0 {
         return false;
     }
     let visible_index = (relative_x / stride) as usize;
     if visible_index >= visible_count
-        || relative_x % stride >= qicut_editor::QICUT_INSPECTOR_COLOR_SHOT_CARD_WIDTH
+        || relative_x % stride >= card_width
+        || !(frame_top..frame_bottom).contains(&y)
     {
         return false;
     }
@@ -86,7 +132,9 @@ pub(super) fn qicut_begin(hwnd: HWND, lparam: LPARAM) -> bool {
     let clip_id = shot.clip_id.clone();
     let clip_start_us = shot.start_us;
     let clip_duration_us = shot.duration_us;
-    let card_left = left + 12 + visible_index as i32 * stride;
+    let card_left = content_left + visible_index as i32 * stride;
+    let frame_left = card_left + frame_left_offset;
+    let frame_width = card_width - frame_left_offset * 2;
     drop(state);
     if let Err(error) = qicut_editor::qicut_select_color_shot(clip_id, false) {
         super::qicut_set_status(format!("Could not select color shot: {error}"));
@@ -98,8 +146,8 @@ pub(super) fn qicut_begin(hwnd: HWND, lparam: LPARAM) -> bool {
     *scrub = Some(QiCutColorShotScrub {
         clip_start_us,
         clip_duration_us,
-        frame_left: card_left + 1,
-        frame_width: qicut_editor::QICUT_INSPECTOR_COLOR_SHOT_CARD_WIDTH - 2,
+        frame_left,
+        frame_width,
         pointer_down_x: x,
         moved: false,
         last_preview_at: None,

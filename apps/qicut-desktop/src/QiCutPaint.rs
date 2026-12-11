@@ -244,6 +244,7 @@ pub(super) unsafe fn qicut_draw_workspace(
             state,
             left_width,
             preview_right,
+            width,
             toolbar_bottom,
             timeline_top,
         );
@@ -1117,6 +1118,7 @@ unsafe fn qicut_draw_preview_panel(
     state: &QiCutDesktopState,
     left: i32,
     right: i32,
+    client_width: i32,
     top: i32,
     bottom: i32,
 ) {
@@ -1146,11 +1148,17 @@ unsafe fn qicut_draw_preview_panel(
             (None, _) => format!("PLAYHEAD · {} us", state.playhead_us),
         };
         qicut_draw_text(hdc, left + 18, top + 42, &preview_label, QICUT_TEXT_MUTED);
+        let filmstrip_bounds = (state.inspector_mode
+            == qicut_editor::QiCutDesktopInspectorMode::ColorShots)
+            .then(|| qicut_editor::qicut_preview_color_shot_filmstrip_bounds(client_width, bottom))
+            .flatten();
         let frame_rect = RECT {
             left: left + 18,
             top: top + 60,
             right: (right - 18).max(left + 40),
-            bottom: (bottom - 18).max(top + 100),
+            bottom: filmstrip_bounds
+                .map_or(bottom - 18, |(_, strip_top, _, _)| strip_top - 8)
+                .max(top + 100),
         };
         qicut_fill_rect(hdc, frame_rect, QICUT_CANVAS);
         if let Some(preview) = preview {
@@ -1216,6 +1224,167 @@ unsafe fn qicut_draw_preview_panel(
                 },
                 QICUT_TEXT_MUTED,
             );
+        }
+        if let Some((strip_left, strip_top, strip_right, strip_bottom)) = filmstrip_bounds {
+            qicut_draw_preview_color_shot_filmstrip(
+                hdc,
+                state,
+                strip_left,
+                strip_top,
+                strip_right,
+                strip_bottom,
+            );
+        }
+    }
+}
+
+unsafe fn qicut_draw_preview_color_shot_filmstrip(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    state: &QiCutDesktopState,
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+) {
+    let shots = qicut_editor::qicut_color_shots(state);
+    if shots.is_empty() {
+        return;
+    }
+    let stride = qicut_editor::QICUT_PREVIEW_COLOR_SHOT_CARD_WIDTH
+        + qicut_editor::QICUT_PREVIEW_COLOR_SHOT_CARD_GAP;
+    let visible_count = ((right - left + qicut_editor::QICUT_PREVIEW_COLOR_SHOT_CARD_GAP) / stride)
+        .clamp(
+            1,
+            qicut_editor::QICUT_COLOR_SHOT_THUMBNAIL_REQUEST_BATCH as i32,
+        ) as usize;
+    let first_shot = state
+        .preview_color_shot_strip_scroll
+        .min(shots.len().saturating_sub(visible_count));
+    unsafe {
+        qicut_fill_rect(
+            hdc,
+            RECT {
+                left,
+                top,
+                right,
+                bottom,
+            },
+            QICUT_PANEL_ALT,
+        );
+        qicut_draw_text(
+            hdc,
+            left,
+            top + 13,
+            "COLOR SHOTS · FILMSTRIP",
+            QICUT_TEXT_MUTED,
+        );
+        for (visible_index, (shot_index, shot)) in shots
+            .iter()
+            .enumerate()
+            .skip(first_shot)
+            .take(visible_count)
+            .enumerate()
+        {
+            let card_left = left + visible_index as i32 * stride;
+            let card_right = card_left + qicut_editor::QICUT_PREVIEW_COLOR_SHOT_CARD_WIDTH;
+            if card_right > right {
+                break;
+            }
+            let card_top = top + 18;
+            let card_bottom = (card_top + 64).min(bottom - 3);
+            let selected = state.selected_clip_id.as_deref() == Some(shot.clip_id.as_str())
+                || state.selected_clip_ids.iter().any(|id| id == &shot.clip_id);
+            let reference =
+                qicut_editor::qicut_color_reference_clip_id(state) == Some(shot.clip_id.as_str());
+            let card_rect = RECT {
+                left: card_left,
+                top: card_top,
+                right: card_right,
+                bottom: card_bottom,
+            };
+            qicut_fill_rect(
+                hdc,
+                card_rect,
+                if selected { QICUT_PANEL } else { QICUT_CANVAS },
+            );
+            qicut_fill_rect(
+                hdc,
+                RECT {
+                    left: card_left,
+                    top: card_top,
+                    right: card_right,
+                    bottom: card_top + 2,
+                },
+                if selected || reference {
+                    QICUT_ACCENT
+                } else {
+                    QICUT_BORDER
+                },
+            );
+            let frame_rect = RECT {
+                left: card_left + 3,
+                top: card_top + 4,
+                right: card_right - 3,
+                bottom: (card_top + 47).min(card_bottom - 14),
+            };
+            qicut_fill_rect(hdc, frame_rect, QICUT_CANVAS);
+            if let Some(frame) = state
+                .color_shot_thumbnail_cache
+                .get(&shot.rendered_thumbnail_key)
+            {
+                qicut_draw_frame_cover(hdc, frame, &frame_rect);
+            } else {
+                let status = if state
+                    .color_shot_thumbnail_failed
+                    .contains(&shot.rendered_thumbnail_key)
+                {
+                    "FAILED"
+                } else {
+                    "RENDERING"
+                };
+                qicut_draw_text(
+                    hdc,
+                    frame_rect.left + 4,
+                    frame_rect.top + 13,
+                    status,
+                    QICUT_TEXT_MUTED,
+                );
+            }
+            qicut_draw_text(
+                hdc,
+                card_left + 3,
+                card_bottom - 11,
+                &format!(
+                    "{:02} · {}{}",
+                    shot_index + 1,
+                    if reference { "REF " } else { "" },
+                    shot.name.chars().take(14).collect::<String>()
+                ),
+                if selected {
+                    QICUT_TEXT
+                } else {
+                    QICUT_TEXT_MUTED
+                },
+            );
+            if state.playhead_us >= shot.start_us
+                && state.playhead_us < shot.start_us.saturating_add(shot.duration_us)
+                && shot.duration_us > 0
+            {
+                let progress = state.playhead_us.saturating_sub(shot.start_us) as f64
+                    / shot.duration_us as f64;
+                let marker_x = frame_rect.left
+                    + (progress * f64::from(frame_rect.right - frame_rect.left)) as i32;
+                qicut_fill_rect(
+                    hdc,
+                    RECT {
+                        left: marker_x.clamp(frame_rect.left, frame_rect.right - 1),
+                        top: frame_rect.top,
+                        right: (marker_x + 2).min(frame_rect.right),
+                        bottom: frame_rect.bottom,
+                    },
+                    QICUT_TEXT,
+                );
+            }
         }
     }
 }

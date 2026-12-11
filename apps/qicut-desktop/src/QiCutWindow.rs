@@ -12085,6 +12085,36 @@ unsafe fn qicut_handle_inspector_wheel(
     };
     let mode = state.inspector_mode;
     if mode == qicut_editor::QiCutDesktopInspectorMode::ColorShots {
+        if let Some((strip_left, strip_top, strip_right, strip_bottom)) =
+            qicut_editor::qicut_preview_color_shot_filmstrip_bounds(client.right, client.bottom)
+            && point.x >= strip_left
+            && point.x < strip_right
+            && point.y >= strip_top
+            && point.y < strip_bottom
+        {
+            drop(state);
+            let delta = ((wparam >> 16) as i16) as i32;
+            let steps = qicut_editor::qicut_inspector_effect_wheel_steps(delta);
+            if steps != 0
+                && let Some(mut state) = qicut_editor::qicut_lock_state()
+            {
+                let total = qicut_editor::qicut_color_shots(&state).len();
+                let visible = qicut_editor::qicut_preview_color_shot_strip_visible_count(
+                    client.right,
+                    client.bottom,
+                );
+                let maximum = total.saturating_sub(visible) as isize;
+                let movement = if message == WM_MOUSEHWHEEL {
+                    steps as isize
+                } else {
+                    -(steps as isize)
+                };
+                let next =
+                    (state.preview_color_shot_strip_scroll as isize + movement).clamp(0, maximum);
+                state.preview_color_shot_strip_scroll = next as usize;
+            }
+            return true;
+        }
         let shots = qicut_editor::qicut_color_shots(&state);
         let strip_top = qicut_editor::qicut_color_shot_list_top(
             qicut_editor::qicut_color_shot_comparison_ids(&state, &shots).is_some(),

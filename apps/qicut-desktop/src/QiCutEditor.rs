@@ -142,7 +142,7 @@ const QICUT_MEDIA_THUMBNAIL_QUEUE_LIMIT: usize = 64;
 const QICUT_MEDIA_THUMBNAIL_REQUEST_BATCH: usize = 24;
 const QICUT_COLOR_SHOT_THUMBNAIL_CACHE_LIMIT: usize = 64;
 const QICUT_COLOR_SHOT_THUMBNAIL_QUEUE_LIMIT: usize = 32;
-const QICUT_COLOR_SHOT_THUMBNAIL_REQUEST_BATCH: usize = 16;
+pub(super) const QICUT_COLOR_SHOT_THUMBNAIL_REQUEST_BATCH: usize = 16;
 const QICUT_COLOR_SHOT_THUMBNAIL_WIDTH: u32 = 256;
 const QICUT_COLOR_SHOT_THUMBNAIL_HEIGHT: u32 = 144;
 const QICUT_LOCAL_MEDIA_THUMBNAIL_QUEUE_LIMIT: usize = 48;
@@ -166,6 +166,9 @@ pub(super) const QICUT_INSPECTOR_COLOR_SHOT_CARD_HEIGHT: i32 = 50;
 pub(super) const QICUT_INSPECTOR_COLOR_SHOT_CARD_WIDTH: i32 = 76;
 pub(super) const QICUT_INSPECTOR_COLOR_SHOT_CARD_GAP: i32 = 6;
 pub(super) const QICUT_INSPECTOR_COLOR_SHOT_ROW_HEIGHT: i32 = 66;
+pub(super) const QICUT_PREVIEW_COLOR_SHOT_FILMSTRIP_HEIGHT: i32 = 88;
+pub(super) const QICUT_PREVIEW_COLOR_SHOT_CARD_WIDTH: i32 = 148;
+pub(super) const QICUT_PREVIEW_COLOR_SHOT_CARD_GAP: i32 = 8;
 pub(super) const QICUT_INSPECTOR_COLOR_LIST_TOP: i32 = 468;
 pub(super) const QICUT_INSPECTOR_COLOR_ROW_HEIGHT: i32 = 22;
 pub(super) const QICUT_INSPECTOR_COLOR_WHEEL_ZONE_TOP: i32 = 468;
@@ -805,6 +808,7 @@ pub(super) struct QiCutDesktopState {
     pub(super) inspector_color_grade_layer_id: Option<String>,
     pub(super) inspector_color_shot_scroll: usize,
     pub(super) inspector_color_shot_strip_scroll: usize,
+    pub(super) preview_color_shot_strip_scroll: usize,
     pub(super) inspector_color_reference: Option<(String, String, String)>,
     pub(super) inspector_color_scope_view: QiCutDesktopColorScopeView,
     pub(super) inspector_color_scope_target: QiCutDesktopColorScopeTarget,
@@ -988,6 +992,28 @@ pub(super) fn qicut_color_shot_strip_visible_count(left: i32, right: i32) -> usi
     let available = (right - left - 20 + QICUT_INSPECTOR_COLOR_SHOT_CARD_GAP).max(1);
     let stride = QICUT_INSPECTOR_COLOR_SHOT_CARD_WIDTH + QICUT_INSPECTOR_COLOR_SHOT_CARD_GAP;
     (available / stride).max(1) as usize
+}
+
+pub(super) fn qicut_preview_color_shot_filmstrip_bounds(
+    width: i32,
+    height: i32,
+) -> Option<(i32, i32, i32, i32)> {
+    let preview_right = (width - 280).max(400);
+    let left = 232;
+    let right = preview_right - 12;
+    let bottom = super::qicut_timeline::qicut_timeline_top(height) - 6;
+    let top = bottom - QICUT_PREVIEW_COLOR_SHOT_FILMSTRIP_HEIGHT;
+    (right - left >= QICUT_PREVIEW_COLOR_SHOT_CARD_WIDTH && top >= 206 && bottom <= height)
+        .then_some((left, top, right, bottom))
+}
+
+pub(super) fn qicut_preview_color_shot_strip_visible_count(width: i32, height: i32) -> usize {
+    let Some((left, _, right, _)) = qicut_preview_color_shot_filmstrip_bounds(width, height) else {
+        return 0;
+    };
+    let available = (right - left + QICUT_PREVIEW_COLOR_SHOT_CARD_GAP).max(1);
+    let stride = QICUT_PREVIEW_COLOR_SHOT_CARD_WIDTH + QICUT_PREVIEW_COLOR_SHOT_CARD_GAP;
+    (available / stride).clamp(1, QICUT_COLOR_SHOT_THUMBNAIL_REQUEST_BATCH as i32) as usize
 }
 
 fn qicut_prune_playback_solo_track_ids(state: &mut QiCutDesktopState) {
@@ -2429,7 +2455,19 @@ pub(super) fn qicut_request_color_shot_thumbnails(hwnd: HWND) {
             .skip(first_row)
             .take(visible_rows as usize)
             .collect::<Vec<_>>();
-        let mut requested_shots = Vec::with_capacity(strip_shots.len() + row_shots.len() + 2);
+        let preview_strip_visible_count =
+            qicut_preview_color_shot_strip_visible_count(client.right, client.bottom);
+        let preview_strip_first_shot = state
+            .preview_color_shot_strip_scroll
+            .min(shots.len().saturating_sub(preview_strip_visible_count));
+        state.preview_color_shot_strip_scroll = preview_strip_first_shot;
+        let preview_strip_shots = shots
+            .iter()
+            .skip(preview_strip_first_shot)
+            .take(preview_strip_visible_count)
+            .collect::<Vec<_>>();
+        let mut requested_shots =
+            Vec::with_capacity(strip_shots.len() + row_shots.len() + preview_strip_shots.len() + 2);
         if let Some((reference_clip_id, selected_clip_id)) = comparison_ids {
             requested_shots.extend(
                 [reference_clip_id, selected_clip_id]
@@ -2439,6 +2477,7 @@ pub(super) fn qicut_request_color_shot_thumbnails(hwnd: HWND) {
         }
         requested_shots.extend(strip_shots);
         requested_shots.extend(row_shots);
+        requested_shots.extend(preview_strip_shots);
         let mut seen_keys = HashSet::new();
         requested_shots.retain(|shot| seen_keys.insert(shot.rendered_thumbnail_key.clone()));
         let desired_keys = requested_shots
