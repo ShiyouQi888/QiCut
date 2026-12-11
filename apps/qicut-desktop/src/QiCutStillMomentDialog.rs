@@ -11,18 +11,23 @@ use std::{
 };
 
 use qicut_preferences::QiCutStillMomentStore;
-use qicut_project::QiCutSequence;
+use qicut_project::{QiCutSequence, qicut_timeline_marker_position_us};
 use qicut_render::{
     QiCutStillMomentSuggestionSource, qicut_normalize_still_moments, qicut_still_moment_suggestions,
 };
 use windows_sys::Win32::{
-    Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
+    Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::Gdi::{
-        BeginPaint, COLOR_BTNFACE, EndPaint, HDC, InvalidateRect, PAINTSTRUCT, TextOutW,
+        BeginPaint, COLOR_BTNFACE, CreatePen, CreateSolidBrush, DeleteObject, EndPaint, FillRect,
+        FrameRect, HDC, InvalidateRect, LineTo, MoveToEx, PAINTSTRUCT, PS_SOLID, ScreenToClient,
+        SelectObject, SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
     },
     System::LibraryLoader::GetModuleHandleW,
     UI::{
-        Input::KeyboardAndMouse::{EnableWindow, VK_ESCAPE},
+        Input::KeyboardAndMouse::{
+            EnableWindow, GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_CONTROL, VK_END,
+            VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT,
+        },
         WindowsAndMessaging::{
             CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CBN_SELCHANGE, CBS_DROPDOWNLIST,
             CBS_HASSTRINGS, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW,
@@ -30,8 +35,9 @@ use windows_sys::Win32::{
             LB_GETSELCOUNT, LB_GETSELITEMS, LB_RESETCONTENT, LB_SETSEL, LBN_SELCHANGE,
             LBS_EXTENDEDSEL, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, LoadCursorW, MoveWindow,
             PostMessageW, RegisterClassW, SW_SHOW, SendMessageW, SetForegroundWindow, SetTimer,
-            SetWindowTextW, ShowWindow, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_KEYDOWN, WM_NCDESTROY,
-            WM_PAINT, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD, WS_EX_CLIENTEDGE,
+            SetWindowTextW, ShowWindow, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_KEYDOWN,
+            WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+            WM_NCDESTROY, WM_PAINT, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD, WS_EX_CLIENTEDGE,
             WS_EX_DLGMODALFRAME, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
         },
     },
@@ -58,10 +64,33 @@ const QICUT_STILL_INTERVAL_LABEL: u16 = 4621;
 const QICUT_STILL_PREVIEW: u16 = 4622;
 const QICUT_STILL_ADD_PLAYHEAD: u16 = 4623;
 const QICUT_STILL_REMOVE_SELECTED: u16 = 4624;
+const QICUT_STILL_STRIP_TIMER: usize = 4;
+const QICUT_STILL_STRIP_POLL_TIMER: usize = 5;
+const QICUT_STILL_CURSOR_PREVIEW_TIMER: usize = 6;
 const QICUT_STILL_MAX_MOMENTS: usize = 500;
+const QICUT_STILL_STRIP_MAX_CELLS: usize = 12;
+const QICUT_STILL_STRIP_CELL_STEPS_US: [u64; 14] = [
+    100_000,
+    200_000,
+    500_000,
+    1_000_000,
+    2_000_000,
+    5_000_000,
+    10_000_000,
+    15_000_000,
+    30_000_000,
+    60_000_000,
+    120_000_000,
+    300_000_000,
+    600_000_000,
+    1_800_000_000,
+];
 const QICUT_STILL_INTERVALS: [u8; 8] = [1, 2, 3, 5, 10, 15, 30, 60];
 const QICUT_STILL_PREVIEW_TIMER: usize = 3;
 const QICUT_STILL_PREVIEW_POLL_MS: u32 = 100;
+
+type QiCutStillStripFrames = Vec<(u64, qicut_editor::QiCutPreviewFrame)>;
+type QiCutStillStripReceiver = Receiver<Result<QiCutStillStripFrames, String>>;
 
 static QICUT_STILL_MOMENT_CLASS: OnceLock<Result<(), String>> = OnceLock::new();
 static QICUT_STILL_MOMENT_CONTEXT: OnceLock<Mutex<Option<QiCutStillMomentDialogState>>> =
@@ -80,6 +109,30 @@ struct QiCutStillMomentDialogState {
     preview: Option<qicut_editor::QiCutPreviewFrame>,
     preview_receiver: Option<Receiver<Result<qicut_editor::QiCutPreviewFrame, String>>>,
     preview_at_us: Option<u64>,
+    preview_follows_cursor: bool,
+    cursor_preview_pending: bool,
+    strip_start_us: f64,
+    strip_zoom: f64,
+    strip_cursor_us: u64,
+    strip_drag: Option<QiCutStillStripDrag>,
+    strip_generation: u64,
+    strip_render_generation: Option<u64>,
+    strip_frames: Vec<(u64, qicut_editor::QiCutPreviewFrame)>,
+    strip_receiver: Option<QiCutStillStripReceiver>,
+}
+
+#[derive(Clone, Copy)]
+struct QiCutStillStripDrag {
+    start_x: i32,
+    start_us: f64,
+    mode: QiCutStillStripDragMode,
+}
+
+#[derive(Clone, Copy)]
+enum QiCutStillStripDragMode {
+    Cursor,
+    Pan,
+    MoveSelected(u64),
 }
 
 pub(super) fn qicut_open(parent: HWND) -> Result<(), String> {
@@ -106,6 +159,10 @@ pub(super) fn qicut_open(parent: HWND) -> Result<(), String> {
         .map_err(|error| format!("Could not read saved QiCut still moments: {error}"))?;
     let candidates = saved.map_or_else(Vec::new, |selection| selection.at_us);
     let saved_count = candidates.len();
+    let duration_us = qicut_editor::qicut_sequence_duration_us(&sequence);
+    let strip_cursor_us = candidates.first().copied().unwrap_or_else(|| {
+        qicut_editor::qicut_current_playhead_us().min(duration_us.saturating_sub(1))
+    });
     *qicut_still_moment_context()
         .lock()
         .map_err(|_| "QiCut still-moment window state is unavailable".to_owned())? =
@@ -115,13 +172,23 @@ pub(super) fn qicut_open(parent: HWND) -> Result<(), String> {
             project_id: project.project_id,
             project_revision: project.revision,
             sequence_id,
-            duration_us: qicut_editor::qicut_sequence_duration_us(&sequence),
+            duration_us,
             sequence,
             candidates,
             saved_count,
             preview: None,
             preview_receiver: None,
             preview_at_us: None,
+            preview_follows_cursor: false,
+            cursor_preview_pending: false,
+            strip_start_us: 0.0,
+            strip_zoom: 1.0,
+            strip_cursor_us,
+            strip_drag: None,
+            strip_generation: 0,
+            strip_render_generation: None,
+            strip_frames: Vec::new(),
+            strip_receiver: None,
         });
 
     let instance = unsafe { GetModuleHandleW(null()) };
@@ -169,7 +236,9 @@ fn qicut_register_class() -> Result<(), String> {
                 return Err("Windows could not provide QiCut's module handle".to_owned());
             }
             let window_class = WNDCLASSW {
-                style: CS_HREDRAW | CS_VREDRAW,
+                style: CS_HREDRAW
+                    | CS_VREDRAW
+                    | windows_sys::Win32::UI::WindowsAndMessaging::CS_DBLCLKS,
                 lpfnWndProc: Some(qicut_still_moment_window_proc),
                 cbClsExtra: 0,
                 cbWndExtra: 0,
@@ -203,10 +272,13 @@ unsafe extern "system" fn qicut_still_moment_window_proc(
             WM_CREATE => {
                 qicut_create_controls(window);
                 qicut_render_candidates(window, true);
+                qicut_schedule_strip_thumbnails(window, 80);
+                qicut_preview_cursor(window);
                 0
             }
             WM_SIZE => {
                 qicut_layout_controls(window);
+                qicut_schedule_strip_thumbnails(window, 180);
                 InvalidateRect(window, null(), 1);
                 0
             }
@@ -265,8 +337,67 @@ unsafe extern "system" fn qicut_still_moment_window_proc(
                 qicut_poll_preview(window);
                 0
             }
+            WM_TIMER if wparam == QICUT_STILL_STRIP_TIMER => {
+                KillTimer(window, QICUT_STILL_STRIP_TIMER);
+                qicut_start_strip_thumbnail_worker(window);
+                0
+            }
+            WM_TIMER if wparam == QICUT_STILL_STRIP_POLL_TIMER => {
+                qicut_poll_strip_thumbnails(window);
+                0
+            }
+            WM_TIMER if wparam == QICUT_STILL_CURSOR_PREVIEW_TIMER => {
+                KillTimer(window, QICUT_STILL_CURSOR_PREVIEW_TIMER);
+                qicut_preview_cursor(window);
+                0
+            }
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+                let x = (lparam as u16 as i16) as i32;
+                let y = ((lparam >> 16) as u16 as i16) as i32;
+                if qicut_begin_strip_drag(window, x, y) {
+                    if message == WM_LBUTTONDBLCLK {
+                        qicut_add_cursor(window);
+                    }
+                    0
+                } else {
+                    DefWindowProcW(window, message, wparam, lparam)
+                }
+            }
+            WM_MOUSEMOVE => {
+                if qicut_update_strip_drag(window, (lparam as u16 as i16) as i32) {
+                    0
+                } else {
+                    DefWindowProcW(window, message, wparam, lparam)
+                }
+            }
+            WM_LBUTTONUP => {
+                if qicut_end_strip_drag(window) {
+                    0
+                } else {
+                    DefWindowProcW(window, message, wparam, lparam)
+                }
+            }
+            WM_MOUSEWHEEL => {
+                if qicut_handle_strip_wheel(window, wparam, lparam) {
+                    0
+                } else {
+                    DefWindowProcW(window, message, wparam, lparam)
+                }
+            }
             WM_PAINT => {
                 qicut_paint_preview(window);
+                0
+            }
+            WM_KEYDOWN if wparam as u16 == VK_RETURN => {
+                qicut_add_cursor(window);
+                0
+            }
+            WM_KEYDOWN if wparam as u16 == VK_LEFT || wparam as u16 == VK_RIGHT => {
+                qicut_step_cursor(window, if wparam as u16 == VK_LEFT { -1 } else { 1 });
+                0
+            }
+            WM_KEYDOWN if wparam as u16 == VK_HOME || wparam as u16 == VK_END => {
+                qicut_move_cursor_to_edge(window, wparam as u16 == VK_END);
                 0
             }
             WM_KEYDOWN if wparam as u16 == VK_ESCAPE => {
@@ -279,6 +410,9 @@ unsafe extern "system" fn qicut_still_moment_window_proc(
             }
             WM_NCDESTROY => {
                 KillTimer(window, QICUT_STILL_PREVIEW_TIMER);
+                KillTimer(window, QICUT_STILL_STRIP_TIMER);
+                KillTimer(window, QICUT_STILL_STRIP_POLL_TIMER);
+                KillTimer(window, QICUT_STILL_CURSOR_PREVIEW_TIMER);
                 let parent = qicut_still_moment_context()
                     .lock()
                     .ok()
@@ -446,6 +580,7 @@ unsafe fn qicut_layout_controls(window: HWND) {
     let list_top = 108;
     let list_width = qicut_still_list_width(width);
     let footer_top = (height - 96).max(list_top + 40);
+    let strip_top = (footer_top - 122).max(list_top + 80);
     unsafe {
         MoveWindow(hint, 16, 12, width - 32, 28, 1);
         MoveWindow(source_label, 16, 42, (width / 3 - 16).max(100), 18, 1);
@@ -474,14 +609,7 @@ unsafe fn qicut_layout_controls(window: HWND) {
             28,
             1,
         );
-        MoveWindow(
-            list,
-            16,
-            list_top,
-            list_width,
-            footer_top - list_top - 10,
-            1,
-        );
+        MoveWindow(list, 16, list_top, list_width, strip_top - list_top - 10, 1);
         MoveWindow(status, 16, footer_top, width - 32, 24, 1);
         MoveWindow(select_all, 16, footer_top + 34, 84, 28, 1);
         MoveWindow(select_none, 104, footer_top + 34, 90, 28, 1);
@@ -505,12 +633,25 @@ fn qicut_still_preview_rect(client: &RECT) -> RECT {
     let height = (client.bottom - client.top).max(1);
     let list_top = 108;
     let footer_top = (height - 96).max(list_top + 40);
+    let strip_top = (footer_top - 122).max(list_top + 80);
     let preview_left = 16 + qicut_still_list_width(width) + 16;
     RECT {
         left: preview_left,
         top: list_top + 22,
         right: (width - 16).max(preview_left + 1),
-        bottom: (footer_top - 10).max(list_top + 24),
+        bottom: (strip_top - 12).max(list_top + 24),
+    }
+}
+
+fn qicut_still_strip_rect(client: &RECT) -> RECT {
+    let width = (client.right - client.left).max(1);
+    let height = (client.bottom - client.top).max(1);
+    let footer_top = (height - 96).max(148);
+    RECT {
+        left: 16,
+        top: (footer_top - 112).max(148),
+        right: (width - 16).max(17),
+        bottom: (footer_top - 10).max(166),
     }
 }
 
@@ -527,7 +668,7 @@ fn qicut_paint_preview(window: HWND) {
         if let Some(preview) = state.preview.as_ref() {
             unsafe { super::qicut_paint::qicut_draw_frame(hdc, preview, &target) };
         } else {
-            let message = qicut_wide("Select a time and click Preview First Selected.");
+            let message = qicut_wide("Click the filmstrip to scrub. Press Enter to add a frame.");
             unsafe {
                 TextOutW(
                     hdc,
@@ -539,7 +680,863 @@ fn qicut_paint_preview(window: HWND) {
             }
         }
     }
+    qicut_paint_strip(hdc, window, &client);
     unsafe { EndPaint(window, &paint) };
+}
+
+fn qicut_paint_strip(hdc: HDC, window: HWND, client: &RECT) {
+    let target = qicut_still_strip_rect(client);
+    let width = target.right - target.left;
+    let height = target.bottom - target.top;
+    if width < 1 || height < 1 {
+        return;
+    }
+    let background = unsafe { CreateSolidBrush(qicut_strip_rgb(31, 35, 40)) };
+    if !background.is_null() {
+        unsafe {
+            FillRect(hdc, &target, background);
+            DeleteObject(background as _);
+            SetBkMode(hdc, TRANSPARENT as i32);
+            SetTextColor(hdc, qicut_strip_rgb(239, 242, 246));
+        }
+    }
+    let state = qicut_still_moment_context().lock();
+    let Ok(state) = state else {
+        return;
+    };
+    let Some(state) = state.as_ref() else {
+        return;
+    };
+    if state.duration_us == 0 {
+        let message = qicut_wide("The selected sequence is empty.");
+        unsafe {
+            TextOutW(
+                hdc,
+                target.left + 10,
+                target.top + 12,
+                message.as_ptr(),
+                message.len().saturating_sub(1) as i32,
+            );
+        }
+        return;
+    }
+
+    let span_us = state.duration_us as f64 / state.strip_zoom.max(1.0);
+    let start_us = state
+        .strip_start_us
+        .clamp(0.0, state.duration_us as f64 - span_us);
+    let end_us = start_us + span_us;
+    let step_us = qicut_strip_cell_step(span_us, width);
+    let image_top = target.top + 22;
+    let image_bottom = target.bottom - 19;
+    let first_cell = (start_us / step_us as f64).floor() as u64;
+    let last_cell = (end_us / step_us as f64).ceil() as u64;
+    for cell in
+        first_cell..last_cell.min(first_cell.saturating_add(QICUT_STILL_STRIP_MAX_CELLS as u64))
+    {
+        let cell_start = cell.saturating_mul(step_us);
+        let cell_end = cell_start.saturating_add(step_us).min(state.duration_us);
+        let left = target.left
+            + (((cell_start as f64 - start_us) / span_us) * f64::from(width)).floor() as i32;
+        let right = target.left
+            + (((cell_end as f64 - start_us) / span_us) * f64::from(width)).ceil() as i32;
+        let cell_left = left.max(target.left).min(target.right - 1);
+        let cell_rect = RECT {
+            left: cell_left,
+            top: image_top,
+            right: right.min(target.right).max(cell_left + 1),
+            bottom: image_bottom.max(image_top + 1),
+        };
+        let mut image_rect = cell_rect;
+        image_rect.bottom -= 12;
+        let raw_time_us = cell_start.saturating_add((cell_end.saturating_sub(cell_start)) / 2);
+        let time_us =
+            qicut_normalize_still_moments(&state.sequence, state.duration_us, &[raw_time_us], 1)
+                .first()
+                .copied()
+                .unwrap_or(raw_time_us);
+        if let Some((_, frame)) = state
+            .strip_frames
+            .iter()
+            .find(|(at_us, _)| *at_us == time_us)
+        {
+            unsafe { super::qicut_paint::qicut_draw_frame(hdc, frame, &image_rect) };
+        } else {
+            let placeholder = unsafe { CreateSolidBrush(qicut_strip_rgb(47, 52, 59)) };
+            if !placeholder.is_null() {
+                unsafe {
+                    FillRect(hdc, &image_rect, placeholder);
+                    DeleteObject(placeholder as _);
+                }
+            }
+        }
+        let border = unsafe { CreateSolidBrush(qicut_strip_rgb(84, 91, 101)) };
+        if !border.is_null() {
+            unsafe {
+                FrameRect(hdc, &image_rect, border);
+                DeleteObject(border as _);
+            }
+        }
+        let label = qicut_wide(&qicut_format_strip_time(time_us));
+        unsafe {
+            TextOutW(
+                hdc,
+                cell_rect.left + 4,
+                image_bottom - 12,
+                label.as_ptr(),
+                label.len().saturating_sub(1) as i32,
+            );
+        }
+    }
+
+    let timeline_marker = unsafe { CreateSolidBrush(qicut_strip_rgb(105, 192, 225)) };
+    if !timeline_marker.is_null() {
+        for marker in &state.sequence.markers {
+            if let Some(at_us) = qicut_timeline_marker_position_us(&state.sequence, marker)
+                && at_us as f64 >= start_us
+                && at_us as f64 <= end_us
+            {
+                let x = target.left
+                    + (((at_us as f64 - start_us) / span_us) * f64::from(width)).round() as i32;
+                let tick = RECT {
+                    left: (x - 1).max(target.left),
+                    top: image_top,
+                    right: (x + 2).min(target.right),
+                    bottom: target.bottom - 2,
+                };
+                unsafe { FillRect(hdc, &tick, timeline_marker) };
+            }
+        }
+        unsafe { DeleteObject(timeline_marker as _) };
+    }
+
+    let list = unsafe { GetDlgItem(window, i32::from(QICUT_STILL_LIST)) };
+    let selected_count = unsafe { SendMessageW(list, LB_GETSELCOUNT, 0, 0) };
+    if selected_count > 0 && selected_count != LB_ERR as isize {
+        let mut rows = vec![0_i32; (selected_count as usize).min(QICUT_STILL_MAX_MOMENTS)];
+        let selected =
+            unsafe { SendMessageW(list, LB_GETSELITEMS, rows.len(), rows.as_mut_ptr() as isize) };
+        if selected > 0 {
+            let marker = unsafe { CreateSolidBrush(qicut_strip_rgb(250, 166, 70)) };
+            if !marker.is_null() {
+                for row in rows.into_iter().take(selected as usize) {
+                    if let Ok(row) = usize::try_from(row)
+                        && let Some(at_us) = state.candidates.get(row).copied()
+                        && at_us as f64 >= start_us
+                        && at_us as f64 <= end_us
+                    {
+                        let x = target.left
+                            + (((at_us as f64 - start_us) / span_us) * f64::from(width)).round()
+                                as i32;
+                        let dot = RECT {
+                            left: x - 3,
+                            top: target.bottom - 8,
+                            right: x + 4,
+                            bottom: target.bottom - 1,
+                        };
+                        unsafe { FillRect(hdc, &dot, marker) };
+                    }
+                }
+                unsafe { DeleteObject(marker as _) };
+            }
+        }
+    }
+    let cursor_x = target.left
+        + (((state.strip_cursor_us as f64 - start_us) / span_us) * f64::from(width)).round() as i32;
+    if cursor_x >= target.left && cursor_x <= target.right {
+        let cursor_pen = unsafe { CreatePen(PS_SOLID, 2, qicut_strip_rgb(255, 191, 105)) };
+        if !cursor_pen.is_null() {
+            let old_pen = unsafe { SelectObject(hdc, cursor_pen as _) };
+            unsafe {
+                MoveToEx(hdc, cursor_x, image_top - 2, std::ptr::null_mut());
+                LineTo(hdc, cursor_x, target.bottom - 2);
+                SelectObject(hdc, old_pen);
+                DeleteObject(cursor_pen as _);
+            }
+        }
+    }
+    let caption = qicut_wide(&format!(
+        "Filmstrip   {}   Zoom {:.1}×   Drag to scrub · Ctrl+wheel to zoom · Shift+drag to pan · Enter to add",
+        qicut_format_moment(state.strip_cursor_us),
+        state.strip_zoom
+    ));
+    unsafe {
+        TextOutW(
+            hdc,
+            target.left + 8,
+            target.top + 4,
+            caption.as_ptr(),
+            caption.len().saturating_sub(1) as i32,
+        );
+    }
+}
+
+fn qicut_strip_rgb(red: u8, green: u8, blue: u8) -> u32 {
+    u32::from(red) | (u32::from(green) << 8) | (u32::from(blue) << 16)
+}
+
+fn qicut_strip_cell_step(span_us: f64, width_px: i32) -> u64 {
+    let minimum_step_us = span_us.max(1.0) * 112.0 / f64::from(width_px.max(1));
+    QICUT_STILL_STRIP_CELL_STEPS_US
+        .iter()
+        .copied()
+        .find(|step| *step as f64 >= minimum_step_us)
+        .unwrap_or_else(|| {
+            *QICUT_STILL_STRIP_CELL_STEPS_US
+                .last()
+                .unwrap_or(&1_800_000_000)
+        })
+}
+
+fn qicut_strip_visible_times(
+    sequence: &QiCutSequence,
+    duration_us: u64,
+    start_us: f64,
+    zoom: f64,
+    width_px: i32,
+) -> Vec<u64> {
+    if duration_us == 0 || width_px <= 0 {
+        return Vec::new();
+    }
+    let span_us = (duration_us as f64 / zoom.max(1.0)).clamp(1.0, duration_us as f64);
+    let start_us = start_us.clamp(0.0, (duration_us as f64 - span_us).max(0.0));
+    let end_us = (start_us + span_us).min(duration_us as f64);
+    let step_us = qicut_strip_cell_step(span_us, width_px);
+    let first_cell = (start_us / step_us as f64).floor() as u64;
+    let mut candidates = Vec::with_capacity(QICUT_STILL_STRIP_MAX_CELLS);
+    for cell in first_cell..first_cell.saturating_add(QICUT_STILL_STRIP_MAX_CELLS as u64) {
+        let cell_start = cell.saturating_mul(step_us);
+        if cell_start as f64 >= end_us {
+            break;
+        }
+        let cell_end = cell_start.saturating_add(step_us).min(duration_us);
+        if cell_end > cell_start {
+            candidates.push(cell_start + (cell_end - cell_start) / 2);
+        }
+    }
+    qicut_normalize_still_moments(
+        sequence,
+        duration_us,
+        &candidates,
+        QICUT_STILL_STRIP_MAX_CELLS,
+    )
+}
+
+fn qicut_schedule_strip_thumbnails(window: HWND, delay_ms: u32) {
+    unsafe {
+        SetTimer(window, QICUT_STILL_STRIP_TIMER, delay_ms.max(1), None);
+    }
+}
+
+fn qicut_start_strip_thumbnail_worker(window: HWND) {
+    let mut client = RECT::default();
+    unsafe { GetClientRect(window, &mut client) };
+    let strip_width = qicut_still_strip_rect(&client).right - qicut_still_strip_rect(&client).left;
+    let snapshot = qicut_still_moment_context().lock().ok().and_then(|state| {
+        let state = state.as_ref()?;
+        let visible = qicut_strip_visible_times(
+            &state.sequence,
+            state.duration_us,
+            state.strip_start_us,
+            state.strip_zoom,
+            strip_width,
+        );
+        let missing = visible
+            .into_iter()
+            .filter(|time_us| {
+                !state
+                    .strip_frames
+                    .iter()
+                    .any(|(cached, _)| cached == time_us)
+            })
+            .collect::<Vec<_>>();
+        (!missing.is_empty() && state.strip_receiver.is_none() && state.preview_receiver.is_none())
+            .then_some((
+                state.project_id.clone(),
+                state.project_revision,
+                state.sequence_id.clone(),
+                state.strip_generation,
+                missing,
+            ))
+    });
+    let Some((project_id, revision, sequence_id, generation, times_us)) = snapshot else {
+        return;
+    };
+    let (store, project, current_sequence_id) = match qicut_editor::qicut_operation_context() {
+        Ok(context) => context,
+        Err(message) => {
+            qicut_update_status(window, Some(&message));
+            return;
+        }
+    };
+    if project.project_id != project_id
+        || project.revision != revision
+        || current_sequence_id != sequence_id
+    {
+        qicut_update_status(
+            window,
+            Some("The project changed while this picker was open. Close it and reopen the picker."),
+        );
+        return;
+    }
+    let (sender, receiver) = sync_channel(1);
+    if let Ok(mut state) = qicut_still_moment_context().lock()
+        && let Some(state) = state.as_mut()
+        && state.strip_receiver.is_none()
+    {
+        state.strip_receiver = Some(receiver);
+        state.strip_render_generation = Some(generation);
+    } else {
+        return;
+    }
+    if unsafe {
+        SetTimer(
+            window,
+            QICUT_STILL_STRIP_POLL_TIMER,
+            QICUT_STILL_PREVIEW_POLL_MS,
+            None,
+        )
+    } == 0
+    {
+        if let Ok(mut state) = qicut_still_moment_context().lock()
+            && let Some(state) = state.as_mut()
+        {
+            state.strip_receiver = None;
+            state.strip_render_generation = None;
+        }
+        qicut_update_status(
+            window,
+            Some("Windows could not schedule filmstrip updates."),
+        );
+        return;
+    }
+    let worker = thread::Builder::new()
+        .name("qicut-still-filmstrip".to_owned())
+        .spawn(move || {
+            let result = qicut_editor::qicut_render_still_moment_strip(
+                &store,
+                &project,
+                &sequence_id,
+                &times_us,
+            );
+            let _ = sender.send(result);
+        });
+    if let Err(error) = worker {
+        unsafe { KillTimer(window, QICUT_STILL_STRIP_POLL_TIMER) };
+        if let Ok(mut state) = qicut_still_moment_context().lock()
+            && let Some(state) = state.as_mut()
+        {
+            state.strip_receiver = None;
+            state.strip_render_generation = None;
+        }
+        qicut_update_status(
+            window,
+            Some(&format!("Could not start filmstrip rendering: {error}")),
+        );
+    }
+}
+
+fn qicut_poll_strip_thumbnails(window: HWND) {
+    let result = qicut_still_moment_context()
+        .lock()
+        .ok()
+        .and_then(|mut context| {
+            let state = context.as_mut()?;
+            let result = match state.strip_receiver.as_ref()?.try_recv() {
+                Ok(result) => Some(result),
+                Err(TryRecvError::Disconnected) => Some(Err(
+                    "The filmstrip renderer ended without a result".to_owned(),
+                )),
+                Err(TryRecvError::Empty) => None,
+            }?;
+            let generation = state.strip_render_generation.take();
+            state.strip_receiver = None;
+            Some((generation, result))
+        });
+    let Some((generation, result)) = result else {
+        return;
+    };
+    unsafe { KillTimer(window, QICUT_STILL_STRIP_POLL_TIMER) };
+    let mut retry_latest_view = false;
+    match result {
+        Ok(frames) => {
+            let mut client = RECT::default();
+            unsafe { GetClientRect(window, &mut client) };
+            let strip_width =
+                qicut_still_strip_rect(&client).right - qicut_still_strip_rect(&client).left;
+            if let Ok(mut context) = qicut_still_moment_context().lock()
+                && let Some(state) = context.as_mut()
+                && generation == Some(state.strip_generation)
+            {
+                let visible = qicut_strip_visible_times(
+                    &state.sequence,
+                    state.duration_us,
+                    state.strip_start_us,
+                    state.strip_zoom,
+                    strip_width,
+                );
+                state
+                    .strip_frames
+                    .retain(|(time_us, _)| visible.contains(time_us));
+                state.strip_frames.extend(
+                    frames
+                        .into_iter()
+                        .filter(|(time_us, _)| visible.contains(time_us)),
+                );
+                state.strip_frames.sort_by_key(|(time_us, _)| *time_us);
+                state.strip_frames.dedup_by_key(|(time_us, _)| *time_us);
+                state.strip_frames.truncate(QICUT_STILL_STRIP_MAX_CELLS);
+            }
+            retry_latest_view = true;
+        }
+        Err(message) => qicut_update_status(
+            window,
+            Some(&format!("Filmstrip preview failed: {message}")),
+        ),
+    }
+    unsafe { InvalidateRect(window, null(), 1) };
+    if retry_latest_view {
+        qicut_schedule_strip_thumbnails(window, 80);
+    }
+    let cursor_preview_pending = qicut_still_moment_context()
+        .lock()
+        .ok()
+        .is_some_and(|state| {
+            state
+                .as_ref()
+                .is_some_and(|state| state.cursor_preview_pending)
+        });
+    if cursor_preview_pending {
+        qicut_schedule_cursor_preview(window);
+    }
+}
+
+fn qicut_strip_time_at(window: HWND, x: i32) -> Option<u64> {
+    let mut client = RECT::default();
+    unsafe { GetClientRect(window, &mut client) };
+    let strip = qicut_still_strip_rect(&client);
+    if x < strip.left || x > strip.right {
+        return None;
+    }
+    let state = qicut_still_moment_context().lock().ok()?;
+    let state = state.as_ref()?;
+    if state.duration_us == 0 {
+        return None;
+    }
+    let width = (strip.right - strip.left).max(1);
+    let span_us = state.duration_us as f64 / state.strip_zoom.max(1.0);
+    let fraction = f64::from(x - strip.left) / f64::from(width);
+    let requested = (state.strip_start_us + fraction * span_us)
+        .round()
+        .clamp(0.0, state.duration_us.saturating_sub(1) as f64) as u64;
+    qicut_normalize_still_moments(&state.sequence, state.duration_us, &[requested], 1)
+        .first()
+        .copied()
+}
+
+fn qicut_strip_fraction_at(window: HWND, x: i32) -> Option<f64> {
+    let mut client = RECT::default();
+    unsafe { GetClientRect(window, &mut client) };
+    let strip = qicut_still_strip_rect(&client);
+    (x >= strip.left && x <= strip.right)
+        .then(|| f64::from(x - strip.left) / f64::from((strip.right - strip.left).max(1)))
+}
+
+fn qicut_begin_strip_drag(window: HWND, x: i32, y: i32) -> bool {
+    let mut client = RECT::default();
+    unsafe { GetClientRect(window, &mut client) };
+    let strip = qicut_still_strip_rect(&client);
+    if x < strip.left || x > strip.right || y < strip.top || y > strip.bottom {
+        return false;
+    }
+    let Some(time_us) = qicut_strip_time_at(window, x) else {
+        return true;
+    };
+    let selected_rows = qicut_selected_rows(window).unwrap_or_default();
+    let mode = qicut_still_moment_context().lock().ok().and_then(|state| {
+        let state = state.as_ref()?;
+        let width = f64::from((strip.right - strip.left).max(1));
+        let span_us = state.duration_us as f64 / state.strip_zoom.max(1.0);
+        let selected = selected_rows
+            .iter()
+            .filter_map(|row| {
+                state.candidates.get(*row).map(|at_us| {
+                    (
+                        *at_us,
+                        (f64::from(strip.left)
+                            + (*at_us as f64 - state.strip_start_us) / span_us * width)
+                            .round() as i32,
+                    )
+                })
+            })
+            .min_by_key(|(_, marker_x)| marker_x.abs_diff(x));
+        if let Some((at_us, marker_x)) = selected
+            && marker_x.abs_diff(x) <= 9
+        {
+            return Some(QiCutStillStripDragMode::MoveSelected(at_us));
+        }
+        Some(if unsafe { GetKeyState(i32::from(VK_SHIFT)) } < 0 {
+            QiCutStillStripDragMode::Pan
+        } else {
+            QiCutStillStripDragMode::Cursor
+        })
+    });
+    let Some(mode) = mode else {
+        return true;
+    };
+    if let Ok(mut state) = qicut_still_moment_context().lock()
+        && let Some(state) = state.as_mut()
+    {
+        state.strip_drag = Some(QiCutStillStripDrag {
+            start_x: x,
+            start_us: state.strip_start_us,
+            mode,
+        });
+    }
+    unsafe { SetFocus(window) };
+    unsafe { SetCapture(window) };
+    if !matches!(mode, QiCutStillStripDragMode::Pan) {
+        qicut_set_cursor(window, time_us, true);
+    }
+    true
+}
+
+fn qicut_update_strip_drag(window: HWND, x: i32) -> bool {
+    let drag = qicut_still_moment_context()
+        .lock()
+        .ok()
+        .and_then(|state| state.as_ref().and_then(|state| state.strip_drag));
+    let Some(drag) = drag else {
+        return false;
+    };
+    match drag.mode {
+        QiCutStillStripDragMode::Pan => {
+            let mut client = RECT::default();
+            unsafe { GetClientRect(window, &mut client) };
+            let strip = qicut_still_strip_rect(&client);
+            let view_changed = qicut_still_moment_context()
+                .lock()
+                .ok()
+                .and_then(|mut context| {
+                    let state = context.as_mut()?;
+                    let span_us = state.duration_us as f64 / state.strip_zoom.max(1.0);
+                    let delta = f64::from(x - drag.start_x) * span_us
+                        / f64::from((strip.right - strip.left).max(1));
+                    let start_us = (drag.start_us - delta)
+                        .clamp(0.0, (state.duration_us as f64 - span_us).max(0.0));
+                    if (state.strip_start_us - start_us).abs() <= 0.5 {
+                        return None;
+                    }
+                    state.strip_start_us = start_us;
+                    state.strip_generation = state.strip_generation.wrapping_add(1);
+                    Some(())
+                })
+                .is_some();
+            if view_changed {
+                qicut_schedule_strip_thumbnails(window, 120);
+                unsafe { InvalidateRect(window, null(), 1) };
+            }
+        }
+        QiCutStillStripDragMode::Cursor | QiCutStillStripDragMode::MoveSelected(_) => {
+            if let Some(time_us) = qicut_strip_time_at(window, x) {
+                qicut_set_cursor(window, time_us, true);
+            }
+        }
+    }
+    true
+}
+
+fn qicut_end_strip_drag(window: HWND) -> bool {
+    let drag = qicut_still_moment_context()
+        .lock()
+        .ok()
+        .and_then(|mut state| state.as_mut().and_then(|state| state.strip_drag.take()));
+    let Some(drag) = drag else {
+        return false;
+    };
+    unsafe { ReleaseCapture() };
+    match drag.mode {
+        QiCutStillStripDragMode::MoveSelected(from_us) => {
+            let to_us = qicut_still_moment_context()
+                .lock()
+                .ok()
+                .and_then(|state| state.as_ref().map(|state| state.strip_cursor_us))
+                .unwrap_or(from_us);
+            qicut_move_selected_candidate(window, from_us, to_us);
+        }
+        QiCutStillStripDragMode::Cursor => qicut_schedule_cursor_preview(window),
+        QiCutStillStripDragMode::Pan => qicut_schedule_strip_thumbnails(window, 80),
+    }
+    true
+}
+
+fn qicut_set_cursor(window: HWND, requested_us: u64, preview: bool) {
+    let changed_view = qicut_still_moment_context()
+        .lock()
+        .ok()
+        .and_then(|mut context| {
+            let state = context.as_mut()?;
+            let time_us = qicut_normalize_still_moments(
+                &state.sequence,
+                state.duration_us,
+                &[requested_us],
+                1,
+            )
+            .first()
+            .copied()?;
+            state.strip_cursor_us = time_us;
+            let span_us = state.duration_us as f64 / state.strip_zoom.max(1.0);
+            let margin = span_us / 10.0;
+            let mut new_start = state.strip_start_us;
+            if (time_us as f64) < new_start + margin {
+                new_start = time_us as f64 - margin;
+            } else if (time_us as f64) > new_start + span_us - margin {
+                new_start = time_us as f64 - span_us + margin;
+            }
+            new_start = new_start.clamp(0.0, (state.duration_us as f64 - span_us).max(0.0));
+            let view_changed = (new_start - state.strip_start_us).abs() > 0.5;
+            if view_changed {
+                state.strip_start_us = new_start;
+                state.strip_generation = state.strip_generation.wrapping_add(1);
+            }
+            Some(view_changed)
+        });
+    if let Some(view_changed) = changed_view {
+        if preview
+            && let Ok(mut context) = qicut_still_moment_context().lock()
+            && let Some(state) = context.as_mut()
+        {
+            state.cursor_preview_pending = true;
+        }
+        if view_changed {
+            qicut_schedule_strip_thumbnails(window, 120);
+        }
+        unsafe { InvalidateRect(window, null(), 1) };
+        if preview {
+            unsafe { SetTimer(window, QICUT_STILL_CURSOR_PREVIEW_TIMER, 280, None) };
+        }
+    }
+}
+
+fn qicut_schedule_cursor_preview(window: HWND) {
+    unsafe {
+        SetTimer(window, QICUT_STILL_CURSOR_PREVIEW_TIMER, 160, None);
+    }
+}
+
+fn qicut_zoom_strip(window: HWND, factor: f64, anchor: f64) {
+    let changed = qicut_still_moment_context()
+        .lock()
+        .ok()
+        .and_then(|mut context| {
+            let state = context.as_mut()?;
+            if state.duration_us == 0 {
+                return None;
+            }
+            let old_span = state.duration_us as f64 / state.strip_zoom.max(1.0);
+            let pivot = state.strip_start_us + anchor.clamp(0.0, 1.0) * old_span;
+            let zoom = (state.strip_zoom * factor)
+                .clamp(1.0, (state.duration_us as f64 / 1_000_000.0).max(1.0));
+            let span = state.duration_us as f64 / zoom;
+            let start = (pivot - anchor.clamp(0.0, 1.0) * span)
+                .clamp(0.0, (state.duration_us as f64 - span).max(0.0));
+            if (zoom - state.strip_zoom).abs() < 0.000_1
+                && (start - state.strip_start_us).abs() < 0.5
+            {
+                return None;
+            }
+            state.strip_zoom = zoom;
+            state.strip_start_us = start;
+            state.strip_generation = state.strip_generation.wrapping_add(1);
+            Some(())
+        });
+    if changed.is_some() {
+        qicut_schedule_strip_thumbnails(window, 100);
+        unsafe { InvalidateRect(window, null(), 1) };
+    }
+}
+
+fn qicut_pan_strip(window: HWND, delta_fraction: f64) {
+    let changed = qicut_still_moment_context()
+        .lock()
+        .ok()
+        .and_then(|mut context| {
+            let state = context.as_mut()?;
+            let span_us = state.duration_us as f64 / state.strip_zoom.max(1.0);
+            let start = (state.strip_start_us + delta_fraction * span_us)
+                .clamp(0.0, (state.duration_us as f64 - span_us).max(0.0));
+            if (start - state.strip_start_us).abs() < 0.5 {
+                return None;
+            }
+            state.strip_start_us = start;
+            state.strip_generation = state.strip_generation.wrapping_add(1);
+            Some(())
+        });
+    if changed.is_some() {
+        qicut_schedule_strip_thumbnails(window, 100);
+        unsafe { InvalidateRect(window, null(), 1) };
+    }
+}
+
+fn qicut_handle_strip_wheel(window: HWND, wparam: WPARAM, lparam: LPARAM) -> bool {
+    let mut point = POINT {
+        x: (lparam as u16 as i16) as i32,
+        y: ((lparam >> 16) as u16 as i16) as i32,
+    };
+    if unsafe { ScreenToClient(window, &mut point) } == 0
+        || qicut_strip_fraction_at(window, point.x).is_none()
+    {
+        return false;
+    }
+    let delta = ((wparam >> 16) as u16 as i16) as f64 / 120.0;
+    if delta == 0.0 {
+        return true;
+    }
+    if unsafe { GetKeyState(i32::from(VK_CONTROL)) } < 0 {
+        let anchor = qicut_strip_fraction_at(window, point.x).unwrap_or(0.5);
+        qicut_zoom_strip(window, 1.2_f64.powf(delta), anchor);
+    } else {
+        let sign = if unsafe { GetKeyState(i32::from(VK_SHIFT)) } < 0 {
+            1.0
+        } else {
+            -1.0
+        };
+        qicut_pan_strip(window, sign * delta * 0.12);
+    }
+    true
+}
+
+fn qicut_move_selected_candidate(window: HWND, from_us: u64, to_us: u64) {
+    let selected_times = qicut_selected_rows(window)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|row| {
+            qicut_still_moment_context()
+                .lock()
+                .ok()
+                .and_then(|state| state.as_ref()?.candidates.get(row).copied())
+        })
+        .collect::<Vec<_>>();
+    let identity = qicut_still_moment_context().lock().ok().and_then(|state| {
+        state.as_ref().map(|state| {
+            (
+                state.project_id.clone(),
+                state.project_revision,
+                state.sequence_id.clone(),
+                state.duration_us,
+                state.candidates.clone(),
+            )
+        })
+    });
+    let Some((project_id, revision, sequence_id, duration_us, candidates)) = identity else {
+        return;
+    };
+    let (_, project, current_sequence_id) = match qicut_editor::qicut_operation_context() {
+        Ok(context) => context,
+        Err(message) => {
+            qicut_update_status(window, Some(&message));
+            return;
+        }
+    };
+    if project.project_id != project_id
+        || project.revision != revision
+        || current_sequence_id != sequence_id
+    {
+        qicut_update_status(
+            window,
+            Some("The project changed while this picker was open. Close it and reopen the picker."),
+        );
+        return;
+    }
+    let Some(sequence) = project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == sequence_id)
+    else {
+        qicut_update_status(window, Some("The selected sequence no longer exists."));
+        return;
+    };
+    let requested = candidates
+        .iter()
+        .map(|time_us| if *time_us == from_us { to_us } else { *time_us })
+        .collect::<Vec<_>>();
+    let moved =
+        qicut_normalize_still_moments(sequence, duration_us, &requested, QICUT_STILL_MAX_MOMENTS);
+    let Some(target) = qicut_normalize_still_moments(sequence, duration_us, &[to_us], 1)
+        .first()
+        .copied()
+    else {
+        return;
+    };
+    if !moved.contains(&target) {
+        qicut_update_status(
+            window,
+            Some("Could not move the selected frame to that sequence time."),
+        );
+        return;
+    }
+    if let Ok(mut state) = qicut_still_moment_context().lock()
+        && let Some(state) = state.as_mut()
+    {
+        state.candidates = moved.clone();
+        state.saved_count = 0;
+    }
+    qicut_render_candidates(window, false);
+    let list = unsafe { GetDlgItem(window, i32::from(QICUT_STILL_LIST)) };
+    for (row, time_us) in moved.iter().enumerate() {
+        if *time_us == target || selected_times.contains(time_us) {
+            unsafe { SendMessageW(list, LB_SETSEL, 1, row as isize) };
+        }
+    }
+    qicut_update_status(
+        window,
+        Some(&format!(
+            "Moved selected frame to {}.",
+            qicut_format_moment(target)
+        )),
+    );
+}
+
+fn qicut_step_cursor(window: HWND, direction: i64) {
+    let target = qicut_still_moment_context().lock().ok().and_then(|state| {
+        let state = state.as_ref()?;
+        if unsafe { GetKeyState(i32::from(VK_SHIFT)) } < 0 {
+            let delta = 1_000_000_u64;
+            return Some(if direction < 0 {
+                state.strip_cursor_us.saturating_sub(delta)
+            } else {
+                state.strip_cursor_us.saturating_add(delta)
+            });
+        }
+        let numerator = u128::from(state.sequence.frame_rate.numerator.max(1));
+        let denominator = u128::from(state.sequence.frame_rate.denominator.max(1)) * 1_000_000;
+        let frame_us = u64::try_from((denominator + numerator / 2) / numerator)
+            .unwrap_or(1)
+            .max(1);
+        Some(if direction < 0 {
+            state.strip_cursor_us.saturating_sub(frame_us)
+        } else {
+            state.strip_cursor_us.saturating_add(frame_us)
+        })
+    });
+    if let Some(target) = target {
+        qicut_set_cursor(window, target, true);
+    }
+}
+
+fn qicut_move_cursor_to_edge(window: HWND, to_end: bool) {
+    let target = qicut_still_moment_context().lock().ok().and_then(|state| {
+        state.as_ref().map(|state| {
+            if to_end {
+                state.duration_us.saturating_sub(1)
+            } else {
+                0
+            }
+        })
+    });
+    if let Some(target) = target {
+        qicut_set_cursor(window, target, true);
+    }
 }
 
 fn qicut_update_interval_enabled(window: HWND) {
@@ -603,6 +1600,24 @@ fn qicut_generate_candidates(window: HWND) {
 }
 
 fn qicut_add_playhead(window: HWND) {
+    qicut_add_moment(
+        window,
+        qicut_editor::qicut_current_playhead_us(),
+        "editor playhead",
+    );
+}
+
+fn qicut_add_cursor(window: HWND) {
+    let time_us = qicut_still_moment_context()
+        .lock()
+        .ok()
+        .and_then(|state| state.as_ref().map(|state| state.strip_cursor_us));
+    if let Some(time_us) = time_us {
+        qicut_add_moment(window, time_us, "filmstrip cursor");
+    }
+}
+
+fn qicut_add_moment(window: HWND, requested_us: u64, source: &str) {
     let selected_rows = match qicut_selected_rows(window) {
         Ok(rows) => rows,
         Err(message) => {
@@ -658,11 +1673,10 @@ fn qicut_add_playhead(window: HWND) {
         );
         return;
     }
-    let playhead_us = qicut_editor::qicut_current_playhead_us();
-    if duration_us == 0 || playhead_us >= duration_us {
+    if duration_us == 0 || requested_us >= duration_us {
         qicut_update_status(
             window,
-            Some("Move the playhead inside the selected sequence before adding a frame."),
+            Some("Move the cursor inside the selected sequence before adding a frame."),
         );
         return;
     }
@@ -675,18 +1689,18 @@ fn qicut_add_playhead(window: HWND) {
         return;
     };
     let Some(added_time_us) =
-        qicut_normalize_still_moments(sequence, duration_us, &[playhead_us], 1)
+        qicut_normalize_still_moments(sequence, duration_us, &[requested_us], 1)
             .first()
             .copied()
     else {
         qicut_update_status(
             window,
-            Some("Could not align the playhead to a sequence frame."),
+            Some("Could not align the requested time to a sequence frame."),
         );
         return;
     };
     let mut requested = candidates;
-    requested.push(playhead_us);
+    requested.push(requested_us);
     requested.sort_unstable();
     let moments = qicut_normalize_still_moments(sequence, duration_us, &requested, 500);
     if moments.len() == 500 && !moments.contains(&added_time_us) {
@@ -701,8 +1715,7 @@ fn qicut_add_playhead(window: HWND) {
     {
         state.candidates = moments.clone();
         state.saved_count = 0;
-        state.preview = None;
-        state.preview_at_us = None;
+        state.strip_cursor_us = added_time_us;
     }
     qicut_render_candidates(window, false);
     let list = unsafe { GetDlgItem(window, i32::from(QICUT_STILL_LIST)) };
@@ -714,10 +1727,11 @@ fn qicut_add_playhead(window: HWND) {
     qicut_update_status(
         window,
         Some(&format!(
-            "Added playhead frame at {}.",
+            "Added {source} frame at {}.",
             qicut_format_moment(added_time_us)
         )),
     );
+    unsafe { InvalidateRect(window, null(), 1) };
 }
 
 fn qicut_remove_selected_candidates(window: HWND) {
@@ -782,28 +1796,69 @@ fn qicut_preview_selected(window: HWND) {
         qicut_update_status(window, Some("Select a moment before previewing."));
         return;
     };
-    let identity = qicut_still_moment_context().lock().ok().and_then(|state| {
-        state.as_ref().and_then(|state| {
-            state.candidates.get(row).copied().map(|time_us| {
-                (
-                    state.project_id.clone(),
-                    state.project_revision,
-                    state.sequence_id.clone(),
-                    time_us,
-                    state.preview_receiver.is_some(),
-                )
-            })
-        })
+    let time_us = qicut_still_moment_context().lock().ok().and_then(|state| {
+        state
+            .as_ref()
+            .and_then(|state| state.candidates.get(row).copied())
     });
-    let Some((project_id, revision, sequence_id, time_us, already_rendering)) = identity else {
+    if let Some(time_us) = time_us {
+        qicut_start_preview_at(window, time_us, false);
+    } else {
         qicut_update_status(
             window,
             Some("The still-moment list changed. Generate the picks again."),
         );
+    }
+}
+
+fn qicut_preview_cursor(window: HWND) {
+    let time_us = qicut_still_moment_context()
+        .lock()
+        .ok()
+        .and_then(|state| state.as_ref().map(|state| state.strip_cursor_us));
+    if let Some(time_us) = time_us {
+        qicut_start_preview_at(window, time_us, true);
+    }
+}
+
+fn qicut_start_preview_at(window: HWND, time_us: u64, follows_cursor: bool) {
+    let identity = qicut_still_moment_context().lock().ok().and_then(|state| {
+        state.as_ref().map(|state| {
+            (
+                state.project_id.clone(),
+                state.project_revision,
+                state.sequence_id.clone(),
+                state.preview_receiver.is_some(),
+            )
+        })
+    });
+    let Some((project_id, revision, sequence_id, already_rendering)) = identity else {
+        qicut_update_status(
+            window,
+            Some("QiCut still-moment window state is unavailable."),
+        );
         return;
     };
-    if already_rendering {
-        qicut_update_status(window, Some("A frame preview is already rendering."));
+    let strip_rendering = qicut_still_moment_context()
+        .lock()
+        .ok()
+        .is_some_and(|state| {
+            state
+                .as_ref()
+                .is_some_and(|state| state.strip_receiver.is_some())
+        });
+    if already_rendering || strip_rendering {
+        if follows_cursor
+            && let Ok(mut context) = qicut_still_moment_context().lock()
+            && let Some(state) = context.as_mut()
+        {
+            state.cursor_preview_pending = true;
+        } else if strip_rendering {
+            qicut_update_status(
+                window,
+                Some("Wait for the filmstrip thumbnails to finish rendering."),
+            );
+        }
         return;
     }
     let (store, project, current_sequence_id) = match qicut_editor::qicut_operation_context() {
@@ -829,6 +1884,10 @@ fn qicut_preview_selected(window: HWND) {
     {
         context.preview = None;
         context.preview_at_us = Some(time_us);
+        context.preview_follows_cursor = follows_cursor;
+        if follows_cursor {
+            context.cursor_preview_pending = false;
+        }
         context.preview_receiver = Some(receiver);
     } else {
         qicut_update_status(
@@ -851,6 +1910,8 @@ fn qicut_preview_selected(window: HWND) {
         {
             context.preview_receiver = None;
             context.preview_at_us = None;
+            context.preview_follows_cursor = false;
+            context.cursor_preview_pending = follows_cursor;
         }
         qicut_update_status(
             window,
@@ -884,6 +1945,8 @@ fn qicut_preview_selected(window: HWND) {
         {
             context.preview_receiver = None;
             context.preview_at_us = None;
+            context.preview_follows_cursor = false;
+            context.cursor_preview_pending = follows_cursor;
         }
         qicut_set_preview_controls(window, true);
         qicut_update_status(
@@ -926,31 +1989,49 @@ fn qicut_poll_preview(window: HWND) {
             }?;
             context.preview_receiver = None;
             let time_us = context.preview_at_us.take().unwrap_or_default();
-            match result {
+            let follows_cursor = context.preview_follows_cursor;
+            context.preview_follows_cursor = false;
+            let preview_result = match result {
+                Ok(_preview) if follows_cursor && context.strip_cursor_us != time_us => {
+                    context.preview = None;
+                    Ok((time_us, true))
+                }
                 Ok(preview) => {
                     context.preview = Some(preview);
-                    Some(Ok(time_us))
+                    Ok((time_us, false))
                 }
                 Err(message) => {
                     context.preview = None;
-                    Some(Err(message))
+                    Err(message)
                 }
-            }
+            };
+            Some((preview_result, context.cursor_preview_pending))
         });
-    let Some(result) = result else {
+    let Some((result, cursor_preview_pending)) = result else {
         return;
     };
     unsafe { KillTimer(window, QICUT_STILL_PREVIEW_TIMER) };
     qicut_set_preview_controls(window, true);
     unsafe { InvalidateRect(window, null(), 1) };
+    if cursor_preview_pending {
+        qicut_schedule_cursor_preview(window);
+    } else {
+        qicut_schedule_strip_thumbnails(window, 80);
+    }
     match result {
-        Ok(time_us) => qicut_update_status(
-            window,
-            Some(&format!(
-                "Preview rendered at {}.",
-                qicut_format_moment(time_us)
-            )),
-        ),
+        Ok((time_us, stale_cursor)) => {
+            if stale_cursor {
+                qicut_schedule_cursor_preview(window);
+            } else {
+                qicut_update_status(
+                    window,
+                    Some(&format!(
+                        "Preview rendered at {}.",
+                        qicut_format_moment(time_us)
+                    )),
+                );
+            }
+        }
         Err(message) => qicut_update_status(window, Some(&message)),
     }
 }
@@ -1110,6 +2191,14 @@ fn qicut_save_selection(window: HWND) {
             Some(&format!("Could not save still moments: {error}")),
         ),
     }
+}
+
+fn qicut_format_strip_time(time_us: u64) -> String {
+    let total_seconds = time_us / 1_000_000;
+    let hours = total_seconds / 3_600;
+    let minutes = (total_seconds / 60) % 60;
+    let seconds = total_seconds % 60;
+    format!("{hours:02}:{minutes:02}:{seconds:02}")
 }
 
 fn qicut_format_moment(time_us: u64) -> String {

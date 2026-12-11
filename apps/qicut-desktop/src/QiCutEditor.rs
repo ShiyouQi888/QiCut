@@ -60,8 +60,9 @@ use qicut_project::{
 use qicut_render::{
     QiCutAudioExportFormat, QiCutAudioExportOptions, QiCutAudioPcmStream, QiCutGifExportOptions,
     QiCutRenderEngine, QiCutRenderOptions, QiCutRenderSession, QiCutStillBatchExportOptions,
-    QiCutStillExportOptions, QiCutStillSetDelivery, QiCutVideoFrame, QiCutVideoFrameStream,
-    QiCutWaveformPoint, qicut_isolate_visual_clip_project, qicut_render_openfilm_animated_sticker,
+    QiCutStillExportOptions, QiCutStillFormat, QiCutStillSetDelivery, QiCutVideoFrame,
+    QiCutVideoFrameStream, QiCutWaveformPoint, qicut_isolate_visual_clip_project,
+    qicut_render_openfilm_animated_sticker,
 };
 use qicut_services::qicut_fetch_openfilm_library_file;
 use tokio::{net::TcpListener, sync::Semaphore, time::timeout};
@@ -19900,6 +19901,69 @@ fn qicut_render_preview(
         playhead_us: None,
         preview: Some(preview),
     })
+}
+
+pub(super) fn qicut_render_still_moment_strip(
+    store: &QiCutProjectStore,
+    project: &QiCutProject,
+    sequence_id: &str,
+    times_us: &[u64],
+) -> Result<Vec<(u64, QiCutPreviewFrame)>, String> {
+    if times_us.is_empty() {
+        return Ok(Vec::new());
+    }
+    let output_name = format!("qicut-still-filmstrip-{:x}", qicut_timestamp());
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())?;
+    let result = runtime
+        .block_on(
+            QiCutRenderEngine::from_environment().export_sequence_stills(
+                store,
+                project,
+                sequence_id,
+                &output_name,
+                QiCutStillBatchExportOptions {
+                    at_us: times_us.to_vec(),
+                    short_edge: Some(96.0),
+                    format: QiCutStillFormat::Png,
+                    delivery: QiCutStillSetDelivery::Files,
+                    ..QiCutStillBatchExportOptions::default()
+                },
+            ),
+        )
+        .map_err(|error| error.to_string())?;
+
+    let mut frames = Vec::with_capacity(result.at_us.len());
+    let mut first_error = None;
+    for (time_us, relative_path) in result.at_us.into_iter().zip(result.output_relative_paths) {
+        let decoded = store
+            .resolve_export_path(&relative_path)
+            .map_err(|error| error.to_string())
+            .and_then(|path| {
+                let frame = qicut_load_preview(&path);
+                let cleanup = std::fs::remove_file(&path);
+                match (frame, cleanup) {
+                    (Ok(frame), Ok(())) => Ok(frame),
+                    (Err(error), _) => Err(error),
+                    (Ok(_), Err(error)) => Err(format!(
+                        "Could not clean up temporary filmstrip frame: {error}"
+                    )),
+                }
+            });
+        match decoded {
+            Ok(frame) => frames.push((time_us, frame)),
+            Err(error) => {
+                first_error.get_or_insert(error);
+            }
+        }
+    }
+    if let Some(error) = first_error {
+        Err(error)
+    } else {
+        Ok(frames)
+    }
 }
 
 pub(super) fn qicut_render_still_moment_preview(
