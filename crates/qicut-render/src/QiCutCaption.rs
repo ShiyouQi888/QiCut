@@ -2210,26 +2210,46 @@ fn qicut_caption_lines_fit_without_wrapping(
     let available_width =
         canvas_width.saturating_sub(placement.margin_left.saturating_add(placement.margin_right));
     let font_size = f64::from(style.font_size_px);
-    let letter_spacing = (f64::from(style.letter_spacing_hundredths_px) / 100.0).max(0.0);
-    let outline = f64::from(style.outline_px) * 2.0;
     lines.iter().all(|line| {
         let displayed = style.text_transform.apply(&qicut_decode_vtt_entities(line));
         let characters = displayed.chars().collect::<Vec<_>>();
-        let advance = characters
-            .iter()
-            .map(|character| {
-                if matches!(*character as u32, 0x0300..=0x036F | 0x0591..=0x05C7 | 0x064B..=0x065F)
-                {
-                    0.0
-                } else if matches!(*character as u32, 0x1F000..=0x1FAFF) {
-                    font_size * 2.0
-                } else {
-                    font_size
-                }
-            })
-            .sum::<f64>();
-        let spacing = characters.len().saturating_sub(1) as f64 * letter_spacing;
-        advance + spacing + outline <= f64::from(available_width)
+        let letter_spacing = f64::from(style.letter_spacing_hundredths_px) / 100.0;
+        let font_style = if style.italic {
+            super::QiCutFontStyle::Italic
+        } else {
+            super::QiCutFontStyle::Normal
+        };
+        let measured_width = super::qicut_text_font_metrics(
+            &style.font_family,
+            &displayed,
+            font_size,
+            letter_spacing,
+            f64::from(style.outline_px),
+            if style.bold { 700.0 } else { 400.0 },
+            font_style,
+            None,
+        )
+        .map(|metrics| metrics.measure(&displayed));
+        let width = measured_width.unwrap_or_else(|| {
+            let advance = characters
+                .iter()
+                .map(|character| {
+                    if matches!(
+                        *character as u32,
+                        0x0300..=0x036F | 0x0591..=0x05C7 | 0x064B..=0x065F
+                    ) {
+                        0.0
+                    } else if matches!(*character as u32, 0x1F000..=0x1FAFF) {
+                        font_size * 2.0
+                    } else {
+                        font_size
+                    }
+                })
+                .sum::<f64>();
+            let spacing = characters.len().saturating_sub(1) as f64 * letter_spacing.max(0.0);
+            advance + spacing + f64::from(style.outline_px) * 2.0
+        });
+        width + (width * 0.05).max(1.0) <= f64::from(available_width)
     })
 }
 
