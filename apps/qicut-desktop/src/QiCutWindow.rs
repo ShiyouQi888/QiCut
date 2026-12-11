@@ -70,6 +70,7 @@ use windows_sys::Win32::{
     System::{Com::CoTaskMemFree, LibraryLoader::GetModuleHandleW},
     UI::{
         Controls::{
+            DRAWITEMSTRUCT,
             Dialogs::{
                 GetOpenFileNameW, GetSaveFileNameW, OFN_ALLOWMULTISELECT, OFN_EXPLORER,
                 OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST,
@@ -97,10 +98,10 @@ use windows_sys::Win32::{
             PostMessageW, PostQuitMessage, RegisterClassW, SW_HIDE, SW_SHOW, SendMessageW,
             SetTimer, SetWindowTextW, ShowWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
             TranslateMessage, WM_CAPTURECHANGED, WM_CHAR, WM_COMMAND, WM_CREATE, WM_DESTROY,
-            WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL,
-            WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN, WM_SIZE, WM_SYSKEYDOWN,
-            WM_TIMER, WNDCLASSW, WS_BORDER, WS_CHILD, WS_EX_CLIENTEDGE, WS_OVERLAPPEDWINDOW,
-            WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+            WM_DRAWITEM, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+            WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN, WM_SIZE,
+            WM_SYSKEYDOWN, WM_TIMER, WNDCLASSW, WS_BORDER, WS_CHILD, WS_EX_CLIENTEDGE,
+            WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
         },
     },
 };
@@ -686,6 +687,16 @@ unsafe extern "system" fn qicut_window_proc(
                     SetFocus(hwnd);
                 }
                 0
+            }
+            WM_DRAWITEM => {
+                if qicut_font_picker::qicut_draw_item(
+                    wparam as u16,
+                    lparam as *const DRAWITEMSTRUCT,
+                ) {
+                    1
+                } else {
+                    DefWindowProcW(hwnd, message, wparam, lparam)
+                }
             }
             WM_LBUTTONDOWN => {
                 if qicut_editor::qicut_clear_timeline_skim_preview() {
