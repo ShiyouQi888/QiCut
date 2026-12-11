@@ -3315,16 +3315,35 @@ unsafe fn qicut_draw_inspector_color_shots(
         .iter()
         .any(|clip_id| Some(clip_id.as_str()) != reference_id)
         || active_id.is_some_and(|clip_id| Some(clip_id) != reference_id);
+    let can_edit_reference = !state.busy;
     unsafe {
         qicut_draw_text(hdc, left + 16, 444, "COLOR SHOTS · REFERENCE", QICUT_TEXT);
         for (button_left, button_right, label, enabled) in [
-            (left + 12, left + 78, "Set Ref", active_id.is_some()),
-            (left + 84, left + 142, "Clear", reference_id.is_some()),
             (
-                left + 148,
+                left + 10,
+                left + 72,
+                "Set Ref",
+                can_edit_reference && active_id.is_some(),
+            ),
+            (
+                left + 76,
+                left + 124,
+                "Clear",
+                can_edit_reference && reference_id.is_some(),
+            ),
+            (
+                left + 128,
+                left + 182,
+                "Match",
+                can_edit_reference
+                    && reference_id.is_some()
+                    && active_id.is_some_and(|clip_id| Some(clip_id) != reference_id),
+            ),
+            (
+                left + 186,
                 right - 8,
                 "Copy Ref",
-                reference_id.is_some() && has_targets,
+                can_edit_reference && reference_id.is_some() && has_targets,
             ),
         ] {
             qicut_draw_inspector_button(
@@ -3347,7 +3366,7 @@ unsafe fn qicut_draw_inspector_color_shots(
             hdc,
             left + 14,
             496,
-            "Click a shot · Ctrl/Shift adds targets · source thumbnails",
+            "Click shots · Ctrl/Shift targets · SRC thumbnails",
             QICUT_TEXT_MUTED,
         );
     }

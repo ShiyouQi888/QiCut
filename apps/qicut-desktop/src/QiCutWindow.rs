@@ -11220,21 +11220,27 @@ fn qicut_handle_color_shots_inspector_click(
     if (QICUT_INSPECTOR_COLOR_SHOT_ACTION_TOP..QICUT_INSPECTOR_COLOR_SHOT_ACTION_TOP + 22)
         .contains(&y)
     {
-        let result = if (left + 12..left + 78).contains(&x) {
-            qicut_editor::qicut_set_color_reference_from_selected()
-        } else if (left + 84..left + 142).contains(&x) {
+        let (result, render_preview) = if (left + 10..left + 72).contains(&x) {
+            (
+                qicut_editor::qicut_set_color_reference_from_selected(),
+                false,
+            )
+        } else if (left + 76..left + 124).contains(&x) {
             qicut_editor::qicut_clear_color_reference();
-            Ok(())
-        } else if (left + 148..right - 8).contains(&x) {
-            qicut_editor::qicut_copy_color_grade_from_reference()
+            (Ok(()), false)
+        } else if (left + 128..left + 182).contains(&x) {
+            (
+                qicut_editor::qicut_spawn_color_match_from_reference(hwnd),
+                false,
+            )
+        } else if (left + 186..right - 8).contains(&x) {
+            (qicut_editor::qicut_copy_color_grade_from_reference(), true)
         } else {
             return true;
         };
         if let Err(error) = result {
             qicut_set_status(format!("Color reference operation failed: {error}"));
-        } else if x >= left + 148
-            && let Err(error) = qicut_editor::qicut_spawn_preview(hwnd)
-        {
+        } else if render_preview && let Err(error) = qicut_editor::qicut_spawn_preview(hwnd) {
             qicut_set_status(format!("Color grade copied; preview failed: {error}"));
         }
         unsafe { InvalidateRect(hwnd, null(), 0) };

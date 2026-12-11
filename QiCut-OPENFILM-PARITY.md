@@ -521,3 +521,5 @@ OpenFilm's `planCutRange` workflow now maps to the core `CutTimelineRange` trans
 
 
 2026-12-11 原生 ColorDesk 镜头条与参考复制：新增 SH inspector 页，按当前序列时间排列视频/叠加视觉镜头，异步请求并缓存媒体源帧缩略图；点击镜头选择并将播放头置于镜头中点，Ctrl/Shift 累积多目标；Set Ref 保存当前工程/序列内的参考镜头，Copy Ref 复用 CopyClipColorGrade undoable 命令将基础调色、色轮、有序共享层引用和本地调色效果复制到选中目标。缩略图明确标记 SRC，暂为未经调色的媒体源帧；未实现拖动 scrub、自动 match 按钮、已调色合成缩略图和并排对比。离线 workspace 编译与 strict Clippy 通过；未运行测试或桌面视觉验收。
+
+2026-12-11 原生 ColorDesk Match Ref：SH 页新增 Match，对当前目标与 reference clip 分别以 25%/50%/75% 采样，调用与 MCP clip.match_color 相同的 QiCut SDR scopes/RGB affine 分析器；异步渲染，不阻塞 Win32，按启动时工程 revision 提交 ColorMatch effect 并替换旧 match，同一 undo step；重新渲染目标预览。锁定目标轨、同一 target/reference、过期 revision 或 non-match effect stack 满 64 会拒绝。与 OpenFilm ACEScct/OCIO match 仍为确定性 SDR 近似；已调色镜头条缩略图和并排对比仍缺。格式、workspace 编译与 strict Clippy 通过；未运行测试或桌面交互验收。
