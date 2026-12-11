@@ -1693,6 +1693,7 @@ unsafe extern "system" fn qicut_window_proc(
             }
             WM_PAINT => {
                 qicut_editor::qicut_request_media_thumbnails(hwnd);
+                qicut_editor::qicut_request_color_shot_thumbnails(hwnd);
                 qicut_editor::qicut_request_local_media_grid_thumbnails(hwnd);
                 qicut_paint_window(hwnd);
                 0

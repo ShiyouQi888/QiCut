@@ -64,10 +64,10 @@ use qicut_project::{
 use qicut_render::{
     QiCutAudioExportFormat, QiCutAudioExportOptions, QiCutAudioPcmStream,
     QiCutAudioStemExportOptions, QiCutAudioStemGrouping, QiCutColorMatchReference,
-    QiCutGifExportOptions, QiCutRenderEngine, QiCutRenderOptions, QiCutRenderQuality,
-    QiCutRenderSession, QiCutStillBatchExportOptions, QiCutStillExportOptions, QiCutStillFormat,
-    QiCutStillSetDelivery, QiCutVideoFrame, QiCutVideoFrameStream, QiCutWaveformPoint,
-    qicut_isolate_visual_clip_project, qicut_render_openfilm_animated_sticker,
+    QiCutColorShotThumbnailRequest, QiCutGifExportOptions, QiCutRenderEngine, QiCutRenderOptions,
+    QiCutRenderQuality, QiCutRenderSession, QiCutStillBatchExportOptions, QiCutStillExportOptions,
+    QiCutStillFormat, QiCutStillSetDelivery, QiCutVideoFrame, QiCutVideoFrameStream,
+    QiCutWaveformPoint, qicut_isolate_visual_clip_project, qicut_render_openfilm_animated_sticker,
 };
 use qicut_services::qicut_fetch_openfilm_library_file;
 use tokio::{net::TcpListener, sync::Semaphore, time::timeout};
@@ -119,6 +119,8 @@ pub(super) static QICUT_STATE: OnceLock<Mutex<QiCutDesktopState>> = OnceLock::ne
 static QICUT_DESKTOP_IPC: OnceLock<QiCutDesktopIpcEndpoint> = OnceLock::new();
 static QICUT_WAVEFORM_QUEUE: OnceLock<Mutex<QiCutWaveformQueue>> = OnceLock::new();
 static QICUT_MEDIA_THUMBNAIL_QUEUE: OnceLock<Mutex<QiCutMediaThumbnailQueue>> = OnceLock::new();
+static QICUT_COLOR_SHOT_THUMBNAIL_QUEUE: OnceLock<Mutex<QiCutColorShotThumbnailQueue>> =
+    OnceLock::new();
 static QICUT_LOCAL_MEDIA_THUMBNAIL_QUEUE: OnceLock<Mutex<QiCutLocalMediaThumbnailQueue>> =
     OnceLock::new();
 
@@ -127,6 +129,11 @@ const QICUT_MEDIA_THUMBNAIL_HEIGHT: u32 = 144;
 const QICUT_MEDIA_THUMBNAIL_CACHE_LIMIT: usize = 128;
 const QICUT_MEDIA_THUMBNAIL_QUEUE_LIMIT: usize = 64;
 const QICUT_MEDIA_THUMBNAIL_REQUEST_BATCH: usize = 24;
+const QICUT_COLOR_SHOT_THUMBNAIL_CACHE_LIMIT: usize = 64;
+const QICUT_COLOR_SHOT_THUMBNAIL_QUEUE_LIMIT: usize = 32;
+const QICUT_COLOR_SHOT_THUMBNAIL_REQUEST_BATCH: usize = 16;
+const QICUT_COLOR_SHOT_THUMBNAIL_WIDTH: u32 = 256;
+const QICUT_COLOR_SHOT_THUMBNAIL_HEIGHT: u32 = 144;
 const QICUT_LOCAL_MEDIA_THUMBNAIL_QUEUE_LIMIT: usize = 48;
 const QICUT_LOCAL_MEDIA_THUMBNAIL_WIDTH: u32 = 256;
 const QICUT_LOCAL_MEDIA_THUMBNAIL_HEIGHT: u32 = 144;
@@ -468,7 +475,7 @@ pub(super) struct QiCutDesktopColorShot {
     pub(super) name: String,
     pub(super) start_us: u64,
     pub(super) duration_us: u64,
-    pub(super) thumbnail_key: Option<QiCutMediaThumbnailKey>,
+    pub(super) rendered_thumbnail_key: QiCutColorShotThumbnailKey,
     pub(super) has_local_grade: bool,
     pub(super) has_effects: bool,
     pub(super) shared_layer_name: Option<String>,
@@ -805,6 +812,10 @@ pub(super) struct QiCutDesktopState {
     media_thumbnail_order: VecDeque<QiCutMediaThumbnailKey>,
     media_thumbnail_pending: HashSet<QiCutMediaThumbnailKey>,
     pub(super) media_thumbnail_failed: HashSet<QiCutMediaThumbnailKey>,
+    pub(super) color_shot_thumbnail_cache: HashMap<QiCutColorShotThumbnailKey, QiCutPreviewFrame>,
+    color_shot_thumbnail_order: VecDeque<QiCutColorShotThumbnailKey>,
+    color_shot_thumbnail_pending: HashSet<QiCutColorShotThumbnailKey>,
+    pub(super) color_shot_thumbnail_failed: HashSet<QiCutColorShotThumbnailKey>,
     pub(super) waveform_cache: HashMap<(PathBuf, String, String), Vec<QiCutWaveformPoint>>,
     waveform_pending: HashSet<(PathBuf, String, String, u64, u64)>,
     waveform_completed: HashSet<(PathBuf, String, String, u64, u64)>,
@@ -836,7 +847,7 @@ pub(super) fn qicut_color_shots(state: &QiCutDesktopState) -> Vec<QiCutDesktopCo
             else {
                 continue;
             };
-            let (name, thumbnail_key) = match &clip.source {
+            let name = match &clip.source {
                 QiCutClipSource::Asset { asset_id } => {
                     let Some(asset) = project.assets.iter().find(|asset| asset.id == *asset_id)
                     else {
@@ -845,39 +856,21 @@ pub(super) fn qicut_color_shots(state: &QiCutDesktopState) -> Vec<QiCutDesktopCo
                     if asset.kind == QiCutAssetKind::Audio {
                         continue;
                     }
-                    let name = asset.metadata.display_name.clone().unwrap_or_else(|| {
+                    asset.metadata.display_name.clone().unwrap_or_else(|| {
                         Path::new(&asset.relative_path).file_stem().map_or_else(
                             || "Media".to_owned(),
                             |value| value.to_string_lossy().into_owned(),
                         )
-                    });
-                    let source_time_us = if asset.kind == QiCutAssetKind::Image {
-                        0
-                    } else {
-                        clip.source_in_us.saturating_add(
-                            clip.source_out_us.saturating_sub(clip.source_in_us) / 2,
-                        )
-                    };
-                    (
-                        name,
-                        Some((
-                            asset.id.clone(),
-                            asset.relative_path.clone(),
-                            source_time_us,
-                        )),
-                    )
+                    })
                 }
-                QiCutClipSource::Composition { composition_id } => (
-                    project
-                        .compositions
-                        .iter()
-                        .find(|composition| composition.id == *composition_id)
-                        .map_or_else(
-                            || "Composition".to_owned(),
-                            |composition| composition.name.clone(),
-                        ),
-                    None,
-                ),
+                QiCutClipSource::Composition { composition_id } => project
+                    .compositions
+                    .iter()
+                    .find(|composition| composition.id == *composition_id)
+                    .map_or_else(
+                        || "Composition".to_owned(),
+                        |composition| composition.name.clone(),
+                    ),
             };
             let shared_layer_name = clip
                 .visual
@@ -897,7 +890,12 @@ pub(super) fn qicut_color_shots(state: &QiCutDesktopState) -> Vec<QiCutDesktopCo
                 name,
                 start_us: clip.start_us,
                 duration_us,
-                thumbnail_key,
+                rendered_thumbnail_key: (
+                    project.project_id.clone(),
+                    project.revision,
+                    sequence.id.clone(),
+                    clip.id.clone(),
+                ),
                 has_local_grade: clip.visual.color_adjust != QiCutColorAdjust::default()
                     || *clip.visual.color_wheels != QiCutColorWheels::default(),
                 has_effects: !clip.visual.effects.is_empty(),
@@ -1011,6 +1009,7 @@ struct QiCutWaveformQueue {
 }
 
 pub(super) type QiCutMediaThumbnailKey = (String, String, u64);
+pub(super) type QiCutColorShotThumbnailKey = (String, u64, String, String);
 
 struct QiCutMediaThumbnailJob {
     project_path: PathBuf,
@@ -1024,6 +1023,20 @@ struct QiCutMediaThumbnailJob {
 #[derive(Default)]
 struct QiCutMediaThumbnailQueue {
     jobs: VecDeque<QiCutMediaThumbnailJob>,
+    worker_running: bool,
+}
+
+struct QiCutColorShotThumbnailJob {
+    project_path: PathBuf,
+    key: QiCutColorShotThumbnailKey,
+    track_id: String,
+    store: QiCutProjectStore,
+    project: Arc<QiCutProject>,
+}
+
+#[derive(Default)]
+struct QiCutColorShotThumbnailQueue {
+    jobs: VecDeque<QiCutColorShotThumbnailJob>,
     worker_running: bool,
 }
 
@@ -2141,6 +2154,116 @@ pub(super) fn qicut_request_local_media_grid_thumbnails(hwnd: HWND) {
     }
 }
 
+pub(super) fn qicut_request_color_shot_thumbnails(hwnd: HWND) {
+    let mut client = RECT::default();
+    unsafe { GetClientRect(hwnd, &mut client) };
+    let (project_path, mut jobs, desired_keys) = {
+        let Some(mut state) = qicut_lock_state() else {
+            return;
+        };
+        if state.inspector_mode != QiCutDesktopInspectorMode::ColorShots {
+            return;
+        }
+        let Some(project_path) = state.manifest_path.clone() else {
+            return;
+        };
+        let Some(store) = state.store.clone() else {
+            return;
+        };
+        let Some(project) = state.project.as_ref() else {
+            return;
+        };
+        let shots = qicut_color_shots(&state);
+        let list_top = QICUT_INSPECTOR_COLOR_SHOT_LIST_TOP;
+        let timeline_top = super::qicut_timeline::qicut_timeline_top(client.bottom);
+        let visible_rows =
+            (timeline_top - 10 - list_top).max(0) / QICUT_INSPECTOR_COLOR_SHOT_ROW_HEIGHT;
+        let first_row = state
+            .inspector_color_shot_scroll
+            .min(shots.len().saturating_sub(visible_rows as usize));
+        let visible_shots = shots
+            .iter()
+            .skip(first_row)
+            .take(visible_rows as usize)
+            .map(|shot| (shot, shot.rendered_thumbnail_key.clone()))
+            .collect::<Vec<_>>();
+        let desired_keys = visible_shots
+            .iter()
+            .map(|(_, key)| key.clone())
+            .collect::<HashSet<_>>();
+        let project = Arc::new(project.clone());
+        let mut jobs = Vec::new();
+        for (shot, key) in visible_shots
+            .into_iter()
+            .take(QICUT_COLOR_SHOT_THUMBNAIL_REQUEST_BATCH)
+        {
+            if state.color_shot_thumbnail_cache.contains_key(&key)
+                || state.color_shot_thumbnail_pending.contains(&key)
+                || state.color_shot_thumbnail_failed.contains(&key)
+            {
+                continue;
+            }
+            state.color_shot_thumbnail_pending.insert(key.clone());
+            jobs.push(QiCutColorShotThumbnailJob {
+                project_path: project_path.clone(),
+                key,
+                track_id: shot.track_id.clone(),
+                store: store.clone(),
+                project: Arc::clone(&project),
+            });
+        }
+        (project_path, jobs, desired_keys)
+    };
+
+    let mut dropped = Vec::new();
+    let mut stale_keys = Vec::new();
+    let start_worker = {
+        let queue = QICUT_COLOR_SHOT_THUMBNAIL_QUEUE
+            .get_or_init(|| Mutex::new(QiCutColorShotThumbnailQueue::default()));
+        let Ok(mut queue) = queue.lock() else {
+            if let Some(mut state) = qicut_lock_state() {
+                for job in &jobs {
+                    state.color_shot_thumbnail_pending.remove(&job.key);
+                }
+            }
+            return;
+        };
+        queue.jobs.retain(|job| {
+            let keep = job.project_path == project_path && desired_keys.contains(&job.key);
+            if !keep && job.project_path == project_path {
+                stale_keys.push(job.key.clone());
+            }
+            keep
+        });
+        let room = QICUT_COLOR_SHOT_THUMBNAIL_QUEUE_LIMIT.saturating_sub(queue.jobs.len());
+        if jobs.len() > room {
+            dropped = jobs.split_off(room);
+        }
+        queue.jobs.extend(jobs);
+        if queue.worker_running || queue.jobs.is_empty() {
+            false
+        } else {
+            queue.worker_running = true;
+            true
+        }
+    };
+    if (!dropped.is_empty() || !stale_keys.is_empty())
+        && let Some(mut state) = qicut_lock_state()
+        && state.manifest_path.as_ref() == Some(&project_path)
+    {
+        for job in dropped {
+            state.color_shot_thumbnail_pending.remove(&job.key);
+        }
+        for key in stale_keys {
+            state.color_shot_thumbnail_pending.remove(&key);
+        }
+    }
+    if start_worker {
+        let hwnd_token = hwnd as usize;
+        thread::spawn(move || qicut_run_color_shot_thumbnail_worker(hwnd_token));
+    }
+}
+
 pub(super) fn qicut_request_media_thumbnails(hwnd: HWND) {
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
@@ -2160,26 +2283,6 @@ pub(super) fn qicut_request_media_thumbnails(hwnd: HWND) {
         let mut candidates =
             super::qicut_timeline::qicut_timeline_thumbnail_candidates(&state, &client);
         let mut seen_thumbnails = candidates.iter().cloned().collect::<HashSet<_>>();
-        if state.inspector_mode == QiCutDesktopInspectorMode::ColorShots {
-            let shots = qicut_color_shots(&state);
-            let list_top = QICUT_INSPECTOR_COLOR_SHOT_LIST_TOP;
-            let timeline_top = super::qicut_timeline::qicut_timeline_top(client.bottom);
-            let visible_rows =
-                (timeline_top - 10 - list_top).max(0) / QICUT_INSPECTOR_COLOR_SHOT_ROW_HEIGHT;
-            let first_row = state
-                .inspector_color_shot_scroll
-                .min(shots.len().saturating_sub(visible_rows as usize));
-            for key in shots
-                .iter()
-                .skip(first_row)
-                .take(visible_rows as usize)
-                .filter_map(|shot| shot.thumbnail_key.clone())
-            {
-                if seen_thumbnails.insert(key.clone()) {
-                    candidates.push(key);
-                }
-            }
-        }
         let media_panel_bottom = if state.canvas_panel_open {
             client.bottom
         } else {
@@ -3132,6 +3235,84 @@ fn qicut_run_media_thumbnail_worker(hwnd_token: usize) {
             }
         }
         // Request a native repaint after a thumbnail becomes ready or fails.
+        unsafe {
+            PostMessageW(hwnd_token as HWND, QICUT_WM_REFRESH, 0, 0);
+        }
+    }
+}
+
+fn qicut_run_color_shot_thumbnail_worker(hwnd_token: usize) {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build();
+    let engine = QiCutRenderEngine::from_environment();
+    loop {
+        let job = {
+            let queue = QICUT_COLOR_SHOT_THUMBNAIL_QUEUE
+                .get_or_init(|| Mutex::new(QiCutColorShotThumbnailQueue::default()));
+            let Ok(mut queue) = queue.lock() else {
+                return;
+            };
+            let Some(job) = queue.jobs.pop_front() else {
+                queue.worker_running = false;
+                return;
+            };
+            job
+        };
+
+        let result = match &runtime {
+            Ok(runtime) => runtime
+                .block_on(engine.render_color_shot_thumbnail_png(
+                    &job.store,
+                    &job.project,
+                    QiCutColorShotThumbnailRequest {
+                        sequence_id: &job.key.2,
+                        track_id: &job.track_id,
+                        clip_id: &job.key.3,
+                        max_width: QICUT_COLOR_SHOT_THUMBNAIL_WIDTH,
+                        max_height: QICUT_COLOR_SHOT_THUMBNAIL_HEIGHT,
+                    },
+                ))
+                .map_err(|error| error.to_string())
+                .and_then(|bytes| qicut_load_thumbnail_preview_bytes(&bytes)),
+            Err(error) => Err(error.to_string()),
+        };
+
+        if let Some(mut state) = qicut_lock_state()
+            && state.manifest_path.as_ref() == Some(&job.project_path)
+        {
+            state.color_shot_thumbnail_pending.remove(&job.key);
+            let project_is_current = state.project.as_ref().is_some_and(|project| {
+                project.project_id == job.key.0 && project.revision == job.key.1
+            });
+            if project_is_current {
+                match result {
+                    Ok(preview) => {
+                        state.color_shot_thumbnail_failed.remove(&job.key);
+                        if state
+                            .color_shot_thumbnail_cache
+                            .insert(job.key.clone(), preview)
+                            .is_none()
+                        {
+                            state.color_shot_thumbnail_order.push_back(job.key.clone());
+                        }
+                    }
+                    Err(_) => {
+                        if state.color_shot_thumbnail_failed.insert(job.key.clone()) {
+                            state.color_shot_thumbnail_order.push_back(job.key.clone());
+                        }
+                    }
+                }
+                while state.color_shot_thumbnail_order.len()
+                    > QICUT_COLOR_SHOT_THUMBNAIL_CACHE_LIMIT
+                {
+                    if let Some(expired) = state.color_shot_thumbnail_order.pop_front() {
+                        state.color_shot_thumbnail_cache.remove(&expired);
+                        state.color_shot_thumbnail_failed.remove(&expired);
+                    }
+                }
+            }
+        }
         unsafe {
             PostMessageW(hwnd_token as HWND, QICUT_WM_REFRESH, 0, 0);
         }
@@ -22073,6 +22254,38 @@ fn qicut_load_thumbnail_preview(path: &Path) -> Result<QiCutPreviewFrame, String
     let (width, height) = image.dimensions();
     if width == 0 || height == 0 {
         return Err("The thumbnail image has invalid dimensions".to_owned());
+    }
+    let mut bgra_pixels = image.into_raw();
+    for pixel in bgra_pixels.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    Ok(QiCutPreviewFrame {
+        width,
+        height,
+        bgra_pixels,
+    })
+}
+
+fn qicut_load_thumbnail_preview_bytes(bytes: &[u8]) -> Result<QiCutPreviewFrame, String> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|error| error.to_string())?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(QICUT_COLOR_SHOT_THUMBNAIL_WIDTH);
+    limits.max_image_height = Some(QICUT_COLOR_SHOT_THUMBNAIL_HEIGHT);
+    limits.max_alloc = Some(
+        u64::from(QICUT_COLOR_SHOT_THUMBNAIL_WIDTH)
+            * u64::from(QICUT_COLOR_SHOT_THUMBNAIL_HEIGHT)
+            * 4,
+    );
+    reader.limits(limits);
+    let image = reader
+        .decode()
+        .map_err(|error| error.to_string())?
+        .to_rgba8();
+    let (width, height) = image.dimensions();
+    if width == 0 || height == 0 {
+        return Err("The rendered color-shot thumbnail has invalid dimensions".to_owned());
     }
     let mut bgra_pixels = image.into_raw();
     for pixel in bgra_pixels.as_chunks_mut::<4>().0 {

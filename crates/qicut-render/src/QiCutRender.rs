@@ -621,6 +621,15 @@ pub struct QiCutThumbnailResult {
     pub size_bytes: u64,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct QiCutColorShotThumbnailRequest<'a> {
+    pub sequence_id: &'a str,
+    pub track_id: &'a str,
+    pub clip_id: &'a str,
+    pub max_width: u32,
+    pub max_height: u32,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct QiCutWaveformPoint {
     pub start_us: u64,
@@ -2129,6 +2138,111 @@ impl QiCutRenderEngine {
             .await?;
         self.render_session_frame(store, &session, time_us, output_relative_path, overwrite)
             .await
+    }
+
+    /// Render one isolated visual shot with its transforms, shared/local grades, effects, and
+    /// clip-local animation applied. The bounded PNG is returned to the desktop for its
+    /// revision-scoped in-memory shot-strip cache.
+    pub async fn render_color_shot_thumbnail_png(
+        &self,
+        store: &QiCutProjectStore,
+        project: &QiCutProject,
+        request: QiCutColorShotThumbnailRequest<'_>,
+    ) -> Result<Vec<u8>, QiCutRenderError> {
+        let QiCutColorShotThumbnailRequest {
+            sequence_id,
+            track_id,
+            clip_id,
+            max_width,
+            max_height,
+        } = request;
+        let _permit = QICUT_MEDIA_ANALYSIS_SEMAPHORE
+            .get_or_init(|| Semaphore::new(QICUT_MEDIA_ANALYSIS_ACTIVE_LIMIT))
+            .acquire()
+            .await
+            .map_err(|_| QiCutRenderError::ThumbnailServiceUnavailable)?;
+        if !(1..=QICUT_THUMBNAIL_MAX_DIMENSION).contains(&max_width)
+            || !(1..=QICUT_THUMBNAIL_MAX_DIMENSION).contains(&max_height)
+        {
+            return Err(QiCutRenderError::InvalidThumbnailDimensions);
+        }
+        let sequence = project
+            .sequences
+            .iter()
+            .find(|sequence| sequence.id == sequence_id)
+            .ok_or_else(|| QiCutRenderError::SequenceNotFound(sequence_id.to_owned()))?;
+        let track = sequence
+            .tracks
+            .iter()
+            .find(|track| track.id == track_id)
+            .filter(|track| matches!(track.kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay))
+            .ok_or_else(|| QiCutRenderError::Media("color-shot track is unavailable".to_owned()))?;
+        let clip = track
+            .clips
+            .iter()
+            .find(|clip| clip.id == clip_id)
+            .ok_or_else(|| QiCutRenderError::Media("color-shot clip is unavailable".to_owned()))?;
+        let duration_us = clip
+            .timeline_duration_us()
+            .filter(|duration| *duration > 0)
+            .ok_or_else(|| QiCutRenderError::Media("color-shot duration is invalid".to_owned()))?;
+        let isolated_project =
+            qicut_isolate_visual_clip_project(project, sequence_id, track_id, clip_id).ok_or_else(
+                || QiCutRenderError::Media("color-shot clip could not be isolated".to_owned()),
+            )?;
+        let requested_scale = (f64::from(max_width) / f64::from(sequence.width))
+            .min(f64::from(max_height) / f64::from(sequence.height))
+            .min(1.0);
+        let mut plan = self
+            .qicut_build_plan(
+                store,
+                &isolated_project,
+                sequence_id,
+                QiCutRenderOptions {
+                    scale: Some(requested_scale.max(0.1)),
+                    include_audio: Some(false),
+                    ..QiCutRenderOptions::default()
+                },
+                false,
+            )
+            .await?;
+        let output_width = qicut_even_render_dimension(sequence.width, requested_scale);
+        let output_height = qicut_even_render_dimension(sequence.height, requested_scale);
+        if output_width < plan.output_width || output_height < plan.output_height {
+            let graph_tail = "[qicut_video_scaled]null[vout];";
+            if !plan.video_filter_graph.ends_with(graph_tail) {
+                return Err(QiCutRenderError::Media(
+                    "the color-shot render graph has an unexpected output shape".to_owned(),
+                ));
+            }
+            let replacement = format!(
+                "[qicut_video_scaled]scale={output_width}:{output_height}:flags=lanczos,format=rgba,setsar=1[vout];"
+            );
+            plan.video_filter_graph = plan.video_filter_graph.replace(graph_tail, &replacement);
+            plan.filter_graph = plan.filter_graph.replace(graph_tail, &replacement);
+            plan.output_width = output_width;
+            plan.output_height = output_height;
+        }
+        let time_us = (duration_us / 2).min(plan.duration_us.saturating_sub(1));
+        let output_temp = Builder::new()
+            .prefix("QiCut-ColorShot-")
+            .suffix(".png")
+            .tempfile()?;
+        let output_path = output_temp.into_temp_path();
+        fs::remove_file(&output_path)?;
+        let output_path_buf = output_path.to_path_buf();
+        self.qicut_run(&plan, &output_path_buf, false, Some(time_us), None)
+            .await?;
+        let bytes = tokio::fs::read(&output_path_buf).await?;
+        if bytes.len() as u64 > QICUT_THUMBNAIL_MAX_BYTES {
+            return Err(QiCutRenderError::ThumbnailTooLarge);
+        }
+        if bytes.len() < 8 || bytes[..8] != [137, 80, 78, 71, 13, 10, 26, 10] {
+            return Err(QiCutRenderError::Media(
+                "color-shot renderer returned invalid PNG data".to_owned(),
+            ));
+        }
+        Ok(bytes)
     }
 
     /// Render one full-quality frame with explicit graph options, such as a transparent canvas.

@@ -3424,22 +3424,25 @@ unsafe fn qicut_draw_inspector_color_shots(
                 },
             );
             qicut_fill_rect(hdc, frame_rect, QICUT_CANVAS);
-            if let Some(frame) = shot
-                .thumbnail_key
-                .as_ref()
-                .and_then(|key| state.media_thumbnail_cache.get(key))
+            if let Some(frame) = state
+                .color_shot_thumbnail_cache
+                .get(&shot.rendered_thumbnail_key)
             {
                 qicut_draw_frame_cover(hdc, frame, &frame_rect);
             } else {
+                let status = if state
+                    .color_shot_thumbnail_failed
+                    .contains(&shot.rendered_thumbnail_key)
+                {
+                    "FAILED"
+                } else {
+                    "RENDERING"
+                };
                 qicut_draw_text(
                     hdc,
                     frame_rect.left + 8,
                     frame_rect.top + 13,
-                    if shot.thumbnail_key.is_some() {
-                        "LOADING"
-                    } else {
-                        "COMPOSE"
-                    },
+                    status,
                     QICUT_TEXT_MUTED,
                 );
             }
@@ -3454,7 +3457,7 @@ unsafe fn qicut_draw_inspector_color_shots(
                 hdc,
                 frame_rect.left + 3,
                 frame_rect.bottom - 13,
-                "SRC",
+                "GRADE",
                 QICUT_TEXT_MUTED,
             );
             qicut_draw_text(
