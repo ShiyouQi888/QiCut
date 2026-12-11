@@ -3,7 +3,11 @@
 use std::{
     ffi::c_void,
     ptr::{null, null_mut},
-    sync::{Mutex, OnceLock},
+    sync::{
+        Mutex, OnceLock,
+        mpsc::{Receiver, TryRecvError, sync_channel},
+    },
+    thread,
 };
 
 use qicut_preferences::QiCutStillMomentStore;
@@ -11,20 +15,22 @@ use qicut_project::QiCutSequence;
 use qicut_render::{QiCutStillMomentSuggestionSource, qicut_still_moment_suggestions};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
-    Graphics::Gdi::COLOR_BTNFACE,
+    Graphics::Gdi::{
+        BeginPaint, COLOR_BTNFACE, EndPaint, HDC, InvalidateRect, PAINTSTRUCT, TextOutW,
+    },
     System::LibraryLoader::GetModuleHandleW,
     UI::{
         Input::KeyboardAndMouse::{EnableWindow, VK_ESCAPE},
         WindowsAndMessaging::{
             CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CBN_SELCHANGE, CBS_DROPDOWNLIST,
             CBS_HASSTRINGS, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW,
-            DestroyWindow, GetClientRect, GetDlgItem, IDC_ARROW, LB_ADDSTRING, LB_ERR,
+            DestroyWindow, GetClientRect, GetDlgItem, IDC_ARROW, KillTimer, LB_ADDSTRING, LB_ERR,
             LB_GETSELCOUNT, LB_GETSELITEMS, LB_RESETCONTENT, LB_SETSEL, LBN_SELCHANGE,
             LBS_EXTENDEDSEL, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, LoadCursorW, MoveWindow,
-            PostMessageW, RegisterClassW, SW_SHOW, SendMessageW, SetForegroundWindow,
+            PostMessageW, RegisterClassW, SW_SHOW, SendMessageW, SetForegroundWindow, SetTimer,
             SetWindowTextW, ShowWindow, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_KEYDOWN, WM_NCDESTROY,
-            WM_SIZE, WNDCLASSW, WS_CHILD, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME,
-            WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+            WM_PAINT, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD, WS_EX_CLIENTEDGE,
+            WS_EX_DLGMODALFRAME, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
         },
     },
 };
@@ -47,8 +53,11 @@ const QICUT_STILL_CLOSE: u16 = 4618;
 const QICUT_STILL_HINT: u16 = 4619;
 const QICUT_STILL_SOURCE_LABEL: u16 = 4620;
 const QICUT_STILL_INTERVAL_LABEL: u16 = 4621;
+const QICUT_STILL_PREVIEW: u16 = 4622;
 const QICUT_STILL_MAX_MOMENTS: usize = 500;
 const QICUT_STILL_INTERVALS: [u8; 8] = [1, 2, 3, 5, 10, 15, 30, 60];
+const QICUT_STILL_PREVIEW_TIMER: usize = 3;
+const QICUT_STILL_PREVIEW_POLL_MS: u32 = 100;
 
 static QICUT_STILL_MOMENT_CLASS: OnceLock<Result<(), String>> = OnceLock::new();
 static QICUT_STILL_MOMENT_CONTEXT: OnceLock<Mutex<Option<QiCutStillMomentDialogState>>> =
@@ -64,6 +73,9 @@ struct QiCutStillMomentDialogState {
     duration_us: u64,
     candidates: Vec<u64>,
     saved_count: usize,
+    preview: Option<qicut_editor::QiCutPreviewFrame>,
+    preview_receiver: Option<Receiver<Result<qicut_editor::QiCutPreviewFrame, String>>>,
+    preview_at_us: Option<u64>,
 }
 
 pub(super) fn qicut_open(parent: HWND) -> Result<(), String> {
@@ -103,6 +115,9 @@ pub(super) fn qicut_open(parent: HWND) -> Result<(), String> {
             sequence,
             candidates,
             saved_count,
+            preview: None,
+            preview_receiver: None,
+            preview_at_us: None,
         });
 
     let instance = unsafe { GetModuleHandleW(null()) };
@@ -188,6 +203,7 @@ unsafe extern "system" fn qicut_still_moment_window_proc(
             }
             WM_SIZE => {
                 qicut_layout_controls(window);
+                InvalidateRect(window, null(), 1);
                 0
             }
             WM_COMMAND => {
@@ -218,6 +234,10 @@ unsafe extern "system" fn qicut_still_moment_window_proc(
                         qicut_select_all(window, false);
                         0
                     }
+                    (QICUT_STILL_PREVIEW, 0) => {
+                        qicut_preview_selected(window);
+                        0
+                    }
                     (QICUT_STILL_SAVE, 0) => {
                         qicut_save_selection(window);
                         0
@@ -229,6 +249,14 @@ unsafe extern "system" fn qicut_still_moment_window_proc(
                     _ => DefWindowProcW(window, message, wparam, lparam),
                 }
             }
+            WM_TIMER if wparam == QICUT_STILL_PREVIEW_TIMER => {
+                qicut_poll_preview(window);
+                0
+            }
+            WM_PAINT => {
+                qicut_paint_preview(window);
+                0
+            }
             WM_KEYDOWN if wparam as u16 == VK_ESCAPE => {
                 DestroyWindow(window);
                 0
@@ -238,6 +266,7 @@ unsafe extern "system" fn qicut_still_moment_window_proc(
                 0
             }
             WM_NCDESTROY => {
+                KillTimer(window, QICUT_STILL_PREVIEW_TIMER);
                 let parent = qicut_still_moment_context()
                     .lock()
                     .ok()
@@ -290,6 +319,7 @@ unsafe fn qicut_create_controls(window: HWND) {
     for (id, label) in [
         (QICUT_STILL_SELECT_ALL, "Select All"),
         (QICUT_STILL_SELECT_NONE, "Select None"),
+        (QICUT_STILL_PREVIEW, "Preview First Selected"),
         (QICUT_STILL_GENERATE, "Generate Picks"),
         (QICUT_STILL_SAVE, "Save Selection"),
         (QICUT_STILL_CLOSE, "Close"),
@@ -396,7 +426,9 @@ unsafe fn qicut_layout_controls(window: HWND) {
     let select_none = unsafe { GetDlgItem(window, i32::from(QICUT_STILL_SELECT_NONE)) };
     let save = unsafe { GetDlgItem(window, i32::from(QICUT_STILL_SAVE)) };
     let close = unsafe { GetDlgItem(window, i32::from(QICUT_STILL_CLOSE)) };
+    let preview_button = unsafe { GetDlgItem(window, i32::from(QICUT_STILL_PREVIEW)) };
     let list_top = 108;
+    let list_width = qicut_still_list_width(width);
     let footer_top = (height - 96).max(list_top + 40);
     unsafe {
         MoveWindow(hint, 16, 12, width - 32, 28, 1);
@@ -430,16 +462,66 @@ unsafe fn qicut_layout_controls(window: HWND) {
             list,
             16,
             list_top,
-            width - 32,
+            list_width,
             footer_top - list_top - 10,
             1,
         );
         MoveWindow(status, 16, footer_top, width - 32, 24, 1);
         MoveWindow(select_all, 16, footer_top + 34, 100, 28, 1);
         MoveWindow(select_none, 124, footer_top + 34, 104, 28, 1);
+        MoveWindow(preview_button, 238, footer_top + 34, 140, 28, 1);
         MoveWindow(close, width - 92, footer_top + 34, 76, 28, 1);
         MoveWindow(save, width - 232, footer_top + 34, 132, 28, 1);
+        InvalidateRect(window, null(), 1);
     }
+}
+
+fn qicut_still_list_width(client_width: i32) -> i32 {
+    (client_width * 2 / 5)
+        .clamp(260, 380)
+        .min((client_width - 360).max(260))
+}
+
+fn qicut_still_preview_rect(client: &RECT) -> RECT {
+    let width = (client.right - client.left).max(1);
+    let height = (client.bottom - client.top).max(1);
+    let list_top = 108;
+    let footer_top = (height - 96).max(list_top + 40);
+    let preview_left = 16 + qicut_still_list_width(width) + 16;
+    RECT {
+        left: preview_left,
+        top: list_top + 22,
+        right: (width - 16).max(preview_left + 1),
+        bottom: (footer_top - 10).max(list_top + 24),
+    }
+}
+
+fn qicut_paint_preview(window: HWND) {
+    let mut paint = PAINTSTRUCT::default();
+    let hdc: HDC = unsafe { BeginPaint(window, &mut paint) };
+    let mut client = RECT::default();
+    unsafe { GetClientRect(window, &mut client) };
+    let target = qicut_still_preview_rect(&client);
+    let state = qicut_still_moment_context().lock();
+    if let Ok(state) = state
+        && let Some(state) = state.as_ref()
+    {
+        if let Some(preview) = state.preview.as_ref() {
+            unsafe { super::qicut_paint::qicut_draw_frame(hdc, preview, &target) };
+        } else {
+            let message = qicut_wide("Select a time and click Preview First Selected.");
+            unsafe {
+                TextOutW(
+                    hdc,
+                    target.left + 8,
+                    target.top + 8,
+                    message.as_ptr(),
+                    message.len().saturating_sub(1) as i32,
+                );
+            }
+        }
+    }
+    unsafe { EndPaint(window, &paint) };
 }
 
 fn qicut_update_interval_enabled(window: HWND) {
@@ -493,9 +575,194 @@ fn qicut_generate_candidates(window: HWND) {
             {
                 state.candidates = candidates;
                 state.saved_count = 0;
+                state.preview = None;
+                state.preview_at_us = None;
             }
             qicut_render_candidates(window, true);
         }
+        Err(message) => qicut_update_status(window, Some(&message)),
+    }
+}
+
+fn qicut_preview_selected(window: HWND) {
+    let selected_rows = match qicut_selected_rows(window) {
+        Ok(rows) => rows,
+        Err(message) => {
+            qicut_update_status(window, Some(&message));
+            return;
+        }
+    };
+    let Some(row) = selected_rows.first().copied() else {
+        qicut_update_status(window, Some("Select a moment before previewing."));
+        return;
+    };
+    let identity = qicut_still_moment_context().lock().ok().and_then(|state| {
+        state.as_ref().and_then(|state| {
+            state.candidates.get(row).copied().map(|time_us| {
+                (
+                    state.project_id.clone(),
+                    state.project_revision,
+                    state.sequence_id.clone(),
+                    time_us,
+                    state.preview_receiver.is_some(),
+                )
+            })
+        })
+    });
+    let Some((project_id, revision, sequence_id, time_us, already_rendering)) = identity else {
+        qicut_update_status(
+            window,
+            Some("The still-moment list changed. Generate the picks again."),
+        );
+        return;
+    };
+    if already_rendering {
+        qicut_update_status(window, Some("A frame preview is already rendering."));
+        return;
+    }
+    let (store, project, current_sequence_id) = match qicut_editor::qicut_operation_context() {
+        Ok(context) => context,
+        Err(message) => {
+            qicut_update_status(window, Some(&message));
+            return;
+        }
+    };
+    if project.project_id != project_id
+        || project.revision != revision
+        || current_sequence_id != sequence_id
+    {
+        qicut_update_status(
+            window,
+            Some("The project changed while this picker was open. Close it and reopen the picker."),
+        );
+        return;
+    }
+    let (sender, receiver) = sync_channel(1);
+    if let Ok(mut context) = qicut_still_moment_context().lock()
+        && let Some(context) = context.as_mut()
+    {
+        context.preview = None;
+        context.preview_at_us = Some(time_us);
+        context.preview_receiver = Some(receiver);
+    } else {
+        qicut_update_status(
+            window,
+            Some("QiCut still-moment window state is unavailable."),
+        );
+        return;
+    }
+    if unsafe {
+        SetTimer(
+            window,
+            QICUT_STILL_PREVIEW_TIMER,
+            QICUT_STILL_PREVIEW_POLL_MS,
+            None,
+        )
+    } == 0
+    {
+        if let Ok(mut context) = qicut_still_moment_context().lock()
+            && let Some(context) = context.as_mut()
+        {
+            context.preview_receiver = None;
+            context.preview_at_us = None;
+        }
+        qicut_update_status(
+            window,
+            Some("Windows could not schedule the preview result update."),
+        );
+        return;
+    }
+    qicut_set_preview_controls(window, false);
+    qicut_update_status(
+        window,
+        Some(&format!(
+            "Rendering preview at {}…",
+            qicut_format_moment(time_us)
+        )),
+    );
+    let worker = thread::Builder::new()
+        .name("qicut-still-moment-preview".to_owned())
+        .spawn(move || {
+            let result = qicut_editor::qicut_render_still_moment_preview(
+                &store,
+                &project,
+                &sequence_id,
+                time_us,
+            );
+            let _ = sender.send(result);
+        });
+    if let Err(error) = worker {
+        unsafe { KillTimer(window, QICUT_STILL_PREVIEW_TIMER) };
+        if let Ok(mut context) = qicut_still_moment_context().lock()
+            && let Some(context) = context.as_mut()
+        {
+            context.preview_receiver = None;
+            context.preview_at_us = None;
+        }
+        qicut_set_preview_controls(window, true);
+        qicut_update_status(
+            window,
+            Some(&format!("Could not start frame preview: {error}")),
+        );
+    }
+}
+
+fn qicut_set_preview_controls(window: HWND, enabled: bool) {
+    for id in [
+        QICUT_STILL_SOURCE,
+        QICUT_STILL_INTERVAL,
+        QICUT_STILL_GENERATE,
+        QICUT_STILL_LIST,
+        QICUT_STILL_PREVIEW,
+    ] {
+        let control = unsafe { GetDlgItem(window, i32::from(id)) };
+        unsafe { EnableWindow(control, i32::from(enabled)) };
+    }
+    if enabled {
+        qicut_update_interval_enabled(window);
+    }
+}
+
+fn qicut_poll_preview(window: HWND) {
+    let result = qicut_still_moment_context()
+        .lock()
+        .ok()
+        .and_then(|mut context| {
+            let context = context.as_mut()?;
+            let result = match context.preview_receiver.as_ref()?.try_recv() {
+                Ok(result) => Some(result),
+                Err(TryRecvError::Disconnected) => Some(Err(
+                    "The frame-preview worker ended without a result".to_owned(),
+                )),
+                Err(TryRecvError::Empty) => None,
+            }?;
+            context.preview_receiver = None;
+            let time_us = context.preview_at_us.take().unwrap_or_default();
+            match result {
+                Ok(preview) => {
+                    context.preview = Some(preview);
+                    Some(Ok(time_us))
+                }
+                Err(message) => {
+                    context.preview = None;
+                    Some(Err(message))
+                }
+            }
+        });
+    let Some(result) = result else {
+        return;
+    };
+    unsafe { KillTimer(window, QICUT_STILL_PREVIEW_TIMER) };
+    qicut_set_preview_controls(window, true);
+    unsafe { InvalidateRect(window, null(), 1) };
+    match result {
+        Ok(time_us) => qicut_update_status(
+            window,
+            Some(&format!(
+                "Preview rendered at {}.",
+                qicut_format_moment(time_us)
+            )),
+        ),
         Err(message) => qicut_update_status(window, Some(&message)),
     }
 }
@@ -525,6 +792,7 @@ fn qicut_render_candidates(window: HWND, select_all: bool) {
         window,
         failed.then_some("Windows could not populate the still-moment list."),
     );
+    unsafe { InvalidateRect(window, null(), 1) };
 }
 
 fn qicut_select_all(window: HWND, selected: bool) {

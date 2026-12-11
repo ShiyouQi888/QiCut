@@ -5926,7 +5926,7 @@ unsafe fn qicut_draw_audio_waveform(
     }
 }
 
-unsafe fn qicut_draw_frame(
+pub(super) unsafe fn qicut_draw_frame(
     hdc: windows_sys::Win32::Graphics::Gdi::HDC,
     preview: &QiCutPreviewFrame,
     target: &RECT,

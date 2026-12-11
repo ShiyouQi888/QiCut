@@ -19902,6 +19902,49 @@ fn qicut_render_preview(
     })
 }
 
+pub(super) fn qicut_render_still_moment_preview(
+    store: &QiCutProjectStore,
+    project: &QiCutProject,
+    sequence_id: &str,
+    time_us: u64,
+) -> Result<QiCutPreviewFrame, String> {
+    let output = format!(
+        "exports/qicut-still-moment-preview-{:x}.png",
+        qicut_timestamp()
+    );
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())?;
+    let result = runtime
+        .block_on(QiCutRenderEngine::from_environment().export_sequence_still(
+            store,
+            project,
+            sequence_id,
+            &output,
+            false,
+            QiCutStillExportOptions {
+                at_us: Some(time_us),
+                short_edge: Some(256.0),
+                ..QiCutStillExportOptions::default()
+            },
+        ))
+        .map_err(|error| error.to_string())?;
+    let path = store
+        .resolve_export_path(&result.output_relative_path)
+        .map_err(|error| error.to_string())?;
+    let preview = qicut_load_preview(&path);
+    let cleanup = std::fs::remove_file(&path);
+    if let Err(error) = cleanup
+        && preview.is_ok()
+    {
+        return Err(format!(
+            "Could not clean up temporary still preview: {error}"
+        ));
+    }
+    preview
+}
+
 struct QiCutFreezeFrameRenderFile {
     path: PathBuf,
 }
