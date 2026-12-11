@@ -138,6 +138,7 @@ static QICUT_MEDIA_THUMBNAIL_QUEUE: OnceLock<Mutex<QiCutMediaThumbnailQueue>> = 
 static QICUT_COLOR_SHOT_THUMBNAIL_QUEUE: OnceLock<Mutex<QiCutColorShotThumbnailQueue>> =
     OnceLock::new();
 static QICUT_COLOR_STYLE_CATALOG: OnceLock<Vec<QiCutOpenFilmFilterSearchResult>> = OnceLock::new();
+static QICUT_COLOR_STYLE_PREVIEW_WORKER_ACTIVE: AtomicBool = AtomicBool::new(false);
 static QICUT_LOCAL_MEDIA_THUMBNAIL_QUEUE: OnceLock<Mutex<QiCutLocalMediaThumbnailQueue>> =
     OnceLock::new();
 static QICUT_TIMELINE_SKIM_WORKER_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -856,6 +857,10 @@ pub(super) struct QiCutDesktopState {
     pub(super) color_activity: VecDeque<QiCutColorActivityEntry>,
     pub(super) color_activity_scroll: usize,
     pub(super) color_style_scroll: usize,
+    pub(super) color_style_hover_target: Option<(Option<String>, u8)>,
+    pub(super) color_style_hover_preview: Option<QiCutPreviewFrame>,
+    pub(super) color_style_hover_error: Option<String>,
+    color_style_hover_generation: u64,
     pub(super) inspector_color_reference: Option<(String, String, String)>,
     pub(super) inspector_color_scope_view: QiCutDesktopColorScopeView,
     pub(super) inspector_color_scope_target: QiCutDesktopColorScopeTarget,
@@ -14964,6 +14969,9 @@ fn qicut_cleanup_lut_registration(
 pub(super) fn qicut_set_inspector_mode(mode: QiCutDesktopInspectorMode) {
     if let Some(mut state) = qicut_lock_state() {
         state.inspector_mode = mode;
+        if mode != QiCutDesktopInspectorMode::ColorStyles {
+            qicut_clear_color_style_hover_preview_locked(&mut state);
+        }
         if !qicut_color_desk_mode(mode) {
             state.color_shot_pick = None;
         }
@@ -15317,6 +15325,9 @@ pub(super) fn qicut_color_style_catalog() -> &'static [QiCutOpenFilmFilterSearch
         .as_slice()
 }
 
+pub(super) fn qicut_color_style_hover_preview_playback_allowed(state: &QiCutDesktopState) -> bool {
+    state.playback.is_none()
+}
 pub(super) fn qicut_color_style_visible_count(bottom: i32) -> usize {
     let rows = (bottom - QICUT_INSPECTOR_COLOR_STYLE_LIST_TOP - 8).max(0)
         / QICUT_INSPECTOR_COLOR_STYLE_TILE_HEIGHT;
@@ -15352,10 +15363,232 @@ fn qicut_replace_openfilm_filter_effect(
     }
     true
 }
+fn qicut_clear_color_style_hover_preview_locked(state: &mut QiCutDesktopState) -> bool {
+    if state.color_style_hover_target.is_none()
+        && state.color_style_hover_preview.is_none()
+        && state.color_style_hover_error.is_none()
+    {
+        return false;
+    }
+    state.color_style_hover_target = None;
+    state.color_style_hover_preview = None;
+    state.color_style_hover_error = None;
+    state.color_style_hover_generation = state.color_style_hover_generation.wrapping_add(1);
+    true
+}
+
+pub(super) fn qicut_clear_color_style_hover_preview() -> bool {
+    qicut_lock_state()
+        .is_some_and(|mut state| qicut_clear_color_style_hover_preview_locked(&mut state))
+}
+
+pub(super) fn qicut_update_color_style_hover_preview(
+    hwnd: HWND,
+    target: Option<(Option<String>, u8)>,
+) -> bool {
+    let target = {
+        let Some(mut state) = qicut_lock_state() else {
+            return false;
+        };
+        let target = target.filter(|_| {
+            state.inspector_mode == QiCutDesktopInspectorMode::ColorStyles
+                && !state.busy
+                && state.playback.is_none()
+                && state.project.is_some()
+                && state.selected_sequence_id.is_some()
+                && state.selected_clip_id.is_some()
+                && (qicut_inspector_shared_color_grade_layer(&state).is_some()
+                    || state.selected_clip_ids.len() <= 1)
+        });
+        if state.color_style_hover_target == target {
+            return false;
+        }
+        state.color_style_hover_target = target.clone();
+        state.color_style_hover_preview = None;
+        state.color_style_hover_error = None;
+        state.color_style_hover_generation = state.color_style_hover_generation.wrapping_add(1);
+        target
+    };
+    if target.is_some() {
+        qicut_start_color_style_preview_worker(hwnd);
+    }
+    true
+}
+fn qicut_apply_color_style_to_project(
+    project: &mut QiCutProject,
+    sequence_id: &str,
+    clip_id: &str,
+    layer_id: Option<&str>,
+    filter_id: Option<&str>,
+    amount: f64,
+) -> Result<(), String> {
+    let selected_effect = filter_id
+        .map(|filter_id| qicut_openfilm_filter_effect(filter_id, amount))
+        .transpose()
+        .map_err(|error| error.to_string())?;
+    if let Some(layer_id) = layer_id {
+        let layer = project
+            .color_grade_layers
+            .iter_mut()
+            .find(|layer| layer.id == layer_id)
+            .ok_or_else(|| "The selected shared color grade no longer exists".to_owned())?;
+        if !qicut_replace_openfilm_filter_effect(&mut layer.grade.color_effects, selected_effect) {
+            return Err("The shared color grade effect stack is full".to_owned());
+        }
+        return Ok(());
+    }
+    let clip = project
+        .sequences
+        .iter_mut()
+        .find(|sequence| sequence.id == sequence_id)
+        .and_then(|sequence| {
+            sequence
+                .tracks
+                .iter_mut()
+                .find(|track| track.clips.iter().any(|clip| clip.id == clip_id))
+        })
+        .and_then(|track| track.clips.iter_mut().find(|clip| clip.id == clip_id))
+        .ok_or_else(|| "The selected shot no longer exists".to_owned())?;
+    if !qicut_replace_openfilm_filter_effect(&mut clip.visual.effects, selected_effect) {
+        return Err("The selected shot effect stack is full".to_owned());
+    }
+    Ok(())
+}
+
+fn qicut_start_color_style_preview_worker(hwnd: HWND) {
+    if QICUT_COLOR_STYLE_PREVIEW_WORKER_ACTIVE
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    let hwnd_token = hwnd as usize;
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(70));
+        let job = qicut_lock_state().and_then(|state| {
+            if state.inspector_mode != QiCutDesktopInspectorMode::ColorStyles
+                || state.busy
+                || state.playback.is_some()
+                || state.selected_clip_ids.len() > 1
+                    && qicut_inspector_shared_color_grade_layer(&state).is_none()
+            {
+                return None;
+            }
+            let target = state.color_style_hover_target.clone()?;
+            let store = state.store.clone()?;
+            let project = state.project.clone()?;
+            let sequence_id = state.selected_sequence_id.clone()?;
+            let clip_id = state.selected_clip_id.clone()?;
+            if !project.sequences.iter().any(|sequence| {
+                sequence.id == sequence_id
+                    && sequence
+                        .tracks
+                        .iter()
+                        .any(|track| track.clips.iter().any(|clip| clip.id == clip_id))
+            }) {
+                return None;
+            }
+            let layer_id = state
+                .inspector_color_grade_layer_id
+                .as_deref()
+                .filter(|layer_id| {
+                    project
+                        .color_grade_layers
+                        .iter()
+                        .any(|layer| layer.id == **layer_id)
+                })
+                .map(str::to_owned);
+            Some((
+                state.color_style_hover_generation,
+                target,
+                store,
+                project,
+                sequence_id,
+                clip_id,
+                layer_id,
+                state.playhead_us,
+            ))
+        });
+        let Some((generation, target, store, project, sequence_id, clip_id, layer_id, time_us)) =
+            job
+        else {
+            QICUT_COLOR_STYLE_PREVIEW_WORKER_ACTIVE.store(false, Ordering::Release);
+            let restart = qicut_lock_state().is_some_and(|state| {
+                state.inspector_mode == QiCutDesktopInspectorMode::ColorStyles
+                    && state.color_style_hover_target.is_some()
+                    && !state.busy
+                    && state.playback.is_none()
+                    && (state.selected_clip_ids.len() <= 1
+                        || qicut_inspector_shared_color_grade_layer(&state).is_some())
+            });
+            if restart {
+                qicut_start_color_style_preview_worker(hwnd_token as HWND);
+            }
+            return;
+        };
+        let mut preview_project = project.clone();
+        let result = qicut_apply_color_style_to_project(
+            &mut preview_project,
+            &sequence_id,
+            &clip_id,
+            layer_id.as_deref(),
+            target.0.as_deref(),
+            f64::from(target.1) / 100.0,
+        )
+        .and_then(|()| {
+            let output_path = format!(
+                "exports/qicut-color-style-preview-{:x}-{:x}.png",
+                qicut_timestamp(),
+                generation
+            );
+            qicut_render_color_style_preview_frame(
+                &store,
+                &preview_project,
+                &sequence_id,
+                time_us,
+                &output_path,
+            )
+        });
+        let restart = {
+            let Some(mut state) = qicut_lock_state() else {
+                QICUT_COLOR_STYLE_PREVIEW_WORKER_ACTIVE.store(false, Ordering::Release);
+                return;
+            };
+            let is_current = state.inspector_mode == QiCutDesktopInspectorMode::ColorStyles
+                && !state.busy
+                && state.playback.is_none()
+                && state.color_style_hover_target.as_ref() == Some(&target)
+                && state.color_style_hover_generation == generation
+                && state.selected_sequence_id.as_deref() == Some(sequence_id.as_str())
+                && state.selected_clip_id.as_deref() == Some(clip_id.as_str())
+                && state.playhead_us == time_us
+                && state.project.as_ref().is_some_and(|current| {
+                    current.project_id == project.project_id && current.revision == project.revision
+                });
+            if is_current {
+                match result {
+                    Ok(preview) => state.color_style_hover_preview = Some(preview),
+                    Err(error) => state.color_style_hover_error = Some(error),
+                }
+            }
+            !is_current
+                && state.color_style_hover_target.is_some()
+                && state.inspector_mode == QiCutDesktopInspectorMode::ColorStyles
+                && !state.busy
+                && state.playback.is_none()
+        };
+        QICUT_COLOR_STYLE_PREVIEW_WORKER_ACTIVE.store(false, Ordering::Release);
+        unsafe { PostMessageW(hwnd_token as HWND, QICUT_WM_REFRESH, 0, 0) };
+        if restart {
+            qicut_start_color_style_preview_worker(hwnd_token as HWND);
+        }
+    });
+}
 pub(super) fn qicut_set_selected_color_style(
     filter_id: Option<&str>,
     amount: f64,
 ) -> Result<(), String> {
+    qicut_clear_color_style_hover_preview();
     let selected_effect = filter_id
         .map(|filter_id| qicut_openfilm_filter_effect(filter_id, amount))
         .transpose()
@@ -21832,6 +22065,7 @@ pub(super) fn qicut_spawn_freeze_frame(
 /// Toggle asynchronous native audio and continuous video playback in the preview panel.
 pub(super) fn qicut_toggle_playback() -> Result<bool, String> {
     qicut_clear_timeline_skim_preview();
+    qicut_clear_color_style_hover_preview();
     let marked_range = {
         let mut state =
             qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
@@ -22730,6 +22964,32 @@ fn qicut_render_preview_frame(
     Ok((preview, path))
 }
 
+fn qicut_render_color_style_preview_frame(
+    store: &QiCutProjectStore,
+    project: &QiCutProject,
+    sequence_id: &str,
+    time_us: u64,
+    output_relative_path: &str,
+) -> Result<QiCutPreviewFrame, String> {
+    let result =
+        qicut_render_preview_frame(store, project, sequence_id, time_us, output_relative_path);
+    let output_path = store
+        .resolve_export_path(output_relative_path)
+        .map_err(|error| error.to_string())?;
+    let cleanup = std::fs::remove_file(output_path);
+    match result {
+        Ok((preview, _)) => {
+            cleanup.map_err(|error| {
+                format!("Could not remove temporary color style preview frame: {error}")
+            })?;
+            Ok(preview)
+        }
+        Err(error) => {
+            let _ = cleanup;
+            Err(error)
+        }
+    }
+}
 fn qicut_render_timeline_skim_frame(
     store: &QiCutProjectStore,
     project: &QiCutProject,
@@ -24103,6 +24363,7 @@ fn qicut_mark_busy(status: &str) -> Result<(), String> {
     }
     qicut_stop_playback_locked(&mut state);
     qicut_clear_timeline_skim_preview_locked(&mut state);
+    qicut_clear_color_style_hover_preview_locked(&mut state);
     qicut_font_preview::qicut_discard_locked(&mut state, true);
     state.busy = true;
     state.status = status.to_owned();

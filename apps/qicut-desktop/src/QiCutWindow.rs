@@ -918,6 +918,15 @@ unsafe extern "system" fn qicut_window_proc(
                 qicut_track_mouse_leave(hwnd);
                 let mut client = RECT::default();
                 GetClientRect(hwnd, &mut client);
+                if qicut_handle_color_styles_inspector_hover(
+                    hwnd,
+                    (lparam as i16) as i32,
+                    ((lparam >> 16) as i16) as i32,
+                    client.right,
+                    client.bottom,
+                ) {
+                    InvalidateRect(hwnd, null(), 0);
+                }
                 if qicut_color_shot_scrub::qicut_update(hwnd, (lparam as i16) as i32) {
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
@@ -1128,6 +1137,9 @@ unsafe extern "system" fn qicut_window_proc(
                     InvalidateRect(hwnd, null(), 0);
                 }
                 if qicut_editor::qicut_clear_timeline_skim_preview() {
+                    InvalidateRect(hwnd, null(), 0);
+                }
+                if qicut_editor::qicut_clear_color_style_hover_preview() {
                     InvalidateRect(hwnd, null(), 0);
                 }
                 0
@@ -12246,6 +12258,72 @@ fn qicut_handle_color_activity_inspector_click(
     true
 }
 
+fn qicut_handle_color_styles_inspector_hover(
+    hwnd: HWND,
+    x: i32,
+    y: i32,
+    right: i32,
+    client_height: i32,
+) -> bool {
+    use qicut_editor::{
+        QICUT_INSPECTOR_COLOR_STYLE_COLUMN_GAP, QICUT_INSPECTOR_COLOR_STYLE_LIST_TOP,
+        QICUT_INSPECTOR_COLOR_STYLE_TILE_HEIGHT,
+    };
+
+    let left = (right - 280).max(390);
+    let mut target = None;
+    if x >= left
+        && x < right
+        && y >= QICUT_INSPECTOR_COLOR_STYLE_LIST_TOP
+        && y < qicut_timeline::qicut_timeline_top(client_height)
+        && let Some(state) = qicut_editor::qicut_lock_state()
+        && state.inspector_mode == qicut_editor::QiCutDesktopInspectorMode::ColorStyles
+    {
+        let total = qicut_editor::qicut_color_style_catalog().len() + 1;
+        let visible_rows = (qicut_timeline::qicut_timeline_top(client_height)
+            - 10
+            - QICUT_INSPECTOR_COLOR_STYLE_LIST_TOP)
+            .max(0)
+            / QICUT_INSPECTOR_COLOR_STYLE_TILE_HEIGHT;
+        let visible_count = visible_rows as usize * 2;
+        let first = state
+            .color_style_scroll
+            .min(total.saturating_sub(visible_count));
+        let tile_width = ((right - left - 24 - QICUT_INSPECTOR_COLOR_STYLE_COLUMN_GAP) / 2).max(1);
+        let tile_stride = tile_width + QICUT_INSPECTOR_COLOR_STYLE_COLUMN_GAP;
+        let relative_x = x - (left + 12);
+        let relative_y = y - QICUT_INSPECTOR_COLOR_STYLE_LIST_TOP;
+        if visible_rows > 0 && relative_x >= 0 {
+            let column = relative_x / tile_stride;
+            let row = relative_y / QICUT_INSPECTOR_COLOR_STYLE_TILE_HEIGHT;
+            let in_tile = relative_x % tile_stride < tile_width
+                && relative_y % QICUT_INSPECTOR_COLOR_STYLE_TILE_HEIGHT
+                    < QICUT_INSPECTOR_COLOR_STYLE_TILE_HEIGHT - 4;
+            if in_tile && column < 2 && row < visible_rows {
+                let style_index = first + row as usize * 2 + column as usize;
+                if style_index < total {
+                    let filter_id = style_index
+                        .checked_sub(1)
+                        .and_then(|index| qicut_editor::qicut_color_style_catalog().get(index))
+                        .map(|filter| filter.id.clone());
+                    let current = qicut_editor::qicut_color_style_current(&state);
+                    if current.as_ref().map(|(id, _)| id.clone()) != filter_id {
+                        let amount = current.map_or(1.0, |(_, amount)| amount);
+                        target = Some((
+                            filter_id,
+                            if style_index == 0 {
+                                0
+                            } else {
+                                (amount.clamp(0.0, 1.0) * 100.0).round() as u8
+                            },
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    qicut_editor::qicut_update_color_style_hover_preview(hwnd, target)
+}
 fn qicut_handle_color_styles_inspector_click(
     hwnd: HWND,
     x: i32,

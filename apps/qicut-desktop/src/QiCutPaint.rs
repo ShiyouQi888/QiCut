@@ -1133,11 +1133,29 @@ unsafe fn qicut_draw_preview_panel(
             QICUT_TEXT,
         );
         let skim_target_us = state.timeline_skim_preview_time_us;
+        let style_hover_active = skim_target_us.is_none()
+            && !state.busy
+            && qicut_editor::qicut_color_style_hover_preview_playback_allowed(state)
+            && state.inspector_mode == qicut_editor::QiCutDesktopInspectorMode::ColorStyles
+            && state.color_style_hover_target.is_some();
+        let style_preview = style_hover_active
+            .then_some(state.color_style_hover_preview.as_ref())
+            .flatten();
         let (preview, rendered_skim_time_us) = state
             .timeline_skim_preview
             .as_ref()
             .map(|(time_us, preview)| (Some(preview), Some(*time_us)))
-            .unwrap_or((state.preview.as_ref(), None));
+            .unwrap_or((style_preview.or(state.preview.as_ref()), None));
+        let style_preview_label =
+            state
+                .color_style_hover_target
+                .as_ref()
+                .map(|(filter_id, amount)| {
+                    filter_id.as_ref().map_or_else(
+                        || "STYLE · NO FILTER".to_owned(),
+                        |filter_id| format!("STYLE · {filter_id} · {amount}%"),
+                    )
+                });
         let preview_label = match (skim_target_us, rendered_skim_time_us) {
             (Some(target_us), Some(rendered_us)) if target_us == rendered_us => {
                 format!("SKIM · {rendered_us} us")
@@ -1146,6 +1164,16 @@ unsafe fn qicut_draw_preview_panel(
                 format!("SKIM… {target_us} us · showing {rendered_us} us")
             }
             (Some(target_us), None) => format!("SKIM… {target_us} us"),
+            (None, _) if style_hover_active => {
+                let label = style_preview_label.as_deref().unwrap_or("STYLE PREVIEW");
+                if state.color_style_hover_error.is_some() {
+                    format!("{label} · FAILED")
+                } else if style_preview.is_some() {
+                    label.to_owned()
+                } else {
+                    format!("{label} · RENDERING")
+                }
+            }
             (None, _) => format!("PLAYHEAD · {} us", state.playhead_us),
         };
         qicut_draw_text(hdc, left + 18, top + 42, &preview_label, QICUT_TEXT_MUTED);
