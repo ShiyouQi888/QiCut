@@ -17799,7 +17799,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "track.delete",
-        description = "Remove an empty track from a sequence. Non-empty tracks must have their clips moved or deleted first, and every sequence must retain at least one track."
+        description = "Delete an unlocked track and all clips or caption cues on it as one undoable project edit. Detaches affected transitions, clears link groups left with one member, removes clip-anchored markers, and preserves every other track's clips. The sequence must retain at least one track."
     )]
     async fn track_delete(
         &self,

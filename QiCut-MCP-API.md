@@ -238,7 +238,7 @@ The native **Package…** toolbar menu provides the same package format. Desktop
 | track.set_height | Set one track's row height to 28–160 px, or omit/null `height_px` to restore its kind-aware default; the primary video track has a 64 px minimum. Revision checked and undoable. `timeline.inspect` reports `effective_track_heights_px` in track order. |
 | track.create | Add a video, audio, overlay, or captions track at a zero-based sequence index or append it. |
 | track.move | Reorder a track within its sequence; this changes lane and visual stacking order without moving clips in time. |
-| track.delete | Remove an empty track while retaining at least one track per sequence. |
+| track.delete | Delete an unlocked track and all clips or caption cues on it in one undoable edit. Affected transitions and clip-anchored markers are removed, surviving clips are unlinked when their group falls below two members, and all other clips stay in place. Each sequence must retain at least one track. |
 | caption.set | Add or replace one caption cue with a unique ID and integer-microsecond bounds. `cue.settings` retains validated WebVTT placement tokens such as `line`, `position`, `size`, `align`, `vertical`, and `region`; use `""` to clear them. |
 | caption.set_placement | Set one cue's alignment or vertical position, or apply the same edit to the whole captions track while preserving unrelated cue settings. |
 | caption.word_timing | Set or clear ordered inline WebVTT word timestamps on one cue, using exact Unicode text tokens and millisecond precision. |

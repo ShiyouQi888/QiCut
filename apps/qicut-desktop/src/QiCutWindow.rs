@@ -2797,7 +2797,7 @@ unsafe fn qicut_show_track_menu(hwnd: HWND, visible_row: usize) -> Result<(), St
             (15, "Add captions track above"),
         ]
         .map(|(id, label)| (id, qicut_wide(label)));
-        let delete_label = qicut_wide("Delete empty track");
+        let delete_label = qicut_wide("Delete track");
         if unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) } == 0 {
             return Err("Windows could not populate the track management menu".to_owned());
         }
@@ -2878,7 +2878,7 @@ unsafe fn qicut_show_track_menu(hwnd: HWND, visible_row: usize) -> Result<(), St
         }
         16 if can_delete_track => qicut_editor::qicut_delete_visible_track(visible_row),
         16 => {
-            Err("Only an empty track can be removed; move or delete its contents first".to_owned())
+            Err("The selected track is locked or the sequence must retain another track".to_owned())
         }
         _ => Err("Windows returned an unknown track menu command".to_owned()),
     }

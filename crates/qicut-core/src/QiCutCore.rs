@@ -43,6 +43,8 @@ mod qicut_project_package;
 mod qicut_timeline_clipboard;
 #[path = "QiCutTimelineRangeEdit.rs"]
 mod qicut_timeline_range_edit;
+#[path = "QiCutTimelineTracks.rs"]
+mod qicut_timeline_tracks;
 #[path = "QiCutTimelineTransitions.rs"]
 mod qicut_timeline_transitions;
 pub use qicut_media_links::{
@@ -6411,32 +6413,7 @@ fn apply_command(
         QiCutEditCommand::DeleteTrack {
             sequence_id,
             track_id,
-        } => {
-            let sequence = project
-                .sequences
-                .iter_mut()
-                .find(|sequence| sequence.id == sequence_id)
-                .ok_or_else(|| QiCutCoreError::NotFound(sequence_id.clone()))?;
-            if sequence.tracks.len() <= 1 {
-                return Err(QiCutCoreError::InvalidOperation(
-                    "a sequence must retain at least one track".to_owned(),
-                ));
-            }
-            let index = sequence
-                .tracks
-                .iter()
-                .position(|track| track.id == track_id)
-                .ok_or_else(|| QiCutCoreError::NotFound(track_id.clone()))?;
-            if !sequence.tracks[index].clips.is_empty()
-                || !sequence.tracks[index].captions.is_empty()
-            {
-                return Err(QiCutCoreError::InvalidOperation(format!(
-                    "track {track_id} is not empty; remove its clips and caption cues before removing it"
-                )));
-            }
-            sequence.tracks.remove(index);
-            Ok(vec![sequence_id, track_id])
-        }
+        } => qicut_timeline_tracks::qicut_delete_track(project, sequence_id, track_id),
         QiCutEditCommand::SetCaptionCue {
             sequence_id,
             track_id,

@@ -7916,7 +7916,7 @@ pub(super) fn qicut_visible_track_can_delete(visible_row: usize) -> Result<bool,
         .tracks
         .get(track_index)
         .ok_or_else(|| "The visible track row no longer exists".to_owned())?;
-    Ok(sequence.tracks.len() > 1 && track.clips.is_empty() && track.captions.is_empty())
+    Ok(sequence.tracks.len() > 1 && !track.locked)
 }
 
 pub(super) fn qicut_add_track_above_visible_row(
@@ -8006,15 +8006,15 @@ pub(super) fn qicut_delete_visible_track(visible_row: usize) -> Result<(), Strin
         if sequence.tracks.len() <= 1 {
             return Err("A sequence must retain at least one track".to_owned());
         }
-        if !track.clips.is_empty() || !track.captions.is_empty() {
-            return Err(
-                "Only an empty track can be removed; move or delete its contents first".to_owned(),
-            );
+        if track.locked {
+            return Err("A locked track cannot be removed".to_owned());
         }
+        let clip_count = track.clips.len();
+        let caption_count = track.captions.len();
         (
             sequence.id.clone(),
             track.id.clone(),
-            track.name.clone(),
+            format!("{} ({clip_count} clips, {caption_count} cues)", track.name),
             index,
         )
     };
@@ -8023,7 +8023,7 @@ pub(super) fn qicut_delete_visible_track(visible_row: usize) -> Result<(), Strin
             sequence_id: sequence_id.clone(),
             track_id: track_id.clone(),
         },
-        format!("Remove empty track: {track_name}"),
+        format!("Remove track: {track_name}"),
     )?;
     if let Some(mut state) = qicut_lock_state() {
         state.selected_track_id = state.project.as_ref().and_then(|project| {
@@ -8991,35 +8991,67 @@ fn qicut_reset_selection_after_history() {
 }
 
 pub(super) fn qicut_delete_selected_track() -> Result<(), String> {
-    let state = qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
-    let track_id = state
-        .selected_track_id
-        .clone()
-        .ok_or_else(|| "Select an empty track before deleting it".to_owned())?;
-    let sequence_id = state
-        .selected_sequence_id
-        .clone()
-        .ok_or_else(|| "Select a sequence before deleting a track".to_owned())?;
-    drop(state);
+    let (sequence_id, track_id, track_name, index) = {
+        let state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        let sequence_id = state
+            .selected_sequence_id
+            .clone()
+            .ok_or_else(|| "Select a sequence before deleting a track".to_owned())?;
+        let project = state
+            .project
+            .as_ref()
+            .ok_or_else(|| "Create or open a project first".to_owned())?;
+        let sequence = project
+            .sequences
+            .iter()
+            .find(|sequence| sequence.id == sequence_id)
+            .ok_or_else(|| "The selected sequence no longer exists".to_owned())?;
+        if sequence.tracks.len() <= 1 {
+            return Err("A sequence must retain at least one track".to_owned());
+        }
+        let track_id = state
+            .selected_track_id
+            .as_ref()
+            .ok_or_else(|| "Select a track before deleting it".to_owned())?;
+        let index = sequence
+            .tracks
+            .iter()
+            .position(|track| &track.id == track_id)
+            .ok_or_else(|| "The selected track no longer exists".to_owned())?;
+        let track = &sequence.tracks[index];
+        if track.locked {
+            return Err("A locked track cannot be removed".to_owned());
+        }
+        let clip_count = track.clips.len();
+        let cue_count = track.captions.len();
+        (
+            sequence_id,
+            track.id.clone(),
+            format!("{} ({clip_count} clips, {cue_count} cues)", track.name),
+            index,
+        )
+    };
     qicut_apply_command(
         QiCutEditCommand::DeleteTrack {
             sequence_id: sequence_id.clone(),
             track_id,
         },
-        "Deleted empty track".to_owned(),
+        format!("Deleted track: {track_name}"),
     )?;
     if let Some(mut state) = qicut_lock_state() {
-        state.selected_track_id = state
-            .project
-            .as_ref()
-            .and_then(|project| {
-                project
-                    .sequences
-                    .iter()
-                    .find(|sequence| sequence.id == sequence_id)
-            })
-            .and_then(|sequence| sequence.tracks.first())
-            .map(|track| track.id.clone());
+        state.selected_track_id = state.project.as_ref().and_then(|project| {
+            project
+                .sequences
+                .iter()
+                .find(|sequence| sequence.id == sequence_id)
+                .and_then(|sequence| {
+                    sequence
+                        .tracks
+                        .get(index.min(sequence.tracks.len().saturating_sub(1)))
+                })
+                .map(|track| track.id.clone())
+        });
         state.selected_clip_id = None;
         state.selected_clip_ids.clear();
         state.selected_caption_id = None;
