@@ -439,7 +439,7 @@ OpenFilm 工程导出闭环持续扩展：MCP `project.export_openfilm` 将选�
 
 ### 6. 插件、社区和发行
 
-- 项目插件已支持 MCP plugin.list / plugin.inspect 安全发现，并可用 plugin.install / plugin.uninstall 安装/停用 OpenFilm 风格的 manifest、Agent Skill Markdown 和指向当前用户已配置 HTTPS MCP 服务的引用；安装通过临时目录和同卷原子重命名完成，卸载保留在 .qicut-plugin-archive/。此闭环不接收 HTML、脚本、stdio 命令或凭据，不提供 OpenFilm 浏览器工作台的执行环境；完整插件权限沙箱、兼容性策略、社区示例库和跨平台发行仍未实现。
+- 项目插件已支持 MCP plugin.list / plugin.inspect 安全发现，以及 plugin.install / plugin.update / plugin.uninstall 对 OpenFilm 风格 manifest、Agent Skill Markdown 和指向当前用户已配置 HTTPS MCP 服务引用的受限管理。更新用 manifest SHA-256 做过期版本保护，先暂存新包并归档旧包；安装/更新/卸载均持有 `QiCut-Project.lock`，不接收或执行 HTML、脚本、stdio 命令、凭据和任意文件。此闭环不提供 OpenFilm 浏览器工作台执行环境；完整插件权限沙箱、兼容性策略、社区示例库和跨平台发行仍未实现。
 - 完成跨平台安装、升级、诊断和迁移；Windows/macOS/Linux 的打包与产品流程可重复。
 
 ### 完整复刻验收

@@ -39,7 +39,23 @@ OpenFilm `project.export_openfilm` does not serialize a timeline-backed composit
 
 QiCut recognizes the OpenFilm project plugin layout under `skills/<plugin-id>/`: `openfilm.json`, optional `.mcp.json`, optional root `SKILL.md`, and optional declared nested `skills/<skill-name>/SKILL.md`. Listing and inspection reject symlinks and traversal, limit metadata to 64 KiB per file / 8 MiB total, and cap scanning at 64 plugins / 256 root entries / 256 nested skill resources (64 per plugin). `plugin.list` and `plugin.inspect` expose only allowlisted metadata.
 
-`plugin.install` accepts bounded JSON and Markdown content, writes only `openfilm.json`, root/nested `SKILL.md` files, and optional HTTP MCP references to already configured QiCut services. The manifest ID and every declared nested skill must match the supplied package. Installation stages files in the project skills directory and publishes the completed folder with one same-volume rename. The package is limited to 64 KiB metadata, 64 nested skills, 512 KiB per skill, 8 MiB total, and eight MCP references. It never accepts arbitrary file paths, HTML, JavaScript, package scripts, stdio commands, or credentials. `plugin.uninstall` removes the plugin from discovery by moving its folder to `.qicut-plugin-archive/`; the package is preserved for manual recovery. Both operations require the caller's approval in the desktop AI workspace.
+`plugin.install` accepts bounded JSON and Markdown content, writes only `openfilm.json`, root/nested `SKILL.md` files, and optional HTTP MCP references to already configured QiCut services. The project folder slug is the stable plugin ID, and every manifest-declared nested skill must be present in the package. Installation stages files in the project skills directory and publishes the completed folder with one same-volume rename.
+
+`plugin.inspect` returns the exact SHA-256 of the manifest bytes as `manifest_sha256`; pass that value to `plugin.update.expected_manifest_sha256`. Update rejects a stale hash, validates and stages the replacement, archives the previous package under `.qicut-plugin-archive/`, then publishes the new folder; it restores the previous package if publishing fails. Install, update, and uninstall hold the shared `QiCut-Project.lock` while modifying package directories. Packages are limited to 64 KiB metadata, 64 nested skills, 512 KiB per skill, 8 MiB total, and eight MCP references. These operations never accept arbitrary file paths, HTML, JavaScript, package scripts, stdio commands, or credentials. `plugin.uninstall` removes the plugin from discovery by moving its folder to `.qicut-plugin-archive/`; the package is preserved for manual recovery. The desktop AI workspace prompts before each write; an MCP host outside it must apply its own approval policy.
+
+For an update, first inspect the installed plugin, then pass the exact returned hash and the complete replacement package:
+
+```json
+{
+  "project_id": "<project_id>",
+  "plugin_id": "<plugin_id>",
+  "expected_manifest_sha256": "<manifest_sha256 from plugin.inspect>",
+  "manifest_json": "{\"title\":{\"en\":\"Updated title\"},\"skills\":[]}",
+  "root_skill": null,
+  "nested_skills": [],
+  "mcp_servers": []
+}
+```
 
 An HTTP server in `.mcp.json` is marked available only when its normalized HTTPS (or loopback HTTP) endpoint exactly matches a current-user QiCut service. The connector continues to use its local protected credential configuration; plugin-supplied headers are ignored. Stdio entries are reported unsupported without exposing command/arguments/environment. `package.json`, `index.html`, and `workbench` are presence/metadata only: QiCut has no plugin execution runtime or browser surface.
 
@@ -64,8 +80,9 @@ The native **Package…** toolbar menu provides the same package format. Desktop
 | timeline.ripple_trim_start | Trim or extend source head and ripple downstream linked groups while keeping the clip's timeline start fixed. |
 | timeline.ripple_trim_to_playhead | Trim a selected clip's source-in or source-out edge to the playhead, then ripple downstream clips atomically. |
 | timeline.move_keyframes | Move a Shift-selected group of clip keyframes across tracks/clips by one signed timeline delta in an atomic undoable edit. |
-| plugin.list / plugin.inspect | Read bounded OpenFilm-shaped project plugin metadata, safe MCP connector matches, and declared skill names. These calls never enable or execute a plugin. |
+| plugin.list / plugin.inspect | Read bounded OpenFilm-shaped project plugin metadata, safe MCP connector matches, declared skill names, and the raw manifest SHA-256 used for guarded updates. These calls never enable or execute a plugin. |
 | plugin.install | Atomically install an OpenFilm-shaped metadata/skill package and optional references to configured HTTP MCP services. This does not install executable code. |
+| plugin.update | Replace one installed package using the exact `manifest_sha256` from `plugin.inspect`; stale updates are rejected and the previous package is archived for recovery. |
 | plugin.uninstall | Move one project plugin out of discovery into the project-local recovery archive. |
 | plugin.tools / plugin.call | Discover and call a tool from one HTTP MCP server declared by a project plugin. QiCut re-resolves its exact configured service and revalidates the remote tool before each call. |
 | service.list | List user-configured HTTP services without exposing saved credentials. |

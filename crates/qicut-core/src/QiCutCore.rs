@@ -2480,7 +2480,11 @@ enum QiCutHistoryAction {
     Redo,
 }
 
-fn qicut_acquire_project_lock(project_root: &Path) -> Result<fs::File, QiCutCoreError> {
+/// Acquire the shared project lock for a bounded project-local metadata operation.
+///
+/// Callers that update project files outside the transactional manifest must hold this guard
+/// for the full operation so they serialize with desktop and MCP project edits.
+pub fn qicut_acquire_project_lock(project_root: &Path) -> Result<fs::File, QiCutCoreError> {
     let lock_path = project_root.join(QICUT_PROJECT_LOCK_FILE_NAME);
     qicut_state_file_exists(&lock_path)?;
     let lock_file = OpenOptions::new()

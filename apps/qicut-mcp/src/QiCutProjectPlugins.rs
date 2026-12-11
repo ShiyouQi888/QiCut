@@ -1,8 +1,8 @@
 //! Bounded discovery and constrained package management for OpenFilm-shaped project plugins.
 //!
-//! Package installs write metadata, Agent Skill markdown, and configured-service references.
+//! Package installs and updates write metadata, Agent Skill markdown, and configured-service references.
 //! This module never loads HTML, JavaScript, package scripts, stdio commands, or plugin-provided
-//! MCP headers.
+//! MCP headers. Package writes hold the same project lock as transactional edits.
 
 use std::{
     collections::BTreeSet,
@@ -15,6 +15,7 @@ use std::{
 use qicut_services::QiCutServiceSummary;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use url::Url;
 
 const QICUT_PLUGIN_ID_MAX_BYTES: usize = 32;
@@ -27,22 +28,52 @@ const QICUT_PROJECT_PLUGIN_SKILL_MAX_BYTES: u64 = 512 * 1024;
 const QICUT_PROJECT_PLUGIN_SKILL_MAX_COUNT: usize = 64;
 const QICUT_PROJECT_PLUGIN_SKILL_TOTAL_MAX_COUNT: usize = 256;
 
-/// Install a project-local OpenFilm-shaped metadata/skill package without running its code.
-///
-/// The package payload deliberately supports only JSON metadata, Agent Skill markdown, and
-/// connectors bound to an already configured QiCut service. Browser workbenches, package
-/// scripts, arbitrary files, and credentials are never accepted by this writer.
+/// Borrowed, already bounded payload used by install and update operations.
+pub struct QiCutProjectPluginPackage<'a> {
+    pub plugin_id: &'a str,
+    pub manifest_json: &'a str,
+    pub root_skill: Option<&'a str>,
+    pub nested_skills: &'a [(String, String)],
+    pub mcp_servers: &'a [(String, String)],
+    pub services: &'a [QiCutServiceSummary],
+}
+
+/// Install a project-local package without running plugin-provided code.
 pub fn qicut_install_project_plugin(
     project_root: &Path,
-    plugin_id: &str,
-    manifest_json: &str,
-    root_skill: Option<&str>,
-    nested_skills: &[(String, String)],
-    mcp_servers: &[(String, String)],
-    services: &[QiCutServiceSummary],
+    package: QiCutProjectPluginPackage<'_>,
 ) -> Result<Value, String> {
+    qicut_write_project_plugin_package(project_root, package, None)
+}
+
+/// Replace an installed project plugin with a validated package and keep the prior package in the archive.
+pub fn qicut_update_project_plugin(
+    project_root: &Path,
+    package: QiCutProjectPluginPackage<'_>,
+    expected_manifest_sha256: &str,
+) -> Result<Value, String> {
+    qicut_write_project_plugin_package(project_root, package, Some(expected_manifest_sha256))
+}
+
+fn qicut_write_project_plugin_package(
+    project_root: &Path,
+    package: QiCutProjectPluginPackage<'_>,
+    expected_manifest_sha256: Option<&str>,
+) -> Result<Value, String> {
+    let replace_existing = expected_manifest_sha256.is_some();
+    let QiCutProjectPluginPackage {
+        plugin_id,
+        manifest_json,
+        root_skill,
+        nested_skills,
+        mcp_servers,
+        services,
+    } = package;
     if !qicut_plugin_id_is_valid(plugin_id) {
         return Err("plugin_id must be a lowercase slug of 1 through 32 characters".to_owned());
+    }
+    if replace_existing && !expected_manifest_sha256.is_some_and(qicut_sha256_is_valid) {
+        return Err("expected_manifest_sha256 must be a 64-character lowercase SHA-256".to_owned());
     }
     if manifest_json.len() > QICUT_PROJECT_PLUGIN_FILE_MAX_BYTES as usize {
         return Err("plugin manifest exceeds the 64 KiB limit".to_owned());
@@ -135,12 +166,14 @@ pub fn qicut_install_project_plugin(
     }
 
     let project_root = fs::canonicalize(project_root).map_err(|error| error.to_string())?;
+    let _project_lock =
+        qicut_core::qicut_acquire_project_lock(&project_root).map_err(|error| error.to_string())?;
     let skills_root = qicut_project_plugin_skills_root_for_write(&project_root)?;
     let existing_entries = fs::read_dir(&skills_root)
         .map_err(|error| error.to_string())?
         .take(QICUT_PROJECT_PLUGIN_MAX_ENTRIES)
         .count();
-    if existing_entries >= QICUT_PROJECT_PLUGIN_MAX_ENTRIES {
+    if !replace_existing && existing_entries >= QICUT_PROJECT_PLUGIN_MAX_ENTRIES {
         return Err("project skills directory has reached its 256-entry limit".to_owned());
     }
     let existing_plugins = qicut_list_project_plugins(&project_root, services)?;
@@ -149,12 +182,37 @@ pub fn qicut_install_project_plugin(
             "project plugin scan is truncated; resolve the existing plugin limits first".to_owned(),
         );
     }
-    if existing_plugins.plugins.len() >= QICUT_PROJECT_PLUGIN_MAX_COUNT {
+    if replace_existing {
+        let Some(existing_plugin) = existing_plugins
+            .plugins
+            .iter()
+            .find(|plugin| plugin.id == plugin_id)
+        else {
+            return Err(format!(
+                "project plugin '{plugin_id}' was not found or is unsafe"
+            ));
+        };
+        if Some(existing_plugin.manifest_sha256.as_str()) != expected_manifest_sha256 {
+            return Err(
+                "plugin manifest changed since it was inspected; inspect it again before updating"
+                    .to_owned(),
+            );
+        }
+    }
+    if !replace_existing && existing_plugins.plugins.len() >= QICUT_PROJECT_PLUGIN_MAX_COUNT {
         return Err("project has reached its 64-plugin limit".to_owned());
     }
 
     let destination = skills_root.join(plugin_id);
-    if fs::symlink_metadata(&destination).is_ok() {
+    if replace_existing {
+        let existing_folder = qicut_safe_directory(&skills_root, &destination)
+            .ok_or_else(|| format!("project plugin '{plugin_id}' was not found or is unsafe"))?;
+        if qicut_safe_file(&existing_folder, "openfilm.json").is_none() {
+            return Err(format!(
+                "project plugin '{plugin_id}' has no safe OpenFilm manifest"
+            ));
+        }
+    } else if fs::symlink_metadata(&destination).is_ok() {
         return Err(format!("project plugin '{plugin_id}' already exists"));
     }
     let nonce = SystemTime::now()
@@ -183,15 +241,61 @@ pub fn qicut_install_project_plugin(
         let _ = fs::remove_dir_all(&staging);
         return Err(error);
     }
-    if let Err(error) = fs::rename(&staging, &destination) {
-        let _ = fs::remove_dir_all(&staging);
-        return Err(error.to_string());
+    if replace_existing {
+        let current_manifest = qicut_safe_directory(&skills_root, &destination)
+            .and_then(|folder| qicut_safe_file(&folder, "openfilm.json"))
+            .and_then(|path| qicut_read_bounded(&path, QICUT_PROJECT_PLUGIN_FILE_MAX_BYTES));
+        let current_sha256 = current_manifest.as_deref().map(qicut_manifest_sha256);
+        if current_sha256.as_deref() != expected_manifest_sha256 {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(
+                "plugin manifest changed during update; the existing package was left in place"
+                    .to_owned(),
+            );
+        }
     }
+    let archived_relative_path = if replace_existing {
+        let archive_root = project_root.join(".qicut-plugin-archive");
+        if let Err(error) = qicut_create_project_plugin_archive_root(&project_root, &archive_root) {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(error);
+        }
+        let archive_name = format!("{plugin_id}-{nonce}");
+        let archive = archive_root.join(&archive_name);
+        if let Err(error) = fs::rename(&destination, &archive) {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(format!(
+                "could not archive the previous plugin package: {error}"
+            ));
+        }
+        if let Err(error) = fs::rename(&staging, &destination) {
+            let rollback = fs::rename(&archive, &destination);
+            let _ = fs::remove_dir_all(&staging);
+            return match rollback {
+                Ok(()) => Err(format!(
+                    "plugin update could not be committed; the previous package was restored: {error}"
+                )),
+                Err(rollback_error) => Err(format!(
+                    "plugin update could not be committed ({error}); the previous package remains recoverable at .qicut-plugin-archive/{archive_name} because rollback failed ({rollback_error})"
+                )),
+            };
+        }
+        Some(format!(".qicut-plugin-archive/{archive_name}"))
+    } else {
+        if let Err(error) = fs::rename(&staging, &destination) {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(error.to_string());
+        }
+        None
+    };
 
     Ok(json!({
         "plugin_id": plugin_id,
-        "installed": true,
+        "installed": !replace_existing,
+        "updated": replace_existing,
         "project_relative_path": format!("skills/{plugin_id}"),
+        "previous_package_archived": archived_relative_path.is_some(),
+        "archive_path": archived_relative_path,
         "root_skill_installed": root_skill.is_some(),
         "nested_skill_count": nested_skills.len(),
         "remote_mcp_server_count": connector_names.len(),
@@ -209,6 +313,8 @@ pub fn qicut_uninstall_project_plugin(
         return Err("plugin_id must be a lowercase slug of 1 through 32 characters".to_owned());
     }
     let project_root = fs::canonicalize(project_root).map_err(|error| error.to_string())?;
+    let _project_lock =
+        qicut_core::qicut_acquire_project_lock(&project_root).map_err(|error| error.to_string())?;
     let skills_root = super::qicut_project_skills::qicut_project_skills_root(&project_root)
         .ok_or_else(|| "project skills directory does not exist or is unsafe".to_owned())?;
     let source = skills_root.join(plugin_id);
@@ -291,6 +397,7 @@ pub struct QiCutProjectPluginListing {
 #[derive(Clone, Debug, Serialize)]
 pub struct QiCutProjectPlugin {
     pub id: String,
+    pub manifest_sha256: String,
     pub title: Value,
     pub summary: Value,
     pub about: String,
@@ -384,6 +491,7 @@ pub fn qicut_list_project_plugins(
         let Ok(manifest) = serde_json::from_slice::<Value>(&manifest_bytes) else {
             continue;
         };
+        let manifest_sha256 = qicut_manifest_sha256(&manifest_bytes);
         let title = qicut_localized_strings(manifest.get("title"), 300);
         if title.is_empty() {
             continue;
@@ -447,6 +555,7 @@ pub fn qicut_list_project_plugins(
 
         plugins.push(QiCutProjectPlugin {
             id: id.to_owned(),
+            manifest_sha256,
             title: Value::Object(title),
             summary: Value::Object(qicut_localized_strings(manifest.get("summary"), 300)),
             about: qicut_trimmed_string(manifest.get("about"), 200),
@@ -737,6 +846,17 @@ fn qicut_plugin_id_is_valid(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+}
+
+fn qicut_manifest_sha256(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn qicut_sha256_is_valid(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 fn qicut_plugin_skill_name_is_valid(value: &str) -> bool {

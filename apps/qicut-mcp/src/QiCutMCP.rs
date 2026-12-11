@@ -1289,6 +1289,32 @@ pub struct QiCutProjectPluginInstallInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutProjectPluginUpdateInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+    /// Stable lowercase plugin directory ID returned by plugin.list.
+    #[schemars(length(min = 1, max = 32))]
+    pub plugin_id: String,
+    /// Exact manifest_sha256 returned by plugin.inspect; prevents overwriting a newer plugin revision.
+    #[schemars(length(min = 64, max = 64))]
+    pub expected_manifest_sha256: String,
+    /// Replacement OpenFilm-shaped openfilm.json text, limited to 64 KiB.
+    #[schemars(length(min = 1, max = 65536))]
+    pub manifest_json: String,
+    /// Replacement root Agent Skill markdown, limited to 512 KiB.
+    #[schemars(length(max = 524288))]
+    pub root_skill: Option<String>,
+    /// Every nested skill declared in manifest_json.skills, at most 64 entries.
+    #[serde(default)]
+    #[schemars(length(max = 64))]
+    pub nested_skills: Vec<QiCutProjectPluginSkillPackageInput>,
+    /// Replacement remote MCP servers bound to configured QiCut services, at most 8.
+    #[serde(default)]
+    #[schemars(length(max = 8))]
+    pub mcp_servers: Vec<QiCutProjectPluginMcpPackageInput>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutProjectPluginUninstallInput {
     /// Project ID returned by project.inspect.
     pub project_id: String,
@@ -4573,9 +4599,12 @@ impl QiCutMcpServer {
                 "remote_tool_discovery_and_call": ["plugin.tools", "plugin.call"],
                 "package_management": {
                     "available": true,
-                    "operations": ["plugin.install", "plugin.uninstall"],
+                    "operations": ["plugin.install", "plugin.update", "plugin.uninstall"],
                     "installed_content": ["openfilm.json", "SKILL.md", "skills/*/SKILL.md", "configured_http_mcp_service_references"],
                     "installation_is_atomic": true,
+                    "update_uses_manifest_sha256_compare_and_swap": true,
+                    "update_archives_previous_package": true,
+                    "package_writes_hold_project_lock": true,
                     "uninstall_preserves_archive": true,
                     "arbitrary_code_executed": false
                 },
@@ -4749,6 +4778,7 @@ impl QiCutMcpServer {
                 "plugin.list",
                 "plugin.inspect",
                 "plugin.install",
+                "plugin.update",
                 "plugin.uninstall",
                 "plugin.tools",
                 "plugin.call",
@@ -9876,12 +9906,14 @@ impl QiCutMcpServer {
                 .map_err(|error| error.to_string())?;
             qicut_project_plugins::qicut_install_project_plugin(
                 &project_root,
-                &plugin_id,
-                &manifest_json,
-                root_skill.as_deref(),
-                &nested_skills,
-                &mcp_servers,
-                &services,
+                qicut_project_plugins::QiCutProjectPluginPackage {
+                    plugin_id: &plugin_id,
+                    manifest_json: &manifest_json,
+                    root_skill: root_skill.as_deref(),
+                    nested_skills: &nested_skills,
+                    mcp_servers: &mcp_servers,
+                    services: &services,
+                },
             )
         });
         match task.await {
@@ -9890,6 +9922,64 @@ impl QiCutMcpServer {
                 "plugin": result
             })),
             Ok(Err(message)) => Self::response_error("PLUGIN_INSTALL_ERROR", message),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "plugin.update",
+        description = "Replace one installed project plugin package with a validated OpenFilm-shaped manifest, Agent Skill markdown, and references to configured QiCut MCP services. Pass the exact manifest_sha256 from plugin.inspect; an update against a changed manifest is rejected. The previous folder is retained in .qicut-plugin-archive, and the update is staged before replacement with rollback on commit failure. HTML, JavaScript, package scripts, stdio commands, credentials, and arbitrary files are not copied or executed. Requires approval."
+    )]
+    async fn plugin_update(
+        &self,
+        Parameters(input): Parameters<QiCutProjectPluginUpdateInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let Some(project_root) = self.store.manifest_path().parent().map(Path::to_path_buf) else {
+            return Self::response_error("PROJECT_ACCESS_ERROR", "project manifest has no parent");
+        };
+        let plugin_id = input.plugin_id;
+        let expected_manifest_sha256 = input.expected_manifest_sha256;
+        let manifest_json = input.manifest_json;
+        let root_skill = input.root_skill;
+        let nested_skills = input
+            .nested_skills
+            .into_iter()
+            .map(|skill| (skill.name, skill.content))
+            .collect::<Vec<_>>();
+        let mcp_servers = input
+            .mcp_servers
+            .into_iter()
+            .map(|server| (server.name, server.service_id))
+            .collect::<Vec<_>>();
+        let project_id = input.project_id;
+        let task = tokio::task::spawn_blocking(move || {
+            let services = QiCutServiceStore::for_current_user()
+                .map_err(|error| error.to_string())?
+                .list()
+                .map_err(|error| error.to_string())?;
+            let package = qicut_project_plugins::QiCutProjectPluginPackage {
+                plugin_id: &plugin_id,
+                manifest_json: &manifest_json,
+                root_skill: root_skill.as_deref(),
+                nested_skills: &nested_skills,
+                mcp_servers: &mcp_servers,
+                services: &services,
+            };
+            qicut_project_plugins::qicut_update_project_plugin(
+                &project_root,
+                package,
+                &expected_manifest_sha256,
+            )
+        });
+        match task.await {
+            Ok(Ok(result)) => Self::response_ok(json!({
+                "project_id": project_id,
+                "plugin": result
+            })),
+            Ok(Err(message)) => Self::response_error("PLUGIN_UPDATE_ERROR", message),
             Err(error) => Self::response_error("INTERNAL", error.to_string()),
         }
     }
