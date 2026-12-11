@@ -48,7 +48,7 @@ struct QiCutCurveGraphView<'a> {
     effect: &'a QiCutEffect,
     graph_top: i32,
     graph_height: i32,
-    histogram: Option<(&'a [u32], COLORREF)>,
+    histogram: Option<&'a [u32]>,
 }
 
 pub(super) struct QiCutTimelineFadeDraw<'a> {
@@ -2087,24 +2087,10 @@ unsafe fn qicut_draw_inspector_color_curves(
     if let Some((graph_top, graph_height)) =
         qicut_editor::qicut_color_curve_graph_geometry(timeline_top, effect)
     {
-        let histogram = super::qicut_color_scopes_view::qicut_current_clip_scope_result(state)
-            .and_then(|result| match effect {
-                QiCutEffect::RgbCurves { .. } => Some(match state.inspector_rgb_curve_channel {
-                    qicut_editor::QiCutRgbCurveChannel::Master => {
-                        (&result.scopes.histogram.luma[..], 0x005D554A)
-                    }
-                    qicut_editor::QiCutRgbCurveChannel::Red => {
-                        (&result.scopes.histogram.red[..], 0x00000070)
-                    }
-                    qicut_editor::QiCutRgbCurveChannel::Green => {
-                        (&result.scopes.histogram.green[..], 0x00007000)
-                    }
-                    qicut_editor::QiCutRgbCurveChannel::Blue => {
-                        (&result.scopes.histogram.blue[..], 0x00700000)
-                    }
-                }),
-                _ => None,
-            });
+        let histogram = matches!(effect, QiCutEffect::RgbCurves { .. })
+            .then(|| super::qicut_color_scopes_view::qicut_current_clip_scope_result(state))
+            .flatten()
+            .map(|result| result.scopes.histogram.luma.as_slice());
         unsafe {
             qicut_draw_curve_graph(
                 hdc,
@@ -3973,8 +3959,8 @@ unsafe fn qicut_draw_curve_graph(
             QICUT_TEXT_MUTED,
         );
     }
-    if let Some((bins, color)) = histogram {
-        unsafe { qicut_draw_curve_histogram(hdc, plot, bins, color) };
+    if let Some(bins) = histogram {
+        unsafe { qicut_draw_curve_histogram(hdc, plot, bins) };
     }
     let grid_pen = unsafe { CreatePen(PS_SOLID, 1, QICUT_BORDER) };
     let curve_pen = unsafe { CreatePen(PS_SOLID, 2, QICUT_ACCENT) };
@@ -4043,28 +4029,56 @@ unsafe fn qicut_draw_curve_histogram(
     hdc: windows_sys::Win32::Graphics::Gdi::HDC,
     plot: RECT,
     bins: &[u32],
-    color: COLORREF,
 ) {
-    let Some(maximum) = bins.iter().copied().max().filter(|maximum| *maximum > 0) else {
+    let Some(maximum) = bins
+        .iter()
+        .copied()
+        .skip(2)
+        .take(252)
+        .max()
+        .filter(|maximum| *maximum > 0)
+    else {
         return;
     };
-    let pen = unsafe { CreatePen(PS_SOLID, 1, color) };
-    if pen.is_null() {
+    let mut points = Vec::with_capacity(258);
+    points.push(windows_sys::Win32::Foundation::POINT {
+        x: plot.left,
+        y: plot.bottom,
+    });
+    for (index, count) in bins.iter().copied().enumerate().take(256) {
+        let x = plot.left + ((plot.right - plot.left) as f64 * index as f64 / 255.0).round() as i32;
+        let fraction = (f64::from(count) / f64::from(maximum)).sqrt().min(1.0);
+        let height = (fraction * f64::from(plot.bottom - plot.top)).round() as i32;
+        points.push(windows_sys::Win32::Foundation::POINT {
+            x,
+            y: plot.bottom - height,
+        });
+    }
+    points.push(windows_sys::Win32::Foundation::POINT {
+        x: plot.right,
+        y: plot.bottom,
+    });
+    let brush = unsafe { CreateSolidBrush(QICUT_PANEL_ALT) };
+    let pen = unsafe { CreatePen(PS_SOLID, 1, QICUT_PANEL_ALT) };
+    if brush.is_null() || pen.is_null() {
+        unsafe {
+            if !brush.is_null() {
+                DeleteObject(brush as _);
+            }
+            if !pen.is_null() {
+                DeleteObject(pen as _);
+            }
+        }
         return;
     }
     unsafe {
+        let previous_brush = SelectObject(hdc, brush as _);
         let previous = SelectObject(hdc, pen as _);
-        for (index, count) in bins.iter().copied().enumerate().take(256) {
-            let x =
-                plot.left + ((plot.right - plot.left) as f64 * index as f64 / 255.0).round() as i32;
-            let fraction = (f64::from(count) / f64::from(maximum)).sqrt();
-            let height = (fraction * f64::from(plot.bottom - plot.top) * 0.44).round() as i32;
-            if height > 0 {
-                let _ = MoveToEx(hdc, x, plot.bottom, std::ptr::null_mut());
-                let _ = LineTo(hdc, x, plot.bottom - height);
-            }
-        }
+        let _ =
+            windows_sys::Win32::Graphics::Gdi::Polygon(hdc, points.as_ptr(), points.len() as i32);
         SelectObject(hdc, previous);
+        SelectObject(hdc, previous_brush);
+        DeleteObject(brush as _);
         DeleteObject(pen as _);
     }
 }
