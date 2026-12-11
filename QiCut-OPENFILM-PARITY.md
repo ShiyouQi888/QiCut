@@ -533,3 +533,5 @@ OpenFilm's `planCutRange` workflow now maps to the core `CutTimelineRange` trans
 ## Color scope display tone and color parity
 
 2026-12-11 Native scope rendering now follows OpenFilm `scope-worker.ts` density tone curves and luma/RGB parade tints. The vectorscope renderer uses each chroma cell's mean sampled display RGB, like OpenFilm, instead of synthesizing a fixed-luma color from Cb/Cr. Mean RGB is internal renderer data and is skipped by serde, preserving the existing MCP JSON shape. Formatting, offline locked workspace check, and strict Clippy passed; no tests, desktop interaction, or real-media visual comparison were run.
+
+2026-12-11 Squeeze transition derived-width correction: edge-anchor offsets now use the same effective clip-box width as the transition's mask/render mapping. This also preserves the fixed left/right edge when project geometry specifies only height and derives width from the sequence aspect ratio. Offline locked workspace check, formatting, strict Clippy, and diff checks pass; no tests or rendered visual comparison were run.

@@ -1669,15 +1669,13 @@ fn qicut_transition_move_preset_value(
         }
         (QiCutTimelineMovePreset::Squeeze, QiCutTransitionMovePhase::Enter, Property::Position) => {
             Some(QiCutValue::Vector2 {
-                x: clip.visual.x_px
-                    + f64::from(clip.visual.width_px.unwrap_or(sequence_width)) * 0.5,
+                x: clip.visual.x_px + f64::from(mask_width) * 0.5,
                 y: clip.visual.y_px,
             })
         }
         (QiCutTimelineMovePreset::Squeeze, QiCutTransitionMovePhase::Exit, Property::Position) => {
             Some(QiCutValue::Vector2 {
-                x: clip.visual.x_px
-                    - f64::from(clip.visual.width_px.unwrap_or(sequence_width)) * 0.5,
+                x: clip.visual.x_px - f64::from(mask_width) * 0.5,
                 y: clip.visual.y_px,
             })
         }
