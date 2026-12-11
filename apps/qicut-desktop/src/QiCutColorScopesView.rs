@@ -37,6 +37,7 @@ const QICUT_SCOPE_CONTENT_TOP: i32 = 496;
 const QICUT_SCOPE_FOOTER_HEIGHT: i32 = 58;
 const QICUT_SCOPE_BACKGROUND: COLORREF = 0x00100F0D;
 const QICUT_SCOPE_BORDER: COLORREF = 0x00383430;
+const QICUT_SCOPE_GRID: COLORREF = 0x00282420;
 const QICUT_SCOPE_TEXT: COLORREF = 0x00E6E1DC;
 const QICUT_SCOPE_MUTED: COLORREF = 0x00958F89;
 const QICUT_SCOPE_ACCENT: COLORREF = 0x003878F0;
@@ -572,18 +573,9 @@ pub(super) unsafe fn qicut_draw_color_scopes(
         qicut_scope_outline(hdc, graph, QICUT_SCOPE_BORDER);
         if let Some(result) = state.color_scope_result.as_ref() {
             match state.inspector_color_scope_view {
-                QiCutDesktopColorScopeView::Waveform => qicut_draw_heatmap(
-                    hdc,
-                    graph,
-                    &result.scopes.waveform.luma,
-                    result.scopes.waveform.width as usize,
-                    result.scopes.waveform.height as usize,
-                    QiCutScopePalette::Luma,
-                    QiCutScopeDrawContext {
-                        sampled_pixels: result.scopes.sampled_pixels,
-                        vector_average_rgb: None,
-                    },
-                ),
+                QiCutDesktopColorScopeView::Waveform => {
+                    qicut_draw_waveform(hdc, graph, result);
+                }
                 QiCutDesktopColorScopeView::Histogram => {
                     qicut_draw_histogram(hdc, graph, result);
                 }
@@ -718,6 +710,86 @@ unsafe fn qicut_draw_heatmap(
     }
 }
 
+fn qicut_scope_ire_plot_rect(rect: RECT) -> RECT {
+    let width = (rect.right - rect.left).max(2);
+    let height = (rect.bottom - rect.top).max(2);
+    let left_inset = 24.min(width - 2);
+    let right_inset = 6.min((width - left_inset - 1).max(0));
+    let top_inset = 6.min(height - 2);
+    let bottom_inset = 6.min((height - top_inset - 1).max(0));
+    RECT {
+        left: rect.left + left_inset,
+        top: rect.top + top_inset,
+        right: rect.right - right_inset,
+        bottom: rect.bottom - bottom_inset,
+    }
+}
+
+unsafe fn qicut_draw_ire_graticule(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    label_rect: RECT,
+    plot_rect: RECT,
+    panel_count: usize,
+) {
+    let plot_width = (plot_rect.right - plot_rect.left).max(1);
+    let plot_height = (plot_rect.bottom - plot_rect.top).max(1);
+    for ire in [0, 25, 50, 75, 100] {
+        let y = plot_rect.bottom - plot_height * ire / 100;
+        unsafe {
+            qicut_scope_line(
+                hdc,
+                (plot_rect.left, y),
+                (plot_rect.right, y),
+                QICUT_SCOPE_GRID,
+                1,
+            );
+            qicut_scope_text(
+                hdc,
+                label_rect.left + 2,
+                (y - 5).max(label_rect.top + 1),
+                &ire.to_string(),
+                QICUT_SCOPE_MUTED,
+            );
+        }
+    }
+    for divider in 1..panel_count {
+        let x = plot_rect.left + plot_width * divider as i32 / panel_count as i32;
+        unsafe {
+            qicut_scope_line(
+                hdc,
+                (x, plot_rect.top),
+                (x, plot_rect.bottom),
+                QICUT_SCOPE_GRID,
+                1,
+            );
+        }
+    }
+}
+
+unsafe fn qicut_draw_waveform(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    rect: RECT,
+    result: &QiCutColorScopesResult,
+) {
+    let plot = qicut_scope_ire_plot_rect(rect);
+    let wave = &result.scopes.waveform;
+    unsafe {
+        qicut_draw_heatmap(
+            hdc,
+            plot,
+            &wave.luma,
+            wave.width as usize,
+            wave.height as usize,
+            QiCutScopePalette::Luma,
+            QiCutScopeDrawContext {
+                sampled_pixels: result.scopes.sampled_pixels,
+                vector_average_rgb: None,
+            },
+        );
+        qicut_draw_ire_graticule(hdc, rect, plot, 1);
+    }
+}
+
 unsafe fn qicut_draw_histogram(
     hdc: windows_sys::Win32::Graphics::Gdi::HDC,
     rect: RECT,
@@ -770,11 +842,11 @@ unsafe fn qicut_draw_rgb_parade(
     rect: RECT,
     result: &QiCutColorScopesResult,
 ) {
-    let width = (rect.right - rect.left).max(3);
+    let plot = qicut_scope_ire_plot_rect(rect);
     let gap = 3;
-    let panel_width = (width - gap * 2) / 3;
+    let panel_width = ((plot.right - plot.left - gap * 2) / 3).max(1);
     let wave = &result.scopes.waveform;
-    for (index, (name, values, palette)) in [
+    for (index, (_, values, palette)) in [
         ("R", &wave.red, QiCutScopePalette::Red),
         ("G", &wave.green, QiCutScopePalette::Green),
         ("B", &wave.blue, QiCutScopePalette::Blue),
@@ -782,12 +854,16 @@ unsafe fn qicut_draw_rgb_parade(
     .into_iter()
     .enumerate()
     {
-        let panel_left = rect.left + index as i32 * (panel_width + gap);
+        let panel_left = plot.left + index as i32 * (panel_width + gap);
         let panel = RECT {
             left: panel_left,
-            top: rect.top,
-            right: panel_left + panel_width,
-            bottom: rect.bottom,
+            top: plot.top,
+            right: if index == 2 {
+                plot.right
+            } else {
+                (panel_left + panel_width).min(plot.right)
+            },
+            bottom: plot.bottom,
         };
         unsafe {
             qicut_draw_heatmap(
@@ -802,6 +878,24 @@ unsafe fn qicut_draw_rgb_parade(
                     vector_average_rgb: None,
                 },
             );
+        }
+    }
+    unsafe {
+        qicut_draw_ire_graticule(hdc, rect, plot, 3);
+    }
+    for (index, name) in ["R", "G", "B"].into_iter().enumerate() {
+        let panel_left = plot.left + index as i32 * (panel_width + gap);
+        let panel = RECT {
+            left: panel_left,
+            top: plot.top,
+            right: if index == 2 {
+                plot.right
+            } else {
+                (panel_left + panel_width).min(plot.right)
+            },
+            bottom: plot.bottom,
+        };
+        unsafe {
             qicut_scope_text(hdc, panel.left + 3, panel.top + 3, name, QICUT_SCOPE_TEXT);
             qicut_scope_outline(hdc, panel, QICUT_SCOPE_BORDER);
         }
@@ -813,7 +907,7 @@ unsafe fn qicut_draw_vectorscope(
     rect: RECT,
     result: &QiCutColorScopesResult,
 ) {
-    let side = (rect.right - rect.left).min(rect.bottom - rect.top).max(16);
+    let side = ((rect.right - rect.left).min(rect.bottom - rect.top) - 6).max(16);
     let scope = RECT {
         left: rect.left + ((rect.right - rect.left) - side) / 2,
         top: rect.top + ((rect.bottom - rect.top) - side) / 2,
@@ -833,29 +927,90 @@ unsafe fn qicut_draw_vectorscope(
                 vector_average_rgb: Some(result.scopes.vectorscope.average_rgb.as_slice()),
             },
         );
-        let targets = &result.scopes.vectorscope.targets;
-        let center = targets.skin_line[0];
-        let skin = targets.skin_line[1];
+        let center = (
+            (scope.left + scope.right) / 2,
+            (scope.top + scope.bottom) / 2,
+        );
+        let radius = (side / 2 - 1).max(1);
+        qicut_scope_circle(hdc, center, radius, QICUT_SCOPE_GRID);
+        qicut_scope_circle(hdc, center, radius / 2, QICUT_SCOPE_GRID);
         qicut_scope_line(
             hdc,
-            qicut_scope_point(scope, center.x, center.y),
-            qicut_scope_point(scope, skin.x, skin.y),
+            (center.0 - radius, center.1),
+            (center.0 + radius, center.1),
+            QICUT_SCOPE_GRID,
+            1,
+        );
+        qicut_scope_line(
+            hdc,
+            (center.0, center.1 - radius),
+            (center.0, center.1 + radius),
+            QICUT_SCOPE_GRID,
+            1,
+        );
+        let targets = &result.scopes.vectorscope.targets;
+        let skin = targets.skin_line;
+        qicut_scope_line(
+            hdc,
+            qicut_scope_point(scope, skin[0].x, skin[0].y),
+            qicut_scope_point(scope, skin[1].x, skin[1].y),
             QICUT_SCOPE_WARNING,
             1,
         );
-        for (point, color) in [
-            (targets.red, 0x000000FF),
-            (targets.yellow, 0x0000FFFF),
-            (targets.green, 0x0000FF00),
-            (targets.cyan, 0x00FFFF00),
-            (targets.blue, 0x00FF0000),
-            (targets.magenta, 0x00FF00FF),
+        for (name, point, color) in [
+            ("R", targets.red, 0x000000FF),
+            ("Y", targets.yellow, 0x0000FFFF),
+            ("G", targets.green, 0x0000FF00),
+            ("C", targets.cyan, 0x00FFFF00),
+            ("B", targets.blue, 0x00FF0000),
+            ("M", targets.magenta, 0x00FF00FF),
         ] {
             let (x, y) = qicut_scope_point(scope, point.x, point.y);
-            qicut_scope_line(hdc, (x - 3, y), (x + 3, y), color, 1);
-            qicut_scope_line(hdc, (x, y - 3), (x, y + 3), color, 1);
+            qicut_scope_line(hdc, (x - 3, y - 3), (x + 3, y - 3), color, 1);
+            qicut_scope_line(hdc, (x + 3, y - 3), (x + 3, y + 3), color, 1);
+            qicut_scope_line(hdc, (x + 3, y + 3), (x - 3, y + 3), color, 1);
+            qicut_scope_line(hdc, (x - 3, y + 3), (x - 3, y - 3), color, 1);
+            qicut_scope_text(
+                hdc,
+                x + if point.x >= 64 { 8 } else { -12 },
+                y - 5,
+                name,
+                QICUT_SCOPE_MUTED,
+            );
         }
-        qicut_scope_outline(hdc, scope, QICUT_SCOPE_BORDER);
+    }
+}
+
+unsafe fn qicut_scope_circle(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    center: (i32, i32),
+    radius: i32,
+    color: COLORREF,
+) {
+    let pen = unsafe { CreatePen(PS_SOLID, 1, color) };
+    if pen.is_null() {
+        return;
+    }
+    unsafe {
+        let previous = SelectObject(hdc, pen.cast());
+        let segments = 64_i32;
+        for segment in 0..segments {
+            let start = std::f64::consts::TAU * f64::from(segment) / f64::from(segments);
+            let end = std::f64::consts::TAU * f64::from(segment + 1) / f64::from(segments);
+            MoveToEx(
+                hdc,
+                center.0 + (f64::from(radius) * start.cos()).round() as i32,
+                center.1 + (f64::from(radius) * start.sin()).round() as i32,
+                std::ptr::null_mut(),
+            );
+            LineTo(
+                hdc,
+                center.0 + (f64::from(radius) * end.cos()).round() as i32,
+                center.1 + (f64::from(radius) * end.sin()).round() as i32,
+            );
+        }
+        SelectObject(hdc, previous);
+        DeleteObject(pen.cast());
     }
 }
 
