@@ -2,6 +2,7 @@
 
 use std::{ffi::OsString, mem::size_of, os::windows::ffi::OsStringExt, path::PathBuf, slice};
 
+use super::qicut_agent_runtime::QICUT_AGENT_MAX_VISUAL_INPUT_BYTES;
 use windows_sys::Win32::{
     Foundation::HWND,
     System::{
@@ -15,8 +16,6 @@ use windows_sys::Win32::{
     },
     UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP},
 };
-
-const QICUT_AGENT_CLIPBOARD_IMAGE_MAX_BYTES: usize = 16 << 20;
 
 pub(super) unsafe fn qicut_agent_choose_files(owner: HWND) -> Option<Vec<PathBuf>> {
     let mut filename = vec![0_u16; 32_768];
@@ -91,7 +90,7 @@ pub(super) unsafe fn qicut_agent_read_clipboard_image(owner: HWND) -> Result<Vec
         .find(|handle| !handle.is_null())
         .ok_or_else(|| "The clipboard does not contain a supported DIB image".to_owned())?;
     let size = unsafe { GlobalSize(handle) };
-    if !(40..=QICUT_AGENT_CLIPBOARD_IMAGE_MAX_BYTES).contains(&size) {
+    if !(40..=QICUT_AGENT_MAX_VISUAL_INPUT_BYTES).contains(&size) {
         return Err("The clipboard image is empty or exceeds the 16 MiB input limit".to_owned());
     }
     let locked = unsafe { GlobalLock(handle) }.cast::<u8>();
@@ -172,13 +171,24 @@ fn qicut_agent_bmp_from_dib(dib: &[u8]) -> Result<Vec<u8>, String> {
     {
         return Err("The clipboard image pixel data is truncated".to_owned());
     }
-    let file_size = dib
-        .len()
+    let normalize_extended_bitfields = compression == 3 && header_size > 56;
+    let normalized_dib_len = if normalize_extended_bitfields {
+        dib.len().checked_sub(header_size - 56)
+    } else {
+        Some(dib.len())
+    }
+    .ok_or_else(|| "The clipboard image header is invalid".to_owned())?;
+    let normalized_pixel_offset = if normalize_extended_bitfields {
+        56_usize.saturating_add(pixel_offset.saturating_sub(header_size))
+    } else {
+        pixel_offset
+    };
+    let file_size = normalized_dib_len
         .checked_add(14)
         .and_then(|size| u32::try_from(size).ok())
         .ok_or_else(|| "The clipboard image is too large to decode".to_owned())?;
     let file_pixel_offset = 14_usize
-        .checked_add(pixel_offset)
+        .checked_add(normalized_pixel_offset)
         .and_then(|offset| u32::try_from(offset).ok())
         .ok_or_else(|| "The clipboard image header is invalid".to_owned())?;
     let mut bmp = Vec::with_capacity(usize::try_from(file_size).unwrap_or(0));
@@ -186,7 +196,13 @@ fn qicut_agent_bmp_from_dib(dib: &[u8]) -> Result<Vec<u8>, String> {
     bmp.extend_from_slice(&file_size.to_le_bytes());
     bmp.extend_from_slice(&[0; 4]);
     bmp.extend_from_slice(&file_pixel_offset.to_le_bytes());
-    bmp.extend_from_slice(dib);
+    if normalize_extended_bitfields {
+        bmp.extend_from_slice(&dib[..56]);
+        bmp[14..18].copy_from_slice(&56_u32.to_le_bytes());
+        bmp.extend_from_slice(&dib[header_size..]);
+    } else {
+        bmp.extend_from_slice(dib);
+    }
     Ok(bmp)
 }
 

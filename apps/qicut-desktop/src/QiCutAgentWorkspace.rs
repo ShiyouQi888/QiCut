@@ -23,9 +23,14 @@ use serde_json::Value;
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
     System::LibraryLoader::GetModuleHandleW,
+    System::{
+        DataExchange::IsClipboardFormatAvailable,
+        Ole::{CF_DIB, CF_DIBV5},
+    },
     UI::{
         Controls::{EM_SCROLLCARET, EM_SETSEL},
         Input::KeyboardAndMouse::EnableWindow,
+        Shell::{DefSubclassProc, SUBCLASSPROC, SetWindowSubclass},
         WindowsAndMessaging::{
             CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CBS_DROPDOWNLIST, CBS_HASSTRINGS,
             CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, ES_AUTOHSCROLL, ES_AUTOVSCROLL,
@@ -34,8 +39,8 @@ use windows_sys::Win32::{
             MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_YESNO, MessageBoxW, MoveWindow,
             PostMessageW, RegisterClassW, SW_SHOW, SendMessageW, SetForegroundWindow,
             SetWindowTextW, ShowWindow, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY, WM_DROPFILES,
-            WM_SIZE, WNDCLASSW, WS_CHILD, WS_EX_CLIENTEDGE, WS_OVERLAPPEDWINDOW, WS_TABSTOP,
-            WS_VISIBLE, WS_VSCROLL,
+            WM_PASTE, WM_SIZE, WNDCLASSW, WS_CHILD, WS_EX_CLIENTEDGE, WS_OVERLAPPEDWINDOW,
+            WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
         },
     },
 };
@@ -88,6 +93,7 @@ const QICUT_AGENT_CONTROL_ATTACH_IMAGE: u16 = 5213;
 const QICUT_AGENT_CONTROL_CLEAR_ATTACHMENTS: u16 = 5214;
 const QICUT_AGENT_CONTROL_ATTACHMENT_STATUS: u16 = 5215;
 const QICUT_AGENT_CONTROL_PASTE_IMAGE: u16 = 5216;
+const QICUT_AGENT_PROMPT_SUBCLASS_ID: usize = 1;
 const QICUT_AGENT_CBN_SELCHANGE: u16 = 1;
 const QICUT_AGENT_WM_APPROVAL: u32 = 0x8000 + 62;
 const QICUT_AGENT_WM_COMPLETE: u32 = 0x8000 + 63;
@@ -330,6 +336,25 @@ unsafe extern "system" fn qicut_agent_window_proc(
     }
 }
 
+unsafe extern "system" fn qicut_agent_prompt_subclass_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _subclass_id: usize,
+    owner_data: usize,
+) -> LRESULT {
+    if message == WM_PASTE {
+        let has_image = unsafe { IsClipboardFormatAvailable(u32::from(CF_DIBV5)) } != 0
+            || unsafe { IsClipboardFormatAvailable(u32::from(CF_DIB)) } != 0;
+        if has_image {
+            unsafe { qicut_agent_attach_clipboard_image(owner_data as HWND) };
+            return 0;
+        }
+    }
+    unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+}
+
 unsafe fn qicut_agent_initialize_window(hwnd: HWND) {
     let (services, service_error) = match qicut_agent_runtime::qicut_agent_services() {
         Ok(services) => (services, None),
@@ -427,6 +452,14 @@ unsafe fn qicut_agent_initialize_window(hwnd: HWND) {
 
     unsafe {
         qicut_agent_create_controls(hwnd);
+        let prompt = GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_PROMPT));
+        let prompt_subclass: SUBCLASSPROC = Some(qicut_agent_prompt_subclass_proc);
+        SetWindowSubclass(
+            prompt,
+            prompt_subclass,
+            QICUT_AGENT_PROMPT_SUBCLASS_ID,
+            hwnd as usize,
+        );
         qicut_agent_attachments::qicut_agent_enable_file_drop(hwnd);
         qicut_agent_fill_service_combo(hwnd);
         qicut_agent_fill_session_combo(hwnd);
@@ -1220,13 +1253,6 @@ unsafe fn qicut_agent_queue_image_paths(hwnd: HWND, paths: Vec<PathBuf>) {
 }
 
 unsafe fn qicut_agent_attach_clipboard_image(hwnd: HWND) {
-    let bytes = match unsafe { qicut_agent_attachments::qicut_agent_read_clipboard_image(hwnd) } {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            unsafe { qicut_agent_append_message(hwnd, &error) };
-            return;
-        }
-    };
     let attachment_state = QICUT_AGENT_WINDOWS
         .get()
         .and_then(|windows| windows.lock().ok())
@@ -1271,6 +1297,13 @@ unsafe fn qicut_agent_attach_clipboard_image(hwnd: HWND) {
         };
         return;
     }
+    let bytes = match unsafe { qicut_agent_attachments::qicut_agent_read_clipboard_image(hwnd) } {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            unsafe { qicut_agent_append_message(hwnd, &error) };
+            return;
+        }
+    };
     let token = QICUT_AGENT_NEXT_ATTACHMENT_TOKEN.fetch_add(1, Ordering::Relaxed);
     let result_slot = QICUT_AGENT_WINDOWS
         .get()
