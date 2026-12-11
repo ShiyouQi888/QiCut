@@ -1506,10 +1506,10 @@ fn qicut_transition_move_preset_mask(
             ))
         }
         QiCutTimelineMovePreset::SplitOpen => {
-            Some((mask, QiCutValue::Vector2 { x: 0.5, y: 100.0 }, None))
+            Some((mask, QiCutValue::Vector2 { x: 0.0, y: 100.0 }, None))
         }
         QiCutTimelineMovePreset::SplitAcross => {
-            Some((mask, QiCutValue::Vector2 { x: 100.0, y: 0.5 }, None))
+            Some((mask, QiCutValue::Vector2 { x: 100.0, y: 0.0 }, None))
         }
         _ => None,
     }
@@ -1698,13 +1698,17 @@ fn qicut_transition_move_preset_value(
             QiCutTimelineMovePreset::Iris | QiCutTimelineMovePreset::Diamond,
             QiCutTransitionMovePhase::Enter,
             Property::MaskSize,
-        ) => Some(QiCutValue::Vector2 { x: 0.5, y: 0.5 }),
+        ) => Some(QiCutValue::Vector2 { x: 0.0, y: 0.0 }),
         (
-            QiCutTimelineMovePreset::SplitOpen | QiCutTimelineMovePreset::SplitAcross,
+            QiCutTimelineMovePreset::SplitOpen,
             QiCutTransitionMovePhase::Enter,
             Property::MaskSize,
-        ) => qicut_transition_move_preset_mask(preset, mask_width, mask_height)
-            .map(|(_, start, _)| start),
+        ) => Some(QiCutValue::Vector2 { x: 0.0, y: 100.0 }),
+        (
+            QiCutTimelineMovePreset::SplitAcross,
+            QiCutTransitionMovePhase::Enter,
+            Property::MaskSize,
+        ) => Some(QiCutValue::Vector2 { x: 100.0, y: 0.0 }),
         (
             QiCutTimelineMovePreset::BlurDissolve,
             QiCutTransitionMovePhase::Enter,

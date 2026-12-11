@@ -5677,10 +5677,11 @@ fn validate_keyframe_value(
                 && (-500.0..=600.0).contains(y)
         }
         (QiCutAnimatedProperty::MaskSize, QiCutValue::Vector2 { x, y }) => {
+            // OpenFilm clip-path animations use exact zero-sized collapsed endpoints.
             x.is_finite()
                 && y.is_finite()
-                && (0.5..=1000.0).contains(x)
-                && (0.5..=1000.0).contains(y)
+                && (0.0..=1000.0).contains(x)
+                && (0.0..=1000.0).contains(y)
         }
         (QiCutAnimatedProperty::MaskRotationDeg, QiCutValue::Scalar { value }) => {
             value.is_finite() && (-180.0..=180.0).contains(value)

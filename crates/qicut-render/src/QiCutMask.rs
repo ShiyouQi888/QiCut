@@ -76,6 +76,25 @@ pub(super) fn qicut_mask_filter(
     } else {
         coverage
     };
+    // Collapse clip-path/mask edges to truly transparent coverage; ellipse geometry has a numeric radius floor.
+    let has_nonzero_area = match mask.shape {
+        QiCutMaskShape::Linear => "1".to_owned(),
+        QiCutMaskShape::Mirror => format!("gt(({}),0)", geometry.mask_height),
+        QiCutMaskShape::Ellipse
+        | QiCutMaskShape::Rect
+        | QiCutMaskShape::Diamond
+        | QiCutMaskShape::Star
+        | QiCutMaskShape::Heart => format!(
+            "gt(({}),0)*gt(({}),0)",
+            geometry.mask_width, geometry.mask_height
+        ),
+    };
+    let empty_mask_coverage = if mask.invert { "1" } else { "0" };
+    let coverage = if mask.shape == QiCutMaskShape::Linear {
+        coverage
+    } else {
+        format!("if({has_nonzero_area},({coverage}),{empty_mask_coverage})")
+    };
     format!("geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*({coverage})'")
 }
 
