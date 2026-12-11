@@ -5624,8 +5624,9 @@ fn validate_keyframe_value(
         (QiCutAnimatedProperty::Position, QiCutValue::Vector2 { x, y }) => {
             x.is_finite() && y.is_finite()
         }
+        // CSS transforms may collapse a dimension to zero (OpenFilm's Squeeze transition).
         (QiCutAnimatedProperty::Scale, QiCutValue::Vector2 { x, y }) => {
-            x.is_finite() && y.is_finite() && *x > 0.0 && *y > 0.0
+            x.is_finite() && y.is_finite() && *x >= 0.0 && *y >= 0.0
         }
         (QiCutAnimatedProperty::Anchor, QiCutValue::Vector2 { x, y }) => {
             x.is_finite() && y.is_finite() && x.abs() <= 65_536.0 && y.abs() <= 65_536.0

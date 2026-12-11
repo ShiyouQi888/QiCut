@@ -1665,19 +1665,19 @@ fn qicut_transition_move_preset_value(
             Property::FilterBrightness,
         ) => Some(QiCutValue::Scalar { value: 0.45 }),
         (QiCutTimelineMovePreset::Squeeze, _, Property::Scale) => {
-            Some(QiCutValue::Vector2 { x: 0.01, y: 1.0 })
+            Some(QiCutValue::Vector2 { x: 0.0, y: 1.0 })
         }
         (QiCutTimelineMovePreset::Squeeze, QiCutTransitionMovePhase::Enter, Property::Position) => {
             Some(QiCutValue::Vector2 {
                 x: clip.visual.x_px
-                    + f64::from(clip.visual.width_px.unwrap_or(sequence_width)) * 0.495,
+                    + f64::from(clip.visual.width_px.unwrap_or(sequence_width)) * 0.5,
                 y: clip.visual.y_px,
             })
         }
         (QiCutTimelineMovePreset::Squeeze, QiCutTransitionMovePhase::Exit, Property::Position) => {
             Some(QiCutValue::Vector2 {
                 x: clip.visual.x_px
-                    - f64::from(clip.visual.width_px.unwrap_or(sequence_width)) * 0.495,
+                    - f64::from(clip.visual.width_px.unwrap_or(sequence_width)) * 0.5,
                 y: clip.visual.y_px,
             })
         }
