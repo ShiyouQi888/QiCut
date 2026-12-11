@@ -5225,13 +5225,16 @@ unsafe fn qicut_draw_timeline(
             state,
             height_override,
         );
+        let track_badges = super::qicut_timeline::qicut_timeline_track_badges(sequence);
         for row in &visible_rows {
             let Some(track) = sequence.tracks.get(row.track_index) else {
                 continue;
             };
+            let track_badge = track_badges.get(row.track_index).and_then(Option::as_deref);
             qicut_draw_track_row(
                 hdc,
                 track,
+                track_badge,
                 state,
                 QiCutTimelineRowLayout {
                     left: track_left,
@@ -5755,6 +5758,7 @@ struct QiCutTimelineRowLayout {
 unsafe fn qicut_draw_track_row(
     hdc: windows_sys::Win32::Graphics::Gdi::HDC,
     track: &QiCutTrack,
+    track_badge: Option<&str>,
     state: &QiCutDesktopState,
     layout: QiCutTimelineRowLayout,
 ) {
@@ -5815,7 +5819,11 @@ unsafe fn qicut_draw_track_row(
             kind_label,
             QICUT_TEXT,
         );
-        let track_label = qicut_timeline_elide_label(&track.name, ((200 - 54) / 8) as usize);
+        let track_label = track_badge.map_or_else(
+            || track.name.clone(),
+            |badge| format!("{badge} · {}", track.name),
+        );
+        let track_label = qicut_timeline_elide_label(&track_label, ((200 - 54) / 8) as usize);
         qicut_draw_text(
             hdc,
             52,

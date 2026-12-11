@@ -41,6 +41,36 @@ pub(super) struct QiCutVisibleTrackRow {
     pub(super) visible_height_px: i32,
 }
 
+pub(super) fn qicut_timeline_track_badges(sequence: &QiCutSequence) -> Vec<Option<String>> {
+    let visual_track_count = sequence
+        .tracks
+        .iter()
+        .filter(|track| matches!(track.kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay))
+        .count();
+    let mut visual_track_seen = 0;
+    let mut audio_track_seen = 0;
+    sequence
+        .tracks
+        .iter()
+        .map(|track| match track.kind {
+            QiCutTrackKind::Video | QiCutTrackKind::Overlay => {
+                visual_track_seen += 1;
+                Some(format!(
+                    "V{}",
+                    visual_track_count
+                        .saturating_sub(visual_track_seen)
+                        .saturating_add(1)
+                ))
+            }
+            QiCutTrackKind::Audio => {
+                audio_track_seen += 1;
+                Some(format!("A{audio_track_seen}"))
+            }
+            QiCutTrackKind::Captions => None,
+        })
+        .collect()
+}
+
 #[derive(Clone)]
 pub(super) struct QiCutTimelineMotionLaneRow {
     pub(super) property: QiCutAnimatedProperty,

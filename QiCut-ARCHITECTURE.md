@@ -174,3 +174,6 @@ Canvas video briefs use either the synchronous direct Google Gemini Omni adapter
 ## Native timeline audio gain line
 
 The native timeline exposes clip audio gain as a hover-only line for audio clips, probed video clips with audio streams, and nested compositions containing enabled audio. Audio tracks use their full clip height; video tracks use the lower audio band. The line follows OpenFilm's 0–5 linear-volume cube-root taper, −60 dB silence floor, 0.1 dB gain steps, and 2 px unity snap. A vertical drag previews gain and labels it in dB; release commits one revision-checked undoable `SetClipState`, while Escape or lost capture cancels it. MCP keeps using `clip.set_state.audio_gain`; no new wire method is required.
+## Native timeline track badges
+
+The Win32 timeline derives OpenFilm-style track badges from the active sequence order on each paint. Video and Overlay lanes share the visual stack and count upward from the bottom as V1, V2, and so on; Audio lanes count downward from the top as A1, A2, and so on. Caption lanes retain their CC type badge. QiCut's existing lane-kind color badge and saved track name remain visible, and the derived numbers never alter project data or MCP track IDs.
