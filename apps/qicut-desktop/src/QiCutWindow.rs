@@ -2746,6 +2746,7 @@ unsafe fn qicut_create_track_state_controls(hwnd: HWND) {
 unsafe fn qicut_show_track_menu(hwnd: HWND, visible_row: usize) -> Result<(), String> {
     let (track_kind, active_role) =
         qicut_editor::qicut_visible_track_audio_role_state(visible_row)?;
+    let can_delete_track = qicut_editor::qicut_visible_track_can_delete(visible_row)?;
     let menu = unsafe { CreatePopupMenu() };
     if menu.is_null() {
         return Err("Windows could not create the track menu".to_owned());
@@ -2788,6 +2789,26 @@ unsafe fn qicut_show_track_menu(hwnd: HWND, visible_row: usize) -> Result<(), St
                     return Err("Windows could not populate the track role menu".to_owned());
                 }
             }
+        }
+        let track_actions = [
+            (12, "Add video track above"),
+            (13, "Add audio track above"),
+            (14, "Add overlay track above"),
+            (15, "Add captions track above"),
+        ]
+        .map(|(id, label)| (id, qicut_wide(label)));
+        let delete_label = qicut_wide("Delete empty track");
+        if unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) } == 0 {
+            return Err("Windows could not populate the track management menu".to_owned());
+        }
+        for (id, label) in &track_actions {
+            if unsafe { AppendMenuW(menu, MF_STRING, *id, label.as_ptr()) } == 0 {
+                return Err("Windows could not populate the track management menu".to_owned());
+            }
+        }
+        let delete_flags = MF_STRING | if can_delete_track { 0 } else { MF_GRAYED };
+        if unsafe { AppendMenuW(menu, delete_flags, 16, delete_label.as_ptr()) } == 0 {
+            return Err("Windows could not populate the track management menu".to_owned());
         }
         let mut point = POINT::default();
         if unsafe { GetCursorPos(&mut point) } == 0 {
@@ -2848,6 +2869,16 @@ unsafe fn qicut_show_track_menu(hwnd: HWND, visible_row: usize) -> Result<(), St
                 visible_row,
                 Some(QiCutAudioRole::Footage),
             )
+        }
+        12 => qicut_editor::qicut_add_track_above_visible_row(visible_row, QiCutTrackKind::Video),
+        13 => qicut_editor::qicut_add_track_above_visible_row(visible_row, QiCutTrackKind::Audio),
+        14 => qicut_editor::qicut_add_track_above_visible_row(visible_row, QiCutTrackKind::Overlay),
+        15 => {
+            qicut_editor::qicut_add_track_above_visible_row(visible_row, QiCutTrackKind::Captions)
+        }
+        16 if can_delete_track => qicut_editor::qicut_delete_visible_track(visible_row),
+        16 => {
+            Err("Only an empty track can be removed; move or delete its contents first".to_owned())
         }
         _ => Err("Windows returned an unknown track menu command".to_owned()),
     }

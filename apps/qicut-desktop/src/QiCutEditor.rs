@@ -7900,6 +7900,151 @@ pub(super) fn qicut_visible_track_audio_role_state(
     Ok((track.kind, track.audio_role_override))
 }
 
+pub(super) fn qicut_visible_track_can_delete(visible_row: usize) -> Result<bool, String> {
+    let state = qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    let project = state
+        .project
+        .as_ref()
+        .ok_or_else(|| "Create or open a project first".to_owned())?;
+    let sequence = project
+        .sequences
+        .iter()
+        .find(|sequence| Some(&sequence.id) == state.selected_sequence_id.as_ref())
+        .ok_or_else(|| "Select a sequence before removing a track".to_owned())?;
+    let track_index = state.timeline_track_scroll.saturating_add(visible_row);
+    let track = sequence
+        .tracks
+        .get(track_index)
+        .ok_or_else(|| "The visible track row no longer exists".to_owned())?;
+    Ok(sequence.tracks.len() > 1 && track.clips.is_empty() && track.captions.is_empty())
+}
+
+pub(super) fn qicut_add_track_above_visible_row(
+    visible_row: usize,
+    kind: QiCutTrackKind,
+) -> Result<(), String> {
+    let kind_name = match kind {
+        QiCutTrackKind::Video => "Video",
+        QiCutTrackKind::Audio => "Audio",
+        QiCutTrackKind::Overlay => "Overlay",
+        QiCutTrackKind::Captions => "Captions",
+    };
+    let (sequence_id, index, track_id, name) = {
+        let state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        let project = state
+            .project
+            .as_ref()
+            .ok_or_else(|| "Create or open a project first".to_owned())?;
+        let sequence = project
+            .sequences
+            .iter()
+            .find(|sequence| Some(&sequence.id) == state.selected_sequence_id.as_ref())
+            .ok_or_else(|| "Select a sequence before adding a track".to_owned())?;
+        let index = state.timeline_track_scroll.saturating_add(visible_row);
+        if sequence.tracks.get(index).is_none() {
+            return Err("The visible track row no longer exists".to_owned());
+        }
+        let mut ordinal = sequence
+            .tracks
+            .iter()
+            .filter(|track| track.kind == kind)
+            .count()
+            + 1;
+        let name = loop {
+            let candidate = format!("{kind_name} {ordinal}");
+            if !sequence.tracks.iter().any(|track| track.name == candidate) {
+                break candidate;
+            }
+            ordinal += 1;
+        };
+        let track_id = format!(
+            "qicut_track_{:x}_{}_{}",
+            qicut_timestamp(),
+            sequence.tracks.len(),
+            index
+        );
+        (sequence.id.clone(), index, track_id, name)
+    };
+    qicut_apply_command(
+        QiCutEditCommand::CreateTrack {
+            sequence_id,
+            track_id: track_id.clone(),
+            name: name.clone(),
+            kind,
+            index: Some(index),
+        },
+        format!("Add {kind_name} track: {name}"),
+    )?;
+    if let Some(mut state) = qicut_lock_state() {
+        state.selected_track_id = Some(track_id);
+        state.selected_clip_id = None;
+        state.selected_clip_ids.clear();
+        state.selected_caption_id = None;
+    }
+    Ok(())
+}
+
+pub(super) fn qicut_delete_visible_track(visible_row: usize) -> Result<(), String> {
+    let (sequence_id, track_id, track_name, index) = {
+        let state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        let project = state
+            .project
+            .as_ref()
+            .ok_or_else(|| "Create or open a project first".to_owned())?;
+        let sequence = project
+            .sequences
+            .iter()
+            .find(|sequence| Some(&sequence.id) == state.selected_sequence_id.as_ref())
+            .ok_or_else(|| "Select a sequence before removing a track".to_owned())?;
+        let index = state.timeline_track_scroll.saturating_add(visible_row);
+        let track = sequence
+            .tracks
+            .get(index)
+            .ok_or_else(|| "The visible track row no longer exists".to_owned())?;
+        if sequence.tracks.len() <= 1 {
+            return Err("A sequence must retain at least one track".to_owned());
+        }
+        if !track.clips.is_empty() || !track.captions.is_empty() {
+            return Err(
+                "Only an empty track can be removed; move or delete its contents first".to_owned(),
+            );
+        }
+        (
+            sequence.id.clone(),
+            track.id.clone(),
+            track.name.clone(),
+            index,
+        )
+    };
+    qicut_apply_command(
+        QiCutEditCommand::DeleteTrack {
+            sequence_id: sequence_id.clone(),
+            track_id: track_id.clone(),
+        },
+        format!("Remove empty track: {track_name}"),
+    )?;
+    if let Some(mut state) = qicut_lock_state() {
+        state.selected_track_id = state.project.as_ref().and_then(|project| {
+            project
+                .sequences
+                .iter()
+                .find(|sequence| sequence.id == sequence_id)
+                .and_then(|sequence| {
+                    sequence
+                        .tracks
+                        .get(index.min(sequence.tracks.len().saturating_sub(1)))
+                })
+                .map(|track| track.id.clone())
+        });
+        state.selected_clip_id = None;
+        state.selected_clip_ids.clear();
+        state.selected_caption_id = None;
+    }
+    Ok(())
+}
+
 pub(super) fn qicut_set_visible_track_audio_role(
     visible_row: usize,
     role: Option<QiCutAudioRole>,
