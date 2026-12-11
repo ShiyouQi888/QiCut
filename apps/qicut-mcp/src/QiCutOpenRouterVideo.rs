@@ -76,6 +76,39 @@ pub struct QiCutOpenRouterVideoJob {
     pub reported_cost_usd: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub imported_asset_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canvas_target: Option<QiCutOpenRouterVideoCanvasTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canvas_linked_at_unix_ms: Option<u128>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Eq, PartialEq)]
+pub struct QiCutOpenRouterVideoCanvasTarget {
+    pub board_id: String,
+    pub node_id: String,
+    pub operation_id: String,
+    pub asset_id: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct QiCutOpenRouterVideoCanvasRequest {
+    pub service_id: String,
+    pub model: String,
+    pub prompt: String,
+    pub duration_seconds: u32,
+    pub aspect_ratio: Option<String>,
+    pub resolution: String,
+    pub first_frame_asset_id: Option<String>,
+    pub last_frame_asset_id: Option<String>,
+    pub reference_image_asset_ids: Vec<String>,
+    pub reference_video_asset_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct QiCutOpenRouterCanvasSubmissionReservation {
+    target: QiCutOpenRouterVideoCanvasTarget,
+    request: QiCutOpenRouterVideoCanvasRequest,
+    created_at_unix_ms: u128,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -97,6 +130,8 @@ pub struct QiCutOpenRouterVideoJobSummary {
     pub output_duration_seconds: Option<f64>,
     pub reported_cost_usd: Option<f64>,
     pub imported_asset_id: Option<String>,
+    pub canvas_target: Option<QiCutOpenRouterVideoCanvasTarget>,
+    pub canvas_linked_at_unix_ms: Option<u128>,
 }
 
 pub struct QiCutOpenRouterVideoNewJob {
@@ -111,6 +146,7 @@ pub struct QiCutOpenRouterVideoNewJob {
     pub last_frame_asset_id: Option<String>,
     pub reference_image_asset_ids: Vec<String>,
     pub reference_video_asset_id: Option<String>,
+    pub canvas_target: Option<QiCutOpenRouterVideoCanvasTarget>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -153,6 +189,8 @@ impl From<&QiCutOpenRouterVideoJob> for QiCutOpenRouterVideoJobSummary {
             output_duration_seconds: job.output_duration_seconds,
             reported_cost_usd: job.reported_cost_usd,
             imported_asset_id: job.imported_asset_id.clone(),
+            canvas_target: job.canvas_target.clone(),
+            canvas_linked_at_unix_ms: job.canvas_linked_at_unix_ms,
         }
     }
 }
@@ -162,6 +200,8 @@ struct QiCutOpenRouterVideoJournal {
     schema_version: u32,
     project_id: String,
     jobs: Vec<QiCutOpenRouterVideoJob>,
+    #[serde(default)]
+    canvas_reservations: Vec<QiCutOpenRouterCanvasSubmissionReservation>,
 }
 
 struct QiCutOpenRouterVideoState {
@@ -169,6 +209,7 @@ struct QiCutOpenRouterVideoState {
     journal_path: PathBuf,
     _process_lock: File,
     jobs: HashMap<String, QiCutOpenRouterVideoJob>,
+    canvas_reservations: HashMap<String, QiCutOpenRouterCanvasSubmissionReservation>,
 }
 
 #[derive(Clone)]
@@ -196,6 +237,7 @@ impl QiCutOpenRouterVideoJobs {
         let journal_path = project_root.join(QICUT_OPENROUTER_VIDEO_JOURNAL);
         qicut_validate_state_file(&journal_path)?;
         let mut jobs = HashMap::new();
+        let mut canvas_reservations = HashMap::new();
         if journal_path.exists() {
             let metadata = fs::metadata(&journal_path).map_err(|error| {
                 format!("could not inspect OpenRouter video job journal: {error}")
@@ -226,6 +268,27 @@ impl QiCutOpenRouterVideoJobs {
                     );
                 }
             }
+            if journal.canvas_reservations.len() > QICUT_OPENROUTER_VIDEO_JOB_LIMIT {
+                return Err("OpenRouter Canvas submission reservation limit is invalid".to_owned());
+            }
+            for reservation in journal.canvas_reservations {
+                let operation_id = reservation.target.operation_id.clone();
+                if !qicut_openrouter_canvas_reservation_is_valid(&reservation)
+                    || jobs.values().any(|job| {
+                        job.canvas_target
+                            .as_ref()
+                            .is_some_and(|target| target.operation_id == operation_id)
+                    })
+                    || canvas_reservations
+                        .insert(operation_id, reservation)
+                        .is_some()
+                {
+                    return Err(
+                        "OpenRouter Canvas submission journal contains an invalid or duplicate reservation"
+                            .to_owned(),
+                    );
+                }
+            }
         }
         Ok(Self {
             state: Arc::new(Mutex::new(QiCutOpenRouterVideoState {
@@ -233,6 +296,7 @@ impl QiCutOpenRouterVideoJobs {
                 journal_path,
                 _process_lock: process_lock,
                 jobs,
+                canvas_reservations,
             })),
         })
     }
@@ -265,6 +329,105 @@ impl QiCutOpenRouterVideoJobs {
         state.jobs.get(task_id).cloned().ok_or("JOB_NOT_FOUND")
     }
 
+    pub fn find_canvas_operation(
+        &self,
+        project_id: &str,
+        operation_id: &str,
+    ) -> Result<Option<QiCutOpenRouterVideoJob>, &'static str> {
+        let state = self.state.lock().map_err(|_| "JOB_MANAGER_ERROR")?;
+        if state.project_id != project_id {
+            return Err("PROJECT_ACCESS_ERROR");
+        }
+        let mut matches = state.jobs.values().filter(|job| {
+            job.canvas_target
+                .as_ref()
+                .is_some_and(|target| target.operation_id == operation_id)
+        });
+        let Some(job) = matches.next() else {
+            return Ok(None);
+        };
+        if matches.next().is_some() {
+            return Err("CANVAS_OPERATION_AMBIGUOUS");
+        }
+        Ok(Some(job.clone()))
+    }
+
+    pub fn reserve_canvas_submission(
+        &self,
+        project_id: &str,
+        target: QiCutOpenRouterVideoCanvasTarget,
+        request: QiCutOpenRouterVideoCanvasRequest,
+    ) -> Result<(), &'static str> {
+        let mut state = self.state.lock().map_err(|_| "JOB_MANAGER_ERROR")?;
+        if state.project_id != project_id {
+            return Err("PROJECT_ACCESS_ERROR");
+        }
+        let reservation = QiCutOpenRouterCanvasSubmissionReservation {
+            target: target.clone(),
+            request: request.clone(),
+            created_at_unix_ms: qicut_unix_time_ms(),
+        };
+        if !qicut_openrouter_canvas_reservation_is_valid(&reservation) {
+            return Err("INVALID_CANVAS_SUBMISSION");
+        }
+        if state.jobs.values().any(|job| {
+            job.canvas_target
+                .as_ref()
+                .is_some_and(|current| current.operation_id == target.operation_id)
+        }) {
+            return Err("CANVAS_OPERATION_EXISTS");
+        }
+        if let Some(existing) = state.canvas_reservations.get(&target.operation_id) {
+            return Err(
+                if existing.target == target && existing.request == request {
+                    "CANVAS_SUBMISSION_INDETERMINATE"
+                } else {
+                    "CANVAS_OPERATION_CONFLICT"
+                },
+            );
+        }
+        if state.canvas_reservations.len() >= QICUT_OPENROUTER_VIDEO_JOB_LIMIT {
+            return Err("CANVAS_SUBMISSION_RETENTION_LIMIT");
+        }
+        state
+            .canvas_reservations
+            .insert(target.operation_id.clone(), reservation);
+        if self.persist_locked(&state).is_err() {
+            state.canvas_reservations.remove(&target.operation_id);
+            return Err("JOB_JOURNAL_ERROR");
+        }
+        Ok(())
+    }
+
+    pub fn release_canvas_submission(
+        &self,
+        project_id: &str,
+        operation_id: &str,
+        target: &QiCutOpenRouterVideoCanvasTarget,
+    ) -> Result<(), &'static str> {
+        let mut state = self.state.lock().map_err(|_| "JOB_MANAGER_ERROR")?;
+        if state.project_id != project_id {
+            return Err("PROJECT_ACCESS_ERROR");
+        }
+        let Some(reservation) = state.canvas_reservations.get(operation_id) else {
+            return Ok(());
+        };
+        if &reservation.target != target {
+            return Err("CANVAS_OPERATION_CONFLICT");
+        }
+        let reservation = state
+            .canvas_reservations
+            .remove(operation_id)
+            .ok_or("JOB_MANAGER_ERROR")?;
+        if self.persist_locked(&state).is_err() {
+            state
+                .canvas_reservations
+                .insert(operation_id.to_owned(), reservation);
+            return Err("JOB_JOURNAL_ERROR");
+        }
+        Ok(())
+    }
+
     pub fn register(&self, job: QiCutOpenRouterVideoJob) -> Result<(), &'static str> {
         if !qicut_openrouter_job_is_valid(&job) {
             return Err("INVALID_JOB");
@@ -273,15 +436,46 @@ impl QiCutOpenRouterVideoJobs {
         if state.jobs.contains_key(&job.task_id) {
             return Err("JOB_EXISTS");
         }
+        if job.canvas_target.as_ref().is_some_and(|target| {
+            state.jobs.values().any(|existing| {
+                existing
+                    .canvas_target
+                    .as_ref()
+                    .is_some_and(|current| current.operation_id == target.operation_id)
+            })
+        }) {
+            return Err("CANVAS_OPERATION_EXISTS");
+        }
+        let canvas_reservation = if let Some(target) = job.canvas_target.as_ref() {
+            let reservation = state
+                .canvas_reservations
+                .get(&target.operation_id)
+                .ok_or("CANVAS_SUBMISSION_RESERVATION_MISSING")?;
+            if &reservation.target != target
+                || reservation.request != qicut_openrouter_canvas_request_from_job(&job)
+            {
+                return Err("CANVAS_OPERATION_CONFLICT");
+            }
+            Some(target.operation_id.clone())
+        } else {
+            None
+        };
         let evicted = if state.jobs.len() >= QICUT_OPENROUTER_VIDEO_JOB_LIMIT {
             let terminal = state
                 .jobs
                 .values()
                 .filter(|existing| {
-                    matches!(
+                    let is_terminal = matches!(
                         existing.status.as_str(),
                         "completed" | "failed" | "cancelled" | "expired"
-                    ) && (existing.imported_asset_id.is_some() || existing.status != "completed")
+                    );
+                    let result_is_recoverable = existing.status != "completed"
+                        || if existing.canvas_target.is_some() {
+                            existing.canvas_linked_at_unix_ms.is_some()
+                        } else {
+                            existing.imported_asset_id.is_some()
+                        };
+                    is_terminal && result_is_recoverable
                 })
                 .min_by_key(|existing| existing.updated_at_unix_ms)
                 .map(|existing| existing.task_id.clone());
@@ -294,8 +488,14 @@ impl QiCutOpenRouterVideoJobs {
         };
         let task_id = job.task_id.clone();
         state.jobs.insert(task_id.clone(), job);
+        let reservation = canvas_reservation
+            .as_deref()
+            .and_then(|operation_id| state.canvas_reservations.remove(operation_id));
         if self.persist_locked(&state).is_err() {
             state.jobs.remove(&task_id);
+            if let (Some(operation_id), Some(reservation)) = (canvas_reservation, reservation) {
+                state.canvas_reservations.insert(operation_id, reservation);
+            }
             if let Some(evicted) = evicted {
                 state.jobs.insert(evicted.task_id.clone(), evicted);
             }
@@ -322,6 +522,40 @@ impl QiCutOpenRouterVideoJobs {
         Ok(())
     }
 
+    pub fn mark_canvas_linked(
+        &self,
+        project_id: &str,
+        task_id: &str,
+        asset_id: &str,
+    ) -> Result<(), &'static str> {
+        let mut state = self.state.lock().map_err(|_| "JOB_MANAGER_ERROR")?;
+        if state.project_id != project_id {
+            return Err("PROJECT_ACCESS_ERROR");
+        }
+        let prior = state.jobs.get(task_id).cloned().ok_or("JOB_NOT_FOUND")?;
+        let valid_target = prior
+            .canvas_target
+            .as_ref()
+            .is_some_and(|target| target.asset_id == asset_id);
+        if !valid_target
+            || prior.imported_asset_id.as_deref() != Some(asset_id)
+            || prior.status != "completed"
+        {
+            return Err("CANVAS_LINK_PROVENANCE_MISMATCH");
+        }
+        if prior.canvas_linked_at_unix_ms.is_some() {
+            return Ok(());
+        }
+        let job = state.jobs.get_mut(task_id).ok_or("JOB_NOT_FOUND")?;
+        job.canvas_linked_at_unix_ms = Some(qicut_unix_time_ms().max(job.created_at_unix_ms));
+        job.updated_at_unix_ms = qicut_unix_time_ms().max(job.updated_at_unix_ms);
+        if self.persist_locked(&state).is_err() {
+            state.jobs.insert(prior.task_id.clone(), prior);
+            return Err("JOB_JOURNAL_ERROR");
+        }
+        Ok(())
+    }
+
     fn persist_locked(&self, state: &QiCutOpenRouterVideoState) -> Result<(), String> {
         let mut jobs = state.jobs.values().cloned().collect::<Vec<_>>();
         jobs.sort_by_key(|job| job.created_at_unix_ms);
@@ -329,6 +563,15 @@ impl QiCutOpenRouterVideoJobs {
             schema_version: QICUT_OPENROUTER_VIDEO_SCHEMA,
             project_id: state.project_id.clone(),
             jobs,
+            canvas_reservations: {
+                let mut reservations = state
+                    .canvas_reservations
+                    .values()
+                    .cloned()
+                    .collect::<Vec<_>>();
+                reservations.sort_by_key(|reservation| reservation.created_at_unix_ms);
+                reservations
+            },
         };
         let parent = state
             .journal_path
@@ -1248,6 +1491,8 @@ pub fn qicut_openrouter_new_job(input: QiCutOpenRouterVideoNewJob) -> QiCutOpenR
         output_duration_seconds: None,
         reported_cost_usd: None,
         imported_asset_id: None,
+        canvas_target: input.canvas_target,
+        canvas_linked_at_unix_ms: None,
     }
 }
 
@@ -1348,7 +1593,91 @@ fn qicut_openrouter_job_is_valid(job: &QiCutOpenRouterVideoJob) -> bool {
             .as_ref()
             .is_none_or(|id| qicut_openrouter_asset_id_is_valid(id))
         && (job.imported_asset_id.is_none() || job.status == "completed")
+        && job.canvas_linked_at_unix_ms.is_none_or(|linked_at| {
+            job.canvas_target.is_some()
+                && job.imported_asset_id.is_some()
+                && job.status == "completed"
+                && linked_at >= job.created_at_unix_ms
+        })
         && job.error.as_ref().is_none_or(|error| error.len() <= 2000)
+        && job
+            .canvas_target
+            .as_ref()
+            .is_none_or(qicut_openrouter_canvas_target_is_valid)
+}
+
+fn qicut_openrouter_canvas_reservation_is_valid(
+    reservation: &QiCutOpenRouterCanvasSubmissionReservation,
+) -> bool {
+    qicut_openrouter_canvas_target_is_valid(&reservation.target)
+        && qicut_openrouter_canvas_request_is_valid(&reservation.request)
+        && reservation.created_at_unix_ms > 0
+}
+
+fn qicut_openrouter_canvas_target_is_valid(target: &QiCutOpenRouterVideoCanvasTarget) -> bool {
+    !target.board_id.is_empty()
+        && target.board_id.len() <= 128
+        && !target.board_id.chars().any(char::is_control)
+        && !target.node_id.is_empty()
+        && target.node_id.len() <= 128
+        && !target.node_id.chars().any(char::is_control)
+        && !target.operation_id.is_empty()
+        && target.operation_id.len() <= 128
+        && !target.operation_id.chars().any(char::is_control)
+        && qicut_openrouter_asset_id_is_valid(&target.asset_id)
+}
+
+fn qicut_openrouter_canvas_request_is_valid(request: &QiCutOpenRouterVideoCanvasRequest) -> bool {
+    !request.service_id.is_empty()
+        && request.service_id.len() <= 64
+        && request
+            .service_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
+        && qicut_openrouter_validate_video_options(
+            &request.model,
+            &request.prompt,
+            request.duration_seconds,
+            request.aspect_ratio.as_deref(),
+            &request.resolution,
+            QiCutOpenRouterVideoInputProfile {
+                has_first_frame: request.first_frame_asset_id.is_some(),
+                has_last_frame: request.last_frame_asset_id.is_some(),
+                reference_image_count: request.reference_image_asset_ids.len(),
+                has_reference_video: request.reference_video_asset_id.is_some(),
+            },
+        )
+        .is_ok()
+        && request
+            .first_frame_asset_id
+            .as_ref()
+            .is_none_or(|id| qicut_openrouter_asset_id_is_valid(id))
+        && request
+            .last_frame_asset_id
+            .as_ref()
+            .is_none_or(|id| qicut_openrouter_asset_id_is_valid(id))
+        && qicut_openrouter_reference_ids_are_valid(&request.reference_image_asset_ids)
+        && request
+            .reference_video_asset_id
+            .as_ref()
+            .is_none_or(|id| qicut_openrouter_asset_id_is_valid(id))
+}
+
+fn qicut_openrouter_canvas_request_from_job(
+    job: &QiCutOpenRouterVideoJob,
+) -> QiCutOpenRouterVideoCanvasRequest {
+    QiCutOpenRouterVideoCanvasRequest {
+        service_id: job.service_id.clone(),
+        model: job.model.clone(),
+        prompt: job.prompt.clone(),
+        duration_seconds: job.duration_seconds,
+        aspect_ratio: job.aspect_ratio.clone(),
+        resolution: job.resolution.clone(),
+        first_frame_asset_id: job.first_frame_asset_id.clone(),
+        last_frame_asset_id: job.last_frame_asset_id.clone(),
+        reference_image_asset_ids: job.reference_image_asset_ids.clone(),
+        reference_video_asset_id: job.reference_video_asset_id.clone(),
+    }
 }
 
 fn qicut_openrouter_reference_ids_are_valid(asset_ids: &[String]) -> bool {

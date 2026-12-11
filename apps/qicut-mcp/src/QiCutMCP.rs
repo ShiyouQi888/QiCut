@@ -95,8 +95,8 @@ use qicut_openfilm::{
 };
 use qicut_openrouter_video::{
     QICUT_OPENROUTER_INLINE_REFERENCE_BUDGET_BYTES, QiCutOpenRouterVideoBodyInput,
-    QiCutOpenRouterVideoInputProfile, QiCutOpenRouterVideoJobs, QiCutOpenRouterVideoNewJob,
-    qicut_openrouter_apply_status, qicut_openrouter_build_video_body,
+    QiCutOpenRouterVideoCanvasTarget, QiCutOpenRouterVideoInputProfile, QiCutOpenRouterVideoJobs,
+    QiCutOpenRouterVideoNewJob, qicut_openrouter_apply_status, qicut_openrouter_build_video_body,
     qicut_openrouter_download_video, qicut_openrouter_job_status, qicut_openrouter_mark_imported,
     qicut_openrouter_new_job, qicut_openrouter_prepare_image,
     qicut_openrouter_prepare_reference_video, qicut_openrouter_submit_video,
@@ -110,10 +110,10 @@ use qicut_project::{
     QICUT_PRODUCT_MARKER, QICUT_TRANSCRIPT_PAGE_LIMIT, QiCutAnimatedProperty, QiCutAnimationTrack,
     QiCutAsset, QiCutAssetGeneration, QiCutAssetKind, QiCutAssetMediaProbe, QiCutAssetMetadata,
     QiCutAssetProvenance, QiCutAudioRole, QiCutBlendMode, QiCutCanvasBoard, QiCutCanvasEdit,
-    QiCutCanvasNodeKind, QiCutCanvasTemplatePackage, QiCutCaptionAnimationEasing,
-    QiCutCaptionAnimationPreset, QiCutCaptionCue, QiCutCaptionLook, QiCutCaptionPlacementEdit,
-    QiCutCaptionVisualStyle, QiCutCaptionWordEffect, QiCutClip, QiCutClipMotionSlot,
-    QiCutClipSource, QiCutClipVisual, QiCutColorAdjust, QiCutColorAdjustField,
+    QiCutCanvasGeneration, QiCutCanvasNodeKind, QiCutCanvasTemplatePackage,
+    QiCutCaptionAnimationEasing, QiCutCaptionAnimationPreset, QiCutCaptionCue, QiCutCaptionLook,
+    QiCutCaptionPlacementEdit, QiCutCaptionVisualStyle, QiCutCaptionWordEffect, QiCutClip,
+    QiCutClipMotionSlot, QiCutClipSource, QiCutClipVisual, QiCutColorAdjust, QiCutColorAdjustField,
     QiCutColorCurveChannel, QiCutColorCurveKind, QiCutColorGradeLayer, QiCutColorWheels,
     QiCutColorWheelsPatch, QiCutComposition, QiCutCrop, QiCutCustomMaskCss, QiCutEffect,
     QiCutKeyframe, QiCutLayer, QiCutLayerAnimationPreset, QiCutLayerContent, QiCutLayerVisual,
@@ -450,12 +450,26 @@ pub struct QiCutCanvasGenerateVideoInput {
     pub operation_id: String,
     pub board_id: String,
     pub node_id: String,
-    /// Override the Google Gemini service ID stored in the generation brief.
+    /// Provider adapter: `google_gemini` or `openrouter`. Defaults from the selected model.
+    pub provider: Option<String>,
+    /// Override the provider service ID stored in the generation brief.
     #[schemars(length(min = 1, max = 64))]
     pub service_id: Option<String>,
-    /// Override the direct Google Gemini video model stored in the generation brief.
+    /// Override the provider video model stored in the generation brief.
     #[schemars(length(min = 1, max = 128))]
     pub model: Option<String>,
+}
+
+#[derive(Debug)]
+struct QiCutCanvasOpenRouterVideoExecution {
+    project_id: String,
+    expected_revision: u64,
+    operation_id: String,
+    board_id: String,
+    node_id: String,
+    project: QiCutProject,
+    task: QiCutCanvasGeneration,
+    plan: qicut_canvas_video_generation::QiCutCanvasOpenRouterVideoPlan,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -4451,7 +4465,7 @@ impl QiCutMcpServer {
             },
             "canvas_generation": {
                 "image": "canvas.generate_image runs a Canvas image brief through a configured OpenAI-compatible image service; incoming media edges become references, note edges become prompt context, and the imported result is linked back to the node",
-                "video": "canvas.generate_video runs a Canvas video brief through the direct Google Gemini Omni service; incoming image/video edges map to first/last frames, reference images, or one reference clip, note edges become prompt context, and the imported result is linked back to the node",
+                "video": "canvas.generate_video runs a Canvas video brief through direct Google Gemini Omni or a supported OpenRouter model; provider can be explicit or inferred from model ID, incoming image/video edges map to model-supported frame/reference modes, and the imported output is linked back to the node. OpenRouter tasks and pre-submit operation reservations are durably journaled; repeating the same operation polls and resumes without a second billable submission.",
                 "speech": "canvas.generate_speech runs a Canvas speech brief through a protected OpenAI-compatible TTS service or fixed-origin ElevenLabs/Inworld adapters; task text is spoken, supported note/style inputs become delivery instructions, and the imported audio asset is linked back to the node",
                 "music_and_sound_effects": "canvas.generate_audio runs music and sound_effect briefs through protected ElevenLabs or Doubao services, each restricted to its exact HTTPS API origin; note/style/markup context is incorporated into the prompt and one imported audio asset is linked back to the node"
             },
@@ -5329,7 +5343,7 @@ impl QiCutMcpServer {
             "transition_conflicts": "clips_owned_by_saved_transitions_are_rejected"
         });
         capabilities["provider_video_generation"] = json!(
-            "OpenRouter video generation uses an exact protected https://openrouter.ai service and an OpenFilm-aligned model snapshot; it supports model-bounded registered reference image sets, optional first/last frames, and Gemini Omni inline registered video editing (MP4/QuickTime/WebM, 48 MiB, 30 seconds). Direct Google Gemini Omni generation uses the exact protected generativelanguage.googleapis.com origin, text/registered image inputs, and fixed-origin output download. It also uploads one registered MP4/QuickTime/WebM reference clip through the Google Files API resumable flow (up to 30 seconds and 200 MiB), optionally paired with reference images; clip input preserves its aspect ratio when omitted. Inline images are capped at 64 MiB encoded per Google request; OpenRouter inline media is capped at 66 MiB and HeyGen images at 5 MB each. OpenRouter task IDs and reference asset IDs are saved in QiCut-OpenRouter-Video-Jobs.json (200 records; no credentials/signed URLs), with restart-safe polling, fixed-origin MP4 take, probe and generation provenance. Google generation is a synchronous one-shot and cannot be automatically retried. Audio references, URL-only reference clips that need a public relay, provider cost approval, and other model providers remain unsupported; downloaded video cap is 200 MiB."
+            "OpenRouter video generation uses an exact protected https://openrouter.ai service and an OpenFilm-aligned model snapshot; it supports model-bounded registered reference image sets, optional first/last frames, and Gemini Omni inline registered video editing (MP4/QuickTime/WebM, 48 MiB, 30 seconds). Direct Google Gemini Omni generation uses the exact protected generativelanguage.googleapis.com origin, text/registered image inputs, and fixed-origin output download. It also uploads one registered MP4/QuickTime/WebM reference clip through the Google Files API resumable flow (up to 30 seconds and 200 MiB), optionally paired with reference images; clip input preserves its aspect ratio when omitted. Inline images are capped at 64 MiB encoded per Google request; OpenRouter inline media is capped at 66 MiB and HeyGen images at 5 MB each. OpenRouter task IDs and reference asset IDs are saved in QiCut-OpenRouter-Video-Jobs.json (200 records; no credentials/signed URLs), with restart-safe polling, fixed-origin MP4 take, probe and generation provenance. Canvas OpenRouter jobs also persist board/node/operation bindings and a pre-submit reservation; `canvas.generate_video` resumes the same task and refuses an ambiguous re-submit after restart. Google generation is a synchronous one-shot and cannot be automatically retried. Audio references, URL-only reference clips that need a public relay, provider cost approval, and other model providers remain unsupported; downloaded video cap is 200 MiB."
         );
         capabilities["provider_image_generation"] = json!(
             "Direct Google Gemini image generation supports an offline model catalog, text and registered PNG/JPEG/WebP references, eight OpenFilm aspect ratios, model-bounded 1K/2K/4K output sizes, structured generation provenance, and managed QiCut image import. It uses the exact protected generativelanguage.googleapis.com origin and makes a synchronous one-shot request without automatic retry. Existing image.generate remains the OpenAI-compatible image/editing and animation-capable GIF path. Google transparency, masks/markup, live model discovery, provider cost approval, and other dedicated image providers remain unsupported."
@@ -6235,9 +6249,432 @@ impl QiCutMcpServer {
             Err(error) => Self::response_error("INTERNAL", error.to_string()),
         }
     }
+    async fn qicut_generate_canvas_openrouter_video(
+        &self,
+        execution: QiCutCanvasOpenRouterVideoExecution,
+    ) -> Json<QiCutToolResponse> {
+        let QiCutCanvasOpenRouterVideoExecution {
+            project_id,
+            expected_revision,
+            operation_id,
+            board_id,
+            node_id,
+            project,
+            task,
+            plan,
+        } = execution;
+        let asset_id = qicut_canvas_generation::qicut_canvas_generation_asset_id(
+            &project_id,
+            &board_id,
+            &node_id,
+            &operation_id,
+        );
+        let target = QiCutOpenRouterVideoCanvasTarget {
+            board_id: board_id.clone(),
+            node_id: node_id.clone(),
+            operation_id: operation_id.clone(),
+            asset_id: asset_id.clone(),
+        };
+        if task.output_asset_ids.len() >= 50 && !task.output_asset_ids.contains(&asset_id) {
+            return Self::response_error(
+                "CANVAS_OUTPUT_LIMIT",
+                "the generation node already retains the maximum of 50 outputs",
+            );
+        }
+
+        let existing = match self
+            .openrouter_video_jobs
+            .find_canvas_operation(&project_id, &operation_id)
+        {
+            Ok(existing) => existing,
+            Err(code) => return Self::response_error(code, "Canvas provider job lookup failed"),
+        };
+        let mut job = if let Some(job) = existing {
+            let request_matches = job.canvas_target.as_ref() == Some(&target)
+                && job.service_id == plan.service_id
+                && job.model == plan.model
+                && job.prompt == plan.prompt
+                && job.duration_seconds == plan.duration_seconds
+                && job.aspect_ratio == plan.aspect_ratio
+                && job.resolution == plan.resolution
+                && job.first_frame_asset_id == plan.first_frame_asset_id
+                && job.last_frame_asset_id == plan.last_frame_asset_id
+                && job.reference_image_asset_ids == plan.reference_image_asset_ids
+                && job.reference_video_asset_id == plan.reference_video_asset_id;
+            if !request_matches {
+                return Self::response_error(
+                    "CANVAS_GENERATION_ID_CONFLICT",
+                    "operation_id is already bound to a different Canvas video request",
+                );
+            }
+            job
+        } else {
+            if project.revision != expected_revision {
+                return Self::response_error(
+                    "REVISION_CONFLICT",
+                    format!(
+                        "expected revision {expected_revision}, current revision is {}",
+                        project.revision
+                    ),
+                );
+            }
+            if project.assets.iter().any(|asset| asset.id == asset_id) {
+                return Self::response_error(
+                    "CANVAS_GENERATION_ID_CONFLICT",
+                    "operation_id already has a registered asset without a matching OpenRouter Canvas job",
+                );
+            }
+            let job = match qicut_canvas_video_generation::qicut_submit_openrouter_canvas_video(
+                project,
+                self.store.clone(),
+                self.openrouter_video_jobs.clone(),
+                plan.clone(),
+                target,
+            )
+            .await
+            {
+                Ok(job) => job,
+                Err(error) => return Self::response_error(error.code, error.message),
+            };
+            return Self::response_ok(json!({
+                "project_id": project_id,
+                "board_id": board_id,
+                "node_id": node_id,
+                "provider": "OpenRouter",
+                "phase": "submitted",
+                "task": job,
+                "next_tool": "canvas.generate_video",
+                "retry_after_seconds": 10,
+                "automatic_resubmission": false
+            }));
+        };
+
+        if job.imported_asset_id.is_none() {
+            if matches!(job.status.as_str(), "failed" | "cancelled" | "expired") {
+                return Self::response_error(
+                    "OPENROUTER_GENERATION_FAILED",
+                    job.error.clone().unwrap_or_else(|| {
+                        format!("OpenRouter task {} is {}", job.task_id, job.status)
+                    }),
+                );
+            }
+            if job.status != "completed" {
+                let Json(status_response) = self
+                    .openrouter_video_status(Parameters(QiCutOpenRouterVideoTaskInput {
+                        project_id: project_id.clone(),
+                        task_id: job.task_id.clone(),
+                    }))
+                    .await;
+                if !status_response.ok {
+                    return Json(status_response);
+                }
+                job = match self.openrouter_video_jobs.get(&project_id, &job.task_id) {
+                    Ok(job) => job,
+                    Err(code) => {
+                        return Self::response_error(
+                            code,
+                            "OpenRouter task disappeared after its status was updated",
+                        );
+                    }
+                };
+                if job.status != "completed" {
+                    return Self::response_ok(json!({
+                        "project_id": project_id,
+                        "board_id": board_id,
+                        "node_id": node_id,
+                        "provider": "OpenRouter",
+                        "phase": "processing",
+                        "task": job,
+                        "next_tool": "canvas.generate_video",
+                        "retry_after_seconds": 10,
+                        "automatic_resubmission": false
+                    }));
+                }
+            }
+        }
+
+        let current_project = match self.project_for(&project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        if current_project.revision != expected_revision {
+            return Self::response_error(
+                "REVISION_CONFLICT",
+                format!(
+                    "expected revision {expected_revision}, current revision is {}",
+                    current_project.revision
+                ),
+            );
+        }
+        let Some(current_board) = current_project
+            .canvases
+            .iter()
+            .find(|board| board.id == board_id)
+        else {
+            return Self::response_error(
+                "CANVAS_CHANGED_DURING_GENERATION",
+                "the OpenRouter task completed, but its Canvas board was removed",
+            );
+        };
+        let Some(current_node) = current_board.nodes.iter().find(|node| node.id == node_id) else {
+            return Self::response_error(
+                "CANVAS_CHANGED_DURING_GENERATION",
+                "the OpenRouter task completed, but its Canvas node was removed",
+            );
+        };
+        let QiCutCanvasNodeKind::Generation { task: current_task } = &current_node.kind else {
+            return Self::response_error(
+                "CANVAS_CHANGED_DURING_GENERATION",
+                "the OpenRouter task completed, but the Canvas node is no longer a generation brief",
+            );
+        };
+        match qicut_canvas_video_generation::qicut_canvas_openrouter_video_plan_matches(
+            &current_project,
+            current_board,
+            &node_id,
+            current_task,
+            &plan,
+        ) {
+            Ok(true) => {}
+            Ok(false) => {
+                return Self::response_error(
+                    "CANVAS_CHANGED_DURING_GENERATION",
+                    "the Canvas brief, connected inputs, or prompt context changed while OpenRouter was processing",
+                );
+            }
+            Err(error) => {
+                return Self::response_error(
+                    "CANVAS_CHANGED_DURING_GENERATION",
+                    format!(
+                        "the Canvas request could not be revalidated: {}",
+                        error.message
+                    ),
+                );
+            }
+        }
+        if current_task.output_asset_ids.contains(&asset_id) {
+            let Some(asset) = current_project
+                .assets
+                .iter()
+                .find(|asset| asset.id == asset_id)
+            else {
+                return Self::response_error(
+                    "CANVAS_GENERATION_ASSET_MISSING",
+                    "Canvas output references an asset missing from the project",
+                );
+            };
+            if !qicut_canvas_video_generation::qicut_canvas_openrouter_video_asset_matches(
+                asset,
+                &plan,
+                &job.task_id,
+            ) {
+                return Self::response_error(
+                    "CANVAS_GENERATION_ID_CONFLICT",
+                    "registered OpenRouter asset provenance does not match this Canvas request",
+                );
+            }
+            let retention_warning = self
+                .openrouter_video_jobs
+                .mark_canvas_linked(&project_id, &job.task_id, &asset_id)
+                .err()
+                .map(|code| format!("could not persist Canvas job retention state: {code}"));
+            let response_job = self
+                .openrouter_video_jobs
+                .get(&project_id, &job.task_id)
+                .unwrap_or(job);
+            return Self::response_ok(json!({
+                "project_id": project_id,
+                "revision": current_project.revision,
+                "board_id": board_id,
+                "node_id": node_id,
+                "asset_id": asset_id,
+                "asset": asset,
+                "provider": "OpenRouter",
+                "task": response_job,
+                "provider_task_retention_warning": retention_warning,
+                "already_completed": true
+            }));
+        }
+        if current_task.output_asset_ids.len() >= 50 {
+            return Self::response_error(
+                "CANVAS_OUTPUT_LIMIT",
+                "the generation node already retains the maximum of 50 outputs",
+            );
+        }
+
+        let imported_asset_id = if let Some(imported_asset_id) = job.imported_asset_id.clone() {
+            imported_asset_id
+        } else {
+            let provider_operation_id = format!("canvas-provider-{asset_id}");
+            let Json(take_response) = self
+                .openrouter_video_take(Parameters(QiCutOpenRouterVideoTakeInput {
+                    project_id: project_id.clone(),
+                    task_id: job.task_id.clone(),
+                    asset_id: asset_id.clone(),
+                    expected_revision: current_project.revision,
+                    operation_id: provider_operation_id,
+                }))
+                .await;
+            if !take_response.ok {
+                return Json(take_response);
+            }
+            match take_response
+                .data
+                .as_ref()
+                .and_then(|data| data.pointer("/asset/id"))
+                .and_then(Value::as_str)
+            {
+                Some(imported_asset_id) if imported_asset_id == asset_id => {
+                    imported_asset_id.to_owned()
+                }
+                _ => {
+                    return Self::response_error(
+                        "OPENROUTER_IMPORT_INVALID",
+                        "OpenRouter did not import the expected deterministic Canvas asset",
+                    );
+                }
+            }
+        };
+        let current_project = match self.project_for(&project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        let Some(current_board) = current_project
+            .canvases
+            .iter()
+            .find(|board| board.id == board_id)
+        else {
+            return Self::response_error(
+                "CANVAS_CHANGED_DURING_GENERATION",
+                "the video was imported, but its Canvas board was removed",
+            );
+        };
+        let Some(current_node) = current_board.nodes.iter().find(|node| node.id == node_id) else {
+            return Self::response_error(
+                "CANVAS_CHANGED_DURING_GENERATION",
+                "the video was imported, but its Canvas node was removed",
+            );
+        };
+        let QiCutCanvasNodeKind::Generation { task: current_task } = &current_node.kind else {
+            return Self::response_error(
+                "CANVAS_CHANGED_DURING_GENERATION",
+                "the video was imported, but the Canvas node is no longer a generation brief",
+            );
+        };
+        if !current_task.output_asset_ids.contains(&imported_asset_id)
+            && !qicut_canvas_generation::qicut_canvas_generation_brief_matches(current_task, &task)
+        {
+            return Self::response_error(
+                "CANVAS_CHANGED_DURING_GENERATION",
+                "the video was imported, but the Canvas generation brief changed while OpenRouter was processing",
+            );
+        }
+        match qicut_canvas_video_generation::qicut_canvas_openrouter_video_plan_matches(
+            &current_project,
+            current_board,
+            &node_id,
+            current_task,
+            &plan,
+        ) {
+            Ok(true) => {}
+            Ok(false) => {
+                return Self::response_error(
+                    "CANVAS_CHANGED_DURING_GENERATION",
+                    "the video was imported, but connected Canvas inputs or prompt context changed while OpenRouter was processing",
+                );
+            }
+            Err(error) => {
+                return Self::response_error(
+                    "CANVAS_CHANGED_DURING_GENERATION",
+                    format!(
+                        "the Canvas request could not be revalidated: {}",
+                        error.message
+                    ),
+                );
+            }
+        }
+        let Some(asset) = current_project
+            .assets
+            .iter()
+            .find(|asset| asset.id == imported_asset_id)
+        else {
+            return Self::response_error(
+                "CANVAS_GENERATION_ASSET_MISSING",
+                "the OpenRouter video is not registered in the project",
+            );
+        };
+        if !qicut_canvas_video_generation::qicut_canvas_openrouter_video_asset_matches(
+            asset,
+            &plan,
+            &job.task_id,
+        ) {
+            return Self::response_error(
+                "CANVAS_GENERATION_ID_CONFLICT",
+                "registered OpenRouter asset provenance does not match this Canvas request",
+            );
+        }
+        if current_task.output_asset_ids.contains(&imported_asset_id) {
+            return Self::response_ok(json!({
+                "project_id": project_id,
+                "revision": current_project.revision,
+                "board_id": board_id,
+                "node_id": node_id,
+                "asset_id": imported_asset_id,
+                "asset": asset,
+                "provider": "OpenRouter",
+                "task": job,
+                "already_completed": true
+            }));
+        }
+        let mut updated_node = current_node.clone();
+        if let QiCutCanvasNodeKind::Generation { task } = &mut updated_node.kind {
+            task.provider_id = Some(plan.service_id);
+            task.model_id = Some(plan.model);
+            task.output_asset_ids.push(imported_asset_id.clone());
+            task.active_asset_id = Some(imported_asset_id.clone());
+        }
+        let command = QiCutEditCommand::EditCanvasBoard {
+            board_id: board_id.clone(),
+            edits: vec![QiCutCanvasEdit::ReplaceNode { node: updated_node }],
+        };
+        let current_revision = current_project.revision;
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&operation_id, current_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(mutation)) => {
+                let retention_warning = self
+                    .openrouter_video_jobs
+                    .mark_canvas_linked(&project_id, &job.task_id, &imported_asset_id)
+                    .err()
+                    .map(|code| format!("could not persist Canvas job retention state: {code}"));
+                let response_job = self
+                    .openrouter_video_jobs
+                    .get(&project_id, &job.task_id)
+                    .unwrap_or(job);
+                Self::response_ok(json!({
+                    "project_id": project_id,
+                    "board_id": board_id,
+                    "node_id": node_id,
+                    "asset_id": imported_asset_id,
+                    "asset": asset,
+                    "provider": "OpenRouter",
+                    "task": response_job,
+                    "canvas_mutation": mutation,
+                    "provider_task_retention_warning": retention_warning,
+                    "already_completed": false
+                }))
+            }
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
     #[tool(
         name = "canvas.generate_video",
-        description = "Run a Canvas video-generation brief through the direct Google Gemini Omni service. Incoming registered image/video edges map to first/last frames, reference images, or one reference clip; note edges extend the prompt. The MP4 is imported with generation provenance and linked back to the node for canvas.to_timeline. Reusing operation_id resumes an imported-but-unlinked result or returns the existing output without another provider call."
+        description = "Run a Canvas video-generation brief through direct Google Gemini Omni or a supported OpenRouter video model. Incoming registered image/video edges map to first/last frames, reference images, or a reference video; note edges extend the prompt. OpenRouter task IDs are durably journaled and canvas.generate_video can be called again to poll, import and link the result. Reusing operation_id resumes an imported-but-unlinked result or returns existing output without resubmitting a provider job."
     )]
     async fn canvas_generate_video(
         &self,
@@ -6249,6 +6686,7 @@ impl QiCutMcpServer {
             operation_id,
             board_id,
             node_id,
+            provider,
             service_id,
             model,
         } = input;
@@ -6278,6 +6716,48 @@ impl QiCutMcpServer {
             );
         };
         let task = task.as_ref().clone();
+        let model_hint = model.as_deref().or(task.model_id.as_deref());
+        let inferred_provider = if model_hint.is_some_and(|model| {
+            qicut_openrouter_video_models()
+                .iter()
+                .any(|candidate| candidate.id == model)
+        }) {
+            "openrouter"
+        } else {
+            "google_gemini"
+        };
+        let provider = provider
+            .as_deref()
+            .map(str::trim)
+            .filter(|provider| !provider.is_empty())
+            .unwrap_or(inferred_provider);
+        if provider == "openrouter" {
+            let plan =
+                match qicut_canvas_video_generation::qicut_prepare_canvas_openrouter_video_plan(
+                    &project, board, &node_id, &task, service_id, model,
+                ) {
+                    Ok(plan) => plan,
+                    Err(error) => return Self::response_error(error.code, error.message),
+                };
+            return self
+                .qicut_generate_canvas_openrouter_video(QiCutCanvasOpenRouterVideoExecution {
+                    project_id,
+                    expected_revision,
+                    operation_id,
+                    board_id,
+                    node_id,
+                    project,
+                    task,
+                    plan,
+                })
+                .await;
+        }
+        if provider != "google_gemini" {
+            return Self::response_error(
+                "UNSUPPORTED_CANVAS_VIDEO_PROVIDER",
+                "provider must be `google_gemini` or `openrouter`",
+            );
+        }
         let plan = match qicut_canvas_video_generation::qicut_prepare_canvas_video_plan(
             &project, board, &node_id, &task, service_id, model,
         ) {
@@ -10559,6 +11039,7 @@ impl QiCutMcpServer {
             last_frame_asset_id: input.last_frame_asset_id,
             reference_image_asset_ids: input.reference_image_asset_ids.unwrap_or_default(),
             reference_video_asset_id: input.reference_video_asset_id,
+            canvas_target: None,
         });
         qicut_openrouter_apply_status(&mut job, &response);
         if let Err(code) = self.openrouter_video_jobs.register(job.clone()) {
@@ -10688,6 +11169,15 @@ impl QiCutMcpServer {
                 );
             }
         };
+        if let Some(target) = job.canvas_target.as_ref()
+            && (target.asset_id != input.asset_id
+                || input.operation_id != format!("canvas-provider-{}", target.asset_id))
+        {
+            return Self::response_error(
+                "CANVAS_JOB_TARGET_MISMATCH",
+                "this task is reserved for its linked Canvas generation operation and deterministic asset ID",
+            );
+        }
         if let Some(imported_id) = job.imported_asset_id.as_deref() {
             let Some(asset) = project.assets.iter().find(|asset| asset.id == imported_id) else {
                 return Self::response_error(
