@@ -4,7 +4,10 @@
 //! the static WebVTT CSS subset that can be represented by ASS/libass, plus bounded `::cue`
 //! opacity, font-size, letter-spacing, color, background-color, text-shadow, text-transform,
 //! font-style, text-decoration, and threshold-mapped font-weight keyframes, plus bounded static 2D
-//! scale/rotation transforms, rather than relying on a browser subtitle renderer.
+//! scale/rotation transforms, rather than relying on a browser subtitle renderer. Explicit CSS
+//! line-height is rendered for static multiline cues whose explicit lines fit within the cue width
+//! by placing each line as an independent ASS event; animated and boxed multiline cues retain the
+//! ASS default. Static transforms, shadows, blur, and region layouts also use default line spacing.
 //! Unsupported animated CSS declarations are intentionally ignored.
 
 use std::collections::{HashMap, HashSet};
@@ -61,6 +64,7 @@ const QICUT_CAPTION_MAX_TEXT_RUNS: usize = 16_384;
 const QICUT_CAPTION_MAX_SEGMENTS_PER_CUE: usize = 4_096;
 const QICUT_CAPTION_MAX_ASS_BYTES: usize = 16 * 1024 * 1024;
 const QICUT_CAPTION_MAX_TEXT_SHADOW_LAYERS: usize = 8;
+const QICUT_CAPTION_MAX_EXPLICIT_LINE_HEIGHT_LINES: usize = 256;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 struct QiCutCaptionColor {
@@ -83,6 +87,7 @@ struct QiCutCaptionStyle {
     font_family: String,
     font_size_px: u32,
     canvas_short_edge_px: u32,
+    line_height_css: Option<String>,
     letter_spacing_hundredths_px: i32,
     letter_spacing_css: Option<String>,
     color: QiCutCaptionColor,
@@ -112,6 +117,7 @@ impl QiCutCaptionStyle {
                 .round()
                 .clamp(6.0, 400.0) as u32,
             canvas_short_edge_px,
+            line_height_css: None,
             letter_spacing_hundredths_px: 0,
             letter_spacing_css: None,
             color: QiCutCaptionColor {
@@ -171,6 +177,13 @@ impl QiCutCaptionStyle {
                         qicut_css_font_size_for_canvas(value, base_size, self.canvas_short_edge_px)
                     {
                         self.font_size_px = size;
+                    }
+                }
+                "line-height" => {
+                    if value.trim().eq_ignore_ascii_case("normal") {
+                        self.line_height_css = None;
+                    } else if qicut_css_line_height_px(value, self.font_size_px).is_some() {
+                        self.line_height_css = Some(value.clone());
                     }
                 }
                 "font-style" => match value.as_str() {
@@ -857,6 +870,67 @@ pub(super) fn qicut_webvtt_to_ass(
             );
             let start = qicut_ass_timestamp(segment_start_us);
             let end = qicut_ass_timestamp(segment_end_us);
+            if let Some(line_height_px) = qicut_caption_explicit_line_height_px(&cue_style)
+                && cue_style.background.is_none()
+                && !cue_style.background_box_may_be_used
+                && cue_style.shadows.is_empty()
+                && cue_style.blur_hundredths_px == 0
+                && cue_style.static_transform_tags.is_none()
+                && !needs_shadow_layer_style
+                && animations.is_empty()
+                && past_animations.is_empty()
+                && future_animations.is_empty()
+                && !has_timestamp_state_rules
+                && region_id.is_none()
+                && runs.len() == 1
+                && !has_timed_text
+                && runs[0].spans.is_empty()
+                && cue_line_counts[cue_index] > 1
+                && cue_line_counts[cue_index] as usize
+                    <= QICUT_CAPTION_MAX_EXPLICIT_LINE_HEIGHT_LINES
+            {
+                let normalized_text = runs[0].text.replace("\r\n", "\n").replace('\r', "\n");
+                let lines = normalized_text.split('\n').collect::<Vec<_>>();
+                if lines.len() > 1
+                    && lines.len() <= QICUT_CAPTION_MAX_EXPLICIT_LINE_HEIGHT_LINES
+                    && qicut_caption_lines_fit_without_wrapping(
+                        &lines,
+                        &placement,
+                        canvas_width,
+                        &cue_style,
+                    )
+                    && let Some(line_placements) =
+                        qicut_caption_line_placements(&placement, lines.len(), line_height_px)
+                {
+                    for (line, line_placement) in lines.iter().zip(line_placements) {
+                        if line.is_empty() {
+                            continue;
+                        }
+                        let line_run = QiCutCaptionTextRun {
+                            text: (*line).to_owned(),
+                            timestamp_us: None,
+                            spans: Vec::new(),
+                        };
+                        let mut line_payload = String::new();
+                        qicut_append_vtt_text_run(&line_run, &run_context, &mut line_payload)?;
+                        if line_payload.is_empty() {
+                            continue;
+                        }
+                        let line_event = format!(
+                            "Dialogue: {layer},{start},{end},{style_name},,{},{},{default_margin},,{}{line_payload}\n",
+                            placement.margin_left, placement.margin_right, line_placement,
+                        );
+                        rendered_ass_bytes = rendered_ass_bytes.saturating_add(line_event.len());
+                        if rendered_ass_bytes > QICUT_CAPTION_MAX_ASS_BYTES {
+                            return Err(format!(
+                                "caption rendering exceeds the {QICUT_CAPTION_MAX_ASS_BYTES} byte ASS limit"
+                            ));
+                        }
+                        events.push_str(&line_event);
+                    }
+                    continue;
+                }
+            }
             let event = format!(
                 "Dialogue: {layer},{start},{end},{style_name},,{},{},{default_margin},,{}{payload}\n",
                 placement.margin_left, placement.margin_right, placement.override_tags,
@@ -1270,13 +1344,33 @@ fn qicut_apply_font_shorthand(style: &mut QiCutCaptionStyle, value: &str, base_s
             _ => {}
         }
     }
-    if let Some(size) = parts.get(size_index).and_then(|part| {
-        let size = part.split('/').next().unwrap_or(part);
-        qicut_css_font_size_for_canvas(size, base_size, style.canvas_short_edge_px)
-    }) {
+    let Some(size_part) = parts.get(size_index).copied() else {
+        return;
+    };
+    let (size_token, inline_line_height) = size_part
+        .split_once('/')
+        .map_or((size_part, None), |(size, line_height)| {
+            (size, Some(line_height))
+        });
+    if let Some(size) =
+        qicut_css_font_size_for_canvas(size_token, base_size, style.canvas_short_edge_px)
+    {
         style.font_size_px = size;
     }
-    let family = parts[size_index + 1..].join(" ");
+    let mut family_start = size_index + 1;
+    let line_height = inline_line_height.or_else(|| {
+        if parts.get(family_start) == Some(&"/") {
+            let line_height = parts.get(family_start.saturating_add(1)).copied();
+            family_start = family_start.saturating_add(2).min(parts.len());
+            line_height
+        } else {
+            None
+        }
+    });
+    style.line_height_css = line_height
+        .filter(|line_height| qicut_css_line_height_px(line_height, style.font_size_px).is_some())
+        .map(str::to_owned);
+    let family = parts[family_start..].join(" ");
     if !family.is_empty()
         && let Some(family) = qicut_css_font_family(&family)
     {
@@ -2082,6 +2176,114 @@ fn qicut_percentage(value: &str) -> Option<f64> {
         .strip_suffix('%')
         .and_then(|number| number.parse::<f64>().ok())
         .filter(|number| number.is_finite())
+}
+
+fn qicut_css_line_height_px(value: &str, font_size_px: u32) -> Option<u32> {
+    let value = value.trim().to_ascii_lowercase();
+    let font_size = f64::from(font_size_px);
+    let pixels = if let Some(number) = value.strip_suffix("px") {
+        number.trim().parse::<f64>().ok()?
+    } else if let Some(number) = value.strip_suffix("em") {
+        number.trim().parse::<f64>().ok()? * font_size
+    } else if let Some(number) = value.strip_suffix('%') {
+        number.trim().parse::<f64>().ok()? * font_size / 100.0
+    } else {
+        value.parse::<f64>().ok()? * font_size
+    };
+    (pixels.is_finite() && (font_size * 0.5..=font_size * 5.0).contains(&pixels))
+        .then_some(pixels.round() as u32)
+}
+
+fn qicut_caption_explicit_line_height_px(style: &QiCutCaptionStyle) -> Option<u32> {
+    style
+        .line_height_css
+        .as_deref()
+        .and_then(|value| qicut_css_line_height_px(value, style.font_size_px))
+}
+
+fn qicut_caption_lines_fit_without_wrapping(
+    lines: &[&str],
+    placement: &QiCutCaptionPlacement,
+    canvas_width: u32,
+    style: &QiCutCaptionStyle,
+) -> bool {
+    let available_width =
+        canvas_width.saturating_sub(placement.margin_left.saturating_add(placement.margin_right));
+    let font_size = f64::from(style.font_size_px);
+    let letter_spacing = (f64::from(style.letter_spacing_hundredths_px) / 100.0).max(0.0);
+    let outline = f64::from(style.outline_px) * 2.0;
+    lines.iter().all(|line| {
+        let displayed = style.text_transform.apply(&qicut_decode_vtt_entities(line));
+        let characters = displayed.chars().collect::<Vec<_>>();
+        let advance = characters
+            .iter()
+            .map(|character| {
+                if matches!(*character as u32, 0x0300..=0x036F | 0x0591..=0x05C7 | 0x064B..=0x065F)
+                {
+                    0.0
+                } else if matches!(*character as u32, 0x1F000..=0x1FAFF) {
+                    font_size * 2.0
+                } else {
+                    font_size
+                }
+            })
+            .sum::<f64>();
+        let spacing = characters.len().saturating_sub(1) as f64 * letter_spacing;
+        advance + spacing + outline <= f64::from(available_width)
+    })
+}
+
+fn qicut_caption_line_placements(
+    placement: &QiCutCaptionPlacement,
+    line_count: usize,
+    line_height_px: u32,
+) -> Option<Vec<String>> {
+    if line_count == 0 {
+        return None;
+    }
+    let alignment_start = placement.override_tags.find("\\an")?.checked_add(3)?;
+    let alignment = placement
+        .override_tags
+        .as_bytes()
+        .get(alignment_start)?
+        .checked_sub(b'0')?;
+    if !(1..=9).contains(&alignment) {
+        return None;
+    }
+    let position_start = placement.override_tags.find("\\pos(")?;
+    let coordinates_start = position_start.checked_add("\\pos(".len())?;
+    let coordinates_end =
+        placement.override_tags[coordinates_start..].find(')')? + coordinates_start;
+    let (x, y) = placement.override_tags[coordinates_start..coordinates_end].split_once(',')?;
+    let x = x.parse::<u32>().ok()?;
+    let y = y.parse::<u32>().ok()?;
+    let last_index = (line_count - 1) as f64;
+    let vertical_anchor = match alignment {
+        1..=3 => 0_u8,
+        4..=6 => 1,
+        7..=9 => 2,
+        _ => return None,
+    };
+    Some(
+        (0..line_count)
+            .map(|line_index| {
+                let line_index = line_index as f64;
+                let offset = match vertical_anchor {
+                    0 => line_index - last_index,
+                    1 => line_index - last_index / 2.0,
+                    _ => line_index,
+                } * f64::from(line_height_px);
+                let line_y = (f64::from(y) + offset)
+                    .round()
+                    .clamp(0.0, f64::from(u32::MAX)) as u32;
+                format!(
+                    "{}\\pos({x},{line_y}){}",
+                    &placement.override_tags[..position_start],
+                    &placement.override_tags[coordinates_end + 1..],
+                )
+            })
+            .collect(),
+    )
 }
 
 fn qicut_caption_regions(regions: &[String]) -> HashMap<String, QiCutCaptionRegion> {

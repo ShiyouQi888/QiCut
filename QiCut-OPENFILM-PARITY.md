@@ -1,3 +1,5 @@
+2026-12-11 原生字幕 CSS `line-height`：共享 WebVTT/ASS 渲染器现在解析 unitless、px、em、% 行高（0.5–5 倍字号），对无动画/变换、无 region/背景/阴影/blur 的静态 cue 级多行文本，在每行保守宽度估算可容纳时拆成独立 ASS 事件并按 CSS 行距定位（最多 256 行），预览和所有导出共用该路径；CRLF 与顶部/中部/底部锚点均纳入定位。自动换行、`<br>`/富文本、多行盒子/阴影、动画和超过宽度估算的行仍走原 ASS 排版，采用 libass 默认行距。MCP capability、工具/API 文档与 Editing Skill 已说明范围。离线 workspace 编译、格式检查和严格 Clippy 通过；未运行测试或画面对比。
+
 2026-12-11 原生逐轨 stems 导出：Win32 Export 菜单新增独立逐轨 WAV 选项，调用与 MCP/CLI 共用的 `QiCutAudioStemGrouping::Track` 渲染入口，按轨道顺序输出并在状态栏列出前六个结果、汇总其余文件数；现有 role stem 菜单项保持原样。MCP/API、架构与 Editing Skill 已同步。离线 workspace 编译、格式检查、严格 Clippy 和 diff 检查通过；未运行测试或人工 Export 菜单交互验收。
 
 2026-12-11 音频 stems 手动轨道角色：新增 revision-checked、可撤销的 MCP `track.set_audio_role`，支持 voice/music/sfx/footage 和 automatic 清除；版本兼容的工程轨道字段随工程保存，剪贴板复制轨道时保留设置。role stem 导出先检查手动分类，再使用已有视频/目录/tag/文件名规则；逐轨 stem 不受角色覆盖影响。Win32 时间线轨道 More 菜单现可设置相同角色并勾选当前值，字幕轨隐藏不适用选项。MCP capability、工具清单、API/架构文档与 Editing Skill 已同步。离线 workspace 编译、格式检查、严格 Clippy 和 diff 检查通过；未运行测试或人工 UI 交互验收。
