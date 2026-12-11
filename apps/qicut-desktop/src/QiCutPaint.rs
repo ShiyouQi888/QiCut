@@ -6039,6 +6039,29 @@ unsafe fn qicut_draw_track_row(
                     },
                 },
             );
+            let gain_preview = qicut_editor::qicut_timeline_audio_gain_preview(state, &clip.id);
+            let gain_line_is_visible = gain_preview.is_some()
+                || (state.timeline_audio_gain_drag.is_none()
+                    && state.timeline_hover_audio_clip_id.as_deref() == Some(&clip.id));
+            if gain_line_is_visible
+                && !track.locked
+                && let Some(project) = state.project.as_ref()
+                && super::qicut_timeline_audio_gain::qicut_clip_has_timeline_audio(
+                    project, track, clip,
+                )
+            {
+                qicut_draw_timeline_audio_gain_line(
+                    hdc,
+                    track,
+                    RECT {
+                        left: clip_left,
+                        top: layout.y + 5,
+                        right: clip_right,
+                        bottom: layout.y + base_height_px - 5,
+                    },
+                    gain_preview.unwrap_or(clip.audio_gain),
+                );
+            }
             if Some(clip.id.as_str()) != expanded_clip_id {
                 for animation in &clip.animations {
                     for keyframe in &animation.keyframes {
@@ -6870,6 +6893,80 @@ unsafe fn qicut_draw_audio_waveform(
         }
         SelectObject(hdc, previous);
         DeleteObject(pen as _);
+    }
+}
+
+unsafe fn qicut_draw_timeline_audio_gain_line(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    track: &QiCutTrack,
+    clip_bounds: RECT,
+    gain: f64,
+) {
+    let clip_height = clip_bounds.bottom.saturating_sub(clip_bounds.top);
+    let area_top = if track.kind == QiCutTrackKind::Audio {
+        clip_bounds.top
+    } else {
+        clip_bounds
+            .top
+            .saturating_add(clip_height.saturating_mul(2) / 3)
+    };
+    let area_height = clip_bounds.bottom.saturating_sub(area_top);
+    let line_left = clip_bounds.left.saturating_add(3);
+    let line_right = clip_bounds.right.saturating_sub(3);
+    if area_height < 8 || line_right.saturating_sub(line_left) < 12 {
+        return;
+    }
+    let line_y = area_top
+        .saturating_add(
+            super::qicut_timeline_audio_gain::qicut_audio_gain_line_offset(gain, area_height),
+        )
+        .clamp(
+            area_top.saturating_add(4),
+            clip_bounds.bottom.saturating_sub(4),
+        );
+    unsafe {
+        qicut_fill_rect(
+            hdc,
+            RECT {
+                left: line_left,
+                top: line_y.saturating_sub(1),
+                right: line_right,
+                bottom: line_y.saturating_add(2),
+            },
+            QICUT_PANEL,
+        );
+        qicut_fill_rect(
+            hdc,
+            RECT {
+                left: line_left,
+                top: line_y,
+                right: line_right,
+                bottom: line_y.saturating_add(1),
+            },
+            QICUT_TEXT,
+        );
+        let label = super::qicut_timeline_audio_gain::qicut_audio_gain_label(gain);
+        let label_width = label.chars().count() as i32 * 7 + 8;
+        if line_right.saturating_sub(line_left) >= label_width + 16 {
+            let label_left = line_right.saturating_sub(label_width);
+            qicut_fill_rect(
+                hdc,
+                RECT {
+                    left: label_left,
+                    top: line_y.saturating_sub(8),
+                    right: line_right,
+                    bottom: line_y.saturating_add(8),
+                },
+                0x00110F0E,
+            );
+            qicut_draw_text(
+                hdc,
+                label_left.saturating_add(4),
+                line_y.saturating_sub(7),
+                &label,
+                QICUT_TEXT,
+            );
+        }
     }
 }
 

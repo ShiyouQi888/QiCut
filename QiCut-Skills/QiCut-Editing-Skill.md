@@ -53,3 +53,7 @@
 ## Inline SVG page migration
 
 When importing an OpenFilm static iframe page, retain an inline `<svg>` only when its elements and attributes fit QiCut's static vector subset. The importer serializes the SVG subtree with deterministic attribute order, validates local references, and creates one native SVG layer. It carries over the page node's static geometry, opacity, blend mode, masks, and supported CSS visual keyframes. Scripts, CSS inside the SVG, text nodes, embedded media, and external references remain diagnostics.
+
+## 时间线片段音量
+
+调整单个片段时，MCP 调用 `clip.set_state` 设置 `audio_gain` 并带当前 `expected_revision`。本机时间线也可悬停含音频的片段，在音量线上下拖动并实时预览，松开只写入一笔撤销记录。音频轨使用整块片段高度；含音视频片段在下方音频带显示，视频需已探测到音频流。该手势范围匹配 OpenFilm 0–500% 推子、−60 dB 静音底和 unity 吸附；Esc 或失去鼠标捕获会取消。

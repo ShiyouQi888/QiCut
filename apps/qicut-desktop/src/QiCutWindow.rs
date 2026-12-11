@@ -32,6 +32,8 @@ mod qicut_service_settings;
 mod qicut_still_moment_dialog;
 #[path = "QiCutTimeline.rs"]
 mod qicut_timeline;
+#[path = "QiCutTimelineAudioGain.rs"]
+mod qicut_timeline_audio_gain;
 #[path = "QiCutTimelineMarkerDialog.rs"]
 mod qicut_timeline_marker_dialog;
 #[path = "QiCutTimelineSelection.rs"]
@@ -824,6 +826,11 @@ unsafe extern "system" fn qicut_window_proc(
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
                 }
+                if qicut_begin_timeline_audio_gain_drag(hwnd, lparam) {
+                    SetCapture(hwnd);
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
                 if qicut_begin_timeline_fade_drag(hwnd, lparam) {
                     SetCapture(hwnd);
                     InvalidateRect(hwnd, null(), 0);
@@ -862,12 +869,16 @@ unsafe extern "system" fn qicut_window_proc(
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
                 }
-                qicut_editor::qicut_update_timeline_hover_track_pointer(
-                    (lparam as i16) as i32,
-                    ((lparam >> 16) as i16) as i32,
-                    client.right,
-                    client.bottom,
-                );
+                let timeline_hover_changed =
+                    qicut_editor::qicut_update_timeline_hover_track_pointer(
+                        (lparam as i16) as i32,
+                        ((lparam >> 16) as i16) as i32,
+                        client.right,
+                        client.bottom,
+                    );
+                if timeline_hover_changed {
+                    InvalidateRect(hwnd, null(), 0);
+                }
                 if QICUT_LIBRARY_PREVIEW_SEEKING.load(Ordering::Relaxed) {
                     if let Some(position_us) =
                         qicut_library_preview_seek_position(hwnd, (lparam as i16) as i32)
@@ -992,6 +1003,13 @@ unsafe extern "system" fn qicut_window_proc(
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
                 }
+                if qicut_editor::qicut_timeline_audio_gain_drag_active() {
+                    qicut_editor::qicut_update_timeline_audio_gain_drag(
+                        ((lparam >> 16) as i16) as i32,
+                    );
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
                 if qicut_editor::qicut_timeline_fade_drag_active() {
                     qicut_editor::qicut_update_timeline_fade_drag((lparam as i16) as i32);
                     InvalidateRect(hwnd, null(), 0);
@@ -1053,6 +1071,9 @@ unsafe extern "system" fn qicut_window_proc(
             }
             WM_MOUSELEAVE => {
                 QICUT_MOUSE_LEAVE_TRACKED.store(false, Ordering::Release);
+                if qicut_editor::qicut_clear_timeline_hover_pointer() {
+                    InvalidateRect(hwnd, null(), 0);
+                }
                 if qicut_editor::qicut_clear_timeline_skim_preview() {
                     InvalidateRect(hwnd, null(), 0);
                 }
@@ -1077,6 +1098,7 @@ unsafe extern "system" fn qicut_window_proc(
                 }
                 if qicut_handle_timeline_wheel(hwnd, message, wparam, lparam) {
                     qicut_editor::qicut_clear_timeline_skim_preview();
+                    qicut_editor::qicut_clear_timeline_hover_pointer();
                     qicut_layout_track_state_controls(hwnd);
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
@@ -1157,6 +1179,10 @@ unsafe extern "system" fn qicut_window_proc(
                 }
                 if qicut_editor::qicut_timeline_fade_drag_active() {
                     qicut_editor::qicut_cancel_timeline_fade_drag();
+                    InvalidateRect(hwnd, null(), 0);
+                }
+                if qicut_editor::qicut_timeline_audio_gain_drag_active() {
+                    qicut_editor::qicut_cancel_timeline_audio_gain_drag();
                     InvalidateRect(hwnd, null(), 0);
                 }
                 if qicut_editor::qicut_timeline_marker_drag_active() {
@@ -1423,6 +1449,17 @@ unsafe extern "system" fn qicut_window_proc(
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
                 }
+                if qicut_editor::qicut_timeline_audio_gain_drag_active() {
+                    qicut_editor::qicut_update_timeline_audio_gain_drag(
+                        ((lparam >> 16) as i16) as i32,
+                    );
+                    if let Err(error) = qicut_editor::qicut_finish_timeline_audio_gain_drag() {
+                        qicut_set_status(format!("Audio gain adjustment failed: {error}"));
+                    }
+                    ReleaseCapture();
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
                 if qicut_editor::qicut_timeline_fade_drag_active() {
                     qicut_editor::qicut_update_timeline_fade_drag((lparam as i16) as i32);
                     if let Err(error) = qicut_editor::qicut_finish_timeline_fade_drag() {
@@ -1627,6 +1664,14 @@ unsafe extern "system" fn qicut_window_proc(
                 0
             }
             WM_KEYDOWN => {
+                if wparam as u32 == u32::from(VK_ESCAPE)
+                    && qicut_editor::qicut_timeline_audio_gain_drag_active()
+                {
+                    qicut_editor::qicut_cancel_timeline_audio_gain_drag();
+                    ReleaseCapture();
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
                 if wparam as u32 == u32::from(VK_ESCAPE)
                     && qicut_editor::qicut_keyframe_bezier_graph_drag_active()
                 {
@@ -8649,6 +8694,135 @@ unsafe fn qicut_reset_track_height_at_boundary(hwnd: HWND, lparam: LPARAM) -> bo
         qicut_set_status(format!("Track height reset failed: {error}"));
     }
     true
+}
+
+unsafe fn qicut_begin_timeline_audio_gain_drag(hwnd: HWND, lparam: LPARAM) -> bool {
+    let mut client = RECT::default();
+    unsafe { GetClientRect(hwnd, &mut client) };
+    let x = (lparam as i16) as i32;
+    let y = ((lparam >> 16) as i16) as i32;
+    qicut_editor::qicut_update_timeline_hover_track_pointer(x, y, client.right, client.bottom);
+    let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
+    let track_area_top = timeline_top + 54;
+    if y < track_area_top || x < 390 || x >= client.right - 292 {
+        return false;
+    }
+    let Some(state) = qicut_editor::qicut_lock_state() else {
+        return false;
+    };
+    let Some(project) = state.project.as_ref() else {
+        return false;
+    };
+    let Some(sequence) = project
+        .sequences
+        .iter()
+        .find(|sequence| Some(&sequence.id) == state.selected_sequence_id.as_ref())
+    else {
+        return false;
+    };
+    let Some((row_index, visible_row)) = qicut_timeline::qicut_track_index_at_y_for_state(
+        sequence,
+        state.timeline_track_scroll,
+        &state,
+        y - track_area_top,
+    ) else {
+        return false;
+    };
+    let Some(row) = qicut_timeline::qicut_visible_track_rows_for_state(
+        sequence,
+        state.timeline_track_scroll,
+        &state,
+        None,
+    )
+    .get(visible_row)
+    .copied() else {
+        return false;
+    };
+    if row.track_index != row_index
+        || row.visible_height_px < row.base_height_px
+        || y >= track_area_top + row.y_offset + row.base_height_px
+    {
+        return false;
+    }
+    let Some(track) = sequence.tracks.get(row_index).filter(|track| !track.locked) else {
+        return false;
+    };
+    let Some(clip_id) = state.timeline_hover_audio_clip_id.as_deref() else {
+        return false;
+    };
+    let Some(clip) = track.clips.iter().find(|clip| clip.id == clip_id) else {
+        return false;
+    };
+    if !qicut_timeline_audio_gain::qicut_clip_has_timeline_audio(project, track, clip) {
+        return false;
+    }
+    let Some(clip_duration_us) = clip.timeline_duration_us() else {
+        return false;
+    };
+    let timeline_left = 390;
+    let timeline_right = client.right - 280;
+    let timeline_width = (timeline_right - timeline_left - 12).max(1) as f64;
+    let display_duration_us = qicut_timeline::qicut_timeline_display_duration_us(sequence);
+    let (view_start_us, view_duration_us) = qicut_timeline::qicut_timeline_view_range(
+        display_duration_us,
+        state.timeline_zoom,
+        state.timeline_scroll_us,
+    );
+    if view_duration_us == 0 {
+        return false;
+    }
+    let view_end_us = view_start_us.saturating_add(view_duration_us);
+    let clip_end_us = clip.start_us.saturating_add(clip_duration_us);
+    if clip_end_us <= view_start_us || clip.start_us >= view_end_us {
+        return false;
+    }
+    let clip_left = timeline_left
+        + ((clip
+            .start_us
+            .max(view_start_us)
+            .saturating_sub(view_start_us) as f64
+            / view_duration_us as f64)
+            * timeline_width) as i32;
+    let clip_right = timeline_left
+        + ((clip_end_us.min(view_end_us).saturating_sub(view_start_us) as f64
+            / view_duration_us as f64)
+            * timeline_width) as i32;
+    let clip_top = track_area_top + row.y_offset + 5;
+    let clip_bottom = track_area_top + row.y_offset + row.base_height_px - 5;
+    let clip_height = clip_bottom - clip_top;
+    if clip_height < 8
+        || x < clip_left.max(timeline_left) + 5
+        || x >= clip_right.min(timeline_right) - 5
+    {
+        return false;
+    }
+    let area_top_y = if track.kind == qicut_project::QiCutTrackKind::Audio {
+        clip_top
+    } else {
+        clip_top + clip_height * 2 / 3
+    };
+    let area_height_px = clip_bottom - area_top_y;
+    if area_height_px < 8 {
+        return false;
+    }
+    let line_y = (area_top_y
+        + qicut_timeline_audio_gain::qicut_audio_gain_line_offset(clip.audio_gain, area_height_px))
+    .clamp(area_top_y + 4, clip_bottom - 4);
+    if y.abs_diff(line_y) > 6 {
+        return false;
+    }
+    let track_id = track.id.clone();
+    let clip_id = clip.id.clone();
+    drop(state);
+    qicut_editor::qicut_begin_timeline_audio_gain_drag(
+        qicut_editor::QiCutTimelineAudioGainDragStart {
+            track_id,
+            clip_id,
+            cursor_y: y,
+            area_top_y,
+            area_height_px,
+        },
+    )
 }
 
 unsafe fn qicut_begin_timeline_fade_drag(hwnd: HWND, lparam: LPARAM) -> bool {

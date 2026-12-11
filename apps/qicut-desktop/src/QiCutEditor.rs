@@ -754,6 +754,8 @@ pub(super) struct QiCutDesktopState {
     pub(super) timeline_drag: Option<QiCutTimelineDrag>,
     pub(super) timeline_caption_drag: Option<QiCutCaptionTimelineDrag>,
     pub(super) timeline_fade_drag: Option<QiCutTimelineFadeDrag>,
+    pub(super) timeline_audio_gain_drag: Option<QiCutTimelineAudioGainDrag>,
+    pub(super) timeline_hover_audio_clip_id: Option<String>,
     pub(super) timeline_keyframe_drag: Option<QiCutTimelineKeyframeDrag>,
     pub(super) timeline_selected_keyframes: Vec<QiCutTimelineKeyframeSelection>,
     pub(super) timeline_asset_drop: Option<QiCutTimelineAssetDrop>,
@@ -1455,6 +1457,28 @@ pub(super) struct QiCutTimelineFadeDrag {
     start_x: i32,
     dragged: bool,
     expected_revision: u64,
+}
+
+pub(super) struct QiCutTimelineAudioGainDrag {
+    sequence_id: String,
+    track_id: String,
+    clip_id: String,
+    original_gain: f64,
+    preview_gain: f64,
+    area_top_y: i32,
+    area_height_px: i32,
+    line_y: i32,
+    start_cursor_y: i32,
+    dragged: bool,
+    expected_revision: u64,
+}
+
+pub(super) struct QiCutTimelineAudioGainDragStart {
+    pub(super) track_id: String,
+    pub(super) clip_id: String,
+    pub(super) cursor_y: i32,
+    pub(super) area_top_y: i32,
+    pub(super) area_height_px: i32,
 }
 
 #[derive(Clone, Copy)]
@@ -5626,6 +5650,7 @@ fn qicut_switch_sequence_by_id(sequence_id: &str) -> Result<(), String> {
     state.review_annotation_scroll = 0;
     state.review_region_drag = None;
     state.review_region_preview = None;
+    state.timeline_hover_audio_clip_id = None;
     state.sequence_settings_open = false;
     state.timeline_drag = None;
     state.timeline_caption_drag = None;
@@ -6389,6 +6414,161 @@ pub(super) fn qicut_cancel_timeline_keyframe_drag() {
         && state.selected_sequence_id.as_deref() == Some(drag.sequence_id.as_str())
     {
         state.playhead_us = drag.original_playhead_us;
+    }
+}
+
+pub(super) fn qicut_begin_timeline_audio_gain_drag(start: QiCutTimelineAudioGainDragStart) -> bool {
+    if start.area_height_px < 8 {
+        return false;
+    }
+    let Some(mut state) = qicut_lock_state() else {
+        return false;
+    };
+    if state.busy {
+        return false;
+    }
+    let Some(sequence_id) = state.selected_sequence_id.clone() else {
+        return false;
+    };
+    let Some(snapshot) = state.store.as_ref().and_then(|store| store.snapshot().ok()) else {
+        return false;
+    };
+    let Some(clip) = snapshot
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == sequence_id)
+        .and_then(|sequence| {
+            sequence
+                .tracks
+                .iter()
+                .find(|track| track.id == start.track_id && !track.locked)
+                .filter(|track| matches!(track.kind, QiCutTrackKind::Audio | QiCutTrackKind::Video))
+                .and_then(|track| {
+                    track
+                        .clips
+                        .iter()
+                        .find(|clip| clip.id == start.clip_id)
+                        .filter(|clip| {
+                            super::qicut_timeline_audio_gain::qicut_clip_has_timeline_audio(
+                                &snapshot, track, clip,
+                            )
+                        })
+                })
+        })
+    else {
+        return false;
+    };
+    let original_gain = clip.audio_gain;
+    let line_y = start.area_top_y
+        + super::qicut_timeline_audio_gain::qicut_audio_gain_line_offset(
+            original_gain,
+            start.area_height_px,
+        );
+    state.selected_track_id = Some(start.track_id.clone());
+    state.selected_clip_id = Some(start.clip_id.clone());
+    state.selected_clip_ids = vec![start.clip_id.clone()];
+    state.selected_caption_id = None;
+    state.timeline_audio_gain_drag = Some(QiCutTimelineAudioGainDrag {
+        sequence_id,
+        track_id: start.track_id,
+        clip_id: start.clip_id,
+        original_gain,
+        preview_gain: original_gain,
+        area_top_y: start.area_top_y,
+        area_height_px: start.area_height_px,
+        line_y,
+        start_cursor_y: start.cursor_y,
+        dragged: false,
+        expected_revision: snapshot.revision,
+    });
+    true
+}
+
+pub(super) fn qicut_timeline_audio_gain_drag_active() -> bool {
+    qicut_lock_state().is_some_and(|state| state.timeline_audio_gain_drag.is_some())
+}
+
+pub(super) fn qicut_timeline_audio_gain_preview(
+    state: &QiCutDesktopState,
+    clip_id: &str,
+) -> Option<f64> {
+    state
+        .timeline_audio_gain_drag
+        .as_ref()
+        .filter(|drag| drag.clip_id == clip_id)
+        .map(|drag| drag.preview_gain)
+}
+
+pub(super) fn qicut_update_timeline_audio_gain_drag(cursor_y: i32) {
+    let Some(mut state) = qicut_lock_state() else {
+        return;
+    };
+    let update = state.timeline_audio_gain_drag.as_mut().map(|drag| {
+        drag.dragged |= cursor_y.abs_diff(drag.start_cursor_y) >= 4;
+        if drag.dragged {
+            let line_offset = drag
+                .line_y
+                .saturating_add(cursor_y.saturating_sub(drag.start_cursor_y))
+                .saturating_sub(drag.area_top_y);
+            drag.preview_gain = super::qicut_timeline_audio_gain::qicut_audio_gain_from_line_offset(
+                line_offset,
+                drag.area_height_px,
+            );
+        }
+        (drag.preview_gain, drag.dragged)
+    });
+    if let Some((gain, dragged)) = update {
+        state.status = if dragged {
+            format!(
+                "Audio gain · {:.2}× · {}",
+                gain,
+                super::qicut_timeline_audio_gain::qicut_audio_gain_label(gain)
+            )
+        } else {
+            "Drag up or down to adjust audio gain".to_owned()
+        };
+    }
+}
+
+pub(super) fn qicut_finish_timeline_audio_gain_drag() -> Result<(), String> {
+    let drag = {
+        let mut state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        state.timeline_audio_gain_drag.take()
+    };
+    let Some(drag) = drag else {
+        return Ok(());
+    };
+    if !drag.dragged || (drag.preview_gain - drag.original_gain).abs() < f64::EPSILON {
+        return Ok(());
+    }
+    let label = super::qicut_timeline_audio_gain::qicut_audio_gain_label(drag.preview_gain);
+    qicut_apply_command_at_revision(
+        QiCutEditCommand::SetClipState {
+            clip_id: drag.clip_id.clone(),
+            enabled: None,
+            audio_gain: Some(drag.preview_gain),
+            audio_pan: None,
+        },
+        format!(
+            "Adjusted clip audio gain to {:.2}× ({label})",
+            drag.preview_gain
+        ),
+        drag.expected_revision,
+    )?;
+    if let Some(mut state) = qicut_lock_state()
+        && state.selected_sequence_id.as_deref() == Some(drag.sequence_id.as_str())
+    {
+        state.selected_track_id = Some(drag.track_id);
+        state.selected_clip_id = Some(drag.clip_id.clone());
+        state.selected_clip_ids = vec![drag.clip_id];
+    }
+    Ok(())
+}
+
+pub(super) fn qicut_cancel_timeline_audio_gain_drag() {
+    if let Some(mut state) = qicut_lock_state() {
+        state.timeline_audio_gain_drag = None;
     }
 }
 
@@ -11521,15 +11701,89 @@ pub(super) fn qicut_update_timeline_hover_track_pointer(
     cursor_y: i32,
     client_width: i32,
     client_height: i32,
-) {
+) -> bool {
     let timeline_top = super::qicut_timeline::qicut_timeline_top(client_height);
     let track_area_top = timeline_top + 54;
     let hover_y_offset = ((390..client_width - 292).contains(&cursor_x)
         && cursor_y >= track_area_top)
         .then_some(cursor_y - track_area_top);
-    if let Some(mut state) = qicut_lock_state() {
-        state.timeline_hover_track_y_offset = hover_y_offset;
-    }
+    let Some(mut state) = qicut_lock_state() else {
+        return false;
+    };
+    let hovered_audio_clip_id = hover_y_offset.and_then(|y_offset| {
+        let project = state.project.as_ref()?;
+        let sequence = project
+            .sequences
+            .iter()
+            .find(|sequence| Some(&sequence.id) == state.selected_sequence_id.as_ref())?;
+        let (track_index, visible_row) = super::qicut_timeline::qicut_track_index_at_y_for_state(
+            sequence,
+            state.timeline_track_scroll,
+            &state,
+            y_offset,
+        )?;
+        let rows = super::qicut_timeline::qicut_visible_track_rows_for_state(
+            sequence,
+            state.timeline_track_scroll,
+            &state,
+            None,
+        );
+        let row = rows.get(visible_row)?;
+        if row.track_index != track_index
+            || y_offset >= row.y_offset + row.base_height_px.min(row.visible_height_px)
+        {
+            return None;
+        }
+        let track = sequence.tracks.get(track_index)?;
+        if track.locked {
+            return None;
+        }
+        let timeline_left = 390;
+        let timeline_right = client_width - 280;
+        let timeline_width = (timeline_right - timeline_left - 12).max(1) as f64;
+        let sequence_duration_us =
+            super::qicut_timeline::qicut_timeline_display_duration_us(sequence);
+        let (view_start_us, view_duration_us) = super::qicut_timeline::qicut_timeline_view_range(
+            sequence_duration_us,
+            state.timeline_zoom,
+            state.timeline_scroll_us,
+        );
+        let time_us = qicut_timeline_range_time_at_x(
+            cursor_x,
+            timeline_left,
+            timeline_width,
+            view_start_us,
+            view_duration_us,
+            sequence_duration_us,
+            sequence.frame_rate,
+        );
+        track
+            .clips
+            .iter()
+            .find(|clip| {
+                clip.timeline_duration_us().is_some_and(|duration_us| {
+                    time_us >= clip.start_us && time_us < clip.start_us.saturating_add(duration_us)
+                }) && super::qicut_timeline_audio_gain::qicut_clip_has_timeline_audio(
+                    project, track, clip,
+                )
+            })
+            .map(|clip| clip.id.clone())
+    });
+    let changed = state.timeline_hover_audio_clip_id != hovered_audio_clip_id;
+    state.timeline_hover_track_y_offset = hover_y_offset;
+    state.timeline_hover_audio_clip_id = hovered_audio_clip_id;
+    changed
+}
+
+pub(super) fn qicut_clear_timeline_hover_pointer() -> bool {
+    let Some(mut state) = qicut_lock_state() else {
+        return false;
+    };
+    let changed = state.timeline_hover_track_y_offset.is_some()
+        || state.timeline_hover_audio_clip_id.is_some();
+    state.timeline_hover_track_y_offset = None;
+    state.timeline_hover_audio_clip_id = None;
+    changed
 }
 
 fn qicut_paste_timeline_clipboard(
@@ -14220,6 +14474,7 @@ pub(super) fn qicut_select_color_shot(clip_id: String, additive: bool) -> Result
     state.timeline_drag = None;
     state.timeline_caption_drag = None;
     state.timeline_fade_drag = None;
+    state.timeline_audio_gain_drag = None;
     state.timeline_keyframe_drag = None;
     state.timeline_marquee = None;
     state.timeline_scrub = None;
