@@ -9303,6 +9303,9 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
             };
             if let Some(mode) = mode {
                 qicut_editor::qicut_set_inspector_mode(mode);
+                if mode == qicut_editor::QiCutDesktopInspectorMode::ColorCurves {
+                    qicut_color_scopes_view::qicut_request_color_scopes(hwnd);
+                }
                 unsafe {
                     qicut_layout_keyframe_controls(hwnd);
                     qicut_sync_text_animation_controls(hwnd);
@@ -9986,6 +9989,11 @@ fn qicut_handle_color_curves_inspector_click(
     };
 
     let left = (right - 280).max(390);
+    if (437..458).contains(&y) && (right - 62..right - 10).contains(&x) {
+        qicut_color_scopes_view::qicut_retry_color_scopes(hwnd);
+        unsafe { InvalidateRect(hwnd, null(), 0) };
+        return true;
+    }
     if (QICUT_INSPECTOR_CURVE_PICKER_TOP..QICUT_INSPECTOR_CURVE_PICKER_TOP + 20).contains(&y) {
         let step = if (right - 58..right - 36).contains(&x) {
             -1

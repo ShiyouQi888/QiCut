@@ -44,6 +44,13 @@ struct QiCutMaskInspectorView<'a> {
     stroke: Option<&'a qicut_project::QiCutMaskStroke>,
 }
 
+struct QiCutCurveGraphView<'a> {
+    effect: &'a QiCutEffect,
+    graph_top: i32,
+    graph_height: i32,
+    histogram: Option<(&'a [u32], COLORREF)>,
+}
+
 pub(super) struct QiCutTimelineFadeDraw<'a> {
     pub(super) clip: &'a QiCutClip,
     pub(super) selected: bool,
@@ -1947,6 +1954,17 @@ unsafe fn qicut_draw_inspector_color_curves(
             "COLOR CURVES · edit clip grading",
             QICUT_TEXT_MUTED,
         );
+        qicut_draw_inspector_button(
+            hdc,
+            RECT {
+                left: right - 62,
+                top: 437,
+                right: right - 10,
+                bottom: 458,
+            },
+            "HIST",
+            QICUT_TEXT_MUTED,
+        );
     }
     let curve_effects = effects
         .iter()
@@ -2069,8 +2087,37 @@ unsafe fn qicut_draw_inspector_color_curves(
     if let Some((graph_top, graph_height)) =
         qicut_editor::qicut_color_curve_graph_geometry(timeline_top, effect)
     {
+        let histogram = super::qicut_color_scopes_view::qicut_current_clip_scope_result(state)
+            .and_then(|result| match effect {
+                QiCutEffect::RgbCurves { .. } => Some(match state.inspector_rgb_curve_channel {
+                    qicut_editor::QiCutRgbCurveChannel::Master => {
+                        (&result.scopes.histogram.luma[..], 0x005D554A)
+                    }
+                    qicut_editor::QiCutRgbCurveChannel::Red => {
+                        (&result.scopes.histogram.red[..], 0x00000070)
+                    }
+                    qicut_editor::QiCutRgbCurveChannel::Green => {
+                        (&result.scopes.histogram.green[..], 0x00007000)
+                    }
+                    qicut_editor::QiCutRgbCurveChannel::Blue => {
+                        (&result.scopes.histogram.blue[..], 0x00700000)
+                    }
+                }),
+                _ => None,
+            });
         unsafe {
-            qicut_draw_curve_graph(hdc, state, left, right, effect, graph_top, graph_height);
+            qicut_draw_curve_graph(
+                hdc,
+                state,
+                left,
+                right,
+                QiCutCurveGraphView {
+                    effect,
+                    graph_top,
+                    graph_height,
+                    histogram,
+                },
+            );
         }
     }
 }
@@ -3659,9 +3706,12 @@ unsafe fn qicut_draw_inspector_effects(
                 state,
                 left,
                 right,
-                effect,
-                super::qicut_editor::QICUT_INSPECTOR_CURVE_GRAPH_TOP,
-                super::qicut_editor::QICUT_INSPECTOR_CURVE_GRAPH_HEIGHT,
+                QiCutCurveGraphView {
+                    effect,
+                    graph_top: super::qicut_editor::QICUT_INSPECTOR_CURVE_GRAPH_TOP,
+                    graph_height: super::qicut_editor::QICUT_INSPECTOR_CURVE_GRAPH_HEIGHT,
+                    histogram: None,
+                },
             )
         };
     }
@@ -3867,10 +3917,14 @@ unsafe fn qicut_draw_curve_graph(
     state: &QiCutDesktopState,
     left: i32,
     right: i32,
-    effect: &QiCutEffect,
-    graph_top: i32,
-    graph_height: i32,
+    view: QiCutCurveGraphView<'_>,
 ) {
+    let QiCutCurveGraphView {
+        effect,
+        graph_top,
+        graph_height,
+        histogram,
+    } = view;
     let Some(points) = qicut_editor::qicut_curve_points_for_inspector(
         effect,
         state.inspector_rgb_curve_channel,
@@ -3918,6 +3972,9 @@ unsafe fn qicut_draw_curve_graph(
             ),
             QICUT_TEXT_MUTED,
         );
+    }
+    if let Some((bins, color)) = histogram {
+        unsafe { qicut_draw_curve_histogram(hdc, plot, bins, color) };
     }
     let grid_pen = unsafe { CreatePen(PS_SOLID, 1, QICUT_BORDER) };
     let curve_pen = unsafe { CreatePen(PS_SOLID, 2, QICUT_ACCENT) };
@@ -3979,6 +4036,36 @@ unsafe fn qicut_draw_curve_graph(
         if !curve_pen.is_null() {
             DeleteObject(curve_pen as _);
         }
+    }
+}
+
+unsafe fn qicut_draw_curve_histogram(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    plot: RECT,
+    bins: &[u32],
+    color: COLORREF,
+) {
+    let Some(maximum) = bins.iter().copied().max().filter(|maximum| *maximum > 0) else {
+        return;
+    };
+    let pen = unsafe { CreatePen(PS_SOLID, 1, color) };
+    if pen.is_null() {
+        return;
+    }
+    unsafe {
+        let previous = SelectObject(hdc, pen as _);
+        for (index, count) in bins.iter().copied().enumerate().take(256) {
+            let x =
+                plot.left + ((plot.right - plot.left) as f64 * index as f64 / 255.0).round() as i32;
+            let fraction = (f64::from(count) / f64::from(maximum)).sqrt();
+            let height = (fraction * f64::from(plot.bottom - plot.top) * 0.44).round() as i32;
+            if height > 0 {
+                let _ = MoveToEx(hdc, x, plot.bottom, std::ptr::null_mut());
+                let _ = LineTo(hdc, x, plot.bottom - height);
+            }
+        }
+        SelectObject(hdc, previous);
+        DeleteObject(pen as _);
     }
 }
 

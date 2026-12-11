@@ -1,3 +1,5 @@
+2026-12-11 Color Curves 实时直方图：RGB 曲线图按 Master/Red/Green/Blue 通道叠加对应的亮度/R/G/B 256-bin 直方图；复用 Color Scopes 的异步 640 px 片段分析结果，并用工程 revision、序列、clip 与帧时间键校验，避免把过期帧画到当前曲线。进入 CV 页请求所选片段分析，HIST 按钮可刷新；Hue 曲线不显示 RGB histogram。离线 workspace 编译、格式检查和 strict Clippy 通过；未进行桌面交互验收。
+
 2026-12-11 原生 Color Curves 检查器页：为 Win32 inspector 增加独立 CV 页，可在已添加的 RGB/Hue 曲线效果间循环选择，并提供 4 个 RGB 通道、8 个 hue/OCIO 扩展通道的原生选择按钮；曲线图按可用面板高度展开。控制点拖动、Shift 自由绘制、右键删除、鼠标捕获取消与 revision-checked 单笔撤销事务复用现有共享曲线编辑路径；Effects 页仍负责效果栈管理。`cargo check --workspace --locked --offline` 与 strict Clippy 通过；未运行测试或桌面视觉/交互验收。OpenFilm `ColorDesk` 的 scopes、wheels、basic grading、RGB/hue curves 同页工作台仍未完全复刻。
 
 2026-12-11 原生字幕 CSS `line-height`：共享 WebVTT/ASS 渲染器现在解析 unitless、px、em、% 行高（0.5–5 倍字号），对无动画/变换、无 region/背景/阴影/blur 的静态 cue 级多行文本，在每行保守宽度估算可容纳时拆成独立 ASS 事件并按 CSS 行距定位（最多 256 行），预览和所有导出共用该路径；CRLF 与顶部/中部/底部锚点均纳入定位。自动换行、`<br>`/富文本、多行盒子/阴影、动画和超过宽度估算的行仍走原 ASS 排版，采用 libass 默认行距。MCP capability、工具/API 文档与 Editing Skill 已说明范围。离线 workspace 编译、格式检查和严格 Clippy 通过；未运行测试或画面对比。

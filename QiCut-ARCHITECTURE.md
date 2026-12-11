@@ -13,7 +13,7 @@ The source of truth is a portable QiCut project manifest plus referenced assets.
 
 ## Native Color Curves inspector
 
-The Win32 inspector keeps effect-stack management in `FX` and exposes a separate `CV` page for curve grading. `CV` cycles through the selected clip's RGB/Hue curve effects, selects the four RGB channels or eight Hue/OCIO channels, and expands the shared control-point graph to the available inspector height. Point edits, freehand RGB drawing, context deletion, capture-loss cancellation, and revision-checked undo all use the existing curve transaction path. The page is an incremental native workflow; the unified OpenFilm ColorDesk workbench is still outstanding.
+The Win32 inspector keeps effect-stack management in `FX` and exposes a separate `CV` page for curve grading. `CV` cycles through the selected clip's RGB/Hue curve effects, selects the four RGB channels or eight Hue/OCIO channels, and expands the shared control-point graph to the available inspector height. RGB graphs overlay channel-specific 256-bin luma/R/G/B histograms from the same asynchronous 640 px clip analysis used by Color Scopes; results render only while project revision, sequence, clip, and frame time still match. Entering `CV` requests the selected clip frame, and `HIST` refreshes it. Point edits, freehand RGB drawing, context deletion, capture-loss cancellation, and revision-checked undo all use the existing curve transaction path. The page is an incremental native workflow; the unified OpenFilm ColorDesk workbench is still outstanding.
 
 ## Portable project packages
 

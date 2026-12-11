@@ -70,7 +70,16 @@ pub(super) fn qicut_request_color_scopes(hwnd: HWND) {
         let Some(mut state) = qicut_editor::qicut_lock_state() else {
             return;
         };
-        let Some((key, store, project)) = qicut_current_scope_job(&state) else {
+        let target = match state.inspector_mode {
+            qicut_editor::QiCutDesktopInspectorMode::ColorScopes => {
+                state.inspector_color_scope_target
+            }
+            qicut_editor::QiCutDesktopInspectorMode::ColorCurves => {
+                QiCutDesktopColorScopeTarget::Clip
+            }
+            _ => return,
+        };
+        let Some((key, store, project)) = qicut_current_scope_job_for_target(&state, target) else {
             return;
         };
         if state.color_scope_result_key.as_ref() == Some(&key)
@@ -131,14 +140,22 @@ pub(super) fn qicut_request_color_scopes(hwnd: HWND) {
 
 /// Let the operator retry the current failed scope request from the native panel.
 pub(super) fn qicut_retry_color_scopes(hwnd: HWND) {
-    if let Some(mut state) = qicut_editor::qicut_lock_state()
-        && state.color_scope_pending_key.is_none()
-        && qicut_current_scope_job(&state).is_some()
+    let Some(mut state) = qicut_editor::qicut_lock_state() else {
+        return;
+    };
+    let target = match state.inspector_mode {
+        qicut_editor::QiCutDesktopInspectorMode::ColorScopes => state.inspector_color_scope_target,
+        qicut_editor::QiCutDesktopInspectorMode::ColorCurves => QiCutDesktopColorScopeTarget::Clip,
+        _ => return,
+    };
+    if state.color_scope_pending_key.is_none()
+        && qicut_current_scope_job_for_target(&state, target).is_some()
     {
         state.color_scope_attempted_key = None;
         state.color_scope_error = None;
         state.color_scope_result_key = None;
     }
+    drop(state);
     qicut_request_color_scopes(hwnd);
 }
 
@@ -240,12 +257,11 @@ pub(super) fn qicut_handle_scope_click(hwnd: HWND, x: i32, y: i32, left: i32, ri
     false
 }
 
-fn qicut_current_scope_job(
+fn qicut_current_scope_job_for_target(
     state: &QiCutDesktopState,
+    target: QiCutDesktopColorScopeTarget,
 ) -> Option<(QiCutDesktopColorScopeKey, QiCutProjectStore, QiCutProject)> {
-    if state.inspector_mode != qicut_editor::QiCutDesktopInspectorMode::ColorScopes
-        || qicut_editor::qicut_playback_active_for_state(state)
-    {
+    if qicut_editor::qicut_playback_active_for_state(state) {
         return None;
     }
     let project_path = state.manifest_path.clone()?;
@@ -266,23 +282,37 @@ fn qicut_current_scope_job(
         project_path,
         project_revision: project.revision,
         sequence_id,
-        clip_id: match state.inspector_color_scope_target {
+        clip_id: match target {
             QiCutDesktopColorScopeTarget::Sequence => None,
             QiCutDesktopColorScopeTarget::Clip => state.selected_clip_id.clone(),
         },
         time_us,
     };
-    if state.inspector_color_scope_target == QiCutDesktopColorScopeTarget::Clip
-        && key.clip_id.is_none()
-    {
+    if target == QiCutDesktopColorScopeTarget::Clip && key.clip_id.is_none() {
         return None;
     }
     Some((key, store, project))
 }
 
+fn qicut_scope_target_for_key(key: &QiCutDesktopColorScopeKey) -> QiCutDesktopColorScopeTarget {
+    if key.clip_id.is_some() {
+        QiCutDesktopColorScopeTarget::Clip
+    } else {
+        QiCutDesktopColorScopeTarget::Sequence
+    }
+}
+
 fn qicut_scope_key_matches_playhead(
     state: &QiCutDesktopState,
     key: &QiCutDesktopColorScopeKey,
+) -> bool {
+    qicut_scope_key_matches_target(state, key, state.inspector_color_scope_target)
+}
+
+fn qicut_scope_key_matches_target(
+    state: &QiCutDesktopState,
+    key: &QiCutDesktopColorScopeKey,
+    target: QiCutDesktopColorScopeTarget,
 ) -> bool {
     if state.manifest_path.as_ref() != Some(&key.project_path) {
         return false;
@@ -295,7 +325,7 @@ fn qicut_scope_key_matches_playhead(
     {
         return false;
     }
-    let current_clip_id = match state.inspector_color_scope_target {
+    let current_clip_id = match target {
         QiCutDesktopColorScopeTarget::Sequence => None,
         QiCutDesktopColorScopeTarget::Clip => state.selected_clip_id.as_ref(),
     };
@@ -318,6 +348,16 @@ fn qicut_scope_key_matches_playhead(
     key.time_us == time_us
 }
 
+pub(super) fn qicut_current_clip_scope_result(
+    state: &QiCutDesktopState,
+) -> Option<&QiCutColorScopesResult> {
+    let key = state.color_scope_result_key.as_ref()?;
+    if !qicut_scope_key_matches_target(state, key, QiCutDesktopColorScopeTarget::Clip) {
+        return None;
+    }
+    state.color_scope_result.as_ref()
+}
+
 fn qicut_run_color_scope_worker(hwnd_token: usize) {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -337,7 +377,10 @@ fn qicut_run_color_scope_worker(hwnd_token: usize) {
             job
         };
         if qicut_editor::qicut_lock_state()
-            .and_then(|state| qicut_current_scope_job(&state).map(|(key, _, _)| key))
+            .and_then(|state| {
+                qicut_current_scope_job_for_target(&state, qicut_scope_target_for_key(&job.key))
+                    .map(|(key, _, _)| key)
+            })
             .as_ref()
             != Some(&job.key)
         {
@@ -388,7 +431,8 @@ fn qicut_finish_scope_request(
         return;
     }
     state.color_scope_pending_key = None;
-    let current_key = qicut_current_scope_job(&state).map(|(current, _, _)| current);
+    let current_key = qicut_current_scope_job_for_target(&state, qicut_scope_target_for_key(key))
+        .map(|(current, _, _)| current);
     if current_key.as_ref() != Some(key) {
         if state.color_scope_attempted_key.as_ref() == Some(key) {
             state.color_scope_attempted_key = None;
