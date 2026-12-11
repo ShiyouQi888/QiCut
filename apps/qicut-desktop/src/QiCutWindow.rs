@@ -11273,8 +11273,9 @@ fn qicut_handle_color_shots_inspector_click(
     client_height: i32,
 ) -> bool {
     use qicut_editor::{
-        QICUT_INSPECTOR_COLOR_SHOT_ACTION_TOP, QICUT_INSPECTOR_COLOR_SHOT_LIST_TOP,
-        QICUT_INSPECTOR_COLOR_SHOT_ROW_HEIGHT,
+        QICUT_INSPECTOR_COLOR_SHOT_ACTION_TOP, QICUT_INSPECTOR_COLOR_SHOT_CARD_GAP,
+        QICUT_INSPECTOR_COLOR_SHOT_CARD_HEIGHT, QICUT_INSPECTOR_COLOR_SHOT_CARD_WIDTH,
+        QICUT_INSPECTOR_COLOR_SHOT_LIST_TOP, QICUT_INSPECTOR_COLOR_SHOT_ROW_HEIGHT,
     };
 
     let left = (right - 280).max(390);
@@ -11317,16 +11318,51 @@ fn qicut_handle_color_shots_inspector_click(
         return false;
     };
     let shots = qicut_editor::qicut_color_shots(&state);
-    let list_top = qicut_editor::qicut_color_shot_list_top(
+    let strip_top = qicut_editor::qicut_color_shot_list_top(
         qicut_editor::qicut_color_shot_comparison_ids(&state, &shots).is_some(),
     );
-    if y < list_top {
+    if y < strip_top {
         return true;
     }
     let timeline_top = qicut_timeline::qicut_timeline_top(client_height);
     if y >= timeline_top {
         return false;
     }
+    if y < strip_top + QICUT_INSPECTOR_COLOR_SHOT_CARD_HEIGHT {
+        let visible_count = qicut_editor::qicut_color_shot_strip_visible_count(left, right);
+        let first_shot = state
+            .inspector_color_shot_strip_scroll
+            .min(shots.len().saturating_sub(visible_count));
+        let stride = QICUT_INSPECTOR_COLOR_SHOT_CARD_WIDTH + QICUT_INSPECTOR_COLOR_SHOT_CARD_GAP;
+        let relative_x = x - (left + 12);
+        if relative_x < 0 {
+            return true;
+        }
+        let visible_index = (relative_x / stride) as usize;
+        if visible_index >= visible_count
+            || relative_x % stride >= QICUT_INSPECTOR_COLOR_SHOT_CARD_WIDTH
+        {
+            return true;
+        }
+        let Some(shot) = shots.get(first_shot + visible_index) else {
+            return true;
+        };
+        let clip_id = shot.clip_id.clone();
+        drop(state);
+        let additive = unsafe { GetKeyState(VK_CONTROL as i32) } < 0
+            || unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
+        match qicut_editor::qicut_select_color_shot(clip_id, additive) {
+            Ok(()) => {
+                if let Err(error) = qicut_editor::qicut_spawn_preview(hwnd) {
+                    qicut_set_status(format!("Shot selected; preview failed: {error}"));
+                }
+            }
+            Err(error) => qicut_set_status(format!("Could not select color shot: {error}")),
+        }
+        unsafe { InvalidateRect(hwnd, null(), 0) };
+        return true;
+    }
+    let list_top = strip_top + QICUT_INSPECTOR_COLOR_SHOT_CARD_HEIGHT + 6;
     let visible_rows =
         (timeline_top - 10 - list_top).max(0) / QICUT_INSPECTOR_COLOR_SHOT_ROW_HEIGHT;
     if visible_rows == 0 {
@@ -11388,10 +11424,12 @@ unsafe fn qicut_handle_inspector_wheel(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> bool {
-    if message != WM_MOUSEWHEEL
-        || unsafe { GetKeyState(VK_CONTROL as i32) } < 0
-        || unsafe { GetKeyState(VK_SHIFT as i32) } < 0
-    {
+    if !matches!(message, WM_MOUSEWHEEL | WM_MOUSEHWHEEL) {
+        return false;
+    }
+    let control_down = unsafe { GetKeyState(VK_CONTROL as i32) } < 0;
+    let shift_down = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
+    if message == WM_MOUSEWHEEL && control_down {
         return false;
     }
     let mut point = POINT {
@@ -11409,6 +11447,45 @@ unsafe fn qicut_handle_inspector_wheel(
         return false;
     };
     let mode = state.inspector_mode;
+    if mode == qicut_editor::QiCutDesktopInspectorMode::ColorShots {
+        let shots = qicut_editor::qicut_color_shots(&state);
+        let strip_top = qicut_editor::qicut_color_shot_list_top(
+            qicut_editor::qicut_color_shot_comparison_ids(&state, &shots).is_some(),
+        );
+        let in_strip = point.x >= left
+            && point.x < client.right
+            && point.y >= strip_top
+            && point.y < strip_top + qicut_editor::QICUT_INSPECTOR_COLOR_SHOT_CARD_HEIGHT
+            && point.y < timeline_top;
+        if in_strip {
+            drop(state);
+            let delta = ((wparam >> 16) as i16) as i32;
+            let steps = qicut_editor::qicut_inspector_effect_wheel_steps(delta);
+            if steps != 0
+                && let Some(mut state) = qicut_editor::qicut_lock_state()
+            {
+                let total = qicut_editor::qicut_color_shots(&state).len();
+                let visible =
+                    qicut_editor::qicut_color_shot_strip_visible_count(left, client.right);
+                let maximum = total.saturating_sub(visible) as isize;
+                let movement = if message == WM_MOUSEHWHEEL {
+                    steps
+                } else {
+                    -steps
+                };
+                state.inspector_color_shot_strip_scroll =
+                    (state.inspector_color_shot_strip_scroll as isize + movement as isize)
+                        .clamp(0, maximum) as usize;
+            }
+            return true;
+        }
+        if message == WM_MOUSEHWHEEL {
+            return false;
+        }
+    }
+    if message != WM_MOUSEWHEEL || shift_down {
+        return false;
+    }
     let effects = if mode == qicut_editor::QiCutDesktopInspectorMode::LayerEffects {
         qicut_editor::qicut_selected_composition_layer_effects_in_state(&state)
     } else {
@@ -11448,7 +11525,8 @@ unsafe fn qicut_handle_inspector_wheel(
                 let shots = qicut_editor::qicut_color_shots(&state);
                 qicut_editor::qicut_color_shot_list_top(
                     qicut_editor::qicut_color_shot_comparison_ids(&state, &shots).is_some(),
-                )
+                ) + qicut_editor::QICUT_INSPECTOR_COLOR_SHOT_CARD_HEIGHT
+                    + 6
             },
             qicut_editor::QICUT_INSPECTOR_COLOR_SHOT_ROW_HEIGHT,
         ),

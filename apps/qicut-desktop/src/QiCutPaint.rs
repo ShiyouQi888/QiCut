@@ -3303,8 +3303,10 @@ unsafe fn qicut_draw_inspector_color_shots(
     timeline_top: i32,
 ) {
     use super::qicut_editor::{
-        QICUT_INSPECTOR_COLOR_SHOT_ACTION_TOP, QICUT_INSPECTOR_COLOR_SHOT_COMPARE_HEIGHT,
-        QICUT_INSPECTOR_COLOR_SHOT_COMPARE_TOP, QICUT_INSPECTOR_COLOR_SHOT_ROW_HEIGHT,
+        QICUT_INSPECTOR_COLOR_SHOT_ACTION_TOP, QICUT_INSPECTOR_COLOR_SHOT_CARD_GAP,
+        QICUT_INSPECTOR_COLOR_SHOT_CARD_HEIGHT, QICUT_INSPECTOR_COLOR_SHOT_CARD_WIDTH,
+        QICUT_INSPECTOR_COLOR_SHOT_COMPARE_HEIGHT, QICUT_INSPECTOR_COLOR_SHOT_COMPARE_TOP,
+        QICUT_INSPECTOR_COLOR_SHOT_ROW_HEIGHT,
     };
 
     let shots = qicut_editor::qicut_color_shots(state);
@@ -3319,7 +3321,7 @@ unsafe fn qicut_draw_inspector_color_shots(
         || active_id.is_some_and(|clip_id| Some(clip_id) != reference_id);
     let can_edit_reference = !state.busy;
     unsafe {
-        qicut_draw_text(hdc, left + 16, 444, "COLOR SHOTS · REFERENCE", QICUT_TEXT);
+        qicut_draw_text(hdc, left + 16, 444, "COLOR SHOTS · SHOT STRIP", QICUT_TEXT);
         for (button_left, button_right, label, enabled) in [
             (
                 left + 10,
@@ -3364,13 +3366,6 @@ unsafe fn qicut_draw_inspector_color_shots(
                 },
             );
         }
-        qicut_draw_text(
-            hdc,
-            left + 14,
-            496,
-            "Click shots · Ctrl/Shift targets · SRC thumbnails",
-            QICUT_TEXT_MUTED,
-        );
     }
 
     if shots.is_empty() {
@@ -3450,8 +3445,134 @@ unsafe fn qicut_draw_inspector_color_shots(
             }
         }
     }
+    let strip_visible_count = qicut_editor::qicut_color_shot_strip_visible_count(left, right);
+    let strip_first_shot = state
+        .inspector_color_shot_strip_scroll
+        .min(shots.len().saturating_sub(strip_visible_count));
+    let stride = QICUT_INSPECTOR_COLOR_SHOT_CARD_WIDTH + QICUT_INSPECTOR_COLOR_SHOT_CARD_GAP;
+    for (visible_index, (shot_index, shot)) in shots
+        .iter()
+        .enumerate()
+        .skip(strip_first_shot)
+        .take(strip_visible_count)
+        .enumerate()
+    {
+        let card_left = left + 12 + visible_index as i32 * stride;
+        let card_top = list_top + 1;
+        let card_right = card_left + QICUT_INSPECTOR_COLOR_SHOT_CARD_WIDTH;
+        if card_right > right - 8 {
+            break;
+        }
+        let selected = active_id == Some(shot.clip_id.as_str())
+            || state.selected_clip_ids.iter().any(|id| id == &shot.clip_id);
+        let is_reference = reference_id == Some(shot.clip_id.as_str());
+        let frame_rect = RECT {
+            left: card_left + 1,
+            top: card_top + 2,
+            right: card_right - 1,
+            bottom: card_top + 29,
+        };
+        unsafe {
+            qicut_fill_rect(
+                hdc,
+                RECT {
+                    left: card_left,
+                    top: card_top,
+                    right: card_right,
+                    bottom: card_top + QICUT_INSPECTOR_COLOR_SHOT_CARD_HEIGHT - 1,
+                },
+                if selected {
+                    0x00312D29
+                } else if is_reference {
+                    0x0034261E
+                } else {
+                    QICUT_PANEL_ALT
+                },
+            );
+            qicut_fill_rect(hdc, frame_rect, QICUT_CANVAS);
+            if let Some(frame) = state
+                .color_shot_thumbnail_cache
+                .get(&shot.rendered_thumbnail_key)
+            {
+                qicut_draw_frame_cover(hdc, frame, &frame_rect);
+            } else {
+                let status = if state
+                    .color_shot_thumbnail_failed
+                    .contains(&shot.rendered_thumbnail_key)
+                {
+                    "FAILED"
+                } else {
+                    "..."
+                };
+                qicut_draw_text(
+                    hdc,
+                    frame_rect.left + 4,
+                    frame_rect.top + 7,
+                    status,
+                    QICUT_TEXT_MUTED,
+                );
+            }
+            qicut_draw_text(
+                hdc,
+                frame_rect.left + 2,
+                frame_rect.top + 1,
+                &format!("{:02}", shot_index + 1),
+                QICUT_TEXT,
+            );
+            if is_reference {
+                qicut_draw_text(
+                    hdc,
+                    frame_rect.right - 23,
+                    frame_rect.top + 1,
+                    "REF",
+                    QICUT_ACCENT,
+                );
+            }
+            let shot_end = shot.start_us.saturating_add(shot.duration_us);
+            if shot.duration_us > 0 && (shot.start_us..shot_end).contains(&state.playhead_us) {
+                let progress = state.playhead_us.saturating_sub(shot.start_us) as f64
+                    / shot.duration_us as f64;
+                let marker_x = frame_rect.left
+                    + ((frame_rect.right - frame_rect.left - 1) as f64 * progress) as i32;
+                qicut_fill_rect(
+                    hdc,
+                    RECT {
+                        left: marker_x,
+                        top: frame_rect.top,
+                        right: marker_x + 1,
+                        bottom: frame_rect.bottom,
+                    },
+                    QICUT_TEXT,
+                );
+            }
+            qicut_draw_text(
+                hdc,
+                card_left + 2,
+                card_top + 33,
+                &shot.name.chars().take(10).collect::<String>(),
+                if selected {
+                    QICUT_TEXT
+                } else {
+                    QICUT_TEXT_MUTED
+                },
+            );
+            if shot.has_local_grade || shot.shared_layer_name.is_some() {
+                qicut_fill_rect(
+                    hdc,
+                    RECT {
+                        left: card_left + 1,
+                        top: card_top + QICUT_INSPECTOR_COLOR_SHOT_CARD_HEIGHT - 2,
+                        right: card_right - 1,
+                        bottom: card_top + QICUT_INSPECTOR_COLOR_SHOT_CARD_HEIGHT,
+                    },
+                    QICUT_ACCENT,
+                );
+            }
+        }
+    }
+    let rows_top = list_top + QICUT_INSPECTOR_COLOR_SHOT_CARD_HEIGHT + 6;
     let visible_rows =
-        (timeline_top - 10 - list_top).max(0) / QICUT_INSPECTOR_COLOR_SHOT_ROW_HEIGHT;
+        (timeline_top - 10 - rows_top).max(0) / QICUT_INSPECTOR_COLOR_SHOT_ROW_HEIGHT;
     let first_row = state
         .inspector_color_shot_scroll
         .min(shots.len().saturating_sub(visible_rows as usize));
@@ -3462,7 +3583,7 @@ unsafe fn qicut_draw_inspector_color_shots(
         .take(visible_rows as usize)
         .enumerate()
     {
-        let row_top = list_top + visible_index as i32 * QICUT_INSPECTOR_COLOR_SHOT_ROW_HEIGHT;
+        let row_top = rows_top + visible_index as i32 * QICUT_INSPECTOR_COLOR_SHOT_ROW_HEIGHT;
         let selected = active_id == Some(shot.clip_id.as_str())
             || state.selected_clip_ids.iter().any(|id| id == &shot.clip_id);
         let is_reference = reference_id == Some(shot.clip_id.as_str());
