@@ -4412,7 +4412,7 @@ unsafe fn qicut_save_caption_styles_from_controls(hwnd: HWND) -> Result<(), Stri
 
 unsafe fn qicut_save_caption_visual_from_controls(hwnd: HWND) -> Result<(), String> {
     let read = |control_id| unsafe { qicut_read_control_text(hwnd, control_id) };
-    qicut_editor::qicut_apply_selected_caption_visual_style([
+    let values = [
         read(QICUT_CONTROL_CAPTION_VISUAL_FONT)?,
         read(QICUT_CONTROL_CAPTION_VISUAL_SIZE)?,
         read(QICUT_CONTROL_CAPTION_VISUAL_COLOR)?,
@@ -4429,7 +4429,15 @@ unsafe fn qicut_save_caption_visual_from_controls(hwnd: HWND) -> Result<(), Stri
         read(QICUT_CONTROL_CAPTION_VISUAL_SHADOW_OFFSET_Y)?,
         read(QICUT_CONTROL_CAPTION_VISUAL_SHADOW_BLUR)?,
         read(QICUT_CONTROL_CAPTION_VISUAL_SHADOW_COLOR)?,
-    ])
+    ];
+    let family = values[0].clone();
+    qicut_editor::qicut_apply_selected_caption_visual_style(values)?;
+    if let Err(error) = qicut_font_picker::qicut_record_recent_font(&family) {
+        qicut_set_status(format!(
+            "Caption style was applied, but recent font history could not be saved: {error}"
+        ));
+    }
+    Ok(())
 }
 
 unsafe fn qicut_sync_sequence_settings_controls(hwnd: HWND) {

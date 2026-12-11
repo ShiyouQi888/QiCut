@@ -16,6 +16,10 @@ pub use qicut_still_moments::{
     QICUT_SAVED_STILL_MOMENT_LIMIT, QiCutSavedStillMoments, QiCutStillMomentStore,
 };
 
+#[path = "QiCutRecentFonts.rs"]
+mod qicut_recent_fonts;
+pub use qicut_recent_fonts::{QICUT_RECENT_FONT_LIMIT, QiCutRecentFontStore};
+
 #[path = "QiCutVideoExportSettings.rs"]
 mod qicut_video_export_settings;
 pub use qicut_video_export_settings::{
@@ -39,6 +43,8 @@ pub enum QiCutPreferencesError {
     InvalidStillMoments(String),
     #[error("invalid saved QiCut video export settings: {0}")]
     InvalidVideoExportSettings(String),
+    #[error("invalid recent QiCut font registry: {0}")]
+    InvalidRecentFonts(String),
 }
 
 pub(crate) fn qicut_user_config_directory() -> Result<PathBuf, QiCutPreferencesError> {

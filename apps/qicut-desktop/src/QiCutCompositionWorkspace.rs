@@ -855,12 +855,16 @@ pub(super) unsafe fn qicut_handle_command(hwnd: HWND, command: u16) -> bool {
             Some(unsafe { qicut_read_text_style(hwnd) }.and_then(|style| {
                 let (project_id, expected_revision, layer_id) = qicut_text_editor_target()
                     .ok_or_else(|| "Text style editor target is no longer available".to_owned())?;
+                let family = style.font_family.clone();
                 qicut_editor::qicut_set_composition_layer_text_style(
                     &project_id,
                     expected_revision,
                     &layer_id,
                     style,
                 )?;
+                if let Err(error) = super::qicut_font_picker::qicut_record_recent_font(&family) {
+                    super::qicut_set_status(format!("Text style was applied, but recent font history could not be saved: {error}"));
+                }
                 qicut_close_text_editor(hwnd);
                 Ok(())
             }))

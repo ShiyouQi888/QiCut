@@ -44,16 +44,19 @@ pub(super) fn qicut_populate_font_picker(hwnd: HWND, control_id: u16) {
     let combo = unsafe { GetDlgItem(hwnd, i32::from(control_id)) };
     unsafe { SendMessageW(combo, CB_RESETCONTENT, 0, 0) };
 
-    let mut families = super::qicut_editor::qicut_operation_context()
-        .ok()
-        .map(|(_, project, _)| {
-            project
-                .fonts
-                .into_iter()
-                .map(|font| font.family)
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+    let mut families = qicut_recent_font_families();
+    families.extend(
+        super::qicut_editor::qicut_operation_context()
+            .ok()
+            .map(|(_, project, _)| {
+                project
+                    .fonts
+                    .into_iter()
+                    .map(|font| font.family)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default(),
+    );
     families.extend(qicut_font_picker_system_families().iter().cloned());
 
     let mut seen = BTreeSet::new();
@@ -64,6 +67,18 @@ pub(super) fn qicut_populate_font_picker(hwnd: HWND, control_id: u16) {
         let family = super::qicut_wide(&family);
         unsafe { SendMessageW(combo, CB_ADDSTRING, 0, family.as_ptr() as isize) };
     }
+}
+
+pub(super) fn qicut_record_recent_font(family: &str) -> Result<(), String> {
+    qicut_preferences::QiCutRecentFontStore::for_current_user()
+        .and_then(|store| store.record(family).map(|_| ()))
+        .map_err(|error| error.to_string())
+}
+
+fn qicut_recent_font_families() -> Vec<String> {
+    qicut_preferences::QiCutRecentFontStore::for_current_user()
+        .and_then(|store| store.list())
+        .unwrap_or_default()
 }
 
 fn qicut_font_picker_system_families() -> &'static [String] {
