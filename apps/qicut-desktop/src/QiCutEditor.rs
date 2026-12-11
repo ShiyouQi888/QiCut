@@ -7453,7 +7453,7 @@ fn qicut_caption_transcript_snapshot(
     })
 }
 
-pub(super) fn qicut_selected_caption_visual_values() -> Option<[String; 16]> {
+pub(super) fn qicut_selected_caption_visual_values() -> Option<[String; 17]> {
     let (_, styles, _) = qicut_selected_caption_styles()?;
     let selected_caption_id = qicut_lock_state()?.selected_caption_id.clone();
     let visual = selected_caption_id.as_deref().map_or_else(
@@ -7524,11 +7524,14 @@ pub(super) fn qicut_selected_caption_visual_values() -> Option<[String; 16]> {
             |blur| blur.to_string(),
         ),
         visual.shadow_color.unwrap_or_default(),
+        visual
+            .line_height_multiplier
+            .map_or_else(String::new, |multiplier| format!("{multiplier:.3}")),
     ])
 }
 
 pub(super) fn qicut_apply_selected_caption_visual_style(
-    values: [String; 16],
+    values: [String; 17],
 ) -> Result<(), String> {
     let [
         font_family,
@@ -7547,6 +7550,7 @@ pub(super) fn qicut_apply_selected_caption_visual_style(
         shadow_offset_y,
         shadow_blur,
         shadow_color,
+        line_height_multiplier,
     ] = values;
     let font_family = font_family.trim();
     let font_family = (!font_family.is_empty()).then(|| font_family.to_owned());
@@ -7706,6 +7710,18 @@ pub(super) fn qicut_apply_selected_caption_visual_style(
     let (shadow_blur_px, shadow_blur_em) = parse_shadow_blur(&shadow_blur)?;
     let shadow_color = shadow_color.trim();
     let shadow_color = (!shadow_color.is_empty()).then(|| shadow_color.to_owned());
+    let line_height_multiplier = line_height_multiplier.trim();
+    let line_height_multiplier = if line_height_multiplier.is_empty() {
+        None
+    } else {
+        Some(
+            line_height_multiplier
+                .parse::<f64>()
+                .ok()
+                .filter(|value| value.is_finite() && (0.5..=5.0).contains(value))
+                .ok_or_else(|| "Line height must be from 0.5 to 5 times font size".to_owned())?,
+        )
+    };
 
     let state = qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
     let project = state
@@ -7744,6 +7760,7 @@ pub(super) fn qicut_apply_selected_caption_visual_style(
     let visual = QiCutCaptionVisualStyle {
         font_family,
         font_size_px: font_size,
+        line_height_multiplier,
         text_color,
         background_color,
         opacity_percent,

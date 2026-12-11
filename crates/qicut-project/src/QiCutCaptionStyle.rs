@@ -24,6 +24,10 @@ pub struct QiCutCaptionVisualStyle {
     #[schemars(range(min = 6, max = 400))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_size_px: Option<u32>,
+    /// Cue line height as a unitless multiple of the computed font size, from 0.5 through 5.
+    #[schemars(range(min = 0.5, max = 5))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_height_multiplier: Option<f64>,
     /// Text color as a supported CSS name, hexadecimal, rgb(), or rgba() value.
     #[schemars(length(max = 32))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -162,6 +166,9 @@ fn qicut_caption_visual_style_parse_block(style: &str, visual: &mut QiCutCaption
                     .filter(|number| number.is_finite() && (6.0..=400.0).contains(number))
                     .map(|number| number.round() as u32);
             }
+            "line-height" => {
+                visual.line_height_multiplier = qicut_caption_visual_line_height_multiplier(value);
+            }
             "color" => visual.text_color = Some(value.to_owned()),
             "background-color" => visual.background_color = Some(value.to_owned()),
             "opacity" => {
@@ -259,6 +266,23 @@ fn qicut_caption_visual_style_parse_block(style: &str, visual: &mut QiCutCaption
     }
 }
 
+fn qicut_caption_visual_line_height_multiplier(value: &str) -> Option<f64> {
+    let value = value.trim().to_ascii_lowercase();
+    if value == "normal" {
+        return None;
+    }
+    let multiplier = if let Some(number) = value.strip_suffix('%') {
+        number.trim().parse::<f64>().ok()? / 100.0
+    } else if let Some(number) = value.strip_suffix("em") {
+        number.trim().parse::<f64>().ok()?
+    } else if value.ends_with("px") {
+        return None;
+    } else {
+        value.parse::<f64>().ok()?
+    };
+    (multiplier.is_finite() && (0.5..=5.0).contains(&multiplier)).then_some(multiplier)
+}
+
 fn qicut_caption_cue_visual_style_marker(caption_id: &str) -> String {
     format!(
         "{QICUT_CAPTION_CUE_VISUAL_STYLE_MARKER} cue={} */",
@@ -292,6 +316,12 @@ pub fn qicut_update_caption_visual_styles(
         .is_some_and(|size| !(6..=400).contains(&size))
     {
         return Err("Font size must be from 6 to 400 pixels".to_owned());
+    }
+    if visual
+        .line_height_multiplier
+        .is_some_and(|multiplier| !multiplier.is_finite() || !(0.5..=5.0).contains(&multiplier))
+    {
+        return Err("Line height multiplier must be from 0.5 to 5 times font size".to_owned());
     }
     let text_color = qicut_caption_visual_color(visual.text_color.as_deref(), "Text color")?;
     let background_color =
@@ -370,6 +400,7 @@ pub fn qicut_update_caption_visual_styles(
         .collect::<Vec<_>>();
     if font_family.is_none()
         && visual.font_size_px.is_none()
+        && visual.line_height_multiplier.is_none()
         && text_color.is_none()
         && background_color.is_none()
         && visual.opacity_percent.is_none()
@@ -400,6 +431,9 @@ pub fn qicut_update_caption_visual_styles(
     }
     if let Some(font_size_px) = visual.font_size_px {
         declarations.push(format!("  font-size: {font_size_px}px;"));
+    }
+    if let Some(line_height_multiplier) = visual.line_height_multiplier {
+        declarations.push(format!("  line-height: {line_height_multiplier:.3};"));
     }
     if let Some(text_color) = text_color {
         declarations.push(format!("  color: {text_color};"));
