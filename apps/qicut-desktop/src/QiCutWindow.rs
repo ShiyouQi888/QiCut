@@ -107,9 +107,9 @@ use qicut_media::{
     qicut_openfilm_filter_catalog, qicut_openfilm_filter_effect,
 };
 use qicut_project::{
-    QiCutAssetKind, QiCutAudioRole, QiCutEffect, QiCutTimelineMovePreset,
+    QiCutAssetKind, QiCutAudioRole, QiCutClipMotionSlot, QiCutEffect, QiCutTimelineMovePreset,
     QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrackHeightPreset,
-    QiCutTrackKind, qicut_canvas_template_catalog,
+    QiCutTrackKind, qicut_canvas_template_catalog, qicut_clip_motion_preset_catalog,
 };
 
 const QICUT_CLASS_NAME: &[u16] = &[
@@ -193,6 +193,7 @@ const QICUT_MENU_CANVAS_GENERATION_BASE: u32 = 12_400;
 const QICUT_MENU_CANVAS_RUN_SELECTED_GENERATION: u32 = 12_405;
 const QICUT_MENU_CANVAS_PROVIDER_BASE: u32 = 12_600;
 const QICUT_MENU_TRANSITION_BASE: u32 = 14_000;
+const QICUT_MENU_CLIP_MOTION_BASE: u32 = 16_000;
 const QICUT_MENU_LINK_BASE: u32 = 14_100;
 const QICUT_MENU_FREEZE_INSERT: u32 = 14_200;
 const QICUT_MENU_FREEZE_OVERWRITE: u32 = 14_201;
@@ -6559,6 +6560,7 @@ fn qicut_show_transition_menu(hwnd: HWND) -> Result<(), String> {
         qicut_wide("Resize to 1 second"),
         qicut_wide("Remove Saved Transition"),
     ];
+    let motion_catalog = qicut_clip_motion_preset_catalog();
     let result = (|| {
         for (index, label) in labels.iter().enumerate() {
             if unsafe {
@@ -6610,6 +6612,16 @@ fn qicut_show_transition_menu(hwnd: HWND) -> Result<(), String> {
                 return Err("Windows could not populate transition management commands".to_owned());
             }
         }
+        if unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) } == 0 {
+            return Err("Windows could not separate transition and clip-motion menus".to_owned());
+        }
+        for (slot, slot_name, slot_index) in [
+            (QiCutClipMotionSlot::In, "In", 0_u32),
+            (QiCutClipMotionSlot::Out, "Out", 1_u32),
+            (QiCutClipMotionSlot::Loop, "Loop", 2_u32),
+        ] {
+            qicut_append_clip_motion_submenu(menu, slot, slot_name, slot_index, &motion_catalog)?;
+        }
         let mut point = POINT::default();
         if unsafe { GetCursorPos(&mut point) } == 0 {
             return Err("Windows could not read the transition menu position".to_owned());
@@ -6630,6 +6642,29 @@ fn qicut_show_transition_menu(hwnd: HWND) -> Result<(), String> {
     let command = result?;
     if command == 0 {
         return Ok(());
+    }
+    if let Some(index) = command
+        .checked_sub(QICUT_MENU_CLIP_MOTION_BASE)
+        .and_then(|index| usize::try_from(index).ok())
+        .filter(|index| *index < motion_catalog.len())
+    {
+        let preset = motion_catalog
+            .get(index)
+            .ok_or_else(|| "The selected QiCut motion preset is no longer available".to_owned())?;
+        return qicut_editor::qicut_apply_selected_clip_motion_preset(preset.id);
+    }
+    let clear_base = QICUT_MENU_CLIP_MOTION_BASE + motion_catalog.len() as u32;
+    if let Some(slot_index) = command
+        .checked_sub(clear_base)
+        .filter(|slot_index| *slot_index < 3)
+    {
+        let slot = match slot_index {
+            0 => QiCutClipMotionSlot::In,
+            1 => QiCutClipMotionSlot::Out,
+            2 => QiCutClipMotionSlot::Loop,
+            _ => return Err("Windows returned an unknown QiCut motion slot".to_owned()),
+        };
+        return qicut_editor::qicut_clear_selected_clip_motion_preset(slot);
     }
     match command.checked_sub(QICUT_MENU_TRANSITION_BASE) {
         Some(0) => {
@@ -6685,6 +6720,66 @@ fn qicut_show_transition_menu(hwnd: HWND) -> Result<(), String> {
         Some(39) => qicut_editor::qicut_remove_selected_transition(),
         _ => Err("Windows returned an unknown transition command".to_owned()),
     }
+}
+
+fn qicut_append_clip_motion_submenu(
+    parent_menu: HMENU,
+    slot: QiCutClipMotionSlot,
+    slot_name: &str,
+    slot_index: u32,
+    catalog: &[qicut_project::QiCutClipMotionPresetDescriptor],
+) -> Result<(), String> {
+    let submenu = unsafe { CreatePopupMenu() };
+    if submenu.is_null() {
+        return Err("Windows could not create a QiCut clip-motion submenu".to_owned());
+    }
+    let result = (|| {
+        for (index, preset) in catalog
+            .iter()
+            .enumerate()
+            .filter(|(_, preset)| preset.slot == slot)
+        {
+            let label = qicut_wide(&format!(
+                "{} ({:.1} s)",
+                preset.name,
+                preset.default_duration_us as f64 / 1_000_000.0,
+            ));
+            let command = QICUT_MENU_CLIP_MOTION_BASE
+                .checked_add(index as u32)
+                .ok_or_else(|| "The QiCut motion menu exhausted command IDs".to_owned())?;
+            if unsafe { AppendMenuW(submenu, MF_STRING, command as usize, label.as_ptr()) } == 0 {
+                return Err("Windows could not populate QiCut clip-motion presets".to_owned());
+            }
+        }
+        if unsafe { AppendMenuW(submenu, MF_SEPARATOR, 0, null()) } == 0 {
+            return Err("Windows could not add a QiCut motion-slot separator".to_owned());
+        }
+        let clear_label = qicut_wide(&format!("Clear {slot_name} Motion"));
+        let clear_command = QICUT_MENU_CLIP_MOTION_BASE
+            .checked_add(catalog.len() as u32)
+            .and_then(|base| base.checked_add(slot_index))
+            .ok_or_else(|| "The QiCut motion menu exhausted command IDs".to_owned())?;
+        if unsafe {
+            AppendMenuW(
+                submenu,
+                MF_STRING,
+                clear_command as usize,
+                clear_label.as_ptr(),
+            )
+        } == 0
+        {
+            return Err("Windows could not add a QiCut motion-slot clear command".to_owned());
+        }
+        let heading = qicut_wide(&format!("Clip Motion - {slot_name}"));
+        if unsafe { AppendMenuW(parent_menu, MF_POPUP, submenu as usize, heading.as_ptr()) } == 0 {
+            return Err("Windows could not attach the QiCut clip-motion submenu".to_owned());
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        unsafe { DestroyMenu(submenu) };
+    }
+    result
 }
 
 fn qicut_show_link_menu(hwnd: HWND) -> Result<(), String> {

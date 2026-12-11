@@ -45,23 +45,24 @@ use qicut_project::{
     QiCutCanvasGeneration, QiCutCanvasMediaKind, QiCutCanvasNode, QiCutCanvasNodeKind,
     QiCutCaptionAnimationEasing, QiCutCaptionAnimationPreset, QiCutCaptionCue, QiCutCaptionLook,
     QiCutCaptionPlacementEdit, QiCutCaptionVisualStyle, QiCutCaptionWordEffect, QiCutClip,
-    QiCutClipColorGrade, QiCutClipSource, QiCutClipVisual, QiCutColorAdjust, QiCutColorAdjustField,
-    QiCutColorCurveChannel, QiCutColorCurveKind, QiCutColorGradeLayer, QiCutColorWheelPatch,
-    QiCutColorWheels, QiCutColorWheelsPatch, QiCutCornerRadii, QiCutCornerRadius, QiCutEasing,
-    QiCutEffect, QiCutFontStyle, QiCutKeyframe, QiCutMask, QiCutMaskFade, QiCutMaskShape,
-    QiCutMaskStroke, QiCutMaskStrokePosition, QiCutProject, QiCutRational, QiCutReviewAnnotation,
-    QiCutReviewRegion, QiCutReviewReply, QiCutSequence, QiCutTextAlign, QiCutTextAnimation,
-    QiCutTextTransform, QiCutTimelineMarker, QiCutTimelineMarkerAnchor, QiCutTimelineMarkerColor,
-    QiCutTimelineMovePreset, QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrack,
-    QiCutTrackKind, QiCutTransformAnchor, QiCutValue, qicut_auto_time_caption_words,
-    qicut_build_canvas_template, qicut_caption_cue_id, qicut_caption_visual_style_for_cue,
-    qicut_caption_visual_style_from_styles, qicut_parse_webvtt_document,
-    qicut_snap_clip_start_excluding, qicut_snap_clip_start_for_duration,
-    qicut_timeline_marker_position_us, qicut_update_caption_animation_preset,
-    qicut_update_caption_cue_placement, qicut_update_caption_look_for_cue,
-    qicut_update_caption_look_styles, qicut_update_caption_visual_styles,
-    qicut_update_caption_visual_styles_for_cue, qicut_update_caption_visual_styles_for_track,
-    qicut_update_caption_word_effect_styles,
+    QiCutClipColorGrade, QiCutClipMotionSlot, QiCutClipSource, QiCutClipVisual, QiCutColorAdjust,
+    QiCutColorAdjustField, QiCutColorCurveChannel, QiCutColorCurveKind, QiCutColorGradeLayer,
+    QiCutColorWheelPatch, QiCutColorWheels, QiCutColorWheelsPatch, QiCutCornerRadii,
+    QiCutCornerRadius, QiCutEasing, QiCutEffect, QiCutFontStyle, QiCutKeyframe, QiCutMask,
+    QiCutMaskFade, QiCutMaskShape, QiCutMaskStroke, QiCutMaskStrokePosition, QiCutProject,
+    QiCutRational, QiCutReviewAnnotation, QiCutReviewRegion, QiCutReviewReply, QiCutSequence,
+    QiCutTextAlign, QiCutTextAnimation, QiCutTextTransform, QiCutTimelineMarker,
+    QiCutTimelineMarkerAnchor, QiCutTimelineMarkerColor, QiCutTimelineMovePreset,
+    QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrack, QiCutTrackKind,
+    QiCutTransformAnchor, QiCutValue, qicut_auto_time_caption_words, qicut_build_canvas_template,
+    qicut_caption_cue_id, qicut_caption_visual_style_for_cue,
+    qicut_caption_visual_style_from_styles, qicut_clip_motion_preset_catalog,
+    qicut_parse_webvtt_document, qicut_snap_clip_start_excluding,
+    qicut_snap_clip_start_for_duration, qicut_timeline_marker_position_us,
+    qicut_update_caption_animation_preset, qicut_update_caption_cue_placement,
+    qicut_update_caption_look_for_cue, qicut_update_caption_look_styles,
+    qicut_update_caption_visual_styles, qicut_update_caption_visual_styles_for_cue,
+    qicut_update_caption_visual_styles_for_track, qicut_update_caption_word_effect_styles,
 };
 use qicut_render::{
     QiCutAudioExportFormat, QiCutAudioExportOptions, QiCutAudioPcmStream,
@@ -11099,6 +11100,79 @@ pub(super) fn qicut_dissolve_selected_compound_clip() -> Result<(), String> {
         state.selected_clip_ids.clear();
     }
     Ok(())
+}
+
+pub(super) fn qicut_apply_selected_clip_motion_preset(preset_id: &str) -> Result<(), String> {
+    let state = qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    if state.busy {
+        return Err("Wait for the current render or import to finish".to_owned());
+    }
+    let expected_revision = state
+        .project
+        .as_ref()
+        .map(|project| project.revision)
+        .ok_or_else(|| "Create or open a project before applying clip motion".to_owned())?;
+    let selected_clip_ids = &state.selected_clip_ids;
+    let clip_id = match selected_clip_ids.as_slice() {
+        [clip_id] => clip_id.clone(),
+        [] => state
+            .selected_clip_id
+            .clone()
+            .ok_or_else(|| "Select one video or overlay clip before applying motion".to_owned())?,
+        _ => {
+            return Err(
+                "Select exactly one video or overlay clip before applying motion".to_owned(),
+            );
+        }
+    };
+    let preset = qicut_clip_motion_preset_catalog()
+        .into_iter()
+        .find(|preset| preset.id == preset_id)
+        .ok_or_else(|| format!("Unknown QiCut clip motion preset: {preset_id}"))?;
+    let label = format!("Applied {} clip motion", preset.name);
+    drop(state);
+    qicut_apply_command_at_revision(
+        QiCutEditCommand::ApplyClipMotionPreset {
+            clip_id,
+            preset_id: preset.id.to_owned(),
+            duration_us: None,
+        },
+        label,
+        expected_revision,
+    )
+}
+
+pub(super) fn qicut_clear_selected_clip_motion_preset(
+    slot: QiCutClipMotionSlot,
+) -> Result<(), String> {
+    let state = qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    if state.busy {
+        return Err("Wait for the current render or import to finish".to_owned());
+    }
+    let expected_revision = state
+        .project
+        .as_ref()
+        .map(|project| project.revision)
+        .ok_or_else(|| "Create or open a project before clearing clip motion".to_owned())?;
+    let selected_clip_ids = &state.selected_clip_ids;
+    let clip_id = match selected_clip_ids.as_slice() {
+        [clip_id] => clip_id.clone(),
+        [] => state
+            .selected_clip_id
+            .clone()
+            .ok_or_else(|| "Select one video or overlay clip before clearing motion".to_owned())?,
+        _ => {
+            return Err(
+                "Select exactly one video or overlay clip before clearing motion".to_owned(),
+            );
+        }
+    };
+    drop(state);
+    qicut_apply_command_at_revision(
+        QiCutEditCommand::ClearClipMotionPreset { clip_id, slot },
+        format!("Cleared {slot:?} clip motion"),
+        expected_revision,
+    )
 }
 
 pub(super) fn qicut_apply_selected_transition(

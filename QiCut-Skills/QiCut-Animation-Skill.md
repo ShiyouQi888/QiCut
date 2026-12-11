@@ -8,6 +8,7 @@ OpenFilm 的 11 个内嵌动态贴纸可通过 `media.library_search` / `media.l
 
 ## 关键帧
 
+- Windows 桌面可从 `Transitions → Clip Motion - In/Out/Loop` 使用与 MCP 相同的 27 个 OpenFilm 片段动画预设。先选中单个 Video 或 Overlay 片段；重新应用会替换所选槽位并保留覆盖区间外的关键帧，`Clear … Motion` 会按原快照恢复该槽位。该操作进入同一可撤销工程事务。
 - 时间以整数微秒传递，并遵循工具 schema 的局部时间语义；切分后先读取目标片段，再按其动画偏移编辑。
 - 原生 Animation 检查器的 Auto Key 开关仅在当前桌面会话生效。开启时，静态属性 Apply 会按缓动选择框的值在播放头写入或替换关键帧；关闭时仅更新无关键帧属性的静态基线。MCP 动画调用仍显式提交关键帧。
 - 使用 `Linear`、`Hold` 或 `Bezier`。Bezier 的 `x1/x2` 在 `0..=1`，`y1/y2` 在 `0..=2`，可表达 OpenFilm `in-pop` 的过冲曲线；透明度采样仍限制在 `0..=1`。旧关键帧缺少控制点时按当前工程默认行为处理。
