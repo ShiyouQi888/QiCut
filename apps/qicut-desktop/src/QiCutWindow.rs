@@ -157,6 +157,7 @@ const QICUT_MENU_EXPORT_AUDIO_WAV: u32 = 14_300;
 const QICUT_MENU_EXPORT_AUDIO_M4A: u32 = 14_301;
 const QICUT_MENU_EXPORT_AUDIO_MP3: u32 = 14_302;
 const QICUT_MENU_EXPORT_AUDIO_STEMS: u32 = 14_303;
+const QICUT_MENU_EXPORT_AUDIO_TRACK_STEMS: u32 = 14_312;
 const QICUT_MENU_EXPORT_GIF: u32 = 14_304;
 const QICUT_MENU_EXPORT_STILL: u32 = 14_305;
 const QICUT_MENU_EXPORT_STILLS: u32 = 14_306;
@@ -6842,6 +6843,7 @@ fn qicut_show_export_menu(hwnd: HWND) -> Result<(), String> {
         qicut_wide("Select saved still moments…"),
         qicut_wide("Export selected track as CMX 3600 EDL..."),
         qicut_wide("Configure video export..."),
+        qicut_wide("Per-track audio stems — float WAV"),
     ];
     let result = (|| {
         if unsafe {
@@ -6932,6 +6934,14 @@ fn qicut_show_export_menu(hwnd: HWND) -> Result<(), String> {
                     MF_STRING,
                     QICUT_MENU_EXPORT_AUDIO_STEMS as usize,
                     labels[10].as_ptr(),
+                )
+            } == 0
+            || unsafe {
+                AppendMenuW(
+                    menu,
+                    MF_STRING,
+                    QICUT_MENU_EXPORT_AUDIO_TRACK_STEMS as usize,
+                    labels[19].as_ptr(),
                 )
             } == 0
             || unsafe {
@@ -7038,7 +7048,14 @@ fn qicut_show_export_menu(hwnd: HWND) -> Result<(), String> {
         QICUT_MENU_EXPORT_AUDIO_MP3 => {
             qicut_editor::qicut_spawn_audio_export(hwnd, qicut_render::QiCutAudioExportFormat::Mp3)
         }
-        QICUT_MENU_EXPORT_AUDIO_STEMS => qicut_editor::qicut_spawn_audio_stems_export(hwnd),
+        QICUT_MENU_EXPORT_AUDIO_STEMS => qicut_editor::qicut_spawn_audio_stems_export(
+            hwnd,
+            qicut_render::QiCutAudioStemGrouping::Role,
+        ),
+        QICUT_MENU_EXPORT_AUDIO_TRACK_STEMS => qicut_editor::qicut_spawn_audio_stems_export(
+            hwnd,
+            qicut_render::QiCutAudioStemGrouping::Track,
+        ),
         QICUT_MENU_EXPORT_GIF => qicut_editor::qicut_spawn_gif_export(hwnd),
         QICUT_MENU_EXPORT_STILL => qicut_editor::qicut_spawn_still_export(hwnd),
         QICUT_MENU_EXPORT_STILLS => qicut_editor::qicut_spawn_stills_export(hwnd),

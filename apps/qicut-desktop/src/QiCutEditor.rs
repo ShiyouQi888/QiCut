@@ -62,10 +62,11 @@ use qicut_project::{
     qicut_update_caption_word_effect_styles,
 };
 use qicut_render::{
-    QiCutAudioExportFormat, QiCutAudioExportOptions, QiCutAudioPcmStream, QiCutGifExportOptions,
-    QiCutRenderEngine, QiCutRenderOptions, QiCutRenderQuality, QiCutRenderSession,
-    QiCutStillBatchExportOptions, QiCutStillExportOptions, QiCutStillFormat, QiCutStillSetDelivery,
-    QiCutVideoFrame, QiCutVideoFrameStream, QiCutWaveformPoint, qicut_isolate_visual_clip_project,
+    QiCutAudioExportFormat, QiCutAudioExportOptions, QiCutAudioPcmStream,
+    QiCutAudioStemExportOptions, QiCutAudioStemGrouping, QiCutGifExportOptions, QiCutRenderEngine,
+    QiCutRenderOptions, QiCutRenderQuality, QiCutRenderSession, QiCutStillBatchExportOptions,
+    QiCutStillExportOptions, QiCutStillFormat, QiCutStillSetDelivery, QiCutVideoFrame,
+    QiCutVideoFrameStream, QiCutWaveformPoint, qicut_isolate_visual_clip_project,
     qicut_render_openfilm_animated_sticker,
 };
 use qicut_services::qicut_fetch_openfilm_library_file;
@@ -20712,12 +20713,21 @@ pub(super) fn qicut_spawn_audio_export(
     Ok(())
 }
 
-pub(super) fn qicut_spawn_audio_stems_export(hwnd: HWND) -> Result<(), String> {
+pub(super) fn qicut_spawn_audio_stems_export(
+    hwnd: HWND,
+    grouping: QiCutAudioStemGrouping,
+) -> Result<(), String> {
     let (store, project, sequence_id) = qicut_operation_context()?;
-    qicut_mark_busy("Exporting OpenFilm voice, music, SFX, and footage stems as WAV…")?;
+    let status = match grouping {
+        QiCutAudioStemGrouping::Role => {
+            "Exporting OpenFilm voice, music, SFX, and footage stems as WAV…"
+        }
+        QiCutAudioStemGrouping::Track => "Exporting one WAV stem per audible timeline track…",
+    };
+    qicut_mark_busy(status)?;
     let hwnd_token = hwnd as usize;
     thread::spawn(move || {
-        let result = qicut_export_audio_stems(&store, &project, &sequence_id);
+        let result = qicut_export_audio_stems(&store, &project, &sequence_id, grouping);
         qicut_finish_operation(hwnd_token as HWND, result);
     });
     Ok(())
@@ -21090,6 +21100,7 @@ fn qicut_export_audio_stems(
     store: &QiCutProjectStore,
     project: &QiCutProject,
     sequence_id: &str,
+    grouping: QiCutAudioStemGrouping,
 ) -> Result<QiCutUiOperationResult, String> {
     let output_base_name = format!("qicut-audio-stems-{:x}.wav", qicut_timestamp());
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -21098,35 +21109,46 @@ fn qicut_export_audio_stems(
         .map_err(|error| error.to_string())?;
     let result = runtime
         .block_on(
-            QiCutRenderEngine::from_environment().export_sequence_audio_stems(
+            QiCutRenderEngine::from_environment().export_sequence_audio_stems_grouped(
                 store,
                 project,
                 sequence_id,
                 &output_base_name,
-                None,
-                None,
+                QiCutAudioStemExportOptions {
+                    from_us: None,
+                    to_us: None,
+                    grouping,
+                },
             ),
         )
         .map_err(|error| error.to_string())?;
-    let roles = result
+    let labels = result
         .files
         .iter()
+        .take(6)
         .map(|file| {
-            format!(
-                "{} ({})",
-                file.role.map_or_else(
-                    || file.track_name.as_deref().unwrap_or("track").to_owned(),
-                    |role| format!("{role:?}").to_ascii_lowercase(),
-                ),
-                file.output_relative_path
-            )
+            let group_name = file.role.map_or_else(
+                || file.track_name.as_deref().unwrap_or("track").to_owned(),
+                |role| format!("{role:?}").to_ascii_lowercase(),
+            );
+            format!("{group_name} ({})", file.output_relative_path)
         })
         .collect::<Vec<_>>();
+    let additional_files = result.files.len().saturating_sub(labels.len());
+    let grouping_label = match grouping {
+        QiCutAudioStemGrouping::Role => "OpenFilm role",
+        QiCutAudioStemGrouping::Track => "per-track",
+    };
+    let additional_label = if additional_files == 0 {
+        String::new()
+    } else {
+        format!("; and {additional_files} more")
+    };
     Ok(QiCutUiOperationResult {
         status: format!(
-            "Exported {} OpenFilm audio stem(s): {}",
-            roles.len(),
-            roles.join(", ")
+            "Exported {} {grouping_label} audio stem(s): {}{additional_label}",
+            result.files.len(),
+            labels.join(", "),
         ),
         project: None,
         selected_track_id: None,
