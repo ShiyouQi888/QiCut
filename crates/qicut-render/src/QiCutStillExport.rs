@@ -543,15 +543,38 @@ fn qicut_validate_still_short_edge(short_edge: Option<f64>) -> Result<(), QiCutR
 }
 
 fn qicut_clean_still_moments(plan: &QiCutRenderPlan, requested: &[u64]) -> Vec<u64> {
+    qicut_normalize_still_moments(
+        &plan.sequence,
+        plan.duration_us,
+        requested,
+        QICUT_STILL_BATCH_MAX_MOMENTS,
+    )
+}
+
+/// Clamp, align, sort, and deduplicate still moments on a sequence's rational frame grid.
+pub fn qicut_normalize_still_moments(
+    sequence: &QiCutSequence,
+    duration_us: u64,
+    requested: &[u64],
+    max_moments: usize,
+) -> Vec<u64> {
+    if duration_us == 0 || max_moments == 0 {
+        return Vec::new();
+    }
+    let max_moments = max_moments.min(QICUT_STILL_BATCH_MAX_MOMENTS);
     let raw = if requested.is_empty() {
-        qicut_still_scene_middles(&plan.sequence, plan.duration_us)
+        qicut_still_scene_middles(sequence, duration_us)
     } else {
-        requested.to_vec()
+        requested
+            .iter()
+            .take(QICUT_STILL_BATCH_MAX_MOMENTS)
+            .copied()
+            .collect()
     };
-    let frame_rate = plan.sequence.frame_rate;
+    let frame_rate = sequence.frame_rate;
     let frame_numerator = u128::from(frame_rate.numerator);
     let frame_denominator = u128::from(frame_rate.denominator) * 1_000_000;
-    let last_time_us = plan.duration_us.saturating_sub(1);
+    let last_time_us = duration_us.saturating_sub(1);
     let last_frame = u128::from(last_time_us) * frame_numerator / frame_denominator;
     raw.into_iter()
         .map(|time_us| {
@@ -567,6 +590,7 @@ fn qicut_clean_still_moments(plan: &QiCutRenderPlan, requested: &[u64]) -> Vec<u
         })
         .collect::<BTreeSet<_>>()
         .into_iter()
+        .take(max_moments)
         .collect()
 }
 

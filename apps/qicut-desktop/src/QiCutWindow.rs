@@ -6762,7 +6762,7 @@ fn qicut_show_export_menu(hwnd: HWND) -> Result<(), String> {
         qicut_wide("OpenFilm role stems — float WAV"),
         qicut_wide("Animated GIF — 640 px, 15 fps"),
         qicut_wide("Sequence midpoint poster — PNG"),
-        qicut_wide("Scene stills — numbered PNGs in ZIP"),
+        qicut_wide("Saved/scene stills — numbered PNGs in ZIP"),
         qicut_wide("Scene stills — PDF pages"),
         qicut_wide("Scene stills — PowerPoint slides"),
     ];

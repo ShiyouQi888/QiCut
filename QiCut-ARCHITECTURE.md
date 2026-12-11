@@ -142,5 +142,9 @@ Animated `filter_drop_shadow` is a typed QiCut keyframe value shared by timeline
 
 `QiCutProxy.rs` owns source-signature-derived proxy identities, bounded FFmpeg encoding, output validation, and cache inspection. `QiCutCore.rs` resolves only project-local `QiCut-Proxy-<hex>.mp4/.webm` paths and rejects symlinks. Preview render plans may add a second video input for a valid proxy while keeping the original input for source audio; export plans do not opt into proxies. Alpha video proxies use VP9/WebM and must pass an alpha pixel-format check before entering the cache. Proxy media is derived state and never increments the project revision. A project-local 32 GiB LRU eviction pass runs after proxy generation, and successful cache reads update access time. The native Win32 media panel dispatches proxy encoding on a worker thread and reports cache-hit, generated-size, and not-needed results without blocking the window message loop.
 
+## Still export selection persistence
+
+`qicut-preferences::QiCutStillMomentStore` persists one ordered still-frame selection per project-sequence pair in the current user's QiCut profile. The versioned registry retains 50 recent pairs, limits each selection to 500 microsecond timestamps, validates reads, uses a cross-process lock, and writes through a same-directory temporary file and atomic replacement. MCP `render.moments.inspect/set` reads or updates this preference; set validates the current project revision, normalizes against the sequence's rational frame grid, and does not mutate project history. The native still export worker reads the same store before falling back to automatic scene midpoints. These selections are user preferences, so project packages intentionally do not include them.
+
 
 

@@ -31,7 +31,7 @@ use qicut_media::{
     QiCutOpenFilmLibrarySearchResult, qicut_analyze_media_import, qicut_build_local_media_index,
     qicut_builtin_sound, qicut_openfilm_library_item, qicut_search_local_media_index_page,
 };
-use qicut_preferences::{QiCutCaptionLookStore, QiCutSavedCaptionLook};
+use qicut_preferences::{QiCutCaptionLookStore, QiCutSavedCaptionLook, QiCutStillMomentStore};
 use qicut_project::{
     QiCutAnimatedProperty, QiCutAsset, QiCutAssetDimensions, QiCutAssetGeneration, QiCutAssetKind,
     QiCutAssetMediaProbe, QiCutAssetMetadata, QiCutAssetProvenance, QiCutBlendMode,
@@ -20590,6 +20590,10 @@ fn qicut_export_stills(
     delivery: QiCutStillSetDelivery,
 ) -> Result<QiCutUiOperationResult, String> {
     let output_name = format!("qicut-scenes-{:x}", qicut_timestamp());
+    let saved_moments = QiCutStillMomentStore::for_current_user()
+        .and_then(|store| store.get(&project.project_id, sequence_id))
+        .map_err(|error| format!("Could not read saved QiCut still moments: {error}"))?
+        .map_or_else(Vec::new, |selection| selection.at_us);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -20602,6 +20606,7 @@ fn qicut_export_stills(
                 sequence_id,
                 &output_name,
                 QiCutStillBatchExportOptions {
+                    at_us: saved_moments,
                     delivery,
                     ..QiCutStillBatchExportOptions::default()
                 },
@@ -20610,7 +20615,7 @@ fn qicut_export_stills(
         .map_err(|error| error.to_string())?;
     Ok(QiCutUiOperationResult {
         status: format!(
-            "Exported {} scene stills to {} ({}×{})",
+            "Exported {} still frames to {} ({}×{})",
             result.at_us.len(),
             result.output_relative_paths.join(", "),
             result.width,

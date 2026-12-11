@@ -105,7 +105,9 @@ use qicut_openrouter_video::{
     qicut_openrouter_task_id, qicut_openrouter_validate_video_request,
     qicut_openrouter_video_models,
 };
-use qicut_preferences::{QICUT_SAVED_CAPTION_LOOK_LIMIT, QiCutCaptionLookStore};
+use qicut_preferences::{
+    QICUT_SAVED_CAPTION_LOOK_LIMIT, QiCutCaptionLookStore, QiCutStillMomentStore,
+};
 use qicut_project::{
     QICUT_PRODUCT_MARKER, QICUT_TRANSCRIPT_PAGE_LIMIT, QiCutAnimatedProperty, QiCutAnimationTrack,
     QiCutAsset, QiCutAssetGeneration, QiCutAssetKind, QiCutAssetMediaProbe, QiCutAssetMetadata,
@@ -134,7 +136,7 @@ use qicut_render::{
     QiCutAudioExportOptions, QiCutColorMatchReference, QiCutFrameFill, QiCutGifExportOptions,
     QiCutRenderEngine, QiCutRenderJobOptions, QiCutRenderOptions, QiCutStillBatchExportOptions,
     QiCutStillExportOptions, QiCutStillFormat, QiCutStillSetDelivery,
-    qicut_isolate_visual_clip_project, qicut_list_system_fonts,
+    qicut_isolate_visual_clip_project, qicut_list_system_fonts, qicut_normalize_still_moments,
     qicut_render_openfilm_animated_sticker,
 };
 use qicut_render_jobs::{
@@ -260,6 +262,24 @@ fn qicut_audio_export_file_name_is_valid(file_name: &str) -> bool {
             file_name,
             ".wav" | ".m4a" | ".mp3" | "..wav" | "..m4a" | "..mp3"
         )
+}
+
+fn qicut_mcp_sequence_duration_us(sequence: &QiCutSequence) -> u64 {
+    sequence
+        .tracks
+        .iter()
+        .flat_map(|track| {
+            track
+                .clips
+                .iter()
+                .filter_map(|clip| {
+                    clip.timeline_duration_us()
+                        .map(|duration| clip.start_us.saturating_add(duration))
+                })
+                .chain(track.captions.iter().map(|caption| caption.end_us))
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 #[derive(Clone)]
@@ -2063,6 +2083,22 @@ pub struct QiCutStillExportInput {
     pub frame: Option<String>,
     /// Fit with centered black bars or crop to fill; defaults to contain.
     pub fill: Option<QiCutMcpFrameFill>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutStillMomentsInspectInput {
+    pub project_id: String,
+    pub sequence_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutStillMomentsSetInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub sequence_id: String,
+    /// Up to 500 times in microseconds; an empty list clears the saved selection.
+    #[schemars(length(max = 500))]
+    pub at_us: Vec<u64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -4446,6 +4482,8 @@ impl QiCutMcpServer {
                 "audio.export_stems",
                 "render.export_gif",
                 "render.export_still",
+                "render.moments.inspect",
+                "render.moments.set",
                 "render.export_stills",
                 "audio.transcribe",
                 "audio.synthesize",
@@ -4673,7 +4711,7 @@ impl QiCutMcpServer {
             "render": {
                 "video_export": "MP4, H.264 video, AAC audio",
                 "still_export": "render.export_still writes one full-quality PNG/JPG still at a requested microsecond or the sequence midpoint, with native/custom frame, contain/cover, and short-edge sizing",
-                "still_set_export": "render.export_stills writes up to 500 frame-aligned PNG/JPG stills to ZIP or numbered files and up to 200 JPEG pages to PDF/PPTX; PPTX slides are full-bleed with timestamp speaker notes; packages commit atomically without overwrite; numbered files roll back if a commit fails; omitted timestamps select up to 120 scene midpoints",
+                "still_set_export": "render.moments.inspect/set persist up to 500 frame-aligned timestamps per project sequence in the QiCut user profile, retaining 50 recent project-sequence selections; render.export_stills writes up to 500 PNG/JPG stills to ZIP or numbered files and up to 200 JPEG pages to PDF/PPTX; PPTX slides are full-bleed with timestamp speaker notes; packages commit atomically without overwrite; numbered files roll back if a commit fails; omitted timestamps select up to 120 scene midpoints",
                 "gif_export": "render.export_gif writes an infinitely looping palette-optimized GIF from the shared video render graph; width is 64-1920 px (default 640), fps is 1-50 (default 15), frame ratios from 1:4 through 4:1 and contain/cover framing are supported, along with an optional half-open timeline range",
                 "alpha_export": "MOV, lossless QTRLE video with ARGB alpha, AAC audio; set alpha=true and use an .mov output_name",
                 "resolution_scaling": "Set four_k=true for 3840 px output width, or scale to a factor from 0.1 to 8; explicit scale takes precedence",
@@ -4959,7 +4997,7 @@ impl QiCutMcpServer {
             },
             "preset_behavior": "One cue-scoped keyframe animation preset per call; `none` removes QiCut's generated preset while preserving authored cue styles. CSS and WebVTT cue ID updates share one revision-checked undoable project mutation.",
             "static_css_cascade": "Recognized declarations in supported ::cue selectors honor !important; normal and important declarations are each applied by selector specificity then stylesheet source order. Valid important declarations for animated properties suppress that property’s keyframe animation on the matching cue/span, as in the CSS cascade. Unsupported CSS selectors, properties, inheritance, layout, and browser cascade behavior are not implied.",
-            "render_tools": ["preview.render_frame", "render.export", "render.export_still", "render.export_stills", "render.export_gif"],
+            "render_tools": ["preview.render_frame", "render.export", "render.export_still", "render.moments.inspect", "render.moments.set", "render.export_stills", "render.export_gif"],
             "available_properties": ["opacity", "font-size", "letter-spacing", "color", "background-color", "text-shadow", "filter: blur", "transform", "text-transform", "font-variant", "font-variant-caps"],
             "static_text_shadow_layers": {"maximum": 8, "rendering": "Static WebVTT text-shadow lists render each layer as a separate shadow-only ASS event, preserving text layout and cue backgrounds.", "animation": "Animated text-shadow interpolates up to eight layers independently when explicit keyframes use a compatible layer count and the baseline is empty or has that count; incompatible counts leave the property at its static style. CSS blur maps approximately to ASS edge blur."},
             "discrete_properties": {"text-transform": ["none", "capitalize", "uppercase", "lowercase"], "font-variant": ["normal", "small-caps"], "font-variant-caps": ["normal", "small-caps"]},
@@ -12021,6 +12059,120 @@ impl QiCutMcpServer {
         {
             Ok(result) => Self::response_ok(json!(result)),
             Err(error) => Self::response_error(error.code(), error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "render.moments.inspect",
+        description = "Read the last saved frame selection for one project sequence. Picks are stored in the QiCut user profile, separate from project edits, and can be passed as at_us to render.export_stills. Returns saved=false and an empty list when this sequence has no saved selection."
+    )]
+    fn render_moments_inspect(
+        &self,
+        Parameters(input): Parameters<QiCutStillMomentsInspectInput>,
+    ) -> Json<QiCutToolResponse> {
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        let Some(sequence) = project
+            .sequences
+            .iter()
+            .find(|sequence| sequence.id == input.sequence_id)
+        else {
+            return Self::response_error("SEQUENCE_NOT_FOUND", "sequence_id was not found");
+        };
+        let duration_us = qicut_mcp_sequence_duration_us(sequence);
+        if duration_us == 0 {
+            return Self::response_error("EMPTY_SEQUENCE", "sequence has no timed content");
+        }
+        let store = match QiCutStillMomentStore::for_current_user() {
+            Ok(store) => store,
+            Err(error) => {
+                return Self::response_error("STILL_MOMENTS_STORE_ERROR", error.to_string());
+            }
+        };
+        match store.get(&project.project_id, &sequence.id) {
+            Ok(Some(selection)) => {
+                let at_us =
+                    qicut_normalize_still_moments(sequence, duration_us, &selection.at_us, 500);
+                Self::response_ok(json!({
+                    "saved": true,
+                    "project_id": selection.project_id,
+                    "sequence_id": selection.sequence_id,
+                    "at_us": at_us,
+                    "max_moments": 500
+                }))
+            }
+            Ok(None) => Self::response_ok(json!({
+                "saved": false,
+                "project_id": input.project_id,
+                "sequence_id": input.sequence_id,
+                "at_us": [],
+                "max_moments": 500
+            })),
+            Err(error) => Self::response_error("STILL_MOMENTS_STORE_ERROR", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "render.moments.set",
+        description = "Save or clear the frame selection for one project sequence in the QiCut user profile. at_us is clamped to the sequence, snapped to its rational frame grid, sorted, and deduplicated; pass an empty list to clear it. This preference does not change the project revision. Supply the current expected_revision to confirm the sequence snapshot."
+    )]
+    fn render_moments_set(
+        &self,
+        Parameters(input): Parameters<QiCutStillMomentsSetInput>,
+    ) -> Json<QiCutToolResponse> {
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        if project.revision != input.expected_revision {
+            return Self::response_error(
+                "REVISION_CONFLICT",
+                format!(
+                    "expected revision {}, actual {}",
+                    input.expected_revision, project.revision
+                ),
+            );
+        }
+        if input.at_us.len() > 500 {
+            return Self::response_error(
+                "INVALID_STILL_MOMENT_SIZE",
+                "at_us accepts at most 500 moments",
+            );
+        }
+        let Some(sequence) = project
+            .sequences
+            .iter()
+            .find(|sequence| sequence.id == input.sequence_id)
+        else {
+            return Self::response_error("SEQUENCE_NOT_FOUND", "sequence_id was not found");
+        };
+        let duration_us = qicut_mcp_sequence_duration_us(sequence);
+        if duration_us == 0 {
+            return Self::response_error("EMPTY_SEQUENCE", "sequence has no timed content");
+        }
+        let at_us = if input.at_us.is_empty() {
+            Vec::new()
+        } else {
+            qicut_normalize_still_moments(sequence, duration_us, &input.at_us, 500)
+        };
+        let store = match QiCutStillMomentStore::for_current_user() {
+            Ok(store) => store,
+            Err(error) => {
+                return Self::response_error("STILL_MOMENTS_STORE_ERROR", error.to_string());
+            }
+        };
+        match store.save(&project.project_id, &sequence.id, at_us) {
+            Ok(selection) => Self::response_ok(json!({
+                "saved": true,
+                "project_id": selection.project_id,
+                "sequence_id": selection.sequence_id,
+                "at_us": selection.at_us,
+                "max_moments": 500,
+                "duration_us": duration_us
+            })),
+            Err(error) => Self::response_error("STILL_MOMENTS_STORE_ERROR", error.to_string()),
         }
     }
 

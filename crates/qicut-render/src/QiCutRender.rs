@@ -25,7 +25,7 @@ mod qicut_still_documents;
 mod qicut_still_export;
 pub use qicut_still_export::{
     QiCutStillBatchExportOptions, QiCutStillBatchExportResult, QiCutStillExportOptions,
-    QiCutStillExportResult, QiCutStillFormat, QiCutStillSetDelivery,
+    QiCutStillExportResult, QiCutStillFormat, QiCutStillSetDelivery, qicut_normalize_still_moments,
 };
 #[path = "QiCutCaption.rs"]
 mod qicut_caption;

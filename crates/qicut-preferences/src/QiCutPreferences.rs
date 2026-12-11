@@ -10,6 +10,12 @@ pub use qicut_caption_looks::{
     QICUT_SAVED_CAPTION_LOOK_LIMIT, QiCutCaptionLookStore, QiCutSavedCaptionLook,
 };
 
+#[path = "QiCutStillMoments.rs"]
+mod qicut_still_moments;
+pub use qicut_still_moments::{
+    QICUT_SAVED_STILL_MOMENT_LIMIT, QiCutSavedStillMoments, QiCutStillMomentStore,
+};
+
 #[derive(Debug, Error)]
 pub enum QiCutPreferencesError {
     #[error("QiCut preferences are unavailable: {0}")]
@@ -22,6 +28,8 @@ pub enum QiCutPreferencesError {
     InvalidCaptionLook(String),
     #[error("saved QiCut caption look was not found: {0}")]
     CaptionLookNotFound(String),
+    #[error("invalid saved QiCut still moments: {0}")]
+    InvalidStillMoments(String),
 }
 
 pub(crate) fn qicut_user_config_directory() -> Result<PathBuf, QiCutPreferencesError> {
