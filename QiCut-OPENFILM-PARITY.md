@@ -1,5 +1,7 @@
 2026-12-11 Color Shots 横向镜头条：Win32 SH inspector 在参考镜头并排预览下方新增横向可滚动镜头卡片，复用共享渲染器按片段位置生成的已调色缩略帧，标识镜头序号、当前 playhead、当前选中、参考镜头和本地/共享 grade；鼠标滚轮在卡片区横向浏览，点击及 Ctrl/Shift 多选仍走原子选择/预览路径，键盘左右键在 SH inspector 中切换镜头并自动滚入可视区。按住缩略图拖动会沿 clip 时间区间更新 playhead，约每 140 ms 异步刷新一次预览，松开/失去捕获后刷新最终帧。异步缩略图请求按卡片视窗裁剪，原有详情列表在有剩余垂直空间时保留。全宽 viewer 下方胶片条仍未实现；未做桌面视觉验收或媒体对照。
 
+2026-12-11 OpenFilm timeline skimming：Win32 时间线按 `S` 或标尺右键菜单切换可选鼠标悬停预览，用户级偏好默认关闭并由 `qicut-preferences::QiCutTimelineSkimmingStore` 跨会话保存。标尺及轨道区域位置映射到序列帧网格，独立 skim 游标不移动播放头、不写工程；一个串行后台 renderer 合并快速指针更新，仅在工程 ID、revision、序列与请求 generation 仍匹配时发布画面，并删除唯一临时帧文件。播放、点击、缩放/平移、离开时间线或窗口会清除悬停态；AI 精确预览仍用 MCP `preview.render_frame` 或桌面 `desktop.playback_control.seek`。格式化和离线 workspace 编译通过；未运行测试或桌面视觉/响应延迟验收。
+
 2026-12-11 原生字体选择器最近列表：Win32 字幕样式与合成文字样式在成功应用字体后，共用 `qicut-preferences` 中有界、版本化、带跨进程锁及同目录原子替换的用户级最近字体记录；最多 8 项，忽略 CSS generic family，下次打开两个字体下拉框时排在工程与系统字体前。最近历史写入失败不会撤销已完成的样式修改。OpenFilm 的 CJK 覆盖范围分组和悬停样本预览仍未实现；该原生下拉框暂无分组标题和逐项字形预览。仅做格式、离线编译/静态检查，不运行测试或桌面视觉验收。
 
 2026-12-11 OpenFilm Group compound clip：`timeline.compound` 将选中轨道片段搬入单独的原生 QiCut 嵌套序列，并以可继续编辑的 composition clip 替换；保留源区间、速度、音画状态、关键帧、效果、轨道顺序、linked audio、区间内 marker 与 review annotation。桌面右键菜单和 MCP 共用 revision-checked 命令；`timeline.dissolve_compound` 可逆恢复，内部序列延长时完整外层 clip 自动延展；共享 renderer 递归输出 alpha 视频与内部混音，允许再叠加 composition 图层动画。遇到锁轨、转场所有权、重叠字幕、跨边界 review、外层效果/trim、额外合成引用或内部转场时以明确错误拒绝，保护可逆性。API/能力目录/对照表同步。离线 workspace 编译通过；未运行测试、桌面交互或真实媒体渲染验收。

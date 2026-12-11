@@ -20,6 +20,10 @@ pub use qicut_still_moments::{
 mod qicut_recent_fonts;
 pub use qicut_recent_fonts::{QICUT_RECENT_FONT_LIMIT, QiCutRecentFontStore};
 
+#[path = "QiCutTimelineSkimming.rs"]
+mod qicut_timeline_skimming;
+pub use qicut_timeline_skimming::QiCutTimelineSkimmingStore;
+
 #[path = "QiCutVideoExportSettings.rs"]
 mod qicut_video_export_settings;
 pub use qicut_video_export_settings::{
@@ -45,6 +49,8 @@ pub enum QiCutPreferencesError {
     InvalidVideoExportSettings(String),
     #[error("invalid recent QiCut font registry: {0}")]
     InvalidRecentFonts(String),
+    #[error("invalid QiCut timeline skimming preference: {0}")]
+    InvalidTimelineSkimming(String),
 }
 
 pub(crate) fn qicut_user_config_directory() -> Result<PathBuf, QiCutPreferencesError> {

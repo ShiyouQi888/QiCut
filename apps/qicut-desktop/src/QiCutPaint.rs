@@ -1129,13 +1129,23 @@ unsafe fn qicut_draw_preview_panel(
             sequence.map_or("PREVIEW", |sequence| sequence.name.as_str()),
             QICUT_TEXT,
         );
-        qicut_draw_text(
-            hdc,
-            left + 18,
-            top + 42,
-            &format!("{} us", state.playhead_us),
-            QICUT_TEXT_MUTED,
-        );
+        let skim_target_us = state.timeline_skim_preview_time_us;
+        let (preview, rendered_skim_time_us) = state
+            .timeline_skim_preview
+            .as_ref()
+            .map(|(time_us, preview)| (Some(preview), Some(*time_us)))
+            .unwrap_or((state.preview.as_ref(), None));
+        let preview_label = match (skim_target_us, rendered_skim_time_us) {
+            (Some(target_us), Some(rendered_us)) if target_us == rendered_us => {
+                format!("SKIM · {rendered_us} us")
+            }
+            (Some(target_us), Some(rendered_us)) => {
+                format!("SKIM… {target_us} us · showing {rendered_us} us")
+            }
+            (Some(target_us), None) => format!("SKIM… {target_us} us"),
+            (None, _) => format!("PLAYHEAD · {} us", state.playhead_us),
+        };
+        qicut_draw_text(hdc, left + 18, top + 42, &preview_label, QICUT_TEXT_MUTED);
         let frame_rect = RECT {
             left: left + 18,
             top: top + 60,
@@ -1143,36 +1153,57 @@ unsafe fn qicut_draw_preview_panel(
             bottom: (bottom - 18).max(top + 100),
         };
         qicut_fill_rect(hdc, frame_rect, QICUT_CANVAS);
-        if let Some(preview) = state.preview.as_ref() {
+        if let Some(preview) = preview {
             qicut_draw_frame(hdc, preview, &frame_rect);
-            let layer_overlay = qicut_editor::qicut_composition_layer_drag_bounds(state)
-                .or_else(|| qicut_editor::qicut_selected_composition_layer_overlay(state));
-            if let Some(overlay) = layer_overlay {
-                qicut_draw_composition_layer_overlay(hdc, preview, &frame_rect, overlay);
-            }
-            if let Some(overlay) = qicut_editor::qicut_selected_clip_mask_overlay(state) {
-                qicut_draw_clip_mask_overlay(hdc, preview, &frame_rect, overlay);
-            }
-            let selected_note_id = state.selected_review_annotation_id.as_ref();
-            let selected_region = state
-                .review_region_preview
-                .as_ref()
-                .filter(|(note_id, _)| Some(note_id) == selected_note_id)
-                .map(|(_, region)| *region)
-                .or_else(|| {
-                    state.project.as_ref().and_then(|project| {
-                        project
-                            .review_annotations
-                            .iter()
-                            .find(|annotation| Some(&annotation.id) == selected_note_id)
-                            .and_then(|annotation| annotation.region)
-                    })
-                });
-            if state.review_panel_open
-                && let Some(region) = selected_region
+            if skim_target_us.is_some()
+                && let Some(error) = state.timeline_skim_error.as_deref()
             {
-                qicut_draw_review_region(hdc, preview, &frame_rect, region);
+                qicut_draw_text(
+                    hdc,
+                    frame_rect.left + 20,
+                    frame_rect.top + 30,
+                    &format!("Timeline preview failed: {error}"),
+                    QICUT_TEXT_MUTED,
+                );
             }
+            if skim_target_us.is_none() {
+                let layer_overlay = qicut_editor::qicut_composition_layer_drag_bounds(state)
+                    .or_else(|| qicut_editor::qicut_selected_composition_layer_overlay(state));
+                if let Some(overlay) = layer_overlay {
+                    qicut_draw_composition_layer_overlay(hdc, preview, &frame_rect, overlay);
+                }
+                if let Some(overlay) = qicut_editor::qicut_selected_clip_mask_overlay(state) {
+                    qicut_draw_clip_mask_overlay(hdc, preview, &frame_rect, overlay);
+                }
+                let selected_note_id = state.selected_review_annotation_id.as_ref();
+                let selected_region = state
+                    .review_region_preview
+                    .as_ref()
+                    .filter(|(note_id, _)| Some(note_id) == selected_note_id)
+                    .map(|(_, region)| *region)
+                    .or_else(|| {
+                        state.project.as_ref().and_then(|project| {
+                            project
+                                .review_annotations
+                                .iter()
+                                .find(|annotation| Some(&annotation.id) == selected_note_id)
+                                .and_then(|annotation| annotation.region)
+                        })
+                    });
+                if state.review_panel_open
+                    && let Some(region) = selected_region
+                {
+                    qicut_draw_review_region(hdc, preview, &frame_rect, region);
+                }
+            }
+        } else if let Some(error) = state.timeline_skim_error.as_deref() {
+            qicut_draw_text(
+                hdc,
+                frame_rect.left + 20,
+                frame_rect.top + 30,
+                &format!("Timeline preview failed: {error}"),
+                QICUT_TEXT_MUTED,
+            );
         } else {
             qicut_draw_text(
                 hdc,
@@ -5578,6 +5609,23 @@ unsafe fn qicut_draw_timeline(
                     color,
                 );
             }
+        }
+        if let Some(skim_time_us) = state.timeline_skim_preview_time_us
+            && (view_start_us..=view_end_us).contains(&skim_time_us)
+        {
+            let skim_x = track_left
+                + ((skim_time_us.saturating_sub(view_start_us) as f64 / view_duration_us as f64)
+                    * timeline_width) as i32;
+            qicut_fill_rect(
+                hdc,
+                RECT {
+                    left: skim_x,
+                    top: top + 46,
+                    right: skim_x + 1,
+                    bottom: bottom - 25,
+                },
+                QICUT_TEXT_MUTED,
+            );
         }
         if (view_start_us..=view_end_us).contains(&state.playhead_us) {
             let playhead_x = track_left

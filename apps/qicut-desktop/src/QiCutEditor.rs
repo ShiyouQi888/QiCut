@@ -31,7 +31,9 @@ use qicut_media::{
     QiCutOpenFilmLibrarySearchResult, qicut_analyze_media_import, qicut_build_local_media_index,
     qicut_builtin_sound, qicut_openfilm_library_item, qicut_search_local_media_index_page,
 };
-use qicut_preferences::{QiCutCaptionLookStore, QiCutSavedCaptionLook, QiCutStillMomentStore};
+use qicut_preferences::{
+    QiCutCaptionLookStore, QiCutSavedCaptionLook, QiCutStillMomentStore, QiCutTimelineSkimmingStore,
+};
 pub(super) use qicut_preferences::{
     QiCutVideoExportQuality, QiCutVideoExportRange,
     QiCutVideoExportSettings as QiCutVideoExportConfiguration,
@@ -123,6 +125,7 @@ static QICUT_COLOR_SHOT_THUMBNAIL_QUEUE: OnceLock<Mutex<QiCutColorShotThumbnailQ
     OnceLock::new();
 static QICUT_LOCAL_MEDIA_THUMBNAIL_QUEUE: OnceLock<Mutex<QiCutLocalMediaThumbnailQueue>> =
     OnceLock::new();
+static QICUT_TIMELINE_SKIM_WORKER_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 const QICUT_MEDIA_THUMBNAIL_WIDTH: u32 = 256;
 const QICUT_MEDIA_THUMBNAIL_HEIGHT: u32 = 144;
@@ -765,6 +768,11 @@ pub(super) struct QiCutDesktopState {
     pub(super) timeline_range: Option<(String, QiCutPlaybackRange)>,
     pub(super) timeline_zoom: f64,
     pub(super) timeline_snap_enabled: bool,
+    pub(super) timeline_skimming_enabled: bool,
+    pub(super) timeline_skim_preview_time_us: Option<u64>,
+    pub(super) timeline_skim_preview: Option<(u64, QiCutPreviewFrame)>,
+    timeline_skim_generation: u64,
+    pub(super) timeline_skim_error: Option<String>,
     pub(super) timeline_scroll_us: u64,
     pub(super) timeline_track_scroll: usize,
     pub(super) timeline_vertical_wheel_remainder: i32,
@@ -1751,6 +1759,7 @@ pub(super) fn qicut_sync_external_project() -> bool {
     state.timeline_track_reorder = None;
     state.timeline_asset_drop = None;
     state.timeline_snap_guide_us = None;
+    qicut_clear_timeline_skim_preview_locked(&mut state);
     state.project = Some(project);
     qicut_prune_playback_solo_track_ids(&mut state);
     qicut_prune_marked_timeline_range(&mut state);
@@ -3559,6 +3568,7 @@ fn qicut_open_project_state(path: PathBuf) -> Result<QiCutDesktopState, String> 
         selected_track_id,
         selected_canvas_board_id,
         timeline_snap_enabled: true,
+        timeline_skimming_enabled: qicut_timeline_skimming_preference(),
         status: "Project opened".to_owned(),
         ..QiCutDesktopState::default()
     })
@@ -3603,6 +3613,7 @@ pub(super) fn qicut_create_project(path: PathBuf) -> Result<(), String> {
         selected_track_id,
         selected_canvas_board_id,
         timeline_snap_enabled: true,
+        timeline_skimming_enabled: qicut_timeline_skimming_preference(),
         status: "Created QiCut project".to_owned(),
         ..QiCutDesktopState::default()
     };
@@ -5624,6 +5635,7 @@ fn qicut_switch_sequence_by_id(sequence_id: &str) -> Result<(), String> {
     state.timeline_track_scroll = 0;
     state.playhead_us = 0;
     state.preview = None;
+    qicut_clear_timeline_skim_preview_locked(&mut state);
     state.status = format!("Selected sequence: {sequence_name}");
     Ok(())
 }
@@ -5631,6 +5643,7 @@ fn qicut_switch_sequence_by_id(sequence_id: &str) -> Result<(), String> {
 pub(super) fn qicut_set_playhead(playhead_us: u64) {
     if let Some(mut state) = qicut_lock_state() {
         qicut_stop_playback_locked(&mut state);
+        qicut_clear_timeline_skim_preview_locked(&mut state);
         state.playhead_us = playhead_us;
         state.timeline_drag = None;
         state.timeline_caption_drag = None;
@@ -5653,6 +5666,185 @@ pub(super) fn qicut_toggle_timeline_snap() {
             }
         );
     }
+}
+
+fn qicut_timeline_skimming_preference() -> bool {
+    QiCutTimelineSkimmingStore::for_current_user()
+        .and_then(|store| store.load())
+        .unwrap_or(false)
+}
+
+pub(super) fn qicut_toggle_timeline_skimming() {
+    let enabled = {
+        let Some(mut state) = qicut_lock_state() else {
+            return;
+        };
+        state.timeline_skimming_enabled = !state.timeline_skimming_enabled;
+        if !state.timeline_skimming_enabled {
+            qicut_clear_timeline_skim_preview_locked(&mut state);
+        }
+        state.status = format!(
+            "Timeline mouse preview {}",
+            if state.timeline_skimming_enabled {
+                "enabled"
+            } else {
+                "disabled"
+            }
+        );
+        state.timeline_skimming_enabled
+    };
+    if let Err(error) =
+        QiCutTimelineSkimmingStore::for_current_user().and_then(|store| store.save(enabled))
+        && let Some(mut state) = qicut_lock_state()
+    {
+        state.status = format!(
+            "Timeline mouse preview {} for this session; preference could not be saved: {error}",
+            if enabled { "enabled" } else { "disabled" }
+        );
+    }
+}
+
+fn qicut_clear_timeline_skim_preview_locked(state: &mut QiCutDesktopState) {
+    state.timeline_skim_preview_time_us = None;
+    state.timeline_skim_preview = None;
+    state.timeline_skim_error = None;
+    state.timeline_skim_generation = state.timeline_skim_generation.wrapping_add(1);
+}
+
+pub(super) fn qicut_clear_timeline_skim_preview() -> bool {
+    if let Some(mut state) = qicut_lock_state() {
+        if state.timeline_skim_preview_time_us.is_none()
+            && state.timeline_skim_preview.is_none()
+            && state.timeline_skim_error.is_none()
+        {
+            return false;
+        }
+        qicut_clear_timeline_skim_preview_locked(&mut state);
+        true
+    } else {
+        false
+    }
+}
+
+pub(super) fn qicut_timeline_skim_preview_enabled() -> bool {
+    qicut_lock_state().is_some_and(|state| {
+        state.timeline_skimming_enabled
+            && !state.busy
+            && state.playback.is_none()
+            && !state.canvas_panel_open
+    })
+}
+
+pub(super) fn qicut_timeline_skimming_is_enabled() -> bool {
+    qicut_lock_state().is_some_and(|state| state.timeline_skimming_enabled)
+}
+
+pub(super) fn qicut_update_timeline_skim_preview(hwnd: HWND, time_us: u64) -> bool {
+    let should_start = {
+        let Some(mut state) = qicut_lock_state() else {
+            return false;
+        };
+        if !state.timeline_skimming_enabled
+            || state.busy
+            || state.playback.is_some()
+            || state.canvas_panel_open
+            || state.project.is_none()
+            || state.selected_sequence_id.is_none()
+        {
+            qicut_clear_timeline_skim_preview_locked(&mut state);
+            return true;
+        }
+        if state.timeline_skim_preview_time_us == Some(time_us) {
+            return false;
+        }
+        state.timeline_skim_preview_time_us = Some(time_us);
+        state.timeline_skim_preview = None;
+        state.timeline_skim_error = None;
+        state.timeline_skim_generation = state.timeline_skim_generation.wrapping_add(1);
+        true
+    };
+    if should_start {
+        qicut_start_timeline_skim_worker(hwnd);
+    }
+    true
+}
+
+fn qicut_start_timeline_skim_worker(hwnd: HWND) {
+    if QICUT_TIMELINE_SKIM_WORKER_ACTIVE
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    let job = {
+        let Some(state) = qicut_lock_state() else {
+            QICUT_TIMELINE_SKIM_WORKER_ACTIVE.store(false, Ordering::Release);
+            return;
+        };
+        if !state.timeline_skimming_enabled || state.busy || state.playback.is_some() {
+            QICUT_TIMELINE_SKIM_WORKER_ACTIVE.store(false, Ordering::Release);
+            return;
+        }
+        let (Some(time_us), Some(store), Some(project), Some(sequence_id)) = (
+            state.timeline_skim_preview_time_us,
+            state.store.clone(),
+            state.project.clone(),
+            state.selected_sequence_id.clone(),
+        ) else {
+            QICUT_TIMELINE_SKIM_WORKER_ACTIVE.store(false, Ordering::Release);
+            return;
+        };
+        (
+            state.timeline_skim_generation,
+            time_us,
+            store,
+            project,
+            sequence_id,
+        )
+    };
+    let hwnd_token = hwnd as usize;
+    thread::spawn(move || {
+        let (generation, time_us, store, project, sequence_id) = job;
+        let output_path = format!(
+            "exports/qicut-timeline-skim-{:x}-{:x}.png",
+            qicut_timestamp(),
+            generation
+        );
+        let result =
+            qicut_render_timeline_skim_frame(&store, &project, &sequence_id, time_us, &output_path);
+        let restart = {
+            let Some(mut state) = qicut_lock_state() else {
+                QICUT_TIMELINE_SKIM_WORKER_ACTIVE.store(false, Ordering::Release);
+                return;
+            };
+            let current_project = state.project.as_ref();
+            let is_current = state.timeline_skimming_enabled
+                && !state.busy
+                && state.playback.is_none()
+                && state.timeline_skim_preview_time_us == Some(time_us)
+                && state.timeline_skim_generation == generation
+                && state.selected_sequence_id.as_deref() == Some(sequence_id.as_str())
+                && current_project.is_some_and(|current| {
+                    current.project_id == project.project_id && current.revision == project.revision
+                });
+            if is_current {
+                match result {
+                    Ok(preview) => state.timeline_skim_preview = Some((time_us, preview)),
+                    Err(error) => state.timeline_skim_error = Some(error),
+                }
+            }
+            !is_current
+                && state.timeline_skimming_enabled
+                && !state.busy
+                && state.playback.is_none()
+                && state.timeline_skim_preview_time_us.is_some()
+        };
+        QICUT_TIMELINE_SKIM_WORKER_ACTIVE.store(false, Ordering::Release);
+        unsafe { PostMessageW(hwnd_token as HWND, QICUT_WM_REFRESH, 0, 0) };
+        if restart {
+            qicut_start_timeline_skim_worker(hwnd_token as HWND);
+        }
+    });
 }
 
 fn qicut_clamp_timeline_track_scroll(state: &mut QiCutDesktopState) {
@@ -18918,6 +19110,7 @@ fn qicut_apply_command_at_revision_with_result(
     status: String,
     expected_revision: u64,
 ) -> Result<QiCutMutationResult, String> {
+    qicut_clear_timeline_skim_preview();
     let store = {
         let mut state =
             qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
@@ -20565,6 +20758,7 @@ fn qicut_media_kind(path: &Path, media: &qicut_media::QiCutMediaInfo) -> QiCutAs
 }
 
 pub(super) fn qicut_spawn_preview(hwnd: HWND) -> Result<(), String> {
+    qicut_clear_timeline_skim_preview();
     qicut_stop_playback();
     let (store, project, sequence_id) = qicut_operation_context()?;
     let time_us = qicut_lock_state()
@@ -20606,6 +20800,7 @@ pub(super) fn qicut_spawn_freeze_frame(
 
 /// Toggle asynchronous native audio and continuous video playback in the preview panel.
 pub(super) fn qicut_toggle_playback() -> Result<bool, String> {
+    qicut_clear_timeline_skim_preview();
     let marked_range = {
         let mut state =
             qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
@@ -21455,24 +21650,13 @@ fn qicut_render_preview(
     sequence_id: &str,
     time_us: u64,
 ) -> Result<QiCutUiOperationResult, String> {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| error.to_string())?;
-    let result = runtime
-        .block_on(QiCutRenderEngine::from_environment().render_frame(
-            store,
-            project,
-            sequence_id,
-            time_us,
-            "exports/qicut-desktop-preview.png",
-            true,
-        ))
-        .map_err(|error| error.to_string())?;
-    let path = store
-        .resolve_export_path(&result.output_relative_path)
-        .map_err(|error| error.to_string())?;
-    let preview = qicut_load_preview(&path)?;
+    let (preview, _) = qicut_render_preview_frame(
+        store,
+        project,
+        sequence_id,
+        time_us,
+        "exports/qicut-desktop-preview.png",
+    )?;
     Ok(QiCutUiOperationResult {
         status: format!(
             "Preview rendered at {:.3} seconds",
@@ -21484,6 +21668,61 @@ fn qicut_render_preview(
         playhead_us: None,
         preview: Some(preview),
     })
+}
+
+fn qicut_render_preview_frame(
+    store: &QiCutProjectStore,
+    project: &QiCutProject,
+    sequence_id: &str,
+    time_us: u64,
+    output_relative_path: &str,
+) -> Result<(QiCutPreviewFrame, PathBuf), String> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())?;
+    let result = runtime
+        .block_on(QiCutRenderEngine::from_environment().render_frame(
+            store,
+            project,
+            sequence_id,
+            time_us,
+            output_relative_path,
+            true,
+        ))
+        .map_err(|error| error.to_string())?;
+    let path = store
+        .resolve_export_path(&result.output_relative_path)
+        .map_err(|error| error.to_string())?;
+    let preview = qicut_load_preview(&path)?;
+    Ok((preview, path))
+}
+
+fn qicut_render_timeline_skim_frame(
+    store: &QiCutProjectStore,
+    project: &QiCutProject,
+    sequence_id: &str,
+    time_us: u64,
+    output_relative_path: &str,
+) -> Result<QiCutPreviewFrame, String> {
+    let result =
+        qicut_render_preview_frame(store, project, sequence_id, time_us, output_relative_path);
+    let output_path = store
+        .resolve_export_path(output_relative_path)
+        .map_err(|error| error.to_string())?;
+    let cleanup = std::fs::remove_file(output_path);
+    match result {
+        Ok((preview, _)) => {
+            cleanup.map_err(|error| {
+                format!("Could not remove temporary timeline skim frame: {error}")
+            })?;
+            Ok(preview)
+        }
+        Err(error) => {
+            let _ = cleanup;
+            Err(error)
+        }
+    }
 }
 
 pub(super) fn qicut_render_still_moment_strip(
@@ -22825,6 +23064,7 @@ fn qicut_mark_busy(status: &str) -> Result<(), String> {
         return Err("Another media operation is still running".to_owned());
     }
     qicut_stop_playback_locked(&mut state);
+    qicut_clear_timeline_skim_preview_locked(&mut state);
     state.busy = true;
     state.status = status.to_owned();
     Ok(())

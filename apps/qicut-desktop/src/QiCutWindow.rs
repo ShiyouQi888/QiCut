@@ -65,15 +65,18 @@ use windows_sys::Win32::{
     },
     System::{Com::CoTaskMemFree, LibraryLoader::GetModuleHandleW},
     UI::{
-        Controls::Dialogs::{
-            GetOpenFileNameW, GetSaveFileNameW, OFN_ALLOWMULTISELECT, OFN_EXPLORER,
-            OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST,
-            OPENFILENAMEW,
+        Controls::{
+            Dialogs::{
+                GetOpenFileNameW, GetSaveFileNameW, OFN_ALLOWMULTISELECT, OFN_EXPLORER,
+                OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST,
+                OPENFILENAMEW,
+            },
+            WM_MOUSELEAVE,
         },
         Input::KeyboardAndMouse::{
-            GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_CONTROL, VK_DELETE, VK_DOWN,
-            VK_ESCAPE, VK_LEFT, VK_MENU, VK_OEM_MINUS, VK_OEM_PLUS, VK_RETURN, VK_RIGHT, VK_SHIFT,
-            VK_SPACE, VK_UP,
+            GetKeyState, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT,
+            TrackMouseEvent, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_MENU,
+            VK_OEM_MINUS, VK_OEM_PLUS, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_UP,
         },
         Shell::{
             BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOW, SHBrowseForFolderW,
@@ -112,6 +115,9 @@ use qicut_project::{
 const QICUT_CLASS_NAME: &[u16] = &[
     81, 105, 67, 117, 116, 68, 101, 115, 107, 116, 111, 112, 87, 105, 110, 100, 111, 119, 0,
 ];
+const QICUT_MOUSE_BUTTON_MASK: usize = 0x0013;
+const QICUT_MENU_TOGGLE_TIMELINE_SKIMMING: u32 = 0xD501;
+static QICUT_MOUSE_LEAVE_TRACKED: AtomicBool = AtomicBool::new(false);
 pub(super) const QICUT_WM_REFRESH: u32 = 0x8000 + 41;
 const QICUT_WM_CANVAS_GENERATION_FINISHED: u32 = 0x8000 + 42;
 const QICUT_BUTTON_NEW: u16 = 4101;
@@ -458,6 +464,7 @@ unsafe extern "system" fn qicut_window_proc(
                 0
             }
             WM_SIZE => {
+                qicut_editor::qicut_clear_timeline_skim_preview();
                 qicut_layout_toolbar(hwnd);
                 qicut_layout_preview_controls(hwnd);
                 qicut_layout_media_controls(hwnd);
@@ -669,6 +676,9 @@ unsafe extern "system" fn qicut_window_proc(
                 0
             }
             WM_LBUTTONDOWN => {
+                if qicut_editor::qicut_clear_timeline_skim_preview() {
+                    InvalidateRect(hwnd, null(), 0);
+                }
                 SetFocus(hwnd);
                 if qicut_editor::qicut_color_match_value_entry_active()
                     && let Err(error) = qicut_editor::qicut_commit_color_match_value_entry()
@@ -842,6 +852,7 @@ unsafe extern "system" fn qicut_window_proc(
                 0
             }
             WM_MOUSEMOVE => {
+                qicut_track_mouse_leave(hwnd);
                 let mut client = RECT::default();
                 GetClientRect(hwnd, &mut client);
                 if qicut_color_shot_scrub::qicut_update(hwnd, (lparam as i16) as i32) {
@@ -1018,6 +1029,30 @@ unsafe extern "system" fn qicut_window_proc(
                     }
                     InvalidateRect(hwnd, null(), 0);
                 }
+                let x = (lparam as i16) as i32;
+                let y = ((lparam >> 16) as i16) as i32;
+                let can_skim = qicut_editor::qicut_timeline_skim_preview_enabled()
+                    && wparam & QICUT_MOUSE_BUTTON_MASK == 0
+                    && GetKeyState(VK_CONTROL as i32) >= 0
+                    && GetKeyState(VK_SHIFT as i32) >= 0
+                    && GetKeyState(VK_MENU as i32) >= 0;
+                let skim_updated = if can_skim {
+                    qicut_timeline_skim_time_at_client(hwnd, x, y).is_some_and(|time_us| {
+                        qicut_editor::qicut_update_timeline_skim_preview(hwnd, time_us)
+                    })
+                } else {
+                    false
+                };
+                if skim_updated || qicut_editor::qicut_clear_timeline_skim_preview() {
+                    InvalidateRect(hwnd, null(), 0);
+                }
+                0
+            }
+            WM_MOUSELEAVE => {
+                QICUT_MOUSE_LEAVE_TRACKED.store(false, Ordering::Release);
+                if qicut_editor::qicut_clear_timeline_skim_preview() {
+                    InvalidateRect(hwnd, null(), 0);
+                }
                 0
             }
             WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
@@ -1038,6 +1073,7 @@ unsafe extern "system" fn qicut_window_proc(
                     return 0;
                 }
                 if qicut_handle_timeline_wheel(hwnd, message, wparam, lparam) {
+                    qicut_editor::qicut_clear_timeline_skim_preview();
                     qicut_layout_track_state_controls(hwnd);
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
@@ -1441,6 +1477,12 @@ unsafe extern "system" fn qicut_window_proc(
                 0
             }
             WM_RBUTTONDOWN => {
+                if qicut_editor::qicut_clear_timeline_skim_preview() {
+                    InvalidateRect(hwnd, null(), 0);
+                }
+                if qicut_handle_timeline_context_click(hwnd, lparam) {
+                    return 0;
+                }
                 if qicut_editor::qicut_color_match_value_entry_active()
                     && let Err(error) = qicut_editor::qicut_commit_color_match_value_entry()
                 {
@@ -1695,7 +1737,7 @@ unsafe extern "system" fn qicut_window_proc(
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
                 }
-                qicut_handle_key(hwnd, wparam as u32);
+                qicut_handle_key(hwnd, wparam as u32, lparam & (1 << 30) != 0);
                 qicut_sync_playback_button(hwnd);
                 qicut_layout_caption_controls(hwnd);
                 qicut_sync_caption_controls(hwnd);
@@ -9341,6 +9383,117 @@ unsafe fn qicut_handle_timeline_wheel(
     true
 }
 
+unsafe fn qicut_track_mouse_leave(hwnd: HWND) {
+    if QICUT_MOUSE_LEAVE_TRACKED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let mut event = TRACKMOUSEEVENT {
+        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+        dwFlags: TME_LEAVE,
+        hwndTrack: hwnd,
+        dwHoverTime: 0,
+    };
+    if unsafe { TrackMouseEvent(&mut event) } == 0 {
+        QICUT_MOUSE_LEAVE_TRACKED.store(false, Ordering::Release);
+    }
+}
+
+fn qicut_timeline_skim_time_at_client(hwnd: HWND, x: i32, y: i32) -> Option<u64> {
+    let mut client = RECT::default();
+    unsafe { GetClientRect(hwnd, &mut client) };
+    let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
+    if !(timeline_top + 26..client.bottom - 25).contains(&y) || x < 390 {
+        return None;
+    }
+    let timeline_right = client.right - 280;
+    let timeline_width = (timeline_right - 390 - 12).max(1);
+    if x > 390 + timeline_width {
+        return None;
+    }
+    let state = qicut_editor::qicut_lock_state()?;
+    let sequence = state
+        .project
+        .as_ref()?
+        .sequences
+        .iter()
+        .find(|sequence| Some(&sequence.id) == state.selected_sequence_id.as_ref())?;
+    if qicut_timeline::qicut_sequence_duration_us(sequence) == 0 || !sequence.frame_rate.is_valid()
+    {
+        return None;
+    }
+    let display_duration_us = qicut_timeline::qicut_timeline_display_duration_us(sequence);
+    let (view_start_us, view_duration_us) = qicut_timeline::qicut_timeline_view_range(
+        display_duration_us,
+        state.timeline_zoom,
+        state.timeline_scroll_us,
+    );
+    let offset_px = (x - 390).clamp(0, timeline_width) as u128;
+    let width_px = timeline_width as u128;
+    let offset_us = (u128::from(view_duration_us) * offset_px + width_px / 2) / width_px;
+    let time_us = view_start_us.saturating_add(offset_us.min(u128::from(u64::MAX)) as u64);
+    Some(qicut_editor::qicut_snap_timeline_time_us(
+        time_us,
+        sequence.frame_rate,
+        display_duration_us,
+    ))
+}
+
+unsafe fn qicut_handle_timeline_context_click(hwnd: HWND, lparam: LPARAM) -> bool {
+    let x = (lparam as i16) as i32;
+    let y = ((lparam >> 16) as i16) as i32;
+    let mut client = RECT::default();
+    unsafe { GetClientRect(hwnd, &mut client) };
+    let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
+    if x < 390 || x >= client.right - 280 || !(timeline_top + 26..timeline_top + 54).contains(&y) {
+        return false;
+    }
+    let menu = unsafe { CreatePopupMenu() };
+    if menu.is_null() {
+        return false;
+    }
+    let label = qicut_wide("Mouse preview while hovering (S)");
+    let flags = MF_STRING
+        | if qicut_editor::qicut_timeline_skimming_is_enabled() {
+            MF_CHECKED
+        } else {
+            0
+        };
+    if unsafe {
+        AppendMenuW(
+            menu,
+            flags,
+            QICUT_MENU_TOGGLE_TIMELINE_SKIMMING as usize,
+            label.as_ptr(),
+        )
+    } == 0
+    {
+        unsafe { DestroyMenu(menu) };
+        return false;
+    }
+    let mut point = POINT { x, y };
+    if unsafe { ClientToScreen(hwnd, &mut point) } == 0 {
+        unsafe { DestroyMenu(menu) };
+        return false;
+    }
+    let command = unsafe {
+        TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON,
+            point.x,
+            point.y,
+            0,
+            hwnd,
+            null(),
+        ) as u32
+    };
+    unsafe { DestroyMenu(menu) };
+    if command == QICUT_MENU_TOGGLE_TIMELINE_SKIMMING {
+        qicut_editor::qicut_toggle_timeline_skimming();
+        unsafe { InvalidateRect(hwnd, null(), 0) };
+    }
+    true
+}
+
 unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
@@ -11582,10 +11735,21 @@ unsafe fn qicut_handle_inspector_wheel(
     true
 }
 
-unsafe fn qicut_handle_key(hwnd: HWND, key: u32) {
+unsafe fn qicut_handle_key(hwnd: HWND, key: u32, key_repeat: bool) {
     let control_down = unsafe { GetKeyState(VK_CONTROL as i32) } < 0;
     let shift_down = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
     let canvas_open = qicut_editor::qicut_lock_state().is_some_and(|state| state.canvas_panel_open);
+    if !control_down
+        && !shift_down
+        && unsafe { GetKeyState(VK_MENU as i32) } >= 0
+        && key == u32::from(b'S')
+    {
+        if !key_repeat {
+            qicut_editor::qicut_toggle_timeline_skimming();
+            unsafe { InvalidateRect(hwnd, null(), 0) };
+        }
+        return;
+    }
     if !control_down && !shift_down && (key == u32::from(VK_LEFT) || key == u32::from(VK_RIGHT)) {
         let direction = if key == u32::from(VK_LEFT) { -1 } else { 1 };
         match qicut_editor::qicut_navigate_color_shot(direction) {
@@ -11655,14 +11819,17 @@ unsafe fn qicut_handle_key(hwnd: HWND, key: u32) {
         return;
     }
     if control_down && key == u32::from(b'0') {
+        qicut_editor::qicut_clear_timeline_skim_preview();
         qicut_timeline::qicut_fit_timeline();
         return;
     }
     if control_down && (key == VK_OEM_PLUS as u32 || key == 0x6b) {
+        qicut_editor::qicut_clear_timeline_skim_preview();
         qicut_timeline::qicut_adjust_timeline_zoom(1);
         return;
     }
     if control_down && (key == VK_OEM_MINUS as u32 || key == 0x6d) {
+        qicut_editor::qicut_clear_timeline_skim_preview();
         qicut_timeline::qicut_adjust_timeline_zoom(-1);
         return;
     }
