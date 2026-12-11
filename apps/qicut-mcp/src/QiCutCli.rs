@@ -9,7 +9,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage, imageops::FilterType};
 use qicut_core::{
     QiCutEditCommand, QiCutMediaImportRequest, QiCutProjectStore, QiCutTrackCaptionBatch,
@@ -25,8 +25,8 @@ use qicut_project::{
     qicut_build_canvas_template, qicut_canvas_template_catalog,
 };
 use qicut_render::{
-    QiCutAudioExportOptions, QiCutRenderEngine, QiCutRenderOptions,
-    qicut_render_openfilm_animated_sticker,
+    QiCutAudioExportOptions, QiCutGifExportOptions, QiCutGifFill, QiCutRenderEngine,
+    QiCutRenderOptions, qicut_render_openfilm_animated_sticker,
 };
 use qicut_services::{
     QiCutServiceConfigInput, QiCutServiceStore, qicut_fetch_openfilm_library_file,
@@ -45,6 +45,13 @@ mod qicut_guides;
 struct QiCutCli {
     #[command(subcommand)]
     command: QiCutCliCommand,
+}
+
+#[derive(Clone, Copy, Debug, Default, ValueEnum)]
+enum QiCutCliGifFill {
+    #[default]
+    Contain,
+    Cover,
 }
 
 #[derive(Debug, Subcommand)]
@@ -190,6 +197,36 @@ enum QiCutCliCommand {
         /// Normalize the mix to an integrated loudness target from -70 through -5 LUFS.
         #[arg(long = "loudness-lufs")]
         loudness_lufs: Option<f64>,
+        #[arg(long)]
+        overwrite: bool,
+    },
+    /// Export the sequence as a looping palette-optimized animated GIF.
+    ExportGif {
+        #[arg(long, default_value = "QiCut.project.json")]
+        project: PathBuf,
+        #[arg(long)]
+        sequence_id: String,
+        /// Defaults to QiCut-export.gif.
+        #[arg(long)]
+        output_name: Option<String>,
+        /// Optional delivery aspect ratio such as 16:9 or 9:16; defaults to native.
+        #[arg(long)]
+        frame: Option<String>,
+        /// Fit with centered bars or crop to fill.
+        #[arg(long, value_enum, default_value = "contain")]
+        fill: QiCutCliGifFill,
+        /// Requested long edge in pixels (64-1920); fractional values round to even pixels.
+        #[arg(long)]
+        width: Option<f64>,
+        /// Frames per second (1-50); fractional rates are supported.
+        #[arg(long)]
+        fps: Option<f64>,
+        /// Inclusive timeline range start in microseconds; requires --to-us.
+        #[arg(long)]
+        from_us: Option<u64>,
+        /// Exclusive timeline range end in microseconds; requires --from-us.
+        #[arg(long)]
+        to_us: Option<u64>,
         #[arg(long)]
         overwrite: bool,
     },
@@ -532,6 +569,37 @@ async fn qicut_run(cli: QiCutCli) -> anyhow::Result<ExitCode> {
                     loudness_lufs,
                 },
             })
+            .await
+        }
+        QiCutCliCommand::ExportGif {
+            project,
+            sequence_id,
+            output_name,
+            frame,
+            fill,
+            width,
+            fps,
+            from_us,
+            to_us,
+            overwrite,
+        } => {
+            qicut_export_gif(
+                &project,
+                &sequence_id,
+                output_name.as_deref(),
+                QiCutGifExportOptions {
+                    frame,
+                    fill: match fill {
+                        QiCutCliGifFill::Contain => QiCutGifFill::Contain,
+                        QiCutCliGifFill::Cover => QiCutGifFill::Cover,
+                    },
+                    width,
+                    fps,
+                    from_us,
+                    to_us,
+                },
+                overwrite,
+            )
             .await
         }
         QiCutCliCommand::ExportAudio {
@@ -1613,6 +1681,52 @@ async fn qicut_render(request: QiCutCliRenderRequest<'_>) -> anyhow::Result<Exit
     let output_path = format!("exports/{output_name}");
     let result = engine
         .export_sequence_with_options(
+            &store,
+            &project,
+            sequence_id,
+            &output_path,
+            overwrite,
+            options,
+        )
+        .await?;
+    println!("{}", serde_json::to_string_pretty(&result)?);
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn qicut_export_gif(
+    manifest: &Path,
+    sequence_id: &str,
+    output_name: Option<&str>,
+    options: QiCutGifExportOptions,
+    overwrite: bool,
+) -> anyhow::Result<ExitCode> {
+    anyhow::ensure!(
+        (options.from_us.is_some() == options.to_us.is_some())
+            && options
+                .from_us
+                .zip(options.to_us)
+                .is_none_or(|(from, to)| from < to),
+        "--from-us and --to-us must be supplied together with from-us less than to-us"
+    );
+    anyhow::ensure!(
+        options
+            .width
+            .is_none_or(|value| value.is_finite() && (64.0..=1920.0).contains(&value)),
+        "--width must be between 64 and 1920 pixels"
+    );
+    anyhow::ensure!(
+        options
+            .fps
+            .is_none_or(|value| value.is_finite() && (1.0..=50.0).contains(&value)),
+        "--fps must be between 1 and 50"
+    );
+    let store = QiCutProjectStore::open(manifest)?;
+    let project = store.snapshot()?;
+    let engine = QiCutRenderEngine::from_environment();
+    let output_name = output_name.unwrap_or("QiCut-export.gif");
+    let output_path = format!("exports/{output_name}");
+    let result = engine
+        .export_sequence_gif(
             &store,
             &project,
             sequence_id,

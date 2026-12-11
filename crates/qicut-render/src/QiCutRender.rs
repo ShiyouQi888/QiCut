@@ -9,6 +9,9 @@ pub use qicut_audio_export::{
 };
 #[path = "QiCutBlend.rs"]
 mod qicut_blend;
+#[path = "QiCutGifExport.rs"]
+mod qicut_gif_export;
+pub use qicut_gif_export::{QiCutGifExportOptions, QiCutGifExportResult, QiCutGifFill};
 #[path = "QiCutCaption.rs"]
 mod qicut_caption;
 #[path = "QiCutColorBalance.rs"]
@@ -681,6 +684,14 @@ pub enum QiCutRenderError {
     InvalidVideoOutput,
     #[error("audio export requires a .wav, .m4a, or .mp3 output path")]
     InvalidAudioOutput,
+    #[error("GIF export requires a .gif output path")]
+    InvalidGifOutput,
+    #[error("GIF frame must be native or a ratio from 1:4 through 4:1")]
+    InvalidGifFrame,
+    #[error("GIF width must be between 32 and 8192 pixels")]
+    InvalidGifWidth,
+    #[error("GIF frame rate must be between 1 and 120 frames per second")]
+    InvalidGifFrameRate,
     #[error("render range requires both from_us and to_us, with from_us less than to_us")]
     InvalidRenderRange,
     #[error("render range end {end_us} us exceeds sequence duration {duration_us} us")]
@@ -806,6 +817,10 @@ impl QiCutRenderError {
             Self::OutputExists(_) => "OUTPUT_EXISTS",
             Self::InvalidVideoOutput => "INVALID_VIDEO_OUTPUT",
             Self::InvalidAudioOutput => "INVALID_AUDIO_OUTPUT",
+            Self::InvalidGifOutput => "INVALID_GIF_OUTPUT",
+            Self::InvalidGifFrame => "INVALID_GIF_FRAME",
+            Self::InvalidGifWidth => "INVALID_GIF_WIDTH",
+            Self::InvalidGifFrameRate => "INVALID_GIF_FRAME_RATE",
             Self::InvalidRenderRange => "INVALID_TIME_RANGE",
             Self::RenderRangeOutOfBounds { .. } => "TIME_OUT_OF_RANGE",
             Self::InvalidRenderScale => "INVALID_RENDER_SCALE",
@@ -4832,47 +4847,16 @@ impl QiCutRenderEngine {
                     .ok_or(QiCutRenderError::InvalidVideoOutput)?,
             )?;
         let output_temp_path = output_temp.into_temp_path();
-        let caption_files = plan
-            .caption_ass
-            .iter()
-            .map(|vtt| {
-                let mut file = Builder::new()
-                    .prefix("QiCut-caption-")
-                    .suffix(".ass")
-                    .tempfile()?;
-                file.write_all(vtt.as_bytes())?;
-                file.as_file().sync_all()?;
-                Ok(file)
-            })
-            .collect::<Result<Vec<_>, QiCutRenderError>>()?;
         let base_filter_graph = if pass_options.video_only {
-            &plan.video_filter_graph
+            plan.video_filter_graph.clone()
         } else {
-            &plan.filter_graph
+            plan.filter_graph.clone()
         };
-        let mut filter_graph = base_filter_graph.clone();
-        for (caption_index, caption_file) in caption_files.iter().enumerate() {
-            let filename = caption_file
-                .path()
-                .file_name()
-                .and_then(|name| name.to_str())
-                .ok_or_else(|| {
-                    QiCutRenderError::Media(
-                        "temporary caption filename is not valid UTF-8".to_owned(),
-                    )
-                })?;
-            filter_graph = filter_graph.replace(
-                &format!("{QICUT_CAPTION_FILE_TOKEN_PREFIX}{caption_index}"),
-                filename,
-            );
-        }
-        let mut filter_file = NamedTempFile::new_in(
-            output_path
-                .parent()
-                .ok_or(QiCutRenderError::InvalidVideoOutput)?,
-        )?;
-        filter_file.write_all(filter_graph.as_bytes())?;
-        filter_file.as_file().sync_all()?;
+        let output_parent = output_path
+            .parent()
+            .ok_or(QiCutRenderError::InvalidVideoOutput)?;
+        let (caption_files, filter_file) =
+            qicut_prepare_filter_graph(&plan.caption_ass, base_filter_graph, output_parent)?;
 
         let mut command = Command::new(&self.ffmpeg_executable);
         command
@@ -10122,6 +10106,43 @@ fn qicut_resolve_motion_blur(
 
 fn qicut_signed_seconds(seconds: f64) -> String {
     format!("{seconds:.9}")
+}
+
+fn qicut_prepare_filter_graph(
+    caption_ass: &[String],
+    mut filter_graph: String,
+    output_directory: &Path,
+) -> Result<(Vec<NamedTempFile>, NamedTempFile), QiCutRenderError> {
+    let caption_files = caption_ass
+        .iter()
+        .enumerate()
+        .map(|(caption_index, ass)| {
+            let mut file = Builder::new()
+                .prefix("QiCut-caption-")
+                .suffix(".ass")
+                .tempfile()?;
+            file.write_all(ass.as_bytes())?;
+            file.as_file().sync_all()?;
+            let filename = file
+                .path()
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or_else(|| {
+                    QiCutRenderError::Media(
+                        "temporary caption filename is not valid UTF-8".to_owned(),
+                    )
+                })?;
+            filter_graph = filter_graph.replace(
+                &format!("{QICUT_CAPTION_FILE_TOKEN_PREFIX}{caption_index}"),
+                filename,
+            );
+            Ok(file)
+        })
+        .collect::<Result<Vec<_>, QiCutRenderError>>()?;
+    let mut filter_file = NamedTempFile::new_in(output_directory)?;
+    filter_file.write_all(filter_graph.as_bytes())?;
+    filter_file.as_file().sync_all()?;
+    Ok((caption_files, filter_file))
 }
 
 fn qicut_valid_video_output(output_relative_path: &str, alpha: bool) -> bool {

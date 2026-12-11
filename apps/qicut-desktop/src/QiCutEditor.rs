@@ -58,9 +58,10 @@ use qicut_project::{
     qicut_update_caption_word_effect_styles,
 };
 use qicut_render::{
-    QiCutAudioExportFormat, QiCutAudioExportOptions, QiCutAudioPcmStream, QiCutRenderEngine,
-    QiCutRenderOptions, QiCutRenderSession, QiCutVideoFrame, QiCutVideoFrameStream,
-    QiCutWaveformPoint, qicut_isolate_visual_clip_project, qicut_render_openfilm_animated_sticker,
+    QiCutAudioExportFormat, QiCutAudioExportOptions, QiCutAudioPcmStream, QiCutGifExportOptions,
+    QiCutRenderEngine, QiCutRenderOptions, QiCutRenderSession, QiCutVideoFrame,
+    QiCutVideoFrameStream, QiCutWaveformPoint, qicut_isolate_visual_clip_project,
+    qicut_render_openfilm_animated_sticker,
 };
 use qicut_services::qicut_fetch_openfilm_library_file;
 use tokio::{net::TcpListener, sync::Semaphore, time::timeout};
@@ -20327,6 +20328,17 @@ pub(super) fn qicut_spawn_loudness_export(hwnd: HWND) -> Result<(), String> {
     )
 }
 
+pub(super) fn qicut_spawn_gif_export(hwnd: HWND) -> Result<(), String> {
+    let (store, project, sequence_id) = qicut_operation_context()?;
+    qicut_mark_busy("Exporting animated GIF (640 px, 15 fps)…")?;
+    let hwnd_token = hwnd as usize;
+    thread::spawn(move || {
+        let result = qicut_export_gif(&store, &project, &sequence_id);
+        qicut_finish_operation(hwnd_token as HWND, result);
+    });
+    Ok(())
+}
+
 pub(super) fn qicut_spawn_audio_export(
     hwnd: HWND,
     format: QiCutAudioExportFormat,
@@ -20451,6 +20463,39 @@ fn qicut_export(
     };
     Ok(QiCutUiOperationResult {
         status,
+        project: None,
+        selected_track_id: None,
+        selected_clip_id: None,
+        playhead_us: None,
+        preview: None,
+    })
+}
+
+fn qicut_export_gif(
+    store: &QiCutProjectStore,
+    project: &QiCutProject,
+    sequence_id: &str,
+) -> Result<QiCutUiOperationResult, String> {
+    let output = format!("exports/qicut-animation-{:x}.gif", qicut_timestamp());
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())?;
+    let result = runtime
+        .block_on(QiCutRenderEngine::from_environment().export_sequence_gif(
+            store,
+            project,
+            sequence_id,
+            &output,
+            false,
+            QiCutGifExportOptions::default(),
+        ))
+        .map_err(|error| error.to_string())?;
+    Ok(QiCutUiOperationResult {
+        status: format!(
+            "Exported animated GIF {} ({}×{}, {} fps, infinite loop)",
+            result.output_relative_path, result.width, result.height, result.fps
+        ),
         project: None,
         selected_track_id: None,
         selected_clip_id: None,

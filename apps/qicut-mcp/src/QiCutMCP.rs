@@ -131,8 +131,9 @@ use qicut_project::{
     qicut_update_caption_visual_styles_for_track, qicut_update_caption_word_effect_styles,
 };
 use qicut_render::{
-    QiCutAudioExportOptions, QiCutColorMatchReference, QiCutRenderEngine, QiCutRenderJobOptions,
-    QiCutRenderOptions, qicut_isolate_visual_clip_project, qicut_list_system_fonts,
+    QiCutAudioExportOptions, QiCutColorMatchReference, QiCutGifExportOptions, QiCutGifFill,
+    QiCutRenderEngine, QiCutRenderJobOptions, QiCutRenderOptions,
+    qicut_isolate_visual_clip_project, qicut_list_system_fonts,
     qicut_render_openfilm_animated_sticker,
 };
 use qicut_render_jobs::{
@@ -193,6 +194,19 @@ fn qicut_project_package_file_name_is_valid(file_name: &str) -> bool {
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
     })
+}
+
+fn qicut_gif_export_file_name_is_valid(file_name: &str) -> bool {
+    let has_gif_extension = file_name
+        .rsplit_once('.')
+        .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("gif"));
+    has_gif_extension
+        && file_name.len() <= 128
+        && file_name.trim() == file_name
+        && !file_name
+            .bytes()
+            .any(|byte| byte.is_ascii_control() || b"/\\<>:\"|?*".contains(&byte))
+        && !matches!(file_name, ".gif" | "..gif")
 }
 
 fn qicut_audio_export_file_name_is_valid(file_name: &str) -> bool {
@@ -1945,6 +1959,39 @@ pub struct QiCutRenderInput {
     pub shutter: Option<f64>,
     /// Normalize the final sequence mix to an integrated loudness target from -70 through -5 LUFS.
     pub loudness_lufs: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QiCutMcpGifFill {
+    Contain,
+    Cover,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutGifExportInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub sequence_id: String,
+    /// Plain output filename under the project's exports folder.
+    #[schemars(length(min = 5, max = 128))]
+    pub output_name: String,
+    pub overwrite: bool,
+    /// Optional delivery frame ratio, such as 16:9 or 9:16; defaults to native.
+    #[schemars(length(max = 16))]
+    pub frame: Option<String>,
+    /// Fit with centered black bars or crop to fill; defaults to contain.
+    pub fill: Option<QiCutMcpGifFill>,
+    /// Requested long edge in pixels (64-1920); defaults to 640.
+    #[schemars(range(min = 64.0, max = 1920.0))]
+    pub width: Option<f64>,
+    /// Frames per second (1-50); defaults to 15. Fractional rates are supported.
+    #[schemars(range(min = 1.0, max = 50.0))]
+    pub fps: Option<f64>,
+    /// Inclusive timeline range start in microseconds. Supply this together with to_us.
+    pub from_us: Option<u64>,
+    /// Exclusive timeline range end in microseconds. Supply this together with from_us.
+    pub to_us: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -4301,6 +4348,7 @@ impl QiCutMcpServer {
                 "audio.loudness_analysis",
                 "audio.export",
                 "audio.export_stems",
+                "render.export_gif",
                 "audio.transcribe",
                 "audio.synthesize",
                 "audio.voice_catalog",
@@ -4526,6 +4574,7 @@ impl QiCutMcpServer {
             },
             "render": {
                 "video_export": "MP4, H.264 video, AAC audio",
+                "gif_export": "render.export_gif writes an infinitely looping palette-optimized GIF from the shared video render graph; width is 64-1920 px (default 640), fps is 1-50 (default 15), frame ratios from 1:4 through 4:1 and contain/cover framing are supported, along with an optional half-open timeline range",
                 "alpha_export": "MOV, lossless QTRLE video with ARGB alpha, AAC audio; set alpha=true and use an .mov output_name",
                 "resolution_scaling": "Set four_k=true for 3840 px output width, or scale to a factor from 0.1 to 8; explicit scale takes precedence",
                 "range_export": "Set from_us and to_us together to export the timeline interval [from_us, to_us); both are integer microseconds and to_us must not exceed sequence duration",
@@ -11871,6 +11920,86 @@ impl QiCutMcpServer {
             .await
         {
             Ok(result) => Self::response_ok(json!(result)),
+            Err(error) => Self::response_error(error.code(), error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "render.export_gif",
+        description = "Export the sequence as an infinitely looping animated GIF. width is the requested long edge in pixels (64-1920, default 640); fps is 1-50 (default 15). frame accepts native or a ratio such as 16:9/9:16 (1:4 through 4:1); fill is contain (default) or cover. Captions, animation, effects, and color use the shared video graph before difference-palette/Sierra dithering. Optional from_us/to_us selects [from_us, to_us). Audio and alpha are not included. Supply the current expected_revision."
+    )]
+    async fn render_export_gif(
+        &self,
+        Parameters(input): Parameters<QiCutGifExportInput>,
+    ) -> Json<QiCutToolResponse> {
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        if project.revision != input.expected_revision {
+            return Self::response_error(
+                "REVISION_CONFLICT",
+                format!(
+                    "expected revision {}, actual {}",
+                    input.expected_revision, project.revision
+                ),
+            );
+        }
+        if !qicut_gif_export_file_name_is_valid(&input.output_name) {
+            return Self::response_error(
+                "INVALID_GIF_OUTPUT",
+                "output_name must be a plain .gif filename without path separators, reserved filename characters, or control characters",
+            );
+        }
+        if !qicut_render_range_input_is_valid(input.from_us, input.to_us) {
+            return Self::response_error(
+                "INVALID_TIME_RANGE",
+                "from_us and to_us must be supplied together, with from_us less than to_us",
+            );
+        }
+        if input
+            .width
+            .is_some_and(|width| !width.is_finite() || !(64.0..=1920.0).contains(&width))
+        {
+            return Self::response_error(
+                "INVALID_GIF_WIDTH",
+                "width must be from 64 through 1920 pixels",
+            );
+        }
+        if input
+            .fps
+            .is_some_and(|fps| !fps.is_finite() || !(1.0..=50.0).contains(&fps))
+        {
+            return Self::response_error("INVALID_GIF_FRAME_RATE", "fps must be from 1 through 50");
+        }
+        let _render_slot = match self.render_jobs.acquire_render_slot().await {
+            Ok(permit) => permit,
+            Err(code) => return Self::response_error(code, "render capacity is unavailable"),
+        };
+        let engine = QiCutRenderEngine::from_environment();
+        let output_relative_path = format!("exports/{}", input.output_name);
+        match engine
+            .export_sequence_gif(
+                &self.store,
+                &project,
+                &input.sequence_id,
+                &output_relative_path,
+                input.overwrite,
+                QiCutGifExportOptions {
+                    frame: input.frame,
+                    fill: match input.fill {
+                        Some(QiCutMcpGifFill::Contain) | None => QiCutGifFill::Contain,
+                        Some(QiCutMcpGifFill::Cover) => QiCutGifFill::Cover,
+                    },
+                    width: input.width,
+                    fps: input.fps,
+                    from_us: input.from_us,
+                    to_us: input.to_us,
+                },
+            )
+            .await
+        {
+            Ok(result) => Self::response_ok(result),
             Err(error) => Self::response_error(error.code(), error.to_string()),
         }
     }
