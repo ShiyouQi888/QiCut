@@ -175,6 +175,7 @@ const QICUT_RENDER_MAX_UNIQUE_OPENFILM_FILTER_CURVES: usize = 128;
 static QICUT_MEDIA_ANALYSIS_SEMAPHORE: OnceLock<Semaphore> = OnceLock::new();
 static QICUT_MEDIA_CACHE_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 static QICUT_SYSTEM_FONT_DATABASE: OnceLock<QiCutFontDatabase> = OnceLock::new();
+static QICUT_SYSTEM_FONT_CJK_PRIORITIES: OnceLock<HashMap<String, u8>> = OnceLock::new();
 
 #[derive(Clone, Debug, Serialize)]
 pub struct QiCutSystemFontFamily {
@@ -232,6 +233,64 @@ pub fn qicut_list_system_fonts() -> Vec<QiCutSystemFontFamily> {
             styles: styles.into_iter().collect(),
         })
         .collect()
+}
+
+/// List system fonts with verified Simplified Chinese, Japanese, and Korean coverage first.
+///
+/// Coverage is determined from representative required glyphs in installed font cmap tables,
+/// not from family-name heuristics. Fonts remain alphabetically ordered within each group.
+pub fn qicut_list_system_fonts_cjk_first() -> Vec<QiCutSystemFontFamily> {
+    let priorities = QICUT_SYSTEM_FONT_CJK_PRIORITIES.get_or_init(|| {
+        const SCRIPT_SAMPLES: [&[char]; 3] = [
+            &['中', '国', '汉', '语'],
+            &['日', '本', '語', 'あ', 'ア'],
+            &['한', '글', '가', '나'],
+        ];
+
+        let database = qicut_system_font_database();
+        let mut priorities = HashMap::<String, u8>::new();
+        for face in database.faces() {
+            let priority = database
+                .with_face_data(face.id, |data, face_index| {
+                    let font = FontRef::from_index(data, face_index).ok()?;
+                    let cmap = font.cmap().ok()?;
+                    SCRIPT_SAMPLES
+                        .iter()
+                        .position(|sample| {
+                            sample
+                                .iter()
+                                .all(|character| cmap.map_codepoint(*character as u32).is_some())
+                        })
+                        .and_then(|priority| u8::try_from(priority).ok())
+                })
+                .flatten();
+            let Some(priority) = priority else {
+                continue;
+            };
+            for (family, _) in &face.families {
+                if family.starts_with('.') || family.trim().is_empty() {
+                    continue;
+                }
+                priorities
+                    .entry(family.to_lowercase())
+                    .and_modify(|current| *current = (*current).min(priority))
+                    .or_insert(priority);
+            }
+        }
+        priorities
+    });
+
+    let mut fonts = qicut_list_system_fonts();
+    fonts.sort_by_key(|font| {
+        (
+            priorities
+                .get(&font.family.to_lowercase())
+                .copied()
+                .unwrap_or(3),
+            font.family.to_lowercase(),
+        )
+    });
+    fonts
 }
 
 #[derive(Clone, Debug)]

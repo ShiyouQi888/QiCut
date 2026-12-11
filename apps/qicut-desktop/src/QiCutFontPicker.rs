@@ -84,7 +84,7 @@ fn qicut_recent_font_families() -> Vec<String> {
 fn qicut_font_picker_system_families() -> &'static [String] {
     QICUT_FONT_PICKER_SYSTEM_FAMILIES
         .get_or_init(|| {
-            qicut_render::qicut_list_system_fonts()
+            qicut_render::qicut_list_system_fonts_cjk_first()
                 .into_iter()
                 .map(|font| font.family)
                 .collect()
