@@ -149,6 +149,8 @@ pub(super) const QICUT_INSPECTOR_COLOR_GRADE_LIST_TOP: i32 = 500;
 pub(super) const QICUT_INSPECTOR_COLOR_GRADE_ROW_HEIGHT: i32 = 28;
 pub(super) const QICUT_INSPECTOR_COLOR_SHOT_ACTION_TOP: i32 = 470;
 pub(super) const QICUT_INSPECTOR_COLOR_SHOT_LIST_TOP: i32 = 500;
+pub(super) const QICUT_INSPECTOR_COLOR_SHOT_COMPARE_TOP: i32 = 518;
+pub(super) const QICUT_INSPECTOR_COLOR_SHOT_COMPARE_HEIGHT: i32 = 66;
 pub(super) const QICUT_INSPECTOR_COLOR_SHOT_ROW_HEIGHT: i32 = 66;
 pub(super) const QICUT_INSPECTOR_COLOR_LIST_TOP: i32 = 468;
 pub(super) const QICUT_INSPECTOR_COLOR_ROW_HEIGHT: i32 = 22;
@@ -924,6 +926,38 @@ pub(super) fn qicut_color_reference_clip_id(state: &QiCutDesktopState) -> Option
         .filter(|track| matches!(track.kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay))
         .any(|track| track.clips.iter().any(|clip| clip.id == *clip_id))
         .then_some(clip_id.as_str())
+}
+
+pub(super) fn qicut_color_shot_comparison_ids(
+    state: &QiCutDesktopState,
+    shots: &[QiCutDesktopColorShot],
+) -> Option<(String, String)> {
+    let reference_clip_id = qicut_color_reference_clip_id(state)?;
+    let selected_clip_id = state
+        .selected_clip_id
+        .as_deref()
+        .filter(|clip_id| *clip_id != reference_clip_id)
+        .or_else(|| {
+            state
+                .selected_clip_ids
+                .iter()
+                .map(String::as_str)
+                .find(|clip_id| *clip_id != reference_clip_id)
+        })?;
+    if !shots.iter().any(|shot| shot.clip_id == reference_clip_id)
+        || !shots.iter().any(|shot| shot.clip_id == selected_clip_id)
+    {
+        return None;
+    }
+    Some((reference_clip_id.to_owned(), selected_clip_id.to_owned()))
+}
+
+pub(super) fn qicut_color_shot_list_top(has_comparison: bool) -> i32 {
+    if has_comparison {
+        QICUT_INSPECTOR_COLOR_SHOT_COMPARE_TOP + QICUT_INSPECTOR_COLOR_SHOT_COMPARE_HEIGHT + 8
+    } else {
+        QICUT_INSPECTOR_COLOR_SHOT_LIST_TOP
+    }
 }
 
 fn qicut_prune_playback_solo_track_ids(state: &mut QiCutDesktopState) {
@@ -2180,7 +2214,8 @@ pub(super) fn qicut_request_color_shot_thumbnails(hwnd: HWND) {
             return;
         };
         let shots = qicut_color_shots(&state);
-        let list_top = QICUT_INSPECTOR_COLOR_SHOT_LIST_TOP;
+        let comparison_ids = qicut_color_shot_comparison_ids(&state, &shots);
+        let list_top = qicut_color_shot_list_top(comparison_ids.is_some());
         let timeline_top = super::qicut_timeline::qicut_timeline_top(client.bottom);
         let visible_rows =
             (timeline_top - 10 - list_top).max(0) / QICUT_INSPECTOR_COLOR_SHOT_ROW_HEIGHT;
@@ -2191,18 +2226,29 @@ pub(super) fn qicut_request_color_shot_thumbnails(hwnd: HWND) {
             .iter()
             .skip(first_row)
             .take(visible_rows as usize)
-            .map(|shot| (shot, shot.rendered_thumbnail_key.clone()))
             .collect::<Vec<_>>();
-        let desired_keys = visible_shots
+        let mut requested_shots = Vec::with_capacity(visible_shots.len() + 2);
+        if let Some((reference_clip_id, selected_clip_id)) = comparison_ids {
+            requested_shots.extend(
+                [reference_clip_id, selected_clip_id]
+                    .iter()
+                    .filter_map(|clip_id| shots.iter().find(|shot| shot.clip_id == **clip_id)),
+            );
+        }
+        requested_shots.extend(visible_shots);
+        let mut seen_keys = HashSet::new();
+        requested_shots.retain(|shot| seen_keys.insert(shot.rendered_thumbnail_key.clone()));
+        let desired_keys = requested_shots
             .iter()
-            .map(|(_, key)| key.clone())
+            .map(|shot| shot.rendered_thumbnail_key.clone())
             .collect::<HashSet<_>>();
         let project = Arc::new(project.clone());
         let mut jobs = Vec::new();
-        for (shot, key) in visible_shots
+        for shot in requested_shots
             .into_iter()
             .take(QICUT_COLOR_SHOT_THUMBNAIL_REQUEST_BATCH)
         {
+            let key = shot.rendered_thumbnail_key.clone();
             if state.color_shot_thumbnail_cache.contains_key(&key)
                 || state.color_shot_thumbnail_pending.contains(&key)
                 || state.color_shot_thumbnail_failed.contains(&key)

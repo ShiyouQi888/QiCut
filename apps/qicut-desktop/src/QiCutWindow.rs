@@ -11305,24 +11305,29 @@ fn qicut_handle_color_shots_inspector_click(
     if y < QICUT_INSPECTOR_COLOR_SHOT_LIST_TOP {
         return false;
     }
-    let timeline_top = qicut_timeline::qicut_timeline_top(client_height);
-    if y >= timeline_top {
-        return false;
-    }
-    let visible_rows = (timeline_top - 10 - QICUT_INSPECTOR_COLOR_SHOT_LIST_TOP).max(0)
-        / QICUT_INSPECTOR_COLOR_SHOT_ROW_HEIGHT;
-    if visible_rows == 0 {
-        return false;
-    }
     let Some(state) = qicut_editor::qicut_lock_state() else {
         return false;
     };
     let shots = qicut_editor::qicut_color_shots(&state);
+    let list_top = qicut_editor::qicut_color_shot_list_top(
+        qicut_editor::qicut_color_shot_comparison_ids(&state, &shots).is_some(),
+    );
+    if y < list_top {
+        return true;
+    }
+    let timeline_top = qicut_timeline::qicut_timeline_top(client_height);
+    if y >= timeline_top {
+        return false;
+    }
+    let visible_rows =
+        (timeline_top - 10 - list_top).max(0) / QICUT_INSPECTOR_COLOR_SHOT_ROW_HEIGHT;
+    if visible_rows == 0 {
+        return false;
+    }
     let first_row = state
         .inspector_color_shot_scroll
         .min(shots.len().saturating_sub(visible_rows as usize));
-    let visible_index = ((y - QICUT_INSPECTOR_COLOR_SHOT_LIST_TOP)
-        / QICUT_INSPECTOR_COLOR_SHOT_ROW_HEIGHT) as usize;
+    let visible_index = ((y - list_top) / QICUT_INSPECTOR_COLOR_SHOT_ROW_HEIGHT) as usize;
     if visible_index >= visible_rows as usize {
         return false;
     }
@@ -11431,7 +11436,12 @@ unsafe fn qicut_handle_inspector_wheel(
             qicut_editor::QICUT_INSPECTOR_COLOR_GRADE_ROW_HEIGHT,
         ),
         qicut_editor::QiCutDesktopInspectorMode::ColorShots => (
-            qicut_editor::QICUT_INSPECTOR_COLOR_SHOT_LIST_TOP,
+            {
+                let shots = qicut_editor::qicut_color_shots(&state);
+                qicut_editor::qicut_color_shot_list_top(
+                    qicut_editor::qicut_color_shot_comparison_ids(&state, &shots).is_some(),
+                )
+            },
             qicut_editor::QICUT_INSPECTOR_COLOR_SHOT_ROW_HEIGHT,
         ),
         qicut_editor::QiCutDesktopInspectorMode::Blend => (
