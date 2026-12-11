@@ -58,7 +58,7 @@ zip = { version = "6.0.0", default-features = false }
 zeroize = "1.9.0"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 html5ever = "0.39"
-image = { version = "0.25.10", default-features = false, features = ["png"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
 mediapipe = "=0.1.0"
 ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "ndarray", "load-dynamic", "api-20"] }
 sha2 = "0.10"

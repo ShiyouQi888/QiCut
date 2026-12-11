@@ -1,5 +1,7 @@
 //! QiCut's native AI workspace window and the human approval surface for MCP edits.
 
+#[path = "QiCutAgentAttachments.rs"]
+mod qicut_agent_attachments;
 #[path = "QiCutAgentRuntime.rs"]
 mod qicut_agent_runtime;
 #[path = "QiCutAgentSessionStore.rs"]
@@ -10,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{SyncSender, sync_channel},
     },
     thread,
@@ -82,17 +84,26 @@ const QICUT_AGENT_CONTROL_DELETE_SESSION: u16 = 5209;
 const QICUT_AGENT_CONTROL_CANCEL: u16 = 5210;
 const QICUT_AGENT_CONTROL_RUN_LOG: u16 = 5211;
 const QICUT_AGENT_CONTROL_MANAGE_SERVICES: u16 = 5212;
+const QICUT_AGENT_CONTROL_ATTACH_IMAGE: u16 = 5213;
+const QICUT_AGENT_CONTROL_CLEAR_ATTACHMENTS: u16 = 5214;
+const QICUT_AGENT_CONTROL_ATTACHMENT_STATUS: u16 = 5215;
 const QICUT_AGENT_CBN_SELCHANGE: u16 = 1;
 const QICUT_AGENT_WM_APPROVAL: u32 = 0x8000 + 62;
 const QICUT_AGENT_WM_COMPLETE: u32 = 0x8000 + 63;
 const QICUT_AGENT_WM_STREAM: u32 = 0x8000 + 64;
+const QICUT_AGENT_WM_ATTACHMENT_READY: u32 = 0x8000 + 65;
 const QICUT_AGENT_TRANSCRIPT_LIMIT: usize = 120_000;
 const QICUT_AGENT_APPROVAL_TIMEOUT: Duration = Duration::from_secs(300);
+const QICUT_AGENT_MAX_DRAFT_IMAGES: usize = 2;
 
 static QICUT_AGENT_CLASS_REGISTERED: OnceLock<()> = OnceLock::new();
 static QICUT_AGENT_WINDOWS: OnceLock<Mutex<HashMap<isize, QiCutAgentWindowState>>> =
     OnceLock::new();
 static QICUT_AGENT_WINDOW_HANDLE: OnceLock<Mutex<isize>> = OnceLock::new();
+static QICUT_AGENT_NEXT_ATTACHMENT_TOKEN: AtomicU64 = AtomicU64::new(1);
+
+type QiCutAgentAttachmentResult = Result<qicut_agent_runtime::QiCutAgentImageAttachment, String>;
+type QiCutAgentAttachmentResultSlot = Arc<Mutex<Vec<(u64, QiCutAgentAttachmentResult)>>>;
 
 struct QiCutAgentApproval {
     tool_name: String,
@@ -113,6 +124,9 @@ struct QiCutAgentWindowState {
     pending: bool,
     pending_prompt: Option<String>,
     pending_run: Option<Arc<Mutex<qicut_agent_session_store::QiCutAgentRunRecord>>>,
+    attachments: Vec<qicut_agent_runtime::QiCutAgentImageAttachment>,
+    pending_attachment_token: Option<u64>,
+    attachment_results: QiCutAgentAttachmentResultSlot,
     streaming_text_started: bool,
     stream_chunks: Arc<Mutex<Vec<String>>>,
     shared_result: Arc<Mutex<Option<Result<qicut_agent_runtime::QiCutAgentTurn, String>>>>,
@@ -212,6 +226,14 @@ unsafe extern "system" fn qicut_agent_window_proc(
                     qicut_agent_send(hwnd);
                     return 0;
                 }
+                if notification == 0 && command == QICUT_AGENT_CONTROL_ATTACH_IMAGE {
+                    qicut_agent_attach_image(hwnd);
+                    return 0;
+                }
+                if notification == 0 && command == QICUT_AGENT_CONTROL_CLEAR_ATTACHMENTS {
+                    qicut_agent_clear_attachments(hwnd);
+                    return 0;
+                }
                 if notification == 0 && command == QICUT_AGENT_CONTROL_CLEAR {
                     qicut_agent_clear(hwnd);
                     return 0;
@@ -256,6 +278,10 @@ unsafe extern "system" fn qicut_agent_window_proc(
             }
             QICUT_AGENT_WM_STREAM => {
                 qicut_agent_flush_stream(hwnd);
+                0
+            }
+            QICUT_AGENT_WM_ATTACHMENT_READY => {
+                qicut_agent_complete_attachment(hwnd);
                 0
             }
             super::qicut_service_settings::QICUT_PROVIDER_REFRESH_MESSAGE => {
@@ -368,6 +394,9 @@ unsafe fn qicut_agent_initialize_window(hwnd: HWND) {
         pending: false,
         pending_prompt: None,
         pending_run: None,
+        attachments: Vec::new(),
+        pending_attachment_token: None,
+        attachment_results: Arc::new(Mutex::new(Vec::new())),
         streaming_text_started: false,
         stream_chunks: Arc::new(Mutex::new(Vec::new())),
         shared_result: Arc::new(Mutex::new(None)),
@@ -386,6 +415,7 @@ unsafe fn qicut_agent_initialize_window(hwnd: HWND) {
         qicut_agent_fill_session_combo(hwnd);
         qicut_agent_set_pending(hwnd, false);
         qicut_agent_layout(hwnd);
+        qicut_agent_sync_attachments(hwnd);
         qicut_agent_sync_transcript(hwnd);
     }
 }
@@ -490,6 +520,27 @@ unsafe fn qicut_agent_create_controls(hwnd: HWND) {
                 | WS_VSCROLL
                 | (ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32,
             QICUT_AGENT_CONTROL_PROMPT,
+        );
+        qicut_agent_create_control(
+            hwnd,
+            "BUTTON",
+            "Attach image…",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+            QICUT_AGENT_CONTROL_ATTACH_IMAGE,
+        );
+        qicut_agent_create_control(
+            hwnd,
+            "BUTTON",
+            "Clear images",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+            QICUT_AGENT_CONTROL_CLEAR_ATTACHMENTS,
+        );
+        qicut_agent_create_control(
+            hwnd,
+            "STATIC",
+            "No images attached. Up to 2 PNG, JPEG, or WebP images per request.",
+            WS_CHILD | WS_VISIBLE,
+            QICUT_AGENT_CONTROL_ATTACHMENT_STATUS,
         );
         qicut_agent_create_control(
             hwnd,
@@ -654,8 +705,8 @@ unsafe fn qicut_agent_layout(hwnd: HWND) {
     let margin = 12;
     let top_width = (width - margin * 3) / 2;
     let transcript_y = 84;
-    let transcript_height = (height - 258).max(150);
-    let prompt_y = transcript_y + transcript_height + 12;
+    let transcript_height = (height - 288).max(150);
+    let prompt_y = transcript_y + transcript_height + 42;
     let prompt_height = (height - prompt_y - 52).max(72);
     unsafe {
         MoveWindow(
@@ -720,6 +771,30 @@ unsafe fn qicut_agent_layout(hwnd: HWND) {
             prompt_y,
             width - margin * 2,
             prompt_height,
+            1,
+        );
+        MoveWindow(
+            GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_ATTACH_IMAGE)),
+            margin,
+            prompt_y - 30,
+            112,
+            24,
+            1,
+        );
+        MoveWindow(
+            GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_CLEAR_ATTACHMENTS)),
+            margin + 120,
+            prompt_y - 30,
+            104,
+            24,
+            1,
+        );
+        MoveWindow(
+            GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_ATTACHMENT_STATUS)),
+            margin + 236,
+            prompt_y - 28,
+            width - margin * 2 - 236,
+            20,
             1,
         );
         MoveWindow(
@@ -804,10 +879,12 @@ unsafe fn qicut_agent_select_session(hwnd: HWND) {
                     state.session_title = session_title;
                     state.messages = messages;
                     state.transcript = qicut_agent_session_transcript(&state.messages);
+                    qicut_agent_clear_attachment_draft(state);
                 }
             }
             unsafe {
                 qicut_agent_fill_session_combo(hwnd);
+                qicut_agent_sync_attachments(hwnd);
                 qicut_agent_sync_transcript(hwnd);
             }
         }
@@ -840,9 +917,11 @@ unsafe fn qicut_agent_new_session(hwnd: HWND) {
                 state.messages.clear();
                 state.transcript =
                     "New QiCut AI session. Describe an edit or animation.\r\n\r\n".to_owned();
+                qicut_agent_clear_attachment_draft(state);
             }
             unsafe {
                 qicut_agent_fill_session_combo(hwnd);
+                qicut_agent_sync_attachments(hwnd);
                 qicut_agent_sync_transcript(hwnd);
             }
         }
@@ -923,10 +1002,12 @@ unsafe fn qicut_agent_delete_session(hwnd: HWND) {
                     state.session_title = session_title;
                     state.messages = messages;
                     state.transcript = qicut_agent_session_transcript(&state.messages);
+                    qicut_agent_clear_attachment_draft(state);
                 }
             }
             unsafe {
                 qicut_agent_fill_session_combo(hwnd);
+                qicut_agent_sync_attachments(hwnd);
                 qicut_agent_sync_transcript(hwnd);
             }
         }
@@ -971,12 +1052,233 @@ unsafe fn qicut_agent_refresh_project_context(hwnd: HWND) -> Result<(), String> 
         state.session_title = loaded.title;
         state.messages = loaded.messages;
         state.transcript = qicut_agent_session_transcript(&state.messages);
+        qicut_agent_clear_attachment_draft(state);
     }
     unsafe {
         qicut_agent_fill_session_combo(hwnd);
+        qicut_agent_sync_attachments(hwnd);
         qicut_agent_sync_transcript(hwnd);
     }
     Ok(())
+}
+
+unsafe fn qicut_agent_attach_image(hwnd: HWND) {
+    let state = QICUT_AGENT_WINDOWS
+        .get()
+        .and_then(|windows| windows.lock().ok())
+        .and_then(|windows| {
+            windows.get(&(hwnd as isize)).map(|state| {
+                (
+                    state.pending,
+                    state.pending_attachment_token.is_some(),
+                    state.attachments.len(),
+                )
+            })
+        });
+    let Some((pending, attachment_pending, attachment_count)) = state else {
+        return;
+    };
+    if pending || attachment_pending {
+        return;
+    }
+    if attachment_count >= QICUT_AGENT_MAX_DRAFT_IMAGES {
+        unsafe {
+            qicut_agent_append_message(
+                hwnd,
+                "This QiCut AI request already has the maximum of two attached images.",
+            )
+        };
+        return;
+    }
+    let Some(path) = (unsafe { qicut_agent_attachments::qicut_agent_choose_image_file(hwnd) })
+    else {
+        return;
+    };
+    let token = QICUT_AGENT_NEXT_ATTACHMENT_TOKEN.fetch_add(1, Ordering::Relaxed);
+    let result_slot = QICUT_AGENT_WINDOWS
+        .get()
+        .and_then(|windows| windows.lock().ok())
+        .and_then(|mut windows| {
+            let state = windows.get_mut(&(hwnd as isize))?;
+            if state.pending || state.pending_attachment_token.is_some() {
+                return None;
+            }
+            state.pending_attachment_token = Some(token);
+            Some(Arc::clone(&state.attachment_results))
+        });
+    let Some(result_slot) = result_slot else {
+        return;
+    };
+    unsafe { qicut_agent_sync_attachments(hwnd) };
+
+    let window_id = hwnd as isize;
+    let worker = thread::Builder::new()
+        .name("qicut-agent-image-attachment".to_owned())
+        .spawn(move || {
+            let result = qicut_agent_runtime::qicut_agent_prepare_image_attachment(&path);
+            if let Ok(mut results) = result_slot.lock() {
+                results.push((token, result));
+            }
+            unsafe {
+                PostMessageW(window_id as HWND, QICUT_AGENT_WM_ATTACHMENT_READY, 0, 0);
+            }
+        });
+    if let Err(error) = worker {
+        if let Some(windows) = QICUT_AGENT_WINDOWS.get()
+            && let Ok(mut windows) = windows.lock()
+            && let Some(state) = windows.get_mut(&(hwnd as isize))
+            && state.pending_attachment_token == Some(token)
+        {
+            state.pending_attachment_token = None;
+        }
+        unsafe {
+            qicut_agent_append_message(
+                hwnd,
+                &format!("QiCut could not prepare the selected image: {error}"),
+            );
+            qicut_agent_sync_attachments(hwnd);
+        }
+    }
+}
+
+unsafe fn qicut_agent_complete_attachment(hwnd: HWND) {
+    let pending = QICUT_AGENT_WINDOWS
+        .get()
+        .and_then(|windows| windows.lock().ok())
+        .and_then(|windows| {
+            windows.get(&(hwnd as isize)).map(|state| {
+                (
+                    state.pending_attachment_token,
+                    Arc::clone(&state.attachment_results),
+                )
+            })
+        });
+    let Some((pending_token, result_slot)) = pending else {
+        return;
+    };
+    let result = result_slot.lock().ok().and_then(|mut results| {
+        results.retain(|(token, _)| Some(*token) == pending_token);
+        let token = pending_token?;
+        let index = results
+            .iter()
+            .position(|(candidate, _)| *candidate == token)?;
+        Some(results.swap_remove(index).1)
+    });
+    let Some(result) = result else {
+        unsafe { qicut_agent_sync_attachments(hwnd) };
+        return;
+    };
+    let mut message = None;
+    if let Some(windows) = QICUT_AGENT_WINDOWS.get()
+        && let Ok(mut windows) = windows.lock()
+        && let Some(state) = windows.get_mut(&(hwnd as isize))
+        && state.pending_attachment_token == pending_token
+    {
+        state.pending_attachment_token = None;
+        match result {
+            Ok(image) if state.attachments.len() < QICUT_AGENT_MAX_DRAFT_IMAGES => {
+                state.attachments.push(image);
+            }
+            Ok(_) => {
+                message = Some("The QiCut AI image attachment limit was reached.".to_owned());
+            }
+            Err(error) => message = Some(error),
+        }
+    }
+    if let Some(message) = message {
+        unsafe { qicut_agent_append_message(hwnd, &message) };
+    }
+    unsafe { qicut_agent_sync_attachments(hwnd) };
+}
+
+unsafe fn qicut_agent_clear_attachments(hwnd: HWND) {
+    let cleared = QICUT_AGENT_WINDOWS
+        .get()
+        .and_then(|windows| windows.lock().ok())
+        .and_then(|mut windows| {
+            let state = windows.get_mut(&(hwnd as isize))?;
+            if state.pending {
+                return Some(false);
+            }
+            state.attachments.clear();
+            state.pending_attachment_token = None;
+            if let Ok(mut results) = state.attachment_results.lock() {
+                results.clear();
+            }
+            Some(true)
+        })
+        .unwrap_or(false);
+    if !cleared {
+        unsafe {
+            qicut_agent_append_message(
+                hwnd,
+                "Wait for the current AI request before clearing image attachments.",
+            )
+        };
+        return;
+    }
+    unsafe { qicut_agent_sync_attachments(hwnd) };
+}
+
+unsafe fn qicut_agent_sync_attachments(hwnd: HWND) {
+    let attachment_state = QICUT_AGENT_WINDOWS
+        .get()
+        .and_then(|windows| windows.lock().ok())
+        .and_then(|windows| {
+            windows.get(&(hwnd as isize)).map(|state| {
+                (
+                    state
+                        .attachments
+                        .iter()
+                        .map(|attachment| attachment.file_name.clone())
+                        .collect::<Vec<_>>(),
+                    state.pending_attachment_token.is_some(),
+                    state.pending,
+                )
+            })
+        });
+    let Some((file_names, attachment_pending, turn_pending)) = attachment_state else {
+        return;
+    };
+    let status = if attachment_pending {
+        "Preparing image in the background…".to_owned()
+    } else if file_names.is_empty() {
+        "No images attached. PNG/JPEG/WebP; max 2 images per request.".to_owned()
+    } else {
+        format!(
+            "{}/{} images: {} (temporary model context)",
+            file_names.len(),
+            QICUT_AGENT_MAX_DRAFT_IMAGES,
+            file_names.join(", ")
+        )
+    };
+    let status = qicut_wide(&qicut_agent_truncate(&status, 220));
+    unsafe {
+        SetWindowTextW(
+            GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_ATTACHMENT_STATUS)),
+            status.as_ptr(),
+        );
+        EnableWindow(
+            GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_ATTACH_IMAGE)),
+            i32::from(
+                !turn_pending
+                    && !attachment_pending
+                    && file_names.len() < QICUT_AGENT_MAX_DRAFT_IMAGES,
+            ),
+        );
+        EnableWindow(
+            GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_CLEAR_ATTACHMENTS)),
+            i32::from(!turn_pending && (attachment_pending || !file_names.is_empty())),
+        );
+    }
+}
+
+fn qicut_agent_clear_attachment_draft(state: &mut QiCutAgentWindowState) {
+    state.attachments.clear();
+    state.pending_attachment_token = None;
+    if let Ok(mut results) = state.attachment_results.lock() {
+        results.clear();
+    }
 }
 
 unsafe fn qicut_agent_send(hwnd: HWND) {
@@ -986,6 +1288,24 @@ unsafe fn qicut_agent_send(hwnd: HWND) {
         .and_then(|windows| windows.get(&(hwnd as isize)).map(|state| state.pending))
         .unwrap_or(false);
     if already_pending {
+        return;
+    }
+    let attachment_pending = QICUT_AGENT_WINDOWS
+        .get()
+        .and_then(|windows| windows.lock().ok())
+        .and_then(|windows| {
+            windows
+                .get(&(hwnd as isize))
+                .map(|state| state.pending_attachment_token.is_some())
+        })
+        .unwrap_or(false);
+    if attachment_pending {
+        unsafe {
+            qicut_agent_append_message(
+                hwnd,
+                "Wait for the selected image to finish preparing before sending the request.",
+            )
+        };
         return;
     }
     if let Err(error) = unsafe { qicut_agent_refresh_project_context(hwnd) } {
@@ -1023,6 +1343,7 @@ unsafe fn qicut_agent_send(hwnd: HWND) {
         cancelled,
         mcp_process_slot,
         stream_chunks,
+        images,
     )) = QICUT_AGENT_WINDOWS
         .get()
         .and_then(|windows| windows.lock().ok())
@@ -1055,9 +1376,23 @@ unsafe fn qicut_agent_send(hwnd: HWND) {
             if let Ok(mut process) = state.mcp_process_slot.lock() {
                 *process = None;
             }
+            let image_summary = if state.attachments.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "\r\n[Attached images: {}]",
+                    state
+                        .attachments
+                        .iter()
+                        .map(|image| image.file_name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            };
             state.transcript.push_str(&format!(
-                "You: {}\r\n\r\nQiCut is preparing an MCP request…\r\n\r\n",
-                prompt.trim()
+                "You: {}{}\r\n\r\nQiCut is preparing an MCP request…\r\n\r\n",
+                prompt.trim(),
+                image_summary
             ));
             Some((
                 service,
@@ -1070,6 +1405,7 @@ unsafe fn qicut_agent_send(hwnd: HWND) {
                 Arc::clone(&state.cancelled),
                 Arc::clone(&state.mcp_process_slot),
                 Arc::clone(&state.stream_chunks),
+                state.attachments.clone(),
             ))
         })
     else {
@@ -1139,6 +1475,7 @@ unsafe fn qicut_agent_send(hwnd: HWND) {
             qicut_wide("").as_ptr(),
         );
         qicut_agent_set_pending(hwnd, true);
+        qicut_agent_sync_attachments(hwnd);
         qicut_agent_sync_transcript(hwnd);
     }
 
@@ -1161,6 +1498,7 @@ unsafe fn qicut_agent_send(hwnd: HWND) {
                     model: &model,
                     conversation: messages,
                     prompt: &prompt,
+                    images,
                     mcp_process_slot: Arc::clone(&mcp_process_slot),
                 },
                 move |tool_name, arguments| {
@@ -1439,6 +1777,7 @@ unsafe fn qicut_agent_complete_turn(hwnd: HWND) {
         match result {
             Ok(turn) => {
                 state.messages = turn.messages;
+                qicut_agent_clear_attachment_draft(state);
                 if state.session_title == "New session" {
                     state.session_title = qicut_agent_session_title(&prompt);
                 }
@@ -1493,6 +1832,7 @@ unsafe fn qicut_agent_complete_turn(hwnd: HWND) {
         unsafe { qicut_agent_append_message(hwnd, &error) };
     }
     qicut_agent_set_pending(hwnd, false);
+    unsafe { qicut_agent_sync_attachments(hwnd) };
     unsafe { qicut_agent_sync_transcript(hwnd) };
 }
 
@@ -1533,6 +1873,7 @@ unsafe fn qicut_agent_clear(hwnd: HWND) {
                     state.transcript =
                         "QiCut AI session cleared. The next request starts a new conversation.\r\n\r\n"
                             .to_owned();
+                    qicut_agent_clear_attachment_draft(state);
                 }
             }
             Err(error) => {
@@ -1554,8 +1895,10 @@ unsafe fn qicut_agent_clear(hwnd: HWND) {
         state.transcript.push_str(
             "QiCut AI session cleared. The next request starts a new conversation.\r\n\r\n",
         );
+        qicut_agent_clear_attachment_draft(state);
     }
     unsafe { qicut_agent_fill_session_combo(hwnd) };
+    unsafe { qicut_agent_sync_attachments(hwnd) };
     unsafe { qicut_agent_sync_transcript(hwnd) };
 }
 
@@ -1614,6 +1957,7 @@ fn qicut_agent_set_pending(hwnd: HWND, pending: bool) {
         }
         qicut_agent_fill_session_combo(hwnd);
     }
+    unsafe { qicut_agent_sync_attachments(hwnd) };
 }
 
 unsafe fn qicut_agent_append_message(hwnd: HWND, message: &str) {
@@ -1663,6 +2007,18 @@ unsafe fn qicut_agent_flush_stream(hwnd: HWND) {
             if let Some(prompt) = state.pending_prompt.as_deref() {
                 state.transcript.push_str("You: ");
                 state.transcript.push_str(prompt);
+                if !state.attachments.is_empty() {
+                    state.transcript.push_str("\r\n[Attached images: ");
+                    state.transcript.push_str(
+                        &state
+                            .attachments
+                            .iter()
+                            .map(|image| image.file_name.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                    );
+                    state.transcript.push(']');
+                }
                 state.transcript.push_str("\r\n\r\nQiCut: ");
             }
             state.streaming_text_started = true;

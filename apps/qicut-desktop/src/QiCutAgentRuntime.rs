@@ -4,7 +4,7 @@
 use std::{
     env,
     ffi::OsString,
-    io::{BufRead, BufReader, Cursor, Write},
+    io::{BufRead, BufReader, Cursor, Read, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     sync::{Arc, Mutex},
@@ -60,12 +60,20 @@ pub(super) struct QiCutAgentToolActivity {
     pub(super) result: String,
 }
 
+#[derive(Clone, Debug)]
+pub(super) struct QiCutAgentImageAttachment {
+    pub(super) file_name: String,
+    pub(super) data_url: String,
+    pub(super) encoded_bytes: usize,
+}
+
 pub(super) struct QiCutAgentTurnRequest<'a> {
     pub(super) manifest_path: &'a Path,
     pub(super) service_id: &'a str,
     pub(super) model: &'a str,
     pub(super) conversation: Vec<Value>,
     pub(super) prompt: &'a str,
+    pub(super) images: Vec<QiCutAgentImageAttachment>,
     pub(super) mcp_process_slot: QiCutAgentMcpProcessSlot,
 }
 
@@ -78,6 +86,7 @@ struct QiCutAgentChatRequest<'a> {
     stream_response: bool,
 }
 
+#[derive(Clone, Debug)]
 struct QiCutAgentVisualContext {
     data_url: String,
     encoded_bytes: usize,
@@ -233,6 +242,7 @@ where
         model,
         conversation,
         prompt,
+        images,
         mcp_process_slot,
     } = request;
     if should_cancel() {
@@ -249,8 +259,48 @@ where
         return Err("Save or open a QiCut project before using the AI workspace".to_owned());
     }
 
+    if images.len() > QICUT_AGENT_MAX_VISUAL_IMAGES_PER_TURN {
+        return Err(format!(
+            "Attach at most {} images to one QiCut AI request",
+            QICUT_AGENT_MAX_VISUAL_IMAGES_PER_TURN
+        ));
+    }
+    let attached_image_bytes = images
+        .iter()
+        .try_fold(0_usize, |total, image| {
+            if !image.data_url.starts_with("data:image/png;base64,")
+                || image.encoded_bytes == 0
+                || image.encoded_bytes > QICUT_AGENT_MAX_VISUAL_OUTPUT_BYTES
+            {
+                return None;
+            }
+            Some(total.saturating_add(image.encoded_bytes))
+        })
+        .ok_or_else(|| "A QiCut AI image attachment is invalid".to_owned())?;
+    if attached_image_bytes > QICUT_AGENT_MAX_VISUAL_CONTEXT_BYTES_PER_TURN {
+        return Err("Attached images exceeded the 8 MiB per-request context limit".to_owned());
+    }
+
     let mut messages = qicut_agent_trim_conversation(conversation);
-    messages.push(json!({"role": "user", "content": prompt}));
+    if images.is_empty() {
+        messages.push(json!({"role": "user", "content": prompt}));
+    } else {
+        let mut content = vec![json!({"type": "text", "text": prompt})];
+        for image in &images {
+            content.push(json!({
+                "type": "text",
+                "text": format!("[Attached image: {}]", image.file_name)
+            }));
+            content.push(json!({
+                "type": "image_url",
+                "image_url": {
+                    "url": image.data_url,
+                    "detail": "auto"
+                }
+            }));
+        }
+        messages.push(json!({"role": "user", "content": content}));
+    }
 
     let mut mcp = qicut_mcp_start(manifest_path, Arc::clone(&mcp_process_slot))?;
     if should_cancel() {
@@ -290,8 +340,8 @@ where
     let mut selected = qicut_agent_validate_selection(selector_arguments, &tools)?;
     let mut used_tool_names = Vec::new();
     let mut tool_call_count = 0;
-    let mut visual_context_images = 0;
-    let mut visual_context_bytes = 0_usize;
+    let mut visual_context_images = images.len();
+    let mut visual_context_bytes = attached_image_bytes;
     let mut audio_context_count = 0;
     let mut audio_context_bytes = 0_usize;
 
@@ -1099,6 +1149,55 @@ fn qicut_agent_parse_chat_response(response: QiCutServiceCallResponse) -> Result
         .map_err(|error| format!("Configured AI service returned invalid JSON: {error}"))
 }
 
+pub(super) fn qicut_agent_prepare_image_attachment(
+    path: &Path,
+) -> Result<QiCutAgentImageAttachment, String> {
+    let metadata = std::fs::metadata(path)
+        .map_err(|error| format!("QiCut could not inspect the selected image: {error}"))?;
+    if !metadata.is_file() || metadata.len() == 0 {
+        return Err("Select a non-empty PNG, JPEG, or WebP image file".to_owned());
+    }
+    if metadata.len() > QICUT_AGENT_MAX_VISUAL_INPUT_BYTES as u64 {
+        return Err("The selected image exceeds the 16 MiB compressed-input limit".to_owned());
+    }
+    let mut file = std::fs::File::open(path)
+        .map_err(|error| format!("QiCut could not open the selected image: {error}"))?;
+    let mut bytes = Vec::new();
+    Read::by_ref(&mut file)
+        .take(QICUT_AGENT_MAX_VISUAL_INPUT_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("QiCut could not read the selected image: {error}"))?;
+    if bytes.is_empty() || bytes.len() > QICUT_AGENT_MAX_VISUAL_INPUT_BYTES {
+        return Err("The selected image exceeds the 16 MiB compressed-input limit".to_owned());
+    }
+
+    let visual = qicut_agent_visual_context_from_bytes(
+        bytes,
+        &[
+            image::ImageFormat::Png,
+            image::ImageFormat::Jpeg,
+            image::ImageFormat::WebP,
+        ],
+        "selected image",
+    )?;
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy())
+        .map(|name| {
+            name.chars()
+                .filter(|character| !character.is_control())
+                .take(160)
+                .collect::<String>()
+        })
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| "attached-image".to_owned());
+    Ok(QiCutAgentImageAttachment {
+        file_name,
+        data_url: visual.data_url,
+        encoded_bytes: visual.encoded_bytes,
+    })
+}
+
 fn qicut_agent_mcp_visual_context(
     result: &Value,
 ) -> Result<Option<QiCutAgentVisualContext>, String> {
@@ -1139,9 +1238,26 @@ fn qicut_agent_mcp_visual_context(
         return Err("the MCP image MIME type does not match a PNG file".to_owned());
     }
 
+    qicut_agent_visual_context_from_bytes(decoded, &[image::ImageFormat::Png], "MCP preview")
+        .map(Some)
+}
+
+fn qicut_agent_visual_context_from_bytes(
+    decoded: Vec<u8>,
+    accepted_formats: &[image::ImageFormat],
+    source: &str,
+) -> Result<QiCutAgentVisualContext, String> {
     let mut reader = image::ImageReader::new(Cursor::new(decoded))
         .with_guessed_format()
-        .map_err(|error| format!("the MCP PNG format could not be read: {error}"))?;
+        .map_err(|error| format!("the {source} format could not be read: {error}"))?;
+    let format = reader
+        .format()
+        .ok_or_else(|| format!("the {source} has no recognizable image format"))?;
+    if !accepted_formats.contains(&format) {
+        return Err(format!(
+            "the {source} must use one of the supported PNG, JPEG, or WebP formats"
+        ));
+    }
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(QICUT_AGENT_MAX_VISUAL_IMAGE_DIMENSION);
     limits.max_image_height = Some(QICUT_AGENT_MAX_VISUAL_IMAGE_DIMENSION);
@@ -1149,13 +1265,15 @@ fn qicut_agent_mcp_visual_context(
     reader.limits(limits);
     let image = reader
         .decode()
-        .map_err(|error| format!("the MCP PNG could not be decoded: {error}"))?;
+        .map_err(|error| format!("the {source} could not be decoded: {error}"))?;
     let (width, height) = (image.width(), image.height());
     if width == 0
         || height == 0
         || u64::from(width) * u64::from(height) > QICUT_AGENT_MAX_VISUAL_IMAGE_PIXELS
     {
-        return Err("the MCP preview exceeded the 100-megapixel image limit".to_owned());
+        return Err(format!(
+            "the {source} exceeded the 100-megapixel image limit"
+        ));
     }
     let preview = image.thumbnail(
         QICUT_AGENT_MAX_VISUAL_IMAGE_EDGE,
@@ -1167,13 +1285,15 @@ fn qicut_agent_mcp_visual_context(
         .map_err(|error| format!("the reduced PNG preview could not be encoded: {error}"))?;
     let png = output.into_inner();
     if png.is_empty() || png.len() > QICUT_AGENT_MAX_VISUAL_OUTPUT_BYTES {
-        return Err("the reduced PNG preview exceeded the 4 MiB model-context limit".to_owned());
+        return Err(format!(
+            "the reduced {source} exceeded the 4 MiB model-context limit"
+        ));
     }
     let encoded = STANDARD.encode(&png);
-    Ok(Some(QiCutAgentVisualContext {
+    Ok(QiCutAgentVisualContext {
         data_url: format!("data:image/png;base64,{encoded}"),
         encoded_bytes: png.len(),
-    }))
+    })
 }
 
 fn qicut_agent_mcp_audio_context(result: &Value) -> Result<Option<QiCutAgentAudioContext>, String> {
@@ -1230,21 +1350,40 @@ fn qicut_agent_mcp_audio_context(result: &Value) -> Result<Option<QiCutAgentAudi
 
 fn qicut_agent_persistable_messages(mut messages: Vec<Value>) -> Vec<Value> {
     for message in &mut messages {
-        let has_inline_media = message
-            .get("content")
-            .and_then(Value::as_array)
-            .is_some_and(|parts| {
-                parts.iter().any(|part| {
-                    matches!(
-                        part.get("type").and_then(Value::as_str),
-                        Some("image_url" | "input_audio")
-                    )
-                })
-            });
-        if has_inline_media {
-            message["content"] = json!(
-                "[A temporary visual/audio preview was sent to the configured model; media bytes are not stored in session history]"
+        let Some(parts) = message.get("content").and_then(Value::as_array) else {
+            continue;
+        };
+        let mut text = Vec::new();
+        let mut omitted_images = false;
+        let mut omitted_audio = false;
+        for part in parts {
+            match part.get("type").and_then(Value::as_str) {
+                Some("text") => {
+                    if let Some(value) = part.get("text").and_then(Value::as_str)
+                        && !value.is_empty()
+                    {
+                        text.push(value.to_owned());
+                    }
+                }
+                Some("image_url" | "image") => omitted_images = true,
+                Some("input_audio" | "audio") => omitted_audio = true,
+                _ => {}
+            }
+        }
+        if omitted_images {
+            text.push(
+                "[Temporary image context was sent to the configured model; image bytes are not stored in session history]"
+                    .to_owned(),
             );
+        }
+        if omitted_audio {
+            text.push(
+                "[Temporary audio context was sent to the configured model; audio bytes are not stored in session history]"
+                    .to_owned(),
+            );
+        }
+        if omitted_images || omitted_audio {
+            message["content"] = json!(text.join("\n"));
         }
     }
     messages
