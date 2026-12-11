@@ -1314,7 +1314,9 @@ fn qicut_transition_move_easing(preset: QiCutTimelineMovePreset) -> QiCutBezierC
         | QiCutTimelineMovePreset::Iris
         | QiCutTimelineMovePreset::Diamond => (0.45, 0.0, 0.55, 1.0),
         QiCutTimelineMovePreset::SoftWipe => (0.33, 0.0, 0.2, 1.0),
-        QiCutTimelineMovePreset::BlurDissolve => (0.42, 0.0, 0.58, 1.0),
+        QiCutTimelineMovePreset::BlurDissolve | QiCutTimelineMovePreset::FlashDissolve => {
+            (0.42, 0.0, 0.58, 1.0)
+        }
         _ => (0.65, 0.0, 0.35, 1.0),
     };
     QiCutBezierCurve { x1, y1, x2, y2 }
