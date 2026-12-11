@@ -1695,7 +1695,7 @@ unsafe extern "system" fn qicut_window_proc(
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
                 }
-                qicut_handle_key(wparam as u32);
+                qicut_handle_key(hwnd, wparam as u32);
                 qicut_sync_playback_button(hwnd);
                 qicut_layout_caption_controls(hwnd);
                 qicut_sync_caption_controls(hwnd);
@@ -11582,10 +11582,26 @@ unsafe fn qicut_handle_inspector_wheel(
     true
 }
 
-unsafe fn qicut_handle_key(key: u32) {
+unsafe fn qicut_handle_key(hwnd: HWND, key: u32) {
     let control_down = unsafe { GetKeyState(VK_CONTROL as i32) } < 0;
     let shift_down = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
     let canvas_open = qicut_editor::qicut_lock_state().is_some_and(|state| state.canvas_panel_open);
+    if !control_down && !shift_down && (key == u32::from(VK_LEFT) || key == u32::from(VK_RIGHT)) {
+        let direction = if key == u32::from(VK_LEFT) { -1 } else { 1 };
+        match qicut_editor::qicut_navigate_color_shot(direction) {
+            Ok(true) => {
+                if let Err(error) = qicut_editor::qicut_spawn_preview(hwnd) {
+                    qicut_set_status(format!("Color shot preview failed: {error}"));
+                }
+                return;
+            }
+            Ok(false) => {}
+            Err(error) => {
+                qicut_set_status(error);
+                return;
+            }
+        }
+    }
     if !control_down && !shift_down && key == u32::from(b'I') {
         if let Err(error) = qicut_editor::qicut_mark_timeline_range_in() {
             qicut_set_status(error);

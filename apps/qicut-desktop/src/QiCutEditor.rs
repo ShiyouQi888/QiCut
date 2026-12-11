@@ -13892,10 +13892,27 @@ fn qicut_selected_color_clip_ids(active_clip_id: &str) -> Vec<String> {
 pub(super) fn qicut_select_color_shot(clip_id: String, additive: bool) -> Result<(), String> {
     let mut state =
         qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
-    let shot = qicut_color_shots(&state)
-        .into_iter()
-        .find(|shot| shot.clip_id == clip_id)
+    let shots = qicut_color_shots(&state);
+    let shot_index = shots
+        .iter()
+        .position(|shot| shot.clip_id == clip_id)
         .ok_or_else(|| "The selected sequence no longer contains this visual shot".to_owned())?;
+    let shot = shots[shot_index].clone();
+    let strip_visible_count = qicut_color_shot_strip_visible_count(390, 670).max(1);
+    let maximum_strip_start = shots.len().saturating_sub(strip_visible_count);
+    let current_strip_start = state
+        .inspector_color_shot_strip_scroll
+        .min(maximum_strip_start);
+    state.inspector_color_shot_strip_scroll = if shot_index < current_strip_start {
+        shot_index
+    } else if shot_index >= current_strip_start.saturating_add(strip_visible_count) {
+        shot_index
+            .saturating_add(1)
+            .saturating_sub(strip_visible_count)
+    } else {
+        current_strip_start
+    }
+    .min(maximum_strip_start);
     if additive
         && !state.selected_clip_ids.iter().any(|id| id == &clip_id)
         && state.selected_clip_ids.len() >= QICUT_DESKTOP_ASSET_SELECTION_LIMIT
@@ -13926,6 +13943,37 @@ pub(super) fn qicut_select_color_shot(clip_id: String, additive: bool) -> Result
     state.playhead_us = shot.start_us.saturating_add(shot.duration_us / 2);
     state.status = format!("Selected color shot · {} · {}", shot.name, shot.track_name);
     Ok(())
+}
+
+pub(super) fn qicut_navigate_color_shot(direction: i32) -> Result<bool, String> {
+    let target_clip_id = {
+        let state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        if state.inspector_mode != QiCutDesktopInspectorMode::ColorShots {
+            return Ok(false);
+        }
+        let shots = qicut_color_shots(&state);
+        if shots.is_empty() {
+            return Ok(false);
+        }
+        let selected_index = state
+            .selected_clip_id
+            .as_ref()
+            .and_then(|selected| shots.iter().position(|shot| &shot.clip_id == selected));
+        let target_index = match selected_index {
+            Some(index) if direction < 0 => index.saturating_sub(1),
+            Some(index) => index.saturating_add(1).min(shots.len() - 1),
+            None if direction < 0 => shots.len() - 1,
+            None => 0,
+        };
+        let target = shots[target_index].clip_id.clone();
+        if state.selected_clip_id.as_deref() == Some(target.as_str()) {
+            return Ok(true);
+        }
+        target
+    };
+    qicut_select_color_shot(target_clip_id, false)?;
+    Ok(true)
 }
 
 pub(super) fn qicut_set_color_reference_from_selected() -> Result<(), String> {
