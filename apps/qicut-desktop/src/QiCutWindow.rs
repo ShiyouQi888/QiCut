@@ -208,6 +208,11 @@ const QICUT_MENU_VISION_CUTOUT_VIDEO_SUBJECT: u32 = 14_205;
 const QICUT_MENU_VISION_CUTOUT_VIDEO_CHROMA: u32 = 14_206;
 const QICUT_MENU_VISION_CUTOUT_VIDEO_VITMATTE: u32 = 14_207;
 const QICUT_MENU_VISION_CUTOUT_VIDEO_FAST: u32 = 14_208;
+const QICUT_MENU_VISION_PREVIEW_VIDEO_FAST: u32 = 14_209;
+const QICUT_MENU_VISION_PREVIEW_VIDEO_PORTRAIT: u32 = 14_210;
+const QICUT_MENU_VISION_PREVIEW_VIDEO_SUBJECT: u32 = 14_211;
+const QICUT_MENU_VISION_PREVIEW_VIDEO_CHROMA: u32 = 14_212;
+const QICUT_MENU_VISION_PREVIEW_VIDEO_VITMATTE: u32 = 14_213;
 const QICUT_MENU_CAPTION_ANIMATION_BASE: u32 = 14_300;
 const QICUT_MENU_CAPTION_LOOK_BASE: u32 = 14_324;
 const QICUT_MENU_CAPTION_SAVED_LOOK_BASE: u32 = 14_344;
@@ -6874,6 +6879,12 @@ fn qicut_show_link_menu(hwnd: HWND) -> Result<(), String> {
     let cutout_subject_label = qicut_wide("Remove Video Background — Subject");
     let cutout_chroma_label = qicut_wide("Remove Video Background — Chroma Key");
     let cutout_vitmatte_label = qicut_wide("Remove Video Background — ViTMatte Refine");
+    let cutout_preview_menu_label = qicut_wide("Preview Selected Video Cutout Frame");
+    let cutout_preview_fast_label = qicut_wide("MediaPipe Fast");
+    let cutout_preview_portrait_label = qicut_wide("MODNet Portrait");
+    let cutout_preview_subject_label = qicut_wide("BiRefNet Subject");
+    let cutout_preview_chroma_label = qicut_wide("Chroma Key");
+    let cutout_preview_vitmatte_label = qicut_wide("ViTMatte Refine");
     let selected_asset_kind = qicut_editor::qicut_selected_media_asset_kind();
     let copy_color_grade_flags = MF_STRING
         | if qicut_editor::qicut_selected_clip_color_grade_copy_available() {
@@ -6951,6 +6962,67 @@ fn qicut_show_link_menu(hwnd: HWND) -> Result<(), String> {
             } else {
                 MF_GRAYED
             };
+        let preview_menu = unsafe { CreatePopupMenu() };
+        if preview_menu.is_null() {
+            return Err("Windows could not create the video cutout preview menu".to_owned());
+        }
+        let preview_menu_ok = unsafe {
+            AppendMenuW(
+                preview_menu,
+                video_cutout_flags,
+                QICUT_MENU_VISION_PREVIEW_VIDEO_FAST as usize,
+                cutout_preview_fast_label.as_ptr(),
+            )
+        } != 0
+            && unsafe {
+                AppendMenuW(
+                    preview_menu,
+                    video_cutout_flags,
+                    QICUT_MENU_VISION_PREVIEW_VIDEO_PORTRAIT as usize,
+                    cutout_preview_portrait_label.as_ptr(),
+                )
+            } != 0
+            && unsafe {
+                AppendMenuW(
+                    preview_menu,
+                    video_cutout_flags,
+                    QICUT_MENU_VISION_PREVIEW_VIDEO_SUBJECT as usize,
+                    cutout_preview_subject_label.as_ptr(),
+                )
+            } != 0
+            && unsafe {
+                AppendMenuW(
+                    preview_menu,
+                    video_cutout_flags,
+                    QICUT_MENU_VISION_PREVIEW_VIDEO_CHROMA as usize,
+                    cutout_preview_chroma_label.as_ptr(),
+                )
+            } != 0
+            && unsafe {
+                AppendMenuW(
+                    preview_menu,
+                    video_cutout_flags,
+                    QICUT_MENU_VISION_PREVIEW_VIDEO_VITMATTE as usize,
+                    cutout_preview_vitmatte_label.as_ptr(),
+                )
+            } != 0;
+        if !preview_menu_ok {
+            unsafe { DestroyMenu(preview_menu) };
+            return Err("Windows could not populate the video cutout preview menu".to_owned());
+        }
+        if unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) } == 0
+            || unsafe {
+                AppendMenuW(
+                    menu,
+                    MF_POPUP | MF_STRING,
+                    preview_menu as usize,
+                    cutout_preview_menu_label.as_ptr(),
+                )
+            } == 0
+        {
+            unsafe { DestroyMenu(preview_menu) };
+            return Err("Windows could not attach the video cutout preview menu".to_owned());
+        }
         if unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) } == 0
             || unsafe {
                 AppendMenuW(
@@ -7073,6 +7145,26 @@ fn qicut_show_link_menu(hwnd: HWND) -> Result<(), String> {
             qicut_core::QiCutFreezeFrameMode::Overwrite,
         ),
         QICUT_MENU_TRANSCRIPT_CUT => qicut_transcript_dialog::qicut_open(hwnd),
+        QICUT_MENU_VISION_PREVIEW_VIDEO_FAST => qicut_editor::qicut_spawn_video_cutout_preview(
+            hwnd,
+            qicut_vision_tools::QiCutDesktopVisionCutoutTarget::VideoFast,
+        ),
+        QICUT_MENU_VISION_PREVIEW_VIDEO_PORTRAIT => qicut_editor::qicut_spawn_video_cutout_preview(
+            hwnd,
+            qicut_vision_tools::QiCutDesktopVisionCutoutTarget::VideoPortrait,
+        ),
+        QICUT_MENU_VISION_PREVIEW_VIDEO_SUBJECT => qicut_editor::qicut_spawn_video_cutout_preview(
+            hwnd,
+            qicut_vision_tools::QiCutDesktopVisionCutoutTarget::VideoSubject,
+        ),
+        QICUT_MENU_VISION_PREVIEW_VIDEO_CHROMA => qicut_editor::qicut_spawn_video_cutout_preview(
+            hwnd,
+            qicut_vision_tools::QiCutDesktopVisionCutoutTarget::VideoChromaKey,
+        ),
+        QICUT_MENU_VISION_PREVIEW_VIDEO_VITMATTE => qicut_editor::qicut_spawn_video_cutout_preview(
+            hwnd,
+            qicut_vision_tools::QiCutDesktopVisionCutoutTarget::VideoVitMatte,
+        ),
         QICUT_MENU_VISION_CUTOUT_IMAGE => qicut_editor::qicut_spawn_background_cutout(
             hwnd,
             qicut_vision_tools::QiCutDesktopVisionCutoutTarget::StillImage,

@@ -2073,6 +2073,139 @@ pub(super) fn qicut_spawn_background_cutout(
     Ok(())
 }
 
+pub(super) fn qicut_spawn_video_cutout_preview(
+    hwnd: HWND,
+    target: super::qicut_vision_tools::QiCutDesktopVisionCutoutTarget,
+) -> Result<(), String> {
+    let (store, project, source_asset, manifest_path, time_us) = {
+        let state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        if state.busy {
+            return Err("Wait for the current media operation to finish".to_owned());
+        }
+        let store = state
+            .store
+            .clone()
+            .ok_or_else(|| "Create or open a project first".to_owned())?;
+        let project = store.snapshot().map_err(|error| error.to_string())?;
+        let asset_id = state
+            .selected_asset_id
+            .as_ref()
+            .or_else(|| state.selected_asset_ids.last())
+            .ok_or_else(|| "Select a video asset in the media bin".to_owned())?;
+        let source_asset = project
+            .assets
+            .iter()
+            .find(|asset| &asset.id == asset_id)
+            .cloned()
+            .ok_or_else(|| {
+                "The selected asset is no longer registered in this project".to_owned()
+            })?;
+        if source_asset.kind != QiCutAssetKind::Video {
+            return Err("Select a video asset for cutout preview".to_owned());
+        }
+        let manifest_path = state
+            .manifest_path
+            .clone()
+            .ok_or_else(|| "The active project path is unavailable".to_owned())?;
+        let time_us = qicut_video_cutout_source_time_us(
+            &project,
+            state.selected_sequence_id.as_deref(),
+            &source_asset.id,
+            state.selected_clip_id.as_deref(),
+            state.playhead_us,
+        );
+        (store, project, source_asset, manifest_path, time_us)
+    };
+
+    qicut_mark_busy("Preparing local video cutout preview…")?;
+    let hwnd_token = hwnd as usize;
+    let spawn_result = thread::Builder::new()
+        .name("qicut-video-cutout-preview".to_owned())
+        .spawn(move || {
+            let result = super::qicut_vision_tools::qicut_preview_background_cutout(
+                &store,
+                &project,
+                &source_asset,
+                target,
+                time_us,
+            )
+            .map(|preview| QiCutUiOperationResult {
+                status: preview.status,
+                project: None,
+                selected_track_id: None,
+                selected_clip_id: None,
+                playhead_us: None,
+                preview: Some(preview.preview),
+            });
+            qicut_finish_operation_for_manifest(hwnd_token as HWND, Some(&manifest_path), result);
+        });
+    if let Err(error) = spawn_result {
+        if let Some(mut state) = qicut_lock_state() {
+            state.busy = false;
+            state.status = format!("Could not start the cutout preview worker: {error}");
+        }
+        return Err(format!(
+            "Could not start the cutout preview worker: {error}"
+        ));
+    }
+    Ok(())
+}
+
+fn qicut_video_cutout_source_time_us(
+    project: &QiCutProject,
+    sequence_id: Option<&str>,
+    asset_id: &str,
+    selected_clip_id: Option<&str>,
+    playhead_us: u64,
+) -> u64 {
+    let Some(sequence) = project
+        .sequences
+        .iter()
+        .find(|sequence| Some(sequence.id.as_str()) == sequence_id)
+    else {
+        return 0;
+    };
+    let mut fallback_time_us = None;
+    for track in &sequence.tracks {
+        if !track.enabled {
+            continue;
+        }
+        for clip in &track.clips {
+            if !clip.enabled
+                || !matches!(
+                    &clip.source,
+                    QiCutClipSource::Asset { asset_id: clip_asset_id }
+                        if clip_asset_id == asset_id
+                )
+            {
+                continue;
+            }
+            let Some(timeline_duration_us) = clip.timeline_duration_us() else {
+                continue;
+            };
+            let Some(timeline_end_us) = clip.start_us.checked_add(timeline_duration_us) else {
+                continue;
+            };
+            if !(clip.start_us..timeline_end_us).contains(&playhead_us) {
+                continue;
+            }
+            let timeline_offset_us = playhead_us - clip.start_us;
+            let source_offset_us = u128::from(timeline_offset_us)
+                * u128::from(clip.playback_rate.numerator)
+                / u128::from(clip.playback_rate.denominator);
+            let source_time_us = u128::from(clip.source_in_us) + source_offset_us;
+            let source_time_us = u64::try_from(source_time_us)
+                .unwrap_or(clip.source_out_us.saturating_sub(1))
+                .min(clip.source_out_us.saturating_sub(1));
+            if selected_clip_id == Some(clip.id.as_str()) {
+                return source_time_us;
+            }
+            fallback_time_us.get_or_insert(source_time_us);
+        }
+    }
+    fallback_time_us.unwrap_or(0)
+}
 pub(super) fn qicut_publish_local_media_results(
     hwnd: HWND,
     items: Vec<QiCutLocalMediaIndexSearchResult>,
@@ -23446,8 +23579,8 @@ fn qicut_finish_operation_for_manifest(
         state.busy = false;
         if expected_manifest_path.is_some_and(|path| state.manifest_path.as_deref() != Some(path)) {
             state.status = match result {
-                Ok(_) => "Background removal finished in the previously active project; reopen it to view the generated asset.".to_owned(),
-                Err(error) => format!("Background removal for the previous project failed: {error}"),
+                Ok(_) => "The operation finished in the previously active project; reopen it to view the result.".to_owned(),
+                Err(error) => format!("The operation for the previous project failed: {error}"),
             };
         } else {
             match result {

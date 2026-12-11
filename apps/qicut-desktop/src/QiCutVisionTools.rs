@@ -291,6 +291,140 @@ pub(super) fn qicut_create_background_cutout(
     })
 }
 
+pub(super) struct QiCutDesktopVisionCutoutPreview {
+    pub(super) preview: super::qicut_editor::QiCutPreviewFrame,
+    pub(super) status: String,
+}
+
+/// Renders one transparent frame for the desktop preview without importing media or mutating the project.
+pub(super) fn qicut_preview_background_cutout(
+    store: &QiCutProjectStore,
+    project: &QiCutProject,
+    source_asset: &QiCutAsset,
+    target: QiCutDesktopVisionCutoutTarget,
+    time_us: u64,
+) -> Result<QiCutDesktopVisionCutoutPreview, String> {
+    if !matches!(
+        target,
+        QiCutDesktopVisionCutoutTarget::VideoFast
+            | QiCutDesktopVisionCutoutTarget::VideoPortrait
+            | QiCutDesktopVisionCutoutTarget::VideoSubject
+            | QiCutDesktopVisionCutoutTarget::VideoChromaKey
+            | QiCutDesktopVisionCutoutTarget::VideoVitMatte
+    ) || source_asset.kind != QiCutAssetKind::Video
+        || !project
+            .assets
+            .iter()
+            .any(|asset| asset.id == source_asset.id && asset.kind == QiCutAssetKind::Video)
+    {
+        return Err("Select a registered video asset for cutout preview".to_owned());
+    }
+
+    let source_path = store
+        .resolve_asset_path(&source_asset.relative_path)
+        .map_err(|error| error.to_string())?;
+    let metadata = fs::symlink_metadata(&source_path)
+        .map_err(|error| format!("Could not inspect the selected video: {error}"))?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Err("The selected video must be a regular local file".to_owned());
+    }
+
+    let model = match target {
+        QiCutDesktopVisionCutoutTarget::VideoFast => {
+            qicut_vision::QiCutVisionVideoModel::PersonFast
+        }
+        QiCutDesktopVisionCutoutTarget::VideoPortrait => {
+            qicut_vision::QiCutVisionVideoModel::Portrait
+        }
+        QiCutDesktopVisionCutoutTarget::VideoSubject => {
+            qicut_vision::QiCutVisionVideoModel::Subject
+        }
+        QiCutDesktopVisionCutoutTarget::VideoChromaKey => {
+            qicut_vision::QiCutVisionVideoModel::ChromaKey
+        }
+        QiCutDesktopVisionCutoutTarget::VideoVitMatte => {
+            qicut_vision::QiCutVisionVideoModel::VitMatte
+        }
+        QiCutDesktopVisionCutoutTarget::StillImage => unreachable!(),
+    };
+    let mask_options = qicut_vision::QiCutVisionMaskOptions {
+        edge: if model == qicut_vision::QiCutVisionVideoModel::PersonFast {
+            0.0
+        } else {
+            0.25
+        },
+        shrink: 0.0,
+        temporal_stability: 0.0,
+        chroma_key: qicut_vision::QiCutVisionChromaKeySettings::default(),
+    };
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| format!("Could not create the local preview runtime: {error}"))?;
+    let frame = runtime
+        .block_on(qicut_vision::qicut_preview_video_cutout_frame(
+            source_path,
+            time_us,
+            model,
+            mask_options,
+            960,
+        ))
+        .map_err(|error| format!("Local video cutout preview failed: {error}"))?;
+
+    let expected_bytes = u64::from(frame.width)
+        .checked_mul(u64::from(frame.height))
+        .and_then(|pixels| pixels.checked_mul(4))
+        .and_then(|bytes| usize::try_from(bytes).ok())
+        .ok_or_else(|| "The cutout preview dimensions are invalid".to_owned())?;
+    if frame.rgba.len() != expected_bytes {
+        return Err("The cutout preview returned an invalid RGBA frame".to_owned());
+    }
+    let mut bgra_pixels = Vec::with_capacity(expected_bytes);
+    for (index, pixel) in frame.rgba.as_chunks::<4>().0.iter().enumerate() {
+        let x = index as u32 % frame.width;
+        let y = index as u32 / frame.width;
+        let checker = if ((x / 16) + (y / 16)).is_multiple_of(2) {
+            196_u16
+        } else {
+            152_u16
+        };
+        let alpha = u16::from(pixel[3]);
+        let inverse_alpha = 255_u16 - alpha;
+        let composite = |channel: u8| {
+            ((u16::from(channel) * alpha + checker * inverse_alpha + 127) / 255) as u8
+        };
+        bgra_pixels.extend_from_slice(&[
+            composite(pixel[2]),
+            composite(pixel[1]),
+            composite(pixel[0]),
+            255,
+        ]);
+    }
+
+    let current_project = store.snapshot().map_err(|error| error.to_string())?;
+    if current_project.revision != project.revision {
+        return Err(
+            "The project changed during cutout preview; request the frame again".to_owned(),
+        );
+    }
+    let seconds = frame.time_us as f64 / 1_000_000.0;
+    let preview = super::qicut_editor::QiCutPreviewFrame {
+        width: frame.width,
+        height: frame.height,
+        bgra_pixels,
+        rendered_at_us: None,
+    };
+    Ok(QiCutDesktopVisionCutoutPreview {
+        status: format!(
+            "Previewed {} at {seconds:.3}s ({}×{}, {:.1}% foreground). Project unchanged.",
+            model.display_name(),
+            frame.width,
+            frame.height,
+            frame.foreground_coverage * 100.0
+        ),
+        preview,
+    })
+}
 fn qicut_vision_operation_token() -> Result<String, String> {
     let mut bytes = [0_u8; 16];
     getrandom::fill(&mut bytes)
