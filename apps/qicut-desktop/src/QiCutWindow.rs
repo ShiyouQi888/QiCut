@@ -14,6 +14,8 @@ mod qicut_color_balance_view;
 mod qicut_color_match_view;
 #[path = "QiCutColorScopesView.rs"]
 mod qicut_color_scopes_view;
+#[path = "QiCutColorShotScrub.rs"]
+mod qicut_color_shot_scrub;
 #[path = "QiCutCompositionWorkspace.rs"]
 mod qicut_composition_workspace;
 #[path = "QiCutEditor.rs"]
@@ -707,6 +709,11 @@ unsafe extern "system" fn qicut_window_proc(
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
                 }
+                if qicut_color_shot_scrub::qicut_begin(hwnd, lparam) {
+                    SetCapture(hwnd);
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
                 if let Some(image_rect) = qicut_review_image_rect(hwnd) {
                     let screen_x = (lparam as i16) as i32;
                     let screen_y = ((lparam >> 16) as i16) as i32;
@@ -837,6 +844,10 @@ unsafe extern "system" fn qicut_window_proc(
             WM_MOUSEMOVE => {
                 let mut client = RECT::default();
                 GetClientRect(hwnd, &mut client);
+                if qicut_color_shot_scrub::qicut_update(hwnd, (lparam as i16) as i32) {
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
                 qicut_editor::qicut_update_timeline_hover_track_pointer(
                     (lparam as i16) as i32,
                     ((lparam >> 16) as i16) as i32,
@@ -1034,6 +1045,9 @@ unsafe extern "system" fn qicut_window_proc(
                 DefWindowProcW(hwnd, message, wparam, lparam)
             }
             WM_CAPTURECHANGED => {
+                if qicut_color_shot_scrub::qicut_capture_lost(hwnd) {
+                    InvalidateRect(hwnd, null(), 0);
+                }
                 if qicut_editor::qicut_caption_timeline_drag_active() {
                     qicut_editor::qicut_cancel_caption_timeline_drag();
                     InvalidateRect(hwnd, null(), 0);
@@ -1113,6 +1127,10 @@ unsafe extern "system" fn qicut_window_proc(
                 0
             }
             WM_LBUTTONUP => {
+                if qicut_color_shot_scrub::qicut_finish(hwnd, (lparam as i16) as i32) {
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
                 if qicut_editor::qicut_keyframe_bezier_graph_drag_active() {
                     qicut_editor::qicut_update_keyframe_bezier_graph_drag(
                         (lparam as i16) as i32,
