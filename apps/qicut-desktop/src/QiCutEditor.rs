@@ -2157,13 +2157,19 @@ pub(super) fn qicut_request_local_media_grid_thumbnails(hwnd: HWND) {
 pub(super) fn qicut_request_color_shot_thumbnails(hwnd: HWND) {
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
+    let active_path = qicut_lock_state().and_then(|state| {
+        (state.inspector_mode != QiCutDesktopInspectorMode::ColorShots)
+            .then(|| state.manifest_path.clone())
+            .flatten()
+    });
+    if let Some(project_path) = active_path {
+        qicut_discard_color_shot_thumbnail_jobs(&project_path);
+        return;
+    }
     let (project_path, mut jobs, desired_keys) = {
         let Some(mut state) = qicut_lock_state() else {
             return;
         };
-        if state.inspector_mode != QiCutDesktopInspectorMode::ColorShots {
-            return;
-        }
         let Some(project_path) = state.manifest_path.clone() else {
             return;
         };
@@ -2261,6 +2267,31 @@ pub(super) fn qicut_request_color_shot_thumbnails(hwnd: HWND) {
     if start_worker {
         let hwnd_token = hwnd as usize;
         thread::spawn(move || qicut_run_color_shot_thumbnail_worker(hwnd_token));
+    }
+}
+
+fn qicut_discard_color_shot_thumbnail_jobs(project_path: &Path) {
+    let queue = QICUT_COLOR_SHOT_THUMBNAIL_QUEUE
+        .get_or_init(|| Mutex::new(QiCutColorShotThumbnailQueue::default()));
+    let Ok(mut queue) = queue.lock() else {
+        return;
+    };
+    let mut discarded_keys = Vec::new();
+    queue.jobs.retain(|job| {
+        let keep = job.project_path.as_path() != project_path;
+        if !keep {
+            discarded_keys.push(job.key.clone());
+        }
+        keep
+    });
+    drop(queue);
+    if !discarded_keys.is_empty()
+        && let Some(mut state) = qicut_lock_state()
+        && state.manifest_path.as_deref() == Some(project_path)
+    {
+        for key in discarded_keys {
+            state.color_shot_thumbnail_pending.remove(&key);
+        }
     }
 }
 
