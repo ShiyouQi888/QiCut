@@ -5788,6 +5788,7 @@ fn apply_command(
                                     .filter(|effect| qicut_effect_is_color_grade(effect))
                                     .cloned()
                                     .collect::<Vec<_>>(),
+                                clip.visual.color_grade_layer_ids.clone(),
                             )
                         })
                 })
@@ -5860,6 +5861,7 @@ fn apply_command(
                             clip.visual.color_adjust = source.1.clone();
                             *clip.visual.color_wheels = source.2;
                             clip.visual.effects = effects;
+                            clip.visual.color_grade_layer_ids = source.4.clone();
                             changed_ids.extend([
                                 sequence.id.clone(),
                                 track.id.clone(),

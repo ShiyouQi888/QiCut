@@ -16990,7 +16990,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "clip.copy_color_grade",
-        description = "Copy the full clip-level color grade from one video/overlay clip to up to 1024 other video/overlay clips in one undoable project transaction. Copies the seven basic color adjustments, color wheels, and color-grade effects including OpenFilm filters, RGB/HSY curves, color-match effects, and LUT effects. Preserves each target's input color transform and non-color effects. Replaces existing target color-grade effects at their first grade slot, or appends the source grade when the target has no grade effects. Targets must be unique and unlocked; the source is excluded from targets. A target effect stack over 64 is rejected."
+        description = "Copy the full clip color grade from one video/overlay clip to up to 1024 other video/overlay clips in one undoable project transaction. Copies the seven basic color adjustments, color wheels, ordered project-level shared grade layer references, and color-grade effects including OpenFilm filters, RGB/HSY curves, color-match effects, and LUT effects. Preserves each target's input color transform and non-color effects. Replaces existing target color-grade effects at their first grade slot, or appends the source grade when the target has no grade effects. Targets must be unique and unlocked; the source is excluded from targets. A target effect stack over 64 is rejected."
     )]
     async fn clip_copy_color_grade(
         &self,
