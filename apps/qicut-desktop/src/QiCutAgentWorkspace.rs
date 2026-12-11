@@ -87,6 +87,7 @@ const QICUT_AGENT_CONTROL_MANAGE_SERVICES: u16 = 5212;
 const QICUT_AGENT_CONTROL_ATTACH_IMAGE: u16 = 5213;
 const QICUT_AGENT_CONTROL_CLEAR_ATTACHMENTS: u16 = 5214;
 const QICUT_AGENT_CONTROL_ATTACHMENT_STATUS: u16 = 5215;
+const QICUT_AGENT_CONTROL_PASTE_IMAGE: u16 = 5216;
 const QICUT_AGENT_CBN_SELCHANGE: u16 = 1;
 const QICUT_AGENT_WM_APPROVAL: u32 = 0x8000 + 62;
 const QICUT_AGENT_WM_COMPLETE: u32 = 0x8000 + 63;
@@ -232,6 +233,10 @@ unsafe extern "system" fn qicut_agent_window_proc(
                 }
                 if notification == 0 && command == QICUT_AGENT_CONTROL_ATTACH_IMAGE {
                     qicut_agent_attach_images(hwnd);
+                    return 0;
+                }
+                if notification == 0 && command == QICUT_AGENT_CONTROL_PASTE_IMAGE {
+                    qicut_agent_attach_clipboard_image(hwnd);
                     return 0;
                 }
                 if notification == 0 && command == QICUT_AGENT_CONTROL_CLEAR_ATTACHMENTS {
@@ -543,6 +548,13 @@ unsafe fn qicut_agent_create_controls(hwnd: HWND) {
         qicut_agent_create_control(
             hwnd,
             "BUTTON",
+            "Paste image",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+            QICUT_AGENT_CONTROL_PASTE_IMAGE,
+        );
+        qicut_agent_create_control(
+            hwnd,
+            "BUTTON",
             "Clear images",
             WS_CHILD | WS_VISIBLE | WS_TABSTOP,
             QICUT_AGENT_CONTROL_CLEAR_ATTACHMENTS,
@@ -550,7 +562,7 @@ unsafe fn qicut_agent_create_controls(hwnd: HWND) {
         qicut_agent_create_control(
             hwnd,
             "STATIC",
-            "No images attached. Up to 20 PNG, JPEG, or WebP images per request.",
+            "Attach, paste, or drop PNG/JPEG/WebP images; up to 20 per request.",
             WS_CHILD | WS_VISIBLE,
             QICUT_AGENT_CONTROL_ATTACHMENT_STATUS,
         );
@@ -795,6 +807,14 @@ unsafe fn qicut_agent_layout(hwnd: HWND) {
         );
         MoveWindow(
             GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_CLEAR_ATTACHMENTS)),
+            margin + 232,
+            prompt_y - 30,
+            104,
+            24,
+            1,
+        );
+        MoveWindow(
+            GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_PASTE_IMAGE)),
             margin + 120,
             prompt_y - 30,
             104,
@@ -803,9 +823,9 @@ unsafe fn qicut_agent_layout(hwnd: HWND) {
         );
         MoveWindow(
             GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_ATTACHMENT_STATUS)),
-            margin + 236,
+            margin + 348,
             prompt_y - 28,
-            width - margin * 2 - 236,
+            (width - margin * 2 - 348).max(0),
             20,
             1,
         );
@@ -1161,46 +1181,155 @@ unsafe fn qicut_agent_queue_image_paths(hwnd: HWND, paths: Vec<PathBuf>) {
     };
     unsafe { qicut_agent_sync_attachments(hwnd) };
 
+    unsafe {
+        qicut_agent_start_attachment_worker(hwnd, token, result_slot, move || {
+            let mut total_bytes = existing_bytes;
+            let mut total_source_bytes = existing_source_bytes;
+            let mut total_source_pixels = existing_source_pixels;
+            let mut images = Vec::with_capacity(paths.len());
+            for path in paths {
+                let metadata = std::fs::metadata(&path).map_err(|error| {
+                    format!("QiCut could not inspect the selected image: {error}")
+                })?;
+                total_source_bytes = total_source_bytes
+                    .saturating_add(usize::try_from(metadata.len()).unwrap_or(usize::MAX));
+                if total_source_bytes > QICUT_AGENT_MAX_DRAFT_IMAGE_SOURCE_BYTES {
+                    return Err(
+                        "Selected images exceeded the 64 MiB per-request source limit".to_owned(),
+                    );
+                }
+                let image = qicut_agent_runtime::qicut_agent_prepare_image_attachment(&path)?;
+                total_bytes = total_bytes.saturating_add(image.encoded_bytes);
+                total_source_pixels = total_source_pixels.saturating_add(image.source_pixels);
+                if total_bytes > QICUT_AGENT_MAX_DRAFT_IMAGE_CONTEXT_BYTES {
+                    return Err(
+                        "Attached images exceeded the 8 MiB per-request context limit".to_owned(),
+                    );
+                }
+                if total_source_pixels > QICUT_AGENT_MAX_DRAFT_IMAGE_SOURCE_PIXELS {
+                    return Err(
+                        "Selected images exceeded the 200-megapixel per-request processing limit"
+                            .to_owned(),
+                    );
+                }
+                images.push(image);
+            }
+            Ok(images)
+        });
+    }
+}
+
+unsafe fn qicut_agent_attach_clipboard_image(hwnd: HWND) {
+    let bytes = match unsafe { qicut_agent_attachments::qicut_agent_read_clipboard_image(hwnd) } {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            unsafe { qicut_agent_append_message(hwnd, &error) };
+            return;
+        }
+    };
+    let attachment_state = QICUT_AGENT_WINDOWS
+        .get()
+        .and_then(|windows| windows.lock().ok())
+        .and_then(|windows| {
+            windows.get(&(hwnd as isize)).map(|state| {
+                (
+                    state.pending,
+                    state.pending_attachment_token.is_some(),
+                    state.attachments.len(),
+                    state
+                        .attachments
+                        .iter()
+                        .map(|image| image.encoded_bytes)
+                        .sum::<usize>(),
+                    state
+                        .attachments
+                        .iter()
+                        .map(|image| image.source_bytes)
+                        .sum::<usize>(),
+                    state
+                        .attachments
+                        .iter()
+                        .map(|image| image.source_pixels)
+                        .sum::<u64>(),
+                )
+            })
+        });
+    let Some((pending, attachment_pending, count, bytes_used, source_bytes, source_pixels)) =
+        attachment_state
+    else {
+        return;
+    };
+    if pending || attachment_pending {
+        return;
+    }
+    if count >= QICUT_AGENT_MAX_DRAFT_IMAGES {
+        unsafe {
+            qicut_agent_append_message(
+                hwnd,
+                "This QiCut AI request already has the maximum of 20 attached images.",
+            )
+        };
+        return;
+    }
+    let token = QICUT_AGENT_NEXT_ATTACHMENT_TOKEN.fetch_add(1, Ordering::Relaxed);
+    let result_slot = QICUT_AGENT_WINDOWS
+        .get()
+        .and_then(|windows| windows.lock().ok())
+        .and_then(|mut windows| {
+            let state = windows.get_mut(&(hwnd as isize))?;
+            if state.pending || state.pending_attachment_token.is_some() {
+                return None;
+            }
+            state.pending_attachment_token = Some(token);
+            Some(Arc::clone(&state.attachment_results))
+        });
+    let Some(result_slot) = result_slot else {
+        return;
+    };
+    unsafe { qicut_agent_sync_attachments(hwnd) };
+    unsafe {
+        qicut_agent_start_attachment_worker(hwnd, token, result_slot, move || {
+            let image = qicut_agent_runtime::qicut_agent_prepare_clipboard_image(bytes)?;
+            if bytes_used.saturating_add(image.encoded_bytes)
+                > QICUT_AGENT_MAX_DRAFT_IMAGE_CONTEXT_BYTES
+            {
+                return Err(
+                    "Attached images exceeded the 8 MiB per-request context limit".to_owned(),
+                );
+            }
+            if source_bytes.saturating_add(image.source_bytes)
+                > QICUT_AGENT_MAX_DRAFT_IMAGE_SOURCE_BYTES
+            {
+                return Err(
+                    "Attached images exceeded the 64 MiB per-request source limit".to_owned(),
+                );
+            }
+            if source_pixels.saturating_add(image.source_pixels)
+                > QICUT_AGENT_MAX_DRAFT_IMAGE_SOURCE_PIXELS
+            {
+                return Err(
+                    "Attached images exceeded the 200-megapixel per-request processing limit"
+                        .to_owned(),
+                );
+            }
+            Ok(vec![image])
+        });
+    }
+}
+
+unsafe fn qicut_agent_start_attachment_worker<F>(
+    hwnd: HWND,
+    token: u64,
+    result_slot: QiCutAgentAttachmentResultSlot,
+    prepare: F,
+) where
+    F: FnOnce() -> QiCutAgentAttachmentResult + Send + 'static,
+{
     let window_id = hwnd as isize;
     let worker = thread::Builder::new()
         .name("qicut-agent-image-attachment".to_owned())
         .spawn(move || {
-            let result = (|| {
-                let mut total_bytes = existing_bytes;
-                let mut total_source_bytes = existing_source_bytes;
-                let mut total_source_pixels = existing_source_pixels;
-                let mut images = Vec::with_capacity(paths.len());
-                for path in paths {
-                    let metadata = std::fs::metadata(&path).map_err(|error| {
-                        format!("QiCut could not inspect the selected image: {error}")
-                    })?;
-                    total_source_bytes = total_source_bytes
-                        .saturating_add(usize::try_from(metadata.len()).unwrap_or(usize::MAX));
-                    if total_source_bytes > QICUT_AGENT_MAX_DRAFT_IMAGE_SOURCE_BYTES {
-                        return Err(
-                            "Selected images exceeded the 64 MiB per-request source limit"
-                                .to_owned(),
-                        );
-                    }
-                    let image = qicut_agent_runtime::qicut_agent_prepare_image_attachment(&path)?;
-                    total_bytes = total_bytes.saturating_add(image.encoded_bytes);
-                    total_source_pixels = total_source_pixels.saturating_add(image.source_pixels);
-                    if total_bytes > QICUT_AGENT_MAX_DRAFT_IMAGE_CONTEXT_BYTES {
-                        return Err(
-                            "Attached images exceeded the 8 MiB per-request context limit"
-                                .to_owned(),
-                        );
-                    }
-                    if total_source_pixels > QICUT_AGENT_MAX_DRAFT_IMAGE_SOURCE_PIXELS {
-                        return Err(
-                            "Selected images exceeded the 200-megapixel per-request processing limit"
-                                .to_owned(),
-                        );
-                    }
-                    images.push(image);
-                }
-                Ok(images)
-            })();
+            let result = prepare();
             if let Ok(mut results) = result_slot.lock() {
                 results.push((token, result));
             }
@@ -1219,7 +1348,7 @@ unsafe fn qicut_agent_queue_image_paths(hwnd: HWND, paths: Vec<PathBuf>) {
         unsafe {
             qicut_agent_append_message(
                 hwnd,
-                &format!("QiCut could not prepare the selected image: {error}"),
+                &format!("QiCut could not prepare the image attachment: {error}"),
             );
             qicut_agent_sync_attachments(hwnd);
         }
@@ -1331,7 +1460,7 @@ unsafe fn qicut_agent_sync_attachments(hwnd: HWND) {
     let status = if attachment_pending {
         "Preparing image in the background…".to_owned()
     } else if file_names.is_empty() {
-        "No images attached. PNG/JPEG/WebP; max 20 images per request.".to_owned()
+        "Attach, paste, or drop PNG/JPEG/WebP images; max 20 per request.".to_owned()
     } else {
         format!(
             "{}/{} images: {} (temporary model context)",
@@ -1348,6 +1477,14 @@ unsafe fn qicut_agent_sync_attachments(hwnd: HWND) {
         );
         EnableWindow(
             GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_ATTACH_IMAGE)),
+            i32::from(
+                !turn_pending
+                    && !attachment_pending
+                    && file_names.len() < QICUT_AGENT_MAX_DRAFT_IMAGES,
+            ),
+        );
+        EnableWindow(
+            GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_PASTE_IMAGE)),
             i32::from(
                 !turn_pending
                     && !attachment_pending

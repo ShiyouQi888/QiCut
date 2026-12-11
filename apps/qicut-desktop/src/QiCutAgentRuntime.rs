@@ -1237,6 +1237,27 @@ pub(super) fn qicut_agent_prepare_image_attachment(
     })
 }
 
+pub(super) fn qicut_agent_prepare_clipboard_image(
+    bytes: Vec<u8>,
+) -> Result<QiCutAgentImageAttachment, String> {
+    if bytes.is_empty() || bytes.len() > QICUT_AGENT_MAX_VISUAL_INPUT_BYTES {
+        return Err("The clipboard image exceeds the 16 MiB compressed-input limit".to_owned());
+    }
+    let source_bytes = bytes.len();
+    let visual = qicut_agent_visual_context_from_bytes(
+        bytes,
+        &[image::ImageFormat::Bmp],
+        "clipboard image",
+    )?;
+    Ok(QiCutAgentImageAttachment {
+        file_name: "clipboard-image".to_owned(),
+        data_url: visual.data_url,
+        encoded_bytes: visual.encoded_bytes,
+        source_bytes,
+        source_pixels: visual.source_pixels,
+    })
+}
+
 fn qicut_agent_mcp_visual_context(
     result: &Value,
 ) -> Result<Option<QiCutAgentVisualContext>, String> {

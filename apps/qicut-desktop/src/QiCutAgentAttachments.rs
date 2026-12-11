@@ -1,15 +1,22 @@
 //! Bounded native image attachment selection for QiCut's AI workspace.
 
-use std::{ffi::OsString, mem::size_of, os::windows::ffi::OsStringExt, path::PathBuf};
+use std::{ffi::OsString, mem::size_of, os::windows::ffi::OsStringExt, path::PathBuf, slice};
 
 use windows_sys::Win32::{
     Foundation::HWND,
+    System::{
+        DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard},
+        Memory::{GlobalLock, GlobalSize, GlobalUnlock},
+        Ole::{CF_DIB, CF_DIBV5},
+    },
     UI::Controls::Dialogs::{
         GetOpenFileNameW, OFN_ALLOWMULTISELECT, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR,
         OFN_PATHMUSTEXIST, OPENFILENAMEW,
     },
     UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP},
 };
+
+const QICUT_AGENT_CLIPBOARD_IMAGE_MAX_BYTES: usize = 16 << 20;
 
 pub(super) unsafe fn qicut_agent_choose_files(owner: HWND) -> Option<Vec<PathBuf>> {
     let mut filename = vec![0_u16; 32_768];
@@ -71,6 +78,152 @@ pub(super) unsafe fn qicut_agent_take_dropped_files(drop: HDROP) -> Vec<PathBuf>
     }
     unsafe { DragFinish(drop) };
     paths
+}
+
+pub(super) unsafe fn qicut_agent_read_clipboard_image(owner: HWND) -> Result<Vec<u8>, String> {
+    if unsafe { OpenClipboard(owner) } == 0 {
+        return Err("QiCut could not open the Windows clipboard".to_owned());
+    }
+    let _clipboard = QiCutAgentClipboardGuard;
+    let handle = [CF_DIBV5, CF_DIB]
+        .into_iter()
+        .map(|format| unsafe { GetClipboardData(u32::from(format)) })
+        .find(|handle| !handle.is_null())
+        .ok_or_else(|| "The clipboard does not contain a supported DIB image".to_owned())?;
+    let size = unsafe { GlobalSize(handle) };
+    if !(40..=QICUT_AGENT_CLIPBOARD_IMAGE_MAX_BYTES).contains(&size) {
+        return Err("The clipboard image is empty or exceeds the 16 MiB input limit".to_owned());
+    }
+    let locked = unsafe { GlobalLock(handle) }.cast::<u8>();
+    if locked.is_null() {
+        return Err("QiCut could not read the Windows clipboard image".to_owned());
+    }
+    let _memory = QiCutAgentGlobalUnlockGuard { handle };
+    let dib = unsafe { slice::from_raw_parts(locked, size) };
+    qicut_agent_bmp_from_dib(dib)
+}
+
+fn qicut_agent_bmp_from_dib(dib: &[u8]) -> Result<Vec<u8>, String> {
+    if dib.len() < 40 {
+        return Err("The clipboard image has an incomplete DIB header".to_owned());
+    }
+    let header_size = qicut_agent_u32_at(dib, 0)? as usize;
+    if !matches!(header_size, 40 | 52 | 56 | 108 | 124) || header_size > dib.len() {
+        return Err("The clipboard image uses an unsupported DIB header".to_owned());
+    }
+    let signed_width = qicut_agent_i32_at(dib, 4)?;
+    let height = qicut_agent_i32_at(dib, 8)?;
+    if signed_width <= 0 {
+        return Err("The clipboard image has an invalid DIB width".to_owned());
+    }
+    let width = signed_width as u32;
+    let height = height.unsigned_abs();
+    if width == 0
+        || height == 0
+        || width > 16_384
+        || height > 16_384
+        || u64::from(width) * u64::from(height) > 100_000_000
+        || qicut_agent_u16_at(dib, 12)? != 1
+    {
+        return Err(
+            "The clipboard image exceeds QiCut's supported dimension or pixel limits".to_owned(),
+        );
+    }
+    let bit_count = qicut_agent_u16_at(dib, 14)?;
+    if !matches!(bit_count, 1 | 2 | 4 | 8 | 16 | 24 | 32) {
+        return Err("The clipboard image uses an unsupported pixel format".to_owned());
+    }
+    let compression = qicut_agent_u32_at(dib, 16)?;
+    if !matches!(compression, 0 | 3) {
+        return Err("The clipboard image uses unsupported DIB compression".to_owned());
+    }
+    if compression == 3 && !matches!(bit_count, 16 | 32) {
+        return Err("The clipboard image has an invalid bit-field pixel format".to_owned());
+    }
+    if header_size >= 124
+        && (qicut_agent_u32_at(dib, 112)? != 0 || qicut_agent_u32_at(dib, 116)? != 0)
+    {
+        return Err(
+            "Clipboard images with embedded color profiles are not supported yet".to_owned(),
+        );
+    }
+
+    let mut pixel_offset = header_size;
+    if compression == 3 && header_size == 40 {
+        pixel_offset = pixel_offset.saturating_add(12);
+    }
+    let color_count = qicut_agent_u32_at(dib, 32)?;
+    let color_count = if color_count == 0 && bit_count <= 8 {
+        1_usize << bit_count
+    } else {
+        usize::try_from(color_count).unwrap_or(usize::MAX)
+    };
+    if color_count > 0 {
+        pixel_offset = pixel_offset.saturating_add(color_count.saturating_mul(4));
+    }
+    let row_bits = u64::from(width) * u64::from(bit_count);
+    let row_bytes = row_bits.div_ceil(32).saturating_mul(4);
+    let pixel_bytes = row_bytes.saturating_mul(u64::from(height));
+    if pixel_offset > dib.len()
+        || u64::try_from(pixel_offset)
+            .unwrap_or(u64::MAX)
+            .saturating_add(pixel_bytes)
+            > dib.len() as u64
+    {
+        return Err("The clipboard image pixel data is truncated".to_owned());
+    }
+    let file_size = dib
+        .len()
+        .checked_add(14)
+        .and_then(|size| u32::try_from(size).ok())
+        .ok_or_else(|| "The clipboard image is too large to decode".to_owned())?;
+    let file_pixel_offset = 14_usize
+        .checked_add(pixel_offset)
+        .and_then(|offset| u32::try_from(offset).ok())
+        .ok_or_else(|| "The clipboard image header is invalid".to_owned())?;
+    let mut bmp = Vec::with_capacity(usize::try_from(file_size).unwrap_or(0));
+    bmp.extend_from_slice(b"BM");
+    bmp.extend_from_slice(&file_size.to_le_bytes());
+    bmp.extend_from_slice(&[0; 4]);
+    bmp.extend_from_slice(&file_pixel_offset.to_le_bytes());
+    bmp.extend_from_slice(dib);
+    Ok(bmp)
+}
+
+fn qicut_agent_u16_at(bytes: &[u8], offset: usize) -> Result<u16, String> {
+    let value = bytes
+        .get(offset..offset.saturating_add(2))
+        .ok_or_else(|| "The clipboard image has an incomplete DIB header".to_owned())?;
+    Ok(u16::from_le_bytes([value[0], value[1]]))
+}
+
+fn qicut_agent_u32_at(bytes: &[u8], offset: usize) -> Result<u32, String> {
+    let value = bytes
+        .get(offset..offset.saturating_add(4))
+        .ok_or_else(|| "The clipboard image has an incomplete DIB header".to_owned())?;
+    Ok(u32::from_le_bytes([value[0], value[1], value[2], value[3]]))
+}
+
+fn qicut_agent_i32_at(bytes: &[u8], offset: usize) -> Result<i32, String> {
+    Ok(qicut_agent_u32_at(bytes, offset)? as i32)
+}
+
+struct QiCutAgentClipboardGuard;
+
+impl Drop for QiCutAgentClipboardGuard {
+    fn drop(&mut self) {
+        unsafe { CloseClipboard() };
+    }
+}
+
+struct QiCutAgentGlobalUnlockGuard {
+    handle: windows_sys::Win32::Foundation::HGLOBAL,
+}
+
+impl Drop for QiCutAgentGlobalUnlockGuard {
+    fn drop(&mut self) {
+        unsafe { GlobalUnlock(self.handle) };
+    }
 }
 
 fn qicut_agent_wide(text: &str) -> Vec<u16> {
