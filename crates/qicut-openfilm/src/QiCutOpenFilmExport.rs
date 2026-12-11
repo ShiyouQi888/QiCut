@@ -10,7 +10,8 @@ use qicut_project::{
 
 use super::qicut_openfilm_adjust_export::{
     qicut_openfilm_clip_adjust_path, qicut_openfilm_clip_color_grade_ctf,
-    qicut_openfilm_insert_clip_adjust,
+    qicut_openfilm_insert_clip_adjust, qicut_openfilm_shared_color_grade_ctf,
+    qicut_openfilm_shared_color_grade_path,
 };
 use super::qicut_openfilm_animation_export::qicut_serialize_openfilm_clip_animations;
 use super::qicut_openfilm_composition_export::{
@@ -27,6 +28,7 @@ const QICUT_OPENFILM_EXPORT_MAX_CSS_BYTES: usize = 1024 * 1024;
 const QICUT_OPENFILM_EXPORT_MAX_ANIMATION_RULES: usize = 1_024;
 const QICUT_OPENFILM_EXPORT_MAX_PAGE_BYTES: usize = 64 * 1024 * 1024;
 const QICUT_OPENFILM_EXPORT_MAX_LUTS: usize = 128;
+const QICUT_OPENFILM_EXPORT_MAX_SHARED_COLOR_GRADE_LAYERS: usize = 256;
 
 #[derive(Clone, Debug)]
 pub struct QiCutOpenFilmCompanionFile {
@@ -43,6 +45,13 @@ pub struct QiCutOpenFilmExportDraft {
     pub clip_count: usize,
     pub caption_track_count: usize,
     pub diagnostics: Vec<String>,
+}
+
+struct QiCutOpenFilmClipStyleColorContext<'a> {
+    lut_paths: &'a BTreeMap<String, String>,
+    output_transform_lut_id: Option<&'a str>,
+    clip_color_grade_path: Option<&'a str>,
+    shared_color_grade_paths: &'a BTreeMap<String, String>,
 }
 
 /// Return sequence media plus images referenced by directly exportable static compositions.
@@ -356,6 +365,81 @@ pub fn qicut_export_openfilm_sequence_with_compositions_and_luts(
         });
         clip_color_grade_paths.insert(clip.id.clone(), path);
     }
+    let shared_color_grade_ids = sequence
+        .tracks
+        .iter()
+        .flat_map(|track| &track.clips)
+        .flat_map(|clip| &clip.visual.color_grade_layer_ids)
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    let mut shared_color_grade_paths = BTreeMap::new();
+    for layer_id in shared_color_grade_ids {
+        if shared_color_grade_paths.len() >= QICUT_OPENFILM_EXPORT_MAX_SHARED_COLOR_GRADE_LAYERS {
+            diagnostics.push(format!(
+                "OpenFilm export exceeds the {} shared color-grade layer package limit; layer '{layer_id}' and any references to it are omitted.",
+                QICUT_OPENFILM_EXPORT_MAX_SHARED_COLOR_GRADE_LAYERS
+            ));
+            continue;
+        }
+        let Some(layer) = project
+            .color_grade_layers
+            .iter()
+            .find(|layer| layer.id == layer_id)
+        else {
+            diagnostics.push(format!(
+                "Shared color-grade layer '{layer_id}' is missing from the project and cannot be exported."
+            ));
+            continue;
+        };
+        let Some(path) = qicut_openfilm_shared_color_grade_path(&layer.id) else {
+            diagnostics.push(format!(
+                "Shared color-grade layer '{}' has an ID that cannot be represented safely as an OpenFilm group CTF path.",
+                layer.id
+            ));
+            continue;
+        };
+        let rgb_curve_count = layer
+            .grade
+            .color_effects
+            .iter()
+            .filter(|effect| matches!(effect, QiCutEffect::RgbCurves { .. }))
+            .count();
+        let hue_curve_count = layer
+            .grade
+            .color_effects
+            .iter()
+            .filter(|effect| matches!(effect, QiCutEffect::HueCurves { .. }))
+            .count();
+        let unsupported_effects = layer
+            .grade
+            .color_effects
+            .iter()
+            .filter(|effect| {
+                !matches!(
+                    effect,
+                    QiCutEffect::RgbCurves { .. } | QiCutEffect::HueCurves { .. }
+                )
+            })
+            .count();
+        if unsupported_effects > 0 || rgb_curve_count > 1 || hue_curve_count > 1 {
+            diagnostics.push(format!(
+                "Shared color-grade layer '{}' exports its basic controls, wheels, and at most one RGB and one Hue curve; {unsupported_effects} other color effects and duplicate curve effects are omitted.",
+                layer.id
+            ));
+        }
+        let Some(contents) = qicut_openfilm_shared_color_grade_ctf(&layer.grade) else {
+            diagnostics.push(format!(
+                "Shared color-grade layer '{}' has no grade operations supported by the OpenFilm CTF exporter and is omitted.",
+                layer.id
+            ));
+            continue;
+        };
+        companion_files.push(QiCutOpenFilmCompanionFile {
+            relative_path: path.clone(),
+            contents: contents.into_bytes(),
+        });
+        shared_color_grade_paths.insert(layer.id.clone(), path);
+    }
     let mut clip_count = 0;
     let mut caption_track_count = 0;
     let mut animation_css = String::new();
@@ -656,9 +740,14 @@ pub fn qicut_export_openfilm_sequence_with_compositions_and_luts(
                     animation_shorthands.get(&clip.id).map(String::as_str),
                     animated_mask_clips.contains(&clip.id),
                     box_dimensions,
-                    lut_paths,
-                    output_transform_lut_id,
-                    clip_color_grade_paths.get(&clip.id).map(String::as_str),
+                    QiCutOpenFilmClipStyleColorContext {
+                        lut_paths,
+                        output_transform_lut_id,
+                        clip_color_grade_path: clip_color_grade_paths
+                            .get(&clip.id)
+                            .map(String::as_str),
+                        shared_color_grade_paths: &shared_color_grade_paths,
+                    },
                 );
                 if is_composition_page && let Some((width, height)) = box_dimensions {
                     let mut dimensions = Vec::new();
@@ -760,12 +849,6 @@ fn qicut_openfilm_collect_clip_losses(
             ));
         }
         return;
-    }
-    if !visual.color_grade_layer_ids.is_empty() {
-        diagnostics.push(format!(
-            "Clip '{}' references shared QiCut color-grade layers; project.export_openfilm does not yet serialize shared group CTF files or those layer references.",
-            clip.id
-        ));
     }
     let crop_is_empty = qicut_openfilm_crop_is_empty(visual.crop);
     if visual.custom_mask_css.is_none()
@@ -934,10 +1017,14 @@ fn qicut_openfilm_clip_style(
     animation: Option<&str>,
     has_animated_mask: bool,
     box_dimensions: Option<(f64, f64)>,
-    lut_paths: &BTreeMap<String, String>,
-    output_transform_lut_id: Option<&str>,
-    clip_color_grade_path: Option<&str>,
+    color_context: QiCutOpenFilmClipStyleColorContext<'_>,
 ) -> String {
+    let QiCutOpenFilmClipStyleColorContext {
+        lut_paths,
+        output_transform_lut_id,
+        clip_color_grade_path,
+        shared_color_grade_paths,
+    } = color_context;
     let visual = &clip.visual;
     let crop_is_empty = qicut_openfilm_crop_is_empty(visual.crop);
     let mask_stroke_css = visual
@@ -1119,11 +1206,21 @@ fn qicut_openfilm_clip_style(
     }
     let (mut filter_chain, mut lut_chain, _, _) =
         qicut_openfilm_filter_chain(&effects, &clip.animations, lut_paths);
-    if let Some(adjust_path) = clip_color_grade_path {
+    let shared_paths = visual
+        .color_grade_layer_ids
+        .iter()
+        .filter_map(|layer_id| shared_color_grade_paths.get(layer_id))
+        .cloned()
+        .collect::<Vec<_>>();
+    if !shared_paths.is_empty() || clip_color_grade_path.is_some() {
         let output_transform_path =
             output_transform_lut_id.and_then(|lut_id| lut_paths.get(lut_id).map(String::as_str));
-        lut_chain =
-            qicut_openfilm_insert_clip_adjust(&lut_chain, adjust_path, output_transform_path);
+        lut_chain = qicut_openfilm_insert_clip_adjust(
+            &lut_chain,
+            &shared_paths,
+            clip_color_grade_path,
+            output_transform_path,
+        );
     }
     if !lut_chain.is_empty() {
         declarations.push(format!("--of-lut: {lut_chain}"));

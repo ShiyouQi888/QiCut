@@ -20,7 +20,7 @@
 - Read `project.inspect` and the current revision first; its `color_grade_layers` field shows existing shared grades. Create a project-owned layer with `project.set_color_grade_layer`, using a globally unique ID, a visible name, and a complete `grade` containing `color_adjust`, `color_wheels`, and up to 64 supported static `color_effects`.
 - Attach it to 1–1024 unlocked video/overlay clips with `clips.set_color_grade_layer` and `attached: true`. The layer is appended to each clip's ordered `visual.color_grade_layer_ids`; all references share one project value.
 - Update the same layer ID with `project.set_color_grade_layer` to change the grade on every attached clip. Detach with `attached: false` before calling `project.remove_color_grade_layer`.
-- Preview and export apply shared layers after clip input transforms and before clip-local grading. OpenFilm import preserves editable `looks/group-*.ctf` files that fit QiCut's native grade subset. The native desktop workbench and export back to OpenFilm are still pending; unsupported transform files use the LUT import path.
+- Preview and export apply shared layers after clip input transforms and before clip-local grading. OpenFilm import preserves editable `looks/group-*.ctf` files that fit QiCut's native grade subset. `project.export_openfilm` writes supported layers as group CTF companions and preserves their per-clip order; unsupported layer effects, duplicate RGB/Hue curves, or package-limit overflow require lossy-export consent. The native desktop workbench is still pending, and unsupported transform files use the LUT import path.
 
 ## Export a clip grade as a 3D LUT
 

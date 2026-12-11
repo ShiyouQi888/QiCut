@@ -4790,7 +4790,6 @@ impl QiCutMcpServer {
                 "color.full_ocio_pipeline",
                 "color.node_workbench_and_freeform_curves",
                 "color.shared_grade_native_desktop_workbench",
-                "openfilm.shared_grade_export_roundtrip",
                 "caption.full_css_visual_workbench",
                 "masks.custom_css_roundtrip",
                 "masks.custom_css_and_arbitrary_compositing",
@@ -4982,7 +4981,8 @@ impl QiCutMcpServer {
                         "tools": ["project.set_color_grade_layer", "project.remove_color_grade_layer", "clips.set_color_grade_layer"],
                         "render_order": "clip_input_transform -> shared_grade_layers_in_clip_order -> clip_local_grade_and_effects",
                         "openfilm_import": "Editable looks/group-*.ctf grades reuse one QiCut layer ID across referencing clips; unsupported transforms remain on the bounded LUT-chain importer",
-                        "known_limits": ["native Win32 ColorDesk controls are not implemented", "project.export_openfilm does not yet write shared group CTF files or references"]
+                        "openfilm_export": "Writes looks/group-qicut-<id>.ctf and ordered clip references for basic controls, wheels, and up to one RGB plus one Hue curve; unsupported effects and excess package entries are diagnostics",
+                        "known_limits": ["native Win32 ColorDesk controls are not implemented", "unsupported shared color effects and duplicate same-family curves are omitted with lossy-export diagnostics"]
                     },
                     "ctf_clf_import": "CTF/CLF sources are converted to QiCut-managed tetrahedral 65-cubed LUTs",
                     "known_limits": ["OpenFilm's SDR basic sliders are still approximations and are not colorimetrically equivalent to its ACEScct/OCIO grading operations", "The output transform is a registered 3D LUT; full OCIO configuration, color-space discovery, and scene-linear precision management are not implemented"]

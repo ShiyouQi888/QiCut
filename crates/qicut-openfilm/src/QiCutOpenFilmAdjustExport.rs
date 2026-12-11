@@ -1,6 +1,8 @@
 //! OpenFilm-native serialization for QiCut's clip-level basic controls and color wheels.
 
-use qicut_project::{QiCutColorAdjust, QiCutColorWheel, QiCutColorWheels};
+use qicut_project::{
+    QiCutClipColorGrade, QiCutColorAdjust, QiCutColorWheel, QiCutColorWheels, QiCutEffect,
+};
 
 /// OpenFilm stores a clip's editable basic grade in `looks/shot-<clip id>.ctf`.
 /// Match its filename sanitization so the native ColorDesk recognizes the file on import.
@@ -170,13 +172,117 @@ pub(super) fn qicut_openfilm_clip_color_grade_ctf(
     ))
 }
 
-/// Insert a clip's own CTF layer in OpenFilm's input → layers → output chain.
+/// Serialize the editable QiCut subset of a project-owned layer as one OpenFilm group CTF.
+pub(super) fn qicut_openfilm_shared_color_grade_ctf(grade: &QiCutClipColorGrade) -> Option<String> {
+    let rgb_curves = grade
+        .color_effects
+        .iter()
+        .filter_map(|effect| match effect {
+            QiCutEffect::RgbCurves {
+                master,
+                red,
+                green,
+                blue,
+            } => Some((master, red, green, blue)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let hue_curves = grade
+        .color_effects
+        .iter()
+        .filter_map(|effect| match effect {
+            QiCutEffect::HueCurves { curves } => Some(curves.as_ref()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+
+    let mut operations = Vec::new();
+    if rgb_curves.len() == 1
+        && let Some((master, red, green, blue)) = rgb_curves.first()
+    {
+        let identity = QiCutEffect::qicut_identity_rgb_curves();
+        let current = QiCutEffect::RgbCurves {
+            master: (*master).clone(),
+            red: (*red).clone(),
+            green: (*green).clone(),
+            blue: (*blue).clone(),
+        };
+        if current != identity {
+            operations.push(format!(
+                "    <GradingRGBCurve name=\"curves\" inBitDepth=\"32f\" outBitDepth=\"32f\" style=\"log\">\n{}\n    </GradingRGBCurve>",
+                [
+                    qicut_openfilm_curve_channel("Master", master),
+                    qicut_openfilm_curve_channel("Red", red),
+                    qicut_openfilm_curve_channel("Green", green),
+                    qicut_openfilm_curve_channel("Blue", blue),
+                ]
+                .join("\n")
+            ));
+        }
+    }
+    if hue_curves.len() == 1
+        && let Some(curves) = hue_curves.first()
+        && **curves != qicut_project::QiCutHueCurves::default()
+    {
+        operations.push(format!(
+            "    <GradingHueCurve name=\"hue-curves\" inBitDepth=\"32f\" outBitDepth=\"32f\" style=\"log\">\n{}\n    </GradingHueCurve>",
+            [
+                qicut_openfilm_curve_channel("HueHue", &curves.hue_hue),
+                qicut_openfilm_curve_channel("HueSat", &curves.hue_sat),
+                qicut_openfilm_curve_channel("HueLum", &curves.hue_lum),
+                qicut_openfilm_curve_channel("LumSat", &curves.lum_sat),
+                qicut_openfilm_curve_channel("SatSat", &curves.sat_sat),
+                qicut_openfilm_curve_channel("LumLum", &curves.lum_lum),
+                qicut_openfilm_curve_channel("SatLum", &curves.sat_lum),
+                qicut_openfilm_curve_channel("HueFx", &curves.hue_fx),
+            ]
+            .join("\n")
+        ));
+    }
+
+    let base = qicut_openfilm_clip_color_grade_ctf(&grade.color_adjust, &grade.color_wheels);
+    if base.is_none() && operations.is_empty() {
+        return None;
+    }
+    let mut ctf = base.unwrap_or_else(|| {
+        "<ProcessList version=\"2.5\" id=\"qicut-clip-color-grade\">\n    <Description>QiCut clip color grade v2; wheels=false</Description>\n</ProcessList>\n".to_owned()
+    });
+    if !operations.is_empty() {
+        let insertion = ctf.rfind("</ProcessList>")?;
+        ctf.insert_str(insertion, &format!("{}\n", operations.join("\n")));
+    }
+    Some(ctf)
+}
+
+fn qicut_openfilm_curve_channel(name: &str, points: &[[f64; 2]]) -> String {
+    let control_points = points
+        .iter()
+        .flat_map(|point| point.iter().copied())
+        .map(qicut_openfilm_adjust_number)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let slopes = std::iter::repeat_n("0", points.len())
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!(
+        "        <{name}><ControlPoints>{control_points}</ControlPoints><Slopes>{slopes}</Slopes></{name}>"
+    )
+}
+
+/// Insert shared CTF layers followed by the clip's own layer before the output transform.
 pub(super) fn qicut_openfilm_insert_clip_adjust(
     lut_chain: &str,
-    adjustment_path: &str,
+    shared_grade_paths: &[String],
+    adjustment_path: Option<&str>,
     output_transform_path: Option<&str>,
 ) -> String {
-    if !qicut_openfilm_clip_adjust_path_is_safe(adjustment_path) {
+    let shared_grade_paths = shared_grade_paths
+        .iter()
+        .filter(|path| qicut_openfilm_shared_color_grade_path_is_safe(path))
+        .collect::<Vec<_>>();
+    let adjustment_path =
+        adjustment_path.filter(|path| qicut_openfilm_clip_adjust_path_is_safe(path));
+    if shared_grade_paths.is_empty() && adjustment_path.is_none() {
         return lut_chain.to_owned();
     }
     let mut paths = lut_chain
@@ -210,13 +316,46 @@ pub(super) fn qicut_openfilm_insert_clip_adjust(
     let output_transform_index = output_transform_path
         .and_then(|output_path| paths.iter().position(|path| path == output_path))
         .unwrap_or(paths.len());
-    let adjustment_index = output_index.min(output_transform_index);
-    paths.insert(adjustment_index, adjustment_path.to_owned());
+    let mut insertion_index = output_index.min(output_transform_index);
+    for path in shared_grade_paths {
+        paths.insert(insertion_index, path.to_string());
+        insertion_index += 1;
+    }
+    if let Some(adjustment_path) = adjustment_path {
+        paths.insert(insertion_index, adjustment_path.to_owned());
+    }
     paths
         .iter()
         .map(|path| format!("url(\"{path}\")"))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+pub(super) fn qicut_openfilm_shared_color_grade_path(layer_id: &str) -> Option<String> {
+    if layer_id.is_empty()
+        || layer_id.len() > 128
+        || !layer_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+    {
+        return None;
+    }
+    let path = format!("looks/group-qicut-{layer_id}.ctf");
+    qicut_openfilm_shared_color_grade_path_is_safe(&path).then_some(path)
+}
+
+fn qicut_openfilm_shared_color_grade_path_is_safe(path: &str) -> bool {
+    let Some(file_name) = path.strip_prefix("looks/group-qicut-") else {
+        return false;
+    };
+    let Some(stem) = file_name.strip_suffix(".ctf") else {
+        return false;
+    };
+    !stem.is_empty()
+        && stem.len() <= 128
+        && stem
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
 }
 
 fn qicut_openfilm_path_has_role(path: &str, role: &str) -> bool {
