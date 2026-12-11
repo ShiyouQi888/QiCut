@@ -64,6 +64,12 @@ enum QiCutScopePalette {
     Vectorscope,
 }
 
+#[derive(Clone, Copy)]
+struct QiCutScopeDrawContext<'a> {
+    sampled_pixels: u64,
+    vector_average_rgb: Option<&'a [[f32; 3]]>,
+}
+
 /// Queue the current paused playhead frame for native scope analysis. WM_PAINT never starts work.
 pub(super) fn qicut_request_color_scopes(hwnd: HWND) {
     let job = {
@@ -573,6 +579,10 @@ pub(super) unsafe fn qicut_draw_color_scopes(
                     result.scopes.waveform.width as usize,
                     result.scopes.waveform.height as usize,
                     QiCutScopePalette::Luma,
+                    QiCutScopeDrawContext {
+                        sampled_pixels: result.scopes.sampled_pixels,
+                        vector_average_rgb: None,
+                    },
                 ),
                 QiCutDesktopColorScopeView::Histogram => {
                     qicut_draw_histogram(hdc, graph, result);
@@ -687,8 +697,16 @@ unsafe fn qicut_draw_heatmap(
     source_width: usize,
     source_height: usize,
     palette: QiCutScopePalette,
+    context: QiCutScopeDrawContext<'_>,
 ) {
-    let pixels = qicut_density_bitmap(data, source_width, source_height, palette);
+    let pixels = qicut_density_bitmap(
+        data,
+        source_width,
+        source_height,
+        palette,
+        context.sampled_pixels,
+        context.vector_average_rgb,
+    );
     unsafe {
         qicut_scope_bitmap(
             hdc,
@@ -779,6 +797,10 @@ unsafe fn qicut_draw_rgb_parade(
                 wave.width as usize,
                 wave.height as usize,
                 palette,
+                QiCutScopeDrawContext {
+                    sampled_pixels: result.scopes.sampled_pixels,
+                    vector_average_rgb: None,
+                },
             );
             qicut_scope_text(hdc, panel.left + 3, panel.top + 3, name, QICUT_SCOPE_TEXT);
             qicut_scope_outline(hdc, panel, QICUT_SCOPE_BORDER);
@@ -806,6 +828,10 @@ unsafe fn qicut_draw_vectorscope(
             result.scopes.vectorscope.width as usize,
             result.scopes.vectorscope.height as usize,
             QiCutScopePalette::Vectorscope,
+            QiCutScopeDrawContext {
+                sampled_pixels: result.scopes.sampled_pixels,
+                vector_average_rgb: Some(result.scopes.vectorscope.average_rgb.as_slice()),
+            },
         );
         let targets = &result.scopes.vectorscope.targets;
         let center = targets.skin_line[0];
@@ -838,11 +864,15 @@ fn qicut_density_bitmap(
     width: usize,
     height: usize,
     palette: QiCutScopePalette,
+    sampled_pixels: u64,
+    vector_average_rgb: Option<&[[f32; 3]]>,
 ) -> Vec<u8> {
     let stride = (width * 3 + 3) & !3;
     let mut pixels = vec![0_u8; stride.saturating_mul(height)];
-    let maximum = data.iter().copied().max().unwrap_or(0).max(1) as f64;
-    let log_maximum = maximum.ln_1p();
+    let cell_count = width.saturating_mul(height).max(1) as f64;
+    let pixels_per_cell = sampled_pixels as f64 / cell_count;
+    let waveform_log_denominator = (pixels_per_cell * 6.0).ln_1p().max(f64::EPSILON);
+    let vectorscope_log_denominator = (pixels_per_cell * 40.0).ln_1p().max(f64::EPSILON);
     for (index, count) in data
         .iter()
         .copied()
@@ -852,38 +882,45 @@ fn qicut_density_bitmap(
         if count == 0 {
             continue;
         }
-        let brightness = ((f64::from(count).ln_1p() / log_maximum).sqrt() * 255.0)
-            .round()
-            .clamp(0.0, 255.0) as u8;
+        let log_count = f64::from(count).ln_1p();
+        let strength = match palette {
+            QiCutScopePalette::Vectorscope => {
+                (0.3 + 0.7 * log_count / vectorscope_log_denominator).min(1.0)
+            }
+            _ => ((50.0 + 205.0 * log_count / waveform_log_denominator) / 255.0).min(1.0),
+        };
         let x = index % width;
         let y = index / width;
         let offset = y * stride + x * 3;
         let (red, green, blue) = match palette {
-            QiCutScopePalette::Luma => (brightness / 5, brightness * 3 / 4, brightness),
-            QiCutScopePalette::Red => (brightness, brightness / 7, brightness / 7),
-            QiCutScopePalette::Green => (brightness / 7, brightness, brightness / 7),
-            QiCutScopePalette::Blue => (brightness / 7, brightness / 7, brightness),
+            QiCutScopePalette::Luma => (0.90 * strength, 0.95 * strength, 0.92 * strength),
+            QiCutScopePalette::Red => (strength, 0.32 * strength, 0.30 * strength),
+            QiCutScopePalette::Green => (0.35 * strength, strength, 0.42 * strength),
+            QiCutScopePalette::Blue => (0.38 * strength, 0.55 * strength, strength),
             QiCutScopePalette::Vectorscope => {
-                let cb = (x as f64 / width.saturating_sub(1).max(1) as f64 - 0.5) * 2.0;
-                let cr = (0.5 - y as f64 / height.saturating_sub(1).max(1) as f64) * 2.0;
-                let y_luma = 0.5;
-                let red = (y_luma + 1.5748 * cr).clamp(0.0, 1.0);
-                let blue = (y_luma + 1.8556 * cb).clamp(0.0, 1.0);
-                let green = ((y_luma - 0.2126 * red - 0.0722 * blue) / 0.7152).clamp(0.0, 1.0);
+                let color = vector_average_rgb
+                    .and_then(|colors| colors.get(index))
+                    .copied()
+                    .unwrap_or([0.5; 3]);
+                let color = [
+                    f64::from(color[0]),
+                    f64::from(color[1]),
+                    f64::from(color[2]),
+                ];
+                let maximum = color[0].max(color[1]).max(color[2]).max(0.2);
                 (
-                    (red * f64::from(brightness)).round() as u8,
-                    (green * f64::from(brightness)).round() as u8,
-                    (blue * f64::from(brightness)).round() as u8,
+                    (0.35 + 0.65 * color[0] / maximum) * strength,
+                    (0.35 + 0.65 * color[1] / maximum) * strength,
+                    (0.35 + 0.65 * color[2] / maximum) * strength,
                 )
             }
         };
-        pixels[offset] = blue;
-        pixels[offset + 1] = green;
-        pixels[offset + 2] = red;
+        pixels[offset] = (blue * 255.0).round() as u8;
+        pixels[offset + 1] = (green * 255.0).round() as u8;
+        pixels[offset + 2] = (red * 255.0).round() as u8;
     }
     pixels
 }
-
 unsafe fn qicut_scope_bitmap(
     hdc: windows_sys::Win32::Graphics::Gdi::HDC,
     rect: RECT,

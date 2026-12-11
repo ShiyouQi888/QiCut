@@ -47,6 +47,9 @@ pub struct QiCutColorVectorscope {
     pub height: u32,
     /// Row-major density map in BT.709 Cb/Cr space, centered on neutral.
     pub density: Vec<u32>,
+    #[serde(skip)]
+    /// Per-cell mean display RGB used only to draw the native vectorscope.
+    pub average_rgb: Vec<[f32; 3]>,
     /// BT.709 target positions and the radial OpenFilm skin-tone guide.
     pub targets: QiCutVectorscopeTargets,
 }
@@ -163,6 +166,7 @@ pub fn qicut_analyze_color_scopes(
     let mut waveform_green = vec![0_u32; waveform_area];
     let mut waveform_blue = vec![0_u32; waveform_area];
     let mut vectorscope = vec![0_u32; vectorscope_area];
+    let mut vectorscope_rgb_sum = vec![[0.0_f64; 3]; vectorscope_area];
     let mut luma_sum = 0.0_f64;
     let mut rgb_sum = [0.0_f64; 3];
     let mut rgb_squared_sum = [0.0_f64; 3];
@@ -230,10 +234,12 @@ pub fn qicut_analyze_color_scopes(
         );
 
         let vector_point = qicut_vectorscope_point(r, g, b);
-        qicut_increment(
-            &mut vectorscope,
-            vector_point.y as usize * QICUT_SCOPE_VECTOR_SIZE + vector_point.x as usize,
-        );
+        let vector_index =
+            vector_point.y as usize * QICUT_SCOPE_VECTOR_SIZE + vector_point.x as usize;
+        qicut_increment(&mut vectorscope, vector_index);
+        for (sum, value) in vectorscope_rgb_sum[vector_index].iter_mut().zip([r, g, b]) {
+            *sum += value;
+        }
 
         let linear = [
             qicut_bt1886_decode(r),
@@ -313,8 +319,23 @@ pub fn qicut_analyze_color_scopes(
         (((hue - QICUT_OPENFILM_SKIN_HUE + 1.5).rem_euclid(1.0) - 0.5) * 360.0 * 10.0).round()
             / 10.0
     });
+    let vectorscope_average_rgb = vectorscope_rgb_sum
+        .into_iter()
+        .zip(&vectorscope)
+        .map(|(sum, count)| {
+            if *count == 0 {
+                [0.0; 3]
+            } else {
+                let count = f64::from(*count);
+                [
+                    (sum[0] / count) as f32,
+                    (sum[1] / count) as f32,
+                    (sum[2] / count) as f32,
+                ]
+            }
+        })
+        .collect::<Vec<_>>();
     let skin_line_rgb = qicut_hsv_to_rgb(QICUT_OPENFILM_SKIN_HUE, 0.5, 1.0);
-
     Ok(QiCutColorScopes {
         scope_schema_version: 2,
         sampled_pixels: analyzed_pixels,
@@ -336,6 +357,7 @@ pub fn qicut_analyze_color_scopes(
             width: QICUT_SCOPE_VECTOR_SIZE as u32,
             height: QICUT_SCOPE_VECTOR_SIZE as u32,
             density: vectorscope,
+            average_rgb: vectorscope_average_rgb,
             targets: QiCutVectorscopeTargets {
                 red: qicut_vectorscope_point(1.0, 0.0, 0.0),
                 yellow: qicut_vectorscope_point(1.0, 1.0, 0.0),
