@@ -2383,6 +2383,11 @@ unsafe fn qicut_draw_inspector_color_styles(
                 .unwrap_or_else(|| filter_id.clone())
         },
     );
+    let displayed_amount = state
+        .color_style_strength_drag
+        .as_ref()
+        .map(|drag| drag.preview_amount)
+        .or_else(|| current.as_ref().map(|(_, amount)| *amount));
     unsafe {
         qicut_draw_text(
             hdc,
@@ -2402,16 +2407,16 @@ unsafe fn qicut_draw_inspector_color_styles(
             hdc,
             left + 16,
             486,
-            &current.as_ref().map_or_else(
+            &displayed_amount.map_or_else(
                 || "STRENGTH · —".to_owned(),
-                |(_, amount)| format!("STRENGTH · {:>3}%", (amount * 100.0).round() as u8),
+                |amount| format!("STRENGTH · {:>3}%", (amount * 100.0).round() as u8),
             ),
             QICUT_TEXT_MUTED,
         );
         let bar_left = left + 112;
         let bar_right = right - 16;
         let bar_width = (bar_right - bar_left).max(1);
-        let amount = current.as_ref().map_or(0.0, |(_, amount)| *amount);
+        let amount = displayed_amount.unwrap_or(0.0);
         let fill_right = bar_left + (f64::from(bar_width) * amount.clamp(0.0, 1.0)).round() as i32;
         qicut_fill_rect(
             hdc,

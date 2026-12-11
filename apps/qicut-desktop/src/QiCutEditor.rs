@@ -857,6 +857,7 @@ pub(super) struct QiCutDesktopState {
     pub(super) color_activity: VecDeque<QiCutColorActivityEntry>,
     pub(super) color_activity_scroll: usize,
     pub(super) color_style_scroll: usize,
+    pub(super) color_style_strength_drag: Option<QiCutColorStyleStrengthDrag>,
     pub(super) color_style_hover_target: Option<(Option<String>, u8)>,
     pub(super) color_style_hover_preview: Option<QiCutPreviewFrame>,
     pub(super) color_style_hover_error: Option<String>,
@@ -1450,6 +1451,17 @@ pub(super) struct QiCutColorMatchValueDrag {
     pub(super) preview_effects: Vec<QiCutEffect>,
 }
 
+pub(super) struct QiCutColorStyleStrengthDrag {
+    pub(super) filter_id: String,
+    pub(super) original_amount: f64,
+    pub(super) preview_amount: f64,
+    pub(super) expected_revision: u64,
+    pub(super) sequence_id: String,
+    pub(super) clip_id: String,
+    pub(super) layer_id: Option<String>,
+    pub(super) left: i32,
+    pub(super) right: i32,
+}
 pub(super) struct QiCutTimelineDrag {
     pub(super) clip_id: String,
     pub(super) source_track_id: String,
@@ -15584,9 +15596,201 @@ fn qicut_start_color_style_preview_worker(hwnd: HWND) {
         }
     });
 }
+pub(super) fn qicut_begin_color_style_strength_drag(
+    hwnd: HWND,
+    cursor_x: i32,
+    left: i32,
+    right: i32,
+) -> Result<bool, String> {
+    if right <= left {
+        return Err("Color style strength track has no usable width".to_owned());
+    }
+    let mut state =
+        qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    if state.busy || state.playback.is_some() {
+        return Err(
+            "Pause playback and wait for other operations before adjusting a style".to_owned(),
+        );
+    }
+    if state.inspector_mode != QiCutDesktopInspectorMode::ColorStyles {
+        return Ok(false);
+    }
+    if state.color_style_strength_drag.is_some() {
+        return Err("A color style strength drag is already active".to_owned());
+    }
+    let layer_id = qicut_inspector_shared_color_grade_layer(&state).map(|layer| layer.id.clone());
+    if layer_id.is_none() && state.selected_clip_ids.len() > 1 {
+        return Err("Choose one shot before adjusting a local color style".to_owned());
+    }
+    let (filter_id, original_amount) = qicut_color_style_current(&state)
+        .ok_or_else(|| "Choose a color style before adjusting its strength".to_owned())?;
+    let project = state
+        .project
+        .as_ref()
+        .ok_or_else(|| "Create or open a project first".to_owned())?;
+    let sequence_id = state
+        .selected_sequence_id
+        .clone()
+        .ok_or_else(|| "Select a sequence before adjusting a color style".to_owned())?;
+    let clip_id = state
+        .selected_clip_id
+        .clone()
+        .ok_or_else(|| "Select one shot before adjusting a color style".to_owned())?;
+    if layer_id.is_none() {
+        let track = project
+            .sequences
+            .iter()
+            .find(|sequence| sequence.id == sequence_id)
+            .and_then(|sequence| {
+                sequence
+                    .tracks
+                    .iter()
+                    .find(|track| track.clips.iter().any(|clip| clip.id == clip_id))
+            })
+            .ok_or_else(|| "The selected shot no longer exists".to_owned())?;
+        if track.locked {
+            return Err("Unlock the selected shot's track before adjusting its style".to_owned());
+        }
+        if !matches!(track.kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay) {
+            return Err("Color style strength requires a video or overlay shot".to_owned());
+        }
+    }
+    state.color_style_strength_drag = Some(QiCutColorStyleStrengthDrag {
+        filter_id,
+        original_amount,
+        preview_amount: original_amount,
+        expected_revision: project.revision,
+        sequence_id,
+        clip_id,
+        layer_id,
+        left,
+        right,
+    });
+    drop(state);
+    qicut_update_color_style_strength_drag(hwnd, cursor_x)?;
+    Ok(true)
+}
+
+pub(super) fn qicut_update_color_style_strength_drag(
+    hwnd: HWND,
+    cursor_x: i32,
+) -> Result<bool, String> {
+    let (changed, target) = {
+        let mut state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        let mut drag = state
+            .color_style_strength_drag
+            .take()
+            .ok_or_else(|| "No color style strength drag is active".to_owned())?;
+        let current_layer_id =
+            qicut_inspector_shared_color_grade_layer(&state).map(|layer| layer.id.as_str());
+        let valid = !state.busy
+            && state.playback.is_none()
+            && state.inspector_mode == QiCutDesktopInspectorMode::ColorStyles
+            && state.selected_sequence_id.as_deref() == Some(drag.sequence_id.as_str())
+            && state.selected_clip_id.as_deref() == Some(drag.clip_id.as_str())
+            && current_layer_id == drag.layer_id.as_deref()
+            && (drag.layer_id.is_some() || state.selected_clip_ids.len() <= 1)
+            && state
+                .project
+                .as_ref()
+                .is_some_and(|project| project.revision == drag.expected_revision);
+        if !valid {
+            qicut_clear_color_style_hover_preview_locked(&mut state);
+            return Err("Selection or project changed while adjusting the color style".to_owned());
+        }
+        let fraction = (f64::from(cursor_x - drag.left)
+            / f64::from((drag.right - drag.left).max(1)))
+        .clamp(0.0, 1.0);
+        let amount = (fraction * 100.0).round() / 100.0;
+        let changed = (amount - drag.preview_amount).abs() >= f64::EPSILON;
+        drag.preview_amount = amount;
+        let target = if (amount - drag.original_amount).abs() < f64::EPSILON {
+            None
+        } else {
+            Some((Some(drag.filter_id.clone()), (amount * 100.0).round() as u8))
+        };
+        state.status = format!(
+            "Style strength · {:>3}% · release to apply",
+            (amount * 100.0).round() as u8
+        );
+        state.color_style_strength_drag = Some(drag);
+        (changed, target)
+    };
+    if changed {
+        qicut_update_color_style_hover_preview(hwnd, target);
+    }
+    Ok(changed)
+}
+
+pub(super) fn qicut_color_style_strength_drag_active() -> bool {
+    qicut_lock_state().is_some_and(|state| state.color_style_strength_drag.is_some())
+}
+
+pub(super) fn qicut_cancel_color_style_strength_drag() -> bool {
+    qicut_lock_state().is_some_and(|mut state| {
+        if state.color_style_strength_drag.take().is_none() {
+            return false;
+        }
+        qicut_clear_color_style_hover_preview_locked(&mut state);
+        state.status = "Cancelled color style adjustment".to_owned();
+        true
+    })
+}
+
+pub(super) fn qicut_finish_color_style_strength_drag() -> Result<bool, String> {
+    let drag = {
+        let mut state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        let drag = state
+            .color_style_strength_drag
+            .take()
+            .ok_or_else(|| "No color style strength drag is active".to_owned())?;
+        let current_layer_id =
+            qicut_inspector_shared_color_grade_layer(&state).map(|layer| layer.id.as_str());
+        let valid = !state.busy
+            && state.playback.is_none()
+            && state.inspector_mode == QiCutDesktopInspectorMode::ColorStyles
+            && state.selected_sequence_id.as_deref() == Some(drag.sequence_id.as_str())
+            && state.selected_clip_id.as_deref() == Some(drag.clip_id.as_str())
+            && current_layer_id == drag.layer_id.as_deref()
+            && (drag.layer_id.is_some() || state.selected_clip_ids.len() <= 1)
+            && state
+                .project
+                .as_ref()
+                .is_some_and(|project| project.revision == drag.expected_revision);
+        if !valid {
+            qicut_clear_color_style_hover_preview_locked(&mut state);
+            return Err("Selection or project changed while adjusting the color style".to_owned());
+        }
+        drag
+    };
+    qicut_clear_color_style_hover_preview();
+    if (drag.preview_amount - drag.original_amount).abs() < f64::EPSILON {
+        return Ok(false);
+    }
+    qicut_set_color_style_strength_at_revision(
+        &drag.filter_id,
+        drag.preview_amount,
+        drag.expected_revision,
+        &drag.sequence_id,
+        &drag.clip_id,
+        drag.layer_id.as_deref(),
+    )?;
+    Ok(true)
+}
 pub(super) fn qicut_set_selected_color_style(
     filter_id: Option<&str>,
     amount: f64,
+) -> Result<(), String> {
+    qicut_set_selected_color_style_at_revision(filter_id, amount, None, None)
+}
+
+fn qicut_set_selected_color_style_at_revision(
+    filter_id: Option<&str>,
+    amount: f64,
+    expected_revision: Option<u64>,
+    expected_target: Option<(&str, &str, Option<&str>)>,
 ) -> Result<(), String> {
     qicut_clear_color_style_hover_preview();
     let selected_effect = filter_id
@@ -15603,6 +15807,20 @@ pub(super) fn qicut_set_selected_color_style(
             .project
             .as_ref()
             .ok_or_else(|| "Create or open a project first".to_owned())?;
+        if expected_revision.is_some_and(|expected| project.revision != expected) {
+            return Err("Project changed while adjusting the color style".to_owned());
+        }
+        if let Some((expected_sequence, expected_clip, expected_layer)) = expected_target {
+            let current_layer =
+                qicut_inspector_shared_color_grade_layer(&state).map(|layer| layer.id.as_str());
+            if state.selected_sequence_id.as_deref() != Some(expected_sequence)
+                || state.selected_clip_id.as_deref() != Some(expected_clip)
+                || current_layer != expected_layer
+                || (expected_layer.is_none() && state.selected_clip_ids.len() > 1)
+            {
+                return Err("Selection changed while adjusting the color style".to_owned());
+            }
+        }
         if let Some(layer_id) = state.inspector_color_grade_layer_id.as_deref()
             && let Some(mut layer) = project
                 .color_grade_layers
@@ -15675,23 +15893,32 @@ pub(super) fn qicut_set_selected_color_style(
             )
         }
     };
-    qicut_apply_command(command, status)
+    if let Some(expected_revision) = expected_revision {
+        qicut_apply_command_at_revision(command, status, expected_revision)
+    } else {
+        qicut_apply_command(command, status)
+    }
 }
 
-pub(super) fn qicut_set_selected_color_style_strength(amount: f64) -> Result<(), String> {
+pub(super) fn qicut_set_color_style_strength_at_revision(
+    filter_id: &str,
+    amount: f64,
+    expected_revision: u64,
+    sequence_id: &str,
+    clip_id: &str,
+    layer_id: Option<&str>,
+) -> Result<(), String> {
     if !amount.is_finite() {
         return Err("Style strength must be a finite value".to_owned());
     }
-    let (filter_id, current_amount) = qicut_lock_state()
-        .and_then(|state| qicut_color_style_current(&state))
-        .ok_or_else(|| "Choose a color style before adjusting its strength".to_owned())?;
     let amount = (amount.clamp(0.0, 1.0) * 100.0).round() / 100.0;
-    if (amount - current_amount).abs() < f64::EPSILON {
-        return Ok(());
-    }
-    qicut_set_selected_color_style(Some(&filter_id), amount)
+    qicut_set_selected_color_style_at_revision(
+        Some(filter_id),
+        amount,
+        Some(expected_revision),
+        Some((sequence_id, clip_id, layer_id)),
+    )
 }
-
 pub(super) fn qicut_select_inspector_color_grade_layer(
     layer_id: Option<String>,
 ) -> Result<(), String> {

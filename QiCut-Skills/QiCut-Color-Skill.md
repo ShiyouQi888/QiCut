@@ -2,9 +2,9 @@
 
 ## Browse OpenFilm picture styles
 
-- In the native ColorDesk, open `ST` to browse the embedded 66-filter OpenFilm catalog plus `No Filter`. Each tile asynchronously renders the selected shot at full filter strength. Click a tile to replace its OpenFilm filter while retaining unrelated effects; the selected local clip grade or active shared grade layer is supported. Hover a tile to render that candidate into the main sequence preview at the current playhead and current style strength; leaving the tile restores the committed preview without changing the project. Click the strength track to set 1% increments.
+- In the native ColorDesk, open `ST` to browse the embedded 66-filter OpenFilm catalog plus `No Filter`. Each tile asynchronously renders the selected shot at full filter strength. Click a tile to replace its OpenFilm filter while retaining unrelated effects; the selected local clip grade or active shared grade layer is supported. Hover a tile to render that candidate into the main sequence preview at the current playhead and current style strength; leaving the tile restores the committed preview without changing the project. Drag the strength track in 1% increments to preview the draft on the main sequence. Release to commit one undoable edit; press Esc or lose mouse capture to cancel and restore the committed preview.
 - For MCP, call `media.filter_search` to find an exact `filter_id`, then `clip.apply_openfilm_filter` to append it to a selected clip. That MCP operation deliberately appends; inspect the existing effect stack first. To replace filters while preserving other effects, send the complete intended ordered stack with `clip.set_effects`. For shared grades, update the complete grade using `project.set_color_grade_layer` and retain the other grade fields/effects.
-- Tile samples show the candidate at 100%; the main preview uses the current style strength. QiCut's SDR renderer can differ from OpenFilm's float/OCIO color pipeline. Strength is currently click-to-set, so dragging it does not yet provide the same continuous draft preview as OpenFilm.
+- Tile samples show the candidate at 100%; the main preview uses the current style strength. QiCut's SDR renderer can differ from OpenFilm's float/OCIO color pipeline.
 
 ## Inspect a graded sequence frame
 

@@ -918,6 +918,18 @@ unsafe extern "system" fn qicut_window_proc(
                 qicut_track_mouse_leave(hwnd);
                 let mut client = RECT::default();
                 GetClientRect(hwnd, &mut client);
+                if qicut_editor::qicut_color_style_strength_drag_active() {
+                    if let Err(error) = qicut_editor::qicut_update_color_style_strength_drag(
+                        hwnd,
+                        (lparam as i16) as i32,
+                    ) {
+                        qicut_editor::qicut_cancel_color_style_strength_drag();
+                        ReleaseCapture();
+                        qicut_set_status(format!("Style strength adjustment cancelled: {error}"));
+                    }
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
                 if qicut_handle_color_styles_inspector_hover(
                     hwnd,
                     (lparam as i16) as i32,
@@ -1182,6 +1194,9 @@ unsafe extern "system" fn qicut_window_proc(
                     qicut_editor::qicut_cancel_clip_drag();
                     InvalidateRect(hwnd, null(), 0);
                 }
+                if qicut_editor::qicut_cancel_color_style_strength_drag() {
+                    InvalidateRect(hwnd, null(), 0);
+                }
                 if qicut_editor::qicut_color_match_value_drag_active() {
                     qicut_editor::qicut_cancel_color_match_value_drag();
                     InvalidateRect(hwnd, null(), 0);
@@ -1258,6 +1273,32 @@ unsafe extern "system" fn qicut_window_proc(
             }
             WM_LBUTTONUP => {
                 if qicut_color_shot_scrub::qicut_finish(hwnd, (lparam as i16) as i32) {
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
+                if qicut_editor::qicut_color_style_strength_drag_active() {
+                    let result = qicut_editor::qicut_update_color_style_strength_drag(
+                        hwnd,
+                        (lparam as i16) as i32,
+                    )
+                    .and_then(|_| qicut_editor::qicut_finish_color_style_strength_drag());
+                    if result.is_err() {
+                        qicut_editor::qicut_cancel_color_style_strength_drag();
+                    }
+                    ReleaseCapture();
+                    match result {
+                        Ok(true) => {
+                            if let Err(error) = qicut_editor::qicut_spawn_preview(hwnd) {
+                                qicut_set_status(format!(
+                                    "Style strength applied; preview failed: {error}"
+                                ));
+                            }
+                        }
+                        Ok(false) => {}
+                        Err(error) => {
+                            qicut_set_status(format!("Style strength adjustment failed: {error}"));
+                        }
+                    }
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
                 }
@@ -1733,6 +1774,14 @@ unsafe extern "system" fn qicut_window_proc(
                     && qicut_color_white_balance_view::qicut_cancel_white_balance_picker()
                 {
                     qicut_set_status("White-balance point picking cancelled".to_owned());
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
+                if wparam as u32 == u32::from(VK_ESCAPE)
+                    && qicut_editor::qicut_color_style_strength_drag_active()
+                {
+                    qicut_editor::qicut_cancel_color_style_strength_drag();
+                    ReleaseCapture();
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
                 }
@@ -12343,15 +12392,16 @@ fn qicut_handle_color_styles_inspector_click(
     let strength_left = left + 112;
     let strength_right = right - 16;
     if (493..506).contains(&y) && (strength_left - 4..strength_right + 4).contains(&x) {
-        let amount = (f64::from(x.clamp(strength_left, strength_right) - strength_left)
-            / f64::from((strength_right - strength_left).max(1)))
-        .clamp(0.0, 1.0);
-        match qicut_editor::qicut_set_selected_color_style_strength(amount) {
-            Ok(()) => {
-                if let Err(error) = qicut_editor::qicut_spawn_preview(hwnd) {
-                    qicut_set_status(format!("Style strength changed; preview failed: {error}"));
-                }
-            }
+        match qicut_editor::qicut_begin_color_style_strength_drag(
+            hwnd,
+            x.clamp(strength_left, strength_right),
+            strength_left,
+            strength_right,
+        ) {
+            Ok(true) => unsafe {
+                SetCapture(hwnd);
+            },
+            Ok(false) => {}
             Err(error) => qicut_set_status(format!("Could not adjust style strength: {error}")),
         }
         unsafe { InvalidateRect(hwnd, null(), 0) };
