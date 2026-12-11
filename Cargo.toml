@@ -1,6 +1,7 @@
 # QiCut workspace manifest; the conventional filename is required by Cargo.
 [workspace]
 members = [
+    "crates/qicut-nle-interchange",
     "crates/qicut-project",
     "crates/qicut-color",
     "crates/qicut-core",
@@ -45,6 +46,7 @@ qicut-preferences = { path = "crates/qicut-preferences" }
 qicut-render = { path = "crates/qicut-render" }
 qicut-services = { path = "crates/qicut-services" }
 qicut-project = { path = "crates/qicut-project" }
+qicut-nle-interchange = { path = "crates/qicut-nle-interchange" }
 rmcp = { version = "3", default-features = false, features = ["server", "macros", "schemars", "transport-io"] }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }

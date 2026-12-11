@@ -161,6 +161,7 @@ const QICUT_MENU_EXPORT_STILLS: u32 = 14_306;
 const QICUT_MENU_EXPORT_STILLS_PDF: u32 = 14_307;
 const QICUT_MENU_EXPORT_STILLS_PPTX: u32 = 14_308;
 const QICUT_MENU_SELECT_STILL_MOMENTS: u32 = 14_309;
+const QICUT_MENU_EXPORT_EDL: u32 = 14_310;
 const QICUT_MENU_PROJECT_PACKAGE_EXPORT: u32 = 14_500;
 const QICUT_MENU_PROJECT_PACKAGE_IMPORT: u32 = 14_501;
 const QICUT_MENU_ADD_CSS_DROP_SHADOW: u32 = 17;
@@ -5440,6 +5441,7 @@ enum QiCutFileDialogPurpose {
     ImportProjectFont,
     ImportCubeLut,
     ExportCubeLut,
+    ExportEdl,
 }
 
 unsafe fn qicut_choose_file(hwnd: HWND, purpose: QiCutFileDialogPurpose) -> Option<PathBuf> {
@@ -5448,12 +5450,14 @@ unsafe fn qicut_choose_file(hwnd: HWND, purpose: QiCutFileDialogPurpose) -> Opti
         QiCutFileDialogPurpose::SaveProject
             | QiCutFileDialogPurpose::SaveProjectPackage
             | QiCutFileDialogPurpose::ExportCubeLut
+            | QiCutFileDialogPurpose::ExportEdl
     );
     let mut filename = vec![0_u16; 32_768];
     if save {
         let initial = qicut_wide(match purpose {
             QiCutFileDialogPurpose::SaveProjectPackage => "QiCut-Project.qicutpkg",
             QiCutFileDialogPurpose::ExportCubeLut => "QiCut-Color-Grade.cube",
+            QiCutFileDialogPurpose::ExportEdl => "QiCut-Sequence.edl",
             _ => "QiCut.project.json",
         });
         let copy_length = initial.len().min(filename.len());
@@ -5485,6 +5489,9 @@ unsafe fn qicut_choose_file(hwnd: HWND, purpose: QiCutFileDialogPurpose) -> Opti
         QiCutFileDialogPurpose::ExportCubeLut => {
             ("3D color LUT (.cube)\0*.cube\0All files\0*.*\0", "cube")
         }
+        QiCutFileDialogPurpose::ExportEdl => {
+            ("CMX 3600 EDL (.edl)\0*.edl\0All files\0*.*\0", "edl")
+        }
     };
     let filter = qicut_wide(filter_text);
     let default_extension = qicut_wide(default_extension);
@@ -5500,7 +5507,9 @@ unsafe fn qicut_choose_file(hwnd: HWND, purpose: QiCutFileDialogPurpose) -> Opti
             | OFN_NOCHANGEDIR
             | if matches!(
                 purpose,
-                QiCutFileDialogPurpose::SaveProject | QiCutFileDialogPurpose::ExportCubeLut
+                QiCutFileDialogPurpose::SaveProject
+                    | QiCutFileDialogPurpose::ExportCubeLut
+                    | QiCutFileDialogPurpose::ExportEdl
             ) {
                 OFN_OVERWRITEPROMPT
             } else if !save {
@@ -6769,6 +6778,7 @@ fn qicut_show_export_menu(hwnd: HWND) -> Result<(), String> {
         qicut_wide("Scene stills — PDF pages"),
         qicut_wide("Scene stills — PowerPoint slides"),
         qicut_wide("Select saved still moments…"),
+        qicut_wide("Export selected track as CMX 3600 EDL..."),
     ];
     let result = (|| {
         if unsafe {
@@ -6909,6 +6919,15 @@ fn qicut_show_export_menu(hwnd: HWND) -> Result<(), String> {
                     labels[16].as_ptr(),
                 )
             } == 0
+            || unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) } == 0
+            || unsafe {
+                AppendMenuW(
+                    menu,
+                    MF_STRING,
+                    QICUT_MENU_EXPORT_EDL as usize,
+                    labels[17].as_ptr(),
+                )
+            } == 0
         {
             return Err("Windows could not populate the export menu".to_owned());
         }
@@ -6955,6 +6974,11 @@ fn qicut_show_export_menu(hwnd: HWND) -> Result<(), String> {
         QICUT_MENU_EXPORT_STILLS_PDF => qicut_editor::qicut_spawn_stills_pdf_export(hwnd),
         QICUT_MENU_EXPORT_STILLS_PPTX => qicut_editor::qicut_spawn_stills_pptx_export(hwnd),
         QICUT_MENU_SELECT_STILL_MOMENTS => qicut_still_moment_dialog::qicut_open(hwnd),
+        QICUT_MENU_EXPORT_EDL => {
+            unsafe { qicut_choose_file(hwnd, QiCutFileDialogPurpose::ExportEdl) }
+                .map(|path| qicut_editor::qicut_spawn_edl_export(hwnd, path))
+                .unwrap_or(Ok(()))
+        }
         _ => Ok(()),
     }
 }

@@ -17,6 +17,8 @@ The source of truth is a portable QiCut project manifest plus referenced assets.
 
 ## Workspace
 
+`qicut-nle-interchange` owns the deterministic CMX 3600 import/export model and depends only on `qicut-project`. MCP and the native editor call the same validated EDL implementation; the desktop picker writes user-selected output through same-directory staging and atomic replacement, while MCP scopes exports to the project exports directory.
+
 Registered media assets carry backward-compatible display-name, notes, searchable-tag metadata, and optional probe-derived source pixel dimensions. Desktop/MCP/OpenFilm import, linked-media updates, and project packages preserve dimensions for aspect-correct clip geometry; older manifests may omit them. `qicut-core` validates and commits descriptive metadata through the same revision-checked undo/redo transaction path used by the MCP adapter and native Media panel; the Win32 asset context menu opens a dedicated editor for all three descriptive fields and rejects stale project revisions. Filename-derived labels remain the default for older projects.
 
 Native timeline track ordering is an editor gesture over the existing `MoveTrack` command. Dragging a track label previews an insertion line; releasing commits one revision-checked undoable transaction, while Escape or lost pointer capture discards the preview without changing the project.

@@ -1,3 +1,5 @@
+2026-12-11 OpenFilm CMX 3600 桌面交接导出：把原 MCP 私有 EDL 引擎抽为 `qicut-nle-interchange`，供 MCP 与原生桌面共用。桌面 Export 菜单可将当前序列的所选轨道保存为 `.edl`，保存对话框确认覆盖，结果通过同目录暂存和原子替换写入；复用原有 23.976/29.97/59.94 及 DF/NDF 时码规则、图像事件和兼容性诊断，状态栏提示事件数及限制。能力仍限 CMX 3600 可表达的单轨直切，不承载效果、动画、转场或多轨工程。
+
 2026-12-11 OpenFilm 静帧选择原生胶片条：Win32 `QiCutStillMomentDialog.rs` 现在绘制时间驱动的逐帧缩略图条，最多缓存 12 个可见帧；缩略图由共享完整时间轴渲染器批量生成，短边 96 px，暂存于项目 exports 后立即清理。时间游标大预览先于缩略图渲染并异步更新；抓取/拖动浏览序列，Ctrl+滚轮绕指针缩放（最小显示 1 秒），Shift+拖动平移；按 Enter 或双击将游标时点加入帧对齐候选，拖动已选标记可改时点，蓝色 tick 标示序列 marker。保留场景/marker/间隔快速候选、多选和 revision-checked 保存及 MCP 共享偏好。`cargo fmt --all -- --check`、`cargo check --workspace --locked --offline` 及 desktop crate warnings-as-errors Clippy 通过。未人工检查桌面布局、拖动与真素材缩略图；尚无按 OpenFilm 请求顺序逐项懒渲染/最近 cursor 优先、触控捏合和缩放滑块的完全等价体验。
 
 2026-12-11 OpenFilm MomentPicker 快捷候选 MCP 闭环：新增 `render.moments.suggest`，按 OpenFilm `sceneMiddles`、序列/剪辑 marker 时间和 `everyMoments` 规则返回候选，支持 1/2/3/5/10/15/30/60 秒间隔；场景候选复用 still exporter 的启用视频/叠加剪辑 400 ms 切点去重与 120 项上限；所有结果按有理帧率裁剪、对齐、排序、去重，marker 候选为空时保持空列表。AI 可检查候选后用 `render.moments.set` 保存，再调用 `render.export_stills`。工具目录、capability、API、系统提示和 Media-Render skill 已同步。桌面胶片条随后在 2026-12-11 的静帧选择原生胶片条条目实现。

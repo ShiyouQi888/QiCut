@@ -1224,6 +1224,7 @@ dependencies = [
  "qicut-core",
  "qicut-ipc",
  "qicut-media",
+ "qicut-nle-interchange",
  "qicut-preferences",
  "qicut-project",
  "qicut-render",
@@ -1258,6 +1259,7 @@ dependencies = [
  "qicut-core",
  "qicut-ipc",
  "qicut-media",
+ "qicut-nle-interchange",
  "qicut-openfilm",
  "qicut-preferences",
  "qicut-project",
@@ -1292,6 +1294,13 @@ version = "0.1.0"
 dependencies = [
  "libloading 0.8.9",
  "mediapipe",
+]
+
+[[package]]
+name = "qicut-nle-interchange"
+version = "0.1.0"
+dependencies = [
+ "qicut-project",
 ]
 
 [[package]]

@@ -20519,6 +20519,107 @@ pub(super) fn qicut_spawn_audio_stems_export(hwnd: HWND) -> Result<(), String> {
     Ok(())
 }
 
+pub(super) fn qicut_spawn_edl_export(hwnd: HWND, path: PathBuf) -> Result<(), String> {
+    if path
+        .extension()
+        .is_none_or(|extension| !extension.eq_ignore_ascii_case("edl"))
+    {
+        return Err("Choose a .edl filename for the CMX 3600 export".to_owned());
+    }
+    let (_, project, sequence_id) = qicut_operation_context()?;
+    let sequence = project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == sequence_id)
+        .ok_or_else(|| "The selected QiCut sequence is unavailable".to_owned())?;
+    let track_id = qicut_lock_state()
+        .and_then(|state| state.selected_track_id.clone())
+        .filter(|track_id| sequence.tracks.iter().any(|track| &track.id == track_id))
+        .or_else(|| sequence.tracks.first().map(|track| track.id.clone()))
+        .ok_or_else(|| "The selected QiCut sequence has no timeline tracks".to_owned())?;
+    let track_name = sequence
+        .tracks
+        .iter()
+        .find(|track| track.id == track_id)
+        .map(|track| track.name.clone())
+        .unwrap_or_else(|| track_id.clone());
+    qicut_mark_busy(&format!("Exporting '{track_name}' as CMX 3600 EDL…"))?;
+
+    let hwnd_token = hwnd as usize;
+    let worker = thread::Builder::new()
+        .name("qicut-edl-export".to_owned())
+        .spawn(move || {
+            let result = qicut_export_edl(&project, &sequence_id, &track_id, &path, &track_name);
+            qicut_finish_operation(hwnd_token as HWND, result);
+        });
+    if let Err(error) = worker {
+        qicut_finish_operation(
+            hwnd,
+            Err(format!("Could not start the QiCut EDL exporter: {error}")),
+        );
+    }
+    Ok(())
+}
+
+fn qicut_export_edl(
+    project: &QiCutProject,
+    sequence_id: &str,
+    track_id: &str,
+    path: &Path,
+    track_name: &str,
+) -> Result<QiCutUiOperationResult, String> {
+    let export = qicut_nle_interchange::qicut_render_cmx3600_edl(project, sequence_id, track_id)?;
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut temporary = tempfile::Builder::new()
+        .prefix(".QiCut-edl-")
+        .tempfile_in(parent)
+        .map_err(|error| format!("Could not create a temporary EDL beside the target: {error}"))?;
+    temporary
+        .write_all(export.text.as_bytes())
+        .map_err(|error| format!("Could not write the CMX 3600 EDL: {error}"))?;
+    temporary
+        .as_file()
+        .sync_all()
+        .map_err(|error| format!("Could not flush the CMX 3600 EDL: {error}"))?;
+    temporary
+        .persist(path)
+        .map_err(|error| format!("Could not save the CMX 3600 EDL: {}", error.error))?;
+
+    let mut status = format!(
+        "Exported {} CMX 3600 EDL event(s) for track '{}' to {}",
+        export.event_count,
+        track_name,
+        path.display()
+    );
+    if !export.diagnostics.is_empty() {
+        status.push_str(&format!(
+            "; {} compatibility note(s): {}",
+            export.diagnostics.len(),
+            export
+                .diagnostics
+                .iter()
+                .take(2)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(" ")
+        ));
+        if export.diagnostics.len() > 2 {
+            status.push_str(&format!(" (+{} more)", export.diagnostics.len() - 2));
+        }
+    }
+    Ok(QiCutUiOperationResult {
+        status,
+        project: None,
+        selected_track_id: Some(track_id.to_owned()),
+        selected_clip_id: None,
+        playhead_us: None,
+        preview: None,
+    })
+}
+
 fn qicut_spawn_export_mode(hwnd: HWND, render_options: QiCutRenderOptions) -> Result<(), String> {
     let (store, project, sequence_id) = qicut_operation_context()?;
     qicut_spawn_export_with_context(hwnd, store, project, sequence_id, render_options)

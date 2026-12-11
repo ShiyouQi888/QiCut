@@ -1,0 +1,20 @@
+[package]
+name = "qicut-nle-interchange"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "QiCut non-linear editing interchange formats"
+
+[package.metadata.qicut]
+product_name = "QiCut"
+domain_api = 1
+
+[lib]
+path = "src/QiCutNleInterchange.rs"
+
+[dependencies]
+qicut-project.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"

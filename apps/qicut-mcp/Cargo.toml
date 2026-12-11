@@ -37,6 +37,7 @@ qicut-project.workspace = true
 qicut-services.workspace = true
 qicut-vision.workspace = true
 qicut-render.workspace = true
+qicut-nle-interchange.workspace = true
 rmcp.workspace = true
 schemars.workspace = true
 serde.workspace = true

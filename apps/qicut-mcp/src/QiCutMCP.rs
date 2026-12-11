@@ -41,8 +41,6 @@ mod qicut_google_video;
 mod qicut_library_preview;
 #[path = "QiCutMcpConnectors.rs"]
 mod qicut_mcp_connectors;
-#[path = "QiCutNleInterchange.rs"]
-mod qicut_nle_interchange;
 #[path = "QiCutOpenRouterVideo.rs"]
 mod qicut_openrouter_video;
 #[path = "QiCutPexelsMedia.rs"]
