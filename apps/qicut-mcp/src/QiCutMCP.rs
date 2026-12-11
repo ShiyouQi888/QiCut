@@ -135,9 +135,10 @@ use qicut_project::{
 use qicut_render::{
     QiCutAudioExportOptions, QiCutColorMatchReference, QiCutFrameFill, QiCutGifExportOptions,
     QiCutRenderEngine, QiCutRenderJobOptions, QiCutRenderOptions, QiCutStillBatchExportOptions,
-    QiCutStillExportOptions, QiCutStillFormat, QiCutStillSetDelivery,
-    qicut_isolate_visual_clip_project, qicut_list_system_fonts, qicut_normalize_still_moments,
-    qicut_render_openfilm_animated_sticker, qicut_still_every_moments, qicut_still_scene_middles,
+    QiCutStillExportOptions, QiCutStillFormat, QiCutStillMomentSuggestionSource,
+    QiCutStillSetDelivery, qicut_isolate_visual_clip_project, qicut_list_system_fonts,
+    qicut_normalize_still_moments, qicut_render_openfilm_animated_sticker,
+    qicut_still_moment_suggestions,
 };
 use qicut_render_jobs::{
     QICUT_RENDER_JOB_ACTIVE_LIMIT, QICUT_RENDER_JOB_RETAIN_LIMIT, QICUT_RENDER_PRESET_LIMIT,
@@ -276,7 +277,13 @@ fn qicut_mcp_sequence_duration_us(sequence: &QiCutSequence) -> u64 {
                     clip.timeline_duration_us()
                         .map(|duration| clip.start_us.saturating_add(duration))
                 })
-                .chain(track.captions.iter().map(|caption| caption.end_us))
+                .chain(
+                    track
+                        .captions
+                        .iter()
+                        .filter(|_| track.enabled && !track.muted)
+                        .map(|caption| caption.end_us),
+                )
         })
         .max()
         .unwrap_or(0)
@@ -12132,18 +12139,12 @@ impl QiCutMcpServer {
         if duration_us == 0 {
             return Self::response_error("EMPTY_SEQUENCE", "sequence has no timed content");
         }
-        let (source_name, raw_moments) = match input.source {
+        let (source_name, source) = match input.source {
             QiCutMcpStillMomentSuggestionSource::Scenes => {
-                ("scenes", qicut_still_scene_middles(sequence, duration_us))
+                ("scenes", QiCutStillMomentSuggestionSource::Scenes)
             }
             QiCutMcpStillMomentSuggestionSource::Markers => {
-                let mut moments = sequence
-                    .markers
-                    .iter()
-                    .filter_map(|marker| qicut_timeline_marker_position_us(sequence, marker))
-                    .collect::<Vec<_>>();
-                moments.sort_unstable();
-                ("markers", moments)
+                ("markers", QiCutStillMomentSuggestionSource::Markers)
             }
             QiCutMcpStillMomentSuggestionSource::Every => {
                 let Some(seconds) = input.every_seconds else {
@@ -12160,18 +12161,16 @@ impl QiCutMcpServer {
                 }
                 (
                     "every",
-                    qicut_still_every_moments(
-                        duration_us,
-                        u64::from(seconds) * 1_000_000,
-                        max_moments,
-                    ),
+                    QiCutStillMomentSuggestionSource::EverySeconds(seconds),
                 )
             }
         };
-        let at_us = if raw_moments.is_empty() {
-            Vec::new()
-        } else {
-            qicut_normalize_still_moments(sequence, duration_us, &raw_moments, max_moments)
+        let at_us = match qicut_still_moment_suggestions(sequence, duration_us, source, max_moments)
+        {
+            Ok(at_us) => at_us,
+            Err(message) => {
+                return Self::response_error("INVALID_STILL_MOMENT_INTERVAL", message);
+            }
         };
         let count = at_us.len();
         Self::response_ok(json!({

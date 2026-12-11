@@ -9,7 +9,9 @@ use std::{
 };
 
 use qicut_core::QiCutProjectStore;
-use qicut_project::{QiCutProject, QiCutSequence, QiCutTrackKind};
+use qicut_project::{
+    QiCutProject, QiCutSequence, QiCutTrackKind, qicut_timeline_marker_position_us,
+};
 use serde::{Deserialize, Serialize};
 use tempfile::{Builder, TempPath};
 use tokio::{process::Command, time::timeout};
@@ -27,6 +29,13 @@ const QICUT_STILL_MAX_SHORT_EDGE: f64 = 4096.0;
 const QICUT_STILL_BATCH_MAX_MOMENTS: usize = 500;
 const QICUT_STILL_DEFAULT_SCENE_LIMIT: usize = 120;
 const QICUT_STILL_SCENE_DEDUP_WINDOW_US: u64 = 400_000;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum QiCutStillMomentSuggestionSource {
+    Scenes,
+    Markers,
+    EverySeconds(u8),
+}
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -656,6 +665,49 @@ pub fn qicut_still_every_moments(duration_us: u64, step_us: u64, max_moments: us
         moments.push(duration_us / 2);
     }
     moments
+}
+
+/// Generate OpenFilm quick-pick moments and normalize them to the sequence frame grid.
+/// Empty marker sets remain empty so callers can distinguish them from automatic scene picks.
+pub fn qicut_still_moment_suggestions(
+    sequence: &QiCutSequence,
+    duration_us: u64,
+    source: QiCutStillMomentSuggestionSource,
+    max_moments: usize,
+) -> Result<Vec<u64>, &'static str> {
+    if duration_us == 0 || max_moments == 0 {
+        return Ok(Vec::new());
+    }
+    let raw = match source {
+        QiCutStillMomentSuggestionSource::Scenes => {
+            qicut_still_scene_middles(sequence, duration_us)
+        }
+        QiCutStillMomentSuggestionSource::Markers => {
+            let mut moments = sequence
+                .markers
+                .iter()
+                .filter_map(|marker| qicut_timeline_marker_position_us(sequence, marker))
+                .collect::<Vec<_>>();
+            moments.sort_unstable();
+            moments
+        }
+        QiCutStillMomentSuggestionSource::EverySeconds(seconds) => {
+            if ![1, 2, 3, 5, 10, 15, 30, 60].contains(&seconds) {
+                return Err("every-seconds interval must be 1, 2, 3, 5, 10, 15, 30, or 60");
+            }
+            qicut_still_every_moments(duration_us, u64::from(seconds) * 1_000_000, max_moments)
+        }
+    };
+    if raw.is_empty() {
+        Ok(Vec::new())
+    } else {
+        Ok(qicut_normalize_still_moments(
+            sequence,
+            duration_us,
+            &raw,
+            max_moments,
+        ))
+    }
 }
 
 fn qicut_still_batch_name_is_valid(name: &str) -> bool {

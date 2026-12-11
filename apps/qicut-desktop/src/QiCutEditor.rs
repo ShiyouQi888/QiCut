@@ -19238,7 +19238,7 @@ pub(super) fn qicut_playback_tick() -> bool {
     changed
 }
 
-fn qicut_sequence_duration_us(sequence: &QiCutSequence) -> u64 {
+pub(super) fn qicut_sequence_duration_us(sequence: &QiCutSequence) -> u64 {
     sequence
         .tracks
         .iter()
