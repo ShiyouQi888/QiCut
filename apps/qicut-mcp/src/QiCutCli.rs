@@ -214,6 +214,22 @@ enum QiCutCliCommand {
         #[arg(long)]
         overwrite: bool,
     },
+    /// Export separate OpenFilm voice, music, SFX, and footage audio mixes.
+    ExportAudioStems {
+        #[arg(long, default_value = "QiCut.project.json")]
+        project: PathBuf,
+        #[arg(long)]
+        sequence_id: String,
+        /// Defaults to QiCut-audio-stems.wav. The extension selects wav, m4a, or mp3.
+        #[arg(long)]
+        output_base_name: Option<String>,
+        /// Inclusive timeline range start in microseconds; requires --to-us.
+        #[arg(long)]
+        from_us: Option<u64>,
+        /// Exclusive timeline range end in microseconds; requires --from-us.
+        #[arg(long)]
+        to_us: Option<u64>,
+    },
     /// Convert the static media timeline in an OpenFilm film.html to a QiCut project.
     ImportOpenFilm {
         #[arg(long, default_value = "film.html")]
@@ -535,6 +551,22 @@ async fn qicut_run(cli: QiCutCli) -> anyhow::Result<ExitCode> {
                 to_us,
                 loudness_lufs,
                 overwrite,
+            )
+            .await
+        }
+        QiCutCliCommand::ExportAudioStems {
+            project,
+            sequence_id,
+            output_base_name,
+            from_us,
+            to_us,
+        } => {
+            qicut_export_audio_stems(
+                &project,
+                &sequence_id,
+                output_base_name.as_deref(),
+                from_us,
+                to_us,
             )
             .await
         }
@@ -1628,6 +1660,36 @@ async fn qicut_export_audio(
                 to_us,
                 loudness_lufs,
             },
+        )
+        .await?;
+    println!("{}", serde_json::to_string_pretty(&result)?);
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn qicut_export_audio_stems(
+    manifest: &Path,
+    sequence_id: &str,
+    output_base_name: Option<&str>,
+    from_us: Option<u64>,
+    to_us: Option<u64>,
+) -> anyhow::Result<ExitCode> {
+    anyhow::ensure!(
+        (from_us.is_some() == to_us.is_some())
+            && from_us.zip(to_us).is_none_or(|(from, to)| from < to),
+        "--from-us and --to-us must be supplied together with from-us less than to-us"
+    );
+    let store = QiCutProjectStore::open(manifest)?;
+    let project = store.snapshot()?;
+    let engine = QiCutRenderEngine::from_environment();
+    let output_base_name = output_base_name.unwrap_or("QiCut-audio-stems.wav");
+    let result = engine
+        .export_sequence_audio_stems(
+            &store,
+            &project,
+            sequence_id,
+            output_base_name,
+            from_us,
+            to_us,
         )
         .await?;
     println!("{}", serde_json::to_string_pretty(&result)?);

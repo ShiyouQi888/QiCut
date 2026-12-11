@@ -1965,6 +1965,20 @@ pub struct QiCutAudioExportInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutAudioStemExportInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub sequence_id: String,
+    /// Plain base filename under exports; its extension selects WAV, M4A, or MP3.
+    #[schemars(length(min = 5, max = 128))]
+    pub output_base_name: String,
+    /// Inclusive range start in timeline microseconds. Supply this together with to_us.
+    pub from_us: Option<u64>,
+    /// Exclusive range end in timeline microseconds. Supply this together with from_us.
+    pub to_us: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutAudioLoudnessInput {
     pub project_id: String,
     pub expected_revision: u64,
@@ -4286,6 +4300,7 @@ impl QiCutMcpServer {
                 "media.waveform",
                 "audio.loudness_analysis",
                 "audio.export",
+                "audio.export_stems",
                 "audio.transcribe",
                 "audio.synthesize",
                 "audio.voice_catalog",
@@ -4518,6 +4533,7 @@ impl QiCutMcpServer {
                 "motion_blur_pipeline": "Every centered temporal sample uses the shared timeline graph and is frame-aligned before linear accumulation; transparent output uses premultiplied alpha, audio remains at the sequence sample rate, and output metadata reports the effective sample count and shutter",
                 "loudness_analysis": "audio.loudness_analysis measures a sequence mix or bounded timeline range with FFmpeg EBU R128 integrated loudness, loudness range, and true peak",
                 "audio_only_export": "audio.export writes the shared final mixed audio bus as stereo 48 kHz WAV, M4A, or MP3; optional timeline ranges and -70 through -5 LUFS targets are supported",
+                "audio_stems_export": "audio.export_stems writes up to four separate OpenFilm role mixes in voice, music, sfx, footage order; video-source audio is footage, linked-folder roles and explicit asset tags take precedence, filename tokens are fallback, and unmatched audio defaults to voice. Stems keep source level without normalization or the mix limiter; WAV stems use float PCM. All files are staged before no-overwrite commits; earlier files are removed if a later commit fails.",
                 "loudness_normalization": "Set loudness_lufs from -70 through -5 on render.export, render.start, or audio.export; encoded output is remeasured and corrected, with before/after measurements and target status returned",
                 "frame_preview": "PNG image content returned to the caller",
                 "supported_media": ["video", "image", "audio"],
@@ -11919,6 +11935,60 @@ impl QiCutMcpServer {
                     to_us: input.to_us,
                     loudness_lufs: input.loudness_lufs,
                 },
+            )
+            .await
+        {
+            Ok(result) => Self::response_ok(result),
+            Err(error) => Self::response_error(error.code(), error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "audio.export_stems",
+        description = "Export separate OpenFilm voice, music, sfx, and footage audio stems. Video-source audio is footage; audio assets use the nearest role folder in a linked source path, then explicit voice/music/sfx metadata tags, then OpenFilm filename tokens, with unmatched sounds defaulting to voice. The selected range is optional and uses [from_us, to_us). WAV stems use 48 kHz stereo float PCM; M4A/MP3 use the audio.export AAC/MP3 settings. Stems retain source gain and are not normalized or peak-limited. Supply a unique plain output_base_name such as QiCut-stems.wav; files are written as <base> - voice/music/sfx/footage.<format> under exports. All outputs are staged before commit, existing files are never overwritten, and earlier files are removed if a later file commit fails."
+    )]
+    async fn audio_export_stems(
+        &self,
+        Parameters(input): Parameters<QiCutAudioStemExportInput>,
+    ) -> Json<QiCutToolResponse> {
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        if project.revision != input.expected_revision {
+            return Self::response_error(
+                "REVISION_CONFLICT",
+                format!(
+                    "expected revision {}, actual {}",
+                    input.expected_revision, project.revision
+                ),
+            );
+        }
+        if !qicut_audio_export_file_name_is_valid(&input.output_base_name) {
+            return Self::response_error(
+                "INVALID_AUDIO_OUTPUT",
+                "output_base_name must be a plain .wav, .m4a, or .mp3 filename without path separators, reserved filename characters, or control characters",
+            );
+        }
+        if !qicut_render_range_input_is_valid(input.from_us, input.to_us) {
+            return Self::response_error(
+                "INVALID_TIME_RANGE",
+                "from_us and to_us must be supplied together, with from_us less than to_us",
+            );
+        }
+        let _render_slot = match self.render_jobs.acquire_render_slot().await {
+            Ok(permit) => permit,
+            Err(code) => return Self::response_error(code, "render capacity is unavailable"),
+        };
+        let engine = QiCutRenderEngine::from_environment();
+        match engine
+            .export_sequence_audio_stems(
+                &self.store,
+                &project,
+                &input.sequence_id,
+                &input.output_base_name,
+                input.from_us,
+                input.to_us,
             )
             .await
         {

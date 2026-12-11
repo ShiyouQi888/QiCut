@@ -20346,6 +20346,17 @@ pub(super) fn qicut_spawn_audio_export(
     Ok(())
 }
 
+pub(super) fn qicut_spawn_audio_stems_export(hwnd: HWND) -> Result<(), String> {
+    let (store, project, sequence_id) = qicut_operation_context()?;
+    qicut_mark_busy("Exporting OpenFilm voice, music, SFX, and footage stems as WAV…")?;
+    let hwnd_token = hwnd as usize;
+    thread::spawn(move || {
+        let result = qicut_export_audio_stems(&store, &project, &sequence_id);
+        qicut_finish_operation(hwnd_token as HWND, result);
+    });
+    Ok(())
+}
+
 fn qicut_spawn_export_mode(hwnd: HWND, render_options: QiCutRenderOptions) -> Result<(), String> {
     let (store, project, sequence_id) = qicut_operation_context()?;
     qicut_spawn_export_with_context(hwnd, store, project, sequence_id, render_options)
@@ -20484,6 +20495,53 @@ fn qicut_export_audio(
             extension.to_ascii_uppercase(),
             result.sample_rate_hz,
             result.channels
+        ),
+        project: None,
+        selected_track_id: None,
+        selected_clip_id: None,
+        playhead_us: None,
+        preview: None,
+    })
+}
+
+fn qicut_export_audio_stems(
+    store: &QiCutProjectStore,
+    project: &QiCutProject,
+    sequence_id: &str,
+) -> Result<QiCutUiOperationResult, String> {
+    let output_base_name = format!("qicut-audio-stems-{:x}.wav", qicut_timestamp());
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())?;
+    let result = runtime
+        .block_on(
+            QiCutRenderEngine::from_environment().export_sequence_audio_stems(
+                store,
+                project,
+                sequence_id,
+                &output_base_name,
+                None,
+                None,
+            ),
+        )
+        .map_err(|error| error.to_string())?;
+    let roles = result
+        .files
+        .iter()
+        .map(|file| {
+            format!(
+                "{} ({})",
+                format!("{:?}", file.role).to_ascii_lowercase(),
+                file.output_relative_path
+            )
+        })
+        .collect::<Vec<_>>();
+    Ok(QiCutUiOperationResult {
+        status: format!(
+            "Exported {} OpenFilm audio stem(s): {}",
+            roles.len(),
+            roles.join(", ")
         ),
         project: None,
         selected_track_id: None,

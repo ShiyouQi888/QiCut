@@ -4,16 +4,56 @@ use std::{path::Path, process::Stdio};
 
 use qicut_core::QiCutProjectStore;
 use qicut_project::QiCutProject;
+use serde::{Deserialize, Serialize};
 use tempfile::{Builder, TempPath};
 use tokio::{process::Command, time::timeout};
 
 use super::{
-    QICUT_LOUDNESS_SAMPLE_RATE, QiCutAudioExportFormat, QiCutAudioExportOptions,
-    QiCutAudioExportResult, QiCutLoudnessMeasurement, QiCutRenderEngine, QiCutRenderError,
-    QiCutRenderLoudness, QiCutRenderOptions, qicut_loudness_measurement_meets_target,
-    qicut_process_error, qicut_process_f32le_file, qicut_render_range_input_is_valid,
-    qicut_seconds,
+    QICUT_LOUDNESS_SAMPLE_RATE, QiCutAssetKind, QiCutAudioExportFormat, QiCutAudioExportOptions,
+    QiCutAudioExportResult, QiCutClip, QiCutClipSource, QiCutLoudnessMeasurement,
+    QiCutRenderEngine, QiCutRenderError, QiCutRenderLoudness, QiCutRenderOptions,
+    qicut_loudness_measurement_meets_target, qicut_process_error, qicut_process_f32le_file,
+    qicut_render_range_input_is_valid, qicut_seconds,
 };
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QiCutAudioStemRole {
+    Voice,
+    Music,
+    Sfx,
+    Footage,
+}
+
+impl QiCutAudioStemRole {
+    fn id(self) -> &'static str {
+        match self {
+            Self::Voice => "voice",
+            Self::Music => "music",
+            Self::Sfx => "sfx",
+            Self::Footage => "footage",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct QiCutAudioStemExportFile {
+    pub role: QiCutAudioStemRole,
+    pub output_relative_path: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct QiCutAudioStemExportResult {
+    pub project_id: String,
+    pub project_revision: u64,
+    pub sequence_id: String,
+    pub format: QiCutAudioExportFormat,
+    pub start_us: u64,
+    pub duration_us: u64,
+    pub sample_rate_hz: u32,
+    pub channels: u8,
+    pub files: Vec<QiCutAudioStemExportFile>,
+}
 
 impl QiCutRenderEngine {
     pub async fn export_sequence_audio(
@@ -97,6 +137,7 @@ impl QiCutRenderEngine {
                     format,
                     plan.render_duration_us,
                     requested_target.is_some(),
+                    false,
                 )
                 .await?;
             after = measurement;
@@ -175,6 +216,179 @@ impl QiCutRenderEngine {
         })
     }
 
+    pub async fn export_sequence_audio_stems(
+        &self,
+        store: &QiCutProjectStore,
+        project: &QiCutProject,
+        sequence_id: &str,
+        output_base_name: &str,
+        from_us: Option<u64>,
+        to_us: Option<u64>,
+    ) -> Result<QiCutAudioStemExportResult, QiCutRenderError> {
+        let base_path = Path::new(output_base_name);
+        let base_is_plain_file = base_path.file_name().and_then(|name| name.to_str())
+            == Some(output_base_name)
+            && !output_base_name
+                .bytes()
+                .any(|byte| byte.is_ascii_control() || b"/\\<>:\"|?*".contains(&byte))
+            && !output_base_name.trim().is_empty()
+            && output_base_name.len() <= 128;
+        if !base_is_plain_file {
+            return Err(QiCutRenderError::InvalidAudioOutput);
+        }
+        if output_base_name.trim() != output_base_name
+            || matches!(
+                output_base_name,
+                ".wav" | ".m4a" | ".mp3" | "..wav" | "..m4a" | "..mp3"
+            )
+        {
+            return Err(QiCutRenderError::InvalidAudioOutput);
+        }
+        let format = qicut_audio_export_format(output_base_name)
+            .ok_or(QiCutRenderError::InvalidAudioOutput)?;
+        if !qicut_render_range_input_is_valid(from_us, to_us) {
+            return Err(QiCutRenderError::InvalidRenderRange);
+        }
+        let base_output = store.resolve_export_path(&format!("exports/{output_base_name}"))?;
+        let parent = base_output
+            .parent()
+            .ok_or(QiCutRenderError::InvalidAudioOutput)?;
+        let base_stem = base_path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .filter(|stem| !stem.is_empty())
+            .ok_or(QiCutRenderError::InvalidAudioOutput)?;
+        let extension = match format {
+            QiCutAudioExportFormat::Wav => "wav",
+            QiCutAudioExportFormat::M4a => "m4a",
+            QiCutAudioExportFormat::Mp3 => "mp3",
+        };
+        let original_sequence = project
+            .sequences
+            .iter()
+            .find(|sequence| sequence.id == sequence_id)
+            .ok_or_else(|| QiCutRenderError::SequenceNotFound(sequence_id.to_owned()))?;
+        let mut staged_files = Vec::new();
+        let mut result_files = Vec::new();
+        let mut rendered_start_us = None;
+        let mut rendered_duration_us = None;
+        let roles = [
+            QiCutAudioStemRole::Voice,
+            QiCutAudioStemRole::Music,
+            QiCutAudioStemRole::Sfx,
+            QiCutAudioStemRole::Footage,
+        ];
+
+        for role in roles {
+            let mut stem_project = project.clone();
+            let filtered_sequence = stem_project
+                .sequences
+                .iter_mut()
+                .find(|sequence| sequence.id == sequence_id)
+                .ok_or_else(|| QiCutRenderError::SequenceNotFound(sequence_id.to_owned()))?;
+            for (source_track, filtered_track) in original_sequence
+                .tracks
+                .iter()
+                .zip(&mut filtered_sequence.tracks)
+            {
+                for (source_clip, filtered_clip) in
+                    source_track.clips.iter().zip(&mut filtered_track.clips)
+                {
+                    let belongs_to_stem = source_clip.enabled
+                        && source_track.enabled
+                        && !source_track.muted
+                        && qicut_audio_stem_role_for_clip(project, source_clip) == Some(role);
+                    if !belongs_to_stem {
+                        filtered_clip.enabled = false;
+                    }
+                }
+            }
+            let plan = self
+                .qicut_build_plan(
+                    store,
+                    &stem_project,
+                    sequence_id,
+                    QiCutRenderOptions {
+                        from_us,
+                        to_us,
+                        ..QiCutRenderOptions::default()
+                    },
+                    false,
+                )
+                .await?;
+            rendered_start_us.get_or_insert(plan.render_start_us);
+            rendered_duration_us.get_or_insert(plan.render_duration_us);
+            if plan.audio_filter_graph.starts_with("anullsrc=r=") {
+                continue;
+            }
+            let file_name = format!("{base_stem} - {}.{extension}", role.id());
+            let relative_path = format!("exports/{file_name}");
+            let output = store.resolve_export_path(&relative_path)?;
+            if output.exists()
+                || result_files.iter().any(|file: &QiCutAudioStemExportFile| {
+                    file.output_relative_path == relative_path
+                })
+            {
+                return Err(QiCutRenderError::OutputExists(output.display().to_string()));
+            }
+            let raw_mix = self.qicut_render_audio_graph_to_raw(&plan).await?;
+            let (staged, _) = self
+                .qicut_encode_audio_export(
+                    raw_mix.as_ref(),
+                    parent,
+                    format,
+                    plan.render_duration_us,
+                    false,
+                    true,
+                )
+                .await?;
+            staged_files.push((staged, output));
+            result_files.push(QiCutAudioStemExportFile {
+                role,
+                output_relative_path: relative_path,
+            });
+        }
+
+        if staged_files.is_empty() {
+            return Err(QiCutRenderError::Media(
+                "sequence has no audible clips for the requested OpenFilm stems".to_owned(),
+            ));
+        }
+        let mut committed_paths = Vec::with_capacity(staged_files.len());
+        for (staged, output) in staged_files {
+            if let Err(error) = staged.persist_noclobber(&output) {
+                for committed_path in &committed_paths {
+                    let _ = std::fs::remove_file(committed_path);
+                }
+                return Err(if error.error.kind() == std::io::ErrorKind::AlreadyExists {
+                    QiCutRenderError::OutputExists(output.display().to_string())
+                } else {
+                    QiCutRenderError::Io(error.error)
+                });
+            }
+            committed_paths.push(output);
+        }
+        Ok(QiCutAudioStemExportResult {
+            project_id: project.project_id.clone(),
+            project_revision: project.revision,
+            sequence_id: sequence_id.to_owned(),
+            format,
+            start_us: rendered_start_us.ok_or_else(|| {
+                QiCutRenderError::Media(
+                    "audio stem plans did not produce a timeline range".to_owned(),
+                )
+            })?,
+            duration_us: rendered_duration_us.ok_or_else(|| {
+                QiCutRenderError::Media(
+                    "audio stem plans did not produce a timeline duration".to_owned(),
+                )
+            })?,
+            sample_rate_hz: QICUT_LOUDNESS_SAMPLE_RATE,
+            channels: 2,
+            files: result_files,
+        })
+    }
+
     async fn qicut_encode_audio_export(
         &self,
         pcm_path: &Path,
@@ -182,6 +396,7 @@ impl QiCutRenderEngine {
         format: QiCutAudioExportFormat,
         duration_us: u64,
         measure_loudness: bool,
+        float_wav: bool,
     ) -> Result<(TempPath, Option<QiCutLoudnessMeasurement>), QiCutRenderError> {
         let extension = match format {
             QiCutAudioExportFormat::Wav => "wav",
@@ -212,7 +427,7 @@ impl QiCutRenderEngine {
             .args(["-ac", "2"]);
         match format {
             QiCutAudioExportFormat::Wav => {
-                command.args(["-c:a", "pcm_s24le"]);
+                command.args(["-c:a", if float_wav { "pcm_f32le" } else { "pcm_s24le" }]);
             }
             QiCutAudioExportFormat::M4a => {
                 command.args(["-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart"]);
@@ -257,5 +472,112 @@ fn qicut_audio_export_format(output_relative_path: &str) -> Option<QiCutAudioExp
         Some("m4a") => Some(QiCutAudioExportFormat::M4a),
         Some("mp3") => Some(QiCutAudioExportFormat::Mp3),
         _ => None,
+    }
+}
+
+fn qicut_audio_stem_role_for_clip(
+    project: &QiCutProject,
+    clip: &QiCutClip,
+) -> Option<QiCutAudioStemRole> {
+    let QiCutClipSource::Asset { asset_id } = &clip.source else {
+        return None;
+    };
+    let asset = project.assets.iter().find(|asset| asset.id == *asset_id)?;
+    if asset.kind == QiCutAssetKind::Video {
+        return Some(QiCutAudioStemRole::Footage);
+    }
+    if asset.kind != QiCutAssetKind::Audio {
+        return None;
+    }
+    if let Some(role) = asset
+        .linked_source_path
+        .as_deref()
+        .and_then(qicut_audio_stem_folder_role)
+    {
+        return Some(role);
+    }
+    for tag in &asset.metadata.tags {
+        if let Some(role) = qicut_audio_stem_explicit_role(tag) {
+            return Some(role);
+        }
+    }
+    let provenance = asset
+        .provenance
+        .as_ref()
+        .and_then(|provenance| qicut_audio_stem_name_role(&provenance.source));
+    provenance
+        .or_else(|| {
+            asset
+                .metadata
+                .display_name
+                .as_deref()
+                .or(asset.linked_source_path.as_deref())
+                .or(Some(asset.relative_path.as_str()))
+                .and_then(qicut_audio_stem_name_role)
+        })
+        .or(Some(QiCutAudioStemRole::Voice))
+}
+
+fn qicut_audio_stem_folder_role(path: &str) -> Option<QiCutAudioStemRole> {
+    let normalized = path.replace('\\', "/").to_ascii_lowercase();
+    let mut folders = normalized.split('/').collect::<Vec<_>>();
+    folders.pop();
+    folders.into_iter().rev().find_map(|folder| match folder {
+        "sfx" | "fx" | "effect" | "effects" | "sound-effect" | "sound-effects" => {
+            Some(QiCutAudioStemRole::Sfx)
+        }
+        "music" | "bgm" => Some(QiCutAudioStemRole::Music),
+        "vo" | "voice" | "voices" | "voice-over" | "voiceover" | "narration" => {
+            Some(QiCutAudioStemRole::Voice)
+        }
+        _ => None,
+    })
+}
+
+fn qicut_audio_stem_explicit_role(value: &str) -> Option<QiCutAudioStemRole> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "voice" | "voices" | "vo" | "voice-over" | "voiceover" | "narration" => {
+            Some(QiCutAudioStemRole::Voice)
+        }
+        "music" | "bgm" => Some(QiCutAudioStemRole::Music),
+        "sfx" | "fx" | "effect" | "effects" | "sound-effect" | "sound-effects" => {
+            Some(QiCutAudioStemRole::Sfx)
+        }
+        _ => None,
+    }
+}
+
+fn qicut_audio_stem_name_role(value: &str) -> Option<QiCutAudioStemRole> {
+    let basename = value.rsplit(['/', '\\']).next().unwrap_or(value);
+    let stem = basename.rsplit_once('.').map_or(basename, |(stem, _)| stem);
+    let tokens = stem
+        .split(|character: char| !character.is_ascii_alphanumeric())
+        .map(str::to_ascii_lowercase)
+        .collect::<Vec<_>>();
+    if [
+        "bed",
+        "music",
+        "song",
+        "soundtrack",
+        "score",
+        "theme",
+        "loop",
+        "ambient",
+        "ambience",
+        "beat",
+    ]
+    .iter()
+    .any(|token| tokens.iter().any(|candidate| candidate == token))
+    {
+        Some(QiCutAudioStemRole::Music)
+    } else if [
+        "sfx", "fx", "hit", "whoosh", "swoosh", "riser", "impact", "ding", "chime",
+    ]
+    .iter()
+    .any(|token| tokens.iter().any(|candidate| candidate == token))
+    {
+        Some(QiCutAudioStemRole::Sfx)
+    } else {
+        None
     }
 }
