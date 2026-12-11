@@ -1,3 +1,5 @@
+2026-12-11 OpenFilm PDF/PPTX 幻灯片导出：`render.export_stills`、`qicut export-stills` 与原生 Export 菜单新增 PDF/PPTX 交付，单次最多 200 个帧对齐时点。沿用共享时间线渲染计划生成 JPEG 页面；原生 PDF 写入器将每页画幅设为像素尺寸的 0.75 pt 并流式嵌入 JPEG，PowerPoint 写入器构建 OOXML ZIP，每页一张全幅 JPEG、首帧比例且长边 13.333 英寸，并在 speaker notes 写入时间戳。PDF/PPTX 文件与 ZIP 一样在项目 exports 同目录暂存后 no-overwrite 原子落盘；MCP schema/runtime、CLI 与桌面菜单已闭环。实现不依赖浏览器。尚未用 Acrobat/PowerPoint 或其它阅读器验证文档兼容性，也未对真实视频素材做视觉验收；可保存的交互时点选择器仍未实现。
+
 2026-12-11 OpenFilm 多时间点静帧交付：新增 MCP `render.export_stills`、`qicut export-stills` 和原生 Export 菜单入口；支持最多 500 个指定微秒时间点并按序列有理帧率对齐、去重、排序，或自动取最多 120 个启用视频/叠加轨剪辑切点中值（无切点回退序列中点）；共享一次已验证的完整渲染计划，输出 PNG/JPG，可交付为 ZIP 或编号图片文件。每帧先写同目录临时文件；ZIP 原子落盘，图片组逐个 no-clobber 提交并在失败时回滚已提交成员；覆盖始终关闭。MCP revision、时点数量、短边与文件名校验已接通。桌面默认打包场景 PNG ZIP，CLI/MCP 可选择格式、交付方式、画幅、填充和短边。OpenFilm PDF/PPTX 幻灯片、可保存的交互时点选择器仍未实现；未对真实素材做图像格式/视觉验收。
 
 2026-12-11 OpenFilm 单帧/海报导出：新增 MCP `render.export_still`、`qicut export-still` 和原生 Export 菜单入口；在指定微秒或序列中点经共享完整时间线渲染图输出 PNG/JPG，保持片段动画、字幕、效果、调色与合成，支持 native 或 1:4–4:1 W:H 画幅、contain 黑边/cover 中心裁切、64–4096px 短边设置。MCP 校验期望 revision 和纯 PNG/JPG 文件名；输出先在同目录暂存再原子落盘，默认拒绝覆盖。帧尺寸/填充算法由 GIF 与静帧共用。真实素材图像格式探测与视觉验收尚未进行。

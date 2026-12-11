@@ -19,6 +19,7 @@ use super::{
     QiCutFrameFill, QiCutRenderEngine, QiCutRenderError, QiCutRenderOptions,
     QiCutRenderPassOptions, QiCutRenderPlan, qicut_delivery_frame_filter,
     qicut_delivery_short_edge_dimensions, qicut_parse_delivery_frame, qicut_process_error,
+    qicut_still_documents,
 };
 
 const QICUT_STILL_MIN_SHORT_EDGE: f64 = 64.0;
@@ -50,6 +51,8 @@ pub enum QiCutStillSetDelivery {
     #[default]
     Zip,
     Files,
+    Pdf,
+    Pptx,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -198,6 +201,13 @@ impl QiCutRenderEngine {
         if !qicut_still_batch_name_is_valid(output_name) {
             return Err(QiCutRenderError::InvalidStillBatchName);
         }
+        if matches!(
+            options.delivery,
+            QiCutStillSetDelivery::Pdf | QiCutStillSetDelivery::Pptx
+        ) && options.at_us.len() > 200
+        {
+            return Err(QiCutRenderError::InvalidStillDocumentCount);
+        }
         if options.at_us.len() > QICUT_STILL_BATCH_MAX_MOMENTS {
             return Err(QiCutRenderError::InvalidStillBatchCount);
         }
@@ -227,12 +237,23 @@ impl QiCutRenderEngine {
                 fill: options.fill,
             },
         )?;
-        let extension = options.format.extension();
+        let document_format = matches!(
+            options.delivery,
+            QiCutStillSetDelivery::Pdf | QiCutStillSetDelivery::Pptx
+        );
+        let render_format = if document_format {
+            QiCutStillFormat::Jpg
+        } else {
+            options.format
+        };
+        let extension = render_format.extension();
         let output_relative_paths = match options.delivery {
             QiCutStillSetDelivery::Zip => vec![format!("exports/{output_name}.zip")],
             QiCutStillSetDelivery::Files => (1..=at_us.len())
                 .map(|index| format!("exports/{output_name}-{index:03}.{extension}"))
                 .collect(),
+            QiCutStillSetDelivery::Pdf => vec![format!("exports/{output_name}.pdf")],
+            QiCutStillSetDelivery::Pptx => vec![format!("exports/{output_name}.pptx")],
         };
         let output_paths: Vec<PathBuf> = output_relative_paths
             .iter()
@@ -250,12 +271,12 @@ impl QiCutRenderEngine {
 
         let mut staged_stills = Vec::with_capacity(at_us.len());
         for &moment_us in &at_us {
-            let output_temp = qicut_temp_still(output_parent, options.format)?;
+            let output_temp = qicut_temp_still(output_parent, render_format)?;
             self.qicut_render_still_to_path(
                 &plan,
                 &output_temp,
                 moment_us,
-                options.format,
+                render_format,
                 &geometry,
             )
             .await?;
@@ -323,6 +344,45 @@ impl QiCutRenderEngine {
                     committed.push(destination.clone());
                 }
             }
+            QiCutStillSetDelivery::Pdf | QiCutStillSetDelivery::Pptx => {
+                let document_temp = Builder::new()
+                    .prefix("QiCut-slide-export-")
+                    .suffix(if options.delivery == QiCutStillSetDelivery::Pdf {
+                        ".pdf"
+                    } else {
+                        ".pptx"
+                    })
+                    .tempfile_in(output_parent)?
+                    .into_temp_path();
+                let document_pages: Vec<(PathBuf, u64)> = staged_stills
+                    .iter()
+                    .zip(&at_us)
+                    .map(|(path, &moment)| (path.to_path_buf(), moment))
+                    .collect();
+                match options.delivery {
+                    QiCutStillSetDelivery::Pdf => qicut_still_documents::qicut_write_pdf(
+                        &document_temp,
+                        &document_pages,
+                        geometry.width,
+                        geometry.height,
+                        output_name,
+                    )?,
+                    QiCutStillSetDelivery::Pptx => qicut_still_documents::qicut_write_pptx(
+                        &document_temp,
+                        &document_pages,
+                        geometry.width,
+                        geometry.height,
+                        output_name,
+                    )?,
+                    QiCutStillSetDelivery::Zip | QiCutStillSetDelivery::Files => unreachable!(),
+                }
+                if fs::metadata(&document_temp)?.len() == 0 {
+                    return Err(QiCutRenderError::StillArchive(
+                        "slide document writer produced an empty file".to_owned(),
+                    ));
+                }
+                qicut_commit_still(document_temp, &output_paths[0], false)?;
+            }
         }
 
         Ok(QiCutStillBatchExportResult {
@@ -335,7 +395,7 @@ impl QiCutRenderEngine {
             height: geometry.height,
             frame: geometry.frame,
             fill: options.fill,
-            format: options.format,
+            format: render_format,
             delivery: options.delivery,
         })
     }

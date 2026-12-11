@@ -67,6 +67,8 @@ enum QiCutCliStillSetDelivery {
     #[default]
     Zip,
     Files,
+    Pdf,
+    Pptx,
 }
 
 #[derive(Debug, Subcommand)]
@@ -239,7 +241,7 @@ enum QiCutCliCommand {
         #[arg(long)]
         overwrite: bool,
     },
-    /// Export multiple frame-aligned stills as a ZIP or numbered image files.
+    /// Export frame-aligned stills as a ZIP, numbered files, PDF pages, or PPTX slides.
     ExportStills {
         #[arg(long, default_value = "QiCut.project.json")]
         project: PathBuf,
@@ -248,9 +250,10 @@ enum QiCutCliCommand {
         /// Plain output base name without an extension.
         #[arg(long, default_value = "QiCut-stills")]
         output_name: String,
-        /// Explicit timeline moment in microseconds; repeat for up to 500 moments. Omit for scene midpoints.
+        /// Explicit timeline moment in microseconds; repeat up to 500 times for ZIP/files or 200 for PDF/PPTX. Omit for scene midpoints.
         #[arg(long = "at-us")]
         at_us: Vec<u64>,
+        /// Page format for ZIP/files; PDF/PPTX always use JPEG pages.
         #[arg(long, value_enum, default_value = "png")]
         format: QiCutCliStillFormat,
         #[arg(long, value_enum, default_value = "zip")]
@@ -692,6 +695,8 @@ async fn qicut_run(cli: QiCutCli) -> anyhow::Result<ExitCode> {
                     delivery: match delivery {
                         QiCutCliStillSetDelivery::Zip => QiCutStillSetDelivery::Zip,
                         QiCutCliStillSetDelivery::Files => QiCutStillSetDelivery::Files,
+                        QiCutCliStillSetDelivery::Pdf => QiCutStillSetDelivery::Pdf,
+                        QiCutCliStillSetDelivery::Pptx => QiCutStillSetDelivery::Pptx,
                     },
                 },
             )

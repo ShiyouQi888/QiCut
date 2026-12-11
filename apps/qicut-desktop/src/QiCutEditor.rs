@@ -60,8 +60,8 @@ use qicut_project::{
 use qicut_render::{
     QiCutAudioExportFormat, QiCutAudioExportOptions, QiCutAudioPcmStream, QiCutGifExportOptions,
     QiCutRenderEngine, QiCutRenderOptions, QiCutRenderSession, QiCutStillBatchExportOptions,
-    QiCutStillExportOptions, QiCutVideoFrame, QiCutVideoFrameStream, QiCutWaveformPoint,
-    qicut_isolate_visual_clip_project, qicut_render_openfilm_animated_sticker,
+    QiCutStillExportOptions, QiCutStillSetDelivery, QiCutVideoFrame, QiCutVideoFrameStream,
+    QiCutWaveformPoint, qicut_isolate_visual_clip_project, qicut_render_openfilm_animated_sticker,
 };
 use qicut_services::qicut_fetch_openfilm_library_file;
 use tokio::{net::TcpListener, sync::Semaphore, time::timeout};
@@ -20351,11 +20351,32 @@ pub(super) fn qicut_spawn_still_export(hwnd: HWND) -> Result<(), String> {
 }
 
 pub(super) fn qicut_spawn_stills_export(hwnd: HWND) -> Result<(), String> {
+    qicut_spawn_stills_export_with_delivery(hwnd, QiCutStillSetDelivery::Zip)
+}
+
+pub(super) fn qicut_spawn_stills_pdf_export(hwnd: HWND) -> Result<(), String> {
+    qicut_spawn_stills_export_with_delivery(hwnd, QiCutStillSetDelivery::Pdf)
+}
+
+pub(super) fn qicut_spawn_stills_pptx_export(hwnd: HWND) -> Result<(), String> {
+    qicut_spawn_stills_export_with_delivery(hwnd, QiCutStillSetDelivery::Pptx)
+}
+
+fn qicut_spawn_stills_export_with_delivery(
+    hwnd: HWND,
+    delivery: QiCutStillSetDelivery,
+) -> Result<(), String> {
     let (store, project, sequence_id) = qicut_operation_context()?;
-    qicut_mark_busy("Exporting scene stills as a ZIP archive…")?;
+    let delivery_name = match delivery {
+        QiCutStillSetDelivery::Zip => "ZIP archive",
+        QiCutStillSetDelivery::Files => "numbered image files",
+        QiCutStillSetDelivery::Pdf => "PDF pages",
+        QiCutStillSetDelivery::Pptx => "PowerPoint slides",
+    };
+    qicut_mark_busy(&format!("Exporting scene stills as {delivery_name}…"))?;
     let hwnd_token = hwnd as usize;
     thread::spawn(move || {
-        let result = qicut_export_stills(&store, &project, &sequence_id);
+        let result = qicut_export_stills(&store, &project, &sequence_id, delivery);
         qicut_finish_operation(hwnd_token as HWND, result);
     });
     Ok(())
@@ -20566,6 +20587,7 @@ fn qicut_export_stills(
     store: &QiCutProjectStore,
     project: &QiCutProject,
     sequence_id: &str,
+    delivery: QiCutStillSetDelivery,
 ) -> Result<QiCutUiOperationResult, String> {
     let output_name = format!("qicut-scenes-{:x}", qicut_timestamp());
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -20579,7 +20601,10 @@ fn qicut_export_stills(
                 project,
                 sequence_id,
                 &output_name,
-                QiCutStillBatchExportOptions::default(),
+                QiCutStillBatchExportOptions {
+                    delivery,
+                    ..QiCutStillBatchExportOptions::default()
+                },
             ),
         )
         .map_err(|error| error.to_string())?;

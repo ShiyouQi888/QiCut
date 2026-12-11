@@ -2014,6 +2014,8 @@ pub enum QiCutMcpStillFormat {
 pub enum QiCutMcpStillSetDelivery {
     Zip,
     Files,
+    Pdf,
+    Pptx,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -2068,15 +2070,15 @@ pub struct QiCutStillBatchExportInput {
     pub project_id: String,
     pub expected_revision: u64,
     pub sequence_id: String,
-    /// Plain output name without an extension; files are numbered and ZIP receives .zip.
+    /// Plain output name without an extension; document exports receive .pdf or .pptx.
     #[schemars(length(min = 1, max = 160))]
     pub output_name: String,
     /// Up to 500 timeline moments in microseconds; omit or pass empty to select scene midpoints.
     #[schemars(length(max = 500))]
     pub at_us: Option<Vec<u64>>,
-    /// PNG or JPG output; defaults to PNG.
+    /// PNG or JPG for ZIP/file delivery; document exports always package JPEG pages.
     pub format: Option<QiCutMcpStillFormat>,
-    /// `zip` creates one archive; `files` writes a numbered image file set. Defaults to ZIP.
+    /// `zip` creates a still archive, `files` writes numbered images, and `pdf`/`pptx` create slide documents. Defaults to ZIP.
     pub delivery: Option<QiCutMcpStillSetDelivery>,
     /// Requested short edge in pixels (64-4096); defaults to the frame's native short edge.
     #[schemars(range(min = 64.0, max = 4096.0))]
@@ -4671,7 +4673,7 @@ impl QiCutMcpServer {
             "render": {
                 "video_export": "MP4, H.264 video, AAC audio",
                 "still_export": "render.export_still writes one full-quality PNG/JPG still at a requested microsecond or the sequence midpoint, with native/custom frame, contain/cover, and short-edge sizing",
-                "still_set_export": "render.export_stills writes up to 500 frame-aligned PNG/JPG stills; ZIP is committed atomically, numbered files are staged before no-overwrite commit and rolled back if a commit fails; omitted timestamps select up to 120 scene midpoints",
+                "still_set_export": "render.export_stills writes up to 500 frame-aligned PNG/JPG stills to ZIP or numbered files and up to 200 JPEG pages to PDF/PPTX; PPTX slides are full-bleed with timestamp speaker notes; packages commit atomically without overwrite; numbered files roll back if a commit fails; omitted timestamps select up to 120 scene midpoints",
                 "gif_export": "render.export_gif writes an infinitely looping palette-optimized GIF from the shared video render graph; width is 64-1920 px (default 640), fps is 1-50 (default 15), frame ratios from 1:4 through 4:1 and contain/cover framing are supported, along with an optional half-open timeline range",
                 "alpha_export": "MOV, lossless QTRLE video with ARGB alpha, AAC audio; set alpha=true and use an .mov output_name",
                 "resolution_scaling": "Set four_k=true for 3840 px output width, or scale to a factor from 0.1 to 8; explicit scale takes precedence",
@@ -12024,7 +12026,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "render.export_stills",
-        description = "Export a frame-aligned still set as PNG or JPG. Supply up to 500 at_us moments; omit at_us or pass an empty list to capture up to 120 scene midpoints from visual-track cuts. delivery is zip (default, one atomic .zip) or files (numbered images staged before commit and rolled back if a commit fails). short_edge is 64-4096 pixels; frame accepts native or W:H from 1:4 through 4:1; fill is contain (default) or cover. Uses the shared timeline graph for captions, animation, effects, and color. output_name is a plain base name without an extension. Existing outputs are never overwritten. Supply the current expected_revision."
+        description = "Export frame-aligned stills as PNG/JPG, PDF, or PPTX. Supply up to 500 at_us moments for zip/files; PDF/PPTX accept up to 200. Omit at_us or pass an empty list to capture up to 120 scene midpoints from visual-track cuts. delivery is zip (default), files (numbered images), pdf (one JPEG page per moment), or pptx (one full-bleed JPEG slide per moment with timestamp speaker notes). PDF pages preserve the selected frame ratio; PPTX uses a 13.333-inch long edge. short_edge is 64-4096 pixels; frame accepts native or W:H from 1:4 through 4:1; fill is contain (default) or cover. Uses the shared timeline graph for captions, animation, effects, and color. output_name is a plain base name without an extension. Existing outputs are never overwritten. Supply the current expected_revision."
     )]
     async fn render_export_stills(
         &self,
@@ -12057,6 +12059,19 @@ impl QiCutMcpServer {
             return Self::response_error(
                 "INVALID_STILL_BATCH_SIZE",
                 "at_us accepts at most 500 moments",
+            );
+        }
+        if matches!(
+            input.delivery,
+            Some(QiCutMcpStillSetDelivery::Pdf | QiCutMcpStillSetDelivery::Pptx)
+        ) && input
+            .at_us
+            .as_ref()
+            .is_some_and(|moments| moments.len() > 200)
+        {
+            return Self::response_error(
+                "INVALID_STILL_DOCUMENT_SIZE",
+                "PDF/PPTX accept at most 200 moments",
             );
         }
         if input
@@ -12093,6 +12108,8 @@ impl QiCutMcpServer {
                     },
                     delivery: match input.delivery {
                         Some(QiCutMcpStillSetDelivery::Files) => QiCutStillSetDelivery::Files,
+                        Some(QiCutMcpStillSetDelivery::Pdf) => QiCutStillSetDelivery::Pdf,
+                        Some(QiCutMcpStillSetDelivery::Pptx) => QiCutStillSetDelivery::Pptx,
                         Some(QiCutMcpStillSetDelivery::Zip) | None => QiCutStillSetDelivery::Zip,
                     },
                 },

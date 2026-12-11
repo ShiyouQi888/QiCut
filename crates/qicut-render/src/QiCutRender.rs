@@ -19,6 +19,8 @@ use qicut_delivery_frame::{
 #[path = "QiCutGifExport.rs"]
 mod qicut_gif_export;
 pub use qicut_gif_export::{QiCutGifExportOptions, QiCutGifExportResult};
+#[path = "QiCutStillDocuments.rs"]
+mod qicut_still_documents;
 #[path = "QiCutStillExport.rs"]
 mod qicut_still_export;
 pub use qicut_still_export::{
@@ -705,10 +707,14 @@ pub enum QiCutRenderError {
     InvalidStillShortEdge,
     #[error("still batch accepts at most 500 requested frame moments")]
     InvalidStillBatchCount,
+    #[error("PDF/PPTX slide export accepts at most 200 frame moments")]
+    InvalidStillDocumentCount,
     #[error("still batch output name must be a plain filename stem")]
     InvalidStillBatchName,
     #[error("still ZIP archive failed: {0}")]
     StillArchive(String),
+    #[error("still document packaging failed: {0}")]
+    StillDocument(String),
     #[error("delivery frame must be native or a ratio from 1:4 through 4:1")]
     InvalidDeliveryFrame,
     #[error("GIF width must be between 32 and 8192 pixels")]
@@ -844,8 +850,10 @@ impl QiCutRenderError {
             Self::InvalidStillOutput => "INVALID_STILL_OUTPUT",
             Self::InvalidStillShortEdge => "INVALID_STILL_SIZE",
             Self::InvalidStillBatchCount => "INVALID_STILL_BATCH_SIZE",
+            Self::InvalidStillDocumentCount => "INVALID_STILL_DOCUMENT_SIZE",
             Self::InvalidStillBatchName => "INVALID_STILL_BATCH_NAME",
             Self::StillArchive(_) => "STILL_ARCHIVE_ERROR",
+            Self::StillDocument(_) => "STILL_DOCUMENT_ERROR",
             Self::InvalidDeliveryFrame => "INVALID_DELIVERY_FRAME",
             Self::InvalidGifWidth => "INVALID_GIF_WIDTH",
             Self::InvalidGifFrameRate => "INVALID_GIF_FRAME_RATE",

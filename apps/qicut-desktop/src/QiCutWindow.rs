@@ -156,6 +156,8 @@ const QICUT_MENU_EXPORT_AUDIO_STEMS: u32 = 14_303;
 const QICUT_MENU_EXPORT_GIF: u32 = 14_304;
 const QICUT_MENU_EXPORT_STILL: u32 = 14_305;
 const QICUT_MENU_EXPORT_STILLS: u32 = 14_306;
+const QICUT_MENU_EXPORT_STILLS_PDF: u32 = 14_307;
+const QICUT_MENU_EXPORT_STILLS_PPTX: u32 = 14_308;
 const QICUT_MENU_PROJECT_PACKAGE_EXPORT: u32 = 14_500;
 const QICUT_MENU_PROJECT_PACKAGE_IMPORT: u32 = 14_501;
 const QICUT_MENU_ADD_CSS_DROP_SHADOW: u32 = 17;
@@ -6761,6 +6763,8 @@ fn qicut_show_export_menu(hwnd: HWND) -> Result<(), String> {
         qicut_wide("Animated GIF — 640 px, 15 fps"),
         qicut_wide("Sequence midpoint poster — PNG"),
         qicut_wide("Scene stills — numbered PNGs in ZIP"),
+        qicut_wide("Scene stills — PDF pages"),
+        qicut_wide("Scene stills — PowerPoint slides"),
     ];
     let result = (|| {
         if unsafe {
@@ -6877,6 +6881,22 @@ fn qicut_show_export_menu(hwnd: HWND) -> Result<(), String> {
                     labels[13].as_ptr(),
                 )
             } == 0
+            || unsafe {
+                AppendMenuW(
+                    menu,
+                    MF_STRING,
+                    QICUT_MENU_EXPORT_STILLS_PDF as usize,
+                    labels[14].as_ptr(),
+                )
+            } == 0
+            || unsafe {
+                AppendMenuW(
+                    menu,
+                    MF_STRING,
+                    QICUT_MENU_EXPORT_STILLS_PPTX as usize,
+                    labels[15].as_ptr(),
+                )
+            } == 0
         {
             return Err("Windows could not populate the export menu".to_owned());
         }
@@ -6920,6 +6940,8 @@ fn qicut_show_export_menu(hwnd: HWND) -> Result<(), String> {
         QICUT_MENU_EXPORT_GIF => qicut_editor::qicut_spawn_gif_export(hwnd),
         QICUT_MENU_EXPORT_STILL => qicut_editor::qicut_spawn_still_export(hwnd),
         QICUT_MENU_EXPORT_STILLS => qicut_editor::qicut_spawn_stills_export(hwnd),
+        QICUT_MENU_EXPORT_STILLS_PDF => qicut_editor::qicut_spawn_stills_pdf_export(hwnd),
+        QICUT_MENU_EXPORT_STILLS_PPTX => qicut_editor::qicut_spawn_stills_pptx_export(hwnd),
         _ => Ok(()),
     }
 }
