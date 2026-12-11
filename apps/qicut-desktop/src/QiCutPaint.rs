@@ -1310,12 +1310,26 @@ unsafe fn qicut_draw_preview_color_shot_filmstrip(
             },
             QICUT_PANEL_ALT,
         );
+        let picking = state.color_shot_pick.as_ref();
+        let strip_heading = match picking.map(|(mode, _)| mode) {
+            Some(qicut_editor::QiCutDesktopColorShotPickMode::Match) => {
+                "MATCH TO · PICK TARGET · ESC CANCEL"
+            }
+            Some(qicut_editor::QiCutDesktopColorShotPickMode::Copy) => {
+                "COPY TO · PICK TARGET · ESC CANCEL"
+            }
+            None => "COLOR SHOTS · FILMSTRIP",
+        };
         qicut_draw_text(
             hdc,
             left,
             top + 13,
-            "COLOR SHOTS · FILMSTRIP",
-            QICUT_TEXT_MUTED,
+            strip_heading,
+            if picking.is_some() {
+                QICUT_ACCENT
+            } else {
+                QICUT_TEXT_MUTED
+            },
         );
         for (visible_index, (shot_index, shot)) in shots
             .iter()
@@ -1335,6 +1349,7 @@ unsafe fn qicut_draw_preview_color_shot_filmstrip(
                 || state.selected_clip_ids.iter().any(|id| id == &shot.clip_id);
             let reference =
                 qicut_editor::qicut_color_reference_clip_id(state) == Some(shot.clip_id.as_str());
+            let pick_target = picking.is_some_and(|(_, source_id)| source_id != &shot.clip_id);
             let card_rect = RECT {
                 left: card_left,
                 top: card_top,
@@ -1354,7 +1369,7 @@ unsafe fn qicut_draw_preview_color_shot_filmstrip(
                     right: card_right,
                     bottom: card_top + 2,
                 },
-                if selected || reference {
+                if pick_target || selected || reference {
                     QICUT_ACCENT
                 } else {
                     QICUT_BORDER
@@ -3553,14 +3568,34 @@ unsafe fn qicut_draw_inspector_color_shots(
     let comparison_ids = qicut_editor::qicut_color_shot_comparison_ids(state, &shots);
     let list_top = qicut_editor::qicut_color_shot_list_top(comparison_ids.is_some());
     let active_id = state.selected_clip_id.as_deref();
-    let has_targets = state
-        .selected_clip_ids
-        .iter()
-        .any(|clip_id| Some(clip_id.as_str()) != reference_id)
-        || active_id.is_some_and(|clip_id| Some(clip_id) != reference_id);
-    let can_edit_reference = !state.busy;
+    let active_pick = state.color_shot_pick.as_ref().map(|(mode, _)| *mode);
+    let can_edit_reference = !state.busy && active_pick.is_none();
+    let can_start_pick = !state.busy
+        && (active_pick.is_some()
+            || (state.selected_clip_ids.len() <= 1
+                && active_id
+                    .is_some_and(|clip_id| shots.iter().any(|shot| shot.clip_id == clip_id))));
     unsafe {
-        qicut_draw_text(hdc, left + 16, 444, "COLOR SHOTS · SHOT STRIP", QICUT_TEXT);
+        let heading = match active_pick {
+            Some(qicut_editor::QiCutDesktopColorShotPickMode::Match) => {
+                "MATCH TO · PICK TARGET · ESC CANCEL"
+            }
+            Some(qicut_editor::QiCutDesktopColorShotPickMode::Copy) => {
+                "COPY TO · PICK TARGET · ESC CANCEL"
+            }
+            None => "COLOR SHOTS · SHOT STRIP",
+        };
+        qicut_draw_text(
+            hdc,
+            left + 16,
+            444,
+            heading,
+            if active_pick.is_some() {
+                QICUT_ACCENT
+            } else {
+                QICUT_TEXT
+            },
+        );
         for (button_left, button_right, label, enabled) in [
             (
                 left + 10,
@@ -3577,16 +3612,26 @@ unsafe fn qicut_draw_inspector_color_shots(
             (
                 left + 128,
                 left + 182,
-                "Match",
-                can_edit_reference
-                    && reference_id.is_some()
-                    && active_id.is_some_and(|clip_id| Some(clip_id) != reference_id),
+                if active_pick == Some(qicut_editor::QiCutDesktopColorShotPickMode::Match) {
+                    "Cancel"
+                } else {
+                    "Match To"
+                },
+                !state.busy
+                    && (active_pick == Some(qicut_editor::QiCutDesktopColorShotPickMode::Match)
+                        || can_start_pick),
             ),
             (
                 left + 186,
                 right - 8,
-                "Copy Ref",
-                can_edit_reference && reference_id.is_some() && has_targets,
+                if active_pick == Some(qicut_editor::QiCutDesktopColorShotPickMode::Copy) {
+                    "Cancel"
+                } else {
+                    "Copy To"
+                },
+                !state.busy
+                    && (active_pick == Some(qicut_editor::QiCutDesktopColorShotPickMode::Copy)
+                        || can_start_pick),
             ),
         ] {
             qicut_draw_inspector_button(
@@ -3705,6 +3750,10 @@ unsafe fn qicut_draw_inspector_color_shots(
         let selected = active_id == Some(shot.clip_id.as_str())
             || state.selected_clip_ids.iter().any(|id| id == &shot.clip_id);
         let is_reference = reference_id == Some(shot.clip_id.as_str());
+        let is_pick_target = state
+            .color_shot_pick
+            .as_ref()
+            .is_some_and(|(_, source_id)| source_id != &shot.clip_id);
         let frame_rect = RECT {
             left: card_left + 1,
             top: card_top + 2,
@@ -3728,6 +3777,18 @@ unsafe fn qicut_draw_inspector_color_shots(
                     QICUT_PANEL_ALT
                 },
             );
+            if is_pick_target {
+                qicut_fill_rect(
+                    hdc,
+                    RECT {
+                        left: card_left,
+                        top: card_top,
+                        right: card_right,
+                        bottom: card_top + 2,
+                    },
+                    QICUT_ACCENT,
+                );
+            }
             qicut_fill_rect(hdc, frame_rect, QICUT_CANVAS);
             if let Some(frame) = state
                 .color_shot_thumbnail_cache
@@ -3826,6 +3887,10 @@ unsafe fn qicut_draw_inspector_color_shots(
         let selected = active_id == Some(shot.clip_id.as_str())
             || state.selected_clip_ids.iter().any(|id| id == &shot.clip_id);
         let is_reference = reference_id == Some(shot.clip_id.as_str());
+        let is_pick_target = state
+            .color_shot_pick
+            .as_ref()
+            .is_some_and(|(_, source_id)| source_id != &shot.clip_id);
         let frame_rect = RECT {
             left: left + 16,
             top: row_top + 5,
@@ -3849,6 +3914,18 @@ unsafe fn qicut_draw_inspector_color_shots(
                     QICUT_PANEL
                 },
             );
+            if is_pick_target {
+                qicut_fill_rect(
+                    hdc,
+                    RECT {
+                        left: left + 10,
+                        top: row_top,
+                        right: left + 12,
+                        bottom: row_top + QICUT_INSPECTOR_COLOR_SHOT_ROW_HEIGHT - 2,
+                    },
+                    QICUT_ACCENT,
+                );
+            }
             qicut_fill_rect(hdc, frame_rect, QICUT_CANVAS);
             if let Some(frame) = state
                 .color_shot_thumbnail_cache

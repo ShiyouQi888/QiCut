@@ -773,6 +773,10 @@ unsafe extern "system" fn qicut_window_proc(
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
                 }
+                if qicut_handle_color_shot_pick_click(hwnd, lparam) {
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
                 if qicut_color_shot_scrub::qicut_begin(hwnd, lparam) {
                     SetCapture(hwnd);
                     InvalidateRect(hwnd, null(), 0);
@@ -11929,6 +11933,70 @@ fn qicut_handle_color_grade_layers_inspector_click(
     true
 }
 
+fn qicut_handle_color_shot_pick_click(hwnd: HWND, lparam: LPARAM) -> bool {
+    let x = (lparam as i16) as i32;
+    let y = ((lparam >> 16) as i16) as i32;
+    let mut client = RECT::default();
+    if unsafe { GetClientRect(hwnd, &mut client) } == 0 {
+        return false;
+    }
+
+    let (inside_pick_area, target_clip_id) = {
+        let Some(state) = qicut_editor::qicut_lock_state() else {
+            return false;
+        };
+        if state.color_shot_pick.is_none() {
+            return false;
+        }
+        let inside_preview_strip =
+            qicut_editor::qicut_preview_color_shot_filmstrip_bounds(client.right, client.bottom)
+                .is_some_and(|(left, top, right, bottom)| {
+                    (left..right).contains(&x) && (top..bottom).contains(&y)
+                });
+        let inspector_left = (client.right - 280).max(390);
+        let inside_inspector_strip = state.inspector_mode
+            == qicut_editor::QiCutDesktopInspectorMode::ColorShots
+            && (inspector_left..client.right).contains(&x)
+            && (qicut_editor::QICUT_INSPECTOR_COLOR_SHOT_LIST_TOP
+                ..qicut_timeline::qicut_timeline_top(client.bottom))
+                .contains(&y);
+        let inside_pick_area = inside_preview_strip || inside_inspector_strip;
+        let target_clip_id = if inside_pick_area {
+            qicut_editor::qicut_color_shot_pick_target_at(&state, client.right, client.bottom, x, y)
+        } else {
+            None
+        };
+        (inside_pick_area, target_clip_id)
+    };
+    if !inside_pick_area {
+        return false;
+    }
+    let Some(target_clip_id) = target_clip_id else {
+        qicut_set_status("Choose a target shot card".to_owned());
+        return true;
+    };
+
+    match qicut_editor::qicut_complete_color_shot_pick(&target_clip_id) {
+        Ok(qicut_editor::QiCutDesktopColorShotPickOutcome::NotPicking) => return false,
+        Ok(qicut_editor::QiCutDesktopColorShotPickOutcome::SameShot) => {}
+        Ok(qicut_editor::QiCutDesktopColorShotPickOutcome::Match) => {
+            qicut_color_match_view::qicut_request_color_match(hwnd);
+        }
+        Ok(qicut_editor::QiCutDesktopColorShotPickOutcome::Copy) => {
+            match qicut_editor::qicut_copy_selected_color_grade() {
+                Ok(()) => {
+                    if let Err(error) = qicut_editor::qicut_spawn_preview(hwnd) {
+                        qicut_set_status(format!("Color grade copied; preview failed: {error}"));
+                    }
+                }
+                Err(error) => qicut_set_status(format!("Color grade copy failed: {error}")),
+            }
+        }
+        Err(error) => qicut_set_status(format!("Color shot target failed: {error}")),
+    }
+    true
+}
+
 fn qicut_handle_color_shots_inspector_click(
     hwnd: HWND,
     x: i32,
@@ -11949,21 +12017,36 @@ fn qicut_handle_color_shots_inspector_click(
     if (QICUT_INSPECTOR_COLOR_SHOT_ACTION_TOP..QICUT_INSPECTOR_COLOR_SHOT_ACTION_TOP + 22)
         .contains(&y)
     {
+        let picking = qicut_editor::qicut_lock_state()
+            .and_then(|state| state.color_shot_pick.as_ref().map(|(mode, _)| *mode));
         let (result, render_preview) = if (left + 10..left + 72).contains(&x) {
+            if picking.is_some() {
+                return true;
+            }
             (
                 qicut_editor::qicut_set_color_reference_from_selected(),
                 false,
             )
         } else if (left + 76..left + 124).contains(&x) {
+            if picking.is_some() {
+                return true;
+            }
             qicut_editor::qicut_clear_color_reference();
             (Ok(()), false)
         } else if (left + 128..left + 182).contains(&x) {
             (
-                qicut_editor::qicut_spawn_color_match_from_reference(hwnd),
+                qicut_editor::qicut_toggle_color_shot_pick(
+                    qicut_editor::QiCutDesktopColorShotPickMode::Match,
+                ),
                 false,
             )
         } else if (left + 186..right - 8).contains(&x) {
-            (qicut_editor::qicut_copy_color_grade_from_reference(), true)
+            (
+                qicut_editor::qicut_toggle_color_shot_pick(
+                    qicut_editor::QiCutDesktopColorShotPickMode::Copy,
+                ),
+                false,
+            )
         } else {
             return true;
         };
@@ -12260,6 +12343,10 @@ unsafe fn qicut_handle_inspector_wheel(
 }
 
 unsafe fn qicut_handle_key(hwnd: HWND, key: u32, key_repeat: bool) {
+    if key == u32::from(VK_ESCAPE) && qicut_editor::qicut_cancel_color_shot_pick() {
+        unsafe { InvalidateRect(hwnd, null(), 0) };
+        return;
+    }
     let control_down = unsafe { GetKeyState(VK_CONTROL as i32) } < 0;
     let shift_down = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
     let canvas_open = qicut_editor::qicut_lock_state().is_some_and(|state| state.canvas_panel_open);
