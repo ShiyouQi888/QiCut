@@ -4804,7 +4804,6 @@ impl QiCutMcpServer {
                 "plugin.local_manifest_runtime",
                 "desktop.ai_workspace",
                 "openfilm.arbitrary_html_script_webgl_execution",
-                "project.nle.edl_transitions",
                 "project.nle.multitrack_edl_export",
                 "project.nle.edl_retime_and_effects"
             ],
@@ -4926,7 +4925,7 @@ impl QiCutMcpServer {
                     "supported_frame_rates": ["24/1", "25/1", "30/1", "50/1", "60/1", "24000/1001", "30000/1001", "60000/1001"],
                     "drop_frame_rates": ["30000/1001", "60000/1001"],
                     "export_policy": "automatic drop-frame for supported fractional NTSC rates; non-drop for other supported rates",
-                    "import_validation": "EDL requires explicit FCM declaration; semicolon labels for drop-frame; reject skipped labels at non-tenth minutes; only straight cuts on one track; mapped still images derive duration from record in/out",
+                    "import_validation": "EDL requires explicit FCM declaration; semicolon labels for drop-frame; reject skipped labels at non-tenth minutes; cuts and D-frame dissolve events import on one track; each dissolve applies to an adjacent incoming event through one revision-checked transition transaction; mapped still images derive duration from record in/out",
                     "fcpxml_export": "one QiCut sequence; original local media remains linked by file URL; native and nested compositions render to companion QiCut QTRLE/ARGB MOV files and link by file URL; multitrack video/audio, transforms, opacity, gain/fades, retiming, and caption titles are written where representable; unsupported crop/masks, non-center anchors, blend/grade/effects, animation, picture fades, pan, and WebVTT caption formatting/placement are reported as diagnostics",
                     "fcpxml_import": "one FCPXML 1.10 sequence with at most 999 timeline items and matching frame rate and dimensions; media must resolve to registered QiCut assets by embedded QiCut metadata or explicit asset_map; primary and connected lanes map to existing enabled/unlocked media tracks, optional titles mapping targets an enabled/unlocked captions track; editable title text, first-run font family/size/color, approximate stroke, cue placement/alignment, adjacent picture Cross Dissolve, adjacent audio Crossfade, two-point linear retimes, clip enable state, static position/scale/rotation when source dimensions are known, static opacity and static dB audio gain are supported; unsupported transition types, multiple inline styles, title shadow/scale/rotation, animated gain and other visual adjustments are reported; media, titles and supported transitions commit in one revision-checked undoable transaction; XML media URLs are never followed"
                 },
@@ -19176,7 +19175,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "nle.export_edl",
-        description = "Write one supported QiCut timeline track as a CMX 3600 EDL in the project exports folder. Video and overlay tracks accept video or still-image assets; image events use a zero-origin synthetic source range while record timecodes carry the visible duration. Audio tracks accept audio/video assets. Uses drop-frame timecode for exact 30000/1001 and 60000/1001 fps sequences, and non-drop timecode for other supported rates. Returns the file, EDL text, timecode mode, event count, and known-loss diagnostics."
+        description = "Write one supported QiCut timeline track as a CMX 3600 EDL in the project exports folder. Current, frame-aligned picture dissolves and audio crossfades on adjacent clips are preserved as three-digit D-frame events; other transitions are reported as losses. Video and overlay tracks accept video or still-image assets; image events use a zero-origin synthetic source range while record timecodes carry the visible duration. Audio tracks accept audio/video assets. Uses drop-frame timecode for exact 30000/1001 and 60000/1001 fps sequences, and non-drop timecode for other supported rates. Returns the file, EDL text, timecode mode, event count, and known-loss diagnostics."
     )]
     async fn nle_export_edl(
         &self,
@@ -20116,7 +20115,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "nle.import_edl",
-        description = "Import one straight-cut CMX 3600 EDL track with an explicit FCM declaration into an existing QiCut track. Drop-frame timecode is supported at exact 30000/1001 and 60000/1001 fps sequence rates; all other supported rates require non-drop. Assets must already be registered and resolved by QiCut asset comments or an explicit reel_asset_map. Mapped still images are accepted on video/overlay tracks; their record in/out points define the clip duration and their source timecodes are ignored. The entire import is one revision-checked, undoable transaction."
+        description = "Import one CMX 3600 track with cuts and D-frame dissolves into an existing QiCut track. A dissolve on an event applies from the immediately preceding clip to that incoming event at its record-in cut; video tracks create picture dissolves and audio tracks create crossfades. Drop-frame timecode is supported at exact 30000/1001 and 60000/1001 fps sequence rates; all other supported rates require non-drop. Assets must already be registered and resolved by QiCut asset comments or an explicit reel_asset_map. Mapped still images are accepted on video/overlay tracks; their record in/out points define the clip duration and their source timecodes are ignored. Clips and transitions commit in one revision-checked, undoable transaction."
     )]
     async fn nle_import_edl(
         &self,
@@ -20142,16 +20141,36 @@ impl QiCutMcpServer {
                 .iter()
                 .map(|clip| clip.id.clone())
                 .collect::<Vec<_>>();
+            let imported_transition_ids = imported
+                .transitions
+                .iter()
+                .map(|transition| transition.transition_id.clone())
+                .collect::<Vec<_>>();
             let reel_asset_bindings = imported
                 .reel_asset_bindings
                 .iter()
                 .map(|(reel, asset_id)| json!({"reel": reel, "asset_id": asset_id}))
                 .collect::<Vec<_>>();
             let event_count = imported_clip_ids.len();
-            let command = QiCutEditCommand::AddClips {
+            let transition_count = imported_transition_ids.len();
+            let command = QiCutEditCommand::AddTimelineContentToTracks {
                 sequence_id: input.sequence_id,
-                track_id: input.track_id,
-                clips: imported.clips,
+                clip_batches: vec![QiCutTrackClipBatch {
+                    track_id: input.track_id,
+                    clips: imported.clips,
+                }],
+                caption_batches: Vec::new(),
+                transition_batches: imported
+                    .transitions
+                    .into_iter()
+                    .map(|transition| QiCutTrackTransitionBatch {
+                        transition_id: transition.transition_id,
+                        kind: transition.kind,
+                        first_clip_id: transition.first_clip_id,
+                        second_clip_id: transition.second_clip_id,
+                        duration_us: transition.duration_us,
+                    })
+                    .collect(),
             };
             let mutation = store
                 .apply(&input.operation_id, input.expected_revision, command)
@@ -20160,6 +20179,8 @@ impl QiCutMcpServer {
                 "format": "cmx3600_edl",
                 "mutation": mutation,
                 "imported_clip_ids": imported_clip_ids,
+                "imported_transition_ids": imported_transition_ids,
+                "transition_count": transition_count,
                 "event_count": event_count,
                 "nominal_frame_rate": imported.nominal_frame_rate,
                 "reel_asset_bindings": reel_asset_bindings,

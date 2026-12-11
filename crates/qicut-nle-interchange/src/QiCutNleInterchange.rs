@@ -3,7 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use qicut_project::{
-    QiCutAssetKind, QiCutClip, QiCutClipSource, QiCutProject, QiCutRational, QiCutTrackKind,
+    QiCutAssetKind, QiCutClip, QiCutClipSource, QiCutProject, QiCutRational,
+    QiCutTimelineTransition, QiCutTimelineTransitionKind, QiCutTrackKind,
+    qicut_timeline_transition_is_current,
 };
 
 const QICUT_NLE_MAX_EVENTS: usize = 999;
@@ -22,10 +24,20 @@ pub struct QiCutEdlExport {
 #[derive(Debug)]
 pub struct QiCutEdlImport {
     pub clips: Vec<QiCutClip>,
+    pub transitions: Vec<QiCutEdlTransition>,
     pub diagnostics: Vec<String>,
     pub nominal_frame_rate: u32,
     pub drop_frame: bool,
     pub reel_asset_bindings: Vec<(String, String)>,
+}
+
+#[derive(Debug)]
+pub struct QiCutEdlTransition {
+    pub transition_id: String,
+    pub kind: QiCutTimelineTransitionKind,
+    pub first_clip_id: String,
+    pub second_clip_id: String,
+    pub duration_us: u64,
 }
 
 #[derive(Debug)]
@@ -37,6 +49,7 @@ struct QiCutEdlEvent {
     source_out: String,
     record_in: String,
     record_out: String,
+    transition_duration_frames: Option<u32>,
     embedded_asset_id: Option<String>,
 }
 
@@ -187,9 +200,9 @@ pub fn qicut_import_cmx3600_edl(
         }
 
         let fields = line.split_whitespace().collect::<Vec<_>>();
-        if fields.len() != 8 {
+        if fields.len() != 8 && fields.len() != 9 {
             return Err(format!(
-                "EDL line {line_number} must contain exactly the eight CMX 3600 cut-event fields"
+                "EDL line {line_number} must contain eight cut fields or nine dissolve fields"
             ));
         }
         let number = fields[0]
@@ -217,12 +230,49 @@ pub fn qicut_import_cmx3600_edl(
                 fields[2]
             ));
         };
-        if !fields[3].eq_ignore_ascii_case("C") {
-            return Err(format!(
-                "EDL line {line_number} uses transition '{}'; only straight cuts are supported",
-                fields[3]
-            ));
-        }
+        let edit_type = fields[3].to_ascii_uppercase();
+        let transition_duration_frames = match (fields.len(), edit_type.as_str()) {
+            (8, "C") => None,
+            (9, "D") => {
+                let duration = fields[4];
+                if duration.len() != 3 || !duration.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return Err(format!(
+                        "EDL line {line_number} has an invalid three-digit dissolve duration"
+                    ));
+                }
+                let frames = duration.parse::<u32>().map_err(|_| {
+                    format!("EDL line {line_number} has an invalid dissolve duration")
+                })?;
+                if frames == 0 {
+                    return Err(format!(
+                        "EDL line {line_number} dissolve duration must be at least one frame"
+                    ));
+                }
+                Some(frames)
+            }
+            (8, compact) if compact.len() == 4 && compact.starts_with('D') => {
+                let duration = &compact[1..];
+                if !duration.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return Err(format!(
+                        "EDL line {line_number} has an invalid three-digit dissolve duration"
+                    ));
+                }
+                let frames = duration.parse::<u32>().map_err(|_| {
+                    format!("EDL line {line_number} has an invalid dissolve duration")
+                })?;
+                if frames == 0 {
+                    return Err(format!(
+                        "EDL line {line_number} dissolve duration must be at least one frame"
+                    ));
+                }
+                Some(frames)
+            }
+            (_, edit_type) => {
+                return Err(format!(
+                    "EDL line {line_number} uses unsupported edit type '{edit_type}'; only cuts and dissolves are supported"
+                ));
+            }
+        };
         if channel != qicut_edl_channel_for_track(track.kind)? {
             return Err(format!(
                 "EDL line {line_number} uses a {:?} channel, which is incompatible with the selected {:?} track",
@@ -233,10 +283,31 @@ pub fn qicut_import_cmx3600_edl(
             number,
             reel: reel.to_ascii_uppercase(),
             channel,
-            source_in: fields[4].to_owned(),
-            source_out: fields[5].to_owned(),
-            record_in: fields[6].to_owned(),
-            record_out: fields[7].to_owned(),
+            source_in: fields[if transition_duration_frames.is_some() {
+                5
+            } else {
+                4
+            }]
+            .to_owned(),
+            source_out: fields[if transition_duration_frames.is_some() {
+                6
+            } else {
+                5
+            }]
+            .to_owned(),
+            record_in: fields[if transition_duration_frames.is_some() {
+                7
+            } else {
+                6
+            }]
+            .to_owned(),
+            record_out: fields[if transition_duration_frames.is_some() {
+                8
+            } else {
+                7
+            }]
+            .to_owned(),
+            transition_duration_frames,
             embedded_asset_id: None,
         });
         if events.len() > QICUT_NLE_MAX_EVENTS {
@@ -253,11 +324,15 @@ pub fn qicut_import_cmx3600_edl(
     }
 
     let mut diagnostics = BTreeSet::from([
-        "Only straight-cut timing and registered media references are imported; video/audio source ranges must match record duration, still-image duration comes from record in/out, and transitions, transforms, grading, effects, animation, and audio automation are not represented by this EDL import.".to_owned(),
+        "Cuts and CMX 3600 dissolve events are imported using registered media. Other transitions, transforms, grading, effects, animation, and audio automation are not represented by this EDL import.".to_owned(),
     ]);
     let mut clips = Vec::with_capacity(events.len());
+    let mut transitions = Vec::new();
     let mut reel_asset_bindings = BTreeMap::new();
     let mut previous_record_out = 0_u64;
+    let mut previous_clip_id: Option<String> = None;
+    let mut previous_asset_kind = None;
+    let mut previous_event_had_transition = false;
     for event in events {
         let source_in_frames = qicut_timecode_to_frames(
             &event.source_in,
@@ -295,6 +370,16 @@ pub fn qicut_import_cmx3600_edl(
                 event.number
             ));
         }
+        if event.transition_duration_frames.is_some()
+            && (previous_clip_id.is_none()
+                || record_in_frames != previous_record_out
+                || previous_event_had_transition)
+        {
+            return Err(format!(
+                "EDL event {:03} dissolve requires one immediately adjacent prior event, with no other transition on that clip",
+                event.number
+            ));
+        }
         previous_record_out = record_out_frames;
 
         let asset_id = qicut_resolve_edl_event_asset(
@@ -313,6 +398,16 @@ pub fn qicut_import_cmx3600_edl(
                     event.reel
                 )
             })?;
+        if event.transition_duration_frames.is_some()
+            && event.channel == QiCutEdlChannel::Audio
+            && (asset.kind != QiCutAssetKind::Audio
+                || previous_asset_kind != Some(QiCutAssetKind::Audio))
+        {
+            return Err(format!(
+                "EDL event {:03} audio dissolve requires registered audio assets on both sides of the cut",
+                event.number
+            ));
+        }
         match (event.channel, asset.kind) {
             (QiCutEdlChannel::Video, QiCutAssetKind::Video | QiCutAssetKind::Image) => {}
             (QiCutEdlChannel::Audio, QiCutAssetKind::Audio | QiCutAssetKind::Video) => {}
@@ -356,6 +451,52 @@ pub fn qicut_import_cmx3600_edl(
                     event.number
                 )
             })?;
+        if let Some(duration_frames) = event.transition_duration_frames {
+            if u64::from(duration_frames) >= record_out_frames - record_in_frames {
+                return Err(format!(
+                    "EDL event {:03} dissolve must leave at least one frame of incoming clip after the transition head",
+                    event.number
+                ));
+            }
+            let duration_us = qicut_frames_to_time_us(
+                u64::from(duration_frames),
+                fps_numerator,
+                fps_denominator,
+            )?;
+            if duration_us == 0
+                || qicut_time_to_frames(duration_us, fps_numerator, fps_denominator)?
+                    != u64::from(duration_frames)
+            {
+                return Err(format!(
+                    "EDL event {:03} dissolve duration cannot be represented on QiCut's microsecond timeline",
+                    event.number
+                ));
+            }
+            let first_clip_id = previous_clip_id.clone().ok_or_else(|| {
+                format!(
+                    "EDL event {:03} dissolve has no preceding clip",
+                    event.number
+                )
+            })?;
+            let kind = match event.channel {
+                QiCutEdlChannel::Video => QiCutTimelineTransitionKind::Dissolve,
+                QiCutEdlChannel::Audio => QiCutTimelineTransitionKind::Crossfade,
+            };
+            let transition_id = format!("{clip_id_prefix}-t-{:03}", event.number);
+            if transition_id.len() > 128 {
+                return Err(
+                    "clip_id_prefix must be at most 122 characters when importing dissolve events"
+                        .to_owned(),
+                );
+            }
+            transitions.push(QiCutEdlTransition {
+                transition_id,
+                kind,
+                first_clip_id,
+                second_clip_id: format!("{clip_id_prefix}-{:03}", event.number),
+                duration_us,
+            });
+        }
         let (source_in_us, source_out_us) = if asset.kind == QiCutAssetKind::Image {
             diagnostics.insert(format!(
                 "EDL event {:03} maps a still image; its record in/out points define duration and source timecodes are ignored.",
@@ -415,6 +556,9 @@ pub fn qicut_import_cmx3600_edl(
             motion_presets: Vec::new(),
             animation_offset_us: 0,
         });
+        previous_clip_id = Some(format!("{clip_id_prefix}-{:03}", event.number));
+        previous_asset_kind = Some(asset.kind);
+        previous_event_had_transition = event.transition_duration_frames.is_some();
     }
 
     let mut imported_intervals = clips
@@ -468,6 +612,7 @@ pub fn qicut_import_cmx3600_edl(
 
     Ok(QiCutEdlImport {
         clips,
+        transitions,
         diagnostics: diagnostics.into_iter().collect(),
         nominal_frame_rate,
         drop_frame: timecode_mode == QiCutEdlTimecodeMode::DropFrame,
@@ -682,7 +827,7 @@ pub fn qicut_render_cmx3600_edl(
         };
     let mut diagnostics = BTreeSet::new();
     diagnostics.insert(
-        "CMX 3600 carries edit events only; sequence size, transitions, effects, animation, and full media relink metadata are not preserved.".to_owned(),
+        "CMX 3600 carries edit events only; sequence size, unsupported transitions, effects, animation, and full media relink metadata are not preserved.".to_owned(),
     );
     diagnostics.insert(match timecode_mode {
         QiCutEdlTimecodeMode::DropFrame => {
@@ -693,7 +838,95 @@ pub fn qicut_render_cmx3600_edl(
         }
     });
 
-    let mut clips = track.clips.iter().collect::<Vec<_>>();
+    let mut imported_transitions = BTreeMap::<String, (&QiCutTimelineTransition, u64)>::new();
+    let mut replaced_rest_clip_ids = BTreeSet::new();
+    for transition in project.transitions.iter().filter(|transition| {
+        transition.sequence_id == sequence_id
+            && transition
+                .split
+                .as_ref()
+                .is_some_and(|split| split.source_track_id == track_id)
+    }) {
+        let split = transition
+            .split
+            .as_ref()
+            .expect("source-track transition filter requires a split");
+        if !qicut_timeline_transition_is_current(project, transition) {
+            return Err(format!(
+                "Transition '{}' was edited outside its transition transaction; reconcile it before EDL export",
+                transition.id
+            ));
+        }
+        if !matches!(
+            (track.kind, transition.kind),
+            (
+                QiCutTrackKind::Video | QiCutTrackKind::Overlay,
+                QiCutTimelineTransitionKind::Dissolve
+            ) | (
+                QiCutTrackKind::Audio,
+                QiCutTimelineTransitionKind::Crossfade
+            )
+        ) {
+            diagnostics.insert(format!(
+                "Transition '{}' uses a type or lane combination not representable as a CMX dissolve and was omitted.",
+                qicut_comment(&transition.id)
+            ));
+            continue;
+        }
+        if !track
+            .clips
+            .iter()
+            .any(|clip| clip.id == split.expected_rest_clip.id)
+            || !track
+                .clips
+                .iter()
+                .any(|clip| clip.id == transition.first_clip_id)
+        {
+            diagnostics.insert(format!(
+                "Transition '{}' spans multiple tracks and was omitted from this single-track EDL.",
+                qicut_comment(&transition.id)
+            ));
+            continue;
+        }
+        let duration_frames =
+            qicut_time_to_frames(transition.duration_us, fps_numerator, fps_denominator)?;
+        if duration_frames == 0
+            || duration_frames > 999
+            || qicut_frames_to_time_us(duration_frames, fps_numerator, fps_denominator)?
+                != transition.duration_us
+        {
+            return Err(format!(
+                "Transition '{}' duration does not fit a three-digit frame-aligned CMX dissolve",
+                transition.id
+            ));
+        }
+        if !replaced_rest_clip_ids.insert(split.expected_rest_clip.id.clone())
+            || imported_transitions
+                .insert(
+                    split.original_clip.id.clone(),
+                    (transition, duration_frames),
+                )
+                .is_some()
+        {
+            return Err(format!(
+                "Multiple transitions claim the same logical clip in the selected track near '{}'",
+                split.original_clip.id
+            ));
+        }
+    }
+    let mut clips = track
+        .clips
+        .iter()
+        .filter(|clip| !replaced_rest_clip_ids.contains(&clip.id))
+        .collect::<Vec<_>>();
+    for (transition, _) in imported_transitions.values() {
+        let original = &transition
+            .split
+            .as_ref()
+            .expect("registered transition has a split")
+            .original_clip;
+        clips.push(original);
+    }
     clips.sort_by(|left, right| {
         left.start_us
             .cmp(&right.start_us)
@@ -702,8 +935,15 @@ pub fn qicut_render_cmx3600_edl(
 
     let mut events = Vec::new();
     let mut prior_end_us = 0_u64;
+    let mut prior_event_clip_id: Option<&str> = None;
     for clip in clips {
         if !clip.enabled {
+            if imported_transitions.contains_key(&clip.id) {
+                return Err(format!(
+                    "Incoming clip '{}' in a saved transition is disabled and cannot be exported as a CMX dissolve",
+                    clip.id
+                ));
+            }
             diagnostics.insert(format!(
                 "Disabled clip '{}' was omitted from the EDL.",
                 qicut_comment(&clip.id)
@@ -727,6 +967,33 @@ pub fn qicut_render_cmx3600_edl(
             .start_us
             .checked_add(duration_us)
             .ok_or_else(|| format!("Clip '{}' timeline end overflows", clip.id))?;
+        if let Some((transition, duration_frames)) = imported_transitions.get(&clip.id) {
+            let incoming_start = clip.start_us;
+            let outgoing_end = track
+                .clips
+                .iter()
+                .find(|candidate| candidate.id == transition.first_clip_id)
+                .and_then(|outgoing| {
+                    outgoing
+                        .timeline_duration_us()
+                        .and_then(|length| outgoing.start_us.checked_add(length))
+                })
+                .ok_or_else(|| {
+                    format!(
+                        "Transition '{}' has no valid outgoing clip in the selected track",
+                        transition.id
+                    )
+                })?;
+            if prior_event_clip_id != Some(transition.first_clip_id.as_str())
+                || outgoing_end != incoming_start
+                || *duration_frames >= duration_us
+            {
+                return Err(format!(
+                    "Transition '{}' is not a single adjacent cut with an incoming handle for CMX dissolve export",
+                    transition.id
+                ));
+            }
+        }
 
         if clip.playback_rate.numerator != clip.playback_rate.denominator {
             return Err(format!(
@@ -835,6 +1102,7 @@ pub fn qicut_render_cmx3600_edl(
             record_in,
             record_out,
         ));
+        prior_event_clip_id = Some(clip.id.as_str());
         if events.len() > QICUT_NLE_MAX_EVENTS {
             return Err(format!(
                 "EDL export is limited to {QICUT_NLE_MAX_EVENTS} enabled clips per track"
@@ -873,8 +1141,12 @@ pub fn qicut_render_cmx3600_edl(
         } else {
             "V"
         };
+        let edit_type = imported_transitions
+            .get(&clip.id)
+            .map(|(_, duration_frames)| format!("D {duration_frames:03}"))
+            .unwrap_or_else(|| "C".to_owned());
         text.push_str(&format!(
-            "{:03} {reel} {channel} C {} {} {} {}\n",
+            "{:03} {reel} {channel} {edit_type} {} {} {} {}\n",
             index + 1,
             qicut_frames_to_timecode(*source_in, nominal_frame_rate, timecode_mode)?,
             qicut_frames_to_timecode(*source_out, nominal_frame_rate, timecode_mode)?,
