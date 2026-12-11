@@ -21049,7 +21049,10 @@ fn qicut_export_audio_stems(
         .map(|file| {
             format!(
                 "{} ({})",
-                format!("{:?}", file.role).to_ascii_lowercase(),
+                file.role.map_or_else(
+                    || file.track_name.as_deref().unwrap_or("track").to_owned(),
+                    |role| format!("{role:?}").to_ascii_lowercase(),
+                ),
                 file.output_relative_path
             )
         })

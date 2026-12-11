@@ -5,7 +5,8 @@ mod qicut_animated_sticker;
 #[path = "QiCutAudioExport.rs"]
 mod qicut_audio_export;
 pub use qicut_audio_export::{
-    QiCutAudioStemExportFile, QiCutAudioStemExportResult, QiCutAudioStemRole,
+    QiCutAudioStemExportFile, QiCutAudioStemExportOptions, QiCutAudioStemExportResult,
+    QiCutAudioStemGrouping, QiCutAudioStemRole,
 };
 #[path = "QiCutBlend.rs"]
 mod qicut_blend;

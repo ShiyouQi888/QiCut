@@ -1,3 +1,4 @@
+2026-12-11 音频 stems 逐轨导出：`audio.export_stems` 新增可选 `group_by: track`，按序列轨道顺序为每条包含可听内容的非字幕轨输出独立源级文件，结果携带 track ID/name，文件名安全编码轨名并追加稳定轨 ID；既有默认 role 分组、动态音频边界、事务式暂存/无覆盖回滚均保留。CLI 新增 `--per-track`；桌面 Export 菜单仍默认输出 role 分组。MCP/API、架构文档已同步。手动 role override 仍未实现。离线 workspace 编译、格式检查和严格 Clippy 通过；未运行测试或真实素材试听验收。
 2026-12-11 原生文字样式多层阴影编辑：Win32 Layer Effects inspector 可选择、增删和编辑最多 8 个 text-shadow 层；切换图层时先验证并暂存当前修改，应用时把完整列表写回工程模型。预览/导出渲染、OpenFilm CSS 往返与 MCP 已使用同一列表字段，本轮修复桌面端此前只读写首层的问题。未更改 MCP schema。
 2026-12-11 QiCut workspace CI 修复：首次远端 Windows CI 的格式和 workspace 编译步骤通过，但 strict Clippy 失败。按诊断修正了固定宽度数组迭代、切片分组、选项解析、哈希属性排序、Box 内值复用和布尔谓词表达；未放宽 lint。当前本地 `cargo fmt --all -- --check`、`cargo check --workspace --locked --offline` 与 CI 同级的 `cargo clippy --workspace --locked --offline -- -D warnings` 均通过，修复提交 `9ebea4c` 的远端 Windows CI run `48718307309` 已通过格式、workspace 编译和 strict Clippy；workflow 未包含测试步骤。
 

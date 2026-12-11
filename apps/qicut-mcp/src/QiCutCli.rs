@@ -25,9 +25,10 @@ use qicut_project::{
     qicut_build_canvas_template, qicut_canvas_template_catalog,
 };
 use qicut_render::{
-    QiCutAudioExportOptions, QiCutFrameFill, QiCutGifExportOptions, QiCutRenderEngine,
-    QiCutRenderOptions, QiCutRenderQuality, QiCutStillBatchExportOptions, QiCutStillExportOptions,
-    QiCutStillFormat, QiCutStillSetDelivery, qicut_render_openfilm_animated_sticker,
+    QiCutAudioExportOptions, QiCutAudioStemExportOptions, QiCutAudioStemGrouping, QiCutFrameFill,
+    QiCutGifExportOptions, QiCutRenderEngine, QiCutRenderOptions, QiCutRenderQuality,
+    QiCutStillBatchExportOptions, QiCutStillExportOptions, QiCutStillFormat, QiCutStillSetDelivery,
+    qicut_render_openfilm_animated_sticker,
 };
 use qicut_services::{
     QiCutServiceConfigInput, QiCutServiceStore, qicut_fetch_openfilm_library_file,
@@ -362,6 +363,9 @@ enum QiCutCliCommand {
         /// Exclusive timeline range end in microseconds; requires --from-us.
         #[arg(long)]
         to_us: Option<u64>,
+        /// Write one stem per audible timeline track instead of role groups.
+        #[arg(long)]
+        per_track: bool,
     },
     /// Convert the static media timeline in an OpenFilm film.html to a QiCut project.
     ImportOpenFilm {
@@ -796,6 +800,7 @@ async fn qicut_run(cli: QiCutCli) -> anyhow::Result<ExitCode> {
             output_base_name,
             from_us,
             to_us,
+            per_track,
         } => {
             qicut_export_audio_stems(
                 &project,
@@ -803,6 +808,7 @@ async fn qicut_run(cli: QiCutCli) -> anyhow::Result<ExitCode> {
                 output_base_name.as_deref(),
                 from_us,
                 to_us,
+                per_track,
             )
             .await
         }
@@ -2012,6 +2018,7 @@ async fn qicut_export_audio_stems(
     output_base_name: Option<&str>,
     from_us: Option<u64>,
     to_us: Option<u64>,
+    per_track: bool,
 ) -> anyhow::Result<ExitCode> {
     anyhow::ensure!(
         (from_us.is_some() == to_us.is_some())
@@ -2023,13 +2030,20 @@ async fn qicut_export_audio_stems(
     let engine = QiCutRenderEngine::from_environment();
     let output_base_name = output_base_name.unwrap_or("QiCut-audio-stems.wav");
     let result = engine
-        .export_sequence_audio_stems(
+        .export_sequence_audio_stems_grouped(
             &store,
             &project,
             sequence_id,
             output_base_name,
-            from_us,
-            to_us,
+            QiCutAudioStemExportOptions {
+                from_us,
+                to_us,
+                grouping: if per_track {
+                    QiCutAudioStemGrouping::Track
+                } else {
+                    QiCutAudioStemGrouping::Role
+                },
+            },
         )
         .await?;
     println!("{}", serde_json::to_string_pretty(&result)?);

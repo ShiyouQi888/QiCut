@@ -2196,6 +2196,13 @@ pub struct QiCutAudioExportInput {
     pub loudness_lufs: Option<f64>,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum QiCutMcpAudioStemGrouping {
+    Role,
+    Track,
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutAudioStemExportInput {
     pub project_id: String,
@@ -2208,6 +2215,8 @@ pub struct QiCutAudioStemExportInput {
     pub from_us: Option<u64>,
     /// Exclusive range end in timeline microseconds. Supply this together with from_us.
     pub to_us: Option<u64>,
+    /// Group output by OpenFilm role (default) or by source timeline track.
+    pub group_by: Option<QiCutMcpAudioStemGrouping>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -4786,7 +4795,7 @@ impl QiCutMcpServer {
                 "motion_blur_pipeline": "Every centered temporal sample uses the shared timeline graph and is frame-aligned before linear accumulation; transparent output uses premultiplied alpha, audio remains at the sequence sample rate, and output metadata reports the effective sample count and shutter",
                 "loudness_analysis": "audio.loudness_analysis measures a sequence mix or bounded timeline range with FFmpeg EBU R128 integrated loudness, loudness range, and true peak",
                 "audio_only_export": "audio.export writes the shared final mixed audio bus as stereo 48 kHz WAV, M4A, or MP3; optional timeline ranges and -70 through -5 LUFS targets are supported",
-                "audio_stems_export": "audio.export_stems writes up to four separate OpenFilm role mixes in voice, music, sfx, footage order; video-source audio is footage, linked-folder roles and explicit asset tags take precedence, filename tokens are fallback, and unmatched audio defaults to voice. Stems keep source level without normalization or the mix limiter; WAV stems use float PCM. All files are staged before no-overwrite commits; earlier files are removed if a later commit fails.",
+                "audio_stems_export": "audio.export_stems writes OpenFilm role stems by default, or one source-level file per audible timeline track when group_by is track. Track output names contain a sanitized track name and stable track ID. Role stems retain voice/music/sfx/footage classification; both modes stage every output before no-overwrite commits and roll back earlier files if a later commit fails. WAV stems use float PCM without mix normalization or limiting.",
                 "loudness_normalization": "Set loudness_lufs from -70 through -5 on render.export, render.start, or audio.export; video loudness requires include_audio=true; encoded output is remeasured and corrected, with before/after measurements and target status returned",
                 "frame_preview": "PNG image content returned to the caller",
                 "supported_media": ["video", "image", "audio"],
@@ -12647,7 +12656,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "audio.export_stems",
-        description = "Export separate OpenFilm voice, music, sfx, and footage audio stems. Video-source audio is footage; audio assets use the nearest role folder in a linked source path, then explicit voice/music/sfx metadata tags, then OpenFilm filename tokens, with unmatched sounds defaulting to voice. The selected range is optional and uses [from_us, to_us). WAV stems use 48 kHz stereo float PCM; M4A/MP3 use the audio.export AAC/MP3 settings. Stems retain source gain and are not normalized or peak-limited. Supply a unique plain output_base_name such as QiCut-stems.wav; files are written as <base> - voice/music/sfx/footage.<format> under exports. All outputs are staged before commit, existing files are never overwritten, and earlier files are removed if a later file commit fails."
+        description = "Export separate OpenFilm role stems by default, or one stem per audible source timeline track with group_by=track. Role mode classifies voice, music, sfx, and footage from video sources, nearest linked-source role folders, asset tags, and filename tokens. Track mode preserves the selected track audio clips and reports track_id and track_name; filenames include a sanitized track name and stable ID. The optional range uses [from_us, to_us). WAV stems use 48 kHz stereo float PCM; M4A/MP3 use the audio.export settings. Stems retain source gain and are not normalized or peak-limited. Supply a unique plain output_base_name such as QiCut-stems.wav. All outputs are staged before commit, existing files are never overwritten, and earlier files are removed if a later file commit fails."
     )]
     async fn audio_export_stems(
         &self,
@@ -12684,13 +12693,23 @@ impl QiCutMcpServer {
         };
         let engine = QiCutRenderEngine::from_environment();
         match engine
-            .export_sequence_audio_stems(
+            .export_sequence_audio_stems_grouped(
                 &self.store,
                 &project,
                 &input.sequence_id,
                 &input.output_base_name,
-                input.from_us,
-                input.to_us,
+                qicut_render::QiCutAudioStemExportOptions {
+                    from_us: input.from_us,
+                    to_us: input.to_us,
+                    grouping: match input.group_by.unwrap_or(QiCutMcpAudioStemGrouping::Role) {
+                        QiCutMcpAudioStemGrouping::Role => {
+                            qicut_render::QiCutAudioStemGrouping::Role
+                        }
+                        QiCutMcpAudioStemGrouping::Track => {
+                            qicut_render::QiCutAudioStemGrouping::Track
+                        }
+                    },
+                },
             )
             .await
         {
