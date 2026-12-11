@@ -89,19 +89,19 @@ use windows_sys::Win32::{
         },
         WindowsAndMessaging::{
             AppendMenuW, CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL, CBN_SELCHANGE,
-            CBS_DROPDOWNLIST, CBS_HASSTRINGS, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT,
-            CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW,
-            EN_CHANGE, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_WANTRETURN, GetClientRect,
-            GetCursorPos, GetDlgItem, GetMessageW, GetWindowTextLengthW, GetWindowTextW, HMENU,
-            IDC_ARROW, IDYES, KillTimer, LoadCursorW, MB_ICONWARNING, MB_YESNO, MF_CHECKED,
-            MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MSG, MessageBoxW, MoveWindow,
-            PostMessageW, PostQuitMessage, RegisterClassW, SW_HIDE, SW_SHOW, SendMessageW,
-            SetTimer, SetWindowTextW, ShowWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
-            TranslateMessage, WM_CAPTURECHANGED, WM_CHAR, WM_COMMAND, WM_CREATE, WM_DESTROY,
-            WM_DRAWITEM, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
-            WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN, WM_SIZE,
-            WM_SYSKEYDOWN, WM_TIMER, WNDCLASSW, WS_BORDER, WS_CHILD, WS_EX_CLIENTEDGE,
-            WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+            CBN_SELENDCANCEL, CBN_SELENDOK, CBS_DROPDOWNLIST, CBS_HASSTRINGS, CS_DBLCLKS,
+            CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreatePopupMenu, CreateWindowExW,
+            DefWindowProcW, DestroyMenu, DispatchMessageW, EN_CHANGE, ES_AUTOHSCROLL,
+            ES_AUTOVSCROLL, ES_MULTILINE, ES_WANTRETURN, GetClientRect, GetCursorPos, GetDlgItem,
+            GetMessageW, GetWindowTextLengthW, GetWindowTextW, HMENU, IDC_ARROW, IDYES, KillTimer,
+            LoadCursorW, MB_ICONWARNING, MB_YESNO, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR,
+            MF_STRING, MSG, MessageBoxW, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW,
+            SW_HIDE, SW_SHOW, SendMessageW, SetTimer, SetWindowTextW, ShowWindow, TPM_RETURNCMD,
+            TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_CAPTURECHANGED, WM_CHAR,
+            WM_COMMAND, WM_CREATE, WM_DESTROY, WM_DRAWITEM, WM_KEYDOWN, WM_LBUTTONDBLCLK,
+            WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT,
+            WM_RBUTTONDOWN, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSW, WS_BORDER, WS_CHILD,
+            WS_EX_CLIENTEDGE, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
         },
     },
 };
@@ -658,6 +658,9 @@ unsafe extern "system" fn qicut_window_proc(
                     command,
                     notification,
                 ) {
+                    return 0;
+                }
+                if qicut_handle_caption_font_notification(hwnd, command, notification) {
                     return 0;
                 }
                 if notification != 0 {
@@ -1865,6 +1868,7 @@ unsafe extern "system" fn qicut_window_proc(
                 0
             }
             WM_DESTROY => {
+                qicut_editor::qicut_cancel_font_preview(hwnd);
                 qicut_editor::qicut_stop_playback();
                 qicut_editor::qicut_stop_library_preview();
                 KillTimer(hwnd, QICUT_PLAYBACK_TIMER);
@@ -4516,6 +4520,60 @@ unsafe fn qicut_sync_caption_controls(hwnd: HWND) {
         SetWindowTextW(start_control, qicut_wide(&format!("{start:.6}")).as_ptr());
         SetWindowTextW(end_control, qicut_wide(&format!("{end:.6}")).as_ptr());
     }
+}
+
+unsafe fn qicut_handle_caption_font_notification(
+    hwnd: HWND,
+    command: u16,
+    notification: u16,
+) -> bool {
+    if command != QICUT_CONTROL_CAPTION_VISUAL_FONT {
+        return false;
+    }
+    if notification == CBN_SELENDCANCEL as u16 {
+        if let Some(values) = qicut_editor::qicut_selected_caption_visual_values() {
+            let control = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_CAPTION_VISUAL_FONT)) };
+            let family = qicut_wide(&values[0]);
+            unsafe { SetWindowTextW(control, family.as_ptr()) };
+        }
+        return true;
+    }
+    if notification != CBN_SELENDOK as u16 {
+        return false;
+    }
+    let Some(family) = qicut_font_picker::qicut_selected_font_picker_family(
+        hwnd,
+        QICUT_CONTROL_CAPTION_VISUAL_FONT,
+    ) else {
+        return true;
+    };
+    let Some(mut values) = qicut_editor::qicut_selected_caption_visual_values() else {
+        return true;
+    };
+    let original_family = values[0].clone();
+    if original_family.eq_ignore_ascii_case(&family) {
+        return true;
+    }
+    values[0] = family.clone();
+    if let Err(error) = qicut_editor::qicut_apply_selected_caption_visual_style(values) {
+        qicut_set_status(format!("Caption font: {error}"));
+        let control = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_CAPTION_VISUAL_FONT)) };
+        let original_family = qicut_wide(&original_family);
+        unsafe { SetWindowTextW(control, original_family.as_ptr()) };
+        return true;
+    }
+    if let Err(error) = qicut_font_picker::qicut_record_recent_font(&family) {
+        qicut_set_status(format!(
+            "Caption font was applied, but recent history could not be saved: {error}"
+        ));
+    }
+    if let Err(error) = qicut_editor::qicut_spawn_preview(hwnd) {
+        qicut_set_status(format!(
+            "Caption font was applied, but preview could not update: {error}"
+        ));
+    }
+    unsafe { InvalidateRect(hwnd, null(), 0) };
+    true
 }
 
 unsafe fn qicut_sync_caption_style_controls(hwnd: HWND) {

@@ -104,6 +104,17 @@ pub(super) fn qicut_populate_font_picker(hwnd: HWND, control_id: u16) {
     }
 }
 
+pub(super) fn qicut_selected_font_picker_family(hwnd: HWND, control_id: u16) -> Option<String> {
+    let combo = unsafe { GetDlgItem(hwnd, i32::from(control_id)) };
+    if combo.is_null() {
+        return None;
+    }
+    let index = unsafe { SendMessageW(combo, CB_GETCURSEL, 0, 0) };
+    (index >= 0)
+        .then(|| qicut_font_picker_item_text(combo, index))
+        .flatten()
+}
+
 fn qicut_add_font_picker_families(
     combo: HWND,
     families: Vec<String>,

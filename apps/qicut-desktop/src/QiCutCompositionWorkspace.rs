@@ -13,11 +13,12 @@ use windows_sys::Win32::{
     UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus},
     UI::WindowsAndMessaging::{
         AppendMenuW, CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL, CBN_SELCHANGE,
-        CBS_DROPDOWNLIST, CBS_HASSTRINGS, CreatePopupMenu, CreateWindowExW, DestroyMenu,
-        ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_WANTRETURN, GetClientRect, GetCursorPos,
-        GetDlgItem, GetWindowTextLengthW, GetWindowTextW, MF_STRING, MoveWindow, SW_HIDE, SW_SHOW,
-        SendMessageW, SetWindowTextW, ShowWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
-        WS_BORDER, WS_CHILD, WS_EX_CLIENTEDGE, WS_TABSTOP, WS_VSCROLL,
+        CBN_SELENDCANCEL, CBN_SELENDOK, CBS_DROPDOWNLIST, CBS_HASSTRINGS, CreatePopupMenu,
+        CreateWindowExW, DestroyMenu, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_WANTRETURN,
+        GetClientRect, GetCursorPos, GetDlgItem, GetWindowTextLengthW, GetWindowTextW, MF_STRING,
+        MoveWindow, SW_HIDE, SW_SHOW, SendMessageW, SetWindowTextW, ShowWindow, TPM_RETURNCMD,
+        TPM_RIGHTBUTTON, TrackPopupMenu, WS_BORDER, WS_CHILD, WS_EX_CLIENTEDGE, WS_TABSTOP,
+        WS_VSCROLL,
     },
 };
 
@@ -922,6 +923,76 @@ pub(super) unsafe fn qicut_handle_notification(
     command: u16,
     notification: u16,
 ) -> bool {
+    if command == QICUT_CONTROL_COMPOSITION_FONT_FAMILY {
+        if notification == CBN_SELCHANGE as u16 {
+            if let Some(family) = super::qicut_font_picker::qicut_selected_font_picker_family(
+                hwnd,
+                QICUT_CONTROL_COMPOSITION_FONT_FAMILY,
+            ) {
+                let _ = qicut_editor::qicut_preview_composition_font_family(hwnd, &family);
+            }
+            return true;
+        }
+        if notification == CBN_SELENDOK as u16 {
+            let Some(family) = super::qicut_font_picker::qicut_selected_font_picker_family(
+                hwnd,
+                QICUT_CONTROL_COMPOSITION_FONT_FAMILY,
+            ) else {
+                qicut_editor::qicut_cancel_font_preview(hwnd);
+                return true;
+            };
+            qicut_editor::qicut_cancel_font_preview(hwnd);
+            let result = (|| {
+                let mut target =
+                    qicut_editor::qicut_selected_composition_text_style().ok_or_else(|| {
+                        "Select a composition text layer before choosing a font".to_owned()
+                    })?;
+                if target.style.font_family.eq_ignore_ascii_case(&family) {
+                    return Ok(());
+                }
+                target.style.font_family = family.clone();
+                qicut_editor::qicut_set_composition_layer_text_style(
+                    &target.project_id,
+                    target.expected_revision,
+                    &target.layer_id,
+                    target.style,
+                )?;
+                if let Some(updated) = qicut_editor::qicut_selected_composition_text_style() {
+                    qicut_set_text_editor_target((
+                        updated.project_id,
+                        updated.expected_revision,
+                        updated.layer_id,
+                    ));
+                }
+                if let Err(error) = super::qicut_font_picker::qicut_record_recent_font(&family) {
+                    super::qicut_set_status(format!(
+                        "Composition font was applied, but recent history could not be saved: {error}"
+                    ));
+                }
+                qicut_editor::qicut_spawn_preview(hwnd)
+            })();
+            if let Err(error) = result {
+                super::qicut_set_status(format!("Composition font: {error}"));
+            }
+            unsafe {
+                super::qicut_sync_text_animation_controls(hwnd);
+                super::qicut_layout_text_animation_controls(hwnd);
+                InvalidateRect(hwnd, null(), 0);
+            }
+            return true;
+        }
+        if notification == CBN_SELENDCANCEL as u16 {
+            qicut_editor::qicut_cancel_font_preview(hwnd);
+            if let Some(target) = qicut_editor::qicut_selected_composition_text_style() {
+                let control =
+                    unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_FONT_FAMILY)) };
+                let family = super::qicut_wide(&target.style.font_family);
+                unsafe { SetWindowTextW(control, family.as_ptr()) };
+            }
+            unsafe { InvalidateRect(hwnd, null(), 0) };
+            return true;
+        }
+    }
     if command != QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_INDEX
         || notification != CBN_SELCHANGE as u16
     {

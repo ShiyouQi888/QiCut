@@ -89,6 +89,13 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::{GetClientRect, PostMessageW},
 };
 
+#[path = "QiCutFontPreview.rs"]
+mod qicut_font_preview;
+
+pub(super) use qicut_font_preview::{
+    qicut_cancel_font_preview, qicut_preview_composition_font_family,
+};
+
 #[path = "QiCutLayerInteraction.rs"]
 mod qicut_layer_interaction;
 
@@ -812,6 +819,8 @@ pub(super) struct QiCutDesktopState {
     pub(super) playhead_us: u64,
     pub(super) playback_solo_track_ids: HashSet<String>,
     pub(super) preview: Option<QiCutPreviewFrame>,
+    font_preview_session: Option<qicut_font_preview::QiCutFontPreviewSession>,
+    font_preview_generation: u64,
     playback: Option<QiCutPlaybackState>,
     library_preview: Option<QiCutLibraryPreview>,
     pub(super) library_preview_asset_id: Option<String>,
@@ -1593,6 +1602,7 @@ pub(super) enum QiCutDesktopTrackState {
     Collapsed,
 }
 
+#[derive(Clone)]
 pub(super) struct QiCutPreviewFrame {
     pub(super) width: u32,
     pub(super) height: u32,
@@ -19597,6 +19607,7 @@ fn qicut_apply_command_at_revision_with_result(
         if state.busy {
             return Err("Wait for the current render or import to finish".to_owned());
         }
+        qicut_font_preview::qicut_discard_locked(&mut state, true);
         qicut_stop_playback_locked(&mut state);
         state
             .store
@@ -23552,6 +23563,7 @@ fn qicut_mark_busy(status: &str) -> Result<(), String> {
     }
     qicut_stop_playback_locked(&mut state);
     qicut_clear_timeline_skim_preview_locked(&mut state);
+    qicut_font_preview::qicut_discard_locked(&mut state, true);
     state.busy = true;
     state.status = status.to_owned();
     Ok(())
