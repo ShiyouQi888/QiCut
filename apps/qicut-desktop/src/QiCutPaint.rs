@@ -1987,6 +1987,9 @@ unsafe fn qicut_draw_inspector(
                 super::qicut_editor::QiCutDesktopInspectorMode::ColorShots => {
                     qicut_draw_inspector_color_shots(hdc, state, left, right, bottom)
                 }
+                super::qicut_editor::QiCutDesktopInspectorMode::ColorActivity => {
+                    qicut_draw_inspector_color_activity(hdc, state, left, right, bottom)
+                }
             }
         }
     }
@@ -2168,6 +2171,7 @@ unsafe fn qicut_draw_inspector_mode_tabs(
         (QiCutDesktopInspectorMode::Transform, "TR"),
         (QiCutDesktopInspectorMode::ColorGradeLayers, "GL"),
         (QiCutDesktopInspectorMode::ColorShots, "SH"),
+        (QiCutDesktopInspectorMode::ColorActivity, "CA"),
     ]
     .into_iter()
     .enumerate()
@@ -2189,6 +2193,134 @@ unsafe fn qicut_draw_inspector_mode_tabs(
                 } else {
                     QICUT_TEXT_MUTED
                 },
+            );
+        }
+    }
+}
+
+unsafe fn qicut_draw_inspector_color_activity(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    state: &QiCutDesktopState,
+    left: i32,
+    right: i32,
+    bottom: i32,
+) {
+    use super::qicut_editor::{
+        QICUT_INSPECTOR_COLOR_ACTIVITY_LIST_TOP, QICUT_INSPECTOR_COLOR_ACTIVITY_ROW_HEIGHT,
+    };
+
+    unsafe {
+        qicut_draw_text(
+            hdc,
+            left + 16,
+            444,
+            "COLOR ACTIVITY · YOU + EXTERNAL",
+            QICUT_TEXT,
+        );
+        qicut_draw_text(
+            hdc,
+            left + 16,
+            462,
+            "Recent grading changes · click a shot to inspect",
+            QICUT_TEXT_MUTED,
+        );
+    }
+
+    if state.color_activity.is_empty() {
+        unsafe {
+            qicut_draw_text(
+                hdc,
+                left + 16,
+                QICUT_INSPECTOR_COLOR_ACTIVITY_LIST_TOP + 10,
+                "Color edits will appear here.",
+                QICUT_TEXT_MUTED,
+            );
+            qicut_draw_text(
+                hdc,
+                left + 16,
+                QICUT_INSPECTOR_COLOR_ACTIVITY_LIST_TOP + 30,
+                "External changes include MCP clients.",
+                QICUT_TEXT_MUTED,
+            );
+        }
+        return;
+    }
+
+    let row_count = (bottom - QICUT_INSPECTOR_COLOR_ACTIVITY_LIST_TOP - 8)
+        .max(0)
+        .checked_div(QICUT_INSPECTOR_COLOR_ACTIVITY_ROW_HEIGHT)
+        .unwrap_or_default() as usize;
+    if row_count == 0 {
+        return;
+    }
+    let first = state
+        .color_activity_scroll
+        .min(state.color_activity.len().saturating_sub(row_count));
+    for (row_index, entry) in state
+        .color_activity
+        .iter()
+        .rev()
+        .skip(first)
+        .take(row_count)
+        .enumerate()
+    {
+        let row_top = QICUT_INSPECTOR_COLOR_ACTIVITY_LIST_TOP
+            + row_index as i32 * QICUT_INSPECTOR_COLOR_ACTIVITY_ROW_HEIGHT;
+        let row = RECT {
+            left: left + 10,
+            top: row_top,
+            right: right - 8,
+            bottom: row_top + QICUT_INSPECTOR_COLOR_ACTIVITY_ROW_HEIGHT - 5,
+        };
+        unsafe {
+            qicut_fill_rect(hdc, row, QICUT_PANEL_ALT);
+            qicut_draw_text(
+                hdc,
+                row.left + 8,
+                row.top + 5,
+                match entry.actor {
+                    super::qicut_editor::QiCutColorActivityActor::You => "YOU",
+                    super::qicut_editor::QiCutColorActivityActor::External => "EXTERNAL",
+                },
+                match entry.actor {
+                    super::qicut_editor::QiCutColorActivityActor::You => QICUT_ACCENT,
+                    super::qicut_editor::QiCutColorActivityActor::External => QICUT_TEXT_MUTED,
+                },
+            );
+            qicut_draw_text(
+                hdc,
+                row.left + 8,
+                row.top + 21,
+                &entry
+                    .shots
+                    .first()
+                    .map(|(_, name)| {
+                        if entry.shots.len() == 1 {
+                            name.chars().take(24).collect::<String>()
+                        } else {
+                            format!(
+                                "{} + {} more shots",
+                                name.chars().take(15).collect::<String>(),
+                                entry.shots.len() - 1
+                            )
+                        }
+                    })
+                    .unwrap_or_else(|| "Unknown shot".to_owned()),
+                QICUT_TEXT,
+            );
+            qicut_draw_text(
+                hdc,
+                row.left + 8,
+                row.top + 38,
+                &entry.summary.chars().take(30).collect::<String>(),
+                QICUT_TEXT_MUTED,
+            );
+            qicut_draw_text(
+                hdc,
+                row.right - 54,
+                row.top + 5,
+                &super::qicut_editor::qicut_color_activity_age_label(entry.at_ms),
+                QICUT_TEXT_MUTED,
             );
         }
     }

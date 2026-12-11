@@ -96,6 +96,11 @@ pub(super) use qicut_font_preview::{
     qicut_cancel_font_preview, qicut_preview_composition_font_family,
 };
 
+#[path = "QiCutColorActivity.rs"]
+mod qicut_color_activity;
+
+pub(super) use qicut_color_activity::{QiCutColorActivityActor, QiCutColorActivityEntry};
+
 #[path = "QiCutLayerInteraction.rs"]
 mod qicut_layer_interaction;
 
@@ -167,6 +172,8 @@ pub(super) const QICUT_INSPECTOR_COLOR_SHOT_CARD_HEIGHT: i32 = 50;
 pub(super) const QICUT_INSPECTOR_COLOR_SHOT_CARD_WIDTH: i32 = 76;
 pub(super) const QICUT_INSPECTOR_COLOR_SHOT_CARD_GAP: i32 = 6;
 pub(super) const QICUT_INSPECTOR_COLOR_SHOT_ROW_HEIGHT: i32 = 66;
+pub(super) const QICUT_INSPECTOR_COLOR_ACTIVITY_LIST_TOP: i32 = 484;
+pub(super) const QICUT_INSPECTOR_COLOR_ACTIVITY_ROW_HEIGHT: i32 = 62;
 pub(super) const QICUT_PREVIEW_COLOR_SHOT_FILMSTRIP_HEIGHT: i32 = 88;
 pub(super) const QICUT_PREVIEW_COLOR_SHOT_CARD_WIDTH: i32 = 148;
 pub(super) const QICUT_PREVIEW_COLOR_SHOT_CARD_GAP: i32 = 8;
@@ -480,6 +487,7 @@ pub(super) enum QiCutDesktopInspectorMode {
     ColorCurves,
     ColorGradeLayers,
     ColorShots,
+    ColorActivity,
     Effects,
     Blend,
     Crop,
@@ -510,6 +518,7 @@ pub(super) fn qicut_color_desk_mode(mode: QiCutDesktopInspectorMode) -> bool {
             | QiCutDesktopInspectorMode::ColorCurves
             | QiCutDesktopInspectorMode::ColorGradeLayers
             | QiCutDesktopInspectorMode::ColorShots
+            | QiCutDesktopInspectorMode::ColorActivity
     )
 }
 
@@ -837,6 +846,8 @@ pub(super) struct QiCutDesktopState {
     pub(super) inspector_color_shot_strip_scroll: usize,
     pub(super) preview_color_shot_strip_scroll: usize,
     pub(super) color_shot_pick: Option<(QiCutDesktopColorShotPickMode, String)>,
+    pub(super) color_activity: VecDeque<QiCutColorActivityEntry>,
+    pub(super) color_activity_scroll: usize,
     pub(super) inspector_color_reference: Option<(String, String, String)>,
     pub(super) inspector_color_scope_view: QiCutDesktopColorScopeView,
     pub(super) inspector_color_scope_target: QiCutDesktopColorScopeTarget,
@@ -882,6 +893,30 @@ pub(super) struct QiCutDesktopState {
     last_external_sync_ms: u128,
     last_context_json: Option<String>,
     last_context_write_ms: u128,
+}
+
+fn qicut_record_project_color_activity(
+    state: &mut QiCutDesktopState,
+    before: &QiCutProject,
+    after: &QiCutProject,
+    actor: QiCutColorActivityActor,
+    summary: &str,
+) {
+    let sequence_id = state.selected_sequence_id.clone();
+    qicut_color_activity::qicut_record_color_activity(
+        &mut state.color_activity,
+        before,
+        after,
+        sequence_id.as_deref(),
+        actor,
+        summary,
+        qicut_unix_time_ms(),
+    );
+    state.color_activity_scroll = 0;
+}
+
+pub(super) fn qicut_color_activity_age_label(at_ms: u128) -> String {
+    qicut_color_activity::qicut_color_activity_age_label(at_ms, qicut_unix_time_ms())
 }
 
 pub(super) fn qicut_color_shots(state: &QiCutDesktopState) -> Vec<QiCutDesktopColorShot> {
@@ -1937,6 +1972,15 @@ pub(super) fn qicut_sync_external_project() -> bool {
     state.timeline_asset_drop = None;
     state.timeline_snap_guide_us = None;
     qicut_clear_timeline_skim_preview_locked(&mut state);
+    if let Some(previous) = state.project.clone() {
+        qicut_record_project_color_activity(
+            &mut state,
+            &previous,
+            &project,
+            QiCutColorActivityActor::External,
+            "Updated from an external project client",
+        );
+    }
     state.project = Some(project);
     qicut_prune_playback_solo_track_ids(&mut state);
     qicut_prune_marked_timeline_range(&mut state);
@@ -14725,6 +14769,9 @@ pub(super) fn qicut_set_inspector_mode(mode: QiCutDesktopInspectorMode) {
             state.inspector_color_shot_scroll = 0;
             state.inspector_color_shot_strip_scroll = 0;
         }
+        if mode == QiCutDesktopInspectorMode::ColorActivity {
+            state.color_activity_scroll = 0;
+        }
     }
 }
 
@@ -19743,6 +19790,15 @@ fn qicut_apply_command_at_revision_with_result(
     let project = store.snapshot().map_err(|error| error.to_string())?;
     let mut state =
         qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    if let Some(previous) = state.project.clone() {
+        qicut_record_project_color_activity(
+            &mut state,
+            &previous,
+            &project,
+            QiCutColorActivityActor::You,
+            &status,
+        );
+    }
     state.project = Some(project);
     qicut_prune_playback_solo_track_ids(&mut state);
     qicut_prune_marked_timeline_range(&mut state);
@@ -19797,6 +19853,15 @@ pub(super) fn qicut_apply_command_for_project_at_revision(
     let mut state =
         qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
     if state.manifest_path.as_deref() == Some(manifest_path) {
+        if let Some(previous) = state.project.clone() {
+            qicut_record_project_color_activity(
+                &mut state,
+                &previous,
+                &project,
+                QiCutColorActivityActor::You,
+                &status,
+            );
+        }
         state.project = Some(project);
         state.preview = None;
         state.color_scope_result = None;
@@ -23718,6 +23783,16 @@ fn qicut_finish_operation_for_manifest(
                 Ok(result) => {
                     state.status = result.status;
                     if let Some(project) = result.project {
+                        if let Some(previous) = state.project.clone() {
+                            let summary = state.status.clone();
+                            qicut_record_project_color_activity(
+                                &mut state,
+                                &previous,
+                                &project,
+                                QiCutColorActivityActor::You,
+                                &summary,
+                            );
+                        }
                         state.project = Some(project);
                         qicut_prune_playback_solo_track_ids(&mut state);
                         qicut_prune_marked_timeline_range(&mut state);
