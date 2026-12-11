@@ -9,9 +9,19 @@ pub use qicut_audio_export::{
 };
 #[path = "QiCutBlend.rs"]
 mod qicut_blend;
+#[path = "QiCutDeliveryFrame.rs"]
+mod qicut_delivery_frame;
+pub use qicut_delivery_frame::QiCutFrameFill;
+use qicut_delivery_frame::{
+    qicut_delivery_frame_filter, qicut_delivery_long_edge_dimensions,
+    qicut_delivery_short_edge_dimensions, qicut_parse_delivery_frame,
+};
 #[path = "QiCutGifExport.rs"]
 mod qicut_gif_export;
-pub use qicut_gif_export::{QiCutGifExportOptions, QiCutGifExportResult, QiCutGifFill};
+pub use qicut_gif_export::{QiCutGifExportOptions, QiCutGifExportResult};
+#[path = "QiCutStillExport.rs"]
+mod qicut_still_export;
+pub use qicut_still_export::{QiCutStillExportOptions, QiCutStillExportResult, QiCutStillFormat};
 #[path = "QiCutCaption.rs"]
 mod qicut_caption;
 #[path = "QiCutColorBalance.rs"]
@@ -686,8 +696,12 @@ pub enum QiCutRenderError {
     InvalidAudioOutput,
     #[error("GIF export requires a .gif output path")]
     InvalidGifOutput,
-    #[error("GIF frame must be native or a ratio from 1:4 through 4:1")]
-    InvalidGifFrame,
+    #[error("still export requires a .png or .jpg output path")]
+    InvalidStillOutput,
+    #[error("still short edge must be between 64 and 4096 pixels")]
+    InvalidStillShortEdge,
+    #[error("delivery frame must be native or a ratio from 1:4 through 4:1")]
+    InvalidDeliveryFrame,
     #[error("GIF width must be between 32 and 8192 pixels")]
     InvalidGifWidth,
     #[error("GIF frame rate must be between 1 and 120 frames per second")]
@@ -818,7 +832,9 @@ impl QiCutRenderError {
             Self::InvalidVideoOutput => "INVALID_VIDEO_OUTPUT",
             Self::InvalidAudioOutput => "INVALID_AUDIO_OUTPUT",
             Self::InvalidGifOutput => "INVALID_GIF_OUTPUT",
-            Self::InvalidGifFrame => "INVALID_GIF_FRAME",
+            Self::InvalidStillOutput => "INVALID_STILL_OUTPUT",
+            Self::InvalidStillShortEdge => "INVALID_STILL_SIZE",
+            Self::InvalidDeliveryFrame => "INVALID_DELIVERY_FRAME",
             Self::InvalidGifWidth => "INVALID_GIF_WIDTH",
             Self::InvalidGifFrameRate => "INVALID_GIF_FRAME_RATE",
             Self::InvalidRenderRange => "INVALID_TIME_RANGE",
