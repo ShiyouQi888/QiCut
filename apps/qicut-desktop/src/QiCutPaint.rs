@@ -1636,14 +1636,10 @@ unsafe fn qicut_draw_inspector(
                     }
                 }
                 super::qicut_editor::QiCutDesktopInspectorMode::Color => {
-                    qicut_draw_inspector_color(
-                        hdc,
-                        state,
-                        left,
-                        right,
-                        bottom,
-                        &clip.visual.color_adjust,
-                    )
+                    let color_adjust =
+                        super::qicut_editor::qicut_inspector_shared_color_grade_layer(state)
+                            .map_or(&clip.visual.color_adjust, |layer| &layer.grade.color_adjust);
+                    qicut_draw_inspector_color(hdc, state, left, right, bottom, color_adjust)
                 }
                 super::qicut_editor::QiCutDesktopInspectorMode::ColorScopes => {
                     super::qicut_color_scopes_view::qicut_draw_color_scopes(
@@ -1651,23 +1647,27 @@ unsafe fn qicut_draw_inspector(
                     )
                 }
                 super::qicut_editor::QiCutDesktopInspectorMode::ColorWheels => {
-                    qicut_draw_inspector_color_wheels(
-                        hdc,
-                        state,
-                        left,
-                        right,
-                        &clip.visual.color_wheels,
-                    )
+                    let color_wheels =
+                        super::qicut_editor::qicut_inspector_shared_color_grade_layer(state)
+                            .map_or(clip.visual.color_wheels.as_ref(), |layer| {
+                                &layer.grade.color_wheels
+                            });
+                    qicut_draw_inspector_color_wheels(hdc, state, left, right, color_wheels)
                 }
                 super::qicut_editor::QiCutDesktopInspectorMode::ColorCurves => {
                     let effects = state
                         .inspector_curve_graph_drag
                         .as_ref()
-                        .filter(|drag| drag.clip_id == clip.id)
-                        .map_or(clip.visual.effects.as_slice(), |drag| {
-                            drag.preview_effects.as_slice()
+                        .filter(|drag| {
+                            drag.clip_id == clip.id
+                                && drag.shared_color_grade_layer_id
+                                    == state.inspector_color_grade_layer_id
+                        })
+                        .map(|drag| drag.preview_effects.clone())
+                        .unwrap_or_else(|| {
+                            super::qicut_editor::qicut_inspector_color_effects(state)
                         });
-                    qicut_draw_inspector_color_curves(hdc, state, left, right, bottom, effects);
+                    qicut_draw_inspector_color_curves(hdc, state, left, right, bottom, &effects);
                 }
                 super::qicut_editor::QiCutDesktopInspectorMode::Effects => {
                     let effects = state
@@ -1726,6 +1726,9 @@ unsafe fn qicut_draw_inspector(
                 }
                 super::qicut_editor::QiCutDesktopInspectorMode::Transform => {
                     qicut_draw_inspector_anchor(hdc, left, right, bottom, clip.visual.anchor)
+                }
+                super::qicut_editor::QiCutDesktopInspectorMode::ColorGradeLayers => {
+                    qicut_draw_inspector_color_grade_layers(hdc, state, left, right, bottom)
                 }
             }
         }
@@ -1906,6 +1909,7 @@ unsafe fn qicut_draw_inspector_mode_tabs(
         (QiCutDesktopInspectorMode::Crop, "CR"),
         (QiCutDesktopInspectorMode::Mask, "MK"),
         (QiCutDesktopInspectorMode::Transform, "TR"),
+        (QiCutDesktopInspectorMode::ColorGradeLayers, "GL"),
     ]
     .into_iter()
     .enumerate()
@@ -1945,15 +1949,18 @@ unsafe fn qicut_draw_inspector_color_curves(
         QICUT_INSPECTOR_CURVE_CHANNEL_ROW_HEIGHT, QICUT_INSPECTOR_CURVE_CHANNEL_TOP,
         QICUT_INSPECTOR_CURVE_PICKER_TOP,
     };
+    let heading = super::qicut_editor::qicut_inspector_shared_color_grade_layer(state).map_or_else(
+        || "COLOR CURVES · edit clip grading".to_owned(),
+        |layer| {
+            format!(
+                "COLOR CURVES · {}",
+                layer.name.chars().take(18).collect::<String>()
+            )
+        },
+    );
 
     unsafe {
-        qicut_draw_text(
-            hdc,
-            left + 16,
-            440,
-            "COLOR CURVES · edit clip grading",
-            QICUT_TEXT_MUTED,
-        );
+        qicut_draw_text(hdc, left + 16, 440, &heading, QICUT_TEXT_MUTED);
         qicut_draw_inspector_button(
             hdc,
             RECT {
@@ -2120,13 +2127,22 @@ unsafe fn qicut_draw_inspector_color_wheels(
         QICUT_INSPECTOR_COLOR_WHEEL_RADIUS, QICUT_INSPECTOR_COLOR_WHEEL_ZONE_TOP,
         QICUT_INSPECTOR_PANEL_TOP, QiCutDesktopColorWheelZone,
     };
+    let heading = super::qicut_editor::qicut_inspector_shared_color_grade_layer(state).map_or_else(
+        || "COLOR WHEELS · CLIP · SDR".to_owned(),
+        |layer| {
+            format!(
+                "COLOR WHEELS · {}",
+                layer.name.chars().take(19).collect::<String>()
+            )
+        },
+    );
 
     unsafe {
         qicut_draw_text(
             hdc,
             left + 16,
             QICUT_INSPECTOR_PANEL_TOP,
-            "COLOR WHEELS · SDR",
+            &heading,
             QICUT_TEXT,
         );
         qicut_draw_inspector_button(
@@ -2995,12 +3011,21 @@ unsafe fn qicut_draw_inspector_color(
         QICUT_INSPECTOR_COLOR_LIST_TOP, QICUT_INSPECTOR_COLOR_ROW_HEIGHT, QICUT_INSPECTOR_PANEL_TOP,
     };
 
+    let heading = super::qicut_editor::qicut_inspector_shared_color_grade_layer(state).map_or_else(
+        || "COLOR ADJUST · CLIP · SDR".to_owned(),
+        |layer| {
+            format!(
+                "COLOR ADJUST · {}",
+                layer.name.chars().take(17).collect::<String>()
+            )
+        },
+    );
     unsafe {
         qicut_draw_text(
             hdc,
             left + 16,
             QICUT_INSPECTOR_PANEL_TOP,
-            "COLOR ADJUST · SDR",
+            &heading,
             QICUT_TEXT,
         );
         qicut_draw_inspector_button(
@@ -3073,6 +3098,193 @@ unsafe fn qicut_draw_inspector_color(
                     },
                     button_label,
                     QICUT_ACCENT,
+                );
+            }
+        }
+    }
+}
+
+unsafe fn qicut_draw_inspector_color_grade_layers(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    state: &QiCutDesktopState,
+    left: i32,
+    right: i32,
+    timeline_top: i32,
+) {
+    use super::qicut_editor::{
+        QICUT_INSPECTOR_COLOR_GRADE_ACTION_TOP, QICUT_INSPECTOR_COLOR_GRADE_LIST_TOP,
+        QICUT_INSPECTOR_COLOR_GRADE_ROW_HEIGHT, QICUT_INSPECTOR_PANEL_TOP,
+    };
+
+    unsafe {
+        qicut_draw_text(
+            hdc,
+            left + 16,
+            QICUT_INSPECTOR_PANEL_TOP,
+            "COLOR GRADE LAYERS",
+            QICUT_TEXT,
+        );
+    }
+
+    let Some(project) = state.project.as_ref() else {
+        unsafe {
+            qicut_draw_text(
+                hdc,
+                left + 16,
+                QICUT_INSPECTOR_COLOR_GRADE_LIST_TOP,
+                "Open a project to manage shared grades.",
+                QICUT_TEXT_MUTED,
+            );
+        }
+        return;
+    };
+    let active_clip = state.selected_clip_id.as_deref().and_then(|clip_id| {
+        project
+            .sequences
+            .iter()
+            .flat_map(|sequence| &sequence.tracks)
+            .flat_map(|track| &track.clips)
+            .find(|clip| clip.id == clip_id)
+    });
+    let active_layer_id = state.inspector_color_grade_layer_id.as_deref();
+    let mut selected_clip_ids = state.selected_clip_ids.clone();
+    if let Some(clip) = active_clip
+        && !selected_clip_ids.iter().any(|id| id == &clip.id)
+    {
+        selected_clip_ids.push(clip.id.clone());
+    }
+    let active_layer_attached = active_layer_id.is_some_and(|layer_id| {
+        !selected_clip_ids.is_empty()
+            && selected_clip_ids.iter().all(|clip_id| {
+                project
+                    .sequences
+                    .iter()
+                    .flat_map(|sequence| &sequence.tracks)
+                    .flat_map(|track| &track.clips)
+                    .find(|clip| clip.id == *clip_id)
+                    .is_some_and(|clip| {
+                        clip.visual
+                            .color_grade_layer_ids
+                            .iter()
+                            .any(|id| id == layer_id)
+                    })
+            })
+    });
+    let active_layer_referenced = active_layer_id.is_some_and(|layer_id| {
+        project
+            .sequences
+            .iter()
+            .flat_map(|sequence| &sequence.tracks)
+            .flat_map(|track| &track.clips)
+            .any(|clip| {
+                clip.visual
+                    .color_grade_layer_ids
+                    .iter()
+                    .any(|id| id == layer_id)
+            })
+    });
+    let action_top = QICUT_INSPECTOR_COLOR_GRADE_ACTION_TOP;
+    for (button_left, label) in [
+        (left + 12, "Add"),
+        (
+            left + 92,
+            if active_layer_attached {
+                "Detach"
+            } else {
+                "Attach"
+            },
+        ),
+        (right - 82, "Remove"),
+    ] {
+        unsafe {
+            qicut_draw_inspector_button(
+                hdc,
+                RECT {
+                    left: button_left,
+                    top: action_top,
+                    right: button_left + 70,
+                    bottom: action_top + 22,
+                },
+                label,
+                if (label == "Attach" || label == "Detach") && active_layer_id.is_none()
+                    || label == "Remove" && active_layer_referenced
+                {
+                    QICUT_TEXT_MUTED
+                } else {
+                    QICUT_ACCENT
+                },
+            );
+        }
+    }
+    let visible_rows = (timeline_top - 10 - QICUT_INSPECTOR_COLOR_GRADE_LIST_TOP).max(0)
+        / QICUT_INSPECTOR_COLOR_GRADE_ROW_HEIGHT;
+    let total_rows = project.color_grade_layers.len() + 1;
+    let first_row = state
+        .inspector_effect_scroll
+        .min(total_rows.saturating_sub(visible_rows as usize));
+    if visible_rows == 0 {
+        return;
+    }
+    for (visible_index, row_index) in (first_row..total_rows)
+        .take(visible_rows as usize)
+        .enumerate()
+    {
+        let row_top = QICUT_INSPECTOR_COLOR_GRADE_LIST_TOP
+            + visible_index as i32 * QICUT_INSPECTOR_COLOR_GRADE_ROW_HEIGHT;
+        let (selected, name, attached) = if row_index == 0 {
+            (
+                active_layer_id.is_none(),
+                "Clip · Local grade".to_owned(),
+                true,
+            )
+        } else {
+            let layer = &project.color_grade_layers[row_index - 1];
+            (
+                active_layer_id == Some(layer.id.as_str()),
+                layer.name.chars().take(21).collect::<String>(),
+                active_clip.is_some_and(|clip| {
+                    clip.visual
+                        .color_grade_layer_ids
+                        .iter()
+                        .any(|id| id == &layer.id)
+                }),
+            )
+        };
+        unsafe {
+            qicut_fill_rect(
+                hdc,
+                RECT {
+                    left: left + 12,
+                    top: row_top,
+                    right: right - 8,
+                    bottom: row_top + QICUT_INSPECTOR_COLOR_GRADE_ROW_HEIGHT - 2,
+                },
+                if selected {
+                    QICUT_CLIP_SELECTED
+                } else if visible_index % 2 == 0 {
+                    QICUT_PANEL_ALT
+                } else {
+                    QICUT_PANEL
+                },
+            );
+            qicut_draw_text(
+                hdc,
+                left + 18,
+                row_top + 7,
+                &name,
+                if selected { QICUT_ACCENT } else { QICUT_TEXT },
+            );
+            if row_index > 0 {
+                qicut_draw_text(
+                    hdc,
+                    right - 88,
+                    row_top + 7,
+                    if attached { "Attached" } else { "Project" },
+                    if attached {
+                        QICUT_ACCENT
+                    } else {
+                        QICUT_TEXT_MUTED
+                    },
                 );
             }
         }

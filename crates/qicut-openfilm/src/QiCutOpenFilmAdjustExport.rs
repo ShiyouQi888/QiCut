@@ -242,7 +242,25 @@ pub(super) fn qicut_openfilm_shared_color_grade_ctf(grade: &QiCutClipColorGrade)
 
     let base = qicut_openfilm_clip_color_grade_ctf(&grade.color_adjust, &grade.color_wheels);
     if base.is_none() && operations.is_empty() {
-        return None;
+        let QiCutEffect::RgbCurves {
+            master,
+            red,
+            green,
+            blue,
+        } = QiCutEffect::qicut_identity_rgb_curves()
+        else {
+            unreachable!("identity RGB curve constructor returned another effect")
+        };
+        operations.push(format!(
+            "    <GradingRGBCurve name=\"curves\" inBitDepth=\"32f\" outBitDepth=\"32f\" style=\"log\">\n{}\n    </GradingRGBCurve>",
+            [
+                qicut_openfilm_curve_channel("Master", &master),
+                qicut_openfilm_curve_channel("Red", &red),
+                qicut_openfilm_curve_channel("Green", &green),
+                qicut_openfilm_curve_channel("Blue", &blue),
+            ]
+            .join("\n")
+        ));
     }
     let mut ctf = base.unwrap_or_else(|| {
         "<ProcessList version=\"2.5\" id=\"qicut-clip-color-grade\">\n    <Description>QiCut clip color grade v2; wheels=false</Description>\n</ProcessList>\n".to_owned()

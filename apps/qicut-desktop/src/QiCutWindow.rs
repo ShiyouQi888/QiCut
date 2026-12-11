@@ -9280,7 +9280,7 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
         {
             let tab_offset = x - left - 8;
             let tab_width = qicut_editor::QICUT_INSPECTOR_MODE_TAB_WIDTH;
-            let mode = if (0..12 * tab_width).contains(&tab_offset)
+            let mode = if (0..13 * tab_width).contains(&tab_offset)
                 && tab_offset % tab_width < tab_width - 1
             {
                 match (tab_offset / tab_width) as usize {
@@ -9296,6 +9296,7 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
                     9 => Some(qicut_editor::QiCutDesktopInspectorMode::Crop),
                     10 => Some(qicut_editor::QiCutDesktopInspectorMode::Mask),
                     11 => Some(qicut_editor::QiCutDesktopInspectorMode::Transform),
+                    12 => Some(qicut_editor::QiCutDesktopInspectorMode::ColorGradeLayers),
                     _ => None,
                 }
             } else {
@@ -9337,6 +9338,9 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
             }
             qicut_editor::QiCutDesktopInspectorMode::ColorCurves => {
                 qicut_handle_color_curves_inspector_click(hwnd, x, y, right, client.bottom)
+            }
+            qicut_editor::QiCutDesktopInspectorMode::ColorGradeLayers => {
+                qicut_handle_color_grade_layers_inspector_click(x, y, right, client.bottom)
             }
             qicut_editor::QiCutDesktopInspectorMode::Effects => {
                 qicut_handle_effect_inspector_click(hwnd, x, y, right, client.bottom, false, false)
@@ -10010,19 +10014,7 @@ fn qicut_handle_color_curves_inspector_click(
     let Some(state) = qicut_editor::qicut_lock_state() else {
         return false;
     };
-    let effects = state
-        .project
-        .as_ref()
-        .and_then(|project| {
-            let clip_id = state.selected_clip_id.as_deref()?;
-            project
-                .sequences
-                .iter()
-                .flat_map(|sequence| &sequence.tracks)
-                .flat_map(|track| &track.clips)
-                .find(|clip| clip.id == clip_id)
-        })
-        .map_or_else(Vec::new, |clip| clip.visual.effects.clone());
+    let effects = qicut_editor::qicut_inspector_color_effects(&state);
     let effect = qicut_editor::qicut_curve_effect_selected(&state, &effects)
         .and_then(|index| effects.get(index))
         .cloned();
@@ -10116,19 +10108,7 @@ fn qicut_active_curve_graph_plot_rect(right: i32, client_height: i32) -> RECT {
         if state.inspector_mode != qicut_editor::QiCutDesktopInspectorMode::ColorCurves {
             return None;
         }
-        let effects = state
-            .project
-            .as_ref()
-            .and_then(|project| {
-                let clip_id = state.selected_clip_id.as_deref()?;
-                project
-                    .sequences
-                    .iter()
-                    .flat_map(|sequence| &sequence.tracks)
-                    .flat_map(|track| &track.clips)
-                    .find(|clip| clip.id == clip_id)
-            })
-            .map(|clip| clip.visual.effects.clone())?;
+        let effects = qicut_editor::qicut_inspector_color_effects(&state);
         let effect = qicut_editor::qicut_curve_effect_selected(&state, &effects)
             .and_then(|index| effects.get(index))?;
         qicut_editor::qicut_color_curve_graph_geometry(timeline_top, effect)
@@ -10385,19 +10365,7 @@ fn qicut_handle_curve_graph_context_click(hwnd: HWND, lparam: LPARAM) -> bool {
     ) {
         return false;
     }
-    let effects = state
-        .project
-        .as_ref()
-        .and_then(|project| {
-            let clip_id = state.selected_clip_id.as_deref()?;
-            project
-                .sequences
-                .iter()
-                .flat_map(|sequence| &sequence.tracks)
-                .flat_map(|track| &track.clips)
-                .find(|clip| clip.id == clip_id)
-        })
-        .map_or_else(Vec::new, |clip| clip.visual.effects.clone());
+    let effects = qicut_editor::qicut_inspector_color_effects(&state);
     let selected_index = qicut_editor::qicut_curve_effect_selected(&state, &effects);
     let selected_effect = selected_index.and_then(|index| effects.get(index)).cloned();
     let graph_is_open = selected_index.is_some()
@@ -11152,6 +11120,83 @@ fn qicut_handle_color_inspector_click(x: i32, y: i32, right: i32, client_height:
     true
 }
 
+fn qicut_handle_color_grade_layers_inspector_click(
+    x: i32,
+    y: i32,
+    right: i32,
+    client_height: i32,
+) -> bool {
+    use qicut_editor::{
+        QICUT_INSPECTOR_COLOR_GRADE_ACTION_TOP, QICUT_INSPECTOR_COLOR_GRADE_LIST_TOP,
+        QICUT_INSPECTOR_COLOR_GRADE_ROW_HEIGHT,
+    };
+
+    let left = (right - 280).max(390);
+    if x < left || x >= right {
+        return false;
+    }
+    if (QICUT_INSPECTOR_COLOR_GRADE_ACTION_TOP..QICUT_INSPECTOR_COLOR_GRADE_ACTION_TOP + 22)
+        .contains(&y)
+    {
+        let operation: Option<fn() -> Result<(), String>> = if (left + 12..left + 82).contains(&x) {
+            Some(qicut_editor::qicut_add_shared_color_grade_layer)
+        } else if (left + 92..left + 162).contains(&x) {
+            Some(qicut_editor::qicut_toggle_selected_color_grade_layer_attachment)
+        } else if (right - 82..right - 12).contains(&x) {
+            Some(qicut_editor::qicut_remove_inspector_color_grade_layer)
+        } else {
+            None
+        };
+        if let Some(operation) = operation
+            && let Err(error) = operation()
+        {
+            qicut_set_status(format!("Color grade layer edit failed: {error}"));
+        }
+        return true;
+    }
+    if y < QICUT_INSPECTOR_COLOR_GRADE_LIST_TOP {
+        return false;
+    }
+    let timeline_top = qicut_timeline::qicut_timeline_top(client_height);
+    if y >= timeline_top {
+        return false;
+    }
+    let visible_rows = (timeline_top - 10 - QICUT_INSPECTOR_COLOR_GRADE_LIST_TOP).max(0)
+        / QICUT_INSPECTOR_COLOR_GRADE_ROW_HEIGHT;
+    if visible_rows == 0 {
+        return false;
+    }
+    let Some(state) = qicut_editor::qicut_lock_state() else {
+        return false;
+    };
+    let Some(project) = state.project.as_ref() else {
+        return false;
+    };
+    let total_rows = project.color_grade_layers.len() + 1;
+    let first_row = state
+        .inspector_effect_scroll
+        .min(total_rows.saturating_sub(visible_rows as usize));
+    let visible_index = ((y - QICUT_INSPECTOR_COLOR_GRADE_LIST_TOP)
+        / QICUT_INSPECTOR_COLOR_GRADE_ROW_HEIGHT) as usize;
+    if visible_index >= visible_rows as usize {
+        return false;
+    }
+    let row_index = first_row + visible_index;
+    let layer_id = if row_index == 0 {
+        None
+    } else {
+        project
+            .color_grade_layers
+            .get(row_index - 1)
+            .map(|layer| layer.id.clone())
+    };
+    drop(state);
+    if let Err(error) = qicut_editor::qicut_select_inspector_color_grade_layer(layer_id) {
+        qicut_set_status(format!("Could not select shared color grade: {error}"));
+    }
+    true
+}
+
 fn qicut_effect_for_toolbar(index: usize) -> Option<QiCutEffect> {
     match index {
         0 => Some(QiCutEffect::Brightness { value: 0.0 }),
@@ -11232,6 +11277,10 @@ unsafe fn qicut_handle_inspector_wheel(
         qicut_editor::QiCutDesktopInspectorMode::LayerEffects => (
             qicut_editor::QICUT_INSPECTOR_LAYER_EFFECT_LIST_TOP,
             qicut_editor::QICUT_INSPECTOR_EFFECT_ROW_HEIGHT,
+        ),
+        qicut_editor::QiCutDesktopInspectorMode::ColorGradeLayers => (
+            qicut_editor::QICUT_INSPECTOR_COLOR_GRADE_LIST_TOP,
+            qicut_editor::QICUT_INSPECTOR_COLOR_GRADE_ROW_HEIGHT,
         ),
         qicut_editor::QiCutDesktopInspectorMode::Blend => (
             qicut_editor::QICUT_INSPECTOR_BLEND_LIST_TOP,

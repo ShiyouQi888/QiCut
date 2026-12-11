@@ -43,13 +43,13 @@ use qicut_project::{
     QiCutCanvasGeneration, QiCutCanvasMediaKind, QiCutCanvasNode, QiCutCanvasNodeKind,
     QiCutCaptionAnimationEasing, QiCutCaptionAnimationPreset, QiCutCaptionCue, QiCutCaptionLook,
     QiCutCaptionPlacementEdit, QiCutCaptionVisualStyle, QiCutCaptionWordEffect, QiCutClip,
-    QiCutClipSource, QiCutClipVisual, QiCutColorAdjust, QiCutColorAdjustField,
-    QiCutColorCurveChannel, QiCutColorCurveKind, QiCutColorWheelPatch, QiCutColorWheels,
-    QiCutColorWheelsPatch, QiCutCornerRadii, QiCutCornerRadius, QiCutEasing, QiCutEffect,
-    QiCutFontStyle, QiCutKeyframe, QiCutMask, QiCutMaskFade, QiCutMaskShape, QiCutMaskStroke,
-    QiCutMaskStrokePosition, QiCutProject, QiCutRational, QiCutReviewAnnotation, QiCutReviewRegion,
-    QiCutReviewReply, QiCutSequence, QiCutTextAlign, QiCutTextAnimation, QiCutTextTransform,
-    QiCutTimelineMarker, QiCutTimelineMarkerAnchor, QiCutTimelineMarkerColor,
+    QiCutClipColorGrade, QiCutClipSource, QiCutClipVisual, QiCutColorAdjust, QiCutColorAdjustField,
+    QiCutColorCurveChannel, QiCutColorCurveKind, QiCutColorGradeLayer, QiCutColorWheelPatch,
+    QiCutColorWheels, QiCutColorWheelsPatch, QiCutCornerRadii, QiCutCornerRadius, QiCutEasing,
+    QiCutEffect, QiCutFontStyle, QiCutKeyframe, QiCutMask, QiCutMaskFade, QiCutMaskShape,
+    QiCutMaskStroke, QiCutMaskStrokePosition, QiCutProject, QiCutRational, QiCutReviewAnnotation,
+    QiCutReviewRegion, QiCutReviewReply, QiCutSequence, QiCutTextAlign, QiCutTextAnimation,
+    QiCutTextTransform, QiCutTimelineMarker, QiCutTimelineMarkerAnchor, QiCutTimelineMarkerColor,
     QiCutTimelineMovePreset, QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrack,
     QiCutTrackKind, QiCutTransformAnchor, QiCutValue, qicut_auto_time_caption_words,
     qicut_build_canvas_template, qicut_caption_cue_id, qicut_caption_visual_style_for_cue,
@@ -135,8 +135,11 @@ const QICUT_DESKTOP_ASSET_SELECTION_LIMIT: usize = 32;
 
 pub(super) const QICUT_INSPECTOR_EFFECTS_TOP: i32 = 444;
 pub(super) const QICUT_INSPECTOR_MODE_TOP: i32 = 414;
-pub(super) const QICUT_INSPECTOR_MODE_TAB_WIDTH: i32 = 22;
+pub(super) const QICUT_INSPECTOR_MODE_TAB_WIDTH: i32 = 20;
 pub(super) const QICUT_INSPECTOR_PANEL_TOP: i32 = 444;
+pub(super) const QICUT_INSPECTOR_COLOR_GRADE_ACTION_TOP: i32 = 470;
+pub(super) const QICUT_INSPECTOR_COLOR_GRADE_LIST_TOP: i32 = 500;
+pub(super) const QICUT_INSPECTOR_COLOR_GRADE_ROW_HEIGHT: i32 = 28;
 pub(super) const QICUT_INSPECTOR_COLOR_LIST_TOP: i32 = 468;
 pub(super) const QICUT_INSPECTOR_COLOR_ROW_HEIGHT: i32 = 22;
 pub(super) const QICUT_INSPECTOR_COLOR_WHEEL_ZONE_TOP: i32 = 468;
@@ -445,6 +448,7 @@ pub(super) enum QiCutDesktopInspectorMode {
     ColorScopes,
     ColorWheels,
     ColorCurves,
+    ColorGradeLayers,
     Effects,
     Blend,
     Crop,
@@ -750,6 +754,7 @@ pub(super) struct QiCutDesktopState {
     pub(super) inspector_color_match_value_drag: Option<QiCutColorMatchValueDrag>,
     pub(super) inspector_hue_curve_channel: QiCutHueCurveChannel,
     pub(super) inspector_color_wheel_zone: QiCutDesktopColorWheelZone,
+    pub(super) inspector_color_grade_layer_id: Option<String>,
     pub(super) inspector_color_scope_view: QiCutDesktopColorScopeView,
     pub(super) inspector_color_scope_target: QiCutDesktopColorScopeTarget,
     pub(super) color_scope_result: Option<qicut_render::QiCutColorScopesResult>,
@@ -979,6 +984,7 @@ fn qicut_color_curve_channel(channel: QiCutCurveChannelSelection) -> QiCutColorC
 pub(super) struct QiCutCurveGraphDrag {
     pub(super) clip_id: String,
     pub(super) clip_ids: Vec<String>,
+    pub(super) shared_color_grade_layer_id: Option<String>,
     pub(super) effect_index: usize,
     pub(super) curve_ordinal_from_end: u32,
     pub(super) point_index: usize,
@@ -12783,6 +12789,28 @@ fn qicut_parse_clip_keyframe_value(
 
 pub(super) fn qicut_add_selected_clip_effect(effect: QiCutEffect) -> Result<(), String> {
     let (clip, _, _, track_kind) = qicut_selected_clip_context()?;
+    if matches!(
+        &effect,
+        QiCutEffect::RgbCurves { .. } | QiCutEffect::HueCurves { .. }
+    ) && let Some(mut layer) = qicut_active_shared_color_grade_layer()
+    {
+        if layer.grade.color_effects.len() >= 64 {
+            return Err("A shared color grade can contain at most 64 color effects".to_owned());
+        }
+        let curve_index = layer.grade.color_effects.len();
+        let effect_name = qicut_effect_name(&effect);
+        layer.grade.color_effects.push(effect);
+        qicut_apply_command(
+            QiCutEditCommand::SetColorGradeLayer { layer },
+            format!("Added {effect_name} to the shared color grade"),
+        )?;
+        if let Some(mut state) = qicut_lock_state() {
+            state.inspector_mode = QiCutDesktopInspectorMode::ColorCurves;
+            state.inspector_curve_effect_index = Some(curve_index);
+            state.inspector_effect_scroll = curve_index;
+        }
+        return Ok(());
+    }
     let supports_batch_add = matches!(
         &effect,
         QiCutEffect::OpenFilmFilter { .. }
@@ -13112,6 +13140,157 @@ fn qicut_selected_color_clip_ids(active_clip_id: &str) -> Vec<String> {
     }
     clip_ids
 }
+
+pub(super) fn qicut_inspector_shared_color_grade_layer(
+    state: &QiCutDesktopState,
+) -> Option<&QiCutColorGradeLayer> {
+    let layer_id = state.inspector_color_grade_layer_id.as_deref()?;
+    state
+        .project
+        .as_ref()?
+        .color_grade_layers
+        .iter()
+        .find(|layer| layer.id == layer_id)
+}
+
+pub(super) fn qicut_inspector_color_effects(state: &QiCutDesktopState) -> Vec<QiCutEffect> {
+    if let Some(layer) = qicut_inspector_shared_color_grade_layer(state) {
+        return layer.grade.color_effects.clone();
+    }
+    let Some(project) = state.project.as_ref() else {
+        return Vec::new();
+    };
+    let Some(clip_id) = state.selected_clip_id.as_deref() else {
+        return Vec::new();
+    };
+    project
+        .sequences
+        .iter()
+        .flat_map(|sequence| &sequence.tracks)
+        .flat_map(|track| &track.clips)
+        .find(|clip| clip.id == clip_id)
+        .map_or_else(Vec::new, |clip| clip.visual.effects.clone())
+}
+
+fn qicut_active_shared_color_grade_layer() -> Option<QiCutColorGradeLayer> {
+    let state = qicut_lock_state()?;
+    qicut_inspector_shared_color_grade_layer(&state).cloned()
+}
+
+pub(super) fn qicut_select_inspector_color_grade_layer(
+    layer_id: Option<String>,
+) -> Result<(), String> {
+    let mut state =
+        qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    if let Some(layer_id) = layer_id.as_deref()
+        && !state.project.as_ref().is_some_and(|project| {
+            project
+                .color_grade_layers
+                .iter()
+                .any(|layer| layer.id == layer_id)
+        })
+    {
+        return Err("The selected shared color grade no longer exists".to_owned());
+    }
+    state.inspector_color_grade_layer_id = layer_id;
+    state.inspector_curve_effect_index = None;
+    state.inspector_curve_graph_drag = None;
+    Ok(())
+}
+
+pub(super) fn qicut_add_shared_color_grade_layer() -> Result<(), String> {
+    let (clip, _, _, track_kind) = qicut_selected_clip_context()?;
+    qicut_require_visual_track(track_kind)?;
+    let (layer_count, project_revision) = qicut_lock_state()
+        .and_then(|state| {
+            state
+                .project
+                .as_ref()
+                .map(|project| (project.color_grade_layers.len(), project.revision))
+        })
+        .ok_or_else(|| "Create or open a project first".to_owned())?;
+    let stamp = qicut_timestamp();
+    let layer = QiCutColorGradeLayer {
+        id: format!("qicut-grade-{project_revision:x}-{stamp:x}"),
+        name: format!("Shared Grade {}", layer_count + 1),
+        grade: QiCutClipColorGrade::default(),
+    };
+    qicut_apply_command(
+        QiCutEditCommand::CreateColorGradeLayerAndAttach {
+            layer: layer.clone(),
+            clip_ids: qicut_selected_color_clip_ids(&clip.id),
+        },
+        format!("Created and attached {}", layer.name),
+    )?;
+    if let Some(mut state) = qicut_lock_state() {
+        state.inspector_color_grade_layer_id = Some(layer.id);
+    }
+    Ok(())
+}
+
+pub(super) fn qicut_toggle_selected_color_grade_layer_attachment() -> Result<(), String> {
+    let (clip, _, _, track_kind) = qicut_selected_clip_context()?;
+    qicut_require_visual_track(track_kind)?;
+    let layer_id = qicut_lock_state()
+        .and_then(|state| state.inspector_color_grade_layer_id.clone())
+        .ok_or_else(|| "Select a shared grade layer first".to_owned())?;
+    let clip_ids = qicut_selected_color_clip_ids(&clip.id);
+    let all_attached = qicut_lock_state().is_some_and(|state| {
+        let Some(project) = state.project.as_ref() else {
+            return false;
+        };
+        clip_ids.iter().all(|clip_id| {
+            project
+                .sequences
+                .iter()
+                .flat_map(|sequence| &sequence.tracks)
+                .flat_map(|track| &track.clips)
+                .find(|candidate| candidate.id == *clip_id)
+                .is_some_and(|candidate| {
+                    candidate
+                        .visual
+                        .color_grade_layer_ids
+                        .iter()
+                        .any(|id| id == &layer_id)
+                })
+        })
+    });
+    if all_attached {
+        qicut_apply_command(
+            QiCutEditCommand::DetachColorGradeLayerPreserving {
+                clip_ids: clip_ids.clone(),
+                layer_id,
+            },
+            format!("Detached shared grade from {} clip(s)", clip_ids.len()),
+        )
+    } else {
+        qicut_apply_command(
+            QiCutEditCommand::SetClipsColorGradeLayer {
+                clip_ids: clip_ids.clone(),
+                layer_id,
+                attached: true,
+            },
+            format!("Attached shared grade to {} clip(s)", clip_ids.len()),
+        )
+    }
+}
+
+pub(super) fn qicut_remove_inspector_color_grade_layer() -> Result<(), String> {
+    let layer_id = qicut_lock_state()
+        .and_then(|state| state.inspector_color_grade_layer_id.clone())
+        .ok_or_else(|| "Select a shared grade layer first".to_owned())?;
+    qicut_apply_command(
+        QiCutEditCommand::RemoveColorGradeLayer {
+            layer_id: layer_id.clone(),
+        },
+        "Removed unused shared color grade".to_owned(),
+    )?;
+    if let Some(mut state) = qicut_lock_state() {
+        state.inspector_color_grade_layer_id = None;
+    }
+    Ok(())
+}
+
 pub(super) fn qicut_set_color_wheel_zone(zone: QiCutDesktopColorWheelZone) {
     if let Some(mut state) = qicut_lock_state() {
         state.inspector_color_wheel_zone = zone;
@@ -13127,10 +13306,15 @@ pub(super) fn qicut_adjust_selected_clip_color_wheel_master(
     }
     let (clip, _, _, track_kind) = qicut_selected_clip_context()?;
     qicut_require_visual_track(track_kind)?;
+    let shared_layer = qicut_active_shared_color_grade_layer();
+    let mut color_wheels = shared_layer.as_ref().map_or_else(
+        || *clip.visual.color_wheels,
+        |layer| layer.grade.color_wheels,
+    );
     let wheel = match zone {
-        QiCutDesktopColorWheelZone::Shadows => &clip.visual.color_wheels.shadows,
-        QiCutDesktopColorWheelZone::Midtones => &clip.visual.color_wheels.midtones,
-        QiCutDesktopColorWheelZone::Highlights => &clip.visual.color_wheels.highlights,
+        QiCutDesktopColorWheelZone::Shadows => color_wheels.shadows,
+        QiCutDesktopColorWheelZone::Midtones => color_wheels.midtones,
+        QiCutDesktopColorWheelZone::Highlights => color_wheels.highlights,
     };
     let (minimum, maximum) = match zone {
         QiCutDesktopColorWheelZone::Midtones => (0.1, 1.9),
@@ -13139,6 +13323,23 @@ pub(super) fn qicut_adjust_selected_clip_color_wheel_master(
     let next = (wheel.master + f64::from(direction.signum()) * 0.02).clamp(minimum, maximum);
     if (next - wheel.master).abs() < f64::EPSILON {
         return Ok(());
+    }
+    let mut updated_wheel = wheel;
+    updated_wheel.master = next;
+    match zone {
+        QiCutDesktopColorWheelZone::Shadows => color_wheels.shadows = updated_wheel,
+        QiCutDesktopColorWheelZone::Midtones => color_wheels.midtones = updated_wheel,
+        QiCutDesktopColorWheelZone::Highlights => color_wheels.highlights = updated_wheel,
+    }
+    if let Some(mut layer) = shared_layer {
+        layer.grade.color_wheels = color_wheels;
+        return qicut_apply_command(
+            QiCutEditCommand::SetColorGradeLayer { layer },
+            format!(
+                "Set shared {} master wheel to {next:.2}",
+                zone.qicut_label()
+            ),
+        );
     }
     let changes = QiCutColorWheelPatch {
         red: Some(wheel.red),
@@ -13170,10 +13371,15 @@ pub(super) fn qicut_set_selected_clip_color_wheel_puck(
     }
     let (clip, _, _, track_kind) = qicut_selected_clip_context()?;
     qicut_require_visual_track(track_kind)?;
+    let shared_layer = qicut_active_shared_color_grade_layer();
+    let mut color_wheels = shared_layer.as_ref().map_or_else(
+        || *clip.visual.color_wheels,
+        |layer| layer.grade.color_wheels,
+    );
     let wheel = match zone {
-        QiCutDesktopColorWheelZone::Shadows => &clip.visual.color_wheels.shadows,
-        QiCutDesktopColorWheelZone::Midtones => &clip.visual.color_wheels.midtones,
-        QiCutDesktopColorWheelZone::Highlights => &clip.visual.color_wheels.highlights,
+        QiCutDesktopColorWheelZone::Shadows => color_wheels.shadows,
+        QiCutDesktopColorWheelZone::Midtones => color_wheels.midtones,
+        QiCutDesktopColorWheelZone::Highlights => color_wheels.highlights,
     };
     let mean = (wheel.red + wheel.green + wheel.blue) / 3.0;
     let angle = hue.rem_euclid(1.0) * std::f64::consts::TAU;
@@ -13192,6 +13398,22 @@ pub(super) fn qicut_set_selected_clip_color_wheel_puck(
         && (wheel.blue - blue).abs() < f64::EPSILON
     {
         return Ok(());
+    }
+    let mut updated_wheel = wheel;
+    updated_wheel.red = red;
+    updated_wheel.green = green;
+    updated_wheel.blue = blue;
+    match zone {
+        QiCutDesktopColorWheelZone::Shadows => color_wheels.shadows = updated_wheel,
+        QiCutDesktopColorWheelZone::Midtones => color_wheels.midtones = updated_wheel,
+        QiCutDesktopColorWheelZone::Highlights => color_wheels.highlights = updated_wheel,
+    }
+    if let Some(mut layer) = shared_layer {
+        layer.grade.color_wheels = color_wheels;
+        return qicut_apply_command(
+            QiCutEditCommand::SetColorGradeLayer { layer },
+            format!("Set shared {} color wheel position", zone.qicut_label()),
+        );
     }
     let changes = QiCutColorWheelPatch {
         red: Some(red),
@@ -13216,6 +13438,17 @@ pub(super) fn qicut_set_selected_clip_color_wheel_puck(
 pub(super) fn qicut_reset_selected_clip_color_wheels() -> Result<(), String> {
     let (clip, _, _, track_kind) = qicut_selected_clip_context()?;
     qicut_require_visual_track(track_kind)?;
+    if let Some(mut layer) = qicut_active_shared_color_grade_layer() {
+        let color_wheels = QiCutColorWheels::default();
+        if layer.grade.color_wheels == color_wheels {
+            return Ok(());
+        }
+        layer.grade.color_wheels = color_wheels;
+        return qicut_apply_command(
+            QiCutEditCommand::SetColorGradeLayer { layer },
+            "Reset shared color wheels".to_owned(),
+        );
+    }
     let clip_ids = qicut_selected_color_clip_ids(&clip.id);
     let color_wheels = QiCutColorWheels::default();
     if clip_ids.len() == 1 && *clip.visual.color_wheels == color_wheels {
@@ -13869,7 +14102,11 @@ pub(super) fn qicut_adjust_selected_clip_color(
     }
     let (clip, _, _, track_kind) = qicut_selected_clip_context()?;
     qicut_require_visual_track(track_kind)?;
-    let mut color_adjust = clip.visual.color_adjust;
+    let shared_layer = qicut_active_shared_color_grade_layer();
+    let mut color_adjust = shared_layer.as_ref().map_or_else(
+        || clip.visual.color_adjust.clone(),
+        |layer| layer.grade.color_adjust.clone(),
+    );
     let (current, minimum, maximum, step, label) = match property {
         QiCutDesktopColorProperty::Temperature => {
             (color_adjust.temperature, -100.0, 100.0, 1.0, "temperature")
@@ -13906,6 +14143,13 @@ pub(super) fn qicut_adjust_selected_clip_color(
     } else {
         format!("{next:.0}")
     };
+    if let Some(mut layer) = shared_layer {
+        layer.grade.color_adjust = color_adjust;
+        return qicut_apply_command(
+            QiCutEditCommand::SetColorGradeLayer { layer },
+            format!("Set shared {label} to {value}"),
+        );
+    }
     let field = match property {
         QiCutDesktopColorProperty::Temperature => QiCutColorAdjustField::Temperature,
         QiCutDesktopColorProperty::Tint => QiCutColorAdjustField::Tint,
@@ -13934,6 +14178,16 @@ pub(super) fn qicut_reset_selected_clip_color() -> Result<(), String> {
     let (clip, _, _, track_kind) = qicut_selected_clip_context()?;
     qicut_require_visual_track(track_kind)?;
     let neutral = QiCutColorAdjust::default();
+    if let Some(mut layer) = qicut_active_shared_color_grade_layer() {
+        if layer.grade.color_adjust == neutral {
+            return Ok(());
+        }
+        layer.grade.color_adjust = neutral;
+        return qicut_apply_command(
+            QiCutEditCommand::SetColorGradeLayer { layer },
+            "Reset shared color adjustments".to_owned(),
+        );
+    }
     if clip.visual.color_adjust == neutral {
         return Ok(());
     }
@@ -14778,7 +15032,17 @@ pub(super) fn qicut_begin_curve_graph_drag(
     plot: RECT,
     draw_freehand: bool,
 ) -> Result<bool, String> {
-    let (clip, clip_ids, effect_index, curve_ordinal_from_end, revision, channel, effect) = {
+    let (
+        clip,
+        clip_ids,
+        shared_color_grade_layer_id,
+        effect_index,
+        curve_ordinal_from_end,
+        revision,
+        channel,
+        effect,
+        original_effects,
+    ) = {
         let state =
             qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
         if state.busy {
@@ -14808,10 +15072,18 @@ pub(super) fn qicut_begin_curve_graph_drag(
         let effect_index = state
             .inspector_curve_effect_index
             .ok_or_else(|| "Select an RGB or hue curve effect first".to_owned())?;
-        let effect = clip
-            .0
-            .visual
-            .effects
+        let shared_color_grade_layer_id = state.inspector_color_grade_layer_id.clone();
+        let original_effects = if let Some(layer_id) = shared_color_grade_layer_id.as_deref() {
+            project
+                .color_grade_layers
+                .iter()
+                .find(|layer| layer.id == layer_id)
+                .map(|layer| layer.grade.color_effects.clone())
+                .ok_or_else(|| "Selected shared color grade no longer exists".to_owned())?
+        } else {
+            clip.0.visual.effects.clone()
+        };
+        let effect = original_effects
             .get(effect_index)
             .filter(|effect| {
                 matches!(
@@ -14832,26 +15104,31 @@ pub(super) fn qicut_begin_curve_graph_drag(
         };
         let curve_kind = qicut_color_curve_kind_for_effect(&effect)
             .ok_or_else(|| "Select an RGB or hue curve effect first".to_owned())?;
-        let curve_ordinal_from_end = clip
-            .0
-            .visual
-            .effects
+        let curve_ordinal_from_end = original_effects
             .iter()
             .skip(effect_index + 1)
             .filter(|candidate| qicut_color_curve_kind_for_effect(candidate) == Some(curve_kind))
             .count() as u32;
-        let mut clip_ids = state.selected_clip_ids.clone();
-        if !clip_ids.iter().any(|selected_id| selected_id == clip_id) {
+        let mut clip_ids = if shared_color_grade_layer_id.is_some() {
+            Vec::new()
+        } else {
+            state.selected_clip_ids.clone()
+        };
+        if shared_color_grade_layer_id.is_none()
+            && !clip_ids.iter().any(|selected_id| selected_id == clip_id)
+        {
             clip_ids.push(clip_id.to_owned());
         }
         (
             clip.0.clone(),
             clip_ids,
+            shared_color_grade_layer_id,
             effect_index,
             curve_ordinal_from_end,
             project.revision,
             channel,
             effect,
+            original_effects,
         )
     };
     if x <= plot.left || x >= plot.right || y <= plot.top || y >= plot.bottom {
@@ -14866,7 +15143,6 @@ pub(super) fn qicut_begin_curve_graph_drag(
         return Err("Selected effect does not contain the current curve".to_owned());
     };
     let (y_min, y_max) = qicut_curve_y_range(points, channel);
-    let original_effects = clip.visual.effects.clone();
     let mut effects = original_effects.clone();
     let freehand_rgb = draw_freehand && matches!(effect, QiCutEffect::RgbCurves { .. });
     let mut stroke_points = Vec::new();
@@ -14930,6 +15206,7 @@ pub(super) fn qicut_begin_curve_graph_drag(
         .as_ref()
         .is_none_or(|project| project.revision != revision)
         || state.selected_clip_id.as_deref() != Some(clip.id.as_str())
+        || state.inspector_color_grade_layer_id != shared_color_grade_layer_id
     {
         return Err(
             "The project changed while opening the curve editor; refresh and try again".to_owned(),
@@ -14938,6 +15215,7 @@ pub(super) fn qicut_begin_curve_graph_drag(
     state.inspector_curve_graph_drag = Some(QiCutCurveGraphDrag {
         clip_id: clip.id,
         clip_ids,
+        shared_color_grade_layer_id,
         effect_index,
         curve_ordinal_from_end,
         point_index,
@@ -15057,6 +15335,41 @@ pub(super) fn qicut_finish_curve_graph_drag() -> Result<(), String> {
     if drag.original_effects == drag.preview_effects {
         return Ok(());
     }
+    let status = if drag.freehand_rgb {
+        "Drew RGB curve".to_owned()
+    } else {
+        "Edited curve control point".to_owned()
+    };
+    if let Some(layer_id) = drag.shared_color_grade_layer_id.as_deref() {
+        let mut layer = {
+            let state =
+                qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+            let project = state
+                .project
+                .as_ref()
+                .ok_or_else(|| "Create or open a project first".to_owned())?;
+            if project.revision != drag.expected_revision
+                || state.selected_clip_id.as_deref() != Some(drag.clip_id.as_str())
+                || state.inspector_color_grade_layer_id.as_deref() != Some(layer_id)
+            {
+                return Err(
+                    "Project, clip, or shared layer changed while editing the curve".to_owned(),
+                );
+            }
+            project
+                .color_grade_layers
+                .iter()
+                .find(|layer| layer.id == layer_id)
+                .cloned()
+                .ok_or_else(|| "The shared color grade no longer exists".to_owned())?
+        };
+        layer.grade.color_effects = drag.preview_effects;
+        return qicut_apply_command_at_revision(
+            QiCutEditCommand::SetColorGradeLayer { layer },
+            status,
+            drag.expected_revision,
+        );
+    }
     let points = drag
         .preview_effects
         .get(drag.effect_index)
@@ -15070,11 +15383,7 @@ pub(super) fn qicut_finish_curve_graph_drag() -> Result<(), String> {
             channel: qicut_color_curve_channel(drag.channel),
             points,
         },
-        if drag.freehand_rgb {
-            "Drew RGB curve".to_owned()
-        } else {
-            "Edited curve control point".to_owned()
-        },
+        status,
         drag.expected_revision,
     )
 }
@@ -15233,17 +15542,17 @@ pub(super) fn qicut_cycle_selected_curve_effect(step: isize) {
     let Some(clip_id) = state.selected_clip_id.as_deref() else {
         return;
     };
-    let Some(effects) = state.project.as_ref().and_then(|project| {
+    if !state.project.as_ref().is_some_and(|project| {
         project
             .sequences
             .iter()
             .flat_map(|sequence| &sequence.tracks)
             .flat_map(|track| &track.clips)
-            .find(|clip| clip.id == clip_id)
-            .map(|clip| clip.visual.effects.clone())
-    }) else {
+            .any(|clip| clip.id == clip_id)
+    }) {
         return;
-    };
+    }
+    let effects = qicut_inspector_color_effects(&state);
     let curve_effects = effects
         .iter()
         .enumerate()
@@ -15585,6 +15894,11 @@ pub(super) fn qicut_scroll_selected_clip_effects(direction: i32, visible_rows: u
     if let Some(mut state) = qicut_lock_state() {
         let effect_count = if state.inspector_mode == QiCutDesktopInspectorMode::Color {
             7
+        } else if state.inspector_mode == QiCutDesktopInspectorMode::ColorGradeLayers {
+            state
+                .project
+                .as_ref()
+                .map_or(1, |project| project.color_grade_layers.len() + 1)
         } else if state.inspector_mode == QiCutDesktopInspectorMode::LayerEffects {
             state
                 .project
