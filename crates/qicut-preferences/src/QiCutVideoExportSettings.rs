@@ -24,6 +24,14 @@ pub enum QiCutVideoExportRange {
     MarkedRange,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QiCutVideoExportQuality {
+    Standard,
+    High,
+    Master,
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct QiCutVideoExportSettings {
@@ -32,6 +40,12 @@ pub struct QiCutVideoExportSettings {
     pub motion_blur_samples: Option<u32>,
     pub loudness_lufs: Option<f64>,
     pub burn_captions: bool,
+    #[serde(default)]
+    pub quality: Option<QiCutVideoExportQuality>,
+    #[serde(default)]
+    pub bitrate_bps: Option<u64>,
+    #[serde(default = "qicut_default_include_audio")]
+    pub include_audio: bool,
 }
 
 impl Default for QiCutVideoExportSettings {
@@ -42,8 +56,15 @@ impl Default for QiCutVideoExportSettings {
             motion_blur_samples: None,
             loudness_lufs: None,
             burn_captions: true,
+            quality: Some(QiCutVideoExportQuality::High),
+            bitrate_bps: None,
+            include_audio: true,
         }
     }
+}
+
+fn qicut_default_include_audio() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -168,6 +189,24 @@ fn qicut_validate_video_export_settings(
     {
         return Err(QiCutPreferencesError::InvalidVideoExportSettings(
             "loudness_lufs must be -14, -16, -23, or absent".to_owned(),
+        ));
+    }
+    if settings.quality.is_some() && settings.bitrate_bps.is_some() {
+        return Err(QiCutPreferencesError::InvalidVideoExportSettings(
+            "choose a quality or bitrate, not both".to_owned(),
+        ));
+    }
+    if settings
+        .bitrate_bps
+        .is_some_and(|bitrate| !(100_000..=200_000_000).contains(&bitrate))
+    {
+        return Err(QiCutPreferencesError::InvalidVideoExportSettings(
+            "bitrate_bps must be 100000 through 200000000".to_owned(),
+        ));
+    }
+    if !settings.include_audio && settings.loudness_lufs.is_some() {
+        return Err(QiCutPreferencesError::InvalidVideoExportSettings(
+            "loudness normalization requires included audio".to_owned(),
         ));
     }
     Ok(())

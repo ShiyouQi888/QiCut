@@ -19,7 +19,8 @@ pub use qicut_still_moments::{
 #[path = "QiCutVideoExportSettings.rs"]
 mod qicut_video_export_settings;
 pub use qicut_video_export_settings::{
-    QiCutVideoExportRange, QiCutVideoExportSettings, QiCutVideoExportSettingsStore,
+    QiCutVideoExportQuality, QiCutVideoExportRange, QiCutVideoExportSettings,
+    QiCutVideoExportSettingsStore,
 };
 
 #[derive(Debug, Error)]

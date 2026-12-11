@@ -15,13 +15,14 @@ use windows_sys::Win32::{
         Input::KeyboardAndMouse::{EnableWindow, SetFocus, VK_ESCAPE, VK_RETURN},
         WindowsAndMessaging::{
             CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CBS_DROPDOWNLIST, CS_HREDRAW, CS_VREDRAW,
-            CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect,
-            GetDlgItem, IDC_ARROW, LoadCursorW, MB_ICONWARNING, MB_OK, MessageBoxW, MoveWindow,
-            PostMessageW, RegisterClassW, SW_SHOW, SendMessageW, SetForegroundWindow,
-            SetWindowTextW, ShowWindow, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_CTLCOLORBTN,
-            WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_KEYDOWN, WM_NCDESTROY,
-            WM_SIZE, WNDCLASSW, WS_CHILD, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_MAXIMIZEBOX,
-            WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_THICKFRAME, WS_VISIBLE, WS_VSCROLL,
+            CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow, ES_AUTOHSCROLL,
+            GetClientRect, GetDlgItem, GetWindowTextLengthW, GetWindowTextW, IDC_ARROW,
+            LoadCursorW, MB_ICONWARNING, MB_OK, MessageBoxW, MoveWindow, PostMessageW,
+            RegisterClassW, SW_SHOW, SendMessageW, SetForegroundWindow, SetWindowTextW, ShowWindow,
+            WM_CLOSE, WM_COMMAND, WM_CREATE, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX,
+            WM_CTLCOLORSTATIC, WM_KEYDOWN, WM_NCDESTROY, WM_SIZE, WNDCLASSW, WS_CHILD,
+            WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_MAXIMIZEBOX, WS_OVERLAPPEDWINDOW, WS_TABSTOP,
+            WS_THICKFRAME, WS_VISIBLE, WS_VSCROLL,
         },
     },
 };
@@ -30,7 +31,8 @@ use super::{QICUT_WM_REFRESH, qicut_editor};
 use qicut_preferences::QiCutVideoExportSettingsStore;
 
 use qicut_editor::{
-    QiCutVideoExportConfiguration, QiCutVideoExportDialogContext, QiCutVideoExportRange,
+    QiCutVideoExportConfiguration, QiCutVideoExportDialogContext, QiCutVideoExportQuality,
+    QiCutVideoExportRange,
 };
 
 const QICUT_EXPORT_TITLE: u16 = 4700;
@@ -49,6 +51,12 @@ const QICUT_EXPORT_HINT: u16 = 4712;
 const QICUT_EXPORT_STATUS: u16 = 4713;
 const QICUT_EXPORT_START: u16 = 4714;
 const QICUT_EXPORT_CANCEL: u16 = 4715;
+const QICUT_EXPORT_QUALITY_LABEL: u16 = 4716;
+const QICUT_EXPORT_QUALITY: u16 = 4717;
+const QICUT_EXPORT_BITRATE: u16 = 4718;
+const QICUT_EXPORT_BITRATE_UNIT: u16 = 4719;
+const QICUT_EXPORT_AUDIO_LABEL: u16 = 4720;
+const QICUT_EXPORT_AUDIO: u16 = 4721;
 
 const QICUT_EXPORT_BLUR_CHOICES: [Option<u32>; 6] =
     [None, Some(4), Some(8), Some(16), Some(32), Some(64)];
@@ -126,7 +134,7 @@ pub(super) fn qicut_open(parent: HWND) -> Result<(), String> {
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             680,
-            510,
+            610,
             parent,
             null_mut(),
             instance,
@@ -224,6 +232,20 @@ fn qicut_normalize_configuration(
     {
         configuration.loudness_lufs = None;
     }
+    if configuration
+        .bitrate_bps
+        .is_some_and(|bitrate| !(100_000..=200_000_000).contains(&bitrate))
+    {
+        configuration.bitrate_bps = None;
+    }
+    if configuration.bitrate_bps.is_some() {
+        configuration.quality = None;
+    } else if configuration.quality.is_none() {
+        configuration.quality = Some(QiCutVideoExportQuality::High);
+    }
+    if !configuration.include_audio {
+        configuration.loudness_lufs = None;
+    }
     configuration
 }
 
@@ -269,6 +291,9 @@ unsafe extern "system" fn qicut_export_window_proc(
                     QICUT_EXPORT_CANCEL => {
                         DestroyWindow(window);
                     }
+                    QICUT_EXPORT_QUALITY | QICUT_EXPORT_AUDIO => {
+                        qicut_update_control_states(window);
+                    }
                     _ => return DefWindowProcW(window, message, wparam, lparam),
                 }
                 0
@@ -308,16 +333,19 @@ unsafe fn qicut_create_controls(window: HWND) {
         (QICUT_EXPORT_TITLE, "Video export settings"),
         (
             QICUT_EXPORT_SUBTITLE,
-            "H.264 / AAC MP4  |  source frame rate  |  project exports folder",
+            "H.264 MP4  |  optional AAC audio  |  source frame rate  |  project exports folder",
         ),
         (QICUT_EXPORT_RESOLUTION_LABEL, "Resolution"),
+        (QICUT_EXPORT_QUALITY_LABEL, "Quality / rate"),
+        (QICUT_EXPORT_BITRATE_UNIT, "Mbps"),
         (QICUT_EXPORT_RANGE_LABEL, "Export range"),
         (QICUT_EXPORT_BLUR_LABEL, "Motion blur"),
         (QICUT_EXPORT_LOUDNESS_LABEL, "Audio loudness"),
+        (QICUT_EXPORT_AUDIO_LABEL, "Audio"),
         (QICUT_EXPORT_CAPTIONS_LABEL, "Caption tracks"),
         (
             QICUT_EXPORT_HINT,
-            "Resolution preserves the sequence aspect ratio. Motion blur increases render time.",
+            "Standard/high/master match OpenFilm CRF 23/18/14. Target bitrate: 0.1–200 Mbps; motion blur increases render time.",
         ),
         (QICUT_EXPORT_STATUS, ""),
     ] {
@@ -341,9 +369,11 @@ unsafe fn qicut_create_controls(window: HWND) {
 
     for id in [
         QICUT_EXPORT_RESOLUTION,
+        QICUT_EXPORT_QUALITY,
         QICUT_EXPORT_RANGE,
         QICUT_EXPORT_BLUR,
         QICUT_EXPORT_LOUDNESS,
+        QICUT_EXPORT_AUDIO,
         QICUT_EXPORT_CAPTIONS,
     ] {
         unsafe {
@@ -362,6 +392,23 @@ unsafe fn qicut_create_controls(window: HWND) {
                 null(),
             );
         }
+    }
+
+    unsafe {
+        CreateWindowExW(
+            WS_EX_CLIENTEDGE,
+            super::qicut_wide("EDIT").as_ptr(),
+            super::qicut_wide("8.0").as_ptr(),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL as u32,
+            0,
+            0,
+            0,
+            0,
+            window,
+            QICUT_EXPORT_BITRATE as usize as *mut _,
+            instance,
+            null(),
+        );
     }
 
     for (id, label) in [
@@ -408,6 +455,22 @@ unsafe fn qicut_create_controls(window: HWND) {
             .map(|short_edge| format!("{short_edge} px short edge")),
     );
     qicut_fill_combo(window, QICUT_EXPORT_RESOLUTION, &resolution_labels);
+    qicut_fill_combo(
+        window,
+        QICUT_EXPORT_QUALITY,
+        &[
+            "Standard · CRF 23",
+            "High · CRF 18",
+            "Master · CRF 14",
+            "Target bitrate",
+        ]
+        .map(str::to_owned),
+    );
+    qicut_fill_combo(
+        window,
+        QICUT_EXPORT_AUDIO,
+        &["Include AAC audio", "Video only"].map(str::to_owned),
+    );
 
     let range_labels = state
         .0
@@ -470,9 +533,31 @@ unsafe fn qicut_create_controls(window: HWND) {
         .iter()
         .position(|target| *target == state.1.loudness_lufs)
         .unwrap_or_default();
+    let quality_index = if state.1.bitrate_bps.is_some() {
+        3
+    } else {
+        match state.1.quality.unwrap_or(QiCutVideoExportQuality::High) {
+            QiCutVideoExportQuality::Standard => 0,
+            QiCutVideoExportQuality::High => 1,
+            QiCutVideoExportQuality::Master => 2,
+        }
+    };
+    let audio_index = usize::from(!state.1.include_audio);
+    let bitrate_text = state.1.bitrate_bps.map_or_else(
+        || "8.0".to_owned(),
+        |rate| format!("{:.1}", rate as f64 / 1_000_000.0),
+    );
+    unsafe {
+        SetWindowTextW(
+            GetDlgItem(window, i32::from(QICUT_EXPORT_BITRATE)),
+            super::qicut_wide(&bitrate_text).as_ptr(),
+        );
+    }
     let captions_index = usize::from(!state.1.burn_captions);
     for (id, index) in [
         (QICUT_EXPORT_RESOLUTION, resolution_index),
+        (QICUT_EXPORT_QUALITY, quality_index),
+        (QICUT_EXPORT_AUDIO, audio_index),
         (QICUT_EXPORT_RANGE, range_index),
         (QICUT_EXPORT_BLUR, blur_index),
         (QICUT_EXPORT_LOUDNESS, loudness_index),
@@ -482,6 +567,7 @@ unsafe fn qicut_create_controls(window: HWND) {
             SendMessageW(GetDlgItem(window, i32::from(id)), CB_SETCURSEL, index, 0);
         }
     }
+    qicut_update_control_states(window);
     if let Some(warning) = state.2 {
         qicut_set_status(window, &warning);
     }
@@ -520,9 +606,11 @@ unsafe fn qicut_layout_controls(window: HWND) {
         );
         for (index, (label_id, combo_id)) in [
             (QICUT_EXPORT_RESOLUTION_LABEL, QICUT_EXPORT_RESOLUTION),
+            (QICUT_EXPORT_QUALITY_LABEL, QICUT_EXPORT_QUALITY),
             (QICUT_EXPORT_RANGE_LABEL, QICUT_EXPORT_RANGE),
             (QICUT_EXPORT_BLUR_LABEL, QICUT_EXPORT_BLUR),
             (QICUT_EXPORT_LOUDNESS_LABEL, QICUT_EXPORT_LOUDNESS),
+            (QICUT_EXPORT_AUDIO_LABEL, QICUT_EXPORT_AUDIO),
             (QICUT_EXPORT_CAPTIONS_LABEL, QICUT_EXPORT_CAPTIONS),
         ]
         .into_iter()
@@ -537,14 +625,41 @@ unsafe fn qicut_layout_controls(window: HWND) {
                 24,
                 1,
             );
-            MoveWindow(
-                GetDlgItem(window, i32::from(combo_id)),
-                244,
-                y,
-                width - 268,
-                34,
-                1,
-            );
+            if combo_id == QICUT_EXPORT_QUALITY {
+                MoveWindow(
+                    GetDlgItem(window, i32::from(combo_id)),
+                    244,
+                    y,
+                    width - 465,
+                    34,
+                    1,
+                );
+                MoveWindow(
+                    GetDlgItem(window, i32::from(QICUT_EXPORT_BITRATE_UNIT)),
+                    width - 200,
+                    y + 6,
+                    44,
+                    22,
+                    1,
+                );
+                MoveWindow(
+                    GetDlgItem(window, i32::from(QICUT_EXPORT_BITRATE)),
+                    width - 152,
+                    y,
+                    128,
+                    34,
+                    1,
+                );
+            } else {
+                MoveWindow(
+                    GetDlgItem(window, i32::from(combo_id)),
+                    244,
+                    y,
+                    width - 268,
+                    34,
+                    1,
+                );
+            }
         }
         MoveWindow(
             GetDlgItem(window, i32::from(QICUT_EXPORT_HINT)),
@@ -593,6 +708,36 @@ fn qicut_selected_index(window: HWND, control_id: u16) -> Option<usize> {
     usize::try_from(selection).ok()
 }
 
+fn qicut_control_text(window: HWND, control_id: u16) -> String {
+    let control = unsafe { GetDlgItem(window, i32::from(control_id)) };
+    let length = unsafe { GetWindowTextLengthW(control) }.max(0) as usize;
+    let mut buffer = vec![0_u16; length.saturating_add(1)];
+    let read = unsafe {
+        GetWindowTextW(
+            control,
+            buffer.as_mut_ptr(),
+            buffer.len().try_into().unwrap_or(i32::MAX),
+        )
+    }
+    .max(0) as usize;
+    String::from_utf16_lossy(&buffer[..read.min(buffer.len())])
+}
+
+fn qicut_update_control_states(window: HWND) {
+    let bitrate_mode = qicut_selected_index(window, QICUT_EXPORT_QUALITY) == Some(3);
+    let include_audio = qicut_selected_index(window, QICUT_EXPORT_AUDIO) == Some(0);
+    unsafe {
+        EnableWindow(
+            GetDlgItem(window, i32::from(QICUT_EXPORT_BITRATE)),
+            i32::from(bitrate_mode),
+        );
+        EnableWindow(
+            GetDlgItem(window, i32::from(QICUT_EXPORT_LOUDNESS)),
+            i32::from(include_audio),
+        );
+    }
+}
+
 fn qicut_configuration_from_controls(
     window: HWND,
 ) -> Result<QiCutVideoExportConfiguration, String> {
@@ -612,6 +757,10 @@ fn qicut_configuration_from_controls(
         .ok_or_else(|| "Choose an audio loudness setting".to_owned())?;
     let captions_index = qicut_selected_index(window, QICUT_EXPORT_CAPTIONS)
         .ok_or_else(|| "Choose whether to burn caption tracks".to_owned())?;
+    let quality_index = qicut_selected_index(window, QICUT_EXPORT_QUALITY)
+        .ok_or_else(|| "Choose a video quality or target bitrate".to_owned())?;
+    let audio_index = qicut_selected_index(window, QICUT_EXPORT_AUDIO)
+        .ok_or_else(|| "Choose whether to include sequence audio".to_owned())?;
 
     let short_edge = if resolution_index == 0 {
         None
@@ -633,6 +782,27 @@ fn qicut_configuration_from_controls(
     let loudness_lufs = *QICUT_EXPORT_LOUDNESS_CHOICES
         .get(loudness_index)
         .ok_or_else(|| "The selected audio loudness setting is unavailable".to_owned())?;
+    let (quality, bitrate_bps) = match quality_index {
+        0 => (Some(QiCutVideoExportQuality::Standard), None),
+        1 => (Some(QiCutVideoExportQuality::High), None),
+        2 => (Some(QiCutVideoExportQuality::Master), None),
+        3 => {
+            let mbps = qicut_control_text(window, QICUT_EXPORT_BITRATE)
+                .trim()
+                .parse::<f64>()
+                .map_err(|_| "Enter target bitrate in Mbps (0.1–200)".to_owned())?;
+            if !mbps.is_finite() || !(0.1..=200.0).contains(&mbps) {
+                return Err("Target bitrate must be between 0.1 and 200 Mbps".to_owned());
+            }
+            (None, Some((mbps * 1_000_000.0).round() as u64))
+        }
+        _ => return Err("The selected video quality is unavailable".to_owned()),
+    };
+    let include_audio = match audio_index {
+        0 => true,
+        1 => false,
+        _ => return Err("The selected audio setting is unavailable".to_owned()),
+    };
     let burn_captions = match captions_index {
         0 => true,
         1 => false,
@@ -642,8 +812,11 @@ fn qicut_configuration_from_controls(
         short_edge,
         range,
         motion_blur_samples,
-        loudness_lufs,
+        loudness_lufs: if include_audio { loudness_lufs } else { None },
         burn_captions,
+        quality,
+        bitrate_bps,
+        include_audio,
     })
 }
 

@@ -26,8 +26,8 @@ use qicut_project::{
 };
 use qicut_render::{
     QiCutAudioExportOptions, QiCutFrameFill, QiCutGifExportOptions, QiCutRenderEngine,
-    QiCutRenderOptions, QiCutStillBatchExportOptions, QiCutStillExportOptions, QiCutStillFormat,
-    QiCutStillSetDelivery, qicut_render_openfilm_animated_sticker,
+    QiCutRenderOptions, QiCutRenderQuality, QiCutStillBatchExportOptions, QiCutStillExportOptions,
+    QiCutStillFormat, QiCutStillSetDelivery, qicut_render_openfilm_animated_sticker,
 };
 use qicut_services::{
     QiCutServiceConfigInput, QiCutServiceStore, qicut_fetch_openfilm_library_file,
@@ -53,6 +53,23 @@ enum QiCutCliFrameFill {
     #[default]
     Contain,
     Cover,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum QiCutCliRenderQuality {
+    Standard,
+    High,
+    Master,
+}
+
+impl From<QiCutCliRenderQuality> for QiCutRenderQuality {
+    fn from(quality: QiCutCliRenderQuality) -> Self {
+        match quality {
+            QiCutCliRenderQuality::Standard => Self::Standard,
+            QiCutCliRenderQuality::High => Self::High,
+            QiCutCliRenderQuality::Master => Self::Master,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, ValueEnum)]
@@ -214,6 +231,18 @@ enum QiCutCliCommand {
         /// Normalize the mix to an integrated loudness target from -70 through -5 LUFS.
         #[arg(long = "loudness-lufs")]
         loudness_lufs: Option<f64>,
+        /// H.264 quality: standard (CRF 23), high (CRF 18), or master (CRF 14).
+        #[arg(long, value_enum, conflicts_with = "bitrate")]
+        quality: Option<QiCutCliRenderQuality>,
+        /// Average H.264 bitrate in bits per second, from 100000 through 200000000.
+        #[arg(long, conflicts_with = "quality")]
+        bitrate: Option<u64>,
+        /// Peak bitrate from bitrate through twice bitrate; requires --bitrate.
+        #[arg(long, requires = "bitrate")]
+        maxrate: Option<u64>,
+        /// Omit the sequence audio track.
+        #[arg(long)]
+        no_audio: bool,
         #[arg(long)]
         overwrite: bool,
     },
@@ -617,6 +646,10 @@ async fn qicut_run(cli: QiCutCli) -> anyhow::Result<ExitCode> {
             samples,
             shutter,
             loudness_lufs,
+            quality,
+            bitrate,
+            maxrate,
+            no_audio,
             overwrite,
         } => {
             qicut_render(QiCutCliRenderRequest {
@@ -634,6 +667,10 @@ async fn qicut_run(cli: QiCutCli) -> anyhow::Result<ExitCode> {
                     samples,
                     shutter,
                     loudness_lufs,
+                    quality: quality.map(Into::into),
+                    bitrate,
+                    maxrate,
+                    include_audio: Some(!no_audio),
                 },
             })
             .await

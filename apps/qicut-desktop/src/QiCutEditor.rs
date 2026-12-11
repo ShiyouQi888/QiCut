@@ -33,7 +33,8 @@ use qicut_media::{
 };
 use qicut_preferences::{QiCutCaptionLookStore, QiCutSavedCaptionLook, QiCutStillMomentStore};
 pub(super) use qicut_preferences::{
-    QiCutVideoExportRange, QiCutVideoExportSettings as QiCutVideoExportConfiguration,
+    QiCutVideoExportQuality, QiCutVideoExportRange,
+    QiCutVideoExportSettings as QiCutVideoExportConfiguration,
 };
 use qicut_project::{
     QiCutAnimatedProperty, QiCutAsset, QiCutAssetDimensions, QiCutAssetGeneration, QiCutAssetKind,
@@ -62,9 +63,9 @@ use qicut_project::{
 };
 use qicut_render::{
     QiCutAudioExportFormat, QiCutAudioExportOptions, QiCutAudioPcmStream, QiCutGifExportOptions,
-    QiCutRenderEngine, QiCutRenderOptions, QiCutRenderSession, QiCutStillBatchExportOptions,
-    QiCutStillExportOptions, QiCutStillFormat, QiCutStillSetDelivery, QiCutVideoFrame,
-    QiCutVideoFrameStream, QiCutWaveformPoint, qicut_isolate_visual_clip_project,
+    QiCutRenderEngine, QiCutRenderOptions, QiCutRenderQuality, QiCutRenderSession,
+    QiCutStillBatchExportOptions, QiCutStillExportOptions, QiCutStillFormat, QiCutStillSetDelivery,
+    QiCutVideoFrame, QiCutVideoFrameStream, QiCutWaveformPoint, qicut_isolate_visual_clip_project,
     qicut_render_openfilm_animated_sticker,
 };
 use qicut_services::qicut_fetch_openfilm_library_file;
@@ -20310,6 +20311,13 @@ pub(super) fn qicut_spawn_configured_video_export(
         samples: configuration.motion_blur_samples,
         shutter: configuration.motion_blur_samples.map(|_| 0.5),
         loudness_lufs: configuration.loudness_lufs,
+        quality: configuration.quality.map(|quality| match quality {
+            QiCutVideoExportQuality::Standard => QiCutRenderQuality::Standard,
+            QiCutVideoExportQuality::High => QiCutRenderQuality::High,
+            QiCutVideoExportQuality::Master => QiCutRenderQuality::Master,
+        }),
+        bitrate: configuration.bitrate_bps,
+        include_audio: Some(configuration.include_audio),
         ..QiCutRenderOptions::default()
     };
     render_options.scale = configuration.short_edge.map(|short_edge| {

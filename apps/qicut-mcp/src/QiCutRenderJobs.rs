@@ -923,6 +923,18 @@ fn qicut_render_preset_is_valid(preset: &QiCutRenderPreset) -> bool {
         && render
             .loudness_lufs
             .is_none_or(|loudness| loudness.is_finite() && (-70.0..=-5.0).contains(&loudness))
+        && !(render.quality.is_some() && render.bitrate.is_some())
+        && render
+            .bitrate
+            .is_none_or(|bitrate| (100_000..=200_000_000).contains(&bitrate))
+        && render.maxrate.is_none_or(|maxrate| {
+            render
+                .bitrate
+                .is_some_and(|bitrate| maxrate >= bitrate && maxrate <= bitrate.saturating_mul(2))
+        })
+        && !(render.alpha
+            && (render.quality.is_some() || render.bitrate.is_some() || render.maxrate.is_some()))
+        && !(render.include_audio == Some(false) && render.loudness_lufs.is_some())
 }
 
 fn qicut_render_job_snapshot(job: &QiCutRenderJob) -> QiCutRenderJobSnapshot {

@@ -132,10 +132,10 @@ use qicut_project::{
 };
 use qicut_render::{
     QiCutAudioExportOptions, QiCutColorMatchReference, QiCutFrameFill, QiCutGifExportOptions,
-    QiCutRenderEngine, QiCutRenderJobOptions, QiCutRenderOptions, QiCutStillBatchExportOptions,
-    QiCutStillExportOptions, QiCutStillFormat, QiCutStillMomentSuggestionSource,
-    QiCutStillSetDelivery, qicut_isolate_visual_clip_project, qicut_list_system_fonts,
-    qicut_normalize_still_moments, qicut_render_openfilm_animated_sticker,
+    QiCutRenderEngine, QiCutRenderJobOptions, QiCutRenderOptions, QiCutRenderQuality,
+    QiCutStillBatchExportOptions, QiCutStillExportOptions, QiCutStillFormat,
+    QiCutStillMomentSuggestionSource, QiCutStillSetDelivery, qicut_isolate_visual_clip_project,
+    qicut_list_system_fonts, qicut_normalize_still_moments, qicut_render_openfilm_animated_sticker,
     qicut_still_moment_suggestions,
 };
 use qicut_render_jobs::{
@@ -1989,6 +1989,24 @@ pub struct QiCutFrameStepInput {
     pub overwrite: bool,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QiCutMcpRenderQuality {
+    Standard,
+    High,
+    Master,
+}
+
+impl From<QiCutMcpRenderQuality> for QiCutRenderQuality {
+    fn from(quality: QiCutMcpRenderQuality) -> Self {
+        match quality {
+            QiCutMcpRenderQuality::Standard => Self::Standard,
+            QiCutMcpRenderQuality::High => Self::High,
+            QiCutMcpRenderQuality::Master => Self::Master,
+        }
+    }
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutRenderInput {
     pub project_id: String,
@@ -2018,6 +2036,14 @@ pub struct QiCutRenderInput {
     pub shutter: Option<f64>,
     /// Normalize the final sequence mix to an integrated loudness target from -70 through -5 LUFS.
     pub loudness_lufs: Option<f64>,
+    /// H.264 quality: standard, high, or master. Omit to use high. Mutually exclusive with bitrate.
+    pub quality: Option<QiCutMcpRenderQuality>,
+    /// Average H.264 bitrate in bits per second (100000–200000000); mutually exclusive with quality.
+    pub bitrate: Option<u64>,
+    /// Optional peak bitrate in bits per second, from bitrate to twice bitrate.
+    pub maxrate: Option<u64>,
+    /// Include sequence audio; omitted defaults to true.
+    pub include_audio: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
@@ -2233,6 +2259,14 @@ pub struct QiCutRenderPresetInput {
     pub shutter: Option<f64>,
     /// Normalize the final sequence mix to an integrated loudness target from -70 through -5 LUFS.
     pub loudness_lufs: Option<f64>,
+    /// H.264 quality: standard, high, or master. Omit to use high. Mutually exclusive with bitrate.
+    pub quality: Option<QiCutMcpRenderQuality>,
+    /// Average H.264 bitrate in bits per second (100000–200000000); mutually exclusive with quality.
+    pub bitrate: Option<u64>,
+    /// Optional peak bitrate in bits per second, from bitrate to twice bitrate.
+    pub maxrate: Option<u64>,
+    /// Include sequence audio; omitted defaults to true.
+    pub include_audio: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -2287,6 +2321,10 @@ impl QiCutRenderPresetInput {
             samples: self.samples,
             shutter: self.shutter,
             loudness_lufs: self.loudness_lufs,
+            quality: self.quality.map(Into::into),
+            bitrate: self.bitrate,
+            maxrate: self.maxrate,
+            include_audio: self.include_audio,
         }
     }
 }
@@ -4737,11 +4775,11 @@ impl QiCutMcpServer {
                 "start_behavior": "render.start_preset uses the saved preset options exactly; output filename and overwrite are supplied per job"
             },
             "render": {
-                "video_export": "MP4, H.264 video, AAC audio",
+                "video_export": "H.264 MP4 uses standard/high/master CRF 23/18/14 or a bounded target bitrate; AAC audio is included by default and can be omitted; alpha export remains lossless QTRLE/ARGB MOV",
                 "still_export": "render.export_still writes one full-quality PNG/JPG still at a requested microsecond or the sequence midpoint, with native/custom frame, contain/cover, and short-edge sizing",
                 "still_set_export": "render.moments.suggest returns frame-aligned scene midpoints, marker positions, or one moment every supported interval; render.moments.inspect/set persist up to 500 frame-aligned timestamps per project sequence in the QiCut user profile, retaining 50 recent project-sequence selections; render.export_stills writes up to 500 PNG/JPG stills to ZIP or numbered files and up to 200 JPEG pages to PDF/PPTX; PPTX slides are full-bleed with timestamp speaker notes; packages commit atomically without overwrite; numbered files roll back if a commit fails; omitted timestamps select up to 120 scene midpoints",
                 "gif_export": "render.export_gif writes an infinitely looping palette-optimized GIF from the shared video render graph; width is 64-1920 px (default 640), fps is 1-50 (default 15), frame ratios from 1:4 through 4:1 and contain/cover framing are supported, along with an optional half-open timeline range",
-                "alpha_export": "MOV, lossless QTRLE video with ARGB alpha, AAC audio; set alpha=true and use an .mov output_name",
+                "alpha_export": "MOV, lossless QTRLE video with ARGB alpha and optional AAC audio; set alpha=true and use an .mov output_name; H.264 quality and bitrate controls do not apply",
                 "resolution_scaling": "Set four_k=true for 3840 px output width, or scale to a factor from 0.1 to 8; explicit scale takes precedence",
                 "range_export": "Set from_us and to_us together to export the timeline interval [from_us, to_us); both are integer microseconds and to_us must not exceed sequence duration",
                 "motion_blur": "Set motion_blur=true or samples>1 for temporal supersampling; samples may be 1 through 64 (default 8 when motion_blur is enabled), shutter is a 0..1 fraction of one frame (default 0.5)",
@@ -4749,7 +4787,7 @@ impl QiCutMcpServer {
                 "loudness_analysis": "audio.loudness_analysis measures a sequence mix or bounded timeline range with FFmpeg EBU R128 integrated loudness, loudness range, and true peak",
                 "audio_only_export": "audio.export writes the shared final mixed audio bus as stereo 48 kHz WAV, M4A, or MP3; optional timeline ranges and -70 through -5 LUFS targets are supported",
                 "audio_stems_export": "audio.export_stems writes up to four separate OpenFilm role mixes in voice, music, sfx, footage order; video-source audio is footage, linked-folder roles and explicit asset tags take precedence, filename tokens are fallback, and unmatched audio defaults to voice. Stems keep source level without normalization or the mix limiter; WAV stems use float PCM. All files are staged before no-overwrite commits; earlier files are removed if a later commit fails.",
-                "loudness_normalization": "Set loudness_lufs from -70 through -5 on render.export, render.start, or audio.export; encoded output is remeasured and corrected, with before/after measurements and target status returned",
+                "loudness_normalization": "Set loudness_lufs from -70 through -5 on render.export, render.start, or audio.export; video loudness requires include_audio=true; encoded output is remeasured and corrected, with before/after measurements and target status returned",
                 "frame_preview": "PNG image content returned to the caller",
                 "supported_media": ["video", "image", "audio"],
                 "supported_audio_clip_controls": {
@@ -14137,7 +14175,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "render.preset.create",
-        description = "Create a durable project-scoped export preset for MP4 or alpha MOV, resolution scaling, timeline range, motion blur, and loudness normalization. The preset ID is a stable lowercase key; at most 100 presets are retained per project."
+        description = "Create a durable project-scoped export preset for MP4 or alpha MOV, resolution scaling, timeline range, H.264 standard/high/master quality or target bitrate, optional audio, motion blur, and loudness normalization. Quality and bitrate are mutually exclusive; bitrate is 100000–200000000 bits per second and maxrate may be 1–2 times bitrate. The preset ID is a stable lowercase key; at most 100 presets are retained per project."
     )]
     fn render_preset_create(
         &self,
@@ -14251,7 +14289,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "render.export",
-        description = "Export a sequence as H.264/AAC MP4, or as a lossless QTRLE/ARGB alpha-capable QuickTime MOV when alpha is true. Set four_k=true for 3840-pixel-wide output or scale to a factor from 0.1 through 8; an explicit scale takes precedence. Set both from_us and to_us to export the timeline interval [from_us, to_us). Set motion_blur=true for temporal supersampling (8 samples by default), or configure samples from 1 to 64 and shutter from 0 to 1 frame. Set loudness_lufs from -70 to -5 to normalize the final audio mix and include before/after EBU R128 measurements in the result. Uses the same deterministic native timeline graph as preview, writes only inside the project exports folder, refuses overwrites unless explicitly enabled, and renders the supplied project revision."
+        description = "Export a sequence as H.264 MP4 with AAC audio by default, or lossless QTRLE/ARGB alpha MOV when alpha is true. For H.264 choose quality=standard|high|master (CRF 23/18/14; default high) or bitrate=100000–200000000 bits/s, optionally maxrate between bitrate and twice bitrate. quality and bitrate are mutually exclusive; these controls are unavailable for alpha MOV. Set include_audio=false to omit AAC; loudness_lufs requires audio. Set four_k=true for 3840-pixel-wide output or scale to 0.1–8; set from_us and to_us together for a half-open timeline range. Motion blur accepts 1–64 samples and 0–1 frame shutter. Uses the deterministic native timeline graph, writes inside project exports, refuses overwrite unless explicitly enabled, and renders the supplied revision."
     )]
     async fn render_export(
         &self,
@@ -14293,6 +14331,10 @@ impl QiCutMcpServer {
                     samples: input.samples,
                     shutter: input.shutter,
                     loudness_lufs: input.loudness_lufs,
+                    quality: input.quality.map(Into::into),
+                    bitrate: input.bitrate,
+                    maxrate: input.maxrate,
+                    include_audio: input.include_audio,
                 },
             )
             .await
@@ -14304,7 +14346,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "render.start",
-        description = "Start a durable asynchronous H.264/AAC MP4 export, or lossless QTRLE/ARGB alpha-capable MOV export when alpha is true, from the supplied immutable project revision. Set four_k=true for 3840-pixel-wide output or scale to a factor from 0.1 through 8; an explicit scale takes precedence. Set both from_us and to_us to export the timeline interval [from_us, to_us). Set motion_blur=true for temporal supersampling (8 samples by default), or configure samples from 1 to 64 and shutter from 0 to 1 frame. Set loudness_lufs from -70 to -5 to normalize the mix and include EBU R128 measurements. Jobs enter the durable FIFO queue and at most two exports render concurrently. Use render.get/list to track progress and render.cancel to stop a job. The pinned project snapshot and progress are stored in QiCut-Render-Jobs.json."
+        description = "Start a durable H.264 MP4 export (AAC included by default) or a lossless QTRLE/ARGB alpha MOV from an immutable project revision. H.264 accepts standard/high/master quality (CRF 23/18/14, default high) or a 100000–200000000 bits/s target bitrate with optional peak rate from 1–2×; quality and bitrate are exclusive. include_audio=false omits AAC; loudness_lufs requires included audio. Scale, time range, motion blur, and loudness options are applied to the pinned render. Jobs use the durable FIFO queue with at most two concurrent renders; use render.get/list/cancel for status and control."
     )]
     async fn render_start(
         &self,
@@ -14380,6 +14422,10 @@ impl QiCutMcpServer {
             samples: input.samples,
             shutter: input.shutter,
             loudness_lufs: input.loudness_lufs,
+            quality: input.quality.map(Into::into),
+            bitrate: input.bitrate,
+            maxrate: input.maxrate,
+            include_audio: input.include_audio,
         };
         let job_id = qicut_new_render_job_id();
         let progress = Arc::new(AtomicU8::new(0));
@@ -14466,6 +14512,14 @@ impl QiCutMcpServer {
             samples: render.samples,
             shutter: render.shutter,
             loudness_lufs: render.loudness_lufs,
+            quality: render.quality.map(|quality| match quality {
+                QiCutRenderQuality::Standard => QiCutMcpRenderQuality::Standard,
+                QiCutRenderQuality::High => QiCutMcpRenderQuality::High,
+                QiCutRenderQuality::Master => QiCutMcpRenderQuality::Master,
+            }),
+            bitrate: render.bitrate,
+            maxrate: render.maxrate,
+            include_audio: render.include_audio,
         }))
         .await
     }

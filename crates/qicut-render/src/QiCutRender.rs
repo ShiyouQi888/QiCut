@@ -237,6 +237,38 @@ pub struct QiCutRenderEngine {
     timeout: Duration,
 }
 
+/// H.264 rate control choices shared by QiCut UI, CLI, MCP, and asynchronous render jobs.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QiCutRenderQuality {
+    Standard,
+    High,
+    Master,
+}
+
+impl Default for QiCutRenderQuality {
+    fn default() -> Self {
+        Self::High
+    }
+}
+
+impl QiCutRenderQuality {
+    fn crf(self) -> u8 {
+        match self {
+            Self::Standard => 23,
+            Self::High => 18,
+            Self::Master => 14,
+        }
+    }
+
+    fn encoder_preset(self) -> &'static str {
+        match self {
+            Self::Master => "slow",
+            Self::Standard | Self::High => "medium",
+        }
+    }
+}
+
 /// Output options applied by the shared preview/export render engine.
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct QiCutRenderOptions {
@@ -257,6 +289,14 @@ pub struct QiCutRenderOptions {
     pub shutter: Option<f64>,
     /// Optional integrated loudness target in LUFS, from -70 through -5.
     pub loudness_lufs: Option<f64>,
+    /// H.264 quality; omitted means high. Mutually exclusive with bitrate.
+    pub quality: Option<QiCutRenderQuality>,
+    /// Average H.264 bitrate in bits per second, from 100,000 through 200,000,000.
+    pub bitrate: Option<u64>,
+    /// Optional peak H.264 bitrate, from bitrate through twice bitrate.
+    pub maxrate: Option<u64>,
+    /// Include the sequence mix; omitted means true for backward compatibility.
+    pub include_audio: Option<bool>,
 }
 
 /// Render configuration and progress channel for one asynchronous export job.
@@ -733,6 +773,16 @@ pub enum QiCutRenderError {
     InvalidMotionBlur,
     #[error("loudness target must be a finite value from -70 through -5 LUFS")]
     InvalidLoudnessTarget,
+    #[error("video quality and bitrate cannot both be selected")]
+    ConflictingVideoRateControl,
+    #[error("video bitrate must be from 100000 through 200000000 bits per second")]
+    InvalidVideoBitrate,
+    #[error("maxrate requires bitrate and must be between bitrate and twice bitrate")]
+    InvalidVideoMaxrate,
+    #[error("quality and bitrate controls are supported for H.264 MP4 output only")]
+    UnsupportedVideoRateControl,
+    #[error("loudness normalization requires included audio")]
+    LoudnessWithoutAudio,
     #[error(
         "render output dimensions are outside the supported 1..=16384 pixel bounds ({width}x{height})"
     )]
@@ -864,6 +914,11 @@ impl QiCutRenderError {
             Self::InvalidRenderScale => "INVALID_RENDER_SCALE",
             Self::InvalidMotionBlur => "INVALID_MOTION_BLUR",
             Self::InvalidLoudnessTarget => "INVALID_LOUDNESS_TARGET",
+            Self::ConflictingVideoRateControl => "INVALID_RATE_CONTROL",
+            Self::InvalidVideoBitrate => "INVALID_BITRATE",
+            Self::InvalidVideoMaxrate => "INVALID_MAXRATE",
+            Self::UnsupportedVideoRateControl => "UNSUPPORTED_RATE_CONTROL",
+            Self::LoudnessWithoutAudio => "INVALID_AUDIO_CONFIGURATION",
             Self::RenderOutputOutOfBounds { .. } => "RENDER_BOUNDS",
             Self::InvalidPreviewOutput => "INVALID_PREVIEW_OUTPUT",
             Self::InvalidColorScopeResolution => "INVALID_SCOPE_RESOLUTION",
@@ -3099,6 +3154,30 @@ impl QiCutRenderEngine {
         {
             return Err(QiCutRenderError::InvalidLoudnessTarget);
         }
+        if options.quality.is_some() && options.bitrate.is_some() {
+            return Err(QiCutRenderError::ConflictingVideoRateControl);
+        }
+        if options
+            .bitrate
+            .is_some_and(|bitrate| !(100_000..=200_000_000).contains(&bitrate))
+        {
+            return Err(QiCutRenderError::InvalidVideoBitrate);
+        }
+        if options.maxrate.is_some_and(|maxrate| {
+            options
+                .bitrate
+                .is_none_or(|bitrate| maxrate < bitrate || maxrate > bitrate.saturating_mul(2))
+        }) {
+            return Err(QiCutRenderError::InvalidVideoMaxrate);
+        }
+        if options.alpha
+            && (options.quality.is_some() || options.bitrate.is_some() || options.maxrate.is_some())
+        {
+            return Err(QiCutRenderError::UnsupportedVideoRateControl);
+        }
+        if options.include_audio == Some(false) && options.loudness_lufs.is_some() {
+            return Err(QiCutRenderError::LoudnessWithoutAudio);
+        }
         let diagnostics = project.diagnostics();
         if !diagnostics.is_empty() {
             return Err(QiCutRenderError::Media(format!(
@@ -4418,6 +4497,57 @@ impl QiCutRenderEngine {
             .suffix(&format!(".{extension}"))
             .tempfile_in(output_parent)?
             .into_temp_path();
+        if plan.render_options.include_audio == Some(false) {
+            let staged_path = staged_output.to_path_buf();
+            if let Some(checkpoint_directory) = checkpoint_directory {
+                self.qicut_render_video_with_checkpoints(QiCutRenderCheckpointExportContext {
+                    store,
+                    project,
+                    sequence_id,
+                    plan,
+                    checkpoint_directory,
+                    video_output_path: &staged_path,
+                    progress: progress.clone(),
+                })
+                .await?;
+            } else {
+                self.qicut_run_internal(
+                    plan,
+                    &staged_path,
+                    true,
+                    None,
+                    progress.clone(),
+                    QiCutRenderPassOptions {
+                        video_only: true,
+                        progress_range: (0, 99),
+                        frame_limit: None,
+                    },
+                )
+                .await?;
+            }
+            if overwrite {
+                staged_output
+                    .persist(output_path)
+                    .map_err(|error| QiCutRenderError::Io(error.error))?;
+            } else {
+                staged_output
+                    .persist_noclobber(output_path)
+                    .map_err(|error| {
+                        if error.error.kind() == std::io::ErrorKind::AlreadyExists {
+                            QiCutRenderError::OutputExists(output_path.display().to_string())
+                        } else {
+                            QiCutRenderError::Io(error.error)
+                        }
+                    })?;
+            }
+            if let Some(progress) = progress {
+                progress.store(100, Ordering::Release);
+            }
+            if let Some(checkpoint_directory) = checkpoint_directory {
+                qicut_clear_render_checkpoint_files(checkpoint_directory);
+            }
+            return Ok(None);
+        }
         let raw_mix = self.qicut_render_audio_graph_to_raw(plan).await?;
         let before = if requested_target.is_some() {
             Some(self.qicut_measure_raw_audio_file(raw_mix.as_ref()).await?)
@@ -4896,6 +5026,9 @@ impl QiCutRenderEngine {
         let (caption_files, filter_file) =
             qicut_prepare_filter_graph(&plan.caption_ass, base_filter_graph, output_parent)?;
 
+        let include_audio = !pass_options.video_only
+            && preview_time_us.is_none()
+            && plan.render_options.include_audio.unwrap_or(true);
         let mut command = Command::new(&self.ffmpeg_executable);
         command
             .args(["-hide_banner", "-loglevel", "error", "-y"])
@@ -4904,7 +5037,7 @@ impl QiCutRenderEngine {
             .arg(filter_file.path())
             .arg("-map")
             .arg("[vout]");
-        if !pass_options.video_only && preview_time_us.is_none() {
+        if include_audio {
             command.arg("-map").arg("[aout]");
         }
         if !caption_files.is_empty() {
@@ -4938,16 +5071,35 @@ impl QiCutRenderEngine {
             if plan.alpha_export {
                 command.args(["-c:v", "qtrle", "-pix_fmt", "argb"]);
             } else {
-                command.args([
-                    "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
-                ]);
+                command.args(["-c:v", "libx264"]);
+                if let Some(bitrate) = plan.render_options.bitrate {
+                    let maxrate = plan
+                        .render_options
+                        .maxrate
+                        .unwrap_or_else(|| bitrate.saturating_add(bitrate / 5));
+                    command
+                        .args(["-preset", "medium", "-b:v"])
+                        .arg(bitrate.to_string())
+                        .arg("-maxrate")
+                        .arg(maxrate.to_string())
+                        .arg("-bufsize")
+                        .arg(bitrate.to_string());
+                } else {
+                    let quality = plan.render_options.quality.unwrap_or_default();
+                    command
+                        .arg("-preset")
+                        .arg(quality.encoder_preset())
+                        .arg("-crf")
+                        .arg(quality.crf().to_string());
+                }
+                command.args(["-pix_fmt", "yuv420p"]);
             }
-            if pass_options.video_only {
-                command.arg("-an");
-            } else {
+            if include_audio {
                 command
                     .args(["-c:a", "aac", "-b:a", "192k", "-ar"])
                     .arg(plan.sequence.audio_sample_rate.to_string());
+            } else {
+                command.arg("-an");
             }
             command.args(["-movflags", "+faststart"]);
         }
