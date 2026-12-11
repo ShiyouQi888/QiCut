@@ -12,7 +12,9 @@ use std::{
 
 use qicut_preferences::QiCutStillMomentStore;
 use qicut_project::QiCutSequence;
-use qicut_render::{QiCutStillMomentSuggestionSource, qicut_still_moment_suggestions};
+use qicut_render::{
+    QiCutStillMomentSuggestionSource, qicut_normalize_still_moments, qicut_still_moment_suggestions,
+};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
     Graphics::Gdi::{
@@ -54,6 +56,8 @@ const QICUT_STILL_HINT: u16 = 4619;
 const QICUT_STILL_SOURCE_LABEL: u16 = 4620;
 const QICUT_STILL_INTERVAL_LABEL: u16 = 4621;
 const QICUT_STILL_PREVIEW: u16 = 4622;
+const QICUT_STILL_ADD_PLAYHEAD: u16 = 4623;
+const QICUT_STILL_REMOVE_SELECTED: u16 = 4624;
 const QICUT_STILL_MAX_MOMENTS: usize = 500;
 const QICUT_STILL_INTERVALS: [u8; 8] = [1, 2, 3, 5, 10, 15, 30, 60];
 const QICUT_STILL_PREVIEW_TIMER: usize = 3;
@@ -238,6 +242,14 @@ unsafe extern "system" fn qicut_still_moment_window_proc(
                         qicut_preview_selected(window);
                         0
                     }
+                    (QICUT_STILL_ADD_PLAYHEAD, 0) => {
+                        qicut_add_playhead(window);
+                        0
+                    }
+                    (QICUT_STILL_REMOVE_SELECTED, 0) => {
+                        qicut_remove_selected_candidates(window);
+                        0
+                    }
                     (QICUT_STILL_SAVE, 0) => {
                         qicut_save_selection(window);
                         0
@@ -320,6 +332,8 @@ unsafe fn qicut_create_controls(window: HWND) {
         (QICUT_STILL_SELECT_ALL, "Select All"),
         (QICUT_STILL_SELECT_NONE, "Select None"),
         (QICUT_STILL_PREVIEW, "Preview First Selected"),
+        (QICUT_STILL_ADD_PLAYHEAD, "Add Playhead"),
+        (QICUT_STILL_REMOVE_SELECTED, "Remove Selected"),
         (QICUT_STILL_GENERATE, "Generate Picks"),
         (QICUT_STILL_SAVE, "Save Selection"),
         (QICUT_STILL_CLOSE, "Close"),
@@ -427,6 +441,8 @@ unsafe fn qicut_layout_controls(window: HWND) {
     let save = unsafe { GetDlgItem(window, i32::from(QICUT_STILL_SAVE)) };
     let close = unsafe { GetDlgItem(window, i32::from(QICUT_STILL_CLOSE)) };
     let preview_button = unsafe { GetDlgItem(window, i32::from(QICUT_STILL_PREVIEW)) };
+    let add_playhead = unsafe { GetDlgItem(window, i32::from(QICUT_STILL_ADD_PLAYHEAD)) };
+    let remove_selected = unsafe { GetDlgItem(window, i32::from(QICUT_STILL_REMOVE_SELECTED)) };
     let list_top = 108;
     let list_width = qicut_still_list_width(width);
     let footer_top = (height - 96).max(list_top + 40);
@@ -467,9 +483,11 @@ unsafe fn qicut_layout_controls(window: HWND) {
             1,
         );
         MoveWindow(status, 16, footer_top, width - 32, 24, 1);
-        MoveWindow(select_all, 16, footer_top + 34, 100, 28, 1);
-        MoveWindow(select_none, 124, footer_top + 34, 104, 28, 1);
-        MoveWindow(preview_button, 238, footer_top + 34, 140, 28, 1);
+        MoveWindow(select_all, 16, footer_top + 34, 84, 28, 1);
+        MoveWindow(select_none, 104, footer_top + 34, 90, 28, 1);
+        MoveWindow(preview_button, 200, footer_top + 34, 132, 28, 1);
+        MoveWindow(add_playhead, 340, footer_top + 34, 104, 28, 1);
+        MoveWindow(remove_selected, 450, footer_top + 34, 118, 28, 1);
         MoveWindow(close, width - 92, footer_top + 34, 76, 28, 1);
         MoveWindow(save, width - 232, footer_top + 34, 132, 28, 1);
         InvalidateRect(window, null(), 1);
@@ -582,6 +600,174 @@ fn qicut_generate_candidates(window: HWND) {
         }
         Err(message) => qicut_update_status(window, Some(&message)),
     }
+}
+
+fn qicut_add_playhead(window: HWND) {
+    let selected_rows = match qicut_selected_rows(window) {
+        Ok(rows) => rows,
+        Err(message) => {
+            qicut_update_status(window, Some(&message));
+            return;
+        }
+    };
+    let identity = qicut_still_moment_context().lock().ok().and_then(|state| {
+        state.as_ref().map(|state| {
+            (
+                state.project_id.clone(),
+                state.project_revision,
+                state.sequence_id.clone(),
+                state.duration_us,
+                state.candidates.clone(),
+                state.preview_receiver.is_some(),
+            )
+        })
+    });
+    let Some((project_id, revision, sequence_id, duration_us, candidates, rendering)) = identity
+    else {
+        qicut_update_status(
+            window,
+            Some("QiCut still-moment window state is unavailable."),
+        );
+        return;
+    };
+    if rendering {
+        qicut_update_status(
+            window,
+            Some("Wait for the current preview before adding a moment."),
+        );
+        return;
+    }
+    let selected_times = selected_rows
+        .into_iter()
+        .filter_map(|row| candidates.get(row).copied())
+        .collect::<Vec<_>>();
+    let (_, project, current_sequence_id) = match qicut_editor::qicut_operation_context() {
+        Ok(context) => context,
+        Err(message) => {
+            qicut_update_status(window, Some(&message));
+            return;
+        }
+    };
+    if project.project_id != project_id
+        || project.revision != revision
+        || current_sequence_id != sequence_id
+    {
+        qicut_update_status(
+            window,
+            Some("The project changed while this picker was open. Close it and reopen the picker."),
+        );
+        return;
+    }
+    let playhead_us = qicut_editor::qicut_current_playhead_us();
+    if duration_us == 0 || playhead_us >= duration_us {
+        qicut_update_status(
+            window,
+            Some("Move the playhead inside the selected sequence before adding a frame."),
+        );
+        return;
+    }
+    let Some(sequence) = project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == sequence_id)
+    else {
+        qicut_update_status(window, Some("The selected sequence no longer exists."));
+        return;
+    };
+    let Some(added_time_us) =
+        qicut_normalize_still_moments(sequence, duration_us, &[playhead_us], 1)
+            .first()
+            .copied()
+    else {
+        qicut_update_status(
+            window,
+            Some("Could not align the playhead to a sequence frame."),
+        );
+        return;
+    };
+    let mut requested = candidates;
+    requested.push(playhead_us);
+    requested.sort_unstable();
+    let moments = qicut_normalize_still_moments(sequence, duration_us, &requested, 500);
+    if moments.len() == 500 && !moments.contains(&added_time_us) {
+        qicut_update_status(
+            window,
+            Some("The 500-moment limit is full; remove a frame first."),
+        );
+        return;
+    }
+    if let Ok(mut state) = qicut_still_moment_context().lock()
+        && let Some(state) = state.as_mut()
+    {
+        state.candidates = moments.clone();
+        state.saved_count = 0;
+        state.preview = None;
+        state.preview_at_us = None;
+    }
+    qicut_render_candidates(window, false);
+    let list = unsafe { GetDlgItem(window, i32::from(QICUT_STILL_LIST)) };
+    for (row, time_us) in moments.iter().enumerate() {
+        if selected_times.contains(time_us) || *time_us == added_time_us {
+            unsafe { SendMessageW(list, LB_SETSEL, 1, row as isize) };
+        }
+    }
+    qicut_update_status(
+        window,
+        Some(&format!(
+            "Added playhead frame at {}.",
+            qicut_format_moment(added_time_us)
+        )),
+    );
+}
+
+fn qicut_remove_selected_candidates(window: HWND) {
+    let selected_rows = match qicut_selected_rows(window) {
+        Ok(rows) => rows,
+        Err(message) => {
+            qicut_update_status(window, Some(&message));
+            return;
+        }
+    };
+    if selected_rows.is_empty() {
+        qicut_update_status(
+            window,
+            Some("Select one or more candidate moments to remove."),
+        );
+        return;
+    }
+    let removed_rows = selected_rows;
+    let candidates = qicut_still_moment_context().lock().ok().and_then(|state| {
+        state.as_ref().map(|state| {
+            state
+                .candidates
+                .iter()
+                .enumerate()
+                .filter(|(row, _)| !removed_rows.contains(row))
+                .map(|(_, time_us)| *time_us)
+                .collect::<Vec<_>>()
+        })
+    });
+    let Some(candidates) = candidates else {
+        qicut_update_status(
+            window,
+            Some("QiCut still-moment window state is unavailable."),
+        );
+        return;
+    };
+    let removed_count = removed_rows.len();
+    if let Ok(mut state) = qicut_still_moment_context().lock()
+        && let Some(state) = state.as_mut()
+    {
+        state.candidates = candidates;
+        state.saved_count = 0;
+        state.preview = None;
+        state.preview_at_us = None;
+    }
+    qicut_render_candidates(window, true);
+    qicut_update_status(
+        window,
+        Some(&format!("Removed {removed_count} candidate moments.")),
+    );
 }
 
 fn qicut_preview_selected(window: HWND) {
@@ -714,6 +900,8 @@ fn qicut_set_preview_controls(window: HWND, enabled: bool) {
         QICUT_STILL_GENERATE,
         QICUT_STILL_LIST,
         QICUT_STILL_PREVIEW,
+        QICUT_STILL_ADD_PLAYHEAD,
+        QICUT_STILL_REMOVE_SELECTED,
     ] {
         let control = unsafe { GetDlgItem(window, i32::from(id)) };
         unsafe { EnableWindow(control, i32::from(enabled)) };

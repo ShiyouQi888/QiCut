@@ -13,7 +13,7 @@
 
 ## 预览和导出
 
-- 单张海报用 `render.export_still`，指定 `at_us` 或默认序列中点；分镜 still set 用 `render.export_stills`，ZIP/编号图片可传最多 500 个 `at_us`，PDF/PPTX 最多 200 个，省略时自动取启用视频/叠加片段中点（上限 120）。用 `render.moments.suggest` 从场景、timeline markers 或每 1/2/3/5/10/15/30/60 秒生成候选；`render.moments.inspect/set` 跨会话读取或保存当前 project-sequence 的时间点，保存在本机 QiCut 用户设置，setter 经 expected revision 校验但不改项目历史。选择 PNG/JPG、ZIP/编号文件/PDF/PPTX、native/custom frame、contain/cover 与短边尺寸；PDF/PPTX 内部固定使用 JPEG 页面，PPTX speaker notes 写入时间戳。工具按帧率对齐并去重时点；输出均拒绝覆盖已有文件，文件组/文档先暂存再提交。Win32 Export 菜单可打开时间码多选器、异步查看首个选中帧并保存选择；可缩放逐项缩略图胶片条和拖动选点仍未实现。
+- 单张海报用 `render.export_still`，指定 `at_us` 或默认序列中点；分镜 still set 用 `render.export_stills`，ZIP/编号图片可传最多 500 个 `at_us`，PDF/PPTX 最多 200 个，省略时自动取启用视频/叠加片段中点（上限 120）。用 `render.moments.suggest` 从场景、timeline markers 或每 1/2/3/5/10/15/30/60 秒生成候选；`render.moments.inspect/set` 跨会话读取或保存当前 project-sequence 的时间点，保存在本机 QiCut 用户设置，setter 经 expected revision 校验但不改项目历史。选择 PNG/JPG、ZIP/编号文件/PDF/PPTX、native/custom frame、contain/cover 与短边尺寸；PDF/PPTX 内部固定使用 JPEG 页面，PPTX speaker notes 写入时间戳。工具按帧率对齐并去重时点；输出均拒绝覆盖已有文件，文件组/文档先暂存再提交。Win32 Export 菜单可打开时间码多选器、加当前 playhead 帧、删除候选、异步查看首个选中帧并保存选择；可缩放逐项缩略图胶片条和拖动选点仍未实现。
 - 先用 `preview.render_frame` 检查单帧；逐帧浏览时使用 `preview.step_frame`，按序列帧率步进。
 - 调色分析使用 `color.scopes.inspect`，默认返回选定序列帧经共享 grade/overlay/caption 管线渲染后的数值 RGB/luma 直方图、波形、RGB Parade、BT.709 vectorscope 和 IRE/白平衡等读数；传入 `clip_id` 可只分析该片段及自身动画/效果。该工具只读，不修改工程。桌面 Color Scopes 也提供 CLIP/SEQ 目标切换。
 - 导出用 `render.start` 固定 revision，轮询 `render.get` 直至完成/失败/取消。MCP 重启后先用 `render.list` 查找中断任务，再用 `render.resume` 从固定工程快照重新开始。报告实际的百分比、状态、输出路径和错误。

@@ -20835,6 +20835,12 @@ pub(super) fn qicut_operation_context() -> Result<(QiCutProjectStore, QiCutProje
     Ok((store, project, sequence_id))
 }
 
+pub(super) fn qicut_current_playhead_us() -> u64 {
+    qicut_lock_state()
+        .map(|state| state.playhead_us)
+        .unwrap_or_default()
+}
+
 pub(super) fn qicut_remove_selected_asset() -> Result<(), String> {
     let state = qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
     let mut asset_ids = state.selected_asset_ids.clone();
