@@ -562,6 +562,7 @@ pub(super) fn qicut_apply_timeline_clipboard_paste(
                 locked: false,
                 timeline_height_px: track.timeline_height_px,
                 collapsed: track.collapsed,
+                audio_role_override: track.audio_role_override,
                 clips: Vec::new(),
                 captions: Vec::new(),
                 caption_header: None,

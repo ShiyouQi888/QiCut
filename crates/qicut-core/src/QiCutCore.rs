@@ -494,6 +494,10 @@ pub enum QiCutEditCommand {
         locked: Option<bool>,
         collapsed: Option<bool>,
     },
+    SetTrackAudioRole {
+        track_id: String,
+        role: Option<qicut_project::QiCutAudioRole>,
+    },
     SetTrackHeight {
         sequence_id: String,
         track_id: String,
@@ -5897,6 +5901,24 @@ fn apply_command(
             }
             Err(QiCutCoreError::NotFound(track_id))
         }
+        QiCutEditCommand::SetTrackAudioRole { track_id, role } => {
+            for sequence in &mut project.sequences {
+                if let Some(track) = sequence
+                    .tracks
+                    .iter_mut()
+                    .find(|track| track.id == track_id)
+                {
+                    if role.is_some() && track.kind == QiCutTrackKind::Captions {
+                        return Err(QiCutCoreError::InvalidOperation(
+                            "caption tracks cannot have an audio stem role".to_owned(),
+                        ));
+                    }
+                    track.audio_role_override = role;
+                    return Ok(vec![sequence.id.clone(), track_id]);
+                }
+            }
+            Err(QiCutCoreError::NotFound(track_id))
+        }
         QiCutEditCommand::SetTrackHeight {
             sequence_id,
             track_id,
@@ -6021,6 +6043,7 @@ fn apply_command(
                     locked: false,
                     timeline_height_px: None,
                     collapsed: false,
+                    audio_role_override: None,
                     clips: Vec::new(),
                     captions: Vec::new(),
                     caption_header: None,
@@ -9820,6 +9843,7 @@ fn qicut_apply_audio_detach(
                     locked: false,
                     timeline_height_px: None,
                     collapsed: false,
+                    audio_role_override: None,
                     clips: Vec::new(),
                     captions: Vec::new(),
                     caption_header: None,

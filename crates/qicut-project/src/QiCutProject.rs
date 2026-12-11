@@ -656,11 +656,23 @@ pub enum QiCutTimelineMarkerColor {
     Purple,
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum QiCutAudioRole {
+    Voice,
+    Music,
+    Sfx,
+    Footage,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
 pub struct QiCutTrack {
     pub id: String,
     pub name: String,
     pub kind: QiCutTrackKind,
+    /// Optional source-level override used by voice/music/SFX/footage stem exports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_role_override: Option<QiCutAudioRole>,
     #[serde(default = "qicut_track_enabled_default")]
     pub enabled: bool,
     #[serde(default)]
@@ -3373,6 +3385,7 @@ impl QiCutProject {
                         locked: false,
                         timeline_height_px: None,
                         collapsed: false,
+                        audio_role_override: None,
                         clips: Vec::new(),
                         captions: Vec::new(),
                         caption_header: None,
@@ -3391,6 +3404,7 @@ impl QiCutProject {
                         locked: false,
                         timeline_height_px: None,
                         collapsed: false,
+                        audio_role_override: None,
                         clips: Vec::new(),
                         captions: Vec::new(),
                         caption_header: None,
@@ -3716,6 +3730,14 @@ impl QiCutProject {
                         "invalid_track_name",
                         &format!("{track_path}.name"),
                         "Track names must contain non-whitespace text and be at most 128 characters long.",
+                    );
+                }
+                if track.audio_role_override.is_some() && track.kind == QiCutTrackKind::Captions {
+                    push_diagnostic(
+                        &mut diagnostics,
+                        "audio_role_on_caption_track",
+                        &format!("{track_path}.audio_role_override"),
+                        "Caption tracks cannot override an audio stem role.",
                     );
                 }
                 if let Some(height_px) = track.timeline_height_px

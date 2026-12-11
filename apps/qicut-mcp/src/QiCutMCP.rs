@@ -109,17 +109,17 @@ use qicut_preferences::{
 use qicut_project::{
     QICUT_PRODUCT_MARKER, QICUT_TRANSCRIPT_PAGE_LIMIT, QiCutAnimatedProperty, QiCutAnimationTrack,
     QiCutAsset, QiCutAssetGeneration, QiCutAssetKind, QiCutAssetMediaProbe, QiCutAssetMetadata,
-    QiCutAssetProvenance, QiCutBlendMode, QiCutCanvasBoard, QiCutCanvasEdit, QiCutCanvasNodeKind,
-    QiCutCaptionAnimationEasing, QiCutCaptionAnimationPreset, QiCutCaptionCue, QiCutCaptionLook,
-    QiCutCaptionPlacementEdit, QiCutCaptionVisualStyle, QiCutCaptionWordEffect, QiCutClip,
-    QiCutClipMotionSlot, QiCutClipSource, QiCutClipVisual, QiCutColorAdjust, QiCutColorAdjustField,
-    QiCutColorCurveChannel, QiCutColorCurveKind, QiCutColorWheels, QiCutColorWheelsPatch,
-    QiCutComposition, QiCutCrop, QiCutCustomMaskCss, QiCutEffect, QiCutKeyframe, QiCutLayer,
-    QiCutLayerAnimationPreset, QiCutLayerContent, QiCutLayerVisual, QiCutMask, QiCutMaskFade,
-    QiCutMaskStroke, QiCutProject, QiCutRational, QiCutReviewAnnotation, QiCutReviewReply,
-    QiCutSequence, QiCutTextAnimation, QiCutTimelineMarker, QiCutTimelineMovePreset,
-    QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrack, QiCutTrackKind,
-    QiCutTransformAnchor, QiCutWebVttDocument, qicut_auto_time_caption_words,
+    QiCutAssetProvenance, QiCutAudioRole, QiCutBlendMode, QiCutCanvasBoard, QiCutCanvasEdit,
+    QiCutCanvasNodeKind, QiCutCaptionAnimationEasing, QiCutCaptionAnimationPreset, QiCutCaptionCue,
+    QiCutCaptionLook, QiCutCaptionPlacementEdit, QiCutCaptionVisualStyle, QiCutCaptionWordEffect,
+    QiCutClip, QiCutClipMotionSlot, QiCutClipSource, QiCutClipVisual, QiCutColorAdjust,
+    QiCutColorAdjustField, QiCutColorCurveChannel, QiCutColorCurveKind, QiCutColorWheels,
+    QiCutColorWheelsPatch, QiCutComposition, QiCutCrop, QiCutCustomMaskCss, QiCutEffect,
+    QiCutKeyframe, QiCutLayer, QiCutLayerAnimationPreset, QiCutLayerContent, QiCutLayerVisual,
+    QiCutMask, QiCutMaskFade, QiCutMaskStroke, QiCutProject, QiCutRational, QiCutReviewAnnotation,
+    QiCutReviewReply, QiCutSequence, QiCutTextAnimation, QiCutTimelineMarker,
+    QiCutTimelineMovePreset, QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrack,
+    QiCutTrackKind, QiCutTransformAnchor, QiCutWebVttDocument, qicut_auto_time_caption_words,
     qicut_build_canvas_template, qicut_canvas_template_catalog, qicut_caption_cue_id,
     qicut_caption_look_catalog, qicut_clip_motion_preset_catalog, qicut_format_webvtt_document,
     qicut_layer_animation_preset_catalog, qicut_parse_cube_lut, qicut_parse_webvtt_document,
@@ -2755,6 +2755,26 @@ pub struct QiCutTrackStateInput {
     pub collapsed: Option<bool>,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum QiCutMcpTrackAudioRole {
+    Automatic,
+    Voice,
+    Music,
+    Sfx,
+    Footage,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutTrackAudioRoleInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    pub track_id: String,
+    /// Use `automatic` to clear the override and resume source-based classification.
+    pub role: QiCutMcpTrackAudioRole,
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutTrackHeightInput {
     pub project_id: String,
@@ -4656,6 +4676,7 @@ impl QiCutMcpServer {
                 "clip.motion_preset.clear",
                 "clip.animation.sample",
                 "track.set_state",
+                "track.set_audio_role",
                 "track.set_height",
                 "track.create",
                 "track.delete",
@@ -4795,7 +4816,7 @@ impl QiCutMcpServer {
                 "motion_blur_pipeline": "Every centered temporal sample uses the shared timeline graph and is frame-aligned before linear accumulation; transparent output uses premultiplied alpha, audio remains at the sequence sample rate, and output metadata reports the effective sample count and shutter",
                 "loudness_analysis": "audio.loudness_analysis measures a sequence mix or bounded timeline range with FFmpeg EBU R128 integrated loudness, loudness range, and true peak",
                 "audio_only_export": "audio.export writes the shared final mixed audio bus as stereo 48 kHz WAV, M4A, or MP3; optional timeline ranges and -70 through -5 LUFS targets are supported",
-                "audio_stems_export": "audio.export_stems writes OpenFilm role stems by default, or one source-level file per audible timeline track when group_by is track. Track output names contain a sanitized track name and stable track ID. Role stems retain voice/music/sfx/footage classification; both modes stage every output before no-overwrite commits and roll back earlier files if a later commit fails. WAV stems use float PCM without mix normalization or limiting.",
+                "audio_stems_export": "audio.export_stems writes OpenFilm role stems by default, or one source-level file per audible timeline track when group_by is track. Track output names contain a sanitized track name and stable track ID. Role stems classify from an explicit track.set_audio_role override first, then video source, linked-source role folder, asset tags, filename tokens, and the voice fallback. Both modes stage every output before no-overwrite commits and roll back earlier files if a later commit fails. WAV stems use float PCM without mix normalization or limiting.",
                 "loudness_normalization": "Set loudness_lufs from -70 through -5 on render.export, render.start, or audio.export; video loudness requires include_audio=true; encoded output is remeasured and corrected, with before/after measurements and target status returned",
                 "frame_preview": "PNG image content returned to the caller",
                 "supported_media": ["video", "image", "audio"],
@@ -6960,6 +6981,7 @@ impl QiCutMcpServer {
                     locked: false,
                     timeline_height_px: None,
                     collapsed: false,
+                    audio_role_override: None,
                     clips: Vec::new(),
                     captions: Vec::new(),
                     caption_header: None,
@@ -6978,6 +7000,7 @@ impl QiCutMcpServer {
                     locked: false,
                     timeline_height_px: None,
                     collapsed: false,
+                    audio_role_override: None,
                     clips: Vec::new(),
                     captions: Vec::new(),
                     caption_header: None,
@@ -17534,6 +17557,40 @@ impl QiCutMcpServer {
             muted: input.muted,
             locked: input.locked,
             collapsed: input.collapsed,
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "track.set_audio_role",
+        description = "Set the role used when audio.export_stems groups this track into voice, music, sfx, or footage. A manual role takes precedence over source-path, asset-tag, and filename classification; use automatic to clear it. Revision-checked and undoable."
+    )]
+    async fn track_set_audio_role(
+        &self,
+        Parameters(input): Parameters<QiCutTrackAudioRoleInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let role = match input.role {
+            QiCutMcpTrackAudioRole::Automatic => None,
+            QiCutMcpTrackAudioRole::Voice => Some(QiCutAudioRole::Voice),
+            QiCutMcpTrackAudioRole::Music => Some(QiCutAudioRole::Music),
+            QiCutMcpTrackAudioRole::Sfx => Some(QiCutAudioRole::Sfx),
+            QiCutMcpTrackAudioRole::Footage => Some(QiCutAudioRole::Footage),
+        };
+        let command = QiCutEditCommand::SetTrackAudioRole {
+            track_id: input.track_id,
+            role,
         };
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {

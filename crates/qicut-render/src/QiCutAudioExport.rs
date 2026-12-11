@@ -364,7 +364,8 @@ impl QiCutRenderEngine {
                 {
                     let matches_group = match &group {
                         QiCutAudioStemExportGroup::Role(role) => {
-                            qicut_audio_stem_role_for_clip(project, source_clip) == Some(*role)
+                            qicut_audio_stem_role_for_clip(project, source_track, source_clip)
+                                == Some(*role)
                         }
                         QiCutAudioStemExportGroup::Track { track_id, .. } => {
                             source_track.id == *track_id
@@ -594,8 +595,17 @@ fn qicut_audio_export_format(output_relative_path: &str) -> Option<QiCutAudioExp
 
 fn qicut_audio_stem_role_for_clip(
     project: &QiCutProject,
+    track: &qicut_project::QiCutTrack,
     clip: &QiCutClip,
 ) -> Option<QiCutAudioStemRole> {
+    if let Some(role) = track.audio_role_override {
+        return Some(match role {
+            qicut_project::QiCutAudioRole::Voice => QiCutAudioStemRole::Voice,
+            qicut_project::QiCutAudioRole::Music => QiCutAudioStemRole::Music,
+            qicut_project::QiCutAudioRole::Sfx => QiCutAudioStemRole::Sfx,
+            qicut_project::QiCutAudioRole::Footage => QiCutAudioStemRole::Footage,
+        });
+    }
     let QiCutClipSource::Asset { asset_id } = &clip.source else {
         return None;
     };
