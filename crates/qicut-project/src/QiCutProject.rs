@@ -257,6 +257,17 @@ pub struct QiCutProjectFont {
     pub family: String,
     pub weight: u16,
     pub style: QiCutFontStyle,
+    /// OpenFilm pages and stylesheets that declared this locally imported face.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub openfilm_sources: Vec<QiCutProjectFontSource>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+pub struct QiCutProjectFontSource {
+    /// Source HTML document path relative to the imported OpenFilm project root.
+    pub document_path: String,
+    /// Inline source document or linked stylesheet path relative to the OpenFilm project root.
+    pub stylesheet_path: String,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -368,6 +379,7 @@ pub struct QiCutCubeLutMetadata {
 const QICUT_CUBE_LUT_MAX_BYTES: usize = 128 * 1024 * 1024;
 const QICUT_CUBE_LUT_MAX_EDGE: u32 = 129;
 const QICUT_PROJECT_FONT_LIMIT: usize = 256;
+const QICUT_PROJECT_FONT_SOURCE_LIMIT: usize = 256;
 
 /// Validate a bounded 3D `.cube` LUT and return its title and edge size.
 /// 1D LUTs, unknown directives, incomplete tables, and non-finite values are rejected.
@@ -2047,6 +2059,9 @@ pub struct QiCutComposition {
     pub height: u32,
     pub duration_us: u64,
     pub layers: Vec<QiCutLayer>,
+    /// Source HTML page for compositions migrated from OpenFilm static pages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_document_path: Option<String>,
     /// Optional editable nested timeline rendered as this composition's media source.
     /// `None` keeps legacy layer-based compositions unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3713,6 +3728,45 @@ impl QiCutProject {
                     "Project font family and weight must be valid and bounded.",
                 );
             }
+            if font.openfilm_sources.len() > QICUT_PROJECT_FONT_SOURCE_LIMIT {
+                push_diagnostic(
+                    &mut diagnostics,
+                    "too_many_openfilm_font_sources",
+                    &format!("{path}.openfilm_sources"),
+                    "A project font may retain at most 256 OpenFilm page declarations.",
+                );
+            }
+            for (source_index, source) in font.openfilm_sources.iter().enumerate() {
+                let source_path = format!("{path}.openfilm_sources[{source_index}]");
+                if !is_safe_relative_path(&source.document_path)
+                    || source.document_path.len() > 2048
+                    || source.document_path.chars().any(char::is_control)
+                    || !is_safe_relative_path(&source.stylesheet_path)
+                    || source.stylesheet_path.len() > 2048
+                    || source.stylesheet_path.chars().any(char::is_control)
+                {
+                    push_diagnostic(
+                        &mut diagnostics,
+                        "invalid_openfilm_font_source",
+                        &source_path,
+                        "OpenFilm font source document and stylesheet paths must be bounded safe relative paths.",
+                    );
+                }
+                if font.openfilm_sources[..source_index]
+                    .iter()
+                    .any(|existing| {
+                        existing.document_path == source.document_path
+                            && existing.stylesheet_path == source.stylesheet_path
+                    })
+                {
+                    push_diagnostic(
+                        &mut diagnostics,
+                        "duplicate_openfilm_font_source",
+                        &source_path,
+                        "OpenFilm font source declarations must be unique per page and stylesheet.",
+                    );
+                }
+            }
         }
         if self.fonts.len() > QICUT_PROJECT_FONT_LIMIT {
             push_diagnostic(
@@ -4382,6 +4436,22 @@ impl QiCutProject {
                     "invalid_composition_bounds",
                     &composition_path,
                     "Composition dimensions and duration must be positive and within supported bounds.",
+                );
+            }
+            if composition
+                .source_document_path
+                .as_ref()
+                .is_some_and(|path| {
+                    !is_safe_relative_path(path)
+                        || path.len() > 2048
+                        || path.chars().any(char::is_control)
+                })
+            {
+                push_diagnostic(
+                    &mut diagnostics,
+                    "invalid_composition_source_document",
+                    &format!("{composition_path}.source_document_path"),
+                    "A migrated source document must be a bounded safe relative HTML path.",
                 );
             }
             if let Some(sequence_id) = composition.timeline_sequence_id.as_deref()

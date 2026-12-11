@@ -18070,7 +18070,17 @@ pub(super) struct QiCutDesktopSelectedCompositionTextStyle {
     pub(super) project_id: String,
     pub(super) expected_revision: u64,
     pub(super) layer_id: String,
+    pub(super) source_document_path: Option<String>,
     pub(super) style: QiCutDesktopCompositionTextStyle,
+}
+
+pub(super) fn qicut_selected_composition_source_document_path() -> Option<String> {
+    let state = qicut_lock_state()?;
+    let project = state.project.as_ref()?;
+    let clip_id = state.selected_clip_id.as_deref()?;
+    qicut_selected_composition_in_project(project, clip_id)?
+        .source_document_path
+        .clone()
 }
 
 pub(super) fn qicut_selected_composition_text_style()
@@ -18108,6 +18118,7 @@ pub(super) fn qicut_selected_composition_text_style()
         project_id: project.project_id.clone(),
         expected_revision: project.revision,
         layer_id: layer.id.clone(),
+        source_document_path: composition.source_document_path.clone(),
         style: QiCutDesktopCompositionTextStyle {
             font_family: font_family.clone(),
             font_size_px: *font_size_px,

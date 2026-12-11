@@ -1,13 +1,13 @@
 //! Bounded import of project-local CSS @font-face resources into QiCut-managed project storage.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io::{Read, Write},
     path::{Path, PathBuf},
 };
 
-use qicut_project::{QiCutDiagnostic, QiCutFontStyle, QiCutProjectFont};
+use qicut_project::{QiCutDiagnostic, QiCutFontStyle, QiCutProjectFont, QiCutProjectFontSource};
 use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 
@@ -17,13 +17,14 @@ const QICUT_OPENFILM_FONT_FACE_LIMIT: usize = 128;
 const QICUT_OPENFILM_FONT_FILE_BYTES_LIMIT: u64 = 32 * 1024 * 1024;
 const QICUT_OPENFILM_FONT_TOTAL_BYTES_LIMIT: u64 = 256 * 1024 * 1024;
 const QICUT_OPENFILM_FONT_DIAGNOSTIC_LIMIT: usize = 256;
+const QICUT_OPENFILM_FONT_SOURCE_LIMIT: usize = 256;
 
 #[derive(Default)]
 pub(super) struct QiCutOpenFilmFontBudget {
     faces: usize,
     total_bytes: u64,
     seen_face_rules: BTreeSet<String>,
-    seen_sources: BTreeSet<String>,
+    seen_sources: BTreeMap<String, String>,
 }
 pub(super) struct QiCutOpenFilmFontImport<'a> {
     pub(super) project_root: &'a Path,
@@ -75,7 +76,11 @@ pub(super) fn qicut_import_openfilm_css_fonts(context: QiCutOpenFilmFontImport<'
         let mut faces = Vec::new();
         qicut_collect_font_face_blocks(css, viewport, 0, &mut faces);
         for body in faces {
-            let face_key = qicut_openfilm_font_face_key(&document.relative_path, body);
+            let face_key = qicut_openfilm_font_face_key(
+                &document.owner_document_path,
+                &document.relative_path,
+                body,
+            );
             if !budget.seen_face_rules.insert(face_key) {
                 continue;
             }
@@ -143,7 +148,22 @@ pub(super) fn qicut_import_openfilm_css_fonts(context: QiCutOpenFilmFontImport<'
                     face.weight,
                     style_key
                 );
-                if budget.seen_sources.contains(&source_key) {
+                let declaration = QiCutProjectFontSource {
+                    document_path: document.owner_document_path.clone(),
+                    stylesheet_path: document.relative_path.clone(),
+                };
+                if let Some(font_id) = budget.seen_sources.get(&source_key) {
+                    if !qicut_attach_openfilm_font_source(project_fonts, font_id, declaration) {
+                        qicut_font_diagnostic(
+                            diagnostics,
+                            &document.owner_document_path,
+                            "openfilm_font_source_limit_reached",
+                            format!(
+                                "Font family {:?} exceeded the {} page declaration limit; later source-page labels were omitted.",
+                                face.family, QICUT_OPENFILM_FONT_SOURCE_LIMIT
+                            ),
+                        );
+                    }
                     imported = true;
                     break;
                 }
@@ -172,17 +192,20 @@ pub(super) fn qicut_import_openfilm_css_fonts(context: QiCutOpenFilmFontImport<'
                     continue;
                 }
                 match qicut_store_openfilm_font(
-                    project_root,
+                    QiCutOpenFilmFontStore {
+                        project_root,
+                        project_fonts,
+                        used_ids,
+                        created_files,
+                    },
                     &face,
                     &extension,
                     &bytes,
-                    project_fonts,
-                    used_ids,
-                    created_files,
+                    declaration,
                 ) {
-                    Ok(did_register) => {
-                        budget.seen_sources.insert(source_key);
-                        if did_register {
+                    Ok(stored_font) => {
+                        budget.seen_sources.insert(source_key, stored_font.font_id);
+                        if stored_font.registered_new_file {
                             budget.total_bytes =
                                 budget.total_bytes.saturating_add(bytes.len() as u64);
                         }
@@ -208,9 +231,11 @@ pub(super) fn qicut_import_openfilm_css_fonts(context: QiCutOpenFilmFontImport<'
     }
 }
 
-fn qicut_openfilm_font_face_key(path: &str, body: &str) -> String {
+fn qicut_openfilm_font_face_key(owner_path: &str, stylesheet_path: &str, body: &str) -> String {
     let mut digest = Sha256::new();
-    digest.update(path.as_bytes());
+    digest.update(owner_path.as_bytes());
+    digest.update([0]);
+    digest.update(stylesheet_path.as_bytes());
     digest.update([0]);
     digest.update(body.as_bytes());
     format!("{:x}", digest.finalize())
@@ -220,6 +245,18 @@ struct QiCutOpenFilmFontFace {
     weight: u16,
     style: QiCutFontStyle,
     sources: Vec<String>,
+}
+
+struct QiCutOpenFilmFontStore<'a> {
+    project_root: &'a Path,
+    project_fonts: &'a mut Vec<QiCutProjectFont>,
+    used_ids: &'a mut BTreeSet<String>,
+    created_files: &'a mut QiCutOpenFilmFontFiles,
+}
+
+struct QiCutOpenFilmStoredFont {
+    font_id: String,
+    registered_new_file: bool,
 }
 
 fn qicut_strip_font_rule_prelude(css: &str) -> &str {
@@ -430,14 +467,18 @@ fn qicut_read_openfilm_font(path: &Path, total_bytes: u64) -> Result<Vec<u8>, St
 }
 
 fn qicut_store_openfilm_font(
-    project_root: &Path,
+    context: QiCutOpenFilmFontStore<'_>,
     face: &QiCutOpenFilmFontFace,
     extension: &str,
     bytes: &[u8],
-    project_fonts: &mut Vec<QiCutProjectFont>,
-    used_ids: &mut BTreeSet<String>,
-    created_files: &mut QiCutOpenFilmFontFiles,
-) -> Result<bool, String> {
+    source: QiCutProjectFontSource,
+) -> Result<QiCutOpenFilmStoredFont, String> {
+    let QiCutOpenFilmFontStore {
+        project_root,
+        project_fonts,
+        used_ids,
+        created_files,
+    } = context;
     let mut digest = Sha256::new();
     digest.update(face.family.to_ascii_lowercase().as_bytes());
     digest.update([0]);
@@ -455,8 +496,17 @@ fn qicut_store_openfilm_font(
         suffix = suffix.saturating_add(1);
         id = format!("{base_id}_{suffix}");
     }
+    if qicut_attach_openfilm_font_source(project_fonts, &id, source.clone()) {
+        return Ok(QiCutOpenFilmStoredFont {
+            font_id: id,
+            registered_new_file: false,
+        });
+    }
     if project_fonts.iter().any(|font| font.id == id) {
-        return Ok(false);
+        return Err(format!(
+            "OpenFilm font source limit reached for family {:?}",
+            face.family
+        ));
     }
     let relative_path = format!("media/fonts/{id}.{extension}");
     let requested_directory = project_root.join("media").join("fonts");
@@ -510,9 +560,34 @@ fn qicut_store_openfilm_font(
         family: face.family.clone(),
         weight: face.weight,
         style: face.style,
+        openfilm_sources: vec![source],
     });
-    used_ids.insert(id);
-    Ok(true)
+    used_ids.insert(id.clone());
+    Ok(QiCutOpenFilmStoredFont {
+        font_id: id,
+        registered_new_file: true,
+    })
+}
+
+fn qicut_attach_openfilm_font_source(
+    project_fonts: &mut [QiCutProjectFont],
+    font_id: &str,
+    source: QiCutProjectFontSource,
+) -> bool {
+    let Some(font) = project_fonts.iter_mut().find(|font| font.id == font_id) else {
+        return false;
+    };
+    if font.openfilm_sources.iter().any(|existing| {
+        existing.document_path == source.document_path
+            && existing.stylesheet_path == source.stylesheet_path
+    }) {
+        return true;
+    }
+    if font.openfilm_sources.len() >= QICUT_OPENFILM_FONT_SOURCE_LIMIT {
+        return false;
+    }
+    font.openfilm_sources.push(source);
+    true
 }
 
 fn qicut_font_diagnostic(

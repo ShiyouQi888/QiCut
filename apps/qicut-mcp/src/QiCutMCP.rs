@@ -4447,7 +4447,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "font.project_list",
-        description = "List font faces registered in one QiCut project. These TTF/OTF faces are bundled with project packages and are available to composition text and rendered captions. Results are filterable and paginated."
+        description = "List font faces registered in one QiCut project. These TTF/OTF faces are bundled with project packages and are available to composition text and rendered captions. OpenFilm-imported faces include openfilm_sources with the source HTML page and stylesheet that declared them. Results are filterable and paginated."
     )]
     fn font_project_list(
         &self,
@@ -4659,6 +4659,9 @@ impl QiCutMcpServer {
                 "maximum_file_bytes": 33554432,
                 "available_to": ["composition_text", "animated_composition_text", "rendered_webvtt_captions"],
                 "bundled_by_project_packages": true,
+                "openfilm_source_fields": ["openfilm_sources[].document_path", "openfilm_sources[].stylesheet_path"],
+                "composition_page_scope_field": "compositions[].source_document_path",
+                "page_declared_font_group": "native composition font picker lists imported faces declared by the selected OpenFilm source page",
                 "limitations": ["single-face TTF/OTF files only", "WOFF and WOFF2 are not supported", "OpenFilm @font-face import accepts project-local static URL sources; remote/local()/data sources and variable ranges are diagnosed"]
             },
             "openfilm_project_exchange": {
@@ -21411,6 +21414,7 @@ impl QiCutMcpServer {
             height: input.height,
             duration_us: input.duration_us,
             layers: Vec::new(),
+            source_document_path: None,
             timeline_sequence_id: None,
             timeline_track_origins: Vec::new(),
         };

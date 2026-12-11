@@ -893,9 +893,12 @@ pub(super) unsafe fn qicut_handle_command(hwnd: HWND, command: u16) -> bool {
                     &layer_id,
                     &source_path,
                 )?;
+                let source_document_path =
+                    qicut_editor::qicut_selected_composition_source_document_path();
                 super::qicut_font_picker::qicut_populate_font_picker(
                     hwnd,
                     QICUT_CONTROL_COMPOSITION_FONT_FAMILY,
+                    source_document_path.as_deref(),
                 );
                 let family_edit =
                     unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_FONT_FAMILY)) };
@@ -1050,6 +1053,7 @@ unsafe fn qicut_open_text_style_editor(hwnd: HWND) -> Result<(), String> {
     super::qicut_font_picker::qicut_populate_font_picker(
         hwnd,
         QICUT_CONTROL_COMPOSITION_FONT_FAMILY,
+        target.source_document_path.as_deref(),
     );
     for (control_id, value) in [
         (

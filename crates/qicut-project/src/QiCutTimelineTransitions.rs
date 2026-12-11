@@ -1003,6 +1003,7 @@ fn qicut_white_overlay_is_current(
             animations: Vec::new(),
             text_animation: None,
         }],
+        source_document_path: None,
         timeline_sequence_id: None,
         timeline_track_origins: Vec::new(),
     };

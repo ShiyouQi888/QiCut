@@ -4591,7 +4591,7 @@ unsafe fn qicut_sync_caption_style_controls(hwnd: HWND) {
         .unwrap_or_default();
     let control = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_CAPTION_STYLES_TEXT)) };
     unsafe { SetWindowTextW(control, qicut_wide(&css).as_ptr()) };
-    qicut_font_picker::qicut_populate_font_picker(hwnd, QICUT_CONTROL_CAPTION_VISUAL_FONT);
+    qicut_font_picker::qicut_populate_font_picker(hwnd, QICUT_CONTROL_CAPTION_VISUAL_FONT, None);
     let values = qicut_editor::qicut_selected_caption_visual_values().unwrap_or_default();
     for (id, value) in [
         QICUT_CONTROL_CAPTION_VISUAL_FONT,

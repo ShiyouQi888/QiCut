@@ -1685,6 +1685,7 @@ impl QiCutProjectStore {
             family,
             weight: face.weight.0.clamp(1, 1000),
             style,
+            openfilm_sources: Vec::new(),
         };
         let mutation = self.apply(
             operation_id,
@@ -7339,6 +7340,7 @@ fn apply_command(
                 height: sequence.height,
                 duration_us,
                 layers: Vec::new(),
+                source_document_path: None,
                 timeline_sequence_id: None,
                 timeline_track_origins: Vec::new(),
             };

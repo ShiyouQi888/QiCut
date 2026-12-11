@@ -13,6 +13,7 @@ const QICUT_OPENFILM_MAX_STYLESHEET_DIAGNOSTICS: usize = 256;
 
 #[derive(Clone, Debug)]
 pub(super) struct QiCutOpenFilmCssDocument {
+    pub(super) owner_document_path: String,
     pub(super) relative_path: String,
     pub(super) css: String,
 }
@@ -109,6 +110,7 @@ fn qicut_load_stylesheet_sources(
                     break;
                 }
                 context.documents.push(QiCutOpenFilmCssDocument {
+                    owner_document_path: context.document_path.clone(),
                     relative_path: context.document_path.clone(),
                     css: css.clone(),
                 });
@@ -286,6 +288,7 @@ fn qicut_load_css_file(
         .map(|relative| relative.to_string_lossy().replace('\\', "/"))
         .unwrap_or_default();
     context.documents.push(QiCutOpenFilmCssDocument {
+        owner_document_path: context.document_path.clone(),
         relative_path,
         css: css.clone(),
     });

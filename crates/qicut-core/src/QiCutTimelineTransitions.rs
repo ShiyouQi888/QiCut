@@ -2656,6 +2656,7 @@ fn qicut_transition_add_white_overlay(
             animations: Vec::new(),
             text_animation: None,
         }],
+        source_document_path: None,
         timeline_sequence_id: None,
         timeline_track_origins: Vec::new(),
     };

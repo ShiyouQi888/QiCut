@@ -218,6 +218,7 @@ pub(super) fn qicut_compound_timeline_clips(
         height: source_sequence.height,
         duration_us,
         layers: Vec::new(),
+        source_document_path: None,
         timeline_sequence_id: Some(nested_sequence_id.to_owned()),
         timeline_track_origins: track_origins,
     };

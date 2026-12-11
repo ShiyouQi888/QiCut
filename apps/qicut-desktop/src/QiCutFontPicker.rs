@@ -26,6 +26,7 @@ const QICUT_FONT_PICKER_PROJECT_ROW: isize = 1;
 const QICUT_FONT_PICKER_RECENT_ROW: isize = 2;
 const QICUT_FONT_PICKER_SYSTEM_ROW: isize = 3;
 const QICUT_FONT_PICKER_GROUP_ROW: isize = 4;
+const QICUT_FONT_PICKER_CURRENT_PAGE_ROW: isize = 5;
 const QICUT_FONT_PICKER_MAX_FAMILY_UNITS: i32 = 256;
 static QICUT_FONT_PICKER_SYSTEM_FAMILIES: OnceLock<Vec<qicut_render::QiCutSystemFontFamily>> =
     OnceLock::new();
@@ -57,23 +58,51 @@ pub(super) unsafe fn qicut_create_font_picker(hwnd: HWND, control_id: u16) {
     }
 }
 
-pub(super) fn qicut_populate_font_picker(hwnd: HWND, control_id: u16) {
+pub(super) fn qicut_populate_font_picker(
+    hwnd: HWND,
+    control_id: u16,
+    source_document_path: Option<&str>,
+) {
     let combo = unsafe { GetDlgItem(hwnd, i32::from(control_id)) };
     unsafe { SendMessageW(combo, CB_RESETCONTENT, 0, 0) };
 
-    let mut project_families = super::qicut_editor::qicut_operation_context()
-        .ok()
-        .map(|(_, project, _)| {
-            project
-                .fonts
-                .into_iter()
-                .map(|font| font.family)
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+    let (mut project_families, mut current_page_families) =
+        super::qicut_editor::qicut_operation_context()
+            .ok()
+            .map(|(_, project, _)| {
+                let project_families = project
+                    .fonts
+                    .iter()
+                    .map(|font| font.family.clone())
+                    .collect::<Vec<_>>();
+                let current_page_families = source_document_path
+                    .map(|source_document_path| {
+                        project
+                            .fonts
+                            .iter()
+                            .filter(|font| {
+                                font.openfilm_sources
+                                    .iter()
+                                    .any(|source| source.document_path == source_document_path)
+                            })
+                            .map(|font| font.family.clone())
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                (project_families, current_page_families)
+            })
+            .unwrap_or_default();
     project_families.sort_by_key(|family| family.to_lowercase());
+    current_page_families.sort_by_key(|family| family.to_lowercase());
 
     let mut seen = BTreeSet::new();
+    qicut_add_font_picker_group(
+        combo,
+        "OPENFILM PAGE FONTS",
+        current_page_families,
+        QICUT_FONT_PICKER_CURRENT_PAGE_ROW,
+        &mut seen,
+    );
     qicut_add_font_picker_group(
         combo,
         "PROJECT FONTS",
@@ -347,6 +376,7 @@ fn qicut_paint_font_picker_row(
     sample_rect.right -= 5;
 
     let locale_label = match row_kind {
+        QICUT_FONT_PICKER_CURRENT_PAGE_ROW => "本页",
         QICUT_FONT_PICKER_PROJECT_ROW => "项目",
         QICUT_FONT_PICKER_RECENT_ROW => "最近",
         _ => match metadata.map(|font| font.locale).unwrap_or("latin") {
