@@ -33,9 +33,9 @@ use windows_sys::Win32::{
             GetWindowTextLengthW, GetWindowTextW, IDC_ARROW, IDYES, LoadCursorW,
             MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_YESNO, MessageBoxW, MoveWindow,
             PostMessageW, RegisterClassW, SW_SHOW, SendMessageW, SetForegroundWindow,
-            SetWindowTextW, ShowWindow, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY, WM_SIZE,
-            WNDCLASSW, WS_CHILD, WS_EX_CLIENTEDGE, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
-            WS_VSCROLL,
+            SetWindowTextW, ShowWindow, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY, WM_DROPFILES,
+            WM_SIZE, WNDCLASSW, WS_CHILD, WS_EX_CLIENTEDGE, WS_OVERLAPPEDWINDOW, WS_TABSTOP,
+            WS_VISIBLE, WS_VSCROLL,
         },
     },
 };
@@ -94,7 +94,10 @@ const QICUT_AGENT_WM_STREAM: u32 = 0x8000 + 64;
 const QICUT_AGENT_WM_ATTACHMENT_READY: u32 = 0x8000 + 65;
 const QICUT_AGENT_TRANSCRIPT_LIMIT: usize = 120_000;
 const QICUT_AGENT_APPROVAL_TIMEOUT: Duration = Duration::from_secs(300);
-const QICUT_AGENT_MAX_DRAFT_IMAGES: usize = 2;
+const QICUT_AGENT_MAX_DRAFT_IMAGES: usize = 20;
+const QICUT_AGENT_MAX_DRAFT_IMAGE_CONTEXT_BYTES: usize = 8 << 20;
+const QICUT_AGENT_MAX_DRAFT_IMAGE_SOURCE_BYTES: usize = 64 << 20;
+const QICUT_AGENT_MAX_DRAFT_IMAGE_SOURCE_PIXELS: u64 = 200_000_000;
 
 static QICUT_AGENT_CLASS_REGISTERED: OnceLock<()> = OnceLock::new();
 static QICUT_AGENT_WINDOWS: OnceLock<Mutex<HashMap<isize, QiCutAgentWindowState>>> =
@@ -102,7 +105,8 @@ static QICUT_AGENT_WINDOWS: OnceLock<Mutex<HashMap<isize, QiCutAgentWindowState>
 static QICUT_AGENT_WINDOW_HANDLE: OnceLock<Mutex<isize>> = OnceLock::new();
 static QICUT_AGENT_NEXT_ATTACHMENT_TOKEN: AtomicU64 = AtomicU64::new(1);
 
-type QiCutAgentAttachmentResult = Result<qicut_agent_runtime::QiCutAgentImageAttachment, String>;
+type QiCutAgentAttachmentResult =
+    Result<Vec<qicut_agent_runtime::QiCutAgentImageAttachment>, String>;
 type QiCutAgentAttachmentResultSlot = Arc<Mutex<Vec<(u64, QiCutAgentAttachmentResult)>>>;
 
 struct QiCutAgentApproval {
@@ -227,7 +231,7 @@ unsafe extern "system" fn qicut_agent_window_proc(
                     return 0;
                 }
                 if notification == 0 && command == QICUT_AGENT_CONTROL_ATTACH_IMAGE {
-                    qicut_agent_attach_image(hwnd);
+                    qicut_agent_attach_images(hwnd);
                     return 0;
                 }
                 if notification == 0 && command == QICUT_AGENT_CONTROL_CLEAR_ATTACHMENTS {
@@ -282,6 +286,13 @@ unsafe extern "system" fn qicut_agent_window_proc(
             }
             QICUT_AGENT_WM_ATTACHMENT_READY => {
                 qicut_agent_complete_attachment(hwnd);
+                0
+            }
+            WM_DROPFILES => {
+                let paths = qicut_agent_attachments::qicut_agent_take_dropped_files(
+                    wparam as windows_sys::Win32::UI::Shell::HDROP,
+                );
+                qicut_agent_queue_image_paths(hwnd, paths);
                 0
             }
             super::qicut_service_settings::QICUT_PROVIDER_REFRESH_MESSAGE => {
@@ -411,6 +422,7 @@ unsafe fn qicut_agent_initialize_window(hwnd: HWND) {
 
     unsafe {
         qicut_agent_create_controls(hwnd);
+        qicut_agent_attachments::qicut_agent_enable_file_drop(hwnd);
         qicut_agent_fill_service_combo(hwnd);
         qicut_agent_fill_session_combo(hwnd);
         qicut_agent_set_pending(hwnd, false);
@@ -524,7 +536,7 @@ unsafe fn qicut_agent_create_controls(hwnd: HWND) {
         qicut_agent_create_control(
             hwnd,
             "BUTTON",
-            "Attach image…",
+            "Attach images…",
             WS_CHILD | WS_VISIBLE | WS_TABSTOP,
             QICUT_AGENT_CONTROL_ATTACH_IMAGE,
         );
@@ -538,7 +550,7 @@ unsafe fn qicut_agent_create_controls(hwnd: HWND) {
         qicut_agent_create_control(
             hwnd,
             "STATIC",
-            "No images attached. Up to 2 PNG, JPEG, or WebP images per request.",
+            "No images attached. Up to 20 PNG, JPEG, or WebP images per request.",
             WS_CHILD | WS_VISIBLE,
             QICUT_AGENT_CONTROL_ATTACHMENT_STATUS,
         );
@@ -1062,7 +1074,14 @@ unsafe fn qicut_agent_refresh_project_context(hwnd: HWND) -> Result<(), String> 
     Ok(())
 }
 
-unsafe fn qicut_agent_attach_image(hwnd: HWND) {
+unsafe fn qicut_agent_attach_images(hwnd: HWND) {
+    let Some(paths) = (unsafe { qicut_agent_attachments::qicut_agent_choose_files(hwnd) }) else {
+        return;
+    };
+    unsafe { qicut_agent_queue_image_paths(hwnd, paths) };
+}
+
+unsafe fn qicut_agent_queue_image_paths(hwnd: HWND, paths: Vec<PathBuf>) {
     let state = QICUT_AGENT_WINDOWS
         .get()
         .and_then(|windows| windows.lock().ok())
@@ -1072,10 +1091,33 @@ unsafe fn qicut_agent_attach_image(hwnd: HWND) {
                     state.pending,
                     state.pending_attachment_token.is_some(),
                     state.attachments.len(),
+                    state
+                        .attachments
+                        .iter()
+                        .map(|attachment| attachment.encoded_bytes)
+                        .sum::<usize>(),
+                    state
+                        .attachments
+                        .iter()
+                        .map(|attachment| attachment.source_bytes)
+                        .sum::<usize>(),
+                    state
+                        .attachments
+                        .iter()
+                        .map(|attachment| attachment.source_pixels)
+                        .sum::<u64>(),
                 )
             })
         });
-    let Some((pending, attachment_pending, attachment_count)) = state else {
+    let Some((
+        pending,
+        attachment_pending,
+        attachment_count,
+        existing_bytes,
+        existing_source_bytes,
+        existing_source_pixels,
+    )) = state
+    else {
         return;
     };
     if pending || attachment_pending {
@@ -1085,15 +1127,23 @@ unsafe fn qicut_agent_attach_image(hwnd: HWND) {
         unsafe {
             qicut_agent_append_message(
                 hwnd,
-                "This QiCut AI request already has the maximum of two attached images.",
+                "This QiCut AI request already has the maximum of 20 attached images.",
             )
         };
         return;
     }
-    let Some(path) = (unsafe { qicut_agent_attachments::qicut_agent_choose_image_file(hwnd) })
-    else {
+    if paths.is_empty() {
         return;
-    };
+    }
+    if attachment_count.saturating_add(paths.len()) > QICUT_AGENT_MAX_DRAFT_IMAGES {
+        unsafe {
+            qicut_agent_append_message(
+                hwnd,
+                "Select no more images than fit within the 20-image QiCut AI request limit.",
+            )
+        };
+        return;
+    }
     let token = QICUT_AGENT_NEXT_ATTACHMENT_TOKEN.fetch_add(1, Ordering::Relaxed);
     let result_slot = QICUT_AGENT_WINDOWS
         .get()
@@ -1115,7 +1165,42 @@ unsafe fn qicut_agent_attach_image(hwnd: HWND) {
     let worker = thread::Builder::new()
         .name("qicut-agent-image-attachment".to_owned())
         .spawn(move || {
-            let result = qicut_agent_runtime::qicut_agent_prepare_image_attachment(&path);
+            let result = (|| {
+                let mut total_bytes = existing_bytes;
+                let mut total_source_bytes = existing_source_bytes;
+                let mut total_source_pixels = existing_source_pixels;
+                let mut images = Vec::with_capacity(paths.len());
+                for path in paths {
+                    let metadata = std::fs::metadata(&path).map_err(|error| {
+                        format!("QiCut could not inspect the selected image: {error}")
+                    })?;
+                    total_source_bytes = total_source_bytes
+                        .saturating_add(usize::try_from(metadata.len()).unwrap_or(usize::MAX));
+                    if total_source_bytes > QICUT_AGENT_MAX_DRAFT_IMAGE_SOURCE_BYTES {
+                        return Err(
+                            "Selected images exceeded the 64 MiB per-request source limit"
+                                .to_owned(),
+                        );
+                    }
+                    let image = qicut_agent_runtime::qicut_agent_prepare_image_attachment(&path)?;
+                    total_bytes = total_bytes.saturating_add(image.encoded_bytes);
+                    total_source_pixels = total_source_pixels.saturating_add(image.source_pixels);
+                    if total_bytes > QICUT_AGENT_MAX_DRAFT_IMAGE_CONTEXT_BYTES {
+                        return Err(
+                            "Attached images exceeded the 8 MiB per-request context limit"
+                                .to_owned(),
+                        );
+                    }
+                    if total_source_pixels > QICUT_AGENT_MAX_DRAFT_IMAGE_SOURCE_PIXELS {
+                        return Err(
+                            "Selected images exceeded the 200-megapixel per-request processing limit"
+                                .to_owned(),
+                        );
+                    }
+                    images.push(image);
+                }
+                Ok(images)
+            })();
             if let Ok(mut results) = result_slot.lock() {
                 results.push((token, result));
             }
@@ -1176,8 +1261,11 @@ unsafe fn qicut_agent_complete_attachment(hwnd: HWND) {
     {
         state.pending_attachment_token = None;
         match result {
-            Ok(image) if state.attachments.len() < QICUT_AGENT_MAX_DRAFT_IMAGES => {
-                state.attachments.push(image);
+            Ok(images)
+                if state.attachments.len().saturating_add(images.len())
+                    <= QICUT_AGENT_MAX_DRAFT_IMAGES =>
+            {
+                state.attachments.extend(images);
             }
             Ok(_) => {
                 message = Some("The QiCut AI image attachment limit was reached.".to_owned());
@@ -1243,7 +1331,7 @@ unsafe fn qicut_agent_sync_attachments(hwnd: HWND) {
     let status = if attachment_pending {
         "Preparing image in the background…".to_owned()
     } else if file_names.is_empty() {
-        "No images attached. PNG/JPEG/WebP; max 2 images per request.".to_owned()
+        "No images attached. PNG/JPEG/WebP; max 20 images per request.".to_owned()
     } else {
         format!(
             "{}/{} images: {} (temporary model context)",

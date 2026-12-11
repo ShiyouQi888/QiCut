@@ -24,7 +24,12 @@ const QICUT_AGENT_MAX_MCP_LINE_BYTES: usize = 24 << 20;
 const QICUT_AGENT_MAX_MCP_TOOLS: usize = 1_024;
 const QICUT_AGENT_MAX_TOOL_RESULT_CHARS: usize = 48_000;
 const QICUT_AGENT_MAX_API_RESPONSE_BYTES: u64 = 16 << 20;
-const QICUT_AGENT_MAX_VISUAL_IMAGES_PER_TURN: usize = 2;
+const QICUT_AGENT_MAX_DIRECT_IMAGES_PER_TURN: usize = 20;
+const QICUT_AGENT_MAX_DIRECT_IMAGE_INPUT_BYTES_PER_TURN: usize = 64 << 20;
+const QICUT_AGENT_MAX_DIRECT_IMAGE_PIXELS_PER_TURN: u64 = 200_000_000;
+const QICUT_AGENT_MAX_MCP_VISUAL_PREVIEWS_PER_TURN: usize = 2;
+const QICUT_AGENT_MAX_VISUAL_CONTEXT_IMAGES_PER_TURN: usize =
+    QICUT_AGENT_MAX_DIRECT_IMAGES_PER_TURN + QICUT_AGENT_MAX_MCP_VISUAL_PREVIEWS_PER_TURN;
 const QICUT_AGENT_MAX_VISUAL_CONTEXT_BYTES_PER_TURN: usize = 8 << 20;
 const QICUT_AGENT_MAX_VISUAL_INPUT_BYTES: usize = 16 << 20;
 const QICUT_AGENT_MAX_VISUAL_OUTPUT_BYTES: usize = 4 << 20;
@@ -65,6 +70,8 @@ pub(super) struct QiCutAgentImageAttachment {
     pub(super) file_name: String,
     pub(super) data_url: String,
     pub(super) encoded_bytes: usize,
+    pub(super) source_bytes: usize,
+    pub(super) source_pixels: u64,
 }
 
 pub(super) struct QiCutAgentTurnRequest<'a> {
@@ -90,6 +97,7 @@ struct QiCutAgentChatRequest<'a> {
 struct QiCutAgentVisualContext {
     data_url: String,
     encoded_bytes: usize,
+    source_pixels: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -259,11 +267,21 @@ where
         return Err("Save or open a QiCut project before using the AI workspace".to_owned());
     }
 
-    if images.len() > QICUT_AGENT_MAX_VISUAL_IMAGES_PER_TURN {
+    if images.len() > QICUT_AGENT_MAX_DIRECT_IMAGES_PER_TURN {
         return Err(format!(
             "Attach at most {} images to one QiCut AI request",
-            QICUT_AGENT_MAX_VISUAL_IMAGES_PER_TURN
+            QICUT_AGENT_MAX_DIRECT_IMAGES_PER_TURN
         ));
+    }
+    let direct_image_input_bytes = images.iter().map(|image| image.source_bytes).sum::<usize>();
+    let direct_image_source_pixels = images.iter().map(|image| image.source_pixels).sum::<u64>();
+    if direct_image_input_bytes > QICUT_AGENT_MAX_DIRECT_IMAGE_INPUT_BYTES_PER_TURN
+        || direct_image_source_pixels > QICUT_AGENT_MAX_DIRECT_IMAGE_PIXELS_PER_TURN
+    {
+        return Err(
+            "Attached images exceeded QiCut's per-request source-size or pixel-processing budget"
+                .to_owned(),
+        );
     }
     let attached_image_bytes = images
         .iter()
@@ -271,6 +289,10 @@ where
             if !image.data_url.starts_with("data:image/png;base64,")
                 || image.encoded_bytes == 0
                 || image.encoded_bytes > QICUT_AGENT_MAX_VISUAL_OUTPUT_BYTES
+                || image.source_bytes == 0
+                || image.source_bytes > QICUT_AGENT_MAX_VISUAL_INPUT_BYTES
+                || image.source_pixels == 0
+                || image.source_pixels > QICUT_AGENT_MAX_VISUAL_IMAGE_PIXELS
             {
                 return None;
             }
@@ -342,6 +364,7 @@ where
     let mut tool_call_count = 0;
     let mut visual_context_images = images.len();
     let mut visual_context_bytes = attached_image_bytes;
+    let mut mcp_visual_context_images = 0;
     let mut audio_context_count = 0;
     let mut audio_context_bytes = 0_usize;
 
@@ -540,7 +563,11 @@ where
                             let mut visual_context = None;
                             let mut audio_context = None;
                             if tool_name == "preview.render_frame" {
-                                if visual_context_images >= QICUT_AGENT_MAX_VISUAL_IMAGES_PER_TURN {
+                                if mcp_visual_context_images
+                                    >= QICUT_AGENT_MAX_MCP_VISUAL_PREVIEWS_PER_TURN
+                                    || visual_context_images
+                                        >= QICUT_AGENT_MAX_VISUAL_CONTEXT_IMAGES_PER_TURN
+                                {
                                     result_text.push_str(
                                         "\nThe per-turn visual context image limit was reached; this frame was not sent to the model.",
                                     );
@@ -551,6 +578,7 @@ where
                                                 <= QICUT_AGENT_MAX_VISUAL_CONTEXT_BYTES_PER_TURN =>
                                         {
                                             visual_context_images += 1;
+                                            mcp_visual_context_images += 1;
                                             visual_context_bytes += context.encoded_bytes;
                                             result_text.push_str(
                                                 "\nA reduced-size PNG preview is attached as visual context to the next model request.",
@@ -1152,6 +1180,14 @@ fn qicut_agent_parse_chat_response(response: QiCutServiceCallResponse) -> Result
 pub(super) fn qicut_agent_prepare_image_attachment(
     path: &Path,
 ) -> Result<QiCutAgentImageAttachment, String> {
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if !matches!(extension.as_str(), "png" | "jpg" | "jpeg" | "webp") {
+        return Err("QiCut AI image attachments must use PNG, JPEG, or WebP files".to_owned());
+    }
     let metadata = std::fs::metadata(path)
         .map_err(|error| format!("QiCut could not inspect the selected image: {error}"))?;
     if !metadata.is_file() || metadata.len() == 0 {
@@ -1171,6 +1207,7 @@ pub(super) fn qicut_agent_prepare_image_attachment(
         return Err("The selected image exceeds the 16 MiB compressed-input limit".to_owned());
     }
 
+    let source_bytes = bytes.len();
     let visual = qicut_agent_visual_context_from_bytes(
         bytes,
         &[
@@ -1195,6 +1232,8 @@ pub(super) fn qicut_agent_prepare_image_attachment(
         file_name,
         data_url: visual.data_url,
         encoded_bytes: visual.encoded_bytes,
+        source_bytes,
+        source_pixels: visual.source_pixels,
     })
 }
 
@@ -1293,6 +1332,7 @@ fn qicut_agent_visual_context_from_bytes(
     Ok(QiCutAgentVisualContext {
         data_url: format!("data:image/png;base64,{encoded}"),
         encoded_bytes: png.len(),
+        source_pixels: u64::from(width) * u64::from(height),
     })
 }
 
