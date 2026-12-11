@@ -104,13 +104,13 @@ use qicut_media::{QiCutMediaInfo, QiCutMediaProbe};
 use qicut_openfilm_filter::{qicut_openfilm_filter_curve_cube, qicut_openfilm_filter_interpolate};
 use qicut_project::{
     QiCutAnimatedProperty, QiCutAnimationTrack, QiCutAsset, QiCutAssetKind, QiCutBezierCurve,
-    QiCutBlendMode, QiCutClip, QiCutClipSource, QiCutColorAdjust, QiCutColorWheels,
-    QiCutComposition, QiCutCornerRadii, QiCutCrop, QiCutEffect, QiCutFontStyle, QiCutHueCurves,
-    QiCutLayer, QiCutLayerContent, QiCutMask, QiCutObjectFit, QiCutObjectPosition, QiCutProject,
-    QiCutRational, QiCutSequence, QiCutShape, QiCutTextAlign, QiCutTextAnimation,
-    QiCutTextGradientFill, QiCutTextPreset, QiCutTextShadow, QiCutTextSplit, QiCutTextTransform,
-    QiCutTextUnit, QiCutTrack, QiCutTrackKind, QiCutTransform3d, QiCutTransformAnchor, QiCutValue,
-    QiCutWebVttDocument, qicut_parse_cube_lut,
+    QiCutBlendMode, QiCutClip, QiCutClipColorGrade, QiCutClipSource, QiCutColorAdjust,
+    QiCutColorGradeLayer, QiCutColorWheels, QiCutComposition, QiCutCornerRadii, QiCutCrop,
+    QiCutEffect, QiCutFontStyle, QiCutHueCurves, QiCutLayer, QiCutLayerContent, QiCutMask,
+    QiCutObjectFit, QiCutObjectPosition, QiCutProject, QiCutRational, QiCutSequence, QiCutShape,
+    QiCutTextAlign, QiCutTextAnimation, QiCutTextGradientFill, QiCutTextPreset, QiCutTextShadow,
+    QiCutTextSplit, QiCutTextTransform, QiCutTextUnit, QiCutTrack, QiCutTrackKind,
+    QiCutTransform3d, QiCutTransformAnchor, QiCutValue, QiCutWebVttDocument, qicut_parse_cube_lut,
 };
 pub use qicut_proxy::{QiCutProxyError, QiCutProxyResult};
 use qicut_proxy::{
@@ -1057,6 +1057,7 @@ struct QiCutRenderLutPaths<'a> {
     color_wheels: &'a HashMap<String, PathBuf>,
     hue_curves: &'a HashMap<String, PathBuf>,
     openfilm_filter_curves: &'a HashMap<String, PathBuf>,
+    color_grade_layers: &'a [QiCutColorGradeLayer],
 }
 
 struct QiCutVisualGeometry {
@@ -3379,8 +3380,26 @@ impl QiCutRenderEngine {
         let mut hue_curve_paths = HashMap::<String, PathBuf>::new();
         let mut openfilm_filter_curve_paths = HashMap::<String, PathBuf>::new();
         for item in &schedule {
-            if *item.clip.visual.color_wheels != QiCutColorWheels::default() {
-                let cache_key = serde_json::to_string(&item.clip.visual.color_wheels)
+            let grade_layers = item
+                .clip
+                .visual
+                .color_grade_layer_ids
+                .iter()
+                .map(|layer_id| {
+                    project
+                        .color_grade_layers
+                        .iter()
+                        .find(|layer| layer.id == *layer_id)
+                        .ok_or_else(|| QiCutRenderError::AssetNotFound(layer_id.clone()))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            for wheels in std::iter::once(&*item.clip.visual.color_wheels)
+                .chain(grade_layers.iter().map(|layer| &layer.grade.color_wheels))
+            {
+                if *wheels == QiCutColorWheels::default() {
+                    continue;
+                }
+                let cache_key = serde_json::to_string(wheels)
                     .map_err(|error| QiCutRenderError::Media(error.to_string()))?;
                 if !color_wheel_paths.contains_key(&cache_key) {
                     if color_wheel_paths.len() >= QICUT_RENDER_MAX_UNIQUE_COLOR_WHEEL_LUTS {
@@ -3405,7 +3424,6 @@ impl QiCutRenderEngine {
                         .map_err(QiCutRenderError::Io)?;
                     let cached_path =
                         wheel_directory.join(format!("grade-{}.cube", color_wheel_paths.len()));
-                    let wheels = &item.clip.visual.color_wheels;
                     let cube_text = qicut_color_wheels_cube([
                         [
                             wheels.shadows.red,
@@ -3432,7 +3450,11 @@ impl QiCutRenderEngine {
                     color_wheel_paths.insert(cache_key, cached_path);
                 }
             }
-            for effect in &item.clip.visual.effects {
+            for effect in item.clip.visual.effects.iter().chain(
+                grade_layers
+                    .iter()
+                    .flat_map(|layer| layer.grade.color_effects.iter()),
+            ) {
                 match effect {
                     QiCutEffect::Lut3d { lut_id } | QiCutEffect::ColorInputTransform { lut_id } => {
                         if lut_paths.contains_key(lut_id) {
@@ -3642,6 +3664,7 @@ impl QiCutRenderEngine {
             color_wheels: &color_wheel_paths,
             hue_curves: &hue_curve_paths,
             openfilm_filter_curves: &openfilm_filter_curve_paths,
+            color_grade_layers: &project.color_grade_layers,
         };
         let rate = qicut_rate(sequence.frame_rate);
         let sampling_rate = qicut_rate(sampling_frame_rate);
@@ -8308,6 +8331,203 @@ fn qicut_audio_filter(
     filter
 }
 
+fn qicut_append_shared_color_grade_filters(
+    grade: &QiCutClipColorGrade,
+    clip_id: &str,
+    lut_paths: QiCutRenderLutPaths<'_>,
+    filters: &mut Vec<QiCutVisualFilter>,
+) -> Result<(), QiCutRenderError> {
+    filters.extend(
+        qicut_color_adjust_filters(&grade.color_adjust)
+            .into_iter()
+            .map(QiCutVisualFilter::Chain),
+    );
+    if grade.color_wheels != QiCutColorWheels::default() {
+        let cache_key = serde_json::to_string(&grade.color_wheels)
+            .map_err(|error| QiCutRenderError::Media(error.to_string()))?;
+        let path = lut_paths.color_wheels.get(&cache_key).ok_or_else(|| {
+            QiCutRenderError::InvalidEffect {
+                clip_id: clip_id.to_owned(),
+                message: "shared color wheel LUT was not prepared for rendering".to_owned(),
+            }
+        })?;
+        filters.push(QiCutVisualFilter::Chain(format!(
+            "lut1d=file='{}':interp=linear",
+            qicut_escape_filter_option(&path.to_string_lossy())
+        )));
+    }
+
+    for effect in &grade.color_effects {
+        let filter = match effect {
+            QiCutEffect::Brightness { value } => {
+                Some(format!("eq=brightness={}", qicut_decimal(*value)))
+            }
+            QiCutEffect::Contrast { value } => {
+                Some(format!("eq=contrast={}", qicut_decimal(*value)))
+            }
+            QiCutEffect::Saturation { value } => {
+                Some(format!("eq=saturation={}", qicut_decimal(*value)))
+            }
+            QiCutEffect::Gamma { value } => Some(format!("eq=gamma={}", qicut_decimal(*value))),
+            QiCutEffect::Hue { degrees } => Some(format!("hue=h={}", qicut_decimal(*degrees))),
+            QiCutEffect::FilterBrightness { factor } => Some(qicut_filter_animation(
+                QiCutAnimatedProperty::FilterBrightness,
+                &qicut_decimal(*factor),
+            )),
+            QiCutEffect::FilterContrast { factor } => Some(qicut_filter_animation(
+                QiCutAnimatedProperty::FilterContrast,
+                &qicut_decimal(*factor),
+            )),
+            QiCutEffect::FilterSaturation { factor } => Some(qicut_filter_animation(
+                QiCutAnimatedProperty::FilterSaturation,
+                &qicut_decimal(*factor),
+            )),
+            QiCutEffect::FilterGrayscale { amount } => Some(qicut_filter_animation(
+                QiCutAnimatedProperty::FilterGrayscale,
+                &qicut_decimal(*amount),
+            )),
+            QiCutEffect::FilterSepia { amount } => Some(qicut_filter_animation(
+                QiCutAnimatedProperty::FilterSepia,
+                &qicut_decimal(*amount),
+            )),
+            QiCutEffect::FilterInvert { amount } => Some(qicut_filter_animation(
+                QiCutAnimatedProperty::FilterInvert,
+                &qicut_decimal(*amount),
+            )),
+            QiCutEffect::OpenFilmFilter {
+                amount,
+                matrix,
+                saturation,
+                curves,
+                ..
+            } => {
+                if let Some(matrix) = matrix {
+                    let matrix_component = |row: &[f64], diagonal: usize| {
+                        let coefficient = |index: usize| {
+                            let neutral = if index == diagonal { 1.0 } else { 0.0 };
+                            qicut_decimal(qicut_openfilm_filter_interpolate(
+                                neutral, row[index], *amount,
+                            ))
+                        };
+                        format!(
+                            "clip(r(X,Y)*{}+g(X,Y)*{}+b(X,Y)*{}+255*{},0,255)",
+                            coefficient(0),
+                            coefficient(1),
+                            coefficient(2),
+                            qicut_decimal(qicut_openfilm_filter_interpolate(0.0, row[3], *amount)),
+                        )
+                    };
+                    filters.push(QiCutVisualFilter::Chain(qicut_geq_rgb_filter(
+                        &matrix_component(&matrix[0..4], 0),
+                        &matrix_component(&matrix[4..8], 1),
+                        &matrix_component(&matrix[8..12], 2),
+                    )));
+                }
+                let saturation = qicut_openfilm_filter_interpolate(1.0, *saturation, *amount);
+                if saturation != 1.0 {
+                    filters.push(QiCutVisualFilter::Chain(qicut_css_saturation_filter(
+                        &qicut_decimal(saturation),
+                    )));
+                }
+                if let Some(curves) = curves {
+                    let cache_key = serde_json::to_string(&(curves, amount))
+                        .map_err(|error| QiCutRenderError::Media(error.to_string()))?;
+                    let path = lut_paths
+                        .openfilm_filter_curves
+                        .get(&cache_key)
+                        .ok_or_else(|| QiCutRenderError::InvalidEffect {
+                            clip_id: clip_id.to_owned(),
+                            message:
+                                "shared OpenFilm filter curve table was not prepared for rendering"
+                                    .to_owned(),
+                        })?;
+                    filters.push(QiCutVisualFilter::Chain(format!(
+                        "lut1d=file='{}':interp=linear",
+                        qicut_escape_filter_option(&path.to_string_lossy())
+                    )));
+                }
+                None
+            }
+            QiCutEffect::RgbCurves {
+                master,
+                red,
+                green,
+                blue,
+            } => {
+                let cache_key = serde_json::to_string(&(master, red, green, blue))
+                    .map_err(|error| QiCutRenderError::Media(error.to_string()))?;
+                let path = lut_paths.rgb_curves.get(&cache_key).ok_or_else(|| {
+                    QiCutRenderError::InvalidEffect {
+                        clip_id: clip_id.to_owned(),
+                        message: "shared RGB curve LUT was not prepared for rendering".to_owned(),
+                    }
+                })?;
+                Some(format!(
+                    "lut1d=file='{}':interp=linear",
+                    qicut_escape_filter_option(&path.to_string_lossy())
+                ))
+            }
+            QiCutEffect::HueCurves { curves } if curves.as_ref() == &QiCutHueCurves::default() => {
+                None
+            }
+            QiCutEffect::HueCurves { curves } => {
+                let cache_key = serde_json::to_string(curves)
+                    .map_err(|error| QiCutRenderError::Media(error.to_string()))?;
+                let path = lut_paths.hue_curves.get(&cache_key).ok_or_else(|| {
+                    QiCutRenderError::InvalidEffect {
+                        clip_id: clip_id.to_owned(),
+                        message: "shared hue curve LUT was not prepared for rendering".to_owned(),
+                    }
+                })?;
+                Some(format!(
+                    "lut3d=file='{}':interp=tetrahedral",
+                    qicut_escape_filter_option(&path.to_string_lossy())
+                ))
+            }
+            QiCutEffect::ColorMatch { slope, offset, .. } => {
+                let channel = |input: &str, index: usize| {
+                    format!(
+                        "clip({input}*{}+255*{},0,255)",
+                        qicut_decimal(slope[index]),
+                        qicut_decimal(offset[index]),
+                    )
+                };
+                Some(qicut_geq_rgb_filter(
+                    &channel("r(X,Y)", 0),
+                    &channel("g(X,Y)", 1),
+                    &channel("b(X,Y)", 2),
+                ))
+            }
+            QiCutEffect::Lut3d { lut_id } => {
+                let path =
+                    lut_paths
+                        .lut3d
+                        .get(lut_id)
+                        .ok_or_else(|| QiCutRenderError::InvalidEffect {
+                            clip_id: clip_id.to_owned(),
+                            message: format!(
+                                "shared color LUT {lut_id} was not prepared for rendering"
+                            ),
+                        })?;
+                Some(format!(
+                    "lut3d=file='{}':interp=tetrahedral",
+                    qicut_escape_filter_option(&path.to_string_lossy())
+                ))
+            }
+            _ => {
+                return Err(QiCutRenderError::InvalidEffect {
+                    clip_id: clip_id.to_owned(),
+                    message: "shared color-grade layer contains an unsupported effect".to_owned(),
+                });
+            }
+        };
+        if let Some(filter) = filter {
+            filters.push(QiCutVisualFilter::Chain(filter));
+        }
+    }
+    Ok(())
+}
+
 fn qicut_visual_geometry(
     clip: &QiCutClip,
     sequence: &QiCutSequence,
@@ -8380,6 +8600,14 @@ fn qicut_visual_geometry(
         }
     }
     filters.push(QiCutVisualFilter::Chain(fit_filter));
+    for layer_id in &visual.color_grade_layer_ids {
+        let layer = lut_paths
+            .color_grade_layers
+            .iter()
+            .find(|layer| layer.id == *layer_id)
+            .ok_or_else(|| QiCutRenderError::AssetNotFound(layer_id.clone()))?;
+        qicut_append_shared_color_grade_filters(&layer.grade, &clip.id, *lut_paths, &mut filters)?;
+    }
     filters.extend(
         qicut_color_adjust_filters(&visual.color_adjust)
             .into_iter()

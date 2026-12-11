@@ -32,7 +32,8 @@ pub use qicut_timeline_transitions::*;
 mod qicut_color_transform;
 pub use qicut_color_transform::qicut_parse_openfilm_clip_color_grade_ctf as qicut_parse_qicut_clip_color_grade_ctf;
 pub use qicut_color_transform::{
-    QiCutClipColorGrade, qicut_convert_ctf_lut_to_cube, qicut_parse_openfilm_clip_color_grade_ctf,
+    QiCutClipColorGrade, QiCutColorGradeLayer, qicut_convert_ctf_lut_to_cube,
+    qicut_parse_openfilm_clip_color_grade_ctf,
 };
 pub use qicut_color_transform::{
     QiCutColorTransformChainEntry, QiCutColorTransformChainRole, QiCutColorTransformChainTarget,
@@ -177,6 +178,8 @@ pub const QICUT_REVIEW_REPLY_LIMIT: usize = 1_000;
 pub const QICUT_TRANSITION_RIPPLE_CLIP_LIMIT: usize = 10_000;
 pub const QICUT_TIMELINE_MARKER_LIMIT: usize = 1_000;
 pub const QICUT_TIMELINE_MARKER_NAME_LIMIT: usize = 80;
+pub const QICUT_COLOR_GRADE_LAYER_REFERENCE_LIMIT: usize = 64;
+pub const QICUT_SHARED_COLOR_GRADE_EFFECT_LIMIT: usize = 64;
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
 pub struct QiCutProject {
@@ -192,6 +195,9 @@ pub struct QiCutProject {
     /// Imported, validated 3D color lookup tables stored under the project media folder.
     #[serde(default)]
     pub luts: Vec<QiCutLut>,
+    /// Project-owned grades shared by clips through ordered IDs in each clip's visual state.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub color_grade_layers: Vec<QiCutColorGradeLayer>,
     /// Project-wide display transform selected from the registered color transforms.
     #[serde(default)]
     pub color_management: QiCutColorManagement,
@@ -1337,6 +1343,9 @@ pub struct QiCutClipVisual {
     /// OpenFilm-compatible CSS blend mode. Older manifests default to `normal`.
     #[serde(default)]
     pub blend_mode: QiCutBlendMode,
+    /// Ordered references to project-level grades shared with other clips.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub color_grade_layer_ids: Vec<String>,
     /// OpenFilm-style basic clip grade. Older QiCut manifests omit this and load neutral values.
     #[serde(default)]
     pub color_adjust: QiCutColorAdjust,
@@ -1671,6 +1680,7 @@ impl Default for QiCutClipVisual {
             mask_fade: None,
             mask_stroke: None,
             blend_mode: QiCutBlendMode::Normal,
+            color_grade_layer_ids: Vec::new(),
             color_adjust: QiCutColorAdjust::default(),
             color_wheels: Box::default(),
             effects: Vec::new(),
@@ -3364,6 +3374,7 @@ impl QiCutProject {
             assets: Vec::new(),
             fonts: Vec::new(),
             luts: Vec::new(),
+            color_grade_layers: Vec::new(),
             color_management: QiCutColorManagement::default(),
             sequences: vec![QiCutSequence {
                 id: "sequence_main".to_owned(),
@@ -3573,6 +3584,69 @@ impl QiCutProject {
                     &path,
                     "3D LUT metadata must contain a 2-129 edge size and an optional title of at most 128 characters.",
                 );
+            }
+        }
+
+        if self.color_grade_layers.len() > 10_000 {
+            push_diagnostic(
+                &mut diagnostics,
+                "color_grade_layer_limit_exceeded",
+                "color_grade_layers",
+                "A project may contain at most 10000 shared color-grade layers.",
+            );
+        }
+        for (index, layer) in self.color_grade_layers.iter().enumerate() {
+            let path = format!("color_grade_layers[{index}]");
+            claim_id(&layer.id, &format!("{path}.id"), &mut ids, &mut diagnostics);
+            if layer.name.trim().is_empty()
+                || layer.name.chars().count() > 128
+                || layer.name.chars().any(char::is_control)
+            {
+                push_diagnostic(
+                    &mut diagnostics,
+                    "invalid_color_grade_layer_name",
+                    &format!("{path}.name"),
+                    "Shared color-grade layer names must contain visible text and be at most 128 characters.",
+                );
+            }
+            if !qicut_color_adjust_is_valid(&layer.grade.color_adjust)
+                || !qicut_color_wheels_are_valid(&layer.grade.color_wheels)
+            {
+                push_diagnostic(
+                    &mut diagnostics,
+                    "invalid_color_grade_layer_values",
+                    &format!("{path}.grade"),
+                    "Shared color-grade values must use the documented QiCut ranges.",
+                );
+            }
+            if layer.grade.color_effects.len() > 64 {
+                push_diagnostic(
+                    &mut diagnostics,
+                    "color_grade_layer_effect_limit_exceeded",
+                    &format!("{path}.grade.color_effects"),
+                    "A shared color-grade layer may contain at most 64 ordered color effects.",
+                );
+            }
+            for (effect_index, effect) in layer.grade.color_effects.iter().enumerate() {
+                let effect_path = format!("{path}.grade.color_effects[{effect_index}]");
+                if !qicut_effect_is_valid(effect) || !qicut_effect_is_color_grade(effect) {
+                    push_diagnostic(
+                        &mut diagnostics,
+                        "invalid_color_grade_layer_effect",
+                        &effect_path,
+                        "Shared color-grade layers accept only valid static color-grade effects.",
+                    );
+                }
+                if let QiCutEffect::Lut3d { lut_id } = effect
+                    && !self.luts.iter().any(|lut| lut.id == *lut_id)
+                {
+                    push_diagnostic(
+                        &mut diagnostics,
+                        "missing_color_grade_layer_lut",
+                        &format!("{effect_path}.lut_id"),
+                        "A shared color-grade LUT effect must reference a registered project LUT.",
+                    );
+                }
             }
         }
 
@@ -4010,6 +4084,73 @@ impl QiCutProject {
                             "invalid_clip_color_wheels",
                             &format!("{clip_path}.visual.color_wheels"),
                             "Color wheel gains must be finite and within the documented OpenFilm zone ranges.",
+                        );
+                    }
+                    let mut attached_grade_ids = BTreeSet::new();
+                    for (layer_index, layer_id) in
+                        clip.visual.color_grade_layer_ids.iter().enumerate()
+                    {
+                        let layer_path =
+                            format!("{clip_path}.visual.color_grade_layer_ids[{layer_index}]");
+                        if !attached_grade_ids.insert(layer_id) {
+                            push_diagnostic(
+                                &mut diagnostics,
+                                "duplicate_clip_color_grade_layer",
+                                &layer_path,
+                                "A clip may reference a shared color-grade layer only once.",
+                            );
+                        }
+                        if !self
+                            .color_grade_layers
+                            .iter()
+                            .any(|layer| layer.id == *layer_id)
+                        {
+                            push_diagnostic(
+                                &mut diagnostics,
+                                "missing_clip_color_grade_layer",
+                                &layer_path,
+                                "Clip color-grade references must resolve to a project layer.",
+                            );
+                        }
+                    }
+                    if !clip.visual.color_grade_layer_ids.is_empty()
+                        && !matches!(track.kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay)
+                    {
+                        push_diagnostic(
+                            &mut diagnostics,
+                            "color_grade_layer_on_nonvisual_track",
+                            &format!("{clip_path}.visual.color_grade_layer_ids"),
+                            "Shared color-grade layers can only be attached to video or overlay clips.",
+                        );
+                    }
+                    if clip.visual.color_grade_layer_ids.len()
+                        > QICUT_COLOR_GRADE_LAYER_REFERENCE_LIMIT
+                    {
+                        push_diagnostic(
+                            &mut diagnostics,
+                            "clip_color_grade_layer_limit_exceeded",
+                            &format!("{clip_path}.visual.color_grade_layer_ids"),
+                            "A clip may reference at most 64 ordered shared color-grade layers.",
+                        );
+                    }
+                    let shared_effect_count = clip
+                        .visual
+                        .color_grade_layer_ids
+                        .iter()
+                        .filter_map(|layer_id| {
+                            self.color_grade_layers
+                                .iter()
+                                .find(|layer| layer.id == *layer_id)
+                        })
+                        .fold(0_usize, |total, layer| {
+                            total.saturating_add(layer.grade.color_effects.len())
+                        });
+                    if shared_effect_count > QICUT_SHARED_COLOR_GRADE_EFFECT_LIMIT {
+                        push_diagnostic(
+                            &mut diagnostics,
+                            "clip_shared_color_grade_effect_limit_exceeded",
+                            &format!("{clip_path}.visual.color_grade_layer_ids"),
+                            "The ordered shared grade stack may contain at most 64 color effects per clip.",
                         );
                     }
                     match clip.timeline_duration_us() {
@@ -5437,6 +5578,28 @@ fn qicut_color_adjust_is_valid(adjust: &QiCutColorAdjust) -> bool {
         && (-100.0..=100.0).contains(&adjust.shadows)
         && adjust.saturation.is_finite()
         && (-100.0..=100.0).contains(&adjust.saturation)
+}
+
+fn qicut_effect_is_color_grade(effect: &QiCutEffect) -> bool {
+    matches!(
+        effect,
+        QiCutEffect::Brightness { .. }
+            | QiCutEffect::Contrast { .. }
+            | QiCutEffect::Saturation { .. }
+            | QiCutEffect::Gamma { .. }
+            | QiCutEffect::Hue { .. }
+            | QiCutEffect::FilterBrightness { .. }
+            | QiCutEffect::FilterContrast { .. }
+            | QiCutEffect::FilterSaturation { .. }
+            | QiCutEffect::FilterGrayscale { .. }
+            | QiCutEffect::FilterSepia { .. }
+            | QiCutEffect::FilterInvert { .. }
+            | QiCutEffect::OpenFilmFilter { .. }
+            | QiCutEffect::RgbCurves { .. }
+            | QiCutEffect::HueCurves { .. }
+            | QiCutEffect::ColorMatch { .. }
+            | QiCutEffect::Lut3d { .. }
+    )
 }
 
 fn qicut_color_wheels_are_valid(wheels: &QiCutColorWheels) -> bool {

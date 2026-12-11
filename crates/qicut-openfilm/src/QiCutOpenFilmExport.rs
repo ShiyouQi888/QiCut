@@ -761,6 +761,12 @@ fn qicut_openfilm_collect_clip_losses(
         }
         return;
     }
+    if !visual.color_grade_layer_ids.is_empty() {
+        diagnostics.push(format!(
+            "Clip '{}' references shared QiCut color-grade layers; project.export_openfilm does not yet serialize shared group CTF files or those layer references.",
+            clip.id
+        ));
+    }
     let crop_is_empty = qicut_openfilm_crop_is_empty(visual.crop);
     if visual.custom_mask_css.is_none()
         && visual.mask.as_ref().is_some_and(|mask| {

@@ -87,6 +87,7 @@ use qicut_media::{QiCutMediaInfo, QiCutMediaProbe};
 use qicut_openfilm_lut::{
     QiCutOpenFilmLutChainOptions, QiCutOpenFilmLutFiles, QiCutOpenFilmLutImport,
     QiCutOpenFilmLutTarget, qicut_openfilm_import_lut_chain, qicut_openfilm_read_native_clip_grade,
+    qicut_openfilm_read_shared_color_grades,
 };
 use qicut_openfilm_markers::qicut_import_openfilm_markers;
 use qicut_openfilm_mask::qicut_parse_openfilm_mask_css;
@@ -675,6 +676,7 @@ impl QiCutOpenFilmImporter {
                             project_root: root,
                             target: QiCutOpenFilmLutTarget::ScreenPicture,
                             project_luts: &mut project.luts,
+                            project_color_grade_layers: &mut project.color_grade_layers,
                             used_ids: &mut used_ids,
                             created_files: &mut created_lut_files,
                         },
@@ -945,6 +947,7 @@ impl QiCutOpenFilmImporter {
                                 QiCutOpenFilmLutTarget::ScreenPicture
                             },
                             project_luts: &mut project.luts,
+                            project_color_grade_layers: &mut project.color_grade_layers,
                             used_ids: &mut used_ids,
                             created_files: &mut created_lut_files,
                         },
@@ -9409,6 +9412,22 @@ fn qicut_parse_clip_visual(
             }
             None => None,
         };
+        let shared_grades = qicut_openfilm_read_shared_color_grades(
+            lut_import.project_root,
+            lut_chain,
+            lut_import.project_color_grade_layers,
+            lut_import.used_ids,
+        );
+        for shared_grade in &shared_grades {
+            if !visual
+                .color_grade_layer_ids
+                .contains(&shared_grade.layer_id)
+            {
+                visual
+                    .color_grade_layer_ids
+                    .push(shared_grade.layer_id.clone());
+            }
+        }
         if let Some(grade) = &native_grade {
             visual.color_adjust = grade.clip_grade.color_adjust.clone();
             visual.color_wheels = Box::new(grade.clip_grade.color_wheels);
@@ -9416,14 +9435,19 @@ fn qicut_parse_clip_visual(
                 .effects
                 .extend(grade.clip_grade.color_effects.iter().cloned());
         }
+        let mut excluded_relative_paths = shared_grades
+            .iter()
+            .map(|grade| grade.relative_path.clone())
+            .collect::<Vec<_>>();
+        if let Some(native_grade) = &native_grade {
+            excluded_relative_paths.push(native_grade.relative_path.clone());
+        }
         match qicut_openfilm_import_lut_chain(
             lut_import.project_root,
             lut_chain,
             QiCutOpenFilmLutChainOptions {
                 target: lut_import.target,
-                excluded_relative_path: native_grade
-                    .as_ref()
-                    .map(|adjust| adjust.relative_path.as_path()),
+                excluded_relative_paths: &excluded_relative_paths,
                 available_effect_slots: 64_usize.saturating_sub(
                     visual
                         .effects

@@ -8,9 +8,9 @@ use std::{
 };
 
 use qicut_project::{
-    QiCutColorTransformChainEntry, QiCutColorTransformChainRole, QiCutColorTransformChainTarget,
-    QiCutEffect, QiCutLut, QiCutLutSourceFormat, qicut_convert_ctf_lut_to_cube,
-    qicut_convert_openfilm_lut_chain_to_cube, qicut_parse_cube_lut,
+    QiCutColorGradeLayer, QiCutColorTransformChainEntry, QiCutColorTransformChainRole,
+    QiCutColorTransformChainTarget, QiCutEffect, QiCutLut, QiCutLutSourceFormat,
+    qicut_convert_ctf_lut_to_cube, qicut_convert_openfilm_lut_chain_to_cube, qicut_parse_cube_lut,
 };
 use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
@@ -29,6 +29,7 @@ pub(super) struct QiCutOpenFilmLutImport<'a> {
     pub(super) project_root: &'a Path,
     pub(super) target: QiCutOpenFilmLutTarget,
     pub(super) project_luts: &'a mut Vec<QiCutLut>,
+    pub(super) project_color_grade_layers: &'a mut Vec<QiCutColorGradeLayer>,
     pub(super) used_ids: &'a mut BTreeSet<String>,
     pub(super) created_files: &'a mut QiCutOpenFilmLutFiles,
 }
@@ -41,13 +42,18 @@ pub(super) enum QiCutOpenFilmLutTarget {
 
 pub(super) struct QiCutOpenFilmLutChainOptions<'a> {
     pub(super) target: QiCutOpenFilmLutTarget,
-    pub(super) excluded_relative_path: Option<&'a Path>,
+    pub(super) excluded_relative_paths: &'a [PathBuf],
     pub(super) available_effect_slots: usize,
 }
 
 pub(super) struct QiCutOpenFilmNativeClipGrade {
     pub(super) relative_path: PathBuf,
     pub(super) clip_grade: qicut_project::QiCutClipColorGrade,
+}
+
+pub(super) struct QiCutOpenFilmSharedColorGrade {
+    pub(super) relative_path: PathBuf,
+    pub(super) layer_id: String,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -102,8 +108,9 @@ pub(super) fn qicut_openfilm_import_lut_chain(
         .into_iter()
         .filter(|(_, relative)| {
             options
-                .excluded_relative_path
-                .is_none_or(|excluded| relative != excluded)
+                .excluded_relative_paths
+                .iter()
+                .all(|excluded| relative != excluded)
                 && (options.target == QiCutOpenFilmLutTarget::Video
                     || !matches!(
                         qicut_openfilm_lut_role(relative),
@@ -235,6 +242,94 @@ pub(super) fn qicut_openfilm_read_native_clip_grade(
         relative_path,
         clip_grade: grade,
     }))
+}
+
+pub(super) fn qicut_openfilm_read_shared_color_grades(
+    project_root: &Path,
+    lut_chain: &str,
+    project_color_grade_layers: &mut Vec<QiCutColorGradeLayer>,
+    used_ids: &mut BTreeSet<String>,
+) -> Vec<QiCutOpenFilmSharedColorGrade> {
+    let Ok(urls) = qicut_openfilm_lut_urls(lut_chain) else {
+        return Vec::new();
+    };
+    let mut imported = Vec::new();
+    for url in urls {
+        let Ok(relative_path) = qicut_openfilm_local_lut_path(&url) else {
+            continue;
+        };
+        if !qicut_openfilm_is_group_grade_path(&relative_path)
+            || imported
+                .iter()
+                .any(|entry: &QiCutOpenFilmSharedColorGrade| entry.relative_path == relative_path)
+        {
+            continue;
+        }
+        let Ok((extension, source_text)) =
+            qicut_openfilm_read_lut_source(project_root, &relative_path, 64 * 1024)
+        else {
+            continue;
+        };
+        if extension != "ctf" {
+            continue;
+        }
+        let Ok(Some(grade)) =
+            qicut_project::qicut_parse_openfilm_clip_color_grade_ctf(&source_text)
+        else {
+            continue;
+        };
+        let path_key = relative_path
+            .to_string_lossy()
+            .replace('\\', "/")
+            .to_ascii_lowercase();
+        let path_digest = Sha256::digest(path_key.as_bytes());
+        let digest = format!("{path_digest:x}");
+        let base_id = format!("of_grade_{}", &digest[..24]);
+        let mut layer_id = base_id.clone();
+        let mut suffix = 1_u32;
+        while used_ids.contains(&layer_id)
+            && !project_color_grade_layers
+                .iter()
+                .any(|layer| layer.id == layer_id)
+        {
+            layer_id = format!("{base_id}_{suffix}");
+            suffix = suffix.saturating_add(1);
+        }
+        if !project_color_grade_layers
+            .iter()
+            .any(|layer| layer.id == layer_id)
+        {
+            let name = relative_path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or("OpenFilm shared grade")
+                .chars()
+                .take(128)
+                .collect::<String>();
+            project_color_grade_layers.push(QiCutColorGradeLayer {
+                id: layer_id.clone(),
+                name,
+                grade,
+            });
+            used_ids.insert(layer_id.clone());
+        }
+        imported.push(QiCutOpenFilmSharedColorGrade {
+            relative_path,
+            layer_id,
+        });
+    }
+    imported
+}
+
+fn qicut_openfilm_is_group_grade_path(relative_path: &Path) -> bool {
+    relative_path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .is_some_and(|stem| stem.to_ascii_lowercase().starts_with("group-"))
+        && relative_path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("ctf"))
 }
 
 struct QiCutOpenFilmPreparedLut {

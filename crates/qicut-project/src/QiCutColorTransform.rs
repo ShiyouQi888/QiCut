@@ -12,6 +12,8 @@ use qicut_color::{
     qicut_compile_grading_hue_curve, qicut_compile_grading_rgb_curve, qicut_compile_grading_tone,
 };
 use roxmltree::{Document, Node};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
 const QICUT_CTF_LUT_MAX_BYTES: usize = 64 * 1024 * 1024;
 const QICUT_CTF_LUT_MAX_EDGE: usize = 129;
@@ -219,11 +221,24 @@ pub fn qicut_convert_ctf_lut_to_cube(input: &str, source_format: &str) -> Result
 }
 
 /// Editable color state recovered from a supported OpenFilm shot CTF.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[serde(default)]
 pub struct QiCutClipColorGrade {
     pub color_adjust: QiCutColorAdjust,
     pub color_wheels: QiCutColorWheels,
     pub color_effects: Vec<QiCutEffect>,
+}
+
+/// A project-owned color grade that can be referenced by multiple clips.
+///
+/// Clips retain only ordered IDs, so editing this value updates every attached shot.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct QiCutColorGradeLayer {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub grade: QiCutClipColorGrade,
 }
 
 fn qicut_validate_native_wheel_zone(wheel: QiCutColorWheel, zone: usize) -> Result<(), String> {

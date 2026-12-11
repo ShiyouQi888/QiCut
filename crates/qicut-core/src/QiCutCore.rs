@@ -16,17 +16,18 @@ use qicut_project::{
     QiCutAssetDimensions, QiCutAssetKind, QiCutAssetMediaProbe, QiCutAssetMetadata,
     QiCutAssetProvenance, QiCutCanvasBoard, QiCutCanvasEdit, QiCutCanvasNodeKind, QiCutCaptionCue,
     QiCutClip, QiCutClipSource, QiCutClipVisual, QiCutColorAdjust, QiCutColorAdjustField,
-    QiCutColorCurveChannel, QiCutColorCurveKind, QiCutColorWheel, QiCutColorWheelPatch,
-    QiCutColorWheels, QiCutColorWheelsPatch, QiCutComposition, QiCutCrop, QiCutDiagnostic,
-    QiCutEasing, QiCutEffect, QiCutFontStyle, QiCutKeyframe, QiCutLayer, QiCutLayerAnimationPreset,
-    QiCutLayerContent, QiCutLayerVisual, QiCutLut, QiCutLutSourceFormat, QiCutMask, QiCutMaskFade,
-    QiCutMaskStroke, QiCutProject, QiCutProjectFont, QiCutRational, QiCutReviewAnnotation,
-    QiCutReviewReply, QiCutSequence, QiCutTextAnimation, QiCutTimelineMarker,
-    QiCutTimelineMovePreset, QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrack,
-    QiCutTrackKind, QiCutTransformAnchor, qicut_apply_canvas_edits, qicut_apply_clip_motion_preset,
-    qicut_canvas_id_is_valid, qicut_canvas_node_asset_ids, qicut_clear_clip_motion_preset,
-    qicut_convert_ctf_lut_to_cube, qicut_effect_is_valid, qicut_forget_clip_motion_properties,
-    qicut_parse_cube_lut, qicut_snap_clip_start,
+    QiCutColorCurveChannel, QiCutColorCurveKind, QiCutColorGradeLayer, QiCutColorWheel,
+    QiCutColorWheelPatch, QiCutColorWheels, QiCutColorWheelsPatch, QiCutComposition, QiCutCrop,
+    QiCutDiagnostic, QiCutEasing, QiCutEffect, QiCutFontStyle, QiCutKeyframe, QiCutLayer,
+    QiCutLayerAnimationPreset, QiCutLayerContent, QiCutLayerVisual, QiCutLut, QiCutLutSourceFormat,
+    QiCutMask, QiCutMaskFade, QiCutMaskStroke, QiCutProject, QiCutProjectFont, QiCutRational,
+    QiCutReviewAnnotation, QiCutReviewReply, QiCutSequence, QiCutTextAnimation,
+    QiCutTimelineMarker, QiCutTimelineMovePreset, QiCutTimelineTransitionEdge,
+    QiCutTimelineTransitionKind, QiCutTrack, QiCutTrackKind, QiCutTransformAnchor,
+    qicut_apply_canvas_edits, qicut_apply_clip_motion_preset, qicut_canvas_id_is_valid,
+    qicut_canvas_node_asset_ids, qicut_clear_clip_motion_preset, qicut_convert_ctf_lut_to_cube,
+    qicut_effect_is_valid, qicut_forget_clip_motion_properties, qicut_parse_cube_lut,
+    qicut_snap_clip_start,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -305,6 +306,17 @@ pub enum QiCutEditCommand {
     },
     SetProjectOutputColorTransform {
         lut_id: Option<String>,
+    },
+    SetColorGradeLayer {
+        layer: QiCutColorGradeLayer,
+    },
+    RemoveColorGradeLayer {
+        layer_id: String,
+    },
+    SetClipsColorGradeLayer {
+        clip_ids: Vec<String>,
+        layer_id: String,
+        attached: bool,
     },
     RemoveLut {
         lut_id: String,
@@ -2858,6 +2870,10 @@ fn qicut_project_contains_id(project: &QiCutProject, candidate: &str) -> bool {
     project.project_id == candidate
         || project.assets.iter().any(|asset| asset.id == candidate)
         || project.luts.iter().any(|lut| lut.id == candidate)
+        || project
+            .color_grade_layers
+            .iter()
+            .any(|layer| layer.id == candidate)
         || project.fonts.iter().any(|font| font.id == candidate)
         || project.sequences.iter().any(|sequence| {
             sequence.id == candidate
@@ -3985,6 +4001,135 @@ fn apply_command(
             project.color_management.output_transform_lut_id = lut_id.clone();
             Ok(vec![project.project_id.clone()])
         }
+        QiCutEditCommand::SetColorGradeLayer { layer } => {
+            if let Some(index) = project
+                .color_grade_layers
+                .iter()
+                .position(|existing| existing.id == layer.id)
+            {
+                project.color_grade_layers[index] = layer.clone();
+            } else {
+                if qicut_project_contains_id(project, &layer.id) {
+                    return Err(QiCutCoreError::InvalidOperation(format!(
+                        "object ID already exists: {}",
+                        layer.id
+                    )));
+                }
+                project.color_grade_layers.push(layer.clone());
+            }
+            Ok(vec![layer.id])
+        }
+        QiCutEditCommand::RemoveColorGradeLayer { layer_id } => {
+            if project
+                .sequences
+                .iter()
+                .flat_map(|sequence| &sequence.tracks)
+                .flat_map(|track| &track.clips)
+                .any(|clip| clip.visual.color_grade_layer_ids.contains(&layer_id))
+            {
+                return Err(QiCutCoreError::InvalidOperation(format!(
+                    "shared color-grade layer is still attached to clips: {layer_id}"
+                )));
+            }
+            let index = project
+                .color_grade_layers
+                .iter()
+                .position(|layer| layer.id == layer_id)
+                .ok_or_else(|| QiCutCoreError::NotFound(layer_id.clone()))?;
+            project.color_grade_layers.remove(index);
+            Ok(vec![layer_id])
+        }
+        QiCutEditCommand::SetClipsColorGradeLayer {
+            clip_ids,
+            layer_id,
+            attached,
+        } => {
+            if clip_ids.is_empty() || clip_ids.len() > 1_024 {
+                return Err(QiCutCoreError::InvalidOperation(
+                    "shared color-grade operations require 1-1024 clip IDs".to_owned(),
+                ));
+            }
+            if !project
+                .color_grade_layers
+                .iter()
+                .any(|layer| layer.id == layer_id)
+            {
+                return Err(QiCutCoreError::NotFound(layer_id));
+            }
+            let mut seen = HashSet::with_capacity(clip_ids.len());
+            for clip_id in &clip_ids {
+                if !seen.insert(clip_id.as_str()) {
+                    return Err(QiCutCoreError::InvalidOperation(format!(
+                        "duplicate shared color-grade target: {clip_id}"
+                    )));
+                }
+                let target = project
+                    .sequences
+                    .iter()
+                    .flat_map(|sequence| &sequence.tracks)
+                    .find_map(|track| {
+                        track
+                            .clips
+                            .iter()
+                            .find(|clip| clip.id == *clip_id)
+                            .map(|clip| (track, clip))
+                    })
+                    .ok_or_else(|| QiCutCoreError::NotFound(clip_id.clone()))?;
+                if target.0.locked {
+                    return Err(QiCutCoreError::InvalidOperation(format!(
+                        "track is locked: {}",
+                        target.0.id
+                    )));
+                }
+                if !matches!(
+                    target.0.kind,
+                    QiCutTrackKind::Video | QiCutTrackKind::Overlay
+                ) {
+                    return Err(QiCutCoreError::InvalidOperation(format!(
+                        "shared color grades require video or overlay clips: {clip_id}"
+                    )));
+                }
+            }
+
+            let mut changed_ids = Vec::with_capacity(clip_ids.len() * 3);
+            for sequence in &mut project.sequences {
+                for track in &mut sequence.tracks {
+                    if !matches!(track.kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay) {
+                        continue;
+                    }
+                    for clip in &mut track.clips {
+                        if !seen.contains(clip.id.as_str()) {
+                            continue;
+                        }
+                        let was_attached = clip
+                            .visual
+                            .color_grade_layer_ids
+                            .iter()
+                            .any(|existing| existing == &layer_id);
+                        if attached && !was_attached {
+                            clip.visual.color_grade_layer_ids.push(layer_id.clone());
+                        } else if !attached && was_attached {
+                            clip.visual
+                                .color_grade_layer_ids
+                                .retain(|existing| existing != &layer_id);
+                        } else {
+                            continue;
+                        }
+                        changed_ids.extend([
+                            sequence.id.clone(),
+                            track.id.clone(),
+                            clip.id.clone(),
+                        ]);
+                    }
+                }
+            }
+            if changed_ids.is_empty() {
+                return Err(QiCutCoreError::InvalidOperation(
+                    "shared color-grade membership is already in the requested state".to_owned(),
+                ));
+            }
+            Ok(changed_ids)
+        }
         QiCutEditCommand::RemoveLut { lut_id } => {
             if project.color_management.output_transform_lut_id.as_ref() == Some(&lut_id) {
                 return Err(QiCutCoreError::InvalidOperation(format!(
@@ -3998,6 +4143,11 @@ fn apply_command(
                 .flat_map(|track| &track.clips)
                 .flat_map(|clip| &clip.visual.effects)
                 .any(|effect| matches!(effect, QiCutEffect::Lut3d { lut_id: used } | QiCutEffect::ColorInputTransform { lut_id: used } if used == &lut_id))
+                || project.color_grade_layers.iter().any(|layer| {
+                    layer.grade.color_effects.iter().any(
+                        |effect| matches!(effect, QiCutEffect::Lut3d { lut_id: used } if used == &lut_id),
+                    )
+                })
             {
                 return Err(QiCutCoreError::InvalidOperation(format!(
                     "3D LUT is still used by one or more clips: {lut_id}"
@@ -4999,6 +5149,8 @@ fn apply_command(
                                 track.id
                             )));
                         }
+                        let mut visual = visual;
+                        visual.color_grade_layer_ids = clip.visual.color_grade_layer_ids.clone();
                         clip.visual = visual;
                         return Ok(vec![sequence.id.clone(), track.id.clone(), clip_id]);
                     }

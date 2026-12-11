@@ -15,6 +15,13 @@
 - Re-run `color.scopes.inspect` at the same timestamp after the edit. Use `preview.render_frame` when the AI or user needs to inspect the actual rendered image.
 - Without `clip_id`, MCP and the native SEQ target sample the final sequence composite through the shared preview/export render graph, including overlays and captions. MCP clip isolation and the native CLIP target evaluate the selected clip's own transforms, effects, and animation at the original timeline time. Explicit clip input and project output LUT roles are supported, but the full ACEScct/OCIO grading pipeline, match grade, and freeform curve handles remain incomplete; check `engine.capabilities` before promising colorimetric parity.
 
+## Share a grade across shots
+
+- Read `project.inspect` and the current revision first; its `color_grade_layers` field shows existing shared grades. Create a project-owned layer with `project.set_color_grade_layer`, using a globally unique ID, a visible name, and a complete `grade` containing `color_adjust`, `color_wheels`, and up to 64 supported static `color_effects`.
+- Attach it to 1–1024 unlocked video/overlay clips with `clips.set_color_grade_layer` and `attached: true`. The layer is appended to each clip's ordered `visual.color_grade_layer_ids`; all references share one project value.
+- Update the same layer ID with `project.set_color_grade_layer` to change the grade on every attached clip. Detach with `attached: false` before calling `project.remove_color_grade_layer`.
+- Preview and export apply shared layers after clip input transforms and before clip-local grading. OpenFilm import preserves editable `looks/group-*.ctf` files that fit QiCut's native grade subset. The native desktop workbench and export back to OpenFilm are still pending; unsupported transform files use the LUT import path.
+
 ## Export a clip grade as a 3D LUT
 
 - Call `clip.export_color_lut` with the current project revision, a video/overlay `clip_id`, and a new plain `.cube` `output_name`. The tool bakes a 65³ LUT into the project's `exports/` folder and never overwrites an existing file.

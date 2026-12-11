@@ -113,15 +113,16 @@ use qicut_project::{
     QiCutCanvasNodeKind, QiCutCaptionAnimationEasing, QiCutCaptionAnimationPreset, QiCutCaptionCue,
     QiCutCaptionLook, QiCutCaptionPlacementEdit, QiCutCaptionVisualStyle, QiCutCaptionWordEffect,
     QiCutClip, QiCutClipMotionSlot, QiCutClipSource, QiCutClipVisual, QiCutColorAdjust,
-    QiCutColorAdjustField, QiCutColorCurveChannel, QiCutColorCurveKind, QiCutColorWheels,
-    QiCutColorWheelsPatch, QiCutComposition, QiCutCrop, QiCutCustomMaskCss, QiCutEffect,
-    QiCutKeyframe, QiCutLayer, QiCutLayerAnimationPreset, QiCutLayerContent, QiCutLayerVisual,
-    QiCutMask, QiCutMaskFade, QiCutMaskStroke, QiCutProject, QiCutRational, QiCutReviewAnnotation,
-    QiCutReviewReply, QiCutSequence, QiCutTextAnimation, QiCutTimelineMarker,
-    QiCutTimelineMovePreset, QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrack,
-    QiCutTrackKind, QiCutTransformAnchor, QiCutWebVttDocument, qicut_auto_time_caption_words,
-    qicut_build_canvas_template, qicut_canvas_template_catalog, qicut_caption_cue_id,
-    qicut_caption_look_catalog, qicut_clip_motion_preset_catalog, qicut_format_webvtt_document,
+    QiCutColorAdjustField, QiCutColorCurveChannel, QiCutColorCurveKind, QiCutColorGradeLayer,
+    QiCutColorWheels, QiCutColorWheelsPatch, QiCutComposition, QiCutCrop, QiCutCustomMaskCss,
+    QiCutEffect, QiCutKeyframe, QiCutLayer, QiCutLayerAnimationPreset, QiCutLayerContent,
+    QiCutLayerVisual, QiCutMask, QiCutMaskFade, QiCutMaskStroke, QiCutProject, QiCutRational,
+    QiCutReviewAnnotation, QiCutReviewReply, QiCutSequence, QiCutTextAnimation,
+    QiCutTimelineMarker, QiCutTimelineMovePreset, QiCutTimelineTransitionEdge,
+    QiCutTimelineTransitionKind, QiCutTrack, QiCutTrackKind, QiCutTransformAnchor,
+    QiCutWebVttDocument, qicut_auto_time_caption_words, qicut_build_canvas_template,
+    qicut_canvas_template_catalog, qicut_caption_cue_id, qicut_caption_look_catalog,
+    qicut_clip_motion_preset_catalog, qicut_format_webvtt_document,
     qicut_layer_animation_preset_catalog, qicut_parse_cube_lut, qicut_parse_webvtt_document,
     qicut_step_frame_time_us, qicut_timeline_marker_position_us,
     qicut_timeline_transition_is_current, qicut_transcript_page, qicut_transcript_selection_ranges,
@@ -3339,6 +3340,37 @@ pub struct QiCutProjectOutputColorTransformSetInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutColorGradeLayerSetInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    /// Create or replace this shared project color layer. Existing clips referencing its ID update together.
+    pub layer: QiCutColorGradeLayer,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutColorGradeLayerRemoveInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    /// Remove only an unreferenced layer; detach it from clips first.
+    pub layer_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutClipsColorGradeLayerSetInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    /// Unique video/overlay clips to update atomically.
+    #[schemars(length(min = 1, max = 1024))]
+    pub clip_ids: Vec<String>,
+    pub layer_id: String,
+    /// true attaches the shared layer; false detaches it from each clip.
+    pub attached: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutClipColorAdjustFieldBatchInput {
     pub project_id: String,
     pub expected_revision: u64,
@@ -4665,6 +4697,9 @@ impl QiCutMcpServer {
                 "clip.patch_color_curve_batch",
                 "clip.set_input_color_transform",
                 "project.set_output_color_transform",
+                "project.set_color_grade_layer",
+                "project.remove_color_grade_layer",
+                "clips.set_color_grade_layer",
                 "clip.copy_color_adjust",
                 "clip.copy_color_grade",
                 "clip.reset_color_grade",
@@ -4754,6 +4789,8 @@ impl QiCutMcpServer {
                 "canvas.ai_generation_other_media_providers",
                 "color.full_ocio_pipeline",
                 "color.node_workbench_and_freeform_curves",
+                "color.shared_grade_native_desktop_workbench",
+                "openfilm.shared_grade_export_roundtrip",
                 "caption.full_css_visual_workbench",
                 "masks.custom_css_roundtrip",
                 "masks.custom_css_and_arbitrary_compositing",
@@ -4936,6 +4973,17 @@ impl QiCutMcpServer {
                 "color_management": {
                     "input_transform": "One registered .cube/.ctf/.clf transform per video/overlay clip; applied before the clip's grade and visual effects",
                     "output_transform": "One registered .cube/.ctf/.clf transform per project; applied after the sequence has composited every layer and caption in preview, scopes, playback and export",
+                    "shared_project_grade_layers": {
+                        "available": true,
+                        "project_field": "color_grade_layers",
+                        "clip_field": "visual.color_grade_layer_ids (ordered)",
+                        "clip_layer_reference_limit": 64,
+                        "combined_color_effect_limit_per_clip": 64,
+                        "tools": ["project.set_color_grade_layer", "project.remove_color_grade_layer", "clips.set_color_grade_layer"],
+                        "render_order": "clip_input_transform -> shared_grade_layers_in_clip_order -> clip_local_grade_and_effects",
+                        "openfilm_import": "Editable looks/group-*.ctf grades reuse one QiCut layer ID across referencing clips; unsupported transforms remain on the bounded LUT-chain importer",
+                        "known_limits": ["native Win32 ColorDesk controls are not implemented", "project.export_openfilm does not yet write shared group CTF files or references"]
+                    },
                     "ctf_clf_import": "CTF/CLF sources are converted to QiCut-managed tetrahedral 65-cubed LUTs",
                     "known_limits": ["OpenFilm's SDR basic sliders are still approximations and are not colorimetrically equivalent to its ACEScct/OCIO grading operations", "The output transform is a registered 3D LUT; full OCIO configuration, color-space discovery, and scene-linear precision management are not implemented"]
                 },
@@ -5343,6 +5391,8 @@ impl QiCutMcpServer {
                     "asset_count": project.assets.len(),
                     "lut_count": project.luts.len(),
                     "luts": &project.luts,
+                    "color_grade_layer_count": project.color_grade_layers.len(),
+                    "color_grade_layers": &project.color_grade_layers,
                     "color_management": &project.color_management,
                     "composition_count": project.compositions.len(),
                     "canvas_count": project.canvases.len(),
@@ -16691,6 +16741,84 @@ impl QiCutMcpServer {
         }
         let command = QiCutEditCommand::SetProjectOutputColorTransform {
             lut_id: input.lut_id,
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "project.set_color_grade_layer",
+        description = "Create or update a project-owned color-grade layer. Clips that reference its layer ID share the same editable grade and update together. The layer supports the native seven basic controls, OpenFilm-style color wheels, and static color effects; preview and export use the shared project render path. IDs are global project object IDs, names are limited to 128 printable characters, each layer holds at most 64 effects, and the combined referenced shared stack is capped at 64 color effects per clip."
+    )]
+    async fn project_set_color_grade_layer(
+        &self,
+        Parameters(input): Parameters<QiCutColorGradeLayerSetInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let command = QiCutEditCommand::SetColorGradeLayer { layer: input.layer };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "project.remove_color_grade_layer",
+        description = "Remove an unreferenced project-owned color-grade layer. The operation is revision-checked and undoable. Detach the layer from all clips first; removing an attached layer is rejected so projects cannot retain dangling grade IDs."
+    )]
+    async fn project_remove_color_grade_layer(
+        &self,
+        Parameters(input): Parameters<QiCutColorGradeLayerRemoveInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let command = QiCutEditCommand::RemoveColorGradeLayer {
+            layer_id: input.layer_id,
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "clips.set_color_grade_layer",
+        description = "Atomically attach or detach one shared project color-grade layer to 1-1024 unique video/overlay clips. Clip references preserve layer order; newly attached layers are appended. Locked tracks, missing clips, duplicate IDs, and missing layers are rejected. The entire membership edit is one revision-checked undoable transaction."
+    )]
+    async fn clips_set_color_grade_layer(
+        &self,
+        Parameters(input): Parameters<QiCutClipsColorGradeLayerSetInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let command = QiCutEditCommand::SetClipsColorGradeLayer {
+            clip_ids: input.clip_ids,
+            layer_id: input.layer_id,
+            attached: input.attached,
         };
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {

@@ -11,6 +11,12 @@
 
 The source of truth is a portable QiCut project manifest plus referenced assets. The first manifest is named QiCut.project.json and declares schema version 1.
 
+## Shared project color-grade layers
+
+`QiCutProject.color_grade_layers` owns project-level `QiCutColorGradeLayer` values. Each `QiCutClipVisual.color_grade_layer_ids` is an ordered set of references, so attached clips share one editable grade rather than duplicated values. Project validation enforces global ID uniqueness, valid grade ranges and effects, registered LUT references, unique clip references, and video/overlay-only attachment. `QiCutCore.rs` exposes revision-checked, undoable set/remove/attach/detach commands; MCP provides the corresponding project and batch-clip tools. The renderer applies input transforms first, then shared layers in clip reference order, then clip-local grade and effects. The shared grade filters use the same prepared wheel/curve/LUT caches and FFmpeg graph as preview, playback, scopes, and export.
+
+The browser-free OpenFilm importer recognizes editable `looks/group-*.ctf` grades that fit QiCut's native CTF grade parser and interns each file as one shared project layer; clips that reference the same source path reuse its ID. Other CTF/CLF transforms stay on the existing bounded LUT-chain import path. Win32 ColorDesk controls and OpenFilm export of shared group files/clip references remain unfinished, so this is not yet a complete ColorDesk round trip.
+
 ## Native Color Curves inspector
 
 The Win32 inspector keeps effect-stack management in `FX` and exposes a separate `CV` page for curve grading. `CV` cycles through the selected clip's RGB/Hue curve effects, selects the four RGB channels or eight Hue/OCIO channels, and expands the shared control-point graph to the available inspector height. RGB graphs overlay the same graded-frame 256-bin luma histogram used by OpenFilm's CurveEditor, with square-root normalization and a faint filled profile; the bins come from the asynchronous 640 px clip analysis shared with Color Scopes. Results render only while project revision, sequence, clip, and frame time still match. Entering `CV` requests the selected clip frame, and `HIST` refreshes it. Point edits, freehand RGB drawing, context deletion, capture-loss cancellation, and revision-checked undo all use the existing curve transaction path. The page is an incremental native workflow; the unified OpenFilm ColorDesk workbench is still outstanding.
