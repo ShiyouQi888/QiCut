@@ -199,6 +199,15 @@ fn qicut_scope_target_buttons(right: i32) -> (RECT, RECT) {
     )
 }
 
+fn qicut_scope_white_balance_button(right: i32) -> RECT {
+    RECT {
+        left: right - 276,
+        top: qicut_editor::QICUT_INSPECTOR_PANEL_TOP - 3,
+        right: right - 228,
+        bottom: qicut_editor::QICUT_INSPECTOR_PANEL_TOP + 18,
+    }
+}
+
 fn qicut_scope_match_button(right: i32) -> RECT {
     RECT {
         left: right - 222,
@@ -226,6 +235,14 @@ pub(super) fn qicut_handle_scope_click(hwnd: HWND, x: i32, y: i32, left: i32, ri
             unsafe { PostMessageW(hwnd, QICUT_WM_REFRESH, 0, 0) };
             return true;
         }
+    }
+    let white_balance_button = qicut_scope_white_balance_button(right);
+    if (white_balance_button.top..white_balance_button.bottom).contains(&y)
+        && (white_balance_button.left..white_balance_button.right).contains(&x)
+    {
+        super::qicut_color_white_balance_view::qicut_toggle_white_balance_picker(hwnd);
+        unsafe { PostMessageW(hwnd, QICUT_WM_REFRESH, 0, 0) };
+        return true;
     }
     let match_button = qicut_scope_match_button(right);
     if (match_button.top..match_button.bottom).contains(&y)
@@ -482,6 +499,28 @@ pub(super) unsafe fn qicut_draw_color_scopes(
         .is_some_and(|key| qicut_scope_key_matches_playhead(state, key));
     unsafe {
         qicut_scope_text(hdc, left + 16, title_top, "COLOR SCOPES", QICUT_SCOPE_TEXT);
+        let white_balance_active =
+            super::qicut_color_white_balance_view::qicut_white_balance_picker_active();
+        let white_balance_running =
+            super::qicut_color_white_balance_view::qicut_white_balance_picker_running();
+        let white_balance_available =
+            super::qicut_color_white_balance_view::qicut_white_balance_picker_available(state);
+        qicut_scope_button(
+            hdc,
+            qicut_scope_white_balance_button(right),
+            if white_balance_active {
+                "CANCEL"
+            } else if white_balance_running {
+                "WAIT"
+            } else {
+                "PICK"
+            },
+            if white_balance_active || white_balance_available {
+                QICUT_SCOPE_ACCENT
+            } else {
+                QICUT_SCOPE_MUTED
+            },
+        );
         let can_match = super::qicut_color_match_view::qicut_color_match_selection_available(state)
             && !super::qicut_color_match_view::qicut_color_match_pending();
         qicut_scope_button(

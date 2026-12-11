@@ -16,6 +16,8 @@ mod qicut_color_match_view;
 mod qicut_color_scopes_view;
 #[path = "QiCutColorShotScrub.rs"]
 mod qicut_color_shot_scrub;
+#[path = "QiCutColorWhiteBalanceView.rs"]
+mod qicut_color_white_balance_view;
 #[path = "QiCutCompositionWorkspace.rs"]
 mod qicut_composition_workspace;
 #[path = "QiCutEditor.rs"]
@@ -685,6 +687,13 @@ unsafe extern "system" fn qicut_window_proc(
                     InvalidateRect(hwnd, null(), 0);
                 }
                 SetFocus(hwnd);
+                if qicut_color_white_balance_view::qicut_handle_preview_point_click(
+                    hwnd,
+                    (lparam as i16) as i32,
+                    ((lparam >> 16) as i16) as i32,
+                ) {
+                    return 0;
+                }
                 if qicut_editor::qicut_color_match_value_entry_active()
                     && let Err(error) = qicut_editor::qicut_commit_color_match_value_entry()
                 {
@@ -1664,6 +1673,13 @@ unsafe extern "system" fn qicut_window_proc(
                 0
             }
             WM_KEYDOWN => {
+                if wparam as u32 == u32::from(VK_ESCAPE)
+                    && qicut_color_white_balance_view::qicut_cancel_white_balance_picker()
+                {
+                    qicut_set_status("White-balance point picking cancelled".to_owned());
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
                 if wparam as u32 == u32::from(VK_ESCAPE)
                     && qicut_editor::qicut_timeline_audio_gain_drag_active()
                 {

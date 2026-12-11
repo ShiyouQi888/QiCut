@@ -402,6 +402,7 @@ pub(super) fn qicut_decode_library_image(bytes: &[u8]) -> Result<QiCutPreviewFra
         width,
         height,
         bgra_pixels,
+        rendered_at_us: None,
     })
 }
 

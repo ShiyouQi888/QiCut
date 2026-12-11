@@ -1597,6 +1597,7 @@ pub(super) struct QiCutPreviewFrame {
     pub(super) width: u32,
     pub(super) height: u32,
     pub(super) bgra_pixels: Vec<u8>,
+    pub(super) rendered_at_us: Option<u64>,
 }
 
 struct QiCutPlaybackState {
@@ -21743,6 +21744,7 @@ fn qicut_playback_worker(job: QiCutPlaybackJob) {
                 preview: QiCutPreviewFrame {
                     width: next_frame.width,
                     height: next_frame.height,
+                    rendered_at_us: Some(next_frame.presentation_time_us),
                     bgra_pixels: next_frame.bgra_pixels,
                 },
             };
@@ -22040,7 +22042,7 @@ fn qicut_render_preview_frame(
     let path = store
         .resolve_export_path(&result.output_relative_path)
         .map_err(|error| error.to_string())?;
-    let preview = qicut_load_preview(&path)?;
+    let preview = qicut_load_preview(&path, Some(time_us))?;
     Ok((preview, path))
 }
 
@@ -22110,7 +22112,7 @@ pub(super) fn qicut_render_still_moment_strip(
             .resolve_export_path(&relative_path)
             .map_err(|error| error.to_string())
             .and_then(|path| {
-                let frame = qicut_load_preview(&path);
+                let frame = qicut_load_preview(&path, Some(time_us));
                 let cleanup = std::fs::remove_file(&path);
                 match (frame, cleanup) {
                     (Ok(frame), Ok(())) => Ok(frame),
@@ -22165,7 +22167,7 @@ pub(super) fn qicut_render_still_moment_preview(
     let path = store
         .resolve_export_path(&result.output_relative_path)
         .map_err(|error| error.to_string())?;
-    let preview = qicut_load_preview(&path);
+    let preview = qicut_load_preview(&path, Some(time_us));
     let cleanup = std::fs::remove_file(&path);
     if let Err(error) = cleanup
         && preview.is_ok()
@@ -23260,7 +23262,10 @@ fn qicut_export_audio_stems(
     })
 }
 
-fn qicut_load_preview(path: &Path) -> Result<QiCutPreviewFrame, String> {
+fn qicut_load_preview(
+    path: &Path,
+    rendered_at_us: Option<u64>,
+) -> Result<QiCutPreviewFrame, String> {
     let image = image::ImageReader::open(path)
         .map_err(|error| error.to_string())?
         .with_guessed_format()
@@ -23277,6 +23282,7 @@ fn qicut_load_preview(path: &Path) -> Result<QiCutPreviewFrame, String> {
         width,
         height,
         bgra_pixels,
+        rendered_at_us,
     })
 }
 
@@ -23307,6 +23313,7 @@ fn qicut_load_thumbnail_preview(path: &Path) -> Result<QiCutPreviewFrame, String
         width,
         height,
         bgra_pixels,
+        rendered_at_us: None,
     })
 }
 
@@ -23339,6 +23346,7 @@ fn qicut_load_thumbnail_preview_bytes(bytes: &[u8]) -> Result<QiCutPreviewFrame,
         width,
         height,
         bgra_pixels,
+        rendered_at_us: None,
     })
 }
 
