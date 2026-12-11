@@ -427,7 +427,7 @@ OpenFilm 工程导出闭环持续扩展：MCP `project.export_openfilm` 将选�
 
 ### 4. 高级媒体能力
 
-- 完善 LUT/色彩管理、字幕视觉工作台与逐字变换、OpenFilm 对齐的人像分割/去背和可选美颜。保音高变速已通过共享音频渲染图中的 FFmpeg `atempo` 链覆盖原生播放与导出；链上每级速率限制在 0.5×–2×，总倍率覆盖项目允许的 0.1×–100×。静态图去背已有本地 BiRefNet 推理与 MCP 闭环；视频去背支持随包 MODNet Portrait、BiRefNet 主体模式、无需模型的全分辨率色度键和 MODNet + ViTMatte trimap 边缘细化，最多离线处理 600 帧并导入带 Alpha 的 QTRLE/ARGB MOV。ViTMatte 细化输入长边限制为 1024 像素，仅对 trimap 不确定区域使用其预测值；色度键在完整分辨率下限于 16,777,216 像素/帧；`edge` 与 `shrink` 提供有界 RGB 引导平滑和蒙版收缩/扩张；`temporal_stability` 对 AI 模型模式默认 0.35、色度键默认 0，可显式开启 RGB 门控帧间 Alpha 平滑。OpenFilm 快速模式 0 已通过固定 MediaPipe ImageSegmenter 路径提供离线 alpha MOV；光流时序跟踪、实时预览和人像美颜仍未实现；QiCut 色度边缘平滑为 3×3 近似，不等同 OpenFilm WebGL 多尺度算法。
+- 完善 LUT/色彩管理、字幕视觉工作台与逐字变换、OpenFilm 对齐的人像分割/去背和可选美颜。保音高变速已通过共享音频渲染图中的 FFmpeg `atempo` 链覆盖原生播放与导出；链上每级速率限制在 0.5×–2×，总倍率覆盖项目允许的 0.1×–100×。静态图去背已有本地 BiRefNet 推理与 MCP 闭环；视频去背支持随包 MODNet Portrait、BiRefNet 主体模式、无需模型的全分辨率色度键和 MODNet + ViTMatte trimap 边缘细化，最多离线处理 600 帧并导入带 Alpha 的 QTRLE/ARGB MOV。ViTMatte 细化输入长边限制为 1024 像素，仅对 trimap 不确定区域使用其预测值；色度键在完整分辨率下限于 16,777,216 像素/帧；`edge` 与 `shrink` 提供有界 RGB 引导平滑和蒙版收缩/扩张；`temporal_stability` 对 AI 模型模式默认 0.35、色度键默认 0，可显式开启 RGB 门控帧间 Alpha 平滑。OpenFilm 快速模式 0 已通过固定 MediaPipe ImageSegmenter 路径提供离线 alpha MOV；MCP `media.cutout_video_preview` 可只读预览一张透明抠像帧，但实时时间线预览、光流时序跟踪和人像美颜仍未实现；QiCut 色度边缘平滑为 3×3 近似，不等同 OpenFilm WebGL 多尺度算法。
 - 每个 AI/视觉模型有固定版本、来源/许可、校验和、缓存、取消、资源上限及离线行为；静态图/视频 AI 模型首次使用需要获取固定模型，缓存后可离线复用，模型获取失败时不会回退到远程生成。视频 mode 3 色度键完全本地、无需模型下载。视频去背受 600 帧、60 fps、30 分钟和 1 GiB 输出上限约束。
 - 预览与导出通过同一节点语义，输出差异有明确容差和回归样例。
 
@@ -578,3 +578,4 @@ OpenFilm's `planCutRange` workflow now maps to the core `CutTimelineRange` trans
 ## CJK font-family ordering
 
 2026-12-12 The shared native font picker now places installed system families with verified Simplified Chinese, Japanese, and Korean representative glyph coverage ahead of other system fonts, ordered by script group and alphabetically within each group. Coverage comes from each installed face's cmap table rather than family-name heuristics. Existing recent and project-managed fonts stay before the system catalog; arbitrary custom fallback names remain editable. Hover previews and CSS `@font-face` discovery remain open gaps.
+2026-12-12 MCP 视频抠像帧预览：新增只读 `media.cutout_video_preview`，从已登记视频按 `time_us` 抽取最近帧，复用 MediaPipe、MODNet、BiRefNet、色度键或 ViTMatte 路径，输出有长边上限的透明 PNG 内嵌图像及结构化蒙版元数据；revision、资产类型和本地路径均校验；不生成预览文件/资产或工程历史，固定模型首次使用可写入本机模型缓存。单帧没有邻帧，因此不应用 temporal stability；实时时间线预览与光流仍是缺口。离线 workspace 编译、格式与严格 Clippy 检查通过；未运行测试、模型实推理或视觉验收。

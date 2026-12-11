@@ -1,7 +1,11 @@
 //! Native QiCut vision inference backed by ONNX Runtime.
 
+#[path = "QiCutVisionVideoPreview.rs"]
+mod qicut_video_preview;
 #[path = "QiCutVisionFaceProtection.rs"]
 mod qicut_vision_face_protection;
+
+pub use qicut_video_preview::{QiCutVisionVideoFramePreview, qicut_preview_video_cutout_frame};
 
 use std::{
     env, fs,

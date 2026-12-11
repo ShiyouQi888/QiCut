@@ -9,6 +9,7 @@ use tempfile::Builder;
 
 use super::QiCutVisionCutoutInput;
 use super::QiCutVisionVideoCutoutInput;
+use super::QiCutVisionVideoPreviewInput;
 
 pub(super) async fn qicut_cutout_registered_image(
     store: QiCutProjectStore,
@@ -677,6 +678,136 @@ pub(super) async fn qicut_cutout_registered_video(
             "despill": cutout.chroma_key.despill
         }
     }))
+}
+
+pub(super) async fn qicut_preview_registered_video_frame(
+    store: &QiCutProjectStore,
+    project: &QiCutProject,
+    input: &QiCutVisionVideoPreviewInput,
+) -> Result<qicut_vision::QiCutVisionVideoFramePreview, (String, String)> {
+    if project.revision != input.expected_revision {
+        return Err((
+            "REVISION_CONFLICT".to_owned(),
+            format!(
+                "expected project revision {}, current revision is {}",
+                input.expected_revision, project.revision
+            ),
+        ));
+    }
+    let mode_id = input.mode.unwrap_or(1);
+    let model = match mode_id {
+        0 => qicut_vision::QiCutVisionVideoModel::PersonFast,
+        1 => qicut_vision::QiCutVisionVideoModel::Portrait,
+        2 => qicut_vision::QiCutVisionVideoModel::Subject,
+        3 => qicut_vision::QiCutVisionVideoModel::ChromaKey,
+        4 => qicut_vision::QiCutVisionVideoModel::VitMatte,
+        _ => {
+            return Err((
+                "INVALID_VISION_OPTION".to_owned(),
+                "mode must be 0 (MediaPipe fast person), 1 (portrait), 2 (subject), 3 (chroma key), or 4 (ViTMatte refinement)".to_owned(),
+            ));
+        }
+    };
+    let chroma_options_supplied = input.key_color.is_some()
+        || input.key_tolerance.is_some()
+        || input.key_softness.is_some()
+        || input.despill.is_some();
+    if model != qicut_vision::QiCutVisionVideoModel::ChromaKey && chroma_options_supplied {
+        return Err((
+            "INVALID_VISION_OPTION".to_owned(),
+            "key_color, key_tolerance, key_softness, and despill are available only for mode 3"
+                .to_owned(),
+        ));
+    }
+    let edge = input.edge.unwrap_or(
+        if model == qicut_vision::QiCutVisionVideoModel::PersonFast {
+            0.0
+        } else {
+            0.25
+        },
+    );
+    let shrink = input.shrink.unwrap_or(0.0);
+    if !edge.is_finite() || !(0.0..=1.0).contains(&edge) {
+        return Err((
+            "INVALID_VISION_OPTION".to_owned(),
+            "edge must be finite and within 0..=1".to_owned(),
+        ));
+    }
+    if !shrink.is_finite() || !(-1.0..=1.0).contains(&shrink) {
+        return Err((
+            "INVALID_VISION_OPTION".to_owned(),
+            "shrink must be finite and within -1..=1".to_owned(),
+        ));
+    }
+    let default_chroma = qicut_vision::QiCutVisionChromaKeySettings::default();
+    let (key_color_rgb, _) = qicut_parse_chroma_key_color(input.key_color.as_deref())?;
+    let key_tolerance = input
+        .key_tolerance
+        .unwrap_or(f64::from(default_chroma.tolerance));
+    let key_softness = input
+        .key_softness
+        .unwrap_or(f64::from(default_chroma.softness));
+    let despill = input.despill.unwrap_or(f64::from(default_chroma.despill));
+    for (name, value) in [
+        ("key_tolerance", key_tolerance),
+        ("key_softness", key_softness),
+        ("despill", despill),
+    ] {
+        if !value.is_finite() || !(0.0..=1.0).contains(&value) {
+            return Err((
+                "INVALID_VISION_OPTION".to_owned(),
+                format!("{name} must be finite and within 0..=1"),
+            ));
+        }
+    }
+
+    let source_asset = project
+        .assets
+        .iter()
+        .find(|asset| asset.id == input.asset_id)
+        .ok_or_else(|| {
+            (
+                "NOT_FOUND".to_owned(),
+                "asset_id is not registered in this project".to_owned(),
+            )
+        })?;
+    if source_asset.kind != QiCutAssetKind::Video {
+        return Err((
+            "INVALID_ASSET_KIND".to_owned(),
+            "media.cutout_video_preview requires a registered video asset".to_owned(),
+        ));
+    }
+    let source_path = store
+        .resolve_asset_path(&source_asset.relative_path)
+        .map_err(|error| (error.code().to_owned(), error.to_string()))?;
+    let metadata = fs::symlink_metadata(&source_path)
+        .map_err(|error| ("ASSET_READ_FAILED".to_owned(), error.to_string()))?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err((
+            "INVALID_ASSET_PATH".to_owned(),
+            "the registered video must resolve to a regular non-symlink file".to_owned(),
+        ));
+    }
+    let preview = qicut_vision::qicut_preview_video_cutout_frame(
+        source_path,
+        input.time_us,
+        model,
+        qicut_vision::QiCutVisionMaskOptions {
+            edge: edge as f32,
+            shrink: shrink as f32,
+            temporal_stability: 0.0,
+            chroma_key: qicut_vision::QiCutVisionChromaKeySettings {
+                key_color_rgb,
+                tolerance: key_tolerance as f32,
+                softness: key_softness as f32,
+                despill: despill as f32,
+            },
+        },
+        input.max_edge.unwrap_or(960),
+    )
+    .await
+    .map_err(|error| ("VISION_PREVIEW_FAILED".to_owned(), error.to_string()))?;
+    Ok(preview)
 }
 
 fn qicut_parse_chroma_key_color(

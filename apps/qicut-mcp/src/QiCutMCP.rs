@@ -3,7 +3,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     fs,
-    io::{Read, Write},
+    io::{Cursor, Read, Write},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -882,6 +882,41 @@ pub struct QiCutVisionVideoCutoutInput {
     #[schemars(range(min = 0.0, max = 1.0))]
     pub key_softness: Option<f64>,
     /// Green spill removal from 0 to 1; defaults to 0.35. Only for mode 3.
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub despill: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutVisionVideoPreviewInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+    /// Current project revision returned by project.inspect.
+    pub expected_revision: u64,
+    /// Registered video asset to preview; the project is not changed.
+    pub asset_id: String,
+    /// Source time in microseconds; the closest source frame is returned.
+    pub time_us: u64,
+    /// OpenFilm cutout mode: 0 MediaPipe person, 1 MODNet, 2 BiRefNet, 3 chroma key, 4 ViTMatte.
+    #[schemars(range(min = 0, max = 4))]
+    pub mode: Option<u8>,
+    /// Image-guided edge smoothing; defaults to 0 for mode 0 and 0.25 otherwise.
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub edge: Option<f64>,
+    /// Contract positive or expand negative alpha edges; defaults to 0.
+    #[schemars(range(min = -1.0, max = 1.0))]
+    pub shrink: Option<f64>,
+    /// Longest output image edge; defaults to 960 and accepts 128–1280 pixels.
+    #[schemars(range(min = 128, max = 1280))]
+    pub max_edge: Option<u32>,
+    /// Chroma-key color as #RGB, #RRGGBB, or #RRGGBBAA; only for mode 3.
+    pub key_color: Option<String>,
+    /// Chroma similarity tolerance from 0 to 1; only for mode 3.
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub key_tolerance: Option<f64>,
+    /// Chroma edge softness from 0 to 1; only for mode 3.
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub key_softness: Option<f64>,
+    /// Green spill removal from 0 to 1; only for mode 3.
     #[schemars(range(min = 0.0, max = 1.0))]
     pub despill: Option<f64>,
 }
@@ -4657,6 +4692,7 @@ impl QiCutMcpServer {
                 "media.probe",
                 "media.cutout_background",
                 "media.cutout_video_background",
+                "media.cutout_video_preview",
                 "media.proxy_status",
                 "media.proxy_generate",
                 "media.link_locations.list",
@@ -8619,6 +8655,107 @@ impl QiCutMcpServer {
             Ok(result) => Self::response_ok(result),
             Err((code, message)) => Self::response_error(code, message),
         }
+    }
+
+    #[tool(
+        name = "media.cutout_video_preview",
+        description = "Preview one source frame with the same local model, chroma-key, edge, and shrink controls used by media.cutout_video_background. Returns a transparent PNG image to the AI and does not create a preview output file or project asset or change project revision; pinned models may be cached locally on first use. Select a video frame by time_us and set mode 0–4; output is downscaled to max_edge (default 960, max 1280). temporal_stability is intentionally not applied to this single-frame preview."
+    )]
+    async fn media_cutout_video_preview(
+        &self,
+        Parameters(input): Parameters<QiCutVisionVideoPreviewInput>,
+    ) -> CallToolResult {
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => {
+                return CallToolResult::structured_error(json!({
+                    "code": "PROJECT_ACCESS_ERROR",
+                    "message": message
+                }));
+            }
+        };
+        let preview = match qicut_vision_tools::qicut_preview_registered_video_frame(
+            &self.store,
+            &project,
+            &input,
+        )
+        .await
+        {
+            Ok(preview) => preview,
+            Err((code, message)) => {
+                return CallToolResult::structured_error(
+                    json!({ "code": code, "message": message }),
+                );
+            }
+        };
+        let foreground_coverage = preview.foreground_coverage;
+        let time_us = preview.time_us;
+        let width = preview.width;
+        let height = preview.height;
+        let Some(rgba) = image::RgbaImage::from_raw(width, height, preview.rgba) else {
+            return CallToolResult::structured_error(json!({
+                "code": "VISION_PREVIEW_INVALID_IMAGE",
+                "message": "the local cutout preview returned an invalid RGBA frame"
+            }));
+        };
+        let mut png = Cursor::new(Vec::new());
+        if let Err(error) =
+            image::DynamicImage::ImageRgba8(rgba).write_to(&mut png, image::ImageFormat::Png)
+        {
+            return CallToolResult::structured_error(json!({
+                "code": "VISION_PREVIEW_ENCODE_FAILED",
+                "message": error.to_string()
+            }));
+        }
+        if png.get_ref().len() > 8 * 1024 * 1024 {
+            return CallToolResult::structured_error(json!({
+                "code": "VISION_PREVIEW_TOO_LARGE",
+                "message": "the cutout preview PNG exceeds the 8 MiB MCP image limit"
+            }));
+        }
+        let mode = input.mode.unwrap_or(1);
+        let max_edge = input.max_edge.unwrap_or(960);
+        let mut response = CallToolResult::success(vec![
+            ContentBlock::image(
+                base64::Engine::encode(
+                    &base64::engine::general_purpose::STANDARD,
+                    png.into_inner(),
+                ),
+                "image/png",
+            ),
+            ContentBlock::text(format!(
+                "QiCut cutout preview: asset {} at {} us (mode {}, {}×{}, {:.1}% foreground). Project unchanged.",
+                input.asset_id,
+                time_us,
+                mode,
+                width,
+                height,
+                foreground_coverage * 100.0
+            )),
+        ]);
+        response.structured_content = Some(json!({
+            "project_id": input.project_id,
+            "project_revision": project.revision,
+            "asset_id": input.asset_id,
+            "time_us": time_us,
+            "width": width,
+            "height": height,
+            "foreground_coverage": foreground_coverage,
+            "mode": mode,
+            "model": match mode {
+                0 => "mediapipe_selfie_segmenter_fast",
+                1 => "modnet_portrait",
+                2 => "birefnet_subject",
+                3 => "chroma_key",
+                _ => "vitmatte_refinement",
+            },
+            "edge": input.edge.unwrap_or(if mode == 0 { 0.0 } else { 0.25 }),
+            "shrink": input.shrink.unwrap_or(0.0),
+            "max_edge": max_edge,
+            "temporal_stability_applied": false,
+            "project_changed": false
+        }));
+        response
     }
 
     #[tool(
