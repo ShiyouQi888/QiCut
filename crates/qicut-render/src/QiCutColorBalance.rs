@@ -10,6 +10,11 @@ const QICUT_BALANCE_MIDDLE_TARGET: f64 = 0.42;
 const QICUT_BALANCE_HEADROOM: f64 = 0.94;
 const QICUT_BALANCE_REFERENCE_KELVIN: f64 = 6500.0;
 const QICUT_BALANCE_KELVIN_PER_SLIDER_UNIT: f64 = 35.0;
+const QICUT_WHITE_BALANCE_POINT_WARM_STOPS: f64 = 0.4;
+const QICUT_WHITE_BALANCE_POINT_TINT_STOPS: f64 = 0.3;
+const QICUT_WHITE_BALANCE_POINT_MIN_SIGNAL: f64 = 1.0e-4;
+const QICUT_WHITE_BALANCE_POINT_TOLERANCE_STOPS: f64 = 0.004;
+pub const QICUT_WHITE_BALANCE_POINT_MAX_ITERATIONS: u8 = 8;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct QiCutColorBalanceAnalysis {
@@ -23,6 +28,54 @@ pub struct QiCutColorBalanceAnalysis {
     pub tint_delta: f64,
     pub exposure_delta_stops: f64,
     pub color_adjust: QiCutColorAdjust,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct QiCutPointWhiteBalanceAnalysis {
+    pub time_us: u64,
+    pub x_percent: f64,
+    pub y_percent: f64,
+    pub sample_pixels: u32,
+    pub sample_rgb_before: [f64; 3],
+    pub sample_rgb_after: [f64; 3],
+    pub iterations: u8,
+    pub temperature_delta: f64,
+    pub tint_delta: f64,
+    pub color_adjust: QiCutColorAdjust,
+}
+
+/// Convert one display-referred neutral-point sample into an OpenFilm-style
+/// temperature/tint correction step. The caller re-renders between steps so
+/// non-linear effects in the shared graph are included in the next estimate.
+pub fn qicut_white_balance_point_step(sample_rgb: [f64; 3]) -> Result<(f64, f64), String> {
+    if sample_rgb
+        .iter()
+        .any(|channel| !channel.is_finite() || !(0.0..=1.0).contains(channel))
+    {
+        return Err("white-balance point sample must be finite normalized RGB".to_owned());
+    }
+    if sample_rgb
+        .iter()
+        .all(|channel| *channel <= QICUT_WHITE_BALANCE_POINT_MIN_SIGNAL)
+    {
+        return Err("white-balance point is too dark to estimate a neutral color".to_owned());
+    }
+    let green = sample_rgb[1].max(QICUT_WHITE_BALANCE_POINT_MIN_SIGNAL);
+    let red_stops = (sample_rgb[0].max(QICUT_WHITE_BALANCE_POINT_MIN_SIGNAL) / green).log2();
+    let blue_stops = (sample_rgb[2].max(QICUT_WHITE_BALANCE_POINT_MIN_SIGNAL) / green).log2();
+    if red_stops.abs() < QICUT_WHITE_BALANCE_POINT_TOLERANCE_STOPS
+        && blue_stops.abs() < QICUT_WHITE_BALANCE_POINT_TOLERANCE_STOPS
+    {
+        return Ok((0.0, 0.0));
+    }
+    let temperature_delta =
+        (blue_stops - red_stops) / (2.0 * QICUT_WHITE_BALANCE_POINT_WARM_STOPS) * 100.0;
+    let tint_delta =
+        -((red_stops + blue_stops) / 2.0) / QICUT_WHITE_BALANCE_POINT_TINT_STOPS * 100.0;
+    if !temperature_delta.is_finite() || !tint_delta.is_finite() {
+        return Err("white-balance point correction produced a non-finite value".to_owned());
+    }
+    Ok((temperature_delta, tint_delta))
 }
 
 pub fn qicut_recommend_color_balance(

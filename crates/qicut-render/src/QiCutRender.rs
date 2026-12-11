@@ -79,7 +79,10 @@ pub use qicut_animated_sticker::{
 use qicut_blend::qicut_hsl_blend_component_expression;
 use qicut_caption::qicut_webvtt_to_ass;
 use qicut_color::{qicut_color_wheels_cube, qicut_rgb_curves_cube};
-pub use qicut_color_balance::{QiCutColorBalanceAnalysis, qicut_recommend_color_balance};
+pub use qicut_color_balance::{
+    QICUT_WHITE_BALANCE_POINT_MAX_ITERATIONS, QiCutColorBalanceAnalysis,
+    QiCutPointWhiteBalanceAnalysis, qicut_recommend_color_balance, qicut_white_balance_point_step,
+};
 pub use qicut_color_match::{
     QiCutColorMatchAnalysis, QiCutColorMatchGrade, QiCutColorMatchMoments,
     QiCutColorMatchReference, qicut_aggregate_color_match_moments, qicut_color_match_grade,
@@ -390,6 +393,17 @@ pub struct QiCutColorScopesResult {
     pub height: u32,
     pub requested_max_edge: u32,
     pub scopes: QiCutColorScopes,
+}
+
+pub struct QiCutWhiteBalancePointRequest<'a> {
+    pub store: &'a QiCutProjectStore,
+    pub project: &'a QiCutProject,
+    pub sequence_id: &'a str,
+    pub clip_id: &'a str,
+    pub time_us: Option<u64>,
+    pub x_percent: f64,
+    pub y_percent: f64,
+    pub max_edge: Option<u32>,
 }
 
 /// A cancellable, bounded-memory PCM stream rendered from a prepared QiCut sequence.
@@ -2286,6 +2300,34 @@ impl QiCutRenderEngine {
         time_us: u64,
         max_edge: Option<u32>,
     ) -> Result<QiCutColorScopesResult, QiCutRenderError> {
+        let (image, requested_max_edge) = self
+            .qicut_render_color_scope_frame(store, project, sequence_id, time_us, max_edge)
+            .await?;
+        let width = image.width();
+        let height = image.height();
+        let scopes = qicut_analyze_color_scopes(image.as_raw(), width, height)
+            .map_err(QiCutRenderError::ColorScopeAnalysis)?;
+        Ok(QiCutColorScopesResult {
+            project_id: project.project_id.clone(),
+            project_revision: project.revision,
+            sequence_id: sequence_id.to_owned(),
+            clip_id: None,
+            time_us,
+            width,
+            height,
+            requested_max_edge,
+            scopes,
+        })
+    }
+
+    async fn qicut_render_color_scope_frame(
+        &self,
+        store: &QiCutProjectStore,
+        project: &QiCutProject,
+        sequence_id: &str,
+        time_us: u64,
+        max_edge: Option<u32>,
+    ) -> Result<(image::RgbaImage, u32), QiCutRenderError> {
         let _permit = QICUT_MEDIA_ANALYSIS_SEMAPHORE
             .get_or_init(|| Semaphore::new(QICUT_MEDIA_ANALYSIS_ACTIVE_LIMIT))
             .acquire()
@@ -2359,21 +2401,7 @@ impl QiCutRenderEngine {
         let image = image::load_from_memory_with_format(&frame_bytes, image::ImageFormat::Png)
             .map_err(|error| QiCutRenderError::ColorScopeDecode(error.to_string()))?
             .into_rgba8();
-        let width = image.width();
-        let height = image.height();
-        let scopes = qicut_analyze_color_scopes(image.as_raw(), width, height)
-            .map_err(QiCutRenderError::ColorScopeAnalysis)?;
-        Ok(QiCutColorScopesResult {
-            project_id: project.project_id.clone(),
-            project_revision: project.revision,
-            sequence_id: sequence_id.to_owned(),
-            clip_id: None,
-            time_us,
-            width,
-            height,
-            requested_max_edge,
-            scopes,
-        })
+        Ok((image, requested_max_edge))
     }
 
     /// Analyze a single visual clip without changing the project snapshot.
@@ -2414,6 +2442,11 @@ impl QiCutRenderEngine {
         let duration_us = clip
             .timeline_duration_us()
             .ok_or_else(|| QiCutRenderError::ColorScopeClipTimingInvalid(clip_id.to_owned()))?;
+        if duration_us == 0 {
+            return Err(QiCutRenderError::ColorScopeClipTimingInvalid(
+                clip_id.to_owned(),
+            ));
+        }
         let end_us = start_us
             .checked_add(duration_us)
             .ok_or_else(|| QiCutRenderError::ColorScopeClipTimingInvalid(clip_id.to_owned()))?;
@@ -2447,6 +2480,177 @@ impl QiCutRenderEngine {
             .await?;
         result.clip_id = Some(clip_id.to_owned());
         Ok(result)
+    }
+
+    /// Pick a neutral point from one isolated clip frame and solve a bounded local white-balance
+    /// correction by re-rendering through the shared graph after each temperature/tint update.
+    pub async fn pick_clip_white_balance(
+        &self,
+        request: QiCutWhiteBalancePointRequest<'_>,
+    ) -> Result<QiCutPointWhiteBalanceAnalysis, QiCutRenderError> {
+        let QiCutWhiteBalancePointRequest {
+            store,
+            project,
+            sequence_id,
+            clip_id,
+            time_us,
+            x_percent,
+            y_percent,
+            max_edge,
+        } = request;
+        if !x_percent.is_finite()
+            || !y_percent.is_finite()
+            || !(0.0..=100.0).contains(&x_percent)
+            || !(0.0..=100.0).contains(&y_percent)
+        {
+            return Err(QiCutRenderError::ColorBalanceInput(
+                "white-balance point coordinates must be finite percentages in 0..=100".to_owned(),
+            ));
+        }
+        let sequence_index = project
+            .sequences
+            .iter()
+            .position(|sequence| sequence.id == sequence_id)
+            .ok_or_else(|| QiCutRenderError::SequenceNotFound(sequence_id.to_owned()))?;
+        let sequence = &project.sequences[sequence_index];
+        let (track_id, track_kind, clip) = sequence
+            .tracks
+            .iter()
+            .find_map(|track| {
+                track
+                    .clips
+                    .iter()
+                    .find(|clip| clip.id == clip_id)
+                    .map(|clip| (track.id.clone(), track.kind, clip))
+            })
+            .ok_or_else(|| QiCutRenderError::ColorScopeClipNotFound(clip_id.to_owned()))?;
+        if !matches!(track_kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay) {
+            return Err(QiCutRenderError::ColorScopeClipNotVisual(
+                clip_id.to_owned(),
+            ));
+        }
+        let start_us = clip.start_us;
+        let duration_us = clip
+            .timeline_duration_us()
+            .ok_or_else(|| QiCutRenderError::ColorScopeClipTimingInvalid(clip_id.to_owned()))?;
+        if duration_us == 0 {
+            return Err(QiCutRenderError::ColorScopeClipTimingInvalid(
+                clip_id.to_owned(),
+            ));
+        }
+        let end_us = start_us
+            .checked_add(duration_us)
+            .ok_or_else(|| QiCutRenderError::ColorScopeClipTimingInvalid(clip_id.to_owned()))?;
+        let time_us = time_us.unwrap_or(start_us + (duration_us - 1) / 2);
+        if !(start_us..end_us).contains(&time_us) {
+            return Err(QiCutRenderError::ColorScopeClipOutOfRange {
+                clip_id: clip_id.to_owned(),
+                requested_us: time_us,
+                start_us,
+                end_us,
+            });
+        }
+        let original_adjust = clip.visual.color_adjust.clone();
+        let mut color_adjust = original_adjust.clone();
+        let mut isolated_project = project.clone();
+        for track in &mut isolated_project.sequences[sequence_index].tracks {
+            track.captions.clear();
+            if track.id == track_id {
+                track.enabled = true;
+                track.clips.retain(|clip| clip.id == clip_id);
+                if let Some(clip) = track.clips.first_mut() {
+                    clip.enabled = true;
+                }
+            } else {
+                track.enabled = false;
+                track.clips.clear();
+            }
+        }
+
+        let mut sample_rgb_before = None;
+        let mut sample_rgb_after = [0.0; 3];
+        let mut sample_pixels = 0;
+        let mut iterations = 0_u8;
+        let mut last_rendered_adjust = None;
+        for _ in 0..QICUT_WHITE_BALANCE_POINT_MAX_ITERATIONS {
+            let clip = isolated_project.sequences[sequence_index]
+                .tracks
+                .iter_mut()
+                .find(|track| track.id == track_id)
+                .and_then(|track| track.clips.iter_mut().find(|clip| clip.id == clip_id))
+                .ok_or_else(|| QiCutRenderError::ColorScopeClipNotFound(clip_id.to_owned()))?;
+            clip.visual.color_adjust = color_adjust.clone();
+            let (image, _) = self
+                .qicut_render_color_scope_frame(
+                    store,
+                    &isolated_project,
+                    sequence_id,
+                    time_us,
+                    max_edge,
+                )
+                .await?;
+            let (sample_rgb, pixels) = qicut_sample_color_point(&image, x_percent, y_percent)
+                .map_err(QiCutRenderError::ColorBalanceInput)?;
+            sample_rgb_before.get_or_insert(sample_rgb);
+            sample_rgb_after = sample_rgb;
+            sample_pixels = pixels;
+            last_rendered_adjust = Some(color_adjust.clone());
+
+            let (temperature_delta, tint_delta) = qicut_white_balance_point_step(sample_rgb)
+                .map_err(QiCutRenderError::ColorBalanceInput)?;
+            if temperature_delta.abs() < 0.01 && tint_delta.abs() < 0.01 {
+                break;
+            }
+            let next_temperature =
+                (color_adjust.temperature + temperature_delta).clamp(-100.0, 100.0);
+            let next_tint = (color_adjust.tint + tint_delta).clamp(-100.0, 100.0);
+            if next_temperature == color_adjust.temperature && next_tint == color_adjust.tint {
+                break;
+            }
+            color_adjust.temperature = next_temperature;
+            color_adjust.tint = next_tint;
+            iterations = iterations.saturating_add(1);
+        }
+
+        if last_rendered_adjust.as_ref() != Some(&color_adjust) {
+            let clip = isolated_project.sequences[sequence_index]
+                .tracks
+                .iter_mut()
+                .find(|track| track.id == track_id)
+                .and_then(|track| track.clips.iter_mut().find(|clip| clip.id == clip_id))
+                .ok_or_else(|| QiCutRenderError::ColorScopeClipNotFound(clip_id.to_owned()))?;
+            clip.visual.color_adjust = color_adjust.clone();
+            let (image, _) = self
+                .qicut_render_color_scope_frame(
+                    store,
+                    &isolated_project,
+                    sequence_id,
+                    time_us,
+                    max_edge,
+                )
+                .await?;
+            (sample_rgb_after, sample_pixels) =
+                qicut_sample_color_point(&image, x_percent, y_percent)
+                    .map_err(QiCutRenderError::ColorBalanceInput)?;
+        }
+
+        let sample_rgb_before = sample_rgb_before.ok_or_else(|| {
+            QiCutRenderError::ColorBalanceInput(
+                "white-balance point did not produce a sample".to_owned(),
+            )
+        })?;
+        Ok(QiCutPointWhiteBalanceAnalysis {
+            time_us,
+            x_percent,
+            y_percent,
+            sample_pixels,
+            sample_rgb_before,
+            sample_rgb_after,
+            iterations,
+            temperature_delta: color_adjust.temperature - original_adjust.temperature,
+            tint_delta: color_adjust.tint - original_adjust.tint,
+            color_adjust,
+        })
     }
 
     /// Analyze three temporal samples and recommend a bounded SDR white-balance/exposure grade.
@@ -5500,6 +5704,40 @@ impl QiCutRenderEngine {
             ),
         }
     }
+}
+
+fn qicut_sample_color_point(
+    image: &image::RgbaImage,
+    x_percent: f64,
+    y_percent: f64,
+) -> Result<([f64; 3], u32), String> {
+    if image.width() == 0 || image.height() == 0 {
+        return Err("white-balance point frame is empty".to_owned());
+    }
+    let center_x = (x_percent / 100.0 * f64::from(image.width() - 1)).round() as u32;
+    let center_y = (y_percent / 100.0 * f64::from(image.height() - 1)).round() as u32;
+    let left = center_x.saturating_sub(3);
+    let top = center_y.saturating_sub(3);
+    let right = center_x.saturating_add(3).min(image.width() - 1);
+    let bottom = center_y.saturating_add(3).min(image.height() - 1);
+    let mut total = [0.0_f64; 3];
+    let mut pixels = 0_u32;
+    for y in top..=bottom {
+        for x in left..=right {
+            let pixel = image.get_pixel(x, y).0;
+            if pixel[3] == 0 {
+                continue;
+            }
+            for channel in 0..3 {
+                total[channel] += f64::from(pixel[channel]) / 255.0;
+            }
+            pixels += 1;
+        }
+    }
+    if pixels == 0 {
+        return Err("white-balance point contains no visible pixels".to_owned());
+    }
+    Ok((total.map(|value| value / f64::from(pixels)), pixels))
 }
 
 fn qicut_render_frame_count(

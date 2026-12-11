@@ -136,9 +136,9 @@ use qicut_render::{
     QiCutAudioExportOptions, QiCutColorMatchReference, QiCutFrameFill, QiCutGifExportOptions,
     QiCutRenderEngine, QiCutRenderJobOptions, QiCutRenderOptions, QiCutRenderQuality,
     QiCutStillBatchExportOptions, QiCutStillExportOptions, QiCutStillFormat,
-    QiCutStillMomentSuggestionSource, QiCutStillSetDelivery, qicut_isolate_visual_clip_project,
-    qicut_list_system_fonts, qicut_normalize_still_moments, qicut_render_openfilm_animated_sticker,
-    qicut_still_moment_suggestions,
+    QiCutStillMomentSuggestionSource, QiCutStillSetDelivery, QiCutWhiteBalancePointRequest,
+    qicut_isolate_visual_clip_project, qicut_list_system_fonts, qicut_normalize_still_moments,
+    qicut_render_openfilm_animated_sticker, qicut_still_moment_suggestions,
 };
 use qicut_render_jobs::{
     QICUT_RENDER_JOB_ACTIVE_LIMIT, QICUT_RENDER_JOB_RETAIN_LIMIT, QICUT_RENDER_PRESET_LIMIT,
@@ -1998,6 +1998,29 @@ pub struct QiCutClipColorBalanceInput {
     pub operation_id: String,
     pub sequence_id: String,
     pub clip_id: String,
+    /// Longest rendered edge; defaults to 512 and is bounded to 256..=2048.
+    #[serde(default)]
+    #[schemars(range(min = 256, max = 2048))]
+    pub max_edge: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutClipPickWhiteBalanceInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    /// Unique operation key; retries with the same arguments return the original mutation receipt.
+    #[schemars(length(min = 1, max = 128))]
+    pub operation_id: String,
+    pub sequence_id: String,
+    pub clip_id: String,
+    /// Sequence-local frame time; defaults to the clip midpoint.
+    #[serde(default)]
+    pub time_us: Option<u64>,
+    /// Point coordinates as percentages of the full rendered frame.
+    #[schemars(range(min = 0.0, max = 100.0))]
+    pub x_percent: f64,
+    #[schemars(range(min = 0.0, max = 100.0))]
+    pub y_percent: f64,
     /// Longest rendered edge; defaults to 512 and is bounded to 256..=2048.
     #[serde(default)]
     #[schemars(range(min = 256, max = 2048))]
@@ -4756,6 +4779,7 @@ impl QiCutMcpServer {
                 "clip.apply_openfilm_filter_batch",
                 "clip.match_color",
                 "clip.balance_color",
+                "clip.pick_white_balance",
                 "clip.set_color_adjust",
                 "clip.set_color_wheels",
                 "clip.set_color_adjust_batch",
@@ -5089,6 +5113,7 @@ impl QiCutMcpServer {
                     "saturation": [-100.0, 100.0]
                 },
                 "clip_color_adjustment_pipeline": "shared preview/export FFmpeg SDR approximation; not yet colorimetrically equivalent to OpenFilm ACEScct/OCIO",
+                "clip_white_balance_picker": {"tool": "clip.pick_white_balance", "coordinates": "x_percent and y_percent in the full rendered clip frame", "sample_patch": "up to 7x7 visible pixels", "time_us": "sequence-local; defaults to clip midpoint", "iterations": 8, "rendering": "isolated clip through the shared preview/export graph; each bounded correction is re-rendered", "color_domain": "display_referred_sdr", "openfilm_aces_equivalent": false},
                 "effect_parameter_ranges": {
                     "brightness": [-1.0, 1.0],
                     "contrast": [0.0, 4.0],
@@ -18032,6 +18057,138 @@ impl QiCutMcpServer {
             "temperature_delta": analysis.temperature_delta,
             "tint_delta": analysis.tint_delta,
             "exposure_delta_stops": analysis.exposure_delta_stops,
+            "color_adjust": analysis.color_adjust,
+            "color_domain": "display_referred_sdr",
+            "openfilm_aces_equivalent": false
+        }))
+    }
+
+    #[tool(
+        name = "clip.pick_white_balance",
+        description = "Set a neutral-point white balance on one video/overlay clip. Provide x_percent/y_percent in the full rendered clip frame (for example, use preview.render_frame to identify a grey or white point); an up-to-7x7 visible-pixel patch is sampled at time_us, which defaults to the clip midpoint. QiCut isolates the clip and re-renders each of up to eight bounded temperature/tint corrections through the shared preview/export graph, then commits the final basic color adjustment as one revision-checked undoable edit. The point must contain visible, non-dark pixels; locked tracks, nonvisual clips, stale revisions, out-of-range coordinates, and invalid render sizes are rejected. This solves in QiCut's display-referred SDR domain and is not colorimetrically equivalent to OpenFilm's ACEScct/OCIO picker."
+    )]
+    async fn clip_pick_white_balance(
+        &self,
+        Parameters(input): Parameters<QiCutClipPickWhiteBalanceInput>,
+    ) -> Json<QiCutToolResponse> {
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        if project.revision != input.expected_revision {
+            return Self::response_error(
+                "REVISION_CONFLICT",
+                format!(
+                    "expected revision {}, current revision is {}",
+                    input.expected_revision, project.revision
+                ),
+            );
+        }
+        let Some(sequence) = project
+            .sequences
+            .iter()
+            .find(|sequence| sequence.id == input.sequence_id)
+        else {
+            return Self::response_error("NOT_FOUND", "sequence_id was not found");
+        };
+        let Some((source_track, source_clip)) = sequence.tracks.iter().find_map(|track| {
+            track
+                .clips
+                .iter()
+                .find(|clip| clip.id == input.clip_id)
+                .map(|clip| (track, clip))
+        }) else {
+            return Self::response_error("NOT_FOUND", "clip_id was not found in sequence_id");
+        };
+        if !matches!(
+            source_track.kind,
+            QiCutTrackKind::Video | QiCutTrackKind::Overlay
+        ) {
+            return Self::response_error(
+                "INVALID_CLIP_KIND",
+                "the source clip must be on a video or overlay track",
+            );
+        }
+        if source_track.locked {
+            return Self::response_error("TRACK_LOCKED", "the source clip's track is locked");
+        }
+        let is_visual_source = match &source_clip.source {
+            QiCutClipSource::Asset { asset_id } => project
+                .assets
+                .iter()
+                .find(|asset| asset.id == *asset_id)
+                .is_some_and(|asset| asset.kind != QiCutAssetKind::Audio),
+            QiCutClipSource::Composition { .. } => true,
+        };
+        if !is_visual_source {
+            return Self::response_error(
+                "INVALID_CLIP_KIND",
+                "the source clip must use a registered video, image, or composition source",
+            );
+        }
+        if !input.x_percent.is_finite()
+            || !input.y_percent.is_finite()
+            || !(0.0..=100.0).contains(&input.x_percent)
+            || !(0.0..=100.0).contains(&input.y_percent)
+        {
+            return Self::response_error(
+                "INVALID_WHITE_BALANCE_POINT",
+                "x_percent and y_percent must be finite percentages in 0..=100",
+            );
+        }
+        let max_edge = input.max_edge.unwrap_or(512);
+        if !(256..=2048).contains(&max_edge) {
+            return Self::response_error(
+                "INVALID_COLOR_SCOPE_RESOLUTION",
+                "max_edge must be between 256 and 2048 pixels",
+            );
+        }
+
+        let engine = QiCutRenderEngine::from_environment();
+        let analysis = match engine
+            .pick_clip_white_balance(QiCutWhiteBalancePointRequest {
+                store: &self.store,
+                project: &project,
+                sequence_id: &input.sequence_id,
+                clip_id: &input.clip_id,
+                time_us: input.time_us,
+                x_percent: input.x_percent,
+                y_percent: input.y_percent,
+                max_edge: Some(max_edge),
+            })
+            .await
+        {
+            Ok(analysis) => analysis,
+            Err(error) => return Self::response_error(error.code(), error.to_string()),
+        };
+        let command = QiCutEditCommand::SetClipColorAdjust {
+            clip_id: input.clip_id.clone(),
+            color_adjust: analysis.color_adjust.clone(),
+        };
+        let store = self.store.clone();
+        let operation_id = input.operation_id.clone();
+        let expected_revision = input.expected_revision;
+        let mutation = match tokio::task::spawn_blocking(move || {
+            store.apply(&operation_id, expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => result,
+            Ok(Err(error)) => return Self::response_error(error.code(), error.to_string()),
+            Err(error) => return Self::response_error("INTERNAL", error.to_string()),
+        };
+        Self::response_ok(json!({
+            "mutation": mutation,
+            "sequence_id": input.sequence_id,
+            "clip_id": input.clip_id,
+            "time_us": analysis.time_us,
+            "point_percent": {"x": analysis.x_percent, "y": analysis.y_percent},
+            "sample_pixels": analysis.sample_pixels,
+            "sample_rgb_before": analysis.sample_rgb_before,
+            "sample_rgb_after": analysis.sample_rgb_after,
+            "iterations": analysis.iterations,
+            "temperature_delta": analysis.temperature_delta,
+            "tint_delta": analysis.tint_delta,
             "color_adjust": analysis.color_adjust,
             "color_domain": "display_referred_sdr",
             "openfilm_aces_equivalent": false
