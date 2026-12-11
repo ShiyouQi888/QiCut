@@ -14819,7 +14819,9 @@ pub(super) fn qicut_complete_color_shot_pick(
     state.timeline_keyframe_drag = None;
     state.timeline_marquee = None;
     state.timeline_scrub = None;
-    state.color_shot_pick = None;
+    if mode == QiCutDesktopColorShotPickMode::Match {
+        state.color_shot_pick = None;
+    }
     state.status = match mode {
         QiCutDesktopColorShotPickMode::Match => "Matching selected shots".to_owned(),
         QiCutDesktopColorShotPickMode::Copy => "Copying color grade to selected shot".to_owned(),
@@ -14828,6 +14830,63 @@ pub(super) fn qicut_complete_color_shot_pick(
         QiCutDesktopColorShotPickMode::Match => QiCutDesktopColorShotPickOutcome::Match,
         QiCutDesktopColorShotPickMode::Copy => QiCutDesktopColorShotPickOutcome::Copy,
     })
+}
+
+pub(super) fn qicut_prepare_color_shot_copy_all() -> Result<(), String> {
+    let mut state =
+        qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    if state.busy {
+        return Err("Wait for the current render or import to finish".to_owned());
+    }
+    let Some((QiCutDesktopColorShotPickMode::Copy, source_clip_id)) = state.color_shot_pick.clone()
+    else {
+        return Err("Start Copy To before copying the grade to all shots".to_owned());
+    };
+    let shots = qicut_color_shots(&state);
+    let source = shots
+        .iter()
+        .find(|shot| shot.clip_id == source_clip_id)
+        .ok_or_else(|| "The source shot is no longer available".to_owned())?;
+    let target_clip_ids = shots
+        .iter()
+        .filter(|shot| shot.clip_id != source_clip_id)
+        .map(|shot| shot.clip_id.clone())
+        .collect::<Vec<_>>();
+    if target_clip_ids.is_empty() {
+        return Err("There are no other visual shots in this sequence".to_owned());
+    }
+    if target_clip_ids.len() > 1_024 {
+        return Err("Copy To supports at most 1,024 target shots at once".to_owned());
+    }
+
+    qicut_stop_playback_locked(&mut state);
+    state.selected_track_id = Some(source.track_id.clone());
+    state.selected_clip_id = Some(source_clip_id.clone());
+    state.selected_clip_ids = std::iter::once(source_clip_id)
+        .chain(target_clip_ids.iter().cloned())
+        .collect();
+    state.selected_caption_id = None;
+    state.timeline_selected_keyframes.clear();
+    state.timeline_drag = None;
+    state.timeline_caption_drag = None;
+    state.timeline_fade_drag = None;
+    state.timeline_audio_gain_drag = None;
+    state.timeline_keyframe_drag = None;
+    state.timeline_marquee = None;
+    state.timeline_scrub = None;
+    state.status = format!("Copying color grade to {} shots", target_clip_ids.len());
+    Ok(())
+}
+
+pub(super) fn qicut_finish_color_shot_copy_all() {
+    if let Some(mut state) = qicut_lock_state()
+        && state
+            .color_shot_pick
+            .as_ref()
+            .is_some_and(|(mode, _)| *mode == QiCutDesktopColorShotPickMode::Copy)
+    {
+        state.color_shot_pick = None;
+    }
 }
 
 fn qicut_selected_color_clip_ids(active_clip_id: &str) -> Vec<String> {

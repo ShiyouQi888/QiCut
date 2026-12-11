@@ -12020,13 +12020,21 @@ fn qicut_handle_color_shots_inspector_click(
         let picking = qicut_editor::qicut_lock_state()
             .and_then(|state| state.color_shot_pick.as_ref().map(|(mode, _)| *mode));
         let (result, render_preview) = if (left + 10..left + 72).contains(&x) {
-            if picking.is_some() {
+            if picking == Some(qicut_editor::QiCutDesktopColorShotPickMode::Copy) {
+                (
+                    qicut_editor::qicut_prepare_color_shot_copy_all()
+                        .and_then(|()| qicut_editor::qicut_copy_selected_color_grade())
+                        .map(|()| qicut_editor::qicut_finish_color_shot_copy_all()),
+                    true,
+                )
+            } else if picking.is_some() {
                 return true;
+            } else {
+                (
+                    qicut_editor::qicut_set_color_reference_from_selected(),
+                    false,
+                )
             }
-            (
-                qicut_editor::qicut_set_color_reference_from_selected(),
-                false,
-            )
         } else if (left + 76..left + 124).contains(&x) {
             if picking.is_some() {
                 return true;

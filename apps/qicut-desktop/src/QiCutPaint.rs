@@ -3600,8 +3600,16 @@ unsafe fn qicut_draw_inspector_color_shots(
             (
                 left + 10,
                 left + 72,
-                "Set Ref",
-                can_edit_reference && active_id.is_some(),
+                if active_pick == Some(qicut_editor::QiCutDesktopColorShotPickMode::Copy) {
+                    "All Clips"
+                } else {
+                    "Set Ref"
+                },
+                if active_pick == Some(qicut_editor::QiCutDesktopColorShotPickMode::Copy) {
+                    !state.busy && (2..=1_025).contains(&shots.len())
+                } else {
+                    can_edit_reference && active_id.is_some()
+                },
             ),
             (
                 left + 76,
