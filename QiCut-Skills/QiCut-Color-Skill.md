@@ -1,5 +1,11 @@
 # QiCut Color Skill
 
+## Browse OpenFilm picture styles
+
+- In the native ColorDesk, open `ST` to browse the embedded 66-filter OpenFilm catalog plus `No Filter`. Each tile asynchronously renders the selected shot at full filter strength. Click a tile to replace its OpenFilm filter while retaining unrelated effects; the selected local clip grade or active shared grade layer is supported. Click the strength track to set 1% increments.
+- For MCP, call `media.filter_search` to find an exact `filter_id`, then `clip.apply_openfilm_filter` to append it to a selected clip. That MCP operation deliberately appends; inspect the existing effect stack first. To replace filters while preserving other effects, send the complete intended ordered stack with `clip.set_effects`. For shared grades, update the complete grade using `project.set_color_grade_layer` and retain the other grade fields/effects.
+- Desktop style samples show the candidate at 100%; they do not preview hover on the main canvas. QiCut's SDR renderer can differ from OpenFilm's float/OCIO color pipeline.
+
 ## Inspect a graded sequence frame
 
 - Call `engine.capabilities`, `project.inspect`, and `project.validate` first. Use the current project revision and a valid sequence ID.

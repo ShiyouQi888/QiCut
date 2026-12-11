@@ -10006,7 +10006,7 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
         {
             let tab_offset = x - left - 8;
             let tab_width = qicut_editor::QICUT_INSPECTOR_MODE_TAB_WIDTH;
-            let mode = if (0..15 * tab_width).contains(&tab_offset)
+            let mode = if (0..16 * tab_width).contains(&tab_offset)
                 && tab_offset % tab_width < tab_width - 1
             {
                 match (tab_offset / tab_width) as usize {
@@ -10025,6 +10025,7 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
                     12 => Some(qicut_editor::QiCutDesktopInspectorMode::ColorGradeLayers),
                     13 => Some(qicut_editor::QiCutDesktopInspectorMode::ColorShots),
                     14 => Some(qicut_editor::QiCutDesktopInspectorMode::ColorActivity),
+                    15 => Some(qicut_editor::QiCutDesktopInspectorMode::ColorStyles),
                     _ => None,
                 }
             } else {
@@ -10081,6 +10082,9 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
             }
             qicut_editor::QiCutDesktopInspectorMode::ColorActivity => {
                 qicut_handle_color_activity_inspector_click(hwnd, x, y, right, client.bottom)
+            }
+            qicut_editor::QiCutDesktopInspectorMode::ColorStyles => {
+                qicut_handle_color_styles_inspector_click(hwnd, x, y, right, client.bottom)
             }
             qicut_editor::QiCutDesktopInspectorMode::Effects => {
                 qicut_handle_effect_inspector_click(hwnd, x, y, right, client.bottom, false, false)
@@ -12242,6 +12246,93 @@ fn qicut_handle_color_activity_inspector_click(
     true
 }
 
+fn qicut_handle_color_styles_inspector_click(
+    hwnd: HWND,
+    x: i32,
+    y: i32,
+    right: i32,
+    client_height: i32,
+) -> bool {
+    use qicut_editor::{
+        QICUT_INSPECTOR_COLOR_STYLE_COLUMN_GAP, QICUT_INSPECTOR_COLOR_STYLE_LIST_TOP,
+        QICUT_INSPECTOR_COLOR_STYLE_TILE_HEIGHT,
+    };
+
+    let left = (right - 280).max(390);
+    if x < left || x >= right {
+        return false;
+    }
+    let strength_left = left + 112;
+    let strength_right = right - 16;
+    if (493..506).contains(&y) && (strength_left - 4..strength_right + 4).contains(&x) {
+        let amount = (f64::from(x.clamp(strength_left, strength_right) - strength_left)
+            / f64::from((strength_right - strength_left).max(1)))
+        .clamp(0.0, 1.0);
+        match qicut_editor::qicut_set_selected_color_style_strength(amount) {
+            Ok(()) => {
+                if let Err(error) = qicut_editor::qicut_spawn_preview(hwnd) {
+                    qicut_set_status(format!("Style strength changed; preview failed: {error}"));
+                }
+            }
+            Err(error) => qicut_set_status(format!("Could not adjust style strength: {error}")),
+        }
+        unsafe { InvalidateRect(hwnd, null(), 0) };
+        return true;
+    }
+    if y < QICUT_INSPECTOR_COLOR_STYLE_LIST_TOP {
+        return false;
+    }
+    let timeline_top = qicut_timeline::qicut_timeline_top(client_height);
+    if y >= timeline_top {
+        return false;
+    }
+    let visible_rows = (timeline_top - 10 - QICUT_INSPECTOR_COLOR_STYLE_LIST_TOP).max(0)
+        / QICUT_INSPECTOR_COLOR_STYLE_TILE_HEIGHT;
+    if visible_rows == 0 {
+        return true;
+    }
+    let Some(state) = qicut_editor::qicut_lock_state() else {
+        return true;
+    };
+    let catalog = qicut_editor::qicut_color_style_catalog();
+    let total = catalog.len() + 1;
+    let visible_count = visible_rows as usize * 2;
+    let first = state
+        .color_style_scroll
+        .min(total.saturating_sub(visible_count));
+    let tile_width = ((right - left - 24 - QICUT_INSPECTOR_COLOR_STYLE_COLUMN_GAP) / 2).max(1);
+    let tile_stride = tile_width + QICUT_INSPECTOR_COLOR_STYLE_COLUMN_GAP;
+    let relative_x = x - (left + 12);
+    if relative_x < 0 {
+        return true;
+    }
+    let column = relative_x / tile_stride;
+    let row = (y - QICUT_INSPECTOR_COLOR_STYLE_LIST_TOP) / QICUT_INSPECTOR_COLOR_STYLE_TILE_HEIGHT;
+    if column >= 2 || relative_x % tile_stride >= tile_width || row >= visible_rows {
+        return true;
+    }
+    let style_index = first + row as usize * 2 + column as usize;
+    if style_index >= total {
+        return true;
+    }
+    let filter_id = style_index
+        .checked_sub(1)
+        .and_then(|index| catalog.get(index))
+        .map(|filter| filter.id.clone());
+    let amount = qicut_editor::qicut_color_style_current(&state).map_or(1.0, |(_, amount)| amount);
+    drop(state);
+    match qicut_editor::qicut_set_selected_color_style(filter_id.as_deref(), amount) {
+        Ok(()) => {
+            if let Err(error) = qicut_editor::qicut_spawn_preview(hwnd) {
+                qicut_set_status(format!("Color style applied; preview failed: {error}"));
+            }
+        }
+        Err(error) => qicut_set_status(format!("Could not apply color style: {error}")),
+    }
+    unsafe { InvalidateRect(hwnd, null(), 0) };
+    true
+}
+
 fn qicut_effect_for_toolbar(index: usize) -> Option<QiCutEffect> {
     match index {
         0 => Some(QiCutEffect::Brightness { value: 0.0 }),
@@ -12413,6 +12504,10 @@ unsafe fn qicut_handle_inspector_wheel(
             qicut_editor::QICUT_INSPECTOR_COLOR_ACTIVITY_LIST_TOP,
             qicut_editor::QICUT_INSPECTOR_COLOR_ACTIVITY_ROW_HEIGHT,
         ),
+        qicut_editor::QiCutDesktopInspectorMode::ColorStyles => (
+            qicut_editor::QICUT_INSPECTOR_COLOR_STYLE_LIST_TOP,
+            qicut_editor::QICUT_INSPECTOR_COLOR_STYLE_TILE_HEIGHT,
+        ),
         qicut_editor::QiCutDesktopInspectorMode::Blend => (
             qicut_editor::QICUT_INSPECTOR_BLEND_LIST_TOP,
             qicut_editor::QICUT_INSPECTOR_BLEND_ROW_HEIGHT,
@@ -12449,6 +12544,14 @@ unsafe fn qicut_handle_inspector_wheel(
                 state.color_activity_scroll =
                     (state.color_activity_scroll as isize - steps as isize)
                         .clamp(0, maximum as isize) as usize;
+            }
+        } else if mode == qicut_editor::QiCutDesktopInspectorMode::ColorStyles {
+            if let Some(mut state) = qicut_editor::qicut_lock_state() {
+                let total = qicut_editor::qicut_color_style_catalog().len() + 1;
+                let visible = visible_rows as usize * 2;
+                let maximum = total.saturating_sub(visible);
+                state.color_style_scroll = (state.color_style_scroll as isize - steps as isize * 2)
+                    .clamp(0, maximum as isize) as usize;
             }
         } else {
             qicut_editor::qicut_scroll_selected_clip_effects(-steps, visible_rows as usize);

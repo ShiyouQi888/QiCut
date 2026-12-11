@@ -1990,6 +1990,9 @@ unsafe fn qicut_draw_inspector(
                 super::qicut_editor::QiCutDesktopInspectorMode::ColorActivity => {
                     qicut_draw_inspector_color_activity(hdc, state, left, right, bottom)
                 }
+                super::qicut_editor::QiCutDesktopInspectorMode::ColorStyles => {
+                    qicut_draw_inspector_color_styles(hdc, state, left, right, bottom)
+                }
             }
         }
     }
@@ -2172,6 +2175,7 @@ unsafe fn qicut_draw_inspector_mode_tabs(
         (QiCutDesktopInspectorMode::ColorGradeLayers, "GL"),
         (QiCutDesktopInspectorMode::ColorShots, "SH"),
         (QiCutDesktopInspectorMode::ColorActivity, "CA"),
+        (QiCutDesktopInspectorMode::ColorStyles, "ST"),
     ]
     .into_iter()
     .enumerate()
@@ -2321,6 +2325,227 @@ unsafe fn qicut_draw_inspector_color_activity(
                 row.top + 5,
                 &super::qicut_editor::qicut_color_activity_age_label(entry.at_ms),
                 QICUT_TEXT_MUTED,
+            );
+        }
+    }
+}
+
+unsafe fn qicut_draw_inspector_color_styles(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    state: &QiCutDesktopState,
+    left: i32,
+    right: i32,
+    bottom: i32,
+) {
+    use super::qicut_editor::{
+        QICUT_INSPECTOR_COLOR_STYLE_COLUMN_GAP, QICUT_INSPECTOR_COLOR_STYLE_LIST_TOP,
+        QICUT_INSPECTOR_COLOR_STYLE_TILE_HEIGHT,
+    };
+
+    let current = qicut_editor::qicut_color_style_current(state);
+    let catalog = qicut_editor::qicut_color_style_catalog();
+    let current_name = current.as_ref().map_or_else(
+        || "No Filter".to_owned(),
+        |(filter_id, _)| {
+            catalog
+                .iter()
+                .find(|filter| filter.id == *filter_id)
+                .and_then(|filter| filter.names.get("en").or_else(|| filter.names.get("zh-CN")))
+                .cloned()
+                .unwrap_or_else(|| filter_id.clone())
+        },
+    );
+    unsafe {
+        qicut_draw_text(
+            hdc,
+            left + 16,
+            444,
+            "COLOR STYLES · OPENFILM FILTERS",
+            QICUT_TEXT,
+        );
+        qicut_draw_text(
+            hdc,
+            left + 16,
+            462,
+            &current_name.chars().take(22).collect::<String>(),
+            QICUT_TEXT_MUTED,
+        );
+        qicut_draw_text(
+            hdc,
+            left + 16,
+            486,
+            &current.as_ref().map_or_else(
+                || "STRENGTH · —".to_owned(),
+                |(_, amount)| format!("STRENGTH · {:>3}%", (amount * 100.0).round() as u8),
+            ),
+            QICUT_TEXT_MUTED,
+        );
+        let bar_left = left + 112;
+        let bar_right = right - 16;
+        let bar_width = (bar_right - bar_left).max(1);
+        let amount = current.as_ref().map_or(0.0, |(_, amount)| *amount);
+        let fill_right = bar_left + (f64::from(bar_width) * amount.clamp(0.0, 1.0)).round() as i32;
+        qicut_fill_rect(
+            hdc,
+            RECT {
+                left: bar_left,
+                top: 496,
+                right: bar_right,
+                bottom: 501,
+            },
+            QICUT_BORDER,
+        );
+        if current.is_some() {
+            qicut_fill_rect(
+                hdc,
+                RECT {
+                    left: bar_left,
+                    top: 496,
+                    right: fill_right,
+                    bottom: 501,
+                },
+                QICUT_ACCENT,
+            );
+            qicut_fill_rect(
+                hdc,
+                RECT {
+                    left: fill_right - 3,
+                    top: 493,
+                    right: fill_right + 3,
+                    bottom: 504,
+                },
+                QICUT_TEXT,
+            );
+        }
+    }
+
+    if state.selected_clip_ids.len() > 1 && state.inspector_color_grade_layer_id.is_none() {
+        unsafe {
+            qicut_draw_text(
+                hdc,
+                left + 16,
+                508,
+                "Select one shot to apply a style.",
+                QICUT_ACCENT,
+            );
+        }
+    }
+    let visible_count = qicut_editor::qicut_color_style_visible_count(bottom);
+    let total_count = catalog.len() + 1;
+    if visible_count == 0 {
+        return;
+    }
+    let first = state
+        .color_style_scroll
+        .min(total_count.saturating_sub(visible_count));
+    let panel_width = right - left;
+    let tile_width = ((panel_width - 24 - QICUT_INSPECTOR_COLOR_STYLE_COLUMN_GAP) / 2).max(1);
+    for position in 0..visible_count {
+        let style_index = first + position;
+        if style_index >= total_count {
+            break;
+        }
+        let filter = style_index
+            .checked_sub(1)
+            .and_then(|index| catalog.get(index));
+        let filter_id = filter.map_or_else(String::new, |filter| filter.id.clone());
+        let is_current = current
+            .as_ref()
+            .map_or(filter_id.is_empty(), |(current_id, _)| {
+                current_id == &filter_id
+            });
+        let column = position as i32 % 2;
+        let row = position as i32 / 2;
+        let tile_left = left + 12 + column * (tile_width + QICUT_INSPECTOR_COLOR_STYLE_COLUMN_GAP);
+        let tile_top =
+            QICUT_INSPECTOR_COLOR_STYLE_LIST_TOP + row * QICUT_INSPECTOR_COLOR_STYLE_TILE_HEIGHT;
+        let tile_rect = RECT {
+            left: tile_left,
+            top: tile_top,
+            right: tile_left + tile_width,
+            bottom: tile_top + QICUT_INSPECTOR_COLOR_STYLE_TILE_HEIGHT - 4,
+        };
+        let frame_rect = RECT {
+            left: tile_rect.left + 2,
+            top: tile_rect.top + 2,
+            right: tile_rect.right - 2,
+            bottom: tile_rect.top + 62,
+        };
+        let thumbnail_key = state.project.as_ref().and_then(|project| {
+            Some((
+                project.project_id.clone(),
+                project.revision,
+                state.selected_sequence_id.clone()?,
+                state.selected_clip_id.clone()?,
+                filter_id,
+                100,
+            ))
+        });
+        unsafe {
+            qicut_fill_rect(
+                hdc,
+                tile_rect,
+                if is_current {
+                    QICUT_PANEL
+                } else {
+                    QICUT_CANVAS
+                },
+            );
+            qicut_fill_rect(
+                hdc,
+                RECT {
+                    left: tile_rect.left,
+                    top: tile_rect.top,
+                    right: tile_rect.right,
+                    bottom: tile_rect.top + 2,
+                },
+                if is_current {
+                    QICUT_ACCENT
+                } else {
+                    QICUT_BORDER
+                },
+            );
+            qicut_fill_rect(hdc, frame_rect, QICUT_CANVAS);
+            if let Some(key) = thumbnail_key.as_ref()
+                && let Some(frame) = state.color_shot_thumbnail_cache.get(key)
+            {
+                qicut_draw_frame_cover(hdc, frame, &frame_rect);
+            } else {
+                let failed = thumbnail_key
+                    .as_ref()
+                    .is_some_and(|key| state.color_shot_thumbnail_failed.contains(key));
+                qicut_draw_text(
+                    hdc,
+                    frame_rect.left + 8,
+                    frame_rect.top + 18,
+                    if failed { "FAILED" } else { "PREVIEW" },
+                    QICUT_TEXT_MUTED,
+                );
+            }
+            qicut_draw_text(
+                hdc,
+                tile_rect.left + 4,
+                tile_rect.bottom - 16,
+                &filter
+                    .map_or_else(
+                        || "No Filter".to_owned(),
+                        |filter| {
+                            filter
+                                .names
+                                .get("en")
+                                .or_else(|| filter.names.get("zh-CN"))
+                                .cloned()
+                                .unwrap_or_else(|| filter.id.clone())
+                        },
+                    )
+                    .chars()
+                    .take(20)
+                    .collect::<String>(),
+                if is_current {
+                    QICUT_TEXT
+                } else {
+                    QICUT_TEXT_MUTED
+                },
             );
         }
     }
