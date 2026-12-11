@@ -2,6 +2,7 @@
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 use crate::{
     QiCutCanvasBoard, QiCutCanvasColor, QiCutCanvasEdge, QiCutCanvasGeneration,
@@ -93,6 +94,21 @@ const QICUT_EXPLAINER_BEATS: &[QiCutCanvasTemplateBeat] = &[
     },
 ];
 
+pub const QICUT_CANVAS_TEMPLATE_FORMAT_ID: &str = "qicut.canvas-template";
+pub const QICUT_CANVAS_TEMPLATE_SCHEMA_VERSION: u32 = 1;
+pub const QICUT_CANVAS_TEMPLATE_PACKAGE_MAX_BYTES: usize = 1_500_000;
+
+/// A portable Canvas template contains structure and prompts, never project-owned media IDs.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
+pub struct QiCutCanvasTemplatePackage {
+    pub format_id: String,
+    pub schema_version: u32,
+    pub name: String,
+    pub description: String,
+    pub nodes: Vec<QiCutCanvasNode>,
+    pub edges: Vec<QiCutCanvasEdge>,
+}
+
 fn qicut_template_definitions() -> [QiCutCanvasTemplateDefinition; 3] {
     [
         QiCutCanvasTemplateDefinition {
@@ -133,6 +149,202 @@ pub fn qicut_canvas_template_catalog() -> Vec<QiCutCanvasTemplateDescriptor> {
         .into_iter()
         .map(|definition| definition.descriptor)
         .collect()
+}
+
+/// Export board structure as a bounded package with deterministic, project-neutral IDs.
+pub fn qicut_export_canvas_template(
+    board: &QiCutCanvasBoard,
+) -> Result<QiCutCanvasTemplatePackage, String> {
+    let diagnostics = board.diagnostics();
+    if let Some(diagnostic) = diagnostics.first() {
+        return Err(format!(
+            "Canvas board is invalid at {}: {}",
+            diagnostic.path, diagnostic.message
+        ));
+    }
+
+    let node_ids = board
+        .nodes
+        .iter()
+        .filter(|node| !matches!(&node.kind, QiCutCanvasNodeKind::Asset { .. }))
+        .enumerate()
+        .map(|(index, node)| (node.id.as_str(), format!("node_{index:04}")))
+        .collect::<HashMap<_, _>>();
+    let mut nodes = Vec::with_capacity(node_ids.len());
+    for node in &board.nodes {
+        let Some(id) = node_ids.get(node.id.as_str()) else {
+            continue;
+        };
+        let mut portable = node.clone();
+        portable.id = id.clone();
+        portable.parent_id = node
+            .parent_id
+            .as_deref()
+            .and_then(|parent_id| node_ids.get(parent_id).cloned());
+        portable.created_by = None;
+        if let QiCutCanvasNodeKind::Generation { task } = &mut portable.kind {
+            task.provider_id = None;
+            task.model_id = None;
+            task.output_asset_ids.clear();
+            task.active_asset_id = None;
+            if let Some(options) = task.options.as_mut() {
+                options.mask_asset_id = None;
+            }
+        }
+        nodes.push(portable);
+    }
+    let edges = board
+        .edges
+        .iter()
+        .enumerate()
+        .filter_map(|(index, edge)| {
+            Some(QiCutCanvasEdge {
+                id: format!("edge_{index:04}"),
+                from: node_ids.get(edge.from.as_str())?.clone(),
+                to: node_ids.get(edge.to.as_str())?.clone(),
+                order: edge.order,
+            })
+        })
+        .collect::<Vec<_>>();
+    let package = QiCutCanvasTemplatePackage {
+        format_id: QICUT_CANVAS_TEMPLATE_FORMAT_ID.to_owned(),
+        schema_version: QICUT_CANVAS_TEMPLATE_SCHEMA_VERSION,
+        name: board.name.clone(),
+        description: "QiCut Canvas template".to_owned(),
+        nodes,
+        edges,
+    };
+    qicut_validate_canvas_template_package(&package)?;
+    Ok(package)
+}
+
+/// Convert a portable package into a fresh, project-local board and remap every internal ID.
+pub fn qicut_import_canvas_template(
+    package: &QiCutCanvasTemplatePackage,
+    board_id: &str,
+    board_name: Option<&str>,
+) -> Result<QiCutCanvasBoard, String> {
+    qicut_validate_canvas_template_package(package)?;
+    if !crate::qicut_canvas_id_is_valid(board_id) || board_id.len() > 96 {
+        return Err(
+            "Canvas template board IDs must be valid and no longer than 96 bytes".to_owned(),
+        );
+    }
+    let name = board_name
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(&package.name);
+    let id_map = package
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(index, node)| (node.id.as_str(), format!("{board_id}_n_{index:04}")))
+        .collect::<HashMap<_, _>>();
+    let mut board = QiCutCanvasBoard::empty(board_id, name);
+    board.nodes = package
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(index, node)| {
+            let mut imported = node.clone();
+            imported.id = format!("{board_id}_n_{index:04}");
+            imported.parent_id = node
+                .parent_id
+                .as_deref()
+                .and_then(|parent_id| id_map.get(parent_id).cloned());
+            imported.created_by = None;
+            if let QiCutCanvasNodeKind::Generation { task } = &mut imported.kind {
+                task.provider_id = None;
+                task.model_id = None;
+                task.output_asset_ids.clear();
+                task.active_asset_id = None;
+                if let Some(options) = task.options.as_mut() {
+                    options.mask_asset_id = None;
+                }
+            }
+            imported
+        })
+        .collect();
+    board.edges =
+        package
+            .edges
+            .iter()
+            .enumerate()
+            .map(|(index, edge)| {
+                Ok(QiCutCanvasEdge {
+                    id: format!("{board_id}_e_{index:04}"),
+                    from: id_map.get(edge.from.as_str()).cloned().ok_or_else(|| {
+                        "Template edge references an unknown source node".to_owned()
+                    })?,
+                    to: id_map.get(edge.to.as_str()).cloned().ok_or_else(|| {
+                        "Template edge references an unknown target node".to_owned()
+                    })?,
+                    order: edge.order,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+    let diagnostics = board.diagnostics();
+    if let Some(diagnostic) = diagnostics.first() {
+        return Err(format!(
+            "Imported Canvas template is invalid at {}: {}",
+            diagnostic.path, diagnostic.message
+        ));
+    }
+    Ok(board)
+}
+
+fn qicut_validate_canvas_template_package(
+    package: &QiCutCanvasTemplatePackage,
+) -> Result<(), String> {
+    if package.format_id != QICUT_CANVAS_TEMPLATE_FORMAT_ID {
+        return Err(format!(
+            "Unsupported Canvas template format: {}",
+            package.format_id
+        ));
+    }
+    if package.schema_version != QICUT_CANVAS_TEMPLATE_SCHEMA_VERSION {
+        return Err(format!(
+            "Unsupported Canvas template schema version {}; supported version is {}",
+            package.schema_version, QICUT_CANVAS_TEMPLATE_SCHEMA_VERSION
+        ));
+    }
+    if package.name.trim().is_empty()
+        || package.name.chars().count() > 80
+        || package.name.chars().any(char::is_control)
+        || package.description.chars().count() > 1_000
+        || package.description.chars().any(char::is_control)
+    {
+        return Err("Canvas template name or description is outside its supported bounds".into());
+    }
+    let size = serde_json::to_vec(package)
+        .map_err(|error| format!("Could not encode Canvas template package: {error}"))?
+        .len();
+    if size > QICUT_CANVAS_TEMPLATE_PACKAGE_MAX_BYTES {
+        return Err(format!(
+            "Canvas template package is {size} bytes; maximum is {QICUT_CANVAS_TEMPLATE_PACKAGE_MAX_BYTES} bytes"
+        ));
+    }
+    let package_board = QiCutCanvasBoard {
+        id: "qicut_template_package".to_owned(),
+        name: package.name.clone(),
+        nodes: package.nodes.clone(),
+        edges: package.edges.clone(),
+    };
+    let diagnostics = package_board.diagnostics();
+    if let Some(diagnostic) = diagnostics.first() {
+        return Err(format!(
+            "Canvas template is invalid at {}: {}",
+            diagnostic.path, diagnostic.message
+        ));
+    }
+    if package
+        .nodes
+        .iter()
+        .any(|node| matches!(&node.kind, QiCutCanvasNodeKind::Asset { .. }))
+    {
+        return Err("Portable Canvas templates cannot contain project asset nodes".to_owned());
+    }
+    Ok(())
 }
 
 /// Build a self-contained starter board. The caller supplies a globally unique board ID and

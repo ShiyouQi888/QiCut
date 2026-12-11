@@ -17,6 +17,7 @@ path = "src/QiCutProject.rs"
 qicut-color.workspace = true
 schemars.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 roxmltree.workspace = true
 
 [lints.rust]

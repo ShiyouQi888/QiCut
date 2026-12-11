@@ -76,7 +76,10 @@ pub use qicut_openfilm_filter::QiCutOpenFilmFilterCurves;
 #[path = "QiCutCanvasTemplates.rs"]
 mod qicut_canvas_templates;
 pub use qicut_canvas_templates::{
-    QiCutCanvasTemplateDescriptor, qicut_build_canvas_template, qicut_canvas_template_catalog,
+    QICUT_CANVAS_TEMPLATE_FORMAT_ID, QICUT_CANVAS_TEMPLATE_PACKAGE_MAX_BYTES,
+    QICUT_CANVAS_TEMPLATE_SCHEMA_VERSION, QiCutCanvasTemplateDescriptor,
+    QiCutCanvasTemplatePackage, qicut_build_canvas_template, qicut_canvas_template_catalog,
+    qicut_export_canvas_template, qicut_import_canvas_template,
 };
 #[path = "QiCutSvg.rs"]
 mod qicut_svg;

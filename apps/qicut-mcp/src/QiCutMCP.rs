@@ -110,19 +110,20 @@ use qicut_project::{
     QICUT_PRODUCT_MARKER, QICUT_TRANSCRIPT_PAGE_LIMIT, QiCutAnimatedProperty, QiCutAnimationTrack,
     QiCutAsset, QiCutAssetGeneration, QiCutAssetKind, QiCutAssetMediaProbe, QiCutAssetMetadata,
     QiCutAssetProvenance, QiCutAudioRole, QiCutBlendMode, QiCutCanvasBoard, QiCutCanvasEdit,
-    QiCutCanvasNodeKind, QiCutCaptionAnimationEasing, QiCutCaptionAnimationPreset, QiCutCaptionCue,
-    QiCutCaptionLook, QiCutCaptionPlacementEdit, QiCutCaptionVisualStyle, QiCutCaptionWordEffect,
-    QiCutClip, QiCutClipMotionSlot, QiCutClipSource, QiCutClipVisual, QiCutColorAdjust,
-    QiCutColorAdjustField, QiCutColorCurveChannel, QiCutColorCurveKind, QiCutColorGradeLayer,
-    QiCutColorWheels, QiCutColorWheelsPatch, QiCutComposition, QiCutCrop, QiCutCustomMaskCss,
-    QiCutEffect, QiCutKeyframe, QiCutLayer, QiCutLayerAnimationPreset, QiCutLayerContent,
-    QiCutLayerVisual, QiCutMask, QiCutMaskFade, QiCutMaskStroke, QiCutProject, QiCutRational,
-    QiCutReviewAnnotation, QiCutReviewReply, QiCutSequence, QiCutTextAnimation,
-    QiCutTimelineMarker, QiCutTimelineMovePreset, QiCutTimelineTransitionEdge,
-    QiCutTimelineTransitionKind, QiCutTrack, QiCutTrackKind, QiCutTransformAnchor,
-    QiCutWebVttDocument, qicut_auto_time_caption_words, qicut_build_canvas_template,
-    qicut_canvas_template_catalog, qicut_caption_cue_id, qicut_caption_look_catalog,
-    qicut_clip_motion_preset_catalog, qicut_format_webvtt_document,
+    QiCutCanvasNodeKind, QiCutCanvasTemplatePackage, QiCutCaptionAnimationEasing,
+    QiCutCaptionAnimationPreset, QiCutCaptionCue, QiCutCaptionLook, QiCutCaptionPlacementEdit,
+    QiCutCaptionVisualStyle, QiCutCaptionWordEffect, QiCutClip, QiCutClipMotionSlot,
+    QiCutClipSource, QiCutClipVisual, QiCutColorAdjust, QiCutColorAdjustField,
+    QiCutColorCurveChannel, QiCutColorCurveKind, QiCutColorGradeLayer, QiCutColorWheels,
+    QiCutColorWheelsPatch, QiCutComposition, QiCutCrop, QiCutCustomMaskCss, QiCutEffect,
+    QiCutKeyframe, QiCutLayer, QiCutLayerAnimationPreset, QiCutLayerContent, QiCutLayerVisual,
+    QiCutMask, QiCutMaskFade, QiCutMaskStroke, QiCutProject, QiCutRational, QiCutReviewAnnotation,
+    QiCutReviewReply, QiCutSequence, QiCutTextAnimation, QiCutTimelineMarker,
+    QiCutTimelineMovePreset, QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrack,
+    QiCutTrackKind, QiCutTransformAnchor, QiCutWebVttDocument, qicut_auto_time_caption_words,
+    qicut_build_canvas_template, qicut_canvas_template_catalog, qicut_caption_cue_id,
+    qicut_caption_look_catalog, qicut_clip_motion_preset_catalog, qicut_export_canvas_template,
+    qicut_format_webvtt_document, qicut_import_canvas_template,
     qicut_layer_animation_preset_catalog, qicut_parse_cube_lut, qicut_parse_webvtt_document,
     qicut_step_frame_time_us, qicut_timeline_marker_position_us,
     qicut_timeline_transition_is_current, qicut_transcript_page, qicut_transcript_selection_ranges,
@@ -364,6 +365,25 @@ pub struct QiCutCanvasTemplateApplyInput {
     /// New globally unique board ID.
     pub board_id: String,
     /// Optional board name override; whitespace-only values use the template's default name.
+    pub board_name: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutCanvasTemplateExportInput {
+    pub project_id: String,
+    pub board_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutCanvasTemplateImportInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    /// Portable qicut.canvas-template package returned by canvas.template.export.
+    pub template: QiCutCanvasTemplatePackage,
+    /// New globally unique board ID.
+    pub board_id: String,
+    /// Optional display-name override; whitespace-only values use the package name.
     pub board_name: Option<String>,
 }
 
@@ -4573,6 +4593,8 @@ impl QiCutMcpServer {
                 "canvas.create",
                 "canvas.template.list",
                 "canvas.template.apply",
+                "canvas.template.export",
+                "canvas.template.import",
                 "canvas.delete",
                 "canvas.edit",
                 "canvas.generate_image",
@@ -5793,6 +5815,84 @@ impl QiCutMcpServer {
                 "board_id": board_id,
                 "board_name": board_name,
                 "template_id": input.template_id,
+            })),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "canvas.template.export",
+        description = "Export an existing Canvas board as a bounded, versioned QiCut community template package. The package keeps editable notes, groups, generation briefs and links while removing project asset IDs, generation outputs, provider IDs and session identity. Read-only."
+    )]
+    fn canvas_template_export(
+        &self,
+        Parameters(input): Parameters<QiCutCanvasTemplateExportInput>,
+    ) -> Json<QiCutToolResponse> {
+        match self.project_for(&input.project_id) {
+            Ok(project) => {
+                let Some(board) = project
+                    .canvases
+                    .iter()
+                    .find(|board| board.id == input.board_id)
+                else {
+                    return Self::response_error(
+                        "CANVAS_NOT_FOUND",
+                        format!("Canvas board {} does not exist", input.board_id),
+                    );
+                };
+                match qicut_export_canvas_template(board) {
+                    Ok(template) => Self::response_ok(json!({ "template": template })),
+                    Err(message) => Self::response_error("INVALID_TEMPLATE", message),
+                }
+            }
+            Err(message) => Self::response_error("PROJECT_ACCESS_ERROR", message),
+        }
+    }
+
+    #[tool(
+        name = "canvas.template.import",
+        description = "Install a portable QiCut Canvas template package into this project as a new editable board. The package is version/size/schema validated, project-owned IDs and generation outputs are removed or remapped, and the new board is committed in one revision-checked undoable transaction."
+    )]
+    async fn canvas_template_import(
+        &self,
+        Parameters(input): Parameters<QiCutCanvasTemplateImportInput>,
+    ) -> Json<QiCutToolResponse> {
+        match self.project_for(&input.project_id) {
+            Ok(project) if project.revision != input.expected_revision => {
+                return Self::response_error(
+                    "REVISION_CONFLICT",
+                    format!(
+                        "expected revision {}, current revision is {}",
+                        input.expected_revision, project.revision
+                    ),
+                );
+            }
+            Ok(_) => {}
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        }
+        let board = match qicut_import_canvas_template(
+            &input.template,
+            &input.board_id,
+            input.board_name.as_deref(),
+        ) {
+            Ok(board) => board,
+            Err(message) => return Self::response_error("INVALID_TEMPLATE", message),
+        };
+        let board_id = board.id.clone();
+        let board_name = board.name.clone();
+        let command = QiCutEditCommand::CreateCanvasBoard { board };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(json!({
+                "result": result,
+                "board_id": board_id,
+                "board_name": board_name,
+                "template_name": input.template.name,
             })),
             Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
             Err(error) => Self::response_error("INTERNAL", error.to_string()),
