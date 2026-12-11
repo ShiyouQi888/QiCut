@@ -32,6 +32,9 @@ use qicut_media::{
     qicut_builtin_sound, qicut_openfilm_library_item, qicut_search_local_media_index_page,
 };
 use qicut_preferences::{QiCutCaptionLookStore, QiCutSavedCaptionLook, QiCutStillMomentStore};
+pub(super) use qicut_preferences::{
+    QiCutVideoExportRange, QiCutVideoExportSettings as QiCutVideoExportConfiguration,
+};
 use qicut_project::{
     QiCutAnimatedProperty, QiCutAsset, QiCutAssetDimensions, QiCutAssetGeneration, QiCutAssetKind,
     QiCutAssetMediaProbe, QiCutAssetMetadata, QiCutAssetProvenance, QiCutBlendMode,
@@ -20220,6 +20223,138 @@ fn qicut_create_freeze_frame(
         playhead_us: Some(playhead_us),
         preview: None,
     })
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct QiCutVideoExportDialogContext {
+    pub short_edges: Vec<u32>,
+    pub ranges: Vec<QiCutVideoExportRange>,
+}
+
+pub(super) fn qicut_video_export_dialog_context() -> Result<QiCutVideoExportDialogContext, String> {
+    let (_, project, sequence_id) = qicut_operation_context()?;
+    let sequence = project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == sequence_id)
+        .ok_or_else(|| "The selected QiCut sequence is unavailable".to_owned())?;
+    let source_short_edge = sequence.width.min(sequence.height).max(1);
+    let short_edges = [480, 720, 1080, 1440, 2160]
+        .into_iter()
+        .filter(|target| {
+            let scale = f64::from(*target) / f64::from(source_short_edge);
+            (0.1..=8.0).contains(&scale)
+        })
+        .collect::<Vec<_>>();
+    let mut ranges = vec![QiCutVideoExportRange::FullSequence];
+    if let Some(clip_id) = qicut_lock_state().and_then(|state| state.selected_clip_id.clone())
+        && sequence
+            .tracks
+            .iter()
+            .flat_map(|track| &track.clips)
+            .any(|clip| {
+                clip.id == clip_id
+                    && clip
+                        .timeline_duration_us()
+                        .is_some_and(|duration| clip.start_us.checked_add(duration).is_some())
+            })
+    {
+        ranges.push(QiCutVideoExportRange::SelectedClip);
+    }
+    if qicut_marked_timeline_range().is_some_and(|range| {
+        range.start_us < range.end_us && range.end_us <= qicut_sequence_duration_us(sequence)
+    }) {
+        ranges.push(QiCutVideoExportRange::MarkedRange);
+    }
+    Ok(QiCutVideoExportDialogContext {
+        short_edges,
+        ranges,
+    })
+}
+
+pub(super) fn qicut_spawn_configured_video_export(
+    hwnd: HWND,
+    configuration: QiCutVideoExportConfiguration,
+) -> Result<(), String> {
+    let context = qicut_video_export_dialog_context()?;
+    if configuration
+        .short_edge
+        .is_some_and(|short_edge| !context.short_edges.contains(&short_edge))
+    {
+        return Err("The selected output resolution is unavailable for this sequence".to_owned());
+    }
+    if !context.ranges.contains(&configuration.range) {
+        return Err("The selected video export range is no longer available".to_owned());
+    }
+    if configuration
+        .motion_blur_samples
+        .is_some_and(|samples| !matches!(samples, 4 | 8 | 16 | 32 | 64))
+    {
+        return Err("Choose a supported motion blur sample count".to_owned());
+    }
+    if configuration
+        .loudness_lufs
+        .is_some_and(|target| ![-14.0, -16.0, -23.0].contains(&target))
+    {
+        return Err("Choose a supported delivery loudness target".to_owned());
+    }
+
+    let (store, mut project, sequence_id) = qicut_operation_context()?;
+    let sequence = project
+        .sequences
+        .iter_mut()
+        .find(|sequence| sequence.id == sequence_id)
+        .ok_or_else(|| "The selected QiCut sequence is unavailable".to_owned())?;
+    let mut render_options = QiCutRenderOptions {
+        motion_blur: configuration.motion_blur_samples.is_some(),
+        samples: configuration.motion_blur_samples,
+        shutter: configuration.motion_blur_samples.map(|_| 0.5),
+        loudness_lufs: configuration.loudness_lufs,
+        ..QiCutRenderOptions::default()
+    };
+    render_options.scale = configuration.short_edge.map(|short_edge| {
+        f64::from(short_edge) / f64::from(sequence.width.min(sequence.height).max(1))
+    });
+    match configuration.range {
+        QiCutVideoExportRange::FullSequence => {}
+        QiCutVideoExportRange::SelectedClip => {
+            let clip_id = qicut_lock_state()
+                .and_then(|state| state.selected_clip_id.clone())
+                .ok_or_else(|| "Select one timeline clip before exporting its range".to_owned())?;
+            let clip = sequence
+                .tracks
+                .iter()
+                .flat_map(|track| &track.clips)
+                .find(|clip| clip.id == clip_id)
+                .ok_or_else(|| "The selected clip is no longer in this sequence".to_owned())?;
+            let duration = clip
+                .timeline_duration_us()
+                .ok_or_else(|| "The selected clip has an invalid duration".to_owned())?;
+            let end = clip.start_us.checked_add(duration).ok_or_else(|| {
+                "The selected clip end exceeds the supported time range".to_owned()
+            })?;
+            render_options.from_us = Some(clip.start_us);
+            render_options.to_us = Some(end);
+        }
+        QiCutVideoExportRange::MarkedRange => {
+            let range = qicut_marked_timeline_range()
+                .ok_or_else(|| "Mark a timeline range before exporting it".to_owned())?;
+            let duration = qicut_sequence_duration_us(sequence);
+            if range.start_us >= range.end_us || range.end_us > duration {
+                return Err("The marked range is outside the selected sequence".to_owned());
+            }
+            render_options.from_us = Some(range.start_us);
+            render_options.to_us = Some(range.end_us);
+        }
+    }
+    if !configuration.burn_captions {
+        for track in &mut sequence.tracks {
+            if track.kind == QiCutTrackKind::Captions {
+                track.enabled = false;
+            }
+        }
+    }
+    qicut_spawn_export_with_context(hwnd, store, project, sequence_id, render_options)
 }
 
 pub(super) fn qicut_spawn_export(hwnd: HWND) -> Result<(), String> {

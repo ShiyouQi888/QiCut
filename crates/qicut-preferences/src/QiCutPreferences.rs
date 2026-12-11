@@ -16,6 +16,12 @@ pub use qicut_still_moments::{
     QICUT_SAVED_STILL_MOMENT_LIMIT, QiCutSavedStillMoments, QiCutStillMomentStore,
 };
 
+#[path = "QiCutVideoExportSettings.rs"]
+mod qicut_video_export_settings;
+pub use qicut_video_export_settings::{
+    QiCutVideoExportRange, QiCutVideoExportSettings, QiCutVideoExportSettingsStore,
+};
+
 #[derive(Debug, Error)]
 pub enum QiCutPreferencesError {
     #[error("QiCut preferences are unavailable: {0}")]
@@ -30,6 +36,8 @@ pub enum QiCutPreferencesError {
     CaptionLookNotFound(String),
     #[error("invalid saved QiCut still moments: {0}")]
     InvalidStillMoments(String),
+    #[error("invalid saved QiCut video export settings: {0}")]
+    InvalidVideoExportSettings(String),
 }
 
 pub(crate) fn qicut_user_config_directory() -> Result<PathBuf, QiCutPreferencesError> {

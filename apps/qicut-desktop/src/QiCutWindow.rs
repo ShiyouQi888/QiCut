@@ -36,6 +36,8 @@ mod qicut_timeline_marker_dialog;
 mod qicut_timeline_selection;
 #[path = "QiCutTranscriptDialog.rs"]
 mod qicut_transcript_dialog;
+#[path = "QiCutVideoExportDialog.rs"]
+mod qicut_video_export_dialog;
 #[path = "QiCutVisionTools.rs"]
 pub(super) mod qicut_vision_tools;
 
@@ -162,6 +164,7 @@ const QICUT_MENU_EXPORT_STILLS_PDF: u32 = 14_307;
 const QICUT_MENU_EXPORT_STILLS_PPTX: u32 = 14_308;
 const QICUT_MENU_SELECT_STILL_MOMENTS: u32 = 14_309;
 const QICUT_MENU_EXPORT_EDL: u32 = 14_310;
+const QICUT_MENU_CONFIGURE_VIDEO_EXPORT: u32 = 14_311;
 const QICUT_MENU_PROJECT_PACKAGE_EXPORT: u32 = 14_500;
 const QICUT_MENU_PROJECT_PACKAGE_IMPORT: u32 = 14_501;
 const QICUT_MENU_ADD_CSS_DROP_SHADOW: u32 = 17;
@@ -6779,6 +6782,7 @@ fn qicut_show_export_menu(hwnd: HWND) -> Result<(), String> {
         qicut_wide("Scene stills — PowerPoint slides"),
         qicut_wide("Select saved still moments…"),
         qicut_wide("Export selected track as CMX 3600 EDL..."),
+        qicut_wide("Configure video export..."),
     ];
     let result = (|| {
         if unsafe {
@@ -6928,6 +6932,14 @@ fn qicut_show_export_menu(hwnd: HWND) -> Result<(), String> {
                     labels[17].as_ptr(),
                 )
             } == 0
+            || unsafe {
+                AppendMenuW(
+                    menu,
+                    MF_STRING,
+                    QICUT_MENU_CONFIGURE_VIDEO_EXPORT as usize,
+                    labels[18].as_ptr(),
+                )
+            } == 0
         {
             return Err("Windows could not populate the export menu".to_owned());
         }
@@ -6979,6 +6991,7 @@ fn qicut_show_export_menu(hwnd: HWND) -> Result<(), String> {
                 .map(|path| qicut_editor::qicut_spawn_edl_export(hwnd, path))
                 .unwrap_or(Ok(()))
         }
+        QICUT_MENU_CONFIGURE_VIDEO_EXPORT => qicut_video_export_dialog::qicut_open(hwnd),
         _ => Ok(()),
     }
 }
