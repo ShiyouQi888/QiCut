@@ -5,9 +5,10 @@ use std::collections::{HashMap, HashSet};
 use qicut_project::{
     QICUT_TRANSITION_RIPPLE_CLIP_LIMIT, QiCutAnimatedProperty, QiCutAnimationTrack, QiCutAssetKind,
     QiCutBezierCurve, QiCutClip, QiCutClipSource, QiCutClipVisual, QiCutComposition, QiCutEasing,
-    QiCutKeyframe, QiCutLayer, QiCutLayerContent, QiCutLayerVisual, QiCutMask, QiCutMaskShape,
-    QiCutProject, QiCutRational, QiCutShape, QiCutTimelineMovePreset, QiCutTimelineRippleClipState,
-    QiCutTimelineTransition, QiCutTimelineTransitionEdge, QiCutTimelineTransitionFadeState,
+    QiCutKeyframe, QiCutLayer, QiCutLayerContent, QiCutLayerVisual, QiCutMask,
+    QiCutMaskFeatherBasis, QiCutMaskShape, QiCutProject, QiCutRational, QiCutShape,
+    QiCutTimelineMovePreset, QiCutTimelineRippleClipState, QiCutTimelineTransition,
+    QiCutTimelineTransitionEdge, QiCutTimelineTransitionFadeState,
     QiCutTimelineTransitionFadeTarget, QiCutTimelineTransitionKind,
     QiCutTimelineTransitionLinkedOutgoingMoveState, QiCutTimelineTransitionLinkedSplitState,
     QiCutTimelineTransitionSplitState, QiCutTrack, QiCutTrackKind, QiCutValue,
@@ -1472,11 +1473,9 @@ fn qicut_transition_move_preset_mask(
             mask.shape = QiCutMaskShape::Linear;
             mask.x_percent = 150.0;
             mask.rotation_deg = 90.0;
-            let width = f64::from(sequence_width.max(1));
-            let height = f64::from(sequence_height.max(1));
-            let short_side = width.min(height);
             // The source CSS gradient is 300% wide with its 40%-60% fade band: 60% of the clip width.
-            mask.feather_percent = (60.0 * width / short_side).min(100.0);
+            mask.feather_percent = 60.0;
+            mask.feather_basis = QiCutMaskFeatherBasis::Width;
             Some((mask, QiCutValue::Vector2 { x: -50.0, y: 50.0 }, None))
         }
         QiCutTimelineMovePreset::Iris => {

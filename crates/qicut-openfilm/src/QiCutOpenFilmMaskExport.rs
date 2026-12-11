@@ -2,7 +2,8 @@
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use qicut_project::{
-    QiCutMask, QiCutMaskFade, QiCutMaskShape, QiCutMaskStroke, QiCutMaskStrokePosition,
+    QiCutMask, QiCutMaskFade, QiCutMaskFeatherBasis, QiCutMaskShape, QiCutMaskStroke,
+    QiCutMaskStrokePosition,
 };
 
 pub(super) struct QiCutOpenFilmMaskFadeCss {
@@ -221,6 +222,8 @@ fn qicut_openfilm_mask_is_supported(mask: &QiCutMask) -> bool {
         || !(0.0..=100.0).contains(&mask.feather_percent)
         || !mask.radius_percent.is_finite()
         || !(0.0..=100.0).contains(&mask.radius_percent)
+        || (mask.feather_basis == QiCutMaskFeatherBasis::Width
+            && mask.shape != QiCutMaskShape::Linear)
         || mask.corner_radii_percent.is_some()
     {
         return false;
@@ -310,6 +313,10 @@ fn qicut_openfilm_mask_shape_layers(
             let degrees = qicut_openfilm_degrees_360(mask.rotation_deg);
             let length = qicut_openfilm_mask_line_length(units, degrees);
             let center = qicut_openfilm_mask_along(units, degrees, x, y);
+            let feather = match mask.feather_basis {
+                QiCutMaskFeatherBasis::ShortSide => mask.feather_percent,
+                QiCutMaskFeatherBasis::Width => units.width * mask.feather_percent / 100.0,
+            };
             let colors = if mask.invert {
                 ["transparent", "black"]
             } else {
@@ -319,9 +326,9 @@ fn qicut_openfilm_mask_shape_layers(
                 "linear-gradient({}deg, {} {}%, {} {}%)",
                 qicut_openfilm_mask_number(degrees),
                 colors[0],
-                qicut_openfilm_mask_number((center - mask.feather_percent / 2.0) / length * 100.0),
+                qicut_openfilm_mask_number((center - feather / 2.0) / length * 100.0),
                 colors[1],
-                qicut_openfilm_mask_number((center + mask.feather_percent / 2.0) / length * 100.0),
+                qicut_openfilm_mask_number((center + feather / 2.0) / length * 100.0),
             ))]
         }
         QiCutMaskShape::Mirror => vec![layer(qicut_openfilm_mask_band_gradient(

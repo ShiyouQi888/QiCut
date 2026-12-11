@@ -251,7 +251,9 @@
 
 2026-12-03 增加 Canvas generation brief 的桌面 Provider 服务选择器（从当前用户服务目录读取 ID/名称并禁用缺少密钥的条目）与 Model ID 编辑；“+ Generate > Run Selected Brief” 复用现有 MCP generation tool，在确认后后台调用并回报完成/错误，按节点和工程 revision 生成幂等 operation_id，避免桌面重复造 Provider HTTP 逻辑。
 
-2026-12-03 对照 `packages/openfilm/library/catalogs/transitions-move.json` 修正原生 Move 转场映射：Push/Slide/Reveal 的 `100vw/100vh` 现在按序列宽高精确换算，不再把素材框尺寸额外加进位移；Iris 的 `circle(75%)` 终点按 CSS normalized diagonal 计算并映射为保持正圆的宽高百分比；SoftWipe 按源 300% mask-size 与 40–60% 渐变换算线性透明遮罩的移动距离和羽化宽度（QiCut 遮罩 feather 字段上限会轻微收窄宽银幕的渐变带）。桌面预览、共享渲染和 MCP 转场事务使用同一套核心参数；26 项转场的逐帧 CSS/浏览器视觉等价仍需继续逐项校准。
+2026-12-03 对照 `packages/openfilm/library/catalogs/transitions-move.json` 修正原生 Move 转场映射：Push/Slide/Reveal 的 `100vw/100vh` 现在按序列宽高精确换算，不再把素材框尺寸额外加进位移；Iris 的 `circle(75%)` 终点按 CSS normalized diagonal 计算并映射为保持正圆的宽高百分比；SoftWipe 按源 300% mask-size 与 40–60% 渐变换算线性透明遮罩的移动距离和羽化宽度。桌面预览、共享渲染和 MCP 转场事务使用同一套核心参数；26 项转场的逐帧 CSS/浏览器视觉等价仍需继续逐项校准。
+
+2026-12-12 精确 SoftWipe 羽化基准并打通 MCP/导出：新增向后兼容的 `QiCutMask.feather_basis`（默认 `short_side`；`width` 仅对 `linear` 有效），渲染器按遮罩宽度计算羽化；SoftWipe 固定为 60% 宽度，因此任意宽高比都对应源 300% 渐变中 40–60% 的 60vw 羽化带，不再受 100% 短边比例截断。OpenFilm 导出把宽度基准换算回其短边归一化渐变 stop；MCP 能力发现、clip/layer `set_mask` 描述与 API 文档均公布该字段。旧工程缺失字段时仍按短边解释，OpenFilm 导入遮罩也继续使用短边基准。
 
 2026-12-03 补齐 OpenFilm 时间线 place/insert 模式复制、剪切和粘贴：Win32 增加 Ctrl+C/Ctrl+X/Ctrl+V，Ctrl+D 通过 insert 模式复制并为后续内容腾出空间；MCP 增加只读 `timeline.clipboard.get` 和 revision-checked 可撤销 `timeline.clipboard.paste`，两端共用 `QiCutTimelineClipboard` 核心事务。剪贴板在工程内可跨序列使用，记录源序列、媒体片段与原生字幕 cue 的 ID、来源轨道类型/名称/同类型序号、原时间间距、剪切恢复快照及字幕轨样式；粘贴优先解析工程内当前对象，源已被剪切/删除时回退到快照；目的轨道按显式单轨目标、轨道 ID、类型+名称、同类型序号依次映射；单轨复制可粘贴到指定兼容轨道，多轨按源轨映射；桌面端按当前指针下的兼容轨道优先、已选兼容轨道次之确定单轨粘贴目标；place 模式遇到媒体冲突时在源轨旁创建可容纳的轨道，字幕 cue 保留在字幕轨；insert 模式在共同起点分割穿越媒体或 cue，并将下游媒体、字幕 timing 及关联媒体组按副本整体时间跨度波纹移动；一次 insert 波纹最多直接移动 999 个媒体/cue 对象，超出时整笔回滚；只有同时复制并粘贴至少两个原链接组成员才建立新的副本链接。剪贴板最多 999 个媒体/cue 项，可在工程间传递，序列化大小上限 16 MiB。跨工程粘贴支持字幕以及目标工程已注册所有引用素材/合成和 LUT ID 的媒体片段；跨工程时不会使用源轨道 ID，缺少依赖会拒绝整笔编辑；媒体文件仍不随剪贴板打包；目标 `E:\openfilm-main\QICut` 已通过离线 workspace 编译、严格 Clippy 与格式检查；未运行测试，真实 UI 操作、剪切后撤销重做以及多轨 insert 渲染 QC 待后续执行。
 

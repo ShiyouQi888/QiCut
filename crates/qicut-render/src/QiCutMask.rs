@@ -1,5 +1,6 @@
 use qicut_project::{
-    QiCutMask, QiCutMaskFade, QiCutMaskShape, QiCutMaskStroke, QiCutMaskStrokePosition,
+    QiCutMask, QiCutMaskFade, QiCutMaskFeatherBasis, QiCutMaskShape, QiCutMaskStroke,
+    QiCutMaskStrokePosition,
 };
 
 const HEART_SEGMENTS: usize = 8;
@@ -145,6 +146,7 @@ pub(super) fn qicut_mask_stroke_filter(
 struct QiCutMaskGeometry {
     signed_distance: String,
     short_side: f64,
+    frame_width: f64,
     mask_width: String,
     mask_height: String,
 }
@@ -248,6 +250,7 @@ fn qicut_mask_geometry(
     QiCutMaskGeometry {
         signed_distance,
         short_side,
+        frame_width: width_value,
         mask_width,
         mask_height,
     }
@@ -301,11 +304,11 @@ fn qicut_mask_feather(
     geometry: &QiCutMaskGeometry,
     expressions: &QiCutMaskExpressions,
 ) -> String {
-    let base = format!(
-        "{}*({})/100",
-        qicut_number(geometry.short_side),
-        expressions.feather_percent
-    );
+    let feather_measure = match mask.feather_basis {
+        QiCutMaskFeatherBasis::ShortSide => qicut_number(geometry.short_side),
+        QiCutMaskFeatherBasis::Width => qicut_number(geometry.frame_width),
+    };
+    let base = format!("({feather_measure})*({})/100", expressions.feather_percent);
     match mask.shape {
         QiCutMaskShape::Mirror => format!(
             "min(({base}),{}*({})/100)",

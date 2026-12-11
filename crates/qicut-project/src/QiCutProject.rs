@@ -1702,7 +1702,21 @@ pub struct QiCutCrop {
 }
 
 /// A static OpenFilm-style mask drawn in the fitted clip or layer box.
-/// Position and size use box percentages; feather and corner radius use the box's shorter side.
+/// Position and size use box percentages; mask feather uses its selected basis and corner radius uses the box's shorter side.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum QiCutMaskFeatherBasis {
+    #[default]
+    ShortSide,
+    Width,
+}
+
+impl QiCutMaskFeatherBasis {
+    fn qicut_is_short_side(&self) -> bool {
+        *self == Self::ShortSide
+    }
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
 #[serde(default)]
 pub struct QiCutMask {
@@ -1713,6 +1727,11 @@ pub struct QiCutMask {
     pub height_percent: f64,
     pub rotation_deg: f64,
     pub feather_percent: f64,
+    #[serde(
+        default,
+        skip_serializing_if = "QiCutMaskFeatherBasis::qicut_is_short_side"
+    )]
+    pub feather_basis: QiCutMaskFeatherBasis,
     pub radius_percent: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub corner_radii_percent: Option<QiCutCornerRadii>,
@@ -1729,6 +1748,7 @@ impl Default for QiCutMask {
             height_percent: 50.0,
             rotation_deg: 0.0,
             feather_percent: 0.0,
+            feather_basis: QiCutMaskFeatherBasis::ShortSide,
             radius_percent: 0.0,
             corner_radii_percent: None,
             invert: false,
@@ -5339,6 +5359,8 @@ fn qicut_mask_is_valid(mask: &QiCutMask) -> bool {
         && (mask.shape != QiCutMaskShape::Ellipse || mask.rotation_deg == 0.0)
         && mask.feather_percent.is_finite()
         && (0.0..=100.0).contains(&mask.feather_percent)
+        && (mask.feather_basis != QiCutMaskFeatherBasis::Width
+            || mask.shape == QiCutMaskShape::Linear)
         && (!matches!(mask.shape, QiCutMaskShape::Star | QiCutMaskShape::Heart)
             || mask.feather_percent == 0.0)
         && mask.radius_percent.is_finite()

@@ -1,7 +1,7 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use qicut_project::{
-    QiCutCustomMaskCss, QiCutMask, QiCutMaskFade, QiCutMaskShape, QiCutMaskStroke,
-    QiCutMaskStrokePosition,
+    QiCutCustomMaskCss, QiCutMask, QiCutMaskFade, QiCutMaskFeatherBasis, QiCutMaskShape,
+    QiCutMaskStroke, QiCutMaskStrokePosition,
 };
 
 #[derive(Clone, Debug)]
@@ -660,6 +660,7 @@ fn qicut_parse_rect_bands(
         height_percent: qicut_percent(second.half_width * 2.0, units.height),
         rotation_deg: qicut_degrees_180(first.degrees - 90.0),
         feather_percent: qicut_round((first.feather + second.feather) / 2.0),
+        feather_basis: QiCutMaskFeatherBasis::ShortSide,
         radius_percent: 0.0,
         corner_radii_percent: None,
         invert: false,
@@ -717,6 +718,7 @@ fn qicut_parse_linear_mask(value: &str, units: QiCutMaskUnits) -> Option<QiCutMa
             height_percent: 0.0,
             rotation_deg: qicut_degrees_180(gradient.degrees),
             feather_percent: qicut_round(second - first),
+            feather_basis: QiCutMaskFeatherBasis::ShortSide,
             radius_percent: 0.0,
             corner_radii_percent: None,
             invert: !gradient.solid[0],
@@ -732,6 +734,7 @@ fn qicut_parse_linear_mask(value: &str, units: QiCutMaskUnits) -> Option<QiCutMa
         height_percent: qicut_round(band.half_width * 2.0),
         rotation_deg: qicut_degrees_180(band.degrees),
         feather_percent: qicut_round(band.feather),
+        feather_basis: QiCutMaskFeatherBasis::ShortSide,
         radius_percent: 0.0,
         corner_radii_percent: None,
         invert: band.invert,
@@ -765,6 +768,7 @@ fn qicut_parse_radial_ellipse(value: &str, units: QiCutMaskUnits) -> Option<QiCu
         height_percent: qicut_round(radii.1 * 2.0 * edge),
         rotation_deg: 0.0,
         feather_percent: qicut_round((second.1 - first.1) / 100.0 * mean_radius),
+        feather_basis: QiCutMaskFeatherBasis::ShortSide,
         radius_percent: 0.0,
         corner_radii_percent: None,
         invert,
@@ -1049,6 +1053,7 @@ fn qicut_parse_svg_path_mask(path: &str, view_width: f64, view_height: f64) -> O
         height_percent: qicut_percent(scales[1] * 2.0, view_height),
         rotation_deg: qicut_degrees_180(rotations[0]),
         feather_percent: 0.0,
+        feather_basis: QiCutMaskFeatherBasis::ShortSide,
         radius_percent: 0.0,
         corner_radii_percent: None,
         invert: false,
@@ -1102,6 +1107,7 @@ fn qicut_parse_svg_rect_mask(
         height_percent: qicut_percent(height, view_height),
         rotation_deg: qicut_degrees_180(rotations[0]),
         feather_percent: qicut_round(feather),
+        feather_basis: QiCutMaskFeatherBasis::ShortSide,
         radius_percent: qicut_round(radius / short_side),
         corner_radii_percent: None,
         invert: false,
