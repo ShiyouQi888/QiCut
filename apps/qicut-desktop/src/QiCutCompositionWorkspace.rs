@@ -939,6 +939,13 @@ pub(super) unsafe fn qicut_handle_notification(
                 QICUT_CONTROL_COMPOSITION_FONT_FAMILY,
             ) else {
                 qicut_editor::qicut_cancel_font_preview(hwnd);
+                if let Some(target) = qicut_editor::qicut_selected_composition_text_style() {
+                    super::qicut_font_picker::qicut_select_font_picker_family(
+                        hwnd,
+                        QICUT_CONTROL_COMPOSITION_FONT_FAMILY,
+                        &target.style.font_family,
+                    );
+                }
                 return true;
             };
             qicut_editor::qicut_cancel_font_preview(hwnd);
@@ -984,10 +991,11 @@ pub(super) unsafe fn qicut_handle_notification(
         if notification == CBN_SELENDCANCEL as u16 {
             qicut_editor::qicut_cancel_font_preview(hwnd);
             if let Some(target) = qicut_editor::qicut_selected_composition_text_style() {
-                let control =
-                    unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_FONT_FAMILY)) };
-                let family = super::qicut_wide(&target.style.font_family);
-                unsafe { SetWindowTextW(control, family.as_ptr()) };
+                super::qicut_font_picker::qicut_select_font_picker_family(
+                    hwnd,
+                    QICUT_CONTROL_COMPOSITION_FONT_FAMILY,
+                    &target.style.font_family,
+                );
             }
             unsafe { InvalidateRect(hwnd, null(), 0) };
             return true;

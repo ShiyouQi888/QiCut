@@ -4532,9 +4532,11 @@ unsafe fn qicut_handle_caption_font_notification(
     }
     if notification == CBN_SELENDCANCEL as u16 {
         if let Some(values) = qicut_editor::qicut_selected_caption_visual_values() {
-            let control = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_CAPTION_VISUAL_FONT)) };
-            let family = qicut_wide(&values[0]);
-            unsafe { SetWindowTextW(control, family.as_ptr()) };
+            qicut_font_picker::qicut_select_font_picker_family(
+                hwnd,
+                QICUT_CONTROL_CAPTION_VISUAL_FONT,
+                &values[0],
+            );
         }
         return true;
     }
@@ -4545,6 +4547,13 @@ unsafe fn qicut_handle_caption_font_notification(
         hwnd,
         QICUT_CONTROL_CAPTION_VISUAL_FONT,
     ) else {
+        if let Some(values) = qicut_editor::qicut_selected_caption_visual_values() {
+            qicut_font_picker::qicut_select_font_picker_family(
+                hwnd,
+                QICUT_CONTROL_CAPTION_VISUAL_FONT,
+                &values[0],
+            );
+        }
         return true;
     };
     let Some(mut values) = qicut_editor::qicut_selected_caption_visual_values() else {

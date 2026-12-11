@@ -15,16 +15,17 @@ use windows_sys::Win32::{
     UI::Controls::{DRAWITEMSTRUCT, ODS_COMBOBOXEDIT, ODS_FOCUS, ODS_SELECTED, ODT_COMBOBOX},
     UI::WindowsAndMessaging::{
         CB_ADDSTRING, CB_GETCOUNT, CB_GETCURSEL, CB_GETITEMDATA, CB_GETLBTEXT, CB_GETLBTEXTLEN,
-        CB_RESETCONTENT, CB_SETDROPPEDWIDTH, CB_SETITEMDATA, CB_SETITEMHEIGHT, CBS_AUTOHSCROLL,
-        CBS_DROPDOWN, CBS_HASSTRINGS, CBS_OWNERDRAWFIXED, CreateWindowExW, GetDlgItem,
-        GetWindowTextLengthW, GetWindowTextW, SendMessageW, WS_CHILD, WS_EX_CLIENTEDGE, WS_TABSTOP,
-        WS_VSCROLL,
+        CB_RESETCONTENT, CB_SETCURSEL, CB_SETDROPPEDWIDTH, CB_SETITEMDATA, CB_SETITEMHEIGHT,
+        CBS_AUTOHSCROLL, CBS_DROPDOWN, CBS_HASSTRINGS, CBS_OWNERDRAWFIXED, CreateWindowExW,
+        GetDlgItem, GetWindowTextLengthW, GetWindowTextW, SendMessageW, SetWindowTextW, WS_CHILD,
+        WS_EX_CLIENTEDGE, WS_TABSTOP, WS_VSCROLL,
     },
 };
 
 const QICUT_FONT_PICKER_PROJECT_ROW: isize = 1;
 const QICUT_FONT_PICKER_RECENT_ROW: isize = 2;
 const QICUT_FONT_PICKER_SYSTEM_ROW: isize = 3;
+const QICUT_FONT_PICKER_GROUP_ROW: isize = 4;
 const QICUT_FONT_PICKER_MAX_FAMILY_UNITS: i32 = 256;
 static QICUT_FONT_PICKER_SYSTEM_FAMILIES: OnceLock<Vec<qicut_render::QiCutSystemFontFamily>> =
     OnceLock::new();
@@ -73,33 +74,51 @@ pub(super) fn qicut_populate_font_picker(hwnd: HWND, control_id: u16) {
     project_families.sort_by_key(|family| family.to_lowercase());
 
     let mut seen = BTreeSet::new();
-    qicut_add_font_picker_families(
+    qicut_add_font_picker_group(
         combo,
+        "PROJECT FONTS",
         project_families,
         QICUT_FONT_PICKER_PROJECT_ROW,
         &mut seen,
     );
-    qicut_add_font_picker_families(
+    qicut_add_font_picker_group(
         combo,
+        "RECENTLY USED",
         qicut_recent_font_families(),
         QICUT_FONT_PICKER_RECENT_ROW,
         &mut seen,
     );
 
     let system_families = qicut_font_picker_system_families();
-    for locale in ["zh-CN", "ja-JP", "ko-KR", "latin"] {
-        for font in system_families.iter().filter(|font| font.locale == locale) {
-            if !seen.insert(font.family.to_lowercase()) {
-                continue;
-            }
-            qicut_add_font_picker_family(combo, &font.family, QICUT_FONT_PICKER_SYSTEM_ROW);
-        }
+    for (locale, title) in [
+        ("zh-CN", "SIMPLIFIED CHINESE"),
+        ("ja-JP", "JAPANESE"),
+        ("ko-KR", "KOREAN"),
+        ("latin", "LATIN / OTHER"),
+    ] {
+        qicut_add_font_picker_group(
+            combo,
+            title,
+            system_families
+                .iter()
+                .filter(|font| font.locale == locale)
+                .map(|font| font.family.clone())
+                .collect(),
+            QICUT_FONT_PICKER_SYSTEM_ROW,
+            &mut seen,
+        );
     }
     unsafe {
         if SendMessageW(combo, CB_GETCOUNT, 0, 0) > 0 {
             SendMessageW(combo, CB_SETITEMHEIGHT, 0, 22);
         }
         SendMessageW(combo, CB_SETITEMHEIGHT, usize::MAX, 22);
+        let count = SendMessageW(combo, CB_GETCOUNT, 0, 0).max(0);
+        for index in 0..count as usize {
+            if SendMessageW(combo, CB_GETITEMDATA, index, 0) == QICUT_FONT_PICKER_GROUP_ROW {
+                SendMessageW(combo, CB_SETITEMHEIGHT, index, 20);
+            }
+        }
         SendMessageW(combo, CB_SETDROPPEDWIDTH, 0, 380);
     }
 }
@@ -110,21 +129,66 @@ pub(super) fn qicut_selected_font_picker_family(hwnd: HWND, control_id: u16) -> 
         return None;
     }
     let index = unsafe { SendMessageW(combo, CB_GETCURSEL, 0, 0) };
-    (index >= 0)
-        .then(|| qicut_font_picker_item_text(combo, index))
-        .flatten()
+    if index < 0
+        || unsafe { SendMessageW(combo, CB_GETITEMDATA, index as usize, 0) }
+            == QICUT_FONT_PICKER_GROUP_ROW
+    {
+        return None;
+    }
+    qicut_font_picker_item_text(combo, index)
 }
 
-fn qicut_add_font_picker_families(
+pub(super) fn qicut_select_font_picker_family(hwnd: HWND, control_id: u16, family: &str) {
+    let combo = unsafe { GetDlgItem(hwnd, i32::from(control_id)) };
+    if combo.is_null() {
+        return;
+    }
+    let count = unsafe { SendMessageW(combo, CB_GETCOUNT, 0, 0) }.max(0);
+    for index in 0..count as usize {
+        if unsafe { SendMessageW(combo, CB_GETITEMDATA, index, 0) } == QICUT_FONT_PICKER_GROUP_ROW {
+            continue;
+        }
+        if qicut_font_picker_item_text(combo, index as isize)
+            .is_some_and(|candidate| candidate.eq_ignore_ascii_case(family))
+        {
+            unsafe { SendMessageW(combo, CB_SETCURSEL, index, 0) };
+            return;
+        }
+    }
+    let family = super::qicut_wide(family);
+    unsafe {
+        SendMessageW(combo, CB_SETCURSEL, usize::MAX, 0);
+        SetWindowTextW(combo, family.as_ptr());
+    }
+}
+
+fn qicut_add_font_picker_group(
     combo: HWND,
+    title: &str,
     families: Vec<String>,
     row_kind: isize,
     seen: &mut BTreeSet<String>,
 ) {
+    let families = families
+        .into_iter()
+        .filter(|family| !family.trim().is_empty() && seen.insert(family.to_lowercase()))
+        .collect::<Vec<_>>();
+    if families.is_empty() {
+        return;
+    }
+    let title = super::qicut_wide(title);
+    let index = unsafe { SendMessageW(combo, CB_ADDSTRING, 0, title.as_ptr() as isize) };
+    if index >= 0 {
+        unsafe {
+            SendMessageW(
+                combo,
+                CB_SETITEMDATA,
+                index as usize,
+                QICUT_FONT_PICKER_GROUP_ROW,
+            )
+        };
+    }
     for family in families {
-        if family.trim().is_empty() || !seen.insert(family.to_lowercase()) {
-            continue;
-        }
         qicut_add_font_picker_family(combo, &family, row_kind);
     }
 }
@@ -232,6 +296,27 @@ fn qicut_paint_font_picker_row(
 
     let family = family.unwrap_or_default();
     let family_wide = super::qicut_wide(family);
+    if row_kind == QICUT_FONT_PICKER_GROUP_ROW && draw_item.itemState & ODS_COMBOBOXEDIT == 0 {
+        let mut group_rect = draw_item.rcItem;
+        group_rect.left += 8;
+        unsafe {
+            FillRect(
+                draw_item.hDC,
+                &draw_item.rcItem,
+                GetSysColorBrush(COLOR_WINDOW),
+            );
+            SetBkMode(draw_item.hDC, TRANSPARENT as i32);
+            SetTextColor(draw_item.hDC, GetSysColor(COLOR_GRAYTEXT));
+            DrawTextW(
+                draw_item.hDC,
+                family_wide.as_ptr(),
+                -1,
+                &mut group_rect,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+        }
+        return;
+    }
     if draw_item.itemState & ODS_COMBOBOXEDIT != 0 {
         let mut edit_rect = draw_item.rcItem;
         edit_rect.left += 4;
