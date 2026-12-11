@@ -2485,16 +2485,16 @@ pub(super) fn qicut_request_color_shot_thumbnails(hwnd: HWND) {
             .map(|shot| shot.rendered_thumbnail_key.clone())
             .collect::<HashSet<_>>();
         let mut jobs = Vec::new();
-        for shot in requested_shots
-            .into_iter()
-            .take(QICUT_COLOR_SHOT_THUMBNAIL_REQUEST_BATCH)
-        {
+        for shot in requested_shots {
             let key = shot.rendered_thumbnail_key.clone();
             if state.color_shot_thumbnail_cache.contains_key(&key)
                 || state.color_shot_thumbnail_pending.contains(&key)
                 || state.color_shot_thumbnail_failed.contains(&key)
             {
                 continue;
+            }
+            if jobs.len() >= QICUT_COLOR_SHOT_THUMBNAIL_REQUEST_BATCH {
+                break;
             }
             state.color_shot_thumbnail_pending.insert(key.clone());
             jobs.push(QiCutColorShotThumbnailJob {
