@@ -135,11 +135,14 @@ const QICUT_DESKTOP_ASSET_SELECTION_LIMIT: usize = 32;
 
 pub(super) const QICUT_INSPECTOR_EFFECTS_TOP: i32 = 444;
 pub(super) const QICUT_INSPECTOR_MODE_TOP: i32 = 414;
-pub(super) const QICUT_INSPECTOR_MODE_TAB_WIDTH: i32 = 20;
+pub(super) const QICUT_INSPECTOR_MODE_TAB_WIDTH: i32 = 18;
 pub(super) const QICUT_INSPECTOR_PANEL_TOP: i32 = 444;
 pub(super) const QICUT_INSPECTOR_COLOR_GRADE_ACTION_TOP: i32 = 470;
 pub(super) const QICUT_INSPECTOR_COLOR_GRADE_LIST_TOP: i32 = 500;
 pub(super) const QICUT_INSPECTOR_COLOR_GRADE_ROW_HEIGHT: i32 = 28;
+pub(super) const QICUT_INSPECTOR_COLOR_SHOT_ACTION_TOP: i32 = 470;
+pub(super) const QICUT_INSPECTOR_COLOR_SHOT_LIST_TOP: i32 = 500;
+pub(super) const QICUT_INSPECTOR_COLOR_SHOT_ROW_HEIGHT: i32 = 66;
 pub(super) const QICUT_INSPECTOR_COLOR_LIST_TOP: i32 = 468;
 pub(super) const QICUT_INSPECTOR_COLOR_ROW_HEIGHT: i32 = 22;
 pub(super) const QICUT_INSPECTOR_COLOR_WHEEL_ZONE_TOP: i32 = 468;
@@ -449,11 +452,26 @@ pub(super) enum QiCutDesktopInspectorMode {
     ColorWheels,
     ColorCurves,
     ColorGradeLayers,
+    ColorShots,
     Effects,
     Blend,
     Crop,
     Mask,
     Transform,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct QiCutDesktopColorShot {
+    pub(super) clip_id: String,
+    pub(super) track_id: String,
+    pub(super) track_name: String,
+    pub(super) name: String,
+    pub(super) start_us: u64,
+    pub(super) duration_us: u64,
+    pub(super) thumbnail_key: Option<QiCutMediaThumbnailKey>,
+    pub(super) has_local_grade: bool,
+    pub(super) has_effects: bool,
+    pub(super) shared_layer_name: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -755,6 +773,8 @@ pub(super) struct QiCutDesktopState {
     pub(super) inspector_hue_curve_channel: QiCutHueCurveChannel,
     pub(super) inspector_color_wheel_zone: QiCutDesktopColorWheelZone,
     pub(super) inspector_color_grade_layer_id: Option<String>,
+    pub(super) inspector_color_shot_scroll: usize,
+    pub(super) inspector_color_reference: Option<(String, String, String)>,
     pub(super) inspector_color_scope_view: QiCutDesktopColorScopeView,
     pub(super) inspector_color_scope_target: QiCutDesktopColorScopeTarget,
     pub(super) color_scope_result: Option<qicut_render::QiCutColorScopesResult>,
@@ -793,6 +813,119 @@ pub(super) struct QiCutDesktopState {
     last_external_sync_ms: u128,
     last_context_json: Option<String>,
     last_context_write_ms: u128,
+}
+
+pub(super) fn qicut_color_shots(state: &QiCutDesktopState) -> Vec<QiCutDesktopColorShot> {
+    let Some(project) = state.project.as_ref() else {
+        return Vec::new();
+    };
+    let Some(sequence) = project
+        .sequences
+        .iter()
+        .find(|sequence| Some(&sequence.id) == state.selected_sequence_id.as_ref())
+    else {
+        return Vec::new();
+    };
+    let mut shots = Vec::new();
+    for track in &sequence.tracks {
+        if !matches!(track.kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay) {
+            continue;
+        }
+        for clip in &track.clips {
+            let Some(duration_us) = clip.timeline_duration_us().filter(|duration| *duration > 0)
+            else {
+                continue;
+            };
+            let (name, thumbnail_key) = match &clip.source {
+                QiCutClipSource::Asset { asset_id } => {
+                    let Some(asset) = project.assets.iter().find(|asset| asset.id == *asset_id)
+                    else {
+                        continue;
+                    };
+                    if asset.kind == QiCutAssetKind::Audio {
+                        continue;
+                    }
+                    let name = asset.metadata.display_name.clone().unwrap_or_else(|| {
+                        Path::new(&asset.relative_path).file_stem().map_or_else(
+                            || "Media".to_owned(),
+                            |value| value.to_string_lossy().into_owned(),
+                        )
+                    });
+                    let source_time_us = if asset.kind == QiCutAssetKind::Image {
+                        0
+                    } else {
+                        clip.source_in_us.saturating_add(
+                            clip.source_out_us.saturating_sub(clip.source_in_us) / 2,
+                        )
+                    };
+                    (
+                        name,
+                        Some((
+                            asset.id.clone(),
+                            asset.relative_path.clone(),
+                            source_time_us,
+                        )),
+                    )
+                }
+                QiCutClipSource::Composition { composition_id } => (
+                    project
+                        .compositions
+                        .iter()
+                        .find(|composition| composition.id == *composition_id)
+                        .map_or_else(
+                            || "Composition".to_owned(),
+                            |composition| composition.name.clone(),
+                        ),
+                    None,
+                ),
+            };
+            let shared_layer_name = clip
+                .visual
+                .color_grade_layer_ids
+                .first()
+                .and_then(|layer_id| {
+                    project
+                        .color_grade_layers
+                        .iter()
+                        .find(|layer| layer.id == *layer_id)
+                })
+                .map(|layer| layer.name.clone());
+            shots.push(QiCutDesktopColorShot {
+                clip_id: clip.id.clone(),
+                track_id: track.id.clone(),
+                track_name: track.name.clone(),
+                name,
+                start_us: clip.start_us,
+                duration_us,
+                thumbnail_key,
+                has_local_grade: clip.visual.color_adjust != QiCutColorAdjust::default()
+                    || *clip.visual.color_wheels != QiCutColorWheels::default(),
+                has_effects: !clip.visual.effects.is_empty(),
+                shared_layer_name,
+            });
+        }
+    }
+    shots.sort_by_key(|shot| shot.start_us);
+    shots
+}
+
+pub(super) fn qicut_color_reference_clip_id(state: &QiCutDesktopState) -> Option<&str> {
+    let (project_id, sequence_id, clip_id) = state.inspector_color_reference.as_ref()?;
+    let project = state.project.as_ref()?;
+    if project.project_id != *project_id || Some(sequence_id) != state.selected_sequence_id.as_ref()
+    {
+        return None;
+    }
+    let sequence = project
+        .sequences
+        .iter()
+        .find(|sequence| &sequence.id == sequence_id)?;
+    sequence
+        .tracks
+        .iter()
+        .filter(|track| matches!(track.kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay))
+        .any(|track| track.clips.iter().any(|clip| clip.id == *clip_id))
+        .then_some(clip_id.as_str())
 }
 
 fn qicut_prune_playback_solo_track_ids(state: &mut QiCutDesktopState) {
@@ -2027,6 +2160,26 @@ pub(super) fn qicut_request_media_thumbnails(hwnd: HWND) {
         let mut candidates =
             super::qicut_timeline::qicut_timeline_thumbnail_candidates(&state, &client);
         let mut seen_thumbnails = candidates.iter().cloned().collect::<HashSet<_>>();
+        if state.inspector_mode == QiCutDesktopInspectorMode::ColorShots {
+            let shots = qicut_color_shots(&state);
+            let list_top = QICUT_INSPECTOR_COLOR_SHOT_LIST_TOP;
+            let timeline_top = super::qicut_timeline::qicut_timeline_top(client.bottom);
+            let visible_rows =
+                (timeline_top - 10 - list_top).max(0) / QICUT_INSPECTOR_COLOR_SHOT_ROW_HEIGHT;
+            let first_row = state
+                .inspector_color_shot_scroll
+                .min(shots.len().saturating_sub(visible_rows as usize));
+            for key in shots
+                .iter()
+                .skip(first_row)
+                .take(visible_rows as usize)
+                .filter_map(|shot| shot.thumbnail_key.clone())
+            {
+                if seen_thumbnails.insert(key.clone()) {
+                    candidates.push(key);
+                }
+            }
+        }
         let media_panel_bottom = if state.canvas_panel_open {
             client.bottom
         } else {
@@ -13128,6 +13281,9 @@ pub(super) fn qicut_set_inspector_mode(mode: QiCutDesktopInspectorMode) {
         state.inspector_effect_scroll = 0;
         state.inspector_effect_wheel_remainder = 0;
         state.inspector_blend_scroll = 0;
+        if mode == QiCutDesktopInspectorMode::ColorShots {
+            state.inspector_color_shot_scroll = 0;
+        }
     }
 }
 
@@ -13139,6 +13295,142 @@ fn qicut_selected_color_clip_ids(active_clip_id: &str) -> Vec<String> {
         clip_ids.push(active_clip_id.to_owned());
     }
     clip_ids
+}
+
+pub(super) fn qicut_select_color_shot(clip_id: String, additive: bool) -> Result<(), String> {
+    let mut state =
+        qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    let shot = qicut_color_shots(&state)
+        .into_iter()
+        .find(|shot| shot.clip_id == clip_id)
+        .ok_or_else(|| "The selected sequence no longer contains this visual shot".to_owned())?;
+    if additive
+        && !state.selected_clip_ids.iter().any(|id| id == &clip_id)
+        && state.selected_clip_ids.len() >= QICUT_DESKTOP_ASSET_SELECTION_LIMIT
+    {
+        return Err(format!(
+            "Select at most {} shots for one color operation",
+            QICUT_DESKTOP_ASSET_SELECTION_LIMIT
+        ));
+    }
+    qicut_stop_playback_locked(&mut state);
+    state.selected_track_id = Some(shot.track_id);
+    state.selected_clip_id = Some(clip_id.clone());
+    if additive {
+        if !state.selected_clip_ids.iter().any(|id| id == &clip_id) {
+            state.selected_clip_ids.push(clip_id);
+        }
+    } else {
+        state.selected_clip_ids = vec![clip_id];
+    }
+    state.selected_caption_id = None;
+    state.timeline_selected_keyframes.clear();
+    state.timeline_drag = None;
+    state.timeline_caption_drag = None;
+    state.timeline_fade_drag = None;
+    state.timeline_keyframe_drag = None;
+    state.timeline_marquee = None;
+    state.timeline_scrub = None;
+    state.playhead_us = shot.start_us.saturating_add(shot.duration_us / 2);
+    state.status = format!("Selected color shot · {} · {}", shot.name, shot.track_name);
+    Ok(())
+}
+
+pub(super) fn qicut_set_color_reference_from_selected() -> Result<(), String> {
+    let mut state =
+        qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    let project_id = state
+        .project
+        .as_ref()
+        .map(|project| project.project_id.clone())
+        .ok_or_else(|| "Open a project before choosing a reference shot".to_owned())?;
+    let sequence_id = state
+        .selected_sequence_id
+        .clone()
+        .ok_or_else(|| "Select a sequence before choosing a reference shot".to_owned())?;
+    let clip_id = state
+        .selected_clip_id
+        .clone()
+        .ok_or_else(|| "Select a source shot before setting the reference".to_owned())?;
+    let shot = qicut_color_shots(&state)
+        .into_iter()
+        .find(|shot| shot.clip_id == clip_id)
+        .ok_or_else(|| "The selected clip is not a visual shot in this sequence".to_owned())?;
+    state.inspector_color_reference = Some((project_id, sequence_id, clip_id));
+    state.status = format!("Color reference set · {}", shot.name);
+    Ok(())
+}
+
+pub(super) fn qicut_clear_color_reference() {
+    if let Some(mut state) = qicut_lock_state() {
+        state.inspector_color_reference = None;
+        state.status = "Color reference cleared".to_owned();
+    }
+}
+
+pub(super) fn qicut_copy_color_grade_from_reference() -> Result<(), String> {
+    let state = qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    if state.busy {
+        return Err("Wait for the current render or import to finish".to_owned());
+    }
+    let reference_clip_id = qicut_color_reference_clip_id(&state)
+        .ok_or_else(|| {
+            "Choose a reference shot in the current project and sequence first".to_owned()
+        })?
+        .to_owned();
+    let shots = qicut_color_shots(&state);
+    if !shots.iter().any(|shot| shot.clip_id == reference_clip_id) {
+        return Err(
+            "The reference shot is no longer available in the selected sequence".to_owned(),
+        );
+    }
+    let sequence_id = state
+        .selected_sequence_id
+        .as_deref()
+        .ok_or_else(|| "Select a sequence before copying a color grade".to_owned())?;
+    let sequence = state
+        .project
+        .as_ref()
+        .and_then(|project| project.sequences.iter().find(|seq| seq.id == sequence_id))
+        .ok_or_else(|| "The selected sequence is no longer available".to_owned())?;
+    let mut target_clip_ids = state.selected_clip_ids.clone();
+    if let Some(active_clip_id) = state.selected_clip_id.as_ref()
+        && !target_clip_ids.iter().any(|id| id == active_clip_id)
+    {
+        target_clip_ids.push(active_clip_id.clone());
+    }
+    target_clip_ids.retain(|id| id != &reference_clip_id);
+    let mut seen = HashSet::with_capacity(target_clip_ids.len());
+    target_clip_ids.retain(|id| seen.insert(id.clone()));
+    if target_clip_ids.is_empty() {
+        return Err("Select one or more target shots other than the reference".to_owned());
+    }
+    for target_id in &target_clip_ids {
+        let shot = shots
+            .iter()
+            .find(|shot| &shot.clip_id == target_id)
+            .ok_or_else(|| format!("Target shot {target_id} is not in the selected sequence"))?;
+        let track = sequence
+            .tracks
+            .iter()
+            .find(|track| track.id == shot.track_id)
+            .ok_or_else(|| format!("Target track {} no longer exists", shot.track_id))?;
+        if track.locked {
+            return Err(format!(
+                "Unlock target track {} before copying the grade",
+                track.name
+            ));
+        }
+    }
+    drop(state);
+    let target_count = target_clip_ids.len();
+    qicut_apply_command(
+        QiCutEditCommand::CopyClipColorGrade {
+            source_clip_id: reference_clip_id,
+            target_clip_ids,
+        },
+        format!("Copied reference color grade to {target_count} shot(s)"),
+    )
 }
 
 pub(super) fn qicut_inspector_shared_color_grade_layer(

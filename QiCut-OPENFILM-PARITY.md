@@ -518,3 +518,6 @@ OpenFilm's `planCutRange` workflow now maps to the core `CutTimelineRange` trans
 2026-12-07 静态 OpenFilm 页面图层现在导入 border-box transform-origin 方位关键字、百分比、px/vw/vh 长度，并将其映射到静态与动画共用的原生锚点；仅接受零值作为可选第三坐标，非零 3D 深度与其他单位返回迁移诊断。缩放会同步重定位图层和变换锚点，避免以图层中心替代 CSS 指定原点。媒体剪辑继续使用 OpenFilm 运行时 --fx-ax/--fx-ay pivot；运行时会覆盖 CSS transform-origin，导入器按该实际行为处理。MCP import 描述、API 与复刻对照矩阵已更新。离线 workspace check、格式检查与严格 Clippy 通过；未运行测试或桌面视觉验收。
 
 2026-12-11 Motion catalog parity audit: all 27 OpenFilm clip In/Out/Loop presets match QiCut on slot, duration, animated properties, values, and loop stops. Corrected motions/in-drop and motions/in-swing to preserve OpenFilm's cubic-bezier(0.34, 1.56, 0.64, 1) overshoot; the bounded Bezier schema, preview/export sampler, and MCP keyframe contract support this curve. Offline locked workspace check, strict Clippy, formatting, and diff checks pass; no tests or visual comparison were run.
+
+
+2026-12-11 原生 ColorDesk 镜头条与参考复制：新增 SH inspector 页，按当前序列时间排列视频/叠加视觉镜头，异步请求并缓存媒体源帧缩略图；点击镜头选择并将播放头置于镜头中点，Ctrl/Shift 累积多目标；Set Ref 保存当前工程/序列内的参考镜头，Copy Ref 复用 CopyClipColorGrade undoable 命令将基础调色、色轮、有序共享层引用和本地调色效果复制到选中目标。缩略图明确标记 SRC，暂为未经调色的媒体源帧；未实现拖动 scrub、自动 match 按钮、已调色合成缩略图和并排对比。离线 workspace 编译与 strict Clippy 通过；未运行测试或桌面视觉验收。

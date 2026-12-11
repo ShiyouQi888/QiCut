@@ -1730,6 +1730,9 @@ unsafe fn qicut_draw_inspector(
                 super::qicut_editor::QiCutDesktopInspectorMode::ColorGradeLayers => {
                     qicut_draw_inspector_color_grade_layers(hdc, state, left, right, bottom)
                 }
+                super::qicut_editor::QiCutDesktopInspectorMode::ColorShots => {
+                    qicut_draw_inspector_color_shots(hdc, state, left, right, bottom)
+                }
             }
         }
     }
@@ -1910,6 +1913,7 @@ unsafe fn qicut_draw_inspector_mode_tabs(
         (QiCutDesktopInspectorMode::Mask, "MK"),
         (QiCutDesktopInspectorMode::Transform, "TR"),
         (QiCutDesktopInspectorMode::ColorGradeLayers, "GL"),
+        (QiCutDesktopInspectorMode::ColorShots, "SH"),
     ]
     .into_iter()
     .enumerate()
@@ -3285,6 +3289,207 @@ unsafe fn qicut_draw_inspector_color_grade_layers(
                     } else {
                         QICUT_TEXT_MUTED
                     },
+                );
+            }
+        }
+    }
+}
+
+unsafe fn qicut_draw_inspector_color_shots(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    state: &QiCutDesktopState,
+    left: i32,
+    right: i32,
+    timeline_top: i32,
+) {
+    use super::qicut_editor::{
+        QICUT_INSPECTOR_COLOR_SHOT_ACTION_TOP, QICUT_INSPECTOR_COLOR_SHOT_LIST_TOP,
+        QICUT_INSPECTOR_COLOR_SHOT_ROW_HEIGHT,
+    };
+
+    let shots = qicut_editor::qicut_color_shots(state);
+    let reference_id = qicut_editor::qicut_color_reference_clip_id(state);
+    let active_id = state.selected_clip_id.as_deref();
+    let has_targets = state
+        .selected_clip_ids
+        .iter()
+        .any(|clip_id| Some(clip_id.as_str()) != reference_id)
+        || active_id.is_some_and(|clip_id| Some(clip_id) != reference_id);
+    unsafe {
+        qicut_draw_text(hdc, left + 16, 444, "COLOR SHOTS · REFERENCE", QICUT_TEXT);
+        for (button_left, button_right, label, enabled) in [
+            (left + 12, left + 78, "Set Ref", active_id.is_some()),
+            (left + 84, left + 142, "Clear", reference_id.is_some()),
+            (
+                left + 148,
+                right - 8,
+                "Copy Ref",
+                reference_id.is_some() && has_targets,
+            ),
+        ] {
+            qicut_draw_inspector_button(
+                hdc,
+                RECT {
+                    left: button_left,
+                    top: QICUT_INSPECTOR_COLOR_SHOT_ACTION_TOP,
+                    right: button_right,
+                    bottom: QICUT_INSPECTOR_COLOR_SHOT_ACTION_TOP + 22,
+                },
+                label,
+                if enabled {
+                    QICUT_ACCENT
+                } else {
+                    QICUT_TEXT_MUTED
+                },
+            );
+        }
+        qicut_draw_text(
+            hdc,
+            left + 14,
+            496,
+            "Click a shot · Ctrl/Shift adds targets · source thumbnails",
+            QICUT_TEXT_MUTED,
+        );
+    }
+
+    if shots.is_empty() {
+        unsafe {
+            qicut_draw_text(
+                hdc,
+                left + 16,
+                QICUT_INSPECTOR_COLOR_SHOT_LIST_TOP + 12,
+                "No visual clips in this sequence.",
+                QICUT_TEXT_MUTED,
+            );
+        }
+        return;
+    }
+    let visible_rows = (timeline_top - 10 - QICUT_INSPECTOR_COLOR_SHOT_LIST_TOP).max(0)
+        / QICUT_INSPECTOR_COLOR_SHOT_ROW_HEIGHT;
+    let first_row = state
+        .inspector_color_shot_scroll
+        .min(shots.len().saturating_sub(visible_rows as usize));
+    for (visible_index, (shot_index, shot)) in shots
+        .iter()
+        .enumerate()
+        .skip(first_row)
+        .take(visible_rows as usize)
+        .enumerate()
+    {
+        let row_top = QICUT_INSPECTOR_COLOR_SHOT_LIST_TOP
+            + visible_index as i32 * QICUT_INSPECTOR_COLOR_SHOT_ROW_HEIGHT;
+        let selected = active_id == Some(shot.clip_id.as_str())
+            || state.selected_clip_ids.iter().any(|id| id == &shot.clip_id);
+        let is_reference = reference_id == Some(shot.clip_id.as_str());
+        let frame_rect = RECT {
+            left: left + 16,
+            top: row_top + 5,
+            right: left + 84,
+            bottom: row_top + 43,
+        };
+        unsafe {
+            qicut_fill_rect(
+                hdc,
+                RECT {
+                    left: left + 10,
+                    top: row_top,
+                    right: right - 8,
+                    bottom: row_top + QICUT_INSPECTOR_COLOR_SHOT_ROW_HEIGHT - 2,
+                },
+                if selected {
+                    0x00312D29
+                } else if visible_index % 2 == 0 {
+                    QICUT_PANEL_ALT
+                } else {
+                    QICUT_PANEL
+                },
+            );
+            qicut_fill_rect(hdc, frame_rect, QICUT_CANVAS);
+            if let Some(frame) = shot
+                .thumbnail_key
+                .as_ref()
+                .and_then(|key| state.media_thumbnail_cache.get(key))
+            {
+                qicut_draw_frame_cover(hdc, frame, &frame_rect);
+            } else {
+                qicut_draw_text(
+                    hdc,
+                    frame_rect.left + 8,
+                    frame_rect.top + 13,
+                    if shot.thumbnail_key.is_some() {
+                        "LOADING"
+                    } else {
+                        "COMPOSE"
+                    },
+                    QICUT_TEXT_MUTED,
+                );
+            }
+            qicut_draw_text(
+                hdc,
+                frame_rect.left + 3,
+                frame_rect.top + 2,
+                &format!("{:02}", shot_index + 1),
+                QICUT_TEXT,
+            );
+            qicut_draw_text(
+                hdc,
+                frame_rect.left + 3,
+                frame_rect.bottom - 13,
+                "SRC",
+                QICUT_TEXT_MUTED,
+            );
+            qicut_draw_text(
+                hdc,
+                left + 92,
+                row_top + 5,
+                &shot.name.chars().take(18).collect::<String>(),
+                if selected {
+                    QICUT_TEXT
+                } else {
+                    QICUT_TEXT_MUTED
+                },
+            );
+            qicut_draw_text(
+                hdc,
+                left + 92,
+                row_top + 23,
+                &format!(
+                    "{} · {:.2}s",
+                    shot.track_name.chars().take(8).collect::<String>(),
+                    shot.start_us as f64 / 1_000_000.0
+                ),
+                QICUT_TEXT_MUTED,
+            );
+            let grade_label = shot
+                .shared_layer_name
+                .as_deref()
+                .map(|name| format!("SHARED · {}", name.chars().take(11).collect::<String>()))
+                .or_else(|| shot.has_local_grade.then(|| "LOCAL GRADE".to_owned()))
+                .unwrap_or_else(|| "NO COLOR GRADE".to_owned());
+            qicut_draw_text(
+                hdc,
+                left + 92,
+                row_top + 40,
+                &grade_label,
+                if is_reference {
+                    QICUT_ACCENT
+                } else {
+                    QICUT_TEXT_MUTED
+                },
+            );
+            if shot.has_effects {
+                qicut_draw_text(hdc, right - 34, row_top + 5, "FX", QICUT_TEXT_MUTED);
+            }
+            if is_reference {
+                qicut_fill_rect(
+                    hdc,
+                    RECT {
+                        left: right - 5,
+                        top: row_top + 2,
+                        right,
+                        bottom: row_top + QICUT_INSPECTOR_COLOR_SHOT_ROW_HEIGHT - 4,
+                    },
+                    QICUT_ACCENT,
                 );
             }
         }
