@@ -59,9 +59,9 @@ use qicut_project::{
 };
 use qicut_render::{
     QiCutAudioExportFormat, QiCutAudioExportOptions, QiCutAudioPcmStream, QiCutGifExportOptions,
-    QiCutRenderEngine, QiCutRenderOptions, QiCutRenderSession, QiCutStillExportOptions,
-    QiCutVideoFrame, QiCutVideoFrameStream, QiCutWaveformPoint, qicut_isolate_visual_clip_project,
-    qicut_render_openfilm_animated_sticker,
+    QiCutRenderEngine, QiCutRenderOptions, QiCutRenderSession, QiCutStillBatchExportOptions,
+    QiCutStillExportOptions, QiCutVideoFrame, QiCutVideoFrameStream, QiCutWaveformPoint,
+    qicut_isolate_visual_clip_project, qicut_render_openfilm_animated_sticker,
 };
 use qicut_services::qicut_fetch_openfilm_library_file;
 use tokio::{net::TcpListener, sync::Semaphore, time::timeout};
@@ -20350,6 +20350,17 @@ pub(super) fn qicut_spawn_still_export(hwnd: HWND) -> Result<(), String> {
     Ok(())
 }
 
+pub(super) fn qicut_spawn_stills_export(hwnd: HWND) -> Result<(), String> {
+    let (store, project, sequence_id) = qicut_operation_context()?;
+    qicut_mark_busy("Exporting scene stills as a ZIP archive…")?;
+    let hwnd_token = hwnd as usize;
+    thread::spawn(move || {
+        let result = qicut_export_stills(&store, &project, &sequence_id);
+        qicut_finish_operation(hwnd_token as HWND, result);
+    });
+    Ok(())
+}
+
 pub(super) fn qicut_spawn_audio_export(
     hwnd: HWND,
     format: QiCutAudioExportFormat,
@@ -20540,6 +20551,43 @@ fn qicut_export_still(
             "Exported {} poster PNG at {:.3}s ({}×{})",
             result.output_relative_path,
             result.at_us as f64 / 1_000_000.0,
+            result.width,
+            result.height
+        ),
+        project: None,
+        selected_track_id: None,
+        selected_clip_id: None,
+        playhead_us: None,
+        preview: None,
+    })
+}
+
+fn qicut_export_stills(
+    store: &QiCutProjectStore,
+    project: &QiCutProject,
+    sequence_id: &str,
+) -> Result<QiCutUiOperationResult, String> {
+    let output_name = format!("qicut-scenes-{:x}", qicut_timestamp());
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())?;
+    let result = runtime
+        .block_on(
+            QiCutRenderEngine::from_environment().export_sequence_stills(
+                store,
+                project,
+                sequence_id,
+                &output_name,
+                QiCutStillBatchExportOptions::default(),
+            ),
+        )
+        .map_err(|error| error.to_string())?;
+    Ok(QiCutUiOperationResult {
+        status: format!(
+            "Exported {} scene stills to {} ({}×{})",
+            result.at_us.len(),
+            result.output_relative_paths.join(", "),
             result.width,
             result.height
         ),

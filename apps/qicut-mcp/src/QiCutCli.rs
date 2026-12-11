@@ -26,7 +26,8 @@ use qicut_project::{
 };
 use qicut_render::{
     QiCutAudioExportOptions, QiCutFrameFill, QiCutGifExportOptions, QiCutRenderEngine,
-    QiCutRenderOptions, QiCutStillExportOptions, qicut_render_openfilm_animated_sticker,
+    QiCutRenderOptions, QiCutStillBatchExportOptions, QiCutStillExportOptions, QiCutStillFormat,
+    QiCutStillSetDelivery, qicut_render_openfilm_animated_sticker,
 };
 use qicut_services::{
     QiCutServiceConfigInput, QiCutServiceStore, qicut_fetch_openfilm_library_file,
@@ -52,6 +53,20 @@ enum QiCutCliFrameFill {
     #[default]
     Contain,
     Cover,
+}
+
+#[derive(Clone, Copy, Debug, Default, ValueEnum)]
+enum QiCutCliStillFormat {
+    #[default]
+    Png,
+    Jpg,
+}
+
+#[derive(Clone, Copy, Debug, Default, ValueEnum)]
+enum QiCutCliStillSetDelivery {
+    #[default]
+    Zip,
+    Files,
 }
 
 #[derive(Debug, Subcommand)]
@@ -223,6 +238,31 @@ enum QiCutCliCommand {
         fill: QiCutCliFrameFill,
         #[arg(long)]
         overwrite: bool,
+    },
+    /// Export multiple frame-aligned stills as a ZIP or numbered image files.
+    ExportStills {
+        #[arg(long, default_value = "QiCut.project.json")]
+        project: PathBuf,
+        #[arg(long)]
+        sequence_id: String,
+        /// Plain output base name without an extension.
+        #[arg(long, default_value = "QiCut-stills")]
+        output_name: String,
+        /// Explicit timeline moment in microseconds; repeat for up to 500 moments. Omit for scene midpoints.
+        #[arg(long = "at-us")]
+        at_us: Vec<u64>,
+        #[arg(long, value_enum, default_value = "png")]
+        format: QiCutCliStillFormat,
+        #[arg(long, value_enum, default_value = "zip")]
+        delivery: QiCutCliStillSetDelivery,
+        /// Requested short edge in pixels (64-4096); defaults to the native frame size.
+        #[arg(long)]
+        short_edge: Option<f64>,
+        /// Optional delivery ratio such as 16:9 or 9:16; defaults to native.
+        #[arg(long)]
+        frame: Option<String>,
+        #[arg(long, value_enum, default_value = "contain")]
+        fill: QiCutCliFrameFill,
     },
     /// Export the sequence as a looping palette-optimized animated GIF.
     ExportGif {
@@ -619,6 +659,41 @@ async fn qicut_run(cli: QiCutCli) -> anyhow::Result<ExitCode> {
                     },
                 },
                 overwrite,
+            )
+            .await
+        }
+        QiCutCliCommand::ExportStills {
+            project,
+            sequence_id,
+            output_name,
+            at_us,
+            format,
+            delivery,
+            short_edge,
+            frame,
+            fill,
+        } => {
+            qicut_export_stills(
+                &project,
+                &sequence_id,
+                &output_name,
+                QiCutStillBatchExportOptions {
+                    at_us,
+                    short_edge,
+                    frame,
+                    fill: match fill {
+                        QiCutCliFrameFill::Contain => QiCutFrameFill::Contain,
+                        QiCutCliFrameFill::Cover => QiCutFrameFill::Cover,
+                    },
+                    format: match format {
+                        QiCutCliStillFormat::Png => QiCutStillFormat::Png,
+                        QiCutCliStillFormat::Jpg => QiCutStillFormat::Jpg,
+                    },
+                    delivery: match delivery {
+                        QiCutCliStillSetDelivery::Zip => QiCutStillSetDelivery::Zip,
+                        QiCutCliStillSetDelivery::Files => QiCutStillSetDelivery::Files,
+                    },
+                },
             )
             .await
         }
@@ -1771,6 +1846,32 @@ async fn qicut_export_still(
             overwrite,
             options,
         )
+        .await?;
+    println!("{}", serde_json::to_string_pretty(&result)?);
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn qicut_export_stills(
+    manifest: &Path,
+    sequence_id: &str,
+    output_name: &str,
+    options: QiCutStillBatchExportOptions,
+) -> anyhow::Result<ExitCode> {
+    anyhow::ensure!(
+        options
+            .short_edge
+            .is_none_or(|edge| edge.is_finite() && (64.0..=4096.0).contains(&edge)),
+        "--short-edge must be between 64 and 4096 pixels"
+    );
+    anyhow::ensure!(
+        options.at_us.len() <= 500,
+        "--at-us accepts at most 500 moments"
+    );
+    let store = QiCutProjectStore::open(manifest)?;
+    let project = store.snapshot()?;
+    let engine = QiCutRenderEngine::from_environment();
+    let result = engine
+        .export_sequence_stills(&store, &project, sequence_id, output_name, options)
         .await?;
     println!("{}", serde_json::to_string_pretty(&result)?);
     Ok(ExitCode::SUCCESS)

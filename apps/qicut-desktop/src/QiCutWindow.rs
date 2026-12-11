@@ -155,6 +155,7 @@ const QICUT_MENU_EXPORT_AUDIO_MP3: u32 = 14_302;
 const QICUT_MENU_EXPORT_AUDIO_STEMS: u32 = 14_303;
 const QICUT_MENU_EXPORT_GIF: u32 = 14_304;
 const QICUT_MENU_EXPORT_STILL: u32 = 14_305;
+const QICUT_MENU_EXPORT_STILLS: u32 = 14_306;
 const QICUT_MENU_PROJECT_PACKAGE_EXPORT: u32 = 14_500;
 const QICUT_MENU_PROJECT_PACKAGE_IMPORT: u32 = 14_501;
 const QICUT_MENU_ADD_CSS_DROP_SHADOW: u32 = 17;
@@ -6759,6 +6760,7 @@ fn qicut_show_export_menu(hwnd: HWND) -> Result<(), String> {
         qicut_wide("OpenFilm role stems — float WAV"),
         qicut_wide("Animated GIF — 640 px, 15 fps"),
         qicut_wide("Sequence midpoint poster — PNG"),
+        qicut_wide("Scene stills — numbered PNGs in ZIP"),
     ];
     let result = (|| {
         if unsafe {
@@ -6867,6 +6869,14 @@ fn qicut_show_export_menu(hwnd: HWND) -> Result<(), String> {
                     labels[12].as_ptr(),
                 )
             } == 0
+            || unsafe {
+                AppendMenuW(
+                    menu,
+                    MF_STRING,
+                    QICUT_MENU_EXPORT_STILLS as usize,
+                    labels[13].as_ptr(),
+                )
+            } == 0
         {
             return Err("Windows could not populate the export menu".to_owned());
         }
@@ -6909,6 +6919,7 @@ fn qicut_show_export_menu(hwnd: HWND) -> Result<(), String> {
         QICUT_MENU_EXPORT_AUDIO_STEMS => qicut_editor::qicut_spawn_audio_stems_export(hwnd),
         QICUT_MENU_EXPORT_GIF => qicut_editor::qicut_spawn_gif_export(hwnd),
         QICUT_MENU_EXPORT_STILL => qicut_editor::qicut_spawn_still_export(hwnd),
+        QICUT_MENU_EXPORT_STILLS => qicut_editor::qicut_spawn_stills_export(hwnd),
         _ => Ok(()),
     }
 }

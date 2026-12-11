@@ -132,7 +132,8 @@ use qicut_project::{
 };
 use qicut_render::{
     QiCutAudioExportOptions, QiCutColorMatchReference, QiCutFrameFill, QiCutGifExportOptions,
-    QiCutRenderEngine, QiCutRenderJobOptions, QiCutRenderOptions, QiCutStillExportOptions,
+    QiCutRenderEngine, QiCutRenderJobOptions, QiCutRenderOptions, QiCutStillBatchExportOptions,
+    QiCutStillExportOptions, QiCutStillFormat, QiCutStillSetDelivery,
     qicut_isolate_visual_clip_project, qicut_list_system_fonts,
     qicut_render_openfilm_animated_sticker,
 };
@@ -223,6 +224,23 @@ fn qicut_still_export_file_name_is_valid(file_name: &str) -> bool {
             file_name.to_ascii_lowercase().as_str(),
             ".png" | ".jpg" | "..png" | "..jpg"
         )
+}
+
+fn qicut_still_batch_base_name_is_valid(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 160
+        && name.trim() == name
+        && name != "."
+        && name != ".."
+        && !name.ends_with('.')
+        && !name.rsplit_once('.').is_some_and(|(_, extension)| {
+            ["png", "jpg", "zip"]
+                .iter()
+                .any(|known| extension.eq_ignore_ascii_case(known))
+        })
+        && !name
+            .bytes()
+            .any(|byte| byte.is_ascii_control() || b"/\\<>:\"|?*".contains(&byte))
 }
 
 fn qicut_audio_export_file_name_is_valid(file_name: &str) -> bool {
@@ -1984,6 +2002,20 @@ pub enum QiCutMcpFrameFill {
     Cover,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QiCutMcpStillFormat {
+    Png,
+    Jpg,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QiCutMcpStillSetDelivery {
+    Zip,
+    Files,
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutGifExportInput {
     pub project_id: String,
@@ -2028,6 +2060,31 @@ pub struct QiCutStillExportInput {
     #[schemars(length(max = 16))]
     pub frame: Option<String>,
     /// Fit with centered black bars or crop to fill; defaults to contain.
+    pub fill: Option<QiCutMcpFrameFill>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutStillBatchExportInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub sequence_id: String,
+    /// Plain output name without an extension; files are numbered and ZIP receives .zip.
+    #[schemars(length(min = 1, max = 160))]
+    pub output_name: String,
+    /// Up to 500 timeline moments in microseconds; omit or pass empty to select scene midpoints.
+    #[schemars(length(max = 500))]
+    pub at_us: Option<Vec<u64>>,
+    /// PNG or JPG output; defaults to PNG.
+    pub format: Option<QiCutMcpStillFormat>,
+    /// `zip` creates one archive; `files` writes a numbered image file set. Defaults to ZIP.
+    pub delivery: Option<QiCutMcpStillSetDelivery>,
+    /// Requested short edge in pixels (64-4096); defaults to the frame's native short edge.
+    #[schemars(range(min = 64.0, max = 4096.0))]
+    pub short_edge: Option<f64>,
+    /// Optional delivery frame ratio such as 16:9; defaults to native.
+    #[schemars(length(max = 16))]
+    pub frame: Option<String>,
+    /// Fit with centered bars or crop to fill; defaults to contain.
     pub fill: Option<QiCutMcpFrameFill>,
 }
 
@@ -4387,6 +4444,7 @@ impl QiCutMcpServer {
                 "audio.export_stems",
                 "render.export_gif",
                 "render.export_still",
+                "render.export_stills",
                 "audio.transcribe",
                 "audio.synthesize",
                 "audio.voice_catalog",
@@ -4613,6 +4671,7 @@ impl QiCutMcpServer {
             "render": {
                 "video_export": "MP4, H.264 video, AAC audio",
                 "still_export": "render.export_still writes one full-quality PNG/JPG still at a requested microsecond or the sequence midpoint, with native/custom frame, contain/cover, and short-edge sizing",
+                "still_set_export": "render.export_stills writes up to 500 frame-aligned PNG/JPG stills; ZIP is committed atomically, numbered files are staged before no-overwrite commit and rolled back if a commit fails; omitted timestamps select up to 120 scene midpoints",
                 "gif_export": "render.export_gif writes an infinitely looping palette-optimized GIF from the shared video render graph; width is 64-1920 px (default 640), fps is 1-50 (default 15), frame ratios from 1:4 through 4:1 and contain/cover framing are supported, along with an optional half-open timeline range",
                 "alpha_export": "MOV, lossless QTRLE video with ARGB alpha, AAC audio; set alpha=true and use an .mov output_name",
                 "resolution_scaling": "Set four_k=true for 3840 px output width, or scale to a factor from 0.1 to 8; explicit scale takes precedence",
@@ -4898,7 +4957,7 @@ impl QiCutMcpServer {
             },
             "preset_behavior": "One cue-scoped keyframe animation preset per call; `none` removes QiCut's generated preset while preserving authored cue styles. CSS and WebVTT cue ID updates share one revision-checked undoable project mutation.",
             "static_css_cascade": "Recognized declarations in supported ::cue selectors honor !important; normal and important declarations are each applied by selector specificity then stylesheet source order. Valid important declarations for animated properties suppress that property’s keyframe animation on the matching cue/span, as in the CSS cascade. Unsupported CSS selectors, properties, inheritance, layout, and browser cascade behavior are not implied.",
-            "render_tools": ["preview.render_frame", "render.export", "render.export_still", "render.export_gif"],
+            "render_tools": ["preview.render_frame", "render.export", "render.export_still", "render.export_stills", "render.export_gif"],
             "available_properties": ["opacity", "font-size", "letter-spacing", "color", "background-color", "text-shadow", "filter: blur", "transform", "text-transform", "font-variant", "font-variant-caps"],
             "static_text_shadow_layers": {"maximum": 8, "rendering": "Static WebVTT text-shadow lists render each layer as a separate shadow-only ASS event, preserving text layout and cue backgrounds.", "animation": "Animated text-shadow interpolates up to eight layers independently when explicit keyframes use a compatible layer count and the baseline is empty or has that count; incompatible counts leave the property at its static style. CSS blur maps approximately to ASS edge blur."},
             "discrete_properties": {"text-transform": ["none", "capitalize", "uppercase", "lowercase"], "font-variant": ["normal", "small-caps"], "font-variant-caps": ["normal", "small-caps"]},
@@ -11959,6 +12018,88 @@ impl QiCutMcpServer {
             .await
         {
             Ok(result) => Self::response_ok(json!(result)),
+            Err(error) => Self::response_error(error.code(), error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "render.export_stills",
+        description = "Export a frame-aligned still set as PNG or JPG. Supply up to 500 at_us moments; omit at_us or pass an empty list to capture up to 120 scene midpoints from visual-track cuts. delivery is zip (default, one atomic .zip) or files (numbered images staged before commit and rolled back if a commit fails). short_edge is 64-4096 pixels; frame accepts native or W:H from 1:4 through 4:1; fill is contain (default) or cover. Uses the shared timeline graph for captions, animation, effects, and color. output_name is a plain base name without an extension. Existing outputs are never overwritten. Supply the current expected_revision."
+    )]
+    async fn render_export_stills(
+        &self,
+        Parameters(input): Parameters<QiCutStillBatchExportInput>,
+    ) -> Json<QiCutToolResponse> {
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        if project.revision != input.expected_revision {
+            return Self::response_error(
+                "REVISION_CONFLICT",
+                format!(
+                    "expected revision {}, actual {}",
+                    input.expected_revision, project.revision
+                ),
+            );
+        }
+        if !qicut_still_batch_base_name_is_valid(&input.output_name) {
+            return Self::response_error(
+                "INVALID_STILL_BATCH_NAME",
+                "output_name must be a plain filename base without path separators, reserved filename characters, or control characters",
+            );
+        }
+        if input
+            .at_us
+            .as_ref()
+            .is_some_and(|moments| moments.len() > 500)
+        {
+            return Self::response_error(
+                "INVALID_STILL_BATCH_SIZE",
+                "at_us accepts at most 500 moments",
+            );
+        }
+        if input
+            .short_edge
+            .is_some_and(|edge| !edge.is_finite() || !(64.0..=4096.0).contains(&edge))
+        {
+            return Self::response_error(
+                "INVALID_STILL_SIZE",
+                "short_edge must be from 64 through 4096 pixels",
+            );
+        }
+        let _render_slot = match self.render_jobs.acquire_render_slot().await {
+            Ok(permit) => permit,
+            Err(code) => return Self::response_error(code, "render capacity is unavailable"),
+        };
+        let engine = QiCutRenderEngine::from_environment();
+        match engine
+            .export_sequence_stills(
+                &self.store,
+                &project,
+                &input.sequence_id,
+                &input.output_name,
+                QiCutStillBatchExportOptions {
+                    at_us: input.at_us.unwrap_or_default(),
+                    short_edge: input.short_edge,
+                    frame: input.frame,
+                    fill: match input.fill {
+                        Some(QiCutMcpFrameFill::Cover) => QiCutFrameFill::Cover,
+                        Some(QiCutMcpFrameFill::Contain) | None => QiCutFrameFill::Contain,
+                    },
+                    format: match input.format {
+                        Some(QiCutMcpStillFormat::Jpg) => QiCutStillFormat::Jpg,
+                        Some(QiCutMcpStillFormat::Png) | None => QiCutStillFormat::Png,
+                    },
+                    delivery: match input.delivery {
+                        Some(QiCutMcpStillSetDelivery::Files) => QiCutStillSetDelivery::Files,
+                        Some(QiCutMcpStillSetDelivery::Zip) | None => QiCutStillSetDelivery::Zip,
+                    },
+                },
+            )
+            .await
+        {
+            Ok(result) => Self::response_ok(result),
             Err(error) => Self::response_error(error.code(), error.to_string()),
         }
     }

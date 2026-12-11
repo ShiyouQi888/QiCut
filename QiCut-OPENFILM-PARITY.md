@@ -1,4 +1,6 @@
-2026-12-11 OpenFilm 单帧/海报导出：新增 MCP `render.export_still`、`qicut export-still` 和原生 Export 菜单入口；在指定微秒或序列中点经共享完整时间线渲染图输出 PNG/JPG，保持片段动画、字幕、效果、调色与合成，支持 native 或 1:4–4:1 W:H 画幅、contain 黑边/cover 中心裁切、64–4096px 短边设置。MCP 校验期望 revision 和纯 PNG/JPG 文件名；输出先在同目录暂存再原子落盘，默认拒绝覆盖。帧尺寸/填充算法由 GIF 与静帧共用。尚未实现 OpenFilm 多时间点/镜头列表、批量多静帧及 ZIP 导出；未对真实媒体文件做图像格式探测或视觉验收。
+2026-12-11 OpenFilm 多时间点静帧交付：新增 MCP `render.export_stills`、`qicut export-stills` 和原生 Export 菜单入口；支持最多 500 个指定微秒时间点并按序列有理帧率对齐、去重、排序，或自动取最多 120 个启用视频/叠加轨剪辑切点中值（无切点回退序列中点）；共享一次已验证的完整渲染计划，输出 PNG/JPG，可交付为 ZIP 或编号图片文件。每帧先写同目录临时文件；ZIP 原子落盘，图片组逐个 no-clobber 提交并在失败时回滚已提交成员；覆盖始终关闭。MCP revision、时点数量、短边与文件名校验已接通。桌面默认打包场景 PNG ZIP，CLI/MCP 可选择格式、交付方式、画幅、填充和短边。OpenFilm PDF/PPTX 幻灯片、可保存的交互时点选择器仍未实现；未对真实素材做图像格式/视觉验收。
+
+2026-12-11 OpenFilm 单帧/海报导出：新增 MCP `render.export_still`、`qicut export-still` 和原生 Export 菜单入口；在指定微秒或序列中点经共享完整时间线渲染图输出 PNG/JPG，保持片段动画、字幕、效果、调色与合成，支持 native 或 1:4–4:1 W:H 画幅、contain 黑边/cover 中心裁切、64–4096px 短边设置。MCP 校验期望 revision 和纯 PNG/JPG 文件名；输出先在同目录暂存再原子落盘，默认拒绝覆盖。帧尺寸/填充算法由 GIF 与静帧共用。真实素材图像格式探测与视觉验收尚未进行。
 
 2026-12-11 OpenFilm 动画 GIF 导出：新增 MCP render.export_gif、qicut export-gif 与桌面 Export 项；从共享视频滤镜图渲染静音 GIF，保留同序列字幕、动画、效果与调色，支持 native 或 1:4–4:1 W:H 输出画幅、contain 黑边/cover 中心裁切，长边 64–1920px（默认 640px，接受小数并取偶数像素）、1–50fps（默认 15fps，接受小数），并用差分调色板和 Sierra 2-4a 矩形抖动无限循环编码；支持可选半开时间范围、覆盖控制与项目 exports 原子落盘。MCP revision/文件名校验和渲染并发槽位已接通。桌面菜单仍只提供默认参数；MCP/CLI 可设置 frame/fill/尺寸/帧率。任务进度 UI 尚未接入，未对 GIF 文件做格式探测/视觉验收。
 

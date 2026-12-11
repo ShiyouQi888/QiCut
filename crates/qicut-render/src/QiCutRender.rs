@@ -21,7 +21,10 @@ mod qicut_gif_export;
 pub use qicut_gif_export::{QiCutGifExportOptions, QiCutGifExportResult};
 #[path = "QiCutStillExport.rs"]
 mod qicut_still_export;
-pub use qicut_still_export::{QiCutStillExportOptions, QiCutStillExportResult, QiCutStillFormat};
+pub use qicut_still_export::{
+    QiCutStillBatchExportOptions, QiCutStillBatchExportResult, QiCutStillExportOptions,
+    QiCutStillExportResult, QiCutStillFormat, QiCutStillSetDelivery,
+};
 #[path = "QiCutCaption.rs"]
 mod qicut_caption;
 #[path = "QiCutColorBalance.rs"]
@@ -700,6 +703,12 @@ pub enum QiCutRenderError {
     InvalidStillOutput,
     #[error("still short edge must be between 64 and 4096 pixels")]
     InvalidStillShortEdge,
+    #[error("still batch accepts at most 500 requested frame moments")]
+    InvalidStillBatchCount,
+    #[error("still batch output name must be a plain filename stem")]
+    InvalidStillBatchName,
+    #[error("still ZIP archive failed: {0}")]
+    StillArchive(String),
     #[error("delivery frame must be native or a ratio from 1:4 through 4:1")]
     InvalidDeliveryFrame,
     #[error("GIF width must be between 32 and 8192 pixels")]
@@ -834,6 +843,9 @@ impl QiCutRenderError {
             Self::InvalidGifOutput => "INVALID_GIF_OUTPUT",
             Self::InvalidStillOutput => "INVALID_STILL_OUTPUT",
             Self::InvalidStillShortEdge => "INVALID_STILL_SIZE",
+            Self::InvalidStillBatchCount => "INVALID_STILL_BATCH_SIZE",
+            Self::InvalidStillBatchName => "INVALID_STILL_BATCH_NAME",
+            Self::StillArchive(_) => "STILL_ARCHIVE_ERROR",
             Self::InvalidDeliveryFrame => "INVALID_DELIVERY_FRAME",
             Self::InvalidGifWidth => "INVALID_GIF_WIDTH",
             Self::InvalidGifFrameRate => "INVALID_GIF_FRAME_RATE",

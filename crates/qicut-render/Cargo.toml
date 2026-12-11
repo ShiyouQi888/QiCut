@@ -28,6 +28,7 @@ sha2.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["process", "time", "io-util", "sync"] }
+zip.workspace = true
 
 [lints.rust]
 unsafe_code = "forbid"
