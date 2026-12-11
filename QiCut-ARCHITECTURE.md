@@ -144,7 +144,7 @@ Animated `filter_drop_shadow` is a typed QiCut keyframe value shared by timeline
 
 ## Still export selection persistence
 
-`qicut-preferences::QiCutStillMomentStore` persists one ordered still-frame selection per project-sequence pair in the current user's QiCut profile. The versioned registry retains 50 recent pairs, limits each selection to 500 microsecond timestamps, validates reads, uses a cross-process lock, and writes through a same-directory temporary file and atomic replacement. MCP `render.moments.inspect/set` reads or updates this preference; set validates the current project revision, normalizes against the sequence's rational frame grid, and does not mutate project history. The native still export worker reads the same store before falling back to automatic scene midpoints. These selections are user preferences, so project packages intentionally do not include them.
+`qicut-preferences::QiCutStillMomentStore` persists one ordered still-frame selection per project-sequence pair in the current user's QiCut profile. The versioned registry retains 50 recent pairs, limits each selection to 500 microsecond timestamps, validates reads, uses a cross-process lock, and writes through a same-directory temporary file and atomic replacement. MCP `render.moments.suggest` creates frame-aligned scene, marker, or interval candidates; `render.moments.inspect/set` reads or updates the saved selection. Set validates the current project revision, normalizes against the sequence's rational frame grid, and does not mutate project history. The native still export worker reads the same store before falling back to automatic scene midpoints. These selections are user preferences, so project packages intentionally do not include them.
 
 
 

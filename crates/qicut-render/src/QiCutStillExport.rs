@@ -594,7 +594,8 @@ pub fn qicut_normalize_still_moments(
         .collect()
 }
 
-fn qicut_still_scene_middles(sequence: &QiCutSequence, duration_us: u64) -> Vec<u64> {
+/// Pick scene midpoints using the same enabled visual clips and 400 ms cut de-duplication as still export.
+pub fn qicut_still_scene_middles(sequence: &QiCutSequence, duration_us: u64) -> Vec<u64> {
     let mut scenes: Vec<(u64, u64)> = sequence
         .tracks
         .iter()
@@ -632,6 +633,26 @@ fn qicut_still_scene_middles(sequence: &QiCutSequence, duration_us: u64) -> Vec<
         }
     }
     if moments.is_empty() && duration_us > 0 {
+        moments.push(duration_us / 2);
+    }
+    moments
+}
+
+/// Pick one moment halfway through each `step_us` interval, falling back to the sequence midpoint.
+pub fn qicut_still_every_moments(duration_us: u64, step_us: u64, max_moments: usize) -> Vec<u64> {
+    if duration_us == 0 || step_us == 0 || max_moments == 0 {
+        return Vec::new();
+    }
+    let mut moments = Vec::with_capacity(max_moments.min(QICUT_STILL_BATCH_MAX_MOMENTS));
+    let mut at_us = step_us / 2;
+    while at_us < duration_us && moments.len() < max_moments.min(QICUT_STILL_BATCH_MAX_MOMENTS) {
+        moments.push(at_us);
+        let Some(next) = at_us.checked_add(step_us) else {
+            break;
+        };
+        at_us = next;
+    }
+    if moments.is_empty() {
         moments.push(duration_us / 2);
     }
     moments
