@@ -38,7 +38,7 @@ pub(super) use qicut_preferences::{
 };
 use qicut_project::{
     QiCutAnimatedProperty, QiCutAsset, QiCutAssetDimensions, QiCutAssetGeneration, QiCutAssetKind,
-    QiCutAssetMediaProbe, QiCutAssetMetadata, QiCutAssetProvenance, QiCutBlendMode,
+    QiCutAssetMediaProbe, QiCutAssetMetadata, QiCutAssetProvenance, QiCutAudioRole, QiCutBlendMode,
     QiCutCanvasAuthor, QiCutCanvasBoard, QiCutCanvasColor, QiCutCanvasEdge, QiCutCanvasEdit,
     QiCutCanvasGeneration, QiCutCanvasMediaKind, QiCutCanvasNode, QiCutCanvasNodeKind,
     QiCutCaptionAnimationEasing, QiCutCaptionAnimationPreset, QiCutCaptionCue, QiCutCaptionLook,
@@ -7497,6 +7497,69 @@ pub(super) fn qicut_toggle_visible_track_state(
         state.selected_caption_id = None;
     }
     Ok(())
+}
+
+pub(super) fn qicut_visible_track_audio_role_state(
+    visible_row: usize,
+) -> Result<(QiCutTrackKind, Option<QiCutAudioRole>), String> {
+    let state = qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    let project = state
+        .project
+        .as_ref()
+        .ok_or_else(|| "Create or open a project first".to_owned())?;
+    let sequence = project
+        .sequences
+        .iter()
+        .find(|sequence| Some(&sequence.id) == state.selected_sequence_id.as_ref())
+        .ok_or_else(|| "Select a sequence before editing track audio role".to_owned())?;
+    let track_index = state.timeline_track_scroll.saturating_add(visible_row);
+    let track = sequence
+        .tracks
+        .get(track_index)
+        .ok_or_else(|| "The visible track row no longer exists".to_owned())?;
+    Ok((track.kind, track.audio_role_override))
+}
+
+pub(super) fn qicut_set_visible_track_audio_role(
+    visible_row: usize,
+    role: Option<QiCutAudioRole>,
+) -> Result<(), String> {
+    let (track_id, current_role) = {
+        let state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        let project = state
+            .project
+            .as_ref()
+            .ok_or_else(|| "Create or open a project first".to_owned())?;
+        let sequence = project
+            .sequences
+            .iter()
+            .find(|sequence| Some(&sequence.id) == state.selected_sequence_id.as_ref())
+            .ok_or_else(|| "Select a sequence before editing track audio role".to_owned())?;
+        let track_index = state.timeline_track_scroll.saturating_add(visible_row);
+        let track = sequence
+            .tracks
+            .get(track_index)
+            .ok_or_else(|| "The visible track row no longer exists".to_owned())?;
+        if track.kind == QiCutTrackKind::Captions && role.is_some() {
+            return Err("Caption tracks cannot have an audio stem role".to_owned());
+        }
+        (track.id.clone(), track.audio_role_override)
+    };
+    if current_role == role {
+        return Ok(());
+    }
+    let role_name = match role {
+        Some(QiCutAudioRole::Voice) => "Voice",
+        Some(QiCutAudioRole::Music) => "Music",
+        Some(QiCutAudioRole::Sfx) => "Sound effects",
+        Some(QiCutAudioRole::Footage) => "Footage",
+        None => "Automatic",
+    };
+    qicut_apply_command(
+        QiCutEditCommand::SetTrackAudioRole { track_id, role },
+        format!("Set audio stem role: {role_name}"),
+    )
 }
 
 pub(super) fn qicut_set_visible_track_height(

@@ -83,10 +83,10 @@ use windows_sys::Win32::{
             CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW,
             EN_CHANGE, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_WANTRETURN, GetClientRect,
             GetCursorPos, GetDlgItem, GetMessageW, GetWindowTextLengthW, GetWindowTextW, HMENU,
-            IDC_ARROW, IDYES, KillTimer, LoadCursorW, MB_ICONWARNING, MB_YESNO, MF_GRAYED,
-            MF_POPUP, MF_SEPARATOR, MF_STRING, MSG, MessageBoxW, MoveWindow, PostMessageW,
-            PostQuitMessage, RegisterClassW, SW_HIDE, SW_SHOW, SendMessageW, SetTimer,
-            SetWindowTextW, ShowWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
+            IDC_ARROW, IDYES, KillTimer, LoadCursorW, MB_ICONWARNING, MB_YESNO, MF_CHECKED,
+            MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MSG, MessageBoxW, MoveWindow,
+            PostMessageW, PostQuitMessage, RegisterClassW, SW_HIDE, SW_SHOW, SendMessageW,
+            SetTimer, SetWindowTextW, ShowWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
             TranslateMessage, WM_CAPTURECHANGED, WM_CHAR, WM_COMMAND, WM_CREATE, WM_DESTROY,
             WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL,
             WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN, WM_SIZE, WM_SYSKEYDOWN,
@@ -102,9 +102,9 @@ use qicut_media::{
     qicut_openfilm_filter_catalog, qicut_openfilm_filter_effect,
 };
 use qicut_project::{
-    QiCutAssetKind, QiCutEffect, QiCutTimelineMovePreset, QiCutTimelineTransitionEdge,
-    QiCutTimelineTransitionKind, QiCutTrackHeightPreset, QiCutTrackKind,
-    qicut_canvas_template_catalog,
+    QiCutAssetKind, QiCutAudioRole, QiCutEffect, QiCutTimelineMovePreset,
+    QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrackHeightPreset,
+    QiCutTrackKind, qicut_canvas_template_catalog,
 };
 
 const QICUT_CLASS_NAME: &[u16] = &[
@@ -2743,13 +2743,28 @@ unsafe fn qicut_create_track_state_controls(hwnd: HWND) {
     }
 }
 
-unsafe fn qicut_show_track_height_menu(hwnd: HWND, visible_row: usize) -> Result<(), String> {
+unsafe fn qicut_show_track_menu(hwnd: HWND, visible_row: usize) -> Result<(), String> {
+    let (track_kind, active_role) =
+        qicut_editor::qicut_visible_track_audio_role_state(visible_row)?;
     let menu = unsafe { CreatePopupMenu() };
     if menu.is_null() {
-        return Err("Windows could not create the track height menu".to_owned());
+        return Err("Windows could not create the track menu".to_owned());
     }
     let collapse_label = qicut_wide("Collapse / expand track");
     let labels = ["Small", "Medium", "Large", "Reset to default"].map(qicut_wide);
+    let role_header = qicut_wide(if track_kind == QiCutTrackKind::Captions {
+        "Audio stem role (not available on caption tracks)"
+    } else {
+        "Audio stem role"
+    });
+    let role_labels = [
+        ("Automatic", None),
+        ("Voice", Some(QiCutAudioRole::Voice)),
+        ("Music", Some(QiCutAudioRole::Music)),
+        ("Sound effects", Some(QiCutAudioRole::Sfx)),
+        ("Footage", Some(QiCutAudioRole::Footage)),
+    ]
+    .map(|(label, role)| (qicut_wide(label), role));
     let result = (|| {
         if unsafe { AppendMenuW(menu, MF_STRING, 1, collapse_label.as_ptr()) } == 0
             || unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) } == 0
@@ -2759,6 +2774,19 @@ unsafe fn qicut_show_track_height_menu(hwnd: HWND, visible_row: usize) -> Result
         for (index, label) in labels.iter().enumerate() {
             if unsafe { AppendMenuW(menu, MF_STRING, index + 2, label.as_ptr()) } == 0 {
                 return Err("Windows could not populate the track height menu".to_owned());
+            }
+        }
+        if unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) } == 0
+            || unsafe { AppendMenuW(menu, MF_STRING | MF_GRAYED, 6, role_header.as_ptr()) } == 0
+        {
+            return Err("Windows could not populate the track role menu".to_owned());
+        }
+        if track_kind != QiCutTrackKind::Captions {
+            for (index, (label, role)) in role_labels.iter().enumerate() {
+                let flags = MF_STRING | if *role == active_role { MF_CHECKED } else { 0 };
+                if unsafe { AppendMenuW(menu, flags, index + 7, label.as_ptr()) } == 0 {
+                    return Err("Windows could not populate the track role menu".to_owned());
+                }
             }
         }
         let mut point = POINT::default();
@@ -2797,7 +2825,31 @@ unsafe fn qicut_show_track_height_menu(hwnd: HWND, visible_row: usize) -> Result
             QiCutTrackHeightPreset::Large,
         ),
         5 => qicut_editor::qicut_set_visible_track_height(visible_row, None),
-        _ => Err("Windows returned an unknown track height menu command".to_owned()),
+        7 if track_kind != QiCutTrackKind::Captions => {
+            qicut_editor::qicut_set_visible_track_audio_role(visible_row, None)
+        }
+        8 if track_kind != QiCutTrackKind::Captions => {
+            qicut_editor::qicut_set_visible_track_audio_role(
+                visible_row,
+                Some(QiCutAudioRole::Voice),
+            )
+        }
+        9 if track_kind != QiCutTrackKind::Captions => {
+            qicut_editor::qicut_set_visible_track_audio_role(
+                visible_row,
+                Some(QiCutAudioRole::Music),
+            )
+        }
+        10 if track_kind != QiCutTrackKind::Captions => {
+            qicut_editor::qicut_set_visible_track_audio_role(visible_row, Some(QiCutAudioRole::Sfx))
+        }
+        11 if track_kind != QiCutTrackKind::Captions => {
+            qicut_editor::qicut_set_visible_track_audio_role(
+                visible_row,
+                Some(QiCutAudioRole::Footage),
+            )
+        }
+        _ => Err("Windows returned an unknown track menu command".to_owned()),
     }
 }
 
@@ -2861,7 +2913,7 @@ unsafe fn qicut_layout_track_state_controls(hwnd: HWND) {
                 (2, Some((_, _, false, _, _, _, _))) => Some("Free"),
                 (3, Some((_, _, _, true, true, _, _))) => Some("Solo"),
                 (3, Some((_, _, _, false, true, _, _))) => Some("S"),
-                (4, Some(_)) => Some("Size"),
+                (4, Some(_)) => Some("More"),
                 _ => None,
             };
             unsafe {
@@ -5324,7 +5376,7 @@ unsafe fn qicut_handle_command(hwnd: HWND, command: u16) {
                     visible_row,
                     unsafe { GetKeyState(VK_MENU as i32) } < 0,
                 ),
-                _ => unsafe { qicut_show_track_height_menu(hwnd, visible_row) },
+                _ => unsafe { qicut_show_track_menu(hwnd, visible_row) },
             }
         }
         _ => return,
