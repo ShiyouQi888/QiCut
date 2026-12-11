@@ -3347,9 +3347,6 @@ impl QiCutRenderEngine {
                     continue;
                 }
                 if let QiCutClipSource::Composition { composition_id } = &clip.source {
-                    if track.kind == QiCutTrackKind::Audio {
-                        return Err(QiCutRenderError::CompositionOnAudioTrack(clip.id.clone()));
-                    }
                     composition_roots.push(composition_id.clone());
                 }
             }
@@ -4208,13 +4205,76 @@ impl QiCutRenderEngine {
         let rate = qicut_rate(frame_rate);
         let duration = qicut_seconds(composition.duration_us);
         let mut input_args = Vec::new();
-        let mut filter_graph = format!(
-            "color=c=black@0:s={}x{}:r={}:d={},format=rgba[qicut_comp_base];",
-            composition.width, composition.height, rate, duration
-        );
+        let mut timeline_rendered_path = None;
+        let base_filter = if let Some(sequence_id) = composition.timeline_sequence_id.as_deref() {
+            let plan = Box::pin(self.qicut_build_plan(
+                store,
+                project,
+                sequence_id,
+                QiCutRenderOptions {
+                    alpha: true,
+                    include_audio: Some(true),
+                    ..QiCutRenderOptions::default()
+                },
+                false,
+            ))
+            .await;
+            let rendered = Builder::new()
+                .prefix("QiCut-composition-timeline-")
+                .suffix(".mov")
+                .tempfile_in(workspace)?
+                .into_temp_path();
+            match plan {
+                Ok(plan) => {
+                    self.qicut_run_internal(
+                        &plan,
+                        &rendered.to_path_buf(),
+                        true,
+                        None,
+                        None,
+                        QiCutRenderPassOptions {
+                            video_only: false,
+                            progress_range: (0, 99),
+                            frame_limit: None,
+                        },
+                    )
+                    .await?;
+                }
+                Err(QiCutRenderError::EmptySequence) => {
+                    let nested_sequence = project
+                        .sequences
+                        .iter()
+                        .find(|sequence| sequence.id == sequence_id)
+                        .ok_or_else(|| {
+                            QiCutRenderError::SequenceNotFound(sequence_id.to_owned())
+                        })?;
+                    self.qicut_render_empty_timeline(
+                        nested_sequence,
+                        composition.duration_us,
+                        frame_rate,
+                        &rendered,
+                    )
+                    .await?;
+                }
+                Err(error) => return Err(error),
+            }
+            input_args.extend([OsString::from("-i"), rendered.as_os_str().to_owned()]);
+            timeline_rendered_path = Some(rendered);
+            "[0:v:0]tpad=stop_mode=add:stop_duration={duration}:color=black@0,trim=duration={duration},setpts=PTS-STARTPTS,fps={rate},scale={width}:{height},setsar=1,format=rgba[qicut_comp_base];"
+                .replace("{duration}", &duration)
+                .replace("{rate}", &rate)
+                .replace("{width}", &composition.width.to_string())
+                .replace("{height}", &composition.height.to_string())
+        } else {
+            format!(
+                "color=c=black@0:s={}x{}:r={}:d={},format=rgba[qicut_comp_base];",
+                composition.width, composition.height, rate, duration
+            )
+        };
+        let mut filter_graph = base_filter;
         let mut previous = "qicut_comp_base".to_owned();
         let mut text_files = Vec::<NamedTempFile>::new();
-        let mut next_input_index = 0_usize;
+        let mut next_input_index = usize::from(timeline_rendered_path.is_some());
         let animated_filter_stage_count = composition
             .layers
             .iter()
@@ -4461,6 +4521,11 @@ impl QiCutRenderEngine {
             previous = composite;
         }
         filter_graph.push_str(&format!("[{previous}]format=argb[qicut_comp_out]"));
+        if timeline_rendered_path.is_some() {
+            filter_graph.push_str(&format!(
+                ";[0:a:0]apad=pad_dur={duration},atrim=duration={duration},asetpts=PTS-STARTPTS[qicut_comp_audio]"
+            ));
+        }
 
         let mut filter_file = NamedTempFile::new_in(workspace)?;
         filter_file.write_all(filter_graph.as_bytes())?;
@@ -4471,7 +4536,36 @@ impl QiCutRenderEngine {
             .args(&input_args)
             .arg("-filter_complex_script")
             .arg(filter_file.path())
-            .args(["-map", "[qicut_comp_out]", "-an", "-t"])
+            .args(["-map", "[qicut_comp_out]"]);
+        if timeline_rendered_path.is_some() {
+            command
+                .args([
+                    "-map",
+                    "[qicut_comp_audio]",
+                    "-c:a",
+                    "aac",
+                    "-b:a",
+                    "192k",
+                    "-ar",
+                ])
+                .arg(
+                    composition
+                        .timeline_sequence_id
+                        .as_deref()
+                        .and_then(|sequence_id| {
+                            project
+                                .sequences
+                                .iter()
+                                .find(|sequence| sequence.id == sequence_id)
+                        })
+                        .map_or(48_000, |sequence| sequence.audio_sample_rate)
+                        .to_string(),
+                );
+        } else {
+            command.arg("-an");
+        }
+        command
+            .args(["-t"])
             .arg(&duration)
             .args(["-r"])
             .arg(&rate)
@@ -4481,6 +4575,58 @@ impl QiCutRenderEngine {
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .current_dir(workspace)
+            .kill_on_drop(true);
+        let result = timeout(self.timeout, command.output())
+            .await
+            .map_err(|_| QiCutRenderError::Timeout {
+                timeout_ms: self.timeout.as_millis().try_into().unwrap_or(u64::MAX),
+            })??;
+        if !result.status.success() {
+            return Err(qicut_process_error(result.status, &result.stderr));
+        }
+        Ok(())
+    }
+
+    async fn qicut_render_empty_timeline(
+        &self,
+        sequence: &QiCutSequence,
+        duration_us: u64,
+        frame_rate: QiCutRational,
+        output: &Path,
+    ) -> Result<(), QiCutRenderError> {
+        let duration = qicut_seconds(duration_us);
+        let mut command = Command::new(&self.ffmpeg_executable);
+        command
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+            ])
+            .arg(format!(
+                "color=c=black@0:s={}x{}:r={}:d={duration}",
+                sequence.width,
+                sequence.height,
+                qicut_rate(frame_rate)
+            ))
+            .args(["-f", "lavfi", "-i"])
+            .arg(format!(
+                "anullsrc=r={}:cl=stereo",
+                sequence.audio_sample_rate
+            ))
+            .args(["-map", "0:v:0", "-map", "1:a:0", "-t"])
+            .arg(&duration)
+            .args([
+                "-c:v", "qtrle", "-pix_fmt", "argb", "-c:a", "aac", "-b:a", "192k", "-ar",
+            ])
+            .arg(sequence.audio_sample_rate.to_string())
+            .arg(output)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
             .kill_on_drop(true);
         let result = timeout(self.timeout, command.output())
             .await
@@ -5822,6 +5968,23 @@ fn qicut_composition_order(
         for layer in &composition.layers {
             if let QiCutLayerContent::Composition { composition_id } = &layer.content {
                 visit(project, composition_id, visiting, visited, order)?;
+            }
+        }
+        if let Some(sequence_id) = composition.timeline_sequence_id.as_deref() {
+            let sequence = project
+                .sequences
+                .iter()
+                .find(|sequence| sequence.id == sequence_id)
+                .ok_or_else(|| QiCutRenderError::SequenceNotFound(sequence_id.to_owned()))?;
+            for track in &sequence.tracks {
+                if !track.enabled || (track.kind == QiCutTrackKind::Audio && track.muted) {
+                    continue;
+                }
+                for clip in track.clips.iter().filter(|clip| clip.enabled) {
+                    if let QiCutClipSource::Composition { composition_id } = &clip.source {
+                        visit(project, composition_id, visiting, visited, order)?;
+                    }
+                }
             }
         }
         visiting.remove(composition_id);

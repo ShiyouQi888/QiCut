@@ -299,7 +299,7 @@ pub fn qicut_export_openfilm_sequence_with_compositions_and_luts(
             qicut_openfilm_static_composition_page(project, composition, asset_paths, lut_paths)
         else {
             diagnostics.push(format!(
-                "Composition '{}' contains layers outside the static editable OpenFilm page subset; its page is omitted.",
+                "Composition '{}' contains a nested timeline or layers outside the static editable OpenFilm page subset; its page is omitted.",
                 composition.id
             ));
             continue;
@@ -626,7 +626,7 @@ pub fn qicut_export_openfilm_sequence_with_compositions_and_luts(
                 QiCutClipSource::Composition { composition_id } => {
                     let Some(relative_path) = editable_composition_paths.get(composition_id) else {
                         diagnostics.push(format!(
-                            "Clip '{}' references composition '{}', whose layers cannot be serialized as an editable OpenFilm page; render it to media after explicit lossy-export consent.",
+                            "Clip '{}' references composition '{}', whose layers or nested timeline cannot be serialized as an editable OpenFilm page; render it to media after explicit lossy-export consent.",
                             clip.id, composition_id
                         ));
                         continue;

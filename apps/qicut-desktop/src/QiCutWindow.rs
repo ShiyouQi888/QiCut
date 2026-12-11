@@ -6626,6 +6626,8 @@ fn qicut_show_link_menu(hwnd: HWND) -> Result<(), String> {
     }
     let link_label = qicut_wide("Link Selected Clips  (Ctrl+G)");
     let unlink_label = qicut_wide("Unlink Selected Clips  (Ctrl+Shift+G)");
+    let compound_label = qicut_wide("Create Editable Compound Clip from Selection");
+    let dissolve_compound_label = qicut_wide("Dissolve Selected Compound Clip");
     let copy_color_grade_label = qicut_wide("Copy Full Color Grade to Selected Clips");
     let reset_color_grade_label = qicut_wide("Reset Full Color Grade on Selected Clips");
     let insert_freeze_label = qicut_wide("Insert Freeze Frame (3 seconds)");
@@ -6665,6 +6667,22 @@ fn qicut_show_link_menu(hwnd: HWND) -> Result<(), String> {
                     MF_STRING,
                     (QICUT_MENU_LINK_BASE + 1) as usize,
                     unlink_label.as_ptr(),
+                )
+            } == 0
+            || unsafe {
+                AppendMenuW(
+                    menu,
+                    MF_STRING,
+                    (QICUT_MENU_LINK_BASE + 4) as usize,
+                    compound_label.as_ptr(),
+                )
+            } == 0
+            || unsafe {
+                AppendMenuW(
+                    menu,
+                    MF_STRING,
+                    (QICUT_MENU_LINK_BASE + 5) as usize,
+                    dissolve_compound_label.as_ptr(),
                 )
             } == 0
             || unsafe {
@@ -6805,6 +6823,12 @@ fn qicut_show_link_menu(hwnd: HWND) -> Result<(), String> {
         }
         command if command == QICUT_MENU_LINK_BASE + 3 => {
             qicut_editor::qicut_reset_selected_color_grade()
+        }
+        command if command == QICUT_MENU_LINK_BASE + 4 => {
+            qicut_editor::qicut_compound_selected_clips()
+        }
+        command if command == QICUT_MENU_LINK_BASE + 5 => {
+            qicut_editor::qicut_dissolve_selected_compound_clip()
         }
         QICUT_MENU_FREEZE_INSERT => {
             qicut_editor::qicut_spawn_freeze_frame(hwnd, qicut_core::QiCutFreezeFrameMode::Insert)

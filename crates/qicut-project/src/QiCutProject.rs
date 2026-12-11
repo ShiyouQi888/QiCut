@@ -2024,6 +2024,20 @@ pub struct QiCutComposition {
     pub height: u32,
     pub duration_us: u64,
     pub layers: Vec<QiCutLayer>,
+    /// Optional editable nested timeline rendered as this composition's media source.
+    /// `None` keeps legacy layer-based compositions unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeline_sequence_id: Option<String>,
+    /// Original timeline lanes retained for a safe editable ungroup operation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub timeline_track_origins: Vec<QiCutCompositionTimelineTrackOrigin>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+pub struct QiCutCompositionTimelineTrackOrigin {
+    pub timeline_track_id: String,
+    pub source_track_id: String,
+    pub source_track_index: usize,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
@@ -4345,6 +4359,19 @@ impl QiCutProject {
                     "invalid_composition_bounds",
                     &composition_path,
                     "Composition dimensions and duration must be positive and within supported bounds.",
+                );
+            }
+            if let Some(sequence_id) = composition.timeline_sequence_id.as_deref()
+                && !self
+                    .sequences
+                    .iter()
+                    .any(|sequence| sequence.id == sequence_id)
+            {
+                push_diagnostic(
+                    &mut diagnostics,
+                    "missing_composition_timeline",
+                    &format!("{composition_path}.timeline_sequence_id"),
+                    "A timeline-backed composition must reference an existing QiCut sequence.",
                 );
             }
             for (layer_index, layer) in composition.layers.iter().enumerate() {

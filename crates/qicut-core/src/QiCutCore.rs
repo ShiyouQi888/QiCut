@@ -35,6 +35,8 @@ use serde_json::Value;
 use tempfile::NamedTempFile;
 use thiserror::Error;
 
+#[path = "QiCutCompound.rs"]
+mod qicut_compound;
 #[path = "QiCutMediaLinks.rs"]
 mod qicut_media_links;
 #[path = "QiCutProjectPackage.rs"]
@@ -789,6 +791,18 @@ pub enum QiCutEditCommand {
         name: String,
         start_us: u64,
         duration_us: u64,
+    },
+    CompoundTimelineClips {
+        sequence_id: String,
+        clip_ids: Vec<String>,
+        composition_id: String,
+        nested_sequence_id: String,
+        compound_clip_id: String,
+        name: String,
+    },
+    DissolveCompoundClip {
+        sequence_id: String,
+        clip_id: String,
     },
     DeleteComposition {
         composition_id: String,
@@ -2350,7 +2364,7 @@ impl QiCutProjectStore {
 
         let revision_before = state.project.revision;
         let current_project = state.project.clone();
-        let (mut candidate, changed_ids, history_action) = match command {
+        let (mut candidate, mut changed_ids, history_action) = match command {
             QiCutEditCommand::Undo => {
                 let previous = state.undo_stack.last().cloned().ok_or_else(|| {
                     QiCutCoreError::InvalidOperation(
@@ -2375,6 +2389,9 @@ impl QiCutProjectStore {
                 (candidate, changed_ids, QiCutHistoryAction::Edit)
             }
         };
+        if history_action == QiCutHistoryAction::Edit {
+            changed_ids.extend(qicut_sync_compound_timeline_durations(&mut candidate)?);
+        }
         candidate.revision = candidate
             .revision
             .max(revision_before)
@@ -2456,6 +2473,7 @@ impl QiCutProjectStore {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum QiCutHistoryAction {
     Edit,
     Undo,
@@ -3205,6 +3223,67 @@ fn validate_project(project: &QiCutProject) -> Result<(), QiCutCoreError> {
     } else {
         Err(QiCutCoreError::InvalidProject { diagnostics })
     }
+}
+
+fn qicut_sync_compound_timeline_durations(
+    project: &mut QiCutProject,
+) -> Result<Vec<String>, QiCutCoreError> {
+    let mut updates = Vec::new();
+    for composition in &project.compositions {
+        let Some(sequence_id) = composition.timeline_sequence_id.as_deref() else {
+            continue;
+        };
+        let sequence = project
+            .sequences
+            .iter()
+            .find(|sequence| sequence.id == sequence_id)
+            .ok_or_else(|| QiCutCoreError::NotFound(sequence_id.to_owned()))?;
+        let duration_us = sequence
+            .tracks
+            .iter()
+            .flat_map(|track| {
+                track
+                    .clips
+                    .iter()
+                    .filter_map(|clip| {
+                        clip.timeline_duration_us()
+                            .and_then(|duration| clip.start_us.checked_add(duration))
+                    })
+                    .chain(track.captions.iter().map(|cue| cue.end_us))
+            })
+            .max()
+            .unwrap_or(0)
+            .max(composition.duration_us);
+        if duration_us > composition.duration_us {
+            updates.push((composition.id.clone(), composition.duration_us, duration_us));
+        }
+    }
+    let mut changed_ids = Vec::new();
+    for (composition_id, previous_duration_us, duration_us) in updates {
+        let composition = project
+            .compositions
+            .iter_mut()
+            .find(|composition| composition.id == composition_id)
+            .expect("compound composition was collected from the project");
+        composition.duration_us = duration_us;
+        changed_ids.push(composition_id.clone());
+        for sequence in &mut project.sequences {
+            for track in &mut sequence.tracks {
+                for clip in &mut track.clips {
+                    if matches!(&clip.source, QiCutClipSource::Composition { composition_id: id } if id == &composition_id)
+                        && clip.source_in_us == 0
+                        && clip.source_out_us == previous_duration_us
+                        && clip.playback_rate == QiCutRational::ONE
+                    {
+                        clip.source_out_us = duration_us;
+                        changed_ids.push(clip.id.clone());
+                        changed_ids.push(track.id.clone());
+                    }
+                }
+            }
+        }
+    }
+    Ok(changed_ids)
 }
 
 fn qicut_files_equal(left: &Path, right: &Path) -> Result<bool, QiCutCoreError> {
@@ -7180,6 +7259,26 @@ fn apply_command(
             transition_id,
             ripple,
         } => qicut_timeline_transitions::qicut_remove_transition(project, transition_id, ripple),
+        QiCutEditCommand::CompoundTimelineClips {
+            sequence_id,
+            clip_ids,
+            composition_id,
+            nested_sequence_id,
+            compound_clip_id,
+            name,
+        } => qicut_compound::qicut_compound_timeline_clips(
+            project,
+            &sequence_id,
+            &clip_ids,
+            &composition_id,
+            &nested_sequence_id,
+            &compound_clip_id,
+            name,
+        ),
+        QiCutEditCommand::DissolveCompoundClip {
+            sequence_id,
+            clip_id,
+        } => qicut_compound::qicut_dissolve_compound_clip(project, &sequence_id, &clip_id),
         QiCutEditCommand::CreateComposition { composition } => {
             let changed_id = composition.id.clone();
             project.compositions.push(composition);
@@ -7236,6 +7335,8 @@ fn apply_command(
                 height: sequence.height,
                 duration_us,
                 layers: Vec::new(),
+                timeline_sequence_id: None,
+                timeline_track_origins: Vec::new(),
             };
             let clip = QiCutClip {
                 id: clip_id.clone(),
@@ -7309,8 +7410,40 @@ fn apply_command(
                 .iter()
                 .position(|composition| composition.id == composition_id)
                 .ok_or_else(|| QiCutCoreError::NotFound(composition_id.clone()))?;
+            let nested_sequence_id = (!project.compositions[index]
+                .timeline_track_origins
+                .is_empty())
+            .then(|| project.compositions[index].timeline_sequence_id.clone())
+            .flatten();
             project.compositions.remove(index);
-            Ok(vec![composition_id])
+            let mut changed_ids = vec![composition_id];
+            if let Some(sequence_id) = nested_sequence_id
+                && !project.compositions.iter().any(|composition| {
+                    composition.timeline_sequence_id.as_deref() == Some(sequence_id.as_str())
+                })
+            {
+                project
+                    .sequences
+                    .retain(|sequence| sequence.id != sequence_id);
+                project.transitions.retain(|transition| {
+                    if transition.sequence_id == sequence_id {
+                        changed_ids.push(transition.id.clone());
+                        false
+                    } else {
+                        true
+                    }
+                });
+                project.review_annotations.retain(|annotation| {
+                    if annotation.sequence_id == sequence_id {
+                        changed_ids.push(annotation.id.clone());
+                        false
+                    } else {
+                        true
+                    }
+                });
+                changed_ids.push(sequence_id);
+            }
+            Ok(changed_ids)
         }
         QiCutEditCommand::AddLayer {
             composition_id,

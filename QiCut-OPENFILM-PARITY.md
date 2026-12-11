@@ -1,3 +1,4 @@
+2026-12-11 OpenFilm Group compound clip：`timeline.compound` 将选中轨道片段搬入单独的原生 QiCut 嵌套序列，并以可继续编辑的 composition clip 替换；保留源区间、速度、音画状态、关键帧、效果、轨道顺序、linked audio、区间内 marker 与 review annotation。桌面右键菜单和 MCP 共用 revision-checked 命令；`timeline.dissolve_compound` 可逆恢复，内部序列延长时完整外层 clip 自动延展；共享 renderer 递归输出 alpha 视频与内部混音，允许再叠加 composition 图层动画。遇到锁轨、转场所有权、重叠字幕、跨边界 review、外层效果/trim、额外合成引用或内部转场时以明确错误拒绝，保护可逆性。API/能力目录/对照表同步。离线 workspace 编译通过；未运行测试、桌面交互或真实媒体渲染验收。
 2026-12-11 CMX 3600 EDL dissolve 闭环：`nle.import_edl` 接收三位数 D 帧转场，只允许紧邻 record-in cut 并拒绝重复占用片段；视频/叠加轨创建 picture dissolve，音轨创建 crossfade，与剪辑在同一 revision-checked 可撤销事务提交。`nle.export_edl` 从仍有效的可逆转场快照还原逻辑 incoming clip 并输出帧对齐的 D 事件；过期/不可精确映射状态拒绝导出，其他不支持效果仍报告损失。MCP capability、API 与互操作矩阵同步。离线 workspace 编译通过；未运行测试或做第三方 NLE 往返验收。
 2026-12-11 Win32 共享调色层工作台：新增 `GL` 原生 inspector 页，逐项目列出本地 grade 和共享层，支持创建空共享层并原子挂接到选中镜头、挂接项目已有层、在无损序条件下 detach、移除未引用层；Color/Wheels 页按当前 layer target 读写共享 basic grade，Color Curves 页可新增 RGB/Hue 曲线并把控制点拖动以 revision-checked undo 命令写回共享层。Add Shared 采用 OpenFilm 同样的空 group 插入到 shot-local grade 前；detach 仅在共享层位于末尾且 clip-local grade 为空时搬入本地，否则拒绝以保护顺序/已有编辑。Capabilities/API/架构/Color Skill 已同步。离线 workspace 编译、格式化通过；未运行测试或桌面交互验收。OpenFilm shot strip、reference picking 与 side-by-side review 仍待实现。
 
@@ -347,6 +348,7 @@ OpenFilm 工程导出闭环持续扩展：MCP `project.export_openfilm` 将选�
 ## 功能对照
 
 | OpenFilm 能力 | QiCut 完整目标 | 当前状态 |
+| OpenFilm Studio Group（compound clip） | 把所选视频/音频图层预合成为可继续进入、编辑、动画和拆解的嵌套影片 | MCP `timeline.compound` 与 Win32 时间线右键菜单以一个 undoable 事务生成嵌套 QiCut sequence + composition，并以普通 composition clips 替换所选片段；保留源区间、速度、画面/声音参数、effects、keyframes、轨道状态/顺序、linked audio、内部 markers 与完全位于组内的 review 注释。嵌套序列可经 `timeline.inspect`、序列选择器和标准编辑命令继续编辑；内部时长增长会扩展完整外层 clips。预览/导出通过同一共享渲染器递归生成 alpha 视频及音频混音，之后可加 composition 图层动画。MCP `timeline.dissolve_compound` 在可无损时恢复原剪辑。锁轨、转场所有权、字幕时间重叠、跨边界 review、外层 clip 调整/效果、额外 composition 引用或 nested transitions 暂拒；尚未完成真实媒体与 Win32 交互验收。 |
 |---|---|---|
 | AI 多属性动画编辑 | AI 单次编辑多个关键帧属性，校验一致、可撤销并保留未触碰轨道 | MCP `clip.set_keyframes_batch` 以 `QiCutAnimationTrack` 作为输入，在一个 revision/operation_id 事务里替换单片段 1–32 条不同属性轨；复用核心唯一属性检查、项目关键帧约束、锁轨校验和撤销历史，未列出的动画轨不变。 |
 | OpenFilm 片段 Motion In/Out/Loop | 27 个预设、可调时长、与原 clip keyframes 共存 | MCP `clip.motion_preset.catalog/apply/clear` 按 stage 和原有曲线生成普通 position/scale/rotation/opacity/blur 轨，In/Out 对齐当前片段边缘，Loop 按周期展开并受每属性 2,048 帧限制；每个槽位持久化原关键帧快照，同槽重用会恢复并替换；清除只恢复覆盖窗口，窗口外关键帧和手动修改保持。分割、修剪、变速保留当前曲线并移除槽位恢复快照。split offset、预览/导出共用。`in-pop` 使用 OpenFilm 原始 `cubic-bezier(0.34, 1.56, 0.64, 1)`；超长 loop 可拒绝。 |

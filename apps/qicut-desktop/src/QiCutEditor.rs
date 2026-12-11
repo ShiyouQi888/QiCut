@@ -10707,6 +10707,138 @@ pub(super) fn qicut_unlink_selected_clips() -> Result<(), String> {
     )
 }
 
+pub(super) fn qicut_compound_selected_clips() -> Result<(), String> {
+    let state = qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    if state.busy {
+        return Err("Wait for the current render or import to finish".to_owned());
+    }
+    let sequence_id = state
+        .selected_sequence_id
+        .clone()
+        .ok_or_else(|| "Select a sequence before creating a compound clip".to_owned())?;
+    let project = state
+        .project
+        .as_ref()
+        .ok_or_else(|| "Create or open a project before compounding clips".to_owned())?;
+    let mut clip_ids = state.selected_clip_ids.clone();
+    if let Some(clip_id) = state.selected_clip_id.as_ref()
+        && !clip_ids.contains(clip_id)
+    {
+        clip_ids.push(clip_id.clone());
+    }
+    clip_ids.sort();
+    clip_ids.dedup();
+    if clip_ids.is_empty() {
+        return Err("Select at least one timeline clip to compound".to_owned());
+    }
+    let sequence = project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == sequence_id)
+        .ok_or_else(|| "The selected sequence no longer exists".to_owned())?;
+    if clip_ids.iter().any(|clip_id| {
+        !sequence
+            .tracks
+            .iter()
+            .any(|track| track.clips.iter().any(|clip| &clip.id == clip_id))
+    }) {
+        return Err("One or more selected clips no longer exist".to_owned());
+    }
+    let token = format!("{:x}", qicut_timestamp());
+    let composition_id = format!("QiCutCompound-{token}");
+    let nested_sequence_id = format!("QiCutCompoundSequence-{token}");
+    let compound_clip_id = format!("QiCutCompoundClip-{token}");
+    drop(state);
+    qicut_apply_command(
+        QiCutEditCommand::CompoundTimelineClips {
+            sequence_id,
+            clip_ids: clip_ids.clone(),
+            composition_id,
+            nested_sequence_id,
+            compound_clip_id: compound_clip_id.clone(),
+            name: format!("Compound {}", clip_ids.len()),
+        },
+        format!("Created editable compound from {} clips", clip_ids.len()),
+    )?;
+    if let Some(mut state) = qicut_lock_state() {
+        let selected_sequence_id = state.selected_sequence_id.clone();
+        state.selected_track_id = state.project.as_ref().and_then(|project| {
+            let sequence_id = selected_sequence_id.as_deref()?;
+            project
+                .sequences
+                .iter()
+                .find(|sequence| sequence.id == sequence_id)?
+                .tracks
+                .iter()
+                .find(|track| track.clips.iter().any(|clip| clip.id == compound_clip_id))
+                .map(|track| track.id.clone())
+        });
+        state.selected_clip_id = Some(compound_clip_id.clone());
+        state.selected_clip_ids = vec![compound_clip_id];
+    }
+    Ok(())
+}
+
+pub(super) fn qicut_dissolve_selected_compound_clip() -> Result<(), String> {
+    let (sequence_id, clip_id) = {
+        let state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        if state.busy {
+            return Err("Wait for the current render or import to finish".to_owned());
+        }
+        let sequence_id = state
+            .selected_sequence_id
+            .clone()
+            .ok_or_else(|| "Select a sequence before dissolving a compound clip".to_owned())?;
+        let clip_id = state
+            .selected_clip_id
+            .clone()
+            .or_else(|| state.selected_clip_ids.first().cloned())
+            .ok_or_else(|| "Select a compound clip to dissolve".to_owned())?;
+        let is_compound = state
+            .project
+            .as_ref()
+            .and_then(|project| {
+                let composition_id = project
+                    .sequences
+                    .iter()
+                    .find(|sequence| sequence.id == sequence_id)?
+                    .tracks
+                    .iter()
+                    .flat_map(|track| &track.clips)
+                    .find(|clip| clip.id == clip_id)
+                    .and_then(|clip| match &clip.source {
+                        qicut_project::QiCutClipSource::Composition { composition_id } => {
+                            Some(composition_id)
+                        }
+                        qicut_project::QiCutClipSource::Asset { .. } => None,
+                    })?;
+                project
+                    .compositions
+                    .iter()
+                    .find(|composition| &composition.id == composition_id)
+                    .and_then(|composition| composition.timeline_sequence_id.as_ref())
+            })
+            .is_some();
+        if !is_compound {
+            return Err("Select a compound composition clip to dissolve".to_owned());
+        }
+        (sequence_id, clip_id)
+    };
+    qicut_apply_command(
+        QiCutEditCommand::DissolveCompoundClip {
+            sequence_id,
+            clip_id,
+        },
+        "Restored clips from compound timeline".to_owned(),
+    )?;
+    if let Some(mut state) = qicut_lock_state() {
+        state.selected_clip_id = None;
+        state.selected_clip_ids.clear();
+    }
+    Ok(())
+}
+
 pub(super) fn qicut_apply_selected_transition(
     kind: QiCutTimelineTransitionKind,
     move_preset: Option<QiCutTimelineMovePreset>,

@@ -2669,6 +2669,39 @@ pub struct QiCutClipUnlinkInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutTimelineCompoundInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    #[schemars(length(min = 1, max = 128))]
+    pub sequence_id: String,
+    /// Selected timeline clips; linked companions are included automatically.
+    #[schemars(length(min = 1, max = 999))]
+    pub clip_ids: Vec<String>,
+    /// New project-wide IDs for the compound composition, its nested sequence, and outer clip.
+    #[schemars(length(min = 1, max = 128))]
+    pub composition_id: String,
+    #[schemars(length(min = 1, max = 128))]
+    pub nested_sequence_id: String,
+    #[schemars(length(min = 1, max = 128))]
+    pub compound_clip_id: String,
+    #[schemars(length(min = 1, max = 128))]
+    pub name: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutTimelineDissolveCompoundInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    #[schemars(length(min = 1, max = 128))]
+    pub sequence_id: String,
+    /// Either the compound picture clip or its linked audio companion.
+    #[schemars(length(min = 1, max = 128))]
+    pub clip_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutTimelineDuplicateClipsInput {
     pub project_id: String,
     pub expected_revision: u64,
@@ -4747,6 +4780,8 @@ impl QiCutMcpServer {
                 "composition.create",
                 "composition.create_clip",
                 "composition.delete",
+                "timeline.compound",
+                "timeline.dissolve_compound",
                 "layer.add",
                 "layer.delete",
                 "layer.move",
@@ -4793,7 +4828,6 @@ impl QiCutMcpServer {
                 "masks.custom_css_roundtrip",
                 "masks.custom_css_and_arbitrary_compositing",
                 "masks.css_animation",
-                "timeline.groups",
                 "media.provider_catalog",
                 "media.remote_search_and_download",
                 "media.music_sfx_cutout_generation",
@@ -15973,6 +16007,64 @@ impl QiCutMcpServer {
     }
 
     #[tool(
+        name = "timeline.compound",
+        description = "Turn selected clips into one editable compound composition backed by a nested QiCut sequence. Preserves track ordering, clip source ranges, playback rates, effects, animation keyframes, linked media pairs, sequence markers, and contained review notes. Overlapping captions, transition-owned clips, locked lanes, or review ranges crossing the compound boundary are rejected without changing the project. The edit is one revision-checked undo step; supply three new project-unique IDs."
+    )]
+    async fn timeline_compound(
+        &self,
+        Parameters(input): Parameters<QiCutTimelineCompoundInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let command = QiCutEditCommand::CompoundTimelineClips {
+            sequence_id: input.sequence_id,
+            clip_ids: input.clip_ids,
+            composition_id: input.composition_id,
+            nested_sequence_id: input.nested_sequence_id,
+            compound_clip_id: input.compound_clip_id,
+            name: input.name,
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "timeline.dissolve_compound",
+        description = "Restore the editable clips from a compound composition to the requested sequence as one undoable edit. Select either its picture or linked audio clip. Dissolve is rejected when outer effects, transitions, extra references, or nested transitions would prevent a lossless restore."
+    )]
+    async fn timeline_dissolve_compound(
+        &self,
+        Parameters(input): Parameters<QiCutTimelineDissolveCompoundInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let command = QiCutEditCommand::DissolveCompoundClip {
+            sequence_id: input.sequence_id,
+            clip_id: input.clip_id,
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
         name = "timeline.duplicate_clips",
         description = "Atomically duplicate 1-999 clips within one sequence. Supply a globally unique destination ID and exact timeline start for each clone. Copies retain source range, speed, enabled state, gain, fades, visual properties, effects, color, and animation tracks. Every source track must be unlocked; the revision-checked edit is undoable and idempotent."
     )]
@@ -20318,6 +20410,8 @@ impl QiCutMcpServer {
             height: input.height,
             duration_us: input.duration_us,
             layers: Vec::new(),
+            timeline_sequence_id: None,
+            timeline_track_origins: Vec::new(),
         };
         let command = QiCutEditCommand::CreateComposition { composition };
         let store = self.store.clone();

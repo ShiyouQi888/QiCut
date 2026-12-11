@@ -24,6 +24,7 @@ pub(super) fn qicut_openfilm_static_composition_asset_ids(
         || composition.width > 16_384
         || composition.height > 16_384
         || composition.duration_us == 0
+        || composition.timeline_sequence_id.is_some()
     {
         return None;
     }

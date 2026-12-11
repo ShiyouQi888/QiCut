@@ -11,6 +11,7 @@
 ## Architecture
 
 - Keep project schema, editing operations, storage, MCP transport, rendering, and UI in separate modules with narrow public APIs.
+- Editable compound clips use a `QiCutComposition.timeline_sequence_id` reference to an ordinary validated project sequence. Never flatten source clips into visual assets when that would lose source timing, playback rate, audio, effects, animation, or lane semantics; group/ungroup stays in QiCut core transactions, and the renderer traverses nested composition dependencies with cycle checks.
 - MCP handlers translate validated inputs into domain commands. They never edit project JSON directly.
 - All edits pass through revision checking, validation, a QiCut write-ahead transaction journal, and atomic manifest/history persistence. Startup must recover a pending journal or fail closed on a conflict.
 - The renderer consumes immutable project snapshots. UI and MCP writes cannot mutate a snapshot currently being rendered.
