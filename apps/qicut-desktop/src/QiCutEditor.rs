@@ -15791,7 +15791,7 @@ pub(super) struct QiCutDesktopCompositionTextStyle {
     pub(super) letter_spacing_px: Option<f64>,
     pub(super) text_outline_width_px: Option<f64>,
     pub(super) text_outline_color: Option<String>,
-    pub(super) text_shadow: Option<qicut_project::QiCutTextShadow>,
+    pub(super) text_shadows: Vec<qicut_project::QiCutTextShadow>,
     pub(super) font_weight: f64,
     pub(super) font_style: QiCutFontStyle,
     pub(super) color: String,
@@ -15850,7 +15850,7 @@ pub(super) fn qicut_selected_composition_text_style()
             letter_spacing_px: *letter_spacing_px,
             text_outline_width_px: *text_outline_width_px,
             text_outline_color: text_outline_color.clone(),
-            text_shadow: text_shadows.first().cloned(),
+            text_shadows: text_shadows.clone(),
             font_weight: *font_weight,
             font_style: *font_style,
             color: color.clone(),
@@ -16074,11 +16074,7 @@ pub(super) fn qicut_set_composition_layer_text_style(
         *current_letter_spacing = style.letter_spacing_px;
         *current_outline_width = style.text_outline_width_px;
         *current_outline_color = style.text_outline_color.clone();
-        match style.text_shadow {
-            Some(shadow) if current_text_shadows.is_empty() => current_text_shadows.push(shadow),
-            Some(shadow) => current_text_shadows[0] = shadow,
-            None => current_text_shadows.clear(),
-        }
+        *current_text_shadows = style.text_shadows;
         *current_weight = style.font_weight;
         *current_style = style.font_style;
         *current_color = style.color.trim().to_owned();

@@ -10,14 +10,14 @@ use windows_sys::Win32::{
     Foundation::{HWND, POINT, RECT},
     Graphics::Gdi::InvalidateRect,
     System::LibraryLoader::GetModuleHandleW,
-    UI::Input::KeyboardAndMouse::SetFocus,
+    UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus},
     UI::WindowsAndMessaging::{
-        AppendMenuW, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CBS_DROPDOWNLIST, CBS_HASSTRINGS,
-        CreatePopupMenu, CreateWindowExW, DestroyMenu, ES_AUTOHSCROLL, ES_AUTOVSCROLL,
-        ES_MULTILINE, ES_WANTRETURN, GetClientRect, GetCursorPos, GetDlgItem, GetWindowTextLengthW,
-        GetWindowTextW, MF_STRING, MoveWindow, SW_HIDE, SW_SHOW, SendMessageW, SetWindowTextW,
-        ShowWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WS_BORDER, WS_CHILD,
-        WS_EX_CLIENTEDGE, WS_TABSTOP, WS_VSCROLL,
+        AppendMenuW, CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL, CBN_SELCHANGE,
+        CBS_DROPDOWNLIST, CBS_HASSTRINGS, CreatePopupMenu, CreateWindowExW, DestroyMenu,
+        ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_WANTRETURN, GetClientRect, GetCursorPos,
+        GetDlgItem, GetWindowTextLengthW, GetWindowTextW, MF_STRING, MoveWindow, SW_HIDE, SW_SHOW,
+        SendMessageW, SetWindowTextW, ShowWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
+        WS_BORDER, WS_CHILD, WS_EX_CLIENTEDGE, WS_TABSTOP, WS_VSCROLL,
     },
 };
 
@@ -69,6 +69,11 @@ const QICUT_CONTROL_COMPOSITION_TEXT_FILL_COLOR: u16 = 4483;
 const QICUT_CONTROL_COMPOSITION_TEXT_GRADIENT_LABEL: u16 = 4484;
 const QICUT_CONTROL_COMPOSITION_TEXT_GRADIENT: u16 = 4485;
 const QICUT_CONTROL_COMPOSITION_IMPORT_FONT: u16 = 4486;
+const QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_INDEX: u16 = 4487;
+const QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_ADD: u16 = 4488;
+const QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_REMOVE: u16 = 4489;
+const QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_LABEL: u16 = 4490;
+const QICUT_TEXT_SHADOW_LIMIT: usize = 8;
 
 const QICUT_MENU_LAYER_TEXT: i32 = 1;
 const QICUT_MENU_LAYER_RECTANGLE: i32 = 2;
@@ -81,6 +86,13 @@ const QICUT_MENU_LAYER_EDIT_TEXT_STYLE: i32 = 7;
 static QICUT_TEXT_EDITOR_OPEN: AtomicBool = AtomicBool::new(false);
 static QICUT_TEXT_STYLE_EDITOR_OPEN: AtomicBool = AtomicBool::new(false);
 static QICUT_TEXT_EDITOR_TARGET: OnceLock<Mutex<Option<(String, u64, String)>>> = OnceLock::new();
+static QICUT_TEXT_SHADOW_DRAFT: OnceLock<Mutex<Option<QiCutTextShadowDraft>>> = OnceLock::new();
+
+#[derive(Clone)]
+struct QiCutTextShadowDraft {
+    shadows: Vec<qicut_project::QiCutTextShadow>,
+    selected_index: Option<usize>,
+}
 
 enum QiCutCompositionLayerAction {
     Add(QiCutDesktopCompositionLayerKind),
@@ -105,6 +117,8 @@ pub(super) unsafe fn qicut_create_controls(hwnd: HWND) {
             QICUT_CONTROL_COMPOSITION_IMPORT_FONT,
             "Import Project Font...",
         ),
+        (QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_ADD, "Add +"),
+        (QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_REMOVE, "Remove"),
     ] {
         let caption = super::qicut_wide(label);
         unsafe {
@@ -186,6 +200,7 @@ pub(super) unsafe fn qicut_create_controls(hwnd: HWND) {
             QICUT_CONTROL_COMPOSITION_TEXT_GRADIENT_LABEL,
             "Gradient: angle | color@offset; ... OR radial circle/ellipse | ...",
         ),
+        (QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_LABEL, "Shadow layer"),
     ] {
         let caption = super::qicut_wide(label);
         unsafe {
@@ -259,6 +274,7 @@ pub(super) unsafe fn qicut_create_controls(hwnd: HWND) {
             QICUT_CONTROL_COMPOSITION_TEXT_TRANSFORM,
             &["None", "Capitalize", "Uppercase", "Lowercase"],
         );
+        qicut_create_composition_dropdown(hwnd, QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_INDEX, &[]);
     }
 }
 
@@ -387,6 +403,8 @@ pub(super) unsafe fn qicut_layout_controls(hwnd: HWND) {
             i32::from(QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_BLUR_LABEL),
         )
     };
+    let text_shadow_layer_label =
+        unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_LABEL)) };
     let text_transform_label = unsafe {
         GetDlgItem(
             hwnd,
@@ -429,6 +447,16 @@ pub(super) unsafe fn qicut_layout_controls(hwnd: HWND) {
         unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_COLOR)) };
     let text_shadow_blur_edit =
         unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_BLUR)) };
+    let text_shadow_index_combo =
+        unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_INDEX)) };
+    let text_shadow_add_button =
+        unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_ADD)) };
+    let text_shadow_remove_button = unsafe {
+        GetDlgItem(
+            hwnd,
+            i32::from(QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_REMOVE),
+        )
+    };
     let text_transform_combo =
         unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_TEXT_TRANSFORM)) };
     let text_fill_color_edit =
@@ -444,7 +472,7 @@ pub(super) unsafe fn qicut_layout_controls(hwnd: HWND) {
     let button_width = ((available_width - 6) / 2).max(1);
     let text_edit_height = (timeline_top - 552).max(48);
     let action_button_top = timeline_top - 28;
-    let style_row_height = 20;
+    let style_row_height = 18;
     let style_column_gap = 10;
     let style_group_width = ((available_width - style_column_gap) / 2).max(1);
     let label_width = (style_group_width / 3).clamp(48, 60);
@@ -496,14 +524,14 @@ pub(super) unsafe fn qicut_layout_controls(hwnd: HWND) {
                 ],
             ),
             (
-                5,
+                6,
                 [
                     (text_shadow_x_label, text_shadow_x_edit),
                     (text_shadow_y_label, text_shadow_y_edit),
                 ],
             ),
             (
-                7,
+                8,
                 [
                     (text_transform_label, text_transform_combo),
                     (text_fill_color_label, text_fill_color_edit),
@@ -526,7 +554,42 @@ pub(super) unsafe fn qicut_layout_controls(hwnd: HWND) {
                 );
             }
         }
-        let shadow_color_row_top = style_top + style_row_height * 6;
+        let shadow_picker_row_top = style_top + style_row_height * 5;
+        MoveWindow(
+            text_shadow_layer_label,
+            left + 16,
+            shadow_picker_row_top + 1,
+            label_width,
+            18,
+            1,
+        );
+        MoveWindow(
+            text_shadow_index_combo,
+            left + 16 + label_width,
+            shadow_picker_row_top,
+            style_edit_width,
+            18,
+            1,
+        );
+        let shadow_action_left = left + 16 + style_group_width + style_column_gap;
+        let shadow_action_width = ((style_group_width - 6) / 2).max(1);
+        MoveWindow(
+            text_shadow_add_button,
+            shadow_action_left,
+            shadow_picker_row_top,
+            shadow_action_width,
+            18,
+            1,
+        );
+        MoveWindow(
+            text_shadow_remove_button,
+            shadow_action_left + shadow_action_width + 6,
+            shadow_picker_row_top,
+            shadow_action_width,
+            18,
+            1,
+        );
+        let shadow_color_row_top = style_top + style_row_height * 7;
         MoveWindow(
             text_shadow_color_label,
             left + 16,
@@ -560,7 +623,7 @@ pub(super) unsafe fn qicut_layout_controls(hwnd: HWND) {
             18,
             1,
         );
-        let text_gradient_help_top = style_top + style_row_height * 8;
+        let text_gradient_help_top = style_top + style_row_height * 9;
         MoveWindow(
             text_gradient_label,
             left + 16,
@@ -569,7 +632,7 @@ pub(super) unsafe fn qicut_layout_controls(hwnd: HWND) {
             18,
             1,
         );
-        let text_gradient_row_top = style_top + style_row_height * 9;
+        let text_gradient_row_top = style_top + style_row_height * 10;
         MoveWindow(
             text_gradient_edit,
             left + 16,
@@ -657,6 +720,7 @@ pub(super) unsafe fn qicut_layout_controls(hwnd: HWND) {
             text_shadow_y_label,
             text_shadow_color_label,
             text_shadow_blur_label,
+            text_shadow_layer_label,
             text_transform_label,
             text_fill_color_label,
             text_gradient_label,
@@ -674,6 +738,7 @@ pub(super) unsafe fn qicut_layout_controls(hwnd: HWND) {
             text_shadow_y_edit,
             text_shadow_color_edit,
             text_shadow_blur_edit,
+            text_shadow_index_combo,
             text_transform_combo,
             text_fill_color_edit,
             text_gradient_edit,
@@ -691,6 +756,8 @@ pub(super) unsafe fn qicut_layout_controls(hwnd: HWND) {
             (apply_style_button, editing_style),
             (cancel_style_button, editing_style),
             (import_font_button, editing_style),
+            (text_shadow_add_button, editing_style),
+            (text_shadow_remove_button, editing_style),
         ] {
             ShowWindow(
                 control,
@@ -737,6 +804,11 @@ fn qicut_clear_text_editor_state() {
     QICUT_TEXT_STYLE_EDITOR_OPEN.store(false, Ordering::Relaxed);
     if let Some(target) = QICUT_TEXT_EDITOR_TARGET.get()
         && let Ok(mut value) = target.lock()
+    {
+        *value = None;
+    }
+    if let Some(draft) = QICUT_TEXT_SHADOW_DRAFT.get()
+        && let Ok(mut value) = draft.lock()
     {
         *value = None;
     }
@@ -797,6 +869,10 @@ pub(super) unsafe fn qicut_handle_command(hwnd: HWND, command: u16) -> bool {
             qicut_close_text_editor(hwnd);
             Some(Ok(()))
         }
+        QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_ADD => Some(unsafe { qicut_add_text_shadow(hwnd) }),
+        QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_REMOVE => {
+            Some(unsafe { qicut_remove_text_shadow(hwnd) })
+        }
         QICUT_CONTROL_COMPOSITION_IMPORT_FONT => {
             let Some(source_path) = (unsafe {
                 super::qicut_choose_file(hwnd, super::QiCutFileDialogPurpose::ImportProjectFont)
@@ -837,6 +913,26 @@ pub(super) unsafe fn qicut_handle_command(hwnd: HWND, command: u16) -> bool {
     true
 }
 
+pub(super) unsafe fn qicut_handle_notification(
+    hwnd: HWND,
+    command: u16,
+    notification: u16,
+) -> bool {
+    if command != QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_INDEX
+        || notification != CBN_SELCHANGE as u16
+    {
+        return false;
+    }
+    if let Err(error) = unsafe { qicut_select_text_shadow(hwnd) } {
+        super::qicut_set_status(format!("Text shadow editor: {error}"));
+    }
+    unsafe {
+        qicut_sync_text_shadow_controls(hwnd);
+        InvalidateRect(hwnd, null(), 0);
+    }
+    true
+}
+
 unsafe fn qicut_open_text_editor(hwnd: HWND) -> Result<(), String> {
     let target = qicut_editor::qicut_selected_composition_text_edit_target()
         .ok_or_else(|| "Select a text layer before editing its content".to_owned())?;
@@ -866,6 +962,8 @@ unsafe fn qicut_open_text_style_editor(hwnd: HWND) -> Result<(), String> {
     }
     let target = qicut_editor::qicut_selected_composition_text_style()
         .ok_or_else(|| "Select a text layer before editing its style".to_owned())?;
+    qicut_set_text_shadow_draft(target.style.text_shadows.clone())?;
+    unsafe { qicut_refresh_text_shadow_picker(hwnd) }?;
     super::qicut_font_picker::qicut_populate_font_picker(
         hwnd,
         QICUT_CONTROL_COMPOSITION_FONT_FAMILY,
@@ -907,38 +1005,6 @@ unsafe fn qicut_open_text_style_editor(hwnd: HWND) -> Result<(), String> {
         (
             QICUT_CONTROL_COMPOSITION_TEXT_OUTLINE_COLOR,
             target.style.text_outline_color.clone().unwrap_or_default(),
-        ),
-        (
-            QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_X,
-            target
-                .style
-                .text_shadow
-                .as_ref()
-                .map_or_else(String::new, |shadow| shadow.offset_x_px.to_string()),
-        ),
-        (
-            QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_Y,
-            target
-                .style
-                .text_shadow
-                .as_ref()
-                .map_or_else(String::new, |shadow| shadow.offset_y_px.to_string()),
-        ),
-        (
-            QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_COLOR,
-            target
-                .style
-                .text_shadow
-                .as_ref()
-                .map_or_else(String::new, |shadow| shadow.color.clone()),
-        ),
-        (
-            QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_BLUR,
-            target
-                .style
-                .text_shadow
-                .as_ref()
-                .map_or_else(String::new, |shadow| shadow.blur_radius_px.to_string()),
         ),
         (
             QICUT_CONTROL_COMPOSITION_TEXT_COLOR,
@@ -986,6 +1052,7 @@ unsafe fn qicut_open_text_style_editor(hwnd: HWND) -> Result<(), String> {
     let text_transform_combo =
         unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_TEXT_TRANSFORM)) };
     unsafe { SendMessageW(text_transform_combo, CB_SETCURSEL, text_transform_index, 0) };
+    unsafe { qicut_sync_text_shadow_controls(hwnd) };
     qicut_set_text_editor_target((target.project_id, target.expected_revision, target.layer_id));
     QICUT_TEXT_EDITOR_OPEN.store(false, Ordering::Relaxed);
     QICUT_TEXT_STYLE_EDITOR_OPEN.store(true, Ordering::Relaxed);
@@ -1006,6 +1073,326 @@ fn qicut_close_text_editor(hwnd: HWND) {
         super::qicut_sync_text_animation_controls(hwnd);
         super::qicut_layout_text_animation_controls(hwnd);
     }
+}
+
+fn qicut_set_text_shadow_draft(shadows: Vec<qicut_project::QiCutTextShadow>) -> Result<(), String> {
+    if shadows.len() > QICUT_TEXT_SHADOW_LIMIT {
+        return Err("Text layers support at most eight shadow layers".to_owned());
+    }
+    let selected_index = (!shadows.is_empty()).then_some(0);
+    let mut draft = QICUT_TEXT_SHADOW_DRAFT
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .map_err(|_| "Text shadow editor state is unavailable".to_owned())?;
+    *draft = Some(QiCutTextShadowDraft {
+        shadows,
+        selected_index,
+    });
+    Ok(())
+}
+
+fn qicut_text_shadow_draft() -> Result<QiCutTextShadowDraft, String> {
+    QICUT_TEXT_SHADOW_DRAFT
+        .get()
+        .ok_or_else(|| "Text shadow editor is not open".to_owned())?
+        .lock()
+        .map_err(|_| "Text shadow editor state is unavailable".to_owned())?
+        .clone()
+        .ok_or_else(|| "Text shadow editor is not open".to_owned())
+}
+
+unsafe fn qicut_sync_text_shadow_controls(hwnd: HWND) {
+    let draft = qicut_text_shadow_draft().ok();
+    let selected = draft
+        .as_ref()
+        .and_then(|draft| draft.selected_index)
+        .is_some_and(|index| {
+            draft
+                .as_ref()
+                .is_some_and(|draft| index < draft.shadows.len())
+        });
+    for control_id in [
+        QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_X,
+        QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_Y,
+        QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_COLOR,
+        QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_BLUR,
+    ] {
+        let control = unsafe { GetDlgItem(hwnd, i32::from(control_id)) };
+        unsafe { EnableWindow(control, if selected { 1 } else { 0 }) };
+    }
+    let add_button =
+        unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_ADD)) };
+    let remove_button = unsafe {
+        GetDlgItem(
+            hwnd,
+            i32::from(QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_REMOVE),
+        )
+    };
+    let can_add = draft
+        .as_ref()
+        .is_some_and(|draft| draft.shadows.len() < QICUT_TEXT_SHADOW_LIMIT);
+    unsafe {
+        EnableWindow(add_button, if can_add { 1 } else { 0 });
+        EnableWindow(remove_button, if selected { 1 } else { 0 });
+    }
+}
+
+unsafe fn qicut_write_text_shadow_fields(
+    hwnd: HWND,
+    shadow: Option<&qicut_project::QiCutTextShadow>,
+) {
+    for (control_id, value) in [
+        (
+            QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_X,
+            shadow.map_or_else(String::new, |shadow| shadow.offset_x_px.to_string()),
+        ),
+        (
+            QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_Y,
+            shadow.map_or_else(String::new, |shadow| shadow.offset_y_px.to_string()),
+        ),
+        (
+            QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_COLOR,
+            shadow.map_or_else(String::new, |shadow| shadow.color.clone()),
+        ),
+        (
+            QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_BLUR,
+            shadow.map_or_else(String::new, |shadow| shadow.blur_radius_px.to_string()),
+        ),
+    ] {
+        let control = unsafe { GetDlgItem(hwnd, i32::from(control_id)) };
+        let value = super::qicut_wide(&value);
+        unsafe { SetWindowTextW(control, value.as_ptr()) };
+    }
+}
+
+unsafe fn qicut_refresh_text_shadow_picker(hwnd: HWND) -> Result<(), String> {
+    let draft = qicut_text_shadow_draft()?;
+    let combo = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_INDEX)) };
+    unsafe { SendMessageW(combo, CB_RESETCONTENT, 0, 0) };
+    for (index, shadow) in draft.shadows.iter().enumerate() {
+        let label = super::qicut_wide(&format!("Shadow {}: {}", index + 1, shadow.color));
+        unsafe { SendMessageW(combo, CB_ADDSTRING, index, label.as_ptr() as isize) };
+    }
+    unsafe {
+        SendMessageW(
+            combo,
+            CB_SETCURSEL,
+            draft.selected_index.unwrap_or(usize::MAX),
+            0,
+        )
+    };
+    let selected_shadow = draft
+        .selected_index
+        .and_then(|index| draft.shadows.get(index));
+    unsafe {
+        qicut_write_text_shadow_fields(hwnd, selected_shadow);
+        qicut_sync_text_shadow_controls(hwnd);
+    }
+    Ok(())
+}
+
+unsafe fn qicut_read_text_shadow_fields(
+    hwnd: HWND,
+) -> Result<Option<qicut_project::QiCutTextShadow>, String> {
+    let shadow_x_text = unsafe {
+        qicut_read_single_line(
+            hwnd,
+            QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_X,
+            32,
+            "Shadow X",
+        )
+    }?;
+    let shadow_y_text = unsafe {
+        qicut_read_single_line(
+            hwnd,
+            QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_Y,
+            32,
+            "Shadow Y",
+        )
+    }?;
+    let shadow_color_text = unsafe {
+        qicut_read_single_line(
+            hwnd,
+            QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_COLOR,
+            64,
+            "Shadow color",
+        )
+    }?;
+    let shadow_blur_text = unsafe {
+        qicut_read_single_line(
+            hwnd,
+            QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_BLUR,
+            32,
+            "Shadow blur",
+        )
+    }?;
+    if shadow_x_text.trim().is_empty()
+        && shadow_y_text.trim().is_empty()
+        && shadow_color_text.trim().is_empty()
+        && shadow_blur_text.trim().is_empty()
+    {
+        return Ok(None);
+    }
+    let offset_x_px = if shadow_x_text.trim().is_empty() {
+        0.0
+    } else {
+        shadow_x_text
+            .trim()
+            .parse::<f64>()
+            .map_err(|_| "Shadow X and Y must be numbers from -64 to 64 pixels".to_owned())?
+    };
+    let offset_y_px = if shadow_y_text.trim().is_empty() {
+        0.0
+    } else {
+        shadow_y_text
+            .trim()
+            .parse::<f64>()
+            .map_err(|_| "Shadow X and Y must be numbers from -64 to 64 pixels".to_owned())?
+    };
+    if !offset_x_px.is_finite()
+        || !(-64.0..=64.0).contains(&offset_x_px)
+        || !offset_y_px.is_finite()
+        || !(-64.0..=64.0).contains(&offset_y_px)
+    {
+        return Err("Shadow X and Y must be from -64 to 64 pixels".to_owned());
+    }
+    let color = shadow_color_text.trim();
+    if color.is_empty() {
+        return Err("Enter a color for the text shadow".to_owned());
+    }
+    let blur_radius_px = if shadow_blur_text.trim().is_empty() {
+        0.0
+    } else {
+        shadow_blur_text
+            .trim()
+            .parse::<f64>()
+            .map_err(|_| "Shadow blur must be a number from 0 to 64 pixels".to_owned())?
+    };
+    if !blur_radius_px.is_finite() || !(0.0..=64.0).contains(&blur_radius_px) {
+        return Err("Shadow blur must be from 0 to 64 pixels".to_owned());
+    }
+    Ok(Some(qicut_project::QiCutTextShadow {
+        offset_x_px,
+        offset_y_px,
+        blur_radius_px,
+        color: color.to_owned(),
+    }))
+}
+
+unsafe fn qicut_save_current_text_shadow(hwnd: HWND) -> Result<(), String> {
+    let Some(index) = qicut_text_shadow_draft()?.selected_index else {
+        return Ok(());
+    };
+    let shadow = unsafe { qicut_read_text_shadow_fields(hwnd) }?
+        .ok_or_else(|| "Use Remove Shadow to delete the selected shadow layer".to_owned())?;
+    let mut guard = QICUT_TEXT_SHADOW_DRAFT
+        .get()
+        .ok_or_else(|| "Text shadow editor is not open".to_owned())?
+        .lock()
+        .map_err(|_| "Text shadow editor state is unavailable".to_owned())?;
+    let draft = guard
+        .as_mut()
+        .ok_or_else(|| "Text shadow editor is not open".to_owned())?;
+    let target = draft
+        .shadows
+        .get_mut(index)
+        .ok_or_else(|| "Selected text shadow no longer exists".to_owned())?;
+    *target = shadow;
+    Ok(())
+}
+
+unsafe fn qicut_select_text_shadow(hwnd: HWND) -> Result<(), String> {
+    let combo = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_INDEX)) };
+    let selection = unsafe { SendMessageW(combo, CB_GETCURSEL, 0, 0) };
+    let selected_index = (selection >= 0).then_some(selection as usize);
+    if let Err(error) = unsafe { qicut_save_current_text_shadow(hwnd) } {
+        let old_index = qicut_text_shadow_draft()
+            .ok()
+            .and_then(|draft| draft.selected_index)
+            .unwrap_or(usize::MAX);
+        unsafe { SendMessageW(combo, CB_SETCURSEL, old_index, 0) };
+        return Err(error);
+    }
+    let mut guard = QICUT_TEXT_SHADOW_DRAFT
+        .get()
+        .ok_or_else(|| "Text shadow editor is not open".to_owned())?
+        .lock()
+        .map_err(|_| "Text shadow editor state is unavailable".to_owned())?;
+    let draft = guard
+        .as_mut()
+        .ok_or_else(|| "Text shadow editor is not open".to_owned())?;
+    if selected_index.is_some_and(|index| index >= draft.shadows.len()) {
+        return Err("Selected text shadow no longer exists".to_owned());
+    }
+    draft.selected_index = selected_index;
+    let shadow = selected_index
+        .and_then(|index| draft.shadows.get(index))
+        .cloned();
+    drop(guard);
+    unsafe {
+        qicut_write_text_shadow_fields(hwnd, shadow.as_ref());
+        qicut_sync_text_shadow_controls(hwnd);
+    }
+    Ok(())
+}
+
+unsafe fn qicut_add_text_shadow(hwnd: HWND) -> Result<(), String> {
+    unsafe { qicut_save_current_text_shadow(hwnd) }?;
+    let mut guard = QICUT_TEXT_SHADOW_DRAFT
+        .get()
+        .ok_or_else(|| "Text shadow editor is not open".to_owned())?
+        .lock()
+        .map_err(|_| "Text shadow editor state is unavailable".to_owned())?;
+    let draft = guard
+        .as_mut()
+        .ok_or_else(|| "Text shadow editor is not open".to_owned())?;
+    if draft.shadows.len() >= QICUT_TEXT_SHADOW_LIMIT {
+        return Err("Text layers support at most eight shadow layers".to_owned());
+    }
+    let index = draft.shadows.len();
+    draft.shadows.push(qicut_project::QiCutTextShadow {
+        offset_x_px: 0.0,
+        offset_y_px: 2.0,
+        blur_radius_px: 4.0,
+        color: "#000000".to_owned(),
+    });
+    draft.selected_index = Some(index);
+    drop(guard);
+    unsafe { qicut_refresh_text_shadow_picker(hwnd) }
+}
+
+unsafe fn qicut_remove_text_shadow(hwnd: HWND) -> Result<(), String> {
+    let mut guard = QICUT_TEXT_SHADOW_DRAFT
+        .get()
+        .ok_or_else(|| "Text shadow editor is not open".to_owned())?
+        .lock()
+        .map_err(|_| "Text shadow editor state is unavailable".to_owned())?;
+    let draft = guard
+        .as_mut()
+        .ok_or_else(|| "Text shadow editor is not open".to_owned())?;
+    let index = draft
+        .selected_index
+        .ok_or_else(|| "Select a shadow layer before removing it".to_owned())?;
+    if index >= draft.shadows.len() {
+        return Err("Selected text shadow no longer exists".to_owned());
+    }
+    draft.shadows.remove(index);
+    draft.selected_index = if draft.shadows.is_empty() {
+        None
+    } else {
+        Some(index.min(draft.shadows.len() - 1))
+    };
+    drop(guard);
+    unsafe { qicut_refresh_text_shadow_picker(hwnd) }
+}
+
+unsafe fn qicut_collect_text_shadows(
+    hwnd: HWND,
+) -> Result<Vec<qicut_project::QiCutTextShadow>, String> {
+    if qicut_text_shadow_draft()?.selected_index.is_some() {
+        unsafe { qicut_save_current_text_shadow(hwnd) }?;
+    }
+    Ok(qicut_text_shadow_draft()?.shadows)
 }
 
 unsafe fn qicut_read_text(hwnd: HWND) -> Result<String, String> {
@@ -1126,89 +1513,7 @@ unsafe fn qicut_read_text_style(
     }?;
     let text_outline_color = (!text_outline_color_text.trim().is_empty())
         .then(|| text_outline_color_text.trim().to_owned());
-    let shadow_x_text = unsafe {
-        qicut_read_single_line(
-            hwnd,
-            QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_X,
-            32,
-            "Shadow X",
-        )
-    }?;
-    let shadow_y_text = unsafe {
-        qicut_read_single_line(
-            hwnd,
-            QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_Y,
-            32,
-            "Shadow Y",
-        )
-    }?;
-    let shadow_color_text = unsafe {
-        qicut_read_single_line(
-            hwnd,
-            QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_COLOR,
-            64,
-            "Shadow color",
-        )
-    }?;
-    let shadow_blur_text = unsafe {
-        qicut_read_single_line(
-            hwnd,
-            QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_BLUR,
-            32,
-            "Shadow blur",
-        )
-    }?;
-    let text_shadow =
-        if shadow_x_text.trim().is_empty()
-            && shadow_y_text.trim().is_empty()
-            && shadow_color_text.trim().is_empty()
-            && shadow_blur_text.trim().is_empty()
-        {
-            None
-        } else {
-            let offset_x_px = if shadow_x_text.trim().is_empty() {
-                0.0
-            } else {
-                shadow_x_text.trim().parse::<f64>().map_err(|_| {
-                    "Shadow X and Y must be numbers from -64 to 64 pixels".to_owned()
-                })?
-            };
-            let offset_y_px = if shadow_y_text.trim().is_empty() {
-                0.0
-            } else {
-                shadow_y_text.trim().parse::<f64>().map_err(|_| {
-                    "Shadow X and Y must be numbers from -64 to 64 pixels".to_owned()
-                })?
-            };
-            if !offset_x_px.is_finite()
-                || !(-64.0..=64.0).contains(&offset_x_px)
-                || !offset_y_px.is_finite()
-                || !(-64.0..=64.0).contains(&offset_y_px)
-            {
-                return Err("Shadow X and Y must be from -64 to 64 pixels".to_owned());
-            }
-            let color = shadow_color_text.trim();
-            if color.is_empty() {
-                return Err("Enter a color for the text shadow".to_owned());
-            }
-            let blur_radius_px = if shadow_blur_text.trim().is_empty() {
-                0.0
-            } else {
-                shadow_blur_text
-                    .trim()
-                    .parse::<f64>()
-                    .map_err(|_| "Shadow blur must be a number from 0 to 64 pixels".to_owned())?
-            };
-            if !blur_radius_px.is_finite() || !(0.0..=64.0).contains(&blur_radius_px) {
-                return Err("Shadow blur must be from 0 to 64 pixels".to_owned());
-            }
-            Some(qicut_project::QiCutTextShadow {
-                offset_x_px,
-                offset_y_px,
-                blur_radius_px,
-                color: color.to_owned(),
-            })
-        };
+    let text_shadows = unsafe { qicut_collect_text_shadows(hwnd) }?;
     let color = unsafe {
         qicut_read_single_line(hwnd, QICUT_CONTROL_COMPOSITION_TEXT_COLOR, 64, "Text color")
     }?;
@@ -1268,7 +1573,7 @@ unsafe fn qicut_read_text_style(
         letter_spacing_px,
         text_outline_width_px,
         text_outline_color,
-        text_shadow,
+        text_shadows,
         font_weight,
         font_style,
         color,

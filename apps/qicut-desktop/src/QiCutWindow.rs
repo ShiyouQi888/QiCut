@@ -630,6 +630,13 @@ unsafe extern "system" fn qicut_window_proc(
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
                 }
+                if qicut_composition_workspace::qicut_handle_notification(
+                    hwnd,
+                    command,
+                    notification,
+                ) {
+                    return 0;
+                }
                 if notification != 0 {
                     return 0;
                 }
