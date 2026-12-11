@@ -29,6 +29,41 @@ struct QiCutColorBalanceJob {
     clip_id: String,
 }
 
+pub(super) fn qicut_color_balance_running() -> bool {
+    QICUT_COLOR_BALANCE_RUNNING.load(Ordering::Acquire)
+}
+
+pub(super) fn qicut_color_balance_available(state: &qicut_editor::QiCutDesktopState) -> bool {
+    if state.busy || state.selected_clip_ids.len() > 1 || qicut_color_balance_running() {
+        return false;
+    }
+    let (Some(project), Some(sequence_id)) = (
+        state.project.as_ref(),
+        state.selected_sequence_id.as_deref(),
+    ) else {
+        return false;
+    };
+    let Some(sequence) = project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == sequence_id)
+    else {
+        return false;
+    };
+    let Some(clip_id) = state
+        .selected_clip_id
+        .as_deref()
+        .or_else(|| state.selected_clip_ids.last().map(String::as_str))
+    else {
+        return false;
+    };
+    qicut_find_color_balance_clip(sequence, clip_id).is_some_and(|(track, clip)| {
+        !track.locked
+            && matches!(track.kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay)
+            && qicut_color_balance_clip_has_picture(project, clip)
+    })
+}
+
 pub(super) fn qicut_request_color_balance(hwnd: HWND) {
     if QICUT_COLOR_BALANCE_RUNNING
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)

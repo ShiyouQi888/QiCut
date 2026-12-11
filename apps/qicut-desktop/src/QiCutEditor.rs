@@ -159,7 +159,8 @@ pub(super) const QICUT_INSPECTOR_COLOR_GRADE_ACTION_TOP: i32 = 470;
 pub(super) const QICUT_INSPECTOR_COLOR_GRADE_LIST_TOP: i32 = 500;
 pub(super) const QICUT_INSPECTOR_COLOR_GRADE_ROW_HEIGHT: i32 = 28;
 pub(super) const QICUT_INSPECTOR_COLOR_SHOT_ACTION_TOP: i32 = 470;
-pub(super) const QICUT_INSPECTOR_COLOR_SHOT_LIST_TOP: i32 = 500;
+pub(super) const QICUT_INSPECTOR_COLOR_SHOT_QUICK_ACTION_TOP: i32 = 496;
+pub(super) const QICUT_INSPECTOR_COLOR_SHOT_LIST_TOP: i32 = 526;
 pub(super) const QICUT_INSPECTOR_COLOR_SHOT_COMPARE_TOP: i32 = 518;
 pub(super) const QICUT_INSPECTOR_COLOR_SHOT_COMPARE_HEIGHT: i32 = 66;
 pub(super) const QICUT_INSPECTOR_COLOR_SHOT_CARD_HEIGHT: i32 = 50;
@@ -16120,38 +16121,68 @@ pub(super) fn qicut_selected_clip_color_grade_copy_available() -> bool {
 }
 
 pub(super) fn qicut_selected_clip_color_grade_reset_available() -> bool {
-    qicut_lock_state().is_some_and(|state| {
-        if state.busy {
-            return false;
-        }
-        let (Some(project), Some(sequence_id)) = (
-            state.project.as_ref(),
-            state.selected_sequence_id.as_deref(),
-        ) else {
-            return false;
-        };
-        let Some(sequence) = project
-            .sequences
-            .iter()
-            .find(|sequence| sequence.id == sequence_id)
-        else {
-            return false;
-        };
-        let mut clip_ids = state.selected_clip_ids.clone();
-        if clip_ids.is_empty()
-            && let Some(clip_id) = state.selected_clip_id.as_ref()
-        {
-            clip_ids.push(clip_id.clone());
-        }
-        !clip_ids.is_empty()
-            && clip_ids.iter().all(|clip_id| {
-                sequence.tracks.iter().any(|track| {
-                    !track.locked
-                        && matches!(track.kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay)
-                        && track.clips.iter().any(|clip| clip.id == *clip_id)
-                })
+    qicut_lock_state()
+        .is_some_and(|state| qicut_selected_clip_color_grade_reset_available_for(&state))
+}
+
+pub(super) fn qicut_selected_clip_color_grade_reset_available_for(
+    state: &QiCutDesktopState,
+) -> bool {
+    if state.busy {
+        return false;
+    }
+    let (Some(project), Some(sequence_id)) = (
+        state.project.as_ref(),
+        state.selected_sequence_id.as_deref(),
+    ) else {
+        return false;
+    };
+    let Some(sequence) = project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == sequence_id)
+    else {
+        return false;
+    };
+    let mut clip_ids = state.selected_clip_ids.clone();
+    if clip_ids.is_empty()
+        && let Some(clip_id) = state.selected_clip_id.as_ref()
+    {
+        clip_ids.push(clip_id.clone());
+    }
+    !clip_ids.is_empty()
+        && clip_ids.iter().all(|clip_id| {
+            sequence.tracks.iter().any(|track| {
+                !track.locked
+                    && matches!(track.kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay)
+                    && track.clips.iter().any(|clip| clip.id == *clip_id)
             })
-    })
+        })
+}
+
+pub(super) fn qicut_selected_clip_color_lut_export_available_for(
+    state: &QiCutDesktopState,
+) -> bool {
+    if state.busy {
+        return false;
+    }
+    let (Some(project), Some(sequence_id), Some(clip_id)) = (
+        state.project.as_ref(),
+        state.selected_sequence_id.as_deref(),
+        state.selected_clip_id.as_deref(),
+    ) else {
+        return false;
+    };
+    project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == sequence_id)
+        .is_some_and(|sequence| {
+            sequence.tracks.iter().any(|track| {
+                matches!(track.kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay)
+                    && track.clips.iter().any(|clip| clip.id == clip_id)
+            })
+        })
 }
 
 pub(super) fn qicut_reset_selected_color_grade() -> Result<(), String> {

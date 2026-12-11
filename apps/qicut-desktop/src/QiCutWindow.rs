@@ -12007,7 +12007,8 @@ fn qicut_handle_color_shots_inspector_click(
     use qicut_editor::{
         QICUT_INSPECTOR_COLOR_SHOT_ACTION_TOP, QICUT_INSPECTOR_COLOR_SHOT_CARD_GAP,
         QICUT_INSPECTOR_COLOR_SHOT_CARD_HEIGHT, QICUT_INSPECTOR_COLOR_SHOT_CARD_WIDTH,
-        QICUT_INSPECTOR_COLOR_SHOT_LIST_TOP, QICUT_INSPECTOR_COLOR_SHOT_ROW_HEIGHT,
+        QICUT_INSPECTOR_COLOR_SHOT_LIST_TOP, QICUT_INSPECTOR_COLOR_SHOT_QUICK_ACTION_TOP,
+        QICUT_INSPECTOR_COLOR_SHOT_ROW_HEIGHT,
     };
 
     let left = (right - 280).max(390);
@@ -12062,6 +12063,34 @@ fn qicut_handle_color_shots_inspector_click(
             qicut_set_status(format!("Color reference operation failed: {error}"));
         } else if render_preview && let Err(error) = qicut_editor::qicut_spawn_preview(hwnd) {
             qicut_set_status(format!("Color grade copied; preview failed: {error}"));
+        }
+        unsafe { InvalidateRect(hwnd, null(), 0) };
+        return true;
+    }
+    if (QICUT_INSPECTOR_COLOR_SHOT_QUICK_ACTION_TOP
+        ..QICUT_INSPECTOR_COLOR_SHOT_QUICK_ACTION_TOP + 22)
+        .contains(&y)
+    {
+        if qicut_editor::qicut_lock_state().is_some_and(|state| state.color_shot_pick.is_some()) {
+            return true;
+        }
+        if (left + 10..left + 72).contains(&x) {
+            qicut_color_balance_view::qicut_request_color_balance(hwnd);
+        } else if (left + 76..left + 124).contains(&x) {
+            match qicut_editor::qicut_reset_selected_color_grade() {
+                Ok(()) => {
+                    if let Err(error) = qicut_editor::qicut_spawn_preview(hwnd) {
+                        qicut_set_status(format!("Color grade reset; preview failed: {error}"));
+                    }
+                }
+                Err(error) => qicut_set_status(format!("Color grade reset failed: {error}")),
+            }
+        } else if (left + 128..right - 8).contains(&x)
+            && let Some(path) =
+                unsafe { qicut_choose_file(hwnd, QiCutFileDialogPurpose::ExportCubeLut) }
+            && let Err(error) = qicut_editor::qicut_spawn_lut_export(hwnd, path)
+        {
+            qicut_set_status(format!("Color LUT export failed: {error}"));
         }
         unsafe { InvalidateRect(hwnd, null(), 0) };
         return true;

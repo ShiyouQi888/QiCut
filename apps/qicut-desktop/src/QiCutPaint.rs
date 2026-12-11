@@ -3560,7 +3560,7 @@ unsafe fn qicut_draw_inspector_color_shots(
         QICUT_INSPECTOR_COLOR_SHOT_ACTION_TOP, QICUT_INSPECTOR_COLOR_SHOT_CARD_GAP,
         QICUT_INSPECTOR_COLOR_SHOT_CARD_HEIGHT, QICUT_INSPECTOR_COLOR_SHOT_CARD_WIDTH,
         QICUT_INSPECTOR_COLOR_SHOT_COMPARE_HEIGHT, QICUT_INSPECTOR_COLOR_SHOT_COMPARE_TOP,
-        QICUT_INSPECTOR_COLOR_SHOT_ROW_HEIGHT,
+        QICUT_INSPECTOR_COLOR_SHOT_QUICK_ACTION_TOP, QICUT_INSPECTOR_COLOR_SHOT_ROW_HEIGHT,
     };
 
     let shots = qicut_editor::qicut_color_shots(state);
@@ -3575,6 +3575,8 @@ unsafe fn qicut_draw_inspector_color_shots(
             || (state.selected_clip_ids.len() <= 1
                 && active_id
                     .is_some_and(|clip_id| shots.iter().any(|shot| shot.clip_id == clip_id))));
+    let can_run_color_actions = !state.busy && active_pick.is_none();
+    let auto_running = super::qicut_color_balance_view::qicut_color_balance_running();
     unsafe {
         let heading = match active_pick {
             Some(qicut_editor::QiCutDesktopColorShotPickMode::Match) => {
@@ -3649,6 +3651,45 @@ unsafe fn qicut_draw_inspector_color_shots(
                     top: QICUT_INSPECTOR_COLOR_SHOT_ACTION_TOP,
                     right: button_right,
                     bottom: QICUT_INSPECTOR_COLOR_SHOT_ACTION_TOP + 22,
+                },
+                label,
+                if enabled {
+                    QICUT_ACCENT
+                } else {
+                    QICUT_TEXT_MUTED
+                },
+            );
+        }
+        for (button_left, button_right, label, enabled) in [
+            (
+                left + 10,
+                left + 72,
+                if auto_running { "Working" } else { "Auto" },
+                can_run_color_actions
+                    && super::qicut_color_balance_view::qicut_color_balance_available(state),
+            ),
+            (
+                left + 76,
+                left + 124,
+                "Reset",
+                can_run_color_actions
+                    && qicut_editor::qicut_selected_clip_color_grade_reset_available_for(state),
+            ),
+            (
+                left + 128,
+                right - 8,
+                "Export LUT",
+                can_run_color_actions
+                    && qicut_editor::qicut_selected_clip_color_lut_export_available_for(state),
+            ),
+        ] {
+            qicut_draw_inspector_button(
+                hdc,
+                RECT {
+                    left: button_left,
+                    top: QICUT_INSPECTOR_COLOR_SHOT_QUICK_ACTION_TOP,
+                    right: button_right,
+                    bottom: QICUT_INSPECTOR_COLOR_SHOT_QUICK_ACTION_TOP + 22,
                 },
                 label,
                 if enabled {
