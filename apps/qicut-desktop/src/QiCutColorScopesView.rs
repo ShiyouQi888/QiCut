@@ -800,41 +800,59 @@ unsafe fn qicut_draw_histogram(
     let stride = (width * 3 + 3) & !3;
     let mut pixels = vec![0_u8; stride * height];
     let histogram = &result.scopes.histogram;
-    let max_count = histogram
-        .red
+    let max_count = histogram.red[2..254]
         .iter()
-        .chain(&histogram.green)
-        .chain(&histogram.blue)
-        .chain(&histogram.luma)
+        .chain(&histogram.green[2..254])
+        .chain(&histogram.blue[2..254])
+        .chain(&histogram.luma[2..254])
         .copied()
         .max()
         .unwrap_or(0)
         .max(1) as f64;
+    for divider in [1, 2, 3] {
+        let x = width * divider / 4;
+        for y in 0..height {
+            let index = y * stride + x * 3;
+            pixels[index..index + 3].fill(26);
+        }
+    }
+    let bars: [(&[u32], [f64; 3], f64); 4] = [
+        (&histogram.red, [1.0, 80.0 / 255.0, 70.0 / 255.0], 0.55),
+        (
+            &histogram.green,
+            [80.0 / 255.0, 220.0 / 255.0, 110.0 / 255.0],
+            0.55,
+        ),
+        (&histogram.blue, [90.0 / 255.0, 140.0 / 255.0, 1.0], 0.55),
+        (&histogram.luma, [235.0 / 255.0; 3], 0.35),
+    ];
     for x in 0..width {
-        let bars = [
-            (&histogram.red, [0.0, 0.0, 1.0]),
-            (&histogram.green, [0.0, 1.0, 0.0]),
-            (&histogram.blue, [1.0, 0.0, 0.0]),
-            (&histogram.luma, [0.62, 0.62, 0.62]),
-        ];
-        for (bins, color) in bars {
-            let intensity = (f64::from(bins[x].max(1)).ln_1p() / max_count.ln_1p())
-                .sqrt()
-                .clamp(0.0, 1.0);
+        for (bins, color, opacity) in bars {
             if bins[x] == 0 {
                 continue;
             }
+            let intensity = (f64::from(bins[x]) / max_count).sqrt().clamp(0.0, 1.0);
             let end_y = height - 1;
             let start_y = end_y.saturating_sub((intensity * (height - 1) as f64).round() as usize);
             for y in start_y..=end_y {
                 let index = y * stride + x * 3;
-                pixels[index] = pixels[index].saturating_add((color[2] * 255.0) as u8);
-                pixels[index + 1] = pixels[index + 1].saturating_add((color[1] * 255.0) as u8);
-                pixels[index + 2] = pixels[index + 2].saturating_add((color[0] * 255.0) as u8);
+                pixels[index] =
+                    pixels[index].saturating_add((color[2] * opacity * 255.0).round() as u8);
+                pixels[index + 1] =
+                    pixels[index + 1].saturating_add((color[1] * opacity * 255.0).round() as u8);
+                pixels[index + 2] =
+                    pixels[index + 2].saturating_add((color[0] * opacity * 255.0).round() as u8);
             }
         }
     }
-    unsafe { qicut_scope_bitmap(hdc, rect, &pixels, width as i32, height as i32) };
+    let padding = 6;
+    let plot = RECT {
+        left: rect.left + padding,
+        top: rect.top + padding,
+        right: (rect.right - padding).max(rect.left + padding + 1),
+        bottom: (rect.bottom - padding).max(rect.top + padding + 1),
+    };
+    unsafe { qicut_scope_bitmap(hdc, plot, &pixels, width as i32, height as i32) };
 }
 
 unsafe fn qicut_draw_rgb_parade(

@@ -539,3 +539,5 @@ OpenFilm's `planCutRange` workflow now maps to the core `CutTimelineRange` trans
 ## Scope graticules and target labels
 
 2026-12-11 The native waveform and RGB parade now use OpenFilm's 24/6/6/6-pixel plot inset, 0/25/50/75/100 IRE horizontal guides and three-channel separators. The vectorscope adds the outer circle, quarter-radius circle, horizontal/vertical axes, and labeled R/Y/G/C/B/M target boxes while retaining the skin-tone line. This is a native Win32 drawing change with no MCP response or scope-analysis schema changes. Offline locked workspace check, formatting, strict Clippy and diff checks pass; desktop interaction and real-media visual comparison were not performed.
+
+2026-12-11 Histogram display parity: QiCut now derives the peak from bins 2..253 for each RGBA/luma series, uses OpenFilm's square-root count-to-peak curve, and adds the same semi-transparent red/green/blue/luma fills over a dark plot with 25/50/75% vertical guides and six-pixel inset. Scope analysis data and MCP output are unchanged. Offline locked workspace check, formatting, strict Clippy, and diff checks pass; no tests or real-media visual comparison were run.
