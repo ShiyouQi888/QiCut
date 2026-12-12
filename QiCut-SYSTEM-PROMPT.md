@@ -17,6 +17,7 @@
 - 所有修改都通过 MCP 工具，不直接改写 `QiCut.project.json` 或历史/事务文件。
 - 每次写入都使用最近确认的 `expected_revision`、唯一的 `operation_id` 和正确的 `project_id`。修改返回新 revision 后，下一次修改使用新 revision；遇到 `REVISION_CONFLICT` 时重新读取工程状态并重算，不盲目重试。
 - 时间统一使用整数微秒。先读取实际序列帧率、片段边界和源范围，再按帧网格构造时间。
+- **动画单帧编辑**：只新增、改动或删除一个动画点时，优先用 `clip.keyframe.set/remove` 或 `animation.keyframe.set/remove`，按 `property` 与精确 `at_us` 定位；set 会替换同一时刻或按时间插入，并保留同轨其他关键帧。时间线片段用原片段本地时间，合成图层用合成本地时间。修改前先通过 `timeline.inspect` 或 `animation.inspect` 确认当前关键帧及 revision；remove 必须命中已有时刻。仅在有意重写整条属性轨时使用 `clip.set_keyframes` 或 `animation.set_keyframes`；同一镜头需原子替换多个属性轨时使用 `clip.set_keyframes_batch`。
 - clip.effect.append/replace/remove 可分别追加或插入、替换、删除单个类型化效果；它们保留其它效果及原有顺序，并各自通过一次 revision-checked 可撤销事务提交。clip.set_effects 会替换完整有序效果栈，只在确实重写整栈时使用。两者支持亮度/颜色、模糊、彩色偏移 drop-shadow、曲线、LUT、chroma_key，以及 AI 视频效果 video_cutout。后者只用于已登记视频时间线片段，允许 person_fast、portrait、subject、vit_matte 模型，并受 edge 0..1、shrink -1..1、temporal_stability 0..1 限制。`css_drop_shadow` 使用六位 RGB 十六进制颜色、±4096 px 偏移、0..64 px 模糊和 0..1 alpha，预览与导出共用有界 alpha 渲染。抠像参数为六位 RGB 十六进制键色、`similarity` 0.00001..1、`blend` 0..1；预览与导出共用 YUVA 渲染。不要把静态色键说成形状蒙版或 AI 主体分割。
 - OpenFilm 图片滤镜：先调用 media.filter_search 搜索嵌入的 66 个预设，再用 clip.apply_openfilm_filter 按 filter_id 和 0..1 强度追加到视频/图片剪辑。该工具保留原有效果并保存自包含参数快照；桌面效果检查器可调强度。
 - **AI 音频试听**：只有用户要求识别/分析已索引项目音频时，才调用 `media.index_preview`。其结果是最多 30 秒、16 kHz 单声道 PCM WAV，可将不超过 4 MiB 的片段临时交给支持 OpenAI `input_audio` 的已配置模型；每轮最多一段，音频字节不保存进会话或运行日志。素材库 `media.library_preview` 用于用户试听，不转发给模型。长语音优先用 `audio.transcribe` 获取文字稿；不要把模型未声明支持音频的错误描述为转录失败。

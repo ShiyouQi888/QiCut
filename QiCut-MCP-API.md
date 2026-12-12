@@ -201,6 +201,7 @@ The native **Package…** toolbar menu provides the same package format. Desktop
 | render.cancel | Cancel a queued/running job and retain its snapshot for a later resume. |
 | animation.inspect | Read native compositions, layers, and keyframe tracks. |
 | animation.sample | Deterministically sample one typed keyframe track at composition-local time. |
+| animation.keyframe.set / animation.keyframe.remove | Upsert or delete one keyframe on a composition layer while preserving every other time in the property track. |
 | animation.preset.catalog | Discover the 12 bounded native layer animation presets. |
 | animation.preset.apply | Apply one preset to a composition layer in one revision-checked undoable edit. |
 | clip.animation.sample | Deterministically sample one clip keyframe track at segment-local time; automatically applies the retained animation offset after a split. |
@@ -265,6 +266,7 @@ The native **Package…** toolbar menu provides the same package format. Desktop
 | clip.pick_white_balance | Sample a point in an isolated clip frame, iteratively neutralize its local 7×7 patch, and commit the temperature/tint change as one undoable edit. |
 | clip.set_keyframes | Set a timeline clip's 2D/3D transform, geometric mask, custom CSS mask, opacity, or CSS filter animation curve. `depth_px`, `rotation_x_deg`, and `rotation_y_deg` use scalar values; mask position/size use vector2 percentages; mask rotation is -180..180 degrees and feather/radius are 0..100. A geometric mask is required; radius is rectangle-only and feather excludes star/heart. |
 | clip.set_keyframes_batch | Replace 1–32 distinct animation property tracks on one clip in a single revision-checked undoable transaction; unlisted tracks remain unchanged, and all tracks are project-validated together. |
+| clip.keyframe.set / clip.keyframe.remove | Upsert or delete one keyframe on a timeline clip while preserving every other time in the property track. |
 | clip.motion_preset.catalog / clip.motion_preset.apply / clip.motion_preset.clear | Discover, apply/replace, and clear the 27 OpenFilm clip In/Out/Loop motions. Motions are ordinary typed keyframes with persisted per-slot snapshots; clearing restores only each slot's overwritten property interval and preserves keys outside it. Direct property edits detach that property's restore snapshot. Loops expand to a bounded 2,048 keys per property. |
 | clip.set_state | Enable/disable a clip, set linear audio gain (0..100), or set stereo audio pan (-1..1); disabled clips still contribute to sequence duration. |
 | clip.set_audio_fades | Set fade-in and fade-out durations in timeline microseconds; project validation keeps the envelope within the original clip duration. |
@@ -438,6 +440,8 @@ Clear or restore one slot with a new revision and unique operation ID:
 ### Atomic multi-property clip keyframes
 
 Use `clip.set_keyframes_batch` when one clip needs several properties changed as one coherent animation edit. Supply 1–32 `animations`, each containing one unique `property` and its complete replacement `keyframes` list. The command uses the same typed values, property constraints, lock checks, revision check, and undo history as `clip.set_keyframes`; animation properties omitted from the array are preserved. Duplicate properties or any invalid keyframe reject the entire operation.
+
+Use `clip.keyframe.set` or `animation.keyframe.set` to upsert one `QiCutKeyframe` while leaving all other timestamps on that property unchanged. A keyframe with an existing `at_us` replaces that exact entry; a new timestamp is inserted in time order. Use the matching `.remove` tool with the exact timestamp to delete one entry; removing the last entry also removes the now-empty property track. Clip timestamps use the original clip-local timeline (so they survive exact clip splits); composition-layer timestamps use composition-local time. These are first-class core commands, so the expected revision, locked-track check for clips, complete project validation, undo history, and operation-id replay are enforced atomically. Missing remove timestamps fail without changing the project. Use the full-track setters only when deliberately replacing every keyframe for that property. `engine.capabilities.single_keyframe_edits` publishes these semantics and tool names.
 
 ```json
 {

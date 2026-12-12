@@ -3706,6 +3706,28 @@ pub struct QiCutClipKeyframesSetInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutClipKeyframeSetInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    pub clip_id: String,
+    pub property: QiCutAnimatedProperty,
+    /// Upsert this keyframe at its original clip-local timeline time.
+    pub keyframe: QiCutKeyframe,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutClipKeyframeRemoveInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    pub clip_id: String,
+    pub property: QiCutAnimatedProperty,
+    /// Remove the keyframe at this original clip-local timeline time.
+    pub at_us: u64,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutClipKeyframesBatchSetInput {
     pub project_id: String,
     pub expected_revision: u64,
@@ -3934,6 +3956,30 @@ pub struct QiCutKeyframesSetInput {
     pub layer_id: String,
     pub property: QiCutAnimatedProperty,
     pub keyframes: Vec<QiCutKeyframe>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutAnimationKeyframeSetInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    pub composition_id: String,
+    pub layer_id: String,
+    pub property: QiCutAnimatedProperty,
+    /// Upsert this keyframe at its composition-local time.
+    pub keyframe: QiCutKeyframe,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutAnimationKeyframeRemoveInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    pub composition_id: String,
+    pub layer_id: String,
+    pub property: QiCutAnimatedProperty,
+    /// Remove the keyframe at this composition-local time.
+    pub at_us: u64,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -4320,6 +4366,28 @@ impl QiCutMcpServer {
             );
         }
         self.store.snapshot().map_err(|error| error.to_string())
+    }
+
+    async fn qicut_apply_keyframe_command(
+        &self,
+        project_id: String,
+        expected_revision: u64,
+        operation_id: String,
+        command: QiCutEditCommand,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&operation_id, expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
     }
 
     fn desktop_context_snapshot(&self, requested_id: &str) -> Result<Value, (String, String)> {
@@ -4956,6 +5024,8 @@ impl QiCutMcpServer {
                 "clip.export_color_lut",
                 "clip.set_keyframes",
                 "clip.set_keyframes_batch",
+                "clip.keyframe.set",
+                "clip.keyframe.remove",
                 "clip.motion_preset.catalog",
                 "clip.motion_preset.apply",
                 "clip.motion_preset.clear",
@@ -5012,6 +5082,8 @@ impl QiCutMcpServer {
                 "layer.set_blend_mode",
                 "layer.set_content",
                 "animation.set_keyframes",
+                "animation.keyframe.set",
+                "animation.keyframe.remove",
                 "animation.preset.catalog",
                 "animation.preset.apply",
                 "animation.set_text_split",
@@ -5124,6 +5196,22 @@ impl QiCutMcpServer {
                     "tool": "clip.set_keyframes_batch",
                     "maximum_properties": 32,
                     "semantics": "replaces listed unique property tracks atomically and preserves omitted tracks; all keyframes are validated before the revision-checked undoable commit"
+                },
+                "single_keyframe_edits": {
+                    "available": true,
+                    "timeline_clip": {
+                        "set": "clip.keyframe.set",
+                        "remove": "clip.keyframe.remove",
+                        "timebase": "original_clip_timeline_microseconds"
+                    },
+                    "composition_layer": {
+                        "set": "animation.keyframe.set",
+                        "remove": "animation.keyframe.remove",
+                        "timebase": "composition_local_microseconds"
+                    },
+                    "set_semantics": "Upserts one typed keyframe at its exact timestamp, sorts the track, and preserves all keyframes at other timestamps.",
+                    "remove_semantics": "Removes one exact timestamp; a missing timestamp rejects the operation.",
+                    "transaction": "Each operation uses property validation, expected_revision, undo history, and a dedicated atomic single-keyframe core command."
                 },
                 "clip_motion_presets": {
                     "available": true,
@@ -18860,6 +18948,50 @@ impl QiCutMcpServer {
     }
 
     #[tool(
+        name = "clip.keyframe.set",
+        description = "Upsert exactly one typed keyframe on one timeline clip. `keyframe.at_us` uses the original clip-local timeline and survives exact splits. A key at the same timestamp is replaced; all other keyframes remain unchanged and the track is sorted. The core validates the resulting full track, property constraints, track lock, revision, undo history, and operation id atomically. Use clip.set_keyframes only to intentionally replace the complete property track."
+    )]
+    async fn clip_keyframe_set(
+        &self,
+        Parameters(input): Parameters<QiCutClipKeyframeSetInput>,
+    ) -> Json<QiCutToolResponse> {
+        let command = QiCutEditCommand::SetClipKeyframe {
+            clip_id: input.clip_id,
+            property: input.property,
+            keyframe: input.keyframe,
+        };
+        self.qicut_apply_keyframe_command(
+            input.project_id,
+            input.expected_revision,
+            input.operation_id,
+            command,
+        )
+        .await
+    }
+
+    #[tool(
+        name = "clip.keyframe.remove",
+        description = "Remove exactly one typed keyframe by its original clip-local `at_us`, preserving every other keyframe and property. The track is removed when its last keyframe is deleted. Missing timestamps, locked tracks, stale revisions, or invalid resulting project state are rejected atomically. The undoable operation is keyed by operation_id."
+    )]
+    async fn clip_keyframe_remove(
+        &self,
+        Parameters(input): Parameters<QiCutClipKeyframeRemoveInput>,
+    ) -> Json<QiCutToolResponse> {
+        let command = QiCutEditCommand::RemoveClipKeyframe {
+            clip_id: input.clip_id,
+            property: input.property,
+            at_us: input.at_us,
+        };
+        self.qicut_apply_keyframe_command(
+            input.project_id,
+            input.expected_revision,
+            input.operation_id,
+            command,
+        )
+        .await
+    }
+
+    #[tool(
         name = "clip.motion_preset.catalog",
         description = "List the 27 OpenFilm clip In, Out, and Loop motion presets with canonical library IDs, default durations, target property tracks, and slot names. Slot state is saved with the project and can be replaced by applying another preset in the same slot or restored with clip.motion_preset.clear. In and Out defaults are capped to the current clip segment; all durations have a 0.1-second minimum. Loop duration is one cycle, with a 10-second maximum."
     )]
@@ -22272,6 +22404,52 @@ impl QiCutMcpServer {
             Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
             Err(error) => Self::response_error("INTERNAL", error.to_string()),
         }
+    }
+
+    #[tool(
+        name = "animation.keyframe.set",
+        description = "Upsert exactly one typed keyframe on one composition layer. `keyframe.at_us` uses composition-local microseconds. A key at the same timestamp is replaced; all other keyframes remain unchanged and the track is sorted. The core validates the resulting full track, property constraints, revision, undo history, and operation id atomically. Use animation.set_keyframes only to intentionally replace the complete property track."
+    )]
+    async fn animation_keyframe_set(
+        &self,
+        Parameters(input): Parameters<QiCutAnimationKeyframeSetInput>,
+    ) -> Json<QiCutToolResponse> {
+        let command = QiCutEditCommand::SetLayerKeyframe {
+            composition_id: input.composition_id,
+            layer_id: input.layer_id,
+            property: input.property,
+            keyframe: input.keyframe,
+        };
+        self.qicut_apply_keyframe_command(
+            input.project_id,
+            input.expected_revision,
+            input.operation_id,
+            command,
+        )
+        .await
+    }
+
+    #[tool(
+        name = "animation.keyframe.remove",
+        description = "Remove exactly one typed keyframe by its composition-local `at_us`, preserving every other keyframe and property. The property track is removed when its last keyframe is deleted. Missing timestamps, stale revisions, or an invalid resulting project are rejected atomically. The undoable operation is keyed by operation_id."
+    )]
+    async fn animation_keyframe_remove(
+        &self,
+        Parameters(input): Parameters<QiCutAnimationKeyframeRemoveInput>,
+    ) -> Json<QiCutToolResponse> {
+        let command = QiCutEditCommand::RemoveLayerKeyframe {
+            composition_id: input.composition_id,
+            layer_id: input.layer_id,
+            property: input.property,
+            at_us: input.at_us,
+        };
+        self.qicut_apply_keyframe_command(
+            input.project_id,
+            input.expected_revision,
+            input.operation_id,
+            command,
+        )
+        .await
     }
 
     #[tool(

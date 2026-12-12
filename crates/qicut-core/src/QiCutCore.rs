@@ -762,6 +762,16 @@ pub enum QiCutEditCommand {
         property: QiCutAnimatedProperty,
         keyframes: Vec<QiCutKeyframe>,
     },
+    SetClipKeyframe {
+        clip_id: String,
+        property: QiCutAnimatedProperty,
+        keyframe: QiCutKeyframe,
+    },
+    RemoveClipKeyframe {
+        clip_id: String,
+        property: QiCutAnimatedProperty,
+        at_us: u64,
+    },
     SetClipKeyframesBatch {
         clip_id: String,
         animations: Vec<QiCutAnimationTrack>,
@@ -857,6 +867,18 @@ pub enum QiCutEditCommand {
         layer_id: String,
         property: QiCutAnimatedProperty,
         keyframes: Vec<QiCutKeyframe>,
+    },
+    SetLayerKeyframe {
+        composition_id: String,
+        layer_id: String,
+        property: QiCutAnimatedProperty,
+        keyframe: QiCutKeyframe,
+    },
+    RemoveLayerKeyframe {
+        composition_id: String,
+        layer_id: String,
+        property: QiCutAnimatedProperty,
+        at_us: u64,
     },
     ApplyLayerAnimationPreset {
         composition_id: String,
@@ -3796,6 +3818,29 @@ fn qicut_apply_openfilm_filter_batch(
     Ok(changed_ids)
 }
 
+fn qicut_upsert_keyframe_at(keyframes: &mut Vec<QiCutKeyframe>, keyframe: QiCutKeyframe) {
+    if let Some(existing) = keyframes
+        .iter_mut()
+        .find(|existing| existing.at_us == keyframe.at_us)
+    {
+        *existing = keyframe;
+    } else {
+        keyframes.push(keyframe);
+    }
+    keyframes.sort_by_key(|frame| frame.at_us);
+}
+
+fn qicut_remove_keyframe_at(keyframes: &mut Vec<QiCutKeyframe>, at_us: u64) -> bool {
+    let Some(index) = keyframes
+        .iter()
+        .position(|keyframe| keyframe.at_us == at_us)
+    else {
+        return false;
+    };
+    keyframes.remove(index);
+    true
+}
+
 fn apply_command(
     project: &mut QiCutProject,
     command: QiCutEditCommand,
@@ -6001,6 +6046,80 @@ fn apply_command(
             }
             Err(QiCutCoreError::NotFound(clip_id))
         }
+        QiCutEditCommand::SetClipKeyframe {
+            clip_id,
+            property,
+            keyframe,
+        } => {
+            for sequence in &mut project.sequences {
+                for track in &mut sequence.tracks {
+                    if let Some(clip) = track.clips.iter_mut().find(|clip| clip.id == clip_id) {
+                        if track.locked {
+                            return Err(QiCutCoreError::InvalidOperation(format!(
+                                "track is locked: {}",
+                                track.id
+                            )));
+                        }
+                        qicut_forget_clip_motion_properties(clip, std::slice::from_ref(&property));
+                        if let Some(animation) = clip
+                            .animations
+                            .iter_mut()
+                            .find(|animation| animation.property == property)
+                        {
+                            qicut_upsert_keyframe_at(&mut animation.keyframes, keyframe);
+                        } else {
+                            clip.animations.push(QiCutAnimationTrack {
+                                property,
+                                keyframes: vec![keyframe],
+                            });
+                        }
+                        return Ok(vec![sequence.id.clone(), track.id.clone(), clip_id]);
+                    }
+                }
+            }
+            Err(QiCutCoreError::NotFound(clip_id))
+        }
+        QiCutEditCommand::RemoveClipKeyframe {
+            clip_id,
+            property,
+            at_us,
+        } => {
+            for sequence in &mut project.sequences {
+                for track in &mut sequence.tracks {
+                    if let Some(clip) = track.clips.iter_mut().find(|clip| clip.id == clip_id) {
+                        if track.locked {
+                            return Err(QiCutCoreError::InvalidOperation(format!(
+                                "track is locked: {}",
+                                track.id
+                            )));
+                        }
+                        let Some(animation_index) = clip
+                            .animations
+                            .iter()
+                            .position(|animation| animation.property == property)
+                        else {
+                            return Err(QiCutCoreError::NotFound(format!(
+                                "keyframe track {property:?} on clip {clip_id}"
+                            )));
+                        };
+                        qicut_forget_clip_motion_properties(clip, std::slice::from_ref(&property));
+                        if !qicut_remove_keyframe_at(
+                            &mut clip.animations[animation_index].keyframes,
+                            at_us,
+                        ) {
+                            return Err(QiCutCoreError::NotFound(format!(
+                                "keyframe at {at_us} on clip {clip_id}"
+                            )));
+                        }
+                        if clip.animations[animation_index].keyframes.is_empty() {
+                            clip.animations.remove(animation_index);
+                        }
+                        return Ok(vec![sequence.id.clone(), track.id.clone(), clip_id]);
+                    }
+                }
+            }
+            Err(QiCutCoreError::NotFound(clip_id))
+        }
         QiCutEditCommand::SetClipKeyframesBatch {
             clip_id,
             animations,
@@ -7655,6 +7774,71 @@ fn apply_command(
                     property,
                     keyframes,
                 });
+            }
+            Ok(vec![composition_id, layer_id])
+        }
+        QiCutEditCommand::SetLayerKeyframe {
+            composition_id,
+            layer_id,
+            property,
+            keyframe,
+        } => {
+            let composition = project
+                .compositions
+                .iter_mut()
+                .find(|item| item.id == composition_id)
+                .ok_or_else(|| QiCutCoreError::NotFound(composition_id.clone()))?;
+            let layer = composition
+                .layers
+                .iter_mut()
+                .find(|item| item.id == layer_id)
+                .ok_or_else(|| QiCutCoreError::NotFound(layer_id.clone()))?;
+            if let Some(animation) = layer
+                .animations
+                .iter_mut()
+                .find(|animation| animation.property == property)
+            {
+                qicut_upsert_keyframe_at(&mut animation.keyframes, keyframe);
+            } else {
+                layer.animations.push(QiCutAnimationTrack {
+                    property,
+                    keyframes: vec![keyframe],
+                });
+            }
+            Ok(vec![composition_id, layer_id])
+        }
+        QiCutEditCommand::RemoveLayerKeyframe {
+            composition_id,
+            layer_id,
+            property,
+            at_us,
+        } => {
+            let composition = project
+                .compositions
+                .iter_mut()
+                .find(|item| item.id == composition_id)
+                .ok_or_else(|| QiCutCoreError::NotFound(composition_id.clone()))?;
+            let layer = composition
+                .layers
+                .iter_mut()
+                .find(|item| item.id == layer_id)
+                .ok_or_else(|| QiCutCoreError::NotFound(layer_id.clone()))?;
+            let Some(animation_index) = layer
+                .animations
+                .iter()
+                .position(|animation| animation.property == property)
+            else {
+                return Err(QiCutCoreError::NotFound(format!(
+                    "keyframe track {property:?} on layer {layer_id}"
+                )));
+            };
+            if !qicut_remove_keyframe_at(&mut layer.animations[animation_index].keyframes, at_us) {
+                return Err(QiCutCoreError::NotFound(format!(
+                    "keyframe at {at_us} on layer {layer_id}"
+                )));
+            }
+            if layer.animations[animation_index].keyframes.is_empty() {
+                layer.animations.remove(animation_index);
             }
             Ok(vec![composition_id, layer_id])
         }

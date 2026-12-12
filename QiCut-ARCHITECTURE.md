@@ -11,6 +11,10 @@
 
 The source of truth is a portable QiCut project manifest plus referenced assets. The first manifest is named QiCut.project.json and declares schema version 1.
 
+## Single-keyframe MCP edits
+
+Timeline clips and composition layers expose single-keyframe upsert/remove tools alongside the full-track setters. The MCP adapter maps them to dedicated `QiCutEditCommand` variants; the core updates only the property key at the exact timestamp, sorts inserts, validates the complete resulting project, and records one revision-checked undoable transaction. Clip edits retain the original clip-local timebase and detach only the edited property from any persisted motion-preset restore snapshot. Remove-by-time rejects a missing key and removes the property track when its final key is deleted. Operation receipts make retries deterministic.
+
 ## Shared project color-grade layers
 
 `QiCutProject.color_grade_layers` owns project-level `QiCutColorGradeLayer` values. Each `QiCutClipVisual.color_grade_layer_ids` is an ordered set of references, so attached clips share one editable grade rather than duplicated values. Project validation enforces global ID uniqueness, valid grade ranges and effects, registered LUT references, unique clip references, and video/overlay-only attachment. `QiCutCore.rs` exposes revision-checked, undoable set/remove/attach/detach commands; MCP provides the corresponding project and batch-clip tools. The renderer applies input transforms first, then shared layers in clip reference order, then clip-local grade and effects. The shared grade filters use the same prepared wheel/curve/LUT caches and FFmpeg graph as preview, playback, scopes, and export.
