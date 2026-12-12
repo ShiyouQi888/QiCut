@@ -129,6 +129,8 @@ const QICUT_MENU_DELETE_CLIPS: u32 = 0xD505;
 const QICUT_MENU_RIPPLE_DELETE_CLIPS: u32 = 0xD506;
 const QICUT_MENU_DUPLICATE_CLIPS: u32 = 0xD507;
 const QICUT_MENU_COPY_CLIPS: u32 = 0xD508;
+const QICUT_MENU_RIPPLE_TRIM_START: u32 = 0xD509;
+const QICUT_MENU_RIPPLE_TRIM_END: u32 = 0xD50A;
 static QICUT_MOUSE_LEAVE_TRACKED: AtomicBool = AtomicBool::new(false);
 pub(super) const QICUT_WM_REFRESH: u32 = 0x8000 + 41;
 const QICUT_WM_CANVAS_GENERATION_FINISHED: u32 = 0x8000 + 42;
@@ -10351,6 +10353,14 @@ fn qicut_handle_timeline_clip_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
         QICUT_MENU_SPLIT_CLIP,
         "Split at playhead",
         context_state.can_split,
+    ) && append_action(
+        QICUT_MENU_RIPPLE_TRIM_START,
+        "Ripple trim start to playhead (Q)",
+        context_state.can_split,
+    ) && append_action(
+        QICUT_MENU_RIPPLE_TRIM_END,
+        "Ripple trim end to playhead (W)",
+        context_state.can_split,
     ) && unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) != 0 }
         && append_action(QICUT_MENU_COPY_CLIPS, &copy_label, true)
         && append_action(
@@ -10403,6 +10413,12 @@ fn qicut_handle_timeline_clip_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
     unsafe { DestroyMenu(menu) };
     let result = match command {
         QICUT_MENU_SPLIT_CLIP => qicut_editor::qicut_split_selected_clip(),
+        QICUT_MENU_RIPPLE_TRIM_START => qicut_editor::qicut_ripple_trim_selected_clip_to_playhead(
+            qicut_core::QiCutRippleTrimEdge::Start,
+        ),
+        QICUT_MENU_RIPPLE_TRIM_END => qicut_editor::qicut_ripple_trim_selected_clip_to_playhead(
+            qicut_core::QiCutRippleTrimEdge::End,
+        ),
         QICUT_MENU_COPY_CLIPS => qicut_editor::qicut_copy_selected_timeline_clips().map(|_| ()),
         QICUT_MENU_DUPLICATE_CLIPS => qicut_editor::qicut_duplicate_selected_clip(),
         QICUT_MENU_DELETE_CLIPS => qicut_editor::qicut_delete_selected_clip(),
