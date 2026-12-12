@@ -2506,7 +2506,7 @@ pub struct QiCutClipAddInput {
     /// Insert at the nearest main-video-lane boundary and ripple following clips.
     #[serde(default)]
     pub magnet: Option<bool>,
-    /// Carry overlays, short effects, and other clips riding the main footage with it.
+    /// Carry eligible rides-on-footage clips and caption cues with their main-track host; defaults to true.
     #[serde(default)]
     pub linkage: Option<bool>,
 }
@@ -2535,7 +2535,7 @@ pub struct QiCutClipTrimInput {
     pub clip_id: String,
     pub source_in_us: u64,
     pub source_out_us: u64,
-    /// Carry eligible rides-on-footage clips after the source range changes; defaults to true.
+    /// Carry eligible rides-on-footage clips and caption cues after source changes; cues whose host source moment was trimmed away stay put; defaults to true.
     #[serde(default)]
     pub linkage: Option<bool>,
 }
@@ -2547,7 +2547,7 @@ pub struct QiCutClipTrimStartInput {
     pub operation_id: String,
     pub clip_id: String,
     pub source_in_us: u64,
-    /// Carry eligible rides-on-footage clips after the source range changes; defaults to true.
+    /// Carry eligible rides-on-footage clips and caption cues after source changes; cues whose host source moment was trimmed away stay put; defaults to true.
     #[serde(default)]
     pub linkage: Option<bool>,
 }
@@ -2560,7 +2560,7 @@ pub struct QiCutTimelineRippleTrimEndInput {
     pub clip_id: String,
     /// Signed timeline-time change to the selected clip's end, in microseconds.
     pub timeline_delta_us: i64,
-    /// Carry eligible rides-on-footage clips after the edit; defaults to true.
+    /// Carry eligible rides-on-footage clips and caption cues after the edit; defaults to true.
     #[serde(default)]
     pub linkage: Option<bool>,
 }
@@ -2580,7 +2580,7 @@ pub struct QiCutTimelineRippleTrimStartInput {
     pub clip_id: String,
     /// Signed pointer movement of the clip's source-in edge, in microseconds.
     pub timeline_delta_us: i64,
-    /// Carry eligible rides-on-footage clips after the edit; defaults to true.
+    /// Carry eligible rides-on-footage clips and caption cues after the edit; defaults to true.
     #[serde(default)]
     pub linkage: Option<bool>,
 }
@@ -2593,7 +2593,7 @@ pub struct QiCutTimelineRippleTrimToPlayheadInput {
     pub clip_id: String,
     pub edge: QiCutTimelineRippleTrimEdgeInput,
     pub playhead_us: u64,
-    /// Carry eligible rides-on-footage clips after the edit; defaults to true.
+    /// Carry eligible rides-on-footage clips and caption cues after the edit; defaults to true.
     #[serde(default)]
     pub linkage: Option<bool>,
 }
@@ -2609,7 +2609,7 @@ pub struct QiCutTimelineSlipClipsInput {
     pub clip_ids: Vec<String>,
     /// Signed timeline-time movement in microseconds. Positive values move the source content earlier.
     pub timeline_delta_us: i64,
-    /// Keep clips riding on slipped main-track footage attached to their source moments; defaults to true.
+    /// Keep eligible clips and caption cues attached to slipped main-track source moments; defaults to true.
     #[serde(default)]
     pub linkage: Option<bool>,
 }
@@ -2625,7 +2625,7 @@ pub struct QiCutClipPlaybackRateInput {
     /// Ripple following clips when the edited clip is on the main video lane.
     #[serde(default)]
     pub magnet: Option<bool>,
-    /// Keep clips riding on edited main-track footage attached to their source moments; defaults to true.
+    /// Keep eligible clips and caption cues attached to edited main-track source moments; defaults to true.
     #[serde(default)]
     pub linkage: Option<bool>,
 }
@@ -2651,7 +2651,7 @@ pub struct QiCutClipMoveInput {
     /// Timeline location under the pointer; defaults to start_us when magnet is enabled.
     #[serde(default)]
     pub pointer_us: Option<u64>,
-    /// Carry clips riding on moved main-track footage; defaults to true with or without magnet.
+    /// Carry eligible clips and caption cues with moved main-track source moments; defaults to true with or without magnet.
     #[serde(default)]
     pub linkage: Option<bool>,
 }
@@ -2676,7 +2676,7 @@ pub struct QiCutTimelineMoveClipsInput {
     /// Timeline location under the pointer; defaults to the first move's start_us when magnet is enabled.
     #[serde(default)]
     pub pointer_us: Option<u64>,
-    /// Carry clips riding on moved main-track footage; defaults to true with or without magnet.
+    /// Carry eligible clips and caption cues with moved main-track source moments; defaults to true with or without magnet.
     #[serde(default)]
     pub linkage: Option<bool>,
 }
@@ -2722,7 +2722,7 @@ pub struct QiCutTimelineTrimClipsInput {
     pub edge: QiCutClipTrimEdge,
     #[schemars(length(min = 1, max = 999))]
     pub targets: Vec<QiCutClipTrimTargetInput>,
-    /// Carry eligible rides-on-footage clips after start-edge trims; defaults to true.
+    /// Carry eligible rides-on-footage clips and caption cues after start-edge trims; defaults to true.
     #[serde(default)]
     pub linkage: Option<bool>,
 }
@@ -2736,7 +2736,7 @@ pub struct QiCutTimelineCloseGapInput {
     pub track_id: String,
     pub gap_start_us: u64,
     pub gap_end_us: u64,
-    /// Carry rides-on-footage clips with their host clips; defaults to true.
+    /// Carry rides-on-footage clips and caption cues with their hosts; defaults to true.
     #[serde(default)]
     pub linkage: Option<bool>,
 }
@@ -2748,7 +2748,7 @@ pub struct QiCutTimelineCloseTrackGapsInput {
     pub operation_id: String,
     pub sequence_id: String,
     pub track_id: String,
-    /// Carry rides-on-footage clips with their host clips; defaults to true.
+    /// Carry rides-on-footage clips and caption cues with their hosts; defaults to true.
     #[serde(default)]
     pub linkage: Option<bool>,
 }
@@ -2761,7 +2761,7 @@ pub struct QiCutTimelineCloseMainGapsInput {
     pub operation_id: String,
     #[schemars(length(min = 1, max = 128))]
     pub sequence_id: String,
-    /// Carry rides-on-footage clips with their host clips; defaults to true.
+    /// Carry rides-on-footage clips and caption cues with their hosts; defaults to true.
     #[serde(default)]
     pub linkage: Option<bool>,
 }
@@ -16438,7 +16438,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "clip.add",
-        description = "Add an asset or composition clip to a sequence track. Set magnet=true to place it at the nearest insertion boundary on the main video lane and push following clips plus their explicit linked members; omitted defaults to false. With magnet enabled, linkage defaults to true and also carries unlocked clips riding on the shifted footage; any carried rider that overlaps a clip on its source lane moves to the nearest enabled, unlocked, compatible non-primary lane; if none has room, QiCut creates a lane beside the source. Saved-transition ownership still blocks lane changes atomically. Set linkage=false to leave those clips at their current times. Optional audio_pan ranges from -1 (left) through 0 (center) to 1 (right). Requires the current expected_revision and a unique operation_id. All time values are integer microseconds."
+        description = "Add an asset or composition clip to a sequence track. Set magnet=true to place it at the nearest insertion boundary on the main video lane and push following clips plus their explicit linked members; omitted defaults to false. With magnet enabled, linkage defaults to true and also carries unlocked clips and eligible caption cues riding on shifted footage; any carried rider that overlaps a clip on its source lane moves to the nearest enabled, unlocked, compatible non-primary lane; if none has room, QiCut creates a lane beside the source. Saved-transition ownership still blocks lane changes atomically. Set linkage=false to leave those clips at their current times. Optional audio_pan ranges from -1 (left) through 0 (center) to 1 (right). Requires the current expected_revision and a unique operation_id. All time values are integer microseconds."
     )]
     async fn clip_add(
         &self,
@@ -16491,7 +16491,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "clip.trim",
-        description = "Set a clip's source in/out range while keeping its timeline start fixed. Linked members keep their own source in points and receive the same timeline-duration change. Linkage defaults to true and keeps eligible riders attached to the same source moments; any carried rider that overlaps a clip on its source lane moves to the nearest enabled, unlocked, compatible non-primary lane; if none has room, QiCut creates a lane beside the source. Saved-transition ownership still blocks lane changes atomically. Riders whose moments were trimmed away stay put. Set linkage=false to retain independent rider positions. The edit rejects locked members or ranges that cannot be represented exactly at a member's playback rate. Uses optimistic revision checking."
+        description = "Set a clip's source in/out range while keeping its timeline start fixed. Linked members keep their own source in points and receive the same timeline-duration change. Linkage defaults to true and keeps eligible riders and caption cues attached to the same source moments; any carried rider that overlaps a clip on its source lane moves to the nearest enabled, unlocked, compatible non-primary lane; if none has room, QiCut creates a lane beside the source. Saved-transition ownership still blocks lane changes atomically. Riders whose moments were trimmed away stay put. Set linkage=false to retain independent rider positions. The edit rejects locked members or ranges that cannot be represented exactly at a member's playback rate. Uses optimistic revision checking."
     )]
     async fn clip_trim(
         &self,
@@ -16520,7 +16520,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "clip.trim_start",
-        description = "Set a clip's source in point while keeping its timeline end fixed; the clip may extend earlier when source media exists. Linked members receive the same timeline-start shift while keeping their ends fixed, with animation and fade offsets adjusted per clip. Linkage defaults to true and keeps eligible riders attached to the same host-source moments; any carried rider that overlaps a clip on its source lane moves to the nearest enabled, unlocked, compatible non-primary lane; if none has room, QiCut creates a lane beside the source. Saved-transition ownership still blocks lane changes atomically. Set linkage=false to retain independent rider positions. The edit rejects locked members or ranges that cannot be represented exactly at a member's playback rate. Uses optimistic revision checking."
+        description = "Set a clip's source in point while keeping its timeline end fixed; the clip may extend earlier when source media exists. Linked members receive the same timeline-start shift while keeping their ends fixed, with animation and fade offsets adjusted per clip. Linkage defaults to true and keeps eligible riders and caption cues attached to the same host-source moments; any carried rider that overlaps a clip on its source lane moves to the nearest enabled, unlocked, compatible non-primary lane; if none has room, QiCut creates a lane beside the source. Saved-transition ownership still blocks lane changes atomically. Set linkage=false to retain independent rider positions. The edit rejects locked members or ranges that cannot be represented exactly at a member's playback rate. Uses optimistic revision checking."
     )]
     async fn clip_trim_start(
         &self,
@@ -16548,7 +16548,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "timeline.ripple_trim_end",
-        description = "Ripple-trim a clip's end by a signed timeline delta in microseconds. Positive values extend the source out point; negative values shorten the clip. Linked members receive the same duration change, and clips starting at or within 1 ms of the selected clip's original end move by the same delta on tracks containing linked members. Linkage defaults to true and carries eligible riders with surviving main-track hosts; any carried rider that overlaps a clip on its source lane moves to the nearest enabled, unlocked, compatible non-primary lane; if none has room, QiCut creates a lane beside the source. Saved-transition ownership still blocks lane changes atomically. Set linkage=false to keep rider times independent. A negative trim is bounded by the 100 ms minimum clip length and available room before clips that stay; source extension is bounded by known media/composition duration. Playback-rate mapping must be exact. Locked tracks and clips owned by saved transitions reject the atomic edit. Uses optimistic revision checking."
+        description = "Ripple-trim a clip's end by a signed timeline delta in microseconds. Positive values extend the source out point; negative values shorten the clip. Linked members receive the same duration change, and clips starting at or within 1 ms of the selected clip's original end move by the same delta on tracks containing linked members. Linkage defaults to true and carries eligible riders and caption cues with surviving main-track hosts; any carried rider that overlaps a clip on its source lane moves to the nearest enabled, unlocked, compatible non-primary lane; if none has room, QiCut creates a lane beside the source. Saved-transition ownership still blocks lane changes atomically. Set linkage=false to keep rider times independent. A negative trim is bounded by the 100 ms minimum clip length and available room before clips that stay; source extension is bounded by known media/composition duration. Playback-rate mapping must be exact. Locked tracks and clips owned by saved transitions reject the atomic edit. Uses optimistic revision checking."
     )]
     async fn timeline_ripple_trim_end(
         &self,
@@ -16576,7 +16576,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "timeline.ripple_trim_start",
-        description = "Ripple-trim a clip's source-in edge using OpenFilm planRippleTrim semantics. timeline_delta_us is the signed pointer movement: positive trims source head (shortens the clip and ripples following clips left); negative extends earlier source (lengthens the clip and ripples following clips right). Linked members receive the same timeline-duration change with exact playback-rate mapping. Linkage defaults to true and carries eligible riders with surviving main-track hosts; any carried rider that overlaps a clip on its source lane moves to the nearest enabled, unlocked, compatible non-primary lane; if none has room, QiCut creates a lane beside the source. Saved-transition ownership still blocks lane changes atomically. Set linkage=false to keep rider times independent. Negative pointer movement is bounded by available source head; shortening respects the 100 ms minimum and available track room. Still images have an unbounded virtual head. Locked tracks and clips owned by saved transitions reject the atomic edit. Uses optimistic revision checking."
+        description = "Ripple-trim a clip's source-in edge using OpenFilm planRippleTrim semantics. timeline_delta_us is the signed pointer movement: positive trims source head (shortens the clip and ripples following clips left); negative extends earlier source (lengthens the clip and ripples following clips right). Linked members receive the same timeline-duration change with exact playback-rate mapping. Linkage defaults to true and carries eligible riders and caption cues with surviving main-track hosts; any carried rider that overlaps a clip on its source lane moves to the nearest enabled, unlocked, compatible non-primary lane; if none has room, QiCut creates a lane beside the source. Saved-transition ownership still blocks lane changes atomically. Set linkage=false to keep rider times independent. Negative pointer movement is bounded by available source head; shortening respects the 100 ms minimum and available track room. Still images have an unbounded virtual head. Locked tracks and clips owned by saved transitions reject the atomic edit. Uses optimistic revision checking."
     )]
     async fn timeline_ripple_trim_start(
         &self,
@@ -16604,7 +16604,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "timeline.ripple_trim_to_playhead",
-        description = "Ripple-trim the selected clip at playhead_us. edge=start trims or extends the source-in edge while keeping the timeline start fixed; edge=end trims or extends the source-out edge. Clips downstream of the original selected clip end follow on tracks containing linked members. Linkage defaults to true and carries eligible riders with surviving main-track hosts; any carried rider that overlaps a clip on its source lane moves to the nearest enabled, unlocked, compatible non-primary lane; if none has room, QiCut creates a lane beside the source. Saved-transition ownership still blocks lane changes atomically. Set linkage=false to keep rider times independent. The playhead must be at least 1 ms inside the selected clip. Linked clips, source-rate mapping, minimum clip length, known media bounds, locks, and saved transition ownership are checked atomically. Uses optimistic revision checking."
+        description = "Ripple-trim the selected clip at playhead_us. edge=start trims or extends the source-in edge while keeping the timeline start fixed; edge=end trims or extends the source-out edge. Clips downstream of the original selected clip end follow on tracks containing linked members. Linkage defaults to true and carries eligible riders and caption cues with surviving main-track hosts; any carried rider that overlaps a clip on its source lane moves to the nearest enabled, unlocked, compatible non-primary lane; if none has room, QiCut creates a lane beside the source. Saved-transition ownership still blocks lane changes atomically. Set linkage=false to keep rider times independent. The playhead must be at least 1 ms inside the selected clip. Linked clips, source-rate mapping, minimum clip length, known media bounds, locks, and saved transition ownership are checked atomically. Uses optimistic revision checking."
     )]
     async fn timeline_ripple_trim_to_playhead(
         &self,
@@ -16666,7 +16666,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "clip.set_playback_rate",
-        description = "Set a timeline clip and its explicit link-group members to a positive rational playback rate from 0.1× through 100×. Source ranges and timeline starts are preserved while durations, keyframes, and fade envelopes update. Linkage defaults to true and keeps eligible riders attached to the same host-source moments; any carried rider that overlaps a clip on its source lane moves to the nearest enabled, unlocked, compatible non-primary lane; if none has room, QiCut creates a lane beside the source. Saved-transition ownership still blocks lane changes atomically. Set linkage=false to retain independent rider positions. Set magnet=true (omitted defaults to false) to ripple following clips when the selected clip is on the sequence's main video lane; pointer-independent ripple uses the selected clip's original end. Audio uses a pitch-preserving atempo chain in native playback and final renders."
+        description = "Set a timeline clip and its explicit link-group members to a positive rational playback rate from 0.1× through 100×. Source ranges and timeline starts are preserved while durations, keyframes, and fade envelopes update. Linkage defaults to true and keeps eligible riders and caption cues attached to the same host-source moments; any carried rider that overlaps a clip on its source lane moves to the nearest enabled, unlocked, compatible non-primary lane; if none has room, QiCut creates a lane beside the source. Saved-transition ownership still blocks lane changes atomically. Set linkage=false to retain independent rider positions. Set magnet=true (omitted defaults to false) to ripple following clips when the selected clip is on the sequence's main video lane; pointer-independent ripple uses the selected clip's original end. Audio uses a pitch-preserving atempo chain in native playback and final renders."
     )]
     async fn clip_set_playback_rate(
         &self,
@@ -16920,7 +16920,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "timeline.close_gap",
-        description = "Close one exact empty interval between clips on a sequence track. Clips after the gap move left by its duration; linked members move by the same offset. Linkage defaults to true and carries eligible riders with their main-track host; any carried rider that overlaps a clip on its source lane moves to the nearest enabled, unlocked, compatible non-primary lane; if none has room, QiCut creates a lane beside the source. Saved-transition ownership still blocks lane changes atomically. Set linkage=false to keep rider starts independent. The interval must be wider than 1 ms, contain no clip, match the previous clip end and next clip start exactly, and have at least one downstream clip. Locked tracks and saved-transition-owned clips reject the atomic, revision-checked edit."
+        description = "Close one exact empty interval between clips on a sequence track. Clips after the gap move left by its duration; linked members move by the same offset. Linkage defaults to true and carries eligible riders and caption cues with their main-track host; any carried rider that overlaps a clip on its source lane moves to the nearest enabled, unlocked, compatible non-primary lane; if none has room, QiCut creates a lane beside the source. Saved-transition ownership still blocks lane changes atomically. Set linkage=false to keep rider starts independent. The interval must be wider than 1 ms, contain no clip, match the previous clip end and next clip start exactly, and have at least one downstream clip. Locked tracks and saved-transition-owned clips reject the atomic, revision-checked edit."
     )]
     async fn timeline_close_gap(
         &self,
@@ -16978,7 +16978,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "timeline.close_main_gaps",
-        description = "Close all leading and interior gaps on the sequence's primary video track, processing from the end toward the start. Linked clip groups move by the same offset. Linkage defaults to true and carries eligible riders to their shifted hosts; any carried rider that overlaps a clip on its source lane moves to the nearest enabled, unlocked, compatible non-primary lane; if none has room, QiCut creates a lane beside the source. Saved-transition ownership still blocks lane changes atomically. Set linkage=false to keep rider starts independent. A trailing empty region after the last clip is not changed. A locked primary track, saved-transition-owned clips, or a sequence without a primary video track rejects the atomic, revision-checked edit."
+        description = "Close all leading and interior gaps on the sequence's primary video track, processing from the end toward the start. Linked clip groups move by the same offset. Linkage defaults to true and carries eligible riders and caption cues to their shifted hosts; any carried rider that overlaps a clip on its source lane moves to the nearest enabled, unlocked, compatible non-primary lane; if none has room, QiCut creates a lane beside the source. Saved-transition ownership still blocks lane changes atomically. Set linkage=false to keep rider starts independent. A trailing empty region after the last clip is not changed. A locked primary track, saved-transition-owned clips, or a sequence without a primary video track rejects the atomic, revision-checked edit."
     )]
     async fn timeline_close_main_gaps(
         &self,
@@ -17115,7 +17115,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "clip.delete",
-        description = "Delete a clip and all clips in its sequence-local link group, including transition-linked source IDs resolved by the timeline engine. Linkage defaults to true: eligible non-audio riders of a deleted main-track host are also deleted, while audio riders stay; set linkage=false to keep riders independent. Remaining riders follow surviving hosts moved by magnet closure and settle same-lane collisions. Set magnet=true (omitted defaults to false) to close only gaps on the sequence's main video track. When omitted, magnet defaults to false. Every affected track must be unlocked. Uses optimistic revision checking."
+        description = "Delete a clip and all clips in its sequence-local link group, including transition-linked source IDs resolved by the timeline engine. Linkage defaults to true: eligible non-audio riders and caption cues of a deleted main-track host are deleted, while audio riders stay; set linkage=false to keep riders independent. Remaining riders follow surviving hosts moved by magnet closure and settle same-lane collisions. Set magnet=true (omitted defaults to false) to close only gaps on the sequence's main video track. When omitted, magnet defaults to false. Every affected track must be unlocked. Uses optimistic revision checking."
     )]
     async fn clip_delete(
         &self,
@@ -17171,7 +17171,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "timeline.delete_clips",
-        description = "Atomically delete 1-999 clips from one sequence, expanding each selection to its link group and transition-linked source IDs. Linkage defaults to true: eligible non-audio clips riding on a deleted main-track clip are deleted, while music/voice stay. Set linkage=false to keep riders. Set magnet=true (omitted defaults to false) to close only gaps on the sequence's main video track; remaining riders follow shifted footage and settle same-lane collisions. The expanded delete must fit within 999 clips and every affected track must be unlocked. The revision-checked command is undoable and idempotent; use timeline.inspect to confirm the remaining timeline."
+        description = "Atomically delete 1-999 clips from one sequence, expanding each selection to its link group and transition-linked source IDs. Linkage defaults to true: eligible non-audio clips and caption cues riding a deleted main-track clip are deleted, while music/voice stay. Set linkage=false to keep riders. Set magnet=true (omitted defaults to false) to close only gaps on the sequence's main video track; remaining riders follow shifted footage and settle same-lane collisions. The expanded delete must fit within 999 clips and every affected track must be unlocked. The revision-checked command is undoable and idempotent; use timeline.inspect to confirm the remaining timeline."
     )]
     async fn timeline_delete_clips(
         &self,
@@ -17208,7 +17208,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "timeline.ripple_delete_clips",
-        description = "Atomically delete 1-999 clips from one sequence, expanding each selection to its link group and transition-linked source IDs, then close each deleted interval on its own unlocked track. Linkage defaults to true: eligible non-audio clips riding on a deleted main-track clip are deleted, while music/voice stay; remaining riders follow shifted footage and settle same-lane collisions. Set linkage=false to preserve rider positions. The expanded delete must fit within 999 clips. Rejects a ripple that would cut through an unselected clip. The revision-checked command is undoable and idempotent."
+        description = "Atomically delete 1-999 clips from one sequence, expanding each selection to its link group and transition-linked source IDs, then close each deleted interval on its own unlocked track. Linkage defaults to true: eligible non-audio clips and caption cues riding a deleted main-track clip are deleted, while music/voice stay; remaining riders follow shifted footage and settle same-lane collisions. Set linkage=false to preserve rider positions. The expanded delete must fit within 999 clips. Rejects a ripple that would cut through an unselected clip. The revision-checked command is undoable and idempotent."
     )]
     async fn timeline_ripple_delete_clips(
         &self,

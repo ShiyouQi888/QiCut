@@ -347,28 +347,7 @@ pub(super) fn qicut_collect_main_track_rides(
     if main_track.locked {
         return Ok(Vec::new());
     }
-
-    let mut main_spans = Vec::with_capacity(main_track.clips.len());
-    let mut cut_boundaries = HashSet::with_capacity(main_track.clips.len() * 2);
-    for host in &main_track.clips {
-        let duration_us = host.timeline_duration_us().ok_or_else(|| {
-            QiCutCoreError::InvalidOperation(format!(
-                "main-track clip '{}' has an invalid timeline duration",
-                host.id
-            ))
-        })?;
-        let end_us = host.start_us.checked_add(duration_us).ok_or_else(|| {
-            QiCutCoreError::InvalidOperation(format!(
-                "main-track clip '{}' timeline end overflows",
-                host.id
-            ))
-        })?;
-        main_spans.push((host.id.as_str(), host.start_us, end_us));
-        cut_boundaries.insert(host.start_us);
-        cut_boundaries.insert(end_us);
-    }
-
-    let mut rides = Vec::new();
+    let mut intervals = Vec::new();
     for track in &sequence.tracks {
         if track.id == main_track_id || track.locked {
             continue;
@@ -389,25 +368,94 @@ pub(super) fn qicut_collect_main_track_rides(
                     rider.id
                 ))
             })?;
-            let start_with_touch = u128::from(rider.start_us) + 1_000;
-            let end_before_touch = rider_end_us.saturating_sub(1_000);
-            let Some((host_id, _, _)) = main_spans.iter().find(|(_, host_start, host_end)| {
-                u128::from(*host_start) <= start_with_touch
-                    && rider.start_us < host_end.saturating_sub(1_000)
-            }) else {
-                continue;
-            };
-            let crossed_cuts = cut_boundaries
-                .iter()
-                .filter(|cut_us| {
-                    u128::from(**cut_us) > start_with_touch && **cut_us < end_before_touch
-                })
-                .take(2)
-                .count();
-            if crossed_cuts <= 1 {
-                rides.push((rider.id.clone(), (*host_id).to_owned()));
-            }
+            intervals.push((rider.id.clone(), rider.start_us, rider_end_us));
         }
     }
-    Ok(rides)
+    qicut_collect_main_track_rides_for_intervals(sequence, main_track_id, &intervals)
+}
+
+pub(super) fn qicut_collect_main_track_rides_for_intervals(
+    sequence: &QiCutSequence,
+    main_track_id: &str,
+    intervals: &[(String, u64, u64)],
+) -> Result<Vec<(String, String)>, QiCutCoreError> {
+    let main_track = sequence
+        .tracks
+        .iter()
+        .find(|track| track.id == main_track_id)
+        .ok_or_else(|| QiCutCoreError::NotFound(main_track_id.to_owned()))?;
+    if main_track.locked {
+        return Ok(Vec::new());
+    }
+    let main_spans = qicut_main_track_spans(main_track)?;
+    let cut_boundaries = qicut_main_track_cut_boundaries(&main_spans);
+    Ok(intervals
+        .iter()
+        .filter_map(|(rider_id, start_us, end_us)| {
+            qicut_main_track_riding_host_in_spans(&main_spans, &cut_boundaries, *start_us, *end_us)
+                .map(|host_id| (rider_id.clone(), host_id))
+        })
+        .collect())
+}
+
+#[derive(Clone, Debug)]
+struct QiCutMainTrackSpan {
+    clip_id: String,
+    start_us: u64,
+    end_us: u64,
+}
+
+fn qicut_main_track_spans(
+    main_track: &qicut_project::QiCutTrack,
+) -> Result<Vec<QiCutMainTrackSpan>, QiCutCoreError> {
+    main_track
+        .clips
+        .iter()
+        .map(|host| {
+            let duration_us = host.timeline_duration_us().ok_or_else(|| {
+                QiCutCoreError::InvalidOperation(format!(
+                    "main-track clip '{}' has an invalid timeline duration",
+                    host.id
+                ))
+            })?;
+            let end_us = host.start_us.checked_add(duration_us).ok_or_else(|| {
+                QiCutCoreError::InvalidOperation(format!(
+                    "main-track clip '{}' timeline end overflows",
+                    host.id
+                ))
+            })?;
+            Ok(QiCutMainTrackSpan {
+                clip_id: host.id.clone(),
+                start_us: host.start_us,
+                end_us,
+            })
+        })
+        .collect()
+}
+
+fn qicut_main_track_cut_boundaries(spans: &[QiCutMainTrackSpan]) -> HashSet<u64> {
+    spans
+        .iter()
+        .flat_map(|span| [span.start_us, span.end_us])
+        .collect()
+}
+
+fn qicut_main_track_riding_host_in_spans(
+    spans: &[QiCutMainTrackSpan],
+    cut_boundaries: &HashSet<u64>,
+    start_us: u64,
+    end_us: u64,
+) -> Option<String> {
+    let start_with_touch = u128::from(start_us) + 1_000;
+    let end_before_touch = end_us.saturating_sub(1_000);
+    let host = spans.iter().find(|span| {
+        u128::from(span.start_us) <= start_with_touch
+            && start_us < span.end_us.saturating_sub(1_000)
+    })?;
+    let crossed_cuts = cut_boundaries
+        .iter()
+        .filter(|cut_us| u128::from(**cut_us) > start_with_touch && **cut_us < end_before_touch)
+        .take(2)
+        .count();
+    (crossed_cuts <= 1).then(|| host.clip_id.clone())
 }
