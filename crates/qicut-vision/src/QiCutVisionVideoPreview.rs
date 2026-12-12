@@ -1,5 +1,8 @@
 //! Bounded, non-destructive single-frame previews for the native video cutout models.
 
+#[path = "QiCutVisionVideoPreviewCache.rs"]
+mod qicut_video_preview_cache;
+
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -24,6 +27,8 @@ pub struct QiCutVisionVideoFramePreview {
     pub foreground_coverage: f64,
     pub temporal_stability_applied: bool,
     pub temporal_reference_time_us: Option<u64>,
+    /// Whether this result was returned from the process-local preview LRU.
+    pub cache_hit: bool,
     pub rgba: Vec<u8>,
 }
 
@@ -36,13 +41,6 @@ pub async fn qicut_preview_video_cutout_frame(
     mask_options: super::QiCutVisionMaskOptions,
     max_edge: u32,
 ) -> Result<QiCutVisionVideoFramePreview, super::QiCutVisionError> {
-    let _permit = timeout(
-        super::QICUT_VISION_QUEUE_TIMEOUT,
-        super::QICUT_VISION_JOB_GATE.acquire(),
-    )
-    .await
-    .map_err(|_| super::QiCutVisionError::Timeout)?
-    .map_err(|error| super::QiCutVisionError::Worker(error.to_string()))?;
     let source_path = source_path.as_ref().to_path_buf();
     let source_metadata = fs::symlink_metadata(&source_path)?;
     if source_metadata.file_type().is_symlink() || !source_metadata.is_file() {
@@ -132,6 +130,32 @@ pub async fn qicut_preview_video_cutout_frame(
             super::qicut_vitmatte_analysis_dimensions(width, height)
         }
     };
+
+    let cache_key = qicut_video_preview_cache::qicut_video_preview_cache_key(
+        qicut_video_preview_cache::QiCutVisionVideoPreviewCacheRequest {
+            source_path: &source_path,
+            source_metadata: &source_metadata,
+            time_us: aligned_time_us,
+            model,
+            options: mask_options,
+            max_edge,
+            output_width: width,
+            output_height: height,
+        },
+    )?;
+    if let Some(preview) = qicut_video_preview_cache::qicut_video_preview_cache_get(&cache_key) {
+        return Ok(preview);
+    }
+    let _permit = timeout(
+        super::QICUT_VISION_QUEUE_TIMEOUT,
+        super::QICUT_VISION_JOB_GATE.acquire(),
+    )
+    .await
+    .map_err(|_| super::QiCutVisionError::Timeout)?
+    .map_err(|error| super::QiCutVisionError::Worker(error.to_string()))?;
+    if let Some(preview) = qicut_video_preview_cache::qicut_video_preview_cache_get(&cache_key) {
+        return Ok(preview);
+    }
 
     let (model_path, coarse_model_path) = qicut_video_preview_models(model).await?;
     let ffmpeg = std::env::var_os("QICUT_FFMPEG")
@@ -236,15 +260,18 @@ pub async fn qicut_preview_video_cutout_frame(
             "the model produced an empty preview mask".to_owned(),
         ));
     }
-    Ok(QiCutVisionVideoFramePreview {
+    let preview = QiCutVisionVideoFramePreview {
         width,
         height,
         time_us: aligned_time_us,
         foreground_coverage: (mask.foreground_coverage * 1000.0).round() / 1000.0,
         temporal_stability_applied,
         temporal_reference_time_us,
+        cache_hit: false,
         rgba,
-    })
+    };
+    qicut_video_preview_cache::qicut_video_preview_cache_insert(cache_key, preview.clone());
+    Ok(preview)
 }
 
 fn qicut_adjacent_video_preview_frame_time(

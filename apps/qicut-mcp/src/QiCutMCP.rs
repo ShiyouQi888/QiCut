@@ -8829,6 +8829,7 @@ impl QiCutMcpServer {
             "temporal_stability": input.temporal_stability.unwrap_or(if matches!(mode, 0 | 3) { 0.0 } else { 0.35 }),
             "temporal_stability_applied": preview.temporal_stability_applied,
             "temporal_reference_time_us": preview.temporal_reference_time_us,
+            "cache_hit": preview.cache_hit,
             "project_changed": false
         }));
         response
