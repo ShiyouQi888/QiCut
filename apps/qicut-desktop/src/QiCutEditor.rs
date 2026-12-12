@@ -6628,6 +6628,92 @@ fn qicut_clamp_timeline_track_scroll(state: &mut QiCutDesktopState) {
         .min(track_count.saturating_sub(1));
 }
 
+pub(super) fn qicut_selected_clip_gaps_available() -> bool {
+    let Some(state) = qicut_lock_state() else {
+        return false;
+    };
+    let Some(sequence) = state.project.as_ref().and_then(|project| {
+        project
+            .sequences
+            .iter()
+            .find(|sequence| Some(&sequence.id) == state.selected_sequence_id.as_ref())
+    }) else {
+        return false;
+    };
+    let clip_ids = if state.selected_clip_ids.is_empty() {
+        state.selected_clip_id.iter().cloned().collect::<Vec<_>>()
+    } else {
+        state.selected_clip_ids.clone()
+    };
+    clip_ids.iter().any(|clip_id| {
+        sequence.tracks.iter().any(|track| {
+            if track.locked {
+                return false;
+            }
+            let Some(clip) = track.clips.iter().find(|clip| clip.id == *clip_id) else {
+                return false;
+            };
+            let Some(duration_us) = clip.timeline_duration_us() else {
+                return false;
+            };
+            let end_us = clip.start_us.saturating_add(duration_us);
+            track
+                .clips
+                .iter()
+                .filter(|candidate| candidate.start_us > clip.start_us)
+                .map(|candidate| candidate.start_us)
+                .min()
+                .is_some_and(|next_start_us| next_start_us.saturating_sub(end_us) > 1_000)
+        })
+    })
+}
+
+pub(super) fn qicut_select_timeline_context_clip(track_id: String, clip_id: String) -> bool {
+    let Some(mut state) = qicut_lock_state() else {
+        return false;
+    };
+    let belongs_to_active_track = state
+        .project
+        .as_ref()
+        .and_then(|project| {
+            project
+                .sequences
+                .iter()
+                .find(|sequence| Some(&sequence.id) == state.selected_sequence_id.as_ref())
+        })
+        .is_some_and(|sequence| {
+            sequence.tracks.iter().any(|track| {
+                track.id == track_id && track.clips.iter().any(|clip| clip.id == clip_id)
+            })
+        });
+    if !belongs_to_active_track {
+        return false;
+    }
+
+    qicut_stop_playback_locked(&mut state);
+    if !state
+        .selected_clip_ids
+        .iter()
+        .any(|selected_id| selected_id == &clip_id)
+    {
+        state.selected_clip_ids = vec![clip_id.clone()];
+    }
+    state.selected_clip_id = Some(clip_id.clone());
+    state.selected_track_id = Some(track_id);
+    state.selected_caption_id = None;
+    state.timeline_drag = None;
+    state.timeline_caption_drag = None;
+    state.timeline_keyframe_drag = None;
+    state.timeline_selected_keyframes.clear();
+    state.timeline_marquee = None;
+    state.timeline_snap_guide_us = None;
+    state.status = if state.selected_clip_ids.len() > 1 {
+        format!("Selected {} clips", state.selected_clip_ids.len())
+    } else {
+        "Selected clip for timeline actions".to_owned()
+    };
+    true
+}
 pub(super) fn qicut_select_track(track_id: String, preserve_clip_selection: bool) {
     if let Some(mut state) = qicut_lock_state() {
         state.selected_track_id = Some(track_id);

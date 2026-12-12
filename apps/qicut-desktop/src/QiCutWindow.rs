@@ -122,6 +122,7 @@ const QICUT_CLASS_NAME: &[u16] = &[
 ];
 const QICUT_MOUSE_BUTTON_MASK: usize = 0x0013;
 const QICUT_MENU_TOGGLE_TIMELINE_SKIMMING: u32 = 0xD501;
+const QICUT_MENU_FILL_SELECTED_GAPS: u32 = 0xD502;
 static QICUT_MOUSE_LEAVE_TRACKED: AtomicBool = AtomicBool::new(false);
 pub(super) const QICUT_WM_REFRESH: u32 = 0x8000 + 41;
 const QICUT_WM_CANVAS_GENERATION_FINISHED: u32 = 0x8000 + 42;
@@ -10132,7 +10133,7 @@ unsafe fn qicut_handle_timeline_context_click(hwnd: HWND, lparam: LPARAM) -> boo
     unsafe { GetClientRect(hwnd, &mut client) };
     let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
     if x < 390 || x >= client.right - 280 || !(timeline_top + 26..timeline_top + 54).contains(&y) {
-        return false;
+        return qicut_handle_timeline_clip_context_click(hwnd, lparam);
     }
     let menu = unsafe { CreatePopupMenu() };
     if menu.is_null() {
@@ -10181,6 +10182,148 @@ unsafe fn qicut_handle_timeline_context_click(hwnd: HWND, lparam: LPARAM) -> boo
     true
 }
 
+fn qicut_handle_timeline_clip_context_click(hwnd: HWND, lparam: LPARAM) -> bool {
+    let x = (lparam as i16) as i32;
+    let y = ((lparam >> 16) as i16) as i32;
+    let mut client = RECT::default();
+    unsafe { GetClientRect(hwnd, &mut client) };
+    let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
+    let track_area_top = timeline_top + 54;
+    let timeline_left = 390;
+    let timeline_width = (client.right - 280 - timeline_left - 12).max(1) as f64;
+    if x < timeline_left
+        || x > timeline_left + timeline_width as i32
+        || y < track_area_top
+        || y >= client.bottom
+    {
+        return false;
+    }
+    let Some(state) = qicut_editor::qicut_lock_state() else {
+        return false;
+    };
+    let Some(sequence) = state.project.as_ref().and_then(|project| {
+        project
+            .sequences
+            .iter()
+            .find(|sequence| Some(&sequence.id) == state.selected_sequence_id.as_ref())
+    }) else {
+        return false;
+    };
+    let Some((track_index, visible_row)) = qicut_timeline::qicut_track_index_at_y_for_state(
+        sequence,
+        state.timeline_track_scroll,
+        &state,
+        y - track_area_top,
+    ) else {
+        return false;
+    };
+    let Some(track) = sequence.tracks.get(track_index) else {
+        return false;
+    };
+    if matches!(track.kind, QiCutTrackKind::Captions) {
+        return false;
+    }
+    let Some(row_layout) = qicut_timeline::qicut_visible_track_rows_for_state(
+        sequence,
+        state.timeline_track_scroll,
+        &state,
+        None,
+    )
+    .get(visible_row)
+    .copied() else {
+        return false;
+    };
+    let lane_top = track_area_top + row_layout.y_offset + row_layout.base_height_px + 4;
+    if y >= lane_top {
+        return false;
+    }
+    let display_duration_us = qicut_timeline::qicut_timeline_display_duration_us(sequence);
+    let (view_start_us, view_duration_us) = qicut_timeline::qicut_timeline_view_range(
+        display_duration_us,
+        state.timeline_zoom,
+        state.timeline_scroll_us,
+    );
+    if view_duration_us == 0 {
+        return false;
+    }
+    let view_end_us = view_start_us.saturating_add(view_duration_us);
+    let target_clip_id = track.clips.iter().find_map(|clip| {
+        let duration_us = clip.timeline_duration_us()?;
+        let clip_end_us = clip.start_us.saturating_add(duration_us);
+        if clip_end_us <= view_start_us || clip.start_us >= view_end_us {
+            return None;
+        }
+        let clip_left = timeline_left
+            + ((clip.start_us.max(view_start_us) - view_start_us) as f64 / view_duration_us as f64
+                * timeline_width) as i32;
+        let clip_right = timeline_left
+            + ((clip_end_us.min(view_end_us) - view_start_us) as f64 / view_duration_us as f64
+                * timeline_width) as i32;
+        let hit_right = clip_right
+            .max(clip_left + 8)
+            .min(timeline_left + timeline_width as i32);
+        (clip_left..=hit_right)
+            .contains(&x)
+            .then(|| clip.id.clone())
+    });
+    let Some(target_clip_id) = target_clip_id else {
+        return false;
+    };
+    let track_id = track.id.clone();
+    drop(state);
+    if !qicut_editor::qicut_select_timeline_context_clip(track_id, target_clip_id) {
+        return false;
+    }
+    if !qicut_editor::qicut_selected_clip_gaps_available() {
+        return true;
+    }
+
+    let menu = unsafe { CreatePopupMenu() };
+    if menu.is_null() {
+        qicut_set_status("Windows could not create the clip menu".to_owned());
+        return true;
+    }
+    let label = qicut_wide("Fill gaps after selected clips (F)");
+    let flags = MF_STRING;
+    if unsafe {
+        AppendMenuW(
+            menu,
+            flags,
+            QICUT_MENU_FILL_SELECTED_GAPS as usize,
+            label.as_ptr(),
+        )
+    } == 0
+    {
+        unsafe { DestroyMenu(menu) };
+        qicut_set_status("Windows could not populate the clip menu".to_owned());
+        return true;
+    }
+    let mut point = POINT { x, y };
+    if unsafe { ClientToScreen(hwnd, &mut point) } == 0 {
+        unsafe { DestroyMenu(menu) };
+        qicut_set_status("Windows could not locate the clip menu".to_owned());
+        return true;
+    }
+    let command = unsafe {
+        TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON,
+            point.x,
+            point.y,
+            0,
+            hwnd,
+            null(),
+        ) as u32
+    };
+    unsafe { DestroyMenu(menu) };
+    if command == QICUT_MENU_FILL_SELECTED_GAPS
+        && let Err(error) = qicut_editor::qicut_fill_selected_clip_gaps()
+    {
+        qicut_set_status(format!("Fill gaps failed: {error}"));
+    }
+    unsafe { InvalidateRect(hwnd, null(), 0) };
+    true
+}
 unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
