@@ -1970,6 +1970,24 @@ impl QiCutProjectStore {
         )
     }
 
+    /// Register already-converted cube data while retaining the source CTF/CLF format metadata.
+    pub fn import_lut_cube_text(
+        &self,
+        lut_id: &str,
+        cube_text: &str,
+        source_format: QiCutLutSourceFormat,
+        expected_revision: u64,
+        operation_id: &str,
+    ) -> Result<(QiCutLut, QiCutMutationResult), QiCutCoreError> {
+        self.import_lut_text_with_source_format(
+            lut_id,
+            cube_text,
+            Some(source_format),
+            expected_revision,
+            operation_id,
+        )
+    }
+
     fn import_lut_text_with_source_format(
         &self,
         lut_id: &str,

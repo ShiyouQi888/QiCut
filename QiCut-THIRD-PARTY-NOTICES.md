@@ -1,5 +1,31 @@
 # QiCut third-party notices
 
+## OpenFilm camera and HDR input transforms
+
+`crates/qicut-project/QiCut-Color-Transforms/QiCut-in-*.ctf` bundles OpenFilm's named Rec.709, HLG, PQ, Apple Log, Sony S-Log3, ARRI LogC, Canon Log, Panasonic V-Log, Fujifilm F-Log, Nikon N-Log, DJI D-Log, and Blackmagic Film Gen 5 input transforms. They are converted through QiCut's bounded CTF importer and stored as project-managed LUTs when selected. The source files are from `packages/openfilm/src/color/transforms/` and remain under OpenFilm contributors' MIT license.
+
+Copyright (c) 2026 OpenFilm contributors
+
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
 ## OpenFilm voice catalog metadata snapshot
 
 `apps/qicut-mcp/src/QiCut-Voice-Catalog.json` contains a metadata-only snapshot of the voice entries in `packages/openfilm/library/voices.json`: provider and model IDs, voice IDs, names, descriptive fields, tags, and featured flags. QiCut omits all sample audio paths and files. The catalog data is adapted from OpenFilm contributors' MIT-licensed repository; provider names and voice identifiers remain associated with their respective providers.

@@ -57,20 +57,21 @@ use qicut_project::{
     QiCutClipVisual, QiCutColorAdjust, QiCutColorAdjustField, QiCutColorCurveChannel,
     QiCutColorCurveKind, QiCutColorGradeLayer, QiCutColorWheelPatch, QiCutColorWheels,
     QiCutColorWheelsPatch, QiCutCornerRadii, QiCutCornerRadius, QiCutEasing, QiCutEffect,
-    QiCutFontStyle, QiCutKeyframe, QiCutMask, QiCutMaskFade, QiCutMaskShape, QiCutMaskStroke,
-    QiCutMaskStrokePosition, QiCutProject, QiCutRational, QiCutReviewAnnotation, QiCutReviewRegion,
-    QiCutReviewReply, QiCutSequence, QiCutTextAlign, QiCutTextAnimation, QiCutTextTransform,
-    QiCutTimelineMarker, QiCutTimelineMarkerAnchor, QiCutTimelineMarkerColor,
+    QiCutFontStyle, QiCutKeyframe, QiCutLutSourceFormat, QiCutMask, QiCutMaskFade, QiCutMaskShape,
+    QiCutMaskStroke, QiCutMaskStrokePosition, QiCutProject, QiCutRational, QiCutReviewAnnotation,
+    QiCutReviewRegion, QiCutReviewReply, QiCutSequence, QiCutTextAlign, QiCutTextAnimation,
+    QiCutTextTransform, QiCutTimelineMarker, QiCutTimelineMarkerAnchor, QiCutTimelineMarkerColor,
     QiCutTimelineMovePreset, QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrack,
     QiCutTrackKind, QiCutTransformAnchor, QiCutValue, qicut_auto_time_caption_words,
-    qicut_build_canvas_template, qicut_caption_cue_id, qicut_caption_visual_style_for_cue,
-    qicut_caption_visual_style_from_styles, qicut_clip_motion_preset_catalog,
-    qicut_parse_webvtt_document, qicut_snap_clip_start_excluding,
-    qicut_snap_clip_start_for_duration, qicut_timeline_marker_position_us,
-    qicut_update_caption_animation_preset, qicut_update_caption_cue_placement,
-    qicut_update_caption_look_for_cue, qicut_update_caption_look_styles,
-    qicut_update_caption_visual_styles, qicut_update_caption_visual_styles_for_cue,
-    qicut_update_caption_visual_styles_for_track, qicut_update_caption_word_effect_styles,
+    qicut_build_canvas_template, qicut_builtin_input_transform, qicut_caption_cue_id,
+    qicut_caption_visual_style_for_cue, qicut_caption_visual_style_from_styles,
+    qicut_clip_motion_preset_catalog, qicut_convert_ctf_lut_to_cube, qicut_parse_webvtt_document,
+    qicut_snap_clip_start_excluding, qicut_snap_clip_start_for_duration,
+    qicut_timeline_marker_position_us, qicut_update_caption_animation_preset,
+    qicut_update_caption_cue_placement, qicut_update_caption_look_for_cue,
+    qicut_update_caption_look_styles, qicut_update_caption_visual_styles,
+    qicut_update_caption_visual_styles_for_cue, qicut_update_caption_visual_styles_for_track,
+    qicut_update_caption_word_effect_styles,
 };
 use qicut_render::{
     QiCutAudioExportFormat, QiCutAudioExportOptions, QiCutAudioPcmStream,
@@ -15976,6 +15977,90 @@ pub(super) fn qicut_spawn_lut_import(hwnd: HWND, path: PathBuf) -> Result<(), St
         qicut_finish_operation(hwnd_token as HWND, result);
     });
     Ok(())
+}
+
+pub(super) fn qicut_spawn_builtin_input_transform(
+    hwnd: HWND,
+    profile_id: String,
+) -> Result<(), String> {
+    let profile = qicut_builtin_input_transform(&profile_id)
+        .ok_or_else(|| format!("Unknown OpenFilm input profile: {profile_id}"))?;
+    let (store, _, _) = qicut_operation_context()?;
+    let (clip, _, _, track_kind) = qicut_selected_clip_context()?;
+    qicut_require_visual_track(track_kind)?;
+    qicut_mark_busy(&format!("Applying {} input transform…", profile.title))?;
+    let clip_id = clip.id;
+    let hwnd_token = hwnd as usize;
+    thread::spawn(move || {
+        let result = qicut_import_and_assign_builtin_input_transform(&store, &clip_id, &profile_id);
+        qicut_finish_operation(hwnd_token as HWND, result);
+    });
+    Ok(())
+}
+
+fn qicut_import_and_assign_builtin_input_transform(
+    store: &QiCutProjectStore,
+    clip_id: &str,
+    profile_id: &str,
+) -> Result<QiCutUiOperationResult, String> {
+    let profile = qicut_builtin_input_transform(profile_id)
+        .ok_or_else(|| format!("Unknown OpenFilm input profile: {profile_id}"))?;
+    let cube = qicut_convert_ctf_lut_to_cube(profile.ctf, "ctf")?;
+    let cube = format!("TITLE \"OpenFilm Input: {}\"\n{cube}", profile.title);
+    let lut_id = format!("qicut_openfilm_input_{}", profile.id.replace('-', "_"));
+    let stamp = qicut_timestamp();
+    let current = store.snapshot().map_err(|error| error.to_string())?;
+    let (lut, imported) = if let Some(existing) = current.luts.iter().find(|lut| lut.id == lut_id) {
+        let path = store
+            .resolve_asset_path(&existing.relative_path)
+            .map_err(|error| error.to_string())?;
+        let existing_cube = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
+        if existing.source_format != Some(QiCutLutSourceFormat::Ctf) || existing_cube != cube {
+            return Err(format!(
+                "The managed LUT ID '{}' contains data that differs from the bundled OpenFilm profile",
+                lut_id
+            ));
+        }
+        (existing.clone(), false)
+    } else {
+        let (lut, _) = store
+            .import_lut_cube_text(
+                &lut_id,
+                &cube,
+                QiCutLutSourceFormat::Ctf,
+                current.revision,
+                &format!("desktop_input_profile_import_{stamp:x}"),
+            )
+            .map_err(|error| error.to_string())?;
+        (lut, true)
+    };
+    let project = store.snapshot().map_err(|error| error.to_string())?;
+    if let Err(error) = store.apply(
+        &format!("desktop_input_profile_assign_{stamp:x}"),
+        project.revision,
+        QiCutEditCommand::SetClipInputColorTransform {
+            clip_id: clip_id.to_owned(),
+            lut_id: Some(lut.id.clone()),
+        },
+    ) {
+        let message = format!("Could not set the selected clip's input transform: {error}");
+        return if imported {
+            Err(qicut_cleanup_lut_registration(
+                store, &lut.id, stamp, &message,
+            ))
+        } else {
+            Err(message)
+        };
+    }
+    let project = store.snapshot().map_err(|error| error.to_string())?;
+    Ok(QiCutUiOperationResult {
+        status: format!("Applied OpenFilm input transform: {}", profile.title),
+        project: Some(project),
+        selected_track_id: None,
+        selected_clip_id: Some(clip_id.to_owned()),
+        playhead_us: None,
+        preview: None,
+    })
 }
 
 pub(super) fn qicut_spawn_lut_export(hwnd: HWND, path: PathBuf) -> Result<(), String> {

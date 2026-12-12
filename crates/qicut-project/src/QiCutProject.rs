@@ -40,6 +40,12 @@ pub use qicut_color_transform::{
     QiCutColorTransformChainEntry, QiCutColorTransformChainRole, QiCutColorTransformChainTarget,
     qicut_convert_openfilm_lut_chain_to_cube,
 };
+#[path = "QiCutBuiltinInputTransforms.rs"]
+mod qicut_builtin_input_transforms;
+pub use qicut_builtin_input_transforms::{
+    QiCutBuiltinInputTransform, qicut_builtin_input_transform,
+    qicut_builtin_input_transform_catalog,
+};
 #[path = "QiCutCaptionStyle.rs"]
 mod qicut_caption_style;
 pub use qicut_caption_style::{

@@ -114,7 +114,8 @@ use qicut_media::{
 use qicut_project::{
     QiCutAssetKind, QiCutAudioRole, QiCutClipMotionSlot, QiCutEffect, QiCutTimelineMovePreset,
     QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrackHeightPreset,
-    QiCutTrackKind, qicut_canvas_template_catalog, qicut_clip_motion_preset_catalog,
+    QiCutTrackKind, qicut_builtin_input_transform_catalog, qicut_canvas_template_catalog,
+    qicut_clip_motion_preset_catalog,
 };
 
 const QICUT_CLASS_NAME: &[u16] = &[
@@ -205,6 +206,7 @@ const QICUT_MENU_LAYER_FILTER_BASE: u32 = 30;
 const QICUT_MENU_OPENFILM_FILTER_BASE: u32 = 12_000;
 const QICUT_OPENFILM_FILTER_COUNT: u32 = 66;
 const QICUT_MENU_LUT_APPLY_BASE: u32 = 1_000;
+const QICUT_MENU_LUT_BUILTIN_INPUT_BASE: u32 = 0x0800_0000;
 const QICUT_MENU_LUT_INPUT_BASE: u32 = 0x1000_0000;
 const QICUT_MENU_LUT_OUTPUT_BASE: u32 = 0x2000_0000;
 const QICUT_MENU_LUT_CLIP_OUTPUT_BASE: u32 = 0x3000_0000;
@@ -11834,61 +11836,123 @@ fn qicut_show_lut_menu(hwnd: HWND, x: i32, y: i32) -> Result<(), String> {
         {
             return Err("Windows could not add the LUT import menu item".to_owned());
         }
+        let input_profile_menu = unsafe { CreatePopupMenu() };
+        if input_profile_menu.is_null() {
+            return Err("Windows could not create the OpenFilm input profile menu".to_owned());
+        }
+        let input_profiles = qicut_builtin_input_transform_catalog();
+        let mut input_profile_labels = Vec::<Vec<u16>>::with_capacity(input_profiles.len());
+        for (index, profile) in input_profiles.iter().enumerate() {
+            let Some(command) = u32::try_from(index)
+                .ok()
+                .and_then(|index| QICUT_MENU_LUT_BUILTIN_INPUT_BASE.checked_add(index))
+            else {
+                unsafe { DestroyMenu(input_profile_menu) };
+                return Err("OpenFilm input profile command is out of range".to_owned());
+            };
+            input_profile_labels.push(qicut_wide(profile.title));
+            let label = input_profile_labels
+                .last()
+                .ok_or_else(|| "OpenFilm input profile label was not created".to_owned())?;
+            if unsafe {
+                AppendMenuW(
+                    input_profile_menu,
+                    MF_STRING,
+                    command as usize,
+                    label.as_ptr(),
+                )
+            } == 0
+            {
+                unsafe { DestroyMenu(input_profile_menu) };
+                return Err("Windows could not add an OpenFilm input profile".to_owned());
+            }
+        }
+        labels.push(qicut_wide("OpenFilm Camera / HDR Input"));
+        let input_profile_menu_label = labels
+            .last()
+            .ok_or_else(|| "OpenFilm input profile menu label was not created".to_owned())?;
+        if unsafe {
+            AppendMenuW(
+                menu,
+                MF_POPUP | MF_STRING,
+                input_profile_menu as usize,
+                input_profile_menu_label.as_ptr(),
+            )
+        } == 0
+        {
+            unsafe { DestroyMenu(input_profile_menu) };
+            return Err("Windows could not attach the OpenFilm input profile menu".to_owned());
+        }
         labels.push(qicut_wide("Add OpenFilm Glow"));
+        let glow_label = labels
+            .last()
+            .ok_or_else(|| "OpenFilm glow label was not created".to_owned())?;
         if unsafe {
             AppendMenuW(
                 menu,
                 MF_STRING,
                 QICUT_MENU_ADD_CSS_GLOW as usize,
-                labels[1].as_ptr(),
+                glow_label.as_ptr(),
             )
         } == 0
         {
             return Err("Windows could not add the OpenFilm glow menu item".to_owned());
         }
         labels.push(qicut_wide("Add CSS Drop Shadow"));
+        let drop_shadow_label = labels
+            .last()
+            .ok_or_else(|| "CSS drop-shadow label was not created".to_owned())?;
         if unsafe {
             AppendMenuW(
                 menu,
                 MF_STRING,
                 QICUT_MENU_ADD_CSS_DROP_SHADOW as usize,
-                labels[2].as_ptr(),
+                drop_shadow_label.as_ptr(),
             )
         } == 0
         {
             return Err("Windows could not add the CSS drop-shadow menu item".to_owned());
         }
         labels.push(qicut_wide("Add RGB Curves"));
+        let rgb_curve_label = labels
+            .last()
+            .ok_or_else(|| "RGB curves label was not created".to_owned())?;
         if unsafe {
             AppendMenuW(
                 menu,
                 MF_STRING,
                 QICUT_MENU_ADD_RGB_CURVES as usize,
-                labels[3].as_ptr(),
+                rgb_curve_label.as_ptr(),
             )
         } == 0
         {
             return Err("Windows could not add the RGB curves menu item".to_owned());
         }
         labels.push(qicut_wide("Add Hue Curves"));
+        let hue_curve_label = labels
+            .last()
+            .ok_or_else(|| "Hue curves label was not created".to_owned())?;
         if unsafe {
             AppendMenuW(
                 menu,
                 MF_STRING,
                 QICUT_MENU_ADD_HUE_CURVES as usize,
-                labels[4].as_ptr(),
+                hue_curve_label.as_ptr(),
             )
         } == 0
         {
             return Err("Windows could not add the hue curves menu item".to_owned());
         }
         labels.push(qicut_wide("Add Chroma Key (green)"));
+        let chroma_key_label = labels
+            .last()
+            .ok_or_else(|| "Chroma key label was not created".to_owned())?;
         if unsafe {
             AppendMenuW(
                 menu,
                 MF_STRING,
                 QICUT_MENU_ADD_CHROMA_KEY as usize,
-                labels[5].as_ptr(),
+                chroma_key_label.as_ptr(),
             )
         } == 0
         {
@@ -12338,6 +12402,14 @@ fn qicut_show_lut_menu(hwnd: HWND, x: i32, y: i32) -> Result<(), String> {
         };
         qicut_editor::qicut_set_hue_curve_channel(channel);
         unsafe { InvalidateRect(hwnd, null(), 0) };
+    } else if (QICUT_MENU_LUT_BUILTIN_INPUT_BASE
+        ..QICUT_MENU_LUT_BUILTIN_INPUT_BASE + qicut_builtin_input_transform_catalog().len() as u32)
+        .contains(&command)
+    {
+        let index = (command - QICUT_MENU_LUT_BUILTIN_INPUT_BASE) as usize;
+        if let Some(profile) = qicut_builtin_input_transform_catalog().get(index) {
+            qicut_editor::qicut_spawn_builtin_input_transform(hwnd, profile.id.to_owned())?;
+        }
     } else if command == QICUT_MENU_LUT_CLEAR_INPUT {
         qicut_editor::qicut_set_selected_clip_input_color_transform(None)?;
     } else if command == QICUT_MENU_LUT_CLEAR_OUTPUT {
