@@ -47,6 +47,8 @@ mod qicut_timeline_clipboard;
 mod qicut_timeline_magnet;
 #[path = "QiCutTimelineMagnetMove.rs"]
 mod qicut_timeline_magnet_move;
+#[path = "QiCutTimelineMagnetRate.rs"]
+mod qicut_timeline_magnet_rate;
 #[path = "QiCutTimelineRangeEdit.rs"]
 mod qicut_timeline_range_edit;
 #[path = "QiCutTimelineTracks.rs"]
@@ -460,6 +462,8 @@ pub enum QiCutEditCommand {
     SetClipPlaybackRate {
         clip_id: String,
         playback_rate: QiCutRational,
+        #[serde(default)]
+        magnet: bool,
     },
     MoveClip {
         clip_id: String,
@@ -5255,87 +5259,13 @@ fn apply_command(
         QiCutEditCommand::SetClipPlaybackRate {
             clip_id,
             playback_rate,
-        } => {
-            if !playback_rate.is_valid_playback_rate() {
-                return Err(QiCutCoreError::InvalidOperation(
-                    "playback rate must be between 0.1× and 100×".to_owned(),
-                ));
-            }
-            for sequence in &mut project.sequences {
-                for track in &mut sequence.tracks {
-                    let Some(clip_index) = track.clips.iter().position(|clip| clip.id == clip_id)
-                    else {
-                        continue;
-                    };
-                    if track.locked {
-                        return Err(QiCutCoreError::InvalidOperation(format!(
-                            "track is locked: {}",
-                            track.id
-                        )));
-                    }
-                    let clip = &mut track.clips[clip_index];
-                    let old_duration = clip.timeline_duration_us().ok_or_else(|| {
-                        QiCutCoreError::InvalidOperation(
-                            "clip has an invalid source range or playback rate".to_owned(),
-                        )
-                    })?;
-                    if u64::from(clip.playback_rate.numerator)
-                        * u64::from(playback_rate.denominator)
-                        == u64::from(playback_rate.numerator)
-                            * u64::from(clip.playback_rate.denominator)
-                    {
-                        return Ok(vec![sequence.id.clone(), track.id.clone(), clip_id]);
-                    }
-
-                    let animation_offset_us = clip.animation_offset_us;
-                    clip.motion_presets.clear();
-                    clip.playback_rate = playback_rate;
-                    let new_duration = clip.timeline_duration_us().ok_or_else(|| {
-                        QiCutCoreError::InvalidOperation(
-                            "new playback rate produces an invalid clip duration".to_owned(),
-                        )
-                    })?;
-                    let new_animation_end = animation_offset_us
-                        .checked_add(new_duration)
-                        .ok_or_else(|| {
-                            QiCutCoreError::InvalidOperation(
-                                "clip animation time overflows after changing playback rate"
-                                    .to_owned(),
-                            )
-                        })?;
-                    qicut_retime_clip_animations(
-                        &mut clip.animations,
-                        animation_offset_us,
-                        old_duration,
-                        new_duration,
-                        new_animation_end,
-                    )?;
-                    clip.audio_fade_origin_duration_us = clip
-                        .audio_fade_offset_us
-                        .checked_add(new_duration)
-                        .ok_or_else(|| {
-                            QiCutCoreError::InvalidOperation(
-                                "audio fade time overflows after changing playback rate".to_owned(),
-                            )
-                        })?
-                        .max(clip.audio_fade_in_us)
-                        .max(clip.audio_fade_out_us);
-                    clip.visual_fade_origin_duration_us = clip
-                        .visual_fade_offset_us
-                        .checked_add(new_duration)
-                        .ok_or_else(|| {
-                            QiCutCoreError::InvalidOperation(
-                                "picture fade time overflows after changing playback rate"
-                                    .to_owned(),
-                            )
-                        })?
-                        .max(clip.visual_fade_in_us)
-                        .max(clip.visual_fade_out_us);
-                    return Ok(vec![sequence.id.clone(), track.id.clone(), clip_id]);
-                }
-            }
-            Err(QiCutCoreError::NotFound(clip_id))
-        }
+            magnet,
+        } => qicut_timeline_magnet_rate::qicut_apply_clip_playback_rate(
+            project,
+            clip_id,
+            playback_rate,
+            magnet,
+        ),
         QiCutEditCommand::MoveClip { clip_id, start_us } => {
             qicut_apply_clip_move(project, clip_id, start_us)
         }
@@ -8200,6 +8130,96 @@ fn qicut_clip_source_head_timeline_us(project: &QiCutProject, clip: &QiCutClip) 
         .checked_mul(u128::from(clip.playback_rate.denominator))?
         / u128::from(clip.playback_rate.numerator);
     u64::try_from(timeline_head).ok()
+}
+
+fn qicut_apply_clip_playback_rate_single(
+    project: &mut QiCutProject,
+    clip_id: &str,
+    playback_rate: QiCutRational,
+) -> Result<Vec<String>, QiCutCoreError> {
+    if !playback_rate.is_valid_playback_rate() {
+        return Err(QiCutCoreError::InvalidOperation(
+            "playback rate must be between 0.1× and 100×".to_owned(),
+        ));
+    }
+    for sequence in &mut project.sequences {
+        for track in &mut sequence.tracks {
+            let Some(clip_index) = track.clips.iter().position(|clip| clip.id == clip_id) else {
+                continue;
+            };
+            if track.locked {
+                return Err(QiCutCoreError::InvalidOperation(format!(
+                    "track is locked: {}",
+                    track.id
+                )));
+            }
+            let clip = &mut track.clips[clip_index];
+            let old_duration = clip.timeline_duration_us().ok_or_else(|| {
+                QiCutCoreError::InvalidOperation(
+                    "clip has an invalid source range or playback rate".to_owned(),
+                )
+            })?;
+            if u64::from(clip.playback_rate.numerator) * u64::from(playback_rate.denominator)
+                == u64::from(playback_rate.numerator) * u64::from(clip.playback_rate.denominator)
+            {
+                return Ok(vec![
+                    sequence.id.clone(),
+                    track.id.clone(),
+                    clip_id.to_owned(),
+                ]);
+            }
+
+            let animation_offset_us = clip.animation_offset_us;
+            clip.motion_presets.clear();
+            clip.playback_rate = playback_rate;
+            let new_duration = clip.timeline_duration_us().ok_or_else(|| {
+                QiCutCoreError::InvalidOperation(
+                    "new playback rate produces an invalid clip duration".to_owned(),
+                )
+            })?;
+            let new_animation_end =
+                animation_offset_us
+                    .checked_add(new_duration)
+                    .ok_or_else(|| {
+                        QiCutCoreError::InvalidOperation(
+                            "clip animation time overflows after changing playback rate".to_owned(),
+                        )
+                    })?;
+            qicut_retime_clip_animations(
+                &mut clip.animations,
+                animation_offset_us,
+                old_duration,
+                new_duration,
+                new_animation_end,
+            )?;
+            clip.audio_fade_origin_duration_us = clip
+                .audio_fade_offset_us
+                .checked_add(new_duration)
+                .ok_or_else(|| {
+                    QiCutCoreError::InvalidOperation(
+                        "audio fade time overflows after changing playback rate".to_owned(),
+                    )
+                })?
+                .max(clip.audio_fade_in_us)
+                .max(clip.audio_fade_out_us);
+            clip.visual_fade_origin_duration_us = clip
+                .visual_fade_offset_us
+                .checked_add(new_duration)
+                .ok_or_else(|| {
+                    QiCutCoreError::InvalidOperation(
+                        "picture fade time overflows after changing playback rate".to_owned(),
+                    )
+                })?
+                .max(clip.visual_fade_in_us)
+                .max(clip.visual_fade_out_us);
+            return Ok(vec![
+                sequence.id.clone(),
+                track.id.clone(),
+                clip_id.to_owned(),
+            ]);
+        }
+    }
+    Err(QiCutCoreError::NotFound(clip_id.to_owned()))
 }
 
 fn qicut_apply_linked_ripple_trim(

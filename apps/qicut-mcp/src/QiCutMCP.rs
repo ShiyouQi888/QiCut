@@ -2598,6 +2598,9 @@ pub struct QiCutClipPlaybackRateInput {
     pub clip_id: String,
     /// Rational playback rate from 0.1× through 100×, matching OpenFilm.
     pub playback_rate: QiCutRational,
+    /// Ripple following clips when the edited clip is on the main video lane.
+    #[serde(default)]
+    pub magnet: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -16601,7 +16604,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "clip.set_playback_rate",
-        description = "Set a timeline clip's playback rate using a positive rational number from 0.1× through 100×. The clip keeps its source range and timeline start; its timeline duration, clip keyframe timing, and fade envelope are updated as one undoable revision. Audio uses a pitch-preserving atempo chain in native playback and final renders."
+        description = "Set a timeline clip and its explicit link-group members to a positive rational playback rate from 0.1× through 100×. Source ranges and timeline starts are preserved while durations, keyframes, and fade envelopes update. Set magnet=true (omitted defaults to false) to ripple following clips when the selected clip is on the sequence's main video lane; pointer-independent ripple uses the selected clip's original end. Audio uses a pitch-preserving atempo chain in native playback and final renders."
     )]
     async fn clip_set_playback_rate(
         &self,
@@ -16613,6 +16616,7 @@ impl QiCutMcpServer {
         let command = QiCutEditCommand::SetClipPlaybackRate {
             clip_id: input.clip_id,
             playback_rate: input.playback_rate,
+            magnet: input.magnet.unwrap_or(false),
         };
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {

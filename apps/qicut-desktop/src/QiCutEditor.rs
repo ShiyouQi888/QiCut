@@ -6313,6 +6313,34 @@ fn qicut_timeline_magnet_preference() -> bool {
         .unwrap_or(true)
 }
 
+fn qicut_timeline_magnet_applies_to_clip(clip_id: &str) -> bool {
+    let Some(state) = qicut_lock_state() else {
+        return false;
+    };
+    if !state.timeline_magnet_enabled {
+        return false;
+    }
+    let Some(sequence) = state.project.as_ref().and_then(|project| {
+        project
+            .sequences
+            .iter()
+            .find(|sequence| Some(&sequence.id) == state.selected_sequence_id.as_ref())
+    }) else {
+        return false;
+    };
+    let main_track_id = sequence
+        .tracks
+        .iter()
+        .find(|track| track.kind == QiCutTrackKind::Video)
+        .map(|track| track.id.as_str());
+    let source_track_id = sequence
+        .tracks
+        .iter()
+        .find(|track| track.clips.iter().any(|clip| clip.id == clip_id))
+        .map(|track| track.id.as_str());
+    main_track_id.is_some() && main_track_id == source_track_id
+}
+
 pub(super) fn qicut_toggle_timeline_magnet() {
     let enabled = {
         let Some(mut state) = qicut_lock_state() else {
@@ -13289,10 +13317,12 @@ pub(super) fn qicut_adjust_selected_clip_property(
         {
             return Ok(());
         }
+        let magnet = qicut_timeline_magnet_applies_to_clip(&clip.id);
         return qicut_apply_command(
             QiCutEditCommand::SetClipPlaybackRate {
                 clip_id: clip.id,
                 playback_rate,
+                magnet,
             },
             format!("Set clip playback rate to {next:.2}×"),
         );
