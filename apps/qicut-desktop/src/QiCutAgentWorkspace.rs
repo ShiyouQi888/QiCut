@@ -32,12 +32,12 @@ use windows_sys::Win32::{
         Input::KeyboardAndMouse::EnableWindow,
         Shell::{DefSubclassProc, SUBCLASSPROC, SetWindowSubclass},
         WindowsAndMessaging::{
-            CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CBS_DROPDOWNLIST, CBS_HASSTRINGS,
-            CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, ES_AUTOHSCROLL, ES_AUTOVSCROLL,
-            ES_MULTILINE, ES_READONLY, ES_WANTRETURN, GetClientRect, GetDlgItem,
-            GetWindowTextLengthW, GetWindowTextW, IDC_ARROW, IDYES, LoadCursorW,
-            MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_YESNO, MessageBoxW, MoveWindow,
-            PostMessageW, RegisterClassW, SW_SHOW, SendMessageW, SetForegroundWindow,
+            CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL, CBS_AUTOHSCROLL,
+            CBS_DROPDOWN, CBS_DROPDOWNLIST, CBS_HASSTRINGS, CW_USEDEFAULT, CreateWindowExW,
+            DefWindowProcW, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, ES_WANTRETURN,
+            GetClientRect, GetDlgItem, GetWindowTextLengthW, GetWindowTextW, IDC_ARROW, IDYES,
+            LoadCursorW, MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_YESNO, MessageBoxW,
+            MoveWindow, PostMessageW, RegisterClassW, SW_SHOW, SendMessageW, SetForegroundWindow,
             SetWindowTextW, ShowWindow, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY, WM_DROPFILES,
             WM_PASTE, WM_SIZE, WNDCLASSW, WS_CHILD, WS_EX_CLIENTEDGE, WS_OVERLAPPEDWINDOW,
             WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
@@ -93,12 +93,14 @@ const QICUT_AGENT_CONTROL_ATTACH_IMAGE: u16 = 5213;
 const QICUT_AGENT_CONTROL_CLEAR_ATTACHMENTS: u16 = 5214;
 const QICUT_AGENT_CONTROL_ATTACHMENT_STATUS: u16 = 5215;
 const QICUT_AGENT_CONTROL_PASTE_IMAGE: u16 = 5216;
+const QICUT_AGENT_CONTROL_DISCOVER_MODELS: u16 = 5217;
 const QICUT_AGENT_PROMPT_SUBCLASS_ID: usize = 1;
 const QICUT_AGENT_CBN_SELCHANGE: u16 = 1;
 const QICUT_AGENT_WM_APPROVAL: u32 = 0x8000 + 62;
 const QICUT_AGENT_WM_COMPLETE: u32 = 0x8000 + 63;
 const QICUT_AGENT_WM_STREAM: u32 = 0x8000 + 64;
 const QICUT_AGENT_WM_ATTACHMENT_READY: u32 = 0x8000 + 65;
+const QICUT_AGENT_WM_MODELS_READY: u32 = 0x8000 + 66;
 const QICUT_AGENT_TRANSCRIPT_LIMIT: usize = 120_000;
 const QICUT_AGENT_APPROVAL_TIMEOUT: Duration = Duration::from_secs(300);
 const QICUT_AGENT_MAX_DRAFT_IMAGES: usize = 20;
@@ -115,6 +117,8 @@ static QICUT_AGENT_NEXT_ATTACHMENT_TOKEN: AtomicU64 = AtomicU64::new(1);
 type QiCutAgentAttachmentResult =
     Result<Vec<qicut_agent_runtime::QiCutAgentImageAttachment>, String>;
 type QiCutAgentAttachmentResultSlot = Arc<Mutex<Vec<(u64, QiCutAgentAttachmentResult)>>>;
+type QiCutAgentModelDiscoveryResult = (String, Result<(Vec<String>, bool), String>);
+type QiCutAgentModelDiscoveryResultSlot = Arc<Mutex<Option<QiCutAgentModelDiscoveryResult>>>;
 
 struct QiCutAgentApproval {
     tool_name: String,
@@ -138,6 +142,8 @@ struct QiCutAgentWindowState {
     attachments: Vec<qicut_agent_runtime::QiCutAgentImageAttachment>,
     pending_attachment_token: Option<u64>,
     attachment_results: QiCutAgentAttachmentResultSlot,
+    pending_model_service_id: Option<String>,
+    model_results: QiCutAgentModelDiscoveryResultSlot,
     streaming_text_started: bool,
     stream_chunks: Arc<Mutex<Vec<String>>>,
     shared_result: Arc<Mutex<Option<Result<qicut_agent_runtime::QiCutAgentTurn, String>>>>,
@@ -261,6 +267,10 @@ unsafe extern "system" fn qicut_agent_window_proc(
                     super::qicut_service_settings::qicut_open(hwnd);
                     return 0;
                 }
+                if notification == 0 && command == QICUT_AGENT_CONTROL_DISCOVER_MODELS {
+                    qicut_agent_discover_models(hwnd);
+                    return 0;
+                }
                 if notification == QICUT_AGENT_CBN_SELCHANGE
                     && command == QICUT_AGENT_CONTROL_SESSION
                 {
@@ -297,6 +307,10 @@ unsafe extern "system" fn qicut_agent_window_proc(
             }
             QICUT_AGENT_WM_ATTACHMENT_READY => {
                 qicut_agent_complete_attachment(hwnd);
+                0
+            }
+            QICUT_AGENT_WM_MODELS_READY => {
+                qicut_agent_complete_model_discovery(hwnd);
                 0
             }
             WM_DROPFILES => {
@@ -438,6 +452,8 @@ unsafe fn qicut_agent_initialize_window(hwnd: HWND) {
         attachments: Vec::new(),
         pending_attachment_token: None,
         attachment_results: Arc::new(Mutex::new(Vec::new())),
+        pending_model_service_id: None,
+        model_results: Arc::new(Mutex::new(None)),
         streaming_text_started: false,
         stream_chunks: Arc::new(Mutex::new(Vec::new())),
         shared_result: Arc::new(Mutex::new(None)),
@@ -516,10 +532,20 @@ unsafe fn qicut_agent_create_controls(hwnd: HWND) {
         );
         qicut_agent_create_control(
             hwnd,
-            "EDIT",
+            "COMBOBOX",
             "gpt-4o-mini",
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL as u32,
+            WS_CHILD
+                | WS_VISIBLE
+                | WS_TABSTOP
+                | (CBS_DROPDOWN | CBS_HASSTRINGS | CBS_AUTOHSCROLL) as u32,
             QICUT_AGENT_CONTROL_MODEL,
+        );
+        qicut_agent_create_control(
+            hwnd,
+            "BUTTON",
+            "Models",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+            QICUT_AGENT_CONTROL_DISCOVER_MODELS,
         );
         qicut_agent_create_control(
             hwnd,
@@ -716,6 +742,174 @@ unsafe fn qicut_agent_refresh_services(hwnd: HWND) {
     unsafe { qicut_agent_append_message(hwnd, "QiCut service list refreshed.") };
 }
 
+unsafe fn qicut_agent_discover_models(hwnd: HWND) {
+    let selection = unsafe {
+        SendMessageW(
+            GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_SERVICE)),
+            CB_GETCURSEL,
+            0,
+            0,
+        )
+    };
+    let service = QICUT_AGENT_WINDOWS
+        .get()
+        .and_then(|windows| windows.lock().ok())
+        .and_then(|windows| {
+            let state = windows.get(&(hwnd as isize))?;
+            state
+                .services
+                .get(usize::try_from(selection).ok()?)
+                .cloned()
+        });
+    let Some(service) = service else {
+        unsafe {
+            qicut_agent_append_message(
+                hwnd,
+                "Choose a configured QiCut service before discovering its models.",
+            )
+        };
+        return;
+    };
+    if !service.has_key {
+        unsafe {
+            qicut_agent_append_message(
+                hwnd,
+                "Save a credential for the selected QiCut service before discovering models.",
+            )
+        };
+        return;
+    }
+    let result_slot = QICUT_AGENT_WINDOWS
+        .get()
+        .and_then(|windows| windows.lock().ok())
+        .and_then(|mut windows| {
+            let state = windows.get_mut(&(hwnd as isize))?;
+            if state.pending || state.pending_model_service_id.is_some() {
+                return None;
+            }
+            state.pending_model_service_id = Some(service.id.clone());
+            Some(Arc::clone(&state.model_results))
+        });
+    let Some(result_slot) = result_slot else {
+        return;
+    };
+    unsafe {
+        qicut_agent_layout(hwnd);
+        qicut_agent_append_message(
+            hwnd,
+            &format!("Discovering model IDs from {}…", service.name),
+        );
+    }
+    let window_id = hwnd as isize;
+    thread::spawn(move || {
+        let result = qicut_agent_runtime::qicut_agent_service_models(&service.id);
+        if let Ok(mut slot) = result_slot.lock() {
+            *slot = Some((service.id, result));
+        }
+        unsafe {
+            PostMessageW(window_id as HWND, QICUT_AGENT_WM_MODELS_READY, 0, 0);
+        }
+    });
+}
+
+unsafe fn qicut_agent_complete_model_discovery(hwnd: HWND) {
+    let completion = QICUT_AGENT_WINDOWS
+        .get()
+        .and_then(|windows| windows.lock().ok())
+        .and_then(|windows| {
+            let state = windows.get(&(hwnd as isize))?;
+            state
+                .model_results
+                .lock()
+                .ok()
+                .and_then(|mut result| result.take())
+        });
+    let Some((service_id, result)) = completion else {
+        if let Some(mut windows) = QICUT_AGENT_WINDOWS
+            .get()
+            .and_then(|windows| windows.lock().ok())
+            && let Some(state) = windows.get_mut(&(hwnd as isize))
+        {
+            state.pending_model_service_id = None;
+        }
+        unsafe { qicut_agent_layout(hwnd) };
+        return;
+    };
+
+    let selected_service_id = unsafe {
+        let selection = SendMessageW(
+            GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_SERVICE)),
+            CB_GETCURSEL,
+            0,
+            0,
+        );
+        QICUT_AGENT_WINDOWS
+            .get()
+            .and_then(|windows| windows.lock().ok())
+            .and_then(|windows| {
+                windows
+                    .get(&(hwnd as isize))?
+                    .services
+                    .get(usize::try_from(selection).ok()?)
+                    .map(|service| service.id.clone())
+            })
+    };
+    let pending_service_id = QICUT_AGENT_WINDOWS
+        .get()
+        .and_then(|windows| windows.lock().ok())
+        .and_then(|mut windows| {
+            windows
+                .get_mut(&(hwnd as isize))
+                .and_then(|state| state.pending_model_service_id.take())
+        });
+    unsafe { qicut_agent_layout(hwnd) };
+    if pending_service_id.as_deref() != Some(service_id.as_str())
+        || selected_service_id.as_deref() != Some(service_id.as_str())
+    {
+        unsafe {
+            qicut_agent_append_message(
+                hwnd,
+                "Discarded a model catalog because the selected QiCut service changed.",
+            )
+        };
+        return;
+    }
+
+    match result {
+        Ok((models, truncated)) => {
+            let previous_model = unsafe { qicut_agent_read_text(hwnd, QICUT_AGENT_CONTROL_MODEL) };
+            let combo = unsafe { GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_MODEL)) };
+            unsafe { SendMessageW(combo, CB_RESETCONTENT, 0, 0) };
+            for model in &models {
+                let label = qicut_wide(model);
+                unsafe { SendMessageW(combo, CB_ADDSTRING, 0, label.as_ptr() as isize) };
+            }
+            let previous_model = qicut_wide(&previous_model);
+            unsafe { SetWindowTextW(combo, previous_model.as_ptr()) };
+            let suffix = if truncated {
+                " The service returned more than QiCut's 500-model display limit."
+            } else {
+                ""
+            };
+            unsafe {
+                qicut_agent_append_message(
+                    hwnd,
+                    &format!(
+                        "Loaded {} model IDs from the selected service. Choose one from the model field or keep typing a custom ID.{suffix}",
+                        models.len()
+                    ),
+                )
+            };
+        }
+        Err(error) => unsafe {
+            qicut_agent_append_message(
+                hwnd,
+                &format!("Model discovery failed for the selected service: {error}"),
+            )
+        },
+    }
+}
+
 unsafe fn qicut_agent_fill_session_combo(hwnd: HWND) {
     let state = QICUT_AGENT_WINDOWS
         .get()
@@ -760,7 +954,12 @@ unsafe fn qicut_agent_layout(hwnd: HWND) {
     let width = (client.right - client.left).max(620);
     let height = (client.bottom - client.top).max(500);
     let margin = 12;
-    let top_width = (width - margin * 3) / 2;
+    let model_button_width = 86;
+    let top_gap = 8;
+    let service_width = (width - margin * 2 - model_button_width - top_gap * 2) / 2;
+    let model_x = margin + service_width + top_gap;
+    let model_button_x = width - margin - model_button_width;
+    let model_width = (model_button_x - top_gap - model_x).max(120);
     let transcript_y = 84;
     let transcript_height = (height - 288).max(150);
     let prompt_y = transcript_y + transcript_height + 42;
@@ -770,15 +969,23 @@ unsafe fn qicut_agent_layout(hwnd: HWND) {
             GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_SERVICE)),
             margin,
             12,
-            top_width,
-            260,
+            service_width,
+            280,
             1,
         );
         MoveWindow(
             GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_MODEL)),
-            margin * 2 + top_width,
+            model_x,
             12,
-            top_width,
+            model_width,
+            280,
+            1,
+        );
+        MoveWindow(
+            GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_DISCOVER_MODELS)),
+            model_button_x,
+            12,
+            model_button_width,
             28,
             1,
         );
@@ -894,6 +1101,26 @@ unsafe fn qicut_agent_layout(hwnd: HWND) {
             28,
             1,
         );
+        let (pending, model_discovery_pending) = QICUT_AGENT_WINDOWS
+            .get()
+            .and_then(|windows| windows.lock().ok())
+            .and_then(|windows| {
+                windows
+                    .get(&(hwnd as isize))
+                    .map(|state| (state.pending, state.pending_model_service_id.is_some()))
+            })
+            .unwrap_or((false, false));
+        for control in [
+            QICUT_AGENT_CONTROL_SERVICE,
+            QICUT_AGENT_CONTROL_MODEL,
+            QICUT_AGENT_CONTROL_DISCOVER_MODELS,
+            QICUT_AGENT_CONTROL_MANAGE_SERVICES,
+        ] {
+            EnableWindow(
+                GetDlgItem(hwnd, i32::from(control)),
+                i32::from(!pending && !model_discovery_pending),
+            );
+        }
     }
 }
 
@@ -2202,13 +2429,30 @@ fn qicut_agent_set_pending(hwnd: HWND, pending: bool) {
             GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_CANCEL)),
             i32::from(pending),
         );
+        let model_discovery_pending = QICUT_AGENT_WINDOWS
+            .get()
+            .and_then(|windows| windows.lock().ok())
+            .and_then(|windows| {
+                windows
+                    .get(&(hwnd as isize))
+                    .map(|state| state.pending_model_service_id.is_some())
+            })
+            .unwrap_or(false);
         for control in [
             QICUT_AGENT_CONTROL_SERVICE,
             QICUT_AGENT_CONTROL_MODEL,
+            QICUT_AGENT_CONTROL_DISCOVER_MODELS,
+            QICUT_AGENT_CONTROL_MANAGE_SERVICES,
+        ] {
+            EnableWindow(
+                GetDlgItem(hwnd, i32::from(control)),
+                i32::from(!pending && !model_discovery_pending),
+            );
+        }
+        for control in [
             QICUT_AGENT_CONTROL_SESSION,
             QICUT_AGENT_CONTROL_NEW_SESSION,
             QICUT_AGENT_CONTROL_DELETE_SESSION,
-            QICUT_AGENT_CONTROL_MANAGE_SERVICES,
             QICUT_AGENT_CONTROL_PROMPT,
         ] {
             EnableWindow(GetDlgItem(hwnd, i32::from(control)), i32::from(!pending));

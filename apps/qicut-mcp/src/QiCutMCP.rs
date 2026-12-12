@@ -146,7 +146,7 @@ use qicut_render_jobs::{
     QiCutRenderJobSnapshot, QiCutRenderPreset,
 };
 use qicut_services::{
-    QiCutServiceCallResponse, QiCutServiceRequest, QiCutServiceStore,
+    QiCutServiceCallResponse, QiCutServiceError, QiCutServiceRequest, QiCutServiceStore,
     qicut_fetch_openfilm_library_file,
 };
 use rmcp::{
@@ -10295,63 +10295,29 @@ impl QiCutMcpServer {
             Ok(services) => services,
             Err(error) => return Self::response_error("SERVICE_SETTINGS_ERROR", error.to_string()),
         };
-        let response = match services.call_bounded(
-            &input.service_id,
-            QiCutServiceRequest {
-                method: "GET",
-                path: "models",
-                headers: &[],
-                content_type: None,
-                body: None,
-                response_completion: None,
-            },
-            2 << 20,
-        ) {
-            Ok(response) => response,
+        let catalog = match services.models(&input.service_id) {
+            Ok(catalog) => catalog,
+            Err(QiCutServiceError::InvalidModelCatalog(error)) => {
+                return Self::response_error("INVALID_MODEL_CATALOG", error);
+            }
             Err(error) => return Self::response_error("SERVICE_MODELS_ERROR", error.to_string()),
         };
-        if !(200..300).contains(&response.status) {
-            return Self::response_error(
-                "SERVICE_MODELS_ERROR",
-                format!(
-                    "Configured service returned HTTP {} for its models endpoint",
-                    response.status
-                ),
-            );
-        }
-        let catalog: Value = match serde_json::from_slice(&response.body) {
-            Ok(catalog) => catalog,
-            Err(error) => return Self::response_error("INVALID_MODEL_CATALOG", error.to_string()),
-        };
-        let Some(entries) = catalog.get("data").and_then(Value::as_array) else {
-            return Self::response_error(
-                "INVALID_MODEL_CATALOG",
-                "The service response must contain a JSON `data` array",
-            );
-        };
-        let mut models: Vec<Value> = entries
+        let models = catalog
+            .models
             .iter()
-            .filter_map(|entry| {
-                let id = entry.get("id")?.as_str()?.trim();
-                if id.is_empty() || id.len() > 512 || id.chars().any(char::is_control) {
-                    return None;
-                }
-                let owned_by = entry
-                    .get("owned_by")
-                    .and_then(Value::as_str)
-                    .filter(|owner| owner.len() <= 128 && !owner.chars().any(char::is_control));
-                let created = entry.get("created").and_then(Value::as_u64);
-                Some(json!({"id": id, "owned_by": owned_by, "created": created}))
+            .map(|model| {
+                json!({
+                    "id": model.id,
+                    "owned_by": model.owned_by,
+                    "created": model.created
+                })
             })
-            .take(501)
-            .collect();
-        let truncated = models.len() > 500;
-        models.truncate(500);
+            .collect::<Vec<_>>();
         Self::response_ok(json!({
             "project_id": input.project_id,
             "service_id": input.service_id,
             "model_count": models.len(),
-            "truncated": truncated,
+            "truncated": catalog.truncated,
             "models": models
         }))
     }

@@ -11,9 +11,9 @@
 
 ## Native desktop AI workspace
 
-The Windows desktop exposes **AI Workspace** beside Preview in the main toolbar. Select a saved user service and model ID, then describe the edit or animation. The AI workspace uses OpenAI Chat Completions at the configured service base URL plus `chat/completions`; credentials remain in QiCut's protected service registry.
+The Windows desktop exposes **AI Workspace** beside Preview in the main toolbar. Select a saved user service, click **Models** to load its bounded `/models` catalog, or type a custom model ID, then describe the edit or animation. Discovery runs in the background, retains custom IDs, and never exposes the saved credential. The AI workspace uses OpenAI Chat Completions at the configured service base URL plus `chat/completions`; credentials remain in QiCut's protected service registry.
 
-Example service setup: `qicut service add --name "AI Chat" --url https://api.openai.com/v1 --key-env OPENAI_API_KEY --note "OpenAI-compatible Chat Completions"`. The default model field is editable because compatible providers expose different model IDs; services that do not use Bearer authentication can set `--auth-header` when the service is configured.
+Example service setup: `qicut service add --name "AI Chat" --url https://api.openai.com/v1 --key-env OPENAI_API_KEY --note "OpenAI-compatible Chat Completions"`. The model field stays editable because compatible providers expose different model IDs; **Models** queries the selected configured service using its protected credential and lists at most 500 validated IDs from a 2 MiB response. Services that do not use Bearer authentication can set `--auth-header` when the service is configured.
 
 For each user request the desktop starts `qicut-mcp --project <manifest>` over local stdio, performs MCP initialization, and reads the live paginated `tools/list`. It sends concise tool descriptions to the model for discovery, then supplies full JSON schemas only for the selected tools (maximum 32 per turn). If a later call needs a new capability, the model can request another selection from that live catalog. Tool calls are bounded to 32 per turn and eight model rounds. Each call uses the same MCP server and revision-checked project commands available to external agents.
 
@@ -86,7 +86,7 @@ The native **Package…** toolbar menu provides the same package format. Desktop
 | plugin.uninstall | Move one project plugin out of discovery into the project-local recovery archive. |
 | plugin.tools / plugin.call | Discover and call a tool from one HTTP MCP server declared by a project plugin. QiCut re-resolves its exact configured service and revalidates the remote tool before each call. |
 | service.list | List user-configured HTTP services without exposing saved credentials. |
-| service.models | Query a configured OpenAI-compatible /models catalog with the saved credential; bounded read-only response. |
+| service.models | Query a configured OpenAI-compatible /models catalog with the saved credential; validate and deduplicate up to 500 IDs from a 2 MiB response. The native AI workspace uses the same service-layer parser. |
 | service.call | Call one configured service under its fixed URL with JSON/text or multipart form data; import text/JSON or supported media responses. |
 | mcp.connector.list | List fixed user-configured HTTP endpoints that may host MCP Streamable HTTP servers without making a network request. |
 | mcp.connector.tools | Negotiate a remote MCP session and read its paginated tool catalog and input schemas. |

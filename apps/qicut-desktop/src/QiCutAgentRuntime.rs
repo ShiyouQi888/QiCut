@@ -11,7 +11,9 @@ use std::{
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use qicut_services::{QiCutServiceCallResponse, QiCutServiceRequest, QiCutServiceStore};
+use qicut_services::{
+    QiCutServiceCallResponse, QiCutServiceModelCatalog, QiCutServiceRequest, QiCutServiceStore,
+};
 use serde_json::{Value, json};
 
 const QICUT_AGENT_MAX_MODEL_CHARS: usize = 200;
@@ -229,6 +231,17 @@ pub(super) fn qicut_agent_services() -> Result<Vec<QiCutAgentService>, String> {
         .collect::<Vec<_>>();
     services.sort_by_key(|service| service.name.to_lowercase());
     Ok(services)
+}
+
+pub(super) fn qicut_agent_service_models(service_id: &str) -> Result<(Vec<String>, bool), String> {
+    let store = QiCutServiceStore::for_current_user().map_err(|error| error.to_string())?;
+    let QiCutServiceModelCatalog { models, truncated } = store
+        .models(service_id)
+        .map_err(|error| error.to_string())?;
+    Ok((
+        models.into_iter().map(|model| model.id).collect(),
+        truncated,
+    ))
 }
 
 pub(super) fn qicut_agent_turn<F, D, T, C>(

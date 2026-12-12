@@ -30,6 +30,9 @@ pub use qicut_pixabay_media_fetch::{
 #[path = "QiCutPinnedVisionModelFetch.rs"]
 mod qicut_pinned_vision_model_fetch;
 pub use qicut_pinned_vision_model_fetch::qicut_fetch_openfilm_vitmatte_model;
+#[path = "QiCutServiceModels.rs"]
+mod qicut_service_models;
+pub use qicut_service_models::{QiCutServiceModel, QiCutServiceModelCatalog};
 
 const QICUT_SERVICE_SCHEMA_VERSION: u32 = 1;
 const QICUT_SERVICE_FILE_NAME: &str = "QiCut-Services.json";
@@ -56,6 +59,8 @@ pub enum QiCutServiceError {
     Credential(String),
     #[error("QiCut service request failed: {0}")]
     Request(String),
+    #[error("invalid QiCut service model catalog: {0}")]
+    InvalidModelCatalog(String),
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -390,6 +395,31 @@ impl QiCutServiceStore {
         let summary = service.summary();
         self.save_registry(&registry)?;
         Ok(summary)
+    }
+
+    /// Query and validate one configured OpenAI-compatible service's bounded model catalog.
+    /// Credentials stay inside the service store and are never included in the returned catalog.
+    pub fn models(&self, id: &str) -> Result<QiCutServiceModelCatalog, QiCutServiceError> {
+        const RESPONSE_LIMIT: u64 = 2 << 20;
+        let response = self.call_bounded(
+            id,
+            QiCutServiceRequest {
+                method: "GET",
+                path: "models",
+                headers: &[],
+                content_type: None,
+                body: None,
+                response_completion: None,
+            },
+            RESPONSE_LIMIT,
+        )?;
+        if !(200..300).contains(&response.status) {
+            return Err(QiCutServiceError::Request(format!(
+                "configured service returned HTTP {} for its models endpoint",
+                response.status
+            )));
+        }
+        qicut_service_models::qicut_parse_service_model_catalog(&response.body)
     }
 
     pub fn call(

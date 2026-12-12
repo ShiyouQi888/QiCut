@@ -187,3 +187,7 @@ The native timeline exposes clip audio gain as a hover-only line for audio clips
 ## Native timeline track badges
 
 The Win32 timeline derives OpenFilm-style track badges from the active sequence order on each paint. Video and Overlay lanes share the visual stack and count upward from the bottom as V1, V2, and so on; Audio lanes count downward from the top as A1, A2, and so on. Caption lanes retain their CC type badge. QiCut's existing lane-kind color badge and saved track name remain visible, and the derived numbers never alter project data or MCP track IDs.
+
+## Native AI model discovery
+
+The Win32 AI Workspace exposes an editable model field and a background Models action. Both the desktop picker and MCP `service.models` call `QiCutServiceStore::models`, which keeps credentials in the protected service store, caps the response at 2 MiB, validates and deduplicates model IDs, and returns at most 500 choices. The UI preserves custom model IDs and discards a result if its selected service changed while the request was running.
