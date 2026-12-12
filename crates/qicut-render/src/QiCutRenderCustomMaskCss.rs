@@ -248,6 +248,7 @@ fn qicut_custom_mask_css_position_transition(
     else {
         return Ok(None);
     };
+    // CSS size keywords and comma-separated lists need different interpolation rules.
     if left_mask.image != right_mask.image
         || left_mask.composite != right_mask.composite
         || left_mask.mode != right_mask.mode
@@ -450,6 +451,7 @@ fn qicut_css_mask_size_is_interpolable(value: Option<&str>) -> bool {
 }
 
 fn qicut_css_mask_layer_supports_size_animation(image: &str, layer: &QiCutCssMaskLayer) -> bool {
+    // Radial radii and diagonal linear directions are resolved against the endpoint box today.
     match layer {
         QiCutCssMaskLayer::Linear { .. } => {
             let Some(open) = image.find('(') else {
