@@ -2736,6 +2736,9 @@ pub struct QiCutTimelineCloseGapInput {
     pub track_id: String,
     pub gap_start_us: u64,
     pub gap_end_us: u64,
+    /// Carry rides-on-footage clips with their host clips; defaults to true.
+    #[serde(default)]
+    pub linkage: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -2745,6 +2748,9 @@ pub struct QiCutTimelineCloseTrackGapsInput {
     pub operation_id: String,
     pub sequence_id: String,
     pub track_id: String,
+    /// Carry rides-on-footage clips with their host clips; defaults to true.
+    #[serde(default)]
+    pub linkage: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -2755,6 +2761,9 @@ pub struct QiCutTimelineCloseMainGapsInput {
     pub operation_id: String,
     #[schemars(length(min = 1, max = 128))]
     pub sequence_id: String,
+    /// Carry rides-on-footage clips with their host clips; defaults to true.
+    #[serde(default)]
+    pub linkage: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -16911,7 +16920,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "timeline.close_gap",
-        description = "Close one exact empty interval between clips on a sequence track. Clips after the gap move left by its duration; linked members move by the same offset. The interval must be wider than 1 ms, contain no clip, match the previous clip end and next clip start exactly, and have at least one downstream clip. Locked tracks and saved-transition-owned clips reject the atomic, revision-checked edit."
+        description = "Close one exact empty interval between clips on a sequence track. Clips after the gap move left by its duration; linked members move by the same offset. Linkage defaults to true and carries eligible riders with their main-track host; set linkage=false to keep rider starts independent. The interval must be wider than 1 ms, contain no clip, match the previous clip end and next clip start exactly, and have at least one downstream clip. Locked tracks and saved-transition-owned clips reject the atomic, revision-checked edit."
     )]
     async fn timeline_close_gap(
         &self,
@@ -16925,6 +16934,7 @@ impl QiCutMcpServer {
             track_id: input.track_id,
             gap_start_us: input.gap_start_us,
             gap_end_us: input.gap_end_us,
+            linkage: input.linkage.unwrap_or(true),
         };
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {
@@ -16940,7 +16950,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "timeline.close_track_gaps",
-        description = "Close every gap before or between clips on one sequence track, processing from the end toward the start. Each downstream linked group moves with its track participants. A trailing empty region after the last clip is not changed. Locked tracks or transition-owned clips reject the atomic, revision-checked edit."
+        description = "Close every gap before or between clips on one sequence track, processing from the end toward the start. Each downstream linked group moves with its track participants. Linkage defaults to true and carries eligible riders with shifted main-track hosts; set linkage=false to keep rider starts independent. A trailing empty region after the last clip is not changed. Locked tracks or transition-owned clips reject the atomic, revision-checked edit."
     )]
     async fn timeline_close_track_gaps(
         &self,
@@ -16952,6 +16962,7 @@ impl QiCutMcpServer {
         let command = QiCutEditCommand::CloseTrackGaps {
             sequence_id: input.sequence_id,
             track_id: input.track_id,
+            linkage: input.linkage.unwrap_or(true),
         };
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {
@@ -16967,7 +16978,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "timeline.close_main_gaps",
-        description = "Close all leading and interior gaps on the sequence's primary video track, processing from the end toward the start. Linked clip groups move by the same offset; other tracks stay fixed unless they share those explicit link groups. A trailing empty region after the last clip is not changed. A locked primary track, saved-transition-owned clips, or a sequence without a primary video track rejects the atomic, revision-checked edit."
+        description = "Close all leading and interior gaps on the sequence's primary video track, processing from the end toward the start. Linked clip groups move by the same offset. Linkage defaults to true and carries eligible riders to their shifted hosts; set linkage=false to keep rider starts independent. A trailing empty region after the last clip is not changed. A locked primary track, saved-transition-owned clips, or a sequence without a primary video track rejects the atomic, revision-checked edit."
     )]
     async fn timeline_close_main_gaps(
         &self,
@@ -16978,6 +16989,7 @@ impl QiCutMcpServer {
         }
         let command = QiCutEditCommand::CloseMainTrackGaps {
             sequence_id: input.sequence_id,
+            linkage: input.linkage.unwrap_or(true),
         };
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {

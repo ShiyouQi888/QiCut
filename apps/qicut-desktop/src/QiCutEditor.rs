@@ -12902,6 +12902,7 @@ pub(super) fn qicut_close_gap_at_playhead() -> Result<(), String> {
     }
     let gap_end_us =
         gap_end_us.ok_or_else(|| "There is no later clip on the selected track".to_owned())?;
+    let linkage = state.timeline_linkage_enabled;
     drop(state);
     qicut_apply_command(
         QiCutEditCommand::CloseGap {
@@ -12909,6 +12910,7 @@ pub(super) fn qicut_close_gap_at_playhead() -> Result<(), String> {
             track_id: selected_track_id,
             gap_start_us,
             gap_end_us,
+            linkage,
         },
         "Closed the track gap at the playhead".to_owned(),
     )
@@ -12941,11 +12943,13 @@ pub(super) fn qicut_close_selected_track_gaps() -> Result<(), String> {
         })
         .or_else(|| state.selected_track_id.clone())
         .ok_or_else(|| "Select a track before closing its gaps".to_owned())?;
+    let linkage = state.timeline_linkage_enabled;
     drop(state);
     qicut_apply_command(
         QiCutEditCommand::CloseTrackGaps {
             sequence_id,
             track_id,
+            linkage,
         },
         "Closed all gaps on the selected track".to_owned(),
     )
@@ -12957,9 +12961,13 @@ pub(super) fn qicut_close_main_track_gaps() -> Result<(), String> {
         .selected_sequence_id
         .clone()
         .ok_or_else(|| "Select a sequence before closing main-track gaps".to_owned())?;
+    let linkage = state.timeline_linkage_enabled;
     drop(state);
     qicut_apply_command(
-        QiCutEditCommand::CloseMainTrackGaps { sequence_id },
+        QiCutEditCommand::CloseMainTrackGaps {
+            sequence_id,
+            linkage,
+        },
         "Closed all gaps on the primary video track".to_owned(),
     )
 }

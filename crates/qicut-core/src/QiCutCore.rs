@@ -563,13 +563,19 @@ pub enum QiCutEditCommand {
         track_id: String,
         gap_start_us: u64,
         gap_end_us: u64,
+        #[serde(default = "qicut_linkage_enabled_default")]
+        linkage: bool,
     },
     CloseTrackGaps {
         sequence_id: String,
         track_id: String,
+        #[serde(default = "qicut_linkage_enabled_default")]
+        linkage: bool,
     },
     CloseMainTrackGaps {
         sequence_id: String,
+        #[serde(default = "qicut_linkage_enabled_default")]
+        linkage: bool,
     },
     FillClipGaps {
         sequence_id: String,
@@ -5597,20 +5603,29 @@ fn apply_command(
             track_id,
             gap_start_us,
             gap_end_us,
-        } => qicut_apply_timeline_gap_close(
-            project,
-            &sequence_id,
-            &track_id,
-            gap_start_us,
-            gap_end_us,
-        ),
+            linkage,
+        } => qicut_apply_clip_edit_with_linkage(project, &sequence_id, &[], linkage, |project| {
+            qicut_apply_timeline_gap_close(
+                project,
+                &sequence_id,
+                &track_id,
+                gap_start_us,
+                gap_end_us,
+            )
+        }),
         QiCutEditCommand::CloseTrackGaps {
             sequence_id,
             track_id,
-        } => qicut_apply_timeline_track_gap_closes(project, sequence_id, &track_id),
-        QiCutEditCommand::CloseMainTrackGaps { sequence_id } => {
+            linkage,
+        } => qicut_apply_clip_edit_with_linkage(project, &sequence_id, &[], linkage, |project| {
+            qicut_apply_timeline_track_gap_closes(project, sequence_id.clone(), &track_id)
+        }),
+        QiCutEditCommand::CloseMainTrackGaps {
+            sequence_id,
+            linkage,
+        } => qicut_apply_clip_edit_with_linkage(project, &sequence_id, &[], linkage, |project| {
             qicut_apply_timeline_main_track_gap_closes(project, &sequence_id)
-        }
+        }),
         QiCutEditCommand::FillClipGaps {
             sequence_id,
             clip_ids,
