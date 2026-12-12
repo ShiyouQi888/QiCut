@@ -2535,6 +2535,9 @@ pub struct QiCutClipTrimInput {
     pub clip_id: String,
     pub source_in_us: u64,
     pub source_out_us: u64,
+    /// Carry eligible rides-on-footage clips after the source range changes; defaults to true.
+    #[serde(default)]
+    pub linkage: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -2544,6 +2547,9 @@ pub struct QiCutClipTrimStartInput {
     pub operation_id: String,
     pub clip_id: String,
     pub source_in_us: u64,
+    /// Carry eligible rides-on-footage clips after the source range changes; defaults to true.
+    #[serde(default)]
+    pub linkage: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -2554,6 +2560,9 @@ pub struct QiCutTimelineRippleTrimEndInput {
     pub clip_id: String,
     /// Signed timeline-time change to the selected clip's end, in microseconds.
     pub timeline_delta_us: i64,
+    /// Carry eligible rides-on-footage clips after the edit; defaults to true.
+    #[serde(default)]
+    pub linkage: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -2571,6 +2580,9 @@ pub struct QiCutTimelineRippleTrimStartInput {
     pub clip_id: String,
     /// Signed pointer movement of the clip's source-in edge, in microseconds.
     pub timeline_delta_us: i64,
+    /// Carry eligible rides-on-footage clips after the edit; defaults to true.
+    #[serde(default)]
+    pub linkage: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -2581,6 +2593,9 @@ pub struct QiCutTimelineRippleTrimToPlayheadInput {
     pub clip_id: String,
     pub edge: QiCutTimelineRippleTrimEdgeInput,
     pub playhead_us: u64,
+    /// Carry eligible rides-on-footage clips after the edit; defaults to true.
+    #[serde(default)]
+    pub linkage: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -2594,6 +2609,9 @@ pub struct QiCutTimelineSlipClipsInput {
     pub clip_ids: Vec<String>,
     /// Signed timeline-time movement in microseconds. Positive values move the source content earlier.
     pub timeline_delta_us: i64,
+    /// Keep clips riding on slipped main-track footage attached to their source moments; defaults to true.
+    #[serde(default)]
+    pub linkage: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -2607,6 +2625,9 @@ pub struct QiCutClipPlaybackRateInput {
     /// Ripple following clips when the edited clip is on the main video lane.
     #[serde(default)]
     pub magnet: Option<bool>,
+    /// Keep clips riding on edited main-track footage attached to their source moments; defaults to true.
+    #[serde(default)]
+    pub linkage: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -2701,6 +2722,9 @@ pub struct QiCutTimelineTrimClipsInput {
     pub edge: QiCutClipTrimEdge,
     #[schemars(length(min = 1, max = 999))]
     pub targets: Vec<QiCutClipTrimTargetInput>,
+    /// Carry eligible rides-on-footage clips after start-edge trims; defaults to true.
+    #[serde(default)]
+    pub linkage: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -16458,7 +16482,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "clip.trim",
-        description = "Set a clip's source in/out range while keeping its timeline start fixed. Linked members keep their own source in points and receive the same timeline-duration change; the edit rejects locked members or ranges that cannot be represented exactly at a member's playback rate. Uses optimistic revision checking."
+        description = "Set a clip's source in/out range while keeping its timeline start fixed. Linked members keep their own source in points and receive the same timeline-duration change. Linkage defaults to true and keeps eligible riders attached to the same source moments; riders whose moments were trimmed away stay put. Set linkage=false to retain independent rider positions. The edit rejects locked members or ranges that cannot be represented exactly at a member's playback rate. Uses optimistic revision checking."
     )]
     async fn clip_trim(
         &self,
@@ -16471,6 +16495,7 @@ impl QiCutMcpServer {
             clip_id: input.clip_id,
             source_in_us: input.source_in_us,
             source_out_us: input.source_out_us,
+            linkage: input.linkage.unwrap_or(true),
         };
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {
@@ -16486,7 +16511,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "clip.trim_start",
-        description = "Set a clip's source in point while keeping its timeline end fixed; the clip may extend earlier when source media exists. Linked members receive the same timeline-start shift while keeping their ends fixed, with animation and fade offsets adjusted per clip. The edit rejects locked members or ranges that cannot be represented exactly at a member's playback rate. Uses optimistic revision checking."
+        description = "Set a clip's source in point while keeping its timeline end fixed; the clip may extend earlier when source media exists. Linked members receive the same timeline-start shift while keeping their ends fixed, with animation and fade offsets adjusted per clip. Linkage defaults to true and keeps eligible riders attached to the same host-source moments; set linkage=false to retain independent rider positions. The edit rejects locked members or ranges that cannot be represented exactly at a member's playback rate. Uses optimistic revision checking."
     )]
     async fn clip_trim_start(
         &self,
@@ -16498,6 +16523,7 @@ impl QiCutMcpServer {
         let command = QiCutEditCommand::TrimClipStart {
             clip_id: input.clip_id,
             source_in_us: input.source_in_us,
+            linkage: input.linkage.unwrap_or(true),
         };
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {
@@ -16513,7 +16539,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "timeline.ripple_trim_end",
-        description = "Ripple-trim a clip's end by a signed timeline delta in microseconds. Positive values extend the source out point; negative values shorten the clip. Linked members receive the same duration change, and clips starting at or within 1 ms of the selected clip's original end move by the same delta on tracks containing linked members. A negative trim is bounded by the 100 ms minimum clip length and available room before clips that stay; source extension is bounded by known media/composition duration. Playback-rate mapping must be exact. Locked tracks and clips owned by saved transitions reject the atomic edit. Uses optimistic revision checking."
+        description = "Ripple-trim a clip's end by a signed timeline delta in microseconds. Positive values extend the source out point; negative values shorten the clip. Linked members receive the same duration change, and clips starting at or within 1 ms of the selected clip's original end move by the same delta on tracks containing linked members. Linkage defaults to true and carries eligible riders with surviving main-track hosts; set linkage=false to keep rider times independent. A negative trim is bounded by the 100 ms minimum clip length and available room before clips that stay; source extension is bounded by known media/composition duration. Playback-rate mapping must be exact. Locked tracks and clips owned by saved transitions reject the atomic edit. Uses optimistic revision checking."
     )]
     async fn timeline_ripple_trim_end(
         &self,
@@ -16525,6 +16551,7 @@ impl QiCutMcpServer {
         let command = QiCutEditCommand::RippleTrimClipEnd {
             clip_id: input.clip_id,
             timeline_delta_us: input.timeline_delta_us,
+            linkage: input.linkage.unwrap_or(true),
         };
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {
@@ -16540,7 +16567,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "timeline.ripple_trim_start",
-        description = "Ripple-trim a clip's source-in edge using OpenFilm planRippleTrim semantics. timeline_delta_us is the signed pointer movement: positive trims source head (shortens the clip and ripples following clips left); negative extends earlier source (lengthens the clip and ripples following clips right). Linked members receive the same timeline-duration change with exact playback-rate mapping. Negative pointer movement is bounded by available source head; shortening respects the 100 ms minimum and available track room. Still images have an unbounded virtual head. Locked tracks and clips owned by saved transitions reject the atomic edit. Uses optimistic revision checking."
+        description = "Ripple-trim a clip's source-in edge using OpenFilm planRippleTrim semantics. timeline_delta_us is the signed pointer movement: positive trims source head (shortens the clip and ripples following clips left); negative extends earlier source (lengthens the clip and ripples following clips right). Linked members receive the same timeline-duration change with exact playback-rate mapping. Linkage defaults to true and carries eligible riders with surviving main-track hosts; set linkage=false to keep rider times independent. Negative pointer movement is bounded by available source head; shortening respects the 100 ms minimum and available track room. Still images have an unbounded virtual head. Locked tracks and clips owned by saved transitions reject the atomic edit. Uses optimistic revision checking."
     )]
     async fn timeline_ripple_trim_start(
         &self,
@@ -16552,6 +16579,7 @@ impl QiCutMcpServer {
         let command = QiCutEditCommand::RippleTrimClipStart {
             clip_id: input.clip_id,
             timeline_delta_us: input.timeline_delta_us,
+            linkage: input.linkage.unwrap_or(true),
         };
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {
@@ -16567,7 +16595,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "timeline.ripple_trim_to_playhead",
-        description = "Ripple-trim the selected clip at playhead_us. edge=start trims or extends the source-in edge while keeping the timeline start fixed; edge=end trims or extends the source-out edge. Clips downstream of the original selected clip end follow on tracks containing linked members. The playhead must be at least 1 ms inside the selected clip. Linked clips, source-rate mapping, minimum clip length, known media bounds, locks, and saved transition ownership are checked atomically. Uses optimistic revision checking."
+        description = "Ripple-trim the selected clip at playhead_us. edge=start trims or extends the source-in edge while keeping the timeline start fixed; edge=end trims or extends the source-out edge. Clips downstream of the original selected clip end follow on tracks containing linked members. Linkage defaults to true and carries eligible riders with surviving main-track hosts; set linkage=false to keep rider times independent. The playhead must be at least 1 ms inside the selected clip. Linked clips, source-rate mapping, minimum clip length, known media bounds, locks, and saved transition ownership are checked atomically. Uses optimistic revision checking."
     )]
     async fn timeline_ripple_trim_to_playhead(
         &self,
@@ -16584,6 +16612,7 @@ impl QiCutMcpServer {
             clip_id: input.clip_id,
             edge,
             playhead_us: input.playhead_us,
+            linkage: input.linkage.unwrap_or(true),
         };
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {
@@ -16599,7 +16628,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "timeline.slip_clips",
-        description = "Slip 1–128 selected timeline clips by a shared signed timeline delta, keeping every clip's timeline start and duration fixed while moving its source in/out points. Positive timeline_delta_us moves the source content earlier; negative moves it later. Playback rates map the timeline delta to source time with nearest-microsecond rounding, and clips in a link group move together. Images are unchanged. Locked linked tracks, source-boundary overflow, unknown source tails for later slips, duplicate IDs, and zero deltas are rejected atomically. Uses optimistic revision checking."
+        description = "Slip 1–128 selected timeline clips by a shared signed timeline delta, keeping every clip's timeline start and duration fixed while moving its source in/out points. Positive timeline_delta_us moves the source content earlier; negative moves it later. Playback rates map the timeline delta to source time with nearest-microsecond rounding, and clips in a link group move together. Linkage defaults to true and repositions eligible riders to keep the same host-source moment; set linkage=false to leave rider starts unchanged. Images are unchanged. Locked linked tracks, source-boundary overflow, unknown source tails for later slips, duplicate IDs, and zero deltas are rejected atomically. Uses optimistic revision checking."
     )]
     async fn timeline_slip_clips(
         &self,
@@ -16612,6 +16641,7 @@ impl QiCutMcpServer {
             sequence_id: input.sequence_id,
             clip_ids: input.clip_ids,
             timeline_delta_us: input.timeline_delta_us,
+            linkage: input.linkage.unwrap_or(true),
         };
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {
@@ -16627,7 +16657,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "clip.set_playback_rate",
-        description = "Set a timeline clip and its explicit link-group members to a positive rational playback rate from 0.1× through 100×. Source ranges and timeline starts are preserved while durations, keyframes, and fade envelopes update. Set magnet=true (omitted defaults to false) to ripple following clips when the selected clip is on the sequence's main video lane; pointer-independent ripple uses the selected clip's original end. Audio uses a pitch-preserving atempo chain in native playback and final renders."
+        description = "Set a timeline clip and its explicit link-group members to a positive rational playback rate from 0.1× through 100×. Source ranges and timeline starts are preserved while durations, keyframes, and fade envelopes update. Linkage defaults to true and keeps eligible riders attached to the same host-source moments; set linkage=false to retain independent rider positions. Set magnet=true (omitted defaults to false) to ripple following clips when the selected clip is on the sequence's main video lane; pointer-independent ripple uses the selected clip's original end. Audio uses a pitch-preserving atempo chain in native playback and final renders."
     )]
     async fn clip_set_playback_rate(
         &self,
@@ -16640,6 +16670,7 @@ impl QiCutMcpServer {
             clip_id: input.clip_id,
             playback_rate: input.playback_rate,
             magnet: input.magnet.unwrap_or(false),
+            linkage: input.linkage.unwrap_or(true),
         };
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {
@@ -16844,7 +16875,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "timeline.trim_clips",
-        description = "Trim the same edge of 1-999 clips in one sequence using exact source microseconds. Use edge=start with source_edge_us as the new source in, or edge=end with source_edge_us as the new source out. Linked clips are trimmed together at their own playback rates; selected members in one link group must produce the same timeline edge change. Every affected track must be unlocked, source bounds and the final project are validated, and the revision-checked operation is atomic, undoable, and idempotent."
+        description = "Trim the same edge of 1-999 clips in one sequence using exact source microseconds. Use edge=start with source_edge_us as the new source in, or edge=end with source_edge_us as the new source out. Linked clips are trimmed together at their own playback rates; selected members in one link group must produce the same timeline edge change. Linkage defaults to true and carries eligible riders with edited main-track source moments; set linkage=false to preserve their timeline positions. Every affected track must be unlocked, source bounds and the final project are validated, and the revision-checked operation is atomic, undoable, and idempotent."
     )]
     async fn timeline_trim_clips(
         &self,
@@ -16864,6 +16895,7 @@ impl QiCutMcpServer {
                     source_edge_us: target.source_edge_us,
                 })
                 .collect(),
+            linkage: input.linkage.unwrap_or(true),
         };
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {

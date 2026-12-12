@@ -611,3 +611,5 @@ OpenFilm's `planCutRange` workflow now maps to the core `CutTimelineRange` trans
 
 
 2026-12-12 OpenFilm 时间线删除 rides-on-footage 联动：DeleteClip、批量删除、主轨磁吸删除、波纹删除均接入同一删除规划。linkage 默认开启，删除主视频轨宿主时连带删除符合骑乘条件的非音频片段，音频 rider（配乐/人声）保留；磁吸/波纹移动存活宿主后，剩余 rider 跟随新的宿主位置。MCP 三种删除工具都接受 linkage 覆盖（默认 true），桌面 Delete/Shift+Delete 使用保存的 Linkage 偏好；禁用联动时保留旧删除行为。MCP API、Editing Skill、Architecture 已同步。离线 cargo fmt --all、cargo check --workspace --locked --offline 与严格 Clippy 检查通过；未运行测试或桌面交互验收。
+
+2026-12-12 OpenFilm 时间线修剪/滑移/变速 rides-on-footage carry：普通 trim、起边 trim、批量 trim、波纹 trim、source slip 和播放速率编辑共享 source-moment 快照；提交本体编辑后，将每个 rider 起始时刻映射回宿主当前 source range/playback rate。宿主已修剪掉该 source moment 时 rider 留在原位。linkage 默认开启，MCP 工具可逐次设 false，原生拖动/快捷编辑读取已保存偏好。MCP 工具说明、API、Architecture 与 Editing Skill 已同步。离线 cargo fmt --all、cargo check --workspace --locked --offline 与严格 Clippy 通过；未运行测试或桌面交互验收。rider 与轨道冲突后的自动落轨仍待实现。

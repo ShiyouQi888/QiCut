@@ -11242,6 +11242,7 @@ pub(super) fn qicut_finish_clip_drag(cursor_x: i32) -> Result<(), String> {
                     sequence_id,
                     edge: QiCutClipTrimEdge::Start,
                     targets,
+                    linkage: drag.linkage_enabled,
                 },
                 format!(
                     "Trimmed {} clip start{}",
@@ -11270,6 +11271,7 @@ pub(super) fn qicut_finish_clip_drag(cursor_x: i32) -> Result<(), String> {
                     sequence_id,
                     edge: QiCutClipTrimEdge::End,
                     targets,
+                    linkage: drag.linkage_enabled,
                 },
                 format!(
                     "Trimmed {} clip end{}",
@@ -11294,6 +11296,7 @@ pub(super) fn qicut_finish_clip_drag(cursor_x: i32) -> Result<(), String> {
                     sequence_id,
                     clip_ids: clip_ids.clone(),
                     timeline_delta_us,
+                    linkage: drag.linkage_enabled,
                 },
                 format!(
                     "Slipped {} selected clip{} source {}",
@@ -13240,6 +13243,7 @@ pub(super) fn qicut_slip_selected_clips_one_frame(direction: i8) -> Result<(), S
     let timeline_delta_us = i64::try_from(frame_delta_us)
         .map_err(|_| "one frame exceeds the supported slip range".to_owned())?
         .saturating_mul(-i64::from(direction));
+    let linkage = state.timeline_linkage_enabled;
     let clip_ids = if state.selected_clip_ids.is_empty() {
         vec![
             state
@@ -13256,6 +13260,7 @@ pub(super) fn qicut_slip_selected_clips_one_frame(direction: i8) -> Result<(), S
             sequence_id,
             clip_ids,
             timeline_delta_us,
+            linkage,
         },
         if direction > 0 {
             "Slipped source content one frame later".to_owned()
@@ -13298,11 +13303,13 @@ pub(super) fn qicut_ripple_trim_selected_clip_end_one_frame(direction: i8) -> Re
     let timeline_delta_us = i64::try_from(frame_delta_us)
         .map_err(|_| "one frame exceeds the supported ripple trim range".to_owned())?
         .saturating_mul(i64::from(direction));
+    let linkage = state.timeline_linkage_enabled;
     drop(state);
     qicut_apply_command(
         QiCutEditCommand::RippleTrimClipEnd {
             clip_id,
             timeline_delta_us,
+            linkage,
         },
         if direction > 0 {
             "Ripple-trimmed clip end one frame later".to_owned()
@@ -13321,12 +13328,14 @@ pub(super) fn qicut_ripple_trim_selected_clip_to_playhead(
         .clone()
         .ok_or_else(|| "Select a clip before trimming to the playhead".to_owned())?;
     let playhead_us = state.playhead_us;
+    let linkage = state.timeline_linkage_enabled;
     drop(state);
     qicut_apply_command(
         QiCutEditCommand::RippleTrimToPlayhead {
             clip_id,
             edge,
             playhead_us,
+            linkage,
         },
         match edge {
             QiCutRippleTrimEdge::Start => "Ripple-trimmed clip source head to the playhead",
@@ -13466,11 +13475,13 @@ pub(super) fn qicut_adjust_selected_clip_property(
             return Ok(());
         }
         let magnet = qicut_timeline_magnet_applies_to_clip(&clip.id);
+        let linkage = qicut_lock_state().is_some_and(|state| state.timeline_linkage_enabled);
         return qicut_apply_command(
             QiCutEditCommand::SetClipPlaybackRate {
                 clip_id: clip.id,
                 playback_rate,
                 magnet,
+                linkage,
             },
             format!("Set clip playback rate to {next:.2}×"),
         );

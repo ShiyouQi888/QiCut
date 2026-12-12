@@ -460,39 +460,55 @@ pub enum QiCutEditCommand {
         clip_id: String,
         source_in_us: u64,
         source_out_us: u64,
+        #[serde(default = "qicut_linkage_enabled_default")]
+        linkage: bool,
     },
     TrimClipStart {
         clip_id: String,
         source_in_us: u64,
+        #[serde(default = "qicut_linkage_enabled_default")]
+        linkage: bool,
     },
     TrimClips {
         sequence_id: String,
         edge: QiCutClipTrimEdge,
         targets: Vec<QiCutClipTrimTarget>,
+        #[serde(default = "qicut_linkage_enabled_default")]
+        linkage: bool,
     },
     RippleTrimClipEnd {
         clip_id: String,
         timeline_delta_us: i64,
+        #[serde(default = "qicut_linkage_enabled_default")]
+        linkage: bool,
     },
     RippleTrimClipStart {
         clip_id: String,
         timeline_delta_us: i64,
+        #[serde(default = "qicut_linkage_enabled_default")]
+        linkage: bool,
     },
     RippleTrimToPlayhead {
         clip_id: String,
         edge: QiCutRippleTrimEdge,
         playhead_us: u64,
+        #[serde(default = "qicut_linkage_enabled_default")]
+        linkage: bool,
     },
     SlipClips {
         sequence_id: String,
         clip_ids: Vec<String>,
         timeline_delta_us: i64,
+        #[serde(default = "qicut_linkage_enabled_default")]
+        linkage: bool,
     },
     SetClipPlaybackRate {
         clip_id: String,
         playback_rate: QiCutRational,
         #[serde(default)]
         magnet: bool,
+        #[serde(default = "qicut_linkage_enabled_default")]
+        linkage: bool,
     },
     MoveClip {
         clip_id: String,
@@ -5323,54 +5339,152 @@ fn apply_command(
             clip_id,
             source_in_us,
             source_out_us,
-        } => qicut_apply_linked_clip_trim(project, clip_id, source_in_us, source_out_us),
+            linkage,
+        } => {
+            let sequence_id = qicut_sequence_id_for_clip(project, &clip_id)?;
+            let edited_ids = vec![clip_id.clone()];
+            qicut_apply_clip_edit_with_linkage(
+                project,
+                &sequence_id,
+                &edited_ids,
+                linkage,
+                |project| {
+                    qicut_apply_linked_clip_trim(project, clip_id, source_in_us, source_out_us)
+                },
+            )
+        }
         QiCutEditCommand::TrimClipStart {
             clip_id,
             source_in_us,
-        } => qicut_apply_linked_clip_trim_start(project, clip_id, source_in_us),
+            linkage,
+        } => {
+            let sequence_id = qicut_sequence_id_for_clip(project, &clip_id)?;
+            let edited_ids = vec![clip_id.clone()];
+            qicut_apply_clip_edit_with_linkage(
+                project,
+                &sequence_id,
+                &edited_ids,
+                linkage,
+                |project| qicut_apply_linked_clip_trim_start(project, clip_id, source_in_us),
+            )
+        }
         QiCutEditCommand::TrimClips {
             sequence_id,
             edge,
             targets,
-        } => qicut_apply_clip_trims(project, &sequence_id, edge, targets),
+            linkage,
+        } => {
+            let edited_ids = targets
+                .iter()
+                .map(|target| target.clip_id.clone())
+                .collect::<Vec<_>>();
+            qicut_apply_clip_edit_with_linkage(
+                project,
+                &sequence_id,
+                &edited_ids,
+                linkage,
+                |project| qicut_apply_clip_trims(project, &sequence_id, edge, targets),
+            )
+        }
         QiCutEditCommand::RippleTrimClipEnd {
             clip_id,
             timeline_delta_us,
-        } => qicut_apply_clip_ripple_trim(
-            project,
-            clip_id,
-            QiCutRippleTrimEdge::End,
-            timeline_delta_us,
-        ),
+            linkage,
+        } => {
+            let sequence_id = qicut_sequence_id_for_clip(project, &clip_id)?;
+            let edited_ids = vec![clip_id.clone()];
+            qicut_apply_clip_edit_with_linkage(
+                project,
+                &sequence_id,
+                &edited_ids,
+                linkage,
+                |project| {
+                    qicut_apply_clip_ripple_trim(
+                        project,
+                        clip_id,
+                        QiCutRippleTrimEdge::End,
+                        timeline_delta_us,
+                    )
+                },
+            )
+        }
         QiCutEditCommand::RippleTrimClipStart {
             clip_id,
             timeline_delta_us,
-        } => qicut_apply_clip_ripple_trim(
-            project,
-            clip_id,
-            QiCutRippleTrimEdge::Start,
-            timeline_delta_us,
-        ),
+            linkage,
+        } => {
+            let sequence_id = qicut_sequence_id_for_clip(project, &clip_id)?;
+            let edited_ids = vec![clip_id.clone()];
+            qicut_apply_clip_edit_with_linkage(
+                project,
+                &sequence_id,
+                &edited_ids,
+                linkage,
+                |project| {
+                    qicut_apply_clip_ripple_trim(
+                        project,
+                        clip_id,
+                        QiCutRippleTrimEdge::Start,
+                        timeline_delta_us,
+                    )
+                },
+            )
+        }
         QiCutEditCommand::RippleTrimToPlayhead {
             clip_id,
             edge,
             playhead_us,
-        } => qicut_apply_clip_ripple_trim_to_playhead(project, clip_id, edge, playhead_us),
+            linkage,
+        } => {
+            let sequence_id = qicut_sequence_id_for_clip(project, &clip_id)?;
+            let edited_ids = vec![clip_id.clone()];
+            qicut_apply_clip_edit_with_linkage(
+                project,
+                &sequence_id,
+                &edited_ids,
+                linkage,
+                |project| {
+                    qicut_apply_clip_ripple_trim_to_playhead(project, clip_id, edge, playhead_us)
+                },
+            )
+        }
         QiCutEditCommand::SlipClips {
             sequence_id,
             clip_ids,
             timeline_delta_us,
-        } => qicut_apply_linked_clip_slip(project, &sequence_id, &clip_ids, timeline_delta_us),
+            linkage,
+        } => qicut_apply_clip_edit_with_linkage(
+            project,
+            &sequence_id,
+            &clip_ids,
+            linkage,
+            |project| {
+                qicut_apply_linked_clip_slip(project, &sequence_id, &clip_ids, timeline_delta_us)
+            },
+        ),
         QiCutEditCommand::SetClipPlaybackRate {
             clip_id,
             playback_rate,
             magnet,
-        } => qicut_timeline_magnet_rate::qicut_apply_clip_playback_rate(
-            project,
-            clip_id,
-            playback_rate,
-            magnet,
-        ),
+            linkage,
+        } => {
+            let sequence_id = qicut_sequence_id_for_clip(project, &clip_id)?;
+            let edited_ids = vec![clip_id.clone()];
+            qicut_apply_clip_edit_with_linkage(
+                project,
+                &sequence_id,
+                &edited_ids,
+                linkage,
+                |project| {
+                    qicut_timeline_magnet_rate::qicut_apply_clip_playback_rate(
+                        project,
+                        clip_id,
+                        playback_rate,
+                        magnet,
+                    )
+                },
+            )
+        }
         QiCutEditCommand::MoveClip {
             clip_id,
             start_us,
@@ -10350,6 +10464,8 @@ struct QiCutMainTrackRideSnapshot {
     rider_track_kind: QiCutTrackKind,
     host_clip_id: String,
     host_start_us: u64,
+    host_source_moment_numerator: i128,
+    host_source_moment_denominator: u32,
 }
 
 fn qicut_capture_main_track_rides(
@@ -10394,12 +10510,16 @@ fn qicut_capture_main_track_rides(
                 .iter()
                 .find(|clip| clip.id == host_clip_id)
                 .ok_or_else(|| QiCutCoreError::NotFound(host_clip_id.clone()))?;
+            let (host_source_moment_numerator, host_source_moment_denominator) =
+                qicut_source_moment_at_timeline_time(host, rider.start_us)?;
             Ok(QiCutMainTrackRideSnapshot {
                 rider_clip_id,
                 rider_start_us: rider.start_us,
                 rider_track_kind: rider_track.kind,
                 host_clip_id,
                 host_start_us: host.start_us,
+                host_source_moment_numerator,
+                host_source_moment_denominator,
             })
         })
         .collect()
@@ -10506,6 +10626,248 @@ fn qicut_carry_rides_after_delete(
     }
 }
 
+fn qicut_sequence_id_for_clip(
+    project: &QiCutProject,
+    clip_id: &str,
+) -> Result<String, QiCutCoreError> {
+    project
+        .sequences
+        .iter()
+        .find(|sequence| {
+            sequence
+                .tracks
+                .iter()
+                .any(|track| track.clips.iter().any(|clip| clip.id == clip_id))
+        })
+        .map(|sequence| sequence.id.clone())
+        .ok_or_else(|| QiCutCoreError::NotFound(clip_id.to_owned()))
+}
+
+fn qicut_expand_clip_ids_for_linkage(
+    project: &QiCutProject,
+    sequence_id: &str,
+    clip_ids: &[String],
+) -> Result<Vec<String>, QiCutCoreError> {
+    let mut expanded = Vec::new();
+    let mut seen = HashSet::new();
+    for clip_id in clip_ids {
+        for expanded_id in
+            qicut_expand_linked_clip_ids(project, sequence_id, std::slice::from_ref(clip_id))?
+        {
+            if seen.insert(expanded_id.clone()) {
+                expanded.push(expanded_id);
+            }
+        }
+    }
+    Ok(expanded)
+}
+
+fn qicut_apply_clip_edit_with_linkage<F>(
+    project: &mut QiCutProject,
+    sequence_id: &str,
+    edited_clip_ids: &[String],
+    linkage: bool,
+    edit: F,
+) -> Result<Vec<String>, QiCutCoreError>
+where
+    F: FnOnce(&mut QiCutProject) -> Result<Vec<String>, QiCutCoreError>,
+{
+    let rides = if linkage {
+        let skipped_clip_ids =
+            qicut_expand_clip_ids_for_linkage(project, sequence_id, edited_clip_ids)?;
+        qicut_capture_main_track_rides(project, sequence_id, &skipped_clip_ids)?
+    } else {
+        Vec::new()
+    };
+    let mut changed_ids = edit(project)?;
+    if linkage {
+        changed_ids.extend(qicut_carry_rides_after_source_edit(
+            project,
+            sequence_id,
+            &rides,
+        )?);
+    }
+    changed_ids.sort();
+    changed_ids.dedup();
+    Ok(changed_ids)
+}
+
+fn qicut_source_moment_at_timeline_time(
+    clip: &QiCutClip,
+    timeline_us: u64,
+) -> Result<(i128, u32), QiCutCoreError> {
+    let offset_us = i128::from(timeline_us) - i128::from(clip.start_us);
+    let source_offset_numerator = offset_us
+        .checked_mul(i128::from(clip.playback_rate.numerator))
+        .ok_or_else(|| {
+            QiCutCoreError::InvalidOperation(format!(
+                "rides-on-footage source time overflows for clip {}",
+                clip.id
+            ))
+        })?;
+    let source_base_numerator = i128::from(clip.source_in_us)
+        .checked_mul(i128::from(clip.playback_rate.denominator))
+        .ok_or_else(|| {
+            QiCutCoreError::InvalidOperation(format!(
+                "rides-on-footage source time overflows for clip {}",
+                clip.id
+            ))
+        })?;
+    let source_moment_numerator = source_base_numerator
+        .checked_add(source_offset_numerator)
+        .ok_or_else(|| {
+            QiCutCoreError::InvalidOperation(format!(
+                "rides-on-footage source time overflows for clip {}",
+                clip.id
+            ))
+        })?;
+    Ok((source_moment_numerator, clip.playback_rate.denominator))
+}
+
+fn qicut_timeline_time_at_source_moment(
+    clip: &QiCutClip,
+    source_moment_numerator: i128,
+    source_moment_denominator: u32,
+) -> Result<Option<u64>, QiCutCoreError> {
+    let duration_us = clip.timeline_duration_us().ok_or_else(|| {
+        QiCutCoreError::InvalidOperation(format!(
+            "rides-on-footage host has an invalid source range: {}",
+            clip.id
+        ))
+    })?;
+    let source_in_numerator = i128::from(clip.source_in_us)
+        .checked_mul(i128::from(source_moment_denominator))
+        .ok_or_else(|| {
+            QiCutCoreError::InvalidOperation(format!(
+                "rides-on-footage timeline time overflows for clip {}",
+                clip.id
+            ))
+        })?;
+    let source_offset_numerator = source_moment_numerator
+        .checked_sub(source_in_numerator)
+        .ok_or_else(|| {
+            QiCutCoreError::InvalidOperation(format!(
+                "rides-on-footage timeline time overflows for clip {}",
+                clip.id
+            ))
+        })?;
+    let timeline_offset_numerator = source_offset_numerator
+        .checked_mul(i128::from(clip.playback_rate.denominator))
+        .ok_or_else(|| {
+            QiCutCoreError::InvalidOperation(format!(
+                "rides-on-footage timeline time overflows for clip {}",
+                clip.id
+            ))
+        })?;
+    let timeline_offset_denominator = i128::from(source_moment_denominator)
+        .checked_mul(i128::from(clip.playback_rate.numerator))
+        .ok_or_else(|| {
+            QiCutCoreError::InvalidOperation(format!(
+                "rides-on-footage timeline time overflows for clip {}",
+                clip.id
+            ))
+        })?;
+    let timeline_offset_us =
+        qicut_round_div_signed(timeline_offset_numerator, timeline_offset_denominator).ok_or_else(
+            || {
+                QiCutCoreError::InvalidOperation(format!(
+                    "rides-on-footage timeline time is invalid for clip {}",
+                    clip.id
+                ))
+            },
+        )?;
+    let latest_offset_us = i128::from(duration_us.saturating_sub(1_000));
+    if timeline_offset_us < -1_000 || timeline_offset_us >= latest_offset_us {
+        return Ok(None);
+    }
+    let timeline_us = i128::from(clip.start_us)
+        .checked_add(timeline_offset_us)
+        .ok_or_else(|| {
+            QiCutCoreError::InvalidOperation(format!(
+                "rides-on-footage timeline time overflows for clip {}",
+                clip.id
+            ))
+        })?;
+    if timeline_us <= 0 {
+        return Ok(Some(0));
+    }
+    u64::try_from(timeline_us).map(Some).map_err(|_| {
+        QiCutCoreError::InvalidOperation(format!(
+            "rides-on-footage timeline time overflows for clip {}",
+            clip.id
+        ))
+    })
+}
+
+fn qicut_round_div_signed(numerator: i128, denominator: i128) -> Option<i128> {
+    if denominator <= 0 {
+        return None;
+    }
+    let half_denominator = denominator / 2;
+    if numerator < 0 {
+        numerator
+            .checked_neg()?
+            .checked_add(half_denominator)?
+            .checked_div(denominator)?
+            .checked_neg()
+    } else {
+        numerator
+            .checked_add(half_denominator)?
+            .checked_div(denominator)
+    }
+}
+
+fn qicut_carry_rides_after_source_edit(
+    project: &mut QiCutProject,
+    sequence_id: &str,
+    rides: &[QiCutMainTrackRideSnapshot],
+) -> Result<Vec<String>, QiCutCoreError> {
+    if rides.is_empty() {
+        return Ok(Vec::new());
+    }
+    let sequence = project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == sequence_id)
+        .ok_or_else(|| QiCutCoreError::NotFound(sequence_id.to_owned()))?;
+    let mut targets = Vec::new();
+    for ride in rides {
+        let Some(host) = sequence
+            .tracks
+            .iter()
+            .find_map(|track| track.clips.iter().find(|clip| clip.id == ride.host_clip_id))
+        else {
+            continue;
+        };
+        let Some(rider) = sequence.tracks.iter().find_map(|track| {
+            track
+                .clips
+                .iter()
+                .find(|clip| clip.id == ride.rider_clip_id)
+        }) else {
+            continue;
+        };
+        let Some(start_us) = qicut_timeline_time_at_source_moment(
+            host,
+            ride.host_source_moment_numerator,
+            ride.host_source_moment_denominator,
+        )?
+        else {
+            continue;
+        };
+        if start_us != rider.start_us {
+            targets.push(QiCutClipMoveTarget {
+                clip_id: rider.id.clone(),
+                start_us,
+            });
+        }
+    }
+    if targets.is_empty() {
+        Ok(Vec::new())
+    } else {
+        qicut_apply_clip_moves(project, sequence_id.to_owned(), targets)
+    }
+}
 fn qicut_apply_clip_moves_with_linkage(
     project: &mut QiCutProject,
     sequence_id: String,
