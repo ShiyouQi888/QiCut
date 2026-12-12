@@ -123,6 +123,7 @@ const QICUT_CLASS_NAME: &[u16] = &[
 const QICUT_MOUSE_BUTTON_MASK: usize = 0x0013;
 const QICUT_MENU_TOGGLE_TIMELINE_SKIMMING: u32 = 0xD501;
 const QICUT_MENU_FILL_SELECTED_GAPS: u32 = 0xD502;
+const QICUT_MENU_CLOSE_GAP: u32 = 0xD503;
 static QICUT_MOUSE_LEAVE_TRACKED: AtomicBool = AtomicBool::new(false);
 pub(super) const QICUT_WM_REFRESH: u32 = 0x8000 + 41;
 const QICUT_WM_CANVAS_GENERATION_FINISHED: u32 = 0x8000 + 42;
@@ -10282,7 +10283,21 @@ fn qicut_handle_timeline_clip_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
             .then(|| clip.id.clone())
     });
     let Some(target_clip_id) = target_clip_id else {
-        return false;
+        let width_px = timeline_width.max(1.0) as u128;
+        let offset_px = (x - timeline_left).clamp(0, timeline_width as i32) as u128;
+        let offset_us = (u128::from(view_duration_us) * offset_px + width_px / 2) / width_px;
+        let at_us = view_start_us.saturating_add(offset_us.min(u128::from(u64::MAX)) as u64);
+        drop(state);
+        return match qicut_editor::qicut_visible_track_gap_at(visible_row, at_us) {
+            Ok(Some((track_id, gap_start_us, gap_end_us))) => unsafe {
+                qicut_show_close_gap_context_menu(hwnd, x, y, track_id, gap_start_us, gap_end_us)
+            },
+            Ok(None) => false,
+            Err(error) => {
+                qicut_set_status(format!("Gap lookup failed: {error}"));
+                true
+            }
+        };
     };
     let track_id = track.id.clone();
     drop(state);
@@ -10339,6 +10354,61 @@ fn qicut_handle_timeline_clip_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
     unsafe { InvalidateRect(hwnd, null(), 0) };
     true
 }
+unsafe fn qicut_show_close_gap_context_menu(
+    hwnd: HWND,
+    x: i32,
+    y: i32,
+    track_id: String,
+    gap_start_us: u64,
+    gap_end_us: u64,
+) -> bool {
+    let menu = unsafe { CreatePopupMenu() };
+    if menu.is_null() {
+        qicut_set_status("Windows could not create the gap menu".to_owned());
+        return true;
+    }
+    let label = qicut_wide("Close this gap");
+    if unsafe {
+        AppendMenuW(
+            menu,
+            MF_STRING,
+            QICUT_MENU_CLOSE_GAP as usize,
+            label.as_ptr(),
+        )
+    } == 0
+    {
+        unsafe { DestroyMenu(menu) };
+        qicut_set_status("Windows could not populate the gap menu".to_owned());
+        return true;
+    }
+    let mut point = POINT { x, y };
+    if unsafe { ClientToScreen(hwnd, &mut point) } == 0 {
+        unsafe { DestroyMenu(menu) };
+        qicut_set_status("Windows could not locate the gap menu".to_owned());
+        return true;
+    }
+    let command = unsafe {
+        TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON,
+            point.x,
+            point.y,
+            0,
+            hwnd,
+            null(),
+        ) as u32
+    };
+    unsafe { DestroyMenu(menu) };
+    if command == QICUT_MENU_CLOSE_GAP
+        && let Err(error) =
+            qicut_editor::qicut_close_gap_in_track(track_id, gap_start_us, gap_end_us)
+    {
+        qicut_set_status(format!("Close gap failed: {error}"));
+    }
+    unsafe { InvalidateRect(hwnd, null(), 0) };
+    true
+}
+
 unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
