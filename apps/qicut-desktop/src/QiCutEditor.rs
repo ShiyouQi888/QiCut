@@ -9185,6 +9185,45 @@ pub(super) fn qicut_visible_track_audio_role_state(
     Ok((track.kind, track.audio_role_override))
 }
 
+pub(super) fn qicut_visible_track_has_gaps(visible_row: usize) -> Result<bool, String> {
+    let state = qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    let project = state
+        .project
+        .as_ref()
+        .ok_or_else(|| "Create or open a project first".to_owned())?;
+    let sequence = project
+        .sequences
+        .iter()
+        .find(|sequence| Some(&sequence.id) == state.selected_sequence_id.as_ref())
+        .ok_or_else(|| "Select a sequence before closing track gaps".to_owned())?;
+    let track_index = state.timeline_track_scroll.saturating_add(visible_row);
+    let track = sequence
+        .tracks
+        .get(track_index)
+        .ok_or_else(|| "The visible track row no longer exists".to_owned())?;
+    if track.locked {
+        return Ok(false);
+    }
+
+    let mut clips = track.clips.iter().collect::<Vec<_>>();
+    clips.sort_by_key(|clip| clip.start_us);
+    let mut previous_end_us = 0_u64;
+    for clip in clips {
+        if clip.start_us > previous_end_us.saturating_add(1_000) {
+            return Ok(true);
+        }
+        let duration_us = clip
+            .timeline_duration_us()
+            .ok_or_else(|| format!("Clip has an invalid source range: {}", clip.id))?;
+        let end_us = clip
+            .start_us
+            .checked_add(duration_us)
+            .ok_or_else(|| format!("Clip timeline range overflows: {}", clip.id))?;
+        previous_end_us = previous_end_us.max(end_us);
+    }
+    Ok(false)
+}
+
 pub(super) fn qicut_visible_track_can_delete(visible_row: usize) -> Result<bool, String> {
     let state = qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
     let project = state
@@ -13048,6 +13087,44 @@ pub(super) fn qicut_close_gap_at_playhead() -> Result<(), String> {
             linkage,
         },
         "Closed the track gap at the playhead".to_owned(),
+    )
+}
+
+pub(super) fn qicut_close_visible_track_gaps(visible_row: usize) -> Result<(), String> {
+    let (sequence_id, track_id, linkage) = {
+        let state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        let sequence_id = state
+            .selected_sequence_id
+            .clone()
+            .ok_or_else(|| "Select a sequence before closing track gaps".to_owned())?;
+        let project = state
+            .project
+            .as_ref()
+            .ok_or_else(|| "Create or open a project first".to_owned())?;
+        let sequence = project
+            .sequences
+            .iter()
+            .find(|sequence| sequence.id == sequence_id)
+            .ok_or_else(|| "The selected sequence no longer exists".to_owned())?;
+        let track_index = state.timeline_track_scroll.saturating_add(visible_row);
+        let track = sequence
+            .tracks
+            .get(track_index)
+            .ok_or_else(|| "The visible track row no longer exists".to_owned())?;
+        (
+            sequence_id,
+            track.id.clone(),
+            state.timeline_linkage_enabled,
+        )
+    };
+    qicut_apply_command(
+        QiCutEditCommand::CloseTrackGaps {
+            sequence_id,
+            track_id,
+            linkage,
+        },
+        "Closed all gaps on this track".to_owned(),
     )
 }
 

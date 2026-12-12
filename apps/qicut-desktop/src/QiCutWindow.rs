@@ -3020,6 +3020,7 @@ unsafe fn qicut_show_track_menu(hwnd: HWND, visible_row: usize) -> Result<(), St
     let (track_kind, active_role) =
         qicut_editor::qicut_visible_track_audio_role_state(visible_row)?;
     let can_delete_track = qicut_editor::qicut_visible_track_can_delete(visible_row)?;
+    let can_close_track_gaps = qicut_editor::qicut_visible_track_has_gaps(visible_row)?;
     let menu = unsafe { CreatePopupMenu() };
     if menu.is_null() {
         return Err("Windows could not create the track menu".to_owned());
@@ -3062,6 +3063,19 @@ unsafe fn qicut_show_track_menu(hwnd: HWND, visible_row: usize) -> Result<(), St
                     return Err("Windows could not populate the track role menu".to_owned());
                 }
             }
+        }
+        let close_gaps_label = qicut_wide("Close all gaps on this track");
+        if unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) } == 0
+            || unsafe {
+                AppendMenuW(
+                    menu,
+                    MF_STRING | if can_close_track_gaps { 0 } else { MF_GRAYED },
+                    17,
+                    close_gaps_label.as_ptr(),
+                )
+            } == 0
+        {
+            return Err("Windows could not populate the track editing menu".to_owned());
         }
         let track_actions = [
             (12, "Add video track above"),
@@ -3153,6 +3167,7 @@ unsafe fn qicut_show_track_menu(hwnd: HWND, visible_row: usize) -> Result<(), St
         16 => {
             Err("The selected track is locked or the sequence must retain another track".to_owned())
         }
+        17 => qicut_editor::qicut_close_visible_track_gaps(visible_row),
         _ => Err("Windows returned an unknown track menu command".to_owned()),
     }
 }
