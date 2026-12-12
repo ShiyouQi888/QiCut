@@ -705,7 +705,7 @@ fn qicut_parse_css_mask_stops_with_positions(
         let [red, green, blue] = if mask_mode == QiCutCssMaskMode::Luminance {
             qicut_css_color_rgb(tokens[0]).ok_or_else(|| {
                 format!(
-                    "unsupported CSS color for luminance mask mode: {}; use a CSS named color, hex, rgb()/rgba(), hsl()/hsla(), or hwb() color",
+                    "unsupported CSS color for luminance mask mode: {}; use a CSS named color, hex, rgb()/rgba(), hsl()/hsla(), hwb(), lab()/lch(), oklab()/oklch(), or a supported color() space",
                     tokens[0]
                 )
             })?
@@ -1018,12 +1018,15 @@ fn qicut_css_color_alpha(value: &str) -> Option<f64> {
     } else {
         return Some(1.0);
     };
+    if alpha.eq_ignore_ascii_case("none") {
+        return Some(1.0);
+    }
     let alpha = if let Some(percent) = alpha.strip_suffix('%') {
         percent.trim().parse::<f64>().ok()? / 100.0
     } else {
         alpha.parse::<f64>().ok()?
     };
-    (alpha.is_finite() && (0.0..=1.0).contains(&alpha)).then_some(alpha)
+    alpha.is_finite().then_some(alpha.clamp(0.0, 1.0))
 }
 
 fn qicut_css_color_rgb(value: &str) -> Option<[f64; 3]> {
@@ -1049,10 +1052,12 @@ fn qicut_css_color_rgb(value: &str) -> Option<[f64; 3]> {
         return qicut_css_color_rgb(hex);
     }
     let (function, arguments) = value.split_once('(')?;
+    let function = function.trim().to_ascii_lowercase();
     let arguments = arguments.strip_suffix(')')?.trim();
+    let has_alpha = arguments.contains('/');
     let components = arguments.replace([',', '/'], " ");
     let components = components.split_ascii_whitespace().collect::<Vec<_>>();
-    match function.trim().to_ascii_lowercase().as_str() {
+    match function.as_str() {
         "rgb" | "rgba" if (3..=4).contains(&components.len()) => Some([
             qicut_css_rgb_component(components[0])?,
             qicut_css_rgb_component(components[1])?,
@@ -1077,11 +1082,296 @@ fn qicut_css_color_rgb(value: &str) -> Option<[f64; 3]> {
                 Some(pure_hue.map(|channel| channel * (1.0 - sum) + whiteness))
             }
         }
+        "lab" | "lch" | "oklab" | "oklch"
+            if components.len() == 3 || (has_alpha && components.len() == 4) =>
+        {
+            let lightness_scale = if matches!(function.as_str(), "oklab" | "oklch") {
+                1.0
+            } else {
+                100.0
+            };
+            let lightness = qicut_css_color_coordinate(components[0], lightness_scale)?;
+            let (a, b) = match function.as_str() {
+                "lab" => (
+                    qicut_css_color_coordinate(components[1], 125.0)?,
+                    qicut_css_color_coordinate(components[2], 125.0)?,
+                ),
+                "lch" => {
+                    let chroma = qicut_css_color_coordinate(components[1], 150.0)?;
+                    let hue = qicut_css_color_hue(components[2])?.to_radians();
+                    (chroma * hue.cos(), chroma * hue.sin())
+                }
+                "oklab" => (
+                    qicut_css_color_coordinate(components[1], 0.4)?,
+                    qicut_css_color_coordinate(components[2], 0.4)?,
+                ),
+                "oklch" => {
+                    let chroma = qicut_css_color_coordinate(components[1], 0.4)?;
+                    let hue = qicut_css_color_hue(components[2])?.to_radians();
+                    (chroma * hue.cos(), chroma * hue.sin())
+                }
+                _ => return None,
+            };
+            let lab = [lightness, a, b];
+            if matches!(function.as_str(), "oklab" | "oklch") {
+                qicut_css_oklab_to_srgb(lab)
+            } else {
+                qicut_css_lab_to_srgb(lab)
+            }
+        }
+        "color" if components.len() == 4 || (has_alpha && components.len() == 5) => {
+            let coordinates = [
+                qicut_css_color_coordinate(components[1], 1.0)?,
+                qicut_css_color_coordinate(components[2], 1.0)?,
+                qicut_css_color_coordinate(components[3], 1.0)?,
+            ];
+            qicut_css_color_space_to_srgb(components[0], coordinates)
+        }
         _ => None,
     }
 }
 
+fn qicut_css_color_coordinate(value: &str, percentage_scale: f64) -> Option<f64> {
+    if value.eq_ignore_ascii_case("none") {
+        return Some(0.0);
+    }
+    let coordinate = if let Some(percent) = value.strip_suffix('%') {
+        percent.trim().parse::<f64>().ok()? * percentage_scale / 100.0
+    } else {
+        value.parse::<f64>().ok()?
+    };
+    (coordinate.is_finite() && coordinate.abs() <= 100_000.0).then_some(coordinate)
+}
+
+fn qicut_css_lab_to_srgb(lab: [f64; 3]) -> Option<[f64; 3]> {
+    const EPSILON: f64 = 216.0 / 24_389.0;
+    const KAPPA: f64 = 24_389.0 / 27.0;
+    const D50: [f64; 3] = [0.96422, 1.0, 0.82521];
+
+    let fy = (lab[0] + 16.0) / 116.0;
+    let fx = fy + lab[1] / 500.0;
+    let fz = fy - lab[2] / 200.0;
+    let inverse_f = |value: f64| {
+        let cube = value * value * value;
+        if cube > EPSILON {
+            cube
+        } else {
+            (116.0 * value - 16.0) / KAPPA
+        }
+    };
+    let xyz_d50 = [
+        D50[0] * inverse_f(fx),
+        D50[1] * inverse_f(fy),
+        D50[2] * inverse_f(fz),
+    ];
+    qicut_css_xyz_d50_to_srgb(xyz_d50)
+}
+
+fn qicut_css_oklab_to_srgb(lab: [f64; 3]) -> Option<[f64; 3]> {
+    let l_root = lab[0] + 0.396_337_777_4 * lab[1] + 0.215_803_757_3 * lab[2];
+    let m_root = lab[0] - 0.105_561_345_8 * lab[1] - 0.063_854_172_8 * lab[2];
+    let s_root = lab[0] - 0.089_484_177_5 * lab[1] - 1.291_485_548_0 * lab[2];
+    let l = l_root * l_root * l_root;
+    let m = m_root * m_root * m_root;
+    let s = s_root * s_root * s_root;
+    let linear_srgb = [
+        4.076_741_662_1 * l - 3.307_711_591_3 * m + 0.230_969_929_2 * s,
+        -1.268_438_004_6 * l + 2.609_757_401_1 * m - 0.341_319_396_5 * s,
+        -0.004_196_086_3 * l - 0.703_418_614_7 * m + 1.707_614_701_0 * s,
+    ];
+    qicut_css_linear_srgb_to_srgb(linear_srgb)
+}
+
+fn qicut_css_color_space_to_srgb(space: &str, coordinates: [f64; 3]) -> Option<[f64; 3]> {
+    let space = space.to_ascii_lowercase();
+    if space == "srgb" {
+        return Some(coordinates.map(|value| value.clamp(0.0, 1.0)));
+    }
+    if space == "srgb-linear" {
+        return qicut_css_linear_srgb_to_srgb(coordinates);
+    }
+
+    let (xyz, d50) = match space.as_str() {
+        "display-p3" => {
+            let linear = coordinates.map(qicut_css_srgb_to_linear);
+            (
+                qicut_css_matrix3(
+                    [
+                        [
+                            0.486_570_948_648_216_2,
+                            0.265_667_693_169_093_06,
+                            0.198_217_285_234_362_5,
+                        ],
+                        [
+                            0.228_974_564_069_748_8,
+                            0.691_738_521_836_506_4,
+                            0.079_286_914_093_745,
+                        ],
+                        [0.0, 0.045_113_381_858_902_64, 1.043_944_368_900_976],
+                    ],
+                    linear,
+                ),
+                false,
+            )
+        }
+        "a98-rgb" => {
+            let linear = coordinates.map(|value| value.signum() * value.abs().powf(563.0 / 256.0));
+            (
+                qicut_css_matrix3(
+                    [
+                        [0.576_730_9, 0.185_554, 0.188_185_2],
+                        [0.297_376_9, 0.627_349_1, 0.075_274_1],
+                        [0.027_034_3, 0.070_687_2, 0.991_108_5],
+                    ],
+                    linear,
+                ),
+                false,
+            )
+        }
+        "prophoto-rgb" => {
+            let linear = coordinates.map(|value| {
+                let magnitude = value.abs();
+                if magnitude <= 1.0 / 32.0 {
+                    value / 16.0
+                } else {
+                    value.signum() * magnitude.powf(1.8)
+                }
+            });
+            (
+                qicut_css_matrix3(
+                    [
+                        [0.797_766_644_9, 0.135_181_297_4, 0.031_347_734_1],
+                        [0.288_074_828_8, 0.711_835_234_2, 0.000_089_936_9],
+                        [0.0, 0.0, 0.825_104_602_5],
+                    ],
+                    linear,
+                ),
+                true,
+            )
+        }
+        "rec2020" => {
+            let linear = coordinates.map(|value| {
+                let magnitude = value.abs();
+                let beta = 0.018_053_968_510_807;
+                let alpha = 1.099_296_826_809_44;
+                if magnitude < 4.5 * beta {
+                    value / 4.5
+                } else {
+                    value.signum() * ((magnitude + alpha - 1.0) / alpha).powf(1.0 / 0.45)
+                }
+            });
+            (
+                qicut_css_matrix3(
+                    [
+                        [
+                            0.636_958_048_301_291_4,
+                            0.144_616_903_586_208_3,
+                            0.168_880_975_164_172_1,
+                        ],
+                        [
+                            0.262_700_212_011_267_1,
+                            0.677_998_071_518_870_8,
+                            0.059_301_716_469_861_96,
+                        ],
+                        [0.0, 0.028_072_693_049_087_43, 1.060_985_057_710_791],
+                    ],
+                    linear,
+                ),
+                false,
+            )
+        }
+        "xyz" | "xyz-d65" => return qicut_css_xyz_d65_to_srgb(coordinates),
+        "xyz-d50" => return qicut_css_xyz_d50_to_srgb(coordinates),
+        _ => return None,
+    };
+    if d50 {
+        qicut_css_xyz_d50_to_srgb(xyz)
+    } else {
+        qicut_css_xyz_d65_to_srgb(xyz)
+    }
+}
+
+fn qicut_css_matrix3(matrix: [[f64; 3]; 3], value: [f64; 3]) -> [f64; 3] {
+    matrix.map(|row| row[0] * value[0] + row[1] * value[1] + row[2] * value[2])
+}
+
+fn qicut_css_xyz_d50_to_srgb(xyz: [f64; 3]) -> Option<[f64; 3]> {
+    let xyz_d65 = qicut_css_matrix3(
+        [
+            [
+                0.955_473_452_704_218_2,
+                -0.023_098_536_874_261_4,
+                0.063_259_308_661_021_7,
+            ],
+            [
+                -0.028_369_706_963_208_1,
+                1.009_995_458_005_822_6,
+                0.021_041_398_966_943,
+            ],
+            [
+                0.012_314_001_688_319_9,
+                -0.020_507_696_433_477_9,
+                1.330_365_936_608_930_4,
+            ],
+        ],
+        xyz,
+    );
+    qicut_css_xyz_d65_to_srgb(xyz_d65)
+}
+
+fn qicut_css_xyz_d65_to_srgb(xyz: [f64; 3]) -> Option<[f64; 3]> {
+    let linear_srgb = qicut_css_matrix3(
+        [
+            [
+                3.240_969_941_904_521,
+                -1.537_383_177_570_094,
+                -0.498_610_760_293,
+            ],
+            [
+                -0.969_243_636_280_87,
+                1.875_967_501_507_72,
+                0.041_555_057_407_175,
+            ],
+            [
+                0.055_630_079_696_993,
+                -0.203_976_958_888_97,
+                1.056_971_514_242_878,
+            ],
+        ],
+        xyz,
+    );
+    qicut_css_linear_srgb_to_srgb(linear_srgb)
+}
+
+fn qicut_css_linear_srgb_to_srgb(rgb: [f64; 3]) -> Option<[f64; 3]> {
+    let mut result = [0.0; 3];
+    for (index, linear) in rgb.into_iter().enumerate() {
+        if !linear.is_finite() {
+            return None;
+        }
+        let linear = linear.clamp(0.0, 1.0);
+        result[index] = if linear <= 0.003_130_8 {
+            linear * 12.92
+        } else {
+            1.055 * linear.powf(1.0 / 2.4) - 0.055
+        };
+    }
+    Some(result)
+}
+
+fn qicut_css_srgb_to_linear(value: f64) -> f64 {
+    let magnitude = value.abs();
+    if magnitude <= 0.040_45 {
+        value / 12.92
+    } else {
+        value.signum() * ((magnitude + 0.055) / 1.055).powf(2.4)
+    }
+}
+
 fn qicut_css_rgb_component(value: &str) -> Option<f64> {
+    if value.eq_ignore_ascii_case("none") {
+        return Some(0.0);
+    }
     let channel = if let Some(percent) = value.strip_suffix('%') {
         percent.parse::<f64>().ok()? / 100.0
     } else {
@@ -1091,11 +1381,17 @@ fn qicut_css_rgb_component(value: &str) -> Option<f64> {
 }
 
 fn qicut_css_color_percent(value: &str) -> Option<f64> {
+    if value.eq_ignore_ascii_case("none") {
+        return Some(0.0);
+    }
     let percent = value.strip_suffix('%')?.parse::<f64>().ok()? / 100.0;
     percent.is_finite().then_some(percent.clamp(0.0, 1.0))
 }
 
 fn qicut_css_color_hue(value: &str) -> Option<f64> {
+    if value.eq_ignore_ascii_case("none") {
+        return Some(0.0);
+    }
     let hue = qicut_parse_css_angle(value).or_else(|| value.parse::<f64>().ok())?;
     hue.is_finite().then_some(hue.rem_euclid(360.0))
 }
