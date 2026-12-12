@@ -5740,6 +5740,9 @@ fn qicut_effect_inspector_label(
         QiCutEffect::ColorInputTransform { lut_id } => {
             format!("Input transform {lut_id}")
         }
+        QiCutEffect::ColorOutputTransform { lut_id } => {
+            format!("Output transform {lut_id}")
+        }
     }
 }
 

@@ -286,7 +286,9 @@ fn qicut_clip_color_lut_filters(
                     &channel("b(X,Y)", 2),
                 ))
             }
-            QiCutEffect::Lut3d { lut_id } => Some(qicut_lut3d_filter(store, project, lut_id)?),
+            QiCutEffect::Lut3d { lut_id } | QiCutEffect::ColorOutputTransform { lut_id } => {
+                Some(qicut_lut3d_filter(store, project, lut_id)?)
+            }
             QiCutEffect::OpenFilmFilter {
                 amount,
                 matrix,

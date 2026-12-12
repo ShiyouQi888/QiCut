@@ -4114,7 +4114,9 @@ impl QiCutRenderEngine {
                     .flat_map(|layer| layer.grade.color_effects.iter()),
             ) {
                 match effect {
-                    QiCutEffect::Lut3d { lut_id } | QiCutEffect::ColorInputTransform { lut_id } => {
+                    QiCutEffect::Lut3d { lut_id }
+                    | QiCutEffect::ColorInputTransform { lut_id }
+                    | QiCutEffect::ColorOutputTransform { lut_id } => {
                         if lut_paths.contains_key(lut_id) {
                             continue;
                         }
@@ -9374,7 +9376,7 @@ fn qicut_append_shared_color_grade_filters(
                     &channel("b(X,Y)", 2),
                 ))
             }
-            QiCutEffect::Lut3d { lut_id } => {
+            QiCutEffect::Lut3d { lut_id } | QiCutEffect::ColorOutputTransform { lut_id } => {
                 let path =
                     lut_paths
                         .lut3d
@@ -9838,7 +9840,7 @@ fn qicut_visual_geometry(
                         &channel("b(X,Y)", 2),
                     ))
                 }
-                QiCutEffect::Lut3d { lut_id } => {
+                QiCutEffect::Lut3d { lut_id } | QiCutEffect::ColorOutputTransform { lut_id } => {
                     let path = lut_paths.lut3d.get(lut_id).ok_or_else(|| {
                         QiCutRenderError::InvalidEffect {
                             clip_id: clip.id.clone(),

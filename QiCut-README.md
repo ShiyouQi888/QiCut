@@ -7,6 +7,8 @@ QiCut is a native Rust recreation of OpenFilm's video creation and editing workf
 The current code is an early foundation, not a completed OpenFilm replacement. The subsystem-by-subsystem scope, native compatibility boundary, delivery gates, and acceptance criteria are tracked in [QiCut-OPENFILM-PARITY.md](QiCut-OPENFILM-PARITY.md).
 
 ## Current implementation
+- OpenFilm video LUT chains restore a first-position `in-*.ctf` as a clip input transform and the last `out-*.ctf` as an ordered, editable clip output transform; the native editor, MCP, preview, export, and project validation share the same role-aware effect model.
+
 
 Windows release packaging is documented in [QiCut-WINDOWS-DISTRIBUTION.md](QiCut-WINDOWS-DISTRIBUTION.md). `QiCut-Package-Windows.ps1` creates a hash-manifested x64 portable package with the native editor, CLI, MCP server, project initializer, bundled MODNet/Face Landmarker/ONNX Runtime, skills, API docs, and notices. Optional FFmpeg/FFprobe binaries require their matching license text. Per-user install, launcher, and conservative manifest-based uninstall scripts are included. The editor distribution currently targets Windows x64; macOS/Linux desktop builds and automatic updates are not implemented.
 

@@ -209,6 +209,7 @@ fn qicut_is_color_grade_effect(effect: &QiCutEffect) -> bool {
             | QiCutEffect::HueCurves { .. }
             | QiCutEffect::ColorMatch { .. }
             | QiCutEffect::ColorInputTransform { .. }
+            | QiCutEffect::ColorOutputTransform { .. }
             | QiCutEffect::Lut3d { .. }
     )
 }

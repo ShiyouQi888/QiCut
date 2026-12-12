@@ -15933,6 +15933,19 @@ pub(super) fn qicut_set_selected_clip_input_color_transform(
     )
 }
 
+pub(super) fn qicut_set_selected_clip_output_color_transform(
+    lut_id: Option<String>,
+) -> Result<(), String> {
+    let clip = qicut_selected_clip_context()?.0;
+    qicut_apply_command(
+        QiCutEditCommand::SetClipOutputColorTransform {
+            clip_id: clip.id,
+            lut_id,
+        },
+        "Updated clip output color transform".to_owned(),
+    )
+}
+
 pub(super) fn qicut_set_project_output_color_transform(
     lut_id: Option<String>,
 ) -> Result<(), String> {
@@ -18584,7 +18597,9 @@ pub(super) fn qicut_adjust_selected_clip_effect(
             }
             changed
         }
-        QiCutEffect::Lut3d { .. } | QiCutEffect::ColorInputTransform { .. } => false,
+        QiCutEffect::Lut3d { .. }
+        | QiCutEffect::ColorInputTransform { .. }
+        | QiCutEffect::ColorOutputTransform { .. } => false,
     };
     if !changed {
         return Ok(());
@@ -21653,6 +21668,7 @@ fn qicut_effect_name(effect: &QiCutEffect) -> &'static str {
         QiCutEffect::HueCurves { .. } => "Hue curves",
         QiCutEffect::ColorMatch { .. } => "Color match",
         QiCutEffect::ColorInputTransform { .. } => "Input color transform",
+        QiCutEffect::ColorOutputTransform { .. } => "Output color transform",
         QiCutEffect::Lut3d { .. } => "3D LUT",
     }
 }

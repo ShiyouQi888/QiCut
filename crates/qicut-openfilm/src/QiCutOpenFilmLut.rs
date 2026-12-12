@@ -73,6 +73,13 @@ enum QiCutOpenFilmLutRole {
     Screen,
 }
 
+#[derive(Clone, Copy)]
+enum QiCutOpenFilmPreparedLutRole {
+    Input,
+    Layer,
+    Output,
+}
+
 impl QiCutOpenFilmLutFiles {
     pub(super) fn rollback_to(&mut self, keep_count: usize) {
         while self.created.len() > keep_count {
@@ -130,32 +137,38 @@ pub(super) fn qicut_openfilm_import_lut_chain(
     if active_urls.is_empty() {
         return Ok(Vec::new());
     }
-    let input_transform_count = if options.target == QiCutOpenFilmLutTarget::Video {
-        active_urls
-            .iter()
-            .take_while(|(_, relative)| {
+    let input_transform_count = usize::from(
+        options.target == QiCutOpenFilmLutTarget::Video
+            && active_urls.first().is_some_and(|(_, relative)| {
                 qicut_openfilm_lut_role(relative) == QiCutOpenFilmLutRole::Input
-            })
-            .count()
-    } else {
-        0
-    };
-    let (input_transform_urls, look_urls) = active_urls.split_at(input_transform_count);
-    let can_compose_look = !look_urls.is_empty()
-        && look_urls.iter().all(|(_, relative)| {
-            matches!(
-                relative.extension().and_then(|extension| extension.to_str()),
-                Some(extension) if extension.eq_ignore_ascii_case("cube") || extension.eq_ignore_ascii_case("ctf") || extension.eq_ignore_ascii_case("clf")
-            )
-        });
-    let look_effect_count = if look_urls.is_empty() {
-        0
-    } else if can_compose_look {
-        1
-    } else {
-        look_urls.len()
-    };
-    let effect_count = usize::from(input_transform_count > 0) + look_effect_count;
+            }),
+    );
+    let output_transform_index = (options.target == QiCutOpenFilmLutTarget::Video)
+        .then(|| {
+            active_urls
+                .iter()
+                .enumerate()
+                .rev()
+                .find_map(|(index, (_, relative))| {
+                    (index >= input_transform_count
+                        && qicut_openfilm_lut_role(relative) == QiCutOpenFilmLutRole::Output)
+                        .then_some(index)
+                })
+        })
+        .flatten();
+    let output_boundary = output_transform_index.unwrap_or(active_urls.len());
+    let input_transform_urls = &active_urls[..input_transform_count];
+    let look_urls = &active_urls[input_transform_count..output_boundary];
+    let output_transform_urls = output_transform_index
+        .map(|index| &active_urls[index..index + 1])
+        .unwrap_or_default();
+    let after_output_urls = output_transform_index
+        .map(|index| &active_urls[index + 1..])
+        .unwrap_or_default();
+    let effect_count = usize::from(input_transform_count > 0)
+        + usize::from(output_transform_index.is_some())
+        + qicut_openfilm_lut_segment_effect_count(look_urls)
+        + qicut_openfilm_lut_segment_effect_count(after_output_urls);
     if effect_count > options.available_effect_slots {
         return Err(format!(
             "OpenFilm LUT chain needs {effect_count} applicable LUT effects; the current clip can accept at most {}",
@@ -171,32 +184,36 @@ pub(super) fn qicut_openfilm_import_lut_chain(
     let project_root = fs::canonicalize(project_root)
         .map_err(|error| format!("could not resolve the OpenFilm project directory: {error}"))?;
     let mut prepared = Vec::with_capacity(effect_count);
-    if input_transform_count > 0 {
+    if !input_transform_urls.is_empty() {
         prepared.push((
             qicut_openfilm_prepare_lut_chain(
                 &project_root,
                 input_transform_urls,
                 QiCutOpenFilmLutTarget::Video,
             )?,
-            true,
+            QiCutOpenFilmPreparedLutRole::Input,
         ));
     }
-    if !look_urls.is_empty() && can_compose_look {
+    prepared.extend(
+        qicut_openfilm_prepare_lut_segment(&project_root, look_urls, options.target)?
+            .into_iter()
+            .map(|item| (item, QiCutOpenFilmPreparedLutRole::Layer)),
+    );
+    if !output_transform_urls.is_empty() {
         prepared.push((
-            qicut_openfilm_prepare_lut_chain(&project_root, look_urls, options.target)?,
-            false,
+            qicut_openfilm_prepare_lut_chain(
+                &project_root,
+                output_transform_urls,
+                QiCutOpenFilmLutTarget::Video,
+            )?,
+            QiCutOpenFilmPreparedLutRole::Output,
         ));
-    } else if !look_urls.is_empty() {
-        prepared.extend(
-            look_urls
-                .iter()
-                .map(|(_, relative)| {
-                    qicut_openfilm_prepare_lut(&project_root, relative)
-                        .map(|prepared| (prepared, false))
-                })
-                .collect::<Result<Vec<_>, _>>()?,
-        );
     }
+    prepared.extend(
+        qicut_openfilm_prepare_lut_segment(&project_root, after_output_urls, options.target)?
+            .into_iter()
+            .map(|item| (item, QiCutOpenFilmPreparedLutRole::Layer)),
+    );
 
     let guard_start = files.created.len();
     let import_result = (|| {
@@ -211,7 +228,7 @@ pub(super) fn qicut_openfilm_import_lut_chain(
 
         let mut new_luts = Vec::new();
         let mut effects = Vec::with_capacity(prepared.len());
-        for (item, input_transform) in &prepared {
+        for (item, role) in &prepared {
             let lut_id = item.lut.id.as_str();
             if let Some(existing) = luts.iter().find(|lut| lut.id == lut_id) {
                 if existing.relative_path != item.lut.relative_path
@@ -232,14 +249,16 @@ pub(super) fn qicut_openfilm_import_lut_chain(
                     new_luts.push(item.lut.clone());
                 }
             }
-            effects.push(if *input_transform {
-                QiCutEffect::ColorInputTransform {
+            effects.push(match role {
+                QiCutOpenFilmPreparedLutRole::Input => QiCutEffect::ColorInputTransform {
                     lut_id: lut_id.to_owned(),
-                }
-            } else {
-                QiCutEffect::Lut3d {
+                },
+                QiCutOpenFilmPreparedLutRole::Layer => QiCutEffect::Lut3d {
                     lut_id: lut_id.to_owned(),
-                }
+                },
+                QiCutOpenFilmPreparedLutRole::Output => QiCutEffect::ColorOutputTransform {
+                    lut_id: lut_id.to_owned(),
+                },
             });
         }
         for lut in new_luts {
@@ -570,6 +589,51 @@ fn qicut_openfilm_prepare_lut(
         .and_then(|stem| stem.to_str())
         .map(|stem| stem.chars().take(128).collect());
     qicut_openfilm_prepared_lut_from_cube(&cube_text, Some(source_format), fallback_title)
+}
+
+fn qicut_openfilm_lut_segment_can_compose(sources: &[(&str, PathBuf)]) -> bool {
+    !sources.is_empty()
+        && sources.iter().all(|(_, relative)| {
+            matches!(
+                relative.extension().and_then(|extension| extension.to_str()),
+                Some(extension)
+                    if extension.eq_ignore_ascii_case("cube")
+                        || extension.eq_ignore_ascii_case("ctf")
+                        || extension.eq_ignore_ascii_case("clf")
+            )
+        })
+}
+
+fn qicut_openfilm_lut_segment_effect_count(sources: &[(&str, PathBuf)]) -> usize {
+    if sources.is_empty() {
+        0
+    } else if qicut_openfilm_lut_segment_can_compose(sources) {
+        1
+    } else {
+        sources.len()
+    }
+}
+
+fn qicut_openfilm_prepare_lut_segment(
+    project_root: &Path,
+    sources: &[(&str, PathBuf)],
+    target: QiCutOpenFilmLutTarget,
+) -> Result<Vec<QiCutOpenFilmPreparedLut>, String> {
+    if sources.is_empty() {
+        return Ok(Vec::new());
+    }
+    if qicut_openfilm_lut_segment_can_compose(sources) {
+        Ok(vec![qicut_openfilm_prepare_lut_chain(
+            project_root,
+            sources,
+            target,
+        )?])
+    } else {
+        sources
+            .iter()
+            .map(|(_, relative)| qicut_openfilm_prepare_lut(project_root, relative))
+            .collect()
+    }
 }
 
 fn qicut_openfilm_prepare_lut_chain(

@@ -3673,6 +3673,16 @@ pub struct QiCutClipInputColorTransformSetInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutClipOutputColorTransformSetInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    pub clip_id: String,
+    /// Registered per-clip output transform LUT, or null to clear it.
+    pub lut_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutProjectOutputColorTransformSetInput {
     pub project_id: String,
     pub expected_revision: u64,
@@ -5143,6 +5153,7 @@ impl QiCutMcpServer {
                 "clip.add_color_curve_batch",
                 "clip.patch_color_curve_batch",
                 "clip.set_input_color_transform",
+                "clip.set_output_color_transform",
                 "project.set_output_color_transform",
                 "project.set_color_grade_layer",
                 "project.remove_color_grade_layer",
@@ -14865,6 +14876,11 @@ impl QiCutMcpServer {
                                 {
                                     "input_transform"
                                 }
+                                QiCutEffect::ColorOutputTransform { lut_id }
+                                    if lut_id == &input.lut_id =>
+                                {
+                                    "output_transform"
+                                }
                                 _ => continue,
                             };
                             capture_reference(json!({
@@ -18427,6 +18443,33 @@ impl QiCutMcpServer {
             return Self::response_error("PROJECT_ACCESS_ERROR", message);
         }
         let command = QiCutEditCommand::SetClipInputColorTransform {
+            clip_id: input.clip_id,
+            lut_id: input.lut_id,
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "clip.set_output_color_transform",
+        description = "Set or clear a video clip's output/display transform by registered LUT ID. Import .cube, .ctf, or .clf with media.lut_import first; CTF/CLF transforms are baked to a bounded 65-cubed tetrahedral LUT. The transform runs at its position in the clip effect chain after source conversion and grading, and before following screen-space effects in shared preview/export. This is clip-local and does not change the project-wide final-frame output transform."
+    )]
+    async fn clip_set_output_color_transform(
+        &self,
+        Parameters(input): Parameters<QiCutClipOutputColorTransformSetInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let command = QiCutEditCommand::SetClipOutputColorTransform {
             clip_id: input.clip_id,
             lut_id: input.lut_id,
         };

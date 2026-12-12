@@ -1691,6 +1691,10 @@ pub enum QiCutEffect {
     ColorInputTransform {
         lut_id: String,
     },
+    /// Working-space-to-display transform applied at its position in the clip effect chain.
+    ColorOutputTransform {
+        lut_id: String,
+    },
     Lut3d {
         lut_id: String,
     },
@@ -4234,7 +4238,8 @@ impl QiCutProject {
                             );
                         }
                         if let QiCutEffect::Lut3d { lut_id }
-                        | QiCutEffect::ColorInputTransform { lut_id } = effect
+                        | QiCutEffect::ColorInputTransform { lut_id }
+                        | QiCutEffect::ColorOutputTransform { lut_id } = effect
                             && !self.luts.iter().any(|lut| lut.id == *lut_id)
                         {
                             push_diagnostic(
@@ -4256,6 +4261,32 @@ impl QiCutProject {
                                 "invalid_clip_input_color_transform",
                                 &format!("{clip_path}.visual.effects[{effect_index}]"),
                                 "Input color transforms require a registered video asset on a video or overlay track.",
+                            );
+                        }
+                        if matches!(effect, QiCutEffect::ColorOutputTransform { .. })
+                            && (!matches!(
+                                track.kind,
+                                QiCutTrackKind::Video | QiCutTrackKind::Overlay
+                            ) || !matches!(&clip.source, QiCutClipSource::Asset { asset_id }
+                                    if self.assets.iter().any(|asset| asset.id == *asset_id && asset.kind == QiCutAssetKind::Video)))
+                        {
+                            push_diagnostic(
+                                &mut diagnostics,
+                                "invalid_clip_output_color_transform",
+                                &format!("{clip_path}.visual.effects[{effect_index}]"),
+                                "Output color transforms require a registered video asset on a video or overlay track.",
+                            );
+                        }
+                        if matches!(effect, QiCutEffect::ColorOutputTransform { .. })
+                            && clip.visual.effects[..effect_index].iter().any(|previous| {
+                                matches!(previous, QiCutEffect::ColorOutputTransform { .. })
+                            })
+                        {
+                            push_diagnostic(
+                                &mut diagnostics,
+                                "duplicate_clip_output_color_transform",
+                                &format!("{clip_path}.visual.effects[{effect_index}]"),
+                                "A clip may have at most one output color transform.",
                             );
                         }
                     }
@@ -5741,7 +5772,9 @@ pub fn qicut_effect_is_valid(effect: &QiCutEffect) -> bool {
                     .iter()
                     .all(|value| value.is_finite() && (-1.7..=1.0).contains(value))
         }
-        QiCutEffect::Lut3d { lut_id } | QiCutEffect::ColorInputTransform { lut_id } => {
+        QiCutEffect::Lut3d { lut_id }
+        | QiCutEffect::ColorInputTransform { lut_id }
+        | QiCutEffect::ColorOutputTransform { lut_id } => {
             !lut_id.is_empty()
                 && lut_id.len() <= 64
                 && lut_id.bytes().all(|character| {

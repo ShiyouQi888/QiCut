@@ -206,8 +206,10 @@ const QICUT_OPENFILM_FILTER_COUNT: u32 = 66;
 const QICUT_MENU_LUT_APPLY_BASE: u32 = 1_000;
 const QICUT_MENU_LUT_INPUT_BASE: u32 = 0x1000_0000;
 const QICUT_MENU_LUT_OUTPUT_BASE: u32 = 0x2000_0000;
-const QICUT_MENU_LUT_CLEAR_INPUT: u32 = 0x3000_0000;
-const QICUT_MENU_LUT_CLEAR_OUTPUT: u32 = 0x3000_0001;
+const QICUT_MENU_LUT_CLIP_OUTPUT_BASE: u32 = 0x3000_0000;
+const QICUT_MENU_LUT_CLEAR_INPUT: u32 = 0x3800_0000;
+const QICUT_MENU_LUT_CLEAR_OUTPUT: u32 = 0x3800_0001;
+const QICUT_MENU_LUT_CLEAR_CLIP_OUTPUT: u32 = 0x3800_0002;
 const QICUT_MENU_LUT_REMOVE_BASE: u32 = 0x4000_0000;
 const QICUT_MENU_SOUND_BASE: u32 = 3_000;
 const QICUT_MENU_CANVAS_TEMPLATE_BASE: u32 = 12_200;
@@ -11777,9 +11779,9 @@ fn qicut_show_lut_menu(hwnd: HWND, x: i32, y: i32) -> Result<(), String> {
             .flat_map(|track| &track.clips)
             .flat_map(|clip| &clip.visual.effects)
             .filter_map(|effect| match effect {
-                QiCutEffect::Lut3d { lut_id } | QiCutEffect::ColorInputTransform { lut_id } => {
-                    Some(lut_id.clone())
-                }
+                QiCutEffect::Lut3d { lut_id }
+                | QiCutEffect::ColorInputTransform { lut_id }
+                | QiCutEffect::ColorOutputTransform { lut_id } => Some(lut_id.clone()),
                 _ => None,
             })
             .collect::<std::collections::HashSet<_>>();
@@ -12087,6 +12089,23 @@ fn qicut_show_lut_menu(hwnd: HWND, x: i32, y: i32) -> Result<(), String> {
                         return Err("Windows could not add an input transform".to_owned());
                     }
                 }
+                let clip_output_command = u32::try_from(index)
+                    .ok()
+                    .and_then(|index| QICUT_MENU_LUT_CLIP_OUTPUT_BASE.checked_add(index));
+                if let Some(command) = clip_output_command {
+                    labels.push(qicut_wide(&format!(
+                        "Set selected clip output transform: {title}  [{id}]",
+                        id = lut.id
+                    )));
+                    let label = labels
+                        .last()
+                        .ok_or_else(|| "Clip output transform label missing".to_owned())?;
+                    if unsafe { AppendMenuW(menu, MF_STRING, command as usize, label.as_ptr()) }
+                        == 0
+                    {
+                        return Err("Windows could not add a clip output transform".to_owned());
+                    }
+                }
                 let output_command = u32::try_from(index)
                     .ok()
                     .and_then(|index| QICUT_MENU_LUT_OUTPUT_BASE.checked_add(index));
@@ -12142,6 +12161,21 @@ fn qicut_show_lut_menu(hwnd: HWND, x: i32, y: i32) -> Result<(), String> {
             } == 0
             {
                 return Err("Windows could not add the output transform reset".to_owned());
+            }
+            labels.push(qicut_wide("Clear selected clip output transform"));
+            let clear_clip_output_label = labels
+                .last()
+                .ok_or_else(|| "Clip output reset label missing".to_owned())?;
+            if unsafe {
+                AppendMenuW(
+                    menu,
+                    MF_STRING,
+                    QICUT_MENU_LUT_CLEAR_CLIP_OUTPUT as usize,
+                    clear_clip_output_label.as_ptr(),
+                )
+            } == 0
+            {
+                return Err("Windows could not add the clip output transform reset".to_owned());
             }
             let removable = luts
                 .iter()
@@ -12285,15 +12319,22 @@ fn qicut_show_lut_menu(hwnd: HWND, x: i32, y: i32) -> Result<(), String> {
         qicut_editor::qicut_set_selected_clip_input_color_transform(None)?;
     } else if command == QICUT_MENU_LUT_CLEAR_OUTPUT {
         qicut_editor::qicut_set_project_output_color_transform(None)?;
+    } else if command == QICUT_MENU_LUT_CLEAR_CLIP_OUTPUT {
+        qicut_editor::qicut_set_selected_clip_output_color_transform(None)?;
     } else if (QICUT_MENU_LUT_INPUT_BASE..QICUT_MENU_LUT_OUTPUT_BASE).contains(&command) {
         let index = (command - QICUT_MENU_LUT_INPUT_BASE) as usize;
         if let Some(lut) = luts.get(index) {
             qicut_editor::qicut_set_selected_clip_input_color_transform(Some(lut.id.clone()))?;
         }
-    } else if (QICUT_MENU_LUT_OUTPUT_BASE..QICUT_MENU_LUT_CLEAR_INPUT).contains(&command) {
+    } else if (QICUT_MENU_LUT_OUTPUT_BASE..QICUT_MENU_LUT_CLIP_OUTPUT_BASE).contains(&command) {
         let index = (command - QICUT_MENU_LUT_OUTPUT_BASE) as usize;
         if let Some(lut) = luts.get(index) {
             qicut_editor::qicut_set_project_output_color_transform(Some(lut.id.clone()))?;
+        }
+    } else if (QICUT_MENU_LUT_CLIP_OUTPUT_BASE..QICUT_MENU_LUT_CLEAR_INPUT).contains(&command) {
+        let index = (command - QICUT_MENU_LUT_CLIP_OUTPUT_BASE) as usize;
+        if let Some(lut) = luts.get(index) {
+            qicut_editor::qicut_set_selected_clip_output_color_transform(Some(lut.id.clone()))?;
         }
     } else if command >= QICUT_MENU_LUT_REMOVE_BASE {
         let index = (command - QICUT_MENU_LUT_REMOVE_BASE) as usize;

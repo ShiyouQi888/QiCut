@@ -869,6 +869,10 @@ pub enum QiCutEditCommand {
         clip_id: String,
         lut_id: Option<String>,
     },
+    SetClipOutputColorTransform {
+        clip_id: String,
+        lut_id: Option<String>,
+    },
     SetClipColorAdjust {
         clip_id: String,
         color_adjust: QiCutColorAdjust,
@@ -4603,7 +4607,7 @@ fn apply_command(
                 .flat_map(|sequence| &sequence.tracks)
                 .flat_map(|track| &track.clips)
                 .flat_map(|clip| &clip.visual.effects)
-                .any(|effect| matches!(effect, QiCutEffect::Lut3d { lut_id: used } | QiCutEffect::ColorInputTransform { lut_id: used } if used == &lut_id))
+                .any(|effect| matches!(effect, QiCutEffect::Lut3d { lut_id: used } | QiCutEffect::ColorInputTransform { lut_id: used } | QiCutEffect::ColorOutputTransform { lut_id: used } if used == &lut_id))
                 || project.color_grade_layers.iter().any(|layer| {
                     layer.grade.color_effects.iter().any(
                         |effect| matches!(effect, QiCutEffect::Lut3d { lut_id: used } if used == &lut_id),
@@ -6054,6 +6058,15 @@ fn apply_command(
                         .to_owned(),
                 ));
             }
+            let output_transform_count = effects
+                .iter()
+                .filter(|effect| matches!(effect, QiCutEffect::ColorOutputTransform { .. }))
+                .count();
+            if output_transform_count > 1 {
+                return Err(QiCutCoreError::InvalidOperation(
+                    "a clip may have at most one output color transform".to_owned(),
+                ));
+            }
             for sequence in &mut project.sequences {
                 for track in &mut sequence.tracks {
                     if let Some(clip) = track.clips.iter_mut().find(|clip| clip.id == clip_id) {
@@ -6072,6 +6085,17 @@ fn apply_command(
                         {
                             return Err(QiCutCoreError::InvalidOperation(
                                 "input color transforms require a registered video asset on a video or overlay track".to_owned(),
+                            ));
+                        }
+                        if output_transform_count > 0
+                            && (!matches!(
+                                track.kind,
+                                QiCutTrackKind::Video | QiCutTrackKind::Overlay
+                            ) || !matches!(&clip.source, QiCutClipSource::Asset { asset_id }
+                                    if project.assets.iter().any(|asset| asset.id == *asset_id && asset.kind == QiCutAssetKind::Video)))
+                        {
+                            return Err(QiCutCoreError::InvalidOperation(
+                                "output color transforms require a registered video asset on a video or overlay track".to_owned(),
                             ));
                         }
                         clip.visual.effects = effects;
@@ -6127,6 +6151,70 @@ fn apply_command(
                                 ));
                             }
                             effects.insert(0, QiCutEffect::ColorInputTransform { lut_id });
+                        }
+                        clip.visual.effects = effects;
+                        return Ok(vec![sequence.id.clone(), track.id.clone(), clip_id]);
+                    }
+                }
+            }
+            Err(QiCutCoreError::NotFound(clip_id))
+        }
+        QiCutEditCommand::SetClipOutputColorTransform { clip_id, lut_id } => {
+            if let Some(lut_id) = lut_id.as_ref()
+                && !project.luts.iter().any(|lut| lut.id == *lut_id)
+            {
+                return Err(QiCutCoreError::NotFound(lut_id.clone()));
+            }
+            for sequence in &mut project.sequences {
+                for track in &mut sequence.tracks {
+                    if let Some(clip) = track.clips.iter_mut().find(|clip| clip.id == clip_id) {
+                        if track.locked {
+                            return Err(QiCutCoreError::InvalidOperation(format!(
+                                "track is locked: {}",
+                                track.id
+                            )));
+                        }
+                        if lut_id.is_some()
+                            && (!matches!(
+                                track.kind,
+                                QiCutTrackKind::Video | QiCutTrackKind::Overlay
+                            ) || !matches!(&clip.source, QiCutClipSource::Asset { asset_id }
+                                if project.assets.iter().any(|asset| asset.id == *asset_id && asset.kind == QiCutAssetKind::Video)))
+                        {
+                            return Err(QiCutCoreError::InvalidOperation(
+                                "output color transforms require a registered video asset on a video or overlay track".to_owned(),
+                            ));
+                        }
+                        let mut effects = clip.visual.effects.clone();
+                        if let Some(index) = effects.iter().position(|effect| {
+                            matches!(effect, QiCutEffect::ColorOutputTransform { .. })
+                        }) {
+                            if let Some(lut_id) = lut_id {
+                                effects[index] = QiCutEffect::ColorOutputTransform { lut_id };
+                            } else {
+                                effects.remove(index);
+                            }
+                        } else if let Some(lut_id) = lut_id {
+                            if effects.len() >= 64 {
+                                return Err(QiCutCoreError::InvalidOperation(
+                                    "a clip may contain at most 64 effects".to_owned(),
+                                ));
+                            }
+                            let insertion_index = effects
+                                .iter()
+                                .rposition(|effect| {
+                                    matches!(
+                                        effect,
+                                        QiCutEffect::Lut3d { .. }
+                                            | QiCutEffect::ColorInputTransform { .. }
+                                            | QiCutEffect::ColorOutputTransform { .. }
+                                    )
+                                })
+                                .map_or(0, |index| index + 1);
+                            effects.insert(
+                                insertion_index,
+                                QiCutEffect::ColorOutputTransform { lut_id },
+                            );
                         }
                         clip.visual.effects = effects;
                         return Ok(vec![sequence.id.clone(), track.id.clone(), clip_id]);

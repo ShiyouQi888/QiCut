@@ -193,16 +193,17 @@ pub(super) fn qicut_apply_timeline_clipboard_paste(
                     item.clip_id
                 )));
             }
-            for lut_id in
-                item.snapshot
-                    .visual
-                    .effects
-                    .iter()
-                    .filter_map(|effect| match effect {
-                        QiCutEffect::Lut3d { lut_id }
-                        | QiCutEffect::ColorInputTransform { lut_id } => Some(lut_id),
-                        _ => None,
-                    })
+            for lut_id in item
+                .snapshot
+                .visual
+                .effects
+                .iter()
+                .filter_map(|effect| match effect {
+                    QiCutEffect::Lut3d { lut_id }
+                    | QiCutEffect::ColorInputTransform { lut_id }
+                    | QiCutEffect::ColorOutputTransform { lut_id } => Some(lut_id),
+                    _ => None,
+                })
             {
                 if !project.luts.iter().any(|lut| lut.id == *lut_id) {
                     return Err(QiCutCoreError::InvalidOperation(format!(

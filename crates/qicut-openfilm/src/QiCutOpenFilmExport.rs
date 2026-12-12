@@ -98,9 +98,9 @@ pub fn qicut_openfilm_export_lut_ids(
         .flat_map(|track| &track.clips)
         .flat_map(|clip| &clip.visual.effects)
         .filter_map(|effect| match effect {
-            QiCutEffect::Lut3d { lut_id } | QiCutEffect::ColorInputTransform { lut_id } => {
-                Some(lut_id.clone())
-            }
+            QiCutEffect::Lut3d { lut_id }
+            | QiCutEffect::ColorInputTransform { lut_id }
+            | QiCutEffect::ColorOutputTransform { lut_id } => Some(lut_id.clone()),
             _ => None,
         })
         .collect::<BTreeSet<_>>();
@@ -1399,7 +1399,9 @@ fn qicut_openfilm_filter_chain(
             }
             continue;
         }
-        if let QiCutEffect::Lut3d { lut_id } | QiCutEffect::ColorInputTransform { lut_id } = effect
+        if let QiCutEffect::Lut3d { lut_id }
+        | QiCutEffect::ColorInputTransform { lut_id }
+        | QiCutEffect::ColorOutputTransform { lut_id } = effect
         {
             if !filters.is_empty() {
                 lut_order_changes = true;
