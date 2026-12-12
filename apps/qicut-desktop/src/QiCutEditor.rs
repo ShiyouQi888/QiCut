@@ -33,7 +33,8 @@ use qicut_media::{
     qicut_openfilm_filter_effect, qicut_openfilm_library_item, qicut_search_local_media_index_page,
 };
 use qicut_preferences::{
-    QiCutCaptionLookStore, QiCutSavedCaptionLook, QiCutStillMomentStore, QiCutTimelineSkimmingStore,
+    QiCutCaptionLookStore, QiCutSavedCaptionLook, QiCutStillMomentStore, QiCutTimelineMagnetStore,
+    QiCutTimelineSkimmingStore,
 };
 pub(super) use qicut_preferences::{
     QiCutVideoExportQuality, QiCutVideoExportRange,
@@ -853,6 +854,7 @@ pub(super) struct QiCutDesktopState {
     pub(super) timeline_range: Option<(String, QiCutPlaybackRange)>,
     pub(super) timeline_zoom: f64,
     pub(super) timeline_snap_enabled: bool,
+    pub(super) timeline_magnet_enabled: bool,
     pub(super) timeline_skimming_enabled: bool,
     pub(super) timeline_skim_preview_time_us: Option<u64>,
     pub(super) timeline_skim_preview: Option<(u64, QiCutPreviewFrame)>,
@@ -1871,6 +1873,7 @@ pub(super) fn qicut_initial_state(
 ) -> Result<QiCutDesktopState, String> {
     let Some(path) = manifest_path else {
         return Ok(QiCutDesktopState {
+            timeline_magnet_enabled: qicut_timeline_magnet_preference(),
             status: "Create a project or open a QiCut.project.json file.".to_owned(),
             ..QiCutDesktopState::default()
         });
@@ -4196,6 +4199,7 @@ fn qicut_open_project_state(path: PathBuf) -> Result<QiCutDesktopState, String> 
         selected_track_id,
         selected_canvas_board_id,
         timeline_snap_enabled: true,
+        timeline_magnet_enabled: qicut_timeline_magnet_preference(),
         timeline_skimming_enabled: qicut_timeline_skimming_preference(),
         status: "Project opened".to_owned(),
         ..QiCutDesktopState::default()
@@ -4241,6 +4245,7 @@ pub(super) fn qicut_create_project(path: PathBuf) -> Result<(), String> {
         selected_track_id,
         selected_canvas_board_id,
         timeline_snap_enabled: true,
+        timeline_magnet_enabled: qicut_timeline_magnet_preference(),
         timeline_skimming_enabled: qicut_timeline_skimming_preference(),
         status: "Created QiCut project".to_owned(),
         ..QiCutDesktopState::default()
@@ -6294,6 +6299,39 @@ pub(super) fn qicut_toggle_timeline_snap() {
             } else {
                 "disabled"
             }
+        );
+    }
+}
+
+fn qicut_timeline_magnet_preference() -> bool {
+    QiCutTimelineMagnetStore::for_current_user()
+        .and_then(|store| store.load())
+        .unwrap_or(true)
+}
+
+pub(super) fn qicut_toggle_timeline_magnet() {
+    let enabled = {
+        let Some(mut state) = qicut_lock_state() else {
+            return;
+        };
+        state.timeline_magnet_enabled = !state.timeline_magnet_enabled;
+        state.status = format!(
+            "Main-track magnet {}",
+            if state.timeline_magnet_enabled {
+                "enabled"
+            } else {
+                "disabled"
+            }
+        );
+        state.timeline_magnet_enabled
+    };
+    if let Err(error) =
+        QiCutTimelineMagnetStore::for_current_user().and_then(|store| store.save(enabled))
+        && let Some(mut state) = qicut_lock_state()
+    {
+        state.status = format!(
+            "Main-track magnet {} for this session; preference could not be saved: {error}",
+            if enabled { "enabled" } else { "disabled" }
         );
     }
 }
@@ -12754,6 +12792,7 @@ fn qicut_delete_selected_clip_with_ripple(ripple: bool) -> Result<(), String> {
         .selected_sequence_id
         .clone()
         .ok_or_else(|| "Select a sequence before deleting clips".to_owned())?;
+    let magnet_enabled = state.timeline_magnet_enabled;
     drop(state);
     let status = if ripple {
         qicut_apply_command(
@@ -12762,6 +12801,17 @@ fn qicut_delete_selected_clip_with_ripple(ripple: bool) -> Result<(), String> {
                 clip_ids: selected_clip_ids.clone(),
             },
             format!("Ripple-deleted {} selected clips", selected_clip_ids.len()),
+        )
+    } else if magnet_enabled {
+        qicut_apply_command(
+            QiCutEditCommand::MagnetDeleteClips {
+                sequence_id,
+                clip_ids: selected_clip_ids.clone(),
+            },
+            format!(
+                "Deleted {} selected clips with main-track magnet",
+                selected_clip_ids.len()
+            ),
         )
     } else if selected_clip_ids.len() > 1 {
         qicut_apply_command(

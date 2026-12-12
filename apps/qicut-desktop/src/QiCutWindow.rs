@@ -143,6 +143,7 @@ const QICUT_BUTTON_ADD_SEQUENCE: u16 = 4115;
 const QICUT_BUTTON_DELETE_SEQUENCE: u16 = 4116;
 const QICUT_BUTTON_SEQUENCE_SETTINGS: u16 = 4117;
 const QICUT_BUTTON_TOGGLE_SNAP: u16 = 4118;
+const QICUT_BUTTON_TOGGLE_MAGNET: u16 = 4127;
 const QICUT_BUTTON_PLAY_PAUSE: u16 = 4119;
 const QICUT_BUTTON_REVIEW: u16 = 4120;
 const QICUT_BUTTON_CANVAS: u16 = 4121;
@@ -2054,6 +2055,23 @@ unsafe fn qicut_create_sequence_controls(hwnd: HWND) {
             null(),
         );
     }
+    let label = qicut_wide("Magnet: On");
+    unsafe {
+        CreateWindowExW(
+            0,
+            button_class.as_ptr(),
+            label.as_ptr(),
+            WS_CHILD | WS_TABSTOP,
+            0,
+            0,
+            0,
+            0,
+            hwnd,
+            QICUT_BUTTON_TOGGLE_MAGNET as usize as *mut _,
+            GetModuleHandleW(null()),
+            null(),
+        );
+    }
 }
 
 unsafe fn qicut_create_preview_controls(hwnd: HWND) {
@@ -3437,9 +3455,10 @@ unsafe fn qicut_layout_sequence_controls(hwnd: HWND) {
     let delete = unsafe { GetDlgItem(hwnd, i32::from(QICUT_BUTTON_DELETE_SEQUENCE)) };
     let settings = unsafe { GetDlgItem(hwnd, i32::from(QICUT_BUTTON_SEQUENCE_SETTINGS)) };
     let snap = unsafe { GetDlgItem(hwnd, i32::from(QICUT_BUTTON_TOGGLE_SNAP)) };
+    let magnet = unsafe { GetDlgItem(hwnd, i32::from(QICUT_BUTTON_TOGGLE_MAGNET)) };
     if qicut_editor::qicut_lock_state().is_some_and(|state| state.canvas_panel_open) {
         unsafe {
-            for control in [combo, add, delete, settings, snap] {
+            for control in [combo, add, delete, settings, snap, magnet] {
                 ShowWindow(control, SW_HIDE);
             }
         }
@@ -3461,11 +3480,14 @@ unsafe fn qicut_layout_sequence_controls(hwnd: HWND) {
             selected_index,
             project.sequences.len() > 1,
             state.timeline_snap_enabled,
+            state.timeline_magnet_enabled,
         ))
     });
     unsafe {
         SendMessageW(combo, CB_RESETCONTENT, 0, 0);
-        if let Some((labels, selected_index, can_delete, snap_enabled)) = sequence_data {
+        if let Some((labels, selected_index, can_delete, snap_enabled, magnet_enabled)) =
+            sequence_data
+        {
             for label in labels {
                 let wide = qicut_wide(&label);
                 SendMessageW(combo, CB_ADDSTRING, 0, wide.as_ptr() as LPARAM);
@@ -3476,6 +3498,7 @@ unsafe fn qicut_layout_sequence_controls(hwnd: HWND) {
             MoveWindow(delete, 434, timeline_top + 5, 94, 26, 1);
             MoveWindow(settings, 534, timeline_top + 5, 82, 26, 1);
             MoveWindow(snap, 18, timeline_top + 29, 88, 24, 1);
+            MoveWindow(magnet, 112, timeline_top + 29, 108, 24, 1);
             SetWindowTextW(
                 snap,
                 qicut_wide(if snap_enabled {
@@ -3485,18 +3508,59 @@ unsafe fn qicut_layout_sequence_controls(hwnd: HWND) {
                 })
                 .as_ptr(),
             );
+            SetWindowTextW(
+                magnet,
+                qicut_wide(if magnet_enabled {
+                    "Magnet: On"
+                } else {
+                    "Magnet: Off"
+                })
+                .as_ptr(),
+            );
             ShowWindow(combo, SW_SHOW);
             ShowWindow(add, SW_SHOW);
             ShowWindow(delete, if can_delete { SW_SHOW } else { SW_HIDE });
             ShowWindow(settings, SW_SHOW);
             ShowWindow(snap, SW_SHOW);
+            ShowWindow(magnet, SW_SHOW);
         } else {
             ShowWindow(combo, SW_HIDE);
             ShowWindow(add, SW_HIDE);
             ShowWindow(delete, SW_HIDE);
             ShowWindow(settings, SW_HIDE);
             ShowWindow(snap, SW_HIDE);
+            ShowWindow(magnet, SW_HIDE);
         }
+    }
+}
+
+unsafe fn qicut_sync_timeline_switch_controls(hwnd: HWND) {
+    let Some((snap_enabled, magnet_enabled)) = qicut_editor::qicut_lock_state()
+        .map(|state| (state.timeline_snap_enabled, state.timeline_magnet_enabled))
+    else {
+        return;
+    };
+    let snap = unsafe { GetDlgItem(hwnd, i32::from(QICUT_BUTTON_TOGGLE_SNAP)) };
+    let magnet = unsafe { GetDlgItem(hwnd, i32::from(QICUT_BUTTON_TOGGLE_MAGNET)) };
+    unsafe {
+        SetWindowTextW(
+            snap,
+            qicut_wide(if snap_enabled {
+                "Snap: On"
+            } else {
+                "Snap: Off"
+            })
+            .as_ptr(),
+        );
+        SetWindowTextW(
+            magnet,
+            qicut_wide(if magnet_enabled {
+                "Magnet: On"
+            } else {
+                "Magnet: Off"
+            })
+            .as_ptr(),
+        );
     }
 }
 
@@ -5508,6 +5572,10 @@ unsafe fn qicut_handle_command(hwnd: HWND, command: u16) {
         }
         QICUT_BUTTON_TOGGLE_SNAP => {
             qicut_editor::qicut_toggle_timeline_snap();
+            Ok(())
+        }
+        QICUT_BUTTON_TOGGLE_MAGNET => {
+            qicut_editor::qicut_toggle_timeline_magnet();
             Ok(())
         }
         QICUT_BUTTON_REVIEW => {
@@ -12736,9 +12804,21 @@ unsafe fn qicut_handle_key(hwnd: HWND, key: u32, key_repeat: bool) {
         }
         return;
     }
+    if !control_down
+        && !alt_down
+        && ((!shift_down && key == u32::from(b'P')) || (shift_down && key == u32::from(b'N')))
+    {
+        if !key_repeat {
+            qicut_editor::qicut_toggle_timeline_magnet();
+            unsafe { qicut_sync_timeline_switch_controls(hwnd) };
+            unsafe { InvalidateRect(hwnd, null(), 0) };
+        }
+        return;
+    }
     if !control_down && !shift_down && !alt_down && key == u32::from(b'N') {
         if !key_repeat {
             qicut_editor::qicut_toggle_timeline_snap();
+            unsafe { qicut_sync_timeline_switch_controls(hwnd) };
             unsafe { InvalidateRect(hwnd, null(), 0) };
         }
         return;

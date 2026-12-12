@@ -2896,6 +2896,9 @@ pub struct QiCutClipDeleteInput {
     pub expected_revision: u64,
     pub operation_id: String,
     pub clip_id: String,
+    /// Close only the sequence main-video-track gaps created by this delete.
+    #[serde(default)]
+    pub magnet: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -2906,6 +2909,20 @@ pub struct QiCutTimelineDeleteClipsInput {
     #[schemars(length(min = 1, max = 128))]
     pub sequence_id: String,
     /// Clip IDs to remove atomically; maximum batch size is 999.
+    #[schemars(length(min = 1, max = 999))]
+    pub clip_ids: Vec<String>,
+    /// Close only gaps on the sequence main video track created by this delete.
+    #[serde(default)]
+    pub magnet: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutTimelineRippleDeleteClipsInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    #[schemars(length(min = 1, max = 128))]
+    pub sequence_id: String,
     #[schemars(length(min = 1, max = 999))]
     pub clip_ids: Vec<String>,
 }
@@ -16974,17 +16991,44 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "clip.delete",
-        description = "Delete a clip and all clips in its sequence-local link group, including transition-linked source IDs resolved by the timeline engine. Every affected track must be unlocked. Uses optimistic revision checking."
+        description = "Delete a clip and all clips in its sequence-local link group, including transition-linked source IDs resolved by the timeline engine. Set magnet=true to close only gaps on the sequence's main video track. When omitted, magnet defaults to false. Every affected track must be unlocked. Uses optimistic revision checking."
     )]
     async fn clip_delete(
         &self,
         Parameters(input): Parameters<QiCutClipDeleteInput>,
     ) -> Json<QiCutToolResponse> {
-        if let Err(message) = self.project_for(&input.project_id) {
-            return Self::response_error("PROJECT_ACCESS_ERROR", message);
-        }
-        let command = QiCutEditCommand::DeleteClip {
-            clip_id: input.clip_id,
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        let command = if input.magnet.unwrap_or(false) {
+            let Some(sequence_id) = project
+                .sequences
+                .iter()
+                .find(|sequence| {
+                    sequence
+                        .tracks
+                        .iter()
+                        .any(|track| track.clips.iter().any(|clip| clip.id == input.clip_id))
+                })
+                .map(|sequence| sequence.id.clone())
+            else {
+                return Self::response_error(
+                    "NOT_FOUND",
+                    format!(
+                        "clip was not found in the authorized project: {}",
+                        input.clip_id
+                    ),
+                );
+            };
+            QiCutEditCommand::MagnetDeleteClips {
+                sequence_id,
+                clip_ids: vec![input.clip_id],
+            }
+        } else {
+            QiCutEditCommand::DeleteClip {
+                clip_id: input.clip_id,
+            }
         };
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {
@@ -17000,7 +17044,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "timeline.delete_clips",
-        description = "Atomically delete 1-999 clips from one sequence, expanding each selection to its link group and transition-linked source IDs. The expanded delete must fit within 999 clips and every affected track must be unlocked. The revision-checked command is undoable and idempotent; use timeline.inspect to confirm the remaining timeline."
+        description = "Atomically delete 1-999 clips from one sequence, expanding each selection to its link group and transition-linked source IDs. Set magnet=true to close only gaps on the sequence's main video track. When omitted, magnet defaults to false. The expanded delete must fit within 999 clips and every affected track must be unlocked. The revision-checked command is undoable and idempotent; use timeline.inspect to confirm the remaining timeline."
     )]
     async fn timeline_delete_clips(
         &self,
@@ -17009,9 +17053,16 @@ impl QiCutMcpServer {
         if let Err(message) = self.project_for(&input.project_id) {
             return Self::response_error("PROJECT_ACCESS_ERROR", message);
         }
-        let command = QiCutEditCommand::DeleteClips {
-            sequence_id: input.sequence_id,
-            clip_ids: input.clip_ids,
+        let command = if input.magnet.unwrap_or(false) {
+            QiCutEditCommand::MagnetDeleteClips {
+                sequence_id: input.sequence_id,
+                clip_ids: input.clip_ids,
+            }
+        } else {
+            QiCutEditCommand::DeleteClips {
+                sequence_id: input.sequence_id,
+                clip_ids: input.clip_ids,
+            }
         };
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {
@@ -17031,7 +17082,7 @@ impl QiCutMcpServer {
     )]
     async fn timeline_ripple_delete_clips(
         &self,
-        Parameters(input): Parameters<QiCutTimelineDeleteClipsInput>,
+        Parameters(input): Parameters<QiCutTimelineRippleDeleteClipsInput>,
     ) -> Json<QiCutToolResponse> {
         if let Err(message) = self.project_for(&input.project_id) {
             return Self::response_error("PROJECT_ACCESS_ERROR", message);

@@ -24,6 +24,10 @@ pub use qicut_recent_fonts::{QICUT_RECENT_FONT_LIMIT, QiCutRecentFontStore};
 mod qicut_timeline_skimming;
 pub use qicut_timeline_skimming::QiCutTimelineSkimmingStore;
 
+#[path = "QiCutTimelineMagnet.rs"]
+mod qicut_timeline_magnet;
+pub use qicut_timeline_magnet::QiCutTimelineMagnetStore;
+
 #[path = "QiCutVideoExportSettings.rs"]
 mod qicut_video_export_settings;
 pub use qicut_video_export_settings::{
@@ -51,6 +55,8 @@ pub enum QiCutPreferencesError {
     InvalidRecentFonts(String),
     #[error("invalid QiCut timeline skimming preference: {0}")]
     InvalidTimelineSkimming(String),
+    #[error("invalid QiCut timeline magnet preference: {0}")]
+    InvalidTimelineMagnet(String),
 }
 
 pub(crate) fn qicut_user_config_directory() -> Result<PathBuf, QiCutPreferencesError> {

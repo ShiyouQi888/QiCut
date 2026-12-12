@@ -43,6 +43,8 @@ mod qicut_media_links;
 mod qicut_project_package;
 #[path = "QiCutTimelineClipboard.rs"]
 mod qicut_timeline_clipboard;
+#[path = "QiCutTimelineMagnet.rs"]
+mod qicut_timeline_magnet;
 #[path = "QiCutTimelineRangeEdit.rs"]
 mod qicut_timeline_range_edit;
 #[path = "QiCutTimelineTracks.rs"]
@@ -491,6 +493,10 @@ pub enum QiCutEditCommand {
         ranges: Vec<(u64, u64)>,
     },
     DeleteClips {
+        sequence_id: String,
+        clip_ids: Vec<String>,
+    },
+    MagnetDeleteClips {
         sequence_id: String,
         clip_ids: Vec<String>,
     },
@@ -5418,6 +5424,22 @@ fn apply_command(
                 project,
                 sequence_id,
                 clip_ids.clone(),
+            )?);
+            Ok(changed_ids)
+        }
+        QiCutEditCommand::MagnetDeleteClips {
+            sequence_id,
+            clip_ids,
+        } => {
+            let clip_ids = qicut_resolve_linked_clip_delete_ids(project, &sequence_id, &clip_ids)?;
+            let mut changed_ids =
+                qicut_timeline_transitions::qicut_remove_transitions_referencing_clips(
+                    project, &clip_ids,
+                )?;
+            changed_ids.extend(qicut_timeline_magnet::qicut_apply_clip_magnet_deletes(
+                project,
+                sequence_id,
+                clip_ids,
             )?);
             Ok(changed_ids)
         }
