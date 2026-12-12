@@ -5335,6 +5335,45 @@ impl QiCutMcpServer {
             "time_unit": "integer microseconds",
             "rates": "positive rational numerator/denominator"
         });
+        capabilities["timeline_video_cutout"] = json!({
+            "available": true,
+            "effect": "video_cutout",
+            "edit_tool": "clip.set_effects",
+            "target": "one registered video asset on a Video or Overlay track",
+            "models": ["person_fast", "portrait", "subject", "vit_matte"],
+            "parameter_ranges": {
+                "edge": [0.0, 1.0],
+                "shrink": [-1.0, 1.0],
+                "temporal_stability": [0.0, 1.0]
+            },
+            "direct_single_frame_render": {
+                "tools": ["preview.render_frame", "color.scopes.inspect"],
+                "behavior": "Infer the requested source frame only, mapped from timeline time using the clip's rational playback rate; use a temporary RGBA frame input and keep source audio on the original asset.",
+                "cache": {
+                    "scope": "process_local_lru",
+                    "maximum_bytes": 100663296,
+                    "maximum_entries": 32,
+                    "key_includes": ["canonical_source_path", "source_size_and_mtime", "source_frame_time", "model", "output_dimensions", "matte_parameters"]
+                }
+            },
+            "source_range_proxy": {
+                "used_by": ["continuous_desktop_playback", "render.export", "render.export_still", "render.export_stills"],
+                "format": "QTRLE/ARGB MOV",
+                "cache_scope": "project_proxy_cache",
+                "cache_identity": ["project", "asset", "source_signature", "source_in/source_out", "model", "matte_parameters"],
+                "generation": "synchronous during render-plan construction on a cache miss; the first continuous playback or export may wait for the full source-range analysis",
+                "limits": {
+                    "maximum_frames": 108000,
+                    "maximum_duration_us": 1800000000_u64,
+                    "maximum_proxy_bytes": 1073741824_u64,
+                    "maximum_processing_minutes": 30
+                },
+                "temporal_stability": "baked into the generated source-range proxy"
+            },
+            "nested_compositions": "Composition dependencies are currently rendered as complete intermediates; a single-frame render may still build source-range proxies for cutout clips inside a nested composition.",
+            "realtime_per_playback_frame_inference": false,
+            "openfilm_mode_mapping": {"0": "person_fast", "1": "portrait", "2": "subject", "4": "vit_matte", "3": "chroma_key"}
+        });
         capabilities["caption_css_animations"] = json!({
             "style_tool": "caption.set_styles",
             "preset_tool": "caption.animation.apply_preset",
@@ -17390,7 +17429,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "clip.set_effects",
-        description = "Replace a media clip's ordered typed effect stack (maximum 64 effects) without changing its layout. Supported effects: brightness value -1..1; contrast 0..4; saturation 0..3; gamma 0.1..10; hue degrees -360..360; box_blur radius_px 0..64, also bounded by fitted clip dimensions; gaussian_blur and css_glow sigma_px 0..64. css_glow renders the OpenFilm centered white drop-shadow at 85% alpha. css_drop_shadow accepts offset_x_px/offset_y_px -4096..4096, sigma_px 0..64, a six-digit sRGB hex color without #, and alpha 0..1; padding includes the maximum offset plus four sigma and is bounded to 16384 px. CSS filter_brightness/filter_contrast factors 0..4, filter_saturation 0..3, filter_grayscale/filter_sepia/filter_invert 0..1. chroma_key accepts an RGB color as six hexadecimal digits without a prefix, similarity 0.00001..1, and blend 0..1. Its optional algorithm defaults to ffmpeg_yuv; open_film_rgb uses OpenFilm's RGB-derived luma/chroma distance, smoothstep threshold, and green spill suppression in the shared preview/export graph. OpenFilm edge (0..1) and shrink (-1..1) are retained for OpenFilm export but currently diagnosed because QiCut does not apply its guided multi-scale matte processing; OpenFilm neighboring-background color decontamination is also not yet applied. video_cutout accepts model person_fast, portrait, subject, or vit_matte, edge 0..1, shrink -1..1, and temporal_stability 0..1. It generates a source-range QTRLE/ARGB MOV in the project proxy cache and shares that alpha video between timeline preview and export while keeping audio on the original clip. Each cutout source range is limited to 108000 frames and each generated file to 1 GiB. rgb_curves contains master/red/green/blue arrays of [x,y] control points, 2..32 each, x and y in 0..1, x strictly increasing with enough float32 precision for an interior fitted midpoint and y nondecreasing, with x endpoints 0 and 1; preview/export sample OpenFilm's monotone RGB spline into a 4096-entry 1D LUT in QiCut's SDR domain. hue_curves contains a curves object with hue_hue, hue_sat, hue_lum, lum_sat, sat_sat, lum_lum, sat_lum, and hue_fx arrays; each has 2..32 [x,y] points, x is strictly increasing in 0..1, gain curves use y 0..4, hue_fx uses -1..1, and diagonal curves use nondecreasing y. At most 56 points across all eight channels and 16 unique hue grades per render are accepted. Rendering ports OpenFilm's OpenColorIO hue spline and log-style HSY math into a 33-cubed 3D LUT in the shared SDR preview/export graph; this is not the full OCIO-managed color pipeline. An empty effects list clears the stack. Preview and export use the same filters."
+        description = "Replace a media clip's ordered typed effect stack (maximum 64 effects) without changing its layout. Supported effects: brightness value -1..1; contrast 0..4; saturation 0..3; gamma 0.1..10; hue degrees -360..360; box_blur radius_px 0..64, also bounded by fitted clip dimensions; gaussian_blur and css_glow sigma_px 0..64. css_glow renders the OpenFilm centered white drop-shadow at 85% alpha. css_drop_shadow accepts offset_x_px/offset_y_px -4096..4096, sigma_px 0..64, a six-digit sRGB hex color without #, and alpha 0..1; padding includes the maximum offset plus four sigma and is bounded to 16384 px. CSS filter_brightness/filter_contrast factors 0..4, filter_saturation 0..3, filter_grayscale/filter_sepia/filter_invert 0..1. chroma_key accepts an RGB color as six hexadecimal digits without a prefix, similarity 0.00001..1, and blend 0..1. Its optional algorithm defaults to ffmpeg_yuv; open_film_rgb uses OpenFilm's RGB-derived luma/chroma distance, smoothstep threshold, and green spill suppression in the shared preview/export graph. OpenFilm edge (0..1) and shrink (-1..1) are retained for OpenFilm export but currently diagnosed because QiCut does not apply its guided multi-scale matte processing; OpenFilm neighboring-background color decontamination is also not yet applied. video_cutout accepts model person_fast, portrait, subject, or vit_matte, edge 0..1, shrink -1..1, and temporal_stability 0..1. For direct clips, preview.render_frame and color.scopes.inspect infer only the requested source frame through a bounded process-local Vision cache (up to 96 MiB and 32 entries), with source time mapped through the clip playback rate. Continuous desktop playback, render.export, render.export_still, and render.export_stills use a project-cached QTRLE/ARGB source-range proxy; audio remains on the original source and temporal_stability is baked into the proxy. A cache miss is handled during render-plan construction and may delay first playback or export. Each range is limited to 108000 frames, 30 minutes, and 1 GiB per proxy. Nested compositions are rendered as complete dependencies and can still build range proxies during a single-frame render. Per-playback-frame model inference is unavailable. rgb_curves contains master/red/green/blue arrays of [x,y] control points, 2..32 each, x and y in 0..1, x strictly increasing with enough float32 precision for an interior fitted midpoint and y nondecreasing, with x endpoints 0 and 1; preview/export sample OpenFilm's monotone RGB spline into a 4096-entry 1D LUT in QiCut's SDR domain. hue_curves contains a curves object with hue_hue, hue_sat, hue_lum, lum_sat, sat_sat, lum_lum, sat_lum, and hue_fx arrays; each has 2..32 [x,y] points, x is strictly increasing in 0..1, gain curves use y 0..4, hue_fx uses -1..1, and diagonal curves use nondecreasing y. At most 56 points across all eight channels and 16 unique hue grades per render are accepted. Rendering ports OpenFilm's OpenColorIO hue spline and log-style HSY math into a 33-cubed 3D LUT in the shared SDR preview/export graph; this is not the full OCIO-managed color pipeline. An empty effects list clears the stack. Preview and export use the same filters."
     )]
     async fn clip_set_effects(
         &self,
