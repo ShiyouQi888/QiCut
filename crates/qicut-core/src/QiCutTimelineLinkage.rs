@@ -270,6 +270,70 @@ pub(super) fn qicut_plan_clip_riding_moves(
     Ok(planned)
 }
 
+pub(super) fn qicut_planned_carried_rider_ids(
+    project: &QiCutProject,
+    sequence_id: &str,
+    selected_targets: &[QiCutClipMoveTarget],
+    planned_targets: &[QiCutClipMoveTarget],
+) -> Result<Vec<String>, QiCutCoreError> {
+    if selected_targets.is_empty() || planned_targets.is_empty() {
+        return Ok(Vec::new());
+    }
+    let sequence = project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == sequence_id)
+        .ok_or_else(|| QiCutCoreError::NotFound(sequence_id.to_owned()))?;
+    let Some(main_track) = sequence
+        .tracks
+        .iter()
+        .find(|track| track.kind == QiCutTrackKind::Video)
+    else {
+        return Ok(Vec::new());
+    };
+    if main_track.locked {
+        return Ok(Vec::new());
+    }
+
+    let selected_ids = selected_targets
+        .iter()
+        .map(|target| target.clip_id.clone())
+        .collect::<Vec<_>>();
+    let skipped_clip_ids =
+        super::qicut_expand_linked_clip_ids(project, sequence_id, &selected_ids)?;
+    let rides = qicut_collect_main_track_rides(
+        sequence,
+        &main_track.id,
+        &skipped_clip_ids.into_iter().collect(),
+    )?;
+    let current_starts = sequence
+        .tracks
+        .iter()
+        .flat_map(|track| &track.clips)
+        .map(|clip| (clip.id.as_str(), clip.start_us))
+        .collect::<HashMap<_, _>>();
+    let planned_starts = planned_targets
+        .iter()
+        .map(|target| (target.clip_id.as_str(), target.start_us))
+        .collect::<HashMap<_, _>>();
+
+    let mut rider_ids = Vec::new();
+    for (rider_id, host_id) in rides {
+        let host_moved = planned_starts
+            .get(host_id.as_str())
+            .zip(current_starts.get(host_id.as_str()))
+            .is_some_and(|(planned, current)| planned != current);
+        let rider_moved = planned_starts
+            .get(rider_id.as_str())
+            .zip(current_starts.get(rider_id.as_str()))
+            .is_some_and(|(planned, current)| planned != current);
+        if host_moved && rider_moved {
+            rider_ids.push(rider_id);
+        }
+    }
+    Ok(rider_ids)
+}
+
 pub(super) fn qicut_collect_main_track_rides(
     sequence: &QiCutSequence,
     main_track_id: &str,

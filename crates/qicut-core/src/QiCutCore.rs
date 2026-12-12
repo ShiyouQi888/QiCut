@@ -53,6 +53,8 @@ mod qicut_timeline_magnet_move;
 mod qicut_timeline_magnet_rate;
 #[path = "QiCutTimelineRangeEdit.rs"]
 mod qicut_timeline_range_edit;
+#[path = "QiCutTimelineSettle.rs"]
+mod qicut_timeline_settle;
 #[path = "QiCutTimelineTracks.rs"]
 mod qicut_timeline_tracks;
 #[path = "QiCutTimelineTransitions.rs"]
@@ -10179,7 +10181,7 @@ fn qicut_apply_clip_move_to_track(
             qicut_snap_clip_start(sequence, &clip_id, requested_start_us, tolerance_us)
         })
         .unwrap_or(requested_start_us);
-    let mut changed_ids = qicut_apply_clip_moves_with_linkage(
+    let (mut changed_ids, carried_rider_ids) = qicut_apply_clip_moves_with_linkage_deferred(
         project,
         sequence_id.clone(),
         vec![QiCutClipMoveTarget {
@@ -10218,6 +10220,13 @@ fn qicut_apply_clip_move_to_track(
     if !changed_ids.contains(&destination_track_id) {
         changed_ids.push(destination_track_id);
     }
+    changed_ids.extend(qicut_timeline_settle::qicut_settle_rider_conflicts(
+        project,
+        &sequence_id,
+        &carried_rider_ids,
+    )?);
+    changed_ids.sort();
+    changed_ids.dedup();
     Ok(changed_ids)
 }
 
@@ -10635,10 +10644,21 @@ fn qicut_carry_rides_after_delete(
         }
     }
     if targets.is_empty() {
-        Ok(Vec::new())
-    } else {
-        qicut_apply_clip_moves(project, sequence_id.to_owned(), targets)
+        return Ok(Vec::new());
     }
+    let moved_rider_ids = targets
+        .iter()
+        .map(|target| target.clip_id.clone())
+        .collect::<Vec<_>>();
+    let mut changed_ids = qicut_apply_clip_moves(project, sequence_id.to_owned(), targets)?;
+    changed_ids.extend(qicut_timeline_settle::qicut_settle_rider_conflicts(
+        project,
+        sequence_id,
+        &moved_rider_ids,
+    )?);
+    changed_ids.sort();
+    changed_ids.dedup();
+    Ok(changed_ids)
 }
 
 fn qicut_sequence_id_for_clip(
@@ -10878,10 +10898,21 @@ fn qicut_carry_rides_after_source_edit(
         }
     }
     if targets.is_empty() {
-        Ok(Vec::new())
-    } else {
-        qicut_apply_clip_moves(project, sequence_id.to_owned(), targets)
+        return Ok(Vec::new());
     }
+    let moved_rider_ids = targets
+        .iter()
+        .map(|target| target.clip_id.clone())
+        .collect::<Vec<_>>();
+    let mut changed_ids = qicut_apply_clip_moves(project, sequence_id.to_owned(), targets)?;
+    changed_ids.extend(qicut_timeline_settle::qicut_settle_rider_conflicts(
+        project,
+        sequence_id,
+        &moved_rider_ids,
+    )?);
+    changed_ids.sort();
+    changed_ids.dedup();
+    Ok(changed_ids)
 }
 fn qicut_apply_clip_moves_with_linkage(
     project: &mut QiCutProject,
@@ -10889,16 +10920,58 @@ fn qicut_apply_clip_moves_with_linkage(
     targets: Vec<QiCutClipMoveTarget>,
     linkage: bool,
 ) -> Result<Vec<String>, QiCutCoreError> {
+    let (mut changed_ids, carried_rider_ids) = qicut_apply_clip_moves_with_linkage_deferred(
+        project,
+        sequence_id.clone(),
+        targets,
+        linkage,
+    )?;
+    changed_ids.extend(qicut_timeline_settle::qicut_settle_rider_conflicts(
+        project,
+        &sequence_id,
+        &carried_rider_ids,
+    )?);
+    changed_ids.sort();
+    changed_ids.dedup();
+    Ok(changed_ids)
+}
+
+fn qicut_apply_clip_moves_with_linkage_deferred(
+    project: &mut QiCutProject,
+    sequence_id: String,
+    targets: Vec<QiCutClipMoveTarget>,
+    linkage: bool,
+) -> Result<(Vec<String>, Vec<String>), QiCutCoreError> {
     if !linkage && targets.len() == 1 {
         let target = targets.into_iter().next().expect("one move target exists");
-        return qicut_apply_clip_move(project, target.clip_id, target.start_us);
+        return Ok((
+            qicut_apply_clip_move(project, target.clip_id, target.start_us)?,
+            Vec::new(),
+        ));
     }
+    let selected_targets = targets;
     let targets = if linkage {
-        qicut_timeline_linkage::qicut_plan_clip_riding_moves(project, &sequence_id, &targets, true)?
+        qicut_timeline_linkage::qicut_plan_clip_riding_moves(
+            project,
+            &sequence_id,
+            &selected_targets,
+            true,
+        )?
     } else {
-        targets
+        selected_targets.clone()
     };
-    qicut_apply_clip_moves(project, sequence_id, targets)
+    let carried_rider_ids = if linkage {
+        qicut_timeline_linkage::qicut_planned_carried_rider_ids(
+            project,
+            &sequence_id,
+            &selected_targets,
+            &targets,
+        )?
+    } else {
+        Vec::new()
+    };
+    let changed_ids = qicut_apply_clip_moves(project, sequence_id, targets)?;
+    Ok((changed_ids, carried_rider_ids))
 }
 
 fn qicut_apply_clip_moves(
@@ -11140,7 +11213,7 @@ fn qicut_apply_clip_moves_to_track(
         }
     }
 
-    let mut changed_ids = qicut_apply_clip_moves_with_linkage(
+    let (mut changed_ids, carried_rider_ids) = qicut_apply_clip_moves_with_linkage_deferred(
         project,
         sequence_id.clone(),
         targets.clone(),
@@ -11156,6 +11229,11 @@ fn qicut_apply_clip_moves_to_track(
             false,
         )?);
     }
+    changed_ids.extend(qicut_timeline_settle::qicut_settle_rider_conflicts(
+        project,
+        &sequence_id,
+        &carried_rider_ids,
+    )?);
     changed_ids.sort();
     changed_ids.dedup();
     Ok(changed_ids)

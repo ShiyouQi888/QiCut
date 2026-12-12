@@ -39,17 +39,32 @@ pub(super) fn qicut_apply_clip_magnet_moves(
             "main-track magnet plan omitted a selected clip".to_owned(),
         ));
     }
+    let carried_rider_ids = if linkage {
+        super::qicut_timeline_linkage::qicut_planned_carried_rider_ids(
+            project,
+            &sequence_id,
+            &targets,
+            &planned,
+        )?
+    } else {
+        Vec::new()
+    };
 
     let mut changed_ids = qicut_apply_clip_moves(project, sequence_id.clone(), planned)?;
     if let Some(destination_track_id) = destination_track_id {
         changed_ids.extend(qicut_apply_clip_moves_to_track(
             project,
-            sequence_id,
+            sequence_id.clone(),
             destination_track_id,
             selected_targets,
             false,
         )?);
     }
+    changed_ids.extend(super::qicut_timeline_settle::qicut_settle_rider_conflicts(
+        project,
+        &sequence_id,
+        &carried_rider_ids,
+    )?);
     changed_ids.sort();
     changed_ids.dedup();
     Ok(changed_ids)
