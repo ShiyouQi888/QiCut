@@ -17,7 +17,8 @@ use qicut_core::{
     QiCutMediaAssetInfo, QiCutMediaImportBatchEntry, QiCutMediaImportRequest, QiCutMutationResult,
     QiCutProjectStore, QiCutRippleTrimEdge, QiCutTimelineClipboard, QiCutTimelineKeyframeRef,
     QiCutTimelinePasteMode, QiCutTrackClipBatch, QiCutUserMediaLocationStore,
-    qicut_plan_timeline_magnet_move, qicut_timeline_clipboard_with_captions,
+    qicut_plan_timeline_magnet_move, qicut_resolve_timeline_magnet_insert_us,
+    qicut_timeline_clipboard_with_captions,
 };
 use qicut_ipc::{
     QICUT_DESKTOP_IPC_SCHEMA_VERSION, QICUT_DESKTOP_PLAYBACK_SOLO_TRACK_LIMIT,
@@ -1602,6 +1603,7 @@ pub(super) struct QiCutTimelineAssetDropPreview {
     pub(super) track_id: String,
     pub(super) start_us: u64,
     pub(super) duration_us: u64,
+    pub(super) magnet: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -6341,6 +6343,28 @@ fn qicut_timeline_magnet_applies_to_clip(clip_id: &str) -> bool {
     main_track_id.is_some() && main_track_id == source_track_id
 }
 
+fn qicut_timeline_magnet_applies_to_track(sequence_id: &str, track_id: &str) -> bool {
+    let Some(state) = qicut_lock_state() else {
+        return false;
+    };
+    if !state.timeline_magnet_enabled {
+        return false;
+    }
+    let Some(sequence) = state.project.as_ref().and_then(|project| {
+        project
+            .sequences
+            .iter()
+            .find(|sequence| sequence.id == sequence_id)
+    }) else {
+        return false;
+    };
+    sequence
+        .tracks
+        .iter()
+        .find(|track| track.kind == QiCutTrackKind::Video)
+        .is_some_and(|main_track| main_track.id == track_id)
+}
+
 pub(super) fn qicut_toggle_timeline_magnet() {
     let enabled = {
         let Some(mut state) = qicut_lock_state() else {
@@ -9783,7 +9807,8 @@ pub(super) fn qicut_place_selected_asset() -> Result<(), String> {
         track_id = qicut_lock_state().and_then(|state| state.selected_track_id.clone());
     }
     let track_id = track_id.ok_or_else(|| "Could not select a destination track".to_owned())?;
-    qicut_add_asset_clip_to_track(&asset_id, &sequence_id, &track_id, start_us)
+    let magnet = qicut_timeline_magnet_applies_to_track(&sequence_id, &track_id);
+    qicut_add_asset_clip_to_track(&asset_id, &sequence_id, &track_id, start_us, magnet)
 }
 
 fn qicut_add_asset_clip_to_track(
@@ -9791,6 +9816,7 @@ fn qicut_add_asset_clip_to_track(
     sequence_id: &str,
     track_id: &str,
     start_us: u64,
+    magnet: bool,
 ) -> Result<(), String> {
     let (_, project, active_sequence_id) = qicut_operation_context()?;
     if active_sequence_id != sequence_id {
@@ -9826,8 +9852,19 @@ fn qicut_add_asset_clip_to_track(
             "The destination track is disabled, locked, or incompatible with this media".to_owned(),
         );
     }
+    let is_main_track = sequence
+        .tracks
+        .iter()
+        .find(|candidate| candidate.kind == QiCutTrackKind::Video)
+        .is_some_and(|main_track| main_track.id == track_id);
+    let insertion_us = if magnet && is_main_track {
+        qicut_resolve_timeline_magnet_insert_us(&track.clips, start_us)
+            .map_err(|error| error.to_string())?
+    } else {
+        start_us
+    };
     let duration_us = asset.duration_us.unwrap_or(5_000_000).max(1);
-    start_us
+    insertion_us
         .checked_add(duration_us)
         .ok_or_else(|| "Media clip end time overflows the sequence time range".to_owned())?;
     let clip_id = format!("clip_{:x}", qicut_timestamp());
@@ -9841,7 +9878,7 @@ fn qicut_add_asset_clip_to_track(
                 source: QiCutClipSource::Asset {
                     asset_id: asset_id.to_owned(),
                 },
-                start_us,
+                start_us: insertion_us,
                 source_in_us: 0,
                 source_out_us: duration_us,
                 playback_rate: QiCutRational::ONE,
@@ -9861,8 +9898,9 @@ fn qicut_add_asset_clip_to_track(
                 motion_presets: Vec::new(),
                 animation_offset_us: 0,
             },
+            magnet,
         },
-        format!("Placed media at {:.3}s", start_us as f64 / 1_000_000.0),
+        format!("Placed media at {:.3}s", insertion_us as f64 / 1_000_000.0),
     )?;
     if let Some(mut state) = qicut_lock_state() {
         state.selected_track_id = Some(track_id.to_owned());
@@ -9999,14 +10037,30 @@ pub(super) fn qicut_update_timeline_asset_drop(
                 )
             });
             let start_us = snapped_start_us.flatten().unwrap_or(proposed_start_us);
-            let snap_guide_us = snapped_start_us
-                .flatten()
-                .filter(|_| state.timeline_snap_enabled);
+            let magnet = state.timeline_magnet_enabled
+                && sequence
+                    .tracks
+                    .iter()
+                    .find(|candidate| candidate.kind == QiCutTrackKind::Video)
+                    .is_some_and(|main_track| main_track.id == track.id);
+            let start_us = if magnet {
+                qicut_resolve_timeline_magnet_insert_us(&track.clips, start_us).ok()?
+            } else {
+                start_us
+            };
+            let snap_guide_us = if magnet {
+                Some(start_us)
+            } else {
+                snapped_start_us
+                    .flatten()
+                    .filter(|_| state.timeline_snap_enabled)
+            };
             Some((
                 QiCutTimelineAssetDropPreview {
                     track_id: track.id.clone(),
                     start_us,
                     duration_us,
+                    magnet,
                 },
                 snap_guide_us,
             ))
@@ -10058,6 +10112,7 @@ pub(super) fn qicut_finish_timeline_asset_drop(
         &drag.sequence_id,
         &preview.track_id,
         preview.start_us,
+        preview.magnet,
     )?;
     Ok(true)
 }
@@ -22518,6 +22573,7 @@ fn qicut_place_imported_media_on_timeline(
                 sequence_id: sequence_id.to_owned(),
                 track_id: track_id.clone(),
                 clip,
+                magnet: false,
             },
         )
         .map_err(|error| error.to_string())?;

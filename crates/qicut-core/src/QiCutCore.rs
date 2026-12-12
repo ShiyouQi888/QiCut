@@ -168,6 +168,14 @@ pub fn qicut_plan_timeline_magnet_move(
     )
 }
 
+/// Resolve the main-track boundary where a newly placed clip should enter.
+pub fn qicut_resolve_timeline_magnet_insert_us(
+    clips: &[QiCutClip],
+    pointer_us: u64,
+) -> Result<u64, QiCutCoreError> {
+    qicut_timeline_magnet_move::qicut_resolve_magnet_insert_us(clips, pointer_us)
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct QiCutClipTrimTarget {
     pub clip_id: String,
@@ -400,6 +408,8 @@ pub enum QiCutEditCommand {
         sequence_id: String,
         track_id: String,
         clip: QiCutClip,
+        #[serde(default)]
+        magnet: bool,
     },
     LinkClips {
         sequence_id: String,
@@ -4921,31 +4931,83 @@ fn apply_command(
         QiCutEditCommand::AddClip {
             sequence_id,
             track_id,
-            clip,
+            mut clip,
+            magnet,
         } => {
-            let sequence = project
-                .sequences
-                .iter_mut()
-                .find(|sequence| sequence.id == sequence_id)
-                .ok_or_else(|| QiCutCoreError::NotFound(sequence_id.clone()))?;
-            let track = sequence
-                .tracks
-                .iter_mut()
-                .find(|track| track.id == track_id)
-                .ok_or_else(|| QiCutCoreError::NotFound(track_id.clone()))?;
-            if track.locked {
-                return Err(QiCutCoreError::InvalidOperation(format!(
-                    "track is locked: {track_id}"
-                )));
-            }
-            if track.kind == QiCutTrackKind::Captions {
-                return Err(QiCutCoreError::InvalidOperation(
-                    "media clips cannot be added to a captions track".to_owned(),
-                ));
-            }
+            let (main_track_id, insertion_us, staging_us) = {
+                let sequence = project
+                    .sequences
+                    .iter()
+                    .find(|sequence| sequence.id == sequence_id)
+                    .ok_or_else(|| QiCutCoreError::NotFound(sequence_id.clone()))?;
+                let track = sequence
+                    .tracks
+                    .iter()
+                    .find(|track| track.id == track_id)
+                    .ok_or_else(|| QiCutCoreError::NotFound(track_id.clone()))?;
+                if track.locked {
+                    return Err(QiCutCoreError::InvalidOperation(format!(
+                        "track is locked: {track_id}"
+                    )));
+                }
+                if track.kind == QiCutTrackKind::Captions {
+                    return Err(QiCutCoreError::InvalidOperation(
+                        "media clips cannot be added to a captions track".to_owned(),
+                    ));
+                }
+                let main_track_id = sequence
+                    .tracks
+                    .iter()
+                    .find(|candidate| candidate.kind == QiCutTrackKind::Video)
+                    .map(|candidate| candidate.id.clone());
+                let is_main_track = main_track_id.as_deref() == Some(track_id.as_str());
+                let (insertion_us, staging_us) = if magnet && is_main_track {
+                    (
+                        qicut_timeline_magnet_move::qicut_resolve_magnet_insert_us(
+                            &track.clips,
+                            clip.start_us,
+                        )?,
+                        qicut_timeline_magnet_move::qicut_resolve_magnet_insert_us(
+                            &track.clips,
+                            u64::MAX,
+                        )?,
+                    )
+                } else {
+                    (clip.start_us, clip.start_us)
+                };
+                (main_track_id, insertion_us, staging_us)
+            };
+            clip.start_us = staging_us;
             let changed_id = clip.id.clone();
-            track.clips.push(clip);
-            Ok(vec![sequence_id, track_id, changed_id])
+            {
+                let sequence = project
+                    .sequences
+                    .iter_mut()
+                    .find(|sequence| sequence.id == sequence_id)
+                    .expect("sequence was validated before adding a clip");
+                let track = sequence
+                    .tracks
+                    .iter_mut()
+                    .find(|track| track.id == track_id)
+                    .expect("track was validated before adding a clip");
+                track.clips.push(clip);
+            }
+            let mut changed_ids = vec![sequence_id.clone(), track_id.clone(), changed_id.clone()];
+            if magnet && main_track_id.as_deref() == Some(track_id.as_str()) {
+                changed_ids.extend(qicut_timeline_magnet_move::qicut_apply_clip_magnet_moves(
+                    project,
+                    sequence_id,
+                    Some(track_id),
+                    vec![QiCutClipMoveTarget {
+                        clip_id: changed_id,
+                        start_us: insertion_us,
+                    }],
+                    insertion_us,
+                )?);
+            }
+            changed_ids.sort();
+            changed_ids.dedup();
+            Ok(changed_ids)
         }
         QiCutEditCommand::LinkClips {
             sequence_id,

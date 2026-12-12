@@ -2503,6 +2503,9 @@ pub struct QiCutClipAddInput {
     pub audio_pan: f64,
     #[serde(default)]
     pub visual: QiCutClipVisual,
+    /// Insert at the nearest main-video-lane boundary and ripple following clips.
+    #[serde(default)]
+    pub magnet: Option<bool>,
 }
 
 fn qicut_default_true() -> bool {
@@ -16384,7 +16387,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "clip.add",
-        description = "Add an asset or composition clip to a sequence track. Optional audio_pan ranges from -1 (left) through 0 (center) to 1 (right). Requires the current expected_revision and a unique operation_id. All time values are integer microseconds."
+        description = "Add an asset or composition clip to a sequence track. Set magnet=true to place it at the nearest insertion boundary on the main video lane and push following clips plus their explicit linked members; omitted defaults to false. Optional audio_pan ranges from -1 (left) through 0 (center) to 1 (right). Requires the current expected_revision and a unique operation_id. All time values are integer microseconds."
     )]
     async fn clip_add(
         &self,
@@ -16420,6 +16423,7 @@ impl QiCutMcpServer {
                 motion_presets: Vec::new(),
                 animation_offset_us: 0,
             },
+            magnet: input.magnet.unwrap_or(false),
         };
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {

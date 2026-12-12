@@ -572,6 +572,13 @@ fn qicut_magnet_insert_point(
     Ok(fallback_us.clamp(gap_start_us, gap_end_us))
 }
 
+pub(super) fn qicut_resolve_magnet_insert_us(
+    clips: &[QiCutClip],
+    pointer_us: u64,
+) -> Result<u64, QiCutCoreError> {
+    qicut_magnet_insert_point(clips, pointer_us, pointer_us, &HashMap::new())
+}
+
 fn qicut_magnet_map_through_spans(mut point_us: u64, spans: &[(u64, u64)]) -> u64 {
     for (start_us, end_us) in spans.iter().rev() {
         if point_us >= *end_us {

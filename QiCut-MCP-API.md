@@ -206,7 +206,7 @@ The native **Package…** toolbar menu provides the same package format. Desktop
 | animation.preset.apply | Apply one preset to a composition layer in one revision-checked undoable edit. |
 | clip.animation.sample | Deterministically sample one clip keyframe track at segment-local time; automatically applies the retained animation offset after a split. |
 | asset.register | Register an existing media file inside the project directory; rejects traversal and symlinks that resolve outside; does not copy, probe, or transcode media. |
-| clip.add | Add a media or composition clip with explicit source and timeline ranges; optional `audio_pan` is -1 (left) through 0 (center) to 1 (right). |
+| clip.add | Add a media or composition clip with explicit source and timeline ranges; optional `magnet=true` inserts at the nearest main-video-lane boundary and pushes following clips and their explicit linked members (omitted defaults to false). Optional `audio_pan` is -1 (left) through 0 (center) to 1 (right). |
 | clip.freeze_frame | Render the selected clip's current animated visual state as a transparent managed PNG, then insert or overwrite a freeze-frame clip in one undoable transaction. |
 | clip.trim | Change a clip's source in/out range while keeping its timeline start fixed; linked members receive the same timeline-duration change using their own playback rates. |
 | clip.trim_start | Change a clip's source in point while keeping its timeline end fixed; linked members receive the same timeline-start shift, with animation and fade offsets adjusted per clip. |
