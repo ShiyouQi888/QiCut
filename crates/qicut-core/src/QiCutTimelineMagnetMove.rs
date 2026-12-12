@@ -14,6 +14,7 @@ pub(super) fn qicut_apply_clip_magnet_moves(
     destination_track_id: Option<String>,
     targets: Vec<QiCutClipMoveTarget>,
     pointer_us: u64,
+    linkage: bool,
 ) -> Result<Vec<String>, QiCutCoreError> {
     let planned = qicut_plan_clip_magnet_moves(
         project,
@@ -21,6 +22,7 @@ pub(super) fn qicut_apply_clip_magnet_moves(
         &targets,
         destination_track_id.as_deref(),
         pointer_us,
+        linkage,
     )?;
     let selected_ids = targets
         .iter()
@@ -57,6 +59,7 @@ pub(super) fn qicut_plan_clip_magnet_moves(
     targets: &[QiCutClipMoveTarget],
     destination_track_id: Option<&str>,
     pointer_us: u64,
+    linkage: bool,
 ) -> Result<Vec<QiCutClipMoveTarget>, QiCutCoreError> {
     if targets.is_empty() || targets.len() > QICUT_EDIT_CLIP_BATCH_LIMIT {
         return Err(QiCutCoreError::InvalidOperation(format!(
@@ -437,6 +440,32 @@ pub(super) fn qicut_plan_clip_magnet_moves(
         }
     }
 
+    if linkage && let Some(main_track_id) = main_track_id {
+        let riders = qicut_collect_main_track_rides(sequence, main_track_id, &selected_ids)?;
+        for (rider_id, host_id) in riders {
+            if final_starts.contains_key(&rider_id) {
+                continue;
+            }
+            let host = clips_by_id
+                .get(host_id.as_str())
+                .map(|(_, clip)| *clip)
+                .ok_or_else(|| QiCutCoreError::NotFound(host_id.clone()))?;
+            let next_host_start = final_starts.get(&host_id).copied().unwrap_or(host.start_us);
+            let delta_us = i128::from(next_host_start) - i128::from(host.start_us);
+            if delta_us != 0 {
+                qicut_register_magnet_delta(
+                    project,
+                    sequence,
+                    &clips_by_id,
+                    &linked_clip_ids_by_group,
+                    &mut final_starts,
+                    &rider_id,
+                    delta_us,
+                )?;
+            }
+        }
+    }
+
     if final_starts.len() > QICUT_EDIT_CLIP_BATCH_LIMIT {
         return Err(QiCutCoreError::InvalidOperation(format!(
             "main-track magnet move exceeds the {QICUT_EDIT_CLIP_BATCH_LIMIT}-clip change limit"
@@ -448,6 +477,84 @@ pub(super) fn qicut_plan_clip_magnet_moves(
         .collect::<Vec<_>>();
     planned.sort_by(|left, right| left.clip_id.cmp(&right.clip_id));
     Ok(planned)
+}
+
+fn qicut_collect_main_track_rides(
+    sequence: &qicut_project::QiCutSequence,
+    main_track_id: &str,
+    skipped_clip_ids: &HashMap<&str, ()>,
+) -> Result<Vec<(String, String)>, QiCutCoreError> {
+    let main_track = sequence
+        .tracks
+        .iter()
+        .find(|track| track.id == main_track_id)
+        .ok_or_else(|| QiCutCoreError::NotFound(main_track_id.to_owned()))?;
+    if main_track.locked {
+        return Ok(Vec::new());
+    }
+
+    let mut main_spans = Vec::with_capacity(main_track.clips.len());
+    let mut cut_boundaries = HashSet::with_capacity(main_track.clips.len() * 2);
+    for host in &main_track.clips {
+        let duration_us = host.timeline_duration_us().ok_or_else(|| {
+            QiCutCoreError::InvalidOperation(format!(
+                "main-track clip '{}' has an invalid timeline duration",
+                host.id
+            ))
+        })?;
+        let end_us = host.start_us.checked_add(duration_us).ok_or_else(|| {
+            QiCutCoreError::InvalidOperation(format!(
+                "main-track clip '{}' timeline end overflows",
+                host.id
+            ))
+        })?;
+        main_spans.push((host.id.as_str(), host.start_us, end_us));
+        cut_boundaries.insert(host.start_us);
+        cut_boundaries.insert(end_us);
+    }
+
+    let mut rides = Vec::new();
+    for track in &sequence.tracks {
+        if track.id == main_track_id || track.locked {
+            continue;
+        }
+        for rider in &track.clips {
+            if skipped_clip_ids.contains_key(rider.id.as_str()) {
+                continue;
+            }
+            let duration_us = rider.timeline_duration_us().ok_or_else(|| {
+                QiCutCoreError::InvalidOperation(format!(
+                    "rider clip '{}' has an invalid timeline duration",
+                    rider.id
+                ))
+            })?;
+            let rider_end_us = rider.start_us.checked_add(duration_us).ok_or_else(|| {
+                QiCutCoreError::InvalidOperation(format!(
+                    "rider clip '{}' timeline end overflows",
+                    rider.id
+                ))
+            })?;
+            let start_with_touch = u128::from(rider.start_us) + 1_000;
+            let end_before_touch = rider_end_us.saturating_sub(1_000);
+            let Some((host_id, _, _)) = main_spans.iter().find(|(_, host_start, host_end)| {
+                u128::from(*host_start) <= start_with_touch
+                    && rider.start_us < host_end.saturating_sub(1_000)
+            }) else {
+                continue;
+            };
+            let crossed_cuts = cut_boundaries
+                .iter()
+                .filter(|cut_us| {
+                    u128::from(**cut_us) > start_with_touch && **cut_us < end_before_touch
+                })
+                .take(2)
+                .count();
+            if crossed_cuts <= 1 {
+                rides.push((rider.id.clone(), (*host_id).to_owned()));
+            }
+        }
+    }
+    Ok(rides)
 }
 
 fn qicut_register_magnet_delta<'a>(

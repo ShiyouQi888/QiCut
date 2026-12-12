@@ -2506,6 +2506,9 @@ pub struct QiCutClipAddInput {
     /// Insert at the nearest main-video-lane boundary and ripple following clips.
     #[serde(default)]
     pub magnet: Option<bool>,
+    /// Carry overlays, short effects, and other clips riding the main footage with it.
+    #[serde(default)]
+    pub linkage: Option<bool>,
 }
 
 fn qicut_default_true() -> bool {
@@ -2627,6 +2630,9 @@ pub struct QiCutClipMoveInput {
     /// Timeline location under the pointer; defaults to start_us when magnet is enabled.
     #[serde(default)]
     pub pointer_us: Option<u64>,
+    /// Carry clips riding on moved main-track footage; defaults to true with magnet edits.
+    #[serde(default)]
+    pub linkage: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -2649,6 +2655,9 @@ pub struct QiCutTimelineMoveClipsInput {
     /// Timeline location under the pointer; defaults to the first move's start_us when magnet is enabled.
     #[serde(default)]
     pub pointer_us: Option<u64>,
+    /// Carry clips riding on moved main-track footage; defaults to true with magnet edits.
+    #[serde(default)]
+    pub linkage: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -16387,7 +16396,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "clip.add",
-        description = "Add an asset or composition clip to a sequence track. Set magnet=true to place it at the nearest insertion boundary on the main video lane and push following clips plus their explicit linked members; omitted defaults to false. Optional audio_pan ranges from -1 (left) through 0 (center) to 1 (right). Requires the current expected_revision and a unique operation_id. All time values are integer microseconds."
+        description = "Add an asset or composition clip to a sequence track. Set magnet=true to place it at the nearest insertion boundary on the main video lane and push following clips plus their explicit linked members; omitted defaults to false. With magnet enabled, linkage defaults to true and also carries unlocked clips riding on the shifted footage; set linkage=false to leave those clips at their current times. Optional audio_pan ranges from -1 (left) through 0 (center) to 1 (right). Requires the current expected_revision and a unique operation_id. All time values are integer microseconds."
     )]
     async fn clip_add(
         &self,
@@ -16424,6 +16433,7 @@ impl QiCutMcpServer {
                 animation_offset_us: 0,
             },
             magnet: input.magnet.unwrap_or(false),
+            linkage: input.linkage.unwrap_or(true),
         };
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {
@@ -16636,7 +16646,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "clip.move",
-        description = "Move a clip to a new timeline start in integer microseconds; all clips in its link group move by the same time offset and every member track must be unlocked. Optionally set destination_track_id to move this clip into an enabled compatible lane in the same sequence; saved-transition-owned clips and transition-reserved lanes cannot change tracks. Set magnet=true (omitted defaults to false) to close source gaps on the main video lane and insert/push clips when landing on that lane; pointer_us selects the before/after boundary under the hand and defaults to start_us. Set snap=true to snap the selected clip edge to nearby clip or caption boundaries; tolerance defaults to 50000 microseconds and cannot exceed 1000000. Use timeline.inspect to confirm all resulting times and tracks. Uses optimistic revision checking."
+        description = "Move a clip to a new timeline start in integer microseconds; all clips in its explicit link group move by the same time offset and every member track must be unlocked. Optionally set destination_track_id to move this clip into an enabled compatible lane in the same sequence; saved-transition-owned clips and transition-reserved lanes cannot change tracks. Set magnet=true (omitted defaults to false) to close source gaps on the main video lane and insert/push clips when landing on that lane; pointer_us selects the before/after boundary under the hand and defaults to start_us. Linkage defaults to true and carries unlocked clips that ride on moved main-track footage; set linkage=false to preserve their timeline positions. Set snap=true to snap the selected clip edge to nearby clip or caption boundaries; tolerance defaults to 50000 microseconds and cannot exceed 1000000. Use timeline.inspect to confirm all resulting times and tracks. Uses optimistic revision checking."
     )]
     async fn clip_move(
         &self,
@@ -16667,6 +16677,7 @@ impl QiCutMcpServer {
                 start_us: input.start_us,
                 pointer_us: input.pointer_us.unwrap_or(input.start_us),
                 snap_tolerance_us,
+                linkage: input.linkage.unwrap_or(true),
             }
         } else if let Some(destination_track_id) = destination_track_id {
             let tolerance_us = if input.snap {
@@ -16725,7 +16736,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "timeline.move_clips",
-        description = "Atomically move 1-999 clips in one sequence. Optionally set destination_track_id to move all selected clips into one enabled, unlocked compatible lane; each selected asset type must match that lane, saved-transition-owned clips/lanes cannot transfer, and link-group members keep the requested common time offset. Set magnet=true (omitted defaults to false) to close source gaps on the main video lane and insert/push clips when landing there. Incoming clips are packed end-to-end in source order; pointer_us chooses the before/after boundary and defaults to the first move's start_us. Without a destination lane, a magnet batch containing main-lane clips must come from that one lane. Without magnet, exact requested positions are used. If multiple group members are supplied, they must use the same offset. The expanded group must fit within 999 clips and every affected track must be unlocked. The shared project validator checks the final state before commit; the edit is revision-checked, undoable, and idempotent. Use timeline.inspect to confirm committed positions and tracks."
+        description = "Atomically move 1-999 clips in one sequence. Optionally set destination_track_id to move all selected clips into one enabled, unlocked compatible lane; each selected asset type must match that lane, saved-transition-owned clips/lanes cannot transfer, and explicit link-group members keep the requested common time offset. Set magnet=true (omitted defaults to false) to close source gaps on the main video lane and insert/push clips when landing there. Incoming clips are packed end-to-end in source order; pointer_us chooses the before/after boundary and defaults to the first move's start_us. Linkage defaults to true and carries unlocked clips riding on moved footage; set linkage=false to preserve their timeline positions. Without a destination lane, a magnet batch containing main-lane clips must come from that one lane. Without magnet, exact requested positions are used. If multiple group members are supplied, they must use the same offset. The expanded groups must fit within 999 clips and every affected track must be unlocked. The shared project validator checks the final state before commit; the edit is revision-checked, undoable, and idempotent. Use timeline.inspect to confirm committed positions and tracks."
     )]
     async fn timeline_move_clips(
         &self,
@@ -16753,6 +16764,7 @@ impl QiCutMcpServer {
                 destination_track_id: input.destination_track_id,
                 targets,
                 pointer_us,
+                linkage: input.linkage.unwrap_or(true),
             }
         } else {
             match input.destination_track_id {

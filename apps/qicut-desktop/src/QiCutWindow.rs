@@ -144,6 +144,7 @@ const QICUT_BUTTON_DELETE_SEQUENCE: u16 = 4116;
 const QICUT_BUTTON_SEQUENCE_SETTINGS: u16 = 4117;
 const QICUT_BUTTON_TOGGLE_SNAP: u16 = 4118;
 const QICUT_BUTTON_TOGGLE_MAGNET: u16 = 4127;
+const QICUT_BUTTON_TOGGLE_LINKAGE: u16 = 4128;
 const QICUT_BUTTON_PLAY_PAUSE: u16 = 4119;
 const QICUT_BUTTON_REVIEW: u16 = 4120;
 const QICUT_BUTTON_CANVAS: u16 = 4121;
@@ -2072,6 +2073,23 @@ unsafe fn qicut_create_sequence_controls(hwnd: HWND) {
             null(),
         );
     }
+    let label = qicut_wide("Linkage: On");
+    unsafe {
+        CreateWindowExW(
+            0,
+            button_class.as_ptr(),
+            label.as_ptr(),
+            WS_CHILD | WS_TABSTOP,
+            0,
+            0,
+            0,
+            0,
+            hwnd,
+            QICUT_BUTTON_TOGGLE_LINKAGE as usize as *mut _,
+            GetModuleHandleW(null()),
+            null(),
+        );
+    }
 }
 
 unsafe fn qicut_create_preview_controls(hwnd: HWND) {
@@ -3456,9 +3474,10 @@ unsafe fn qicut_layout_sequence_controls(hwnd: HWND) {
     let settings = unsafe { GetDlgItem(hwnd, i32::from(QICUT_BUTTON_SEQUENCE_SETTINGS)) };
     let snap = unsafe { GetDlgItem(hwnd, i32::from(QICUT_BUTTON_TOGGLE_SNAP)) };
     let magnet = unsafe { GetDlgItem(hwnd, i32::from(QICUT_BUTTON_TOGGLE_MAGNET)) };
+    let linkage = unsafe { GetDlgItem(hwnd, i32::from(QICUT_BUTTON_TOGGLE_LINKAGE)) };
     if qicut_editor::qicut_lock_state().is_some_and(|state| state.canvas_panel_open) {
         unsafe {
-            for control in [combo, add, delete, settings, snap, magnet] {
+            for control in [combo, add, delete, settings, snap, magnet, linkage] {
                 ShowWindow(control, SW_HIDE);
             }
         }
@@ -3481,12 +3500,19 @@ unsafe fn qicut_layout_sequence_controls(hwnd: HWND) {
             project.sequences.len() > 1,
             state.timeline_snap_enabled,
             state.timeline_magnet_enabled,
+            state.timeline_linkage_enabled,
         ))
     });
     unsafe {
         SendMessageW(combo, CB_RESETCONTENT, 0, 0);
-        if let Some((labels, selected_index, can_delete, snap_enabled, magnet_enabled)) =
-            sequence_data
+        if let Some((
+            labels,
+            selected_index,
+            can_delete,
+            snap_enabled,
+            magnet_enabled,
+            linkage_enabled,
+        )) = sequence_data
         {
             for label in labels {
                 let wide = qicut_wide(&label);
@@ -3499,6 +3525,7 @@ unsafe fn qicut_layout_sequence_controls(hwnd: HWND) {
             MoveWindow(settings, 534, timeline_top + 5, 82, 26, 1);
             MoveWindow(snap, 18, timeline_top + 29, 88, 24, 1);
             MoveWindow(magnet, 112, timeline_top + 29, 108, 24, 1);
+            MoveWindow(linkage, 226, timeline_top + 29, 108, 24, 1);
             SetWindowTextW(
                 snap,
                 qicut_wide(if snap_enabled {
@@ -3517,12 +3544,22 @@ unsafe fn qicut_layout_sequence_controls(hwnd: HWND) {
                 })
                 .as_ptr(),
             );
+            SetWindowTextW(
+                linkage,
+                qicut_wide(if linkage_enabled {
+                    "Linkage: On"
+                } else {
+                    "Linkage: Off"
+                })
+                .as_ptr(),
+            );
             ShowWindow(combo, SW_SHOW);
             ShowWindow(add, SW_SHOW);
             ShowWindow(delete, if can_delete { SW_SHOW } else { SW_HIDE });
             ShowWindow(settings, SW_SHOW);
             ShowWindow(snap, SW_SHOW);
             ShowWindow(magnet, SW_SHOW);
+            ShowWindow(linkage, SW_SHOW);
         } else {
             ShowWindow(combo, SW_HIDE);
             ShowWindow(add, SW_HIDE);
@@ -3530,18 +3567,26 @@ unsafe fn qicut_layout_sequence_controls(hwnd: HWND) {
             ShowWindow(settings, SW_HIDE);
             ShowWindow(snap, SW_HIDE);
             ShowWindow(magnet, SW_HIDE);
+            ShowWindow(linkage, SW_HIDE);
         }
     }
 }
 
 unsafe fn qicut_sync_timeline_switch_controls(hwnd: HWND) {
-    let Some((snap_enabled, magnet_enabled)) = qicut_editor::qicut_lock_state()
-        .map(|state| (state.timeline_snap_enabled, state.timeline_magnet_enabled))
+    let Some((snap_enabled, magnet_enabled, linkage_enabled)) = qicut_editor::qicut_lock_state()
+        .map(|state| {
+            (
+                state.timeline_snap_enabled,
+                state.timeline_magnet_enabled,
+                state.timeline_linkage_enabled,
+            )
+        })
     else {
         return;
     };
     let snap = unsafe { GetDlgItem(hwnd, i32::from(QICUT_BUTTON_TOGGLE_SNAP)) };
     let magnet = unsafe { GetDlgItem(hwnd, i32::from(QICUT_BUTTON_TOGGLE_MAGNET)) };
+    let linkage = unsafe { GetDlgItem(hwnd, i32::from(QICUT_BUTTON_TOGGLE_LINKAGE)) };
     unsafe {
         SetWindowTextW(
             snap,
@@ -3558,6 +3603,15 @@ unsafe fn qicut_sync_timeline_switch_controls(hwnd: HWND) {
                 "Magnet: On"
             } else {
                 "Magnet: Off"
+            })
+            .as_ptr(),
+        );
+        SetWindowTextW(
+            linkage,
+            qicut_wide(if linkage_enabled {
+                "Linkage: On"
+            } else {
+                "Linkage: Off"
             })
             .as_ptr(),
         );
@@ -5576,6 +5630,10 @@ unsafe fn qicut_handle_command(hwnd: HWND, command: u16) {
         }
         QICUT_BUTTON_TOGGLE_MAGNET => {
             qicut_editor::qicut_toggle_timeline_magnet();
+            Ok(())
+        }
+        QICUT_BUTTON_TOGGLE_LINKAGE => {
+            qicut_editor::qicut_toggle_timeline_linkage();
             Ok(())
         }
         QICUT_BUTTON_REVIEW => {

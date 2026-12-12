@@ -34,8 +34,8 @@ use qicut_media::{
     qicut_openfilm_filter_effect, qicut_openfilm_library_item, qicut_search_local_media_index_page,
 };
 use qicut_preferences::{
-    QiCutCaptionLookStore, QiCutSavedCaptionLook, QiCutStillMomentStore, QiCutTimelineMagnetStore,
-    QiCutTimelineSkimmingStore,
+    QiCutCaptionLookStore, QiCutSavedCaptionLook, QiCutStillMomentStore, QiCutTimelineLinkageStore,
+    QiCutTimelineMagnetStore, QiCutTimelineSkimmingStore,
 };
 pub(super) use qicut_preferences::{
     QiCutVideoExportQuality, QiCutVideoExportRange,
@@ -856,6 +856,7 @@ pub(super) struct QiCutDesktopState {
     pub(super) timeline_zoom: f64,
     pub(super) timeline_snap_enabled: bool,
     pub(super) timeline_magnet_enabled: bool,
+    pub(super) timeline_linkage_enabled: bool,
     pub(super) timeline_skimming_enabled: bool,
     pub(super) timeline_skim_preview_time_us: Option<u64>,
     pub(super) timeline_skim_preview: Option<(u64, QiCutPreviewFrame)>,
@@ -1514,6 +1515,7 @@ pub(super) struct QiCutTimelineDrag {
     snap_enabled: bool,
     snap_tolerance_us: u64,
     magnet_enabled: bool,
+    linkage_enabled: bool,
 }
 
 pub(super) struct QiCutCaptionTimelineDrag {
@@ -1604,6 +1606,7 @@ pub(super) struct QiCutTimelineAssetDropPreview {
     pub(super) start_us: u64,
     pub(super) duration_us: u64,
     pub(super) magnet: bool,
+    pub(super) linkage: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -1880,6 +1883,7 @@ pub(super) fn qicut_initial_state(
     let Some(path) = manifest_path else {
         return Ok(QiCutDesktopState {
             timeline_magnet_enabled: qicut_timeline_magnet_preference(),
+            timeline_linkage_enabled: qicut_timeline_linkage_preference(),
             status: "Create a project or open a QiCut.project.json file.".to_owned(),
             ..QiCutDesktopState::default()
         });
@@ -4206,6 +4210,7 @@ fn qicut_open_project_state(path: PathBuf) -> Result<QiCutDesktopState, String> 
         selected_canvas_board_id,
         timeline_snap_enabled: true,
         timeline_magnet_enabled: qicut_timeline_magnet_preference(),
+        timeline_linkage_enabled: qicut_timeline_linkage_preference(),
         timeline_skimming_enabled: qicut_timeline_skimming_preference(),
         status: "Project opened".to_owned(),
         ..QiCutDesktopState::default()
@@ -4252,6 +4257,7 @@ pub(super) fn qicut_create_project(path: PathBuf) -> Result<(), String> {
         selected_canvas_board_id,
         timeline_snap_enabled: true,
         timeline_magnet_enabled: qicut_timeline_magnet_preference(),
+        timeline_linkage_enabled: qicut_timeline_linkage_preference(),
         timeline_skimming_enabled: qicut_timeline_skimming_preference(),
         status: "Created QiCut project".to_owned(),
         ..QiCutDesktopState::default()
@@ -6315,6 +6321,12 @@ fn qicut_timeline_magnet_preference() -> bool {
         .unwrap_or(true)
 }
 
+fn qicut_timeline_linkage_preference() -> bool {
+    QiCutTimelineLinkageStore::for_current_user()
+        .and_then(|store| store.load())
+        .unwrap_or(true)
+}
+
 fn qicut_timeline_magnet_applies_to_clip(clip_id: &str) -> bool {
     let Some(state) = qicut_lock_state() else {
         return false;
@@ -6387,6 +6399,33 @@ pub(super) fn qicut_toggle_timeline_magnet() {
     {
         state.status = format!(
             "Main-track magnet {} for this session; preference could not be saved: {error}",
+            if enabled { "enabled" } else { "disabled" }
+        );
+    }
+}
+
+pub(super) fn qicut_toggle_timeline_linkage() {
+    let enabled = {
+        let Some(mut state) = qicut_lock_state() else {
+            return;
+        };
+        state.timeline_linkage_enabled = !state.timeline_linkage_enabled;
+        state.status = format!(
+            "Main-track linkage {}",
+            if state.timeline_linkage_enabled {
+                "enabled"
+            } else {
+                "disabled"
+            }
+        );
+        state.timeline_linkage_enabled
+    };
+    if let Err(error) =
+        QiCutTimelineLinkageStore::for_current_user().and_then(|store| store.save(enabled))
+        && let Some(mut state) = qicut_lock_state()
+    {
+        state.status = format!(
+            "Main-track linkage {} for this session; preference could not be saved: {error}",
             if enabled { "enabled" } else { "disabled" }
         );
     }
@@ -9808,7 +9847,15 @@ pub(super) fn qicut_place_selected_asset() -> Result<(), String> {
     }
     let track_id = track_id.ok_or_else(|| "Could not select a destination track".to_owned())?;
     let magnet = qicut_timeline_magnet_applies_to_track(&sequence_id, &track_id);
-    qicut_add_asset_clip_to_track(&asset_id, &sequence_id, &track_id, start_us, magnet)
+    let linkage = qicut_lock_state().is_some_and(|state| state.timeline_linkage_enabled);
+    qicut_add_asset_clip_to_track(
+        &asset_id,
+        &sequence_id,
+        &track_id,
+        start_us,
+        magnet,
+        linkage,
+    )
 }
 
 fn qicut_add_asset_clip_to_track(
@@ -9817,6 +9864,7 @@ fn qicut_add_asset_clip_to_track(
     track_id: &str,
     start_us: u64,
     magnet: bool,
+    linkage: bool,
 ) -> Result<(), String> {
     let (_, project, active_sequence_id) = qicut_operation_context()?;
     if active_sequence_id != sequence_id {
@@ -9899,6 +9947,7 @@ fn qicut_add_asset_clip_to_track(
                 animation_offset_us: 0,
             },
             magnet,
+            linkage,
         },
         format!("Placed media at {:.3}s", insertion_us as f64 / 1_000_000.0),
     )?;
@@ -10043,6 +10092,7 @@ pub(super) fn qicut_update_timeline_asset_drop(
                     .iter()
                     .find(|candidate| candidate.kind == QiCutTrackKind::Video)
                     .is_some_and(|main_track| main_track.id == track.id);
+            let linkage = state.timeline_linkage_enabled;
             let start_us = if magnet {
                 qicut_resolve_timeline_magnet_insert_us(&track.clips, start_us).ok()?
             } else {
@@ -10061,6 +10111,7 @@ pub(super) fn qicut_update_timeline_asset_drop(
                     start_us,
                     duration_us,
                     magnet,
+                    linkage,
                 },
                 snap_guide_us,
             ))
@@ -10113,6 +10164,7 @@ pub(super) fn qicut_finish_timeline_asset_drop(
         &preview.track_id,
         preview.start_us,
         preview.magnet,
+        preview.linkage,
     )?;
     Ok(true)
 }
@@ -10543,6 +10595,7 @@ pub(super) fn qicut_begin_clip_drag(drag_start: QiCutTimelineDragStart) -> bool 
             timeline_width_px: drag_start.timeline_width_px,
             snap_enabled,
             magnet_enabled: state.timeline_magnet_enabled,
+            linkage_enabled: state.timeline_linkage_enabled,
             snap_tolerance_us: if drag_start.timeline_width_px > 0.0 {
                 (drag_start.timeline_duration_us as f64 / drag_start.timeline_width_px * 8.0)
                     .round() as u64
@@ -10726,6 +10779,7 @@ pub(super) fn qicut_update_clip_drag(cursor_x: i32) {
                 &targets,
                 preview_track_id.as_deref(),
                 pointer_us,
+                drag.linkage_enabled,
             ) {
                 Ok(plan) => {
                     preview_magnet_starts = plan
@@ -10966,6 +11020,7 @@ pub(super) fn qicut_finish_clip_drag(cursor_x: i32) -> Result<(), String> {
                     &targets,
                     None,
                     pointer_us,
+                    drag.linkage_enabled,
                 )
                 .map_err(|error| error.to_string())?;
                 let current_starts = project
@@ -10994,6 +11049,7 @@ pub(super) fn qicut_finish_clip_drag(cursor_x: i32) -> Result<(), String> {
                         destination_track_id,
                         targets,
                         pointer_us,
+                        linkage: drag.linkage_enabled,
                     },
                     if predicted_start != requested_start_us {
                         format!(
@@ -22574,6 +22630,7 @@ fn qicut_place_imported_media_on_timeline(
                 track_id: track_id.clone(),
                 clip,
                 magnet: false,
+                linkage: true,
             },
         )
         .map_err(|error| error.to_string())?;

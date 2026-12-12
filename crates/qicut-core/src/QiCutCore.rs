@@ -78,6 +78,10 @@ const QICUT_TRANSACTION_SCHEMA_VERSION: u32 = 1;
 const QICUT_EDIT_CLIP_BATCH_LIMIT: usize = 999;
 const QICUT_TIMELINE_CLIPBOARD_BYTE_LIMIT: usize = 16 << 20;
 const QICUT_EDIT_ASSET_IMPORT_BATCH_LIMIT: usize = 32;
+
+fn qicut_linkage_enabled_default() -> bool {
+    true
+}
 const QICUT_EDIT_ASSET_RELINK_BATCH_LIMIT: usize = 32;
 
 #[derive(Clone, Debug)]
@@ -158,6 +162,7 @@ pub fn qicut_plan_timeline_magnet_move(
     targets: &[QiCutClipMoveTarget],
     destination_track_id: Option<&str>,
     pointer_us: u64,
+    linkage: bool,
 ) -> Result<Vec<QiCutClipMoveTarget>, QiCutCoreError> {
     qicut_timeline_magnet_move::qicut_plan_clip_magnet_moves(
         project,
@@ -165,6 +170,7 @@ pub fn qicut_plan_timeline_magnet_move(
         targets,
         destination_track_id,
         pointer_us,
+        linkage,
     )
 }
 
@@ -410,6 +416,8 @@ pub enum QiCutEditCommand {
         clip: QiCutClip,
         #[serde(default)]
         magnet: bool,
+        #[serde(default = "qicut_linkage_enabled_default")]
+        linkage: bool,
     },
     LinkClips {
         sequence_id: String,
@@ -503,6 +511,8 @@ pub enum QiCutEditCommand {
         pointer_us: u64,
         #[serde(default)]
         snap_tolerance_us: Option<u64>,
+        #[serde(default = "qicut_linkage_enabled_default")]
+        linkage: bool,
     },
     MagnetMoveClips {
         sequence_id: String,
@@ -510,6 +520,8 @@ pub enum QiCutEditCommand {
         destination_track_id: Option<String>,
         targets: Vec<QiCutClipMoveTarget>,
         pointer_us: u64,
+        #[serde(default = "qicut_linkage_enabled_default")]
+        linkage: bool,
     },
     CloseGap {
         sequence_id: String,
@@ -4933,6 +4945,7 @@ fn apply_command(
             track_id,
             mut clip,
             magnet,
+            linkage,
         } => {
             let (main_track_id, insertion_us, staging_us) = {
                 let sequence = project
@@ -5003,6 +5016,7 @@ fn apply_command(
                         start_us: insertion_us,
                     }],
                     insertion_us,
+                    linkage,
                 )?);
             }
             changed_ids.sort();
@@ -5358,6 +5372,7 @@ fn apply_command(
             start_us,
             pointer_us,
             snap_tolerance_us,
+            linkage,
         } => {
             let sequence_id = project
                 .sequences
@@ -5387,6 +5402,7 @@ fn apply_command(
                 destination_track_id,
                 vec![QiCutClipMoveTarget { clip_id, start_us }],
                 pointer_us,
+                linkage,
             )
         }
         QiCutEditCommand::MagnetMoveClips {
@@ -5394,12 +5410,14 @@ fn apply_command(
             destination_track_id,
             targets,
             pointer_us,
+            linkage,
         } => qicut_timeline_magnet_move::qicut_apply_clip_magnet_moves(
             project,
             sequence_id,
             destination_track_id,
             targets,
             pointer_us,
+            linkage,
         ),
         QiCutEditCommand::CloseGap {
             sequence_id,
