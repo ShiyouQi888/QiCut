@@ -5125,7 +5125,6 @@ impl QiCutMcpServer {
                 "media.provider_cost_approval",
                 "plugin.sdk",
                 "plugin.local_manifest_runtime",
-                "desktop.ai_workspace",
                 "openfilm.arbitrary_html_script_webgl_execution",
                 "project.nle.multitrack_edl_export",
                 "project.nle.edl_retime_and_effects"
@@ -5473,6 +5472,15 @@ impl QiCutMcpServer {
             "asset_kinds": [QiCutAssetKind::Video, QiCutAssetKind::Audio, QiCutAssetKind::Image],
             "time_unit": "integer microseconds",
             "rates": "positive rational numerator/denominator"
+        });
+        capabilities["native_desktop_ai_workspace"] = json!({
+            "available": true,
+            "surface": "native_Win32_desktop",
+            "transport": "launches_the_project-scoped_qicut-mcp_server_over_local_stdio",
+            "tool_discovery": "live_paginated_MCP_tools_list",
+            "per_turn_limits": {"tools": 32, "model_rounds": 8},
+            "write_approval": "each_non-read-only_tool_call_requires_explicit_desktop_approval",
+            "run_history": "bounded_per-project_sessions_and_redacted_tool_events"
         });
         capabilities["clip_effect_stack_editing"] = json!({
             "available": true,
