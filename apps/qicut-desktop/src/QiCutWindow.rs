@@ -11095,6 +11095,11 @@ fn qicut_handle_effect_inspector_click(
             Some(QiCutEffect::ColorMatch { .. })
         ) {
             qicut_editor::qicut_toggle_color_match_parameter(effect_index)
+        } else if matches!(
+            effects.get(effect_index),
+            Some(QiCutEffect::ChromaKey { .. })
+        ) {
+            qicut_editor::qicut_cycle_selected_chroma_key_parameter(effect_index)
         } else {
             qicut_editor::qicut_select_curve_effect(effect_index);
             Ok(())

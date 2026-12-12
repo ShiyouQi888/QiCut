@@ -5107,6 +5107,18 @@ unsafe fn qicut_draw_inspector_effects(
                 "Wheel to scroll",
                 QICUT_TEXT_MUTED,
             );
+        } else if !layer_mode
+            && effects
+                .iter()
+                .any(|effect| matches!(effect, QiCutEffect::ChromaKey { .. }))
+        {
+            qicut_draw_text(
+                hdc,
+                left + 134,
+                QICUT_INSPECTOR_EFFECTS_TOP,
+                "Click key label to choose · +/- edit",
+                QICUT_TEXT_MUTED,
+            );
         } else if effects
             .iter()
             .any(|effect| matches!(effect, QiCutEffect::ColorMatch { .. }))
@@ -5191,6 +5203,7 @@ unsafe fn qicut_draw_inspector_effects(
                         state.inspector_rgb_curve_channel,
                         state.inspector_color_match_offset_mode,
                         state.inspector_hue_curve_channel,
+                        state.inspector_chroma_key_parameter,
                     ),
                     None,
                 ),
@@ -5521,6 +5534,7 @@ fn qicut_effect_inspector_label(
     rgb_curve_channel: super::qicut_editor::QiCutRgbCurveChannel,
     color_match_offset_mode: bool,
     hue_curve_channel: super::qicut_editor::QiCutHueCurveChannel,
+    chroma_key_parameter: super::qicut_editor::QiCutChromaKeyParameter,
 ) -> String {
     match effect {
         QiCutEffect::Brightness { value } => format!("Brightness {value:+.2}"),
@@ -5559,14 +5573,37 @@ fn qicut_effect_inspector_label(
             edge,
             shrink,
             despill,
-        } => match algorithm {
-            qicut_project::QiCutChromaKeyAlgorithm::FfmpegYuv => {
-                format!("Chroma key #{color} · {similarity:.3} / {blend:.2}")
-            }
-            qicut_project::QiCutChromaKeyAlgorithm::OpenFilmRgb => format!(
-                "OpenFilm chroma #{color} · {similarity:.3} / {blend:.2} · edge {edge:.2} · shrink {shrink:+.2} · spill {despill:.2}"
-            ),
-        },
+        } => {
+            let value = match chroma_key_parameter {
+                super::qicut_editor::QiCutChromaKeyParameter::Algorithm => match algorithm {
+                    qicut_project::QiCutChromaKeyAlgorithm::FfmpegYuv => "FFmpeg YUV".to_owned(),
+                    qicut_project::QiCutChromaKeyAlgorithm::OpenFilmRgb => {
+                        "OpenFilm RGB".to_owned()
+                    }
+                },
+                super::qicut_editor::QiCutChromaKeyParameter::Similarity => {
+                    format!("{similarity:.3}")
+                }
+                super::qicut_editor::QiCutChromaKeyParameter::Blend => format!("{blend:.3}"),
+                super::qicut_editor::QiCutChromaKeyParameter::Edge
+                    if *algorithm == qicut_project::QiCutChromaKeyAlgorithm::OpenFilmRgb =>
+                {
+                    format!("{edge:.3}")
+                }
+                super::qicut_editor::QiCutChromaKeyParameter::Shrink
+                    if *algorithm == qicut_project::QiCutChromaKeyAlgorithm::OpenFilmRgb =>
+                {
+                    format!("{shrink:+.3}")
+                }
+                super::qicut_editor::QiCutChromaKeyParameter::Despill
+                    if *algorithm == qicut_project::QiCutChromaKeyAlgorithm::OpenFilmRgb =>
+                {
+                    format!("{despill:.3}")
+                }
+                _ => "n/a".to_owned(),
+            };
+            format!("{} {value} · #{color}", chroma_key_parameter.qicut_label())
+        }
         QiCutEffect::RgbCurves {
             master,
             red,

@@ -45,18 +45,18 @@ use qicut_project::{
     QiCutCanvasAuthor, QiCutCanvasBoard, QiCutCanvasColor, QiCutCanvasEdge, QiCutCanvasEdit,
     QiCutCanvasGeneration, QiCutCanvasMediaKind, QiCutCanvasNode, QiCutCanvasNodeKind,
     QiCutCaptionAnimationEasing, QiCutCaptionAnimationPreset, QiCutCaptionCue, QiCutCaptionLook,
-    QiCutCaptionPlacementEdit, QiCutCaptionVisualStyle, QiCutCaptionWordEffect, QiCutClip,
-    QiCutClipColorGrade, QiCutClipMotionSlot, QiCutClipSource, QiCutClipVisual, QiCutColorAdjust,
-    QiCutColorAdjustField, QiCutColorCurveChannel, QiCutColorCurveKind, QiCutColorGradeLayer,
-    QiCutColorWheelPatch, QiCutColorWheels, QiCutColorWheelsPatch, QiCutCornerRadii,
-    QiCutCornerRadius, QiCutEasing, QiCutEffect, QiCutFontStyle, QiCutKeyframe, QiCutMask,
-    QiCutMaskFade, QiCutMaskShape, QiCutMaskStroke, QiCutMaskStrokePosition, QiCutProject,
-    QiCutRational, QiCutReviewAnnotation, QiCutReviewRegion, QiCutReviewReply, QiCutSequence,
-    QiCutTextAlign, QiCutTextAnimation, QiCutTextTransform, QiCutTimelineMarker,
-    QiCutTimelineMarkerAnchor, QiCutTimelineMarkerColor, QiCutTimelineMovePreset,
-    QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrack, QiCutTrackKind,
-    QiCutTransformAnchor, QiCutValue, qicut_auto_time_caption_words, qicut_build_canvas_template,
-    qicut_caption_cue_id, qicut_caption_visual_style_for_cue,
+    QiCutCaptionPlacementEdit, QiCutCaptionVisualStyle, QiCutCaptionWordEffect,
+    QiCutChromaKeyAlgorithm, QiCutClip, QiCutClipColorGrade, QiCutClipMotionSlot, QiCutClipSource,
+    QiCutClipVisual, QiCutColorAdjust, QiCutColorAdjustField, QiCutColorCurveChannel,
+    QiCutColorCurveKind, QiCutColorGradeLayer, QiCutColorWheelPatch, QiCutColorWheels,
+    QiCutColorWheelsPatch, QiCutCornerRadii, QiCutCornerRadius, QiCutEasing, QiCutEffect,
+    QiCutFontStyle, QiCutKeyframe, QiCutMask, QiCutMaskFade, QiCutMaskShape, QiCutMaskStroke,
+    QiCutMaskStrokePosition, QiCutProject, QiCutRational, QiCutReviewAnnotation, QiCutReviewRegion,
+    QiCutReviewReply, QiCutSequence, QiCutTextAlign, QiCutTextAnimation, QiCutTextTransform,
+    QiCutTimelineMarker, QiCutTimelineMarkerAnchor, QiCutTimelineMarkerColor,
+    QiCutTimelineMovePreset, QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrack,
+    QiCutTrackKind, QiCutTransformAnchor, QiCutValue, qicut_auto_time_caption_words,
+    qicut_build_canvas_template, qicut_caption_cue_id, qicut_caption_visual_style_for_cue,
     qicut_caption_visual_style_from_styles, qicut_clip_motion_preset_catalog,
     qicut_parse_webvtt_document, qicut_snap_clip_start_excluding,
     qicut_snap_clip_start_for_duration, qicut_timeline_marker_position_us,
@@ -665,6 +665,30 @@ impl QiCutDesktopColorWheelZone {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum QiCutChromaKeyParameter {
+    Algorithm,
+    #[default]
+    Similarity,
+    Blend,
+    Edge,
+    Shrink,
+    Despill,
+}
+
+impl QiCutChromaKeyParameter {
+    pub(super) fn qicut_label(self) -> &'static str {
+        match self {
+            Self::Algorithm => "Algorithm",
+            Self::Similarity => "Similarity",
+            Self::Blend => "Softness",
+            Self::Edge => "Edge",
+            Self::Shrink => "Shrink",
+            Self::Despill => "Despill",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum QiCutRgbCurveChannel {
     #[default]
     Master,
@@ -844,6 +868,7 @@ pub(super) struct QiCutDesktopState {
     pub(super) inspector_motion_graph_drag: Option<QiCutMotionGraphDrag>,
     pub(super) inspector_motion_graph_selection: Option<QiCutMotionGraphSelection>,
     pub(super) inspector_rgb_curve_channel: QiCutRgbCurveChannel,
+    pub(super) inspector_chroma_key_parameter: QiCutChromaKeyParameter,
     pub(super) inspector_color_match_offset_mode: bool,
     pub(super) inspector_color_match_value_entry: Option<QiCutColorMatchValueEntry>,
     pub(super) inspector_color_match_value_drag: Option<QiCutColorMatchValueDrag>,
@@ -17120,11 +17145,12 @@ pub(super) fn qicut_adjust_selected_clip_effect(
     }
     let (clip, _, _, track_kind) = qicut_selected_clip_context()?;
     qicut_require_visual_track(track_kind)?;
-    let (rgb_curve_channel, color_match_offset_mode) = qicut_lock_state()
+    let (rgb_curve_channel, color_match_offset_mode, chroma_key_parameter) = qicut_lock_state()
         .map(|state| {
             (
                 state.inspector_rgb_curve_channel,
                 state.inspector_color_match_offset_mode,
+                state.inspector_chroma_key_parameter,
             )
         })
         .unwrap_or_default();
@@ -17214,11 +17240,61 @@ pub(super) fn qicut_adjust_selected_clip_effect(
             *amount = next;
             changed
         }
-        QiCutEffect::ChromaKey { similarity, .. } => {
-            let next = (*similarity + direction * 0.01).clamp(0.00001, 1.0);
-            let changed = (next - *similarity).abs() >= f64::EPSILON;
-            *similarity = next;
-            changed
+        QiCutEffect::ChromaKey {
+            similarity,
+            blend,
+            algorithm,
+            edge,
+            shrink,
+            despill,
+            ..
+        } => {
+            if chroma_key_parameter == QiCutChromaKeyParameter::Algorithm {
+                let next = if direction > 0.0 {
+                    QiCutChromaKeyAlgorithm::OpenFilmRgb
+                } else {
+                    QiCutChromaKeyAlgorithm::FfmpegYuv
+                };
+                let changed = *algorithm != next;
+                if changed {
+                    *algorithm = next;
+                    if next == QiCutChromaKeyAlgorithm::FfmpegYuv {
+                        *edge = 0.0;
+                        *shrink = 0.0;
+                        *despill = 0.0;
+                    }
+                }
+                changed
+            } else {
+                let (value, step, minimum, maximum) = match chroma_key_parameter {
+                    QiCutChromaKeyParameter::Similarity => (similarity, 0.01, 0.00001, 1.0),
+                    QiCutChromaKeyParameter::Blend => (blend, 0.01, 0.0, 1.0),
+                    QiCutChromaKeyParameter::Edge
+                        if *algorithm == QiCutChromaKeyAlgorithm::OpenFilmRgb =>
+                    {
+                        (edge, 0.05, 0.0, 1.0)
+                    }
+                    QiCutChromaKeyParameter::Shrink
+                        if *algorithm == QiCutChromaKeyAlgorithm::OpenFilmRgb =>
+                    {
+                        (shrink, 0.05, -1.0, 1.0)
+                    }
+                    QiCutChromaKeyParameter::Despill
+                        if *algorithm == QiCutChromaKeyAlgorithm::OpenFilmRgb =>
+                    {
+                        (despill, 0.05, 0.0, 1.0)
+                    }
+                    _ => {
+                        return Err(
+                            "This chroma key mode does not expose that parameter".to_owned()
+                        );
+                    }
+                };
+                let next = (*value + direction * step).clamp(minimum, maximum);
+                let changed = (next - *value).abs() >= f64::EPSILON;
+                *value = next;
+                changed
+            }
         }
         QiCutEffect::RgbCurves {
             master,
@@ -17320,6 +17396,55 @@ pub(super) fn qicut_toggle_color_match_parameter(index: usize) -> Result<(), Str
         return Err("Selected color match effect no longer exists".to_owned());
     }
     state.inspector_color_match_offset_mode = !state.inspector_color_match_offset_mode;
+    state.inspector_curve_effect_index = None;
+    state.inspector_curve_graph_drag = None;
+    Ok(())
+}
+
+pub(super) fn qicut_cycle_selected_chroma_key_parameter(index: usize) -> Result<(), String> {
+    let mut state =
+        qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    let clip_id = state
+        .selected_clip_id
+        .as_deref()
+        .ok_or_else(|| "Select a clip before editing its chroma key".to_owned())?;
+    let algorithm = state
+        .project
+        .as_ref()
+        .and_then(|project| {
+            project
+                .sequences
+                .iter()
+                .flat_map(|sequence| &sequence.tracks)
+                .flat_map(|track| &track.clips)
+                .find(|clip| clip.id == clip_id)
+        })
+        .and_then(|clip| clip.visual.effects.get(index))
+        .and_then(|effect| match effect {
+            QiCutEffect::ChromaKey { algorithm, .. } => Some(*algorithm),
+            _ => None,
+        })
+        .ok_or_else(|| "Selected chroma key effect no longer exists".to_owned())?;
+    let parameters: &[QiCutChromaKeyParameter] = match algorithm {
+        QiCutChromaKeyAlgorithm::FfmpegYuv => &[
+            QiCutChromaKeyParameter::Similarity,
+            QiCutChromaKeyParameter::Blend,
+            QiCutChromaKeyParameter::Algorithm,
+        ],
+        QiCutChromaKeyAlgorithm::OpenFilmRgb => &[
+            QiCutChromaKeyParameter::Similarity,
+            QiCutChromaKeyParameter::Blend,
+            QiCutChromaKeyParameter::Edge,
+            QiCutChromaKeyParameter::Shrink,
+            QiCutChromaKeyParameter::Despill,
+            QiCutChromaKeyParameter::Algorithm,
+        ],
+    };
+    let current = parameters
+        .iter()
+        .position(|parameter| *parameter == state.inspector_chroma_key_parameter)
+        .unwrap_or(0);
+    state.inspector_chroma_key_parameter = parameters[(current + 1) % parameters.len()];
     state.inspector_curve_effect_index = None;
     state.inspector_curve_graph_drag = None;
     Ok(())
