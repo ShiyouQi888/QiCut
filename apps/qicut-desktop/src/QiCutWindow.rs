@@ -12729,13 +12729,16 @@ unsafe fn qicut_handle_key(hwnd: HWND, key: u32, key_repeat: bool) {
     let shift_down = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
     let alt_down = unsafe { GetKeyState(VK_MENU as i32) } < 0;
     let canvas_open = qicut_editor::qicut_lock_state().is_some_and(|state| state.canvas_panel_open);
-    if !control_down
-        && !shift_down
-        && unsafe { GetKeyState(VK_MENU as i32) } >= 0
-        && key == u32::from(b'S')
-    {
+    if !control_down && !alt_down && key == u32::from(b'S') {
         if !key_repeat {
             qicut_editor::qicut_toggle_timeline_skimming();
+            unsafe { InvalidateRect(hwnd, null(), 0) };
+        }
+        return;
+    }
+    if !control_down && !shift_down && !alt_down && key == u32::from(b'N') {
+        if !key_repeat {
+            qicut_editor::qicut_toggle_timeline_snap();
             unsafe { InvalidateRect(hwnd, null(), 0) };
         }
         return;

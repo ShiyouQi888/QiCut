@@ -6,7 +6,7 @@
 
 需要查看打开的桌面预览时，先读 `desktop.selection_context` 确认 `fresh: true`，再用 `desktop.playback_control` 的 `seek`、`play`、`pause` 控制当前序列；使用 `solo_tracks` 并提供完整的音轨 ID 集合可独听指定轨道，空集合清除独奏。要循环检查或审核一段内容，可调用 `set_range` 传入微秒单位的 `start_us` 和排他 `end_us`，再调用 `play_range`；时间会吸附到序列帧。`clear_range` 清除临时范围。导出桌面已标记的区间时，从新鲜上下文读取 `playback.marked_range` 与 `project_revision`，然后用它们填充 `render.start` 的 `from_us`/`to_us` 和 revision。桌面 `Export…` 菜单以及范围控制上的 `EXPORT` 可直接输出 MP4。独奏与范围只影响原生桌面状态和播放，不修改工程或导出参数；当前范围可从桌面上下文读取。
 
-桌面时间线鼠标预览按 `S` 开关并按用户保存偏好，默认关闭；时间标尺右键菜单也可切换。启用后，在时间标尺和轨道区域移动鼠标会异步预览吸附到序列帧的画面，播放头与工程 revision 保持不变；点击、播放、缩放/平移、离开时间线或窗口会清除临时预览。AI 若要精确查看帧，应调用 `preview.render_frame`，或在用户打开的桌面会话里用 `desktop.playback_control.seek`，不要依赖本机指针位置。
+桌面时间线鼠标预览按 `S` 或 `Shift+S` 开关并按用户保存偏好，默认关闭；时间标尺右键菜单也可切换。按 `N` 可切换时间线吸附，吸附会对齐片段边缘、字幕边界和序列帧网格。启用后，在时间标尺和轨道区域移动鼠标会异步预览吸附到序列帧的画面，播放头与工程 revision 保持不变；点击、播放、缩放/平移、离开时间线或窗口会清除临时预览。AI 若要精确查看帧，应调用 `preview.render_frame`，或在用户打开的桌面会话里用 `desktop.playback_control.seek`，不要依赖本机指针位置。
 
 桌面剪辑可按 `I` 将当前播放头设为范围入点，按 `O` 设为出点；新端点与另一端之间保留合理的既有边界，并按帧对齐。先多选片段再按 `Shift+X`，可将范围设为所选片段在时间线上的最早起点至最晚终点。按 `Esc` 清除当前范围；若有曲线拖动、框选或范围拖动正在进行，第一次 `Esc` 只取消该手势。
 
