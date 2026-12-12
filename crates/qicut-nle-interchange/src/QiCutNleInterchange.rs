@@ -2,6 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "QiCutNleRetime.rs"]
+mod qicut_nle_retime;
+use qicut_nle_retime::qicut_edl_playback_rate;
 #[path = "QiCutNleEdlTracks.rs"]
 mod qicut_nle_edl_tracks;
 pub use qicut_nle_edl_tracks::{
@@ -335,7 +338,7 @@ pub fn qicut_import_cmx3600_edl(
     }
 
     let mut diagnostics = BTreeSet::from([
-        "Cuts and CMX 3600 dissolve events are imported using registered media. Other transitions, transforms, grading, effects, animation, and audio automation are not represented by this EDL import.".to_owned(),
+        "CMX 3600 cuts and adjacent D-frame dissolves are imported using registered media. Constant positive retimes are inferred from source/record frame ranges; variable-speed ramps, transforms, grading, effects, animation, and audio automation are not represented by this EDL import.".to_owned(),
     ]);
     let mut clips = Vec::with_capacity(events.len());
     let mut transitions = Vec::new();
@@ -436,19 +439,29 @@ pub fn qicut_import_cmx3600_edl(
             }
         }
 
-        if asset.kind != QiCutAssetKind::Image {
-            if source_out_frames <= source_in_frames {
-                return Err(format!(
-                    "EDL event {:03} has an empty or reversed source time range",
-                    event.number
-                ));
-            }
-            if source_out_frames - source_in_frames != record_out_frames - record_in_frames {
-                return Err(format!(
-                    "EDL event {:03} changes speed; only 1× straight cuts are supported",
-                    event.number
-                ));
-            }
+        if asset.kind != QiCutAssetKind::Image && source_out_frames <= source_in_frames {
+            return Err(format!(
+                "EDL event {:03} has an empty or reversed source time range",
+                event.number
+            ));
+        }
+        let record_duration_frames = record_out_frames - record_in_frames;
+        let source_duration_frames = if asset.kind == QiCutAssetKind::Image {
+            record_duration_frames
+        } else {
+            source_out_frames - source_in_frames
+        };
+        let playback_rate = if asset.kind == QiCutAssetKind::Image {
+            QiCutRational::ONE
+        } else {
+            qicut_edl_playback_rate(source_duration_frames, record_duration_frames)
+                .map_err(|message| format!("EDL event {:03} {message}", event.number))?
+        };
+        if playback_rate != QiCutRational::ONE {
+            diagnostics.insert(format!(
+                "EDL event {:03} imports a constant positive retime of {}/{}× from {source_duration_frames} source frames over {record_duration_frames} record frames.",
+                event.number, playback_rate.numerator, playback_rate.denominator
+            ));
         }
         let start_us = qicut_frames_to_time_us(record_in_frames, fps_numerator, fps_denominator)?;
         let record_end_us =
@@ -517,11 +530,12 @@ pub fn qicut_import_cmx3600_edl(
         } else {
             let source_in_us =
                 qicut_frames_to_time_us(source_in_frames, fps_numerator, fps_denominator)?;
-            let source_out_us = source_in_us
-                .checked_add(timeline_duration_us)
-                .ok_or_else(|| format!("EDL event {:03} source range overflows", event.number))?;
-            if qicut_time_to_frames(source_out_us, fps_numerator, fps_denominator)?
-                != source_out_frames
+            let source_out_us =
+                qicut_frames_to_time_us(source_out_frames, fps_numerator, fps_denominator)?;
+            if qicut_time_to_frames(source_in_us, fps_numerator, fps_denominator)?
+                != source_in_frames
+                || qicut_time_to_frames(source_out_us, fps_numerator, fps_denominator)?
+                    != source_out_frames
             {
                 return Err(format!(
                     "EDL event {:03} cannot be represented on QiCut's microsecond timeline without shifting a source frame",
@@ -541,7 +555,7 @@ pub fn qicut_import_cmx3600_edl(
         };
         reel_asset_bindings.insert(event.reel.clone(), asset.id.clone());
         let clip_id = format!("{clip_id_prefix}-{:03}", event.number);
-        clips.push(QiCutClip {
+        let imported_clip = QiCutClip {
             id: clip_id,
             link_group_id: None,
             source: QiCutClipSource::Asset {
@@ -550,7 +564,7 @@ pub fn qicut_import_cmx3600_edl(
             start_us,
             source_in_us,
             source_out_us,
-            playback_rate: QiCutRational::ONE,
+            playback_rate,
             enabled: true,
             audio_gain: 1.0,
             audio_pan: 0.0,
@@ -566,7 +580,25 @@ pub fn qicut_import_cmx3600_edl(
             animations: Vec::new(),
             motion_presets: Vec::new(),
             animation_offset_us: 0,
-        });
+        };
+        let imported_end_us = imported_clip
+            .start_us
+            .checked_add(imported_clip.timeline_duration_us().ok_or_else(|| {
+                format!(
+                    "Imported EDL event {:03} has an invalid retimed duration",
+                    event.number
+                )
+            })?)
+            .ok_or_else(|| format!("EDL event {:03} timeline end overflows", event.number))?;
+        if qicut_time_to_frames(imported_end_us, fps_numerator, fps_denominator)?
+            != record_out_frames
+        {
+            return Err(format!(
+                "EDL event {:03} retime cannot preserve its record-out frame on QiCut's microsecond timeline",
+                event.number
+            ));
+        }
+        clips.push(imported_clip);
         previous_clip_id = Some(format!("{clip_id_prefix}-{:03}", event.number));
         previous_asset_kind = Some(asset.kind);
         previous_event_had_transition = event.transition_duration_frames.is_some();
@@ -838,7 +870,7 @@ pub fn qicut_render_cmx3600_edl(
         };
     let mut diagnostics = BTreeSet::new();
     diagnostics.insert(
-        "CMX 3600 carries edit events only; sequence size, unsupported transitions, effects, animation, and full media relink metadata are not preserved.".to_owned(),
+        "CMX 3600 carries edit events only; constant positive retimes are represented by source/record frame ranges, while sequence size, unsupported transitions, transforms, grading, effects, animation, audio automation, and full media relink metadata are not preserved.".to_owned(),
     );
     diagnostics.insert(match timecode_mode {
         QiCutEdlTimecodeMode::DropFrame => {
@@ -1006,10 +1038,10 @@ pub fn qicut_render_cmx3600_edl(
             }
         }
 
-        if clip.playback_rate.numerator != clip.playback_rate.denominator {
+        if !clip.playback_rate.is_valid_playback_rate() {
             return Err(format!(
-                "Clip '{}' uses playback rate {}/{}; CMX 3600 export currently supports only 1× clips",
-                clip.id, clip.playback_rate.numerator, clip.playback_rate.denominator
+                "Clip '{}' uses a playback rate outside QiCut's valid 0.1×–100× range",
+                clip.id
             ));
         }
 
@@ -1068,11 +1100,20 @@ pub fn qicut_render_cmx3600_edl(
                 clip.id
             ));
         }
-        if source_out - source_in != record_out - record_in {
-            return Err(format!(
-                "Clip '{}' source and timeline durations do not map to the same frame count; CMX 3600 cannot preserve this edit without retiming",
-                clip.id
-            ));
+        if asset.kind != QiCutAssetKind::Image {
+            let source_frame_count = source_out - source_in;
+            let record_frame_count = record_out - record_in;
+            let exact_rate_matches = u128::from(source_frame_count)
+                * u128::from(clip.playback_rate.denominator)
+                == u128::from(record_frame_count) * u128::from(clip.playback_rate.numerator);
+            if !exact_rate_matches {
+                diagnostics.insert(format!(
+                    "Clip '{}' playback rate {}/{}× is approximated by EDL frame ranges {source_frame_count}/{record_frame_count}×; source and record endpoints remain frame-aligned.",
+                    qicut_comment(&clip.id),
+                    clip.playback_rate.numerator,
+                    clip.playback_rate.denominator
+                ));
+            }
         }
         qicut_validate_timecode_range(source_in, nominal_frame_rate, timecode_mode, &clip.id)?;
         qicut_validate_timecode_range(source_out, nominal_frame_rate, timecode_mode, &clip.id)?;
