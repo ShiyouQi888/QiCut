@@ -1241,6 +1241,15 @@ pub struct QiCutServiceListInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutServiceModelsInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+    /// Stable service ID returned by service.list. The service must expose an OpenAI-compatible GET /models endpoint.
+    #[schemars(length(min = 1, max = 64))]
+    pub service_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutProjectPluginInspectInput {
     /// Project ID returned by project.inspect.
     pub project_id: String,
@@ -4801,6 +4810,7 @@ impl QiCutMcpServer {
                 "audio.voice_catalog",
                 "image.generate",
                 "service.list",
+                "service.models",
                 "service.call",
                 "plugin.list",
                 "plugin.inspect",
@@ -10063,6 +10073,82 @@ impl QiCutMcpServer {
             })),
             Err(error) => Self::response_error("SERVICE_SETTINGS_ERROR", error.to_string()),
         }
+    }
+
+    #[tool(
+        name = "service.models",
+        description = "Query one configured OpenAI-compatible service's models endpoint using its saved credential. The relative path is `models` under the configured base URL (for example, a base ending in `/v1` requests `/v1/models`). Returns at most 500 validated model IDs and public metadata; the response is capped at 2 MiB. This is read-only and does not reveal credentials."
+    )]
+    fn service_models(
+        &self,
+        Parameters(input): Parameters<QiCutServiceModelsInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let services = match QiCutServiceStore::for_current_user() {
+            Ok(services) => services,
+            Err(error) => return Self::response_error("SERVICE_SETTINGS_ERROR", error.to_string()),
+        };
+        let response = match services.call_bounded(
+            &input.service_id,
+            QiCutServiceRequest {
+                method: "GET",
+                path: "models",
+                headers: &[],
+                content_type: None,
+                body: None,
+                response_completion: None,
+            },
+            2 << 20,
+        ) {
+            Ok(response) => response,
+            Err(error) => return Self::response_error("SERVICE_MODELS_ERROR", error.to_string()),
+        };
+        if !(200..300).contains(&response.status) {
+            return Self::response_error(
+                "SERVICE_MODELS_ERROR",
+                format!(
+                    "Configured service returned HTTP {} for its models endpoint",
+                    response.status
+                ),
+            );
+        }
+        let catalog: Value = match serde_json::from_slice(&response.body) {
+            Ok(catalog) => catalog,
+            Err(error) => return Self::response_error("INVALID_MODEL_CATALOG", error.to_string()),
+        };
+        let Some(entries) = catalog.get("data").and_then(Value::as_array) else {
+            return Self::response_error(
+                "INVALID_MODEL_CATALOG",
+                "The service response must contain a JSON `data` array",
+            );
+        };
+        let mut models: Vec<Value> = entries
+            .iter()
+            .filter_map(|entry| {
+                let id = entry.get("id")?.as_str()?.trim();
+                if id.is_empty() || id.len() > 512 || id.chars().any(char::is_control) {
+                    return None;
+                }
+                let owned_by = entry
+                    .get("owned_by")
+                    .and_then(Value::as_str)
+                    .filter(|owner| owner.len() <= 128 && !owner.chars().any(char::is_control));
+                let created = entry.get("created").and_then(Value::as_u64);
+                Some(json!({"id": id, "owned_by": owned_by, "created": created}))
+            })
+            .take(501)
+            .collect();
+        let truncated = models.len() > 500;
+        models.truncate(500);
+        Self::response_ok(json!({
+            "project_id": input.project_id,
+            "service_id": input.service_id,
+            "model_count": models.len(),
+            "truncated": truncated,
+            "models": models
+        }))
     }
 
     #[tool(

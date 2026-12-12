@@ -86,6 +86,7 @@ The native **Package…** toolbar menu provides the same package format. Desktop
 | plugin.uninstall | Move one project plugin out of discovery into the project-local recovery archive. |
 | plugin.tools / plugin.call | Discover and call a tool from one HTTP MCP server declared by a project plugin. QiCut re-resolves its exact configured service and revalidates the remote tool before each call. |
 | service.list | List user-configured HTTP services without exposing saved credentials. |
+| service.models | Query a configured OpenAI-compatible /models catalog with the saved credential; bounded read-only response. |
 | service.call | Call one configured service under its fixed URL with JSON/text or multipart form data; import text/JSON or supported media responses. |
 | mcp.connector.list | List fixed user-configured HTTP endpoints that may host MCP Streamable HTTP servers without making a network request. |
 | mcp.connector.tools | Negotiate a remote MCP session and read its paginated tool catalog and input schemas. |
