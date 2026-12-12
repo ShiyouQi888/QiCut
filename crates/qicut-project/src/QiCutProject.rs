@@ -100,6 +100,12 @@ pub use qicut_animation_presets::{
     QiCutLayerAnimationPreset, QiCutLayerAnimationPresetDescriptor,
     qicut_apply_layer_animation_preset, qicut_layer_animation_preset_catalog,
 };
+#[path = "QiCutAnimationPropertyCatalog.rs"]
+mod qicut_animation_property_catalog;
+pub use qicut_animation_property_catalog::{
+    QiCutAnimatedPropertyDescriptor, QiCutAnimatedPropertyValueRule,
+    qicut_animated_property_catalog,
+};
 #[path = "QiCutClipMotionPresets.rs"]
 mod qicut_clip_motion_presets;
 pub use qicut_clip_motion_presets::{
@@ -5912,109 +5918,7 @@ fn validate_keyframe_value(
     path: &str,
     diagnostics: &mut Vec<QiCutDiagnostic>,
 ) {
-    let matches = match (property, value) {
-        (QiCutAnimatedProperty::Position, QiCutValue::Vector2 { x, y }) => {
-            x.is_finite() && y.is_finite()
-        }
-        // CSS transforms may collapse a dimension to zero (OpenFilm's Squeeze transition).
-        (QiCutAnimatedProperty::Scale, QiCutValue::Vector2 { x, y }) => {
-            x.is_finite() && y.is_finite() && *x >= 0.0 && *y >= 0.0
-        }
-        (QiCutAnimatedProperty::Anchor, QiCutValue::Vector2 { x, y }) => {
-            x.is_finite() && y.is_finite() && x.abs() <= 65_536.0 && y.abs() <= 65_536.0
-        }
-        (QiCutAnimatedProperty::RotationDeg, QiCutValue::Scalar { value })
-        | (QiCutAnimatedProperty::Opacity, QiCutValue::Scalar { value }) => {
-            value.is_finite()
-                && (property != QiCutAnimatedProperty::Opacity || (0.0..=1.0).contains(value))
-        }
-        (QiCutAnimatedProperty::DepthPx, QiCutValue::Scalar { value }) => {
-            value.is_finite() && value.abs() <= 65_536.0
-        }
-        (
-            QiCutAnimatedProperty::RotationXDeg | QiCutAnimatedProperty::RotationYDeg,
-            QiCutValue::Scalar { value },
-        ) => value.is_finite() && value.abs() <= 36_000.0,
-        (QiCutAnimatedProperty::MaskPosition, QiCutValue::Vector2 { x, y }) => {
-            x.is_finite()
-                && y.is_finite()
-                && (-500.0..=600.0).contains(x)
-                && (-500.0..=600.0).contains(y)
-        }
-        (QiCutAnimatedProperty::MaskSize, QiCutValue::Vector2 { x, y }) => {
-            // OpenFilm clip-path animations use exact zero-sized collapsed endpoints.
-            x.is_finite()
-                && y.is_finite()
-                && (0.0..=1000.0).contains(x)
-                && (0.0..=1000.0).contains(y)
-        }
-        (QiCutAnimatedProperty::MaskRotationDeg, QiCutValue::Scalar { value }) => {
-            value.is_finite() && (-180.0..=180.0).contains(value)
-        }
-        (QiCutAnimatedProperty::MaskFeatherPercent, QiCutValue::Scalar { value })
-        | (QiCutAnimatedProperty::MaskRadiusPercent, QiCutValue::Scalar { value }) => {
-            value.is_finite() && (0.0..=100.0).contains(value)
-        }
-        (QiCutAnimatedProperty::MaskCornerRadiiPercent, QiCutValue::CornerRadii { value }) => {
-            qicut_corner_radii_are_valid(*value)
-        }
-        (QiCutAnimatedProperty::BorderRadiusPercent, QiCutValue::CornerRadii { value }) => {
-            qicut_corner_radii_are_valid(*value)
-        }
-        (QiCutAnimatedProperty::FilterBrightness, QiCutValue::Scalar { value })
-        | (QiCutAnimatedProperty::FilterContrast, QiCutValue::Scalar { value }) => {
-            value.is_finite() && (0.0..=4.0).contains(value)
-        }
-        (QiCutAnimatedProperty::FilterSaturation, QiCutValue::Scalar { value }) => {
-            value.is_finite() && (0.0..=3.0).contains(value)
-        }
-        (QiCutAnimatedProperty::FilterHueDeg, QiCutValue::Scalar { value }) => {
-            value.is_finite() && (-36_000.0..=36_000.0).contains(value)
-        }
-        (QiCutAnimatedProperty::FilterGrayscale, QiCutValue::Scalar { value })
-        | (QiCutAnimatedProperty::FilterSepia, QiCutValue::Scalar { value })
-        | (QiCutAnimatedProperty::FilterInvert, QiCutValue::Scalar { value }) => {
-            value.is_finite() && (0.0..=1.0).contains(value)
-        }
-        (QiCutAnimatedProperty::FilterGlowPx, QiCutValue::Scalar { value }) => {
-            value.is_finite() && (0.0..=64.0).contains(value)
-        }
-        (QiCutAnimatedProperty::FilterBlurPx, QiCutValue::Scalar { value }) => {
-            value.is_finite() && (0.0..=64.0).contains(value)
-        }
-        (
-            property,
-            QiCutValue::DropShadow {
-                offset_x_px,
-                offset_y_px,
-                sigma_px,
-                red,
-                green,
-                blue,
-                alpha,
-            },
-        ) if property.is_drop_shadow() => {
-            offset_x_px.is_finite()
-                && (-4096.0..=4096.0).contains(offset_x_px)
-                && offset_y_px.is_finite()
-                && (-4096.0..=4096.0).contains(offset_y_px)
-                && sigma_px.is_finite()
-                && (0.0..=64.0).contains(sigma_px)
-                && [red, green, blue]
-                    .into_iter()
-                    .all(|channel| channel.is_finite() && (0.0..=255.0).contains(channel))
-                && alpha.is_finite()
-                && (0.0..=1.0).contains(alpha)
-        }
-        (QiCutAnimatedProperty::Text, QiCutValue::Text { value }) => {
-            value.len() <= 16_384 && !value.contains('\0')
-        }
-        (QiCutAnimatedProperty::CustomMaskCss, QiCutValue::CustomMaskCss { value }) => {
-            value.as_ref().is_none_or(qicut_custom_mask_css_is_valid)
-        }
-        _ => false,
-    };
-    if !matches {
+    if !qicut_animation_property_catalog::qicut_animated_property_value_is_valid(property, value) {
         push_diagnostic(
             diagnostics,
             "keyframe_value_type_mismatch",

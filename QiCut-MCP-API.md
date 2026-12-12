@@ -271,6 +271,7 @@ The native **Package…** toolbar menu provides the same package format. Desktop
 | clip.set_keyframes | Set a timeline clip's 2D/3D transform, geometric mask, custom CSS mask, opacity, or CSS filter animation curve. `depth_px`, `rotation_x_deg`, and `rotation_y_deg` use scalar values; mask position/size use vector2 percentages; mask rotation is -180..180 degrees and feather/radius are 0..100. A geometric mask is required; radius is rectangle-only and feather excludes star/heart. |
 | clip.set_keyframes_batch | Replace 1–32 distinct animation property tracks on one clip in a single revision-checked undoable transaction; unlisted tracks remain unchanged, and all tracks are project-validated together. |
 | clip.keyframe.set / clip.keyframe.remove | Upsert or delete one keyframe on a timeline clip while preserving every other time in the property track. |
+| animation.property.catalog | Discover serialized property IDs, target types, typed value shapes, units, validator-backed bounds, prerequisites, interpolation behavior, and value examples for clip and composition-layer animation. |
 | clip.motion_preset.catalog / clip.motion_preset.apply / clip.motion_preset.clear | Discover, apply/replace, and clear the 27 OpenFilm clip In/Out/Loop motions. Motions are ordinary typed keyframes with persisted per-slot snapshots; clearing restores only each slot's overwritten property interval and preserves keys outside it. Direct property edits detach that property's restore snapshot. Loops expand to a bounded 2,048 keys per property. |
 | clip.set_state | Enable/disable a clip, set linear audio gain (0..100), or set stereo audio pan (-1..1); disabled clips still contribute to sequence duration. |
 | clip.set_audio_fades | Set fade-in and fade-out durations in timeline microseconds; project validation keeps the envelope within the original clip duration. |
@@ -450,6 +451,8 @@ Clear or restore one slot with a new revision and unique operation ID:
 ```
 
 ### Atomic multi-property clip keyframes
+
+Call `animation.property.catalog` before writing keyframes when the available property set or accepted value shape is uncertain. Each entry contains the exact serialized `property`, supported target types, JSON `value_example`, units, machine-readable `value_rule` bounds, text requirements, interpolation behavior, and any shape/content preconditions. The catalog and the project validator use the same QiCut property rule table. Clip keyframes target video/overlay clips and use original clip-local integer microseconds; composition-layer keyframes use composition-local integer microseconds. `engine.capabilities.animation_property_discovery` describes the catalog routes and timebases.
 
 Use `clip.set_keyframes_batch` when one clip needs several properties changed as one coherent animation edit. Supply 1–32 `animations`, each containing one unique `property` and its complete replacement `keyframes` list. The command uses the same typed values, property constraints, lock checks, revision check, and undo history as `clip.set_keyframes`; animation properties omitted from the array are preserved. Duplicate properties or any invalid keyframe reject the entire operation.
 
