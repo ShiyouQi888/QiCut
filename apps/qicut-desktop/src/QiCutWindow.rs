@@ -9916,6 +9916,13 @@ unsafe fn qicut_handle_timeline_click(hwnd: HWND, lparam: LPARAM) -> bool {
     }
     if let Some((clip_id, start_us, playback_rate, drag_kind)) = selected {
         qicut_editor::qicut_select_track(track_id, true);
+        let pointer_us_at_start = if timeline_width > 0.0 {
+            let progress =
+                ((f64::from(x) - f64::from(timeline_left)) / timeline_width).clamp(0.0, 1.0);
+            view_start_us.saturating_add((view_duration_us as f64 * progress).round() as u64)
+        } else {
+            view_start_us
+        };
         return qicut_editor::qicut_begin_clip_drag(qicut_editor::QiCutTimelineDragStart {
             clip_id,
             additive_selection,
@@ -9923,6 +9930,7 @@ unsafe fn qicut_handle_timeline_click(hwnd: HWND, lparam: LPARAM) -> bool {
             playback_rate,
             kind: drag_kind,
             start_x: x,
+            pointer_us_at_start,
             timeline_duration_us: view_duration_us,
             timeline_width_px: timeline_width,
         });

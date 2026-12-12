@@ -17,7 +17,7 @@ use qicut_core::{
     QiCutMediaAssetInfo, QiCutMediaImportBatchEntry, QiCutMediaImportRequest, QiCutMutationResult,
     QiCutProjectStore, QiCutRippleTrimEdge, QiCutTimelineClipboard, QiCutTimelineKeyframeRef,
     QiCutTimelinePasteMode, QiCutTrackClipBatch, QiCutUserMediaLocationStore,
-    qicut_timeline_clipboard_with_captions,
+    qicut_plan_timeline_magnet_move, qicut_timeline_clipboard_with_captions,
 };
 use qicut_ipc::{
     QICUT_DESKTOP_IPC_SCHEMA_VERSION, QICUT_DESKTOP_PLAYBACK_SOLO_TRACK_LIMIT,
@@ -1498,6 +1498,7 @@ pub(super) struct QiCutTimelineDrag {
     pub(super) source_track_id: String,
     pub(super) preview_track_id: Option<String>,
     pub(super) move_targets: Vec<QiCutClipMoveTarget>,
+    preview_magnet_starts: HashMap<String, u64>,
     trim_targets: Vec<QiCutTimelineTrimTarget>,
     moving_clip_ids: BTreeSet<String>,
     preview_start_us: Option<u64>,
@@ -1505,11 +1506,13 @@ pub(super) struct QiCutTimelineDrag {
     kind: QiCutTimelineDragKind,
     start_x: i32,
     original_start_us: u64,
+    pointer_us_at_start: u64,
     playback_rate: QiCutRational,
     timeline_duration_us: u64,
     timeline_width_px: f64,
     snap_enabled: bool,
     snap_tolerance_us: u64,
+    magnet_enabled: bool,
 }
 
 pub(super) struct QiCutCaptionTimelineDrag {
@@ -1632,6 +1635,7 @@ pub(super) struct QiCutTimelineDragStart {
     pub(super) playback_rate: QiCutRational,
     pub(super) kind: QiCutTimelineDragKind,
     pub(super) start_x: i32,
+    pub(super) pointer_us_at_start: u64,
     pub(super) timeline_duration_us: u64,
     pub(super) timeline_width_px: f64,
 }
@@ -10442,6 +10446,7 @@ pub(super) fn qicut_begin_clip_drag(drag_start: QiCutTimelineDragStart) -> bool 
             source_track_id,
             preview_track_id: None,
             move_targets,
+            preview_magnet_starts: HashMap::new(),
             trim_targets,
             moving_clip_ids,
             preview_start_us: None,
@@ -10449,10 +10454,12 @@ pub(super) fn qicut_begin_clip_drag(drag_start: QiCutTimelineDragStart) -> bool 
             kind: drag_start.kind,
             start_x: drag_start.start_x,
             original_start_us: drag_start.start_us,
+            pointer_us_at_start: drag_start.pointer_us_at_start,
             playback_rate: drag_start.playback_rate,
             timeline_duration_us: drag_start.timeline_duration_us,
             timeline_width_px: drag_start.timeline_width_px,
             snap_enabled,
+            magnet_enabled: state.timeline_magnet_enabled,
             snap_tolerance_us: if drag_start.timeline_width_px > 0.0 {
                 (drag_start.timeline_duration_us as f64 / drag_start.timeline_width_px * 8.0)
                     .round() as u64
@@ -10529,7 +10536,7 @@ fn qicut_clip_drag_preview_track_id(
 
 pub(super) fn qicut_update_clip_drag(cursor_x: i32) {
     if let Some(mut state) = qicut_lock_state() {
-        let update = state.timeline_drag.as_ref().map(|drag| {
+        let mut update = state.timeline_drag.as_ref().map(|drag| {
             let preview_trim_delta_us = matches!(
                 drag.kind,
                 QiCutTimelineDragKind::TrimStart | QiCutTimelineDragKind::TrimEnd
@@ -10614,12 +10621,51 @@ pub(super) fn qicut_update_clip_drag(cursor_x: i32) {
             .timeline_drag
             .as_ref()
             .and_then(|drag| qicut_clip_drag_preview_track_id(&state, drag));
+        let mut preview_magnet_starts = HashMap::new();
+        if let Some(drag) = state.timeline_drag.as_ref()
+            && matches!(drag.kind, QiCutTimelineDragKind::Move)
+            && drag.magnet_enabled
+            && let Some(start_us) = update.as_ref().and_then(|(_, _, start_us, _)| *start_us)
+            && let (Some(project), Some(sequence_id)) = (
+                state.project.as_ref(),
+                state.selected_sequence_id.as_deref(),
+            )
+            && project
+                .sequences
+                .iter()
+                .any(|sequence| sequence.id == sequence_id)
+        {
+            let targets = qicut_drag_move_targets(drag, start_us);
+            let pointer_us = qicut_drag_pointer_time(drag, cursor_x);
+            match qicut_plan_timeline_magnet_move(
+                project,
+                sequence_id,
+                &targets,
+                preview_track_id.as_deref(),
+                pointer_us,
+            ) {
+                Ok(plan) => {
+                    preview_magnet_starts = plan
+                        .into_iter()
+                        .map(|target| (target.clip_id, target.start_us))
+                        .collect();
+                }
+                Err(error) => {
+                    if let Some((status, guide_us, preview_start_us, _)) = update.as_mut() {
+                        *status = format!("{status} · magnet: {error}");
+                        *guide_us = None;
+                        *preview_start_us = None;
+                    }
+                }
+            }
+        }
         if let Some((status, guide_us, preview_start_us, preview_trim_delta_us)) = update {
             state.status = status;
             state.timeline_snap_guide_us = guide_us;
             if let Some(drag) = state.timeline_drag.as_mut() {
                 drag.preview_start_us = preview_start_us;
                 drag.preview_track_id = preview_track_id;
+                drag.preview_magnet_starts = preview_magnet_starts;
                 drag.preview_trim_delta_us = preview_trim_delta_us;
             }
         }
@@ -10633,6 +10679,9 @@ pub(super) fn qicut_timeline_preview_start(
     let drag = state.timeline_drag.as_ref()?;
     if !matches!(drag.kind, QiCutTimelineDragKind::Move) {
         return None;
+    }
+    if let Some(start_us) = drag.preview_magnet_starts.get(clip_id) {
+        return Some(*start_us);
     }
     let preview_anchor_us = drag.preview_start_us?;
     let target = drag
@@ -10798,6 +10847,7 @@ pub(super) fn qicut_finish_clip_drag(cursor_x: i32) -> Result<(), String> {
     match drag.kind {
         QiCutTimelineDragKind::Move => {
             let requested_start_us = qicut_drag_start_us(&drag, cursor_x);
+            let pointer_us = qicut_drag_pointer_time(&drag, cursor_x);
             let destination_track_id = drag
                 .preview_track_id
                 .as_ref()
@@ -10822,7 +10872,69 @@ pub(super) fn qicut_finish_clip_drag(cursor_x: i32) -> Result<(), String> {
                 requested_start_us
             };
             if predicted_start == drag.original_start_us && destination_track_id.is_none() {
-                return Ok(());
+                if !drag.magnet_enabled || pointer_us == drag.pointer_us_at_start {
+                    return Ok(());
+                }
+                let (_, project, sequence_id) = qicut_operation_context()?;
+                let targets = qicut_drag_move_targets(&drag, predicted_start);
+                let planned = qicut_plan_timeline_magnet_move(
+                    &project,
+                    &sequence_id,
+                    &targets,
+                    None,
+                    pointer_us,
+                )
+                .map_err(|error| error.to_string())?;
+                let current_starts = project
+                    .sequences
+                    .iter()
+                    .find(|sequence| sequence.id == sequence_id)
+                    .into_iter()
+                    .flat_map(|sequence| &sequence.tracks)
+                    .flat_map(|track| &track.clips)
+                    .map(|clip| (clip.id.as_str(), clip.start_us))
+                    .collect::<HashMap<_, _>>();
+                if planned.iter().all(|target| {
+                    current_starts
+                        .get(target.clip_id.as_str())
+                        .is_some_and(|start_us| *start_us == target.start_us)
+                }) {
+                    return Ok(());
+                }
+            }
+            if drag.magnet_enabled {
+                let (_, _, sequence_id) = qicut_operation_context()?;
+                let targets = qicut_drag_move_targets(&drag, predicted_start);
+                return qicut_apply_command(
+                    QiCutEditCommand::MagnetMoveClips {
+                        sequence_id,
+                        destination_track_id,
+                        targets,
+                        pointer_us,
+                    },
+                    if predicted_start != requested_start_us {
+                        format!(
+                            "Moved {} clip{} with main-track magnet to {:.3} seconds",
+                            drag.move_targets.len(),
+                            if drag.move_targets.len() == 1 {
+                                ""
+                            } else {
+                                "s"
+                            },
+                            predicted_start as f64 / 1_000_000.0
+                        )
+                    } else {
+                        format!(
+                            "Moved {} clip{} with main-track magnet",
+                            drag.move_targets.len(),
+                            if drag.move_targets.len() == 1 {
+                                ""
+                            } else {
+                                "s"
+                            }
+                        )
+                    },
+                );
             }
             if let Some(destination_track_id) = destination_track_id {
                 if drag.move_targets.len() == 1 {
@@ -11044,6 +11156,35 @@ fn qicut_drag_start_us(drag: &QiCutTimelineDrag, cursor_x: i32) -> u64 {
     } else {
         drag.original_start_us.saturating_add(delta_us as u64)
     }
+}
+
+fn qicut_drag_pointer_time(drag: &QiCutTimelineDrag, cursor_x: i32) -> u64 {
+    if drag.timeline_width_px <= 0.0 {
+        return drag.pointer_us_at_start;
+    }
+    u64::try_from(
+        i128::from(drag.pointer_us_at_start) + i128::from(qicut_drag_delta(drag, cursor_x)),
+    )
+    .unwrap_or(0)
+}
+
+fn qicut_drag_move_targets(
+    drag: &QiCutTimelineDrag,
+    preview_anchor_us: u64,
+) -> Vec<QiCutClipMoveTarget> {
+    let moving_forward = preview_anchor_us >= drag.original_start_us;
+    let delta_us = preview_anchor_us.abs_diff(drag.original_start_us);
+    drag.move_targets
+        .iter()
+        .map(|target| QiCutClipMoveTarget {
+            clip_id: target.clip_id.clone(),
+            start_us: if moving_forward {
+                target.start_us.saturating_add(delta_us)
+            } else {
+                target.start_us.saturating_sub(delta_us)
+            },
+        })
+        .collect()
 }
 
 fn qicut_drag_source_delta(drag: &QiCutTimelineDrag, cursor_x: i32) -> i64 {

@@ -45,6 +45,8 @@ mod qicut_project_package;
 mod qicut_timeline_clipboard;
 #[path = "QiCutTimelineMagnet.rs"]
 mod qicut_timeline_magnet;
+#[path = "QiCutTimelineMagnetMove.rs"]
+mod qicut_timeline_magnet_move;
 #[path = "QiCutTimelineRangeEdit.rs"]
 mod qicut_timeline_range_edit;
 #[path = "QiCutTimelineTracks.rs"]
@@ -145,6 +147,23 @@ pub struct QiCutLinkedAssetRelink {
 pub struct QiCutClipMoveTarget {
     pub clip_id: String,
     pub start_us: u64,
+}
+
+/// Plan the final start times for a main-track magnet move without changing the project.
+pub fn qicut_plan_timeline_magnet_move(
+    project: &QiCutProject,
+    sequence_id: &str,
+    targets: &[QiCutClipMoveTarget],
+    destination_track_id: Option<&str>,
+    pointer_us: u64,
+) -> Result<Vec<QiCutClipMoveTarget>, QiCutCoreError> {
+    qicut_timeline_magnet_move::qicut_plan_clip_magnet_moves(
+        project,
+        sequence_id,
+        targets,
+        destination_track_id,
+        pointer_us,
+    )
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -461,6 +480,22 @@ pub enum QiCutEditCommand {
         sequence_id: String,
         destination_track_id: String,
         targets: Vec<QiCutClipMoveTarget>,
+    },
+    MagnetMoveClip {
+        clip_id: String,
+        #[serde(default)]
+        destination_track_id: Option<String>,
+        start_us: u64,
+        pointer_us: u64,
+        #[serde(default)]
+        snap_tolerance_us: Option<u64>,
+    },
+    MagnetMoveClips {
+        sequence_id: String,
+        #[serde(default)]
+        destination_track_id: Option<String>,
+        targets: Vec<QiCutClipMoveTarget>,
+        pointer_us: u64,
     },
     CloseGap {
         sequence_id: String,
@@ -5325,6 +5360,55 @@ fn apply_command(
             destination_track_id,
             targets,
         } => qicut_apply_clip_moves_to_track(project, sequence_id, destination_track_id, targets),
+        QiCutEditCommand::MagnetMoveClip {
+            clip_id,
+            destination_track_id,
+            start_us,
+            pointer_us,
+            snap_tolerance_us,
+        } => {
+            let sequence_id = project
+                .sequences
+                .iter()
+                .find(|sequence| {
+                    sequence
+                        .tracks
+                        .iter()
+                        .any(|track| track.clips.iter().any(|clip| clip.id == clip_id))
+                })
+                .map(|sequence| sequence.id.clone())
+                .ok_or_else(|| QiCutCoreError::NotFound(clip_id.clone()))?;
+            let start_us = snap_tolerance_us
+                .and_then(|tolerance_us| {
+                    project
+                        .sequences
+                        .iter()
+                        .find(|sequence| sequence.id == sequence_id)
+                        .and_then(|sequence| {
+                            qicut_snap_clip_start(sequence, &clip_id, start_us, tolerance_us)
+                        })
+                })
+                .unwrap_or(start_us);
+            qicut_timeline_magnet_move::qicut_apply_clip_magnet_moves(
+                project,
+                sequence_id,
+                destination_track_id,
+                vec![QiCutClipMoveTarget { clip_id, start_us }],
+                pointer_us,
+            )
+        }
+        QiCutEditCommand::MagnetMoveClips {
+            sequence_id,
+            destination_track_id,
+            targets,
+            pointer_us,
+        } => qicut_timeline_magnet_move::qicut_apply_clip_magnet_moves(
+            project,
+            sequence_id,
+            destination_track_id,
+            targets,
+            pointer_us,
+        ),
         QiCutEditCommand::CloseGap {
             sequence_id,
             track_id,
