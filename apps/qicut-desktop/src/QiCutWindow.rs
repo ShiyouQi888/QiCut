@@ -30,6 +30,8 @@ mod qicut_library_preview;
 mod qicut_paint;
 #[path = "QiCutServiceSettings.rs"]
 mod qicut_service_settings;
+#[path = "QiCutShellFileDrop.rs"]
+mod qicut_shell_file_drop;
 #[path = "QiCutStillMomentDialog.rs"]
 mod qicut_still_moment_dialog;
 #[path = "QiCutTimeline.rs"]
@@ -84,8 +86,8 @@ use windows_sys::Win32::{
             VK_OEM_MINUS, VK_OEM_PLUS, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_UP,
         },
         Shell::{
-            BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOW, SHBrowseForFolderW,
-            SHGetPathFromIDListW,
+            BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOW, DragAcceptFiles, HDROP,
+            SHBrowseForFolderW, SHGetPathFromIDListW,
         },
         WindowsAndMessaging::{
             AppendMenuW, CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL, CBN_SELCHANGE,
@@ -98,10 +100,11 @@ use windows_sys::Win32::{
             MF_STRING, MSG, MessageBoxW, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW,
             SW_HIDE, SW_SHOW, SendMessageW, SetTimer, SetWindowTextW, ShowWindow, TPM_RETURNCMD,
             TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_CAPTURECHANGED, WM_CHAR,
-            WM_COMMAND, WM_CREATE, WM_DESTROY, WM_DRAWITEM, WM_KEYDOWN, WM_LBUTTONDBLCLK,
-            WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT,
-            WM_RBUTTONDOWN, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSW, WS_BORDER, WS_CHILD,
-            WS_EX_CLIENTEDGE, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+            WM_COMMAND, WM_CREATE, WM_DESTROY, WM_DRAWITEM, WM_DROPFILES, WM_KEYDOWN,
+            WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
+            WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSW,
+            WS_BORDER, WS_CHILD, WS_EX_CLIENTEDGE, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
+            WS_VSCROLL,
         },
     },
 };
@@ -466,6 +469,7 @@ unsafe extern "system" fn qicut_window_proc(
     unsafe {
         match message {
             WM_CREATE => {
+                DragAcceptFiles(hwnd, 1);
                 SetTimer(hwnd, QICUT_PLAYBACK_TIMER, 33, None);
                 if let Err(error) = qicut_editor::qicut_start_playback_control_server(hwnd) {
                     qicut_set_status(format!("MCP playback control unavailable: {error}"));
@@ -497,6 +501,18 @@ unsafe extern "system" fn qicut_window_proc(
                 qicut_layout_keyframe_controls(hwnd);
                 qicut_layout_text_animation_controls(hwnd);
                 qicut_sync_text_animation_controls(hwnd);
+                0
+            }
+            WM_DROPFILES => {
+                match qicut_shell_file_drop::qicut_take_dropped_paths(wparam as HDROP) {
+                    Ok(paths) => {
+                        if let Err(error) = qicut_editor::qicut_spawn_import_files(hwnd, paths) {
+                            qicut_set_status(format!("Explorer media import failed: {error}"));
+                        }
+                    }
+                    Err(error) => qicut_set_status(format!("Explorer file drop failed: {error}")),
+                }
+                InvalidateRect(hwnd, null(), 0);
                 0
             }
             WM_SIZE => {

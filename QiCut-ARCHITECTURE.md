@@ -11,6 +11,10 @@
 
 The source of truth is a portable QiCut project manifest plus referenced assets. The first manifest is named QiCut.project.json and declares schema version 1.
 
+## Native Explorer media drops
+
+The desktop window accepts Windows `WM_DROPFILES` file drops and forwards decoded paths to the same asynchronous import entry point used by the media picker. `QiCutShellFileDrop.rs` owns and releases each `HDROP` handle, bounds a batch to 32 paths and each UTF-16 path to 32,767 code units, and rejects incomplete path reads before the editor sees them. One dropped WebVTT file follows the existing caption import path; media batches use the existing atomic asset-plus-clip transaction, append clips to the first enabled compatible unlocked tracks, select the final clip, and produce one undo step. This interaction imports into the current sequence; it does not position clips at the pointer location.
+
 ## Media provider discovery
 
 `apps/qicut-mcp/src/QiCutMediaProviderCatalog.rs` owns the versioned, read-only `media.provider_catalog` projection. It describes QiCut-supported provider workflows and their MCP tool routes, and compares configured services against fixed HTTPS origins without making network requests. Results expose only service IDs, names, and credential-presence flags; they never include service URLs, auth headers, notes, or credentials. Generic OpenAI-compatible services remain candidates until `service.models` verifies their models endpoint. The catalog is intentionally scoped to implemented QiCut workflows and does not imply parity with OpenFilm's full provider registry.
