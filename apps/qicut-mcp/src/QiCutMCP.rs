@@ -5254,7 +5254,7 @@ impl QiCutMcpServer {
             "not_yet_available": [
                 "canvas.ai_generation_other_media_providers",
                 "color.full_ocio_pipeline",
-                "color.node_workbench_and_freeform_curves",
+                "color.node_graph_workbench",
                 "caption.full_css_visual_workbench",
                 "masks.custom_css_roundtrip",
                 "masks.custom_css_and_arbitrary_compositing",
@@ -5479,7 +5479,9 @@ impl QiCutMcpServer {
                     "channels": ["rgb_master", "rgb_red", "rgb_green", "rgb_blue", "hue_hue", "hue_sat", "hue_lum", "lum_sat", "sat_sat", "lum_lum", "sat_lum", "hue_fx"],
                     "target_limit": 1024,
                     "curve_ordinal_from_end": "zero selects the latest effect of the channel's curve family",
-                    "semantics": "Add and field-level patch operations are revision-checked, atomic, undoable, and preserve every other effect and curve channel"
+                    "semantics": "Add and field-level patch operations are revision-checked, atomic, undoable, and preserve every other effect and curve channel",
+                    "mcp_tools": {"add_neutral_curve": "clip.add_color_curve_batch", "patch_channel": "clip.patch_color_curve_batch"},
+                    "native_inspector": {"page": "CV", "point_actions": ["click_to_add", "drag_to_edit", "right_click_to_remove_interior_point"], "rgb_stroke": "shift_drag", "commit": "one_revision_checked_undoable_transaction"}
                 },
                 "color_management": {
                     "input_transform": "One registered .cube/.ctf/.clf transform per video/overlay clip; applied before the clip's grade and visual effects",
