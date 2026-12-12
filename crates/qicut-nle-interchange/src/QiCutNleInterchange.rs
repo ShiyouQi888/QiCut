@@ -2,6 +2,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "QiCutNleEdlMetadata.rs"]
+mod qicut_nle_edl_metadata;
+use qicut_nle_edl_metadata::{
+    QICUT_NLE_EDL_CLIP_METADATA_MAX_ENCODED_BYTES, QiCutNleEdlClipMetadata,
+};
 #[path = "QiCutNleRetime.rs"]
 mod qicut_nle_retime;
 use qicut_nle_retime::qicut_edl_playback_rate;
@@ -65,6 +70,8 @@ struct QiCutEdlEvent {
     record_out: String,
     transition_duration_frames: Option<u32>,
     embedded_asset_id: Option<String>,
+    embedded_clip_metadata: Option<String>,
+    invalid_embedded_clip_metadata: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -210,6 +217,27 @@ pub fn qicut_import_cmx3600_edl(
                     ));
                 }
             }
+            if key.trim().eq_ignore_ascii_case("QiCut CLIP META V1") {
+                let metadata = value.trim();
+                if event.invalid_embedded_clip_metadata {
+                    continue;
+                }
+                let invalid_metadata = metadata.is_empty()
+                    || metadata.len() > QICUT_NLE_EDL_CLIP_METADATA_MAX_ENCODED_BYTES
+                    || !metadata
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'));
+                let conflicting_metadata = event
+                    .embedded_clip_metadata
+                    .as_deref()
+                    .is_some_and(|previous| previous != metadata);
+                if invalid_metadata || conflicting_metadata {
+                    event.embedded_clip_metadata = None;
+                    event.invalid_embedded_clip_metadata = true;
+                } else {
+                    event.embedded_clip_metadata = Some(metadata.to_owned());
+                }
+            }
             continue;
         }
 
@@ -323,6 +351,8 @@ pub fn qicut_import_cmx3600_edl(
             .to_owned(),
             transition_duration_frames,
             embedded_asset_id: None,
+            embedded_clip_metadata: None,
+            invalid_embedded_clip_metadata: false,
         });
         if events.len() > QICUT_NLE_MAX_EVENTS {
             return Err(format!(
@@ -338,7 +368,7 @@ pub fn qicut_import_cmx3600_edl(
     }
 
     let mut diagnostics = BTreeSet::from([
-        "CMX 3600 cuts and adjacent D-frame dissolves are imported using registered media. Constant positive retimes are inferred from source/record frame ranges; variable-speed ramps, transforms, grading, effects, animation, and audio automation are not represented by this EDL import.".to_owned(),
+        "CMX 3600 cuts and adjacent D-frame dissolves are imported using registered media. Constant positive retimes are inferred from source/record frame ranges; matching bounded QiCut CLIP META V1 comments restore QiCut-only visual, effect, animation, and audio state. Standard EDL fields do not carry those properties; variable-speed ramps remain unsupported.".to_owned(),
     ]);
     let mut clips = Vec::with_capacity(events.len());
     let mut transitions = Vec::new();
@@ -348,6 +378,12 @@ pub fn qicut_import_cmx3600_edl(
     let mut previous_asset_kind = None;
     let mut previous_event_had_transition = false;
     for event in events {
+        if event.invalid_embedded_clip_metadata {
+            diagnostics.insert(format!(
+                "EDL event {:03} ignored malformed, oversized, or conflicting QiCut clip metadata comments.",
+                event.number
+            ));
+        }
         let source_in_frames = qicut_timecode_to_frames(
             &event.source_in,
             nominal_frame_rate,
@@ -581,6 +617,85 @@ pub fn qicut_import_cmx3600_edl(
             motion_presets: Vec::new(),
             animation_offset_us: 0,
         };
+        let mut imported_clip = imported_clip;
+        if let Some(encoded_metadata) = event.embedded_clip_metadata.as_deref() {
+            match QiCutNleEdlClipMetadata::decode(encoded_metadata) {
+                Err(message) => {
+                    diagnostics.insert(format!(
+                        "EDL event {:03} ignored invalid QiCut clip metadata: {message}.",
+                        event.number
+                    ));
+                }
+                Ok(metadata)
+                    if !metadata.matches_event(
+                        &asset.id,
+                        u64::from(fps_numerator),
+                        u64::from(fps_denominator),
+                        source_in_frames,
+                        source_out_frames,
+                        record_duration_frames,
+                    ) =>
+                {
+                    diagnostics.insert(format!(
+                        "EDL event {:03} ignored QiCut clip metadata because its asset or frame-range fingerprint no longer matches.",
+                        event.number
+                    ));
+                }
+                Ok(metadata) => {
+                    let missing_grade =
+                        metadata
+                            .visual_color_grade_layer_ids()
+                            .iter()
+                            .any(|layer_id| {
+                                !project
+                                    .color_grade_layers
+                                    .iter()
+                                    .any(|layer| layer.id == *layer_id)
+                            });
+                    let missing_lut = metadata
+                        .lut_ids()
+                        .iter()
+                        .any(|lut_id| !project.luts.iter().any(|lut| lut.id == *lut_id));
+                    let has_video_state_on_audio_track =
+                        track.kind == QiCutTrackKind::Audio && metadata.has_video_state();
+                    if missing_grade || missing_lut || has_video_state_on_audio_track {
+                        diagnostics.insert(format!(
+                            "EDL event {:03} ignored QiCut clip metadata because its project references are missing or its visual state is incompatible with the destination track.",
+                            event.number
+                        ));
+                    } else {
+                        let exact_playback_rate =
+                            metadata.restore_non_timing_state(&mut imported_clip);
+                        if exact_playback_rate.is_valid_playback_rate() {
+                            imported_clip.playback_rate = exact_playback_rate;
+                            let exact_end_us = imported_clip
+                                .start_us
+                                .checked_add(imported_clip.timeline_duration_us().unwrap_or(0));
+                            if exact_end_us.and_then(|end_us| {
+                                qicut_time_to_frames(end_us, fps_numerator, fps_denominator).ok()
+                            }) != Some(record_out_frames)
+                            {
+                                imported_clip.playback_rate = playback_rate;
+                                diagnostics.insert(format!(
+                                    "EDL event {:03} restored QiCut clip state but retained the frame-derived retime because its exact stored rate shifts the record-out frame.",
+                                    event.number
+                                ));
+                            }
+                        } else {
+                            imported_clip.playback_rate = playback_rate;
+                            diagnostics.insert(format!(
+                                "EDL event {:03} restored QiCut clip state but ignored an invalid stored playback rate.",
+                                event.number
+                            ));
+                        }
+                        diagnostics.insert(format!(
+                            "EDL event {:03} restored matching QiCut CLIP META V1 state.",
+                            event.number
+                        ));
+                    }
+                }
+            }
+        }
         let imported_end_us = imported_clip
             .start_us
             .checked_add(imported_clip.timeline_duration_us().ok_or_else(|| {
@@ -870,7 +985,7 @@ pub fn qicut_render_cmx3600_edl(
         };
     let mut diagnostics = BTreeSet::new();
     diagnostics.insert(
-        "CMX 3600 carries edit events only; constant positive retimes are represented by source/record frame ranges, while sequence size, unsupported transitions, transforms, grading, effects, animation, audio automation, and full media relink metadata are not preserved.".to_owned(),
+        "Standard CMX 3600 carries edit events only. QiCut CLIP META V1 comments can preserve bounded QiCut clip visuals, effects, animation, audio automation, and exact retime on a matching QiCut import; third-party NLEs may ignore or drop this private extension. Sequence size, unsupported transitions, full media relink metadata, and standard cross-editor effect fidelity remain limited.".to_owned(),
     );
     diagnostics.insert(match timecode_mode {
         QiCutEdlTimecodeMode::DropFrame => {
@@ -1120,9 +1235,9 @@ pub fn qicut_render_cmx3600_edl(
         qicut_validate_timecode_range(record_in, nominal_frame_rate, timecode_mode, &clip.id)?;
         qicut_validate_timecode_range(record_out, nominal_frame_rate, timecode_mode, &clip.id)?;
 
-        if !clip.animations.is_empty() {
+        if !clip.animations.is_empty() || !clip.motion_presets.is_empty() {
             diagnostics.insert(format!(
-                "Clip '{}' has animation keyframes; they are not represented in the EDL.",
+                "Clip '{}' has animation keyframes or motion preset state; these are preserved only in bounded QiCut EDL metadata and are not represented by standard CMX fields.",
                 qicut_comment(&clip.id)
             ));
         }
@@ -1131,7 +1246,7 @@ pub fn qicut_render_cmx3600_edl(
             || clip.visual_fade_out_us > 0
         {
             diagnostics.insert(format!(
-                "Clip '{}' has visual transforms, grading, effects, or fades; those properties are not represented in the EDL.",
+                "Clip '{}' has visual transforms, grading, effects, or fades; these are preserved only in bounded QiCut EDL metadata and are not represented by standard CMX fields.",
                 qicut_comment(&clip.id)
             ));
         }
@@ -1141,7 +1256,7 @@ pub fn qicut_render_cmx3600_edl(
             || clip.audio_fade_out_us > 0
         {
             diagnostics.insert(format!(
-                "Clip '{}' has audio gain, pan, or fades; those properties are not represented in the EDL.",
+                "Clip '{}' has audio gain, pan, or fades; these are preserved only in bounded QiCut EDL metadata and are not represented by standard CMX fields.",
                 qicut_comment(&clip.id)
             ));
         }
@@ -1208,8 +1323,45 @@ pub fn qicut_render_cmx3600_edl(
         text.push_str(&format!("* QiCut CLIP ID: {}\n", qicut_comment(&clip.id)));
         text.push_str(&format!("* QiCut ASSET ID: {}\n", qicut_comment(asset_id)));
         text.push_str(&format!(
-            "* QiCut PROJECT RELATIVE MEDIA: {}\n\n",
+            "* QiCut PROJECT RELATIVE MEDIA: {}\n",
             qicut_comment(relative_path)
+        ));
+        let metadata = QiCutNleEdlClipMetadata::from_clip(
+            clip,
+            asset_id,
+            u64::from(fps_numerator),
+            u64::from(fps_denominator),
+            *source_in,
+            *source_out,
+            record_out.saturating_sub(*record_in),
+        );
+        match metadata.encode()? {
+            Some(encoded) => {
+                let comment = format!("* QiCut CLIP META V1: {encoded}\n");
+                if text.len().saturating_add(comment.len()).saturating_add(1)
+                    <= QICUT_NLE_EDL_MAX_BYTES
+                {
+                    text.push_str(&comment);
+                } else {
+                    diagnostics.insert(format!(
+                        "Clip '{}' QiCut metadata was omitted to keep the EDL within the 2 MiB document limit.",
+                        qicut_comment(&clip.id)
+                    ));
+                }
+            }
+            None => {
+                diagnostics.insert(format!(
+                    "Clip '{}' QiCut metadata exceeds the 96 KiB decoded payload limit and was omitted.",
+                    qicut_comment(&clip.id)
+                ));
+            }
+        }
+        text.push('\n');
+    }
+
+    if text.len() > QICUT_NLE_EDL_MAX_BYTES {
+        return Err(format!(
+            "Rendered EDL exceeds the {QICUT_NLE_EDL_MAX_BYTES}-byte document limit"
         ));
     }
 
