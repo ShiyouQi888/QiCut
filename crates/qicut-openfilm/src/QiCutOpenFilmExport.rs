@@ -739,6 +739,7 @@ pub fn qicut_export_openfilm_sequence_with_compositions_and_luts(
                     clip,
                     animation_shorthands.get(&clip.id).map(String::as_str),
                     animated_mask_clips.contains(&clip.id),
+                    asset_kind == QiCutAssetKind::Video && !is_composition_page,
                     box_dimensions,
                     QiCutOpenFilmClipStyleColorContext {
                         lut_paths,
@@ -886,8 +887,20 @@ fn qicut_openfilm_collect_clip_losses(
             lut_id: lut_id.to_owned(),
         });
     }
+    let allow_video_vision =
+        kind == QiCutAssetKind::Video && matches!(&clip.source, QiCutClipSource::Asset { .. });
     let (_, _, has_omitted_effects, lut_order_changes) =
-        qicut_openfilm_filter_chain(&effects, &clip.animations, lut_paths);
+        qicut_openfilm_filter_chain(&effects, &clip.animations, lut_paths, allow_video_vision);
+    if allow_video_vision
+        && effects
+            .iter()
+            .any(|effect| matches!(effect, QiCutEffect::ChromaKey { .. }))
+    {
+        diagnostics.push(format!(
+            "Clip '{}' exports QiCut ChromaKey as OpenFilm mode-3 cutout. OpenFilm uses a different chroma-distance and alpha-compositing pipeline, so the rendered edge may differ.",
+            clip.id
+        ));
+    }
     if has_omitted_effects {
         diagnostics.push(format!(
             "Clip '{}' has typed effects without an OpenFilm CSS filter equivalent; those effects are omitted.",
@@ -1016,6 +1029,7 @@ fn qicut_openfilm_clip_style(
     clip: &QiCutClip,
     animation: Option<&str>,
     has_animated_mask: bool,
+    allow_video_vision: bool,
     box_dimensions: Option<(f64, f64)>,
     color_context: QiCutOpenFilmClipStyleColorContext<'_>,
 ) -> String {
@@ -1205,7 +1219,11 @@ fn qicut_openfilm_clip_style(
         });
     }
     let (mut filter_chain, mut lut_chain, _, _) =
-        qicut_openfilm_filter_chain(&effects, &clip.animations, lut_paths);
+        qicut_openfilm_filter_chain(&effects, &clip.animations, lut_paths, allow_video_vision);
+    declarations.extend(qicut_openfilm_video_cutout_css(
+        &effects,
+        allow_video_vision,
+    ));
     let shared_paths = visual
         .color_grade_layer_ids
         .iter()
@@ -1275,13 +1293,23 @@ fn qicut_openfilm_filter_chain(
     effects: &[QiCutEffect],
     animations: &[qicut_project::QiCutAnimationTrack],
     lut_paths: &BTreeMap<String, String>,
+    allow_video_vision: bool,
 ) -> (String, String, bool, bool) {
     let mut filters = Vec::new();
     let mut lut_urls = Vec::new();
     let mut has_omitted_effects = false;
     let mut lut_order_changes = false;
     let mut animated_used = [false; 9];
+    let mut video_cutout_seen = false;
     for effect in effects {
+        if let QiCutEffect::ChromaKey { .. } = effect {
+            if allow_video_vision && !video_cutout_seen {
+                video_cutout_seen = true;
+            } else {
+                has_omitted_effects = true;
+            }
+            continue;
+        }
         if let QiCutEffect::Lut3d { lut_id } | QiCutEffect::ColorInputTransform { lut_id } = effect
         {
             if !filters.is_empty() {
@@ -1345,6 +1373,38 @@ fn qicut_openfilm_filter_chain(
         has_omitted_effects,
         lut_order_changes,
     )
+}
+
+fn qicut_openfilm_video_cutout_css(effects: &[QiCutEffect], enabled: bool) -> Vec<String> {
+    if !enabled {
+        return Vec::new();
+    }
+    let Some((color, similarity, blend)) = effects.iter().find_map(|effect| match effect {
+        QiCutEffect::ChromaKey {
+            color,
+            similarity,
+            blend,
+        } => Some((color, similarity, blend)),
+        _ => None,
+    }) else {
+        return Vec::new();
+    };
+    vec![
+        "--of-cutout: 1".to_owned(),
+        "--of-cutout-mode: 3".to_owned(),
+        format!("--of-cutout-color: #{color}"),
+        format!(
+            "--of-cutout-key-tolerance: {}",
+            qicut_openfilm_number(*similarity)
+        ),
+        format!(
+            "--of-cutout-key-softness: {}",
+            qicut_openfilm_number(*blend)
+        ),
+        "--of-cutout-edge: 0".to_owned(),
+        "--of-cutout-shrink: 0".to_owned(),
+        "--of-cutout-despill: 0".to_owned(),
+    ]
 }
 
 fn qicut_openfilm_lut_path_is_safe(path: &str) -> bool {

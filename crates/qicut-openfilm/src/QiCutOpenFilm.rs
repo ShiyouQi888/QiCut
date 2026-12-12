@@ -40,6 +40,8 @@ mod qicut_openfilm_stylesheets;
 mod qicut_openfilm_svg;
 #[path = "QiCutOpenFilmTransform.rs"]
 mod qicut_openfilm_transform;
+#[path = "QiCutOpenFilmVision.rs"]
+mod qicut_openfilm_vision;
 pub use qicut_openfilm_animation_export::{
     QiCutOpenFilmAnimationCss, qicut_serialize_openfilm_clip_animations,
 };
@@ -67,6 +69,9 @@ use qicut_openfilm_selectors::{
     qicut_css_specificity,
 };
 
+use qicut_openfilm_vision::{
+    qicut_openfilm_video_vision_property_is_known, qicut_parse_openfilm_video_cutout,
+};
 use std::{
     cell::RefCell,
     collections::{BTreeSet, HashMap},
@@ -3783,6 +3788,18 @@ fn qicut_parse_page_layer_visual(
             viewport_dimensions,
         );
     }
+    if let Some(effect) = qicut_parse_openfilm_video_cutout(element, declarations, diagnostics) {
+        if visual.effects.len() < 64 {
+            visual.effects.insert(0, effect);
+        } else {
+            qicut_css_warning(
+                diagnostics,
+                element,
+                "--of-cutout",
+                "the native effect stack is full",
+            );
+        }
+    }
     if let Some(blend_mode) = qicut_page_css_value(declarations, "mix-blend-mode") {
         visual.blend_mode = qicut_parse_css_blend_mode(blend_mode).ok_or_else(|| {
             "page mix-blend-mode is outside QiCut's supported CSS blend modes".to_owned()
@@ -3870,6 +3887,7 @@ fn qicut_parse_page_layer_visual(
             | "--fx-rx"
             | "--fx-ry" => false,
             "object-position" => qicut_parse_css_object_position(value).is_none(),
+            _ if qicut_openfilm_video_vision_property_is_known(property) => false,
             _ => true,
         };
         if unsupported {
@@ -9272,6 +9290,7 @@ fn qicut_parse_clip_visual(
                 );
             }
             "mask-image" | "mask-composite" | "-webkit-mask-image" | "-webkit-mask-composite" => {}
+            _ if qicut_openfilm_video_vision_property_is_known(property) => {}
             _ => qicut_css_warning(
                 diagnostics,
                 element,
@@ -9403,6 +9422,8 @@ fn qicut_parse_clip_visual(
             )
         })
         .unwrap_or_default();
+    let openfilm_video_cutout =
+        qicut_parse_openfilm_video_cutout(element, declarations, diagnostics);
     if let Some(lut_chain) = qicut_page_css_value(declarations, "--of-lut") {
         let native_grade = element.attrs.get("id").map(|clip_id| {
             qicut_openfilm_read_native_clip_grade(lut_import.project_root, lut_chain, clip_id)
@@ -9455,7 +9476,8 @@ fn qicut_parse_clip_visual(
                     visual
                         .effects
                         .len()
-                        .saturating_add(css_filter_effects.len()),
+                        .saturating_add(css_filter_effects.len())
+                        .saturating_add(usize::from(openfilm_video_cutout.is_some())),
                 ),
             },
             lut_import.project_luts,
@@ -9467,6 +9489,9 @@ fn qicut_parse_clip_visual(
         }
     }
     visual.effects.extend(css_filter_effects);
+    if let Some(effect) = openfilm_video_cutout {
+        visual.effects.insert(0, effect);
+    }
     (
         visual,
         applied_static_transform,
