@@ -22,6 +22,7 @@ const QICUT_CTF_MAX_CHAIN_TABLE_VALUES: usize = 8_000_000;
 const QICUT_CTF_FLOAT_MIN: f64 = 1.175_494_350_822_287_5e-38;
 
 const QICUT_ACESCCT_GRADE_LUT_SIZE: usize = 4096;
+const QICUT_ACESCCT_HUE_CURVE_CUBE_EDGE: usize = 33;
 
 /// OpenFilm basic-grade stages compiled for a clip that already entered ACEScct.
 /// Primary/tone remain channel-separable LUT1D stages; saturation stays an RGB matrix between them.
@@ -167,7 +168,86 @@ pub fn qicut_rgb_curves_acescct_cube(
     );
     qicut_compile_color_grade_stage_lut(&operation_xml, "QiCut OpenFilm RGB Curves ACEScct")
 }
-fn qicut_compile_color_grade_stage_lut(operation_xml: &str, title: &str) -> Result<String, String> {
+/// Compile an editable Hue spline as OpenFilm's log-style GradingHueCurve CTF in ACEScct.
+pub fn qicut_hue_curves_acescct_cube(curves: &QiCutHueCurves) -> Result<String, String> {
+    let effect = QiCutEffect::HueCurves {
+        curves: Box::new(curves.clone()),
+    };
+    if !qicut_effect_is_valid(&effect) {
+        return Err("OpenFilm Hue curves are outside QiCut's supported ranges".to_owned());
+    }
+    let channel_xml = |name: &str, points: &[[f64; 2]]| {
+        let control_points = points
+            .iter()
+            .flat_map(|point| point.iter().copied())
+            .map(qicut_color_adjust_xml_number)
+            .collect::<Vec<_>>()
+            .join(" ");
+        let slopes = std::iter::repeat_n("0", points.len())
+            .collect::<Vec<_>>()
+            .join(" ");
+        format!(
+            "<{name}><ControlPoints>{control_points}</ControlPoints><Slopes>{slopes}</Slopes></{name}>"
+        )
+    };
+    let channels = [
+        ("HueHue", curves.hue_hue.as_slice()),
+        ("HueSat", curves.hue_sat.as_slice()),
+        ("HueLum", curves.hue_lum.as_slice()),
+        ("LumSat", curves.lum_sat.as_slice()),
+        ("SatSat", curves.sat_sat.as_slice()),
+        ("LumLum", curves.lum_lum.as_slice()),
+        ("SatLum", curves.sat_lum.as_slice()),
+        ("HueFx", curves.hue_fx.as_slice()),
+    ];
+    let channels_xml = channels
+        .iter()
+        .map(|(name, points)| channel_xml(name, points))
+        .collect::<Vec<_>>()
+        .join("");
+    let operation_xml = format!(
+        "<GradingHueCurve inBitDepth=\"32f\" outBitDepth=\"32f\" style=\"log\">{channels_xml}</GradingHueCurve>"
+    );
+    let operation = qicut_parse_single_color_grade_operation(&operation_xml)?;
+
+    let domain_min = -0.25_f64;
+    let domain_max = 1.5_f64;
+    let input_at = |index: usize| {
+        domain_min
+            + (domain_max - domain_min) * index as f64
+                / (QICUT_ACESCCT_HUE_CURVE_CUBE_EDGE - 1) as f64
+    };
+    let mut cube = format!(
+        "TITLE \"QiCut OpenFilm Hue Curves ACEScct\"\nLUT_3D_SIZE {QICUT_ACESCCT_HUE_CURVE_CUBE_EDGE}\nDOMAIN_MIN {domain_min} {domain_min} {domain_min}\nDOMAIN_MAX {domain_max} {domain_max} {domain_max}\n"
+    );
+    for blue_index in 0..QICUT_ACESCCT_HUE_CURVE_CUBE_EDGE {
+        for green_index in 0..QICUT_ACESCCT_HUE_CURVE_CUBE_EDGE {
+            for red_index in 0..QICUT_ACESCCT_HUE_CURVE_CUBE_EDGE {
+                let mut color = [
+                    input_at(red_index),
+                    input_at(green_index),
+                    input_at(blue_index),
+                ];
+                operation.apply(&mut color);
+                if color
+                    .iter()
+                    .any(|value| !value.is_finite() || value.abs() > 1_000_000.0)
+                {
+                    return Err("OpenFilm Hue curve LUT contains an out-of-range sample".to_owned());
+                }
+                cube.push_str(&format!(
+                    "{:.9} {:.9} {:.9}\n",
+                    color[0], color[1], color[2]
+                ));
+            }
+        }
+    }
+    Ok(cube)
+}
+
+fn qicut_parse_single_color_grade_operation(
+    operation_xml: &str,
+) -> Result<QiCutColorTransformOp, String> {
     let source = format!("<ProcessList version=\"2.5\">{operation_xml}</ProcessList>");
     let document = Document::parse(&source)
         .map_err(|error| format!("Unable to compile OpenFilm color-grade stage: {error}"))?;
@@ -176,9 +256,12 @@ fn qicut_compile_color_grade_stage_lut(operation_xml: &str, title: &str) -> Resu
     let nodes = qicut_transform_nodes(root, "CTF")?;
     let mut operations = qicut_parse_supported_transform_operations(&nodes, version, "CTF")?;
     if operations.len() != 1 {
-        return Err("OpenFilm basic-grade stage must contain exactly one operation".to_owned());
+        return Err("OpenFilm color-grade stage must contain exactly one operation".to_owned());
     }
-    let operation = operations.remove(0);
+    Ok(operations.remove(0))
+}
+fn qicut_compile_color_grade_stage_lut(operation_xml: &str, title: &str) -> Result<String, String> {
+    let operation = qicut_parse_single_color_grade_operation(operation_xml)?;
     let domain_min = -0.25_f64;
     let domain_max = 1.5_f64;
     let mut cube = format!(
@@ -193,7 +276,7 @@ fn qicut_compile_color_grade_stage_lut(operation_xml: &str, title: &str) -> Resu
             .iter()
             .any(|value| !value.is_finite() || value.abs() > 1_000_000.0)
         {
-            return Err("OpenFilm basic-grade LUT contains an out-of-range sample".to_owned());
+            return Err("OpenFilm color-grade LUT contains an out-of-range sample".to_owned());
         }
         cube.push_str(&format!(
             "{:.9} {:.9} {:.9}\n",

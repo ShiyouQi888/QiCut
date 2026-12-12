@@ -123,7 +123,8 @@ use qicut_project::{
     QiCutTextShadow, QiCutTextSplit, QiCutTextTransform, QiCutTextUnit, QiCutTrack, QiCutTrackKind,
     QiCutTransform3d, QiCutTransformAnchor, QiCutTransformProjection, QiCutValue,
     QiCutVideoCutoutModel, QiCutWebVttDocument, qicut_color_adjust_acescct_luts,
-    qicut_openfilm_filter_interpolate, qicut_parse_cube_lut, qicut_rgb_curves_acescct_cube,
+    qicut_hue_curves_acescct_cube, qicut_openfilm_filter_interpolate, qicut_parse_cube_lut,
+    qicut_rgb_curves_acescct_cube,
 };
 pub use qicut_proxy::{QiCutProxyError, QiCutProxyResult};
 use qicut_proxy::{
@@ -4338,7 +4339,7 @@ impl QiCutRenderEngine {
                         if curves.as_ref() == &QiCutHueCurves::default() {
                             continue;
                         }
-                        let cache_key = serde_json::to_string(curves)
+                        let cache_key = serde_json::to_string(&(curves, acescct_working_space))
                             .map_err(|error| QiCutRenderError::Media(error.to_string()))?;
                         if hue_curve_paths.contains_key(&cache_key) {
                             continue;
@@ -4367,15 +4368,18 @@ impl QiCutRenderEngine {
                         let cached_path =
                             hue_directory.join(format!("grade-{}.cube", hue_curve_paths.len()));
                         let curves = curves.clone();
-                        let cube_text =
-                            tokio::task::spawn_blocking(move || qicut_hue_curves_cube(&curves))
-                                .await
-                                .map_err(|error| {
-                                    QiCutRenderError::Media(format!(
-                                        "hue curve LUT worker failed: {error}"
-                                    ))
-                                })?
-                                .map_err(QiCutRenderError::Media)?;
+                        let cube_text = tokio::task::spawn_blocking(move || {
+                            if acescct_working_space {
+                                qicut_hue_curves_acescct_cube(&curves)
+                            } else {
+                                qicut_hue_curves_cube(&curves)
+                            }
+                        })
+                        .await
+                        .map_err(|error| {
+                            QiCutRenderError::Media(format!("hue curve LUT worker failed: {error}"))
+                        })?
+                        .map_err(QiCutRenderError::Media)?;
                         tokio::fs::write(&cached_path, cube_text.as_bytes())
                             .await
                             .map_err(QiCutRenderError::Io)?;
@@ -9502,7 +9506,7 @@ fn qicut_append_shared_color_grade_filters(
                 None
             }
             QiCutEffect::HueCurves { curves } => {
-                let cache_key = serde_json::to_string(curves)
+                let cache_key = serde_json::to_string(&(curves, acescct_working_space))
                     .map_err(|error| QiCutRenderError::Media(error.to_string()))?;
                 let path = lut_paths.hue_curves.get(&cache_key).ok_or_else(|| {
                     QiCutRenderError::InvalidEffect {
@@ -9979,7 +9983,7 @@ fn qicut_visual_geometry(
                     None
                 }
                 QiCutEffect::HueCurves { curves } => {
-                    let cache_key = serde_json::to_string(curves)
+                    let cache_key = serde_json::to_string(&(curves, acescct_working_space))
                         .map_err(|error| QiCutRenderError::Media(error.to_string()))?;
                     let path = lut_paths.hue_curves.get(&cache_key).ok_or_else(|| {
                         QiCutRenderError::InvalidEffect {
