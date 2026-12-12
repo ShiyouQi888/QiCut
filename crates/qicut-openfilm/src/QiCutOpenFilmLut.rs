@@ -130,14 +130,32 @@ pub(super) fn qicut_openfilm_import_lut_chain(
     if active_urls.is_empty() {
         return Ok(Vec::new());
     }
-    let can_compose = !active_urls.is_empty()
-        && active_urls.iter().all(|(_, relative)| {
+    let input_transform_count = if options.target == QiCutOpenFilmLutTarget::Video {
+        active_urls
+            .iter()
+            .take_while(|(_, relative)| {
+                qicut_openfilm_lut_role(relative) == QiCutOpenFilmLutRole::Input
+            })
+            .count()
+    } else {
+        0
+    };
+    let (input_transform_urls, look_urls) = active_urls.split_at(input_transform_count);
+    let can_compose_look = !look_urls.is_empty()
+        && look_urls.iter().all(|(_, relative)| {
             matches!(
                 relative.extension().and_then(|extension| extension.to_str()),
                 Some(extension) if extension.eq_ignore_ascii_case("cube") || extension.eq_ignore_ascii_case("ctf") || extension.eq_ignore_ascii_case("clf")
             )
         });
-    let effect_count = if can_compose { 1 } else { active_urls.len() };
+    let look_effect_count = if look_urls.is_empty() {
+        0
+    } else if can_compose_look {
+        1
+    } else {
+        look_urls.len()
+    };
+    let effect_count = usize::from(input_transform_count > 0) + look_effect_count;
     if effect_count > options.available_effect_slots {
         return Err(format!(
             "OpenFilm LUT chain needs {effect_count} applicable LUT effects; the current clip can accept at most {}",
@@ -152,18 +170,33 @@ pub(super) fn qicut_openfilm_import_lut_chain(
 
     let project_root = fs::canonicalize(project_root)
         .map_err(|error| format!("could not resolve the OpenFilm project directory: {error}"))?;
-    let prepared = if can_compose {
-        vec![qicut_openfilm_prepare_lut_chain(
-            &project_root,
-            &active_urls,
-            options.target,
-        )?]
-    } else {
-        active_urls
-            .iter()
-            .map(|(_, relative)| qicut_openfilm_prepare_lut(&project_root, relative))
-            .collect::<Result<Vec<_>, _>>()?
-    };
+    let mut prepared = Vec::with_capacity(effect_count);
+    if input_transform_count > 0 {
+        prepared.push((
+            qicut_openfilm_prepare_lut_chain(
+                &project_root,
+                input_transform_urls,
+                QiCutOpenFilmLutTarget::Video,
+            )?,
+            true,
+        ));
+    }
+    if !look_urls.is_empty() && can_compose_look {
+        prepared.push((
+            qicut_openfilm_prepare_lut_chain(&project_root, look_urls, options.target)?,
+            false,
+        ));
+    } else if !look_urls.is_empty() {
+        prepared.extend(
+            look_urls
+                .iter()
+                .map(|(_, relative)| {
+                    qicut_openfilm_prepare_lut(&project_root, relative)
+                        .map(|prepared| (prepared, false))
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+        );
+    }
 
     let guard_start = files.created.len();
     let import_result = (|| {
@@ -178,7 +211,7 @@ pub(super) fn qicut_openfilm_import_lut_chain(
 
         let mut new_luts = Vec::new();
         let mut effects = Vec::with_capacity(prepared.len());
-        for item in &prepared {
+        for (item, input_transform) in &prepared {
             let lut_id = item.lut.id.as_str();
             if let Some(existing) = luts.iter().find(|lut| lut.id == lut_id) {
                 if existing.relative_path != item.lut.relative_path
@@ -199,8 +232,14 @@ pub(super) fn qicut_openfilm_import_lut_chain(
                     new_luts.push(item.lut.clone());
                 }
             }
-            effects.push(QiCutEffect::Lut3d {
-                lut_id: lut_id.to_owned(),
+            effects.push(if *input_transform {
+                QiCutEffect::ColorInputTransform {
+                    lut_id: lut_id.to_owned(),
+                }
+            } else {
+                QiCutEffect::Lut3d {
+                    lut_id: lut_id.to_owned(),
+                }
             });
         }
         for lut in new_luts {

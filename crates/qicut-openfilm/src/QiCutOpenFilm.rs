@@ -9669,7 +9669,16 @@ fn qicut_parse_clip_visual(
                 lut_import.used_ids,
                 lut_import.created_files,
             ) {
-                Ok(effects) => visual.effects.extend(effects),
+                Ok(effects) => {
+                    for effect in effects {
+                        match effect {
+                            input @ QiCutEffect::ColorInputTransform { .. } => {
+                                visual.effects.insert(0, input);
+                            }
+                            other => visual.effects.push(other),
+                        }
+                    }
+                }
                 Err(message) => qicut_css_warning(diagnostics, element, "--of-lut", &message),
             }
         }
@@ -9679,7 +9688,11 @@ fn qicut_parse_clip_visual(
     }
     visual.effects.extend(css_filter_effects);
     if let Some(effect) = openfilm_video_cutout {
-        visual.effects.insert(0, effect);
+        let input_transform_offset = usize::from(matches!(
+            visual.effects.first(),
+            Some(QiCutEffect::ColorInputTransform { .. })
+        ));
+        visual.effects.insert(input_transform_offset, effect);
     }
     (
         visual,
