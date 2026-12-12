@@ -1,3 +1,5 @@
+2026-12-12 OpenFilm ColorDesk 活动记录源码校正：ColorDesk.tsx 的 Change.actor 是 boolean，feed 以 useState([]) 保存且只保留 6 项、2.5 秒内按相同 actor 合并；本地 localStorage helpers 用于其它 UI 偏好，不用于 activity feed。QiCut 的 You/External、六项上限和合并窗口与原版一致，因此“活动持久化/具名 agent 归因”不是原版行为，台账旧备注由本条更正。实际仍可见差异是 OpenFilm Styles 使用宽面板自适应 min 112px 网格，而 QiCut 原生 ST 检查器固定两列窄面板；尚未调整为宽色彩工作区布局。
+
 2026-12-12 OpenFilm 片段素材替换：对照 clip-replace.ts 语义新增可撤销 ReplaceClipAsset 核心命令、桌面时间线右键入口和 revision-checked MCP clip.replace_asset。单片段保留 ID/起点/外观，源时间从零开始；图片沿用原时长并清除速度/音量状态，视频/音频保留速度且按素材时长裁定片段长度，关键帧随长度映射、淡化包络限制到新时长。音轨接受音频素材或已探测含音频流的视频；锁轨、同源、类型不兼容、动画关键帧碰撞或既有转场校验失败均原子拒绝。尚未做原版 UI/渲染逐帧比对与桌面人工验收。
 
 2026-12-12 OpenFilm Speed 边缘编辑：素材片段右键菜单可开启选中片段 Speed 模式，拖动左右边缘时保留源区间并即时预览速度/时长；边缘对齐序列帧并吸附片段、字幕、标记或播放头，默认固定尾部移动起点，主视频轨磁吸时固定起点并预览后续片段位移。核心增加边缘锚定的原子播放速率命令，链接组使用相同速度并按边缘保持各自的相对时间边界；松开拖动仅提交一次 undo 事务。MCP clip.set_playback_rate 可选 edge=start|end 使用相同命令；主视频轨启用 magnet 时固定起点并波纹推动后续内容，省略 edge 时保留原固定起点行为。离线 cargo check --workspace --locked --offline、严格 Clippy、格式与 diff 检查通过；未运行测试或人工桌面交互验收。
