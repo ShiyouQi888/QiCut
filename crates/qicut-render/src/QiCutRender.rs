@@ -107,12 +107,12 @@ use qicut_media::{QiCutMediaInfo, QiCutMediaProbe};
 use qicut_openfilm_filter::{qicut_openfilm_filter_curve_cube, qicut_openfilm_filter_interpolate};
 use qicut_project::{
     QiCutAnimatedProperty, QiCutAnimationTrack, QiCutAsset, QiCutAssetKind, QiCutBezierCurve,
-    QiCutBlendMode, QiCutClip, QiCutClipColorGrade, QiCutClipSource, QiCutColorAdjust,
-    QiCutColorGradeLayer, QiCutColorWheels, QiCutComposition, QiCutCornerRadii, QiCutCrop,
-    QiCutEffect, QiCutFontStyle, QiCutHueCurves, QiCutLayer, QiCutLayerContent, QiCutMask,
-    QiCutObjectFit, QiCutObjectPosition, QiCutProject, QiCutRational, QiCutSequence, QiCutShape,
-    QiCutTextAlign, QiCutTextAnimation, QiCutTextGradientFill, QiCutTextPreset, QiCutTextShadow,
-    QiCutTextSplit, QiCutTextTransform, QiCutTextUnit, QiCutTrack, QiCutTrackKind,
+    QiCutBlendMode, QiCutChromaKeyAlgorithm, QiCutClip, QiCutClipColorGrade, QiCutClipSource,
+    QiCutColorAdjust, QiCutColorGradeLayer, QiCutColorWheels, QiCutComposition, QiCutCornerRadii,
+    QiCutCrop, QiCutEffect, QiCutFontStyle, QiCutHueCurves, QiCutLayer, QiCutLayerContent,
+    QiCutMask, QiCutObjectFit, QiCutObjectPosition, QiCutProject, QiCutRational, QiCutSequence,
+    QiCutShape, QiCutTextAlign, QiCutTextAnimation, QiCutTextGradientFill, QiCutTextPreset,
+    QiCutTextShadow, QiCutTextSplit, QiCutTextTransform, QiCutTextUnit, QiCutTrack, QiCutTrackKind,
     QiCutTransform3d, QiCutTransformAnchor, QiCutValue, QiCutWebVttDocument, qicut_parse_cube_lut,
 };
 pub use qicut_proxy::{QiCutProxyError, QiCutProxyResult};
@@ -9536,11 +9536,19 @@ fn qicut_visual_geometry(
                     color,
                     similarity,
                     blend,
-                } => Some(format!(
-                    "format=yuva444p,chromakey=0x{color}:{similarity}:{blend},format=rgba",
-                    similarity = qicut_decimal(*similarity),
-                    blend = qicut_decimal(*blend),
-                )),
+                    algorithm,
+                    despill,
+                    ..
+                } => Some(match algorithm {
+                    QiCutChromaKeyAlgorithm::FfmpegYuv => format!(
+                        "format=yuva444p,chromakey=0x{color}:{similarity}:{blend},format=rgba",
+                        similarity = qicut_chroma_key_number(*similarity),
+                        blend = qicut_chroma_key_number(*blend),
+                    ),
+                    QiCutChromaKeyAlgorithm::OpenFilmRgb => {
+                        qicut_openfilm_chroma_key_filter(color, *similarity, *blend, *despill)
+                    }
+                }),
                 QiCutEffect::CssGlow { .. } | QiCutEffect::CssDropShadow { .. } => None,
                 QiCutEffect::RgbCurves {
                     master,
@@ -11083,6 +11091,67 @@ fn qicut_bounded_dimension(dimension: f64) -> u32 {
 
 fn qicut_decimal(value: f64) -> String {
     format!("{value:.3}")
+}
+
+fn qicut_chroma_key_number(value: f64) -> String {
+    let mut formatted = format!("{value:.9}");
+    while formatted.contains('.') && formatted.ends_with('0') {
+        let _ = formatted.pop();
+    }
+    if formatted.ends_with('.') {
+        let _ = formatted.pop();
+    }
+    if formatted == "-0" {
+        "0".to_owned()
+    } else {
+        formatted
+    }
+}
+
+fn qicut_openfilm_chroma_key_filter(
+    color: &str,
+    tolerance: f64,
+    softness: f64,
+    despill: f64,
+) -> String {
+    let channel = |offset: usize| {
+        color
+            .get(offset..offset + 2)
+            .and_then(|value| u8::from_str_radix(value, 16).ok())
+            .map_or(0.0, |value| f64::from(value) / 255.0)
+    };
+    let key_red = channel(0);
+    let key_green = channel(2);
+    let key_blue = channel(4);
+    let key_luma = 0.2126 * key_red + 0.7152 * key_green + 0.0722 * key_blue;
+    let red = "(r(X,Y)/255)";
+    let green = "(g(X,Y)/255)";
+    let blue = "(b(X,Y)/255)";
+    let luma = format!("(0.2126*{red}+0.7152*{green}+0.0722*{blue})");
+    let distance = format!(
+        "sqrt(pow(({blue}-{luma})-({}),2)+pow(({red}-{luma})-({}),2))",
+        qicut_chroma_key_number(key_blue - key_luma),
+        qicut_chroma_key_number(key_red - key_luma),
+    );
+    let low = qicut_chroma_key_number(tolerance * 0.9);
+    let high = qicut_chroma_key_number(tolerance * 0.9 + 0.005 + softness * 0.45);
+    let amount = format!("clip((({distance})-({low}))/(({high})-({low})),0,1)");
+    let coverage = format!("({amount})*({amount})*(3-2*({amount}))");
+    let key_green_excess = (key_green - key_red.max(key_blue)).max(0.0);
+    let spill = if key_green_excess >= 0.1 {
+        despill
+    } else {
+        0.0
+    };
+    let despilled_green = format!(
+        "(g(X,Y)-max(0,g(X,Y)-max(r(X,Y),b(X,Y)))*{})",
+        qicut_chroma_key_number(spill),
+    );
+    format!(
+        "format=rgba,geq=r='r(X,Y)':g='{}':b='b(X,Y)':a='alpha(X,Y)*({})':interpolation=bilinear",
+        qicut_escape_filter_expression(&despilled_green),
+        qicut_escape_filter_expression(&coverage),
+    )
 }
 
 fn qicut_atempo_factors(rate: QiCutRational) -> Vec<f64> {

@@ -891,15 +891,30 @@ fn qicut_openfilm_collect_clip_losses(
         kind == QiCutAssetKind::Video && matches!(&clip.source, QiCutClipSource::Asset { .. });
     let (_, _, has_omitted_effects, lut_order_changes) =
         qicut_openfilm_filter_chain(&effects, &clip.animations, lut_paths, allow_video_vision);
-    if allow_video_vision
-        && effects
-            .iter()
-            .any(|effect| matches!(effect, QiCutEffect::ChromaKey { .. }))
-    {
-        diagnostics.push(format!(
-            "Clip '{}' exports QiCut ChromaKey as OpenFilm mode-3 cutout. OpenFilm uses a different chroma-distance and alpha-compositing pipeline, so the rendered edge may differ.",
-            clip.id
-        ));
+    if allow_video_vision {
+        for effect in &effects {
+            let QiCutEffect::ChromaKey {
+                algorithm,
+                edge,
+                shrink,
+                ..
+            } = effect
+            else {
+                continue;
+            };
+            let message = match algorithm {
+                qicut_project::QiCutChromaKeyAlgorithm::FfmpegYuv => {
+                    "uses FFmpeg's YUV color distance rather than OpenFilm's RGB-derived chroma axes"
+                }
+                qicut_project::QiCutChromaKeyAlgorithm::OpenFilmRgb => {
+                    "maps OpenFilm's RGB-derived chroma threshold and green spill suppression; guided edge/shrink matte processing and neighboring-background decontamination remain renderer differences"
+                }
+            };
+            diagnostics.push(format!(
+                "Clip '{}' exports its ChromaKey as OpenFilm mode 3. QiCut {message}; edge={edge:.3} and shrink={shrink:.3} are retained in CSS for OpenFilm.",
+                clip.id
+            ));
+        }
     }
     if has_omitted_effects {
         diagnostics.push(format!(
@@ -1379,14 +1394,20 @@ fn qicut_openfilm_video_cutout_css(effects: &[QiCutEffect], enabled: bool) -> Ve
     if !enabled {
         return Vec::new();
     }
-    let Some((color, similarity, blend)) = effects.iter().find_map(|effect| match effect {
-        QiCutEffect::ChromaKey {
-            color,
-            similarity,
-            blend,
-        } => Some((color, similarity, blend)),
-        _ => None,
-    }) else {
+    let Some((color, similarity, blend, edge, shrink, despill)) =
+        effects.iter().find_map(|effect| match effect {
+            QiCutEffect::ChromaKey {
+                color,
+                similarity,
+                blend,
+                edge,
+                shrink,
+                despill,
+                ..
+            } => Some((color, similarity, blend, edge, shrink, despill)),
+            _ => None,
+        })
+    else {
         return Vec::new();
     };
     vec![
@@ -1401,9 +1422,9 @@ fn qicut_openfilm_video_cutout_css(effects: &[QiCutEffect], enabled: bool) -> Ve
             "--of-cutout-key-softness: {}",
             qicut_openfilm_number(*blend)
         ),
-        "--of-cutout-edge: 0".to_owned(),
-        "--of-cutout-shrink: 0".to_owned(),
-        "--of-cutout-despill: 0".to_owned(),
+        format!("--of-cutout-edge: {}", qicut_openfilm_number(*edge)),
+        format!("--of-cutout-shrink: {}", qicut_openfilm_number(*shrink)),
+        format!("--of-cutout-despill: {}", qicut_openfilm_number(*despill)),
     ]
 }
 

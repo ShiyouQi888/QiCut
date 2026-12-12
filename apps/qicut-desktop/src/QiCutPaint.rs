@@ -5555,7 +5555,18 @@ fn qicut_effect_inspector_label(
             color,
             similarity,
             blend,
-        } => format!("Chroma key #{color} · {similarity:.3} / {blend:.2}"),
+            algorithm,
+            edge,
+            shrink,
+            despill,
+        } => match algorithm {
+            qicut_project::QiCutChromaKeyAlgorithm::FfmpegYuv => {
+                format!("Chroma key #{color} · {similarity:.3} / {blend:.2}")
+            }
+            qicut_project::QiCutChromaKeyAlgorithm::OpenFilmRgb => format!(
+                "OpenFilm chroma #{color} · {similarity:.3} / {blend:.2} · edge {edge:.2} · shrink {shrink:+.2} · spill {despill:.2}"
+            ),
+        },
         QiCutEffect::RgbCurves {
             master,
             red,

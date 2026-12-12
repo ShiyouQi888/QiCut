@@ -3,7 +3,7 @@
 //! Only the mode-3 key is currently represented by QiCut's shared render graph. Unsupported
 //! model and beauty paths are surfaced as import diagnostics instead of silently disappearing.
 use super::{QiCutOpenFilmElement, qicut_css_warning, qicut_page_css_value};
-use qicut_project::{QiCutDiagnostic, QiCutEffect};
+use qicut_project::{QiCutChromaKeyAlgorithm, QiCutDiagnostic, QiCutEffect};
 fn qicut_openfilm_video_vision_number(
     element: &QiCutOpenFilmElement,
     declarations: &[(String, String)],
@@ -286,24 +286,30 @@ pub(super) fn qicut_parse_openfilm_video_cutout(
         0.0,
         1.0,
     )?;
-    if edge != 0.0 || shrink != 0.0 || despill != 0.0 {
+    if edge != 0.0 || shrink != 0.0 {
         qicut_css_warning(
             diagnostics,
             element,
-            "--of-cutout-edge/--of-cutout-shrink/--of-cutout-despill",
-            "QiCut's native ChromaKey does not model OpenFilm's multi-scale edge smoothing, matte shrink, or despill",
+            "--of-cutout-edge/--of-cutout-shrink",
+            "the OpenFilm RGB chroma distance is rendered natively and edge/shrink values are retained for interchange, but QiCut does not yet apply the guided multi-scale matte smoothing or contraction/expansion",
         );
     }
-    qicut_css_warning(
-        diagnostics,
-        element,
-        "--of-cutout-mode",
-        "mode 3 is mapped to QiCut ChromaKey; its FFmpeg YUV distance differs from OpenFilm's RGB-derived chroma distance",
-    );
+    if despill > 0.0 {
+        qicut_css_warning(
+            diagnostics,
+            element,
+            "--of-cutout-despill",
+            "QiCut applies OpenFilm's green-channel spill suppression; neighboring-background foreground decontamination is not yet applied",
+        );
+    }
     Some(QiCutEffect::ChromaKey {
         color,
         similarity: tolerance,
         blend: softness,
+        algorithm: QiCutChromaKeyAlgorithm::OpenFilmRgb,
+        edge,
+        shrink,
+        despill,
     })
 }
 

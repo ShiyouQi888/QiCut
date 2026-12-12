@@ -1547,6 +1547,14 @@ impl QiCutHueCurves {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum QiCutChromaKeyAlgorithm {
+    #[default]
+    FfmpegYuv,
+    OpenFilmRgb,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum QiCutEffect {
@@ -1615,7 +1623,7 @@ pub enum QiCutEffect {
         #[serde(default)]
         curves: Option<Box<QiCutOpenFilmFilterCurves>>,
     },
-    /// YUV chroma-key transparency applied by the shared preview/export renderer.
+    /// Chroma-key transparency applied by the shared preview/export renderer.
     ChromaKey {
         /// Six hexadecimal RGB digits without a prefix, such as `00FF00`.
         color: String,
@@ -1623,6 +1631,18 @@ pub enum QiCutEffect {
         similarity: f64,
         /// Softness of the key boundary from 0 through 1.
         blend: f64,
+        /// Legacy FFmpeg YUV or OpenFilm's RGB-derived luma/chroma distance.
+        #[serde(default)]
+        algorithm: QiCutChromaKeyAlgorithm,
+        /// OpenFilm guided matte edge softness, 0..1; retained for interchange.
+        #[serde(default)]
+        edge: f64,
+        /// OpenFilm matte contraction/expansion, -1..1; retained for interchange.
+        #[serde(default)]
+        shrink: f64,
+        /// Green-screen spill suppression, 0..1.
+        #[serde(default)]
+        despill: f64,
     },
     /// OpenFilm's four monotone RGB tone curves. Coordinates are normalized to 0..1.
     RgbCurves {
@@ -5573,6 +5593,10 @@ pub fn qicut_effect_is_valid(effect: &QiCutEffect) -> bool {
             color,
             similarity,
             blend,
+            algorithm,
+            edge,
+            shrink,
+            despill,
         } => {
             color.len() == 6
                 && color.bytes().all(|byte| byte.is_ascii_hexdigit())
@@ -5580,6 +5604,19 @@ pub fn qicut_effect_is_valid(effect: &QiCutEffect) -> bool {
                 && (0.00001..=1.0).contains(similarity)
                 && blend.is_finite()
                 && (0.0..=1.0).contains(blend)
+                && match algorithm {
+                    QiCutChromaKeyAlgorithm::FfmpegYuv => {
+                        *edge == 0.0 && *shrink == 0.0 && *despill == 0.0
+                    }
+                    QiCutChromaKeyAlgorithm::OpenFilmRgb => {
+                        edge.is_finite()
+                            && (0.0..=1.0).contains(edge)
+                            && shrink.is_finite()
+                            && (-1.0..=1.0).contains(shrink)
+                            && despill.is_finite()
+                            && (0.0..=1.0).contains(despill)
+                    }
+                }
         }
         QiCutEffect::RgbCurves {
             master,

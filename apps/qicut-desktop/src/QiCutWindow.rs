@@ -11653,6 +11653,10 @@ fn qicut_show_lut_menu(hwnd: HWND, x: i32, y: i32) -> Result<(), String> {
             color: "00FF00".to_owned(),
             similarity: 0.01,
             blend: 0.0,
+            algorithm: qicut_project::QiCutChromaKeyAlgorithm::FfmpegYuv,
+            edge: 0.0,
+            shrink: 0.0,
+            despill: 0.0,
         })?;
     } else if command == QICUT_MENU_COLOR_BALANCE {
         qicut_color_balance_view::qicut_request_color_balance(hwnd);
