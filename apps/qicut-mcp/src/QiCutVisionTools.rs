@@ -727,6 +727,17 @@ pub(super) async fn qicut_preview_registered_video_frame(
         },
     );
     let shrink = input.shrink.unwrap_or(0.0);
+    let temporal_stability = input.temporal_stability.unwrap_or_else(|| {
+        if matches!(
+            model,
+            qicut_vision::QiCutVisionVideoModel::PersonFast
+                | qicut_vision::QiCutVisionVideoModel::ChromaKey
+        ) {
+            0.0
+        } else {
+            f64::from(qicut_vision::QiCutVisionMaskOptions::default().temporal_stability)
+        }
+    });
     if !edge.is_finite() || !(0.0..=1.0).contains(&edge) {
         return Err((
             "INVALID_VISION_OPTION".to_owned(),
@@ -737,6 +748,12 @@ pub(super) async fn qicut_preview_registered_video_frame(
         return Err((
             "INVALID_VISION_OPTION".to_owned(),
             "shrink must be finite and within -1..=1".to_owned(),
+        ));
+    }
+    if !temporal_stability.is_finite() || !(0.0..=1.0).contains(&temporal_stability) {
+        return Err((
+            "INVALID_VISION_OPTION".to_owned(),
+            "temporal_stability must be finite and within 0..=1".to_owned(),
         ));
     }
     let default_chroma = qicut_vision::QiCutVisionChromaKeySettings::default();
@@ -795,7 +812,7 @@ pub(super) async fn qicut_preview_registered_video_frame(
         qicut_vision::QiCutVisionMaskOptions {
             edge: edge as f32,
             shrink: shrink as f32,
-            temporal_stability: 0.0,
+            temporal_stability: temporal_stability as f32,
             chroma_key: qicut_vision::QiCutVisionChromaKeySettings {
                 key_color_rgb,
                 tolerance: key_tolerance as f32,

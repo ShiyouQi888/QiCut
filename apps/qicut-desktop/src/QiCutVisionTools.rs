@@ -354,7 +354,15 @@ pub(super) fn qicut_preview_background_cutout(
             0.25
         },
         shrink: 0.0,
-        temporal_stability: 0.0,
+        temporal_stability: if matches!(
+            model,
+            qicut_vision::QiCutVisionVideoModel::PersonFast
+                | qicut_vision::QiCutVisionVideoModel::ChromaKey
+        ) {
+            0.0
+        } else {
+            0.35
+        },
         chroma_key: qicut_vision::QiCutVisionChromaKeySettings::default(),
     };
     let runtime = tokio::runtime::Builder::new_multi_thread()

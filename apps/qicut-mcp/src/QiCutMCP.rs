@@ -909,6 +909,9 @@ pub struct QiCutVisionVideoPreviewInput {
     /// Contract positive or expand negative alpha edges; defaults to 0.
     #[schemars(range(min = -1.0, max = 1.0))]
     pub shrink: Option<f64>,
+    /// RGB-gated alpha stability using the nearest adjacent source frame; defaults to 0 for modes 0 and 3, otherwise 0.35.
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub temporal_stability: Option<f64>,
     /// Longest output image edge; defaults to 960 and accepts 128–1280 pixels.
     #[schemars(range(min = 128, max = 1280))]
     pub max_edge: Option<u32>,
@@ -8730,7 +8733,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "media.cutout_video_preview",
-        description = "Preview one source frame with the same local model, chroma-key, edge, and shrink controls used by media.cutout_video_background. Returns a transparent PNG image to the AI and does not create a preview output file or project asset or change project revision; pinned models may be cached locally on first use. Select a video frame by time_us and set mode 0–4; output is downscaled to max_edge (default 960, max 1280). temporal_stability is intentionally not applied to this single-frame preview."
+        description = "Preview one source frame with the same local model, chroma-key, edge, shrink, and optional RGB-gated adjacent-frame alpha stabilization used by media.cutout_video_background. Returns a transparent PNG image to the AI and does not create a preview output file or project asset or change project revision; pinned models may be cached locally on first use. Select a video frame by time_us and set mode 0–4; output is downscaled to max_edge (default 960, max 1280). Stability defaults to 0 for modes 0 and 3, otherwise 0.35, and is skipped when the source has no adjacent frame grid."
     )]
     async fn media_cutout_video_preview(
         &self,
@@ -8823,7 +8826,9 @@ impl QiCutMcpServer {
             "edge": input.edge.unwrap_or(if mode == 0 { 0.0 } else { 0.25 }),
             "shrink": input.shrink.unwrap_or(0.0),
             "max_edge": max_edge,
-            "temporal_stability_applied": false,
+            "temporal_stability": input.temporal_stability.unwrap_or(if matches!(mode, 0 | 3) { 0.0 } else { 0.35 }),
+            "temporal_stability_applied": preview.temporal_stability_applied,
+            "temporal_reference_time_us": preview.temporal_reference_time_us,
             "project_changed": false
         }));
         response

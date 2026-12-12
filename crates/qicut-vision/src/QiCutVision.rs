@@ -1919,7 +1919,7 @@ fn qicut_stabilize_video_mask(
     previous_rgb: &[u8],
     previous_mask: &[u8],
     stability: f32,
-) -> Result<(), QiCutVisionError> {
+) -> Result<bool, QiCutVisionError> {
     let elements = mask.bytes.len();
     let rgb_bytes = elements
         .checked_mul(3)
@@ -1939,7 +1939,7 @@ fn qicut_stabilize_video_mask(
         ));
     }
     if stability == 0.0 {
-        return Ok(());
+        return Ok(false);
     }
 
     let mean_rgb_delta = current_rgb
@@ -1958,7 +1958,7 @@ fn qicut_stabilize_video_mask(
         .sum::<u64>() as f64
         / elements as f64;
     if mean_rgb_delta >= QICUT_VIDEO_TEMPORAL_SCENE_CUT_MEAN_DELTA {
-        return Ok(());
+        return Ok(false);
     }
 
     let mut alpha_sum = 0.0_f64;
@@ -1979,7 +1979,7 @@ fn qicut_stabilize_video_mask(
         alpha_sum += f64::from(byte) / 255.0;
     }
     mask.foreground_coverage = alpha_sum / elements as f64;
-    Ok(())
+    Ok(true)
 }
 
 fn qicut_rgb24_from_rgba(rgba: &[u8]) -> Result<Vec<u8>, QiCutVisionError> {

@@ -22,11 +22,13 @@ pub struct QiCutVisionVideoFramePreview {
     pub height: u32,
     pub time_us: u64,
     pub foreground_coverage: f64,
+    pub temporal_stability_applied: bool,
+    pub temporal_reference_time_us: Option<u64>,
     pub rgba: Vec<u8>,
 }
 
 /// Segment one frame of a registered video without creating an asset or modifying the project.
-/// Temporal stabilization is deliberately omitted because a single frame has no adjacent masks.
+/// When requested, its nearest adjacent source frame supplies a scene-cut-gated alpha stability reference.
 pub async fn qicut_preview_video_cutout_frame(
     source_path: impl AsRef<Path>,
     time_us: u64,
@@ -61,6 +63,13 @@ pub async fn qicut_preview_video_cutout_frame(
     if !mask_options.shrink.is_finite() || !(-1.0..=1.0).contains(&mask_options.shrink) {
         return Err(super::QiCutVisionError::InvalidInput(
             "mask shrink must be finite and within -1..=1".to_owned(),
+        ));
+    }
+    if !mask_options.temporal_stability.is_finite()
+        || !(0.0..=1.0).contains(&mask_options.temporal_stability)
+    {
+        return Err(super::QiCutVisionError::InvalidInput(
+            "temporal mask stability must be finite and within 0..=1".to_owned(),
         ));
     }
     if !mask_options.chroma_key.tolerance.is_finite()
@@ -152,100 +161,56 @@ pub async fn qicut_preview_video_cutout_frame(
         None
     };
 
-    let rgb_for_worker = rgb.clone();
-    let options = super::QiCutVisionMaskOptions {
-        temporal_stability: 0.0,
-        ..mask_options
+    let temporal_reference_time_us = if mask_options.temporal_stability > 0.0 {
+        qicut_adjacent_video_preview_frame_time(
+            aligned_time_us,
+            duration_us,
+            video
+                .frame_rate
+                .as_ref()
+                .map(|rate| (rate.numerator, rate.denominator)),
+        )?
+    } else {
+        None
     };
+    let reference_rgb = if let Some(reference_time_us) = temporal_reference_time_us {
+        Some(
+            qicut_decode_preview_frame(&ffmpeg, &source_path, reference_time_us, width, height)
+                .await?,
+        )
+    } else {
+        None
+    };
+    let options = mask_options;
     let preview_model_path = model_path.clone();
     let preview_coarse_model_path = coarse_model_path.clone();
-    let (mask, rgba) = timeout(
+    let (mask, rgba, temporal_stability_applied) = timeout(
         QICUT_VISION_FRAME_PREVIEW_TIMEOUT,
         tokio::task::spawn_blocking(move || {
-            let analysis_rgb = if (analysis_width, analysis_height) == (width, height) {
-                rgb_for_worker
-            } else {
-                super::qicut_resize_rgb_bilinear(
-                    &rgb_for_worker,
-                    width,
-                    height,
-                    analysis_width,
-                    analysis_height,
-                )?
-            };
-            let mut mask = match model {
-                super::QiCutVisionVideoModel::PersonFast => super::qicut_run_person_segmenter(
-                    person_segmenter.as_deref().ok_or_else(|| {
-                        super::QiCutVisionError::Inference(
-                            "MediaPipe segmenter worker is unavailable".to_owned(),
-                        )
-                    })?,
-                    &analysis_rgb,
-                    analysis_width,
-                    analysis_height,
-                )?,
-                super::QiCutVisionVideoModel::Portrait => super::qicut_run_modnet(
-                    preview_model_path.as_deref().ok_or_else(|| {
-                        super::QiCutVisionError::ModelCache(
-                            "MODNet model path is unavailable".to_owned(),
-                        )
-                    })?,
-                    &analysis_rgb,
-                    analysis_width,
-                    analysis_height,
-                )?,
-                super::QiCutVisionVideoModel::Subject => super::qicut_run_birefnet(
-                    preview_model_path.as_deref().ok_or_else(|| {
-                        super::QiCutVisionError::ModelCache(
-                            "BiRefNet model path is unavailable".to_owned(),
-                        )
-                    })?,
-                    &analysis_rgb,
-                )?,
-                super::QiCutVisionVideoModel::ChromaKey => super::qicut_run_chroma_key(
-                    &analysis_rgb,
-                    analysis_width,
-                    analysis_height,
-                    options.chroma_key,
-                )?,
-                super::QiCutVisionVideoModel::VitMatte => super::qicut_run_vitmatte(
-                    preview_model_path.as_deref().ok_or_else(|| {
-                        super::QiCutVisionError::ModelCache(
-                            "ViTMatte model path is unavailable".to_owned(),
-                        )
-                    })?,
-                    preview_coarse_model_path.as_deref().ok_or_else(|| {
-                        super::QiCutVisionError::ModelCache(
-                            "MODNet model path is unavailable".to_owned(),
-                        )
-                    })?,
-                    &analysis_rgb,
-                    analysis_width,
-                    analysis_height,
-                )?,
-            };
-            super::qicut_refine_vision_mask(
-                &mut mask,
-                &analysis_rgb,
+            let context = QiCutVideoPreviewMaskContext {
+                model,
+                width,
+                height,
                 analysis_width,
                 analysis_height,
+                person_segmenter: person_segmenter.as_deref(),
+                model_path: preview_model_path.as_deref(),
+                coarse_model_path: preview_coarse_model_path.as_deref(),
                 options,
-            )?;
-            if (analysis_width, analysis_height) != (width, height) {
-                mask.bytes = super::qicut_resize_gray_bilinear(
-                    &mask.bytes,
-                    analysis_width,
-                    analysis_height,
-                    width,
-                    height,
-                )?;
-            }
-            mask.foreground_coverage = mask
-                .bytes
-                .iter()
-                .map(|value| f64::from(*value) / 255.0)
-                .sum::<f64>()
-                / mask.bytes.len() as f64;
+            };
+            let mut mask = qicut_preview_video_mask(&rgb, &context)?;
+            let temporal_stability_applied = if let Some(reference_rgb) = reference_rgb.as_deref() {
+                let reference_mask = qicut_preview_video_mask(reference_rgb, &context)?;
+                super::qicut_stabilize_video_mask(
+                    &mut mask,
+                    &rgb,
+                    reference_rgb,
+                    &reference_mask.bytes,
+                    options.temporal_stability,
+                )?
+            } else {
+                false
+            };
             let rgba = if model == super::QiCutVisionVideoModel::ChromaKey {
                 let mut source_rgba = Vec::with_capacity(rgb.len().saturating_mul(4) / 3);
                 for pixel in rgb.as_chunks::<3>().0 {
@@ -259,7 +224,7 @@ pub async fn qicut_preview_video_cutout_frame(
                 }
                 rgba
             };
-            Ok::<_, super::QiCutVisionError>((mask, rgba))
+            Ok::<_, super::QiCutVisionError>((mask, rgba, temporal_stability_applied))
         }),
     )
     .await
@@ -276,10 +241,153 @@ pub async fn qicut_preview_video_cutout_frame(
         height,
         time_us: aligned_time_us,
         foreground_coverage: (mask.foreground_coverage * 1000.0).round() / 1000.0,
+        temporal_stability_applied,
+        temporal_reference_time_us,
         rgba,
     })
 }
 
+fn qicut_adjacent_video_preview_frame_time(
+    time_us: u64,
+    duration_us: u64,
+    frame_rate: Option<(u32, u32)>,
+) -> Result<Option<u64>, super::QiCutVisionError> {
+    let Some((numerator, denominator)) = frame_rate else {
+        return Ok(None);
+    };
+    if numerator == 0 || denominator == 0 {
+        return Err(super::QiCutVisionError::InvalidInput(
+            "the source frame rate is invalid".to_owned(),
+        ));
+    }
+    let frame_denominator = u128::from(denominator) * 1_000_000;
+    let frame_count = (u128::from(duration_us) * u128::from(numerator))
+        .div_ceil(frame_denominator)
+        .max(1);
+    let frame_index = ((u128::from(time_us) * u128::from(numerator) + frame_denominator / 2)
+        / frame_denominator)
+        .min(frame_count - 1);
+    let adjacent_index = if frame_index > 0 {
+        frame_index - 1
+    } else if frame_index + 1 < frame_count {
+        frame_index + 1
+    } else {
+        return Ok(None);
+    };
+    let adjacent_time = adjacent_index * frame_denominator / u128::from(numerator);
+    let adjacent_time = adjacent_time.min(u128::from(duration_us - 1));
+    let adjacent_time = u64::try_from(adjacent_time).map_err(|error| {
+        super::QiCutVisionError::InvalidInput(format!(
+            "the adjacent preview timestamp is invalid: {error}"
+        ))
+    })?;
+    Ok((adjacent_time != time_us).then_some(adjacent_time))
+}
+#[derive(Clone, Copy)]
+struct QiCutVideoPreviewMaskContext<'a> {
+    model: super::QiCutVisionVideoModel,
+    width: u32,
+    height: u32,
+    analysis_width: u32,
+    analysis_height: u32,
+    person_segmenter: Option<&'a qicut_mediapipe_vision::QiCutImageSegmenterWorker>,
+    model_path: Option<&'a Path>,
+    coarse_model_path: Option<&'a Path>,
+    options: super::QiCutVisionMaskOptions,
+}
+
+fn qicut_preview_video_mask(
+    rgb: &[u8],
+    context: &QiCutVideoPreviewMaskContext<'_>,
+) -> Result<super::QiCutVisionMask, super::QiCutVisionError> {
+    let QiCutVideoPreviewMaskContext {
+        model,
+        width,
+        height,
+        analysis_width,
+        analysis_height,
+        person_segmenter,
+        model_path,
+        coarse_model_path,
+        options,
+    } = *context;
+    let analysis_rgb = if (analysis_width, analysis_height) == (width, height) {
+        rgb.to_vec()
+    } else {
+        super::qicut_resize_rgb_bilinear(rgb, width, height, analysis_width, analysis_height)?
+    };
+    let mut mask = match model {
+        super::QiCutVisionVideoModel::PersonFast => super::qicut_run_person_segmenter(
+            person_segmenter.ok_or_else(|| {
+                super::QiCutVisionError::Inference(
+                    "MediaPipe segmenter worker is unavailable".to_owned(),
+                )
+            })?,
+            &analysis_rgb,
+            analysis_width,
+            analysis_height,
+        )?,
+        super::QiCutVisionVideoModel::Portrait => super::qicut_run_modnet(
+            model_path.ok_or_else(|| {
+                super::QiCutVisionError::ModelCache("MODNet model path is unavailable".to_owned())
+            })?,
+            &analysis_rgb,
+            analysis_width,
+            analysis_height,
+        )?,
+        super::QiCutVisionVideoModel::Subject => super::qicut_run_birefnet(
+            model_path.ok_or_else(|| {
+                super::QiCutVisionError::ModelCache("BiRefNet model path is unavailable".to_owned())
+            })?,
+            &analysis_rgb,
+        )?,
+        super::QiCutVisionVideoModel::ChromaKey => super::qicut_run_chroma_key(
+            &analysis_rgb,
+            analysis_width,
+            analysis_height,
+            options.chroma_key,
+        )?,
+        super::QiCutVisionVideoModel::VitMatte => super::qicut_run_vitmatte(
+            model_path.ok_or_else(|| {
+                super::QiCutVisionError::ModelCache("ViTMatte model path is unavailable".to_owned())
+            })?,
+            coarse_model_path.ok_or_else(|| {
+                super::QiCutVisionError::ModelCache("MODNet model path is unavailable".to_owned())
+            })?,
+            &analysis_rgb,
+            analysis_width,
+            analysis_height,
+        )?,
+    };
+    super::qicut_refine_vision_mask(
+        &mut mask,
+        &analysis_rgb,
+        analysis_width,
+        analysis_height,
+        options,
+    )?;
+    if (analysis_width, analysis_height) != (width, height) {
+        mask.bytes = super::qicut_resize_gray_bilinear(
+            &mask.bytes,
+            analysis_width,
+            analysis_height,
+            width,
+            height,
+        )?;
+    }
+    if mask.bytes.is_empty() {
+        return Err(super::QiCutVisionError::Inference(
+            "the model produced an empty preview mask".to_owned(),
+        ));
+    }
+    mask.foreground_coverage = mask
+        .bytes
+        .iter()
+        .map(|value| f64::from(*value) / 255.0)
+        .sum::<f64>()
+        / mask.bytes.len() as f64;
+    Ok(mask)
+}
 async fn qicut_video_preview_models(
     model: super::QiCutVisionVideoModel,
 ) -> Result<(Option<PathBuf>, Option<PathBuf>), super::QiCutVisionError> {
