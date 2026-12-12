@@ -43,6 +43,8 @@ mod qicut_media_links;
 mod qicut_project_package;
 #[path = "QiCutTimelineClipboard.rs"]
 mod qicut_timeline_clipboard;
+#[path = "QiCutTimelineLinkage.rs"]
+mod qicut_timeline_linkage;
 #[path = "QiCutTimelineMagnet.rs"]
 mod qicut_timeline_magnet;
 #[path = "QiCutTimelineMagnetMove.rs"]
@@ -172,6 +174,15 @@ pub fn qicut_plan_timeline_magnet_move(
         pointer_us,
         linkage,
     )
+}
+
+pub fn qicut_plan_timeline_linkage_move(
+    project: &QiCutProject,
+    sequence_id: &str,
+    targets: &[QiCutClipMoveTarget],
+    linkage: bool,
+) -> Result<Vec<QiCutClipMoveTarget>, QiCutCoreError> {
+    qicut_timeline_linkage::qicut_plan_clip_riding_moves(project, sequence_id, targets, linkage)
 }
 
 /// Resolve the main-track boundary where a newly placed clip should enter.
@@ -486,6 +497,8 @@ pub enum QiCutEditCommand {
     MoveClip {
         clip_id: String,
         start_us: u64,
+        #[serde(default = "qicut_linkage_enabled_default")]
+        linkage: bool,
     },
     MoveClipToTrack {
         clip_id: String,
@@ -493,15 +506,21 @@ pub enum QiCutEditCommand {
         start_us: u64,
         #[serde(default)]
         snap_tolerance_us: Option<u64>,
+        #[serde(default = "qicut_linkage_enabled_default")]
+        linkage: bool,
     },
     MoveClips {
         sequence_id: String,
         targets: Vec<QiCutClipMoveTarget>,
+        #[serde(default = "qicut_linkage_enabled_default")]
+        linkage: bool,
     },
     MoveClipsToTrack {
         sequence_id: String,
         destination_track_id: String,
         targets: Vec<QiCutClipMoveTarget>,
+        #[serde(default = "qicut_linkage_enabled_default")]
+        linkage: bool,
     },
     MagnetMoveClip {
         clip_id: String,
@@ -569,6 +588,8 @@ pub enum QiCutEditCommand {
         clip_id: String,
         start_us: u64,
         tolerance_us: u64,
+        #[serde(default = "qicut_linkage_enabled_default")]
+        linkage: bool,
     },
     SplitClip {
         clip_id: String,
@@ -5342,30 +5363,60 @@ fn apply_command(
             playback_rate,
             magnet,
         ),
-        QiCutEditCommand::MoveClip { clip_id, start_us } => {
-            qicut_apply_clip_move(project, clip_id, start_us)
+        QiCutEditCommand::MoveClip {
+            clip_id,
+            start_us,
+            linkage,
+        } => {
+            let sequence_id = project
+                .sequences
+                .iter()
+                .find(|sequence| {
+                    sequence
+                        .tracks
+                        .iter()
+                        .any(|track| track.clips.iter().any(|clip| clip.id == clip_id))
+                })
+                .map(|sequence| sequence.id.clone())
+                .ok_or_else(|| QiCutCoreError::NotFound(clip_id.clone()))?;
+            qicut_apply_clip_moves_with_linkage(
+                project,
+                sequence_id,
+                vec![QiCutClipMoveTarget { clip_id, start_us }],
+                linkage,
+            )
         }
         QiCutEditCommand::MoveClipToTrack {
             clip_id,
             destination_track_id,
             start_us,
             snap_tolerance_us,
+            linkage,
         } => qicut_apply_clip_move_to_track(
             project,
             clip_id,
             destination_track_id,
             start_us,
             snap_tolerance_us,
+            linkage,
         ),
         QiCutEditCommand::MoveClips {
             sequence_id,
             targets,
-        } => qicut_apply_clip_moves(project, sequence_id, targets),
+            linkage,
+        } => qicut_apply_clip_moves_with_linkage(project, sequence_id, targets, linkage),
         QiCutEditCommand::MoveClipsToTrack {
             sequence_id,
             destination_track_id,
             targets,
-        } => qicut_apply_clip_moves_to_track(project, sequence_id, destination_track_id, targets),
+            linkage,
+        } => qicut_apply_clip_moves_to_track(
+            project,
+            sequence_id,
+            destination_track_id,
+            targets,
+            linkage,
+        ),
         QiCutEditCommand::MagnetMoveClip {
             clip_id,
             destination_track_id,
@@ -5464,6 +5515,7 @@ fn apply_command(
             clip_id,
             start_us,
             tolerance_us,
+            linkage,
         } => {
             let sequence = project
                 .sequences
@@ -5478,7 +5530,15 @@ fn apply_command(
             let snapped_start_us =
                 qicut_snap_clip_start(sequence, &clip_id, start_us, tolerance_us)
                     .unwrap_or(start_us);
-            qicut_apply_clip_move(project, clip_id, snapped_start_us)
+            qicut_apply_clip_moves_with_linkage(
+                project,
+                sequence.id.clone(),
+                vec![QiCutClipMoveTarget {
+                    clip_id,
+                    start_us: snapped_start_us,
+                }],
+                linkage,
+            )
         }
         QiCutEditCommand::SplitClip {
             clip_id,
@@ -9818,6 +9878,7 @@ fn qicut_apply_clip_move_to_track(
     destination_track_id: String,
     requested_start_us: u64,
     snap_tolerance_us: Option<u64>,
+    linkage: bool,
 ) -> Result<Vec<String>, QiCutCoreError> {
     let (
         sequence_id,
@@ -9864,7 +9925,12 @@ fn qicut_apply_clip_move_to_track(
                 qicut_snap_clip_start(sequence, &clip_id, requested_start_us, tolerance_us)
             })
             .unwrap_or(requested_start_us);
-        return qicut_apply_clip_move(project, clip_id, start_us);
+        return qicut_apply_clip_moves_with_linkage(
+            project,
+            sequence_id,
+            vec![QiCutClipMoveTarget { clip_id, start_us }],
+            linkage,
+        );
     }
     if !destination_track_enabled || destination_track_locked {
         return Err(QiCutCoreError::InvalidOperation(format!(
@@ -9949,7 +10015,15 @@ fn qicut_apply_clip_move_to_track(
             qicut_snap_clip_start(sequence, &clip_id, requested_start_us, tolerance_us)
         })
         .unwrap_or(requested_start_us);
-    let mut changed_ids = qicut_apply_clip_move(project, clip_id.clone(), start_us)?;
+    let mut changed_ids = qicut_apply_clip_moves_with_linkage(
+        project,
+        sequence_id.clone(),
+        vec![QiCutClipMoveTarget {
+            clip_id: clip_id.clone(),
+            start_us,
+        }],
+        linkage,
+    )?;
     let sequence = project
         .sequences
         .iter_mut()
@@ -10234,6 +10308,24 @@ fn qicut_resolve_linked_clip_delete_ids(
     ))
 }
 
+fn qicut_apply_clip_moves_with_linkage(
+    project: &mut QiCutProject,
+    sequence_id: String,
+    targets: Vec<QiCutClipMoveTarget>,
+    linkage: bool,
+) -> Result<Vec<String>, QiCutCoreError> {
+    if !linkage && targets.len() == 1 {
+        let target = targets.into_iter().next().expect("one move target exists");
+        return qicut_apply_clip_move(project, target.clip_id, target.start_us);
+    }
+    let targets = if linkage {
+        qicut_timeline_linkage::qicut_plan_clip_riding_moves(project, &sequence_id, &targets, true)?
+    } else {
+        targets
+    };
+    qicut_apply_clip_moves(project, sequence_id, targets)
+}
+
 fn qicut_apply_clip_moves(
     project: &mut QiCutProject,
     sequence_id: String,
@@ -10357,6 +10449,7 @@ fn qicut_apply_clip_moves_to_track(
     sequence_id: String,
     destination_track_id: String,
     targets: Vec<QiCutClipMoveTarget>,
+    linkage: bool,
 ) -> Result<Vec<String>, QiCutCoreError> {
     if targets.is_empty() || targets.len() > QICUT_EDIT_CLIP_BATCH_LIMIT {
         return Err(QiCutCoreError::InvalidOperation(format!(
@@ -10472,7 +10565,12 @@ fn qicut_apply_clip_moves_to_track(
         }
     }
 
-    let mut changed_ids = qicut_apply_clip_moves(project, sequence_id.clone(), targets.clone())?;
+    let mut changed_ids = qicut_apply_clip_moves_with_linkage(
+        project,
+        sequence_id.clone(),
+        targets.clone(),
+        linkage,
+    )?;
     for target in targets {
         changed_ids.extend(qicut_apply_clip_move_to_track(
             project,
@@ -10480,6 +10578,7 @@ fn qicut_apply_clip_moves_to_track(
             destination_track_id.clone(),
             target.start_us,
             None,
+            false,
         )?);
     }
     changed_ids.sort();

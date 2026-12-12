@@ -2630,7 +2630,7 @@ pub struct QiCutClipMoveInput {
     /// Timeline location under the pointer; defaults to start_us when magnet is enabled.
     #[serde(default)]
     pub pointer_us: Option<u64>,
-    /// Carry clips riding on moved main-track footage; defaults to true with magnet edits.
+    /// Carry clips riding on moved main-track footage; defaults to true with or without magnet.
     #[serde(default)]
     pub linkage: Option<bool>,
 }
@@ -2655,7 +2655,7 @@ pub struct QiCutTimelineMoveClipsInput {
     /// Timeline location under the pointer; defaults to the first move's start_us when magnet is enabled.
     #[serde(default)]
     pub pointer_us: Option<u64>,
-    /// Carry clips riding on moved main-track footage; defaults to true with magnet edits.
+    /// Carry clips riding on moved main-track footage; defaults to true with or without magnet.
     #[serde(default)]
     pub linkage: Option<bool>,
 }
@@ -16646,7 +16646,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "clip.move",
-        description = "Move a clip to a new timeline start in integer microseconds; all clips in its explicit link group move by the same time offset and every member track must be unlocked. Optionally set destination_track_id to move this clip into an enabled compatible lane in the same sequence; saved-transition-owned clips and transition-reserved lanes cannot change tracks. Set magnet=true (omitted defaults to false) to close source gaps on the main video lane and insert/push clips when landing on that lane; pointer_us selects the before/after boundary under the hand and defaults to start_us. Linkage defaults to true and carries unlocked clips that ride on moved main-track footage; set linkage=false to preserve their timeline positions. Set snap=true to snap the selected clip edge to nearby clip or caption boundaries; tolerance defaults to 50000 microseconds and cannot exceed 1000000. Use timeline.inspect to confirm all resulting times and tracks. Uses optimistic revision checking."
+        description = "Move a clip to a new timeline start in integer microseconds; all clips in its explicit link group move by the same time offset and every member track must be unlocked. Optionally set destination_track_id to move this clip into an enabled compatible lane in the same sequence; saved-transition-owned clips and transition-reserved lanes cannot change tracks. Set magnet=true (omitted defaults to false) to close source gaps on the main video lane and insert/push clips when landing on that lane; pointer_us selects the before/after boundary under the hand and defaults to start_us. Linkage defaults to true with or without magnet and carries unlocked clips that ride on moved main-track footage; set linkage=false to preserve their timeline positions. Set snap=true to snap the selected clip edge to nearby clip or caption boundaries; tolerance defaults to 50000 microseconds and cannot exceed 1000000. Use timeline.inspect to confirm all resulting times and tracks. Uses optimistic revision checking."
     )]
     async fn clip_move(
         &self,
@@ -16697,6 +16697,7 @@ impl QiCutMcpServer {
                 destination_track_id,
                 start_us: input.start_us,
                 snap_tolerance_us: tolerance_us,
+                linkage: input.linkage.unwrap_or(true),
             }
         } else if input.snap {
             let tolerance_us = input.snap_tolerance_us.unwrap_or(50_000);
@@ -16710,11 +16711,13 @@ impl QiCutMcpServer {
                 clip_id: input.clip_id.clone(),
                 start_us: input.start_us,
                 tolerance_us,
+                linkage: input.linkage.unwrap_or(true),
             }
         } else {
             QiCutEditCommand::MoveClip {
                 clip_id: input.clip_id.clone(),
                 start_us: input.start_us,
+                linkage: input.linkage.unwrap_or(true),
             }
         };
         let store = self.store.clone();
@@ -16736,7 +16739,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "timeline.move_clips",
-        description = "Atomically move 1-999 clips in one sequence. Optionally set destination_track_id to move all selected clips into one enabled, unlocked compatible lane; each selected asset type must match that lane, saved-transition-owned clips/lanes cannot transfer, and explicit link-group members keep the requested common time offset. Set magnet=true (omitted defaults to false) to close source gaps on the main video lane and insert/push clips when landing there. Incoming clips are packed end-to-end in source order; pointer_us chooses the before/after boundary and defaults to the first move's start_us. Linkage defaults to true and carries unlocked clips riding on moved footage; set linkage=false to preserve their timeline positions. Without a destination lane, a magnet batch containing main-lane clips must come from that one lane. Without magnet, exact requested positions are used. If multiple group members are supplied, they must use the same offset. The expanded groups must fit within 999 clips and every affected track must be unlocked. The shared project validator checks the final state before commit; the edit is revision-checked, undoable, and idempotent. Use timeline.inspect to confirm committed positions and tracks."
+        description = "Atomically move 1-999 clips in one sequence. Optionally set destination_track_id to move all selected clips into one enabled, unlocked compatible lane; each selected asset type must match that lane, saved-transition-owned clips/lanes cannot transfer, and explicit link-group members keep the requested common time offset. Set magnet=true (omitted defaults to false) to close source gaps on the main video lane and insert/push clips when landing there. Incoming clips are packed end-to-end in source order; pointer_us chooses the before/after boundary and defaults to the first move's start_us. Linkage defaults to true with or without magnet and carries unlocked clips riding on moved footage; set linkage=false to preserve their timeline positions. Without a destination lane, a magnet batch containing main-lane clips must come from that one lane. Without magnet, exact requested positions are used. If multiple group members are supplied, they must use the same offset. The expanded groups must fit within 999 clips and every affected track must be unlocked. The shared project validator checks the final state before commit; the edit is revision-checked, undoable, and idempotent. Use timeline.inspect to confirm committed positions and tracks."
     )]
     async fn timeline_move_clips(
         &self,
@@ -16772,10 +16775,12 @@ impl QiCutMcpServer {
                     sequence_id: input.sequence_id,
                     destination_track_id,
                     targets,
+                    linkage: input.linkage.unwrap_or(true),
                 },
                 None => QiCutEditCommand::MoveClips {
                     sequence_id: input.sequence_id,
                     targets,
+                    linkage: input.linkage.unwrap_or(true),
                 },
             }
         };

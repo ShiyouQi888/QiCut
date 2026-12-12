@@ -17,8 +17,8 @@ use qicut_core::{
     QiCutMediaAssetInfo, QiCutMediaImportBatchEntry, QiCutMediaImportRequest, QiCutMutationResult,
     QiCutProjectStore, QiCutRippleTrimEdge, QiCutTimelineClipboard, QiCutTimelineKeyframeRef,
     QiCutTimelinePasteMode, QiCutTrackClipBatch, QiCutUserMediaLocationStore,
-    qicut_plan_timeline_magnet_move, qicut_resolve_timeline_magnet_insert_us,
-    qicut_timeline_clipboard_with_captions,
+    qicut_plan_timeline_linkage_move, qicut_plan_timeline_magnet_move,
+    qicut_resolve_timeline_magnet_insert_us, qicut_timeline_clipboard_with_captions,
 };
 use qicut_ipc::{
     QICUT_DESKTOP_IPC_SCHEMA_VERSION, QICUT_DESKTOP_PLAYBACK_SOLO_TRACK_LIMIT,
@@ -1500,7 +1500,7 @@ pub(super) struct QiCutTimelineDrag {
     pub(super) source_track_id: String,
     pub(super) preview_track_id: Option<String>,
     pub(super) move_targets: Vec<QiCutClipMoveTarget>,
-    preview_magnet_starts: HashMap<String, u64>,
+    preview_move_starts: HashMap<String, u64>,
     trim_targets: Vec<QiCutTimelineTrimTarget>,
     moving_clip_ids: BTreeSet<String>,
     preview_start_us: Option<u64>,
@@ -10581,7 +10581,7 @@ pub(super) fn qicut_begin_clip_drag(drag_start: QiCutTimelineDragStart) -> bool 
             source_track_id,
             preview_track_id: None,
             move_targets,
-            preview_magnet_starts: HashMap::new(),
+            preview_move_starts: HashMap::new(),
             trim_targets,
             moving_clip_ids,
             preview_start_us: None,
@@ -10757,7 +10757,7 @@ pub(super) fn qicut_update_clip_drag(cursor_x: i32) {
             .timeline_drag
             .as_ref()
             .and_then(|drag| qicut_clip_drag_preview_track_id(&state, drag));
-        let mut preview_magnet_starts = HashMap::new();
+        let mut preview_move_starts = HashMap::new();
         if let Some(drag) = state.timeline_drag.as_ref()
             && matches!(drag.kind, QiCutTimelineDragKind::Move)
             && drag.magnet_enabled
@@ -10782,7 +10782,7 @@ pub(super) fn qicut_update_clip_drag(cursor_x: i32) {
                 drag.linkage_enabled,
             ) {
                 Ok(plan) => {
-                    preview_magnet_starts = plan
+                    preview_move_starts = plan
                         .into_iter()
                         .map(|target| (target.clip_id, target.start_us))
                         .collect();
@@ -10795,6 +10795,31 @@ pub(super) fn qicut_update_clip_drag(cursor_x: i32) {
                     }
                 }
             }
+        } else if let Some(drag) = state.timeline_drag.as_ref()
+            && matches!(drag.kind, QiCutTimelineDragKind::Move)
+            && drag.linkage_enabled
+            && let Some(start_us) = update.as_ref().and_then(|(_, _, start_us, _)| *start_us)
+            && let (Some(project), Some(sequence_id)) = (
+                state.project.as_ref(),
+                state.selected_sequence_id.as_deref(),
+            )
+        {
+            let targets = qicut_drag_move_targets(drag, start_us);
+            match qicut_plan_timeline_linkage_move(project, sequence_id, &targets, true) {
+                Ok(plan) => {
+                    preview_move_starts = plan
+                        .into_iter()
+                        .map(|target| (target.clip_id, target.start_us))
+                        .collect();
+                }
+                Err(error) => {
+                    if let Some((status, guide_us, preview_start_us, _)) = update.as_mut() {
+                        *status = format!("{status} · linkage: {error}");
+                        *guide_us = None;
+                        *preview_start_us = None;
+                    }
+                }
+            }
         }
         if let Some((status, guide_us, preview_start_us, preview_trim_delta_us)) = update {
             state.status = status;
@@ -10802,7 +10827,7 @@ pub(super) fn qicut_update_clip_drag(cursor_x: i32) {
             if let Some(drag) = state.timeline_drag.as_mut() {
                 drag.preview_start_us = preview_start_us;
                 drag.preview_track_id = preview_track_id;
-                drag.preview_magnet_starts = preview_magnet_starts;
+                drag.preview_move_starts = preview_move_starts;
                 drag.preview_trim_delta_us = preview_trim_delta_us;
             }
         }
@@ -10817,7 +10842,7 @@ pub(super) fn qicut_timeline_preview_start(
     if !matches!(drag.kind, QiCutTimelineDragKind::Move) {
         return None;
     }
-    if let Some(start_us) = drag.preview_magnet_starts.get(clip_id) {
+    if let Some(start_us) = drag.preview_move_starts.get(clip_id) {
         return Some(*start_us);
     }
     let preview_anchor_us = drag.preview_start_us?;
@@ -11083,6 +11108,7 @@ pub(super) fn qicut_finish_clip_drag(cursor_x: i32) -> Result<(), String> {
                             destination_track_id,
                             start_us: requested_start_us,
                             snap_tolerance_us: drag.snap_enabled.then_some(drag.snap_tolerance_us),
+                            linkage: drag.linkage_enabled,
                         },
                         if predicted_start != requested_start_us {
                             format!(
@@ -11117,6 +11143,7 @@ pub(super) fn qicut_finish_clip_drag(cursor_x: i32) -> Result<(), String> {
                         sequence_id,
                         destination_track_id,
                         targets,
+                        linkage: drag.linkage_enabled,
                     },
                     if predicted_start != requested_start_us {
                         format!(
@@ -11153,6 +11180,7 @@ pub(super) fn qicut_finish_clip_drag(cursor_x: i32) -> Result<(), String> {
                     QiCutEditCommand::MoveClips {
                         sequence_id,
                         targets,
+                        linkage: drag.linkage_enabled,
                     },
                     if predicted_start != requested_start_us {
                         format!(
@@ -11174,11 +11202,13 @@ pub(super) fn qicut_finish_clip_drag(cursor_x: i32) -> Result<(), String> {
                     clip_id: drag.clip_id,
                     start_us: requested_start_us,
                     tolerance_us: drag.snap_tolerance_us,
+                    linkage: drag.linkage_enabled,
                 }
             } else {
                 QiCutEditCommand::MoveClip {
                     clip_id: drag.clip_id,
                     start_us: requested_start_us,
+                    linkage: drag.linkage_enabled,
                 }
             };
             qicut_apply_command(
