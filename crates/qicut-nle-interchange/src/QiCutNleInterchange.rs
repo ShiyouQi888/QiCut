@@ -2,6 +2,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "QiCutNleEdlBundle.rs"]
+mod qicut_nle_edl_bundle;
+pub use qicut_nle_edl_bundle::{
+    QiCutEdlBundleExportSummary, QiCutEdlBundleTrackSummary, qicut_write_cmx3600_edl_bundle,
+};
 use qicut_project::{
     QiCutAssetKind, QiCutClip, QiCutClipSource, QiCutProject, QiCutRational,
     QiCutTimelineTransition, QiCutTimelineTransitionKind, QiCutTrackKind,

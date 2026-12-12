@@ -3389,6 +3389,16 @@ pub struct QiCutEdlExportInput {
     pub output_name: String,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutEdlBundleExportInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+    /// Sequence whose ordered timeline tracks become separate interchange files.
+    pub sequence_id: String,
+    /// New ZIP filename in the project exports folder; must end in `.qicut-edl.zip`.
+    #[schemars(length(min = 14, max = 180))]
+    pub output_name: String,
+}
 #[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum QiCutFcpxmlMediaMode {
@@ -5199,6 +5209,7 @@ impl QiCutMcpServer {
                 "caption.delete_batch",
                 "caption.import_vtt",
                 "caption.export_vtt",
+                "nle.export_edl_bundle",
                 "nle.export_edl",
                 "nle.import_edl",
                 "nle.import_fcpxml",
@@ -5267,7 +5278,6 @@ impl QiCutMcpServer {
                 "plugin.sdk",
                 "plugin.local_manifest_runtime",
                 "openfilm.arbitrary_html_script_webgl_execution",
-                "project.nle.multitrack_edl_export",
                 "project.nle.edl_retime_and_effects"
             ],
             "mask_rendering": {
@@ -5433,10 +5443,11 @@ impl QiCutMcpServer {
                     "constraints": "Static and animated one-to-four horizontal values and optional slash-separated vertical values follow CSS corner order and CSS overlap normalization. Omitted keyframe endpoints inherit the static element-box radius baseline. Element-box radius keyframes are independent of mask-box radius tracks and compose with a separate geometric mask."
                 },
                 "nle_interchange": {
-                    "formats": ["CMX 3600 EDL", "Final Cut Pro XML 1.10 import/export"],
+                    "formats": ["CMX 3600 EDL", "QiCut multitrack EDL ZIP bundle", "Final Cut Pro XML 1.10 import/export"],
                     "supported_frame_rates": ["24/1", "25/1", "30/1", "50/1", "60/1", "24000/1001", "30000/1001", "60000/1001"],
                     "drop_frame_rates": ["30000/1001", "60000/1001"],
                     "export_policy": "automatic drop-frame for supported fractional NTSC rates; non-drop for other supported rates",
+                    "edl_multitrack_bundle": {"available": true, "tool": "nle.export_edl_bundle", "file_extension": ".qicut-edl.zip", "media_tracks": "one CMX 3600 EDL per video/overlay/audio track", "caption_tracks": "one WebVTT file per caption lane", "manifest": "QiCut-EDL-BUNDLE.json preserves sequence timing, track order, IDs, original enabled/mute/lock state, audio-role override, and per-track loss diagnostics", "limits": {"tracks": 256, "uncompressed_bytes": 67108864, "archive_bytes": 71303168}},
                     "import_validation": "EDL requires explicit FCM declaration; semicolon labels for drop-frame; reject skipped labels at non-tenth minutes; cuts and D-frame dissolve events import on one track; each dissolve applies to an adjacent incoming event through one revision-checked transition transaction; mapped still images derive duration from record in/out",
                     "fcpxml_export": "one QiCut sequence; original local media remains linked by file URL; native and nested compositions render to companion QiCut QTRLE/ARGB MOV files and link by file URL; multitrack video/audio, transforms, opacity, gain/fades, retiming, and caption titles are written where representable; unsupported crop/masks, non-center anchors, blend/grade/effects, animation, picture fades, pan, and WebVTT caption formatting/placement are reported as diagnostics",
                     "fcpxml_import": "one FCPXML 1.10 sequence with at most 999 timeline items and matching frame rate and dimensions; media must resolve to registered QiCut assets by embedded QiCut metadata or explicit asset_map; primary and connected lanes map to existing enabled/unlocked media tracks, optional titles mapping targets an enabled/unlocked captions track; editable title text, first-run font family/size/color, approximate stroke, cue placement/alignment, adjacent picture Cross Dissolve, adjacent audio Crossfade, two-point linear retimes, clip enable state, static position/scale/rotation when source dimensions are known, static opacity and static dB audio gain are supported; unsupported transition types, multiple inline styles, title shadow/scale/rotation, animated gain and other visual adjustments are reported; media, titles and supported transitions commit in one revision-checked undoable transaction; XML media URLs are never followed"
@@ -21189,6 +21200,90 @@ impl QiCutMcpServer {
         }
     }
 
+    #[tool(
+        name = "nle.export_edl_bundle",
+        description = "Write the complete ordered sequence as one atomic ZIP handoff. Each video/overlay/audio track becomes a separate CMX 3600 EDL; each captions track becomes a WebVTT file. QiCut-EDL-BUNDLE.json records sequence timing, track IDs/order/names and original enabled/muted/locked state, audio-role override, per-track event counts, timecode mode and bounded loss diagnostics. Disabled and muted track rows are included by exporting their underlying enabled edit events while retaining the original row state in the manifest. Each EDL retains QiCut clip/asset comments. Output is limited to 256 tracks, 64 MiB uncompressed, and 68 MiB ZIP; existing files are never overwritten."
+    )]
+    async fn nle_export_edl_bundle(
+        &self,
+        Parameters(input): Parameters<QiCutEdlBundleExportInput>,
+    ) -> Json<QiCutToolResponse> {
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        let output_name = input.output_name.trim().to_owned();
+        if output_name != input.output_name
+            || !output_name.to_ascii_lowercase().ends_with(".qicut-edl.zip")
+            || output_name.chars().any(char::is_control)
+            || output_name.chars().any(|character| {
+                matches!(
+                    character,
+                    '/' | '\\' | ':' | '"' | '<' | '>' | '|' | '?' | '*'
+                )
+            })
+        {
+            return Self::response_error(
+                "INVALID_OUTPUT_NAME",
+                "output_name must be a plain .qicut-edl.zip filename without whitespace padding, path separators, or control characters",
+            );
+        }
+
+        let store = self.store.clone();
+        let sequence_id = input.sequence_id.clone();
+        match tokio::task::spawn_blocking(move || {
+            let output_relative_path = format!("exports/{output_name}");
+            let output_path = store
+                .resolve_export_path(&output_relative_path)
+                .map_err(|error| (error.code().to_owned(), error.to_string()))?;
+            let parent = output_path.parent().ok_or_else(|| {
+                (
+                    "OUTPUT_PATH_ERROR".to_owned(),
+                    "export path has no parent directory".to_owned(),
+                )
+            })?;
+            let mut temporary = tempfile::NamedTempFile::new_in(parent)
+                .map_err(|error| ("EXPORT_WRITE_ERROR".to_owned(), error.to_string()))?;
+            let summary = qicut_nle_interchange::qicut_write_cmx3600_edl_bundle(
+                &project,
+                &sequence_id,
+                temporary.as_file_mut(),
+            )
+            .map_err(|message| ("INVALID_OPERATION".to_owned(), message))?;
+            temporary
+                .as_file()
+                .sync_all()
+                .map_err(|error| ("EXPORT_WRITE_ERROR".to_owned(), error.to_string()))?;
+            temporary.persist_noclobber(&output_path).map_err(|error| {
+                let code = if error.error.kind() == std::io::ErrorKind::AlreadyExists {
+                    "OUTPUT_EXISTS"
+                } else {
+                    "EXPORT_WRITE_ERROR"
+                };
+                (code.to_owned(), error.error.to_string())
+            })?;
+
+            Ok::<_, (String, String)>(json!({
+                "format": "qicut_cmx3600_multitrack_bundle",
+                "output_relative_path": output_relative_path,
+                "output_path": output_path.to_string_lossy(),
+                "archive_bytes": summary.archive_bytes,
+                "uncompressed_bytes": summary.uncompressed_bytes,
+                "edl_track_count": summary.edl_track_count,
+                "caption_track_count": summary.caption_track_count,
+                "event_count": summary.event_count,
+                "diagnostic_count": summary.diagnostic_count,
+                "diagnostics_truncated": summary.diagnostics_truncated,
+                "tracks": summary.tracks
+            }))
+        })
+        .await
+        {
+            Ok(Ok(data)) => Self::response_ok(data),
+            Ok(Err((code, message))) => Self::response_error(code, message),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
     #[tool(
         name = "nle.export_fcpxml",
         description = "Export one QiCut sequence as an editable Final Cut Pro XML 1.10 project. media=copy (default, matching OpenFilm) writes the FCPXML and all referenced source media into one atomic package directory under exports; media=link writes a standalone FCPXML referencing the existing files. Native and nested compositions render to alpha-capable MOV media. Returns package/XML paths, copied media size, counts, timecode mode, and diagnostics for features FCPXML cannot preserve."

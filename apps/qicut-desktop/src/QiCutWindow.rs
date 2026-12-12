@@ -195,6 +195,7 @@ const QICUT_MENU_EXPORT_STILLS_PDF: u32 = 14_307;
 const QICUT_MENU_EXPORT_STILLS_PPTX: u32 = 14_308;
 const QICUT_MENU_SELECT_STILL_MOMENTS: u32 = 14_309;
 const QICUT_MENU_EXPORT_EDL: u32 = 14_310;
+const QICUT_MENU_EXPORT_EDL_BUNDLE: u32 = 14_313;
 const QICUT_MENU_CONFIGURE_VIDEO_EXPORT: u32 = 14_311;
 const QICUT_MENU_PROJECT_PACKAGE_EXPORT: u32 = 14_500;
 const QICUT_MENU_PROJECT_PACKAGE_IMPORT: u32 = 14_501;
@@ -6005,6 +6006,7 @@ enum QiCutFileDialogPurpose {
     ImportCubeLut,
     ExportCubeLut,
     ExportEdl,
+    ExportEdlBundle,
 }
 
 unsafe fn qicut_choose_file(hwnd: HWND, purpose: QiCutFileDialogPurpose) -> Option<PathBuf> {
@@ -6014,6 +6016,7 @@ unsafe fn qicut_choose_file(hwnd: HWND, purpose: QiCutFileDialogPurpose) -> Opti
             | QiCutFileDialogPurpose::SaveProjectPackage
             | QiCutFileDialogPurpose::ExportCubeLut
             | QiCutFileDialogPurpose::ExportEdl
+            | QiCutFileDialogPurpose::ExportEdlBundle
     );
     let mut filename = vec![0_u16; 32_768];
     if save {
@@ -6021,6 +6024,7 @@ unsafe fn qicut_choose_file(hwnd: HWND, purpose: QiCutFileDialogPurpose) -> Opti
             QiCutFileDialogPurpose::SaveProjectPackage => "QiCut-Project.qicutpkg",
             QiCutFileDialogPurpose::ExportCubeLut => "QiCut-Color-Grade.cube",
             QiCutFileDialogPurpose::ExportEdl => "QiCut-Sequence.edl",
+            QiCutFileDialogPurpose::ExportEdlBundle => "QiCut-Sequence.qicut-edl.zip",
             _ => "QiCut.project.json",
         });
         let copy_length = initial.len().min(filename.len());
@@ -6055,6 +6059,10 @@ unsafe fn qicut_choose_file(hwnd: HWND, purpose: QiCutFileDialogPurpose) -> Opti
         QiCutFileDialogPurpose::ExportEdl => {
             ("CMX 3600 EDL (.edl)\0*.edl\0All files\0*.*\0", "edl")
         }
+        QiCutFileDialogPurpose::ExportEdlBundle => (
+            "QiCut multitrack EDL bundle (.qicut-edl.zip)\0*.qicut-edl.zip\0ZIP files\0*.zip\0All files\0*.*\0",
+            "zip",
+        ),
     };
     let filter = qicut_wide(filter_text);
     let default_extension = qicut_wide(default_extension);
@@ -6073,6 +6081,7 @@ unsafe fn qicut_choose_file(hwnd: HWND, purpose: QiCutFileDialogPurpose) -> Opti
                 QiCutFileDialogPurpose::SaveProject
                     | QiCutFileDialogPurpose::ExportCubeLut
                     | QiCutFileDialogPurpose::ExportEdl
+                    | QiCutFileDialogPurpose::ExportEdlBundle
             ) {
                 OFN_OVERWRITEPROMPT
             } else if !save {
@@ -7549,6 +7558,7 @@ fn qicut_show_export_menu(hwnd: HWND) -> Result<(), String> {
         qicut_wide("Export selected track as CMX 3600 EDL..."),
         qicut_wide("Configure video export..."),
         qicut_wide("Per-track audio stems — float WAV"),
+        qicut_wide("Export complete sequence as multitrack EDL ZIP..."),
     ];
     let result = (|| {
         if unsafe {
@@ -7710,6 +7720,14 @@ fn qicut_show_export_menu(hwnd: HWND) -> Result<(), String> {
                 AppendMenuW(
                     menu,
                     MF_STRING,
+                    QICUT_MENU_EXPORT_EDL_BUNDLE as usize,
+                    labels[20].as_ptr(),
+                )
+            } == 0
+            || unsafe {
+                AppendMenuW(
+                    menu,
+                    MF_STRING,
                     QICUT_MENU_CONFIGURE_VIDEO_EXPORT as usize,
                     labels[18].as_ptr(),
                 )
@@ -7770,6 +7788,11 @@ fn qicut_show_export_menu(hwnd: HWND) -> Result<(), String> {
         QICUT_MENU_EXPORT_EDL => {
             unsafe { qicut_choose_file(hwnd, QiCutFileDialogPurpose::ExportEdl) }
                 .map(|path| qicut_editor::qicut_spawn_edl_export(hwnd, path))
+                .unwrap_or(Ok(()))
+        }
+        QICUT_MENU_EXPORT_EDL_BUNDLE => {
+            unsafe { qicut_choose_file(hwnd, QiCutFileDialogPurpose::ExportEdlBundle) }
+                .map(|path| qicut_editor::qicut_spawn_edl_bundle_export(hwnd, path))
                 .unwrap_or(Ok(()))
         }
         QICUT_MENU_CONFIGURE_VIDEO_EXPORT => qicut_video_export_dialog::qicut_open(hwnd),

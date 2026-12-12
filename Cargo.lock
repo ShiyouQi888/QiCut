@@ -1315,6 +1315,9 @@ name = "qicut-nle-interchange"
 version = "0.1.0"
 dependencies = [
  "qicut-project",
+ "serde",
+ "serde_json",
+ "zip",
 ]
 
 [[package]]

@@ -25491,6 +25491,89 @@ fn qicut_export_edl(
     })
 }
 
+pub(super) fn qicut_spawn_edl_bundle_export(hwnd: HWND, path: PathBuf) -> Result<(), String> {
+    let filename = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| "Choose a valid filename for the QiCut multitrack EDL bundle".to_owned())?;
+    if !filename.to_ascii_lowercase().ends_with(".qicut-edl.zip") {
+        return Err("Choose a .qicut-edl.zip filename for the multitrack EDL bundle".to_owned());
+    }
+    let (_, project, sequence_id) = qicut_operation_context()?;
+    qicut_mark_busy("Exporting the complete sequence as a multitrack EDL ZIP…")?;
+
+    let hwnd_token = hwnd as usize;
+    let worker = thread::Builder::new()
+        .name("qicut-edl-bundle-export".to_owned())
+        .spawn(move || {
+            let result = qicut_export_edl_bundle(&project, &sequence_id, &path);
+            qicut_finish_operation(hwnd_token as HWND, result);
+        });
+    if let Err(error) = worker {
+        qicut_finish_operation(
+            hwnd,
+            Err(format!(
+                "Could not start the QiCut EDL bundle exporter: {error}"
+            )),
+        );
+    }
+    Ok(())
+}
+
+fn qicut_export_edl_bundle(
+    project: &QiCutProject,
+    sequence_id: &str,
+    path: &Path,
+) -> Result<QiCutUiOperationResult, String> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut temporary = tempfile::Builder::new()
+        .prefix(".QiCut-edl-bundle-")
+        .tempfile_in(parent)
+        .map_err(|error| {
+            format!("Could not create a temporary bundle beside the target: {error}")
+        })?;
+    let summary = qicut_nle_interchange::qicut_write_cmx3600_edl_bundle(
+        project,
+        sequence_id,
+        temporary.as_file_mut(),
+    )?;
+    temporary
+        .as_file()
+        .sync_all()
+        .map_err(|error| format!("Could not flush the QiCut EDL bundle: {error}"))?;
+    temporary
+        .persist(path)
+        .map_err(|error| format!("Could not save the QiCut EDL bundle: {}", error.error))?;
+
+    let mut status = format!(
+        "Exported {} CMX 3600 track(s), {} caption track(s), and {} event(s) to {}",
+        summary.edl_track_count,
+        summary.caption_track_count,
+        summary.event_count,
+        path.display()
+    );
+    if summary.diagnostic_count > 0 {
+        status.push_str(&format!(
+            "; {} compatibility note(s) across the sequence",
+            summary.diagnostic_count
+        ));
+        if summary.diagnostics_truncated {
+            status.push_str(" (some per-track notes were capped)");
+        }
+    }
+    Ok(QiCutUiOperationResult {
+        status,
+        project: None,
+        selected_track_id: None,
+        selected_clip_id: None,
+        playhead_us: None,
+        preview: None,
+    })
+}
+
 fn qicut_spawn_export_mode(hwnd: HWND, render_options: QiCutRenderOptions) -> Result<(), String> {
     let (store, project, sequence_id) = qicut_operation_context()?;
     qicut_spawn_export_with_context(hwnd, store, project, sequence_id, render_options)
