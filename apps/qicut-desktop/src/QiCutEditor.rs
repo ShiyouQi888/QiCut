@@ -6633,6 +6633,8 @@ pub(super) struct QiCutTimelineClipContextState {
     pub(super) selected_clip_count: usize,
     pub(super) can_edit: bool,
     pub(super) can_split: bool,
+    pub(super) can_link: bool,
+    pub(super) can_unlink: bool,
 }
 
 pub(super) fn qicut_selected_timeline_clip_context_state()
@@ -6660,6 +6662,8 @@ pub(super) fn qicut_selected_timeline_clip_context_state()
     clip_ids.dedup();
     let mut can_edit = true;
     let mut can_split = false;
+    let mut linked_clip_count = 0_usize;
+    let mut linked_group_ids = HashSet::new();
     for clip_id in &clip_ids {
         let (track, clip) = sequence
             .tracks
@@ -6673,6 +6677,10 @@ pub(super) fn qicut_selected_timeline_clip_context_state()
             })
             .ok_or_else(|| format!("Selected clip {clip_id} no longer exists"))?;
         can_edit &= !track.locked;
+        if let Some(link_group_id) = clip.link_group_id.as_ref() {
+            linked_clip_count += 1;
+            linked_group_ids.insert(link_group_id.clone());
+        }
         if clip_ids.len() == 1 && clip.id == *primary_clip_id && !track.locked {
             let duration_us = clip
                 .timeline_duration_us()
@@ -6684,10 +6692,16 @@ pub(super) fn qicut_selected_timeline_clip_context_state()
             can_split = state.playhead_us > clip.start_us && state.playhead_us < end_us;
         }
     }
+    let can_link = can_edit
+        && clip_ids.len() > 1
+        && !(linked_clip_count == clip_ids.len() && linked_group_ids.len() == 1);
+    let can_unlink = can_edit && linked_clip_count > 0;
     Ok(QiCutTimelineClipContextState {
         selected_clip_count: clip_ids.len(),
         can_edit,
         can_split,
+        can_link,
+        can_unlink,
     })
 }
 
@@ -6735,23 +6749,28 @@ pub(super) fn qicut_select_timeline_context_clip(track_id: String, clip_id: Stri
     let Some(mut state) = qicut_lock_state() else {
         return false;
     };
-    let belongs_to_active_track = state
-        .project
-        .as_ref()
-        .and_then(|project| {
-            project
-                .sequences
+    let context_clip_ids = state.project.as_ref().and_then(|project| {
+        let sequence = project
+            .sequences
+            .iter()
+            .find(|sequence| Some(&sequence.id) == state.selected_sequence_id.as_ref())?;
+        let track = sequence.tracks.iter().find(|track| track.id == track_id)?;
+        let clip = track.clips.iter().find(|clip| clip.id == clip_id)?;
+        Some(if let Some(link_group_id) = clip.link_group_id.as_deref() {
+            sequence
+                .tracks
                 .iter()
-                .find(|sequence| Some(&sequence.id) == state.selected_sequence_id.as_ref())
+                .flat_map(|track| &track.clips)
+                .filter(|candidate| candidate.link_group_id.as_deref() == Some(link_group_id))
+                .map(|linked_clip| linked_clip.id.clone())
+                .collect::<Vec<_>>()
+        } else {
+            vec![clip.id.clone()]
         })
-        .is_some_and(|sequence| {
-            sequence.tracks.iter().any(|track| {
-                track.id == track_id && track.clips.iter().any(|clip| clip.id == clip_id)
-            })
-        });
-    if !belongs_to_active_track {
+    });
+    let Some(context_clip_ids) = context_clip_ids else {
         return false;
-    }
+    };
 
     qicut_stop_playback_locked(&mut state);
     if !state
@@ -6759,7 +6778,7 @@ pub(super) fn qicut_select_timeline_context_clip(track_id: String, clip_id: Stri
         .iter()
         .any(|selected_id| selected_id == &clip_id)
     {
-        state.selected_clip_ids = vec![clip_id.clone()];
+        state.selected_clip_ids = context_clip_ids;
     }
     state.selected_clip_id = Some(clip_id.clone());
     state.selected_track_id = Some(track_id);
