@@ -286,22 +286,12 @@ pub(super) fn qicut_parse_openfilm_video_cutout(
         0.0,
         1.0,
     )?;
-    if edge != 0.0 || shrink != 0.0 {
-        qicut_css_warning(
-            diagnostics,
-            element,
-            "--of-cutout-edge/--of-cutout-shrink",
-            "the OpenFilm RGB chroma distance is rendered natively and edge/shrink values are retained for interchange, but QiCut does not yet apply the guided multi-scale matte smoothing or contraction/expansion",
-        );
-    }
-    if despill > 0.0 {
-        qicut_css_warning(
-            diagnostics,
-            element,
-            "--of-cutout-despill",
-            "QiCut applies OpenFilm's green-channel spill suppression; neighboring-background foreground decontamination is not yet applied",
-        );
-    }
+    qicut_css_warning(
+        diagnostics,
+        element,
+        "--of-cutout-mode/--of-cutout-edge/--of-cutout-shrink/--of-cutout-despill",
+        "the static OpenFilm mode-3 matte is rendered natively; FFmpeg's 8-bit RGBA intermediate can produce edge-coverage and foreground-color differences from OpenFilm's floating-point shader",
+    );
     Some(QiCutEffect::ChromaKey {
         color,
         similarity: tolerance,

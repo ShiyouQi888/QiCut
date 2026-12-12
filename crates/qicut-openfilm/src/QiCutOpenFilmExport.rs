@@ -907,11 +907,11 @@ fn qicut_openfilm_collect_clip_losses(
                     "uses FFmpeg's YUV color distance rather than OpenFilm's RGB-derived chroma axes"
                 }
                 qicut_project::QiCutChromaKeyAlgorithm::OpenFilmRgb => {
-                    "maps OpenFilm's RGB-derived chroma threshold and green spill suppression; guided edge/shrink matte processing and neighboring-background decontamination remain renderer differences"
+                    "renders OpenFilm's RGB-derived chroma threshold, guided edge matte, shrink/expand, neighboring-background decontamination, and green spill suppression; FFmpeg's 8-bit RGBA intermediate can differ in edge coverage and foreground-color values from OpenFilm's floating-point shader"
                 }
             };
             diagnostics.push(format!(
-                "Clip '{}' exports its ChromaKey as OpenFilm mode 3. QiCut {message}; edge={edge:.3} and shrink={shrink:.3} are retained in CSS for OpenFilm.",
+                "Clip '{}' exports its ChromaKey as OpenFilm mode 3. QiCut {message}; edge={edge:.3} and shrink={shrink:.3} are serialized in CSS.",
                 clip.id
             ));
         }

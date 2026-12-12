@@ -1254,6 +1254,14 @@ struct QiCutAnimatedDropShadowContext<'a> {
 
 enum QiCutVisualFilter {
     Chain(String),
+    OpenFilmChromaKey {
+        color: String,
+        tolerance: f64,
+        softness: f64,
+        edge: f64,
+        shrink: f64,
+        despill: f64,
+    },
     Perspective3d {
         width: u32,
         height: u32,
@@ -9242,6 +9250,27 @@ fn qicut_visual_geometry(
 
     let mut filters = Vec::new();
     for effect in &visual.effects {
+        if let QiCutEffect::ChromaKey {
+            color,
+            similarity,
+            blend,
+            algorithm: QiCutChromaKeyAlgorithm::OpenFilmRgb,
+            edge,
+            shrink,
+            despill,
+        } = effect
+        {
+            filters.push(QiCutVisualFilter::OpenFilmChromaKey {
+                color: color.clone(),
+                tolerance: *similarity,
+                softness: *blend,
+                edge: *edge,
+                shrink: *shrink,
+                despill: *despill,
+            });
+        }
+    }
+    for effect in &visual.effects {
         if let QiCutEffect::ColorInputTransform { lut_id } = effect {
             let path =
                 lut_paths
@@ -9537,18 +9566,15 @@ fn qicut_visual_geometry(
                     similarity,
                     blend,
                     algorithm,
-                    despill,
                     ..
-                } => Some(match algorithm {
-                    QiCutChromaKeyAlgorithm::FfmpegYuv => format!(
+                } => match algorithm {
+                    QiCutChromaKeyAlgorithm::FfmpegYuv => Some(format!(
                         "format=yuva444p,chromakey=0x{color}:{similarity}:{blend},format=rgba",
                         similarity = qicut_chroma_key_number(*similarity),
                         blend = qicut_chroma_key_number(*blend),
-                    ),
-                    QiCutChromaKeyAlgorithm::OpenFilmRgb => {
-                        qicut_openfilm_chroma_key_filter(color, *similarity, *blend, *despill)
-                    }
-                }),
+                    )),
+                    QiCutChromaKeyAlgorithm::OpenFilmRgb => None,
+                },
                 QiCutEffect::CssGlow { .. } | QiCutEffect::CssDropShadow { .. } => None,
                 QiCutEffect::RgbCurves {
                     master,
@@ -10187,6 +10213,55 @@ fn qicut_visual_filter_graph(
                     graph.push(',');
                     graph.push_str(filter);
                 }
+            }
+            QiCutVisualFilter::OpenFilmChromaKey {
+                color,
+                tolerance,
+                softness,
+                edge,
+                shrink,
+                despill,
+            } => {
+                let id = format!("{graph_id}_openfilm_key_{step_index}");
+                let source = format!("{id}_source");
+                let work = format!("{id}_work");
+                let original_alpha = format!("{id}_original_alpha");
+                let raw = format!("{id}_raw");
+                let refined = format!("{id}_refined");
+                let color_source = format!("{id}_color");
+                let decontaminated = format!("{id}_decontaminated");
+                let spill_output = format!("{id}_spill");
+                let matte_source = format!("{id}_matte_source");
+                let matte = format!("{id}_matte");
+                let alpha_product = format!("{id}_alpha_product");
+                let output = format!("{id}_out");
+                if let Some(label) = active_label.take() {
+                    graph.push_str(&format!(";[{label}]format=rgba,split=2[{source}][{work}]"));
+                } else {
+                    graph.push_str(&format!(",format=rgba,split=2[{source}][{work}]"));
+                }
+                let raw_filter = qicut_openfilm_raw_chroma_filter(color, *tolerance, *softness);
+                graph.push_str(&format!(
+                    ";[{source}]alphaextract,format=gray[{original_alpha}];[{work}]{raw_filter}[{raw}]"
+                ));
+                let mut color_label;
+                if *despill > 0.0 {
+                    let unmix_filter = qicut_openfilm_unmix_filter(*edge, *shrink, *despill);
+                    graph.push_str(&format!(";[{raw}]{unmix_filter}[{decontaminated}]"));
+                    color_label = decontaminated;
+                } else {
+                    let matte_filter = qicut_openfilm_refined_matte_filter(*edge, *shrink);
+                    graph.push_str(&format!(";[{raw}]{matte_filter}[{refined}]"));
+                    color_label = refined;
+                }
+                if let Some(spill_filter) = qicut_openfilm_green_spill_filter(color, *despill) {
+                    graph.push_str(&format!(";[{color_label}]{spill_filter}[{spill_output}]"));
+                    color_label = spill_output;
+                }
+                graph.push_str(&format!(
+                    ";[{color_label}]split=2[{color_source}][{matte_source}];[{matte_source}]alphaextract,format=gray[{matte}];[{original_alpha}][{matte}]blend=all_mode=multiply:all_opacity=1,format=gray[{alpha_product}];[{color_source}][{alpha_product}]alphamerge[{output}]"
+                ));
+                active_label = Some(output);
             }
             QiCutVisualFilter::Perspective3d {
                 width,
@@ -11108,50 +11183,182 @@ fn qicut_chroma_key_number(value: f64) -> String {
     }
 }
 
-fn qicut_openfilm_chroma_key_filter(
-    color: &str,
-    tolerance: f64,
-    softness: f64,
-    despill: f64,
-) -> String {
+fn qicut_openfilm_key_rgb(color: &str) -> [f64; 3] {
     let channel = |offset: usize| {
         color
             .get(offset..offset + 2)
             .and_then(|value| u8::from_str_radix(value, 16).ok())
             .map_or(0.0, |value| f64::from(value) / 255.0)
     };
-    let key_red = channel(0);
-    let key_green = channel(2);
-    let key_blue = channel(4);
-    let key_luma = 0.2126 * key_red + 0.7152 * key_green + 0.0722 * key_blue;
-    let red = "(r(X,Y)/255)";
-    let green = "(g(X,Y)/255)";
-    let blue = "(b(X,Y)/255)";
-    let luma = format!("(0.2126*{red}+0.7152*{green}+0.0722*{blue})");
-    let distance = format!(
-        "sqrt(pow(({blue}-{luma})-({}),2)+pow(({red}-{luma})-({}),2))",
-        qicut_chroma_key_number(key_blue - key_luma),
-        qicut_chroma_key_number(key_red - key_luma),
+    [channel(0), channel(2), channel(4)]
+}
+
+fn qicut_openfilm_raw_chroma_alpha(
+    x: &str,
+    y: &str,
+    key: [f64; 3],
+    tolerance: f64,
+    softness: f64,
+) -> String {
+    let key_luma = 0.2126 * key[0] + 0.7152 * key[1] + 0.0722 * key[2];
+    let red = format!("r({x},{y})");
+    let green = format!("g({x},{y})");
+    let blue = format!("b({x},{y})");
+    let chroma_blue = format!(
+        "((-0.2126*{red}-0.7152*{green}+0.9278*{blue})/255-{})",
+        qicut_chroma_key_number(key[2] - key_luma),
     );
+    let chroma_red = format!(
+        "((0.7874*{red}-0.7152*{green}-0.0722*{blue})/255-{})",
+        qicut_chroma_key_number(key[0] - key_luma),
+    );
+    let distance = format!("sqrt(pow({chroma_blue},2)+pow({chroma_red},2))");
     let low = qicut_chroma_key_number(tolerance * 0.9);
     let high = qicut_chroma_key_number(tolerance * 0.9 + 0.005 + softness * 0.45);
     let amount = format!("clip((({distance})-({low}))/(({high})-({low})),0,1)");
-    let coverage = format!("({amount})*({amount})*(3-2*({amount}))");
-    let key_green_excess = (key_green - key_red.max(key_blue)).max(0.0);
-    let spill = if key_green_excess >= 0.1 {
-        despill
-    } else {
-        0.0
-    };
-    let despilled_green = format!(
-        "(g(X,Y)-max(0,g(X,Y)-max(r(X,Y),b(X,Y)))*{})",
-        qicut_chroma_key_number(spill),
-    );
+    format!("({amount})*({amount})*(3-2*({amount}))")
+}
+
+fn qicut_openfilm_raw_chroma_filter(color: &str, tolerance: f64, softness: f64) -> String {
+    let key = qicut_openfilm_key_rgb(color);
+    let alpha = qicut_openfilm_raw_chroma_alpha("X", "Y", key, tolerance, softness);
     format!(
-        "format=rgba,geq=r='r(X,Y)':g='{}':b='b(X,Y)':a='alpha(X,Y)*({})':interpolation=bilinear",
-        qicut_escape_filter_expression(&despilled_green),
-        qicut_escape_filter_expression(&coverage),
+        "geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='255*({})':interpolation=bilinear",
+        qicut_escape_filter_expression(&alpha),
     )
+}
+
+fn qicut_openfilm_sample_coordinates(dx: i32, dy: i32, radius: &str) -> (String, String) {
+    (
+        format!("clip(X+({dx})*({radius}),0,W-1)"),
+        format!("clip(Y+({dy})*({radius}),0,H-1)"),
+    )
+}
+
+fn qicut_openfilm_refined_matte_expression(edge: f64, shrink: f64) -> String {
+    let base = "(alpha(X,Y)/255)".to_owned();
+    let mut matte = base.clone();
+    if edge > 0.0 {
+        let radius = qicut_chroma_key_number(0.25 + edge * 1.75);
+        let mut weighted_alpha = base.clone();
+        let mut total_weight = "1".to_owned();
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                let (x, y) = qicut_openfilm_sample_coordinates(dx, dy, &radius);
+                let neighbor = format!("(alpha({x},{y})/255)");
+                let difference_red = format!("((r({x},{y})-r(X,Y))/255)");
+                let difference_green = format!("((g({x},{y})-g(X,Y))/255)");
+                let difference_blue = format!("((b({x},{y})-b(X,Y))/255)");
+                let spatial_distance = dx * dx + dy * dy;
+                let weight = format!(
+                    "exp(-55*(pow({difference_red},2)+pow({difference_green},2)+pow({difference_blue},2))-0.35*{spatial_distance})"
+                );
+                weighted_alpha = format!("({weighted_alpha}+({neighbor})*({weight}))");
+                total_weight = format!("({total_weight}+({weight}))");
+            }
+        }
+        let edge = qicut_chroma_key_number(edge);
+        matte = format!("((1-({edge}))*({base})+({edge})*(({weighted_alpha})/({total_weight})))");
+    }
+    if shrink != 0.0 {
+        let mut samples = vec![base.clone()];
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                if dx == 0 && dy == 0 {
+                    continue;
+                }
+                let radius = qicut_chroma_key_number(0.25 + edge * 1.75);
+                let (x, y) = qicut_openfilm_sample_coordinates(dx, dy, &radius);
+                samples.push(format!("(alpha({x},{y})/255)"));
+            }
+        }
+        let target = if shrink > 0.0 {
+            samples
+                .into_iter()
+                .reduce(|left, right| format!("min({left},{right})"))
+                .unwrap_or_else(|| base.clone())
+        } else {
+            samples
+                .into_iter()
+                .reduce(|left, right| format!("max({left},{right})"))
+                .unwrap_or_else(|| base.clone())
+        };
+        let amount = qicut_chroma_key_number(shrink.abs());
+        matte = format!("((1-({amount}))*({matte})+({amount})*({target}))");
+    }
+    matte
+}
+
+fn qicut_openfilm_unmix_channel_expression(
+    channel: &str,
+    edge: f64,
+    shrink: f64,
+    despill: f64,
+) -> String {
+    let matte = qicut_openfilm_refined_matte_expression(edge, shrink);
+    let mut background_weights = Vec::with_capacity(9);
+    let mut background_channels = Vec::with_capacity(9);
+    for dx in -1..=1 {
+        for dy in -1..=1 {
+            let (x, y) = qicut_openfilm_sample_coordinates(dx, dy, "6");
+            let alpha = format!("(alpha({x},{y})/255)");
+            let weight = format!("pow(1-({alpha}),6)");
+            background_channels.push(format!("(({channel}({x},{y})/255)*({weight}))"));
+            background_weights.push(weight);
+        }
+    }
+    let background_weight = format!("({})", background_weights.join("+"));
+    let background = format!(
+        "(({})/max({background_weight},0.000001))",
+        background_channels.join("+")
+    );
+    let source = format!("({channel}(X,Y)/255)");
+    let foreground =
+        format!("clip((({source}-(1-({matte}))*({background}))/max(({matte}),0.15)),0,1)");
+    let amount = qicut_chroma_key_number(despill);
+    let smoothstep = format!("clip((({matte})-0.7)/0.3,0,1)");
+    let mix = format!("({amount}*(1-({smoothstep})*({smoothstep})*(3-2*({smoothstep}))))");
+    format!(
+        "255*if(gt({background_weight},0.1)*gt(({matte}),0.015)*lt(({matte}),0.985),({source})*(1-({mix}))+({foreground})*({mix}),{source})"
+    )
+}
+
+fn qicut_openfilm_refined_matte_filter(edge: f64, shrink: f64) -> String {
+    let matte = qicut_openfilm_refined_matte_expression(edge, shrink);
+    format!(
+        "geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='255*({})':interpolation=bilinear,format=rgba",
+        qicut_escape_filter_expression(&matte),
+    )
+}
+
+fn qicut_openfilm_unmix_filter(edge: f64, shrink: f64, despill: f64) -> String {
+    let matte = qicut_openfilm_refined_matte_expression(edge, shrink);
+    let red = qicut_openfilm_unmix_channel_expression("r", edge, shrink, despill);
+    let green = qicut_openfilm_unmix_channel_expression("g", edge, shrink, despill);
+    let blue = qicut_openfilm_unmix_channel_expression("b", edge, shrink, despill);
+    format!(
+        "geq=r='{}':g='{}':b='{}':a='255*({})':interpolation=bilinear,format=rgba",
+        qicut_escape_filter_expression(&red),
+        qicut_escape_filter_expression(&green),
+        qicut_escape_filter_expression(&blue),
+        qicut_escape_filter_expression(&matte),
+    )
+}
+
+fn qicut_openfilm_green_spill_filter(color: &str, despill: f64) -> Option<String> {
+    let [key_red, key_green, key_blue] = qicut_openfilm_key_rgb(color);
+    let key_green_excess = (key_green - key_red.max(key_blue)).max(0.0);
+    if key_green_excess < 0.1 || despill == 0.0 {
+        return None;
+    }
+    let green = format!(
+        "clip(g(X,Y)-max(0,g(X,Y)-max(r(X,Y),b(X,Y)))*{},0,255)",
+        qicut_chroma_key_number(despill),
+    );
+    Some(format!(
+        "geq=r='r(X,Y)':g='{}':b='b(X,Y)':a='alpha(X,Y)':interpolation=bilinear",
+        qicut_escape_filter_expression(&green),
+    ))
 }
 
 fn qicut_atempo_factors(rate: QiCutRational) -> Vec<f64> {

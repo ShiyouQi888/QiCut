@@ -1634,10 +1634,10 @@ pub enum QiCutEffect {
         /// Legacy FFmpeg YUV or OpenFilm's RGB-derived luma/chroma distance.
         #[serde(default)]
         algorithm: QiCutChromaKeyAlgorithm,
-        /// OpenFilm guided matte edge softness, 0..1; retained for interchange.
+        /// OpenFilm guided matte edge softness, 0..1.
         #[serde(default)]
         edge: f64,
-        /// OpenFilm matte contraction/expansion, -1..1; retained for interchange.
+        /// OpenFilm matte contraction/expansion, -1..1.
         #[serde(default)]
         shrink: f64,
         /// Green-screen spill suppression, 0..1.
