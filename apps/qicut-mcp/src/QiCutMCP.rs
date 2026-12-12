@@ -3443,6 +3443,43 @@ pub struct QiCutClipEffectAppendInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutClipEffectReplaceInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    pub clip_id: String,
+    /// Zero-based position of an existing effect to replace.
+    #[schemars(range(min = 0, max = 63))]
+    pub index: usize,
+    pub effect: QiCutEffect,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutClipEffectRemoveInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    pub clip_id: String,
+    /// Zero-based position of an existing effect to remove.
+    #[schemars(range(min = 0, max = 63))]
+    pub index: usize,
+}
+
+enum QiCutClipEffectStackEdit {
+    Insert {
+        index: Option<usize>,
+        effect: QiCutEffect,
+    },
+    Replace {
+        index: usize,
+        effect: QiCutEffect,
+    },
+    Remove {
+        index: usize,
+    },
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutClipApplyOpenFilmFilterInput {
     pub project_id: String,
     pub expected_revision: u64,
@@ -4893,6 +4930,8 @@ impl QiCutMcpServer {
                 "clip.set_blend_mode",
                 "clip.set_effects",
                 "clip.effect.append",
+                "clip.effect.replace",
+                "clip.effect.remove",
                 "clip.apply_openfilm_filter",
                 "clip.apply_openfilm_filter_batch",
                 "clip.match_color",
@@ -5346,6 +5385,19 @@ impl QiCutMcpServer {
             "asset_kinds": [QiCutAssetKind::Video, QiCutAssetKind::Audio, QiCutAssetKind::Image],
             "time_unit": "integer microseconds",
             "rates": "positive rational numerator/denominator"
+        });
+        capabilities["clip_effect_stack_editing"] = json!({
+            "available": true,
+            "maximum_effects_per_clip": 64,
+            "index_base": 0,
+            "tools": {
+                "insert_or_append_one": "clip.effect.append",
+                "replace_one": "clip.effect.replace",
+                "remove_one": "clip.effect.remove",
+                "replace_complete_stack": "clip.set_effects"
+            },
+            "single_effect_edits": "Each operation preserves all unaffected effects and their order, and commits through one revision-checked undoable project transaction.",
+            "invalid_index_behavior": "The complete edit is rejected without changing the project."
         });
         capabilities["timeline_video_cutout"] = json!({
             "available": true,
@@ -17474,16 +17526,76 @@ impl QiCutMcpServer {
         &self,
         Parameters(input): Parameters<QiCutClipEffectAppendInput>,
     ) -> Json<QiCutToolResponse> {
-        let project = match self.project_for(&input.project_id) {
+        self.qicut_clip_effect_stack_edit(
+            input.project_id,
+            input.expected_revision,
+            input.operation_id,
+            input.clip_id,
+            QiCutClipEffectStackEdit::Insert {
+                index: input.index,
+                effect: input.effect,
+            },
+        )
+        .await
+    }
+
+    #[tool(
+        name = "clip.effect.replace",
+        description = "Replace exactly one existing typed effect at a zero-based index while preserving every other effect and its order. The maximum valid index is 63 and the actual index must exist. The replacement is committed through the revision-checked undoable SetClipEffects transaction and the resulting complete stack is validated. Locked tracks, stale revisions, invalid indices, or an invalid resulting stack are rejected. Use clip.set_effects only when intentionally replacing the entire stack."
+    )]
+    async fn clip_effect_replace(
+        &self,
+        Parameters(input): Parameters<QiCutClipEffectReplaceInput>,
+    ) -> Json<QiCutToolResponse> {
+        self.qicut_clip_effect_stack_edit(
+            input.project_id,
+            input.expected_revision,
+            input.operation_id,
+            input.clip_id,
+            QiCutClipEffectStackEdit::Replace {
+                index: input.index,
+                effect: input.effect,
+            },
+        )
+        .await
+    }
+
+    #[tool(
+        name = "clip.effect.remove",
+        description = "Remove exactly one existing typed effect at a zero-based index while preserving every other effect and its order. The maximum valid index is 63 and the actual index must exist. The removal is committed through the revision-checked undoable SetClipEffects transaction and the resulting stack is validated. Locked tracks, stale revisions, invalid indices, or an invalid resulting stack are rejected."
+    )]
+    async fn clip_effect_remove(
+        &self,
+        Parameters(input): Parameters<QiCutClipEffectRemoveInput>,
+    ) -> Json<QiCutToolResponse> {
+        self.qicut_clip_effect_stack_edit(
+            input.project_id,
+            input.expected_revision,
+            input.operation_id,
+            input.clip_id,
+            QiCutClipEffectStackEdit::Remove { index: input.index },
+        )
+        .await
+    }
+
+    async fn qicut_clip_effect_stack_edit(
+        &self,
+        project_id: String,
+        expected_revision: u64,
+        operation_id: String,
+        clip_id: String,
+        edit: QiCutClipEffectStackEdit,
+    ) -> Json<QiCutToolResponse> {
+        let project = match self.project_for(&project_id) {
             Ok(project) => project,
             Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
         };
-        if project.revision != input.expected_revision {
+        if project.revision != expected_revision {
             return Self::response_error(
                 "REVISION_CONFLICT",
                 format!(
                     "expected revision {}, current revision is {}",
-                    input.expected_revision, project.revision
+                    expected_revision, project.revision
                 ),
             );
         }
@@ -17495,7 +17607,7 @@ impl QiCutMcpServer {
                 track
                     .clips
                     .iter()
-                    .find(|clip| clip.id == input.clip_id)
+                    .find(|clip| clip.id == clip_id)
                     .map(|clip| (track.locked, clip.visual.effects.clone()))
             });
         let Some((track_locked, mut effects)) = target else {
@@ -17504,30 +17616,55 @@ impl QiCutMcpServer {
         if track_locked {
             return Self::response_error("TRACK_LOCKED", "the clip's track is locked");
         }
-        if effects.len() >= 64 {
-            return Self::response_error(
-                "EFFECT_LIMIT_REACHED",
-                "the clip already has the maximum of 64 effects",
-            );
+        match edit {
+            QiCutClipEffectStackEdit::Insert { index, effect } => {
+                if effects.len() >= 64 {
+                    return Self::response_error(
+                        "EFFECT_LIMIT_REACHED",
+                        "the clip already has the maximum of 64 effects",
+                    );
+                }
+                let index = index.unwrap_or(effects.len());
+                if index > effects.len() {
+                    return Self::response_error(
+                        "INVALID_EFFECT_INDEX",
+                        format!(
+                            "insert index must be between 0 and the current stack length ({})",
+                            effects.len()
+                        ),
+                    );
+                }
+                effects.insert(index, effect);
+            }
+            QiCutClipEffectStackEdit::Replace { index, effect } => {
+                let Some(slot) = effects.get_mut(index) else {
+                    return Self::response_error(
+                        "INVALID_EFFECT_INDEX",
+                        format!(
+                            "replace index must identify an existing effect (stack length: {})",
+                            effects.len()
+                        ),
+                    );
+                };
+                *slot = effect;
+            }
+            QiCutClipEffectStackEdit::Remove { index } => {
+                if index >= effects.len() {
+                    return Self::response_error(
+                        "INVALID_EFFECT_INDEX",
+                        format!(
+                            "remove index must identify an existing effect (stack length: {})",
+                            effects.len()
+                        ),
+                    );
+                }
+                effects.remove(index);
+            }
         }
-        let index = input.index.unwrap_or(effects.len());
-        if index > effects.len() {
-            return Self::response_error(
-                "INVALID_EFFECT_INDEX",
-                format!(
-                    "index must be between 0 and the current stack length ({})",
-                    effects.len()
-                ),
-            );
-        }
-        effects.insert(index, input.effect);
-        let command = QiCutEditCommand::SetClipEffects {
-            clip_id: input.clip_id,
-            effects,
-        };
+        let command = QiCutEditCommand::SetClipEffects { clip_id, effects };
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {
-            store.apply(&input.operation_id, input.expected_revision, command)
+            store.apply(&operation_id, expected_revision, command)
         })
         .await
         {
