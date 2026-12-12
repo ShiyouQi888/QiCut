@@ -18,6 +18,7 @@ qicut-color.workspace = true
 qicut-core.workspace = true
 qicut-media.workspace = true
 qicut-project.workspace = true
+qicut-vision.workspace = true
 fontdb.workspace = true
 image.workspace = true
 read-fonts.workspace = true

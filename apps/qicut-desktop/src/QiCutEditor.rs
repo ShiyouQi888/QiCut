@@ -667,23 +667,27 @@ impl QiCutDesktopColorWheelZone {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum QiCutChromaKeyParameter {
     Algorithm,
+    Model,
     #[default]
     Similarity,
     Blend,
     Edge,
     Shrink,
     Despill,
+    TemporalStability,
 }
 
 impl QiCutChromaKeyParameter {
     pub(super) fn qicut_label(self) -> &'static str {
         match self {
             Self::Algorithm => "Algorithm",
+            Self::Model => "Model",
             Self::Similarity => "Similarity",
             Self::Blend => "Softness",
             Self::Edge => "Edge",
             Self::Shrink => "Shrink",
             Self::Despill => "Despill",
+            Self::TemporalStability => "Temporal",
         }
     }
 }
@@ -17284,11 +17288,44 @@ pub(super) fn qicut_adjust_selected_clip_effect(
                     {
                         (despill, 0.05, 0.0, 1.0)
                     }
-                    _ => {
-                        return Err(
-                            "This chroma key mode does not expose that parameter".to_owned()
-                        );
+                    _ => (similarity, 0.01, 0.00001, 1.0),
+                };
+                let next = (*value + direction * step).clamp(minimum, maximum);
+                let changed = (next - *value).abs() >= f64::EPSILON;
+                *value = next;
+                changed
+            }
+        }
+        QiCutEffect::VideoCutout {
+            model,
+            edge,
+            shrink,
+            temporal_stability,
+        } => {
+            if chroma_key_parameter == QiCutChromaKeyParameter::Model {
+                let models = [
+                    qicut_project::QiCutVideoCutoutModel::PersonFast,
+                    qicut_project::QiCutVideoCutoutModel::Portrait,
+                    qicut_project::QiCutVideoCutoutModel::Subject,
+                    qicut_project::QiCutVideoCutoutModel::VitMatte,
+                ];
+                let current = models.iter().position(|value| value == model).unwrap_or(0);
+                let next = if direction > 0.0 {
+                    (current + 1) % models.len()
+                } else {
+                    (current + models.len() - 1) % models.len()
+                };
+                let changed = *model != models[next];
+                *model = models[next];
+                changed
+            } else {
+                let (value, step, minimum, maximum) = match chroma_key_parameter {
+                    QiCutChromaKeyParameter::Edge => (edge, 0.05, 0.0, 1.0),
+                    QiCutChromaKeyParameter::Shrink => (shrink, 0.05, -1.0, 1.0),
+                    QiCutChromaKeyParameter::TemporalStability => {
+                        (temporal_stability, 0.05, 0.0, 1.0)
                     }
+                    _ => (edge, 0.05, 0.0, 1.0),
                 };
                 let next = (*value + direction * step).clamp(minimum, maximum);
                 let changed = (next - *value).abs() >= f64::EPSILON;
@@ -17407,8 +17444,8 @@ pub(super) fn qicut_cycle_selected_chroma_key_parameter(index: usize) -> Result<
     let clip_id = state
         .selected_clip_id
         .as_deref()
-        .ok_or_else(|| "Select a clip before editing its chroma key".to_owned())?;
-    let algorithm = state
+        .ok_or_else(|| "Select a clip before editing its effect".to_owned())?;
+    let effect = state
         .project
         .as_ref()
         .and_then(|project| {
@@ -17420,30 +17457,36 @@ pub(super) fn qicut_cycle_selected_chroma_key_parameter(index: usize) -> Result<
                 .find(|clip| clip.id == clip_id)
         })
         .and_then(|clip| clip.visual.effects.get(index))
-        .and_then(|effect| match effect {
-            QiCutEffect::ChromaKey { algorithm, .. } => Some(*algorithm),
-            _ => None,
-        })
-        .ok_or_else(|| "Selected chroma key effect no longer exists".to_owned())?;
-    let parameters: &[QiCutChromaKeyParameter] = match algorithm {
-        QiCutChromaKeyAlgorithm::FfmpegYuv => &[
-            QiCutChromaKeyParameter::Similarity,
-            QiCutChromaKeyParameter::Blend,
-            QiCutChromaKeyParameter::Algorithm,
-        ],
-        QiCutChromaKeyAlgorithm::OpenFilmRgb => &[
-            QiCutChromaKeyParameter::Similarity,
-            QiCutChromaKeyParameter::Blend,
+        .cloned()
+        .ok_or_else(|| "Selected clip effect no longer exists".to_owned())?;
+    let parameters = match effect {
+        QiCutEffect::ChromaKey { algorithm, .. } => match algorithm {
+            QiCutChromaKeyAlgorithm::FfmpegYuv => vec![
+                QiCutChromaKeyParameter::Similarity,
+                QiCutChromaKeyParameter::Blend,
+                QiCutChromaKeyParameter::Algorithm,
+            ],
+            QiCutChromaKeyAlgorithm::OpenFilmRgb => vec![
+                QiCutChromaKeyParameter::Similarity,
+                QiCutChromaKeyParameter::Blend,
+                QiCutChromaKeyParameter::Edge,
+                QiCutChromaKeyParameter::Shrink,
+                QiCutChromaKeyParameter::Despill,
+                QiCutChromaKeyParameter::Algorithm,
+            ],
+        },
+        QiCutEffect::VideoCutout { .. } => vec![
+            QiCutChromaKeyParameter::Model,
             QiCutChromaKeyParameter::Edge,
             QiCutChromaKeyParameter::Shrink,
-            QiCutChromaKeyParameter::Despill,
-            QiCutChromaKeyParameter::Algorithm,
+            QiCutChromaKeyParameter::TemporalStability,
         ],
+        _ => return Err("Selected effect has no cycleable inspector parameters".to_owned()),
     };
     let current = parameters
         .iter()
         .position(|parameter| *parameter == state.inspector_chroma_key_parameter)
-        .unwrap_or(0);
+        .unwrap_or(parameters.len() - 1);
     state.inspector_chroma_key_parameter = parameters[(current + 1) % parameters.len()];
     state.inspector_curve_effect_index = None;
     state.inspector_curve_graph_drag = None;
@@ -20410,6 +20453,7 @@ fn qicut_effect_name(effect: &QiCutEffect) -> &'static str {
         QiCutEffect::FilterInvert { .. } => "CSS invert",
         QiCutEffect::OpenFilmFilter { .. } => "OpenFilm filter",
         QiCutEffect::ChromaKey { .. } => "Chroma key",
+        QiCutEffect::VideoCutout { .. } => "AI video cutout",
         QiCutEffect::RgbCurves { .. } => "RGB curves",
         QiCutEffect::HueCurves { .. } => "Hue curves",
         QiCutEffect::ColorMatch { .. } => "Color match",

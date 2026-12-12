@@ -58,6 +58,7 @@ const QICUT_BIREFNET_INPUT_ELEMENTS: usize =
     QICUT_BIREFNET_INPUT_SIDE as usize * QICUT_BIREFNET_INPUT_SIDE as usize;
 const QICUT_IMAGE_PIXEL_LIMIT: u64 = 128_000_000;
 const QICUT_VIDEO_CUTOUT_MAX_FRAMES: u64 = 600;
+const QICUT_VIDEO_CUTOUT_SEGMENT_MAX_FRAMES: u64 = 108_000;
 const QICUT_VIDEO_CHROMA_PIXEL_LIMIT: u64 = 16_777_216;
 const QICUT_VIDEO_TEMPORAL_PIXEL_DELTA_MAX: f32 = 48.0;
 const QICUT_VIDEO_TEMPORAL_SCENE_CUT_MEAN_DELTA: f64 = 24.0;
@@ -320,12 +321,53 @@ pub async fn qicut_cutout_video(
     model: QiCutVisionVideoModel,
     mask_options: QiCutVisionMaskOptions,
 ) -> Result<QiCutVisionVideoCutoutResult, QiCutVisionError> {
+    qicut_cutout_video_inner(
+        source_path.as_ref(),
+        output_path.as_ref(),
+        None,
+        model,
+        mask_options,
+    )
+    .await
+}
+
+/// Remove the background only from a source-time range and return a matching alpha MOV.
+pub async fn qicut_cutout_video_segment(
+    source_path: impl AsRef<Path>,
+    output_path: impl AsRef<Path>,
+    source_in_us: u64,
+    source_out_us: u64,
+    model: QiCutVisionVideoModel,
+    mask_options: QiCutVisionMaskOptions,
+) -> Result<QiCutVisionVideoCutoutResult, QiCutVisionError> {
+    if source_out_us <= source_in_us {
+        return Err(QiCutVisionError::InvalidInput(
+            "video cutout source_out_us must be greater than source_in_us".to_owned(),
+        ));
+    }
+    qicut_cutout_video_inner(
+        source_path.as_ref(),
+        output_path.as_ref(),
+        Some((source_in_us, source_out_us)),
+        model,
+        mask_options,
+    )
+    .await
+}
+
+async fn qicut_cutout_video_inner(
+    source_path: &Path,
+    output_path: &Path,
+    source_range_us: Option<(u64, u64)>,
+    model: QiCutVisionVideoModel,
+    mask_options: QiCutVisionMaskOptions,
+) -> Result<QiCutVisionVideoCutoutResult, QiCutVisionError> {
     let _permit = timeout(QICUT_VISION_QUEUE_TIMEOUT, QICUT_VISION_JOB_GATE.acquire())
         .await
         .map_err(|_| QiCutVisionError::Timeout)?
         .map_err(|error| QiCutVisionError::Worker(error.to_string()))?;
-    let source_path = source_path.as_ref().to_path_buf();
-    let output_path = output_path.as_ref().to_path_buf();
+    let source_path = source_path.to_path_buf();
+    let output_path = output_path.to_path_buf();
     qicut_validate_video_cutout_paths(&source_path, &output_path)?;
     if !mask_options.edge.is_finite() || !(0.0..=1.0).contains(&mask_options.edge) {
         return Err(QiCutVisionError::InvalidInput(
@@ -377,13 +419,23 @@ pub async fn qicut_cutout_video(
         }
         QiCutVisionVideoModel::VitMatte => qicut_vitmatte_analysis_dimensions(width, height),
     };
-    let duration_us = video
+    let source_duration_us = video
         .duration_us
         .or(media.duration_us)
         .filter(|duration| *duration > 0)
         .ok_or_else(|| {
             QiCutVisionError::InvalidInput("the source video has no finite duration".to_owned())
         })?;
+    let (source_in_us, duration_us) = if let Some((source_in_us, source_out_us)) = source_range_us {
+        if source_in_us >= source_out_us || source_out_us > source_duration_us {
+            return Err(QiCutVisionError::InvalidInput(format!(
+                "video cutout source range {source_in_us}..{source_out_us} us exceeds source duration {source_duration_us} us"
+            )));
+        }
+        (source_in_us, source_out_us - source_in_us)
+    } else {
+        (0, source_duration_us)
+    };
     let rate = video
         .frame_rate
         .filter(|rate| {
@@ -398,12 +450,18 @@ pub async fn qicut_cutout_video(
         })?;
     let rate_value = f64::from(rate.numerator) / f64::from(rate.denominator);
     let estimated_frames = ((duration_us as f64 / 1_000_000.0) * rate_value).ceil();
+    let max_frames = if source_range_us.is_some() {
+        QICUT_VIDEO_CUTOUT_SEGMENT_MAX_FRAMES
+    } else {
+        QICUT_VIDEO_CUTOUT_MAX_FRAMES
+    };
     if !estimated_frames.is_finite()
         || estimated_frames < 1.0
-        || estimated_frames > QICUT_VIDEO_CUTOUT_MAX_FRAMES as f64
+        || estimated_frames > max_frames as f64
     {
         return Err(QiCutVisionError::InvalidInput(format!(
-            "video cutout is limited to {QICUT_VIDEO_CUTOUT_MAX_FRAMES} output frames (about 20 seconds at 30 fps)"
+            "video cutout is limited to {max_frames} output frames (about {:.1} seconds at the source frame rate)",
+            max_frames as f64 / rate_value
         )));
     }
 
@@ -469,6 +527,8 @@ pub async fn qicut_cutout_video(
             model_path: model_path.as_deref(),
             coarse_model_path: coarse_model_path.as_deref(),
             model,
+            source_in_us,
+            max_frames,
             width,
             height,
             analysis_width,
@@ -542,6 +602,8 @@ struct QiCutVideoCutoutPlan<'a> {
     model_path: Option<&'a Path>,
     coarse_model_path: Option<&'a Path>,
     model: QiCutVisionVideoModel,
+    source_in_us: u64,
+    max_frames: u64,
     width: u32,
     height: u32,
     analysis_width: u32,
@@ -562,6 +624,8 @@ async fn qicut_process_video_cutout(
         model_path,
         coarse_model_path,
         model,
+        source_in_us,
+        max_frames,
         width,
         height,
         analysis_width,
@@ -596,23 +660,20 @@ async fn qicut_process_video_cutout(
     } else {
         None
     };
+    let source_in = format!("{:.6}", source_in_us as f64 / 1_000_000.0);
     let mut decoder = Command::new(ffmpeg)
         .kill_on_drop(true)
-        .args(["-v", "error", "-nostdin", "-i"])
+        .args(["-v", "error", "-nostdin", "-ss"])
+        .arg(&source_in)
+        .arg("-i")
         .arg(source_path)
         .args(["-map", "0:v:0", "-vf"])
         .arg(format!(
             "fps={rate},scale={analysis_width}:{analysis_height}:flags=bicubic"
         ))
-        .args([
-            "-frames:v",
-            "601",
-            "-f",
-            "rawvideo",
-            "-pix_fmt",
-            source_pixel_format,
-            "pipe:1",
-        ])
+        .args(["-frames:v"])
+        .arg(max_frames.saturating_add(1).to_string())
+        .args(["-f", "rawvideo", "-pix_fmt", source_pixel_format, "pipe:1"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -643,7 +704,9 @@ async fn qicut_process_video_cutout(
     let duration = format!("{:.6}", duration_us as f64 / 1_000_000.0);
     let mut encoder = Command::new(ffmpeg)
         .kill_on_drop(true)
-        .args(["-v", "error", "-nostdin", "-i"])
+        .args(["-v", "error", "-nostdin", "-ss"])
+        .arg(&source_in)
+        .arg("-i")
         .arg(source_path)
         .args([
             "-f",
@@ -707,9 +770,9 @@ async fn qicut_process_video_cutout(
                 QiCutVisionError::Process(format!("FFmpeg returned a truncated RGB frame: {error}"))
             })?;
         frame_count += 1;
-        if frame_count > QICUT_VIDEO_CUTOUT_MAX_FRAMES {
+        if frame_count > max_frames {
             return Err(QiCutVisionError::InvalidInput(format!(
-                "decoded video exceeded the {QICUT_VIDEO_CUTOUT_MAX_FRAMES}-frame cutout limit"
+                "decoded video exceeded the {max_frames}-frame cutout limit"
             )));
         }
         let model_path = model_path.clone();

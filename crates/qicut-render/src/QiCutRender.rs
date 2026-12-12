@@ -42,6 +42,8 @@ mod qicut_color_match;
 mod qicut_color_scopes;
 #[path = "QiCutRenderCustomMaskCss.rs"]
 mod qicut_custom_mask_css;
+#[path = "QiCutCutoutProxy.rs"]
+mod qicut_cutout_proxy;
 #[path = "QiCutHueCurves.rs"]
 mod qicut_hue_curves;
 #[path = "QiCutLoudness.rs"]
@@ -1208,6 +1210,8 @@ struct QiCutClipSchedule<'a> {
     media: QiCutMediaInfo,
     path: PathBuf,
     preview_proxy: Option<(PathBuf, QiCutMediaInfo)>,
+    video_cutout_proxy: Option<(PathBuf, QiCutMediaInfo)>,
+    video_source_range_us: Option<(u64, u64)>,
 }
 
 struct QiCutRenderVideoLayer {
@@ -3799,28 +3803,65 @@ impl QiCutRenderEngine {
                     .ok_or_else(|| QiCutRenderError::Media("media cache miss".to_owned()))?;
                 let is_visual_track =
                     matches!(track.kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay);
-                let preview_proxy = if use_video_proxies && is_visual_track {
-                    if let Some(asset) = asset {
-                        if !preview_proxy_cache.contains_key(&asset.id) {
-                            let proxy = qicut_resolve_preview_proxy(
-                                &self.media_probe,
+                let video_cutout_effect = clip
+                    .visual
+                    .effects
+                    .iter()
+                    .find(|effect| matches!(effect, QiCutEffect::VideoCutout { .. }));
+                let video_cutout_proxy = if let Some(effect) = video_cutout_effect {
+                    let asset = asset.ok_or_else(|| QiCutRenderError::InvalidEffect {
+                        clip_id: clip.id.clone(),
+                        message: "AI VideoCutout requires a registered source video asset"
+                            .to_owned(),
+                    })?;
+                    if !is_visual_track || asset_kind != QiCutAssetKind::Video {
+                        return Err(QiCutRenderError::InvalidEffect {
+                            clip_id: clip.id.clone(),
+                            message: "AI VideoCutout only applies to video and overlay tracks"
+                                .to_owned(),
+                        });
+                    }
+                    Some(
+                        qicut_cutout_proxy::qicut_resolve_video_cutout_proxy(
+                            qicut_cutout_proxy::QiCutVideoCutoutProxyRequest {
+                                probe: &self.media_probe,
                                 store,
                                 project,
                                 asset,
-                                &path,
-                                &media,
-                            )
-                            .await
-                            .map_err(QiCutRenderError::from)?;
-                            preview_proxy_cache.insert(asset.id.clone(), proxy);
-                        }
-                        preview_proxy_cache.get(&asset.id).cloned().flatten()
-                    } else {
-                        None
-                    }
+                                source_path: &path,
+                                source_media: &media,
+                                clip,
+                                effect,
+                            },
+                        )
+                        .await?,
+                    )
                 } else {
                     None
                 };
+                let preview_proxy =
+                    if use_video_proxies && is_visual_track && video_cutout_proxy.is_none() {
+                        if let Some(asset) = asset {
+                            if !preview_proxy_cache.contains_key(&asset.id) {
+                                let proxy = qicut_resolve_preview_proxy(
+                                    &self.media_probe,
+                                    store,
+                                    project,
+                                    asset,
+                                    &path,
+                                    &media,
+                                )
+                                .await
+                                .map_err(QiCutRenderError::from)?;
+                                preview_proxy_cache.insert(asset.id.clone(), proxy);
+                            }
+                            preview_proxy_cache.get(&asset.id).cloned().flatten()
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
                 schedule.push(QiCutClipSchedule {
                     track_index,
                     track,
@@ -3830,6 +3871,10 @@ impl QiCutRenderEngine {
                     media,
                     path,
                     preview_proxy,
+                    video_source_range_us: video_cutout_proxy
+                        .as_ref()
+                        .map(|_| (0, clip.source_out_us.saturating_sub(clip.source_in_us))),
+                    video_cutout_proxy,
                 });
             }
         }
@@ -4162,8 +4207,12 @@ impl QiCutRenderEngine {
             input_args.push(OsString::from("-i"));
             input_args.push(path.as_os_str().to_owned());
 
+            let video_proxy = item
+                .video_cutout_proxy
+                .as_ref()
+                .or(item.preview_proxy.as_ref());
             let (video_input_index, video_media) =
-                if let Some((proxy_path, proxy_media)) = &item.preview_proxy {
+                if let Some((proxy_path, proxy_media)) = video_proxy {
                     let proxy_input_index = next_input_index;
                     next_input_index += 1;
                     input_args.push(OsString::from("-i"));
@@ -4237,10 +4286,13 @@ impl QiCutRenderEngine {
                     } else {
                         String::new()
                     };
+                    let (source_in_us, source_out_us) = item
+                        .video_source_range_us
+                        .unwrap_or((item.clip.source_in_us, item.clip.source_out_us));
                     let input_chain = format!(
                         "trim=start={source_in}:end={source_out},setpts=(PTS-STARTPTS)*{denominator}/{numerator},fps={sampling_rate}",
-                        source_in = qicut_seconds(item.clip.source_in_us),
-                        source_out = qicut_seconds(item.clip.source_out_us),
+                        source_in = qicut_seconds(source_in_us),
+                        source_out = qicut_seconds(source_out_us),
                         denominator = item.clip.playback_rate.denominator,
                         numerator = item.clip.playback_rate.numerator,
                     );
@@ -9575,6 +9627,7 @@ fn qicut_visual_geometry(
                     )),
                     QiCutChromaKeyAlgorithm::OpenFilmRgb => None,
                 },
+                QiCutEffect::VideoCutout { .. } => None,
                 QiCutEffect::CssGlow { .. } | QiCutEffect::CssDropShadow { .. } => None,
                 QiCutEffect::RgbCurves {
                     master,

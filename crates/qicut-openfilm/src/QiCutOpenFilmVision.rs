@@ -3,7 +3,7 @@
 //! Only the mode-3 key is currently represented by QiCut's shared render graph. Unsupported
 //! model and beauty paths are surfaced as import diagnostics instead of silently disappearing.
 use super::{QiCutOpenFilmElement, qicut_css_warning, qicut_page_css_value};
-use qicut_project::{QiCutChromaKeyAlgorithm, QiCutDiagnostic, QiCutEffect};
+use qicut_project::{QiCutChromaKeyAlgorithm, QiCutDiagnostic, QiCutEffect, QiCutVideoCutoutModel};
 fn qicut_openfilm_video_vision_number(
     element: &QiCutOpenFilmElement,
     declarations: &[(String, String)],
@@ -222,13 +222,43 @@ pub(super) fn qicut_parse_openfilm_video_cutout(
         return None;
     }
     if mode != 3 {
+        let model = match mode {
+            0 => QiCutVideoCutoutModel::PersonFast,
+            1 => QiCutVideoCutoutModel::Portrait,
+            2 => QiCutVideoCutoutModel::Subject,
+            4 => QiCutVideoCutoutModel::VitMatte,
+            _ => unreachable!("the parsed cutout mode is between zero and four"),
+        };
+        let edge = qicut_openfilm_video_vision_number(
+            element,
+            declarations,
+            diagnostics,
+            "--of-cutout-edge",
+            0.25,
+            0.0,
+            1.0,
+        )?;
+        let shrink = qicut_openfilm_video_vision_number(
+            element,
+            declarations,
+            diagnostics,
+            "--of-cutout-shrink",
+            0.0,
+            -1.0,
+            1.0,
+        )?;
         qicut_css_warning(
             diagnostics,
             element,
             "--of-cutout-mode",
-            "only OpenFilm mode 3 has a native QiCut timeline effect; this cutout is omitted",
+            "the local cutout model is preserved as a QiCut timeline effect and rendered through a source-range alpha proxy",
         );
-        return None;
+        return Some(QiCutEffect::VideoCutout {
+            model,
+            edge,
+            shrink,
+            temporal_stability: 0.0,
+        });
     }
 
     let color = qicut_page_css_value(declarations, "--of-cutout-color").unwrap_or("#00ff00");

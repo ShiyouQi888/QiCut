@@ -210,6 +210,7 @@ const QICUT_MENU_VISION_CUTOUT_VIDEO_CHROMA: u32 = 14_206;
 const QICUT_MENU_VISION_CUTOUT_VIDEO_VITMATTE: u32 = 14_207;
 const QICUT_MENU_VISION_CUTOUT_VIDEO_FAST: u32 = 14_208;
 const QICUT_MENU_VISION_PREVIEW_VIDEO_FAST: u32 = 14_209;
+const QICUT_MENU_ADD_VIDEO_CUTOUT: u32 = 14_210;
 const QICUT_MENU_VISION_PREVIEW_VIDEO_PORTRAIT: u32 = 14_210;
 const QICUT_MENU_VISION_PREVIEW_VIDEO_SUBJECT: u32 = 14_211;
 const QICUT_MENU_VISION_PREVIEW_VIDEO_CHROMA: u32 = 14_212;
@@ -11097,7 +11098,7 @@ fn qicut_handle_effect_inspector_click(
             qicut_editor::qicut_toggle_color_match_parameter(effect_index)
         } else if matches!(
             effects.get(effect_index),
-            Some(QiCutEffect::ChromaKey { .. })
+            Some(QiCutEffect::ChromaKey { .. } | QiCutEffect::VideoCutout { .. })
         ) {
             qicut_editor::qicut_cycle_selected_chroma_key_parameter(effect_index)
         } else {
@@ -11310,6 +11311,21 @@ fn qicut_show_lut_menu(hwnd: HWND, x: i32, y: i32) -> Result<(), String> {
         } == 0
         {
             return Err("Windows could not add the chroma key menu item".to_owned());
+        }
+        labels.push(qicut_wide("Add AI Video Cutout (Portrait)"));
+        let video_cutout_label = labels
+            .last()
+            .ok_or_else(|| "AI video cutout label was not created".to_owned())?;
+        if unsafe {
+            AppendMenuW(
+                menu,
+                MF_STRING,
+                QICUT_MENU_ADD_VIDEO_CUTOUT as usize,
+                video_cutout_label.as_ptr(),
+            )
+        } == 0
+        {
+            return Err("Windows could not add the AI video cutout menu item".to_owned());
         }
         if unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) } == 0 {
             return Err("Windows could not add a color tools separator".to_owned());
@@ -11662,6 +11678,13 @@ fn qicut_show_lut_menu(hwnd: HWND, x: i32, y: i32) -> Result<(), String> {
             edge: 0.0,
             shrink: 0.0,
             despill: 0.0,
+        })?;
+    } else if command == QICUT_MENU_ADD_VIDEO_CUTOUT {
+        qicut_editor::qicut_add_selected_clip_effect(QiCutEffect::VideoCutout {
+            model: qicut_project::QiCutVideoCutoutModel::Portrait,
+            edge: 0.25,
+            shrink: 0.0,
+            temporal_stability: 0.0,
         })?;
     } else if command == QICUT_MENU_COLOR_BALANCE {
         qicut_color_balance_view::qicut_request_color_balance(hwnd);

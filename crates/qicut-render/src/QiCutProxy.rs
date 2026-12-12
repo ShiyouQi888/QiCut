@@ -587,7 +587,7 @@ fn qicut_video_dimensions(stream: &QiCutVideoStream) -> Option<(u32, u32)> {
     Some((width, height))
 }
 
-fn qicut_proxy_duration_matches(
+pub(super) fn qicut_proxy_duration_matches(
     source_duration_us: Option<u64>,
     proxy_duration_us: Option<u64>,
     frame_rate: Option<&qicut_project::QiCutRational>,
@@ -649,14 +649,14 @@ fn qicut_proxy_digest(record: &[u8]) -> u64 {
     digest
 }
 
-fn qicut_touch_proxy_cache_file(path: &Path) {
+pub(super) fn qicut_touch_proxy_cache_file(path: &Path) {
     if let Ok(file) = OpenOptions::new().write(true).open(path) {
         let times = fs::FileTimes::new().set_modified(SystemTime::now());
         let _ = file.set_times(times);
     }
 }
 
-fn qicut_prune_proxy_cache(cache_directory: &Path, protected_file_name: &str) {
+pub(super) fn qicut_prune_proxy_cache(cache_directory: &Path, protected_file_name: &str) {
     let Ok(directory) = fs::read_dir(cache_directory) else {
         return;
     };
@@ -699,10 +699,13 @@ fn qicut_prune_proxy_cache(cache_directory: &Path, protected_file_name: &str) {
 }
 
 fn qicut_is_proxy_cache_file_name(file_name: &str) -> bool {
-    [".mp4", ".webm"].into_iter().any(|extension| {
+    [".mp4", ".webm", ".mov"].into_iter().any(|extension| {
         file_name
             .strip_prefix("QiCut-Proxy-")
             .and_then(|stem| stem.strip_suffix(extension))
-            .is_some_and(|key| key.len() == 16 && key.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            .is_some_and(|key| {
+                let expected_length = if extension == ".mov" { 64 } else { 16 };
+                key.len() == expected_length && key.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
     })
 }

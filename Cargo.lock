@@ -1365,6 +1365,7 @@ dependencies = [
  "qicut-core",
  "qicut-media",
  "qicut-project",
+ "qicut-vision",
  "read-fonts",
  "resvg",
  "serde",

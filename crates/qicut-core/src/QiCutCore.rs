@@ -2237,9 +2237,9 @@ impl QiCutProjectStore {
     }
 
     /// Resolve one QiCut proxy media file below the project cache. Only QiCut-generated
-    /// hexadecimal MP4/WebM names are accepted; existing symlinks are rejected.
+    /// hexadecimal MP4/WebM or cutout MOV names are accepted; existing symlinks are rejected.
     pub fn resolve_proxy_cache_path(&self, file_name: &str) -> Result<PathBuf, QiCutCoreError> {
-        let valid_extension = [".mp4", ".webm"]
+        let valid_extension = [".mp4", ".webm", ".mov"]
             .into_iter()
             .find(|extension| file_name.ends_with(extension));
         let valid_name = valid_extension.is_some_and(|extension| {
@@ -2247,7 +2247,8 @@ impl QiCutProjectStore {
                 .strip_prefix("QiCut-Proxy-")
                 .and_then(|stem| stem.strip_suffix(extension))
                 .is_some_and(|key| {
-                    key.len() == 16 && key.bytes().all(|byte| byte.is_ascii_hexdigit())
+                    let expected_length = if extension == ".mov" { 64 } else { 16 };
+                    key.len() == expected_length && key.bytes().all(|byte| byte.is_ascii_hexdigit())
                 })
         });
         if !valid_name {

@@ -5108,15 +5108,18 @@ unsafe fn qicut_draw_inspector_effects(
                 QICUT_TEXT_MUTED,
             );
         } else if !layer_mode
-            && effects
-                .iter()
-                .any(|effect| matches!(effect, QiCutEffect::ChromaKey { .. }))
+            && effects.iter().any(|effect| {
+                matches!(
+                    effect,
+                    QiCutEffect::ChromaKey { .. } | QiCutEffect::VideoCutout { .. }
+                )
+            })
         {
             qicut_draw_text(
                 hdc,
                 left + 134,
                 QICUT_INSPECTOR_EFFECTS_TOP,
-                "Click key label to choose · +/- edit",
+                "Click effect label to choose · +/- edit",
                 QICUT_TEXT_MUTED,
             );
         } else if effects
@@ -5603,6 +5606,36 @@ fn qicut_effect_inspector_label(
                 _ => "n/a".to_owned(),
             };
             format!("{} {value} · #{color}", chroma_key_parameter.qicut_label())
+        }
+        QiCutEffect::VideoCutout {
+            model,
+            edge,
+            shrink,
+            temporal_stability,
+        } => {
+            let (label, value) = match chroma_key_parameter {
+                super::qicut_editor::QiCutChromaKeyParameter::Model => (
+                    "Model",
+                    match model {
+                        qicut_project::QiCutVideoCutoutModel::PersonFast => "Fast person",
+                        qicut_project::QiCutVideoCutoutModel::Portrait => "Portrait",
+                        qicut_project::QiCutVideoCutoutModel::Subject => "Subject",
+                        qicut_project::QiCutVideoCutoutModel::VitMatte => "Refine",
+                    }
+                    .to_owned(),
+                ),
+                super::qicut_editor::QiCutChromaKeyParameter::Edge => {
+                    ("Edge", format!("{edge:.2}"))
+                }
+                super::qicut_editor::QiCutChromaKeyParameter::Shrink => {
+                    ("Shrink", format!("{shrink:+.2}"))
+                }
+                super::qicut_editor::QiCutChromaKeyParameter::TemporalStability => {
+                    ("Temporal", format!("{temporal_stability:.2}"))
+                }
+                _ => ("Edge", format!("{edge:.2}")),
+            };
+            format!("AI cutout · {label} {value}")
         }
         QiCutEffect::RgbCurves {
             master,

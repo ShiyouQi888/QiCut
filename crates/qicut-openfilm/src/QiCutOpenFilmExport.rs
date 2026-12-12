@@ -881,6 +881,28 @@ fn qicut_openfilm_collect_clip_losses(
         qicut_openfilm_filter_chain(&effects, &clip.animations, lut_paths, allow_video_vision);
     if allow_video_vision {
         for effect in &effects {
+            if let QiCutEffect::VideoCutout {
+                model,
+                edge,
+                shrink,
+                temporal_stability,
+            } = effect
+            {
+                if *temporal_stability > 0.0 {
+                    diagnostics.push(format!(
+                        "Clip '{}' exports its AI VideoCutout as OpenFilm mode {}; QiCut temporal_stability={:.3} has no OpenFilm CSS equivalent.",
+                        clip.id,
+                        qicut_openfilm_video_cutout_mode(*model),
+                        temporal_stability,
+                    ));
+                }
+                diagnostics.push(format!(
+                    "Clip '{}' exports its AI VideoCutout as OpenFilm mode {} with edge={edge:.3} and shrink={shrink:.3}; OpenFilm may use different model runtimes and alpha values.",
+                    clip.id,
+                    qicut_openfilm_video_cutout_mode(*model),
+                ));
+                continue;
+            }
             let QiCutEffect::ChromaKey {
                 algorithm,
                 edge,
@@ -1313,6 +1335,14 @@ fn qicut_openfilm_filter_chain(
             }
             continue;
         }
+        if let QiCutEffect::VideoCutout { .. } = effect {
+            if allow_video_vision && !video_cutout_seen {
+                video_cutout_seen = true;
+            } else {
+                has_omitted_effects = true;
+            }
+            continue;
+        }
         if let QiCutEffect::Lut3d { lut_id } | QiCutEffect::ColorInputTransform { lut_id } = effect
         {
             if !filters.is_empty() {
@@ -1382,6 +1412,25 @@ fn qicut_openfilm_video_cutout_css(effects: &[QiCutEffect], enabled: bool) -> Ve
     if !enabled {
         return Vec::new();
     }
+    if let Some((model, edge, shrink)) = effects.iter().find_map(|effect| match effect {
+        QiCutEffect::VideoCutout {
+            model,
+            edge,
+            shrink,
+            ..
+        } => Some((*model, *edge, *shrink)),
+        _ => None,
+    }) {
+        return vec![
+            "--of-cutout: 1".to_owned(),
+            format!(
+                "--of-cutout-mode: {}",
+                qicut_openfilm_video_cutout_mode(model)
+            ),
+            format!("--of-cutout-edge: {}", qicut_openfilm_number(edge)),
+            format!("--of-cutout-shrink: {}", qicut_openfilm_number(shrink)),
+        ];
+    }
     let Some((color, similarity, blend, edge, shrink, despill)) =
         effects.iter().find_map(|effect| match effect {
             QiCutEffect::ChromaKey {
@@ -1414,6 +1463,15 @@ fn qicut_openfilm_video_cutout_css(effects: &[QiCutEffect], enabled: bool) -> Ve
         format!("--of-cutout-shrink: {}", qicut_openfilm_number(*shrink)),
         format!("--of-cutout-despill: {}", qicut_openfilm_number(*despill)),
     ]
+}
+
+fn qicut_openfilm_video_cutout_mode(model: qicut_project::QiCutVideoCutoutModel) -> u8 {
+    match model {
+        qicut_project::QiCutVideoCutoutModel::PersonFast => 0,
+        qicut_project::QiCutVideoCutoutModel::Portrait => 1,
+        qicut_project::QiCutVideoCutoutModel::Subject => 2,
+        qicut_project::QiCutVideoCutoutModel::VitMatte => 4,
+    }
 }
 
 fn qicut_openfilm_lut_path_is_safe(path: &str) -> bool {
