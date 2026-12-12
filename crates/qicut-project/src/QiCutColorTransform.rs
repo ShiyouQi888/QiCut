@@ -750,9 +750,6 @@ pub fn qicut_parse_openfilm_clip_color_grade_ctf(
                 }
             }
             "gradingrgbcurve" => {
-                if has_native_rgb_curve {
-                    return Err("OpenFilm shot CTF RGB curves appear more than once".to_owned());
-                }
                 has_native_rgb_curve = true;
                 has_native_color_curve = true;
                 if let Some(effect) = qicut_parse_openfilm_rgb_curve_effect(operation)? {
@@ -760,9 +757,6 @@ pub fn qicut_parse_openfilm_clip_color_grade_ctf(
                 }
             }
             "gradinghuecurve" => {
-                if has_native_hue_curve {
-                    return Err("OpenFilm shot CTF hue curves appear more than once".to_owned());
-                }
                 has_native_hue_curve = true;
                 has_native_color_curve = true;
                 if let Some(effect) = qicut_parse_openfilm_hue_curve_effect(operation)? {

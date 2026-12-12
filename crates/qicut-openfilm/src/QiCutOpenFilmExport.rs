@@ -398,18 +398,6 @@ pub fn qicut_export_openfilm_sequence_with_compositions_and_luts(
             ));
             continue;
         };
-        let rgb_curve_count = layer
-            .grade
-            .color_effects
-            .iter()
-            .filter(|effect| matches!(effect, QiCutEffect::RgbCurves { .. }))
-            .count();
-        let hue_curve_count = layer
-            .grade
-            .color_effects
-            .iter()
-            .filter(|effect| matches!(effect, QiCutEffect::HueCurves { .. }))
-            .count();
         let unsupported_effects = layer
             .grade
             .color_effects
@@ -421,9 +409,9 @@ pub fn qicut_export_openfilm_sequence_with_compositions_and_luts(
                 )
             })
             .count();
-        if unsupported_effects > 0 || rgb_curve_count > 1 || hue_curve_count > 1 {
+        if unsupported_effects > 0 {
             diagnostics.push(format!(
-                "Shared color-grade layer '{}' exports its basic controls, wheels, and at most one RGB and one Hue curve; {unsupported_effects} other color effects and duplicate curve effects are omitted.",
+                "Shared color-grade layer '{}' exports its basic controls, wheels, and ordered RGB/Hue curves; {unsupported_effects} other color effects are omitted.",
                 layer.id
             ));
         }

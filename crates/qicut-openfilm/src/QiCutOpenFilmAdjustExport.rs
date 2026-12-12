@@ -174,70 +174,54 @@ pub(super) fn qicut_openfilm_clip_color_grade_ctf(
 
 /// Serialize the editable QiCut subset of a project-owned layer as one OpenFilm group CTF.
 pub(super) fn qicut_openfilm_shared_color_grade_ctf(grade: &QiCutClipColorGrade) -> Option<String> {
-    let rgb_curves = grade
-        .color_effects
-        .iter()
-        .filter_map(|effect| match effect {
+    let mut operations = Vec::new();
+    let identity_rgb_curves = QiCutEffect::qicut_identity_rgb_curves();
+    for effect in &grade.color_effects {
+        match effect {
             QiCutEffect::RgbCurves {
                 master,
                 red,
                 green,
                 blue,
-            } => Some((master, red, green, blue)),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    let hue_curves = grade
-        .color_effects
-        .iter()
-        .filter_map(|effect| match effect {
-            QiCutEffect::HueCurves { curves } => Some(curves.as_ref()),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-
-    let mut operations = Vec::new();
-    if rgb_curves.len() == 1
-        && let Some((master, red, green, blue)) = rgb_curves.first()
-    {
-        let identity = QiCutEffect::qicut_identity_rgb_curves();
-        let current = QiCutEffect::RgbCurves {
-            master: (*master).clone(),
-            red: (*red).clone(),
-            green: (*green).clone(),
-            blue: (*blue).clone(),
-        };
-        if current != identity {
-            operations.push(format!(
-                "    <GradingRGBCurve name=\"curves\" inBitDepth=\"32f\" outBitDepth=\"32f\" style=\"log\">\n{}\n    </GradingRGBCurve>",
-                [
-                    qicut_openfilm_curve_channel("Master", master),
-                    qicut_openfilm_curve_channel("Red", red),
-                    qicut_openfilm_curve_channel("Green", green),
-                    qicut_openfilm_curve_channel("Blue", blue),
-                ]
-                .join("\n")
-            ));
+            } => {
+                let current = QiCutEffect::RgbCurves {
+                    master: master.clone(),
+                    red: red.clone(),
+                    green: green.clone(),
+                    blue: blue.clone(),
+                };
+                if current != identity_rgb_curves {
+                    operations.push(format!(
+                        "    <GradingRGBCurve name=\"curves\" inBitDepth=\"32f\" outBitDepth=\"32f\" style=\"log\">\n{}\n    </GradingRGBCurve>",
+                        [
+                            qicut_openfilm_curve_channel("Master", master),
+                            qicut_openfilm_curve_channel("Red", red),
+                            qicut_openfilm_curve_channel("Green", green),
+                            qicut_openfilm_curve_channel("Blue", blue),
+                        ]
+                        .join("\n")
+                    ));
+                }
+            }
+            QiCutEffect::HueCurves { curves } if curves.as_ref() != &Default::default() => {
+                operations.push(format!(
+                    "    <GradingHueCurve name=\"hue-curves\" inBitDepth=\"32f\" outBitDepth=\"32f\" style=\"log\">\n{}\n    </GradingHueCurve>",
+                    [
+                        qicut_openfilm_curve_channel("HueHue", &curves.hue_hue),
+                        qicut_openfilm_curve_channel("HueSat", &curves.hue_sat),
+                        qicut_openfilm_curve_channel("HueLum", &curves.hue_lum),
+                        qicut_openfilm_curve_channel("LumSat", &curves.lum_sat),
+                        qicut_openfilm_curve_channel("SatSat", &curves.sat_sat),
+                        qicut_openfilm_curve_channel("LumLum", &curves.lum_lum),
+                        qicut_openfilm_curve_channel("SatLum", &curves.sat_lum),
+                        qicut_openfilm_curve_channel("HueFx", &curves.hue_fx),
+                    ]
+                    .join("\n")
+                ));
+            }
+            QiCutEffect::HueCurves { .. } => {}
+            _ => {}
         }
-    }
-    if hue_curves.len() == 1
-        && let Some(curves) = hue_curves.first()
-        && **curves != qicut_project::QiCutHueCurves::default()
-    {
-        operations.push(format!(
-            "    <GradingHueCurve name=\"hue-curves\" inBitDepth=\"32f\" outBitDepth=\"32f\" style=\"log\">\n{}\n    </GradingHueCurve>",
-            [
-                qicut_openfilm_curve_channel("HueHue", &curves.hue_hue),
-                qicut_openfilm_curve_channel("HueSat", &curves.hue_sat),
-                qicut_openfilm_curve_channel("HueLum", &curves.hue_lum),
-                qicut_openfilm_curve_channel("LumSat", &curves.lum_sat),
-                qicut_openfilm_curve_channel("SatSat", &curves.sat_sat),
-                qicut_openfilm_curve_channel("LumLum", &curves.lum_lum),
-                qicut_openfilm_curve_channel("SatLum", &curves.sat_lum),
-                qicut_openfilm_curve_channel("HueFx", &curves.hue_fx),
-            ]
-            .join("\n")
-        ));
     }
 
     let base = qicut_openfilm_clip_color_grade_ctf(&grade.color_adjust, &grade.color_wheels);
