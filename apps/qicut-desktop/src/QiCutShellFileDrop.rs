@@ -1,11 +1,19 @@
 use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf, ptr::null_mut};
 
-use windows_sys::Win32::UI::Shell::{DragFinish, DragQueryFileW, HDROP};
+use windows_sys::Win32::{
+    Foundation::POINT,
+    UI::Shell::{DragFinish, DragQueryFileW, DragQueryPoint, HDROP},
+};
 
 const QICUT_MAX_SHELL_DROP_FILES: u32 = 32;
 const QICUT_MAX_SHELL_DROP_PATH_UNITS: u32 = 32_767;
 
 struct QiCutShellDrop(HDROP);
+
+pub(super) struct QiCutDroppedFiles {
+    pub paths: Vec<PathBuf>,
+    pub client_point: Option<(i32, i32)>,
+}
 
 impl Drop for QiCutShellDrop {
     fn drop(&mut self) {
@@ -18,7 +26,7 @@ impl Drop for QiCutShellDrop {
 ///
 /// # Safety
 /// `drop` must be the valid HDROP handle delivered with a WM_DROPFILES message.
-pub(super) unsafe fn qicut_take_dropped_paths(drop: HDROP) -> Result<Vec<PathBuf>, String> {
+pub(super) unsafe fn qicut_take_dropped_paths(drop: HDROP) -> Result<QiCutDroppedFiles, String> {
     if drop.is_null() {
         return Err("Windows supplied an empty drop handle".to_owned());
     }
@@ -32,6 +40,10 @@ pub(super) unsafe fn qicut_take_dropped_paths(drop: HDROP) -> Result<Vec<PathBuf
     if file_count > QICUT_MAX_SHELL_DROP_FILES {
         return Err("Drop at most 32 media files at once".to_owned());
     }
+
+    let mut point = POINT::default();
+    // SAFETY: DragQueryPoint writes one POINT while the owned HDROP remains alive.
+    let has_client_point = unsafe { DragQueryPoint(drop, &mut point) } != 0;
 
     let mut paths = Vec::with_capacity(file_count as usize);
     for file_index in 0..file_count {
@@ -61,5 +73,8 @@ pub(super) unsafe fn qicut_take_dropped_paths(drop: HDROP) -> Result<Vec<PathBuf
         paths.push(PathBuf::from(OsString::from_wide(&path_buffer)));
     }
 
-    Ok(paths)
+    Ok(QiCutDroppedFiles {
+        paths,
+        client_point: has_client_point.then_some((point.x, point.y)),
+    })
 }

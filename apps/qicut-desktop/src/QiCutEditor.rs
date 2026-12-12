@@ -17,10 +17,11 @@ use std::{
 use qicut_core::{
     QICUT_DESKTOP_CONTEXT_FILE_NAME, QiCutClipMoveTarget, QiCutClipTrimEdge, QiCutClipTrimTarget,
     QiCutEditCommand, QiCutFreezeFrameMode, QiCutFreezeFrameRequest, QiCutLinkedAssetRelink,
-    QiCutMediaAssetInfo, QiCutMediaImportBatchEntry, QiCutMediaImportRequest, QiCutMutationResult,
-    QiCutProjectStore, QiCutRippleTrimEdge, QiCutTimelineClipboard, QiCutTimelineKeyframeRef,
-    QiCutTimelinePasteMode, QiCutTimelineRiderTrackPreview, QiCutTrackClipBatch,
-    QiCutUserMediaLocationStore, qicut_clip_asset_replacement_available,
+    QiCutMediaAssetInfo, QiCutMediaImportBatchEntry, QiCutMediaImportPlacementOptions,
+    QiCutMediaImportRequest, QiCutMutationResult, QiCutProjectStore, QiCutRippleTrimEdge,
+    QiCutTimelineClipboard, QiCutTimelineKeyframeRef, QiCutTimelinePasteMode,
+    QiCutTimelineRiderTrackPreview, QiCutUserMediaLocationStore,
+    qicut_clip_asset_replacement_available, qicut_plan_media_import_timeline,
     qicut_plan_timeline_linkage_move, qicut_plan_timeline_magnet_move,
     qicut_plan_timeline_rider_track_preview, qicut_resolve_timeline_magnet_insert_us,
     qicut_timeline_clipboard_with_captions,
@@ -22155,7 +22156,77 @@ pub(super) fn qicut_apply_command_for_project_at_revision(
     Ok(())
 }
 
+pub(super) fn qicut_shell_drop_timeline_target(
+    cursor_x: i32,
+    cursor_y: i32,
+    client_right: i32,
+    client_bottom: i32,
+) -> Option<(String, u64, Option<u64>)> {
+    let state = qicut_lock_state()?;
+    if state.busy || state.canvas_panel_open || state.review_panel_open {
+        return None;
+    }
+    let project = state.project.as_ref()?;
+    let sequence_id = state.selected_sequence_id.as_ref()?;
+    let sequence = project
+        .sequences
+        .iter()
+        .find(|sequence| &sequence.id == sequence_id)?;
+    let track_area_top = super::qicut_timeline::qicut_timeline_top(client_bottom) + 54;
+    let timeline_left = 390;
+    let timeline_width =
+        (client_right - qicut_inspector_panel_width(client_right) - timeline_left - 12).max(1);
+    let track_area_bottom =
+        track_area_top + super::qicut_timeline::qicut_timeline_track_viewport_height_px();
+    if !(timeline_left..=timeline_left + timeline_width).contains(&cursor_x)
+        || !(track_area_top..track_area_bottom).contains(&cursor_y)
+    {
+        return None;
+    }
+
+    let (track_index, _) = super::qicut_timeline::qicut_track_index_at_y_for_state(
+        sequence,
+        state.timeline_track_scroll,
+        &state,
+        cursor_y - track_area_top,
+    )?;
+    let track = sequence.tracks.get(track_index)?;
+    if !track.enabled
+        || track.locked
+        || !matches!(
+            track.kind,
+            QiCutTrackKind::Video | QiCutTrackKind::Audio | QiCutTrackKind::Overlay
+        )
+    {
+        return None;
+    }
+
+    let sequence_duration_us = super::qicut_timeline::qicut_timeline_display_duration_us(sequence);
+    let (view_start_us, view_duration_us) = super::qicut_timeline::qicut_timeline_view_range(
+        sequence_duration_us,
+        state.timeline_zoom,
+        state.timeline_scroll_us,
+    );
+    let elapsed_px = (cursor_x - timeline_left).clamp(0, timeline_width);
+    let elapsed_fraction = elapsed_px as f64 / timeline_width as f64;
+    let start_us = view_start_us
+        .saturating_add((elapsed_fraction * view_duration_us as f64).round() as u64)
+        .min(sequence_duration_us);
+    let snap_tolerance_us = state.timeline_snap_enabled.then(|| {
+        ((u128::from(view_duration_us) * 8) / timeline_width as u128).min(u128::from(u64::MAX))
+            as u64
+    });
+    Some((track.id.clone(), start_us, snap_tolerance_us))
+}
+
 pub(super) fn qicut_spawn_import(hwnd: HWND, path: PathBuf) -> Result<(), String> {
+    let is_webvtt = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("vtt"));
+    if !is_webvtt {
+        return qicut_spawn_import_files(hwnd, vec![path]);
+    }
     let (store, project, sequence_id) = qicut_operation_context()?;
     qicut_mark_busy("Importing media…")?;
     let hwnd_token = hwnd as usize;
@@ -22167,15 +22238,47 @@ pub(super) fn qicut_spawn_import(hwnd: HWND, path: PathBuf) -> Result<(), String
 }
 
 pub(super) fn qicut_spawn_import_files(hwnd: HWND, paths: Vec<PathBuf>) -> Result<(), String> {
-    if paths.len() == 1 {
-        let path = paths
-            .first()
-            .cloned()
-            .ok_or_else(|| "Select one media file".to_owned())?;
-        return qicut_spawn_import(hwnd, path);
-    }
+    qicut_spawn_import_files_with_placement(
+        hwnd,
+        paths,
+        QiCutMediaImportPlacementOptions::default(),
+    )
+}
+
+pub(super) fn qicut_spawn_import_files_at_timeline(
+    hwnd: HWND,
+    paths: Vec<PathBuf>,
+    track_id: String,
+    start_us: u64,
+    snap_tolerance_us: Option<u64>,
+) -> Result<(), String> {
+    qicut_spawn_import_files_with_placement(
+        hwnd,
+        paths,
+        QiCutMediaImportPlacementOptions {
+            track_id: Some(track_id),
+            start_us: Some(start_us),
+            require_track: false,
+            snap_tolerance_us,
+        },
+    )
+}
+
+fn qicut_spawn_import_files_with_placement(
+    hwnd: HWND,
+    paths: Vec<PathBuf>,
+    placement: QiCutMediaImportPlacementOptions,
+) -> Result<(), String> {
     if paths.is_empty() || paths.len() > 32 {
         return Err("Select between 1 and 32 media files".to_owned());
+    }
+    if paths.len() == 1
+        && paths[0]
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("vtt"))
+    {
+        return qicut_spawn_import(hwnd, paths[0].clone());
     }
     if paths.iter().any(|path| {
         path.extension()
@@ -22190,7 +22293,13 @@ pub(super) fn qicut_spawn_import_files(hwnd: HWND, paths: Vec<PathBuf>) -> Resul
     qicut_mark_busy(&format!("Importing {} media files…", paths.len()))?;
     let hwnd_token = hwnd as usize;
     thread::spawn(move || {
-        let result = qicut_import_media_files_into_timeline(&store, &project, &sequence_id, &paths);
+        let result = qicut_import_media_files_into_timeline(
+            &store,
+            &project,
+            &sequence_id,
+            &paths,
+            &placement,
+        );
         qicut_finish_operation(hwnd_token as HWND, result);
     });
     Ok(())
@@ -22201,15 +22310,11 @@ fn qicut_import_media_files_into_timeline(
     initial_project: &QiCutProject,
     sequence_id: &str,
     paths: &[PathBuf],
+    placement: &QiCutMediaImportPlacementOptions,
 ) -> Result<QiCutUiOperationResult, String> {
     if paths.is_empty() || paths.len() > 32 {
         return Err("Select between 1 and 32 media files".to_owned());
     }
-    let sequence = initial_project
-        .sequences
-        .iter()
-        .find(|sequence| sequence.id == sequence_id)
-        .ok_or_else(|| "The selected sequence no longer exists".to_owned())?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -22217,60 +22322,22 @@ fn qicut_import_media_files_into_timeline(
     let probe = QiCutMediaProbe::from_environment();
     let stamp = qicut_timestamp();
     let mut entries = Vec::with_capacity(paths.len());
-    let mut planned_clips: BTreeMap<String, Vec<QiCutClip>> = BTreeMap::new();
-    let mut track_end_us = sequence
-        .tracks
-        .iter()
-        .map(|track| {
-            let end_us = track
-                .clips
-                .iter()
-                .filter_map(|clip| {
-                    clip.timeline_duration_us()
-                        .and_then(|duration| clip.start_us.checked_add(duration))
-                })
-                .max()
-                .unwrap_or(0);
-            (track.id.clone(), end_us)
-        })
-        .collect::<HashMap<_, _>>();
-    let mut last_placement = None;
+    let mut display_names = Vec::with_capacity(paths.len());
 
     for (index, path) in paths.iter().enumerate() {
         let analysis = runtime
             .block_on(qicut_analyze_media_import(&probe, path))
             .map_err(|error| format!("Could not inspect {}: {error}", path.display()))?;
-        let duration_us = analysis.duration_us.unwrap_or(5_000_000).max(1);
-        let target_kind = if analysis.kind == QiCutAssetKind::Audio {
-            QiCutTrackKind::Audio
-        } else {
-            QiCutTrackKind::Video
-        };
-        let track = sequence
-            .tracks
-            .iter()
-            .find(|track| track.kind == target_kind && track.enabled && !track.locked)
-            .or_else(|| {
-                sequence.tracks.iter().find(|track| {
-                    track.kind == QiCutTrackKind::Overlay && track.enabled && !track.locked
-                })
-            })
-            .ok_or_else(|| format!("No editable {target_kind:?} or overlay track is available"))?;
-        let start_us = *track_end_us.get(&track.id).unwrap_or(&0);
-        let next_end_us = start_us
-            .checked_add(duration_us)
-            .ok_or_else(|| "Imported clip duration exceeds the timeline range".to_owned())?;
         let asset_id = format!("asset_{stamp:x}_{index:x}");
-        let clip_id = format!("clip_{stamp:x}_{index:x}");
-        let display_name = path.file_name().map_or_else(
+        display_names.push(path.file_name().map_or_else(
             || "media".to_owned(),
             |name| name.to_string_lossy().into_owned(),
-        );
+        ));
         entries.push(QiCutMediaImportBatchEntry {
             asset_id,
             source_path: path.to_string_lossy().into_owned(),
             kind: analysis.kind,
-            duration_us: Some(duration_us),
+            duration_us: analysis.duration_us,
             media_dimensions: analysis
                 .media_info
                 .video_streams
@@ -22282,53 +22349,37 @@ fn qicut_import_media_files_into_timeline(
                 }),
             media_probe: Some((&analysis.media_info).into()),
         });
-        planned_clips
-            .entry(track.id.clone())
-            .or_default()
-            .push(QiCutClip {
-                id: clip_id.clone(),
-                link_group_id: None,
-                source: QiCutClipSource::Asset {
-                    asset_id: format!("asset_{stamp:x}_{index:x}"),
-                },
-                start_us,
-                source_in_us: 0,
-                source_out_us: duration_us,
-                playback_rate: QiCutRational {
-                    numerator: 1,
-                    denominator: 1,
-                },
-                enabled: true,
-                audio_gain: 1.0,
-                audio_pan: 0.0,
-                audio_fade_in_us: 0,
-                audio_fade_out_us: 0,
-                audio_fade_origin_duration_us: 0,
-                audio_fade_offset_us: 0,
-                visual_fade_in_us: 0,
-                visual_fade_out_us: 0,
-                visual_fade_origin_duration_us: 0,
-                visual_fade_offset_us: 0,
-                visual: Default::default(),
-                animations: Vec::new(),
-                motion_presets: Vec::new(),
-                animation_offset_us: 0,
-            });
-        track_end_us.insert(track.id.clone(), next_end_us);
-        last_placement = Some((track.id.clone(), clip_id, start_us, display_name));
     }
 
-    let (selected_track_id, selected_clip_id, playhead_us, last_display_name) =
-        last_placement.ok_or_else(|| "No media files were prepared for import".to_owned())?;
-    let batches = planned_clips
-        .into_iter()
-        .map(|(track_id, clips)| QiCutTrackClipBatch { track_id, clips })
-        .collect();
+    let plan = qicut_plan_media_import_timeline(
+        initial_project,
+        sequence_id,
+        &entries,
+        initial_project.revision,
+        &format!("desktop_import_{stamp:x}"),
+        placement,
+    )?;
+    let last_placement = plan
+        .placements
+        .last()
+        .ok_or_else(|| "No media files were prepared for import".to_owned())?;
+    let selected_track_id = last_placement.track_id.clone();
+    let selected_clip_id = last_placement.clip_id.clone();
+    let playhead_us = last_placement.start_us;
+    let last_display_name = display_names
+        .last()
+        .cloned()
+        .ok_or_else(|| "No media files were prepared for import".to_owned())?;
+    let imported_item_label = if paths.len() == 1 {
+        "media file"
+    } else {
+        "media files"
+    };
     store
         .import_media_files_with_clips(
             entries,
             sequence_id.to_owned(),
-            batches,
+            plan.batches,
             initial_project.revision,
             &format!("desktop_batch_import_{stamp:x}"),
         )
@@ -22336,7 +22387,7 @@ fn qicut_import_media_files_into_timeline(
     let project = store.snapshot().map_err(|error| error.to_string())?;
     Ok(QiCutUiOperationResult {
         status: format!(
-            "Imported {} media files to the timeline; {} is selected (one undo step)",
+            "Imported {} {imported_item_label} to the timeline; {} is selected (one undo step)",
             paths.len(),
             last_display_name
         ),
@@ -23470,49 +23521,7 @@ fn qicut_import_into_timeline(
     {
         return qicut_import_webvtt(store, initial_project, sequence_id, path);
     }
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| error.to_string())?;
-    let media = runtime
-        .block_on(QiCutMediaProbe::from_environment().probe_file(path))
-        .map_err(|error| error.to_string())?;
-    let kind = qicut_media_kind(path, &media);
-    let duration_us = media.duration_us.unwrap_or(5_000_000).max(1);
-    let stamp = qicut_timestamp();
-    let asset_id = format!("asset_{stamp:x}");
-    let asset_operation = format!("desktop_import_asset_{stamp:x}");
-    let request = QiCutMediaImportRequest {
-        media_dimensions: media.video_streams.first().and_then(|stream| {
-            stream
-                .width
-                .zip(stream.height)
-                .map(|(width, height)| qicut_project::QiCutAssetDimensions { width, height })
-        }),
-        media_probe: Some((&media).into()),
-        asset_id: asset_id.clone(),
-        kind,
-        duration_us: Some(duration_us),
-        expected_revision: initial_project.revision,
-        operation_id: asset_operation,
-        provenance: None,
-    };
-    store
-        .import_media_file_with_provenance(path, request)
-        .map_err(|error| error.to_string())?;
-    let display_name = path.file_name().map_or_else(
-        || "media".to_owned(),
-        |name| name.to_string_lossy().into_owned(),
-    );
-    qicut_place_imported_media_on_timeline(
-        store,
-        sequence_id,
-        &asset_id,
-        kind,
-        duration_us,
-        stamp,
-        display_name,
-    )
+    Err("Single-file media import must use the atomic batch placement path".to_owned())
 }
 
 fn qicut_place_imported_media_on_timeline(

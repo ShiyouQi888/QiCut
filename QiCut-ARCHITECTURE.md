@@ -13,7 +13,7 @@ The source of truth is a portable QiCut project manifest plus referenced assets.
 
 ## Native Explorer media drops
 
-The desktop window accepts Windows `WM_DROPFILES` file drops and forwards decoded paths to the same asynchronous import entry point used by the media picker. `QiCutShellFileDrop.rs` owns and releases each `HDROP` handle, bounds a batch to 32 paths and each UTF-16 path to 32,767 code units, and rejects incomplete path reads before the editor sees them. One dropped WebVTT file follows the existing caption import path; media batches use the existing atomic asset-plus-clip transaction, append clips to the first enabled compatible unlocked tracks, select the final clip, and produce one undo step. This interaction imports into the current sequence; it does not position clips at the pointer location.
+The desktop window accepts Windows `WM_DROPFILES` file drops and forwards decoded paths to the same asynchronous import entry point used by the media picker. `QiCutShellFileDrop.rs` owns and releases each `HDROP` handle, bounds a batch to 32 paths and each UTF-16 path to 32,767 code units, and rejects incomplete path reads before the editor sees them. One dropped WebVTT file follows the existing caption import path. Media batches share the core placement planner and import transaction with MCP: a drop inside an enabled timeline media lane maps to its visible track and time, with frame/clip/caption snapping when Snap is on; incompatible media in a mixed batch falls back to its matching editable track while preserving order and per-track sequence. Drops outside the timeline append to compatible tracks. Single and multiple media files register assets and add clips in one undo step.
 
 ## Media provider discovery
 

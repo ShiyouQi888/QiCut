@@ -37,6 +37,8 @@ use thiserror::Error;
 
 #[path = "QiCutCompound.rs"]
 mod qicut_compound;
+#[path = "QiCutMediaImportPlacement.rs"]
+mod qicut_media_import_placement;
 #[path = "QiCutMediaLinks.rs"]
 mod qicut_media_links;
 #[path = "QiCutProjectPackage.rs"]
@@ -61,6 +63,10 @@ mod qicut_timeline_settle;
 mod qicut_timeline_tracks;
 #[path = "QiCutTimelineTransitions.rs"]
 mod qicut_timeline_transitions;
+pub use qicut_media_import_placement::{
+    QiCutMediaImportPlacement, QiCutMediaImportPlacementOptions, QiCutMediaImportTimelinePlan,
+    qicut_plan_media_import_timeline,
+};
 pub use qicut_media_links::{
     QiCutMediaLinkError, QiCutMediaLocationSummary, QiCutUserMediaLocationStore,
 };

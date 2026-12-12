@@ -505,8 +505,30 @@ unsafe extern "system" fn qicut_window_proc(
             }
             WM_DROPFILES => {
                 match qicut_shell_file_drop::qicut_take_dropped_paths(wparam as HDROP) {
-                    Ok(paths) => {
-                        if let Err(error) = qicut_editor::qicut_spawn_import_files(hwnd, paths) {
+                    Ok(drop) => {
+                        let paths = drop.paths;
+                        let result = drop.client_point.and_then(|(x, y)| {
+                            let mut client = RECT::default();
+                            GetClientRect(hwnd, &mut client);
+                            qicut_editor::qicut_shell_drop_timeline_target(
+                                x,
+                                y,
+                                client.right,
+                                client.bottom,
+                            )
+                        });
+                        let result = if let Some((track_id, start_us, snap_tolerance_us)) = result {
+                            qicut_editor::qicut_spawn_import_files_at_timeline(
+                                hwnd,
+                                paths,
+                                track_id,
+                                start_us,
+                                snap_tolerance_us,
+                            )
+                        } else {
+                            qicut_editor::qicut_spawn_import_files(hwnd, paths)
+                        };
+                        if let Err(error) = result {
                             qicut_set_status(format!("Explorer media import failed: {error}"));
                         }
                     }

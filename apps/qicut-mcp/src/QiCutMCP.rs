@@ -72,10 +72,11 @@ use qicut_core::{
     QICUT_DESKTOP_CONTEXT_FILE_NAME, QiCutClipDuplicateTarget, QiCutClipMoveTarget,
     QiCutClipTrimEdge, QiCutClipTrimTarget, QiCutEditCommand, QiCutFreezeFrameMode,
     QiCutFreezeFrameRequest, QiCutLinkedAssetRelink, QiCutMediaAssetInfo,
-    QiCutMediaImportBatchEntry, QiCutMediaImportRequest, QiCutProjectStore, QiCutRippleTrimEdge,
-    QiCutTimelineClipboard, QiCutTimelineKeyframeRef, QiCutTimelinePasteMode,
-    QiCutTrackCaptionBatch, QiCutTrackClipBatch, QiCutTrackTransitionBatch,
-    QiCutUserMediaLocationStore, qicut_timeline_clipboard_with_captions,
+    QiCutMediaImportBatchEntry, QiCutMediaImportPlacementOptions, QiCutMediaImportRequest,
+    QiCutProjectStore, QiCutRippleTrimEdge, QiCutTimelineClipboard, QiCutTimelineKeyframeRef,
+    QiCutTimelinePasteMode, QiCutTrackCaptionBatch, QiCutTrackClipBatch, QiCutTrackTransitionBatch,
+    QiCutUserMediaLocationStore, qicut_plan_media_import_timeline,
+    qicut_timeline_clipboard_with_captions,
 };
 use qicut_ipc::{
     QICUT_DESKTOP_IPC_SCHEMA_VERSION, QICUT_DESKTOP_PLAYBACK_SOLO_TRACK_LIMIT,
@@ -1873,8 +1874,14 @@ pub struct QiCutMediaImportBatchInput {
     /// All files are probed before any managed media copy or project mutation begins.
     #[schemars(length(min = 1, max = 32))]
     pub entries: Vec<QiCutMediaImportBatchEntryInput>,
-    /// Optional destination sequence; when supplied, append each imported clip on a matching editable track.
+    /// Optional destination sequence; when supplied, imported media clips are added in the same transaction.
     pub sequence_id: Option<String>,
+    /// Optional strict destination track. Every imported entry must be compatible with this enabled, unlocked track.
+    pub track_id: Option<String>,
+    /// Optional first clip start in microseconds. Entries assigned to each track are placed sequentially from this time.
+    pub start_us: Option<u64>,
+    /// Optional snapping radius in microseconds for each target track's first clip; requires start_us.
+    pub snap_tolerance_us: Option<u64>,
     /// Unique operation key; retries with the same arguments return the original mutation receipt.
     #[schemars(length(min = 1, max = 128))]
     pub operation_id: String,
@@ -4477,101 +4484,6 @@ fn qicut_schedule_render_tasks(
             return Ok(());
         }
     }
-}
-
-fn qicut_plan_media_import_timeline_batches(
-    project: &QiCutProject,
-    sequence_id: &str,
-    entries: &[QiCutMediaImportBatchEntry],
-    expected_revision: u64,
-) -> Result<(Vec<QiCutTrackClipBatch>, Vec<String>), String> {
-    let sequence = project
-        .sequences
-        .iter()
-        .find(|sequence| sequence.id == sequence_id)
-        .ok_or_else(|| format!("sequence not found: {sequence_id}"))?;
-    let mut track_end_us = sequence
-        .tracks
-        .iter()
-        .map(|track| {
-            let end_us = track
-                .clips
-                .iter()
-                .filter_map(|clip| {
-                    clip.timeline_duration_us()
-                        .and_then(|duration| clip.start_us.checked_add(duration))
-                })
-                .max()
-                .unwrap_or(0);
-            (track.id.clone(), end_us)
-        })
-        .collect::<BTreeMap<_, _>>();
-    let mut clips_by_track: BTreeMap<String, Vec<QiCutClip>> = BTreeMap::new();
-    let mut clip_ids = Vec::with_capacity(entries.len());
-
-    for (index, entry) in entries.iter().enumerate() {
-        let target_kind = if entry.kind == QiCutAssetKind::Audio {
-            QiCutTrackKind::Audio
-        } else {
-            QiCutTrackKind::Video
-        };
-        let track = sequence
-            .tracks
-            .iter()
-            .find(|track| track.kind == target_kind && track.enabled && !track.locked)
-            .or_else(|| {
-                sequence.tracks.iter().find(|track| {
-                    track.kind == QiCutTrackKind::Overlay && track.enabled && !track.locked
-                })
-            })
-            .ok_or_else(|| format!("No editable {target_kind:?} or overlay track is available"))?;
-        let duration_us = entry.duration_us.unwrap_or(5_000_000).max(1);
-        let start_us = *track_end_us.get(&track.id).unwrap_or(&0);
-        let end_us = start_us
-            .checked_add(duration_us)
-            .ok_or_else(|| "Imported clip duration exceeds the timeline range".to_owned())?;
-        let clip_id = format!("clip_import_{expected_revision:x}_{index:x}");
-        clip_ids.push(clip_id.clone());
-        clips_by_track
-            .entry(track.id.clone())
-            .or_default()
-            .push(QiCutClip {
-                id: clip_id,
-                link_group_id: None,
-                source: QiCutClipSource::Asset {
-                    asset_id: entry.asset_id.clone(),
-                },
-                start_us,
-                source_in_us: 0,
-                source_out_us: duration_us,
-                playback_rate: QiCutRational {
-                    numerator: 1,
-                    denominator: 1,
-                },
-                enabled: true,
-                audio_gain: 1.0,
-                audio_pan: 0.0,
-                audio_fade_in_us: 0,
-                audio_fade_out_us: 0,
-                audio_fade_origin_duration_us: 0,
-                audio_fade_offset_us: 0,
-                visual_fade_in_us: 0,
-                visual_fade_out_us: 0,
-                visual_fade_origin_duration_us: 0,
-                visual_fade_offset_us: 0,
-                visual: Default::default(),
-                animations: Vec::new(),
-                motion_presets: Vec::new(),
-                animation_offset_us: 0,
-            });
-        track_end_us.insert(track.id.clone(), end_us);
-    }
-
-    let batches = clips_by_track
-        .into_iter()
-        .map(|(track_id, clips)| QiCutTrackClipBatch { track_id, clips })
-        .collect();
-    Ok((batches, clip_ids))
 }
 
 impl QiCutMcpServer {
@@ -14643,7 +14555,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "media.import_batch",
-        description = "Probe and import 1–32 local media files as one atomic, undoable project edit. QiCut validates unique stable asset IDs and probes every local source before copying; if any source, copy, revision, or project validation fails, no asset registration remains and newly copied files are rolled back. Optionally supply sequence_id to append each clip to a matching editable audio/video track (or overlay fallback) in the same transaction and undo step."
+        description = "Probe and import 1–32 local media files as one atomic, undoable project edit. QiCut validates unique stable asset IDs and probes every local source before copying; if any source, copy, revision, or project validation fails, no asset registration remains and newly copied files are rolled back. Optionally supply sequence_id to place each imported clip in the same transaction. By default, clips append to matching editable audio/video tracks (or an overlay fallback). Supply start_us to place the batch from a specific sequence time, track_id to require one enabled compatible track for every entry, and snap_tolerance_us to snap each track's first clip to nearby clip/caption boundaries or the sequence frame grid. Entries assigned to each track retain their input order and continue sequentially."
     )]
     async fn media_import_batch(
         &self,
@@ -14663,6 +14575,41 @@ impl QiCutMcpServer {
             return Self::response_error(
                 "INVALID_OPERATION",
                 "entries must contain between 1 and 32 files",
+            );
+        }
+        if (input.track_id.is_some()
+            || input.start_us.is_some()
+            || input.snap_tolerance_us.is_some())
+            && input.sequence_id.is_none()
+        {
+            return Self::response_error(
+                "INVALID_OPERATION",
+                "sequence_id is required when specifying a track, start time, or snap tolerance",
+            );
+        }
+        if input.snap_tolerance_us.is_some() && input.start_us.is_none() {
+            return Self::response_error(
+                "INVALID_OPERATION",
+                "snap_tolerance_us requires start_us",
+            );
+        }
+        if input
+            .snap_tolerance_us
+            .is_some_and(|tolerance| tolerance > 5_000_000)
+        {
+            return Self::response_error(
+                "INVALID_OPERATION",
+                "snap_tolerance_us must be at most 5000000",
+            );
+        }
+        if input
+            .track_id
+            .as_ref()
+            .is_some_and(|track_id| track_id.is_empty() || track_id.len() > 128)
+        {
+            return Self::response_error(
+                "INVALID_OPERATION",
+                "track_id must contain 1-128 characters",
             );
         }
 
@@ -14753,33 +14700,48 @@ impl QiCutMcpServer {
             }));
         }
 
+        let placement_options = QiCutMediaImportPlacementOptions {
+            track_id: input.track_id.clone(),
+            start_us: input.start_us,
+            require_track: true,
+            snap_tolerance_us: input.snap_tolerance_us,
+        };
         let placement = match input.sequence_id {
-            Some(sequence_id) => {
-                match qicut_plan_media_import_timeline_batches(
-                    &project,
-                    &sequence_id,
-                    &import_entries,
-                    input.expected_revision,
-                ) {
-                    Ok((batches, clip_ids)) => Some((sequence_id, batches, clip_ids)),
-                    Err(error) => return Self::response_error("INVALID_OPERATION", error),
-                }
-            }
+            Some(sequence_id) => match qicut_plan_media_import_timeline(
+                &project,
+                &sequence_id,
+                &import_entries,
+                input.expected_revision,
+                "mcp_import",
+                &placement_options,
+            ) {
+                Ok(plan) => Some((sequence_id, plan)),
+                Err(error) => return Self::response_error("INVALID_OPERATION", error),
+            },
             None => None,
         };
-        let timeline = placement.as_ref().map(
-            |(sequence_id, _, clip_ids)| json!({"sequence_id": sequence_id, "clip_ids": clip_ids}),
-        );
+        let timeline = placement.as_ref().map(|(sequence_id, plan)| {
+            json!({
+                "sequence_id": sequence_id,
+                "placements": plan.placements.iter().map(|placement| json!({
+                    "asset_id": placement.asset_id,
+                    "clip_id": placement.clip_id,
+                    "track_id": placement.track_id,
+                    "start_us": placement.start_us,
+                    "duration_us": placement.duration_us
+                })).collect::<Vec<_>>()
+            })
+        });
 
         let store = self.store.clone();
         let expected_revision = input.expected_revision;
         let operation_id = input.operation_id;
         match tokio::task::spawn_blocking(move || {
-            if let Some((sequence_id, batches, _)) = placement {
+            if let Some((sequence_id, plan)) = placement {
                 store.import_media_files_with_clips(
                     import_entries,
                     sequence_id,
-                    batches,
+                    plan.batches,
                     expected_revision,
                     &operation_id,
                 )
