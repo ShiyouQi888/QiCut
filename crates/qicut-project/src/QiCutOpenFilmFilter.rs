@@ -1,5 +1,14 @@
 //! Self-contained curve data stored with an applied OpenFilm filter preset.
 
+/// Interpolate a filter value with OpenFilm's three-decimal JavaScript rounding.
+///
+/// Keeping this in the project crate makes preview rendering and interchange
+/// serialization use the same stored filter semantics.
+pub fn qicut_openfilm_filter_interpolate(neutral: f64, target: f64, amount: f64) -> f64 {
+    let scaled = (neutral + (target - neutral) * amount) * 1000.0;
+    (scaled + 0.5).floor() / 1000.0
+}
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

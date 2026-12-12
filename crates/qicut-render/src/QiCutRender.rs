@@ -110,7 +110,7 @@ use qicut_mask::{
     qicut_mask_fade_filter, qicut_mask_filter, qicut_mask_stroke_filter,
 };
 use qicut_media::{QiCutMediaInfo, QiCutMediaProbe};
-use qicut_openfilm_filter::{qicut_openfilm_filter_curve_cube, qicut_openfilm_filter_interpolate};
+use qicut_openfilm_filter::qicut_openfilm_filter_curve_cube;
 use qicut_project::{
     QiCutAnimatedProperty, QiCutAnimationTrack, QiCutAsset, QiCutAssetKind, QiCutBezierCurve,
     QiCutBlendMode, QiCutChromaKeyAlgorithm, QiCutClip, QiCutClipColorGrade, QiCutClipSource,
@@ -120,7 +120,8 @@ use qicut_project::{
     QiCutShape, QiCutTextAlign, QiCutTextAnimation, QiCutTextGradientFill, QiCutTextPreset,
     QiCutTextShadow, QiCutTextSplit, QiCutTextTransform, QiCutTextUnit, QiCutTrack, QiCutTrackKind,
     QiCutTransform3d, QiCutTransformAnchor, QiCutTransformProjection, QiCutValue,
-    QiCutVideoCutoutModel, QiCutWebVttDocument, qicut_parse_cube_lut,
+    QiCutVideoCutoutModel, QiCutWebVttDocument, qicut_openfilm_filter_interpolate,
+    qicut_parse_cube_lut,
 };
 pub use qicut_proxy::{QiCutProxyError, QiCutProxyResult};
 use qicut_proxy::{

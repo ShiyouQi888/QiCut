@@ -1,10 +1,6 @@
 //! Render-time helpers for static OpenFilm library filter grades.
 
-use qicut_project::QiCutOpenFilmFilterCurves;
-
-pub fn qicut_openfilm_filter_interpolate(neutral: f64, target: f64, amount: f64) -> f64 {
-    ((neutral + (target - neutral) * amount) * 1000.0).round() / 1000.0
-}
+use qicut_project::{QiCutOpenFilmFilterCurves, qicut_openfilm_filter_interpolate};
 
 pub fn qicut_openfilm_filter_curve_cube(curves: &QiCutOpenFilmFilterCurves, amount: f64) -> String {
     let mut cube = String::from(

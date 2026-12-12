@@ -72,7 +72,7 @@ pub use qicut_caption_word_effect::{
 };
 #[path = "QiCutOpenFilmFilter.rs"]
 mod qicut_openfilm_filter;
-pub use qicut_openfilm_filter::QiCutOpenFilmFilterCurves;
+pub use qicut_openfilm_filter::{QiCutOpenFilmFilterCurves, qicut_openfilm_filter_interpolate};
 #[path = "QiCutCanvasTemplates.rs"]
 mod qicut_canvas_templates;
 pub use qicut_canvas_templates::{

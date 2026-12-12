@@ -2,6 +2,7 @@
 
 use qicut_project::{
     QiCutClipColorGrade, QiCutColorAdjust, QiCutColorWheel, QiCutColorWheels, QiCutEffect,
+    QiCutOpenFilmFilterCurves, qicut_openfilm_filter_interpolate,
 };
 
 /// OpenFilm stores a clip's editable basic grade in `looks/shot-<clip id>.ctf`.
@@ -220,6 +221,18 @@ pub(super) fn qicut_openfilm_shared_color_grade_ctf(grade: &QiCutClipColorGrade)
                 ));
             }
             QiCutEffect::HueCurves { .. } => {}
+            QiCutEffect::OpenFilmFilter {
+                amount,
+                matrix,
+                saturation,
+                curves,
+                ..
+            } => operations.extend(qicut_openfilm_filter_ctf_operations(
+                *amount,
+                matrix.as_deref(),
+                *saturation,
+                curves.as_deref(),
+            )),
             _ => {}
         }
     }
@@ -254,6 +267,75 @@ pub(super) fn qicut_openfilm_shared_color_grade_ctf(grade: &QiCutClipColorGrade)
         ctf.insert_str(insertion, &format!("{}\n", operations.join("\n")));
     }
     Some(ctf)
+}
+
+fn qicut_openfilm_filter_ctf_operations(
+    amount: f64,
+    matrix: Option<&[f64]>,
+    saturation: f64,
+    curves: Option<&QiCutOpenFilmFilterCurves>,
+) -> Vec<String> {
+    let mut operations = Vec::with_capacity(3);
+    if let Some(matrix) = matrix.filter(|matrix| matrix.len() == 12) {
+        let coefficients = matrix
+            .iter()
+            .enumerate()
+            .map(|(index, value)| {
+                let neutral = if matches!(index, 0 | 5 | 10) {
+                    1.0
+                } else {
+                    0.0
+                };
+                qicut_openfilm_adjust_number(qicut_openfilm_filter_interpolate(
+                    neutral, *value, amount,
+                ))
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        operations.push(format!(
+            "    <Matrix name=\"mix\" inBitDepth=\"32f\" outBitDepth=\"32f\">\n        <Array dim=\"3 4\">{coefficients}</Array>\n    </Matrix>"
+        ));
+    }
+
+    let saturation = qicut_openfilm_filter_interpolate(1.0, saturation, amount);
+    operations.push(format!(
+        "    <ASC_CDL name=\"saturation\" inBitDepth=\"32f\" outBitDepth=\"32f\" style=\"Fwd\">\n        <SOPNode><Slope>1 1 1</Slope><Offset>0 0 0</Offset><Power>1 1 1</Power></SOPNode>\n        <SatNode><Saturation>{}</Saturation></SatNode>\n    </ASC_CDL>",
+        qicut_openfilm_adjust_number(saturation)
+    ));
+
+    if let Some(curves) = curves.filter(|curves| {
+        curves.red.len() == 17 && curves.green.len() == 17 && curves.blue.len() == 17
+    }) {
+        let rows = (0..17)
+            .map(|index| {
+                let input = index as f64 / 16.0;
+                [
+                    qicut_openfilm_filter_interpolate(input, curves.red[index], amount)
+                        .clamp(0.0, 1.0),
+                    qicut_openfilm_filter_interpolate(input, curves.green[index], amount)
+                        .clamp(0.0, 1.0),
+                    qicut_openfilm_filter_interpolate(input, curves.blue[index], amount)
+                        .clamp(0.0, 1.0),
+                ]
+            })
+            .collect::<Vec<_>>();
+        let values = rows
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .copied()
+                    .map(qicut_openfilm_adjust_number)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .map(|row| format!("            {row}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        operations.push(format!(
+            "    <LUT1D name=\"curves\" inBitDepth=\"32f\" outBitDepth=\"32f\" interpolation=\"linear\">\n        <Array dim=\"17 3\">\n{values}\n        </Array>\n    </LUT1D>"
+        ));
+    }
+    operations
 }
 
 fn qicut_openfilm_curve_channel(name: &str, points: &[[f64; 2]]) -> String {

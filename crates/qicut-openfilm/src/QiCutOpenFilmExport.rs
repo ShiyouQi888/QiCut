@@ -405,13 +405,15 @@ pub fn qicut_export_openfilm_sequence_with_compositions_and_luts(
             .filter(|effect| {
                 !matches!(
                     effect,
-                    QiCutEffect::RgbCurves { .. } | QiCutEffect::HueCurves { .. }
+                    QiCutEffect::RgbCurves { .. }
+                        | QiCutEffect::HueCurves { .. }
+                        | QiCutEffect::OpenFilmFilter { .. }
                 )
             })
             .count();
         if unsupported_effects > 0 {
             diagnostics.push(format!(
-                "Shared color-grade layer '{}' exports its basic controls, wheels, and ordered RGB/Hue curves; {unsupported_effects} other color effects are omitted.",
+                "Shared color-grade layer '{}' exports its basic controls, wheels, ordered RGB/Hue curves, and OpenFilm library filters; {unsupported_effects} other color effects are omitted.",
                 layer.id
             ));
         }
