@@ -44,7 +44,7 @@ pub(super) fn qicut_begin(hwnd: HWND, lparam: LPARAM) -> bool {
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
     let right = client.right;
-    let panel_left = (right - 280).max(390);
+    let panel_left = (right - super::qicut_editor::qicut_inspector_panel_width(right)).max(390);
     let Some(state) = qicut_editor::qicut_lock_state() else {
         return false;
     };

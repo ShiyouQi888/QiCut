@@ -372,7 +372,8 @@ pub(super) fn qicut_timeline_thumbnail_candidates(
         .collect::<HashMap<_, _>>();
 
     let timeline_left = 390;
-    let preview_right = (client.right - 280).max(400);
+    let preview_right =
+        (client.right - super::qicut_editor::qicut_inspector_panel_width(client.right)).max(400);
     let timeline_width = (preview_right - timeline_left - 12).max(1) as f64;
     let display_duration_us = qicut_timeline_display_duration_us(sequence);
     let (view_start_us, view_duration_us) = qicut_timeline_view_range(

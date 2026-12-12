@@ -169,7 +169,7 @@ pub(super) unsafe fn qicut_draw_workspace(
     let width = client.right.max(0);
     let height = client.bottom.max(0);
     let left_width = 220;
-    let right_width = 280;
+    let right_width = super::qicut_editor::qicut_inspector_panel_width(width);
     let toolbar_bottom = 46;
     let timeline_top = super::qicut_timeline::qicut_timeline_top(height);
     let preview_right = (width - right_width).max(left_width + 180);
@@ -1285,7 +1285,7 @@ pub(super) fn qicut_color_scope_sidecar_bounds(
     ) {
         return None;
     }
-    let preview_right = (width - 280).max(400);
+    let preview_right = (width - super::qicut_editor::qicut_inspector_panel_width(width)).max(400);
     let right = preview_right - 18;
     let left = right - QICUT_COLOR_SCOPE_SIDECAR_WIDTH;
     let top = 106;
@@ -2366,8 +2366,8 @@ unsafe fn qicut_draw_inspector_color_styles(
     bottom: i32,
 ) {
     use super::qicut_editor::{
-        QICUT_INSPECTOR_COLOR_STYLE_COLUMN_GAP, QICUT_INSPECTOR_COLOR_STYLE_LIST_TOP,
-        QICUT_INSPECTOR_COLOR_STYLE_TILE_HEIGHT,
+        QICUT_INSPECTOR_COLOR_STYLE_COLUMN_GAP, QICUT_INSPECTOR_COLOR_STYLE_HORIZONTAL_PADDING,
+        QICUT_INSPECTOR_COLOR_STYLE_LIST_TOP,
     };
 
     let current = qicut_editor::qicut_color_style_current(state);
@@ -2463,16 +2463,22 @@ unsafe fn qicut_draw_inspector_color_styles(
             );
         }
     }
-    let visible_count = qicut_editor::qicut_color_style_visible_count(bottom);
     let total_count = catalog.len() + 1;
+    let panel_width = right - left;
+    let columns = qicut_editor::qicut_color_style_grid_columns(panel_width);
+    let tile_height = qicut_editor::qicut_color_style_tile_height(panel_width);
+    let visible_count = qicut_editor::qicut_color_style_visible_count(bottom, panel_width);
     if visible_count == 0 {
         return;
     }
-    let first = state
-        .color_style_scroll
-        .min(total_count.saturating_sub(visible_count));
-    let panel_width = right - left;
-    let tile_width = ((panel_width - 24 - QICUT_INSPECTOR_COLOR_STYLE_COLUMN_GAP) / 2).max(1);
+    let visible_rows = qicut_editor::qicut_color_style_visible_rows(bottom, panel_width);
+    let first = qicut_editor::qicut_color_style_scroll_offset(
+        state.color_style_scroll,
+        total_count,
+        visible_rows,
+        columns,
+    );
+    let tile_width = qicut_editor::qicut_color_style_grid_tile_width(panel_width);
     for position in 0..visible_count {
         let style_index = first + position;
         if style_index >= total_count {
@@ -2487,22 +2493,24 @@ unsafe fn qicut_draw_inspector_color_styles(
             .map_or(filter_id.is_empty(), |(current_id, _)| {
                 current_id == &filter_id
             });
-        let column = position as i32 % 2;
-        let row = position as i32 / 2;
-        let tile_left = left + 12 + column * (tile_width + QICUT_INSPECTOR_COLOR_STYLE_COLUMN_GAP);
-        let tile_top =
-            QICUT_INSPECTOR_COLOR_STYLE_LIST_TOP + row * QICUT_INSPECTOR_COLOR_STYLE_TILE_HEIGHT;
+        let column = (position % columns) as i32;
+        let row = (position / columns) as i32;
+        let tile_left = left
+            + QICUT_INSPECTOR_COLOR_STYLE_HORIZONTAL_PADDING
+            + column * (tile_width + QICUT_INSPECTOR_COLOR_STYLE_COLUMN_GAP);
+        let tile_top = QICUT_INSPECTOR_COLOR_STYLE_LIST_TOP + row * tile_height;
         let tile_rect = RECT {
             left: tile_left,
             top: tile_top,
             right: tile_left + tile_width,
-            bottom: tile_top + QICUT_INSPECTOR_COLOR_STYLE_TILE_HEIGHT - 4,
+            bottom: tile_top + tile_height - 4,
         };
+        let thumbnail_height = tile_width * 9 / 16;
         let frame_rect = RECT {
             left: tile_rect.left + 2,
             top: tile_rect.top + 2,
             right: tile_rect.right - 2,
-            bottom: tile_rect.top + 62,
+            bottom: tile_rect.top + 2 + thumbnail_height,
         };
         let thumbnail_key = state.project.as_ref().and_then(|project| {
             Some((

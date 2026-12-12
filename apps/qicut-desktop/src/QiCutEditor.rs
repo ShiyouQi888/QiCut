@@ -146,6 +146,7 @@ static QICUT_COLOR_SHOT_THUMBNAIL_QUEUE: OnceLock<Mutex<QiCutColorShotThumbnailQ
     OnceLock::new();
 static QICUT_COLOR_STYLE_CATALOG: OnceLock<Vec<QiCutOpenFilmFilterSearchResult>> = OnceLock::new();
 static QICUT_COLOR_STYLE_PREVIEW_WORKER_ACTIVE: AtomicBool = AtomicBool::new(false);
+static QICUT_WIDE_COLOR_STYLES_PANEL_ACTIVE: AtomicBool = AtomicBool::new(false);
 static QICUT_LOCAL_MEDIA_THUMBNAIL_QUEUE: OnceLock<Mutex<QiCutLocalMediaThumbnailQueue>> =
     OnceLock::new();
 static QICUT_TIMELINE_SKIM_WORKER_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -185,8 +186,9 @@ pub(super) const QICUT_INSPECTOR_COLOR_SHOT_ROW_HEIGHT: i32 = 66;
 pub(super) const QICUT_INSPECTOR_COLOR_ACTIVITY_LIST_TOP: i32 = 484;
 pub(super) const QICUT_INSPECTOR_COLOR_ACTIVITY_ROW_HEIGHT: i32 = 62;
 pub(super) const QICUT_INSPECTOR_COLOR_STYLE_LIST_TOP: i32 = 524;
-pub(super) const QICUT_INSPECTOR_COLOR_STYLE_TILE_HEIGHT: i32 = 88;
-pub(super) const QICUT_INSPECTOR_COLOR_STYLE_COLUMN_GAP: i32 = 8;
+pub(super) const QICUT_INSPECTOR_COLOR_STYLE_TILE_MIN_WIDTH: i32 = 112;
+pub(super) const QICUT_INSPECTOR_COLOR_STYLE_COLUMN_GAP: i32 = 10;
+pub(super) const QICUT_INSPECTOR_COLOR_STYLE_HORIZONTAL_PADDING: i32 = 20;
 pub(super) const QICUT_PREVIEW_COLOR_SHOT_FILMSTRIP_HEIGHT: i32 = 88;
 pub(super) const QICUT_PREVIEW_COLOR_SHOT_CARD_WIDTH: i32 = 148;
 pub(super) const QICUT_PREVIEW_COLOR_SHOT_CARD_GAP: i32 = 8;
@@ -1116,7 +1118,7 @@ pub(super) fn qicut_preview_color_shot_filmstrip_bounds(
     width: i32,
     height: i32,
 ) -> Option<(i32, i32, i32, i32)> {
-    let preview_right = (width - 280).max(400);
+    let preview_right = (width - qicut_inspector_panel_width(width)).max(400);
     let left = 232;
     let right = preview_right - 12;
     let bottom = super::qicut_timeline::qicut_timeline_top(height) - 6;
@@ -1175,7 +1177,7 @@ pub(super) fn qicut_color_shot_pick_target_at(
     if state.inspector_mode != QiCutDesktopInspectorMode::ColorShots {
         return None;
     }
-    let panel_left = (width - 280).max(390);
+    let panel_left = (width - qicut_inspector_panel_width(width)).max(390);
     if x < panel_left || x >= width {
         return None;
     }
@@ -2734,7 +2736,7 @@ pub(super) fn qicut_request_color_shot_thumbnails(hwnd: HWND) {
             .then(|| qicut_color_shot_comparison_ids(&state, &shots))
             .flatten();
         let list_top = qicut_color_shot_list_top(comparison_ids.is_some());
-        let panel_left = (client.right - 280).max(390);
+        let panel_left = (client.right - qicut_inspector_panel_width(client.right)).max(390);
         let strip_visible_count = if inspector_shots_visible {
             qicut_color_shot_strip_visible_count(panel_left, client.right)
         } else {
@@ -2947,7 +2949,7 @@ pub(super) fn qicut_request_media_thumbnails(hwnd: HWND) {
             let content = RECT {
                 left: 220,
                 top: 46,
-                right: (client.right - 280).max(400),
+                right: (client.right - qicut_inspector_panel_width(client.right)).max(400),
                 bottom: (client.bottom - 24).max(100),
             };
             for node in &board.nodes {
@@ -3914,16 +3916,23 @@ fn qicut_request_color_style_thumbnails(hwnd: HWND) {
                     .any(|layer| layer.id == **layer_id)
             })
             .map(str::to_owned);
-        let visible_count = qicut_color_style_visible_count(
+        let panel_width = qicut_inspector_panel_width(client.right);
+        let visible_rows = qicut_color_style_visible_rows(
             super::qicut_timeline::qicut_timeline_top(client.bottom),
+            panel_width,
         );
+        let columns = qicut_color_style_grid_columns(panel_width);
+        let visible_count = visible_rows * columns;
         if visible_count == 0 {
             return;
         }
         let total_count = qicut_color_style_catalog().len() + 1;
-        let first = state
-            .color_style_scroll
-            .min(total_count.saturating_sub(visible_count));
+        let first = qicut_color_style_scroll_offset(
+            state.color_style_scroll,
+            total_count,
+            visible_rows,
+            columns,
+        );
         state.color_style_scroll = first;
         let last = first.saturating_add(visible_count).min(total_count);
         let mut jobs = Vec::new();
@@ -10473,7 +10482,9 @@ pub(super) fn qicut_update_timeline_asset_drop(
     let timeline_top = super::qicut_timeline::qicut_timeline_top(client_bottom);
     let track_area_top = timeline_top + 54;
     let timeline_left = 390;
-    let timeline_width = (client_right - 280 - timeline_left - 12).max(1) as f64;
+    let timeline_width =
+        (client_right - qicut_inspector_panel_width(client_right) - timeline_left - 12).max(1)
+            as f64;
     let preview_and_snap = if dragged
         && (timeline_left..=timeline_left + timeline_width as i32).contains(&cursor_x)
         && (track_area_top
@@ -13370,7 +13381,7 @@ pub(super) fn qicut_update_timeline_hover_track_pointer(
             return None;
         }
         let timeline_left = 390;
-        let timeline_right = client_width - 280;
+        let timeline_right = client_width - qicut_inspector_panel_width(client_width);
         let timeline_width = (timeline_right - timeline_left - 12).max(1) as f64;
         let sequence_duration_us =
             super::qicut_timeline::qicut_timeline_display_duration_us(sequence);
@@ -15817,6 +15828,7 @@ pub(super) fn qicut_add_selected_clip_effect(effect: QiCutEffect) -> Result<(), 
         )?;
         if let Some(mut state) = qicut_lock_state() {
             state.inspector_mode = QiCutDesktopInspectorMode::ColorCurves;
+            QICUT_WIDE_COLOR_STYLES_PANEL_ACTIVE.store(false, Ordering::Relaxed);
             state.inspector_curve_effect_index = Some(curve_index);
             state.inspector_effect_scroll = curve_index;
         }
@@ -16136,6 +16148,10 @@ fn qicut_cleanup_lut_registration(
 pub(super) fn qicut_set_inspector_mode(mode: QiCutDesktopInspectorMode) {
     if let Some(mut state) = qicut_lock_state() {
         state.inspector_mode = mode;
+        QICUT_WIDE_COLOR_STYLES_PANEL_ACTIVE.store(
+            mode == QiCutDesktopInspectorMode::ColorStyles,
+            Ordering::Relaxed,
+        );
         if mode != QiCutDesktopInspectorMode::ColorStyles {
             qicut_clear_color_style_hover_preview_locked(&mut state);
         }
@@ -16495,10 +16511,63 @@ pub(super) fn qicut_color_style_catalog() -> &'static [QiCutOpenFilmFilterSearch
 pub(super) fn qicut_color_style_hover_preview_playback_allowed(state: &QiCutDesktopState) -> bool {
     state.playback.is_none()
 }
-pub(super) fn qicut_color_style_visible_count(bottom: i32) -> usize {
-    let rows = (bottom - QICUT_INSPECTOR_COLOR_STYLE_LIST_TOP - 8).max(0)
-        / QICUT_INSPECTOR_COLOR_STYLE_TILE_HEIGHT;
-    rows as usize * 2
+pub(super) fn qicut_inspector_panel_width(client_width: i32) -> i32 {
+    let preferred_width = if QICUT_WIDE_COLOR_STYLES_PANEL_ACTIVE.load(Ordering::Relaxed) {
+        (client_width / 3).clamp(400, 540)
+    } else {
+        280
+    };
+    preferred_width.min(client_width.saturating_sub(390).max(0))
+}
+
+pub(super) fn qicut_color_style_grid_columns(panel_width: i32) -> usize {
+    let content_width = (panel_width - QICUT_INSPECTOR_COLOR_STYLE_HORIZONTAL_PADDING * 2).max(0);
+    ((content_width + QICUT_INSPECTOR_COLOR_STYLE_COLUMN_GAP)
+        / (QICUT_INSPECTOR_COLOR_STYLE_TILE_MIN_WIDTH + QICUT_INSPECTOR_COLOR_STYLE_COLUMN_GAP))
+        .max(1) as usize
+}
+
+pub(super) fn qicut_color_style_grid_tile_width(panel_width: i32) -> i32 {
+    let columns = qicut_color_style_grid_columns(panel_width) as i32;
+    let content_width = (panel_width - QICUT_INSPECTOR_COLOR_STYLE_HORIZONTAL_PADDING * 2).max(0);
+    (content_width - QICUT_INSPECTOR_COLOR_STYLE_COLUMN_GAP * (columns - 1)) / columns
+}
+
+pub(super) fn qicut_color_style_tile_height(panel_width: i32) -> i32 {
+    (qicut_color_style_grid_tile_width(panel_width) * 9 / 16 + 28).max(1)
+}
+
+pub(super) fn qicut_color_style_visible_rows(bottom: i32, panel_width: i32) -> usize {
+    ((bottom - 10 - QICUT_INSPECTOR_COLOR_STYLE_LIST_TOP).max(0)
+        / qicut_color_style_tile_height(panel_width)) as usize
+}
+
+pub(super) fn qicut_color_style_visible_count(bottom: i32, panel_width: i32) -> usize {
+    qicut_color_style_visible_rows(bottom, panel_width)
+        * qicut_color_style_grid_columns(panel_width)
+}
+
+pub(super) fn qicut_color_style_scroll_offset(
+    scroll: usize,
+    total_count: usize,
+    visible_rows: usize,
+    columns: usize,
+) -> usize {
+    let columns = columns.max(1);
+    qicut_color_style_scroll_limit(total_count, visible_rows, columns)
+        .min(scroll / columns * columns)
+}
+
+pub(super) fn qicut_color_style_scroll_limit(
+    total_count: usize,
+    visible_rows: usize,
+    columns: usize,
+) -> usize {
+    let columns = columns.max(1);
+    total_count
+        .div_ceil(columns)
+        .saturating_sub(visible_rows)
+        .saturating_mul(columns)
 }
 
 pub(super) fn qicut_color_style_current(state: &QiCutDesktopState) -> Option<(String, f64)> {

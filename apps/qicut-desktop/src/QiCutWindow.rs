@@ -3652,7 +3652,7 @@ unsafe fn qicut_layout_sequence_settings_controls(hwnd: HWND) {
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
     let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
-    let left = (client.right - 280).max(390);
+    let left = (client.right - qicut_editor::qicut_inspector_panel_width(client.right)).max(390);
     let available_width = (client.right - left - 32).max(1);
     let settings_open = qicut_editor::qicut_lock_state().is_some_and(|state| {
         state.sequence_settings_open
@@ -3967,7 +3967,7 @@ unsafe fn qicut_layout_caption_controls(hwnd: HWND) {
 unsafe fn qicut_layout_review_controls(hwnd: HWND) {
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
-    let left = (client.right - 280).max(390);
+    let left = (client.right - qicut_editor::qicut_inspector_panel_width(client.right)).max(390);
     let available_width = (client.right - left - 32).max(1);
     let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
     let state_summary = qicut_editor::qicut_lock_state().map(|state| {
@@ -4284,7 +4284,7 @@ unsafe fn qicut_sync_review_controls(hwnd: HWND) {
 unsafe fn qicut_layout_keyframe_controls(hwnd: HWND) {
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
-    let left = (client.right - 280).max(390);
+    let left = (client.right - qicut_editor::qicut_inspector_panel_width(client.right)).max(390);
     let available_width = (client.right - left - 32).max(1);
     let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
     let sequence_settings_open =
@@ -4378,7 +4378,7 @@ unsafe fn qicut_layout_keyframe_controls(hwnd: HWND) {
 unsafe fn qicut_layout_text_animation_controls(hwnd: HWND) {
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
-    let left = (client.right - 280).max(390);
+    let left = (client.right - qicut_editor::qicut_inspector_panel_width(client.right)).max(390);
     let available_width = (client.right - left - 32).max(1);
     let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
     let panel_available = timeline_top >= 634
@@ -4468,7 +4468,7 @@ unsafe fn qicut_layout_text_animation_controls(hwnd: HWND) {
 unsafe fn qicut_layout_composition_layer_effects_controls(hwnd: HWND) {
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
-    let left = (client.right - 280).max(390);
+    let left = (client.right - qicut_editor::qicut_inspector_panel_width(client.right)).max(390);
     let available_width = (client.right - left - 32).max(1);
     let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
     let panel_available = timeline_top >= 548
@@ -5517,7 +5517,8 @@ unsafe fn qicut_layout_canvas_controls(hwnd: HWND) {
 unsafe fn qicut_layout_preview_controls(hwnd: HWND) {
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
-    let preview_right = (client.right - 280).max(400);
+    let preview_right =
+        (client.right - qicut_editor::qicut_inspector_panel_width(client.right)).max(400);
     let has_sequence = qicut_editor::qicut_lock_state().is_some_and(|state| {
         !state.canvas_panel_open
             && state.project.as_ref().is_some_and(|project| {
@@ -9189,7 +9190,7 @@ unsafe fn qicut_begin_timeline_audio_gain_drag(hwnd: HWND, lparam: LPARAM) -> bo
         return false;
     };
     let timeline_left = 390;
-    let timeline_right = client.right - 280;
+    let timeline_right = client.right - qicut_editor::qicut_inspector_panel_width(client.right);
     let timeline_width = (timeline_right - timeline_left - 12).max(1) as f64;
     let display_duration_us = qicut_timeline::qicut_timeline_display_duration_us(sequence);
     let (view_start_us, view_duration_us) = qicut_timeline::qicut_timeline_view_range(
@@ -9323,7 +9324,7 @@ unsafe fn qicut_begin_timeline_fade_drag(hwnd: HWND, lparam: LPARAM) -> bool {
         return false;
     };
     let timeline_left = 390;
-    let timeline_right = client.right - 280;
+    let timeline_right = client.right - qicut_editor::qicut_inspector_panel_width(client.right);
     let timeline_width = (timeline_right - timeline_left - 12).max(1) as f64;
     let display_duration_us = qicut_timeline::qicut_timeline_display_duration_us(sequence);
     let (view_start_us, view_duration_us) = qicut_timeline::qicut_timeline_view_range(
@@ -9603,7 +9604,7 @@ unsafe fn qicut_handle_timeline_click(hwnd: HWND, lparam: LPARAM) -> bool {
         return false;
     }
     let timeline_left = 390;
-    let timeline_right = client.right - 280;
+    let timeline_right = client.right - qicut_editor::qicut_inspector_panel_width(client.right);
     let timeline_width = (timeline_right - timeline_left - 12).max(1) as f64;
     let sequence_duration_us = qicut_timeline::qicut_sequence_duration_us(sequence);
     let display_duration_us = qicut_timeline::qicut_timeline_display_duration_us(sequence);
@@ -10078,7 +10079,7 @@ unsafe fn qicut_handle_timeline_wheel(
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
     let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
-    let timeline_right = client.right - 280;
+    let timeline_right = client.right - qicut_editor::qicut_inspector_panel_width(client.right);
     if point.x < 0
         || point.x >= client.right
         || point.y < timeline_top
@@ -10133,7 +10134,7 @@ fn qicut_timeline_skim_time_at_client(hwnd: HWND, x: i32, y: i32) -> Option<u64>
     if !(timeline_top + 26..client.bottom - 25).contains(&y) || x < 390 {
         return None;
     }
-    let timeline_right = client.right - 280;
+    let timeline_right = client.right - qicut_editor::qicut_inspector_panel_width(client.right);
     let timeline_width = (timeline_right - 390 - 12).max(1);
     if x > 390 + timeline_width {
         return None;
@@ -10172,7 +10173,10 @@ unsafe fn qicut_handle_timeline_context_click(hwnd: HWND, lparam: LPARAM) -> boo
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
     let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
-    if x < 390 || x >= client.right - 280 || !(timeline_top + 26..timeline_top + 54).contains(&y) {
+    if x < 390
+        || x >= client.right - qicut_editor::qicut_inspector_panel_width(client.right)
+        || !(timeline_top + 26..timeline_top + 54).contains(&y)
+    {
         return qicut_handle_timeline_clip_context_click(hwnd, lparam);
     }
     let menu = unsafe { CreatePopupMenu() };
@@ -10230,7 +10234,11 @@ fn qicut_handle_timeline_clip_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
     let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
     let track_area_top = timeline_top + 54;
     let timeline_left = 390;
-    let timeline_width = (client.right - 280 - timeline_left - 12).max(1) as f64;
+    let timeline_width = (client.right
+        - qicut_editor::qicut_inspector_panel_width(client.right)
+        - timeline_left
+        - 12)
+        .max(1) as f64;
     if x < timeline_left
         || x > timeline_left + timeline_width as i32
         || y < track_area_top
@@ -10599,7 +10607,7 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
     let right = client.right;
-    let left = (right - 280).max(390);
+    let left = (right - qicut_editor::qicut_inspector_panel_width(right)).max(390);
     let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
     let x = (lparam as i16) as i32;
     let y = ((lparam >> 16) as i16) as i32;
@@ -10920,7 +10928,7 @@ fn qicut_handle_mask_inspector_click(x: i32, y: i32, right: i32, client_height: 
         0
     };
     if row == fade_row {
-        let panel_left = (right - 280).max(390);
+        let panel_left = (right - qicut_editor::qicut_inspector_panel_width(right)).max(390);
         let side_buttons = [
             (
                 qicut_editor::QiCutDesktopMaskFadeSide::Left,
@@ -10965,7 +10973,7 @@ fn qicut_handle_mask_inspector_click(x: i32, y: i32, right: i32, client_height: 
         if stroke_row_top + 22 > timeline_top - 10 {
             return true;
         }
-        let panel_left = (right - 280).max(390);
+        let panel_left = (right - qicut_editor::qicut_inspector_panel_width(right)).max(390);
         if (panel_left + 92..panel_left + 126).contains(&x) {
             if let Err(error) = qicut_editor::qicut_cycle_selected_clip_mask_stroke_color() {
                 qicut_set_status(format!("Mask stroke color update failed: {error}"));
@@ -11125,7 +11133,8 @@ unsafe fn qicut_review_image_rect(hwnd: HWND) -> Option<(i32, i32, i32, i32)> {
         return None;
     }
     let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
-    let preview_right = (client.right - 280).max(400);
+    let preview_right =
+        (client.right - qicut_editor::qicut_inspector_panel_width(client.right)).max(400);
     let target = RECT {
         left: 238,
         top: 106,
@@ -11159,7 +11168,7 @@ unsafe fn qicut_handle_review_click(hwnd: HWND, lparam: LPARAM) -> bool {
     let y = ((lparam >> 16) as i16) as i32;
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
-    let left = (client.right - 280).max(390);
+    let left = (client.right - qicut_editor::qicut_inspector_panel_width(client.right)).max(390);
     if x < left || x >= client.right {
         return false;
     }
@@ -11242,7 +11251,7 @@ unsafe fn qicut_handle_review_wheel(
     }
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
-    let left = (client.right - 280).max(390);
+    let left = (client.right - qicut_editor::qicut_inspector_panel_width(client.right)).max(390);
     if point.x < left || point.x >= client.right {
         return false;
     }
@@ -11277,7 +11286,7 @@ fn qicut_handle_keyframe_bezier_graph_click(
     right: i32,
     timeline_top: i32,
 ) -> bool {
-    let left = (right - 280).max(390);
+    let left = (right - qicut_editor::qicut_inspector_panel_width(right)).max(390);
     let Some(plot) = qicut_editor::qicut_keyframe_bezier_graph_plot_rect(left, right, timeline_top)
     else {
         return false;
@@ -11346,7 +11355,7 @@ fn qicut_handle_color_curves_inspector_click(
         QICUT_INSPECTOR_CURVE_PICKER_TOP,
     };
 
-    let left = (right - 280).max(390);
+    let left = (right - qicut_editor::qicut_inspector_panel_width(right)).max(390);
     if (437..458).contains(&y) && (right - 62..right - 10).contains(&x) {
         qicut_color_scopes_view::qicut_retry_color_scopes(hwnd);
         unsafe { InvalidateRect(hwnd, null(), 0) };
@@ -11456,7 +11465,7 @@ fn qicut_handle_color_curves_inspector_click(
 }
 
 fn qicut_active_curve_graph_plot_rect(right: i32, client_height: i32) -> RECT {
-    let left = (right - 280).max(390);
+    let left = (right - qicut_editor::qicut_inspector_panel_width(right)).max(390);
     let timeline_top = qicut_timeline::qicut_timeline_top(client_height);
     let selected = qicut_editor::qicut_lock_state().and_then(|state| {
         if state.inspector_mode != qicut_editor::QiCutDesktopInspectorMode::ColorCurves {
@@ -11502,7 +11511,7 @@ fn qicut_handle_effect_inspector_click(
     if timeline_top < add_top + 22 {
         return false;
     }
-    let left = (right - 280).max(390);
+    let left = (right - qicut_editor::qicut_inspector_panel_width(right)).max(390);
     if (add_top..add_top + 20).contains(&y) {
         let relative_x = x - (left + 46);
         if relative_x < 0 {
@@ -11690,7 +11699,7 @@ unsafe fn qicut_handle_color_match_value_context_click(hwnd: HWND, lparam: LPARA
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
     let right = client.right;
-    let left = (right - 280).max(390);
+    let left = (right - qicut_editor::qicut_inspector_panel_width(right)).max(390);
     let x = (lparam as i16) as i32;
     let y = ((lparam >> 16) as i16) as i32;
     if x < left
@@ -11712,7 +11721,7 @@ fn qicut_handle_curve_graph_context_click(hwnd: HWND, lparam: LPARAM) -> bool {
     let x = (lparam as i16) as i32;
     let y = ((lparam >> 16) as i16) as i32;
     let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
-    let left = (client.right - 280).max(390);
+    let left = (client.right - qicut_editor::qicut_inspector_panel_width(client.right)).max(390);
     let Some(state) = qicut_editor::qicut_lock_state() else {
         return false;
     };
@@ -12391,7 +12400,7 @@ fn qicut_handle_color_wheels_inspector_click(x: i32, y: i32, right: i32) -> bool
     if (QICUT_INSPECTOR_COLOR_WHEEL_ZONE_TOP..QICUT_INSPECTOR_COLOR_WHEEL_ZONE_TOP + 20)
         .contains(&y)
     {
-        let left = (right - 280).max(390);
+        let left = (right - qicut_editor::qicut_inspector_panel_width(right)).max(390);
         for (index, zone) in [
             QiCutDesktopColorWheelZone::Shadows,
             QiCutDesktopColorWheelZone::Midtones,
@@ -12408,7 +12417,7 @@ fn qicut_handle_color_wheels_inspector_click(x: i32, y: i32, right: i32) -> bool
         }
         return false;
     }
-    let left = (right - 280).max(390);
+    let left = (right - qicut_editor::qicut_inspector_panel_width(right)).max(390);
     let center_x = (left + right) / 2;
     let delta_x = x - center_x;
     let delta_y = QICUT_INSPECTOR_COLOR_WHEEL_CENTER_Y - y;
@@ -12516,7 +12525,7 @@ fn qicut_handle_color_grade_layers_inspector_click(
         QICUT_INSPECTOR_COLOR_GRADE_ROW_HEIGHT,
     };
 
-    let left = (right - 280).max(390);
+    let left = (right - qicut_editor::qicut_inspector_panel_width(right)).max(390);
     if x < left || x >= right {
         return false;
     }
@@ -12602,7 +12611,8 @@ fn qicut_handle_color_shot_pick_click(hwnd: HWND, lparam: LPARAM) -> bool {
                 .is_some_and(|(left, top, right, bottom)| {
                     (left..right).contains(&x) && (top..bottom).contains(&y)
                 });
-        let inspector_left = (client.right - 280).max(390);
+        let inspector_left =
+            (client.right - qicut_editor::qicut_inspector_panel_width(client.right)).max(390);
         let inside_inspector_strip = state.inspector_mode
             == qicut_editor::QiCutDesktopInspectorMode::ColorShots
             && (inspector_left..client.right).contains(&x)
@@ -12660,7 +12670,7 @@ fn qicut_handle_color_shots_inspector_click(
         QICUT_INSPECTOR_COLOR_SHOT_ROW_HEIGHT,
     };
 
-    let left = (right - 280).max(390);
+    let left = (right - qicut_editor::qicut_inspector_panel_width(right)).max(390);
     if x < left || x >= right {
         return false;
     }
@@ -12838,7 +12848,7 @@ fn qicut_handle_color_activity_inspector_click(
         QICUT_INSPECTOR_COLOR_ACTIVITY_LIST_TOP, QICUT_INSPECTOR_COLOR_ACTIVITY_ROW_HEIGHT,
     };
 
-    let left = (right - 280).max(390);
+    let left = (right - qicut_editor::qicut_inspector_panel_width(right)).max(390);
     let timeline_top = qicut_timeline::qicut_timeline_top(client_height);
     if x < left || x >= right || y < QICUT_INSPECTOR_COLOR_ACTIVITY_LIST_TOP || y >= timeline_top {
         return false;
@@ -12895,11 +12905,11 @@ fn qicut_handle_color_styles_inspector_hover(
     client_height: i32,
 ) -> bool {
     use qicut_editor::{
-        QICUT_INSPECTOR_COLOR_STYLE_COLUMN_GAP, QICUT_INSPECTOR_COLOR_STYLE_LIST_TOP,
-        QICUT_INSPECTOR_COLOR_STYLE_TILE_HEIGHT,
+        QICUT_INSPECTOR_COLOR_STYLE_COLUMN_GAP, QICUT_INSPECTOR_COLOR_STYLE_HORIZONTAL_PADDING,
+        QICUT_INSPECTOR_COLOR_STYLE_LIST_TOP,
     };
 
-    let left = (right - 280).max(390);
+    let left = (right - qicut_editor::qicut_inspector_panel_width(right)).max(390);
     let mut target = None;
     if x >= left
         && x < right
@@ -12909,27 +12919,28 @@ fn qicut_handle_color_styles_inspector_hover(
         && state.inspector_mode == qicut_editor::QiCutDesktopInspectorMode::ColorStyles
     {
         let total = qicut_editor::qicut_color_style_catalog().len() + 1;
-        let visible_rows = (qicut_timeline::qicut_timeline_top(client_height)
-            - 10
-            - QICUT_INSPECTOR_COLOR_STYLE_LIST_TOP)
-            .max(0)
-            / QICUT_INSPECTOR_COLOR_STYLE_TILE_HEIGHT;
-        let visible_count = visible_rows as usize * 2;
-        let first = state
-            .color_style_scroll
-            .min(total.saturating_sub(visible_count));
-        let tile_width = ((right - left - 24 - QICUT_INSPECTOR_COLOR_STYLE_COLUMN_GAP) / 2).max(1);
+        let timeline_top = qicut_timeline::qicut_timeline_top(client_height);
+        let panel_width = right - left;
+        let visible_rows = qicut_editor::qicut_color_style_visible_rows(timeline_top, panel_width);
+        let columns = qicut_editor::qicut_color_style_grid_columns(right - left);
+        let tile_height = qicut_editor::qicut_color_style_tile_height(panel_width);
+        let first = qicut_editor::qicut_color_style_scroll_offset(
+            state.color_style_scroll,
+            total,
+            visible_rows,
+            columns,
+        );
+        let tile_width = qicut_editor::qicut_color_style_grid_tile_width(right - left);
         let tile_stride = tile_width + QICUT_INSPECTOR_COLOR_STYLE_COLUMN_GAP;
-        let relative_x = x - (left + 12);
+        let relative_x = x - (left + QICUT_INSPECTOR_COLOR_STYLE_HORIZONTAL_PADDING);
         let relative_y = y - QICUT_INSPECTOR_COLOR_STYLE_LIST_TOP;
         if visible_rows > 0 && relative_x >= 0 {
             let column = relative_x / tile_stride;
-            let row = relative_y / QICUT_INSPECTOR_COLOR_STYLE_TILE_HEIGHT;
-            let in_tile = relative_x % tile_stride < tile_width
-                && relative_y % QICUT_INSPECTOR_COLOR_STYLE_TILE_HEIGHT
-                    < QICUT_INSPECTOR_COLOR_STYLE_TILE_HEIGHT - 4;
-            if in_tile && column < 2 && row < visible_rows {
-                let style_index = first + row as usize * 2 + column as usize;
+            let row = relative_y / tile_height;
+            let in_tile =
+                relative_x % tile_stride < tile_width && relative_y % tile_height < tile_height - 4;
+            if in_tile && column < columns as i32 && row < visible_rows as i32 {
+                let style_index = first + row as usize * columns + column as usize;
                 if style_index < total {
                     let filter_id = style_index
                         .checked_sub(1)
@@ -12961,11 +12972,11 @@ fn qicut_handle_color_styles_inspector_click(
     client_height: i32,
 ) -> bool {
     use qicut_editor::{
-        QICUT_INSPECTOR_COLOR_STYLE_COLUMN_GAP, QICUT_INSPECTOR_COLOR_STYLE_LIST_TOP,
-        QICUT_INSPECTOR_COLOR_STYLE_TILE_HEIGHT,
+        QICUT_INSPECTOR_COLOR_STYLE_COLUMN_GAP, QICUT_INSPECTOR_COLOR_STYLE_HORIZONTAL_PADDING,
+        QICUT_INSPECTOR_COLOR_STYLE_LIST_TOP,
     };
 
-    let left = (right - 280).max(390);
+    let left = (right - qicut_editor::qicut_inspector_panel_width(right)).max(390);
     if x < left || x >= right {
         return false;
     }
@@ -12994,8 +13005,9 @@ fn qicut_handle_color_styles_inspector_click(
     if y >= timeline_top {
         return false;
     }
-    let visible_rows = (timeline_top - 10 - QICUT_INSPECTOR_COLOR_STYLE_LIST_TOP).max(0)
-        / QICUT_INSPECTOR_COLOR_STYLE_TILE_HEIGHT;
+    let panel_width = right - left;
+    let visible_rows = qicut_editor::qicut_color_style_visible_rows(timeline_top, panel_width);
+    let tile_height = qicut_editor::qicut_color_style_tile_height(panel_width);
     if visible_rows == 0 {
         return true;
     }
@@ -13004,22 +13016,28 @@ fn qicut_handle_color_styles_inspector_click(
     };
     let catalog = qicut_editor::qicut_color_style_catalog();
     let total = catalog.len() + 1;
-    let visible_count = visible_rows as usize * 2;
-    let first = state
-        .color_style_scroll
-        .min(total.saturating_sub(visible_count));
-    let tile_width = ((right - left - 24 - QICUT_INSPECTOR_COLOR_STYLE_COLUMN_GAP) / 2).max(1);
+    let columns = qicut_editor::qicut_color_style_grid_columns(right - left);
+    let first = qicut_editor::qicut_color_style_scroll_offset(
+        state.color_style_scroll,
+        total,
+        visible_rows,
+        columns,
+    );
+    let tile_width = qicut_editor::qicut_color_style_grid_tile_width(right - left);
     let tile_stride = tile_width + QICUT_INSPECTOR_COLOR_STYLE_COLUMN_GAP;
-    let relative_x = x - (left + 12);
+    let relative_x = x - (left + QICUT_INSPECTOR_COLOR_STYLE_HORIZONTAL_PADDING);
     if relative_x < 0 {
         return true;
     }
     let column = relative_x / tile_stride;
-    let row = (y - QICUT_INSPECTOR_COLOR_STYLE_LIST_TOP) / QICUT_INSPECTOR_COLOR_STYLE_TILE_HEIGHT;
-    if column >= 2 || relative_x % tile_stride >= tile_width || row >= visible_rows {
+    let row = (y - QICUT_INSPECTOR_COLOR_STYLE_LIST_TOP) / tile_height;
+    if column >= columns as i32
+        || relative_x % tile_stride >= tile_width
+        || row >= visible_rows as i32
+    {
         return true;
     }
-    let style_index = first + row as usize * 2 + column as usize;
+    let style_index = first + row as usize * columns + column as usize;
     if style_index >= total {
         return true;
     }
@@ -13088,7 +13106,7 @@ unsafe fn qicut_handle_inspector_wheel(
     }
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
-    let left = (client.right - 280).max(390);
+    let left = (client.right - qicut_editor::qicut_inspector_panel_width(client.right)).max(390);
     let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
     let Some(state) = qicut_editor::qicut_lock_state() else {
         return false;
@@ -13214,7 +13232,7 @@ unsafe fn qicut_handle_inspector_wheel(
         ),
         qicut_editor::QiCutDesktopInspectorMode::ColorStyles => (
             qicut_editor::QICUT_INSPECTOR_COLOR_STYLE_LIST_TOP,
-            qicut_editor::QICUT_INSPECTOR_COLOR_STYLE_TILE_HEIGHT,
+            qicut_editor::qicut_color_style_tile_height(client.right - left),
         ),
         qicut_editor::QiCutDesktopInspectorMode::Blend => (
             qicut_editor::QICUT_INSPECTOR_BLEND_LIST_TOP,
@@ -13256,9 +13274,14 @@ unsafe fn qicut_handle_inspector_wheel(
         } else if mode == qicut_editor::QiCutDesktopInspectorMode::ColorStyles {
             if let Some(mut state) = qicut_editor::qicut_lock_state() {
                 let total = qicut_editor::qicut_color_style_catalog().len() + 1;
-                let visible = visible_rows as usize * 2;
-                let maximum = total.saturating_sub(visible);
-                state.color_style_scroll = (state.color_style_scroll as isize - steps as isize * 2)
+                let columns = qicut_editor::qicut_color_style_grid_columns(client.right - left);
+                let maximum = qicut_editor::qicut_color_style_scroll_limit(
+                    total,
+                    visible_rows as usize,
+                    columns,
+                );
+                let movement = steps as isize * columns as isize;
+                state.color_style_scroll = (state.color_style_scroll as isize - movement)
                     .clamp(0, maximum as isize) as usize;
             }
         } else {

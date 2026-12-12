@@ -309,7 +309,8 @@ unsafe fn qicut_create_composition_dropdown(hwnd: HWND, control_id: u16, choices
 pub(super) unsafe fn qicut_layout_controls(hwnd: HWND) {
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
-    let left = (client.right - 280).max(390);
+    let left =
+        (client.right - super::qicut_editor::qicut_inspector_panel_width(client.right)).max(390);
     let available_width = (client.right - left - 32).max(1);
     let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
     let mode_available = timeline_top >= 548
