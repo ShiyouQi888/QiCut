@@ -3485,6 +3485,25 @@ pub struct QiCutEdlTrackImportDocumentInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutEdlCaptionTrackImportDocumentInput {
+    /// Existing enabled, unlocked captions destination track.
+    #[schemars(length(min = 1, max = 128))]
+    pub track_id: String,
+    /// Unique prefix used to generate new cue IDs while preserving source cue IDs.
+    #[schemars(length(min = 1, max = 122))]
+    pub cue_id_prefix: String,
+    /// WebVTT text, limited to 1 MiB per document.
+    #[schemars(length(min = 1, max = 1_048_576))]
+    pub webvtt: String,
+    /// Optional QiCut track language metadata.
+    #[serde(default)]
+    pub language: Option<String>,
+    /// Optional QiCut track label metadata.
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutEdlTracksImportInput {
     /// Project ID returned by project.inspect.
     pub project_id: String,
@@ -3493,8 +3512,13 @@ pub struct QiCutEdlTracksImportInput {
     pub operation_id: String,
     pub sequence_id: String,
     /// One EDL document per existing media track, with unique targets and ID prefixes.
-    #[schemars(length(min = 1, max = 256))]
+    #[schemars(length(max = 256))]
+    #[serde(default)]
     pub tracks: Vec<QiCutEdlTrackImportDocumentInput>,
+    /// Optional WebVTT documents for existing captions tracks; they join the EDL clips and transitions in the same transaction.
+    #[schemars(length(max = 256))]
+    #[serde(default)]
+    pub caption_tracks: Vec<QiCutEdlCaptionTrackImportDocumentInput>,
 }
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutFcpxmlImportInput {
@@ -5488,8 +5512,8 @@ impl QiCutMcpServer {
                     "edl_constant_retime": {"available": true, "encoding": "source/record frame-count ratio", "speed_range": ["0.1×", "100×"], "supported": "constant positive playback rate", "limitations": ["variable-speed ramps", "reverse playback"], "quantization": "export returns a loss diagnostic when frame-aligned source/record ranges approximate the stored rational playback rate"},
                     "edl_qicut_metadata": {"available": true, "comment": "QiCut CLIP META V1", "encoding": "base64url JSON", "version": 1, "preserves": ["clip visual state and effects", "animation tracks and motion preset snapshots", "audio gain, pan, and fades", "visual fades", "exact playback rate when frame timing remains valid"], "fingerprint": ["asset ID", "frame-rate numerator/denominator", "source-in/out frame", "record duration in frames"], "limits": {"decoded_metadata_bytes_per_event": 98304, "encoded_comment_bytes_per_event": 131080, "edl_bytes": 2097152}, "mismatch": "metadata is ignored with diagnostics when the event fingerprint or project references do not match", "interoperability": "QiCut-only private extension; third-party NLEs may ignore or drop the comment; link-group IDs and cross-editor effect fidelity are not preserved"},
                     "export_policy": "automatic drop-frame for supported fractional NTSC rates; non-drop for other supported rates",
-                    "edl_multitrack_bundle": {"available": true, "tool": "nle.export_edl_bundle", "file_extension": ".qicut-edl.zip", "media_tracks": "one CMX 3600 EDL per video/overlay/audio track", "caption_tracks": "one WebVTT file per caption lane", "manifest": "QiCut-EDL-BUNDLE.json preserves sequence timing, track order, IDs, original enabled/mute/lock state, audio-role override, and per-track loss diagnostics", "limits": {"tracks": 256, "uncompressed_bytes": 67108864, "archive_bytes": 71303168}},
-                    "edl_multitrack_import": {"available": true, "tool": "nle.import_edl_tracks", "transaction": "all media-track clips, bounded constant positive retimes, and supported dissolve/crossfade transitions are validated before one revision-checked undoable AddTimelineContentToTracks commit", "mapping": "one distinct existing enabled/unlocked video/overlay/audio track and clip_id_prefix per EDL document; up to 999 bounded reel_asset_bindings", "limits": {"tracks": 256, "document_bytes": 262144, "combined_text_bytes": 67108864, "reel_asset_bindings": 999, "total_events": 999}},
+                    "edl_multitrack_bundle": {"available": true, "tool": "nle.export_edl_bundle", "file_extension": ".qicut-edl.zip", "media_tracks": "one CMX 3600 EDL per video/overlay/audio track", "caption_tracks": "one WebVTT file per caption lane", "manifest": "QiCut-EDL-BUNDLE.json preserves sequence timing, track order, IDs, original enabled/mute/lock state, audio-role override, caption language/label, and per-track loss diagnostics", "limits": {"tracks": 256, "uncompressed_bytes": 67108864, "archive_bytes": 71303168}},
+                    "edl_multitrack_import": {"available": true, "tool": "nle.import_edl_tracks", "transaction": "all media clips, caption cues and metadata, bounded constant positive retimes, and supported dissolve/crossfade transitions are validated before one revision-checked undoable AddTimelineContentToTracks commit", "mapping": "1–256 combined EDL/WebVTT documents target distinct existing enabled/unlocked tracks; media uses unique clip_id_prefix values and captions use unique cue_id_prefix values; up to 999 bounded reel_asset_bindings", "limits": {"track_documents": 256, "edl_document_bytes": 262144, "webvtt_document_bytes": 1048576, "combined_text_bytes": 67108864, "reel_asset_bindings": 999, "total_events_and_cues": 999}, "caption_only_import": true},
                     "import_validation": "EDL requires explicit FCM declaration; semicolon labels for drop-frame; reject skipped labels at non-tenth minutes; cuts and D-frame dissolve events import on one track; constant positive retimes are inferred from source/record frame-count ratios and bounded to 0.1×–100×; each dissolve applies to an adjacent incoming event through one revision-checked transition transaction; mapped still images derive duration from record in/out; reverse and variable-speed ramps remain unsupported",
                     "fcpxml_export": "one QiCut sequence; original local media remains linked by file URL; native and nested compositions render to companion QiCut QTRLE/ARGB MOV files and link by file URL; multitrack video/audio, transforms, opacity, gain/fades, retiming, and caption titles are written where representable; unsupported crop/masks, non-center anchors, blend/grade/effects, animation, picture fades, pan, and WebVTT caption formatting/placement are reported as diagnostics",
                     "fcpxml_import": "one FCPXML 1.10 sequence with at most 999 timeline items and matching frame rate and dimensions; media must resolve to registered QiCut assets by embedded QiCut metadata or explicit asset_map; primary and connected lanes map to existing enabled/unlocked media tracks, optional titles mapping targets an enabled/unlocked captions track; editable title text, first-run font family/size/color, approximate stroke, cue placement/alignment, adjacent picture Cross Dissolve, adjacent audio Crossfade, two-point linear retimes, clip enable state, static position/scale/rotation when source dimensions are known, static opacity and static dB audio gain are supported; unsupported transition types, multiple inline styles, title shadow/scale/rotation, animated gain and other visual adjustments are reported; media, titles and supported transitions commit in one revision-checked undoable transaction; XML media URLs are never followed"
@@ -22416,7 +22440,7 @@ impl QiCutMcpServer {
     }
     #[tool(
         name = "nle.import_edl_tracks",
-        description = "Import 1–256 CMX 3600 EDL documents into mapped existing video, overlay, or audio tracks as one atomic, revision-checked undoable edit. Each target must be unique, enabled, unlocked, and compatible with its EDL channel. Registered QiCut asset comments or explicit reel_asset_bindings resolve media; matching QiCut CLIP META V1 comments restore bounded QiCut clip state, while malformed payloads, stale fingerprints, and missing/incompatible references are ignored with diagnostics. Project validation still rejects invalid restored model values before the atomic commit; third-party NLEs may drop the extension. Still-image duration uses record in/out. Frame rates, timecode, and constant positive retime rules (0.1×–100×) match nle.import_edl. All documents are limited to 256 KiB each, 64 MiB total, 999 reel bindings, and 999 events combined; no mutation is committed if any document fails validation. Caption tracks remain available through caption.import_vtt."
+        description = "Import 1–256 CMX 3600 EDL and/or WebVTT documents into distinct existing media or captions tracks as one atomic, revision-checked undoable edit. Media targets must be enabled, unlocked, and compatible with their EDL channels; caption targets must be enabled, unlocked captions tracks. Registered QiCut asset comments or explicit reel_asset_bindings resolve media; matching QiCut CLIP META V1 comments restore bounded QiCut clip state, while malformed payloads, stale fingerprints, and missing/incompatible references are ignored with diagnostics. WebVTT cue IDs are regenerated from each unique cue_id_prefix while source WebVTT IDs and document metadata are retained. All documents are limited to 1 MiB each for captions or 256 KiB each for EDL, 64 MiB combined, 999 reel bindings, and 999 total EDL events plus caption cues; no mutation is committed if any document fails validation. Caption-only imports are supported by providing caption_tracks and an empty tracks array."
     )]
     async fn nle_import_edl_tracks(
         &self,
@@ -22428,6 +22452,105 @@ impl QiCutMcpServer {
         };
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {
+            let track_batch_count = input.tracks.len() + input.caption_tracks.len();
+            if !(1..=256).contains(&track_batch_count) {
+                return Err((
+                    "INVALID_EDL_TRACKS".to_owned(),
+                    "EDL and caption imports require 1–256 track documents combined".to_owned(),
+                ));
+            }
+            let mut combined_text_bytes = 0_usize;
+            let mut target_track_ids = BTreeSet::new();
+            let mut id_prefixes = BTreeSet::new();
+            for track in &input.tracks {
+                if track.edl.len() > 262_144 {
+                    return Err((
+                        "INVALID_EDL_TRACKS".to_owned(),
+                        format!("EDL document for track {} exceeds 256 KiB", track.track_id),
+                    ));
+                }
+                combined_text_bytes = combined_text_bytes
+                    .checked_add(track.edl.len())
+                    .filter(|bytes| *bytes <= 64 * 1024 * 1024)
+                    .ok_or_else(|| {
+                        (
+                            "INVALID_EDL_TRACKS".to_owned(),
+                            "Combined EDL and WebVTT text is limited to 64 MiB".to_owned(),
+                        )
+                    })?;
+                if !target_track_ids.insert(track.track_id.as_str()) {
+                    return Err((
+                        "INVALID_EDL_TRACKS".to_owned(),
+                        format!("target track '{}' is repeated", track.track_id),
+                    ));
+                }
+                if !id_prefixes.insert(track.clip_id_prefix.as_str()) {
+                    return Err((
+                        "INVALID_EDL_TRACKS".to_owned(),
+                        format!("clip or cue ID prefix '{}' is repeated", track.clip_id_prefix),
+                    ));
+                }
+            }
+            for track in &input.caption_tracks {
+                combined_text_bytes = combined_text_bytes
+                    .checked_add(track.webvtt.len())
+                    .filter(|bytes| *bytes <= 64 * 1024 * 1024)
+                    .ok_or_else(|| {
+                        (
+                            "INVALID_EDL_TRACKS".to_owned(),
+                            "Combined EDL and WebVTT text is limited to 64 MiB".to_owned(),
+                        )
+                    })?;
+                if !target_track_ids.insert(track.track_id.as_str()) {
+                    return Err((
+                        "INVALID_EDL_TRACKS".to_owned(),
+                        format!("target track '{}' is repeated", track.track_id),
+                    ));
+                }
+                let prefix = track.cue_id_prefix.as_str();
+                if prefix.is_empty()
+                    || prefix.len() > 122
+                    || !prefix.as_bytes()[0].is_ascii_alphanumeric()
+                    || !prefix.bytes().all(|byte| {
+                        byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
+                    })
+                {
+                    return Err((
+                        "INVALID_EDL_TRACKS".to_owned(),
+                        format!(
+                            "cue_id_prefix for track '{}' must start with an ASCII letter or digit and contain only letters, digits, '.', '_' or '-' (maximum 122 characters)",
+                            track.track_id
+                        ),
+                    ));
+                }
+                if !id_prefixes.insert(prefix) {
+                    return Err((
+                        "INVALID_EDL_TRACKS".to_owned(),
+                        format!("clip or cue ID prefix '{prefix}' is repeated"),
+                    ));
+                }
+                if track
+                    .language
+                    .as_deref()
+                    .is_some_and(|language| !qicut_language_tag_is_valid(language))
+                {
+                    return Err((
+                        "INVALID_EDL_TRACKS".to_owned(),
+                        format!("language for caption track '{}' is invalid", track.track_id),
+                    ));
+                }
+                if track.label.as_deref().is_some_and(|label| {
+                    label.trim().is_empty()
+                        || label.chars().count() > 256
+                        || label.chars().any(char::is_control)
+                }) {
+                    return Err((
+                        "INVALID_EDL_TRACKS".to_owned(),
+                        format!("label for caption track '{}' is invalid", track.track_id),
+                    ));
+                }
+            }
+
             let mut reel_asset_maps = Vec::with_capacity(input.tracks.len());
             let mut total_reel_asset_bindings = 0_usize;
             for track in &input.tracks {
@@ -22477,19 +22600,28 @@ impl QiCutMcpServer {
                     },
                 )
                 .collect::<Vec<_>>();
-            let imported = qicut_nle_interchange::qicut_import_cmx3600_edl_tracks(
-                &project,
-                &input.sequence_id,
-                &requests,
-            )
-            .map_err(|message| ("INVALID_EDL_TRACKS".to_owned(), message))?;
-            let event_count = imported.event_count;
-            let transition_count = imported.transition_count;
-            let qicut_timeline_batches = imported.into_timeline_batches();
-            let clip_batches = qicut_timeline_batches.clip_batches;
-            let transitions = qicut_timeline_batches.transitions;
-            let track_summaries = qicut_timeline_batches.track_summaries;
-            let tracks = track_summaries
+            let (clip_batches, transitions, track_summaries, event_count, transition_count) =
+                if requests.is_empty() {
+                    (Vec::new(), Vec::new(), Vec::new(), 0, 0)
+                } else {
+                    let imported = qicut_nle_interchange::qicut_import_cmx3600_edl_tracks(
+                        &project,
+                        &input.sequence_id,
+                        &requests,
+                    )
+                    .map_err(|message| ("INVALID_EDL_TRACKS".to_owned(), message))?;
+                    let event_count = imported.event_count;
+                    let transition_count = imported.transition_count;
+                    let batches = imported.into_timeline_batches();
+                    (
+                        batches.clip_batches,
+                        batches.transitions,
+                        batches.track_summaries,
+                        event_count,
+                        transition_count,
+                    )
+                };
+            let media_tracks = track_summaries
                 .iter()
                 .map(|track| {
                     let reel_asset_bindings = track
@@ -22509,13 +22641,75 @@ impl QiCutMcpServer {
                     })
                 })
                 .collect::<Vec<_>>();
+            let mut imported_caption_count = 0_usize;
+            let mut caption_track_summaries = Vec::with_capacity(input.caption_tracks.len());
+            let caption_batches = input
+                .caption_tracks
+                .into_iter()
+                .map(|track| {
+                    let mut document = qicut_parse_webvtt_document(&track.webvtt).map_err(
+                        |message| ("INVALID_WEBVTT".to_owned(), format!("track {}: {message}", track.track_id)),
+                    )?;
+                    if document.cues.is_empty() {
+                        return Err((
+                            "INVALID_WEBVTT".to_owned(),
+                            format!("caption document for track '{}' has no cues", track.track_id),
+                        ));
+                    }
+                    imported_caption_count = imported_caption_count
+                        .checked_add(document.cues.len())
+                        .filter(|count| *count <= 999)
+                        .ok_or_else(|| {
+                            (
+                                "INVALID_EDL_TRACKS".to_owned(),
+                                "Combined EDL events and caption cues are limited to 999".to_owned(),
+                            )
+                        })?;
+                    let cue_ids = document
+                        .cues
+                        .iter_mut()
+                        .enumerate()
+                        .map(|(index, cue)| {
+                            cue.id = format!("{}-{:05}", track.cue_id_prefix, index + 1);
+                            cue.id.clone()
+                        })
+                        .collect::<Vec<_>>();
+                    let cue_count = cue_ids.len();
+                    caption_track_summaries.push(json!({
+                        "track_id": track.track_id,
+                        "cue_count": cue_count,
+                        "imported_cue_ids": cue_ids,
+                        "language": track.language,
+                        "label": track.label
+                    }));
+                    Ok(QiCutTrackCaptionBatch {
+                        track_id: track.track_id,
+                        captions: document.cues,
+                        styles: document.styles,
+                        document_header: document.header,
+                        notes: document.notes,
+                        regions: document.regions,
+                        language: track.language,
+                        label: track.label,
+                    })
+                })
+                .collect::<Result<Vec<_>, (String, String)>>()?;
+            let total_item_count = event_count
+                .checked_add(imported_caption_count)
+                .filter(|count| *count <= 999)
+                .ok_or_else(|| {
+                    (
+                        "INVALID_EDL_TRACKS".to_owned(),
+                        "Combined EDL events and caption cues are limited to 999".to_owned(),
+                    )
+                })?;
             let command = QiCutEditCommand::AddTimelineContentToTracks {
                 sequence_id: input.sequence_id,
                 clip_batches: clip_batches
                     .into_iter()
                     .map(|(track_id, clips)| QiCutTrackClipBatch { track_id, clips })
                     .collect(),
-                caption_batches: Vec::new(),
+                caption_batches,
                 transition_batches: transitions
                     .into_iter()
                     .map(|transition| QiCutTrackTransitionBatch {
@@ -22533,10 +22727,15 @@ impl QiCutMcpServer {
             Ok::<_, (String, String)>(json!({
                 "format": "cmx3600_edl_tracks",
                 "mutation": mutation,
-                "track_count": tracks.len(),
+                "track_count": track_batch_count,
+                "media_track_count": media_tracks.len(),
+                "caption_track_count": caption_track_summaries.len(),
                 "event_count": event_count,
+                "caption_count": imported_caption_count,
+                "total_item_count": total_item_count,
                 "transition_count": transition_count,
-                "tracks": tracks
+                "tracks": media_tracks,
+                "caption_tracks": caption_track_summaries
             }))
         })
         .await
@@ -22611,6 +22810,11 @@ impl QiCutMcpServer {
                         track_id: batch.track_id,
                         captions: batch.captions,
                         styles: batch.styles,
+                        document_header: None,
+                        notes: Vec::new(),
+                        regions: Vec::new(),
+                        language: None,
+                        label: None,
                     })
                     .collect(),
                 transition_batches: imported

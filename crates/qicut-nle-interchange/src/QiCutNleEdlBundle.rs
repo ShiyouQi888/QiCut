@@ -24,6 +24,8 @@ pub struct QiCutEdlBundleTrackSummary {
     pub muted: bool,
     pub locked: bool,
     pub audio_role_override: Option<QiCutAudioRole>,
+    pub caption_language: Option<String>,
+    pub caption_label: Option<String>,
     pub format: &'static str,
     pub file_path: String,
     pub item_count: usize,
@@ -115,6 +117,8 @@ pub fn qicut_write_cmx3600_edl_bundle<W: Write + Seek>(
             muted: source_track.muted,
             locked: source_track.locked,
             audio_role_override: source_track.audio_role_override,
+            caption_language: source_track.caption_language.clone(),
+            caption_label: source_track.caption_label.clone(),
             format: if source_track.kind == QiCutTrackKind::Captions {
                 "webvtt"
             } else {

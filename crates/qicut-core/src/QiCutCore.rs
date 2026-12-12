@@ -1069,6 +1069,16 @@ pub struct QiCutTrackCaptionBatch {
     pub track_id: String,
     pub captions: Vec<QiCutCaptionCue>,
     pub styles: Vec<String>,
+    #[serde(default)]
+    pub document_header: Option<String>,
+    #[serde(default)]
+    pub notes: Vec<String>,
+    #[serde(default)]
+    pub regions: Vec<String>,
+    #[serde(default)]
+    pub language: Option<String>,
+    #[serde(default)]
+    pub label: Option<String>,
 }
 
 /// One supported paired transition to apply after imported clips have been appended.
@@ -5015,10 +5025,29 @@ fn apply_command(
                     changed_ids.push(batch.track_id);
                     changed_ids.extend(batch.captions.iter().map(|caption| caption.id.clone()));
                     track.captions.extend(batch.captions);
+                    if batch.document_header.is_some() {
+                        track.caption_header = batch.document_header;
+                    }
+                    for note in batch.notes {
+                        if !track.caption_notes.contains(&note) {
+                            track.caption_notes.push(note);
+                        }
+                    }
+                    for region in batch.regions {
+                        if !track.caption_regions.contains(&region) {
+                            track.caption_regions.push(region);
+                        }
+                    }
                     for style in batch.styles {
                         if !track.caption_styles.contains(&style) {
                             track.caption_styles.push(style);
                         }
+                    }
+                    if batch.language.is_some() {
+                        track.caption_language = batch.language;
+                    }
+                    if batch.label.is_some() {
+                        track.caption_label = batch.label;
                     }
                 }
             }

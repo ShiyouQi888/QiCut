@@ -973,6 +973,11 @@ fn qicut_import_fcpxml(
                 track_id: batch.track_id,
                 captions: batch.captions,
                 styles: batch.styles,
+                document_header: None,
+                notes: Vec::new(),
+                regions: Vec::new(),
+                language: None,
+                label: None,
             })
             .collect(),
         transition_batches: imported
