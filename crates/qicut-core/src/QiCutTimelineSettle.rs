@@ -41,22 +41,20 @@ pub(super) fn qicut_plan_rider_track_preview(
     if rider_ids.is_empty() {
         return Ok(Vec::new());
     }
+    let rider_id_set = rider_ids.iter().map(String::as_str).collect::<HashSet<_>>();
     let sequence = project
         .sequences
         .iter()
         .find(|sequence| sequence.id == sequence_id)
         .ok_or_else(|| QiCutCoreError::NotFound(sequence_id.to_owned()))?;
-    let original_tracks = sequence
-        .tracks
-        .iter()
-        .flat_map(|track| {
-            track
-                .clips
-                .iter()
-                .filter(|clip| rider_ids.contains(&clip.id))
-                .map(|clip| (clip.id.clone(), track.id.clone()))
-        })
-        .collect::<HashMap<_, _>>();
+    let mut original_tracks = HashMap::with_capacity(rider_ids.len());
+    for track in &sequence.tracks {
+        for clip in &track.clips {
+            if rider_id_set.contains(clip.id.as_str()) {
+                original_tracks.insert(clip.id.clone(), track.id.clone());
+            }
+        }
+    }
 
     let selected_ids = selected_targets
         .iter()
@@ -100,28 +98,32 @@ pub(super) fn qicut_plan_rider_track_preview(
         .iter()
         .find(|sequence| sequence.id == sequence_id)
         .expect("preview sequence is preserved");
+    let mut preview_locations = HashMap::with_capacity(rider_ids.len());
+    for (track_index, track) in preview_sequence.tracks.iter().enumerate() {
+        for clip in &track.clips {
+            if rider_id_set.contains(clip.id.as_str()) {
+                preview_locations.insert(clip.id.clone(), (track_index, track.id.clone()));
+            }
+        }
+    }
     let mut previews = Vec::new();
     for clip_id in rider_ids {
         let Some(source_track_id) = original_tracks.get(&clip_id) else {
             continue;
         };
-        let Some((destination_track_index, destination_track)) = preview_sequence
-            .tracks
-            .iter()
-            .enumerate()
-            .find(|(_, track)| track.clips.iter().any(|clip| clip.id == clip_id))
+        let Some((destination_track_index, destination_track_id)) = preview_locations.get(&clip_id)
         else {
             continue;
         };
-        if source_track_id == &destination_track.id {
+        if source_track_id == destination_track_id {
             continue;
         }
         previews.push(QiCutTimelineRiderTrackPreview {
             clip_id,
             source_track_id: source_track_id.clone(),
-            destination_track_id: destination_track.id.clone(),
-            destination_track_index,
-            creates_track: !original_track_ids.contains(destination_track.id.as_str()),
+            destination_track_id: destination_track_id.clone(),
+            destination_track_index: *destination_track_index,
+            creates_track: !original_track_ids.contains(destination_track_id.as_str()),
         });
     }
     Ok(previews)
