@@ -12,6 +12,7 @@
 
 ## 修改
 
+- 时间线缩放遵循 OpenFilm 快捷键：`+`/`=` 放大、`-` 缩小，`Shift+Z` 将序列全长适配视图；保留 `Ctrl+0` 作为全长适配别名。键盘缩放每步为 1.6×，并以播放头为锚点；鼠标 Ctrl+滚轮继续使用较细的 1.2× 步进。
 - 整理素材库时，先用 `project.inspect` 确认目标 asset ID；调用 `asset.metadata.set` 以同一事务编辑 `display_name`、`notes` 和最多 32 个唯一 `tags`。桌面选中单个已登记素材后右键 **Edit Asset Metadata...**，标签一行一个；名称留空恢复文件名，备注留空清除。提交前确认 `expected_revision` 未过期。
 - 需要在序列里新建可编辑动画时，先从 `timeline.inspect` 选择未锁定的 Video/Overlay 轨和目标 `sequence_id`，再用 `composition.create_clip` 一次创建按序列画幅初始化的空合成及时间线片段；`start_us`/`duration_us` 均为整数微秒，整笔操作可撤销。桌面 Layer Effects 检查器也可直接在播放头创建五秒合成。随后用 `layer.add` 添加文字、形状、图片/视频、SVG 或嵌套合成，通过 `layer.set_content` 修改内容、`layer.set_visual` 调整外观，使用 `animation.set_keyframes`/`animation.preset.apply` 制作动画，最后用 `preview.render_frame` 检查关键帧并调用 `render.start` 导出。桌面检查器还可从 Add Layer 菜单创建文字、矩形、椭圆或当前选中的图片/视频素材，编辑选中文字并删除图层。
 - 新片段使用 `clip.add`，显式给出序列、轨道、源范围、播放速率和时间线起点。

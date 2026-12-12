@@ -448,16 +448,23 @@ pub(super) fn qicut_timeline_thumbnail_candidates(
     candidates
 }
 
-pub(super) fn qicut_adjust_timeline_zoom(steps: i32) {
-    qicut_adjust_timeline_zoom_with_anchor(steps, None);
-}
-
 pub(super) fn qicut_adjust_timeline_zoom_at(steps: i32, anchor_fraction: f64) {
     qicut_adjust_timeline_zoom_with_anchor(steps, Some(anchor_fraction.clamp(0.0, 1.0)));
 }
 
 fn qicut_adjust_timeline_zoom_with_anchor(steps: i32, anchor_fraction: Option<f64>) {
     if steps == 0 {
+        return;
+    }
+    qicut_adjust_timeline_zoom_with_factor(1.2_f64.powi(steps.clamp(-16, 16)), anchor_fraction);
+}
+
+pub(super) fn qicut_adjust_timeline_zoom_factor(factor: f64) {
+    qicut_adjust_timeline_zoom_with_factor(factor, None);
+}
+
+fn qicut_adjust_timeline_zoom_with_factor(factor: f64, anchor_fraction: Option<f64>) {
+    if !factor.is_finite() || factor <= 0.0 {
         return;
     }
     if let Some(mut state) = qicut_lock_state()
@@ -470,7 +477,7 @@ fn qicut_adjust_timeline_zoom_with_anchor(steps: i32, anchor_fraction: Option<f6
     {
         let duration_us = qicut_timeline_display_duration_us(sequence);
         let old_zoom = state.timeline_zoom.clamp(1.0, 32.0);
-        let new_zoom = (old_zoom * 1.2_f64.powi(steps.clamp(-16, 16))).clamp(1.0, 32.0);
+        let new_zoom = (old_zoom * factor).clamp(1.0, 32.0);
         if (new_zoom - old_zoom).abs() < f64::EPSILON {
             return;
         }

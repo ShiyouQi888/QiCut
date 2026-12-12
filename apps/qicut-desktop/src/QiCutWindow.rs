@@ -12727,6 +12727,7 @@ unsafe fn qicut_handle_key(hwnd: HWND, key: u32, key_repeat: bool) {
     }
     let control_down = unsafe { GetKeyState(VK_CONTROL as i32) } < 0;
     let shift_down = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
+    let alt_down = unsafe { GetKeyState(VK_MENU as i32) } < 0;
     let canvas_open = qicut_editor::qicut_lock_state().is_some_and(|state| state.canvas_panel_open);
     if !control_down
         && !shift_down
@@ -12807,19 +12808,24 @@ unsafe fn qicut_handle_key(hwnd: HWND, key: u32, key_repeat: bool) {
         }
         return;
     }
+    if !control_down && shift_down && !alt_down && key == u32::from(b'Z') {
+        qicut_editor::qicut_clear_timeline_skim_preview();
+        qicut_timeline::qicut_fit_timeline();
+        return;
+    }
     if control_down && key == u32::from(b'0') {
         qicut_editor::qicut_clear_timeline_skim_preview();
         qicut_timeline::qicut_fit_timeline();
         return;
     }
-    if control_down && (key == VK_OEM_PLUS as u32 || key == 0x6b) {
+    if !alt_down && (key == VK_OEM_PLUS as u32 || key == 0x6b) {
         qicut_editor::qicut_clear_timeline_skim_preview();
-        qicut_timeline::qicut_adjust_timeline_zoom(1);
+        qicut_timeline::qicut_adjust_timeline_zoom_factor(1.6);
         return;
     }
-    if control_down && (key == VK_OEM_MINUS as u32 || key == 0x6d) {
+    if !alt_down && (key == 0x6d || (key == VK_OEM_MINUS as u32 && !shift_down)) {
         qicut_editor::qicut_clear_timeline_skim_preview();
-        qicut_timeline::qicut_adjust_timeline_zoom(-1);
+        qicut_timeline::qicut_adjust_timeline_zoom_factor(1.0 / 1.6);
         return;
     }
     if control_down && key == u32::from(b'Z') {

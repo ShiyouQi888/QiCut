@@ -606,3 +606,5 @@ OpenFilm's `planCutRange` workflow now maps to the core `CutTimelineRange` trans
 2026-12-12 MCP 服务模型发现：新增只读 service.models，复用用户受保护的服务凭据，向已配置 OpenAI-compatible 服务的相对 models 路径发起 GET；限制响应为 2 MiB、最多返回 500 个经校验的模型 ID 与公开元数据，错误响应不回传服务正文。该能力补齐 OpenFilm AI 工作流在选模型前查询服务可用模型的基础链路；动态账户/套餐信息和费用确认仍未覆盖。离线 workspace cargo check、严格 Clippy、格式与 diff 检查通过；没有调用真实服务或运行测试。
 
 2026-12-12 原生 AI 工作区模型发现：Win32 AI Workspace 将模型输入改为可编辑下拉框，新增后台 Models 查询；复用 MCP service.models 同一 QiCutServiceStore::models 与有界目录解析，最大响应 2 MiB、去重后最多 500 个 ID。查询期间锁定服务/模型选择，异步完成后只在当前服务匹配时填充列表，保留手工模型 ID；服务错误不回显响应正文或凭据。静态检查未运行真实服务调用或桌面视觉验收。
+
+2026-12-12 OpenFilm 时间线缩放快捷键：对照 `packages/openfilm/studio/ui/src/lib/keymap.ts` 和 `timeline-layout.ts`，原生时间线新增 `+`/`=`、数字键盘 `+`、`-`、数字键盘 `-` 缩放及 `Shift+Z` 序列适配；保留 `Ctrl+0` 作为兼容适配键。键盘每步采用 OpenFilm 的 1.6× 缩放并锚定播放头；鼠标 Ctrl+滚轮维持原来的 1.2× 步进。只改变桌面视图，不写入工程。
