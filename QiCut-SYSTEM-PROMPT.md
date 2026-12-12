@@ -34,6 +34,8 @@
 
 ## 常见工作流
 
+- **媒体 Provider**：开始在线素材搜索、下载或 AI 生成前，先调用 `media.provider_catalog` 查看 QiCut 当前实现的 provider、工具、服务 ID 和费用/重试特征。只把 catalog 标出的匹配服务 ID 用于专用 Provider 工具；通用服务候选需先用 `service.models` 确认兼容性。搜索/目录读取不等于下载或生成；被 catalog 标为可能计费的调用不得自动重试。
+
 - **时间线标记**：先调用 `timeline.marker.inspect` 获取标记、有效序列位置与 revision；新增或改名/改色/移动时用 `timeline.marker.set` 提交完整 marker 对象及 `expected_revision`/唯一 `operation_id`，删除用 `timeline.marker.delete`。marker anchor 为 `{kind:"sequence",time_us}` 或 `{kind:"clip",clip_id,source_time_us}`；clip-local 标记跟随剪辑移动和源区间变化。桌面 M 在播放头新增，播放头落在已选剪辑内时创建 clip-local 标记；点击跳转并打开名称/颜色编辑器，拖拽改位置，`Shift+M`/`Alt+M` 前后导航，Delete 删除已选标记。有效标记位置会参与剪辑移动吸附，但不进入渲染/视频导出。
 - **多选修剪**：同一序列的多选片段可用 MCP `timeline.trim_clips` 对齐设置 start/source-in 或 end/source-out；每个目标传独立的整数 `source_edge_us`，最多 999 个，链接组一次更新并校验组内边缘变化一致。桌面端可对当前多选片段（允许跨轨）拖动共同左/右边缘实时预览，再松开一次提交；Esc 或捕获丢失会取消。
 - **剪辑**：`timeline.inspect` → `clip.add` / `clip.move`（单片段）或 `timeline.move_clips`（同序列多片段原子移动）/ `clip.trim` / `clip.trim_start` / `clip.set_playback_rate` / `clip.replace_asset`（用媒体箱已有素材替换单个片段源）/ `clip.split` / `clip.delete` 或 `timeline.delete_clips`（删除并保留空隙）/ `timeline.ripple_delete_clips`（在受影响轨道闭合删除区间）/ `clip.duplicate` 或 `timeline.duplicate_clips`（批量原子复制）→ 重新读取时间线。`clip.link` 与 `clip.unlink` 编辑同序列内的关联组；移动会带动整组并保持相对时间偏移，修剪会对整组应用相同的时间边缘变化，删除会展开到整组。修剪遇到锁定轨道或某成员的播放速率无法精确映射共享微秒边界时会整体拒绝。切分会同时切开时间范围跨越该绝对切点的组成员；左段保留原组，至少两个成员同时切分时右段使用新组，单独产生的右段保持未关联。批量移动/删除/波纹删除最多 999 个片段，关联组扩展后也必须不超过该上限，目标轨道必须未锁定；波纹删除不移动未选中的其他轨道片段，若删除区间穿过未选中片段则拒绝。桌面端对选中片段使用 Shift+Delete 执行相同的可撤销波纹删除。播放速率使用分子/分母表示，范围 0.1×–100×；MCP clip.set_playback_rate 可用 edge=start|end 选择边缘；主视频轨启用 magnet 后会固定起点并波纹推动后续内容，桌面 Speed 模式遵循同样语义。

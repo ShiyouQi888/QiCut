@@ -1,0 +1,226 @@
+//! Read-only catalog of the media provider workflows exposed by QiCut MCP.
+
+use qicut_services::QiCutServiceSummary;
+use serde_json::{Value, json};
+use url::Url;
+
+pub(super) fn qicut_media_provider_catalog(services: &[QiCutServiceSummary]) -> Value {
+    let provider_service = |host: &str| {
+        services
+            .iter()
+            .filter(|service| qicut_service_matches_https_origin(service, host))
+            .map(|service| {
+                json!({
+                    "service_id": service.id,
+                    "name": service.name,
+                    "has_key": service.has_key
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    let compatible_service_candidates = services
+        .iter()
+        .map(|service| {
+            json!({
+                "service_id": service.id,
+                "name": service.name,
+                "has_key": service.has_key
+            })
+        })
+        .collect::<Vec<_>>();
+
+    let providers = vec![
+        json!({
+            "id": "openfilm_library",
+            "name": "OpenFilm built-in library",
+            "media_kinds": ["audio", "image", "animated_sticker"],
+            "actions": ["search", "browse", "preview", "take"],
+            "tools": ["media.library_search", "media.library_browse", "media.library_preview", "media.library_take"],
+            "configuration": {"required": false, "type": "built_in"},
+            "may_contact_network": true,
+            "may_incur_provider_costs": false,
+            "notes": "Search and browse are local catalog reads. Taking a catalog item can download from OpenFilm's fixed HTTPS media origin."
+        }),
+        json!({
+            "id": "qicut_cc0_sounds",
+            "name": "QiCut CC0 sound effects",
+            "media_kinds": ["audio"],
+            "actions": ["search", "browse", "preview", "take"],
+            "tools": ["media.library_search", "media.library_browse", "media.library_preview", "media.library_take"],
+            "configuration": {"required": false, "type": "built_in"},
+            "may_contact_network": false,
+            "may_incur_provider_costs": false,
+            "notes": "The CC0 sound set is packaged with QiCut and does not require a provider account."
+        }),
+        json!({
+            "id": "local_media",
+            "name": "Authorized local media",
+            "media_kinds": ["audio", "image", "video"],
+            "actions": ["search", "index", "probe", "preview"],
+            "tools": ["media.search_local", "media.index_build", "media.index_search", "media.index_probe", "media.index_preview", "media.index_waveform"],
+            "configuration": {"required": true, "type": "caller_supplied_local_directory"},
+            "may_contact_network": false,
+            "may_incur_provider_costs": false,
+            "notes": "Search and index operations are local. The caller must explicitly select the search directory; linked-media reads require a previously authorized location."
+        }),
+        json!({
+            "id": "pexels",
+            "name": "Pexels",
+            "media_kinds": ["image", "video"],
+            "actions": ["search", "take"],
+            "tools": ["media.pexels_photo_search", "media.pexels_photo_take", "media.pexels_video_search", "media.pexels_video_take"],
+            "configuration": {"required": true, "type": "configured_qicut_service", "https_origin": "https://api.pexels.com", "matching_services": provider_service("api.pexels.com")},
+            "may_contact_network": true,
+            "may_incur_provider_costs": false,
+            "notes": "Search is read-only. Taking a result re-queries its ID and downloads from a fixed Pexels CDN origin; attribution and the source page are recorded."
+        }),
+        json!({
+            "id": "pixabay",
+            "name": "Pixabay",
+            "media_kinds": ["image", "video"],
+            "actions": ["search", "take"],
+            "tools": ["media.pixabay_photo_search", "media.pixabay_photo_take", "media.pixabay_video_search", "media.pixabay_video_take"],
+            "configuration": {"required": true, "type": "configured_qicut_service", "https_origin": "https://pixabay.com", "matching_services": provider_service("pixabay.com")},
+            "may_contact_network": true,
+            "may_incur_provider_costs": false,
+            "notes": "Search is read-only and uses safe search. Taking a result repeats the selected search and records the source page and contributor attribution."
+        }),
+        json!({
+            "id": "google_gemini_image",
+            "name": "Google Gemini image generation",
+            "media_kinds": ["image"],
+            "actions": ["list_models", "generate"],
+            "tools": ["media.google_image_models", "media.google_image_generate"],
+            "configuration": {"required": true, "type": "configured_qicut_service", "https_origin": "https://generativelanguage.googleapis.com", "matching_services": provider_service("generativelanguage.googleapis.com")},
+            "may_contact_network": true,
+            "may_incur_provider_costs": true,
+            "automatic_submit_retry": false,
+            "notes": "Generation is a synchronous provider request. Inspect the model catalog and confirm the user's provider cost policy before submitting."
+        }),
+        json!({
+            "id": "google_gemini_video",
+            "name": "Google Gemini video generation",
+            "media_kinds": ["video"],
+            "actions": ["list_models", "generate", "import"],
+            "tools": ["media.google_video_models", "media.google_video_generate"],
+            "configuration": {"required": true, "type": "configured_qicut_service", "https_origin": "https://generativelanguage.googleapis.com", "matching_services": provider_service("generativelanguage.googleapis.com")},
+            "may_contact_network": true,
+            "may_incur_provider_costs": true,
+            "automatic_submit_retry": false,
+            "notes": "Generation is a synchronous one-shot request. Registered media references and model constraints are reported by the model catalog."
+        }),
+        json!({
+            "id": "elevenlabs",
+            "name": "ElevenLabs speech, music, and sound effects",
+            "media_kinds": ["audio"],
+            "actions": ["list_voices", "synthesize_speech", "generate_music", "generate_sound_effect"],
+            "tools": ["audio.voice_catalog", "audio.synthesize", "canvas.generate_speech", "canvas.generate_audio"],
+            "configuration": {"required": true, "type": "configured_qicut_service", "https_origin": "https://api.elevenlabs.io", "matching_services": provider_service("api.elevenlabs.io")},
+            "may_contact_network": true,
+            "may_incur_provider_costs": true,
+            "automatic_submit_retry": false,
+            "notes": "Canvas music and sound-effect generation and TTS use separate supported models and request shapes; connected note/style/markup fields are only accepted by the Canvas audio endpoint."
+        }),
+        json!({
+            "id": "inworld",
+            "name": "Inworld speech synthesis",
+            "media_kinds": ["audio"],
+            "actions": ["list_voices", "synthesize_speech"],
+            "tools": ["audio.voice_catalog", "audio.synthesize", "canvas.generate_speech"],
+            "configuration": {"required": true, "type": "configured_qicut_service", "https_origin": "https://api.inworld.ai", "matching_services": provider_service("api.inworld.ai")},
+            "may_contact_network": true,
+            "may_incur_provider_costs": true,
+            "automatic_submit_retry": false,
+            "notes": "Uses provider-specific voice IDs and a 2,000-character text limit for the Inworld adapter."
+        }),
+        json!({
+            "id": "cartesia",
+            "name": "Cartesia speech synthesis",
+            "media_kinds": ["audio"],
+            "actions": ["synthesize_speech"],
+            "tools": ["audio.synthesize"],
+            "configuration": {"required": true, "type": "configured_qicut_service", "https_origin": "https://api.cartesia.ai", "matching_services": provider_service("api.cartesia.ai")},
+            "may_contact_network": true,
+            "may_incur_provider_costs": true,
+            "automatic_submit_retry": false,
+            "notes": "The supported sonic-3.6 adapter returns bounded PCM audio and may include word timings."
+        }),
+        json!({
+            "id": "doubao",
+            "name": "Doubao speech, music, and sound effects",
+            "media_kinds": ["audio"],
+            "actions": ["synthesize_speech", "generate_music", "generate_sound_effect"],
+            "tools": ["audio.synthesize", "canvas.generate_audio"],
+            "configuration": {"required": true, "type": "configured_qicut_service", "https_origin": "https://openspeech.bytedance.com", "matching_services": provider_service("openspeech.bytedance.com")},
+            "may_contact_network": true,
+            "may_incur_provider_costs": true,
+            "automatic_submit_retry": false,
+            "notes": "Speech uses seed-tts-2.0; Canvas music and sound effects use seed-audio-1.0 with a stable operation-derived request ID."
+        }),
+        json!({
+            "id": "google_gemini_speech",
+            "name": "Google Gemini speech synthesis",
+            "media_kinds": ["audio"],
+            "actions": ["list_voices", "synthesize_speech"],
+            "tools": ["audio.voice_catalog", "audio.synthesize"],
+            "configuration": {"required": true, "type": "configured_qicut_service", "https_origin": "https://generativelanguage.googleapis.com", "matching_services": provider_service("generativelanguage.googleapis.com")},
+            "may_contact_network": true,
+            "may_incur_provider_costs": true,
+            "automatic_submit_retry": false,
+            "notes": "Uses the pinned Gemini TTS model and 30-voice snapshot; the catalog does not check account access."
+        }),
+        json!({
+            "id": "openrouter_video",
+            "name": "OpenRouter video generation",
+            "media_kinds": ["video"],
+            "actions": ["list_models", "submit", "check_status", "take"],
+            "tools": ["media.openrouter_video_models", "media.openrouter_video_submit", "media.openrouter_video_jobs", "media.openrouter_video_status", "media.openrouter_video_take"],
+            "configuration": {"required": true, "type": "configured_qicut_service", "https_origin": "https://openrouter.ai", "matching_services": provider_service("openrouter.ai")},
+            "may_contact_network": true,
+            "may_incur_provider_costs": true,
+            "automatic_submit_retry": false,
+            "notes": "Submit may incur provider cost. The task journal supports status checks and recovery; inspect the existing job before considering another submission."
+        }),
+        json!({
+            "id": "openai_compatible_services",
+            "name": "Configured OpenAI-compatible services",
+            "media_kinds": ["image", "audio", "video", "text"],
+            "actions": ["list_models", "generate", "transcribe", "translate", "call"],
+            "tools": ["service.models", "service.call", "image.generate", "canvas.generate_image", "canvas.generate_speech", "audio.synthesize", "audio.transcribe", "caption.translate"],
+            "configuration": {"required": true, "type": "user_configured_service", "service_candidates": compatible_service_candidates},
+            "may_contact_network": true,
+            "may_incur_provider_costs": true,
+            "automatic_submit_retry": false,
+            "notes": "Service candidates are not assumed to be OpenAI-compatible: use service.models to verify support. service.call may import media returned by a configured endpoint."
+        }),
+    ];
+
+    json!({
+        "schema_version": "qicut.media-provider-catalog.v1",
+        "provider_count": providers.len(),
+        "configured_service_count": services.len(),
+        "credential_values_included": false,
+        "network_requests_made": false,
+        "providers": providers,
+        "limitations": [
+            "This catalog describes QiCut's implemented MCP workflows; it is not the full OpenFilm provider registry.",
+            "Other provider-specific media search, model families, public reference-media relay, and provider cost-approval workflows remain unavailable."
+        ]
+    })
+}
+
+fn qicut_service_matches_https_origin(service: &QiCutServiceSummary, expected_host: &str) -> bool {
+    let Ok(url) = Url::parse(&service.base_url) else {
+        return false;
+    };
+    url.scheme() == "https"
+        && url
+            .host_str()
+            .is_some_and(|host| host.eq_ignore_ascii_case(expected_host))
+        && url.port_or_known_default() == Some(443)
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.path() == "/"
+        && url.query().is_none()
+        && url.fragment().is_none()
+}

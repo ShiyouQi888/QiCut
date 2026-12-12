@@ -11,6 +11,10 @@
 
 The source of truth is a portable QiCut project manifest plus referenced assets. The first manifest is named QiCut.project.json and declares schema version 1.
 
+## Media provider discovery
+
+`apps/qicut-mcp/src/QiCutMediaProviderCatalog.rs` owns the versioned, read-only `media.provider_catalog` projection. It describes QiCut-supported provider workflows and their MCP tool routes, and compares configured services against fixed HTTPS origins without making network requests. Results expose only service IDs, names, and credential-presence flags; they never include service URLs, auth headers, notes, or credentials. Generic OpenAI-compatible services remain candidates until `service.models` verifies their models endpoint. The catalog is intentionally scoped to implemented QiCut workflows and does not imply parity with OpenFilm's full provider registry.
+
 ## Single-keyframe MCP edits
 
 Timeline clips and composition layers expose single-keyframe upsert/remove tools alongside the full-track setters. The MCP adapter maps them to dedicated `QiCutEditCommand` variants; the core updates only the property key at the exact timestamp, sorts inserts, validates the complete resulting project, and records one revision-checked undoable transaction. Clip edits retain the original clip-local timebase and detach only the edited property from any persisted motion-preset restore snapshot. Remove-by-time rejects a missing key and removes the property track when its final key is deleted. Operation receipts make retries deterministic.

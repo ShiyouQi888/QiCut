@@ -43,6 +43,8 @@ mod qicut_google_video;
 mod qicut_library_preview;
 #[path = "QiCutMcpConnectors.rs"]
 mod qicut_mcp_connectors;
+#[path = "QiCutMediaProviderCatalog.rs"]
+mod qicut_media_provider_catalog;
 #[path = "QiCutOpenRouterVideo.rs"]
 mod qicut_openrouter_video;
 #[path = "QiCutPexelsMedia.rs"]
@@ -1242,6 +1244,12 @@ pub struct QiCutBuiltinSoundTakeInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutServiceListInput {
     /// Project ID returned by project.inspect; service settings are stored for the current Windows user.
+    pub project_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutMediaProviderCatalogInput {
+    /// Project ID returned by project.inspect.
     pub project_id: String,
 }
 
@@ -5031,6 +5039,7 @@ impl QiCutMcpServer {
                 "media.library_preview",
                 "media.filter_search",
                 "media.library_take",
+                "media.provider_catalog",
                 "media.thumbnail",
                 "media.waveform",
                 "audio.loudness_analysis",
@@ -5236,7 +5245,6 @@ impl QiCutMcpServer {
                 "masks.custom_css_roundtrip",
                 "masks.custom_css_and_arbitrary_compositing",
                 "masks.css_animation",
-                "media.provider_catalog",
                 "media.remote_search_and_download",
                 "media.music_sfx_cutout_generation",
                 "media.video_generation_external_video_audio_references",
@@ -8996,6 +9004,28 @@ impl QiCutMcpServer {
                 "animation track has no keyframes or contains incompatible keyframe values",
             ),
         }
+    }
+
+    #[tool(
+        name = "media.provider_catalog",
+        description = "Read QiCut's current media provider catalog without contacting any provider. Lists the supported search, download, generation, local-media, and built-in-library workflows, their MCP tools, billable/retry behavior, and matching configured service IDs with key-presence flags only; it never returns credential values or service URLs. This covers QiCut's implemented MCP workflows, not every OpenFilm provider."
+    )]
+    fn media_provider_catalog(
+        &self,
+        Parameters(input): Parameters<QiCutMediaProviderCatalogInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let services = match QiCutServiceStore::for_current_user().and_then(|store| store.list()) {
+            Ok(services) => services,
+            Err(error) => return Self::response_error("SERVICE_SETTINGS_ERROR", error.to_string()),
+        };
+        let catalog = qicut_media_provider_catalog::qicut_media_provider_catalog(&services);
+        Self::response_ok(json!({
+            "project_id": input.project_id,
+            "catalog": catalog
+        }))
     }
 
     #[tool(
