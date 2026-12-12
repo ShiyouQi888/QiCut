@@ -137,6 +137,7 @@ use qicut_project::{
     qicut_update_caption_visual_styles_for_track, qicut_update_caption_word_effect_styles,
 };
 use qicut_render::{
+    QICUT_CSS_MASK_MAX_EXPRESSION_BYTES, QICUT_CSS_MASK_MAX_LAYERS, QICUT_CSS_MASK_MAX_STOPS,
     QiCutAudioExportOptions, QiCutColorMatchReference, QiCutFrameFill, QiCutGifExportOptions,
     QiCutRenderEngine, QiCutRenderJobOptions, QiCutRenderOptions, QiCutRenderQuality,
     QiCutStillBatchExportOptions, QiCutStillExportOptions, QiCutStillFormat,
@@ -5256,6 +5257,23 @@ impl QiCutMcpServer {
                 "project.nle.multitrack_edl_export",
                 "project.nle.edl_retime_and_effects"
             ],
+            "mask_rendering": {
+                "custom_css_mode_values": ["alpha", "match-source", "luminance"],
+                "custom_css_max_layers": QICUT_CSS_MASK_MAX_LAYERS,
+                "custom_css_max_stops_per_layer": QICUT_CSS_MASK_MAX_STOPS,
+                "max_generated_expression_bytes": QICUT_CSS_MASK_MAX_EXPRESSION_BYTES,
+                "luminance_color_syntax": [
+                    "css_named_colors",
+                    "hex_3_4_6_8",
+                    "rgb_rgba",
+                    "hsl_hsla",
+                    "hwb"
+                ],
+                "luminance_transfer": "sRGB_to_linear_light",
+                "relative_luminance_coefficients_rec709": [0.2126, 0.7152, 0.0722],
+                "multiplies_by_mask_alpha": true,
+                "unsupported_luminance_color_syntax": ["lab", "lch", "oklab", "oklch", "color"]
+            },
             "editing_history": {
                 "undo_redo_snapshot_limit": 100,
                 "durable": true,
@@ -17694,7 +17712,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "clip.set_custom_mask_css",
-        description = "Set or clear only a timeline clip's retained OpenFilm CSS mask declarations without replacing its native mask or other visual settings. custom_mask_css contains required image text and optional composite, mode, size, position, repeat, origin, and clip strings. The native renderer supports up to 8 linear/repeating-linear/radial/repeating-radial/conic/repeating-conic gradient layers with up to 32 stops each and add/intersect/subtract/exclude alpha composition. Other CSS is retained for OpenFilm export but returns an explicit render error when unsupported; null clears this custom CSS mask. The edit is revision-checked and undoable."
+        description = "Set or clear only a timeline clip's retained OpenFilm CSS mask declarations without replacing its native mask or other visual settings. custom_mask_css contains required image text and optional composite, mode, size, position, repeat, origin, and clip strings. The native renderer supports up to 8 linear/repeating-linear/radial/repeating-radial/conic/repeating-conic gradient layers with up to 32 stops each. Alpha and match-source modes use alpha coverage. mode=luminance supports CSS named colors, 3/4/6/8-digit hex, rgb()/rgba(), hsl()/hsla(), and hwb() stops by converting interpolated sRGB channels to linear light, applying Rec. 709 relative-luminance weights, then multiplying by mask alpha. Lab/LCH/OKLab/OKLCH/color() stops in luminance mode return an explicit render diagnostic. Layers support add/intersect/subtract/exclude composition. Other CSS is retained for OpenFilm export but returns an explicit render error when unsupported; null clears this custom CSS mask. The edit is revision-checked and undoable."
     )]
     async fn clip_set_custom_mask_css(
         &self,
@@ -22485,7 +22503,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "layer.set_custom_mask_css",
-        description = "Set or clear only a composition layer's retained OpenFilm CSS mask declarations without replacing its native mask or other visual settings. custom_mask_css contains required image text and optional composite, mode, size, position, repeat, origin, and clip strings. The native renderer supports up to 8 linear/repeating-linear/radial/repeating-radial/conic/repeating-conic gradient layers with up to 32 stops each and add/intersect/subtract/exclude alpha composition. Other CSS is retained for OpenFilm export but returns an explicit render error when unsupported; null clears this custom CSS mask. The edit is revision-checked and undoable."
+        description = "Set or clear only a composition layer's retained OpenFilm CSS mask declarations without replacing its native mask or other visual settings. custom_mask_css contains required image text and optional composite, mode, size, position, repeat, origin, and clip strings. The native renderer supports up to 8 linear/repeating-linear/radial/repeating-radial/conic/repeating-conic gradient layers with up to 32 stops each. Alpha and match-source modes use alpha coverage. mode=luminance supports CSS named colors, 3/4/6/8-digit hex, rgb()/rgba(), hsl()/hsla(), and hwb() stops by converting interpolated sRGB channels to linear light, applying Rec. 709 relative-luminance weights, then multiplying by mask alpha. Lab/LCH/OKLab/OKLCH/color() stops in luminance mode return an explicit render diagnostic. Layers support add/intersect/subtract/exclude composition. Other CSS is retained for OpenFilm export but returns an explicit render error when unsupported; null clears this custom CSS mask. The edit is revision-checked and undoable."
     )]
     async fn layer_set_custom_mask_css(
         &self,

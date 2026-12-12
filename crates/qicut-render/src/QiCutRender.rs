@@ -42,6 +42,9 @@ mod qicut_color_match;
 mod qicut_color_scopes;
 #[path = "QiCutRenderCustomMaskCss.rs"]
 mod qicut_custom_mask_css;
+pub use qicut_custom_mask_css::{
+    QICUT_CSS_MASK_MAX_EXPRESSION_BYTES, QICUT_CSS_MASK_MAX_LAYERS, QICUT_CSS_MASK_MAX_STOPS,
+};
 #[path = "QiCutCutoutProxy.rs"]
 mod qicut_cutout_proxy;
 #[path = "QiCutHueCurves.rs"]

@@ -1,3 +1,5 @@
+2026-12-12 OpenFilm CSS mask luminance：静态片段与合成图层的原生共享渲染器现在接受 `mask-mode: luminance`，对命名色、短/长十六进制、rgb()/rgba()、hsl()/hsla() 与 hwb() 渐变色标提取 sRGB RGB/alpha，按色标插值后转线性光，应用 Rec.709 相对亮度并乘 alpha；alpha/match-source 维持原覆盖率语义。Lab/LCH/OKLab/OKLCH/color() 在 luminance 模式仍保留原声明但明确报渲染诊断，表达式总量有 2 MiB 上限。MCP 工具说明、`engine.capabilities.mask_rendering` 与 API 文档同步；本轮离线 workspace cargo check、严格 Clippy、cargo fmt 检查与 diff 检查通过；未运行测试或人工逐帧对照。
+
 2026-12-12 OpenFilm ColorDesk 活动记录源码校正：ColorDesk.tsx 的 Change.actor 是 boolean，feed 以 useState([]) 保存且只保留 6 项、2.5 秒内按相同 actor 合并；本地 localStorage helpers 用于其它 UI 偏好，不用于 activity feed。QiCut 的 You/External、六项上限和合并窗口与原版一致，因此“活动持久化/具名 agent 归因”不是原版行为，台账旧备注由本条更正。实际仍可见差异是 OpenFilm Styles 使用宽面板自适应 min 112px 网格，而 QiCut 原生 ST 检查器固定两列窄面板；尚未调整为宽色彩工作区布局。
 
 2026-12-12 OpenFilm 片段素材替换：对照 clip-replace.ts 语义新增可撤销 ReplaceClipAsset 核心命令、桌面时间线右键入口和 revision-checked MCP clip.replace_asset。单片段保留 ID/起点/外观，源时间从零开始；图片沿用原时长并清除速度/音量状态，视频/音频保留速度且按素材时长裁定片段长度，关键帧随长度映射、淡化包络限制到新时长。音轨接受音频素材或已探测含音频流的视频；锁轨、同源、类型不兼容、动画关键帧碰撞或既有转场校验失败均原子拒绝。尚未做原版 UI/渲染逐帧比对与桌面人工验收。

@@ -1,14 +1,14 @@
 use qicut_project::{QiCutAnimatedProperty, QiCutAnimationTrack, QiCutCustomMaskCss, QiCutValue};
 
-const QICUT_CSS_MASK_MAX_LAYERS: usize = 8;
-const QICUT_CSS_MASK_MAX_STOPS: usize = 32;
-const QICUT_CSS_MASK_ANIMATION_MAX_EXPRESSION_BYTES: usize = 2 << 20;
+pub const QICUT_CSS_MASK_MAX_LAYERS: usize = 8;
+pub const QICUT_CSS_MASK_MAX_STOPS: usize = 32;
+pub const QICUT_CSS_MASK_MAX_EXPRESSION_BYTES: usize = 2 << 20;
 
 enum QiCutCssMaskLayer {
     Linear {
         angle_degrees: f64,
         repeating: bool,
-        stops: Vec<QiCutAlphaStop>,
+        stops: Vec<QiCutMaskColorStop>,
     },
     Radial {
         center_x_percent: f64,
@@ -16,21 +16,30 @@ enum QiCutCssMaskLayer {
         radius_x_percent: f64,
         radius_y_percent: f64,
         repeating: bool,
-        stops: Vec<QiCutAlphaStop>,
+        stops: Vec<QiCutMaskColorStop>,
     },
     Conic {
         center_x_percent: f64,
         center_y_percent: f64,
         from_degrees: f64,
         repeating: bool,
-        stops: Vec<QiCutAlphaStop>,
+        stops: Vec<QiCutMaskColorStop>,
     },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum QiCutCssMaskMode {
+    Alpha,
+    Luminance,
+}
+
 #[derive(Clone, Copy)]
-struct QiCutAlphaStop {
+struct QiCutMaskColorStop {
     position_percent: f64,
     alpha: f64,
+    red: f64,
+    green: f64,
+    blue: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -90,10 +99,10 @@ pub(super) fn qicut_custom_mask_css_animation_filter(
             "if(lt(({time_expression}),{switch_time_seconds:.6}),{},{} )",
             coverages[index], coverage
         );
-        if coverage.len() > QICUT_CSS_MASK_ANIMATION_MAX_EXPRESSION_BYTES {
+        if coverage.len() > QICUT_CSS_MASK_MAX_EXPRESSION_BYTES {
             return Err(format!(
                 "custom CSS mask animation exceeds QiCut's {} MiB expression limit",
-                QICUT_CSS_MASK_ANIMATION_MAX_EXPRESSION_BYTES >> 20
+                QICUT_CSS_MASK_MAX_EXPRESSION_BYTES >> 20
             ));
         }
     }
@@ -140,6 +149,15 @@ fn qicut_custom_mask_css_coverage(
     padding: u32,
 ) -> Result<String, String> {
     qicut_validate_mask_layout(mask)?;
+    let mask_mode = if mask
+        .mode
+        .as_deref()
+        .is_some_and(|mode| mode.trim().eq_ignore_ascii_case("luminance"))
+    {
+        QiCutCssMaskMode::Luminance
+    } else {
+        QiCutCssMaskMode::Alpha
+    };
     let images = qicut_split_css_layers(&mask.image);
     if images.len() > QICUT_CSS_MASK_MAX_LAYERS {
         return Err(format!(
@@ -152,7 +170,7 @@ fn qicut_custom_mask_css_coverage(
     }
     let layers = images
         .iter()
-        .map(|image| qicut_parse_css_mask_layer(image, width, height))
+        .map(|image| qicut_parse_css_mask_layer(image, width, height, mask_mode))
         .collect::<Result<Vec<_>, _>>()?;
     let operations = qicut_parse_mask_composite(mask.composite.as_deref(), layers.len())?;
     let mut coverage = qicut_css_mask_layer_expression(
@@ -162,10 +180,18 @@ fn qicut_custom_mask_css_coverage(
         width,
         height,
         padding,
+        mask_mode,
     );
     for index in (0..layers.len().saturating_sub(1)).rev() {
-        let source = qicut_css_mask_layer_expression(&layers[index], width, height, padding);
+        let source =
+            qicut_css_mask_layer_expression(&layers[index], width, height, padding, mask_mode);
         coverage = qicut_composite_alpha(source, coverage, operations[index]);
+    }
+    if coverage.len() > QICUT_CSS_MASK_MAX_EXPRESSION_BYTES {
+        return Err(format!(
+            "custom CSS mask exceeds QiCut's {} MiB expression limit",
+            QICUT_CSS_MASK_MAX_EXPRESSION_BYTES >> 20
+        ));
     }
     Ok(coverage)
 }
@@ -181,7 +207,7 @@ fn qicut_validate_mask_layout(mask: &QiCutCustomMaskCss) -> Result<(), String> {
         (
             "mask-mode",
             normalized(mask.mode.as_deref()),
-            &["", "alpha", "match-source"][..],
+            &["", "alpha", "match-source", "luminance"][..],
         ),
         (
             "mask-size",
@@ -277,18 +303,21 @@ fn qicut_parse_css_mask_layer(
     value: &str,
     width: u32,
     height: u32,
+    mask_mode: QiCutCssMaskMode,
 ) -> Result<QiCutCssMaskLayer, String> {
     let open = value
         .find('(')
         .ok_or_else(|| "custom CSS mask layer is not a supported gradient".to_owned())?;
     match value[..open].trim().to_ascii_lowercase().as_str() {
         "linear-gradient" | "repeating-linear-gradient" => {
-            qicut_parse_linear_mask_layer(value, width, height)
+            qicut_parse_linear_mask_layer(value, width, height, mask_mode)
         }
         "radial-gradient" | "repeating-radial-gradient" => {
-            qicut_parse_radial_mask_layer(value, width, height)
+            qicut_parse_radial_mask_layer(value, width, height, mask_mode)
         }
-        "conic-gradient" | "repeating-conic-gradient" => qicut_parse_conic_mask_layer(value),
+        "conic-gradient" | "repeating-conic-gradient" => {
+            qicut_parse_conic_mask_layer(value, mask_mode)
+        }
         name => Err(format!(
             "custom CSS mask layer `{name}` is retained but not supported by the native renderer"
         )),
@@ -299,6 +328,7 @@ fn qicut_parse_linear_mask_layer(
     value: &str,
     width: u32,
     height: u32,
+    mask_mode: QiCutCssMaskMode,
 ) -> Result<QiCutCssMaskLayer, String> {
     let open = value
         .find('(')
@@ -336,7 +366,7 @@ fn qicut_parse_linear_mask_layer(
             "custom CSS linear gradient needs 2..={QICUT_CSS_MASK_MAX_STOPS} color stops"
         ));
     }
-    let stops = qicut_parse_css_alpha_stops(&components)?;
+    let stops = qicut_parse_css_mask_stops(&components, mask_mode)?;
     Ok(QiCutCssMaskLayer::Linear {
         angle_degrees,
         repeating,
@@ -344,7 +374,10 @@ fn qicut_parse_linear_mask_layer(
     })
 }
 
-fn qicut_parse_conic_mask_layer(value: &str) -> Result<QiCutCssMaskLayer, String> {
+fn qicut_parse_conic_mask_layer(
+    value: &str,
+    mask_mode: QiCutCssMaskMode,
+) -> Result<QiCutCssMaskLayer, String> {
     let open = value
         .find('(')
         .ok_or_else(|| "custom CSS mask layer is not a supported conic gradient".to_owned())?;
@@ -409,7 +442,7 @@ fn qicut_parse_conic_mask_layer(value: &str) -> Result<QiCutCssMaskLayer, String
     if has_geometry {
         components.remove(0);
     }
-    let stops = qicut_parse_css_conic_alpha_stops(&components)?;
+    let stops = qicut_parse_css_conic_mask_stops(&components, mask_mode)?;
     Ok(QiCutCssMaskLayer::Conic {
         center_x_percent: center.0,
         center_y_percent: center.1,
@@ -423,6 +456,7 @@ fn qicut_parse_radial_mask_layer(
     value: &str,
     width: u32,
     height: u32,
+    mask_mode: QiCutCssMaskMode,
 ) -> Result<QiCutCssMaskLayer, String> {
     let open = value
         .find('(')
@@ -578,7 +612,7 @@ fn qicut_parse_radial_mask_layer(
     if has_geometry {
         components.remove(0);
     }
-    let stops = qicut_parse_css_alpha_stops(&components)?;
+    let stops = qicut_parse_css_mask_stops(&components, mask_mode)?;
     Ok(QiCutCssMaskLayer::Radial {
         center_x_percent,
         center_y_percent,
@@ -636,18 +670,25 @@ fn qicut_parse_radial_length(value: &str, percent_basis: f64) -> Result<f64, Str
     }
 }
 
-fn qicut_parse_css_alpha_stops(components: &[&str]) -> Result<Vec<QiCutAlphaStop>, String> {
-    qicut_parse_css_alpha_stops_with_positions(components, qicut_parse_percent)
+fn qicut_parse_css_mask_stops(
+    components: &[&str],
+    mask_mode: QiCutCssMaskMode,
+) -> Result<Vec<QiCutMaskColorStop>, String> {
+    qicut_parse_css_mask_stops_with_positions(components, qicut_parse_percent, mask_mode)
 }
 
-fn qicut_parse_css_conic_alpha_stops(components: &[&str]) -> Result<Vec<QiCutAlphaStop>, String> {
-    qicut_parse_css_alpha_stops_with_positions(components, qicut_parse_css_conic_position)
+fn qicut_parse_css_conic_mask_stops(
+    components: &[&str],
+    mask_mode: QiCutCssMaskMode,
+) -> Result<Vec<QiCutMaskColorStop>, String> {
+    qicut_parse_css_mask_stops_with_positions(components, qicut_parse_css_conic_position, mask_mode)
 }
 
-fn qicut_parse_css_alpha_stops_with_positions(
+fn qicut_parse_css_mask_stops_with_positions(
     components: &[&str],
     mut parse_position: impl FnMut(&str) -> Result<f64, String>,
-) -> Result<Vec<QiCutAlphaStop>, String> {
+    mask_mode: QiCutCssMaskMode,
+) -> Result<Vec<QiCutMaskColorStop>, String> {
     if components.len() < 2 || components.len() > QICUT_CSS_MASK_MAX_STOPS {
         return Err(format!(
             "custom CSS gradient needs 2..={QICUT_CSS_MASK_MAX_STOPS} color stops"
@@ -661,25 +702,47 @@ fn qicut_parse_css_alpha_stops_with_positions(
         }
         let alpha = qicut_css_color_alpha(tokens[0])
             .ok_or_else(|| format!("unsupported CSS color in mask gradient: {}", tokens[0]))?;
+        let [red, green, blue] = if mask_mode == QiCutCssMaskMode::Luminance {
+            qicut_css_color_rgb(tokens[0]).ok_or_else(|| {
+                format!(
+                    "unsupported CSS color for luminance mask mode: {}; use a CSS named color, hex, rgb()/rgba(), hsl()/hsla(), or hwb() color",
+                    tokens[0]
+                )
+            })?
+        } else {
+            [0.0; 3]
+        };
         match tokens.len() {
-            1 => stops.push(QiCutAlphaStop {
+            1 => stops.push(QiCutMaskColorStop {
                 position_percent: f64::NAN,
                 alpha,
+                red,
+                green,
+                blue,
             }),
-            2 => stops.push(QiCutAlphaStop {
+            2 => stops.push(QiCutMaskColorStop {
                 position_percent: parse_position(tokens[1])?,
                 alpha,
+                red,
+                green,
+                blue,
             }),
             3 => {
                 let start = parse_position(tokens[1])?;
                 let end = parse_position(tokens[2])?;
-                stops.push(QiCutAlphaStop {
+                stops.push(QiCutMaskColorStop {
                     position_percent: start,
                     alpha,
+                    red,
+                    green,
+                    blue,
                 });
-                stops.push(QiCutAlphaStop {
+                stops.push(QiCutMaskColorStop {
                     position_percent: end,
                     alpha,
+                    red,
+                    green,
+                    blue,
                 });
             }
             _ => unreachable!(),
@@ -754,7 +817,7 @@ fn qicut_parse_radial_position(
     }
 }
 
-fn qicut_distribute_css_gradient_stops(stops: &mut [QiCutAlphaStop]) -> Result<(), String> {
+fn qicut_distribute_css_gradient_stops(stops: &mut [QiCutMaskColorStop]) -> Result<(), String> {
     if stops.len() < 2 {
         return Err("custom CSS linear gradient needs at least two color stops".to_owned());
     }
@@ -963,11 +1026,106 @@ fn qicut_css_color_alpha(value: &str) -> Option<f64> {
     (alpha.is_finite() && (0.0..=1.0).contains(&alpha)).then_some(alpha)
 }
 
+fn qicut_css_color_rgb(value: &str) -> Option<[f64; 3]> {
+    let value = value.trim();
+    if value.eq_ignore_ascii_case("transparent") {
+        return Some([0.0; 3]);
+    }
+    if let Some(hex) = value.strip_prefix('#') {
+        let channel = |index: usize| {
+            Some(f64::from(u8::from_str_radix(hex.get(index..index + 2)?, 16).ok()?) / 255.0)
+        };
+        return match hex.len() {
+            3 | 4 => Some([
+                f64::from(u8::from_str_radix(&hex[0..1].repeat(2), 16).ok()?) / 255.0,
+                f64::from(u8::from_str_radix(&hex[1..2].repeat(2), 16).ok()?) / 255.0,
+                f64::from(u8::from_str_radix(&hex[2..3].repeat(2), 16).ok()?) / 255.0,
+            ]),
+            6 | 8 => Some([channel(0)?, channel(2)?, channel(4)?]),
+            _ => None,
+        };
+    }
+    if let Some(hex) = qicut_css_named_color_hex(value) {
+        return qicut_css_color_rgb(hex);
+    }
+    let (function, arguments) = value.split_once('(')?;
+    let arguments = arguments.strip_suffix(')')?.trim();
+    let components = arguments.replace([',', '/'], " ");
+    let components = components.split_ascii_whitespace().collect::<Vec<_>>();
+    match function.trim().to_ascii_lowercase().as_str() {
+        "rgb" | "rgba" if (3..=4).contains(&components.len()) => Some([
+            qicut_css_rgb_component(components[0])?,
+            qicut_css_rgb_component(components[1])?,
+            qicut_css_rgb_component(components[2])?,
+        ]),
+        "hsl" | "hsla" if (3..=4).contains(&components.len()) => {
+            let hue = qicut_css_color_hue(components[0])?;
+            let saturation = qicut_css_color_percent(components[1])?;
+            let lightness = qicut_css_color_percent(components[2])?;
+            Some(qicut_css_hsl_to_rgb(hue, saturation, lightness))
+        }
+        "hwb" if (3..=4).contains(&components.len()) => {
+            let hue = qicut_css_color_hue(components[0])?;
+            let whiteness = qicut_css_color_percent(components[1])?;
+            let blackness = qicut_css_color_percent(components[2])?;
+            let pure_hue = qicut_css_hsl_to_rgb(hue, 1.0, 0.5);
+            let sum = whiteness + blackness;
+            if sum >= 1.0 {
+                let gray = whiteness / sum;
+                Some([gray; 3])
+            } else {
+                Some(pure_hue.map(|channel| channel * (1.0 - sum) + whiteness))
+            }
+        }
+        _ => None,
+    }
+}
+
+fn qicut_css_rgb_component(value: &str) -> Option<f64> {
+    let channel = if let Some(percent) = value.strip_suffix('%') {
+        percent.parse::<f64>().ok()? / 100.0
+    } else {
+        value.parse::<f64>().ok()? / 255.0
+    };
+    channel.is_finite().then_some(channel.clamp(0.0, 1.0))
+}
+
+fn qicut_css_color_percent(value: &str) -> Option<f64> {
+    let percent = value.strip_suffix('%')?.parse::<f64>().ok()? / 100.0;
+    percent.is_finite().then_some(percent.clamp(0.0, 1.0))
+}
+
+fn qicut_css_color_hue(value: &str) -> Option<f64> {
+    let hue = qicut_parse_css_angle(value).or_else(|| value.parse::<f64>().ok())?;
+    hue.is_finite().then_some(hue.rem_euclid(360.0))
+}
+
+fn qicut_css_hsl_to_rgb(hue: f64, saturation: f64, lightness: f64) -> [f64; 3] {
+    let chroma = (1.0 - (2.0 * lightness - 1.0).abs()) * saturation;
+    let sector = hue / 60.0;
+    let secondary = chroma * (1.0 - (sector.rem_euclid(2.0) - 1.0).abs());
+    let (red, green, blue) = match sector.floor() as u8 {
+        0 => (chroma, secondary, 0.0),
+        1 => (secondary, chroma, 0.0),
+        2 => (0.0, chroma, secondary),
+        3 => (0.0, secondary, chroma),
+        4 => (secondary, 0.0, chroma),
+        _ => (chroma, 0.0, secondary),
+    };
+    let minimum = lightness - chroma / 2.0;
+    [red + minimum, green + minimum, blue + minimum]
+}
+
+fn qicut_css_named_color_hex(value: &str) -> Option<&'static str> {
+    const COLORS: &str = "aliceblue=f0f8ff antiquewhite=faebd7 aqua=00ffff aquamarine=7fffd4 azure=f0ffff beige=f5f5dc bisque=ffe4c4 black=000000 blanchedalmond=ffebcd blue=0000ff blueviolet=8a2be2 brown=a52a2a burlywood=deb887 cadetblue=5f9ea0 chartreuse=7fff00 chocolate=d2691e coral=ff7f50 cornflowerblue=6495ed cornsilk=fff8dc crimson=dc143c cyan=00ffff darkblue=00008b darkcyan=008b8b darkgoldenrod=b8860b darkgray=a9a9a9 darkgreen=006400 darkgrey=a9a9a9 darkkhaki=bdb76b darkmagenta=8b008b darkolivegreen=556b2f darkorange=ff8c00 darkorchid=9932cc darkred=8b0000 darksalmon=e9967a darkseagreen=8fbc8f darkslateblue=483d8b darkslategray=2f4f4f darkslategrey=2f4f4f darkturquoise=00ced1 darkviolet=9400d3 deeppink=ff1493 deepskyblue=00bfff dimgray=696969 dimgrey=696969 dodgerblue=1e90ff firebrick=b22222 floralwhite=fffaf0 forestgreen=228b22 fuchsia=ff00ff gainsboro=dcdcdc ghostwhite=f8f8ff gold=ffd700 goldenrod=daa520 gray=808080 green=008000 greenyellow=adff2f grey=808080 honeydew=f0fff0 hotpink=ff69b4 indianred=cd5c5c indigo=4b0082 ivory=fffff0 khaki=f0e68c lavender=e6e6fa lavenderblush=fff0f5 lawngreen=7cfc00 lemonchiffon=fffacd lightblue=add8e6 lightcoral=f08080 lightcyan=e0ffff lightgoldenrodyellow=fafad2 lightgray=d3d3d3 lightgreen=90ee90 lightgrey=d3d3d3 lightpink=ffb6c1 lightsalmon=ffa07a lightseagreen=20b2aa lightskyblue=87cefa lightslategray=778899 lightslategrey=778899 lightsteelblue=b0c4de lightyellow=ffffe0 lime=00ff00 limegreen=32cd32 linen=faf0e6 magenta=ff00ff maroon=800000 mediumaquamarine=66cdaa mediumblue=0000cd mediumorchid=ba55d3 mediumpurple=9370db mediumseagreen=3cb371 mediumslateblue=7b68ee mediumspringgreen=00fa9a mediumturquoise=48d1cc mediumvioletred=c71585 midnightblue=191970 mintcream=f5fffa mistyrose=ffe4e1 moccasin=ffe4b5 navajowhite=ffdead navy=000080 oldlace=fdf5e6 olive=808000 olivedrab=6b8e23 orange=ffa500 orangered=ff4500 orchid=da70d6 palegoldenrod=eee8aa palegreen=98fb98 paleturquoise=afeeee palevioletred=db7093 papayawhip=ffefd5 peachpuff=ffdab9 peru=cd853f pink=ffc0cb plum=dda0dd powderblue=b0e0e6 purple=800080 rebeccapurple=663399 red=ff0000 rosybrown=bc8f8f royalblue=4169e1 saddlebrown=8b4513 salmon=fa8072 sandybrown=f4a460 seagreen=2e8b57 seashell=fff5ee sienna=a0522d silver=c0c0c0 skyblue=87ceeb slateblue=6a5acd slategray=708090 slategrey=708090 snow=fffafa springgreen=00ff7f steelblue=4682b4 tan=d2b48c teal=008080 thistle=d8bfd8 tomato=ff6347 turquoise=40e0d0 violet=ee82ee wheat=f5deb3 white=ffffff whitesmoke=f5f5f5 yellow=ffff00 yellowgreen=9acd32";
+    COLORS.split_ascii_whitespace().find_map(|entry| {
+        let (name, hex) = entry.split_once('=')?;
+        name.eq_ignore_ascii_case(value).then_some(hex)
+    })
+}
+
 fn qicut_is_css_named_color(value: &str) -> bool {
-    let value = value.to_ascii_lowercase();
-    "aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue blueviolet brown burlywood cadetblue chartreuse chocolate coral cornflowerblue cornsilk crimson cyan darkblue darkcyan darkgoldenrod darkgray darkgreen darkgrey darkkhaki darkmagenta darkolivegreen darkorange darkorchid darkred darksalmon darkseagreen darkslateblue darkslategray darkslategrey darkturquoise darkviolet deeppink deepskyblue dimgray dimgrey dodgerblue firebrick floralwhite forestgreen fuchsia gainsboro ghostwhite gold goldenrod gray green greenyellow grey honeydew hotpink indianred indigo ivory khaki lavender lavenderblush lawngreen lemonchiffon lightblue lightcoral lightcyan lightgoldenrodyellow lightgray lightgreen lightgrey lightpink lightsalmon lightseagreen lightskyblue lightslategray lightslategrey lightsteelblue lightyellow lime limegreen linen magenta maroon mediumaquamarine mediumblue mediumorchid mediumpurple mediumseagreen mediumslateblue mediumspringgreen mediumturquoise mediumvioletred midnightblue mintcream mistyrose moccasin navajowhite navy oldlace olive olivedrab orange orangered orchid palegoldenrod palegreen paleturquoise palevioletred papayawhip peachpuff peru pink plum powderblue purple rebeccapurple red rosybrown royalblue saddlebrown salmon sandybrown seagreen seashell sienna silver skyblue slateblue slategray slategrey snow springgreen steelblue tan teal thistle tomato turquoise violet wheat white whitesmoke yellow yellowgreen"
-        .split_ascii_whitespace()
-        .any(|name| name == value)
+    qicut_css_named_color_hex(value).is_some()
 }
 
 fn qicut_css_mask_layer_expression(
@@ -975,6 +1133,7 @@ fn qicut_css_mask_layer_expression(
     width: u32,
     height: u32,
     padding: u32,
+    mask_mode: QiCutCssMaskMode,
 ) -> String {
     let width = f64::from(width.max(1));
     let height = f64::from(height.max(1));
@@ -1000,7 +1159,7 @@ fn qicut_css_mask_layer_expression(
                 qicut_css_mask_number(length),
             );
             let position = qicut_repeating_gradient_position(stops, *repeating, position);
-            qicut_alpha_stops_expression(stops, &position)
+            qicut_mask_stops_expression(stops, &position, mask_mode)
         }
         QiCutCssMaskLayer::Radial {
             center_x_percent,
@@ -1022,7 +1181,7 @@ fn qicut_css_mask_layer_expression(
                 qicut_css_mask_number(radius_y.max(0.001)),
             );
             let position = qicut_repeating_gradient_position(stops, *repeating, position);
-            qicut_alpha_stops_expression(stops, &position)
+            qicut_mask_stops_expression(stops, &position, mask_mode)
         }
         QiCutCssMaskLayer::Conic {
             center_x_percent,
@@ -1044,13 +1203,13 @@ fn qicut_css_mask_layer_expression(
                 qicut_css_mask_number(*from_degrees),
             );
             let position = qicut_repeating_gradient_position(stops, *repeating, position);
-            qicut_alpha_stops_expression(stops, &position)
+            qicut_mask_stops_expression(stops, &position, mask_mode)
         }
     }
 }
 
 fn qicut_repeating_gradient_position(
-    stops: &[QiCutAlphaStop],
+    stops: &[QiCutMaskColorStop],
     repeating: bool,
     position: String,
 ) -> String {
@@ -1070,22 +1229,54 @@ fn qicut_repeating_gradient_position(
     )
 }
 
-fn qicut_alpha_stops_expression(stops: &[QiCutAlphaStop], position: &str) -> String {
-    let last_alpha = stops.last().map_or(1.0, |stop| stop.alpha);
-    let mut expression = qicut_css_mask_number(last_alpha);
+fn qicut_mask_stops_expression(
+    stops: &[QiCutMaskColorStop],
+    position: &str,
+    mask_mode: QiCutCssMaskMode,
+) -> String {
+    let alpha = qicut_mask_stops_channel_expression(stops, position, |stop| stop.alpha);
+    if mask_mode == QiCutCssMaskMode::Alpha {
+        return alpha;
+    }
+    let red = qicut_mask_stops_channel_expression(stops, position, |stop| stop.red * stop.alpha);
+    let green =
+        qicut_mask_stops_channel_expression(stops, position, |stop| stop.green * stop.alpha);
+    let blue = qicut_mask_stops_channel_expression(stops, position, |stop| stop.blue * stop.alpha);
+    let red = format!("if(gt(({alpha}),0),({red})/({alpha}),0)");
+    let green = format!("if(gt(({alpha}),0),({green})/({alpha}),0)");
+    let blue = format!("if(gt(({alpha}),0),({blue})/({alpha}),0)");
+    let linearize = |channel: &str| {
+        format!("if(lte(({channel}),0.04045),({channel})/12.92,pow((({channel})+0.055)/1.055,2.4))")
+    };
+    format!(
+        "clip((0.2126*{}+0.7152*{}+0.0722*{})*({alpha}),0,1)",
+        linearize(&red),
+        linearize(&green),
+        linearize(&blue),
+    )
+}
+
+fn qicut_mask_stops_channel_expression(
+    stops: &[QiCutMaskColorStop],
+    position: &str,
+    channel: impl Fn(QiCutMaskColorStop) -> f64,
+) -> String {
+    let last_value = stops.last().map_or(1.0, |stop| channel(*stop));
+    let mut expression = qicut_css_mask_number(last_value);
     for pair in stops.windows(2).rev() {
         let left = pair[0];
         let right = pair[1];
         let right_position = qicut_css_mask_number(right.position_percent);
         let alpha = if (right.position_percent - left.position_percent).abs() <= f64::EPSILON {
-            qicut_css_mask_number(left.alpha)
+            qicut_css_mask_number(channel(left))
         } else {
             let left_position = qicut_css_mask_number(left.position_percent);
             let interval = qicut_css_mask_number(right.position_percent - left.position_percent);
-            let slope = qicut_css_mask_number(right.alpha - left.alpha);
+            let left_value = channel(left);
+            let slope = qicut_css_mask_number(channel(right) - left_value);
             format!(
                 "({}+{}*clip(({}-{})/{},0,1))",
-                qicut_css_mask_number(left.alpha),
+                qicut_css_mask_number(left_value),
                 slope,
                 position,
                 left_position,
@@ -1098,7 +1289,7 @@ fn qicut_alpha_stops_expression(stops: &[QiCutAlphaStop], position: &str) -> Str
     format!(
         "if(lt({position},{}),{},{expression})",
         qicut_css_mask_number(first.position_percent),
-        qicut_css_mask_number(first.alpha),
+        qicut_css_mask_number(channel(first)),
     )
 }
 
