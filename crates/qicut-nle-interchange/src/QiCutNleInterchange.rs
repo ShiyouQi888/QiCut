@@ -2,6 +2,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "QiCutNleEdlTracks.rs"]
+mod qicut_nle_edl_tracks;
+pub use qicut_nle_edl_tracks::{
+    QiCutEdlTimelineImportBatches, QiCutEdlTrackImportRequest, QiCutEdlTrackImportResult,
+    QiCutEdlTrackImportSummary, QiCutEdlTracksImport, qicut_import_cmx3600_edl_tracks,
+};
 #[path = "QiCutNleEdlBundle.rs"]
 mod qicut_nle_edl_bundle;
 pub use qicut_nle_edl_bundle::{

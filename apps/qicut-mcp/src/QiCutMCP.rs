@@ -3459,6 +3459,44 @@ pub struct QiCutEdlImportInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutEdlReelAssetBindingInput {
+    /// Reel name used by one CMX 3600 event; at most eight ASCII characters.
+    #[schemars(length(min = 1, max = 8))]
+    pub reel: String,
+    /// Registered QiCut asset ID.
+    #[schemars(length(min = 1, max = 128))]
+    pub asset_id: String,
+}
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutEdlTrackImportDocumentInput {
+    /// Existing enabled, unlocked video, overlay, or audio destination track.
+    #[schemars(length(min = 1, max = 128))]
+    pub track_id: String,
+    /// Unique prefix for this document's imported clip and transition IDs.
+    #[schemars(length(min = 1, max = 123))]
+    pub clip_id_prefix: String,
+    /// CMX 3600 text, limited to 256 KiB per track.
+    #[schemars(length(min = 1, max = 262_144))]
+    pub edl: String,
+    /// Optional reel-to-asset bindings for registered QiCut assets.
+    #[schemars(length(max = 999))]
+    #[serde(default)]
+    pub reel_asset_bindings: Vec<QiCutEdlReelAssetBindingInput>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutEdlTracksImportInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+    pub expected_revision: u64,
+    /// Unique operation key for one atomic multi-track transaction.
+    pub operation_id: String,
+    pub sequence_id: String,
+    /// One EDL document per existing media track, with unique targets and ID prefixes.
+    #[schemars(length(min = 1, max = 256))]
+    pub tracks: Vec<QiCutEdlTrackImportDocumentInput>,
+}
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutFcpxmlImportInput {
     /// Project ID returned by project.inspect.
     pub project_id: String,
@@ -5212,6 +5250,7 @@ impl QiCutMcpServer {
                 "nle.export_edl_bundle",
                 "nle.export_edl",
                 "nle.import_edl",
+                "nle.import_edl_tracks",
                 "nle.import_fcpxml",
                 "nle.export_fcpxml",
                 "history.inspect",
@@ -5448,6 +5487,7 @@ impl QiCutMcpServer {
                     "drop_frame_rates": ["30000/1001", "60000/1001"],
                     "export_policy": "automatic drop-frame for supported fractional NTSC rates; non-drop for other supported rates",
                     "edl_multitrack_bundle": {"available": true, "tool": "nle.export_edl_bundle", "file_extension": ".qicut-edl.zip", "media_tracks": "one CMX 3600 EDL per video/overlay/audio track", "caption_tracks": "one WebVTT file per caption lane", "manifest": "QiCut-EDL-BUNDLE.json preserves sequence timing, track order, IDs, original enabled/mute/lock state, audio-role override, and per-track loss diagnostics", "limits": {"tracks": 256, "uncompressed_bytes": 67108864, "archive_bytes": 71303168}},
+                    "edl_multitrack_import": {"available": true, "tool": "nle.import_edl_tracks", "transaction": "all media-track clips and supported dissolve/crossfade transitions are validated before one revision-checked undoable AddTimelineContentToTracks commit", "mapping": "one distinct existing enabled/unlocked video/overlay/audio track and clip_id_prefix per EDL document; up to 999 bounded reel_asset_bindings", "limits": {"tracks": 256, "document_bytes": 262144, "combined_text_bytes": 67108864, "reel_asset_bindings": 999, "total_events": 999}},
                     "import_validation": "EDL requires explicit FCM declaration; semicolon labels for drop-frame; reject skipped labels at non-tenth minutes; cuts and D-frame dissolve events import on one track; each dissolve applies to an adjacent incoming event through one revision-checked transition transaction; mapped still images derive duration from record in/out",
                     "fcpxml_export": "one QiCut sequence; original local media remains linked by file URL; native and nested compositions render to companion QiCut QTRLE/ARGB MOV files and link by file URL; multitrack video/audio, transforms, opacity, gain/fades, retiming, and caption titles are written where representable; unsupported crop/masks, non-center anchors, blend/grade/effects, animation, picture fades, pan, and WebVTT caption formatting/placement are reported as diagnostics",
                     "fcpxml_import": "one FCPXML 1.10 sequence with at most 999 timeline items and matching frame rate and dimensions; media must resolve to registered QiCut assets by embedded QiCut metadata or explicit asset_map; primary and connected lanes map to existing enabled/unlocked media tracks, optional titles mapping targets an enabled/unlocked captions track; editable title text, first-run font family/size/color, approximate stroke, cue placement/alignment, adjacent picture Cross Dissolve, adjacent audio Crossfade, two-point linear retimes, clip enable state, static position/scale/rotation when source dimensions are known, static opacity and static dB audio gain are supported; unsupported transition types, multiple inline styles, title shadow/scale/rotation, animated gain and other visual adjustments are reported; media, titles and supported transitions commit in one revision-checked undoable transaction; XML media URLs are never followed"
@@ -22363,6 +22403,138 @@ impl QiCutMcpServer {
                 "reel_asset_bindings": reel_asset_bindings,
                 "drop_frame": imported.drop_frame,
                 "diagnostics": imported.diagnostics
+            }))
+        })
+        .await
+        {
+            Ok(Ok(data)) => Self::response_ok(data),
+            Ok(Err((code, message))) => Self::response_error(code, message),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+    #[tool(
+        name = "nle.import_edl_tracks",
+        description = "Import 1–256 CMX 3600 EDL documents into mapped existing video, overlay, or audio tracks as one atomic, revision-checked undoable edit. Each target must be unique, enabled, unlocked, and compatible with its EDL channel. Registered QiCut asset comments or explicit reel_asset_bindings resolve media; still-image duration uses record in/out. Frame rates and timecode rules match nle.import_edl. All documents are limited to 256 KiB each, 64 MiB total, 999 reel bindings, and 999 events combined; no mutation is committed if any document fails validation. Caption tracks remain available through caption.import_vtt."
+    )]
+    async fn nle_import_edl_tracks(
+        &self,
+        Parameters(input): Parameters<QiCutEdlTracksImportInput>,
+    ) -> Json<QiCutToolResponse> {
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            let mut reel_asset_maps = Vec::with_capacity(input.tracks.len());
+            let mut total_reel_asset_bindings = 0_usize;
+            for track in &input.tracks {
+                total_reel_asset_bindings = total_reel_asset_bindings
+                    .checked_add(track.reel_asset_bindings.len())
+                    .filter(|count| *count <= 999)
+                    .ok_or_else(|| {
+                        (
+                            "INVALID_EDL_TRACKS".to_owned(),
+                            "Combined reel_asset_bindings entries are limited to 999".to_owned(),
+                        )
+                    })?;
+                let mut reel_asset_map = BTreeMap::new();
+                for binding in &track.reel_asset_bindings {
+                    if binding.reel.is_empty()
+                        || binding.reel.len() > 8
+                        || binding.asset_id.is_empty()
+                        || binding.asset_id.len() > 128
+                    {
+                        return Err((
+                            "INVALID_EDL_TRACKS".to_owned(),
+                            format!("track {} has an invalid reel binding", track.track_id),
+                        ));
+                    }
+                    if reel_asset_map
+                        .insert(binding.reel.clone(), binding.asset_id.clone())
+                        .is_some()
+                    {
+                        return Err((
+                            "INVALID_EDL_TRACKS".to_owned(),
+                            format!("track {} repeats reel {}", track.track_id, binding.reel),
+                        ));
+                    }
+                }
+                reel_asset_maps.push(reel_asset_map);
+            }
+            let requests = input
+                .tracks
+                .iter()
+                .zip(&reel_asset_maps)
+                .map(
+                    |(track, reel_asset_map)| qicut_nle_interchange::QiCutEdlTrackImportRequest {
+                        track_id: &track.track_id,
+                        clip_id_prefix: &track.clip_id_prefix,
+                        edl: &track.edl,
+                        reel_asset_map,
+                    },
+                )
+                .collect::<Vec<_>>();
+            let imported = qicut_nle_interchange::qicut_import_cmx3600_edl_tracks(
+                &project,
+                &input.sequence_id,
+                &requests,
+            )
+            .map_err(|message| ("INVALID_EDL_TRACKS".to_owned(), message))?;
+            let event_count = imported.event_count;
+            let transition_count = imported.transition_count;
+            let qicut_timeline_batches = imported.into_timeline_batches();
+            let clip_batches = qicut_timeline_batches.clip_batches;
+            let transitions = qicut_timeline_batches.transitions;
+            let track_summaries = qicut_timeline_batches.track_summaries;
+            let tracks = track_summaries
+                .iter()
+                .map(|track| {
+                    let reel_asset_bindings = track
+                        .reel_asset_bindings
+                        .iter()
+                        .map(|(reel, asset_id)| json!({"reel": reel, "asset_id": asset_id}))
+                        .collect::<Vec<_>>();
+                    json!({
+                        "track_id": track.track_id,
+                        "event_count": track.event_count,
+                        "imported_clip_ids": track.clip_ids,
+                        "imported_transition_ids": track.transition_ids,
+                        "nominal_frame_rate": track.nominal_frame_rate,
+                        "drop_frame": track.drop_frame,
+                        "reel_asset_bindings": reel_asset_bindings,
+                        "diagnostics": track.diagnostics
+                    })
+                })
+                .collect::<Vec<_>>();
+            let command = QiCutEditCommand::AddTimelineContentToTracks {
+                sequence_id: input.sequence_id,
+                clip_batches: clip_batches
+                    .into_iter()
+                    .map(|(track_id, clips)| QiCutTrackClipBatch { track_id, clips })
+                    .collect(),
+                caption_batches: Vec::new(),
+                transition_batches: transitions
+                    .into_iter()
+                    .map(|transition| QiCutTrackTransitionBatch {
+                        transition_id: transition.transition_id,
+                        kind: transition.kind,
+                        first_clip_id: transition.first_clip_id,
+                        second_clip_id: transition.second_clip_id,
+                        duration_us: transition.duration_us,
+                    })
+                    .collect(),
+            };
+            let mutation = store
+                .apply(&input.operation_id, input.expected_revision, command)
+                .map_err(|error| (error.code().to_owned(), error.to_string()))?;
+            Ok::<_, (String, String)>(json!({
+                "format": "cmx3600_edl_tracks",
+                "mutation": mutation,
+                "track_count": tracks.len(),
+                "event_count": event_count,
+                "transition_count": transition_count,
+                "tracks": tracks
             }))
         })
         .await
