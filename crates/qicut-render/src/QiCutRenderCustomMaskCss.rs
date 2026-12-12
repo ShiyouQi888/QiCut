@@ -50,6 +50,17 @@ enum QiCutMaskComposite {
     Exclude,
 }
 
+#[derive(Clone, Copy)]
+struct QiCutCssMaskLayout {
+    width_px: f64,
+    height_px: f64,
+    offset_x_px: f64,
+    offset_y_px: f64,
+    repeat_x: bool,
+    repeat_y: bool,
+    clip_to_box: bool,
+}
+
 pub(super) fn qicut_custom_mask_css_filter(
     mask: &QiCutCustomMaskCss,
     width: u32,
@@ -148,16 +159,6 @@ fn qicut_custom_mask_css_coverage(
     height: u32,
     padding: u32,
 ) -> Result<String, String> {
-    qicut_validate_mask_layout(mask)?;
-    let mask_mode = if mask
-        .mode
-        .as_deref()
-        .is_some_and(|mode| mode.trim().eq_ignore_ascii_case("luminance"))
-    {
-        QiCutCssMaskMode::Luminance
-    } else {
-        QiCutCssMaskMode::Alpha
-    };
     let images = qicut_split_css_layers(&mask.image);
     if images.len() > QICUT_CSS_MASK_MAX_LAYERS {
         return Err(format!(
@@ -168,23 +169,26 @@ fn qicut_custom_mask_css_coverage(
     if images.is_empty() {
         return Ok("1".to_owned());
     }
-    let layers = images
-        .iter()
-        .map(|image| qicut_parse_css_mask_layer(image, width, height, mask_mode))
-        .collect::<Result<Vec<_>, _>>()?;
-    let operations = qicut_parse_mask_composite(mask.composite.as_deref(), layers.len())?;
-    let mut coverage = qicut_css_mask_layer_expression(
-        layers
-            .last()
-            .ok_or_else(|| "custom CSS mask is empty".to_owned())?,
-        width,
-        height,
-        padding,
-        mask_mode,
-    );
-    for index in (0..layers.len().saturating_sub(1)).rev() {
-        let source =
-            qicut_css_mask_layer_expression(&layers[index], width, height, padding, mask_mode);
+    let layouts = qicut_css_mask_layouts(mask, width, height, images.len())?;
+    let modes = qicut_css_mask_modes(mask.mode.as_deref(), images.len())?;
+    let mut layer_coverages = Vec::with_capacity(images.len());
+    for ((image, layout), mode) in images.iter().zip(layouts).zip(modes) {
+        if layout.width_px <= 0.0 || layout.height_px <= 0.0 {
+            layer_coverages.push("0".to_owned());
+            continue;
+        }
+        let layer = qicut_parse_css_mask_layer(image, layout.width_px, layout.height_px, mode)?;
+        layer_coverages.push(qicut_css_mask_layer_expression(
+            &layer, layout, width, height, padding, mode,
+        ));
+    }
+    let operations = qicut_parse_mask_composite(mask.composite.as_deref(), layer_coverages.len())?;
+    let mut coverage = layer_coverages
+        .last()
+        .cloned()
+        .ok_or_else(|| "custom CSS mask is empty".to_owned())?;
+    for index in (0..layer_coverages.len().saturating_sub(1)).rev() {
+        let source = layer_coverages[index].clone();
         coverage = qicut_composite_alpha(source, coverage, operations[index]);
     }
     if coverage.len() > QICUT_CSS_MASK_MAX_EXPRESSION_BYTES {
@@ -196,50 +200,351 @@ fn qicut_custom_mask_css_coverage(
     Ok(coverage)
 }
 
-fn qicut_validate_mask_layout(mask: &QiCutCustomMaskCss) -> Result<(), String> {
-    let normalized = |value: Option<&str>| {
-        value
-            .map(|value| value.split_ascii_whitespace().collect::<Vec<_>>().join(" "))
-            .unwrap_or_default()
-            .to_ascii_lowercase()
-    };
-    for (name, value, allowed) in [
-        (
-            "mask-mode",
-            normalized(mask.mode.as_deref()),
-            &["", "alpha", "match-source", "luminance"][..],
-        ),
-        (
-            "mask-size",
-            normalized(mask.size.as_deref()),
-            &["", "auto", "auto auto"][..],
-        ),
-        (
-            "mask-position",
-            normalized(mask.position.as_deref()),
-            &["", "0 0", "0% 0%", "0px 0px", "left top", "top left"][..],
-        ),
-        (
-            "mask-repeat",
-            normalized(mask.repeat.as_deref()),
-            &["", "repeat", "repeat repeat"][..],
-        ),
-        (
-            "mask-origin",
-            normalized(mask.origin.as_deref()),
-            &["", "border-box"][..],
-        ),
-        (
-            "mask-clip",
-            normalized(mask.clip.as_deref()),
-            &["", "border-box"][..],
-        ),
-    ] {
-        if !allowed.iter().any(|candidate| *candidate == value) {
-            return Err(format!("custom CSS mask uses unsupported {name}: {value}"));
+fn qicut_css_mask_modes(
+    value: Option<&str>,
+    layer_count: usize,
+) -> Result<Vec<QiCutCssMaskMode>, String> {
+    qicut_css_mask_property_layers(value, "match-source", layer_count, "mask-mode")?
+        .into_iter()
+        .map(|entry| match entry.trim().to_ascii_lowercase().as_str() {
+            "alpha" | "match-source" => Ok(QiCutCssMaskMode::Alpha),
+            "luminance" => Ok(QiCutCssMaskMode::Luminance),
+            _ => Err(format!(
+                "custom CSS mask uses unsupported mask-mode: {entry}"
+            )),
+        })
+        .collect()
+}
+
+fn qicut_css_mask_layouts(
+    mask: &QiCutCustomMaskCss,
+    width: u32,
+    height: u32,
+    layer_count: usize,
+) -> Result<Vec<QiCutCssMaskLayout>, String> {
+    let box_width = f64::from(width.max(1));
+    let box_height = f64::from(height.max(1));
+    let sizes = qicut_css_mask_property_layers(
+        mask.size.as_deref(),
+        "auto auto",
+        layer_count,
+        "mask-size",
+    )?;
+    let positions = qicut_css_mask_property_layers(
+        mask.position.as_deref(),
+        "0% 0%",
+        layer_count,
+        "mask-position",
+    )?;
+    let repeats = qicut_css_mask_property_layers(
+        mask.repeat.as_deref(),
+        "repeat",
+        layer_count,
+        "mask-repeat",
+    )?;
+    let origins = qicut_css_mask_property_layers(
+        mask.origin.as_deref(),
+        "border-box",
+        layer_count,
+        "mask-origin",
+    )?;
+    let clips = qicut_css_mask_property_layers(
+        mask.clip.as_deref(),
+        "border-box",
+        layer_count,
+        "mask-clip",
+    )?;
+    sizes
+        .into_iter()
+        .zip(positions)
+        .zip(repeats)
+        .zip(origins)
+        .zip(clips)
+        .map(|((((size, position), repeat), origin), clip)| {
+            qicut_css_mask_layout(size, position, repeat, origin, clip, box_width, box_height)
+        })
+        .collect()
+}
+
+fn qicut_css_mask_property_layers<'a>(
+    value: Option<&'a str>,
+    default: &'a str,
+    layer_count: usize,
+    property: &str,
+) -> Result<Vec<&'a str>, String> {
+    let source = value
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or(default);
+    let entries = qicut_split_css_layers(source);
+    if entries.is_empty()
+        || entries.len() > QICUT_CSS_MASK_MAX_LAYERS
+        || entries.iter().any(|entry| entry.trim().is_empty())
+    {
+        return Err(format!("custom CSS mask has an invalid {property} list"));
+    }
+    Ok((0..layer_count)
+        .map(|index| entries[index % entries.len()])
+        .collect())
+}
+
+fn qicut_css_mask_layout(
+    size: &str,
+    position: &str,
+    repeat: &str,
+    origin: &str,
+    clip: &str,
+    box_width: f64,
+    box_height: f64,
+) -> Result<QiCutCssMaskLayout, String> {
+    for value in qicut_split_css_layers(origin) {
+        if !matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "border-box" | "padding-box" | "content-box"
+        ) {
+            return Err(format!(
+                "custom CSS mask uses unsupported mask-origin: {value}"
+            ));
         }
     }
-    Ok(())
+    for value in qicut_split_css_layers(clip) {
+        if !matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "border-box" | "padding-box" | "content-box" | "no-clip"
+        ) {
+            return Err(format!(
+                "custom CSS mask uses unsupported mask-clip: {value}"
+            ));
+        }
+    }
+
+    let size_tokens = qicut_split_css_components(size);
+    let (width_px, height_px) = match size_tokens.as_slice() {
+        [keyword]
+            if keyword.eq_ignore_ascii_case("cover") || keyword.eq_ignore_ascii_case("contain") =>
+        {
+            (box_width, box_height)
+        }
+        [one] if one.eq_ignore_ascii_case("auto") => (box_width, box_height),
+        [one] => (qicut_css_mask_dimension(one, box_width)?, box_height),
+        [x, y] => (
+            qicut_css_mask_dimension(x, box_width)?,
+            qicut_css_mask_dimension(y, box_height)?,
+        ),
+        _ => return Err(format!("custom CSS mask-size is unsupported: {size}")),
+    };
+    let (position_x, position_y) = qicut_css_mask_position(position)?;
+    let (repeat_x, repeat_y) = qicut_css_mask_repeat(repeat)?;
+    Ok(QiCutCssMaskLayout {
+        width_px,
+        height_px,
+        offset_x_px: (box_width - width_px) * position_x.percent
+            + box_width * position_x.box_percent
+            + position_x.offset_px,
+        offset_y_px: (box_height - height_px) * position_y.percent
+            + box_height * position_y.box_percent
+            + position_y.offset_px,
+        repeat_x,
+        repeat_y,
+        clip_to_box: !clip.trim().eq_ignore_ascii_case("no-clip"),
+    })
+}
+
+fn qicut_css_mask_dimension(value: &str, reference: f64) -> Result<f64, String> {
+    let value = value.trim();
+    let dimension = if value.eq_ignore_ascii_case("auto") {
+        reference
+    } else if let Some(percent) = value.strip_suffix('%') {
+        let percent = percent
+            .trim()
+            .parse::<f64>()
+            .map_err(|_| format!("custom CSS mask-size is invalid: {value}"))?;
+        reference * percent / 100.0
+    } else if let Some(pixels) = value.strip_suffix("px") {
+        pixels
+            .trim()
+            .parse::<f64>()
+            .map_err(|_| format!("custom CSS mask-size is invalid: {value}"))?
+    } else if value == "0" {
+        0.0
+    } else {
+        return Err(format!(
+            "custom CSS mask-size requires auto, px, %, cover, or contain values: {value}"
+        ));
+    };
+    if !dimension.is_finite() || !(0.0..=1_048_576.0).contains(&dimension) {
+        return Err("custom CSS mask-size is outside QiCut's 0..1048576 px bounds".to_owned());
+    }
+    Ok(dimension)
+}
+
+#[derive(Clone, Copy)]
+struct QiCutCssMaskAxisPosition {
+    percent: f64,
+    offset_px: f64,
+    box_percent: f64,
+}
+
+fn qicut_css_mask_position(
+    value: &str,
+) -> Result<(QiCutCssMaskAxisPosition, QiCutCssMaskAxisPosition), String> {
+    let tokens = qicut_split_css_components(value);
+    let mut x = None;
+    let mut y = None;
+    let mut index = 0;
+    while index < tokens.len() {
+        let token = tokens[index];
+        let normalized = token.to_ascii_lowercase();
+        let edge_axis = match normalized.as_str() {
+            "left" | "right" => Some(0),
+            "top" | "bottom" => Some(1),
+            _ => None,
+        };
+        if let Some(axis) = edge_axis {
+            let (offset_px, box_percent) =
+                if index + 1 < tokens.len() && qicut_css_mask_dimension_token(tokens[index + 1]) {
+                    index += 1;
+                    qicut_css_mask_position_offset(tokens[index])?
+                } else {
+                    (0.0, 0.0)
+                };
+            let percent = if matches!(normalized.as_str(), "right" | "bottom") {
+                1.0
+            } else {
+                0.0
+            };
+            let position = QiCutCssMaskAxisPosition {
+                percent,
+                offset_px: if percent == 1.0 {
+                    -offset_px
+                } else {
+                    offset_px
+                },
+                box_percent: if percent == 1.0 {
+                    -box_percent
+                } else {
+                    box_percent
+                },
+            };
+            let target = if axis == 0 { &mut x } else { &mut y };
+            if target.replace(position).is_some() {
+                return Err(format!("custom CSS mask-position repeats an axis: {value}"));
+            }
+        } else if normalized == "center" {
+            if x.is_none() {
+                x = Some(QiCutCssMaskAxisPosition {
+                    percent: 0.5,
+                    offset_px: 0.0,
+                    box_percent: 0.0,
+                });
+            } else if y.is_none() {
+                y = Some(QiCutCssMaskAxisPosition {
+                    percent: 0.5,
+                    offset_px: 0.0,
+                    box_percent: 0.0,
+                });
+            } else {
+                return Err(format!(
+                    "custom CSS mask-position has too many values: {value}"
+                ));
+            }
+        } else {
+            let axis = if x.is_none() { 0 } else { 1 };
+            let position = QiCutCssMaskAxisPosition {
+                percent: if normalized.ends_with('%') {
+                    let percent = normalized
+                        .strip_suffix('%')
+                        .unwrap_or_default()
+                        .trim()
+                        .parse::<f64>()
+                        .map_err(|_| format!("custom CSS mask-position is invalid: {token}"))?;
+                    if !percent.is_finite() || percent.abs() > 10_000.0 {
+                        return Err(
+                            "custom CSS mask-position percentage exceeds QiCut's bounds".to_owned()
+                        );
+                    }
+                    percent / 100.0
+                } else {
+                    0.0
+                },
+                offset_px: if normalized.ends_with('%') {
+                    0.0
+                } else {
+                    qicut_css_mask_length(&normalized)?
+                },
+                box_percent: 0.0,
+            };
+            let target = if axis == 0 { &mut x } else { &mut y };
+            if target.replace(position).is_some() {
+                return Err(format!("custom CSS mask-position repeats an axis: {value}"));
+            }
+        }
+        index += 1;
+    }
+    let center = QiCutCssMaskAxisPosition {
+        percent: 0.5,
+        offset_px: 0.0,
+        box_percent: 0.0,
+    };
+    Ok((x.unwrap_or(center), y.unwrap_or(center)))
+}
+
+fn qicut_css_mask_dimension_token(value: &str) -> bool {
+    value.trim().ends_with('%') || value.trim().ends_with("px") || value.trim() == "0"
+}
+
+fn qicut_css_mask_length(value: &str) -> Result<f64, String> {
+    let value = value.trim();
+    let parsed = if let Some(pixels) = value.strip_suffix("px") {
+        pixels.trim().parse::<f64>()
+    } else if value == "0" {
+        Ok(0.0)
+    } else {
+        return Err(format!(
+            "custom CSS mask-position requires px or % values: {value}"
+        ));
+    }
+    .map_err(|_| format!("custom CSS mask-position is invalid: {value}"))?;
+    if !parsed.is_finite() || parsed.abs() > 1_048_576.0 {
+        return Err("custom CSS mask-position is outside QiCut's ±1048576 px bounds".to_owned());
+    }
+    Ok(parsed)
+}
+
+fn qicut_css_mask_position_offset(value: &str) -> Result<(f64, f64), String> {
+    let value = value.trim();
+    if let Some(percent) = value.strip_suffix('%') {
+        let percent = percent
+            .trim()
+            .parse::<f64>()
+            .map_err(|_| format!("custom CSS mask-position is invalid: {value}"))?;
+        if !percent.is_finite() || percent.abs() > 10_000.0 {
+            return Err("custom CSS mask-position percentage exceeds QiCut's bounds".to_owned());
+        }
+        Ok((0.0, percent / 100.0))
+    } else {
+        Ok((qicut_css_mask_length(value)?, 0.0))
+    }
+}
+
+fn qicut_css_mask_repeat(value: &str) -> Result<(bool, bool), String> {
+    let tokens = qicut_split_css_components(value);
+    let repeat = |token: &str| match token.trim().to_ascii_lowercase().as_str() {
+        "repeat" => Ok(true),
+        "no-repeat" => Ok(false),
+        _ => Err(format!(
+            "custom CSS mask-repeat value is unsupported: {token}"
+        )),
+    };
+    match tokens.as_slice() {
+        [one] if one.eq_ignore_ascii_case("repeat-x") => Ok((true, false)),
+        [one] if one.eq_ignore_ascii_case("repeat-y") => Ok((false, true)),
+        [one] => {
+            let repeat = repeat(one)?;
+            Ok((repeat, repeat))
+        }
+        [x, y] => Ok((repeat(x)?, repeat(y)?)),
+        _ => Err(format!("custom CSS mask-repeat is unsupported: {value}")),
+    }
 }
 
 fn qicut_split_css_layers(value: &str) -> Vec<&str> {
@@ -301,8 +606,8 @@ fn qicut_parse_mask_composite(
 
 fn qicut_parse_css_mask_layer(
     value: &str,
-    width: u32,
-    height: u32,
+    width: f64,
+    height: f64,
     mask_mode: QiCutCssMaskMode,
 ) -> Result<QiCutCssMaskLayer, String> {
     let open = value
@@ -326,8 +631,8 @@ fn qicut_parse_css_mask_layer(
 
 fn qicut_parse_linear_mask_layer(
     value: &str,
-    width: u32,
-    height: u32,
+    width: f64,
+    height: f64,
     mask_mode: QiCutCssMaskMode,
 ) -> Result<QiCutCssMaskLayer, String> {
     let open = value
@@ -454,8 +759,8 @@ fn qicut_parse_conic_mask_layer(
 
 fn qicut_parse_radial_mask_layer(
     value: &str,
-    width: u32,
-    height: u32,
+    width: f64,
+    height: f64,
     mask_mode: QiCutCssMaskMode,
 ) -> Result<QiCutCssMaskLayer, String> {
     let open = value
@@ -474,8 +779,8 @@ fn qicut_parse_radial_mask_layer(
     if components.len() < 2 {
         return Err("custom CSS radial gradient needs at least two color stops".to_owned());
     }
-    let width_px = f64::from(width.max(1));
-    let height_px = f64::from(height.max(1));
+    let width_px = width.max(0.001);
+    let height_px = height.max(0.001);
     let geometry = components[0];
     let is_color_stop = qicut_is_css_color_stop(geometry);
     let (specification, position, has_geometry) = if is_color_stop {
@@ -916,7 +1221,7 @@ fn qicut_parse_css_angle(value: &str) -> Option<f64> {
     angle.is_finite().then_some(angle)
 }
 
-fn qicut_parse_css_direction(value: &str, width: u32, height: u32) -> Option<f64> {
+fn qicut_parse_css_direction(value: &str, width: f64, height: f64) -> Option<f64> {
     let direction = value.trim().to_ascii_lowercase();
     match direction.as_str() {
         "to top" => Some(0.0),
@@ -934,9 +1239,7 @@ fn qicut_parse_css_direction(value: &str, width: u32, height: u32) -> Option<f64
             {
                 return None;
             }
-            let corner = f64::from(width.max(1))
-                .atan2(f64::from(height.max(1)))
-                .to_degrees();
+            let corner = width.max(0.001).atan2(height.max(0.001)).to_degrees();
             Some(match sides.as_slice() {
                 ["top", "right"] | ["right", "top"] => corner,
                 ["bottom", "right"] | ["right", "bottom"] => 180.0 - corner,
@@ -1426,14 +1729,52 @@ fn qicut_is_css_named_color(value: &str) -> bool {
 
 fn qicut_css_mask_layer_expression(
     layer: &QiCutCssMaskLayer,
-    width: u32,
-    height: u32,
+    layout: QiCutCssMaskLayout,
+    box_width: u32,
+    box_height: u32,
     padding: u32,
     mask_mode: QiCutCssMaskMode,
 ) -> String {
-    let width = f64::from(width.max(1));
-    let height = f64::from(height.max(1));
-    match layer {
+    let width = layout.width_px;
+    let height = layout.height_px;
+    let raw_x = format!(
+        "((X+0.5-{}-{}))",
+        qicut_css_mask_number(f64::from(padding)),
+        qicut_css_mask_number(layout.offset_x_px),
+    );
+    let raw_y = format!(
+        "((Y+0.5-{}-{}))",
+        qicut_css_mask_number(f64::from(padding)),
+        qicut_css_mask_number(layout.offset_y_px),
+    );
+    let x = qicut_css_mask_axis_expression(&raw_x, width, layout.repeat_x);
+    let y = qicut_css_mask_axis_expression(&raw_y, height, layout.repeat_y);
+    let mut clip = Vec::new();
+    if layout.clip_to_box {
+        let box_x = format!("(X+0.5-{})", qicut_css_mask_number(f64::from(padding)));
+        let box_y = format!("(Y+0.5-{})", qicut_css_mask_number(f64::from(padding)));
+        clip.push(format!(
+            "gte({box_x},0)*lt({box_x},{})",
+            qicut_css_mask_number(f64::from(box_width))
+        ));
+        clip.push(format!(
+            "gte({box_y},0)*lt({box_y},{})",
+            qicut_css_mask_number(f64::from(box_height))
+        ));
+    }
+    if !layout.repeat_x {
+        clip.push(format!(
+            "gte({raw_x},0)*lt({raw_x},{})",
+            qicut_css_mask_number(width)
+        ));
+    }
+    if !layout.repeat_y {
+        clip.push(format!(
+            "gte({raw_y},0)*lt({raw_y},{})",
+            qicut_css_mask_number(height)
+        ));
+    }
+    let mask = match layer {
         QiCutCssMaskLayer::Linear {
             angle_degrees,
             repeating,
@@ -1443,13 +1784,11 @@ fn qicut_css_mask_layer_expression(
             let sin = radians.sin();
             let cos = radians.cos();
             let length = (width * sin).abs() + (height * cos).abs();
-            let center_x = f64::from(padding) + width / 2.0;
-            let center_y = f64::from(padding) + height / 2.0;
             let position = format!(
-                "((((X+0.5-{})*{}-(Y+0.5-{})*{}+{}/2)/{})*100)",
-                qicut_css_mask_number(center_x),
+                "((({x}-{})*{}-({y}-{})*{}+{}/2)/{}*100)",
+                qicut_css_mask_number(width / 2.0),
                 qicut_css_mask_number(sin),
-                qicut_css_mask_number(center_y),
+                qicut_css_mask_number(height / 2.0),
                 qicut_css_mask_number(cos),
                 qicut_css_mask_number(length),
                 qicut_css_mask_number(length),
@@ -1465,12 +1804,12 @@ fn qicut_css_mask_layer_expression(
             repeating,
             stops,
         } => {
-            let center_x = f64::from(padding) + width * center_x_percent / 100.0;
-            let center_y = f64::from(padding) + height * center_y_percent / 100.0;
+            let center_x = width * center_x_percent / 100.0;
+            let center_y = height * center_y_percent / 100.0;
             let radius_x = width * radius_x_percent / 100.0;
             let radius_y = height * radius_y_percent / 100.0;
             let position = format!(
-                "(sqrt(pow((X+0.5-{})/{},2)+pow((Y+0.5-{})/{},2))*100)",
+                "(sqrt(pow(({x}-{})/{},2)+pow(({y}-{})/{},2))*100)",
                 qicut_css_mask_number(center_x),
                 qicut_css_mask_number(radius_x.max(0.001)),
                 qicut_css_mask_number(center_y),
@@ -1486,10 +1825,10 @@ fn qicut_css_mask_layer_expression(
             repeating,
             stops,
         } => {
-            let center_x = f64::from(padding) + width * center_x_percent / 100.0;
-            let center_y = f64::from(padding) + height * center_y_percent / 100.0;
+            let center_x = width * center_x_percent / 100.0;
+            let center_y = height * center_y_percent / 100.0;
             let angle = format!(
-                "(atan2(X+0.5-{},{}-(Y+0.5))*{})",
+                "(atan2({x}-{},{}-{y})*{})",
                 qicut_css_mask_number(center_x),
                 qicut_css_mask_number(center_y),
                 qicut_css_mask_number(180.0 / std::f64::consts::PI),
@@ -1501,6 +1840,20 @@ fn qicut_css_mask_layer_expression(
             let position = qicut_repeating_gradient_position(stops, *repeating, position);
             qicut_mask_stops_expression(stops, &position, mask_mode)
         }
+    };
+    if clip.is_empty() {
+        mask
+    } else {
+        format!("({})*({mask})", clip.join("*"))
+    }
+}
+
+fn qicut_css_mask_axis_expression(position: &str, size: f64, repeating: bool) -> String {
+    if repeating {
+        let size = qicut_css_mask_number(size);
+        format!("mod(mod(({position}),{size})+{size},{size})")
+    } else {
+        position.to_owned()
     }
 }
 

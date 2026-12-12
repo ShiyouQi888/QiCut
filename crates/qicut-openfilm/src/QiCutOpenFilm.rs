@@ -10178,53 +10178,14 @@ fn qicut_mask_from_css_declarations(
         origin: property("mask-origin", "-webkit-mask-origin"),
         clip: property("mask-clip", "-webkit-mask-clip"),
     };
-    let layout_properties = [
-        (
-            "mask-mode",
-            &["-webkit-mask-mode"][..],
-            &["match-source", "alpha"][..],
-        ),
-        (
-            "mask-size",
-            &["-webkit-mask-size"][..],
-            &["auto", "auto auto"][..],
-        ),
-        (
-            "mask-position",
-            &["-webkit-mask-position"][..],
-            &["0 0", "0% 0%", "0px 0px", "left top", "top left"][..],
-        ),
-        (
-            "mask-repeat",
-            &["-webkit-mask-repeat"][..],
-            &["repeat", "repeat repeat"][..],
-        ),
-        (
-            "mask-origin",
-            &["-webkit-mask-origin"][..],
-            &["border-box"][..],
-        ),
-        ("mask-clip", &["-webkit-mask-clip"][..], &["border-box"][..]),
-    ];
-    for (property, aliases, allowed) in layout_properties {
-        let value = qicut_page_css_value(declarations, property).or_else(|| {
-            aliases
-                .iter()
-                .find_map(|alias| qicut_page_css_value(declarations, alias))
-        });
-        if value.is_some_and(|value| {
-            let normalized = value.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
-            !allowed
-                .iter()
-                .any(|candidate| candidate.eq_ignore_ascii_case(&normalized))
-        }) {
-            return Ok(Some(qicut_openfilm_custom_mask_result(
-                custom_css,
-                Some(format!(
-                    "{property} uses a custom layout value; the declaration is retained for native mask rendering"
-                )),
-            )));
-        }
+    if custom_css.mode.is_some()
+        || custom_css.size.is_some()
+        || custom_css.position.is_some()
+        || custom_css.repeat.is_some()
+        || custom_css.origin.is_some()
+        || custom_css.clip.is_some()
+    {
+        return Ok(Some(qicut_openfilm_custom_mask_result(custom_css, None)));
     }
     let parsed = qicut_parse_openfilm_mask_css(
         Some(&custom_css.image),
