@@ -6,6 +6,7 @@ use qicut_project::{
     QiCutAnimatedProperty, QiCutAssetKind, QiCutClip, QiCutClipSource, QiCutCustomMaskCss,
     QiCutEffect, QiCutObjectFit, QiCutProject, QiCutTrack, QiCutTrackKind,
     QiCutTransformProjection, QiCutWebVttDocument, qicut_format_webvtt_document,
+    qicut_parse_cube_lut,
 };
 
 use super::qicut_openfilm_adjust_export::{
@@ -29,6 +30,140 @@ const QICUT_OPENFILM_EXPORT_MAX_ANIMATION_RULES: usize = 1_024;
 const QICUT_OPENFILM_EXPORT_MAX_PAGE_BYTES: usize = 64 * 1024 * 1024;
 const QICUT_OPENFILM_EXPORT_MAX_LUTS: usize = 128;
 const QICUT_OPENFILM_EXPORT_MAX_SHARED_COLOR_GRADE_LAYERS: usize = 256;
+const QICUT_OPENFILM_ROLE_LUT_PATH_KEY_INPUT: &str = "qicut-role-input:";
+const QICUT_OPENFILM_ROLE_LUT_PATH_KEY_OUTPUT: &str = "qicut-role-output:";
+
+pub fn qicut_openfilm_clip_input_transform_path_key(lut_id: &str) -> String {
+    format!("{QICUT_OPENFILM_ROLE_LUT_PATH_KEY_INPUT}{lut_id}")
+}
+
+pub fn qicut_openfilm_clip_output_transform_path_key(lut_id: &str) -> String {
+    format!("{QICUT_OPENFILM_ROLE_LUT_PATH_KEY_OUTPUT}{lut_id}")
+}
+
+/// Convert a validated `.cube` into an OpenFilm-readable CTF wrapper with the same table values.
+/// CTF stores blue as the fastest 3D axis while `.cube` stores red as the fastest axis.
+pub fn qicut_openfilm_export_role_lut_ctf(cube_text: &str) -> Result<String, String> {
+    let cube_text = cube_text.strip_prefix('\u{feff}').unwrap_or(cube_text);
+    let metadata = qicut_parse_cube_lut(cube_text)?;
+    let edge = usize::try_from(metadata.size)
+        .map_err(|_| "managed LUT size does not fit this platform".to_owned())?;
+    let entry_count = edge
+        .checked_mul(edge)
+        .and_then(|count| count.checked_mul(edge))
+        .ok_or_else(|| "managed LUT entry count overflowed".to_owned())?;
+    let mut domain_min = [0.0_f64; 3];
+    let mut domain_max = [1.0_f64; 3];
+    let mut entries = Vec::with_capacity(entry_count);
+    for (line_index, raw_line) in cube_text.lines().enumerate() {
+        let line = raw_line.split('#').next().unwrap_or_default().trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut words = line.split_whitespace();
+        let directive = words.next().unwrap_or_default();
+        match directive.to_ascii_uppercase().as_str() {
+            "TITLE" | "LUT_3D_SIZE" => {}
+            "DOMAIN_MIN" | "DOMAIN_MAX" => {
+                let coordinates = words
+                    .map(|value| value.parse::<f64>())
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|_| format!("invalid cube domain on line {}", line_index + 1))?;
+                let coordinates: [f64; 3] = coordinates.try_into().map_err(|_| {
+                    format!(
+                        "cube domain on line {} must contain three values",
+                        line_index + 1
+                    )
+                })?;
+                if coordinates.iter().any(|value| !value.is_finite()) {
+                    return Err(format!(
+                        "cube domain on line {} is non-finite",
+                        line_index + 1
+                    ));
+                }
+                if directive.eq_ignore_ascii_case("DOMAIN_MIN") {
+                    domain_min = coordinates;
+                } else {
+                    domain_max = coordinates;
+                }
+            }
+            _ => {
+                let values = std::iter::once(directive).chain(words).collect::<Vec<_>>();
+                let values: [&str; 3] = values.try_into().map_err(|_| {
+                    format!(
+                        "cube table row on line {} must contain three values",
+                        line_index + 1
+                    )
+                })?;
+                entries.push(values);
+            }
+        }
+    }
+    if entries.len() != entry_count {
+        return Err(format!(
+            "cube table contains {} rows, expected {entry_count}",
+            entries.len()
+        ));
+    }
+
+    let mut ctf = String::with_capacity(cube_text.len().saturating_add(1024));
+    ctf.push_str(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<ProcessList version=\"2.5\" id=\"qicut-role-lut\">\n    <Description>QiCut role-preserving 3D LUT</Description>\n",
+    );
+    let non_default_domain = domain_min != [0.0; 3] || domain_max != [1.0; 3];
+    if non_default_domain {
+        let mut matrix = [[0.0_f64; 4]; 3];
+        for channel in 0..3 {
+            let span = domain_max[channel] - domain_min[channel];
+            if !span.is_finite() || span.abs() < 1e-12 {
+                return Err("cube input domain has a zero or invalid channel span".to_owned());
+            }
+            let scale = 1.0 / span;
+            let offset = -domain_min[channel] * scale;
+            if !scale.is_finite() || !offset.is_finite() {
+                return Err(
+                    "cube input domain cannot be represented as a finite CTF matrix".to_owned(),
+                );
+            }
+            matrix[channel][channel] = scale;
+            matrix[channel][3] = offset;
+        }
+        ctf.push_str("    <Matrix inBitDepth=\"32f\" outBitDepth=\"32f\">\n        <Array dim=\"3 4\">\n            ");
+        for (row_index, row) in matrix.iter().enumerate() {
+            for (index, value) in row.iter().enumerate() {
+                if index > 0 {
+                    ctf.push(' ');
+                }
+                ctf.push_str(&value.to_string());
+            }
+            ctf.push('\n');
+            if row_index < 2 {
+                ctf.push_str("            ");
+            }
+        }
+        ctf.push_str("        </Array>\n    </Matrix>\n");
+    }
+    ctf.push_str(&format!(
+        "    <LUT3D inBitDepth=\"32f\" outBitDepth=\"32f\" interpolation=\"tetrahedral\">\n        <Array dim=\"{edge} {edge} {edge} 3\">\n"
+    ));
+    for red in 0..edge {
+        for green in 0..edge {
+            for blue in 0..edge {
+                let index = red + edge * green + edge * edge * blue;
+                let row = entries[index];
+                ctf.push_str("            ");
+                ctf.push_str(row[0]);
+                ctf.push(' ');
+                ctf.push_str(row[1]);
+                ctf.push(' ');
+                ctf.push_str(row[2]);
+                ctf.push('\n');
+            }
+        }
+    }
+    ctf.push_str("        </Array>\n    </LUT3D>\n</ProcessList>\n");
+    Ok(ctf)
+}
 
 #[derive(Clone, Debug)]
 pub struct QiCutOpenFilmCompanionFile {
@@ -1406,8 +1541,19 @@ fn qicut_openfilm_filter_chain(
             if !filters.is_empty() {
                 lut_order_changes = true;
             }
-            match lut_paths
-                .get(lut_id)
+            let role_path_key = match effect {
+                QiCutEffect::ColorInputTransform { .. } => {
+                    Some(qicut_openfilm_clip_input_transform_path_key(lut_id))
+                }
+                QiCutEffect::ColorOutputTransform { .. } => {
+                    Some(qicut_openfilm_clip_output_transform_path_key(lut_id))
+                }
+                _ => None,
+            };
+            match role_path_key
+                .as_deref()
+                .and_then(|key| lut_paths.get(key))
+                .or_else(|| lut_paths.get(lut_id))
                 .filter(|path| qicut_openfilm_lut_path_is_safe(path))
             {
                 Some(path) => lut_urls.push(format!("url(\"{path}\")")),

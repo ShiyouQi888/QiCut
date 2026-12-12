@@ -55,9 +55,10 @@ pub use qicut_openfilm_export::{
     QiCutOpenFilmCompanionFile, QiCutOpenFilmExportDraft, qicut_export_openfilm_sequence,
     qicut_export_openfilm_sequence_with_compositions,
     qicut_export_openfilm_sequence_with_compositions_and_luts,
-    qicut_export_openfilm_sequence_with_dimensions, qicut_openfilm_export_asset_ids,
+    qicut_export_openfilm_sequence_with_dimensions, qicut_openfilm_clip_input_transform_path_key,
+    qicut_openfilm_clip_output_transform_path_key, qicut_openfilm_export_asset_ids,
     qicut_openfilm_export_composition_ids, qicut_openfilm_export_editable_composition_ids,
-    qicut_openfilm_export_lut_ids,
+    qicut_openfilm_export_lut_ids, qicut_openfilm_export_role_lut_ctf,
 };
 use qicut_openfilm_fonts::{
     QiCutOpenFilmFontBudget, QiCutOpenFilmFontFiles, QiCutOpenFilmFontImport,

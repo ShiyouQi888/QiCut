@@ -186,11 +186,7 @@ pub(super) fn qicut_openfilm_import_lut_chain(
     let mut prepared = Vec::with_capacity(effect_count);
     if !input_transform_urls.is_empty() {
         prepared.push((
-            qicut_openfilm_prepare_lut_chain(
-                &project_root,
-                input_transform_urls,
-                QiCutOpenFilmLutTarget::Video,
-            )?,
+            qicut_openfilm_prepare_lut(&project_root, &input_transform_urls[0].1)?,
             QiCutOpenFilmPreparedLutRole::Input,
         ));
     }
@@ -201,11 +197,7 @@ pub(super) fn qicut_openfilm_import_lut_chain(
     );
     if !output_transform_urls.is_empty() {
         prepared.push((
-            qicut_openfilm_prepare_lut_chain(
-                &project_root,
-                output_transform_urls,
-                QiCutOpenFilmLutTarget::Video,
-            )?,
+            qicut_openfilm_prepare_lut(&project_root, &output_transform_urls[0].1)?,
             QiCutOpenFilmPreparedLutRole::Output,
         ));
     }

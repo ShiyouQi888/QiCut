@@ -93,9 +93,11 @@ use qicut_media::{
 };
 use qicut_openfilm::{
     QiCutOpenFilmCompanionFile, QiCutOpenFilmImporter,
-    qicut_export_openfilm_sequence_with_compositions_and_luts, qicut_openfilm_export_asset_ids,
-    qicut_openfilm_export_composition_ids, qicut_openfilm_export_editable_composition_ids,
-    qicut_openfilm_export_lut_ids,
+    qicut_export_openfilm_sequence_with_compositions_and_luts,
+    qicut_openfilm_clip_input_transform_path_key, qicut_openfilm_clip_output_transform_path_key,
+    qicut_openfilm_export_asset_ids, qicut_openfilm_export_composition_ids,
+    qicut_openfilm_export_editable_composition_ids, qicut_openfilm_export_lut_ids,
+    qicut_openfilm_export_role_lut_ctf,
 };
 use qicut_openrouter_video::{
     QICUT_OPENROUTER_INLINE_REFERENCE_BUDGET_BYTES, QiCutOpenRouterVideoBodyInput,
@@ -21934,8 +21936,36 @@ impl QiCutMcpServer {
 
             let lut_ids = qicut_openfilm_export_lut_ids(&export_project, &input.sequence_id)
                 .map_err(|message| ("INVALID_OPERATION".to_owned(), message))?;
+            let export_sequence = export_project
+                .sequences
+                .iter()
+                .find(|sequence| sequence.id == input.sequence_id)
+                .ok_or_else(|| {
+                    (
+                        "NOT_FOUND".to_owned(),
+                        format!("Sequence '{}' was not found", input.sequence_id),
+                    )
+                })?;
+            let mut input_transform_lut_ids = BTreeSet::new();
+            let mut output_transform_lut_ids = BTreeSet::new();
+            for effect in export_sequence
+                .tracks
+                .iter()
+                .flat_map(|track| &track.clips)
+                .flat_map(|clip| &clip.visual.effects)
+            {
+                match effect {
+                    QiCutEffect::ColorInputTransform { lut_id } => {
+                        input_transform_lut_ids.insert(lut_id.as_str());
+                    }
+                    QiCutEffect::ColorOutputTransform { lut_id } => {
+                        output_transform_lut_ids.insert(lut_id.as_str());
+                    }
+                    _ => {}
+                }
+            }
             let mut lut_paths = BTreeMap::new();
-            let mut lut_companions = Vec::with_capacity(lut_ids.len());
+            let mut lut_companions = Vec::with_capacity(lut_ids.len().saturating_mul(3));
             let mut total_lut_bytes = 0_usize;
             for (index, lut_id) in lut_ids.iter().enumerate() {
                 let Some(lut) = export_project.luts.iter().find(|lut| lut.id == *lut_id) else {
@@ -21992,12 +22022,58 @@ impl QiCutMcpServer {
                         format!("managed 3D LUT '{}' changed after import", lut.id),
                     ));
                 }
+                let role_aliases = [
+                    (
+                        input_transform_lut_ids.contains(lut_id.as_str()),
+                        "in",
+                        qicut_openfilm_clip_input_transform_path_key(lut_id),
+                    ),
+                    (
+                        output_transform_lut_ids.contains(lut_id.as_str()),
+                        "out",
+                        qicut_openfilm_clip_output_transform_path_key(lut_id),
+                    ),
+                ];
+                let mut role_companions = Vec::new();
+                for (needed, role_prefix, path_key) in role_aliases {
+                    if !needed {
+                        continue;
+                    }
+                    let role_ctf = qicut_openfilm_export_role_lut_ctf(cube_text).map_err(
+                        |message| {
+                            (
+                                "INVALID_LUT".to_owned(),
+                                format!("could not write a role-preserving CTF for '{}': {message}", lut.id),
+                            )
+                        },
+                    )?;
+                    if role_ctf.len() > (64 << 20) {
+                        return Err((
+                            "INVALID_LUT".to_owned(),
+                            format!("role CTF for '{}' exceeds the 64 MiB export bound", lut.id),
+                        ));
+                    }
+                    total_lut_bytes = total_lut_bytes.saturating_add(role_ctf.len());
+                    if total_lut_bytes > (256 << 20) {
+                        return Err((
+                            "EXPORT_LIMIT_EXCEEDED".to_owned(),
+                            "referenced LUTs and role CTFs exceed the 256 MiB OpenFilm package bound".to_owned(),
+                        ));
+                    }
+                    let relative_path = format!("looks/{role_prefix}-QiCutLut-{:04}.ctf", index + 1);
+                    lut_paths.insert(path_key, relative_path.clone());
+                    role_companions.push(QiCutOpenFilmCompanionFile {
+                        relative_path,
+                        contents: role_ctf.into_bytes(),
+                    });
+                }
                 let relative_path = format!("looks/QiCutLut-{:04}.cube", index + 1);
                 lut_paths.insert(lut_id.clone(), relative_path.clone());
                 lut_companions.push(QiCutOpenFilmCompanionFile {
                     relative_path,
                     contents,
                 });
+                lut_companions.extend(role_companions);
             }
 
             let mut export = qicut_export_openfilm_sequence_with_compositions_and_luts(
