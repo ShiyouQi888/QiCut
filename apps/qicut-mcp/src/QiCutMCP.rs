@@ -3432,6 +3432,17 @@ pub struct QiCutClipEffectsSetInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutClipEffectAppendInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    pub clip_id: String,
+    /// Insert before this zero-based stack position; omitted appends after the current last effect.
+    pub index: Option<usize>,
+    pub effect: QiCutEffect,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutClipApplyOpenFilmFilterInput {
     pub project_id: String,
     pub expected_revision: u64,
@@ -4881,6 +4892,7 @@ impl QiCutMcpServer {
                 "clip.set_mask_stroke",
                 "clip.set_blend_mode",
                 "clip.set_effects",
+                "clip.effect.append",
                 "clip.apply_openfilm_filter",
                 "clip.apply_openfilm_filter_batch",
                 "clip.match_color",
@@ -17441,6 +17453,77 @@ impl QiCutMcpServer {
         let command = QiCutEditCommand::SetClipEffects {
             clip_id: input.clip_id,
             effects: input.effects,
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "clip.effect.append",
+        description = "Append or insert one typed effect into a clip's ordered effect stack without replacing other effects. Omit index to append; set a zero-based index to insert before that existing position (0 inserts first). The operation reads the expected project revision, preserves every existing effect and order, then commits the complete stack through the same revision-checked undoable SetClipEffects transaction. The maximum stack size is 64. Locked tracks, an index beyond the current stack length, stale revisions, or any invalid resulting effect stack are rejected. Use clip.set_effects only when intentionally replacing the complete stack."
+    )]
+    async fn clip_effect_append(
+        &self,
+        Parameters(input): Parameters<QiCutClipEffectAppendInput>,
+    ) -> Json<QiCutToolResponse> {
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        if project.revision != input.expected_revision {
+            return Self::response_error(
+                "REVISION_CONFLICT",
+                format!(
+                    "expected revision {}, current revision is {}",
+                    input.expected_revision, project.revision
+                ),
+            );
+        }
+        let target = project
+            .sequences
+            .iter()
+            .flat_map(|sequence| sequence.tracks.iter())
+            .find_map(|track| {
+                track
+                    .clips
+                    .iter()
+                    .find(|clip| clip.id == input.clip_id)
+                    .map(|clip| (track.locked, clip.visual.effects.clone()))
+            });
+        let Some((track_locked, mut effects)) = target else {
+            return Self::response_error("NOT_FOUND", "clip_id was not found");
+        };
+        if track_locked {
+            return Self::response_error("TRACK_LOCKED", "the clip's track is locked");
+        }
+        if effects.len() >= 64 {
+            return Self::response_error(
+                "EFFECT_LIMIT_REACHED",
+                "the clip already has the maximum of 64 effects",
+            );
+        }
+        let index = input.index.unwrap_or(effects.len());
+        if index > effects.len() {
+            return Self::response_error(
+                "INVALID_EFFECT_INDEX",
+                format!(
+                    "index must be between 0 and the current stack length ({})",
+                    effects.len()
+                ),
+            );
+        }
+        effects.insert(index, input.effect);
+        let command = QiCutEditCommand::SetClipEffects {
+            clip_id: input.clip_id,
+            effects,
         };
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {
