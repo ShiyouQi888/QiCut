@@ -29,6 +29,8 @@ mod qicut_caption_word_timing;
 mod qicut_fcpxml_import;
 #[path = "QiCutFcpXmlInterchange.rs"]
 mod qicut_fcpxml_interchange;
+#[path = "QiCutFcpXmlPackage.rs"]
+mod qicut_fcpxml_package;
 #[path = "QiCutFreezeFrame.rs"]
 mod qicut_freeze_frame;
 #[path = "QiCutGoogleImage.rs"]
@@ -3376,15 +3378,28 @@ pub struct QiCutEdlExportInput {
     pub output_name: String,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QiCutFcpxmlMediaMode {
+    /// Copy every referenced source into the package (OpenFilm default).
+    #[default]
+    Copy,
+    /// Keep registered media at its current path and write a standalone XML file.
+    Link,
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutFcpxmlExportInput {
     /// Project ID returned by project.inspect.
     pub project_id: String,
     /// Sequence to export as an editable Final Cut Pro XML project.
     pub sequence_id: String,
-    /// New filename inside the project exports folder. Existing files are never overwritten.
+    /// Filename for the FCPXML document. In copy mode this document is placed inside a package directory named after its stem.
     #[schemars(length(min = 9, max = 180))]
     pub output_name: String,
+    /// Copy media into an atomic project package by default, or keep media linked at its existing path.
+    #[serde(default)]
+    pub media: Option<QiCutFcpxmlMediaMode>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -21065,7 +21080,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "nle.export_fcpxml",
-        description = "Export one QiCut sequence as an editable Final Cut Pro XML 1.10 project. Original media stays linked; native and nested compositions render to companion alpha-capable QiCut MOV files. Writes all files into the project exports folder and returns the XML, companion media paths, counts, timecode mode, and diagnostics for features FCPXML cannot preserve."
+        description = "Export one QiCut sequence as an editable Final Cut Pro XML 1.10 project. media=copy (default, matching OpenFilm) writes the FCPXML and all referenced source media into one atomic package directory under exports; media=link writes a standalone FCPXML referencing the existing files. Native and nested compositions render to alpha-capable MOV media. Returns package/XML paths, copied media size, counts, timecode mode, and diagnostics for features FCPXML cannot preserve."
     )]
     async fn nle_export_fcpxml(
         &self,
@@ -21075,6 +21090,8 @@ impl QiCutMcpServer {
             Ok(project) => project,
             Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
         };
+        let media_mode = input.media.unwrap_or_default();
+        let copy_media = media_mode == QiCutFcpxmlMediaMode::Copy;
         if !input.output_name.to_ascii_lowercase().ends_with(".fcpxml")
             || input.output_name.chars().any(char::is_control)
             || input.output_name.trim() != input.output_name
@@ -21091,8 +21108,28 @@ impl QiCutMcpServer {
                 "output_name must be a plain .fcpxml filename without surrounding whitespace, path separators, reserved filename characters, or control characters",
             );
         }
-        let requested_output = format!("exports/{}", input.output_name);
-        let requested_output_path = match self.store.resolve_export_path(&requested_output) {
+        let package_stem = std::path::Path::new(&input.output_name)
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| "FCPXML output name has no package stem".to_owned());
+        let package_stem = match package_stem {
+            Ok(stem) => stem,
+            Err(message) => return Self::response_error("INVALID_OUTPUT_NAME", message),
+        };
+        let output_relative_path = if copy_media {
+            format!("exports/{package_stem}")
+        } else {
+            format!("exports/{}", input.output_name)
+        };
+        let fcpxml_relative_path = if copy_media {
+            format!("{output_relative_path}/{}", input.output_name)
+        } else {
+            output_relative_path.clone()
+        };
+        let media_directory_relative_path =
+            copy_media.then(|| format!("{output_relative_path}/media"));
+        let requested_output_path = match self.store.resolve_export_path(&output_relative_path) {
             Ok(path) => path,
             Err(error) => return Self::response_error(error.code(), error.to_string()),
         };
@@ -21250,6 +21287,9 @@ impl QiCutMcpServer {
             Err(message) => return Self::response_error("INVALID_OPERATION", message),
         };
         let mut resolved_media = BTreeMap::new();
+        let mut package_media_names = BTreeMap::new();
+        let mut package_media_sources = Vec::new();
+        let mut package_media_index = 0_usize;
         let probe = QiCutMediaProbe::from_environment();
         for asset_id in asset_ids {
             let Some(asset) = export_project
@@ -21266,7 +21306,22 @@ impl QiCutMcpServer {
                 Ok(path) => path,
                 Err(error) => return Self::response_error(error.code(), error.to_string()),
             };
-            let source_url = match Url::from_file_path(&asset_path) {
+            let media_source_path = if copy_media {
+                package_media_index += 1;
+                let file_name = qicut_fcpxml_package::qicut_fcpxml_package_media_filename(
+                    package_media_index,
+                    &asset.relative_path,
+                );
+                package_media_names.insert(asset.id.clone(), file_name.clone());
+                package_media_sources.push(qicut_fcpxml_package::QiCutFcpxmlPackageMedia {
+                    source_path: asset_path.clone(),
+                    file_name: file_name.clone(),
+                });
+                requested_output_path.join("media").join(file_name)
+            } else {
+                asset_path.clone()
+            };
+            let source_url = match Url::from_file_path(&media_source_path) {
                 Ok(url) => url.to_string(),
                 Err(()) => {
                     return Self::response_error(
@@ -21305,8 +21360,16 @@ impl QiCutMcpServer {
             );
         }
 
-        let store = self.store.clone();
         let output_name = input.output_name;
+        let composition_media_paths = if copy_media {
+            composition_asset_ids
+                .values()
+                .filter_map(|asset_id| package_media_names.get(asset_id))
+                .map(|file_name| format!("{output_relative_path}/media/{file_name}"))
+                .collect::<Vec<_>>()
+        } else {
+            composition_media_paths
+        };
         match tokio::task::spawn_blocking(move || {
             let export = qicut_fcpxml_interchange::qicut_render_fcpxml(
                 &export_project,
@@ -21314,39 +21377,60 @@ impl QiCutMcpServer {
                 &resolved_media,
             )
             .map_err(|message| ("INVALID_OPERATION".to_owned(), message))?;
-            let output_relative_path = format!("exports/{output_name}");
-            let output_path = store
-                .resolve_export_path(&output_relative_path)
-                .map_err(|error| (error.code().to_owned(), error.to_string()))?;
-            let parent = output_path.parent().ok_or_else(|| {
-                (
-                    "OUTPUT_PATH_ERROR".to_owned(),
-                    "export path has no parent directory".to_owned(),
+            let output_path = requested_output_path;
+            let copied_media_bytes = if copy_media {
+                qicut_fcpxml_package::qicut_write_fcpxml_package(
+                    &output_path,
+                    &output_name,
+                    &export.text,
+                    &package_media_sources,
                 )
-            })?;
-            let mut temporary = tempfile::NamedTempFile::new_in(parent)
-                .map_err(|error| ("EXPORT_WRITE_ERROR".to_owned(), error.to_string()))?;
-            temporary
-                .write_all(export.text.as_bytes())
-                .map_err(|error| ("EXPORT_WRITE_ERROR".to_owned(), error.to_string()))?;
-            temporary
-                .as_file()
-                .sync_all()
-                .map_err(|error| ("EXPORT_WRITE_ERROR".to_owned(), error.to_string()))?;
-            temporary.persist_noclobber(&output_path).map_err(|error| {
-                let code = if error.error.kind() == std::io::ErrorKind::AlreadyExists {
-                    "OUTPUT_EXISTS"
-                } else {
-                    "EXPORT_WRITE_ERROR"
-                };
-                (code.to_owned(), error.error.to_string())
-            })?;
-            intermediates.retain();
+                .map_err(|error| {
+                    let code = if error.kind() == std::io::ErrorKind::AlreadyExists {
+                        "OUTPUT_EXISTS"
+                    } else if error.kind() == std::io::ErrorKind::InvalidInput {
+                        "INVALID_EXPORT_PATH"
+                    } else {
+                        "EXPORT_WRITE_ERROR"
+                    };
+                    (code.to_owned(), error.to_string())
+                })?
+            } else {
+                let mut temporary =
+                    tempfile::NamedTempFile::new_in(output_path.parent().ok_or_else(|| {
+                        (
+                            "OUTPUT_PATH_ERROR".to_owned(),
+                            "export path has no parent directory".to_owned(),
+                        )
+                    })?)
+                    .map_err(|error| ("EXPORT_WRITE_ERROR".to_owned(), error.to_string()))?;
+                temporary
+                    .write_all(export.text.as_bytes())
+                    .map_err(|error| ("EXPORT_WRITE_ERROR".to_owned(), error.to_string()))?;
+                temporary
+                    .as_file()
+                    .sync_all()
+                    .map_err(|error| ("EXPORT_WRITE_ERROR".to_owned(), error.to_string()))?;
+                temporary.persist_noclobber(&output_path).map_err(|error| {
+                    let code = if error.error.kind() == std::io::ErrorKind::AlreadyExists {
+                        "OUTPUT_EXISTS"
+                    } else {
+                        "EXPORT_WRITE_ERROR"
+                    };
+                    (code.to_owned(), error.error.to_string())
+                })?;
+                intermediates.retain();
+                0
+            };
 
             Ok::<_, (String, String)>(json!({
                 "format": "fcpxml_1_10",
+                "media": if copy_media { "copy" } else { "link" },
                 "output_relative_path": output_relative_path,
+                "fcpxml_relative_path": fcpxml_relative_path,
+                "media_directory_relative_path": media_directory_relative_path,
                 "output_path": output_path.to_string_lossy(),
+                "copied_media_bytes": copied_media_bytes,
                 "media_count": export.media_count,
                 "clip_count": export.clip_count,
                 "title_count": export.title_count,
