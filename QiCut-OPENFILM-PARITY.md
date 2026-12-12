@@ -444,7 +444,7 @@ OpenFilm 工程导出闭环持续扩展：MCP `project.export_openfilm` 将选�
 - 完成 Cargo workspace 编译、格式、lint 和 CI；所有领域命令有可维护的模块边界、稳定错误码和 schema migration。
 - 项目事务有持久历史、undo/redo、幂等、崩溃恢复和跨进程写入冲突保护。
 - QiCut 无版本 schema 0 清单及撤销快照可在工程锁内升级到当前 schema，并为每个源文件保留 `QiCut-MigrationBackup-*.json`，通过 MCP/CLI 检查返回迁移报告；未来版本拒绝降级。后续 schema 版本迁移仍须逐版实现。
-- 这是当前首要门槛；`.github/workflows/QiCut-Rust-CI.yml` 为 Windows workspace 配置了格式、锁定编译和严格 Clippy 检查；工作流首次远端运行待提交推送后确认，测试套件尚未建立。
+- 这是当前首要门槛；`.github/workflows/QiCut-Rust-CI.yml` 为 Windows workspace 配置了格式、锁定编译和严格 Clippy 检查；2026-12-12 首次远端运行（GitHub Actions run 48985745957）已通过这三项检查，CI 目前未运行测试且测试套件尚未建立。
 
 ### 1. 素材、CLI 与项目生命周期
 
