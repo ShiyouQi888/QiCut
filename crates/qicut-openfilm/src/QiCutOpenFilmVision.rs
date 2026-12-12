@@ -1,7 +1,7 @@
 //! Bounded migration of OpenFilm video cutout and face-retouch declarations.
 //!
-//! Only the mode-3 key is currently represented by QiCut's shared render graph. Unsupported
-//! model and beauty paths are surfaced as import diagnostics instead of silently disappearing.
+//! OpenFilm modes 0, 1, 2, and 4 are retained as typed source-range AI cutout effects;
+//! mode 3 maps to ChromaKey. Active face retouch remains an import diagnostic.
 use super::{QiCutOpenFilmElement, qicut_css_warning, qicut_page_css_value};
 use qicut_project::{QiCutChromaKeyAlgorithm, QiCutDiagnostic, QiCutEffect, QiCutVideoCutoutModel};
 fn qicut_openfilm_video_vision_number(
