@@ -308,7 +308,7 @@ pub fn qicut_animated_property_catalog() -> &'static [QiCutAnimatedPropertyDescr
             },
             r#"{"kind":"custom_mask_css","value":null}"#,
             "Accepts QiCutCustomMaskCss fields; null clears the custom mask at that key. Bounded per track.",
-            "Compatible single-gradient mask-position/size values interpolate; other CSS fields switch at the eased midpoint."
+            "Matching gradient layers with unchanged per-layer dimensions interpolate each resolved mask-position independently. Numeric mask-size interpolation remains limited to supported single-gradient forms. Other CSS fields switch at the eased midpoint."
         ),
         descriptor!(
             Property::FilterBrightness,

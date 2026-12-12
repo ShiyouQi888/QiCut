@@ -141,7 +141,7 @@ pub(super) fn qicut_custom_mask_css_animation_filter(
                 padding,
                 Some(&expressions),
             )?
-        } else if let Some((offset_x, offset_y)) =
+        } else if let Some(expressions) =
             qicut_custom_mask_css_position_transition(left, right, width, height, time_expression)?
         {
             let QiCutValue::CustomMaskCss { value: Some(mask) } = &left.value else {
@@ -154,11 +154,7 @@ pub(super) fn qicut_custom_mask_css_animation_filter(
                 width,
                 height,
                 padding,
-                Some(&QiCutCssMaskLayoutExpressionOverrides {
-                    offset_x: Some(offset_x),
-                    offset_y: Some(offset_y),
-                    ..QiCutCssMaskLayoutExpressionOverrides::default()
-                }),
+                Some(&expressions),
             )?
         } else if coverages[index] == coverages[index + 1] {
             coverages[index].clone()
@@ -236,7 +232,7 @@ fn qicut_custom_mask_css_position_transition(
     width: u32,
     height: u32,
     time_expression: &str,
-) -> Result<Option<(String, String)>, String> {
+) -> Result<Option<Vec<QiCutCssMaskLayoutExpressionOverrides>>, String> {
     let (
         QiCutValue::CustomMaskCss {
             value: Some(left_mask),
@@ -257,24 +253,24 @@ fn qicut_custom_mask_css_position_transition(
         || left_mask.origin != right_mask.origin
         || left_mask.clip != right_mask.clip
         || left_mask.position == right_mask.position
-        || qicut_split_css_layers(&left_mask.image).len() != 1
         || left.easing == qicut_project::QiCutEasing::Hold
     {
         return Ok(None);
     }
 
-    let left_layout = qicut_css_mask_layouts(left_mask, width, height, 1)?
-        .into_iter()
-        .next()
-        .ok_or_else(|| "custom CSS mask layout is empty".to_owned())?;
-    let right_layout = qicut_css_mask_layouts(right_mask, width, height, 1)?
-        .into_iter()
-        .next()
-        .ok_or_else(|| "custom CSS mask layout is empty".to_owned())?;
-    if (left_layout.offset_x_px == right_layout.offset_x_px
-        && left_layout.offset_y_px == right_layout.offset_y_px)
-        || left_layout.width_px != right_layout.width_px
-        || left_layout.height_px != right_layout.height_px
+    let layer_count = qicut_split_css_layers(&left_mask.image).len();
+    if layer_count == 0 || layer_count > QICUT_CSS_MASK_MAX_LAYERS {
+        return Ok(None);
+    }
+    let left_layouts = qicut_css_mask_layouts(left_mask, width, height, layer_count)?;
+    let right_layouts = qicut_css_mask_layouts(right_mask, width, height, layer_count)?;
+    if left_layouts.len() != right_layouts.len()
+        || left_layouts
+            .iter()
+            .zip(&right_layouts)
+            .any(|(left, right)| {
+                left.width_px != right.width_px || left.height_px != right.height_px
+            })
     {
         return Ok(None);
     }
@@ -283,18 +279,38 @@ fn qicut_custom_mask_css_position_transition(
     else {
         return Ok(None);
     };
-    Ok(Some((
-        qicut_custom_mask_css_interpolate_number(
-            left_layout.offset_x_px,
-            right_layout.offset_x_px,
-            &progress,
-        ),
-        qicut_custom_mask_css_interpolate_number(
-            left_layout.offset_y_px,
-            right_layout.offset_y_px,
-            &progress,
-        ),
-    )))
+    let mut any_position_changed = false;
+    let overrides = left_layouts
+        .iter()
+        .zip(&right_layouts)
+        .map(|(left_layout, right_layout)| {
+            let offset_x = (!matches!(left_layout.repeat_x, QiCutCssMaskAxisRepeat::Space { .. })
+                && left_layout.offset_x_px != right_layout.offset_x_px)
+                .then(|| {
+                    qicut_custom_mask_css_interpolate_number(
+                        left_layout.offset_x_px,
+                        right_layout.offset_x_px,
+                        &progress,
+                    )
+                });
+            let offset_y = (!matches!(left_layout.repeat_y, QiCutCssMaskAxisRepeat::Space { .. })
+                && left_layout.offset_y_px != right_layout.offset_y_px)
+                .then(|| {
+                    qicut_custom_mask_css_interpolate_number(
+                        left_layout.offset_y_px,
+                        right_layout.offset_y_px,
+                        &progress,
+                    )
+                });
+            any_position_changed |= offset_x.is_some() || offset_y.is_some();
+            QiCutCssMaskLayoutExpressionOverrides {
+                offset_x,
+                offset_y,
+                ..QiCutCssMaskLayoutExpressionOverrides::default()
+            }
+        })
+        .collect::<Vec<_>>();
+    Ok(any_position_changed.then_some(overrides))
 }
 
 fn qicut_custom_mask_css_size_transition(
@@ -303,7 +319,7 @@ fn qicut_custom_mask_css_size_transition(
     width: u32,
     height: u32,
     time_expression: &str,
-) -> Result<Option<QiCutCssMaskLayoutExpressionOverrides>, String> {
+) -> Result<Option<Vec<QiCutCssMaskLayoutExpressionOverrides>>, String> {
     let (
         QiCutValue::CustomMaskCss {
             value: Some(left_mask),
@@ -374,7 +390,7 @@ fn qicut_custom_mask_css_size_transition(
     if !qicut_css_mask_layer_supports_size_animation(&left_mask.image, &layer) {
         return Ok(None);
     }
-    Ok(Some(QiCutCssMaskLayoutExpressionOverrides {
+    Ok(Some(vec![QiCutCssMaskLayoutExpressionOverrides {
         width: Some(qicut_custom_mask_css_interpolate_number(
             left_layout.width_px,
             right_layout.width_px,
@@ -395,7 +411,7 @@ fn qicut_custom_mask_css_size_transition(
             right_layout.offset_y_px,
             &progress,
         )),
-    }))
+    }]))
 }
 
 fn qicut_custom_mask_css_interpolation_progress(
@@ -487,7 +503,7 @@ fn qicut_custom_mask_css_coverage_with_layout_expressions(
     width: u32,
     height: u32,
     padding: u32,
-    expression_overrides: Option<&QiCutCssMaskLayoutExpressionOverrides>,
+    expression_overrides: Option<&[QiCutCssMaskLayoutExpressionOverrides]>,
 ) -> Result<String, String> {
     let images = qicut_split_css_layers(&mask.image);
     if images.len() > QICUT_CSS_MASK_MAX_LAYERS {
@@ -501,17 +517,24 @@ fn qicut_custom_mask_css_coverage_with_layout_expressions(
     }
     let mut layouts = qicut_css_mask_layouts(mask, width, height, images.len())?;
     if let Some(overrides) = expression_overrides {
-        for layout in &mut layouts {
+        if overrides.len() != layouts.len() {
+            return Err("custom CSS mask animation layout count changed".to_owned());
+        }
+        for (layout, overrides) in layouts.iter_mut().zip(overrides) {
             if let Some(expression) = &overrides.width {
                 layout.width_expression = Some(expression.clone());
             }
             if let Some(expression) = &overrides.height {
                 layout.height_expression = Some(expression.clone());
             }
-            if !matches!(layout.repeat_x, QiCutCssMaskAxisRepeat::Space { .. }) {
+            if !matches!(layout.repeat_x, QiCutCssMaskAxisRepeat::Space { .. })
+                && overrides.offset_x.is_some()
+            {
                 layout.offset_x_expression = overrides.offset_x.clone();
             }
-            if !matches!(layout.repeat_y, QiCutCssMaskAxisRepeat::Space { .. }) {
+            if !matches!(layout.repeat_y, QiCutCssMaskAxisRepeat::Space { .. })
+                && overrides.offset_y.is_some()
+            {
                 layout.offset_y_expression = overrides.offset_y.clone();
             }
         }
