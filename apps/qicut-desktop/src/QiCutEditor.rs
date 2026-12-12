@@ -16,9 +16,10 @@ use qicut_core::{
     QiCutEditCommand, QiCutFreezeFrameMode, QiCutFreezeFrameRequest, QiCutLinkedAssetRelink,
     QiCutMediaAssetInfo, QiCutMediaImportBatchEntry, QiCutMediaImportRequest, QiCutMutationResult,
     QiCutProjectStore, QiCutRippleTrimEdge, QiCutTimelineClipboard, QiCutTimelineKeyframeRef,
-    QiCutTimelinePasteMode, QiCutTrackClipBatch, QiCutUserMediaLocationStore,
-    qicut_plan_timeline_linkage_move, qicut_plan_timeline_magnet_move,
-    qicut_resolve_timeline_magnet_insert_us, qicut_timeline_clipboard_with_captions,
+    QiCutTimelinePasteMode, QiCutTimelineRiderTrackPreview, QiCutTrackClipBatch,
+    QiCutUserMediaLocationStore, qicut_plan_timeline_linkage_move, qicut_plan_timeline_magnet_move,
+    qicut_plan_timeline_rider_track_preview, qicut_resolve_timeline_magnet_insert_us,
+    qicut_timeline_clipboard_with_captions,
 };
 use qicut_ipc::{
     QICUT_DESKTOP_IPC_SCHEMA_VERSION, QICUT_DESKTOP_PLAYBACK_SOLO_TRACK_LIMIT,
@@ -1501,6 +1502,7 @@ pub(super) struct QiCutTimelineDrag {
     pub(super) preview_track_id: Option<String>,
     pub(super) move_targets: Vec<QiCutClipMoveTarget>,
     preview_move_starts: HashMap<String, u64>,
+    pub(super) preview_move_tracks: HashMap<String, QiCutTimelineRiderTrackPreview>,
     trim_targets: Vec<QiCutTimelineTrimTarget>,
     moving_clip_ids: BTreeSet<String>,
     preview_start_us: Option<u64>,
@@ -10582,6 +10584,7 @@ pub(super) fn qicut_begin_clip_drag(drag_start: QiCutTimelineDragStart) -> bool 
             preview_track_id: None,
             move_targets,
             preview_move_starts: HashMap::new(),
+            preview_move_tracks: HashMap::new(),
             trim_targets,
             moving_clip_ids,
             preview_start_us: None,
@@ -10758,6 +10761,7 @@ pub(super) fn qicut_update_clip_drag(cursor_x: i32) {
             .as_ref()
             .and_then(|drag| qicut_clip_drag_preview_track_id(&state, drag));
         let mut preview_move_starts = HashMap::new();
+        let mut preview_move_tracks = HashMap::new();
         if let Some(drag) = state.timeline_drag.as_ref()
             && matches!(drag.kind, QiCutTimelineDragKind::Move)
             && drag.magnet_enabled
@@ -10782,6 +10786,28 @@ pub(super) fn qicut_update_clip_drag(cursor_x: i32) {
                 drag.linkage_enabled,
             ) {
                 Ok(plan) => {
+                    match qicut_plan_timeline_rider_track_preview(
+                        project,
+                        sequence_id,
+                        &targets,
+                        &plan,
+                        preview_track_id.as_deref(),
+                        drag.linkage_enabled,
+                    ) {
+                        Ok(previews) => {
+                            preview_move_tracks = previews
+                                .into_iter()
+                                .map(|preview| (preview.clip_id.clone(), preview))
+                                .collect();
+                        }
+                        Err(error) => {
+                            if let Some((status, guide_us, preview_start_us, _)) = update.as_mut() {
+                                *status = format!("{status} · rider preview: {error}");
+                                *guide_us = None;
+                                *preview_start_us = None;
+                            }
+                        }
+                    }
                     preview_move_starts = plan
                         .into_iter()
                         .map(|target| (target.clip_id, target.start_us))
@@ -10807,6 +10833,28 @@ pub(super) fn qicut_update_clip_drag(cursor_x: i32) {
             let targets = qicut_drag_move_targets(drag, start_us);
             match qicut_plan_timeline_linkage_move(project, sequence_id, &targets, true) {
                 Ok(plan) => {
+                    match qicut_plan_timeline_rider_track_preview(
+                        project,
+                        sequence_id,
+                        &targets,
+                        &plan,
+                        None,
+                        true,
+                    ) {
+                        Ok(previews) => {
+                            preview_move_tracks = previews
+                                .into_iter()
+                                .map(|preview| (preview.clip_id.clone(), preview))
+                                .collect();
+                        }
+                        Err(error) => {
+                            if let Some((status, guide_us, preview_start_us, _)) = update.as_mut() {
+                                *status = format!("{status} · rider preview: {error}");
+                                *guide_us = None;
+                                *preview_start_us = None;
+                            }
+                        }
+                    }
                     preview_move_starts = plan
                         .into_iter()
                         .map(|target| (target.clip_id, target.start_us))
@@ -10828,6 +10876,7 @@ pub(super) fn qicut_update_clip_drag(cursor_x: i32) {
                 drag.preview_start_us = preview_start_us;
                 drag.preview_track_id = preview_track_id;
                 drag.preview_move_starts = preview_move_starts;
+                drag.preview_move_tracks = preview_move_tracks;
                 drag.preview_trim_delta_us = preview_trim_delta_us;
             }
         }

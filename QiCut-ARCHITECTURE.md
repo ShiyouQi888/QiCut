@@ -194,3 +194,7 @@ The Win32 timeline derives OpenFilm-style track badges from the active sequence 
 ## Native AI model discovery
 
 The Win32 AI Workspace exposes an editable model field and a background Models action. Both the desktop picker and MCP `service.models` call `QiCutServiceStore::models`, which keeps credentials in the protected service store, caps the response at 2 MiB, validates and deduplicates model IDs, and returns at most 500 choices. The UI preserves custom model IDs and discards a result if its selected service changed while the request was running.
+
+## Native rider lane previews
+
+`qicut_plan_timeline_rider_track_preview` is a read-only core facade over `QiCutTimelineSettle.rs`. It applies the planned move and optional selected-clip destination to a project copy, runs the same rider settlement used by commit, and returns the source and destination track IDs plus insertion metadata for any new lane. The Win32 drag state keeps these results separate from project data: existing destinations get a clip outline, while a new lane is shown as a temporary marked strip by its source track. Releasing the drag still commits through the existing revision-checked undoable edit path.

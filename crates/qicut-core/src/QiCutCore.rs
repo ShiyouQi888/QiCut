@@ -68,6 +68,7 @@ pub use qicut_project_package::{
 pub use qicut_timeline_clipboard::{
     qicut_timeline_clipboard, qicut_timeline_clipboard_with_captions,
 };
+pub use qicut_timeline_settle::QiCutTimelineRiderTrackPreview;
 
 pub const QICUT_MANIFEST_NAME: &str = "QiCut.project.json";
 pub const QICUT_DESKTOP_CONTEXT_FILE_NAME: &str = "QiCut-DesktopContext.json";
@@ -185,6 +186,25 @@ pub fn qicut_plan_timeline_linkage_move(
     linkage: bool,
 ) -> Result<Vec<QiCutClipMoveTarget>, QiCutCoreError> {
     qicut_timeline_linkage::qicut_plan_clip_riding_moves(project, sequence_id, targets, linkage)
+}
+
+/// Preview the lanes selected by the same rider settlement used when committing a move.
+pub fn qicut_plan_timeline_rider_track_preview(
+    project: &QiCutProject,
+    sequence_id: &str,
+    selected_targets: &[QiCutClipMoveTarget],
+    planned_targets: &[QiCutClipMoveTarget],
+    destination_track_id: Option<&str>,
+    linkage: bool,
+) -> Result<Vec<QiCutTimelineRiderTrackPreview>, QiCutCoreError> {
+    qicut_timeline_settle::qicut_plan_rider_track_preview(
+        project,
+        sequence_id,
+        selected_targets,
+        planned_targets,
+        destination_track_id,
+        linkage,
+    )
 }
 
 /// Resolve the main-track boundary where a newly placed clip should enter.

@@ -6195,6 +6195,121 @@ unsafe fn qicut_draw_timeline(
                 }
             }
         }
+        if let Some(drag) = state
+            .timeline_drag
+            .as_ref()
+            .filter(|drag| !drag.preview_move_tracks.is_empty())
+        {
+            let mut painted_new_tracks = std::collections::HashSet::new();
+            let mut previews = drag.preview_move_tracks.values().collect::<Vec<_>>();
+            previews
+                .sort_by_key(|preview| (preview.destination_track_index, preview.clip_id.as_str()));
+            for preview in previews {
+                let Some(clip) = sequence
+                    .tracks
+                    .iter()
+                    .flat_map(|track| &track.clips)
+                    .find(|clip| clip.id == preview.clip_id)
+                else {
+                    continue;
+                };
+                let (Some(clip_start_us), Some(clip_duration_us)) = (
+                    qicut_editor::qicut_timeline_preview_start(state, &clip.id),
+                    clip.timeline_duration_us(),
+                ) else {
+                    continue;
+                };
+                if preview.creates_track {
+                    if !painted_new_tracks.insert(preview.destination_track_id.as_str()) {
+                        continue;
+                    }
+                    let Some(source_row) = visible_rows.iter().find(|row| {
+                        sequence
+                            .tracks
+                            .get(row.track_index)
+                            .is_some_and(|track| track.id == preview.source_track_id)
+                    }) else {
+                        continue;
+                    };
+                    let band_height: i32 = 12;
+                    let lane_offset = preview
+                        .destination_track_index
+                        .saturating_sub(source_row.track_index.saturating_add(1));
+                    let source_row_top = top + 54 + source_row.y_offset;
+                    let lane_offset_px = i32::try_from(lane_offset).unwrap_or(i32::MAX);
+                    let band_top = (source_row_top + source_row.visible_height_px
+                        - band_height.saturating_mul(lane_offset_px.saturating_add(1)))
+                    .max(source_row_top + 2);
+                    qicut_fill_rect(
+                        hdc,
+                        RECT {
+                            left: 8,
+                            top: band_top,
+                            right,
+                            bottom: band_top + band_height,
+                        },
+                        QICUT_PANEL,
+                    );
+                    qicut_fill_rect(
+                        hdc,
+                        RECT {
+                            left: 8,
+                            top: band_top,
+                            right,
+                            bottom: band_top + 1,
+                        },
+                        QICUT_ACCENT,
+                    );
+                    qicut_fill_rect(
+                        hdc,
+                        RECT {
+                            left: 8,
+                            top: band_top + band_height - 1,
+                            right,
+                            bottom: band_top + band_height,
+                        },
+                        QICUT_ACCENT,
+                    );
+                    qicut_draw_text(hdc, 52, band_top + 1, "NEW QiCut TRACK", QICUT_ACCENT);
+                    qicut_draw_timeline_move_preview_outline(
+                        hdc,
+                        clip_start_us,
+                        clip_duration_us,
+                        QiCutTimelineRowLayout {
+                            left: track_left,
+                            right,
+                            y: band_top + 1,
+                            base_height_px: band_height - 2,
+                            height_px: band_height - 2,
+                            timeline_width,
+                            view_start_us,
+                            view_duration_us,
+                        },
+                    );
+                } else if let Some(destination_row) = visible_rows.iter().find(|row| {
+                    sequence
+                        .tracks
+                        .get(row.track_index)
+                        .is_some_and(|track| track.id == preview.destination_track_id)
+                }) {
+                    qicut_draw_timeline_move_preview_outline(
+                        hdc,
+                        clip_start_us,
+                        clip_duration_us,
+                        QiCutTimelineRowLayout {
+                            left: track_left,
+                            right,
+                            y: top + 54 + destination_row.y_offset + 3,
+                            base_height_px: destination_row.visible_height_px - 6,
+                            height_px: destination_row.visible_height_px - 6,
+                            timeline_width,
+                            view_start_us,
+                            view_duration_us,
+                        },
+                    );
+                }
+            }
+        }
         let track_reorder_marker_y = state
             .timeline_track_reorder
             .as_ref()
@@ -6558,6 +6673,70 @@ struct QiCutTimelineRowLayout {
     timeline_width: f64,
     view_start_us: u64,
     view_duration_us: u64,
+}
+
+unsafe fn qicut_draw_timeline_move_preview_outline(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    clip_start_us: u64,
+    clip_duration_us: u64,
+    layout: QiCutTimelineRowLayout,
+) {
+    let view_end_us = layout.view_start_us.saturating_add(layout.view_duration_us);
+    let clip_end_us = clip_start_us.saturating_add(clip_duration_us);
+    if clip_end_us <= layout.view_start_us || clip_start_us >= view_end_us {
+        return;
+    }
+    let visible_start_us = clip_start_us.max(layout.view_start_us);
+    let visible_end_us = clip_end_us.min(view_end_us);
+    let ghost_left = (layout.left
+        + ((visible_start_us - layout.view_start_us) as f64 / layout.view_duration_us as f64
+            * layout.timeline_width) as i32)
+        .max(layout.left);
+    let content_right = (layout.right - 8).max(layout.left + 1);
+    let ghost_right = (layout.left
+        + ((visible_end_us - layout.view_start_us) as f64 / layout.view_duration_us as f64
+            * layout.timeline_width) as i32)
+        .max(ghost_left + 4)
+        .min(content_right);
+    let ghost_top = layout.y;
+    let ghost_bottom = (layout.y + layout.height_px).max(layout.y + 4);
+    if ghost_right <= ghost_left {
+        return;
+    }
+    unsafe {
+        qicut_fill_rect(
+            hdc,
+            RECT {
+                left: ghost_left,
+                top: ghost_top,
+                right: ghost_right,
+                bottom: ghost_top + 2,
+            },
+            QICUT_ACCENT,
+        );
+        qicut_fill_rect(
+            hdc,
+            RECT {
+                left: ghost_left,
+                top: ghost_bottom - 2,
+                right: ghost_right,
+                bottom: ghost_bottom,
+            },
+            QICUT_ACCENT,
+        );
+        for edge_x in [ghost_left, ghost_right - 2] {
+            qicut_fill_rect(
+                hdc,
+                RECT {
+                    left: edge_x,
+                    top: ghost_top,
+                    right: edge_x + 2,
+                    bottom: ghost_bottom,
+                },
+                QICUT_ACCENT,
+            );
+        }
+    }
 }
 
 unsafe fn qicut_draw_track_row(

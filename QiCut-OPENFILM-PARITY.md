@@ -1,3 +1,5 @@
+2026-12-12 原生 rides-on-footage 目标轨道预览：新增只读 core 计划接口，在工程副本中应用同一批移动、选中片段目标轨道和 rider 冲突落轨规则，并返回 rider 来源/目标轨道及新建轨标记。Win32 拖动时对已有目标轨绘制片段轮廓；需要新增轨道时显示临时 QiCut 新轨标记带，松开仍通过既有可撤销事务提交。核心落轨规则不再到提交后才可见。离线 `cargo check --workspace --locked --offline`、严格 Clippy、`cargo fmt --all` 与 diff 检查通过；未运行测试或人工桌面交互验收。
+
 2026-12-12 能力状态校正：当前源码包含原生 Win32 AI Workspace（本机 stdio 启动项目 MCP、实时分页发现工具、写调用审批与审计），Review 回复线程也已有新增/编辑/删除界面；Motion Graph 已有可拖动的 Bezier 手柄，并能编辑 CornerRadii 八分量和 DropShadow 七分量。移除 engine.capabilities.not_yet_available 中误报的 `desktop.ai_workspace`，新增 `native_desktop_ai_workspace` 机器可读状态；架构文档同步更正 Review 状态。旧的 2026-12-05 Motion Graph 记录保留为历史并标明后续实现已覆盖。桌面 UI 尚未进行人工验收。
 
 2026-12-12 MCP 单关键帧动画编辑：新增 `clip.keyframe.set/remove` 与 `animation.keyframe.set/remove`，分别按原片段本地时间、合成本地时间插入/替换或删除一个属性关键帧；保留该轨其他时刻，最后一个点删除时移除空轨。实现为 qicut-core 一等命令，片段命令检查锁轨并只解除被编辑属性的 Motion 预设恢复快照；完整工程校验、revision、操作回执、undo 事务均在 core 原子执行。engine.capabilities、MCP API、AI 系统提示和架构文档同步。离线 locked workspace 编译、严格 Clippy、格式与 diff 检查通过；未运行测试或做桌面/动画画面对照。

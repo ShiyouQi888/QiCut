@@ -1,12 +1,131 @@
 //! OpenFilm-compatible settlement for riders carried into same-lane overlaps.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use qicut_project::{QiCutProject, QiCutSequence, QiCutTrack, QiCutTrackKind};
 
-use super::{QiCutCoreError, qicut_transition_references_clip_id};
+use super::{
+    QiCutClipMoveTarget, QiCutCoreError, qicut_apply_clip_moves, qicut_apply_clip_moves_to_track,
+    qicut_transition_references_clip_id,
+};
 
 const QICUT_SETTLE_TOUCH_US: u64 = 1_000;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct QiCutTimelineRiderTrackPreview {
+    pub clip_id: String,
+    pub source_track_id: String,
+    pub destination_track_id: String,
+    pub destination_track_index: usize,
+    pub creates_track: bool,
+}
+
+pub(super) fn qicut_plan_rider_track_preview(
+    project: &QiCutProject,
+    sequence_id: &str,
+    selected_targets: &[QiCutClipMoveTarget],
+    planned_targets: &[QiCutClipMoveTarget],
+    destination_track_id: Option<&str>,
+    linkage: bool,
+) -> Result<Vec<QiCutTimelineRiderTrackPreview>, QiCutCoreError> {
+    if !linkage || selected_targets.is_empty() || planned_targets.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let rider_ids = super::qicut_timeline_linkage::qicut_planned_carried_rider_ids(
+        project,
+        sequence_id,
+        selected_targets,
+        planned_targets,
+    )?;
+    if rider_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let sequence = project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == sequence_id)
+        .ok_or_else(|| QiCutCoreError::NotFound(sequence_id.to_owned()))?;
+    let original_tracks = sequence
+        .tracks
+        .iter()
+        .flat_map(|track| {
+            track
+                .clips
+                .iter()
+                .filter(|clip| rider_ids.contains(&clip.id))
+                .map(|clip| (clip.id.clone(), track.id.clone()))
+        })
+        .collect::<HashMap<_, _>>();
+
+    let selected_ids = selected_targets
+        .iter()
+        .map(|target| target.clip_id.as_str())
+        .collect::<HashSet<_>>();
+    let selected_planned_targets = planned_targets
+        .iter()
+        .filter(|target| selected_ids.contains(target.clip_id.as_str()))
+        .cloned()
+        .collect::<Vec<_>>();
+    if selected_planned_targets.len() != selected_targets.len() {
+        return Err(QiCutCoreError::InvalidOperation(
+            "rider preview plan omitted a selected clip".to_owned(),
+        ));
+    }
+
+    let mut preview_project = project.clone();
+    qicut_apply_clip_moves(
+        &mut preview_project,
+        sequence_id.to_owned(),
+        planned_targets.to_vec(),
+    )?;
+    if let Some(destination_track_id) = destination_track_id {
+        qicut_apply_clip_moves_to_track(
+            &mut preview_project,
+            sequence_id.to_owned(),
+            destination_track_id.to_owned(),
+            selected_planned_targets,
+            false,
+        )?;
+    }
+    qicut_settle_rider_conflicts(&mut preview_project, sequence_id, &rider_ids)?;
+
+    let original_track_ids = sequence
+        .tracks
+        .iter()
+        .map(|track| track.id.as_str())
+        .collect::<HashSet<_>>();
+    let preview_sequence = preview_project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == sequence_id)
+        .expect("preview sequence is preserved");
+    let mut previews = Vec::new();
+    for clip_id in rider_ids {
+        let Some(source_track_id) = original_tracks.get(&clip_id) else {
+            continue;
+        };
+        let Some((destination_track_index, destination_track)) = preview_sequence
+            .tracks
+            .iter()
+            .enumerate()
+            .find(|(_, track)| track.clips.iter().any(|clip| clip.id == clip_id))
+        else {
+            continue;
+        };
+        if source_track_id == &destination_track.id {
+            continue;
+        }
+        previews.push(QiCutTimelineRiderTrackPreview {
+            clip_id,
+            source_track_id: source_track_id.clone(),
+            destination_track_id: destination_track.id.clone(),
+            destination_track_index,
+            creates_track: !original_track_ids.contains(destination_track.id.as_str()),
+        });
+    }
+    Ok(previews)
+}
 
 pub(super) fn qicut_settle_rider_conflicts(
     project: &mut QiCutProject,
