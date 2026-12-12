@@ -32,7 +32,8 @@ pub use qicut_timeline_transitions::*;
 mod qicut_color_transform;
 pub use qicut_color_transform::qicut_parse_openfilm_clip_color_grade_ctf as qicut_parse_qicut_clip_color_grade_ctf;
 pub use qicut_color_transform::{
-    QiCutClipColorGrade, QiCutColorGradeLayer, qicut_convert_ctf_lut_to_cube,
+    QiCutClipColorGrade, QiCutColorAdjustAcescctLuts, QiCutColorGradeLayer,
+    qicut_color_adjust_acescct_luts, qicut_convert_ctf_lut_to_cube,
     qicut_parse_openfilm_clip_color_grade_ctf,
 };
 pub use qicut_color_transform::{
@@ -1375,8 +1376,9 @@ pub struct QiCutClipVisual {
 }
 
 /// Seven basic clip-color controls shared by the native inspector, render graph, and MCP API.
-/// Values and neutral points follow OpenFilm's inspector contract; the current renderer maps them
-/// into FFmpeg's SDR filters rather than OpenFilm's ACEScct/OCIO transform chain.
+/// Values and neutral points follow OpenFilm's inspector contract. Clips with an input transform
+/// use OpenFilm's ACEScct GradingPrimary/GradingTone operators; clips without one retain the SDR
+/// FFmpeg mapping because no scene-referred working space has been declared.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
 #[serde(default)]
 pub struct QiCutColorAdjust {

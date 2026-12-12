@@ -21,6 +21,159 @@ const QICUT_CTF_LUT_BAKE_EDGE: usize = 65;
 const QICUT_CTF_MAX_CHAIN_TABLE_VALUES: usize = 8_000_000;
 const QICUT_CTF_FLOAT_MIN: f64 = 1.175_494_350_822_287_5e-38;
 
+const QICUT_ACESCCT_ADJUST_LUT_SIZE: usize = 4096;
+
+/// OpenFilm basic-grade stages compiled for a clip that already entered ACEScct.
+/// Primary/tone remain channel-separable LUT1D stages; saturation stays an RGB matrix between them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct QiCutColorAdjustAcescctLuts {
+    pub primary_cube: Option<String>,
+    pub saturation: f64,
+    pub tone_cube: Option<String>,
+}
+
+/// Compile the seven OpenFilm basic controls using the same GradingPrimary/GradingTone parser
+/// and operators used by imported CTF files. The renderer applies this only after an input
+/// transform has produced ACEScct.
+pub fn qicut_color_adjust_acescct_luts(
+    adjust: &QiCutColorAdjust,
+) -> Result<QiCutColorAdjustAcescctLuts, String> {
+    let controls = [
+        (adjust.temperature, -100.0, 100.0),
+        (adjust.tint, -100.0, 100.0),
+        (adjust.exposure, -4.0, 4.0),
+        (adjust.contrast, -100.0, 100.0),
+        (adjust.highlights, -100.0, 100.0),
+        (adjust.shadows, -100.0, 100.0),
+        (adjust.saturation, -100.0, 100.0),
+    ];
+    if controls.into_iter().any(|(value, minimum, maximum)| {
+        !value.is_finite() || !(minimum..=maximum).contains(&value)
+    }) {
+        return Err(
+            "OpenFilm basic color controls are outside QiCut's supported ranges".to_owned(),
+        );
+    }
+
+    const PER_STOP: f64 = 1023.0 / 6.25 / 17.52;
+    let warm = adjust.temperature / 100.0 * 0.4 * PER_STOP;
+    let green = -adjust.tint / 100.0 * 0.3 * PER_STOP;
+    let contrast = 2.0_f64.powf(adjust.contrast / 100.0 * 0.6);
+    let primary_xml = if adjust.temperature != 0.0
+        || adjust.tint != 0.0
+        || adjust.exposure != 0.0
+        || adjust.contrast != 0.0
+    {
+        let mut parameters = Vec::with_capacity(2);
+        if warm != 0.0 || green != 0.0 || adjust.exposure != 0.0 {
+            parameters.push(format!(
+                "<Brightness rgb=\"{} {} {}\" master=\"{}\" />",
+                qicut_color_adjust_xml_number(warm),
+                qicut_color_adjust_xml_number(green),
+                qicut_color_adjust_xml_number(-warm),
+                qicut_color_adjust_xml_number(adjust.exposure * PER_STOP),
+            ));
+        }
+        if adjust.contrast != 0.0 {
+            parameters.push(format!(
+                "<Contrast rgb=\"1 1 1\" master=\"{}\" />",
+                qicut_color_adjust_xml_number(contrast),
+            ));
+        }
+        Some(format!(
+            "<GradingPrimary inBitDepth=\"32f\" outBitDepth=\"32f\" style=\"log\">{}</GradingPrimary>",
+            parameters.join(""),
+        ))
+    } else {
+        None
+    };
+    let primary_cube = primary_xml
+        .map(|xml| qicut_compile_adjustment_stage_lut(&xml, "QiCut OpenFilm Basic Primary ACEScct"))
+        .transpose()?;
+
+    let mut tone_zones = Vec::with_capacity(2);
+    if adjust.shadows != 0.0 {
+        tone_zones.push(format!(
+            "<Shadows rgb=\"1 1 1\" master=\"{}\" start=\"0.5\" pivot=\"0\" />",
+            qicut_color_adjust_xml_number((1.0 + adjust.shadows / 100.0 * 0.9).clamp(0.2, 1.8)),
+        ));
+    }
+    if adjust.highlights != 0.0 {
+        tone_zones.push(format!(
+            "<Highlights rgb=\"1 1 1\" master=\"{}\" start=\"0.3\" pivot=\"1\" />",
+            qicut_color_adjust_xml_number((1.0 + adjust.highlights / 100.0 * 0.9).clamp(0.2, 1.8)),
+        ));
+    }
+    let tone_cube = if tone_zones.is_empty() {
+        None
+    } else {
+        Some(qicut_compile_adjustment_stage_lut(
+            &format!(
+                "<GradingTone inBitDepth=\"32f\" outBitDepth=\"32f\" style=\"log\">{}</GradingTone>",
+                tone_zones.join(""),
+            ),
+            "QiCut OpenFilm Basic Tone ACEScct",
+        )?)
+    };
+
+    Ok(QiCutColorAdjustAcescctLuts {
+        primary_cube,
+        saturation: 1.0 + adjust.saturation / 100.0,
+        tone_cube,
+    })
+}
+
+fn qicut_compile_adjustment_stage_lut(operation_xml: &str, title: &str) -> Result<String, String> {
+    let source = format!("<ProcessList version=\"2.5\">{operation_xml}</ProcessList>");
+    let document = Document::parse(&source)
+        .map_err(|error| format!("Unable to compile OpenFilm basic grade: {error}"))?;
+    let root = document.root_element();
+    let version = qicut_parse_ctf_version(root, "ctf")?;
+    let nodes = qicut_transform_nodes(root, "CTF")?;
+    let mut operations = qicut_parse_supported_transform_operations(&nodes, version, "CTF")?;
+    if operations.len() != 1 {
+        return Err("OpenFilm basic-grade stage must contain exactly one operation".to_owned());
+    }
+    let operation = operations.remove(0);
+    let domain_min = -0.25_f64;
+    let domain_max = 1.5_f64;
+    let mut cube = format!(
+        "TITLE \"{title}\"\nLUT_1D_SIZE {QICUT_ACESCCT_ADJUST_LUT_SIZE}\nDOMAIN_MIN {domain_min} {domain_min} {domain_min}\nDOMAIN_MAX {domain_max} {domain_max} {domain_max}\n"
+    );
+    for index in 0..QICUT_ACESCCT_ADJUST_LUT_SIZE {
+        let input = domain_min
+            + (domain_max - domain_min) * index as f64 / (QICUT_ACESCCT_ADJUST_LUT_SIZE - 1) as f64;
+        let mut color = [input; 3];
+        operation.apply(&mut color);
+        if color
+            .iter()
+            .any(|value| !value.is_finite() || value.abs() > 1_000_000.0)
+        {
+            return Err("OpenFilm basic-grade LUT contains an out-of-range sample".to_owned());
+        }
+        cube.push_str(&format!(
+            "{:.9} {:.9} {:.9}\n",
+            color[0], color[1], color[2]
+        ));
+    }
+    Ok(cube)
+}
+
+fn qicut_color_adjust_xml_number(value: f64) -> String {
+    let mut number = format!("{value:.6}");
+    while number.contains('.') && number.ends_with('0') {
+        number.pop();
+    }
+    if number.ends_with('.') {
+        number.pop();
+    }
+    if number == "-0" {
+        "0".to_owned()
+    } else {
+        number
+    }
+}
+
 /// OpenFilm's working domain for one file in an ordered color-transform chain.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum QiCutColorTransformChainRole {

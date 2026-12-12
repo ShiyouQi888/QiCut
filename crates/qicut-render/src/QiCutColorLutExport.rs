@@ -5,6 +5,7 @@ use std::{fs, path::Path, process::Stdio};
 use qicut_core::QiCutProjectStore;
 use qicut_project::{
     QiCutAnimatedProperty, QiCutClip, QiCutEffect, QiCutHueCurves, QiCutProject, QiCutTrackKind,
+    qicut_color_adjust_acescct_luts,
 };
 use tempfile::Builder;
 use tokio::{
@@ -164,7 +165,33 @@ fn qicut_clip_color_lut_filters(
     }
 
     if clip.visual.color_adjust != Default::default() {
-        filters.extend(super::qicut_color_adjust_filters(&clip.visual.color_adjust));
+        if acescct_working_space {
+            let stages = qicut_color_adjust_acescct_luts(&clip.visual.color_adjust)
+                .map_err(QiCutRenderError::Media)?;
+            if let Some(cube) = stages.primary_cube {
+                filters.push(qicut_staged_lut_filter(
+                    staging_directory,
+                    "basic-primary",
+                    &cube,
+                    false,
+                )?);
+            }
+            if (stages.saturation - 1.0).abs() > f64::EPSILON {
+                filters.push(qicut_css_saturation_filter(&qicut_decimal(
+                    stages.saturation,
+                )));
+            }
+            if let Some(cube) = stages.tone_cube {
+                filters.push(qicut_staged_lut_filter(
+                    staging_directory,
+                    "basic-tone",
+                    &cube,
+                    false,
+                )?);
+            }
+        } else {
+            filters.extend(super::qicut_color_adjust_filters(&clip.visual.color_adjust));
+        }
         color_effect_seen = true;
     }
     if *clip.visual.color_wheels != Default::default() {

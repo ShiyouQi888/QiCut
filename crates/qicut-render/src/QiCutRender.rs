@@ -122,8 +122,8 @@ use qicut_project::{
     QiCutShape, QiCutTextAlign, QiCutTextAnimation, QiCutTextGradientFill, QiCutTextPreset,
     QiCutTextShadow, QiCutTextSplit, QiCutTextTransform, QiCutTextUnit, QiCutTrack, QiCutTrackKind,
     QiCutTransform3d, QiCutTransformAnchor, QiCutTransformProjection, QiCutValue,
-    QiCutVideoCutoutModel, QiCutWebVttDocument, qicut_openfilm_filter_interpolate,
-    qicut_parse_cube_lut,
+    QiCutVideoCutoutModel, QiCutWebVttDocument, qicut_color_adjust_acescct_luts,
+    qicut_openfilm_filter_interpolate, qicut_parse_cube_lut,
 };
 pub use qicut_proxy::{QiCutProxyError, QiCutProxyResult};
 use qicut_proxy::{
@@ -180,6 +180,7 @@ const QICUT_RENDER_MAX_3D_STAGE_PIXELS: u64 = 128 * 1024 * 1024;
 const QICUT_RENDER_MAX_ANIMATED_FILTER_COMMANDS: u128 = 1_000_000;
 const QICUT_RENDER_MAX_UNIQUE_RGB_CURVE_LUTS: usize = 128;
 const QICUT_RENDER_MAX_UNIQUE_COLOR_WHEEL_LUTS: usize = 128;
+const QICUT_RENDER_MAX_UNIQUE_COLOR_ADJUST_LUTS: usize = 128;
 const QICUT_RENDER_MAX_UNIQUE_HUE_CURVE_LUTS: usize = 16;
 const QICUT_RENDER_MAX_UNIQUE_OPENFILM_FILTER_CURVES: usize = 128;
 static QICUT_MEDIA_ANALYSIS_SEMAPHORE: OnceLock<Semaphore> = OnceLock::new();
@@ -1243,9 +1244,17 @@ struct QiCutRenderLutPaths<'a> {
     lut3d: &'a HashMap<String, PathBuf>,
     rgb_curves: &'a HashMap<String, PathBuf>,
     color_wheels: &'a HashMap<String, PathBuf>,
+    color_adjust: &'a HashMap<String, QiCutRenderColorAdjustLutPaths>,
     hue_curves: &'a HashMap<String, PathBuf>,
     openfilm_filter_curves: &'a HashMap<String, PathBuf>,
     color_grade_layers: &'a [QiCutColorGradeLayer],
+}
+
+#[derive(Clone)]
+struct QiCutRenderColorAdjustLutPaths {
+    primary: Option<PathBuf>,
+    saturation: f64,
+    tone: Option<PathBuf>,
 }
 
 struct QiCutVisualGeometry {
@@ -4037,6 +4046,7 @@ impl QiCutRenderEngine {
         let mut lut_paths = HashMap::<String, PathBuf>::new();
         let mut rgb_curve_paths = HashMap::<String, PathBuf>::new();
         let mut color_wheel_paths = HashMap::<String, PathBuf>::new();
+        let mut color_adjust_paths = HashMap::<String, QiCutRenderColorAdjustLutPaths>::new();
         let mut hue_curve_paths = HashMap::<String, PathBuf>::new();
         let mut openfilm_filter_curve_paths = HashMap::<String, PathBuf>::new();
         for item in &schedule {
@@ -4059,6 +4069,73 @@ impl QiCutRenderEngine {
                 .effects
                 .iter()
                 .any(|effect| matches!(effect, QiCutEffect::ColorInputTransform { .. }));
+            if acescct_working_space {
+                for adjust in std::iter::once(&item.clip.visual.color_adjust)
+                    .chain(grade_layers.iter().map(|layer| &layer.grade.color_adjust))
+                {
+                    if *adjust == QiCutColorAdjust::default() {
+                        continue;
+                    }
+                    let cache_key = serde_json::to_string(adjust)
+                        .map_err(|error| QiCutRenderError::Media(error.to_string()))?;
+                    if color_adjust_paths.contains_key(&cache_key) {
+                        continue;
+                    }
+                    if color_adjust_paths.len() >= QICUT_RENDER_MAX_UNIQUE_COLOR_ADJUST_LUTS {
+                        return Err(QiCutRenderError::InvalidEffect {
+                            clip_id: item.clip.id.clone(),
+                            message: format!(
+                                "render uses more than {QICUT_RENDER_MAX_UNIQUE_COLOR_ADJUST_LUTS} unique ACEScct basic color grades"
+                            ),
+                        });
+                    }
+                    if lut_temp_dir.is_none() {
+                        lut_temp_dir = Some(Builder::new().prefix("QiCut-color-luts-").tempdir()?);
+                    }
+                    let directory = lut_temp_dir.as_ref().ok_or_else(|| {
+                        QiCutRenderError::Media(
+                            "color LUT temporary directory is unavailable".to_owned(),
+                        )
+                    })?;
+                    let adjust_directory = directory.path().join("qicut-color-adjust");
+                    tokio::fs::create_dir_all(&adjust_directory)
+                        .await
+                        .map_err(QiCutRenderError::Io)?;
+                    let compiled = qicut_color_adjust_acescct_luts(adjust).map_err(|message| {
+                        QiCutRenderError::InvalidEffect {
+                            clip_id: item.clip.id.clone(),
+                            message,
+                        }
+                    })?;
+                    let index = color_adjust_paths.len();
+                    let primary = if let Some(cube_text) = compiled.primary_cube {
+                        let path = adjust_directory.join(format!("adjust-{index}-primary.cube"));
+                        tokio::fs::write(&path, cube_text.as_bytes())
+                            .await
+                            .map_err(QiCutRenderError::Io)?;
+                        Some(path)
+                    } else {
+                        None
+                    };
+                    let tone = if let Some(cube_text) = compiled.tone_cube {
+                        let path = adjust_directory.join(format!("adjust-{index}-tone.cube"));
+                        tokio::fs::write(&path, cube_text.as_bytes())
+                            .await
+                            .map_err(QiCutRenderError::Io)?;
+                        Some(path)
+                    } else {
+                        None
+                    };
+                    color_adjust_paths.insert(
+                        cache_key,
+                        QiCutRenderColorAdjustLutPaths {
+                            primary,
+                            saturation: compiled.saturation,
+                            tone,
+                        },
+                    );
+                }
+            }
             for wheels in std::iter::once(&*item.clip.visual.color_wheels)
                 .chain(grade_layers.iter().map(|layer| &layer.grade.color_wheels))
             {
@@ -4335,6 +4412,7 @@ impl QiCutRenderEngine {
             lut3d: &lut_paths,
             rgb_curves: &rgb_curve_paths,
             color_wheels: &color_wheel_paths,
+            color_adjust: &color_adjust_paths,
             hue_curves: &hue_curve_paths,
             openfilm_filter_curves: &openfilm_filter_curve_paths,
             color_grade_layers: &project.color_grade_layers,
@@ -9222,6 +9300,54 @@ fn qicut_audio_filter(
     filter
 }
 
+fn qicut_append_color_adjust_grade_filters(
+    adjust: &QiCutColorAdjust,
+    clip_id: &str,
+    acescct_working_space: bool,
+    lut_paths: QiCutRenderLutPaths<'_>,
+    filters: &mut Vec<QiCutVisualFilter>,
+) -> Result<(), QiCutRenderError> {
+    if !acescct_working_space {
+        filters.extend(
+            qicut_color_adjust_filters(adjust)
+                .into_iter()
+                .map(QiCutVisualFilter::Chain),
+        );
+        return Ok(());
+    }
+    if *adjust == QiCutColorAdjust::default() {
+        return Ok(());
+    }
+    let cache_key = serde_json::to_string(adjust)
+        .map_err(|error| QiCutRenderError::Media(error.to_string()))?;
+    let stages =
+        lut_paths
+            .color_adjust
+            .get(&cache_key)
+            .ok_or_else(|| QiCutRenderError::InvalidEffect {
+                clip_id: clip_id.to_owned(),
+                message: "ACEScct basic color-grade LUTs were not prepared for rendering"
+                    .to_owned(),
+            })?;
+    if let Some(path) = &stages.primary {
+        filters.push(QiCutVisualFilter::Chain(format!(
+            "lut1d=file='{}':interp=linear",
+            qicut_escape_filter_option(&path.to_string_lossy())
+        )));
+    }
+    if (stages.saturation - 1.0).abs() > f64::EPSILON {
+        filters.push(QiCutVisualFilter::Chain(qicut_css_saturation_filter(
+            &qicut_decimal(stages.saturation),
+        )));
+    }
+    if let Some(path) = &stages.tone {
+        filters.push(QiCutVisualFilter::Chain(format!(
+            "lut1d=file='{}':interp=linear",
+            qicut_escape_filter_option(&path.to_string_lossy())
+        )));
+    }
+    Ok(())
+}
 fn qicut_append_shared_color_grade_filters(
     grade: &QiCutClipColorGrade,
     clip_id: &str,
@@ -9229,11 +9355,13 @@ fn qicut_append_shared_color_grade_filters(
     lut_paths: QiCutRenderLutPaths<'_>,
     filters: &mut Vec<QiCutVisualFilter>,
 ) -> Result<(), QiCutRenderError> {
-    filters.extend(
-        qicut_color_adjust_filters(&grade.color_adjust)
-            .into_iter()
-            .map(QiCutVisualFilter::Chain),
-    );
+    qicut_append_color_adjust_grade_filters(
+        &grade.color_adjust,
+        clip_id,
+        acescct_working_space,
+        lut_paths,
+        filters,
+    )?;
     if grade.color_wheels != QiCutColorWheels::default() {
         let cache_key = serde_json::to_string(&(&grade.color_wheels, acescct_working_space))
             .map_err(|error| QiCutRenderError::Media(error.to_string()))?;
@@ -9531,11 +9659,13 @@ fn qicut_visual_geometry(
             &mut filters,
         )?;
     }
-    filters.extend(
-        qicut_color_adjust_filters(&visual.color_adjust)
-            .into_iter()
-            .map(QiCutVisualFilter::Chain),
-    );
+    qicut_append_color_adjust_grade_filters(
+        &visual.color_adjust,
+        &clip.id,
+        acescct_working_space,
+        *lut_paths,
+        &mut filters,
+    )?;
     if *visual.color_wheels != QiCutColorWheels::default() {
         let cache_key = serde_json::to_string(&(&visual.color_wheels, acescct_working_space))
             .map_err(|error| QiCutRenderError::Media(error.to_string()))?;

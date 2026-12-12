@@ -5551,7 +5551,7 @@ impl QiCutMcpServer {
                         "known_limits": ["the native Win32 inspector now manages shared layers, edits their basic controls/wheels/RGB/Hue curves, browses sequence shots with bounded asynchronous grade-rendered thumbnails, selects/seeks shots, and stores a sequence-scoped reference for undoable full-grade copying; the Match action uses the shared display-referred SDR clip.match_color analyzer and revision-checked undoable ColorMatch effect", "unsupported shared color effects and duplicate same-family curves are omitted with lossy-export diagnostics"]
                     },
                     "ctf_clf_import": "CTF/CLF sources are converted to QiCut-managed tetrahedral 65-cubed LUTs",
-                    "known_limits": ["OpenFilm's SDR basic sliders are still approximations and are not colorimetrically equivalent to its ACEScct/OCIO grading operations", "The output transform is a registered 3D LUT; full OCIO configuration, color-space discovery, and scene-linear precision management are not implemented"]
+                    "known_limits": ["Clips with an input color transform use OpenFilm GradingPrimary/GradingTone operations in the assumed ACEScct output domain; clips without an input transform retain the SDR approximation, and the full OCIO pipeline remains unavailable", "The output transform is a registered 3D LUT; full OCIO configuration, color-space discovery, and scene-linear precision management are not implemented"]
                 },
                 "clip_color_wheel_parameters": {
                     "channels": ["red", "green", "blue", "master"],
@@ -5559,7 +5559,7 @@ impl QiCutMcpServer {
                     "shadows_and_highlights": [0.2, 1.8],
                     "midtones": [0.1, 1.9],
                     "maximum_unique_grades_per_render": 128,
-                    "rendering": "OpenFilm GradingTone ACEScct tone-curve port sampled to a 4096-entry 1D LUT after sRGB-to-ACEScct conversion and before ACEScct-to-sRGB conversion; shared preview/export SDR path, not the full OCIO-managed color pipeline"
+                    "rendering": "OpenFilm GradingTone ACEScct tone-curve port sampled to a 4096-entry 1D LUT; without an input transform, sRGB-to-ACEScct and ACEScct-to-sRGB boundary conversions are applied, while an input transform uses its assumed ACEScct output directly; shared preview/export, not the full OCIO-managed color pipeline"
                 },
                 "rgb_curves": {
                     "channels": ["master", "red", "green", "blue"],
@@ -5584,7 +5584,7 @@ impl QiCutMcpServer {
                     "shadows": [-100.0, 100.0],
                     "saturation": [-100.0, 100.0]
                 },
-                "clip_color_adjustment_pipeline": "shared preview/export FFmpeg SDR approximation; not yet colorimetrically equivalent to OpenFilm ACEScct/OCIO",
+                "clip_color_adjustment_pipeline": "shared preview/export: clips with an input transform use OpenFilm GradingPrimary/GradingTone operators sampled to 4096-entry ACEScct LUT1D stages with saturation between them; clips without an input transform retain the FFmpeg SDR approximation",
                 "clip_white_balance_picker": {"tool": "clip.pick_white_balance", "coordinates": "x_percent and y_percent in the full rendered clip frame", "sample_patch": "up to 7x7 visible pixels", "time_us": "sequence-local; defaults to clip midpoint", "iterations": 8, "rendering": "isolated clip through the shared preview/export graph; each bounded correction is re-rendered", "color_domain": "display_referred_sdr", "openfilm_aces_equivalent": false},
                 "effect_parameter_ranges": {
                     "brightness": [-1.0, 1.0],
@@ -5692,7 +5692,6 @@ impl QiCutMcpServer {
                     "ctf_clf_import_supports_sampled_matrix_range_cdl_exponent_log_exposurecontrast_gradingprimary_gradingtone_lut1d_lut3d_subset",
                     "ctf_clf_import_rejects_alpha_channel_transforms_not_representable_as_rgb_lut",
                     "full_ocio_ctf_clf_transform_chains_are_not_supported",
-                    "color_adjustments_use_an_sdr_approximation_not_openfilm_acescct_ocio",
                     "no_gpu_acceleration",
                     "caption_css_styles_and_region_definitions_not_modeled"
                 ]
