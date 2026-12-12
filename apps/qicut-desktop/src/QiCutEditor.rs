@@ -6660,7 +6660,7 @@ pub(super) fn qicut_selected_timeline_clip_context_state()
     }
     clip_ids.sort();
     clip_ids.dedup();
-    let mut can_edit = true;
+    let mut can_edit = !state.busy;
     let mut can_split = false;
     let mut linked_clip_count = 0_usize;
     let mut linked_group_ids = HashSet::new();
@@ -6681,7 +6681,7 @@ pub(super) fn qicut_selected_timeline_clip_context_state()
             linked_clip_count += 1;
             linked_group_ids.insert(link_group_id.clone());
         }
-        if clip_ids.len() == 1 && clip.id == *primary_clip_id && !track.locked {
+        if clip_ids.len() == 1 && clip.id == *primary_clip_id && can_edit && !track.locked {
             let duration_us = clip
                 .timeline_duration_us()
                 .ok_or_else(|| format!("Clip has an invalid source range: {}", clip.id))?;

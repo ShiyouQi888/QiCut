@@ -133,6 +133,7 @@ const QICUT_MENU_RIPPLE_TRIM_START: u32 = 0xD509;
 const QICUT_MENU_RIPPLE_TRIM_END: u32 = 0xD50A;
 const QICUT_MENU_LINK_CLIPS: u32 = 0xD50B;
 const QICUT_MENU_UNLINK_CLIPS: u32 = 0xD50C;
+const QICUT_MENU_COMPOUND_CLIPS: u32 = 0xD50D;
 static QICUT_MOUSE_LEAVE_TRACKED: AtomicBool = AtomicBool::new(false);
 pub(super) const QICUT_WM_REFRESH: u32 = 0x8000 + 41;
 const QICUT_WM_CANVAS_GENERATION_FINISHED: u32 = 0x8000 + 42;
@@ -10384,6 +10385,12 @@ fn qicut_handle_timeline_clip_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
     populated = populated
         && unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) != 0 }
         && append_action(
+            QICUT_MENU_COMPOUND_CLIPS,
+            "Create compound clip",
+            context_state.can_edit,
+        )
+        && unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) != 0 }
+        && append_action(
             QICUT_MENU_DELETE_CLIPS,
             &delete_label,
             context_state.can_edit,
@@ -10437,6 +10444,7 @@ fn qicut_handle_timeline_clip_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
         QICUT_MENU_DUPLICATE_CLIPS => qicut_editor::qicut_duplicate_selected_clip(),
         QICUT_MENU_LINK_CLIPS => qicut_editor::qicut_link_selected_clips(),
         QICUT_MENU_UNLINK_CLIPS => qicut_editor::qicut_unlink_selected_clips(),
+        QICUT_MENU_COMPOUND_CLIPS => qicut_editor::qicut_compound_selected_clips(),
         QICUT_MENU_DELETE_CLIPS => qicut_editor::qicut_delete_selected_clip(),
         QICUT_MENU_RIPPLE_DELETE_CLIPS => qicut_editor::qicut_ripple_delete_selected_clip(),
         QICUT_MENU_FILL_SELECTED_GAPS => qicut_editor::qicut_fill_selected_clip_gaps(),
