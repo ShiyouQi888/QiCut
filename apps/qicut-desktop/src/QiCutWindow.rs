@@ -135,6 +135,7 @@ const QICUT_MENU_LINK_CLIPS: u32 = 0xD50B;
 const QICUT_MENU_UNLINK_CLIPS: u32 = 0xD50C;
 const QICUT_MENU_COMPOUND_CLIPS: u32 = 0xD50D;
 const QICUT_MENU_PASTE_AT_POINT: u32 = 0xD50E;
+const QICUT_MENU_TOGGLE_SPEED_MODE: u32 = 0xD50F;
 static QICUT_MOUSE_LEAVE_TRACKED: AtomicBool = AtomicBool::new(false);
 pub(super) const QICUT_WM_REFRESH: u32 = 0x8000 + 41;
 const QICUT_WM_CANVAS_GENERATION_FINISHED: u32 = 0x8000 + 42;
@@ -9935,9 +9936,18 @@ unsafe fn qicut_handle_timeline_click(hwnd: HWND, lparam: LPARAM) -> bool {
             .max(clip_left + 8)
             .min(timeline_left + timeline_width as i32);
         if (clip_left..=hit_right).contains(&x) {
-            let edge_width = 7;
+            let speed_mode = state.timeline_speed_mode_clip_id.as_deref() == Some(clip.id.as_str());
+            let edge_width = if speed_mode {
+                ((hit_right - clip_left) / 3).clamp(1, 7)
+            } else {
+                7
+            };
             let drag_kind = if unsafe { GetKeyState(VK_MENU as i32) } < 0 {
                 qicut_editor::QiCutTimelineDragKind::Slip
+            } else if speed_mode && clip.start_us >= view_start_us && x < clip_left + edge_width {
+                qicut_editor::QiCutTimelineDragKind::SpeedStart
+            } else if speed_mode && clip_end <= view_end_us && x > hit_right - edge_width {
+                qicut_editor::QiCutTimelineDragKind::SpeedEnd
             } else if clip.start_us >= view_start_us && x < clip_left + edge_width {
                 qicut_editor::QiCutTimelineDragKind::TrimStart
             } else if clip_end <= view_end_us && x > hit_right - edge_width {
@@ -9949,6 +9959,7 @@ unsafe fn qicut_handle_timeline_click(hwnd: HWND, lparam: LPARAM) -> bool {
                 clip.id.clone(),
                 clip.start_us,
                 clip.playback_rate,
+                clip.source_out_us.saturating_sub(clip.source_in_us),
                 drag_kind,
             ));
             break;
@@ -10000,7 +10011,7 @@ unsafe fn qicut_handle_timeline_click(hwnd: HWND, lparam: LPARAM) -> bool {
             },
         );
     }
-    if let Some((clip_id, start_us, playback_rate, drag_kind)) = selected {
+    if let Some((clip_id, start_us, playback_rate, source_duration_us, drag_kind)) = selected {
         qicut_editor::qicut_select_track(track_id, true);
         let pointer_us_at_start = if timeline_width > 0.0 {
             let progress =
@@ -10014,6 +10025,7 @@ unsafe fn qicut_handle_timeline_click(hwnd: HWND, lparam: LPARAM) -> bool {
             additive_selection,
             start_us,
             playback_rate,
+            source_duration_us,
             kind: drag_kind,
             start_x: x,
             pointer_us_at_start,
@@ -10339,6 +10351,7 @@ fn qicut_handle_timeline_clip_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
     };
     let can_fill_gaps =
         context_state.can_edit && qicut_editor::qicut_selected_clip_gaps_available();
+    let speed_mode_enabled = qicut_editor::qicut_selected_clip_speed_mode_enabled();
 
     let menu = unsafe { CreatePopupMenu() };
     if menu.is_null() {
@@ -10378,6 +10391,23 @@ fn qicut_handle_timeline_clip_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
         "Ripple trim end to playhead (W)",
         context_state.can_split,
     ) && unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) != 0 }
+        && unsafe {
+            let label = qicut_wide("Speed edge editing");
+            let flags = MF_STRING
+                | if context_state.can_change_speed {
+                    0
+                } else {
+                    MF_GRAYED
+                }
+                | if speed_mode_enabled { MF_CHECKED } else { 0 };
+            AppendMenuW(
+                menu,
+                flags,
+                QICUT_MENU_TOGGLE_SPEED_MODE as usize,
+                label.as_ptr(),
+            ) != 0
+        }
+        && unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) != 0 }
         && append_action(QICUT_MENU_COPY_CLIPS, &copy_label, true)
         && append_action(
             QICUT_MENU_DUPLICATE_CLIPS,
@@ -10453,6 +10483,7 @@ fn qicut_handle_timeline_clip_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
         QICUT_MENU_RIPPLE_TRIM_END => qicut_editor::qicut_ripple_trim_selected_clip_to_playhead(
             qicut_core::QiCutRippleTrimEdge::End,
         ),
+        QICUT_MENU_TOGGLE_SPEED_MODE => qicut_editor::qicut_toggle_selected_clip_speed_mode(),
         QICUT_MENU_COPY_CLIPS => qicut_editor::qicut_copy_selected_timeline_clips().map(|_| ()),
         QICUT_MENU_DUPLICATE_CLIPS => qicut_editor::qicut_duplicate_selected_clip(),
         QICUT_MENU_LINK_CLIPS => qicut_editor::qicut_link_selected_clips(),

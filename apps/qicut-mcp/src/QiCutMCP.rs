@@ -2625,6 +2625,9 @@ pub struct QiCutClipPlaybackRateInput {
     /// Ripple following clips when the edited clip is on the main video lane.
     #[serde(default)]
     pub magnet: Option<bool>,
+    /// Moving timeline edge for this speed edit. Start holds the clip end; end holds its start. Omitted preserves legacy start-anchored behavior.
+    #[serde(default)]
+    pub edge: Option<QiCutClipTrimEdge>,
     /// Keep eligible clips and caption cues attached to edited main-track source moments; defaults to true.
     #[serde(default)]
     pub linkage: Option<bool>,
@@ -16683,7 +16686,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "clip.set_playback_rate",
-        description = "Set a timeline clip and its explicit link-group members to a positive rational playback rate from 0.1× through 100×. Source ranges and timeline starts are preserved while durations, keyframes, and fade envelopes update. Linkage defaults to true and keeps eligible riders and caption cues attached to the same host-source moments; any carried rider that overlaps a clip on its source lane moves to the nearest enabled, unlocked, compatible non-primary lane; if none has room, QiCut creates a lane beside the source. Saved-transition ownership still blocks lane changes atomically. Set linkage=false to retain independent rider positions. Set magnet=true (omitted defaults to false) to ripple following clips when the selected clip is on the sequence's main video lane; pointer-independent ripple uses the selected clip's original end. Audio uses a pitch-preserving atempo chain in native playback and final renders."
+        description = "Set a timeline clip and its explicit link-group members to a positive rational playback rate from 0.1× through 100×. Source ranges are preserved while durations, keyframes, and fade envelopes update. With magnet=false, edge=start holds the clip end and edge=end holds its start. On the main video lane, magnet=true ripples followers from the original end and keeps the clip start fixed for either edge. Omission keeps the existing start-anchored behavior. Linkage defaults to true and keeps eligible riders and caption cues attached to the same host-source moments; any carried rider that overlaps a clip on its source lane moves to the nearest enabled, unlocked, compatible non-primary lane; if none has room, QiCut creates a lane beside the source. Saved-transition ownership still blocks lane changes atomically. Set linkage=false to retain independent rider positions. Set magnet=true (omitted defaults to false) to ripple following clips when the selected clip is on the sequence's main video lane; pointer-independent ripple uses the selected clip's original end. Audio uses a pitch-preserving atempo chain in native playback and final renders."
     )]
     async fn clip_set_playback_rate(
         &self,
@@ -16692,11 +16695,23 @@ impl QiCutMcpServer {
         if let Err(message) = self.project_for(&input.project_id) {
             return Self::response_error("PROJECT_ACCESS_ERROR", message);
         }
-        let command = QiCutEditCommand::SetClipPlaybackRate {
-            clip_id: input.clip_id,
-            playback_rate: input.playback_rate,
-            magnet: input.magnet.unwrap_or(false),
-            linkage: input.linkage.unwrap_or(true),
+        let magnet = input.magnet.unwrap_or(false);
+        let linkage = input.linkage.unwrap_or(true);
+        let command = if let Some(edge) = input.edge {
+            QiCutEditCommand::SetClipPlaybackRateAtEdge {
+                clip_id: input.clip_id,
+                playback_rate: input.playback_rate,
+                edge,
+                magnet,
+                linkage,
+            }
+        } else {
+            QiCutEditCommand::SetClipPlaybackRate {
+                clip_id: input.clip_id,
+                playback_rate: input.playback_rate,
+                magnet,
+                linkage,
+            }
         };
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {

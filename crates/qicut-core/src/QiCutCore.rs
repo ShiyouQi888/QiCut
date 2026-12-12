@@ -532,6 +532,15 @@ pub enum QiCutEditCommand {
         #[serde(default = "qicut_linkage_enabled_default")]
         linkage: bool,
     },
+    SetClipPlaybackRateAtEdge {
+        clip_id: String,
+        playback_rate: QiCutRational,
+        edge: QiCutClipTrimEdge,
+        #[serde(default)]
+        magnet: bool,
+        #[serde(default = "qicut_linkage_enabled_default")]
+        linkage: bool,
+    },
     MoveClip {
         clip_id: String,
         start_us: u64,
@@ -5522,6 +5531,32 @@ fn apply_command(
                         clip_id,
                         playback_rate,
                         magnet,
+                        QiCutClipTrimEdge::End,
+                    )
+                },
+            )
+        }
+        QiCutEditCommand::SetClipPlaybackRateAtEdge {
+            clip_id,
+            playback_rate,
+            edge,
+            magnet,
+            linkage,
+        } => {
+            let sequence_id = qicut_sequence_id_for_clip(project, &clip_id)?;
+            let edited_ids = vec![clip_id.clone()];
+            qicut_apply_clip_edit_with_linkage(
+                project,
+                &sequence_id,
+                &edited_ids,
+                linkage,
+                |project| {
+                    qicut_timeline_magnet_rate::qicut_apply_clip_playback_rate(
+                        project,
+                        clip_id,
+                        playback_rate,
+                        magnet,
+                        edge,
                     )
                 },
             )

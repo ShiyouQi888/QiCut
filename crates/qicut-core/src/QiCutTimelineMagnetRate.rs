@@ -15,6 +15,7 @@ pub(super) fn qicut_apply_clip_playback_rate(
     clip_id: String,
     playback_rate: QiCutRational,
     magnet: bool,
+    edge: super::QiCutClipTrimEdge,
 ) -> Result<Vec<String>, QiCutCoreError> {
     if !playback_rate.is_valid_playback_rate() {
         return Err(QiCutCoreError::InvalidOperation(
@@ -79,6 +80,36 @@ pub(super) fn qicut_apply_clip_playback_rate(
         )
     };
     let magnet_applies = magnet && main_track_id.as_deref() == Some(source_track_id.as_str());
+    let original_linked_ends = linked_ids
+        .iter()
+        .map(|linked_id| {
+            let clip = project
+                .sequences
+                .iter()
+                .find(|sequence| sequence.id == sequence_id)
+                .and_then(|sequence| {
+                    sequence
+                        .tracks
+                        .iter()
+                        .flat_map(|track| &track.clips)
+                        .find(|clip| clip.id == *linked_id)
+                })
+                .ok_or_else(|| QiCutCoreError::NotFound(linked_id.clone()))?;
+            let duration_us = clip.timeline_duration_us().ok_or_else(|| {
+                QiCutCoreError::InvalidOperation(
+                    "linked clip has an invalid source range or playback rate".to_owned(),
+                )
+            })?;
+            clip.start_us
+                .checked_add(duration_us)
+                .ok_or_else(|| {
+                    QiCutCoreError::InvalidOperation(
+                        "linked clip end overflows after changing playback rate".to_owned(),
+                    )
+                })
+                .map(|end_us| (linked_id.clone(), end_us))
+        })
+        .collect::<Result<HashMap<_, _>, _>>()?;
     let mut changed_ids = Vec::with_capacity(linked_ids.len() * 2);
     let mut participant_track_ids = HashSet::with_capacity(linked_ids.len());
     for linked_id in &linked_ids {
@@ -99,6 +130,47 @@ pub(super) fn qicut_apply_clip_playback_rate(
             project,
             linked_id,
             playback_rate,
+        )?);
+    }
+
+    if edge == super::QiCutClipTrimEdge::Start && !magnet_applies {
+        let mut move_targets = Vec::with_capacity(linked_ids.len());
+        for linked_id in &linked_ids {
+            let clip = project
+                .sequences
+                .iter()
+                .find(|sequence| sequence.id == sequence_id)
+                .and_then(|sequence| {
+                    sequence
+                        .tracks
+                        .iter()
+                        .flat_map(|track| &track.clips)
+                        .find(|clip| clip.id == *linked_id)
+                })
+                .ok_or_else(|| QiCutCoreError::NotFound(linked_id.clone()))?;
+            let duration_us = clip.timeline_duration_us().ok_or_else(|| {
+                QiCutCoreError::InvalidOperation(
+                    "new playback rate produces an invalid linked clip duration".to_owned(),
+                )
+            })?;
+            let end_us = original_linked_ends
+                .get(linked_id)
+                .copied()
+                .ok_or_else(|| QiCutCoreError::NotFound(linked_id.clone()))?;
+            let start_us = end_us.checked_sub(duration_us).ok_or_else(|| {
+                QiCutCoreError::InvalidOperation(format!(
+                    "start-edge speed edit would move '{linked_id}' before the timeline start"
+                ))
+            })?;
+            move_targets.push(QiCutClipMoveTarget {
+                clip_id: linked_id.clone(),
+                start_us,
+            });
+        }
+        changed_ids.extend(qicut_apply_clip_moves(
+            project,
+            sequence_id.clone(),
+            move_targets,
         )?);
     }
 

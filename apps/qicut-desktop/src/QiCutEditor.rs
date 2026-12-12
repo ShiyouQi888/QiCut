@@ -1,3 +1,6 @@
+#[path = "QiCutTimelineSpeed.rs"]
+mod qicut_timeline_speed;
+
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     io::{Read, Write},
@@ -858,6 +861,7 @@ pub(super) struct QiCutDesktopState {
     pub(super) timeline_snap_enabled: bool,
     pub(super) timeline_magnet_enabled: bool,
     pub(super) timeline_linkage_enabled: bool,
+    pub(super) timeline_speed_mode_clip_id: Option<String>,
     pub(super) timeline_skimming_enabled: bool,
     pub(super) timeline_skim_preview_time_us: Option<u64>,
     pub(super) timeline_skim_preview: Option<(u64, QiCutPreviewFrame)>,
@@ -1507,6 +1511,8 @@ pub(super) struct QiCutTimelineDrag {
     moving_clip_ids: BTreeSet<String>,
     preview_start_us: Option<u64>,
     preview_trim_delta_us: Option<i64>,
+    preview_playback_rate: Option<QiCutRational>,
+    source_duration_us: u64,
     kind: QiCutTimelineDragKind,
     start_x: i32,
     original_start_us: u64,
@@ -1633,6 +1639,8 @@ pub(super) enum QiCutTimelineDragKind {
     Slip,
     TrimStart,
     TrimEnd,
+    SpeedStart,
+    SpeedEnd,
 }
 
 pub(super) struct QiCutTimelineDragStart {
@@ -1640,6 +1648,7 @@ pub(super) struct QiCutTimelineDragStart {
     pub(super) additive_selection: bool,
     pub(super) start_us: u64,
     pub(super) playback_rate: QiCutRational,
+    pub(super) source_duration_us: u64,
     pub(super) kind: QiCutTimelineDragKind,
     pub(super) start_x: i32,
     pub(super) pointer_us_at_start: u64,
@@ -6635,6 +6644,7 @@ pub(super) struct QiCutTimelineClipContextState {
     pub(super) can_split: bool,
     pub(super) can_link: bool,
     pub(super) can_unlink: bool,
+    pub(super) can_change_speed: bool,
 }
 
 pub(super) fn qicut_selected_timeline_clip_context_state()
@@ -6662,6 +6672,7 @@ pub(super) fn qicut_selected_timeline_clip_context_state()
     clip_ids.dedup();
     let mut can_edit = !state.busy;
     let mut can_split = false;
+    let mut can_change_speed = clip_ids.len() == 1 && !state.busy;
     let mut linked_clip_count = 0_usize;
     let mut linked_group_ids = HashSet::new();
     for clip_id in &clip_ids {
@@ -6677,6 +6688,18 @@ pub(super) fn qicut_selected_timeline_clip_context_state()
             })
             .ok_or_else(|| format!("Selected clip {clip_id} no longer exists"))?;
         can_edit &= !track.locked;
+        can_change_speed &= !track.locked
+            && clip.source_out_us > clip.source_in_us
+            && matches!(
+                &clip.source,
+                QiCutClipSource::Asset { asset_id }
+                    if state.project.as_ref().is_some_and(|project| {
+                        project.assets.iter().any(|asset| {
+                            asset.id == *asset_id
+                                && matches!(asset.kind, QiCutAssetKind::Video | QiCutAssetKind::Audio)
+                        })
+                    })
+            );
         if let Some(link_group_id) = clip.link_group_id.as_ref() {
             linked_clip_count += 1;
             linked_group_ids.insert(link_group_id.clone());
@@ -6702,7 +6725,75 @@ pub(super) fn qicut_selected_timeline_clip_context_state()
         can_split,
         can_link,
         can_unlink,
+        can_change_speed,
     })
+}
+
+pub(super) fn qicut_selected_clip_speed_mode_enabled() -> bool {
+    qicut_lock_state().is_some_and(|state| {
+        state.timeline_speed_mode_clip_id.as_deref() == state.selected_clip_id.as_deref()
+    })
+}
+
+pub(super) fn qicut_toggle_selected_clip_speed_mode() -> Result<(), String> {
+    let mut state =
+        qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    if state.busy {
+        return Err("Wait for the current render or import to finish".to_owned());
+    }
+    let clip_id = state
+        .selected_clip_id
+        .clone()
+        .ok_or_else(|| "Select one video or audio clip before enabling Speed mode".to_owned())?;
+    let selected_count = if state.selected_clip_ids.is_empty() {
+        1
+    } else {
+        state.selected_clip_ids.len()
+    };
+    if selected_count != 1 {
+        return Err("Speed mode requires one selected clip".to_owned());
+    }
+    if state.timeline_speed_mode_clip_id.as_deref() == Some(clip_id.as_str()) {
+        state.timeline_speed_mode_clip_id = None;
+        state.status = "Speed edge editing disabled".to_owned();
+        return Ok(());
+    }
+    let can_change_speed = state.project.as_ref().is_some_and(|project| {
+        project
+            .sequences
+            .iter()
+            .find(|sequence| Some(&sequence.id) == state.selected_sequence_id.as_ref())
+            .and_then(|sequence| {
+                sequence.tracks.iter().find_map(|track| {
+                    track
+                        .clips
+                        .iter()
+                        .find(|clip| clip.id == clip_id)
+                        .map(|clip| {
+                            !track.locked
+                                && clip.source_out_us > clip.source_in_us
+                                && matches!(
+                                    &clip.source,
+                                    QiCutClipSource::Asset { asset_id }
+                                        if project.assets.iter().any(|asset| {
+                                            asset.id == *asset_id
+                                                && matches!(
+                                                    asset.kind,
+                                                    QiCutAssetKind::Video | QiCutAssetKind::Audio
+                                                )
+                                        })
+                                )
+                        })
+                })
+            })
+            .unwrap_or(false)
+    });
+    if !can_change_speed {
+        return Err("Speed mode is available for unlocked video and audio clips".to_owned());
+    }
+    state.timeline_speed_mode_clip_id = Some(clip_id);
+    state.status = "Speed edge editing enabled · drag a clip edge to change speed".to_owned();
+    Ok(())
 }
 
 pub(super) fn qicut_selected_clip_gaps_available() -> bool {
@@ -10650,6 +10741,13 @@ pub(super) fn qicut_move_selected_track(delta: isize) -> Result<(), String> {
 pub(super) fn qicut_begin_clip_drag(drag_start: QiCutTimelineDragStart) -> bool {
     if let Some(mut state) = qicut_lock_state() {
         qicut_stop_playback_locked(&mut state);
+        if state
+            .timeline_speed_mode_clip_id
+            .as_deref()
+            .is_some_and(|mode_clip_id| mode_clip_id != drag_start.clip_id)
+        {
+            state.timeline_speed_mode_clip_id = None;
+        }
         if matches!(
             drag_start.kind,
             QiCutTimelineDragKind::Move | QiCutTimelineDragKind::Slip
@@ -10705,7 +10803,10 @@ pub(super) fn qicut_begin_clip_drag(drag_start: QiCutTimelineDragStart) -> bool 
             }
         } else if matches!(
             drag_start.kind,
-            QiCutTimelineDragKind::TrimStart | QiCutTimelineDragKind::TrimEnd
+            QiCutTimelineDragKind::TrimStart
+                | QiCutTimelineDragKind::TrimEnd
+                | QiCutTimelineDragKind::SpeedStart
+                | QiCutTimelineDragKind::SpeedEnd
         ) {
             if !state
                 .selected_clip_ids
@@ -10881,6 +10982,8 @@ pub(super) fn qicut_begin_clip_drag(drag_start: QiCutTimelineDragStart) -> bool 
             moving_clip_ids,
             preview_start_us: None,
             preview_trim_delta_us: None,
+            preview_playback_rate: None,
+            source_duration_us: drag_start.source_duration_us,
             kind: drag_start.kind,
             start_x: drag_start.start_x,
             original_start_us: drag_start.start_us,
@@ -10967,93 +11070,151 @@ fn qicut_clip_drag_preview_track_id(
 
 pub(super) fn qicut_update_clip_drag(cursor_x: i32) {
     if let Some(mut state) = qicut_lock_state() {
-        let mut update = state.timeline_drag.as_ref().map(|drag| {
-            let preview_trim_delta_us = matches!(
-                drag.kind,
-                QiCutTimelineDragKind::TrimStart | QiCutTimelineDragKind::TrimEnd
-            )
-            .then(|| qicut_drag_delta(drag, cursor_x));
-            let (label, delta_us) = match drag.kind {
-                QiCutTimelineDragKind::Move => (
-                    if drag.move_targets.len() > 1 {
-                        "Move selection"
-                    } else {
-                        "Move"
-                    },
-                    qicut_drag_delta(drag, cursor_x),
-                ),
-                QiCutTimelineDragKind::Slip => (
-                    if drag.move_targets.len() > 1 {
-                        "Slip selection"
-                    } else {
-                        "Slip source"
-                    },
-                    qicut_drag_delta(drag, cursor_x).saturating_neg(),
-                ),
-                QiCutTimelineDragKind::TrimStart => (
-                    if drag.trim_targets.len() > 1 {
-                        "Trim selection start"
-                    } else {
-                        "Trim start"
-                    },
-                    qicut_drag_source_delta(drag, cursor_x),
-                ),
-                QiCutTimelineDragKind::TrimEnd => (
-                    if drag.trim_targets.len() > 1 {
-                        "Trim selection end"
-                    } else {
-                        "Trim end"
-                    },
-                    qicut_drag_source_delta(drag, cursor_x),
-                ),
-            };
-            if matches!(drag.kind, QiCutTimelineDragKind::Move) && drag.snap_enabled {
-                let requested_start_us = qicut_drag_start_us(drag, cursor_x);
-                let snapped_start_us = state
-                    .project
-                    .as_ref()
-                    .and_then(|project| {
-                        project.sequences.iter().find(|sequence| {
-                            Some(&sequence.id) == state.selected_sequence_id.as_ref()
+        let mut preview_playback_rate = None;
+        let mut update =
+            state.timeline_drag.as_ref().map(|drag| {
+                let preview_trim_delta_us = matches!(
+                    drag.kind,
+                    QiCutTimelineDragKind::TrimStart | QiCutTimelineDragKind::TrimEnd
+                )
+                .then(|| qicut_drag_delta(drag, cursor_x));
+                let (label, delta_us) = match drag.kind {
+                    QiCutTimelineDragKind::Move => (
+                        if drag.move_targets.len() > 1 {
+                            "Move selection"
+                        } else {
+                            "Move"
+                        },
+                        qicut_drag_delta(drag, cursor_x),
+                    ),
+                    QiCutTimelineDragKind::Slip => (
+                        if drag.move_targets.len() > 1 {
+                            "Slip selection"
+                        } else {
+                            "Slip source"
+                        },
+                        qicut_drag_delta(drag, cursor_x).saturating_neg(),
+                    ),
+                    QiCutTimelineDragKind::TrimStart => (
+                        if drag.trim_targets.len() > 1 {
+                            "Trim selection start"
+                        } else {
+                            "Trim start"
+                        },
+                        qicut_drag_source_delta(drag, cursor_x),
+                    ),
+                    QiCutTimelineDragKind::TrimEnd => (
+                        if drag.trim_targets.len() > 1 {
+                            "Trim selection end"
+                        } else {
+                            "Trim end"
+                        },
+                        qicut_drag_source_delta(drag, cursor_x),
+                    ),
+                    QiCutTimelineDragKind::SpeedStart | QiCutTimelineDragKind::SpeedEnd => {
+                        let Some((
+                            playback_rate,
+                            preview_start_us,
+                            preview_duration_us,
+                            snap_guide_us,
+                        )) = qicut_timeline_speed::qicut_speed_drag_preview(&state, drag, cursor_x)
+                        else {
+                            return ("Speed edge reached its limit".to_owned(), None, None, None);
+                        };
+                        preview_playback_rate = Some(playback_rate);
+                        let speed = f64::from(playback_rate.numerator)
+                            / f64::from(playback_rate.denominator);
+                        return (
+                            format!(
+                                "Speed {speed:.3}× · {:.3}s",
+                                preview_duration_us as f64 / 1_000_000.0
+                            ),
+                            snap_guide_us,
+                            Some(preview_start_us),
+                            None,
+                        );
+                    }
+                };
+                if matches!(drag.kind, QiCutTimelineDragKind::Move) && drag.snap_enabled {
+                    let requested_start_us = qicut_drag_start_us(drag, cursor_x);
+                    let snapped_start_us = state
+                        .project
+                        .as_ref()
+                        .and_then(|project| {
+                            project.sequences.iter().find(|sequence| {
+                                Some(&sequence.id) == state.selected_sequence_id.as_ref()
+                            })
                         })
-                    })
-                    .and_then(|sequence| {
-                        qicut_snap_clip_start_excluding(
-                            sequence,
-                            &drag.clip_id,
-                            &drag.moving_clip_ids,
-                            requested_start_us,
-                            drag.snap_tolerance_us,
-                        )
-                    });
-                if let Some(snapped_start_us) = snapped_start_us {
-                    return (
-                        format!(
-                            "{} · snap {:.3}s → {:.3}s",
-                            label,
-                            requested_start_us as f64 / 1_000_000.0,
-                            snapped_start_us as f64 / 1_000_000.0
-                        ),
-                        Some(snapped_start_us),
-                        Some(snapped_start_us),
-                        None,
-                    );
+                        .and_then(|sequence| {
+                            qicut_snap_clip_start_excluding(
+                                sequence,
+                                &drag.clip_id,
+                                &drag.moving_clip_ids,
+                                requested_start_us,
+                                drag.snap_tolerance_us,
+                            )
+                        });
+                    if let Some(snapped_start_us) = snapped_start_us {
+                        return (
+                            format!(
+                                "{} · snap {:.3}s → {:.3}s",
+                                label,
+                                requested_start_us as f64 / 1_000_000.0,
+                                snapped_start_us as f64 / 1_000_000.0
+                            ),
+                            Some(snapped_start_us),
+                            Some(snapped_start_us),
+                            None,
+                        );
+                    }
                 }
-            }
-            (
-                format!("{label} by {:.3} seconds", delta_us as f64 / 1_000_000.0),
-                None,
-                matches!(drag.kind, QiCutTimelineDragKind::Move)
-                    .then(|| qicut_drag_start_us(drag, cursor_x)),
-                preview_trim_delta_us,
-            )
-        });
+                (
+                    format!("{label} by {:.3} seconds", delta_us as f64 / 1_000_000.0),
+                    None,
+                    matches!(drag.kind, QiCutTimelineDragKind::Move)
+                        .then(|| qicut_drag_start_us(drag, cursor_x)),
+                    preview_trim_delta_us,
+                )
+            });
         let preview_track_id = state
             .timeline_drag
             .as_ref()
             .and_then(|drag| qicut_clip_drag_preview_track_id(&state, drag));
         let mut preview_move_starts = HashMap::new();
         let mut preview_move_tracks = HashMap::new();
+        if let Some(drag) = state.timeline_drag.as_ref()
+            && matches!(
+                drag.kind,
+                QiCutTimelineDragKind::SpeedStart | QiCutTimelineDragKind::SpeedEnd
+            )
+            && let Some(playback_rate) = preview_playback_rate
+        {
+            let preview_duration_us = state.project.as_ref().and_then(|project| {
+                project
+                    .sequences
+                    .iter()
+                    .find(|sequence| Some(&sequence.id) == state.selected_sequence_id.as_ref())
+                    .and_then(|sequence| {
+                        sequence
+                            .tracks
+                            .iter()
+                            .flat_map(|track| &track.clips)
+                            .find(|clip| clip.id == drag.clip_id)
+                    })
+                    .and_then(|clip| {
+                        let mut preview_clip = clip.clone();
+                        preview_clip.playback_rate = playback_rate;
+                        preview_clip.timeline_duration_us()
+                    })
+            });
+            if let Some(duration_us) = preview_duration_us {
+                preview_move_starts = qicut_timeline_speed::qicut_speed_ripple_preview_starts(
+                    &state,
+                    drag,
+                    duration_us,
+                );
+            }
+        }
         if let Some(drag) = state.timeline_drag.as_ref()
             && matches!(drag.kind, QiCutTimelineDragKind::Move)
             && drag.magnet_enabled
@@ -11170,6 +11331,7 @@ pub(super) fn qicut_update_clip_drag(cursor_x: i32) {
                 drag.preview_move_starts = preview_move_starts;
                 drag.preview_move_tracks = preview_move_tracks;
                 drag.preview_trim_delta_us = preview_trim_delta_us;
+                drag.preview_playback_rate = preview_playback_rate;
             }
         }
     }
@@ -11239,6 +11401,45 @@ pub(super) fn qicut_timeline_preview_clip_range(
             };
             Some((start_us, new_duration_us))
         }
+        QiCutTimelineDragKind::SpeedStart | QiCutTimelineDragKind::SpeedEnd => {
+            if let Some(start_us) = drag.preview_move_starts.get(&clip.id) {
+                return Some((*start_us, clip.timeline_duration_us()?));
+            }
+            let playback_rate = drag.preview_playback_rate?;
+            let project = state.project.as_ref()?;
+            let sequence = project
+                .sequences
+                .iter()
+                .find(|sequence| Some(&sequence.id) == state.selected_sequence_id.as_ref())?;
+            let primary_clip = sequence
+                .tracks
+                .iter()
+                .flat_map(|track| &track.clips)
+                .find(|candidate| candidate.id == drag.clip_id)?;
+            let is_linked_preview = clip.id == primary_clip.id
+                || (drag.linkage_enabled
+                    && primary_clip.link_group_id.is_some()
+                    && clip.link_group_id == primary_clip.link_group_id);
+            if !is_linked_preview {
+                return None;
+            }
+            let mut preview_clip = clip.clone();
+            preview_clip.playback_rate = playback_rate;
+            let duration_us = preview_clip.timeline_duration_us()?;
+            let edge_start = matches!(drag.kind, QiCutTimelineDragKind::SpeedStart);
+            let start_us = if edge_start
+                && !qicut_timeline_speed::qicut_speed_drag_magnet_applies(state, drag)
+            {
+                clip.start_us
+                    .checked_add(clip.timeline_duration_us()?)?
+                    .checked_sub(duration_us)?
+            } else if clip.id == drag.clip_id {
+                drag.preview_start_us.unwrap_or(clip.start_us)
+            } else {
+                clip.start_us
+            };
+            Some((start_us, duration_us))
+        }
         QiCutTimelineDragKind::Slip => None,
     }
 }
@@ -11253,7 +11454,10 @@ pub(super) fn qicut_timeline_preview_clip_source_range(
     let edge = match drag.kind {
         QiCutTimelineDragKind::TrimStart => QiCutClipTrimEdge::Start,
         QiCutTimelineDragKind::TrimEnd => QiCutClipTrimEdge::End,
-        QiCutTimelineDragKind::Move | QiCutTimelineDragKind::Slip => {
+        QiCutTimelineDragKind::Move
+        | QiCutTimelineDragKind::Slip
+        | QiCutTimelineDragKind::SpeedStart
+        | QiCutTimelineDragKind::SpeedEnd => {
             return (clip.source_in_us, clip.source_out_us);
         }
     };
@@ -11623,6 +11827,30 @@ pub(super) fn qicut_finish_clip_drag(cursor_x: i32) -> Result<(), String> {
                         "s"
                     }
                 ),
+            )
+        }
+        QiCutTimelineDragKind::SpeedStart | QiCutTimelineDragKind::SpeedEnd => {
+            let Some(playback_rate) = drag.preview_playback_rate else {
+                return Ok(());
+            };
+            if playback_rate == drag.playback_rate {
+                return Ok(());
+            }
+            let edge = if matches!(drag.kind, QiCutTimelineDragKind::SpeedStart) {
+                QiCutClipTrimEdge::Start
+            } else {
+                QiCutClipTrimEdge::End
+            };
+            let speed = f64::from(playback_rate.numerator) / f64::from(playback_rate.denominator);
+            qicut_apply_command(
+                QiCutEditCommand::SetClipPlaybackRateAtEdge {
+                    clip_id: drag.clip_id,
+                    playback_rate,
+                    edge,
+                    magnet: drag.magnet_enabled,
+                    linkage: drag.linkage_enabled,
+                },
+                format!("Changed clip speed to {speed:.3}×"),
             )
         }
         QiCutTimelineDragKind::Slip => {
