@@ -13103,12 +13103,14 @@ fn qicut_delete_selected_clip_with_ripple(ripple: bool) -> Result<(), String> {
         .clone()
         .ok_or_else(|| "Select a sequence before deleting clips".to_owned())?;
     let magnet_enabled = state.timeline_magnet_enabled;
+    let linkage_enabled = state.timeline_linkage_enabled;
     drop(state);
     let status = if ripple {
         qicut_apply_command(
             QiCutEditCommand::RippleDeleteClips {
                 sequence_id,
                 clip_ids: selected_clip_ids.clone(),
+                linkage: linkage_enabled,
             },
             format!("Ripple-deleted {} selected clips", selected_clip_ids.len()),
         )
@@ -13117,6 +13119,7 @@ fn qicut_delete_selected_clip_with_ripple(ripple: bool) -> Result<(), String> {
             QiCutEditCommand::MagnetDeleteClips {
                 sequence_id,
                 clip_ids: selected_clip_ids.clone(),
+                linkage: linkage_enabled,
             },
             format!(
                 "Deleted {} selected clips with main-track magnet",
@@ -13128,12 +13131,16 @@ fn qicut_delete_selected_clip_with_ripple(ripple: bool) -> Result<(), String> {
             QiCutEditCommand::DeleteClips {
                 sequence_id,
                 clip_ids: selected_clip_ids.clone(),
+                linkage: linkage_enabled,
             },
             format!("Deleted {} selected clips", selected_clip_ids.len()),
         )
     } else {
         qicut_apply_command(
-            QiCutEditCommand::DeleteClip { clip_id },
+            QiCutEditCommand::DeleteClip {
+                clip_id,
+                linkage: linkage_enabled,
+            },
             "Deleted selected clip".to_owned(),
         )
     };

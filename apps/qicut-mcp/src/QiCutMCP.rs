@@ -2926,6 +2926,9 @@ pub struct QiCutClipDeleteInput {
     /// Close only the sequence main-video-track gaps created by this delete.
     #[serde(default)]
     pub magnet: Option<bool>,
+    /// Delete eligible non-audio clips riding a deleted main-track clip, and carry riders after ripple edits.
+    #[serde(default)]
+    pub linkage: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -2941,6 +2944,9 @@ pub struct QiCutTimelineDeleteClipsInput {
     /// Close only gaps on the sequence main video track created by this delete.
     #[serde(default)]
     pub magnet: Option<bool>,
+    /// Delete eligible non-audio riders and carry remaining riders when later main-track clips move.
+    #[serde(default)]
+    pub linkage: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -2952,6 +2958,9 @@ pub struct QiCutTimelineRippleDeleteClipsInput {
     pub sequence_id: String,
     #[schemars(length(min = 1, max = 999))]
     pub clip_ids: Vec<String>,
+    /// Delete eligible non-audio riders and carry remaining riders with shifted main-track clips.
+    #[serde(default)]
+    pub linkage: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -17062,7 +17071,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "clip.delete",
-        description = "Delete a clip and all clips in its sequence-local link group, including transition-linked source IDs resolved by the timeline engine. Set magnet=true (omitted defaults to false) to close only gaps on the sequence's main video track. When omitted, magnet defaults to false. Every affected track must be unlocked. Uses optimistic revision checking."
+        description = "Delete a clip and all clips in its sequence-local link group, including transition-linked source IDs resolved by the timeline engine. Linkage defaults to true: eligible non-audio riders of a deleted main-track host are also deleted, while audio riders stay; set linkage=false to keep riders independent. Remaining riders follow surviving hosts moved by magnet closure. Set magnet=true (omitted defaults to false) to close only gaps on the sequence's main video track. When omitted, magnet defaults to false. Every affected track must be unlocked. Uses optimistic revision checking."
     )]
     async fn clip_delete(
         &self,
@@ -17072,6 +17081,7 @@ impl QiCutMcpServer {
             Ok(project) => project,
             Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
         };
+        let linkage = input.linkage.unwrap_or(true);
         let command = if input.magnet.unwrap_or(false) {
             let Some(sequence_id) = project
                 .sequences
@@ -17095,10 +17105,12 @@ impl QiCutMcpServer {
             QiCutEditCommand::MagnetDeleteClips {
                 sequence_id,
                 clip_ids: vec![input.clip_id],
+                linkage,
             }
         } else {
             QiCutEditCommand::DeleteClip {
                 clip_id: input.clip_id,
+                linkage,
             }
         };
         let store = self.store.clone();
@@ -17115,7 +17127,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "timeline.delete_clips",
-        description = "Atomically delete 1-999 clips from one sequence, expanding each selection to its link group and transition-linked source IDs. Set magnet=true (omitted defaults to false) to close only gaps on the sequence's main video track. When omitted, magnet defaults to false. The expanded delete must fit within 999 clips and every affected track must be unlocked. The revision-checked command is undoable and idempotent; use timeline.inspect to confirm the remaining timeline."
+        description = "Atomically delete 1-999 clips from one sequence, expanding each selection to its link group and transition-linked source IDs. Linkage defaults to true: eligible non-audio clips riding on a deleted main-track clip are deleted, while music/voice stay. Set linkage=false to keep riders. Set magnet=true (omitted defaults to false) to close only gaps on the sequence's main video track; remaining riders follow shifted footage. The expanded delete must fit within 999 clips and every affected track must be unlocked. The revision-checked command is undoable and idempotent; use timeline.inspect to confirm the remaining timeline."
     )]
     async fn timeline_delete_clips(
         &self,
@@ -17124,15 +17136,18 @@ impl QiCutMcpServer {
         if let Err(message) = self.project_for(&input.project_id) {
             return Self::response_error("PROJECT_ACCESS_ERROR", message);
         }
+        let linkage = input.linkage.unwrap_or(true);
         let command = if input.magnet.unwrap_or(false) {
             QiCutEditCommand::MagnetDeleteClips {
                 sequence_id: input.sequence_id,
                 clip_ids: input.clip_ids,
+                linkage,
             }
         } else {
             QiCutEditCommand::DeleteClips {
                 sequence_id: input.sequence_id,
                 clip_ids: input.clip_ids,
+                linkage,
             }
         };
         let store = self.store.clone();
@@ -17149,7 +17164,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "timeline.ripple_delete_clips",
-        description = "Atomically delete 1-999 clips from one sequence, expanding each selection to its link group and transition-linked source IDs, then close each deleted interval on its own unlocked track. The expanded delete must fit within 999 clips. Other tracks stay in place unless their clips are also selected. Rejects a ripple that would cut through an unselected clip. The revision-checked command is undoable and idempotent."
+        description = "Atomically delete 1-999 clips from one sequence, expanding each selection to its link group and transition-linked source IDs, then close each deleted interval on its own unlocked track. Linkage defaults to true: eligible non-audio clips riding on a deleted main-track clip are deleted, while music/voice stay; remaining riders follow shifted footage. Set linkage=false to preserve rider positions. The expanded delete must fit within 999 clips. Rejects a ripple that would cut through an unselected clip. The revision-checked command is undoable and idempotent."
     )]
     async fn timeline_ripple_delete_clips(
         &self,
@@ -17161,6 +17176,7 @@ impl QiCutMcpServer {
         let command = QiCutEditCommand::RippleDeleteClips {
             sequence_id: input.sequence_id,
             clip_ids: input.clip_ids,
+            linkage: input.linkage.unwrap_or(true),
         };
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {

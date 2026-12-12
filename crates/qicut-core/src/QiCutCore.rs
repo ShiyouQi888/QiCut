@@ -575,14 +575,20 @@ pub enum QiCutEditCommand {
     DeleteClips {
         sequence_id: String,
         clip_ids: Vec<String>,
+        #[serde(default = "qicut_linkage_enabled_default")]
+        linkage: bool,
     },
     MagnetDeleteClips {
         sequence_id: String,
         clip_ids: Vec<String>,
+        #[serde(default = "qicut_linkage_enabled_default")]
+        linkage: bool,
     },
     RippleDeleteClips {
         sequence_id: String,
         clip_ids: Vec<String>,
+        #[serde(default = "qicut_linkage_enabled_default")]
+        linkage: bool,
     },
     MoveClipSnapped {
         clip_id: String,
@@ -598,6 +604,8 @@ pub enum QiCutEditCommand {
     },
     DeleteClip {
         clip_id: String,
+        #[serde(default = "qicut_linkage_enabled_default")]
+        linkage: bool,
     },
     SetTrackState {
         track_id: String,
@@ -5545,7 +5553,7 @@ fn apply_command(
             split_at_us,
             right_clip_id,
         } => qicut_apply_clip_split(project, clip_id, split_at_us, right_clip_id),
-        QiCutEditCommand::DeleteClip { clip_id } => {
+        QiCutEditCommand::DeleteClip { clip_id, linkage } => {
             let sequence_id = project
                 .sequences
                 .iter()
@@ -5557,7 +5565,12 @@ fn apply_command(
                 })
                 .map(|sequence| sequence.id.clone())
                 .ok_or_else(|| QiCutCoreError::NotFound(clip_id.clone()))?;
-            let clip_ids = qicut_resolve_linked_clip_delete_ids(project, &sequence_id, &[clip_id])?;
+            let (clip_ids, _) = qicut_plan_linked_clip_deletes(
+                project,
+                &sequence_id,
+                std::slice::from_ref(&clip_id),
+                linkage,
+            )?;
             let mut changed_ids =
                 qicut_timeline_transitions::qicut_remove_transitions_referencing_clips(
                     project, &clip_ids,
@@ -5568,8 +5581,10 @@ fn apply_command(
         QiCutEditCommand::DeleteClips {
             sequence_id,
             clip_ids,
+            linkage,
         } => {
-            let clip_ids = qicut_resolve_linked_clip_delete_ids(project, &sequence_id, &clip_ids)?;
+            let (clip_ids, _) =
+                qicut_plan_linked_clip_deletes(project, &sequence_id, &clip_ids, linkage)?;
             let mut changed_ids =
                 qicut_timeline_transitions::qicut_remove_transitions_referencing_clips(
                     project, &clip_ids,
@@ -5584,33 +5599,53 @@ fn apply_command(
         QiCutEditCommand::MagnetDeleteClips {
             sequence_id,
             clip_ids,
+            linkage,
         } => {
-            let clip_ids = qicut_resolve_linked_clip_delete_ids(project, &sequence_id, &clip_ids)?;
+            let (clip_ids, rides) =
+                qicut_plan_linked_clip_deletes(project, &sequence_id, &clip_ids, linkage)?;
             let mut changed_ids =
                 qicut_timeline_transitions::qicut_remove_transitions_referencing_clips(
                     project, &clip_ids,
                 )?;
             changed_ids.extend(qicut_timeline_magnet::qicut_apply_clip_magnet_deletes(
                 project,
-                sequence_id,
-                clip_ids,
+                sequence_id.clone(),
+                clip_ids.clone(),
             )?);
+            if linkage {
+                changed_ids.extend(qicut_carry_rides_after_delete(
+                    project,
+                    &sequence_id,
+                    &clip_ids,
+                    &rides,
+                )?);
+            }
             Ok(changed_ids)
         }
         QiCutEditCommand::RippleDeleteClips {
             sequence_id,
             clip_ids,
+            linkage,
         } => {
-            let clip_ids = qicut_resolve_linked_clip_delete_ids(project, &sequence_id, &clip_ids)?;
+            let (clip_ids, rides) =
+                qicut_plan_linked_clip_deletes(project, &sequence_id, &clip_ids, linkage)?;
             let mut changed_ids =
                 qicut_timeline_transitions::qicut_remove_transitions_referencing_clips(
                     project, &clip_ids,
                 )?;
             changed_ids.extend(qicut_apply_clip_ripple_deletes(
                 project,
-                sequence_id,
-                clip_ids,
+                sequence_id.clone(),
+                clip_ids.clone(),
             )?);
+            if linkage {
+                changed_ids.extend(qicut_carry_rides_after_delete(
+                    project,
+                    &sequence_id,
+                    &clip_ids,
+                    &rides,
+                )?);
+            }
             Ok(changed_ids)
         }
         QiCutEditCommand::SetClipVisual { clip_id, visual } => {
@@ -10306,6 +10341,169 @@ fn qicut_resolve_linked_clip_delete_ids(
     Err(QiCutCoreError::InvalidOperation(
         "linked transition deletion dependencies did not converge".to_owned(),
     ))
+}
+
+#[derive(Clone, Debug)]
+struct QiCutMainTrackRideSnapshot {
+    rider_clip_id: String,
+    rider_start_us: u64,
+    rider_track_kind: QiCutTrackKind,
+    host_clip_id: String,
+    host_start_us: u64,
+}
+
+fn qicut_capture_main_track_rides(
+    project: &QiCutProject,
+    sequence_id: &str,
+    skipped_clip_ids: &[String],
+) -> Result<Vec<QiCutMainTrackRideSnapshot>, QiCutCoreError> {
+    let sequence = project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == sequence_id)
+        .ok_or_else(|| QiCutCoreError::NotFound(sequence_id.to_owned()))?;
+    let Some(main_track) = sequence
+        .tracks
+        .iter()
+        .find(|track| track.kind == QiCutTrackKind::Video)
+    else {
+        return Ok(Vec::new());
+    };
+    let skipped_clip_ids = skipped_clip_ids.iter().cloned().collect::<HashSet<_>>();
+    let rides = qicut_timeline_linkage::qicut_collect_main_track_rides(
+        sequence,
+        &main_track.id,
+        &skipped_clip_ids,
+    )?;
+    rides
+        .into_iter()
+        .map(|(rider_clip_id, host_clip_id)| {
+            let (rider_track, rider) = sequence
+                .tracks
+                .iter()
+                .find_map(|track| {
+                    track
+                        .clips
+                        .iter()
+                        .find(|clip| clip.id == rider_clip_id)
+                        .map(|clip| (track, clip))
+                })
+                .ok_or_else(|| QiCutCoreError::NotFound(rider_clip_id.clone()))?;
+            let host = main_track
+                .clips
+                .iter()
+                .find(|clip| clip.id == host_clip_id)
+                .ok_or_else(|| QiCutCoreError::NotFound(host_clip_id.clone()))?;
+            Ok(QiCutMainTrackRideSnapshot {
+                rider_clip_id,
+                rider_start_us: rider.start_us,
+                rider_track_kind: rider_track.kind,
+                host_clip_id,
+                host_start_us: host.start_us,
+            })
+        })
+        .collect()
+}
+
+fn qicut_plan_linked_clip_deletes(
+    project: &QiCutProject,
+    sequence_id: &str,
+    clip_ids: &[String],
+    linkage: bool,
+) -> Result<(Vec<String>, Vec<QiCutMainTrackRideSnapshot>), QiCutCoreError> {
+    let rides = if linkage {
+        qicut_capture_main_track_rides(project, sequence_id, clip_ids)?
+    } else {
+        Vec::new()
+    };
+    let mut resolved_ids = qicut_resolve_linked_clip_delete_ids(project, sequence_id, clip_ids)?;
+    if !linkage {
+        return Ok((resolved_ids, rides));
+    }
+
+    loop {
+        let mut deleted_ids = resolved_ids.iter().cloned().collect::<HashSet<_>>();
+        let previous_count = resolved_ids.len();
+        for ride in &rides {
+            if ride.rider_track_kind != QiCutTrackKind::Audio
+                && deleted_ids.contains(&ride.host_clip_id)
+                && deleted_ids.insert(ride.rider_clip_id.clone())
+            {
+                resolved_ids.push(ride.rider_clip_id.clone());
+            }
+        }
+        if resolved_ids.len() == previous_count {
+            break;
+        }
+        if resolved_ids.len() > QICUT_EDIT_CLIP_BATCH_LIMIT {
+            return Err(QiCutCoreError::InvalidOperation(format!(
+                "rides-on-footage delete exceeds the {QICUT_EDIT_CLIP_BATCH_LIMIT}-clip batch limit"
+            )));
+        }
+        resolved_ids = qicut_resolve_linked_clip_delete_ids(project, sequence_id, &resolved_ids)?;
+    }
+    Ok((resolved_ids, rides))
+}
+
+fn qicut_carry_rides_after_delete(
+    project: &mut QiCutProject,
+    sequence_id: &str,
+    deleted_clip_ids: &[String],
+    rides: &[QiCutMainTrackRideSnapshot],
+) -> Result<Vec<String>, QiCutCoreError> {
+    if rides.is_empty() {
+        return Ok(Vec::new());
+    }
+    let deleted_ids = deleted_clip_ids
+        .iter()
+        .map(String::as_str)
+        .collect::<HashSet<_>>();
+    let sequence = project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == sequence_id)
+        .ok_or_else(|| QiCutCoreError::NotFound(sequence_id.to_owned()))?;
+    let mut targets = Vec::new();
+    for ride in rides {
+        if deleted_ids.contains(ride.rider_clip_id.as_str())
+            || deleted_ids.contains(ride.host_clip_id.as_str())
+        {
+            continue;
+        }
+        let Some(host) = sequence
+            .tracks
+            .iter()
+            .find_map(|track| track.clips.iter().find(|clip| clip.id == ride.host_clip_id))
+        else {
+            continue;
+        };
+        let Some(rider) = sequence.tracks.iter().find_map(|track| {
+            track
+                .clips
+                .iter()
+                .find(|clip| clip.id == ride.rider_clip_id)
+        }) else {
+            continue;
+        };
+        let delta_us = i128::from(host.start_us) - i128::from(ride.host_start_us);
+        let start_us = u64::try_from(i128::from(ride.rider_start_us) + delta_us).map_err(|_| {
+            QiCutCoreError::InvalidOperation(format!(
+                "rides-on-footage delete carry exceeds the supported timeline range: {}",
+                rider.id
+            ))
+        })?;
+        if start_us != rider.start_us {
+            targets.push(QiCutClipMoveTarget {
+                clip_id: rider.id.clone(),
+                start_us,
+            });
+        }
+    }
+    if targets.is_empty() {
+        Ok(Vec::new())
+    } else {
+        qicut_apply_clip_moves(project, sequence_id.to_owned(), targets)
+    }
 }
 
 fn qicut_apply_clip_moves_with_linkage(

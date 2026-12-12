@@ -608,3 +608,6 @@ OpenFilm's `planCutRange` workflow now maps to the core `CutTimelineRange` trans
 2026-12-12 原生 AI 工作区模型发现：Win32 AI Workspace 将模型输入改为可编辑下拉框，新增后台 Models 查询；复用 MCP service.models 同一 QiCutServiceStore::models 与有界目录解析，最大响应 2 MiB、去重后最多 500 个 ID。查询期间锁定服务/模型选择，异步完成后只在当前服务匹配时填充列表，保留手工模型 ID；服务错误不回显响应正文或凭据。静态检查未运行真实服务调用或桌面视觉验收。
 
 2026-12-12 OpenFilm 时间线缩放快捷键：对照 `packages/openfilm/studio/ui/src/lib/keymap.ts` 和 `timeline-layout.ts`，原生时间线新增 `+`/`=`、数字键盘 `+`、`-`、数字键盘 `-` 缩放及 `Shift+Z` 序列适配；保留 `Ctrl+0` 作为兼容适配键。键盘每步采用 OpenFilm 的 1.6× 缩放并锚定播放头；鼠标 Ctrl+滚轮维持原来的 1.2× 步进。只改变桌面视图，不写入工程。
+
+
+2026-12-12 OpenFilm 时间线删除 rides-on-footage 联动：DeleteClip、批量删除、主轨磁吸删除、波纹删除均接入同一删除规划。linkage 默认开启，删除主视频轨宿主时连带删除符合骑乘条件的非音频片段，音频 rider（配乐/人声）保留；磁吸/波纹移动存活宿主后，剩余 rider 跟随新的宿主位置。MCP 三种删除工具都接受 linkage 覆盖（默认 true），桌面 Delete/Shift+Delete 使用保存的 Linkage 偏好；禁用联动时保留旧删除行为。MCP API、Editing Skill、Architecture 已同步。离线 cargo fmt --all、cargo check --workspace --locked --offline 与严格 Clippy 检查通过；未运行测试或桌面交互验收。
