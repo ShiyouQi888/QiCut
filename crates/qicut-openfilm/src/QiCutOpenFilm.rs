@@ -114,8 +114,8 @@ use qicut_project::{
     QiCutObjectPosition, QiCutProject, QiCutProjectFont, QiCutRational, QiCutShape, QiCutTextAlign,
     QiCutTextAnimation, QiCutTextDirection, QiCutTextGradientFill, QiCutTextGradientKind,
     QiCutTextGradientRadialShape, QiCutTextGradientStop, QiCutTextOrder, QiCutTextPreset,
-    QiCutTextSplit, QiCutTextTransform, QiCutTrack, QiCutTrackKind, QiCutValue,
-    qicut_parse_webvtt_document,
+    QiCutTextSplit, QiCutTextTransform, QiCutTrack, QiCutTrackKind, QiCutTransform3d,
+    QiCutTransformProjection, QiCutValue, qicut_parse_webvtt_document,
 };
 use serde_json::Value;
 use thiserror::Error;
@@ -317,6 +317,7 @@ struct QiCutCssKeyframes {
     name: String,
     tracks: Vec<QiCutCssPropertyKeyframes>,
     mask_tracks: Vec<QiCutCssMaskKeyTrack>,
+    orthographic_rotation: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -402,6 +403,7 @@ struct QiCutCssAnimationContext<'a> {
 #[derive(Default)]
 struct QiCutCssVisualAnimations {
     tracks: Vec<QiCutAnimationTrack>,
+    orthographic_rotation: bool,
 }
 
 impl QiCutOpenFilmImporter {
@@ -514,14 +516,18 @@ impl QiCutOpenFilmImporter {
         });
         let mut imported_clip_count = 0_usize;
         let mut skipped_element_count = 0_usize;
+        let mut stage_camera_enabled_by_css = false;
 
         for element in scan.elements.clone() {
+            let declarations =
+                qicut_css_element_declarations(&element, &css_rules, &css_root_custom_properties);
+            stage_camera_enabled_by_css |= declarations
+                .iter()
+                .any(|(property, _)| matches!(property.as_str(), "--fx-z" | "--fx-rx" | "--fx-ry"));
             let Some(section_index) = element.section_index else {
                 skipped_element_count += 1;
                 continue;
             };
-            let declarations =
-                qicut_css_element_declarations(&element, &css_rules, &css_root_custom_properties);
             let clip_css_keyframes = if let Some(keyframes) = css_keyframes.as_deref() {
                 keyframes
             } else {
@@ -673,7 +679,7 @@ impl QiCutOpenFilmImporter {
                 };
                 scan.diagnostics.append(&mut page_diagnostics);
                 let (visual_fade_in_us, visual_fade_out_us) = page_fades;
-                let (visual, static_transform, transform_reference_dimensions) =
+                let (mut visual, static_transform, transform_reference_dimensions) =
                     qicut_parse_clip_visual(
                         &element,
                         &declarations,
@@ -711,6 +717,9 @@ impl QiCutOpenFilmImporter {
                     },
                     &mut scan.diagnostics,
                 );
+                if animation_result.orthographic_rotation {
+                    visual.transform_3d.projection = QiCutTransformProjection::Orthographic;
+                }
                 let animations = animation_result.tracks;
                 let source_clip_id = element.attrs.get("id").map(String::as_str).unwrap_or("");
                 let clip_id = qicut_unique_id(
@@ -933,7 +942,7 @@ impl QiCutOpenFilmImporter {
                     continue;
                 }
             };
-            let (visual, static_transform, transform_reference_dimensions) =
+            let (mut visual, static_transform, transform_reference_dimensions) =
                 if asset_kind == QiCutAssetKind::Audio {
                     (
                         QiCutClipVisual::default(),
@@ -1015,6 +1024,9 @@ impl QiCutOpenFilmImporter {
                     &mut scan.diagnostics,
                 )
             };
+            if animation_result.orthographic_rotation {
+                visual.transform_3d.projection = QiCutTransformProjection::Orthographic;
+            }
             let animations = animation_result.tracks;
             let raw_id = element.attrs.get("id").map(String::as_str).unwrap_or("");
             let clip_id = qicut_unique_id("clip", raw_id, &mut used_ids);
@@ -1260,6 +1272,37 @@ impl QiCutOpenFilmImporter {
                 1,
                 "No supported media clips or WebVTT caption tracks were imported.",
             );
+        }
+        let stage_camera_enabled = stage_camera_enabled_by_css
+            || sequence
+                .tracks
+                .iter()
+                .flat_map(|track| &track.clips)
+                .any(|clip| {
+                    let transform = clip.visual.transform_3d;
+                    transform.projection == QiCutTransformProjection::Perspective
+                        && (transform.translate_z_px.abs() > f64::EPSILON
+                            || transform.rotate_x_deg.abs() > f64::EPSILON
+                            || transform.rotate_y_deg.abs() > f64::EPSILON
+                            || clip.animations.iter().any(|animation| {
+                                matches!(
+                                    animation.property,
+                                    QiCutAnimatedProperty::DepthPx
+                                        | QiCutAnimatedProperty::RotationXDeg
+                                        | QiCutAnimatedProperty::RotationYDeg
+                                )
+                            }))
+                });
+        if stage_camera_enabled {
+            for clip in sequence
+                .tracks
+                .iter_mut()
+                .flat_map(|track| &mut track.clips)
+            {
+                if clip.visual.transform_3d.projection == QiCutTransformProjection::Orthographic {
+                    clip.visual.transform_3d.projection = QiCutTransformProjection::Perspective;
+                }
+            }
         }
         let marker_import = qicut_import_openfilm_markers(root, &mut used_ids, &imported_clip_ids);
         scan.diagnostics.extend(marker_import.diagnostics);
@@ -1576,6 +1619,10 @@ impl QiCutOpenFilmImporter {
                 },
                 &mut page.diagnostics,
             );
+            if layer_animation_result.orthographic_rotation {
+                layer_visual.transform_3d.projection = QiCutTransformProjection::Orthographic;
+                clip_visual.transform_3d.projection = QiCutTransformProjection::Orthographic;
+            }
             let layer_animations = layer_animation_result.tracks;
             if is_svg {
                 let svg = match qicut_serialize_openfilm_static_svg(&page.nodes, node_index) {
@@ -3680,6 +3727,21 @@ fn qicut_parse_page_layer_visual(
             }
         }
     }
+    let orthographic_rotation = qicut_page_css_value(declarations, "rotate")
+        .and_then(qicut_parse_css_individual_orthographic_rotation);
+    if let Some((axis, degrees)) = orthographic_rotation {
+        if let Err(message) =
+            qicut_accumulate_static_css_axis_rotation(&mut visual.transform_3d, axis, degrees)
+        {
+            qicut_css_warning(diagnostics, element, "rotate", &message);
+        }
+        let stage_camera_declared = declarations
+            .iter()
+            .any(|(property, _)| matches!(property.as_str(), "--fx-z" | "--fx-rx" | "--fx-ry"));
+        if !stage_camera_declared {
+            visual.transform_3d.projection = QiCutTransformProjection::Orthographic;
+        }
+    }
     let mut applied_static_transform = None;
     let has_static_transform = ["translate", "rotate", "scale", "transform"]
         .into_iter()
@@ -3688,8 +3750,17 @@ fn qicut_parse_page_layer_visual(
         if !transform_origin_is_supported {
             // The invalid or unsupported origin has already been diagnosed above.
         } else {
+            let transform_declarations = if orthographic_rotation.is_some() {
+                declarations
+                    .iter()
+                    .filter(|(property, _)| property != "rotate")
+                    .cloned()
+                    .collect::<Vec<_>>()
+            } else {
+                declarations.to_vec()
+            };
             match qicut_parse_static_css_transform(
-                declarations,
+                &transform_declarations,
                 viewport_dimensions,
                 (width_px, height_px),
             )
@@ -5172,27 +5243,38 @@ fn qicut_parse_css_keyframes(
         let mask_tracks = qicut_parse_css_mask_keyframes(body, name, diagnostics);
         let body_without_mask_metadata = qicut_css_strip_mask_key_comments(body);
         // Euler tracks only match the native representation when every non-identity key uses one axis.
-        let (contains_3d_axis_rotation, incompatible_3d_transform_keyframes) = {
+        let (contains_3d_axis_rotation, incompatible_3d_transform_keyframes, orthographic_rotation) = {
             let mut rotation_axis = None;
             let mut incompatible = false;
+            let mut has_openfilm_stage_camera_channels = false;
             for (_, text) in qicut_css_blocks(&body_without_mask_metadata) {
                 let mut declarations = root_custom_properties.to_vec();
                 declarations.extend(qicut_parse_css_declarations(text));
                 qicut_resolve_css_custom_properties(&mut declarations);
-                let Some((_, transform_value)) = declarations
+                has_openfilm_stage_camera_channels |= declarations.iter().any(|(property, _)| {
+                    matches!(property.as_str(), "--fx-z" | "--fx-rx" | "--fx-ry")
+                });
+                let transform_value = declarations
                     .iter()
                     .rev()
                     .find(|(property, _)| property == "transform")
-                else {
-                    continue;
+                    .map(|(_, value)| value.as_str());
+                let rotate_value = declarations
+                    .iter()
+                    .rev()
+                    .find(|(property, _)| property == "rotate")
+                    .map(|(_, value)| value.as_str());
+                let parsed_rotation = if let Some(transform_value) = transform_value {
+                    if transform_value.trim().eq_ignore_ascii_case("none") {
+                        continue;
+                    }
+                    qicut_parse_css_3d_axis_rotation(transform_value).and_then(Result::ok)
+                } else {
+                    rotate_value
+                        .and_then(qicut_parse_css_individual_3d_rotation)
+                        .and_then(Result::ok)
                 };
-                if transform_value.trim().eq_ignore_ascii_case("none") {
-                    continue;
-                }
-                let Some(Ok((property, degrees))) =
-                    qicut_parse_css_3d_axis_rotation(transform_value)
-                else {
-                    incompatible = true;
+                let Some((property, degrees)) = parsed_rotation else {
                     continue;
                 };
                 if degrees.abs() <= f64::EPSILON {
@@ -5208,7 +5290,11 @@ fn qicut_parse_css_keyframes(
                     rotation_axis = Some(property);
                 }
             }
-            (rotation_axis.is_some(), incompatible)
+            (
+                rotation_axis.is_some(),
+                incompatible,
+                rotation_axis.is_some() && !has_openfilm_stage_camera_channels,
+            )
         };
         let mut filter_properties = Vec::new();
         let mut filter_signature = None;
@@ -5449,6 +5535,7 @@ fn qicut_parse_css_keyframes(
                 name: name.to_owned(),
                 tracks,
                 mask_tracks,
+                orthographic_rotation,
             });
         }
     }
@@ -5739,22 +5826,61 @@ fn qicut_parse_css_keyframe_values(
     if declaration("transform").is_none()
         && let Some(value) = declaration("rotate")
     {
-        match qicut_parse_css_rotation(value) {
-            Ok(degrees) => values.push((
-                QiCutAnimatedProperty::RotationDeg,
-                false,
-                QiCutValue::Scalar { value: degrees },
-            )),
-            Err(message) => {
-                invalid.push(QiCutAnimatedProperty::RotationDeg);
-                qicut_push_diagnostic(
-                    diagnostics,
-                    "invalid_css_keyframe_value",
-                    1,
-                    format!(
-                        "@keyframes {animation_name} has an invalid RotationDeg value: {message}."
-                    ),
-                );
+        let parsed_3d_rotation = include_3d_transform_channels
+            .then(|| qicut_parse_css_individual_3d_rotation(value))
+            .flatten();
+        if let Some(parsed_3d_rotation) = parsed_3d_rotation {
+            match parsed_3d_rotation {
+                Ok((property, degrees)) if !incompatible_3d_transform_keyframes => {
+                    values.push((property, false, QiCutValue::Scalar { value: degrees }));
+                }
+                Ok((property, degrees)) if degrees.abs() <= f64::EPSILON => {
+                    values.push((property, false, QiCutValue::Scalar { value: degrees }));
+                }
+                Ok((property, _)) => {
+                    invalid.push(property);
+                    qicut_push_diagnostic(
+                        diagnostics,
+                        "incompatible_css_3d_rotation_axes",
+                        1,
+                        format!(
+                            "@keyframes {animation_name} changes its 3D rotation axis; use one X or Y axis for the whole animation."
+                        ),
+                    );
+                }
+                Err(message) => {
+                    invalid.extend([
+                        QiCutAnimatedProperty::RotationXDeg,
+                        QiCutAnimatedProperty::RotationYDeg,
+                    ]);
+                    qicut_push_diagnostic(
+                        diagnostics,
+                        "invalid_css_keyframe_value",
+                        1,
+                        format!(
+                            "@keyframes {animation_name} has an invalid 3D rotate value: {message}."
+                        ),
+                    );
+                }
+            }
+        } else {
+            match qicut_parse_css_rotation(value) {
+                Ok(degrees) => values.push((
+                    QiCutAnimatedProperty::RotationDeg,
+                    false,
+                    QiCutValue::Scalar { value: degrees },
+                )),
+                Err(message) => {
+                    invalid.push(QiCutAnimatedProperty::RotationDeg);
+                    qicut_push_diagnostic(
+                        diagnostics,
+                        "invalid_css_keyframe_value",
+                        1,
+                        format!(
+                            "@keyframes {animation_name} has an invalid RotationDeg value: {message}."
+                        ),
+                    );
+                }
             }
         }
     }
@@ -6564,12 +6690,14 @@ fn qicut_parse_css_visual_animations(
         animation_list.iter().copied().map(Some).collect()
     };
     let mut tracks = Vec::new();
+    let mut orthographic_rotation = false;
     for animation_override in overrides {
         tracks.extend(qicut_parse_css_visual_animation_from_declarations(
             element,
             declarations,
             animation_override,
             &context,
+            &mut orthographic_rotation,
             diagnostics,
         ));
     }
@@ -6632,6 +6760,13 @@ fn qicut_parse_css_visual_animations(
         }
         parsed.tracks.push(track);
     }
+    parsed.orthographic_rotation = orthographic_rotation
+        && parsed.tracks.iter().any(|track| {
+            matches!(
+                track.property,
+                QiCutAnimatedProperty::RotationXDeg | QiCutAnimatedProperty::RotationYDeg
+            )
+        });
     parsed
 }
 
@@ -6699,6 +6834,7 @@ fn qicut_parse_css_visual_animation_from_declarations(
     declarations: &[(String, String)],
     animation_override: Option<&str>,
     context: &QiCutCssAnimationContext<'_>,
+    orthographic_rotation: &mut bool,
     diagnostics: &mut Vec<QiCutDiagnostic>,
 ) -> Vec<QiCutAnimationTrack> {
     let mut animation_name = None;
@@ -6934,6 +7070,7 @@ fn qicut_parse_css_visual_animation_from_declarations(
         qicut_css_animation_warning(element, diagnostics, &message);
         return Vec::new();
     };
+    *orthographic_rotation |= definition.orthographic_rotation;
     let input_frame_count = definition
         .mask_tracks
         .iter()
@@ -9306,6 +9443,21 @@ fn qicut_parse_clip_visual(
         source_width,
         source_height,
     );
+    let orthographic_rotation = qicut_page_css_value(declarations, "rotate")
+        .and_then(qicut_parse_css_individual_orthographic_rotation);
+    if let Some((axis, degrees)) = orthographic_rotation {
+        if let Err(message) =
+            qicut_accumulate_static_css_axis_rotation(&mut visual.transform_3d, axis, degrees)
+        {
+            qicut_css_warning(diagnostics, element, "rotate", &message);
+        }
+        let stage_camera_declared = declarations
+            .iter()
+            .any(|(property, _)| matches!(property.as_str(), "--fx-z" | "--fx-rx" | "--fx-ry"));
+        if !stage_camera_declared {
+            visual.transform_3d.projection = QiCutTransformProjection::Orthographic;
+        }
+    }
     let mut applied_static_transform = None;
     let has_static_transform = ["translate", "rotate", "scale", "transform"]
         .into_iter()
@@ -9329,8 +9481,17 @@ fn qicut_parse_clip_visual(
                 source_width,
                 source_height,
             );
+            let transform_declarations = if orthographic_rotation.is_some() {
+                declarations
+                    .iter()
+                    .filter(|(property, _)| property != "rotate")
+                    .cloned()
+                    .collect::<Vec<_>>()
+            } else {
+                declarations.to_vec()
+            };
             match qicut_parse_static_css_transform(
-                declarations,
+                &transform_declarations,
                 fallback_dimensions,
                 reference_dimensions,
             ) {
@@ -9843,6 +10004,40 @@ fn qicut_parse_css_individual_rotate(value: &str) -> Result<f64, String> {
     Ok(degrees)
 }
 
+fn qicut_parse_css_individual_orthographic_rotation(
+    value: &str,
+) -> Option<(QiCutAnimatedProperty, f64)> {
+    let parts = value.split_ascii_whitespace().collect::<Vec<_>>();
+    let [axis, angle] = parts.as_slice() else {
+        return None;
+    };
+    let property = match axis.to_ascii_lowercase().as_str() {
+        "x" => QiCutAnimatedProperty::RotationXDeg,
+        "y" => QiCutAnimatedProperty::RotationYDeg,
+        _ => return None,
+    };
+    let degrees = qicut_parse_css_angle(angle).ok()?;
+    (degrees.abs() <= 36_000.0).then_some((property, degrees))
+}
+
+fn qicut_accumulate_static_css_axis_rotation(
+    transform: &mut QiCutTransform3d,
+    axis: QiCutAnimatedProperty,
+    degrees: f64,
+) -> Result<(), String> {
+    let rotation = match axis {
+        QiCutAnimatedProperty::RotationXDeg => &mut transform.rotate_x_deg,
+        QiCutAnimatedProperty::RotationYDeg => &mut transform.rotate_y_deg,
+        _ => return Err("only the X or Y rotation axis is supported".to_owned()),
+    };
+    let combined = *rotation + degrees;
+    if !combined.is_finite() || combined.abs() > 36_000.0 {
+        return Err("combined static and OpenFilm FX rotation exceeds ±36000 degrees".to_owned());
+    }
+    *rotation = combined;
+    Ok(())
+}
+
 fn qicut_parse_css_individual_scale(value: &str) -> Result<(f64, f64), String> {
     if value.trim().eq_ignore_ascii_case("none") {
         return Ok((1.0, 1.0));
@@ -10309,7 +10504,7 @@ fn qicut_append_static_page_pseudo_layers(
             .unwrap_or(32.0);
             let QiCutOpenFilmPageLayerVisual {
                 mut visual,
-                clip_visual,
+                mut clip_visual,
                 static_transform,
                 transform_reference_dimensions,
             } = match qicut_parse_page_layer_visual(
@@ -10484,7 +10679,7 @@ fn qicut_append_static_page_pseudo_layers(
             .as_deref()
             .and_then(qicut_parse_page_text_transform)
             .unwrap_or_default();
-            let animations = qicut_parse_css_visual_animations(
+            let animation_result = qicut_parse_css_visual_animations(
                 &node.element,
                 &declarations,
                 QiCutCssAnimationContext {
@@ -10500,8 +10695,12 @@ fn qicut_append_static_page_pseudo_layers(
                     static_transform,
                 },
                 diagnostics,
-            )
-            .tracks;
+            );
+            if animation_result.orthographic_rotation {
+                visual.transform_3d.projection = QiCutTransformProjection::Orthographic;
+                clip_visual.transform_3d.projection = QiCutTransformProjection::Orthographic;
+            }
+            let animations = animation_result.tracks;
             if let Some(fill) = background_fill {
                 let id = qicut_unique_id(
                     "layer",
@@ -10792,6 +10991,29 @@ fn qicut_parse_css_dimension(value: &str) -> Result<u32, String> {
 
 fn qicut_parse_css_rotation(value: &str) -> Result<f64, String> {
     qicut_parse_css_individual_rotate(value)
+}
+
+fn qicut_parse_css_individual_3d_rotation(
+    value: &str,
+) -> Option<Result<(QiCutAnimatedProperty, f64), String>> {
+    let parts = qicut_css_whitespace_tokens(value);
+    let [axis, angle] = parts.as_slice() else {
+        return None;
+    };
+    let property = if axis.eq_ignore_ascii_case("x") {
+        QiCutAnimatedProperty::RotationXDeg
+    } else if axis.eq_ignore_ascii_case("y") {
+        QiCutAnimatedProperty::RotationYDeg
+    } else {
+        return None;
+    };
+    Some(qicut_parse_css_angle(angle).and_then(|degrees| {
+        if degrees.abs() > 36_000.0 {
+            Err("3D rotate angle must be within ±36000 degrees".to_owned())
+        } else {
+            Ok((property, degrees))
+        }
+    }))
 }
 
 fn qicut_parse_css_3d_axis_rotation(

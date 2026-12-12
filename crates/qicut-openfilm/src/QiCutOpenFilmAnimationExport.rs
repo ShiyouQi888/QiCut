@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use qicut_project::{
     QiCutAnimatedProperty, QiCutAnimationTrack, QiCutClip, QiCutCustomMaskCss, QiCutEasing,
-    QiCutEffect, QiCutMask, QiCutMaskShape, QiCutRational, QiCutValue,
+    QiCutEffect, QiCutMask, QiCutMaskShape, QiCutRational, QiCutTransformProjection, QiCutValue,
 };
 
 use super::qicut_openfilm_mask_export::{
@@ -84,6 +84,30 @@ pub fn qicut_serialize_openfilm_clip_animations(
     let mut drop_shadow_tracks = Vec::new();
     let mut total_keyframes = 0_usize;
     let mut mask_animation = false;
+    let has_orthographic_x_rotation = clip
+        .animations
+        .iter()
+        .any(|track| track.property == QiCutAnimatedProperty::RotationXDeg);
+    let has_orthographic_y_rotation = clip
+        .animations
+        .iter()
+        .any(|track| track.property == QiCutAnimatedProperty::RotationYDeg);
+    let has_orthographic_2d_rotation = clip
+        .animations
+        .iter()
+        .any(|track| track.property == QiCutAnimatedProperty::RotationDeg);
+    let orthographic_rotation_collision = clip.visual.transform_3d.projection
+        == QiCutTransformProjection::Orthographic
+        && ((has_orthographic_x_rotation && has_orthographic_y_rotation)
+            || ((has_orthographic_x_rotation || has_orthographic_y_rotation)
+                && (has_orthographic_2d_rotation
+                    || clip.visual.rotation_deg.abs() > f64::EPSILON)));
+    if orthographic_rotation_collision {
+        diagnostics.push(format!(
+            "Clip '{}' combines multiple orthographic rotation axes or 2D and 3D rotation. OpenFilm's single CSS rotate property cannot represent that combination, so its animated rotation tracks are omitted.",
+            clip.id
+        ));
+    }
     let has_custom_mask_animation = clip
         .animations
         .iter()
@@ -108,6 +132,25 @@ pub fn qicut_serialize_openfilm_clip_animations(
             continue;
         }
         seen_properties.push(track.property);
+        if orthographic_rotation_collision
+            && matches!(
+                track.property,
+                QiCutAnimatedProperty::RotationDeg
+                    | QiCutAnimatedProperty::RotationXDeg
+                    | QiCutAnimatedProperty::RotationYDeg
+            )
+        {
+            continue;
+        }
+        if clip.visual.transform_3d.projection == QiCutTransformProjection::Orthographic
+            && track.property == QiCutAnimatedProperty::DepthPx
+        {
+            diagnostics.push(format!(
+                "Clip '{}' has an orthographic depth animation; it has no visible effect without perspective and is omitted from OpenFilm export.",
+                clip.id
+            ));
+            continue;
+        }
         if qicut_openfilm_is_mask_animation_property(track.property) {
             if !conflicting_mask_animations {
                 mask_tracks.push(track);
@@ -166,6 +209,7 @@ pub fn qicut_serialize_openfilm_clip_animations(
                 &point.value,
                 clip.visual.x_px,
                 clip.visual.y_px,
+                clip.visual.transform_3d.projection,
             ) else {
                 valid = false;
                 break;
@@ -1047,6 +1091,7 @@ fn qicut_openfilm_animation_declaration(
     value: &QiCutValue,
     base_x_px: f64,
     base_y_px: f64,
+    projection: QiCutTransformProjection,
 ) -> Option<String> {
     let value_is_finite = match value {
         QiCutValue::Vector2 { x, y } => x.is_finite() && y.is_finite(),
@@ -1130,10 +1175,20 @@ fn qicut_openfilm_animation_declaration(
             format!("--fx-z: {}px;", qicut_openfilm_animation_number(scalar?))
         }
         QiCutAnimatedProperty::RotationXDeg => {
-            format!("--fx-rx: {}deg;", qicut_openfilm_animation_number(scalar?))
+            let degrees = qicut_openfilm_animation_number(scalar?);
+            if projection == QiCutTransformProjection::Orthographic {
+                format!("rotate: x {degrees}deg;")
+            } else {
+                format!("--fx-rx: {degrees}deg;")
+            }
         }
         QiCutAnimatedProperty::RotationYDeg => {
-            format!("--fx-ry: {}deg;", qicut_openfilm_animation_number(scalar?))
+            let degrees = qicut_openfilm_animation_number(scalar?);
+            if projection == QiCutTransformProjection::Orthographic {
+                format!("rotate: y {degrees}deg;")
+            } else {
+                format!("--fx-ry: {degrees}deg;")
+            }
         }
         QiCutAnimatedProperty::Opacity => {
             format!("opacity: {};", qicut_openfilm_animation_number(scalar?))

@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use qicut_project::{
     QiCutAnimatedProperty, QiCutAssetKind, QiCutClip, QiCutClipSource, QiCutCustomMaskCss,
-    QiCutEffect, QiCutObjectFit, QiCutProject, QiCutTrack, QiCutTrackKind, QiCutWebVttDocument,
-    qicut_format_webvtt_document,
+    QiCutEffect, QiCutObjectFit, QiCutProject, QiCutTrack, QiCutTrackKind,
+    QiCutTransformProjection, QiCutWebVttDocument, qicut_format_webvtt_document,
 };
 
 use super::qicut_openfilm_adjust_export::{
@@ -435,6 +435,45 @@ pub fn qicut_export_openfilm_sequence_with_compositions_and_luts(
     let mut animated_mask_clips = BTreeSet::new();
     let mut animation_clip_index = 0_usize;
     let mut animation_rule_count = 0_usize;
+    let has_perspective_3d = sequence
+        .tracks
+        .iter()
+        .flat_map(|track| &track.clips)
+        .any(|clip| {
+            clip.visual.transform_3d.projection == QiCutTransformProjection::Perspective
+                && (clip.visual.transform_3d.translate_z_px.abs() > f64::EPSILON
+                    || clip.visual.transform_3d.rotate_x_deg.abs() > f64::EPSILON
+                    || clip.visual.transform_3d.rotate_y_deg.abs() > f64::EPSILON
+                    || clip.animations.iter().any(|animation| {
+                        matches!(
+                            animation.property,
+                            QiCutAnimatedProperty::DepthPx
+                                | QiCutAnimatedProperty::RotationXDeg
+                                | QiCutAnimatedProperty::RotationYDeg
+                        )
+                    }))
+        });
+    let has_orthographic_3d = sequence
+        .tracks
+        .iter()
+        .flat_map(|track| &track.clips)
+        .any(|clip| {
+            clip.visual.transform_3d.projection == QiCutTransformProjection::Orthographic
+                && (clip.visual.transform_3d.rotate_x_deg.abs() > f64::EPSILON
+                    || clip.visual.transform_3d.rotate_y_deg.abs() > f64::EPSILON
+                    || clip.animations.iter().any(|animation| {
+                        matches!(
+                            animation.property,
+                            QiCutAnimatedProperty::RotationXDeg
+                                | QiCutAnimatedProperty::RotationYDeg
+                        )
+                    }))
+        });
+    if has_perspective_3d && has_orthographic_3d {
+        diagnostics.push(
+            "This sequence mixes perspective and orthographic 3D transforms. OpenFilm enables one project-wide camera when any --fx-z/--fx-rx/--fx-ry channel is present, so the exported orthographic rotations may appear perspective; QiCut cannot preserve mixed projection modes in an OpenFilm film.".to_owned(),
+        );
+    }
     for track in &sequence.tracks {
         if track.kind == QiCutTrackKind::Captions {
             continue;
@@ -723,6 +762,15 @@ pub fn qicut_export_openfilm_sequence_with_compositions_and_luts(
             if is_composition_page
                 || matches!(asset_kind, QiCutAssetKind::Video | QiCutAssetKind::Image)
             {
+                if clip.visual.transform_3d.projection == QiCutTransformProjection::Orthographic
+                    && (clip.visual.transform_3d.rotate_x_deg.abs() > f64::EPSILON
+                        || clip.visual.transform_3d.rotate_y_deg.abs() > f64::EPSILON)
+                {
+                    diagnostics.push(format!(
+                        "Clip '{}' has a static orthographic 3D rotation, which OpenFilm CSS export does not yet represent; its static X/Y rotation is omitted.",
+                        clip.id
+                    ));
+                }
                 let mut style = qicut_openfilm_clip_style(
                     clip,
                     animation_shorthands.get(&clip.id).map(String::as_str),
@@ -1219,19 +1267,25 @@ fn qicut_openfilm_clip_style(
         ));
     }
     let transform_3d = visual.transform_3d;
-    if transform_3d.translate_z_px.abs() > f64::EPSILON {
+    if transform_3d.projection == QiCutTransformProjection::Perspective
+        && transform_3d.translate_z_px.abs() > f64::EPSILON
+    {
         declarations.push(format!(
             "--fx-z: {}px",
             qicut_openfilm_number(transform_3d.translate_z_px)
         ));
     }
-    if transform_3d.rotate_x_deg.abs() > f64::EPSILON {
+    if transform_3d.projection == QiCutTransformProjection::Perspective
+        && transform_3d.rotate_x_deg.abs() > f64::EPSILON
+    {
         declarations.push(format!(
             "--fx-rx: {}deg",
             qicut_openfilm_number(transform_3d.rotate_x_deg)
         ));
     }
-    if transform_3d.rotate_y_deg.abs() > f64::EPSILON {
+    if transform_3d.projection == QiCutTransformProjection::Perspective
+        && transform_3d.rotate_y_deg.abs() > f64::EPSILON
+    {
         declarations.push(format!(
             "--fx-ry: {}deg",
             qicut_openfilm_number(transform_3d.rotate_y_deg)

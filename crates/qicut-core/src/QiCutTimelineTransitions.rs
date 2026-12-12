@@ -11,8 +11,9 @@ use qicut_project::{
     QiCutTimelineTransitionEdge, QiCutTimelineTransitionFadeState,
     QiCutTimelineTransitionFadeTarget, QiCutTimelineTransitionKind,
     QiCutTimelineTransitionLinkedOutgoingMoveState, QiCutTimelineTransitionLinkedSplitState,
-    QiCutTimelineTransitionSplitState, QiCutTrack, QiCutTrackKind, QiCutValue,
-    qicut_timeline_transition_is_current, qicut_timeline_transition_overlap_split_is_current,
+    QiCutTimelineTransitionSplitState, QiCutTrack, QiCutTrackKind, QiCutTransformProjection,
+    QiCutValue, qicut_timeline_transition_is_current,
+    qicut_timeline_transition_overlap_split_is_current,
     qicut_timeline_transition_white_overlay_is_current,
 };
 
@@ -1884,6 +1885,9 @@ fn qicut_transition_move_animations(
     sequence_height: u32,
     duration_us: u64,
 ) -> Result<(), QiCutCoreError> {
+    if preset == QiCutTimelineMovePreset::Flip {
+        clip.visual.transform_3d.projection = QiCutTransformProjection::Orthographic;
+    }
     if matches!(phase, QiCutTransitionMovePhase::Enter)
         && qicut_transition_move_uses_mask(preset)
         && clip.visual.mask.is_some()

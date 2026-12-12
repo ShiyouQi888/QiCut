@@ -281,7 +281,9 @@ fn qicut_composition_clip_allows_direct_layer_edit(
         _ => false,
     };
     output_dimensions_match_sequence
-        && clip.visual.transform_3d == qicut_project::QiCutTransform3d::default()
+        && clip.visual.transform_3d.translate_z_px.abs() <= f64::EPSILON
+        && clip.visual.transform_3d.rotate_x_deg.abs() <= f64::EPSILON
+        && clip.visual.transform_3d.rotate_y_deg.abs() <= f64::EPSILON
         && !clip.animations.iter().any(|track| {
             !track.keyframes.is_empty()
                 && matches!(

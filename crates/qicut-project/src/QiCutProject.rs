@@ -1973,12 +1973,33 @@ pub struct QiCutTransformAnchor {
 
 /// QiCut's native equivalent of OpenFilm `--fx-z`, `--fx-rx`, and `--fx-ry`.
 /// Depth is in sequence pixels; rotations are degrees around the clip's transform anchor.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum QiCutTransformProjection {
+    #[default]
+    Perspective,
+    Orthographic,
+}
+
+impl QiCutTransformProjection {
+    pub const fn is_perspective(&self) -> bool {
+        matches!(self, Self::Perspective)
+    }
+}
+
+/// Perspective matches QiCut's stage camera. Orthographic matches CSS 3D transforms without a
+/// `perspective` property and is used by OpenFilm's card Flip transition.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, JsonSchema, PartialEq)]
 #[serde(default)]
 pub struct QiCutTransform3d {
     pub translate_z_px: f64,
     pub rotate_x_deg: f64,
     pub rotate_y_deg: f64,
+    #[serde(
+        default,
+        skip_serializing_if = "QiCutTransformProjection::is_perspective"
+    )]
+    pub projection: QiCutTransformProjection,
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]

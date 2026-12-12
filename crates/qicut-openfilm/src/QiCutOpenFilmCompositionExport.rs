@@ -56,7 +56,9 @@ pub(super) fn qicut_openfilm_static_composition_asset_ids(
             || visual
                 .height_px
                 .is_some_and(|value| value == 0 || value > 16_384)
-            || visual.transform_3d != Default::default()
+            || visual.transform_3d.translate_z_px.abs() > f64::EPSILON
+            || visual.transform_3d.rotate_x_deg.abs() > f64::EPSILON
+            || visual.transform_3d.rotate_y_deg.abs() > f64::EPSILON
             || visual.crop != Default::default()
             || (visual.custom_mask_css.is_none()
                 && (visual.mask.is_some()

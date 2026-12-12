@@ -116,8 +116,8 @@ use qicut_project::{
     QiCutMask, QiCutObjectFit, QiCutObjectPosition, QiCutProject, QiCutRational, QiCutSequence,
     QiCutShape, QiCutTextAlign, QiCutTextAnimation, QiCutTextGradientFill, QiCutTextPreset,
     QiCutTextShadow, QiCutTextSplit, QiCutTextTransform, QiCutTextUnit, QiCutTrack, QiCutTrackKind,
-    QiCutTransform3d, QiCutTransformAnchor, QiCutValue, QiCutVideoCutoutModel, QiCutWebVttDocument,
-    qicut_parse_cube_lut,
+    QiCutTransform3d, QiCutTransformAnchor, QiCutTransformProjection, QiCutValue,
+    QiCutVideoCutoutModel, QiCutWebVttDocument, qicut_parse_cube_lut,
 };
 pub use qicut_proxy::{QiCutProxyError, QiCutProxyResult};
 use qicut_proxy::{
@@ -10160,7 +10160,9 @@ fn qicut_visual_geometry(
 }
 
 fn qicut_has_3d_transform(transform: QiCutTransform3d, animations: &[QiCutAnimationTrack]) -> bool {
-    transform != QiCutTransform3d::default()
+    transform.translate_z_px.abs() > f64::EPSILON
+        || transform.rotate_x_deg.abs() > f64::EPSILON
+        || transform.rotate_y_deg.abs() > f64::EPSILON
         || animations.iter().any(|track| {
             !track.keyframes.is_empty()
                 && matches!(
@@ -10262,16 +10264,21 @@ fn qicut_perspective_filter(
     let depth_bound = depth_track.map_or(transform_3d.translate_z_px.abs(), |track| {
         qicut_scalar_track_abs_max(track)
     });
+    let uses_perspective = transform_3d.projection == QiCutTransformProjection::Perspective;
     let camera_distance = f64::from(stage_width) * 1.38889;
     let nearest_camera_plane = camera_distance - depth_bound - stage_radius;
     let stage_pixels = u64::from(stage_width) * u64::from(stage_height);
-    if !nearest_camera_plane.is_finite()
-        || nearest_camera_plane <= camera_distance * 0.1
-        || stage_pixels > QICUT_RENDER_MAX_3D_STAGE_PIXELS
-    {
+    let near_plane_violation = uses_perspective
+        && (!nearest_camera_plane.is_finite() || nearest_camera_plane <= camera_distance * 0.1);
+    let stage_size_violation = stage_pixels > QICUT_RENDER_MAX_3D_STAGE_PIXELS;
+    if near_plane_violation || stage_size_violation {
         return Err(QiCutRenderError::InvalidEffect {
             clip_id: id.to_owned(),
-            message: "3D transform crosses or approaches the OpenFilm camera plane; reduce depth, anchor distance, or clip placement".to_owned(),
+            message: if stage_size_violation {
+                "3D transform stage exceeds the 128 megapixel render limit".to_owned()
+            } else {
+                "3D transform crosses or approaches the OpenFilm camera plane; reduce depth, anchor distance, or clip placement".to_owned()
+            },
         });
     }
 
@@ -10318,8 +10325,14 @@ fn qicut_perspective_filter(
             (&pivot_y, &rotated_y, &camera_y)
         };
         let point = format!("(({pivot})+({offset})-({center}))");
-        let denominator = format!("({camera}-({depth})-({rotated_z}))");
-        qicut_escape_filter_expression(&format!("({center})+({camera})*({point})/({denominator})"))
+        if uses_perspective {
+            let denominator = format!("({camera}-({depth})-({rotated_z}))");
+            qicut_escape_filter_expression(&format!(
+                "({center})+({camera})*({point})/({denominator})"
+            ))
+        } else {
+            qicut_escape_filter_expression(&format!("({center})+({point})"))
+        }
     };
     let x0 = destination(0, 0, true);
     let y0 = destination(0, 0, false);
