@@ -6628,6 +6628,69 @@ fn qicut_clamp_timeline_track_scroll(state: &mut QiCutDesktopState) {
         .min(track_count.saturating_sub(1));
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct QiCutTimelineClipContextState {
+    pub(super) selected_clip_count: usize,
+    pub(super) can_edit: bool,
+    pub(super) can_split: bool,
+}
+
+pub(super) fn qicut_selected_timeline_clip_context_state()
+-> Result<QiCutTimelineClipContextState, String> {
+    let state = qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    let sequence = state
+        .project
+        .as_ref()
+        .and_then(|project| {
+            project
+                .sequences
+                .iter()
+                .find(|sequence| Some(&sequence.id) == state.selected_sequence_id.as_ref())
+        })
+        .ok_or_else(|| "Select a sequence before opening the clip menu".to_owned())?;
+    let primary_clip_id = state
+        .selected_clip_id
+        .as_ref()
+        .ok_or_else(|| "Select a clip before opening the clip menu".to_owned())?;
+    let mut clip_ids = state.selected_clip_ids.clone();
+    if clip_ids.is_empty() {
+        clip_ids.push(primary_clip_id.clone());
+    }
+    clip_ids.sort();
+    clip_ids.dedup();
+    let mut can_edit = true;
+    let mut can_split = false;
+    for clip_id in &clip_ids {
+        let (track, clip) = sequence
+            .tracks
+            .iter()
+            .find_map(|track| {
+                track
+                    .clips
+                    .iter()
+                    .find(|clip| clip.id == *clip_id)
+                    .map(|clip| (track, clip))
+            })
+            .ok_or_else(|| format!("Selected clip {clip_id} no longer exists"))?;
+        can_edit &= !track.locked;
+        if clip_ids.len() == 1 && clip.id == *primary_clip_id && !track.locked {
+            let duration_us = clip
+                .timeline_duration_us()
+                .ok_or_else(|| format!("Clip has an invalid source range: {}", clip.id))?;
+            let end_us = clip
+                .start_us
+                .checked_add(duration_us)
+                .ok_or_else(|| format!("Clip timeline range overflows: {}", clip.id))?;
+            can_split = state.playhead_us > clip.start_us && state.playhead_us < end_us;
+        }
+    }
+    Ok(QiCutTimelineClipContextState {
+        selected_clip_count: clip_ids.len(),
+        can_edit,
+        can_split,
+    })
+}
+
 pub(super) fn qicut_selected_clip_gaps_available() -> bool {
     let Some(state) = qicut_lock_state() else {
         return false;

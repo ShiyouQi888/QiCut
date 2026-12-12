@@ -124,6 +124,11 @@ const QICUT_MOUSE_BUTTON_MASK: usize = 0x0013;
 const QICUT_MENU_TOGGLE_TIMELINE_SKIMMING: u32 = 0xD501;
 const QICUT_MENU_FILL_SELECTED_GAPS: u32 = 0xD502;
 const QICUT_MENU_CLOSE_GAP: u32 = 0xD503;
+const QICUT_MENU_SPLIT_CLIP: u32 = 0xD504;
+const QICUT_MENU_DELETE_CLIPS: u32 = 0xD505;
+const QICUT_MENU_RIPPLE_DELETE_CLIPS: u32 = 0xD506;
+const QICUT_MENU_DUPLICATE_CLIPS: u32 = 0xD507;
+const QICUT_MENU_COPY_CLIPS: u32 = 0xD508;
 static QICUT_MOUSE_LEAVE_TRACKED: AtomicBool = AtomicBool::new(false);
 pub(super) const QICUT_WM_REFRESH: u32 = 0x8000 + 41;
 const QICUT_WM_CANVAS_GENERATION_FINISHED: u32 = 0x8000 + 42;
@@ -10239,6 +10244,9 @@ fn qicut_handle_timeline_clip_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
     if matches!(track.kind, QiCutTrackKind::Captions) {
         return false;
     }
+    if track.locked {
+        return true;
+    }
     let Some(row_layout) = qicut_timeline::qicut_visible_track_rows_for_state(
         sequence,
         state.timeline_track_scroll,
@@ -10304,26 +10312,73 @@ fn qicut_handle_timeline_clip_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
     if !qicut_editor::qicut_select_timeline_context_clip(track_id, target_clip_id) {
         return false;
     }
-    if !qicut_editor::qicut_selected_clip_gaps_available() {
-        return true;
-    }
+    let context_state = match qicut_editor::qicut_selected_timeline_clip_context_state() {
+        Ok(context_state) => context_state,
+        Err(error) => {
+            qicut_set_status(format!("Clip menu unavailable: {error}"));
+            return true;
+        }
+    };
+    let can_fill_gaps =
+        context_state.can_edit && qicut_editor::qicut_selected_clip_gaps_available();
 
     let menu = unsafe { CreatePopupMenu() };
     if menu.is_null() {
         qicut_set_status("Windows could not create the clip menu".to_owned());
         return true;
     }
-    let label = qicut_wide("Fill gaps after selected clips (F)");
-    let flags = MF_STRING;
-    if unsafe {
-        AppendMenuW(
-            menu,
-            flags,
-            QICUT_MENU_FILL_SELECTED_GAPS as usize,
-            label.as_ptr(),
+    let append_action = |command: u32, label: &str, enabled: bool| {
+        let label = qicut_wide(label);
+        unsafe {
+            AppendMenuW(
+                menu,
+                MF_STRING | if enabled { 0 } else { MF_GRAYED },
+                command as usize,
+                label.as_ptr(),
+            ) != 0
+        }
+    };
+    let selected_clip_label = if context_state.selected_clip_count == 1 {
+        "selected clip"
+    } else {
+        "selected clips"
+    };
+    let copy_label = format!("Copy {selected_clip_label}");
+    let duplicate_label = format!("Duplicate {selected_clip_label}");
+    let delete_label = format!("Delete {selected_clip_label}");
+    let ripple_delete_label = format!("Ripple delete {selected_clip_label}");
+    let mut populated = append_action(
+        QICUT_MENU_SPLIT_CLIP,
+        "Split at playhead",
+        context_state.can_split,
+    ) && unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) != 0 }
+        && append_action(QICUT_MENU_COPY_CLIPS, &copy_label, true)
+        && append_action(
+            QICUT_MENU_DUPLICATE_CLIPS,
+            &duplicate_label,
+            context_state.can_edit,
         )
-    } == 0
-    {
+        && unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) != 0 }
+        && append_action(
+            QICUT_MENU_DELETE_CLIPS,
+            &delete_label,
+            context_state.can_edit,
+        )
+        && append_action(
+            QICUT_MENU_RIPPLE_DELETE_CLIPS,
+            &ripple_delete_label,
+            context_state.can_edit,
+        );
+    if can_fill_gaps {
+        populated = populated
+            && unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) != 0 }
+            && append_action(
+                QICUT_MENU_FILL_SELECTED_GAPS,
+                "Fill gaps after selected clips (F)",
+                true,
+            );
+    }
+    if !populated {
         unsafe { DestroyMenu(menu) };
         qicut_set_status("Windows could not populate the clip menu".to_owned());
         return true;
@@ -10346,10 +10401,17 @@ fn qicut_handle_timeline_clip_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
         ) as u32
     };
     unsafe { DestroyMenu(menu) };
-    if command == QICUT_MENU_FILL_SELECTED_GAPS
-        && let Err(error) = qicut_editor::qicut_fill_selected_clip_gaps()
-    {
-        qicut_set_status(format!("Fill gaps failed: {error}"));
+    let result = match command {
+        QICUT_MENU_SPLIT_CLIP => qicut_editor::qicut_split_selected_clip(),
+        QICUT_MENU_COPY_CLIPS => qicut_editor::qicut_copy_selected_timeline_clips().map(|_| ()),
+        QICUT_MENU_DUPLICATE_CLIPS => qicut_editor::qicut_duplicate_selected_clip(),
+        QICUT_MENU_DELETE_CLIPS => qicut_editor::qicut_delete_selected_clip(),
+        QICUT_MENU_RIPPLE_DELETE_CLIPS => qicut_editor::qicut_ripple_delete_selected_clip(),
+        QICUT_MENU_FILL_SELECTED_GAPS => qicut_editor::qicut_fill_selected_clip_gaps(),
+        _ => Ok(()),
+    };
+    if let Err(error) = result {
+        qicut_set_status(format!("Clip action failed: {error}"));
     }
     unsafe { InvalidateRect(hwnd, null(), 0) };
     true
