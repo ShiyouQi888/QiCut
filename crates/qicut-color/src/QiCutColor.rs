@@ -106,22 +106,20 @@ fn qicut_color_wheels_cube_for_domain(wheels: [[f64; 4]; 3], acescct_input: bool
         s_contrast: 1.0,
     };
     let grade = qicut_compile_grading_tone(&parameters);
-    let mut cube = String::with_capacity(QICUT_TONE_LUT_SIZE * 56);
-    cube.push_str(if acescct_input {
-        r#"TITLE "QiCut OpenFilm Color Wheels ACEScct"
-LUT_1D_SIZE 4096
-DOMAIN_MIN 0 0 0
-DOMAIN_MAX 1 1 1
-"#
+    let domain_min = if acescct_input { -0.25_f64 } else { 0.0 };
+    let domain_max = if acescct_input { 1.5_f64 } else { 1.0 };
+    let title = if acescct_input {
+        "QiCut OpenFilm Color Wheels ACEScct"
     } else {
-        r#"TITLE "QiCut OpenFilm Color Wheels"
-LUT_1D_SIZE 4096
-DOMAIN_MIN 0 0 0
-DOMAIN_MAX 1 1 1
-"#
-    });
+        "QiCut OpenFilm Color Wheels"
+    };
+    let mut cube = String::with_capacity(QICUT_TONE_LUT_SIZE * 56);
+    cube.push_str(&format!(
+        "TITLE \"{title}\"\nLUT_1D_SIZE {QICUT_TONE_LUT_SIZE}\nDOMAIN_MIN {domain_min} {domain_min} {domain_min}\nDOMAIN_MAX {domain_max} {domain_max} {domain_max}\n"
+    ));
     for index in 0..QICUT_TONE_LUT_SIZE {
-        let input = index as f64 / (QICUT_TONE_LUT_SIZE - 1) as f64;
+        let input = domain_min
+            + (domain_max - domain_min) * index as f64 / (QICUT_TONE_LUT_SIZE - 1) as f64;
         let rgb: [f64; 3] = if acescct_input {
             let mut color = [input; 3];
             grade.apply(&mut color);

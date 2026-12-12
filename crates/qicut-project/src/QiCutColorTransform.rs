@@ -21,7 +21,7 @@ const QICUT_CTF_LUT_BAKE_EDGE: usize = 65;
 const QICUT_CTF_MAX_CHAIN_TABLE_VALUES: usize = 8_000_000;
 const QICUT_CTF_FLOAT_MIN: f64 = 1.175_494_350_822_287_5e-38;
 
-const QICUT_ACESCCT_ADJUST_LUT_SIZE: usize = 4096;
+const QICUT_ACESCCT_GRADE_LUT_SIZE: usize = 4096;
 
 /// OpenFilm basic-grade stages compiled for a clip that already entered ACEScct.
 /// Primary/tone remain channel-separable LUT1D stages; saturation stays an RGB matrix between them.
@@ -88,7 +88,9 @@ pub fn qicut_color_adjust_acescct_luts(
         None
     };
     let primary_cube = primary_xml
-        .map(|xml| qicut_compile_adjustment_stage_lut(&xml, "QiCut OpenFilm Basic Primary ACEScct"))
+        .map(|xml| {
+            qicut_compile_color_grade_stage_lut(&xml, "QiCut OpenFilm Basic Primary ACEScct")
+        })
         .transpose()?;
 
     let mut tone_zones = Vec::with_capacity(2);
@@ -107,7 +109,7 @@ pub fn qicut_color_adjust_acescct_luts(
     let tone_cube = if tone_zones.is_empty() {
         None
     } else {
-        Some(qicut_compile_adjustment_stage_lut(
+        Some(qicut_compile_color_grade_stage_lut(
             &format!(
                 "<GradingTone inBitDepth=\"32f\" outBitDepth=\"32f\" style=\"log\">{}</GradingTone>",
                 tone_zones.join(""),
@@ -123,10 +125,52 @@ pub fn qicut_color_adjust_acescct_luts(
     })
 }
 
-fn qicut_compile_adjustment_stage_lut(operation_xml: &str, title: &str) -> Result<String, String> {
+/// Compile QiCut's editable RGB splines as an OpenFilm log-style CTF curve in an ACEScct domain.
+pub fn qicut_rgb_curves_acescct_cube(
+    master: &[[f64; 2]],
+    red: &[[f64; 2]],
+    green: &[[f64; 2]],
+    blue: &[[f64; 2]],
+) -> Result<String, String> {
+    let effect = QiCutEffect::RgbCurves {
+        master: master.to_vec(),
+        red: red.to_vec(),
+        green: green.to_vec(),
+        blue: blue.to_vec(),
+    };
+    if !qicut_effect_is_valid(&effect) {
+        return Err("OpenFilm RGB curves are outside QiCut's supported ranges".to_owned());
+    }
+    let channel_xml = |name: &str, points: &[[f64; 2]]| {
+        let control_points = points
+            .iter()
+            .flat_map(|point| point.iter().copied())
+            .map(qicut_color_adjust_xml_number)
+            .collect::<Vec<_>>()
+            .join(" ");
+        let slopes = std::iter::repeat_n("0", points.len())
+            .collect::<Vec<_>>()
+            .join(" ");
+        format!(
+            "<{name}><ControlPoints>{control_points}</ControlPoints><Slopes>{slopes}</Slopes></{name}>"
+        )
+    };
+    let operation_xml = format!(
+        "<GradingRGBCurve inBitDepth=\"32f\" outBitDepth=\"32f\" style=\"log\">{}{}</GradingRGBCurve>",
+        channel_xml("Master", master),
+        [
+            channel_xml("Red", red),
+            channel_xml("Green", green),
+            channel_xml("Blue", blue),
+        ]
+        .join(""),
+    );
+    qicut_compile_color_grade_stage_lut(&operation_xml, "QiCut OpenFilm RGB Curves ACEScct")
+}
+fn qicut_compile_color_grade_stage_lut(operation_xml: &str, title: &str) -> Result<String, String> {
     let source = format!("<ProcessList version=\"2.5\">{operation_xml}</ProcessList>");
     let document = Document::parse(&source)
-        .map_err(|error| format!("Unable to compile OpenFilm basic grade: {error}"))?;
+        .map_err(|error| format!("Unable to compile OpenFilm color-grade stage: {error}"))?;
     let root = document.root_element();
     let version = qicut_parse_ctf_version(root, "ctf")?;
     let nodes = qicut_transform_nodes(root, "CTF")?;
@@ -138,11 +182,11 @@ fn qicut_compile_adjustment_stage_lut(operation_xml: &str, title: &str) -> Resul
     let domain_min = -0.25_f64;
     let domain_max = 1.5_f64;
     let mut cube = format!(
-        "TITLE \"{title}\"\nLUT_1D_SIZE {QICUT_ACESCCT_ADJUST_LUT_SIZE}\nDOMAIN_MIN {domain_min} {domain_min} {domain_min}\nDOMAIN_MAX {domain_max} {domain_max} {domain_max}\n"
+        "TITLE \"{title}\"\nLUT_1D_SIZE {QICUT_ACESCCT_GRADE_LUT_SIZE}\nDOMAIN_MIN {domain_min} {domain_min} {domain_min}\nDOMAIN_MAX {domain_max} {domain_max} {domain_max}\n"
     );
-    for index in 0..QICUT_ACESCCT_ADJUST_LUT_SIZE {
+    for index in 0..QICUT_ACESCCT_GRADE_LUT_SIZE {
         let input = domain_min
-            + (domain_max - domain_min) * index as f64 / (QICUT_ACESCCT_ADJUST_LUT_SIZE - 1) as f64;
+            + (domain_max - domain_min) * index as f64 / (QICUT_ACESCCT_GRADE_LUT_SIZE - 1) as f64;
         let mut color = [input; 3];
         operation.apply(&mut color);
         if color

@@ -123,7 +123,7 @@ use qicut_project::{
     QiCutTextShadow, QiCutTextSplit, QiCutTextTransform, QiCutTextUnit, QiCutTrack, QiCutTrackKind,
     QiCutTransform3d, QiCutTransformAnchor, QiCutTransformProjection, QiCutValue,
     QiCutVideoCutoutModel, QiCutWebVttDocument, qicut_color_adjust_acescct_luts,
-    qicut_openfilm_filter_interpolate, qicut_parse_cube_lut,
+    qicut_openfilm_filter_interpolate, qicut_parse_cube_lut, qicut_rgb_curves_acescct_cube,
 };
 pub use qicut_proxy::{QiCutProxyError, QiCutProxyResult};
 use qicut_proxy::{
@@ -4248,8 +4248,14 @@ impl QiCutRenderEngine {
                         green,
                         blue,
                     } => {
-                        let cache_key = serde_json::to_string(&(master, red, green, blue))
-                            .map_err(|error| QiCutRenderError::Media(error.to_string()))?;
+                        let cache_key = serde_json::to_string(&(
+                            master,
+                            red,
+                            green,
+                            blue,
+                            acescct_working_space,
+                        ))
+                        .map_err(|error| QiCutRenderError::Media(error.to_string()))?;
                         if rgb_curve_paths.contains_key(&cache_key) {
                             continue;
                         }
@@ -4276,8 +4282,12 @@ impl QiCutRenderEngine {
                             .map_err(QiCutRenderError::Io)?;
                         let cached_path =
                             curve_directory.join(format!("curve-{}.cube", rgb_curve_paths.len()));
-                        let cube_text = qicut_rgb_curves_cube(master, red, green, blue)
-                            .map_err(QiCutRenderError::Media)?;
+                        let cube_text = if acescct_working_space {
+                            qicut_rgb_curves_acescct_cube(master, red, green, blue)
+                        } else {
+                            qicut_rgb_curves_cube(master, red, green, blue)
+                        }
+                        .map_err(QiCutRenderError::Media)?;
                         tokio::fs::write(&cached_path, cube_text.as_bytes())
                             .await
                             .map_err(QiCutRenderError::Io)?;
@@ -9474,8 +9484,9 @@ fn qicut_append_shared_color_grade_filters(
                 green,
                 blue,
             } => {
-                let cache_key = serde_json::to_string(&(master, red, green, blue))
-                    .map_err(|error| QiCutRenderError::Media(error.to_string()))?;
+                let cache_key =
+                    serde_json::to_string(&(master, red, green, blue, acescct_working_space))
+                        .map_err(|error| QiCutRenderError::Media(error.to_string()))?;
                 let path = lut_paths.rgb_curves.get(&cache_key).ok_or_else(|| {
                     QiCutRenderError::InvalidEffect {
                         clip_id: clip_id.to_owned(),
@@ -9947,8 +9958,9 @@ fn qicut_visual_geometry(
                     green,
                     blue,
                 } => {
-                    let cache_key = serde_json::to_string(&(master, red, green, blue))
-                        .map_err(|error| QiCutRenderError::Media(error.to_string()))?;
+                    let cache_key =
+                        serde_json::to_string(&(master, red, green, blue, acescct_working_space))
+                            .map_err(|error| QiCutRenderError::Media(error.to_string()))?;
                     let path = lut_paths.rgb_curves.get(&cache_key).ok_or_else(|| {
                         QiCutRenderError::InvalidEffect {
                             clip_id: clip.id.clone(),

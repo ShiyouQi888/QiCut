@@ -5,7 +5,7 @@ use std::{fs, path::Path, process::Stdio};
 use qicut_core::QiCutProjectStore;
 use qicut_project::{
     QiCutAnimatedProperty, QiCutClip, QiCutEffect, QiCutHueCurves, QiCutProject, QiCutTrackKind,
-    qicut_color_adjust_acescct_luts,
+    qicut_color_adjust_acescct_luts, qicut_rgb_curves_acescct_cube,
 };
 use tempfile::Builder;
 use tokio::{
@@ -288,8 +288,12 @@ fn qicut_clip_color_lut_filters(
                 green,
                 blue,
             } => {
-                let cube = qicut_rgb_curves_cube(master, red, green, blue)
-                    .map_err(QiCutRenderError::Media)?;
+                let cube = if acescct_working_space {
+                    qicut_rgb_curves_acescct_cube(master, red, green, blue)
+                } else {
+                    qicut_rgb_curves_cube(master, red, green, blue)
+                }
+                .map_err(QiCutRenderError::Media)?;
                 Some(qicut_staged_lut_filter(
                     staging_directory,
                     &format!("rgb-curves-{index}"),
