@@ -9351,6 +9351,46 @@ pub(super) fn qicut_visible_track_gap_at(
     Ok(None)
 }
 
+pub(super) fn qicut_visible_track_paste_available(visible_row: usize) -> Result<bool, String> {
+    let state = qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    if state.busy {
+        return Ok(false);
+    }
+    let Some(clipboard) = state.timeline_clipboard.as_ref() else {
+        return Ok(false);
+    };
+    let project = state
+        .project
+        .as_ref()
+        .ok_or_else(|| "Create or open a project first".to_owned())?;
+    let sequence = project
+        .sequences
+        .iter()
+        .find(|sequence| Some(&sequence.id) == state.selected_sequence_id.as_ref())
+        .ok_or_else(|| "Select a sequence before pasting clips".to_owned())?;
+    let track_index = state.timeline_track_scroll.saturating_add(visible_row);
+    let track = sequence
+        .tracks
+        .get(track_index)
+        .ok_or_else(|| "The visible track row no longer exists".to_owned())?;
+    if track.locked {
+        return Ok(false);
+    }
+    let has_clips = !clipboard.items.is_empty();
+    let has_captions = !clipboard.captions.is_empty();
+    Ok(if has_clips && !has_captions {
+        track.kind != QiCutTrackKind::Captions
+            && clipboard
+                .items
+                .iter()
+                .all(|item| item.track_kind.is_none_or(|kind| kind == track.kind))
+    } else if has_captions && !has_clips {
+        track.kind == QiCutTrackKind::Captions
+    } else {
+        false
+    })
+}
+
 pub(super) fn qicut_visible_track_can_delete(visible_row: usize) -> Result<bool, String> {
     let state = qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
     let project = state
@@ -12860,6 +12900,53 @@ pub(super) fn qicut_copy_selected_timeline_clips() -> Result<usize, String> {
 pub(super) fn qicut_cut_selected_timeline_clips() -> Result<(), String> {
     qicut_copy_selected_timeline_clips()?;
     qicut_delete_selected_clip()
+}
+
+pub(super) fn qicut_paste_timeline_clipboard_at_track(
+    track_id: String,
+    at_us: u64,
+) -> Result<(), String> {
+    let (sequence_id, clipboard) = {
+        let state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        if state.busy {
+            return Err("Wait for the current render or import to finish".to_owned());
+        }
+        let sequence_id = state
+            .selected_sequence_id
+            .clone()
+            .ok_or_else(|| "Select a sequence before pasting clips".to_owned())?;
+        let project = state
+            .project
+            .as_ref()
+            .ok_or_else(|| "Create or open a project first".to_owned())?;
+        let sequence = project
+            .sequences
+            .iter()
+            .find(|sequence| sequence.id == sequence_id)
+            .ok_or_else(|| "The selected sequence no longer exists".to_owned())?;
+        let track = sequence
+            .tracks
+            .iter()
+            .find(|track| track.id == track_id)
+            .ok_or_else(|| "The target track no longer exists".to_owned())?;
+        if track.locked {
+            return Err("The target track is locked".to_owned());
+        }
+        let clipboard = state
+            .timeline_clipboard
+            .clone()
+            .ok_or_else(|| "Copy one or more timeline items before pasting".to_owned())?;
+        (sequence_id, clipboard)
+    };
+    qicut_paste_timeline_clipboard(
+        clipboard,
+        sequence_id,
+        at_us,
+        Some(track_id),
+        QiCutTimelinePasteMode::Place,
+        "Pasted timeline clips",
+    )
 }
 
 pub(super) fn qicut_paste_timeline_clips() -> Result<(), String> {

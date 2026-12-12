@@ -134,6 +134,7 @@ const QICUT_MENU_RIPPLE_TRIM_END: u32 = 0xD50A;
 const QICUT_MENU_LINK_CLIPS: u32 = 0xD50B;
 const QICUT_MENU_UNLINK_CLIPS: u32 = 0xD50C;
 const QICUT_MENU_COMPOUND_CLIPS: u32 = 0xD50D;
+const QICUT_MENU_PASTE_AT_POINT: u32 = 0xD50E;
 static QICUT_MOUSE_LEAVE_TRACKED: AtomicBool = AtomicBool::new(false);
 pub(super) const QICUT_WM_REFRESH: u32 = 0x8000 + 41;
 const QICUT_WM_CANVAS_GENERATION_FINISHED: u32 = 0x8000 + 42;
@@ -10300,16 +10301,28 @@ fn qicut_handle_timeline_clip_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
         let offset_px = (x - timeline_left).clamp(0, timeline_width as i32) as u128;
         let offset_us = (u128::from(view_duration_us) * offset_px + width_px / 2) / width_px;
         let at_us = view_start_us.saturating_add(offset_us.min(u128::from(u64::MAX)) as u64);
+        let track_id = track.id.clone();
         drop(state);
-        return match qicut_editor::qicut_visible_track_gap_at(visible_row, at_us) {
-            Ok(Some((track_id, gap_start_us, gap_end_us))) => unsafe {
-                qicut_show_close_gap_context_menu(hwnd, x, y, track_id, gap_start_us, gap_end_us)
-            },
-            Ok(None) => false,
+        let gap = match qicut_editor::qicut_visible_track_gap_at(visible_row, at_us) {
+            Ok(Some((_, start_us, end_us))) => Some((start_us, end_us)),
+            Ok(None) => None,
             Err(error) => {
                 qicut_set_status(format!("Gap lookup failed: {error}"));
-                true
+                return true;
             }
+        };
+        let can_paste = match qicut_editor::qicut_visible_track_paste_available(visible_row) {
+            Ok(can_paste) => can_paste,
+            Err(error) => {
+                qicut_set_status(format!("Paste availability check failed: {error}"));
+                return true;
+            }
+        };
+        if gap.is_none() && !can_paste {
+            return false;
+        }
+        return unsafe {
+            qicut_show_timeline_lane_context_menu(hwnd, x, y, track_id, at_us, gap, can_paste)
         };
     };
     let track_id = track.id.clone();
@@ -10456,37 +10469,56 @@ fn qicut_handle_timeline_clip_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
     unsafe { InvalidateRect(hwnd, null(), 0) };
     true
 }
-unsafe fn qicut_show_close_gap_context_menu(
+unsafe fn qicut_show_timeline_lane_context_menu(
     hwnd: HWND,
     x: i32,
     y: i32,
     track_id: String,
-    gap_start_us: u64,
-    gap_end_us: u64,
+    at_us: u64,
+    gap: Option<(u64, u64)>,
+    can_paste: bool,
 ) -> bool {
     let menu = unsafe { CreatePopupMenu() };
     if menu.is_null() {
-        qicut_set_status("Windows could not create the gap menu".to_owned());
+        qicut_set_status("Windows could not create the track lane menu".to_owned());
         return true;
     }
-    let label = qicut_wide("Close this gap");
-    if unsafe {
-        AppendMenuW(
-            menu,
-            MF_STRING,
-            QICUT_MENU_CLOSE_GAP as usize,
-            label.as_ptr(),
-        )
-    } == 0
-    {
+    let mut populated = true;
+    if gap.is_some() {
+        let label = qicut_wide("Close this gap");
+        populated = unsafe {
+            AppendMenuW(
+                menu,
+                MF_STRING,
+                QICUT_MENU_CLOSE_GAP as usize,
+                label.as_ptr(),
+            ) != 0
+        };
+    }
+    if can_paste {
+        if gap.is_some() {
+            populated = populated && unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) != 0 };
+        }
+        let label = qicut_wide("Paste here");
+        populated = populated
+            && unsafe {
+                AppendMenuW(
+                    menu,
+                    MF_STRING,
+                    QICUT_MENU_PASTE_AT_POINT as usize,
+                    label.as_ptr(),
+                ) != 0
+            };
+    }
+    if !populated {
         unsafe { DestroyMenu(menu) };
-        qicut_set_status("Windows could not populate the gap menu".to_owned());
+        qicut_set_status("Windows could not populate the track lane menu".to_owned());
         return true;
     }
     let mut point = POINT { x, y };
     if unsafe { ClientToScreen(hwnd, &mut point) } == 0 {
         unsafe { DestroyMenu(menu) };
-        qicut_set_status("Windows could not locate the gap menu".to_owned());
+        qicut_set_status("Windows could not locate the track lane menu".to_owned());
         return true;
     }
     let command = unsafe {
@@ -10501,11 +10533,20 @@ unsafe fn qicut_show_close_gap_context_menu(
         ) as u32
     };
     unsafe { DestroyMenu(menu) };
-    if command == QICUT_MENU_CLOSE_GAP
-        && let Err(error) =
-            qicut_editor::qicut_close_gap_in_track(track_id, gap_start_us, gap_end_us)
-    {
-        qicut_set_status(format!("Close gap failed: {error}"));
+    let result = match command {
+        QICUT_MENU_CLOSE_GAP => gap.map_or_else(
+            || Err("The clicked gap is no longer available".to_owned()),
+            |(start_us, end_us)| {
+                qicut_editor::qicut_close_gap_in_track(track_id.clone(), start_us, end_us)
+            },
+        ),
+        QICUT_MENU_PASTE_AT_POINT => {
+            qicut_editor::qicut_paste_timeline_clipboard_at_track(track_id, at_us)
+        }
+        _ => Ok(()),
+    };
+    if let Err(error) = result {
+        qicut_set_status(format!("Timeline lane action failed: {error}"));
     }
     unsafe { InvalidateRect(hwnd, null(), 0) };
     true
