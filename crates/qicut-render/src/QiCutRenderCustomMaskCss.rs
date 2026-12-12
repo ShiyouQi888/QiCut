@@ -3,6 +3,7 @@ use qicut_project::{QiCutAnimatedProperty, QiCutAnimationTrack, QiCutCustomMaskC
 pub const QICUT_CSS_MASK_MAX_LAYERS: usize = 8;
 pub const QICUT_CSS_MASK_MAX_STOPS: usize = 32;
 pub const QICUT_CSS_MASK_MAX_EXPRESSION_BYTES: usize = 2 << 20;
+const QICUT_CSS_MASK_MAX_REPEAT_TILES: f64 = 1_048_576.0;
 
 enum QiCutCssMaskLayer {
     Linear {
@@ -56,9 +57,24 @@ struct QiCutCssMaskLayout {
     height_px: f64,
     offset_x_px: f64,
     offset_y_px: f64,
-    repeat_x: bool,
-    repeat_y: bool,
+    repeat_x: QiCutCssMaskAxisRepeat,
+    repeat_y: QiCutCssMaskAxisRepeat,
     clip_to_box: bool,
+}
+
+#[derive(Clone, Copy)]
+enum QiCutCssMaskRepeatMode {
+    Repeat,
+    NoRepeat,
+    Space,
+    Round,
+}
+
+#[derive(Clone, Copy)]
+enum QiCutCssMaskAxisRepeat {
+    Repeat,
+    NoRepeat,
+    Space { period_px: f64 },
 }
 
 pub(super) fn qicut_custom_mask_css_filter(
@@ -334,19 +350,87 @@ fn qicut_css_mask_layout(
     };
     let (position_x, position_y) = qicut_css_mask_position(position)?;
     let (repeat_x, repeat_y) = qicut_css_mask_repeat(repeat)?;
+    let (width_px, offset_x_px, repeat_x) =
+        qicut_css_mask_resolve_repeat_axis(box_width, width_px, position_x, repeat_x)?;
+    let (height_px, offset_y_px, repeat_y) =
+        qicut_css_mask_resolve_repeat_axis(box_height, height_px, position_y, repeat_y)?;
     Ok(QiCutCssMaskLayout {
         width_px,
         height_px,
-        offset_x_px: (box_width - width_px) * position_x.percent
-            + box_width * position_x.box_percent
-            + position_x.offset_px,
-        offset_y_px: (box_height - height_px) * position_y.percent
-            + box_height * position_y.box_percent
-            + position_y.offset_px,
+        offset_x_px,
+        offset_y_px,
         repeat_x,
         repeat_y,
         clip_to_box: !clip.trim().eq_ignore_ascii_case("no-clip"),
     })
+}
+
+fn qicut_css_mask_resolve_repeat_axis(
+    box_size_px: f64,
+    mut tile_size_px: f64,
+    position: QiCutCssMaskAxisPosition,
+    repeat: QiCutCssMaskRepeatMode,
+) -> Result<(f64, f64, QiCutCssMaskAxisRepeat), String> {
+    let positioned_offset = |tile_size_px: f64| {
+        (box_size_px - tile_size_px) * position.percent
+            + box_size_px * position.box_percent
+            + position.offset_px
+    };
+    match repeat {
+        QiCutCssMaskRepeatMode::Repeat => Ok((
+            tile_size_px,
+            positioned_offset(tile_size_px),
+            QiCutCssMaskAxisRepeat::Repeat,
+        )),
+        QiCutCssMaskRepeatMode::NoRepeat => Ok((
+            tile_size_px,
+            positioned_offset(tile_size_px),
+            QiCutCssMaskAxisRepeat::NoRepeat,
+        )),
+        QiCutCssMaskRepeatMode::Space if tile_size_px > 0.0 => {
+            let count = (box_size_px / tile_size_px).floor();
+            if !count.is_finite() || count > QICUT_CSS_MASK_MAX_REPEAT_TILES {
+                return Err("custom CSS mask-repeat exceeds QiCut's tile-count bounds".to_owned());
+            }
+            if count >= 2.0 {
+                let period_px = (box_size_px - tile_size_px) / (count - 1.0);
+                if !period_px.is_finite() || period_px < tile_size_px {
+                    return Err("custom CSS mask-repeat space layout is invalid".to_owned());
+                }
+                Ok((
+                    tile_size_px,
+                    0.0,
+                    QiCutCssMaskAxisRepeat::Space { period_px },
+                ))
+            } else {
+                Ok((
+                    tile_size_px,
+                    positioned_offset(tile_size_px),
+                    QiCutCssMaskAxisRepeat::NoRepeat,
+                ))
+            }
+        }
+        QiCutCssMaskRepeatMode::Round if tile_size_px > 0.0 => {
+            let approximate_count = box_size_px / tile_size_px;
+            if !approximate_count.is_finite()
+                || approximate_count > QICUT_CSS_MASK_MAX_REPEAT_TILES + 0.5
+            {
+                return Err("custom CSS mask-repeat exceeds QiCut's tile-count bounds".to_owned());
+            }
+            let count = approximate_count.round().max(1.0);
+            tile_size_px = box_size_px / count;
+            Ok((
+                tile_size_px,
+                positioned_offset(tile_size_px),
+                QiCutCssMaskAxisRepeat::Repeat,
+            ))
+        }
+        QiCutCssMaskRepeatMode::Space | QiCutCssMaskRepeatMode::Round => Ok((
+            tile_size_px,
+            positioned_offset(tile_size_px),
+            QiCutCssMaskAxisRepeat::NoRepeat,
+        )),
+    }
 }
 
 fn qicut_css_mask_dimension(value: &str, reference: f64) -> Result<f64, String> {
@@ -526,18 +610,28 @@ fn qicut_css_mask_position_offset(value: &str) -> Result<(f64, f64), String> {
     }
 }
 
-fn qicut_css_mask_repeat(value: &str) -> Result<(bool, bool), String> {
+fn qicut_css_mask_repeat(
+    value: &str,
+) -> Result<(QiCutCssMaskRepeatMode, QiCutCssMaskRepeatMode), String> {
     let tokens = qicut_split_css_components(value);
     let repeat = |token: &str| match token.trim().to_ascii_lowercase().as_str() {
-        "repeat" => Ok(true),
-        "no-repeat" => Ok(false),
+        "repeat" => Ok(QiCutCssMaskRepeatMode::Repeat),
+        "no-repeat" => Ok(QiCutCssMaskRepeatMode::NoRepeat),
+        "space" => Ok(QiCutCssMaskRepeatMode::Space),
+        "round" => Ok(QiCutCssMaskRepeatMode::Round),
         _ => Err(format!(
             "custom CSS mask-repeat value is unsupported: {token}"
         )),
     };
     match tokens.as_slice() {
-        [one] if one.eq_ignore_ascii_case("repeat-x") => Ok((true, false)),
-        [one] if one.eq_ignore_ascii_case("repeat-y") => Ok((false, true)),
+        [one] if one.eq_ignore_ascii_case("repeat-x") => Ok((
+            QiCutCssMaskRepeatMode::Repeat,
+            QiCutCssMaskRepeatMode::NoRepeat,
+        )),
+        [one] if one.eq_ignore_ascii_case("repeat-y") => Ok((
+            QiCutCssMaskRepeatMode::NoRepeat,
+            QiCutCssMaskRepeatMode::Repeat,
+        )),
         [one] => {
             let repeat = repeat(one)?;
             Ok((repeat, repeat))
@@ -1747,8 +1841,10 @@ fn qicut_css_mask_layer_expression(
         qicut_css_mask_number(f64::from(padding)),
         qicut_css_mask_number(layout.offset_y_px),
     );
-    let x = qicut_css_mask_axis_expression(&raw_x, width, layout.repeat_x);
-    let y = qicut_css_mask_axis_expression(&raw_y, height, layout.repeat_y);
+    let (x, repeat_clip_x) =
+        qicut_css_mask_axis_expression(&raw_x, width, f64::from(box_width), layout.repeat_x);
+    let (y, repeat_clip_y) =
+        qicut_css_mask_axis_expression(&raw_y, height, f64::from(box_height), layout.repeat_y);
     let mut clip = Vec::new();
     if layout.clip_to_box {
         let box_x = format!("(X+0.5-{})", qicut_css_mask_number(f64::from(padding)));
@@ -1762,17 +1858,11 @@ fn qicut_css_mask_layer_expression(
             qicut_css_mask_number(f64::from(box_height))
         ));
     }
-    if !layout.repeat_x {
-        clip.push(format!(
-            "gte({raw_x},0)*lt({raw_x},{})",
-            qicut_css_mask_number(width)
-        ));
+    if let Some(repeat_clip_x) = repeat_clip_x {
+        clip.push(repeat_clip_x);
     }
-    if !layout.repeat_y {
-        clip.push(format!(
-            "gte({raw_y},0)*lt({raw_y},{})",
-            qicut_css_mask_number(height)
-        ));
+    if let Some(repeat_clip_y) = repeat_clip_y {
+        clip.push(repeat_clip_y);
     }
     let mask = match layer {
         QiCutCssMaskLayer::Linear {
@@ -1848,12 +1938,36 @@ fn qicut_css_mask_layer_expression(
     }
 }
 
-fn qicut_css_mask_axis_expression(position: &str, size: f64, repeating: bool) -> String {
-    if repeating {
-        let size = qicut_css_mask_number(size);
-        format!("mod(mod(({position}),{size})+{size},{size})")
-    } else {
-        position.to_owned()
+fn qicut_css_mask_axis_expression(
+    position: &str,
+    size: f64,
+    area_size: f64,
+    repeat: QiCutCssMaskAxisRepeat,
+) -> (String, Option<String>) {
+    match repeat {
+        QiCutCssMaskAxisRepeat::Repeat if size > 0.0 => {
+            let size = qicut_css_mask_number(size);
+            (format!("mod(mod(({position}),{size})+{size},{size})"), None)
+        }
+        QiCutCssMaskAxisRepeat::Space { period_px } if period_px > 0.0 && size > 0.0 => {
+            let period = qicut_css_mask_number(period_px);
+            let local = format!("mod(mod(({position}),{period})+{period},{period})");
+            let clip = format!(
+                "gte({position},0)*lt({position},{})*lt({local},{})",
+                qicut_css_mask_number(area_size),
+                qicut_css_mask_number(size),
+            );
+            (local, Some(clip))
+        }
+        QiCutCssMaskAxisRepeat::Repeat
+        | QiCutCssMaskAxisRepeat::NoRepeat
+        | QiCutCssMaskAxisRepeat::Space { .. } => (
+            position.to_owned(),
+            Some(format!(
+                "gte({position},0)*lt({position},{})",
+                qicut_css_mask_number(size)
+            )),
+        ),
     }
 }
 
