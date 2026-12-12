@@ -270,5 +270,6 @@ fn qicut_filter_at(table: Option<&[f64]>, x: f64) -> f64 {
 }
 
 fn qicut_filter_round(value: f64) -> f64 {
-    (value * 1000.0).round() / 1000.0
+    // JavaScript Math.round is floor(x + 0.5), including negative half ties.
+    (value * 1000.0 + 0.5).floor() / 1000.0
 }

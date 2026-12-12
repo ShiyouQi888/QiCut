@@ -91,7 +91,8 @@ use html5ever::{
 use qicut_media::{QiCutMediaInfo, QiCutMediaProbe};
 use qicut_openfilm_lut::{
     QiCutOpenFilmLutChainOptions, QiCutOpenFilmLutFiles, QiCutOpenFilmLutImport,
-    QiCutOpenFilmLutTarget, qicut_openfilm_import_lut_chain, qicut_openfilm_read_native_clip_grade,
+    QiCutOpenFilmLutTarget, qicut_openfilm_extract_trailing_library_filters,
+    qicut_openfilm_import_lut_chain, qicut_openfilm_read_native_clip_grade,
     qicut_openfilm_read_shared_color_grades,
 };
 use qicut_openfilm_markers::qicut_import_openfilm_markers;
@@ -9620,6 +9621,21 @@ fn qicut_parse_clip_visual(
                 .effects
                 .extend(grade.clip_grade.color_effects.iter().cloned());
         }
+        let filter_slot_budget = 64_usize.saturating_sub(
+            visual
+                .effects
+                .len()
+                .saturating_add(css_filter_effects.len())
+                .saturating_add(usize::from(openfilm_video_cutout.is_some())),
+        );
+        let library_filters = qicut_openfilm_extract_trailing_library_filters(
+            lut_import.project_root,
+            lut_chain,
+            filter_slot_budget,
+        );
+        let remaining_lut_chain = library_filters
+            .as_ref()
+            .map_or(lut_chain, |filters| filters.remaining_lut_chain.as_str());
         let mut excluded_relative_paths = shared_grades
             .iter()
             .map(|grade| grade.relative_path.clone())
@@ -9627,26 +9643,38 @@ fn qicut_parse_clip_visual(
         if let Some(native_grade) = &native_grade {
             excluded_relative_paths.push(native_grade.relative_path.clone());
         }
-        match qicut_openfilm_import_lut_chain(
-            lut_import.project_root,
-            lut_chain,
-            QiCutOpenFilmLutChainOptions {
-                target: lut_import.target,
-                excluded_relative_paths: &excluded_relative_paths,
-                available_effect_slots: 64_usize.saturating_sub(
-                    visual
-                        .effects
-                        .len()
-                        .saturating_add(css_filter_effects.len())
-                        .saturating_add(usize::from(openfilm_video_cutout.is_some())),
-                ),
-            },
-            lut_import.project_luts,
-            lut_import.used_ids,
-            lut_import.created_files,
-        ) {
-            Ok(effects) => visual.effects.extend(effects),
-            Err(message) => qicut_css_warning(diagnostics, element, "--of-lut", &message),
+        let library_filter_count = library_filters
+            .as_ref()
+            .map_or(0, |filters| filters.effects.len());
+        if let Some(library_filters) = &library_filters {
+            excluded_relative_paths.extend(library_filters.relative_paths.iter().cloned());
+        }
+        if !remaining_lut_chain.is_empty() {
+            match qicut_openfilm_import_lut_chain(
+                lut_import.project_root,
+                remaining_lut_chain,
+                QiCutOpenFilmLutChainOptions {
+                    target: lut_import.target,
+                    excluded_relative_paths: &excluded_relative_paths,
+                    available_effect_slots: 64_usize.saturating_sub(
+                        visual
+                            .effects
+                            .len()
+                            .saturating_add(css_filter_effects.len())
+                            .saturating_add(usize::from(openfilm_video_cutout.is_some()))
+                            .saturating_add(library_filter_count),
+                    ),
+                },
+                lut_import.project_luts,
+                lut_import.used_ids,
+                lut_import.created_files,
+            ) {
+                Ok(effects) => visual.effects.extend(effects),
+                Err(message) => qicut_css_warning(diagnostics, element, "--of-lut", &message),
+            }
+        }
+        if let Some(library_filters) = library_filters {
+            visual.effects.extend(library_filters.effects);
         }
     }
     visual.effects.extend(css_filter_effects);

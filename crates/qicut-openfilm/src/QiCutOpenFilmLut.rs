@@ -7,10 +7,13 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+use qicut_media::qicut_openfilm_filter_effect;
 use qicut_project::{
     QiCutColorGradeLayer, QiCutColorTransformChainEntry, QiCutColorTransformChainRole,
     QiCutColorTransformChainTarget, QiCutEffect, QiCutLut, QiCutLutSourceFormat,
-    qicut_convert_ctf_lut_to_cube, qicut_convert_openfilm_lut_chain_to_cube, qicut_parse_cube_lut,
+    QiCutOpenFilmFilterCtf, qicut_convert_ctf_lut_to_cube,
+    qicut_convert_openfilm_lut_chain_to_cube, qicut_openfilm_filter_interpolate,
+    qicut_parse_cube_lut, qicut_parse_openfilm_filter_ctf,
 };
 use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
@@ -54,6 +57,12 @@ pub(super) struct QiCutOpenFilmNativeClipGrade {
 pub(super) struct QiCutOpenFilmSharedColorGrade {
     pub(super) relative_path: PathBuf,
     pub(super) layer_id: String,
+}
+
+pub(super) struct QiCutOpenFilmLibraryFilterChain {
+    pub(super) remaining_lut_chain: String,
+    pub(super) relative_paths: Vec<PathBuf>,
+    pub(super) effects: Vec<QiCutEffect>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -242,6 +251,156 @@ pub(super) fn qicut_openfilm_read_native_clip_grade(
         relative_path,
         clip_grade: grade,
     }))
+}
+
+pub(super) fn qicut_openfilm_extract_trailing_library_filters(
+    project_root: &Path,
+    lut_chain: &str,
+    available_effect_slots: usize,
+) -> Option<QiCutOpenFilmLibraryFilterChain> {
+    if available_effect_slots == 0 {
+        return None;
+    }
+    let urls = qicut_openfilm_lut_urls(lut_chain).ok()?;
+    let mut first_filter_index = urls.len();
+    let mut relative_paths = Vec::new();
+    let mut effects = Vec::new();
+    while first_filter_index > 0 {
+        let relative_path = qicut_openfilm_local_lut_path(&urls[first_filter_index - 1]).ok()?;
+        let Some(effect) = qicut_openfilm_read_library_filter_effect(project_root, &relative_path)
+        else {
+            break;
+        };
+        relative_paths.push(relative_path);
+        effects.push(effect);
+        first_filter_index -= 1;
+    }
+    if effects.is_empty() || effects.len() > available_effect_slots {
+        return None;
+    }
+    relative_paths.reverse();
+    effects.reverse();
+    let remaining_lut_chain = urls[..first_filter_index]
+        .iter()
+        .map(|url| format!("url(\"{url}\")"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    Some(QiCutOpenFilmLibraryFilterChain {
+        remaining_lut_chain,
+        relative_paths,
+        effects,
+    })
+}
+
+fn qicut_openfilm_read_library_filter_effect(
+    project_root: &Path,
+    relative_path: &Path,
+) -> Option<QiCutEffect> {
+    let file_name = relative_path.file_name()?.to_str()?;
+    let parent = relative_path.parent()?;
+    if parent != Path::new("looks") {
+        return None;
+    }
+    let stem = file_name.strip_suffix(".ctf")?;
+    let filter_and_amount = stem.strip_prefix("filter-")?;
+    let (slug, amount_percent) = filter_and_amount.rsplit_once('-')?;
+    if slug.is_empty()
+        || !slug
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+    {
+        return None;
+    }
+    if amount_percent.is_empty() || !amount_percent.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let amount_percent = amount_percent
+        .parse::<u8>()
+        .ok()
+        .filter(|amount| *amount <= 100)?;
+    let (extension, source_text) =
+        qicut_openfilm_read_lut_source(project_root, relative_path, 64 * 1024).ok()?;
+    if extension != "ctf" {
+        return None;
+    }
+    let parsed = qicut_parse_openfilm_filter_ctf(&source_text).ok()??;
+    let catalog_slug = parsed.filter_id.strip_prefix("filters/")?;
+    if catalog_slug != slug || parsed.amount * 100.0 != f64::from(amount_percent) {
+        return None;
+    }
+    let effect = qicut_openfilm_filter_effect(&parsed.filter_id, parsed.amount).ok()?;
+    qicut_openfilm_filter_ctf_matches_effect(&parsed, &effect).then_some(effect)
+}
+
+fn qicut_openfilm_filter_ctf_matches_effect(
+    parsed: &QiCutOpenFilmFilterCtf,
+    effect: &QiCutEffect,
+) -> bool {
+    let QiCutEffect::OpenFilmFilter {
+        filter_id,
+        amount,
+        matrix,
+        saturation,
+        curves,
+    } = effect
+    else {
+        return false;
+    };
+    if parsed.filter_id != *filter_id || parsed.amount != *amount {
+        return false;
+    }
+    let expected_matrix = matrix.as_ref().map(|values| {
+        values
+            .iter()
+            .enumerate()
+            .map(|(index, value)| {
+                let neutral = if matches!(index, 0 | 5 | 10) {
+                    1.0
+                } else {
+                    0.0
+                };
+                qicut_openfilm_filter_interpolate(neutral, *value, *amount)
+            })
+            .collect::<Vec<_>>()
+    });
+    if !qicut_openfilm_optional_filter_values_match(
+        parsed.matrix.as_deref(),
+        expected_matrix.as_deref(),
+    ) || (parsed.saturation - qicut_openfilm_filter_interpolate(1.0, *saturation, *amount)).abs()
+        > 0.000_001
+    {
+        return false;
+    }
+    match (&parsed.curves, curves.as_deref()) {
+        (None, None) => true,
+        (Some(actual), Some(expected)) => (0..17).all(|index| {
+            let input = index as f64 / 16.0;
+            let expected_at = |channel: &[f64]| {
+                qicut_openfilm_filter_interpolate(input, channel[index], *amount).clamp(0.0, 1.0)
+            };
+            (actual.red[index] - expected_at(&expected.red)).abs() <= 0.000_001
+                && (actual.green[index] - expected_at(&expected.green)).abs() <= 0.000_001
+                && (actual.blue[index] - expected_at(&expected.blue)).abs() <= 0.000_001
+        }),
+        _ => false,
+    }
+}
+
+fn qicut_openfilm_optional_filter_values_match(
+    actual: Option<&[f64]>,
+    expected: Option<&[f64]>,
+) -> bool {
+    match (actual, expected) {
+        (None, None) => true,
+        (Some(actual), Some(expected)) => {
+            actual.len() == expected.len()
+                && actual
+                    .iter()
+                    .zip(expected)
+                    .all(|(actual, expected)| (actual - expected).abs() <= 0.000_001)
+        }
+        _ => false,
+    }
 }
 
 pub(super) fn qicut_openfilm_read_shared_color_grades(
