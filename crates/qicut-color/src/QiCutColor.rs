@@ -87,6 +87,15 @@ struct QiCutToneCubic {
 }
 
 pub fn qicut_color_wheels_cube(wheels: [[f64; 4]; 3]) -> String {
+    qicut_color_wheels_cube_for_domain(wheels, false)
+}
+
+/// Build the OpenFilm log-style wheel LUT for a clip whose input transform already emits ACEScct.
+pub fn qicut_color_wheels_acescct_cube(wheels: [[f64; 4]; 3]) -> String {
+    qicut_color_wheels_cube_for_domain(wheels, true)
+}
+
+fn qicut_color_wheels_cube_for_domain(wheels: [[f64; 4]; 3], acescct_input: bool) -> String {
     let parameters = QiCutGradingToneParameters {
         style: QiCutGradingToneStyle::Log,
         blacks: qicut_tone_zone([1.0; 4], 0.4, 0.4),
@@ -98,15 +107,29 @@ pub fn qicut_color_wheels_cube(wheels: [[f64; 4]; 3]) -> String {
     };
     let grade = qicut_compile_grading_tone(&parameters);
     let mut cube = String::with_capacity(QICUT_TONE_LUT_SIZE * 56);
-    cube.push_str(
-        "TITLE \"QiCut OpenFilm Color Wheels\"\nLUT_1D_SIZE 4096\nDOMAIN_MIN 0 0 0\nDOMAIN_MAX 1 1 1\n",
-    );
+    cube.push_str(if acescct_input {
+        r#"TITLE "QiCut OpenFilm Color Wheels ACEScct"
+LUT_1D_SIZE 4096
+DOMAIN_MIN 0 0 0
+DOMAIN_MAX 1 1 1
+"#
+    } else {
+        r#"TITLE "QiCut OpenFilm Color Wheels"
+LUT_1D_SIZE 4096
+DOMAIN_MIN 0 0 0
+DOMAIN_MAX 1 1 1
+"#
+    });
     for index in 0..QICUT_TONE_LUT_SIZE {
         let input = index as f64 / (QICUT_TONE_LUT_SIZE - 1) as f64;
-        let red = qicut_grade_srgb_channel(input, 0, &grade.grade);
-        let green = qicut_grade_srgb_channel(input, 1, &grade.grade);
-        let blue = qicut_grade_srgb_channel(input, 2, &grade.grade);
-        cube.push_str(&format!("{red:.9} {green:.9} {blue:.9}\n"));
+        let rgb: [f64; 3] = if acescct_input {
+            let mut color = [input; 3];
+            grade.apply(&mut color);
+            color
+        } else {
+            std::array::from_fn(|channel| qicut_grade_srgb_channel(input, channel, &grade.grade))
+        };
+        cube.push_str(&format!("{:.9} {:.9} {:.9}\n", rgb[0], rgb[1], rgb[2]));
     }
     cube
 }

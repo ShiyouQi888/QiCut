@@ -84,7 +84,9 @@ pub use qicut_animated_sticker::{
 };
 use qicut_blend::qicut_hsl_blend_component_expression;
 use qicut_caption::qicut_webvtt_to_ass;
-use qicut_color::{qicut_color_wheels_cube, qicut_rgb_curves_cube};
+use qicut_color::{
+    qicut_color_wheels_acescct_cube, qicut_color_wheels_cube, qicut_rgb_curves_cube,
+};
 pub use qicut_color_balance::{
     QICUT_WHITE_BALANCE_POINT_MAX_ITERATIONS, QiCutColorBalanceAnalysis,
     QiCutPointWhiteBalanceAnalysis, qicut_recommend_color_balance, qicut_white_balance_point_step,
@@ -4051,13 +4053,19 @@ impl QiCutRenderEngine {
                         .ok_or_else(|| QiCutRenderError::AssetNotFound(layer_id.clone()))
                 })
                 .collect::<Result<Vec<_>, _>>()?;
+            let acescct_working_space = item
+                .clip
+                .visual
+                .effects
+                .iter()
+                .any(|effect| matches!(effect, QiCutEffect::ColorInputTransform { .. }));
             for wheels in std::iter::once(&*item.clip.visual.color_wheels)
                 .chain(grade_layers.iter().map(|layer| &layer.grade.color_wheels))
             {
                 if *wheels == QiCutColorWheels::default() {
                     continue;
                 }
-                let cache_key = serde_json::to_string(wheels)
+                let cache_key = serde_json::to_string(&(wheels, acescct_working_space))
                     .map_err(|error| QiCutRenderError::Media(error.to_string()))?;
                 if !color_wheel_paths.contains_key(&cache_key) {
                     if color_wheel_paths.len() >= QICUT_RENDER_MAX_UNIQUE_COLOR_WHEEL_LUTS {
@@ -4082,7 +4090,7 @@ impl QiCutRenderEngine {
                         .map_err(QiCutRenderError::Io)?;
                     let cached_path =
                         wheel_directory.join(format!("grade-{}.cube", color_wheel_paths.len()));
-                    let cube_text = qicut_color_wheels_cube([
+                    let wheel_values = [
                         [
                             wheels.shadows.red,
                             wheels.shadows.green,
@@ -4101,7 +4109,12 @@ impl QiCutRenderEngine {
                             wheels.highlights.blue,
                             wheels.highlights.master,
                         ],
-                    ]);
+                    ];
+                    let cube_text = if acescct_working_space {
+                        qicut_color_wheels_acescct_cube(wheel_values)
+                    } else {
+                        qicut_color_wheels_cube(wheel_values)
+                    };
                     tokio::fs::write(&cached_path, cube_text.as_bytes())
                         .await
                         .map_err(QiCutRenderError::Io)?;
@@ -9212,6 +9225,7 @@ fn qicut_audio_filter(
 fn qicut_append_shared_color_grade_filters(
     grade: &QiCutClipColorGrade,
     clip_id: &str,
+    acescct_working_space: bool,
     lut_paths: QiCutRenderLutPaths<'_>,
     filters: &mut Vec<QiCutVisualFilter>,
 ) -> Result<(), QiCutRenderError> {
@@ -9221,7 +9235,7 @@ fn qicut_append_shared_color_grade_filters(
             .map(QiCutVisualFilter::Chain),
     );
     if grade.color_wheels != QiCutColorWheels::default() {
-        let cache_key = serde_json::to_string(&grade.color_wheels)
+        let cache_key = serde_json::to_string(&(&grade.color_wheels, acescct_working_space))
             .map_err(|error| QiCutRenderError::Media(error.to_string()))?;
         let path = lut_paths.color_wheels.get(&cache_key).ok_or_else(|| {
             QiCutRenderError::InvalidEffect {
@@ -9459,6 +9473,10 @@ fn qicut_visual_geometry(
     let fit_filter = qicut_object_fit_filter(visual.fit, visual.object_position, width, height);
 
     let mut filters = Vec::new();
+    let acescct_working_space = visual
+        .effects
+        .iter()
+        .any(|effect| matches!(effect, QiCutEffect::ColorInputTransform { .. }));
     for effect in &visual.effects {
         if let QiCutEffect::ChromaKey {
             color,
@@ -9505,7 +9523,13 @@ fn qicut_visual_geometry(
             .iter()
             .find(|layer| layer.id == *layer_id)
             .ok_or_else(|| QiCutRenderError::AssetNotFound(layer_id.clone()))?;
-        qicut_append_shared_color_grade_filters(&layer.grade, &clip.id, *lut_paths, &mut filters)?;
+        qicut_append_shared_color_grade_filters(
+            &layer.grade,
+            &clip.id,
+            acescct_working_space,
+            *lut_paths,
+            &mut filters,
+        )?;
     }
     filters.extend(
         qicut_color_adjust_filters(&visual.color_adjust)
@@ -9513,7 +9537,7 @@ fn qicut_visual_geometry(
             .map(QiCutVisualFilter::Chain),
     );
     if *visual.color_wheels != QiCutColorWheels::default() {
-        let cache_key = serde_json::to_string(&visual.color_wheels)
+        let cache_key = serde_json::to_string(&(&visual.color_wheels, acescct_working_space))
             .map_err(|error| QiCutRenderError::Media(error.to_string()))?;
         let path = lut_paths.color_wheels.get(&cache_key).ok_or_else(|| {
             QiCutRenderError::InvalidEffect {

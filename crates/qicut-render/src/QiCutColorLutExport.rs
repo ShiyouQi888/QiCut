@@ -14,8 +14,8 @@ use tokio::{
 };
 
 use super::{
-    QiCutRenderEngine, QiCutRenderError, qicut_color_wheels_cube, qicut_css_saturation_filter,
-    qicut_decimal, qicut_escape_filter_option, qicut_filter_animation,
+    QiCutRenderEngine, QiCutRenderError, qicut_color_wheels_acescct_cube, qicut_color_wheels_cube,
+    qicut_css_saturation_filter, qicut_decimal, qicut_escape_filter_option, qicut_filter_animation,
     qicut_filter_property_for_effect, qicut_geq_rgb_filter, qicut_hue_curves_cube,
     qicut_openfilm_filter_curve_cube, qicut_openfilm_filter_interpolate, qicut_parse_cube_lut,
     qicut_rgb_curves_cube,
@@ -148,6 +148,11 @@ fn qicut_clip_color_lut_filters(
 ) -> Result<Vec<String>, QiCutRenderError> {
     let mut filters = Vec::new();
     let mut color_effect_seen = false;
+    let acescct_working_space = clip
+        .visual
+        .effects
+        .iter()
+        .any(|effect| matches!(effect, QiCutEffect::ColorInputTransform { .. }));
 
     // QiCut applies source transforms before clip grading, independent of their stored effect
     // positions. Keep that ordering aligned with `qicut_visual_geometry`.
@@ -164,7 +169,7 @@ fn qicut_clip_color_lut_filters(
     }
     if *clip.visual.color_wheels != Default::default() {
         let wheels = &clip.visual.color_wheels;
-        let cube = qicut_color_wheels_cube([
+        let wheel_values = [
             [
                 wheels.shadows.red,
                 wheels.shadows.green,
@@ -183,7 +188,12 @@ fn qicut_clip_color_lut_filters(
                 wheels.highlights.blue,
                 wheels.highlights.master,
             ],
-        ]);
+        ];
+        let cube = if acescct_working_space {
+            qicut_color_wheels_acescct_cube(wheel_values)
+        } else {
+            qicut_color_wheels_cube(wheel_values)
+        };
         filters.push(qicut_staged_lut_filter(
             staging_directory,
             "wheels",
