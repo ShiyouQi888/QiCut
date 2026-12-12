@@ -1,3 +1,5 @@
+2026-12-12 OpenFilm 片段素材替换：对照 clip-replace.ts 语义新增可撤销 ReplaceClipAsset 核心命令、桌面时间线右键入口和 revision-checked MCP clip.replace_asset。单片段保留 ID/起点/外观，源时间从零开始；图片沿用原时长并清除速度/音量状态，视频/音频保留速度且按素材时长裁定片段长度，关键帧随长度映射、淡化包络限制到新时长。音轨接受音频素材或已探测含音频流的视频；锁轨、同源、类型不兼容、动画关键帧碰撞或既有转场校验失败均原子拒绝。尚未做原版 UI/渲染逐帧比对与桌面人工验收。
+
 2026-12-12 OpenFilm Speed 边缘编辑：素材片段右键菜单可开启选中片段 Speed 模式，拖动左右边缘时保留源区间并即时预览速度/时长；边缘对齐序列帧并吸附片段、字幕、标记或播放头，默认固定尾部移动起点，主视频轨磁吸时固定起点并预览后续片段位移。核心增加边缘锚定的原子播放速率命令，链接组使用相同速度并按边缘保持各自的相对时间边界；松开拖动仅提交一次 undo 事务。MCP clip.set_playback_rate 可选 edge=start|end 使用相同命令；主视频轨启用 magnet 时固定起点并波纹推动后续内容，省略 edge 时保留原固定起点行为。离线 cargo check --workspace --locked --offline、严格 Clippy、格式与 diff 检查通过；未运行测试或人工桌面交互验收。
 
 2026-12-12 OpenFilm 转场目录源码复核：对照 `transitions-move.json` 与 QiCut 26 项 MovePreset，catalog ID、默认时长和 easing 对应一致；Soft Wipe 的 `300%` mask 与 40%–60% 渐变段在 QiCut 映射为同一条 60% 画宽的线性 feather ramp。仍未做 26 种转场的逐帧输出对照，因此 FFmpeg mask/变换的边缘采样和浏览器 CSS raster 差异仍未验证，完整视觉 parity 继续开放。

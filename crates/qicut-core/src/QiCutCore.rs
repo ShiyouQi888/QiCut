@@ -53,6 +53,8 @@ mod qicut_timeline_magnet_move;
 mod qicut_timeline_magnet_rate;
 #[path = "QiCutTimelineRangeEdit.rs"]
 mod qicut_timeline_range_edit;
+#[path = "QiCutTimelineReplace.rs"]
+mod qicut_timeline_replace;
 #[path = "QiCutTimelineSettle.rs"]
 mod qicut_timeline_settle;
 #[path = "QiCutTimelineTracks.rs"]
@@ -83,6 +85,14 @@ const QICUT_TRANSACTION_SCHEMA_VERSION: u32 = 1;
 const QICUT_EDIT_CLIP_BATCH_LIMIT: usize = 999;
 const QICUT_TIMELINE_CLIPBOARD_BYTE_LIMIT: usize = 16 << 20;
 const QICUT_EDIT_ASSET_IMPORT_BATCH_LIMIT: usize = 32;
+
+pub fn qicut_clip_asset_replacement_available(
+    project: &QiCutProject,
+    clip_id: &str,
+    asset_id: &str,
+) -> bool {
+    qicut_timeline_replace::qicut_clip_asset_replacement_available(project, clip_id, asset_id)
+}
 
 fn qicut_linkage_enabled_default() -> bool {
     true
@@ -540,6 +550,10 @@ pub enum QiCutEditCommand {
         magnet: bool,
         #[serde(default = "qicut_linkage_enabled_default")]
         linkage: bool,
+    },
+    ReplaceClipAsset {
+        clip_id: String,
+        asset_id: String,
     },
     MoveClip {
         clip_id: String,
@@ -5560,6 +5574,9 @@ fn apply_command(
                     )
                 },
             )
+        }
+        QiCutEditCommand::ReplaceClipAsset { clip_id, asset_id } => {
+            qicut_timeline_replace::qicut_apply_clip_asset_replacement(project, &clip_id, &asset_id)
         }
         QiCutEditCommand::MoveClip {
             clip_id,

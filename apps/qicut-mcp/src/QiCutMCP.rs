@@ -2615,6 +2615,20 @@ pub struct QiCutTimelineSlipClipsInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutClipReplaceAssetInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+    /// Current project revision from project.inspect or timeline.inspect.
+    pub expected_revision: u64,
+    /// Unique idempotency key for this mutation.
+    pub operation_id: String,
+    /// Single timeline clip whose media source will be replaced.
+    pub clip_id: String,
+    /// Existing project media asset to use as the replacement source.
+    pub asset_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutClipPlaybackRateInput {
     pub project_id: String,
     pub expected_revision: u64,
@@ -5055,6 +5069,7 @@ impl QiCutMcpServer {
                 "timeline.ripple_trim_to_playhead",
                 "timeline.slip_clips",
                 "clip.set_playback_rate",
+                "clip.replace_asset",
                 "clip.move",
                 "timeline.move_clips",
                 "timeline.move_keyframes",
@@ -16712,6 +16727,33 @@ impl QiCutMcpServer {
                 magnet,
                 linkage,
             }
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "clip.replace_asset",
+        description = "Replace one timeline clip's source with an existing project asset. The clip keeps its ID, timeline start, transforms, effects, and fades; replacement media starts at source time zero. Picture tracks accept video or image assets. Audio tracks accept audio assets or videos whose last media probe reports an audio stream. Still images keep the existing timeline duration, use normal speed, and reset clip gain; a shorter video or audio source shortens the clip. Keyframes and fades are retimed or clamped when duration changes. Locked tracks, the same source, incompatible media, collapsed animation keyframes, or project transition constraints fail atomically. The operation is undoable and uses optimistic revision checking."
+    )]
+    async fn clip_replace_asset(
+        &self,
+        Parameters(input): Parameters<QiCutClipReplaceAssetInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let command = QiCutEditCommand::ReplaceClipAsset {
+            clip_id: input.clip_id,
+            asset_id: input.asset_id,
         };
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {

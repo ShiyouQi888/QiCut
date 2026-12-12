@@ -20,7 +20,8 @@ use qicut_core::{
     QiCutMediaAssetInfo, QiCutMediaImportBatchEntry, QiCutMediaImportRequest, QiCutMutationResult,
     QiCutProjectStore, QiCutRippleTrimEdge, QiCutTimelineClipboard, QiCutTimelineKeyframeRef,
     QiCutTimelinePasteMode, QiCutTimelineRiderTrackPreview, QiCutTrackClipBatch,
-    QiCutUserMediaLocationStore, qicut_plan_timeline_linkage_move, qicut_plan_timeline_magnet_move,
+    QiCutUserMediaLocationStore, qicut_clip_asset_replacement_available,
+    qicut_plan_timeline_linkage_move, qicut_plan_timeline_magnet_move,
     qicut_plan_timeline_rider_track_preview, qicut_resolve_timeline_magnet_insert_us,
     qicut_timeline_clipboard_with_captions,
 };
@@ -2253,6 +2254,65 @@ pub(super) fn qicut_visible_media_assets() -> Vec<QiCutAsset> {
         .filter(|asset| qicut_asset_matches_search(asset, &filter))
         .cloned()
         .collect()
+}
+
+pub(super) fn qicut_selected_clip_asset_replacement_available() -> bool {
+    let Some(state) = qicut_lock_state() else {
+        return false;
+    };
+    if state.selected_clip_ids.len() > 1 || state.selected_asset_ids.len() > 1 {
+        return false;
+    }
+    let Some(clip_id) = state.selected_clip_id.as_deref() else {
+        return false;
+    };
+    let Some(asset_id) = state
+        .selected_asset_id
+        .as_deref()
+        .or_else(|| state.selected_asset_ids.last().map(String::as_str))
+    else {
+        return false;
+    };
+    state
+        .project
+        .as_ref()
+        .is_some_and(|project| qicut_clip_asset_replacement_available(project, clip_id, asset_id))
+}
+
+pub(super) fn qicut_replace_selected_clip_with_selected_asset() -> Result<(), String> {
+    let (clip_id, asset_id) = {
+        let state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        if state.selected_clip_ids.len() > 1 {
+            return Err("Select a single timeline clip to replace its media".to_owned());
+        }
+        if state.selected_asset_ids.len() > 1 {
+            return Err("Select a single media asset to replace the clip".to_owned());
+        }
+        let clip_id = state
+            .selected_clip_id
+            .clone()
+            .ok_or_else(|| "Select a timeline clip first".to_owned())?;
+        let asset_id = state
+            .selected_asset_id
+            .clone()
+            .or_else(|| state.selected_asset_ids.last().cloned())
+            .ok_or_else(|| "Select a media asset in the media bin first".to_owned())?;
+        let project = state
+            .project
+            .as_ref()
+            .ok_or_else(|| "Create or open a project first".to_owned())?;
+        if !qicut_clip_asset_replacement_available(project, &clip_id, &asset_id) {
+            return Err(
+                "The selected media cannot replace this clip on its current track".to_owned(),
+            );
+        }
+        (clip_id, asset_id)
+    };
+    qicut_apply_command(
+        QiCutEditCommand::ReplaceClipAsset { clip_id, asset_id },
+        "Replaced clip media source".to_owned(),
+    )
 }
 
 pub(super) fn qicut_selected_media_asset_kind() -> Option<QiCutAssetKind> {

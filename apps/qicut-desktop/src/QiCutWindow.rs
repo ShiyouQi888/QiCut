@@ -136,6 +136,7 @@ const QICUT_MENU_UNLINK_CLIPS: u32 = 0xD50C;
 const QICUT_MENU_COMPOUND_CLIPS: u32 = 0xD50D;
 const QICUT_MENU_PASTE_AT_POINT: u32 = 0xD50E;
 const QICUT_MENU_TOGGLE_SPEED_MODE: u32 = 0xD50F;
+const QICUT_MENU_REPLACE_CLIP_ASSET: u32 = 0xD510;
 static QICUT_MOUSE_LEAVE_TRACKED: AtomicBool = AtomicBool::new(false);
 pub(super) const QICUT_WM_REFRESH: u32 = 0x8000 + 41;
 const QICUT_WM_CANVAS_GENERATION_FINISHED: u32 = 0x8000 + 42;
@@ -10352,6 +10353,9 @@ fn qicut_handle_timeline_clip_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
     let can_fill_gaps =
         context_state.can_edit && qicut_editor::qicut_selected_clip_gaps_available();
     let speed_mode_enabled = qicut_editor::qicut_selected_clip_speed_mode_enabled();
+    let can_replace_asset = context_state.can_edit
+        && context_state.selected_clip_count == 1
+        && qicut_editor::qicut_selected_clip_asset_replacement_available();
 
     let menu = unsafe { CreatePopupMenu() };
     if menu.is_null() {
@@ -10407,6 +10411,11 @@ fn qicut_handle_timeline_clip_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
                 label.as_ptr(),
             ) != 0
         }
+        && append_action(
+            QICUT_MENU_REPLACE_CLIP_ASSET,
+            "Replace with selected media asset",
+            can_replace_asset,
+        )
         && unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) != 0 }
         && append_action(QICUT_MENU_COPY_CLIPS, &copy_label, true)
         && append_action(
@@ -10484,6 +10493,9 @@ fn qicut_handle_timeline_clip_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
             qicut_core::QiCutRippleTrimEdge::End,
         ),
         QICUT_MENU_TOGGLE_SPEED_MODE => qicut_editor::qicut_toggle_selected_clip_speed_mode(),
+        QICUT_MENU_REPLACE_CLIP_ASSET => {
+            qicut_editor::qicut_replace_selected_clip_with_selected_asset()
+        }
         QICUT_MENU_COPY_CLIPS => qicut_editor::qicut_copy_selected_timeline_clips().map(|_| ()),
         QICUT_MENU_DUPLICATE_CLIPS => qicut_editor::qicut_duplicate_selected_clip(),
         QICUT_MENU_LINK_CLIPS => qicut_editor::qicut_link_selected_clips(),
