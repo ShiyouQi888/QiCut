@@ -2193,12 +2193,15 @@ pub struct QiCutOpenRouterVideoTakeInput {
 pub struct QiCutAudioTranscribeInput {
     /// Project ID returned by project.inspect.
     pub project_id: String,
-    /// Stable ID returned by service.list. Configure an OpenAI-compatible transcription endpoint.
+    /// Stable ID returned by service.list; MiMo requires one of its official API origins.
     #[schemars(length(min = 1, max = 64))]
     pub service_id: String,
-    /// Endpoint path under the configured service base URL, such as `/v1/audio/transcriptions`.
+    /// Transcription adapter; accepts OpenAI-compatible services or MiMo, inferred from model when omitted.
+    #[schemars(length(min = 1, max = 32))]
+    pub provider: Option<String>,
+    /// OpenAI-compatible endpoint path. MiMo uses a fixed endpoint and rejects overrides.
     #[schemars(length(min = 1, max = 8192))]
-    pub path: String,
+    pub path: Option<String>,
     /// Registered QiCut audio or video asset; QiCut extracts and normalizes its first audio stream.
     #[schemars(length(min = 1, max = 128))]
     pub asset_id: String,
@@ -11391,7 +11394,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "audio.transcribe",
-        description = "Transcribe one registered QiCut audio or video asset through a user-configured OpenAI-compatible audio transcription endpoint. QiCut extracts only the first audio stream and normalizes it to mono 16 kHz MP3 at 32 kbps, then uploads at most 25 MiB. Returns verbose JSON text, word/segment timing, and source-relative WebVTT. Configure credentials with qicut service commands; the request is never retried automatically."
+        description = "Transcribe one registered QiCut audio or video asset through a configured OpenAI-compatible endpoint or fixed-origin MiMo ASR. QiCut extracts the first audio stream and normalizes it to mono 16 kHz MP3 at 32 kbps; OpenAI-compatible uploads are capped at 25 MiB and MiMo source/prepared audio at 100 MiB. MiMo splits at pauses into chunks up to 30 seconds when FFmpeg can analyze the media; if splitting fails, one bounded full-file request is used. Word times are estimated by character position and are approximate. Returns text, timed words/segments, and source-relative WebVTT. Provider requests are sent once without automatic retry."
     )]
     async fn audio_transcribe(
         &self,
@@ -11417,6 +11420,133 @@ impl QiCutMcpServer {
         let model = input.model.trim();
         if model.is_empty() {
             return Self::response_error("INVALID_TRANSCRIPTION_REQUEST", "model cannot be empty");
+        }
+        let mimo_asr = match qicut_mimo_speech::qicut_select_mimo_asr_provider(
+            input.provider.as_deref(),
+            model,
+        ) {
+            Ok(selected) => selected,
+            Err(message) => {
+                return Self::response_error("UNSUPPORTED_TRANSCRIPTION_PROVIDER", message);
+            }
+        };
+        if mimo_asr {
+            if input
+                .path
+                .as_deref()
+                .is_some_and(|path| !path.trim().is_empty())
+            {
+                return Self::response_error(
+                    "INVALID_TRANSCRIPTION_REQUEST",
+                    "MiMo ASR uses a fixed endpoint; path overrides are not supported",
+                );
+            }
+            let speech_source_path = match self.store.resolve_asset_path(&asset.relative_path) {
+                Ok(path) => path,
+                Err(error) => return Self::response_error(error.code(), error.to_string()),
+            };
+            let source_metadata = match fs::symlink_metadata(&speech_source_path) {
+                Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
+                    metadata
+                }
+                Ok(_) => {
+                    return Self::response_error(
+                        "INVALID_ASSET",
+                        "audio source is not a regular file",
+                    );
+                }
+                Err(error) => return Self::response_error("ASSET_READ_ERROR", error.to_string()),
+            };
+            if source_metadata.len() >= qicut_mimo_speech::QICUT_MIMO_ASR_MAX_INPUT_BYTES {
+                return Self::response_error(
+                    "SPEECH_PREPARATION_FAILED",
+                    "MiMo ASR accepts source audio files under 100 MiB",
+                );
+            }
+            let services = match QiCutServiceStore::for_current_user() {
+                Ok(services) => services,
+                Err(error) => {
+                    return Self::response_error("SERVICE_SETTINGS_ERROR", error.to_string());
+                }
+            };
+            if let Err(message) =
+                qicut_mimo_speech::qicut_mimo_validate_service(&services, &input.service_id)
+            {
+                return Self::response_error("SERVICE_CONFIGURATION_ERROR", message);
+            }
+            let speech_upload = match qicut_prepare_speech_upload(
+                &speech_source_path,
+                qicut_mimo_speech::QICUT_MIMO_ASR_MAX_INPUT_BYTES,
+            )
+            .await
+            {
+                Ok(upload) => upload,
+                Err(error) => {
+                    return Self::response_error("SPEECH_PREPARATION_FAILED", error.to_string());
+                }
+            };
+            let prepared_audio_bytes = speech_upload.size_bytes();
+            let generated = qicut_mimo_speech::qicut_mimo_transcribe_speech(
+                &services,
+                &input.service_id,
+                model,
+                speech_upload.path(),
+            )
+            .await;
+            drop(speech_upload);
+            let generated = match generated {
+                Ok(generated) => generated,
+                Err(message) => {
+                    return Self::response_error("TRANSCRIPTION_REQUEST_FAILED", message);
+                }
+            };
+            let mut transcription = match qicut_parse_transcription_payload(&generated.verbose_json)
+            {
+                Ok(transcription) => transcription,
+                Err(message) => {
+                    return Self::response_error("TRANSCRIPTION_RESPONSE_INVALID", message);
+                }
+            };
+            if let Some(object) = transcription.as_object_mut() {
+                object.insert(
+                    "word_timing_method".to_owned(),
+                    json!("silence-bounded chunks with uniform character timing"),
+                );
+            }
+            let mut provider_notes = vec![
+                "MiMo does not return word timestamps; QiCut estimates them by distributing characters uniformly across each recognized stretch.".to_owned(),
+            ];
+            if input
+                .language
+                .as_ref()
+                .is_some_and(|value| !value.trim().is_empty())
+                || input
+                    .prompt
+                    .as_ref()
+                    .is_some_and(|value| !value.trim().is_empty())
+            {
+                provider_notes.push("MiMo ASR does not accept language or vocabulary prompt hints; supplied hints were ignored.".to_owned());
+            }
+            if generated.used_full_file_fallback {
+                provider_notes.push("Pause-based splitting was unavailable or produced no usable chunks; QiCut sent one bounded full-file request.".to_owned());
+            }
+            let result = json!({
+                "project_id": input.project_id,
+                "asset_id": input.asset_id,
+                "service_id": input.service_id,
+                "provider": "mimo",
+                "model": model,
+                "prepared_audio_bytes": prepared_audio_bytes,
+                "provider_requests": generated.provider_requests,
+                "provider_notes": provider_notes,
+                "source_kind": match asset.kind {
+                    QiCutAssetKind::Audio => "audio",
+                    QiCutAssetKind::Video => "video",
+                    QiCutAssetKind::Image => "image",
+                },
+                "transcription": transcription
+            });
+            return Self::response_ok(result);
         }
         let mut fields = vec![
             QiCutServiceFormFieldInput {
@@ -11465,7 +11595,16 @@ impl QiCutMcpServer {
         let store = self.store.clone();
         let request_project = project.clone();
         let service_id = input.service_id;
-        let path = input.path;
+        let path = match input.path {
+            Some(path) if path.trim().is_empty() => {
+                return Self::response_error(
+                    "INVALID_TRANSCRIPTION_REQUEST",
+                    "path cannot be blank",
+                );
+            }
+            Some(path) => path,
+            None => "/v1/audio/transcriptions".to_owned(),
+        };
         let response = tokio::task::spawn_blocking(move || {
             let (mut body, content_type) = qicut_service_multipart_body(
                 &store,
@@ -30320,6 +30459,10 @@ fn qicut_parse_transcription_response(
     }
     let body: Value = serde_json::from_slice(&response.body)
         .map_err(|error| format!("verbose_json response is invalid: {error}"))?;
+    qicut_parse_transcription_payload(&body)
+}
+
+fn qicut_parse_transcription_payload(body: &Value) -> Result<Value, String> {
     let text = body
         .get("text")
         .and_then(Value::as_str)

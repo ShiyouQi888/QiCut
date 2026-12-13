@@ -244,6 +244,18 @@ pub(super) fn qicut_media_provider_catalog(services: &[QiCutServiceSummary]) -> 
             "notes": "Uses the fixed mimo-v2.5-tts model, a bundled nine-voice snapshot, and a single WAV request to the configured official HTTPS origin. No live account discovery or word timings are available."
         }),
         json!({
+            "id": "mimo_asr",
+            "name": "Xiaomi MiMo speech recognition",
+            "media_kinds": ["audio"],
+            "actions": ["transcribe"],
+            "tools": ["audio.transcribe"],
+            "configuration": {"required": true, "type": "configured_qicut_service", "https_origins": ["https://api.xiaomimimo.com", "https://token-plan-cn.xiaomimimo.com"], "matching_services": services.iter().filter(|service| qicut_service_matches_https_origin(service, "api.xiaomimimo.com") || qicut_service_matches_https_origin(service, "token-plan-cn.xiaomimimo.com")).map(|service| json!({"service_id": service.id, "name": service.name, "has_key": service.has_key})).collect::<Vec<_>>()},
+            "may_contact_network": true,
+            "may_incur_provider_costs": true,
+            "automatic_submit_retry": false,
+            "notes": "Uses mimo-v2.5-asr, sequential silence-bounded audio/mpeg chunks up to 30 seconds when FFmpeg can split the prepared file, and approximate character-spread word timings. If pause-based splitting is unavailable or chunk extraction fails, one bounded full-file request is used and reported. Language and prompt hints are ignored; a later-chunk failure may follow billable completed chunks."
+        }),
+        json!({
             "id": "openrouter_image",
             "name": "OpenRouter image generation",
             "media_kinds": ["image"],
