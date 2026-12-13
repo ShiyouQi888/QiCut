@@ -83,6 +83,9 @@ pub use qicut_caption_word_effect::{
     QICUT_CAPTION_WORD_EFFECT_DEFAULT_COLOR, QICUT_CAPTION_WORD_EFFECT_MARKER,
     QiCutCaptionWordEffect, qicut_auto_time_caption_words, qicut_update_caption_word_effect_styles,
 };
+#[path = "QiCutSubtitleImport.rs"]
+mod qicut_subtitle_import;
+pub use qicut_subtitle_import::qicut_parse_subtitle_document;
 #[path = "QiCutOpenFilmFilter.rs"]
 mod qicut_openfilm_filter;
 pub use qicut_openfilm_filter::{QiCutOpenFilmFilterCurves, qicut_openfilm_filter_interpolate};

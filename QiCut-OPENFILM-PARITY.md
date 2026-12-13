@@ -761,3 +761,8 @@ The Win32 timeline now draws saved Fade In/Out, Dip to Black/White, Dissolve, Cr
 对照 `packages/openfilm/studio/server/providers/fal.mjs` 的 `MODELS.image`、`RATIO_SIZE`、`pictureSize` 与 image queue flow，补入 `fal-ai/flux-2-pro`/`fal-ai/flux-2-max` MCP 模型快照和图片能力：8 个比例、1K/2K、prompt-only PNG。新增 `media.fal_image_models/submit/jobs/status/take`，项目本地 journal 在计费 POST 前保留 operation ID、模型参数与请求指纹，支持重启续查并拒绝重复提交；take 只下载固定 Fal CDN 下不超过 64 MiB 的 PNG，验证签名、探测并以结构化 provenance 导入。参考图、mask/markup、透明和 live account discovery 明确标为未实现。cargo fmt --all -- --check、workspace cargo check、严格 cargo clippy --workspace -- -D warnings 与 git diff --check 均通过；未运行测试、真实 Fal 请求或桌面视觉验收。
 
 2026-12-13 增量：补齐 OpenFilm PNG 动画逐帧交付。`video_codec: "png"` / `--video-codec png` 输出 `.zip`，每个输出帧单独编码为 PNG，按 QiCut-PNG-Frame-00000001.png 起的稳定帧名打包；可选 RGBA alpha，始终静音。导出复用共享时间线滤镜图、字幕、动画、调色和 motion blur；不接受音轨、响度或质量/码率参数。帧上限 108,000，ZIP 上限 32 GiB；FFmpeg 逐帧暂存期间监控体积，打包完成后校验并通过同目录临时文件原子提交，取消/失败不留下最终文件。同步接入同步/异步 render API、MCP schema/capability、CLI、桌面导出与用户偏好。离线 workspace 编译、严格 Clippy、rustfmt 和 diff 检查通过；未运行测试与人工画面对比。
+
+
+## SRT 字幕导入增量（2026-12-14）
+
+OpenFilm 的静态字幕导入可将 SRT 规范化为 WebVTT cue。QiCut 现提供 caption.import_subtitles 接受 UTF-8 SRT/WebVTT 文本，SRT 时间戳、跨行 cue 与 c1、c2 source ID 进入统一 WebVTT 项目模型，并清理 ASS override 块；原 caption.import_vtt 继续用于保留 WebVTT 文件级元数据的导入。Win32 文件选择器、文件拖放和单文件导入路径均识别 .srt 与 .vtt。

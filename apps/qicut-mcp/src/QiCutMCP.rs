@@ -182,8 +182,8 @@ use qicut_project::{
     qicut_builtin_output_transform_catalog, qicut_canvas_template_catalog, qicut_caption_cue_id,
     qicut_caption_look_catalog, qicut_clip_motion_preset_catalog, qicut_convert_ctf_lut_to_cube,
     qicut_export_canvas_template, qicut_format_webvtt_document, qicut_import_canvas_template,
-    qicut_layer_animation_preset_catalog, qicut_parse_cube_lut, qicut_parse_webvtt_document,
-    qicut_step_frame_time_us, qicut_timeline_marker_position_us,
+    qicut_layer_animation_preset_catalog, qicut_parse_cube_lut, qicut_parse_subtitle_document,
+    qicut_parse_webvtt_document, qicut_step_frame_time_us, qicut_timeline_marker_position_us,
     qicut_timeline_transition_is_current, qicut_transcript_page, qicut_transcript_selection_ranges,
     qicut_update_caption_animation_preset, qicut_update_caption_cue_placement,
     qicut_update_caption_look_for_cue, qicut_update_caption_look_styles,
@@ -3816,6 +3816,24 @@ pub struct QiCutCaptionImportInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutCaptionImportSubtitlesInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    pub sequence_id: String,
+    pub track_id: String,
+    /// UTF-8 WebVTT or SRT subtitle text; filesystem paths are not accepted.
+    #[schemars(length(min = 1, max = 1_048_576))]
+    pub text: String,
+    /// Optional language metadata from an OpenFilm caption track.
+    #[serde(default)]
+    pub language: Option<String>,
+    /// Optional display label metadata from an OpenFilm caption track.
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutCaptionTranslateInput {
     /// Project ID returned by project.inspect.
     pub project_id: String,
@@ -5880,6 +5898,7 @@ impl QiCutMcpServer {
                 "caption.delete",
                 "caption.delete_batch",
                 "caption.import_vtt",
+                "caption.import_subtitles",
                 "caption.export_vtt",
                 "nle.export_edl_bundle",
                 "nle.export_edl",
@@ -6274,7 +6293,7 @@ impl QiCutMcpServer {
                 },
                 "animated_clip_properties": ["position", "scale", "anchor", "rotation_deg", "depth_px", "rotation_x_deg", "rotation_y_deg", "opacity", "filter_brightness", "filter_contrast", "filter_saturation", "filter_hue_deg", "filter_grayscale", "filter_sepia", "filter_invert", "filter_blur_px", "filter_glow_px", "filter_drop_shadow", "filter_drop_shadow_at"],
                 "audio_clip_properties": ["gain", "fade_in", "fade_out"],
-                "caption_tracks": "WebVTT cue import, editing, and export with preserved cue placement settings; preview/export requires an FFmpeg build with the libass subtitles filter",
+                "caption_tracks": "SRT/WebVTT cue import, WebVTT editing and export with preserved cue placement settings; preview/export requires an FFmpeg build with the libass subtitles filter",
                 "asset_media_metadata": {
                     "list_tool": "asset.list",
                     "inspect_tool": "asset.inspect",
@@ -25331,6 +25350,51 @@ impl QiCutMcpServer {
         let mut document = match qicut_parse_webvtt_document(&input.webvtt) {
             Ok(document) => document,
             Err(message) => return Self::response_error("INVALID_WEBVTT", message),
+        };
+        for (index, cue) in document.cues.iter_mut().enumerate() {
+            cue.id = qicut_caption_cue_id(&input.track_id, index + 1);
+        }
+        let cue_count = document.cues.len();
+        let command = QiCutEditCommand::ReplaceTrackCaptions {
+            sequence_id: input.sequence_id,
+            track_id: input.track_id,
+            captions: document.cues,
+            caption_header: document.header,
+            caption_language: input.language,
+            caption_label: input.label,
+            caption_notes: document.notes,
+            caption_regions: document.regions,
+            caption_styles: document.styles,
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(json!({
+                "mutation": result,
+                "cue_count": cue_count
+            })),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "caption.import_subtitles",
+        description = "Import UTF-8 SRT or WebVTT subtitle text and replace all cues on the specified captions track. SRT timestamps and multiline cues are retained; OpenFilm-style ASS positioning overrides are removed. Provide text up to 1 MiB, not a filesystem path."
+    )]
+    async fn caption_import_subtitles(
+        &self,
+        Parameters(input): Parameters<QiCutCaptionImportSubtitlesInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let mut document = match qicut_parse_subtitle_document(&input.text) {
+            Ok(document) => document,
+            Err(message) => return Self::response_error("INVALID_SUBTITLES", message),
         };
         for (index, cue) in document.cues.iter_mut().enumerate() {
             cue.id = qicut_caption_cue_id(&input.track_id, index + 1);

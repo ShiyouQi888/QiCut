@@ -67,7 +67,7 @@ use qicut_project::{
     qicut_build_canvas_template, qicut_builtin_input_transform, qicut_builtin_output_transform,
     qicut_caption_cue_id, qicut_caption_visual_style_for_cue,
     qicut_caption_visual_style_from_styles, qicut_clip_motion_preset_catalog,
-    qicut_convert_ctf_lut_to_cube, qicut_parse_webvtt_document, qicut_snap_clip_start_excluding,
+    qicut_convert_ctf_lut_to_cube, qicut_parse_subtitle_document, qicut_snap_clip_start_excluding,
     qicut_snap_clip_start_for_duration, qicut_timeline_marker_position_us,
     qicut_update_caption_animation_preset, qicut_update_caption_cue_placement,
     qicut_update_caption_look_for_cue, qicut_update_caption_look_styles,
@@ -22613,11 +22613,13 @@ pub(super) fn qicut_shell_drop_timeline_target(
 }
 
 pub(super) fn qicut_spawn_import(hwnd: HWND, path: PathBuf) -> Result<(), String> {
-    let is_webvtt = path
+    let is_subtitle = path
         .extension()
         .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("vtt"));
-    if !is_webvtt {
+        .is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("vtt") || extension.eq_ignore_ascii_case("srt")
+        });
+    if !is_subtitle {
         return qicut_spawn_import_files(hwnd, vec![path]);
     }
     let (store, project, sequence_id) = qicut_operation_context()?;
@@ -22669,17 +22671,21 @@ fn qicut_spawn_import_files_with_placement(
         && paths[0]
             .extension()
             .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("vtt"))
+            .is_some_and(|extension| {
+                extension.eq_ignore_ascii_case("vtt") || extension.eq_ignore_ascii_case("srt")
+            })
     {
         return qicut_spawn_import(hwnd, paths[0].clone());
     }
     if paths.iter().any(|path| {
         path.extension()
             .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("vtt"))
+            .is_some_and(|extension| {
+                extension.eq_ignore_ascii_case("vtt") || extension.eq_ignore_ascii_case("srt")
+            })
     }) {
         return Err(
-            "Import one WebVTT file at a time; multi-file import accepts media only".to_owned(),
+            "Import one SRT or WebVTT subtitle file at a time; multi-file import accepts media only".to_owned(),
         );
     }
     let (store, project, sequence_id) = qicut_operation_context()?;
@@ -23048,9 +23054,11 @@ pub(super) fn qicut_spawn_media_relink_links(
     if paths.iter().any(|path| {
         path.extension()
             .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("vtt"))
+            .is_some_and(|extension| {
+                extension.eq_ignore_ascii_case("vtt") || extension.eq_ignore_ascii_case("srt")
+            })
     }) {
-        return Err("Choose media files; WebVTT is not a linked media asset".to_owned());
+        return Err("Choose media files; SRT and WebVTT are not linked media assets".to_owned());
     }
 
     let (store, project, asset_ids) = {
@@ -23910,9 +23918,11 @@ fn qicut_import_into_timeline(
     if path
         .extension()
         .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("vtt"))
+        .is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("vtt") || extension.eq_ignore_ascii_case("srt")
+        })
     {
-        return qicut_import_webvtt(store, initial_project, sequence_id, path);
+        return qicut_import_subtitles(store, initial_project, sequence_id, path);
     }
     Err("Single-file media import must use the atomic batch placement path".to_owned())
 }
@@ -24011,7 +24021,7 @@ fn qicut_place_imported_media_on_timeline(
     })
 }
 
-fn qicut_import_webvtt(
+fn qicut_import_subtitles(
     store: &QiCutProjectStore,
     initial_project: &QiCutProject,
     sequence_id: &str,
@@ -24024,9 +24034,9 @@ fn qicut_import_webvtt(
         .read_to_string(&mut contents)
         .map_err(|error| error.to_string())?;
     if contents.len() > 1_048_576 {
-        return Err("WebVTT files are limited to 1 MiB".to_owned());
+        return Err("Subtitle files are limited to 1 MiB".to_owned());
     }
-    let mut document = qicut_parse_webvtt_document(&contents)?;
+    let mut document = qicut_parse_subtitle_document(&contents)?;
     let sequence = initial_project
         .sequences
         .iter()
@@ -24087,7 +24097,7 @@ fn qicut_import_webvtt(
         status: format!(
             "Imported {cue_count} captions from {}",
             path.file_name().map_or_else(
-                || "WebVTT".to_owned(),
+                || "subtitle file".to_owned(),
                 |name| name.to_string_lossy().into_owned()
             )
         ),
