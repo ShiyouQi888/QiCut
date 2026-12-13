@@ -728,6 +728,18 @@ unsafe extern "system" fn qicut_window_proc(
                 if qicut_handle_caption_font_notification(hwnd, command, notification) {
                     return 0;
                 }
+                if command == QICUT_CONTROL_CAPTION_STYLES_TEXT
+                    && notification == EN_CHANGE as u16
+                    && QICUT_CAPTION_STYLE_EDITOR_OPEN.load(Ordering::Relaxed)
+                {
+                    let preview_result = qicut_read_control_text(hwnd, command)
+                        .and_then(|css| qicut_editor::qicut_preview_caption_styles(hwnd, &css));
+                    if let Err(error) = preview_result {
+                        qicut_editor::qicut_cancel_font_preview(hwnd);
+                        qicut_set_status(format!("Caption CSS preview: {error}"));
+                    }
+                    return 0;
+                }
                 if notification != 0 {
                     return 0;
                 }
@@ -1006,11 +1018,31 @@ unsafe extern "system" fn qicut_window_proc(
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
                 }
+                let caption_preview_context_before =
+                    qicut_editor::qicut_lock_state().map(|state| {
+                        (
+                            state.selected_sequence_id.clone(),
+                            state.selected_track_id.clone(),
+                            state.selected_caption_id.clone(),
+                            state.playhead_us,
+                        )
+                    });
                 let caption_style_track_before =
                     qicut_editor::qicut_selected_caption_styles().map(|(track_id, _, _)| track_id);
                 if qicut_handle_timeline_click(hwnd, lparam) {
                     SetCapture(hwnd);
                     InvalidateRect(hwnd, null(), 0);
+                }
+                let caption_preview_context_after = qicut_editor::qicut_lock_state().map(|state| {
+                    (
+                        state.selected_sequence_id.clone(),
+                        state.selected_track_id.clone(),
+                        state.selected_caption_id.clone(),
+                        state.playhead_us,
+                    )
+                });
+                if caption_preview_context_before != caption_preview_context_after {
+                    qicut_editor::qicut_cancel_font_preview(hwnd);
                 }
                 qicut_sync_playback_button(hwnd);
                 qicut_layout_track_state_controls(hwnd);
@@ -5933,10 +5965,16 @@ unsafe fn qicut_handle_command(hwnd: HWND, command: u16) {
         QICUT_CONTROL_CAPTION_STYLES_TOGGLE => {
             let open = !QICUT_CAPTION_STYLE_EDITOR_OPEN.load(Ordering::Relaxed);
             QICUT_CAPTION_STYLE_EDITOR_OPEN.store(open, Ordering::Relaxed);
+            if !open {
+                qicut_editor::qicut_cancel_font_preview(hwnd);
+                unsafe { qicut_sync_caption_style_controls(hwnd) };
+            }
             Ok(())
         }
         QICUT_CONTROL_CAPTION_STYLES_APPLY => unsafe {
+            qicut_editor::qicut_cancel_font_preview(hwnd);
             qicut_save_caption_styles_from_controls(hwnd)
+                .and_then(|()| qicut_editor::qicut_spawn_preview(hwnd))
         },
         QICUT_CONTROL_CAPTION_ANIMATION => qicut_show_caption_animation_menu(hwnd),
         QICUT_CONTROL_CAPTION_PLACEMENT => qicut_show_caption_placement_menu(hwnd),

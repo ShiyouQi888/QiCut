@@ -103,7 +103,7 @@ use windows_sys::Win32::{
 mod qicut_font_preview;
 
 pub(super) use qicut_font_preview::{
-    qicut_cancel_font_preview, qicut_preview_caption_font_family,
+    qicut_cancel_font_preview, qicut_preview_caption_font_family, qicut_preview_caption_styles,
     qicut_preview_composition_font_family,
 };
 
@@ -9109,7 +9109,7 @@ pub(super) fn qicut_apply_selected_caption_visual_style(
     qicut_apply_command(command, "Updated visual caption style".to_owned())
 }
 
-pub(super) fn qicut_save_selected_caption_styles(css: String) -> Result<(), String> {
+fn qicut_caption_styles_from_css(css: &str) -> Result<Vec<String>, String> {
     let css = css.replace("\r\n", "\n").replace('\r', "\n");
     let styles = css
         .split("\n\n")
@@ -9134,6 +9134,11 @@ pub(super) fn qicut_save_selected_caption_styles(css: String) -> Result<(), Stri
             "Caption CSS exceeds WebVTT style limits or contains invalid characters".to_owned(),
         );
     }
+    Ok(styles)
+}
+
+pub(super) fn qicut_save_selected_caption_styles(css: String) -> Result<(), String> {
+    let styles = qicut_caption_styles_from_css(&css)?;
     let state = qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
     let project = state
         .project

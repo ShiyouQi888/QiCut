@@ -31,6 +31,9 @@ enum QiCutFontPreviewTarget {
         track_id: String,
         caption_id: Option<String>,
     },
+    CaptionStyles {
+        track_id: String,
+    },
 }
 
 pub(super) struct QiCutFontPreviewSession {
@@ -416,6 +419,147 @@ pub(in crate::qicut_window) fn qicut_preview_caption_font_family(
     Ok(())
 }
 
+pub(in crate::qicut_window) fn qicut_preview_caption_styles(
+    hwnd: HWND,
+    css: &str,
+) -> Result<(), String> {
+    let styles = match super::qicut_caption_styles_from_css(css) {
+        Ok(styles) => styles,
+        Err(error) => {
+            qicut_cancel_font_preview(hwnd);
+            return Err(error);
+        }
+    };
+    let (store, project, sequence_id, target, playhead_us, generation, output_relative) = {
+        let mut state = super::qicut_lock_state()
+            .ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        if state.busy {
+            return Err("Wait for the current render or import to finish".to_owned());
+        }
+        let store = state
+            .store
+            .clone()
+            .ok_or_else(|| "Create or open a project first".to_owned())?;
+        let mut project = store.snapshot().map_err(|error| error.to_string())?;
+        let loaded = state
+            .project
+            .as_ref()
+            .ok_or_else(|| "Create or open a project first".to_owned())?;
+        if loaded.project_id != project.project_id || loaded.revision != project.revision {
+            return Err("The project changed while the caption style editor was open".to_owned());
+        }
+        let sequence_id = state
+            .selected_sequence_id
+            .clone()
+            .or_else(|| {
+                project
+                    .sequences
+                    .first()
+                    .map(|sequence| sequence.id.clone())
+            })
+            .ok_or_else(|| "The project has no sequences".to_owned())?;
+        let sequence = project
+            .sequences
+            .iter()
+            .find(|sequence| sequence.id == sequence_id)
+            .ok_or_else(|| "The selected sequence no longer exists".to_owned())?;
+        let track = state
+            .selected_caption_id
+            .as_ref()
+            .and_then(|caption_id| {
+                sequence.tracks.iter().find(|track| {
+                    track
+                        .captions
+                        .iter()
+                        .any(|caption| &caption.id == caption_id)
+                })
+            })
+            .or_else(|| {
+                sequence
+                    .tracks
+                    .iter()
+                    .find(|track| Some(&track.id) == state.selected_track_id.as_ref())
+            })
+            .filter(|track| track.kind == qicut_project::QiCutTrackKind::Captions)
+            .ok_or_else(|| "Select a captions track or cue before previewing CSS".to_owned())?;
+        if styles == track.caption_styles {
+            drop(state);
+            qicut_cancel_font_preview(hwnd);
+            return Ok(());
+        }
+        let target_track_id = track.id.clone();
+        let target = QiCutFontPreviewTarget::CaptionStyles {
+            track_id: target_track_id.clone(),
+        };
+        let same_session = state.font_preview_session.as_ref().is_some_and(|session| {
+            session.project_id == project.project_id
+                && session.revision == project.revision
+                && session.sequence_id == sequence_id
+                && session.target == target
+                && session.playhead_us == state.playhead_us
+        });
+        if state.font_preview_session.is_some() && !same_session {
+            qicut_discard_locked(&mut state, true);
+        }
+        let sequence = project
+            .sequences
+            .iter_mut()
+            .find(|sequence| sequence.id == sequence_id)
+            .ok_or_else(|| "The selected sequence no longer exists".to_owned())?;
+        let track = sequence
+            .tracks
+            .iter_mut()
+            .find(|track| track.id == target_track_id)
+            .ok_or_else(|| "The selected captions track no longer exists".to_owned())?;
+        track.caption_styles = styles;
+
+        state.font_preview_generation = state.font_preview_generation.wrapping_add(1);
+        let generation = state.font_preview_generation;
+        let original_preview = state
+            .font_preview_session
+            .as_ref()
+            .map(|session| session.original_preview.clone())
+            .unwrap_or_else(|| state.preview.clone());
+        state.font_preview_session = Some(QiCutFontPreviewSession {
+            generation,
+            original_preview,
+            project_id: project.project_id.clone(),
+            revision: project.revision,
+            sequence_id: sequence_id.clone(),
+            target: target.clone(),
+            playhead_us: state.playhead_us,
+            origin_family: String::new(),
+        });
+        let playhead_us = state.playhead_us;
+        let output_relative = format!(
+            "exports/QiCut-font-preview-{}-{}.png",
+            generation,
+            super::qicut_timestamp()
+        );
+        (
+            store,
+            project,
+            sequence_id,
+            target,
+            playhead_us,
+            generation,
+            output_relative,
+        )
+    };
+
+    qicut_enqueue_font_preview(QiCutFontPreviewRequest {
+        hwnd_token: hwnd as usize,
+        store,
+        project,
+        sequence_id,
+        target,
+        playhead_us,
+        generation,
+        output_relative,
+    });
+    Ok(())
+}
+
 pub(in crate::qicut_window) fn qicut_cancel_font_preview(hwnd: HWND) {
     let changed =
         super::qicut_lock_state().is_some_and(|mut state| qicut_discard_locked(&mut state, true));
@@ -605,6 +749,28 @@ fn qicut_font_preview_state_matches(
                                 )
                         })
             }
+            QiCutFontPreviewTarget::CaptionStyles { track_id } => state
+                .project
+                .as_ref()
+                .and_then(|project| {
+                    project
+                        .sequences
+                        .iter()
+                        .find(|sequence| sequence.id == request.sequence_id)
+                })
+                .and_then(|sequence| sequence.tracks.iter().find(|track| track.id == *track_id))
+                .is_some_and(|track| {
+                    track.kind == qicut_project::QiCutTrackKind::Captions
+                        && state.selected_caption_id.as_ref().map_or(
+                            state.selected_track_id.as_deref() == Some(track_id.as_str()),
+                            |caption_id| {
+                                track
+                                    .captions
+                                    .iter()
+                                    .any(|caption| caption.id == *caption_id)
+                            },
+                        )
+                }),
         }
         && state.playhead_us == request.playhead_us
         && state.font_preview_session.as_ref().is_some_and(|session| {
