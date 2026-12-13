@@ -877,8 +877,54 @@ fn qicut_css_mask_sizes_are_interpolable(value: Option<&str>) -> bool {
                 })
         })
 }
+fn qicut_css_radial_size_is_box_invariant(image: &str) -> bool {
+    let Some(open) = image.find('(') else {
+        return false;
+    };
+    if !image.ends_with(')') {
+        return false;
+    }
+    let components = qicut_split_css_layers(&image[open + 1..image.len() - 1]);
+    let Some(geometry) = components.first().copied() else {
+        return false;
+    };
+    if qicut_is_css_color_stop(geometry) {
+        return false;
+    }
+
+    let normalized_geometry = geometry.to_ascii_lowercase();
+    let (specification, position) = if let Some(index) = normalized_geometry.find(" at ") {
+        (&geometry[..index], &geometry[index + 4..])
+    } else if normalized_geometry.starts_with("at ") {
+        ("", &geometry[3..])
+    } else {
+        (geometry, "50% 50%")
+    };
+    let size = specification.split_ascii_whitespace().collect::<Vec<_>>();
+    let explicit_percentage_ellipse = match size.as_slice() {
+        [shape, radius_x, radius_y] if shape.eq_ignore_ascii_case("ellipse") => {
+            qicut_parse_percent(radius_x).is_ok() && qicut_parse_percent(radius_y).is_ok()
+        }
+        [radius_x, radius_y] => {
+            qicut_parse_percent(radius_x).is_ok() && qicut_parse_percent(radius_y).is_ok()
+        }
+        _ => false,
+    };
+    let position_tokens = qicut_split_css_components(position);
+    let position_is_box_invariant = (1..=2).contains(&position_tokens.len())
+        && position_tokens.iter().all(|token| {
+            token.trim().ends_with('%')
+                || matches!(
+                    token.trim().to_ascii_lowercase().as_str(),
+                    "left" | "right" | "top" | "bottom" | "center"
+                )
+        })
+        && qicut_parse_radial_position(position, 50.0, 50.0).is_ok();
+    explicit_percentage_ellipse && position_is_box_invariant
+}
+
 fn qicut_css_mask_layer_supports_size_animation(image: &str, layer: &QiCutCssMaskLayer) -> bool {
-    // Radial radii and diagonal linear directions are resolved against the endpoint box today.
+    // Keyword/px radial geometry and diagonal linear directions are resolved against endpoint boxes.
     match layer {
         QiCutCssMaskLayer::Linear { .. } => {
             let Some(open) = image.find('(') else {
@@ -896,10 +942,9 @@ fn qicut_css_mask_layer_supports_size_animation(image: &str, layer: &QiCutCssMas
                 .is_none_or(|sides| sides.split_ascii_whitespace().count() < 2)
         }
         QiCutCssMaskLayer::Conic { .. } => true,
-        QiCutCssMaskLayer::Radial { .. } => false,
+        QiCutCssMaskLayer::Radial { .. } => qicut_css_radial_size_is_box_invariant(image),
     }
 }
-
 fn qicut_custom_mask_css_coverage(
     mask: &QiCutCustomMaskCss,
     width: u32,

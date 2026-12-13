@@ -1,3 +1,5 @@
+2026-12-13 OpenFilm radial CSS mask-size 动画扩展：多层 mask-size 插值现在也支持显式百分比椭圆半径、百分比/边缘关键字中心的 radial 渐变层；解析后半径和中心保持 box 归一比例，尺寸表达式随 layer box 连续采样。closest/farthest-side/corner、显式 px 半径、circle 半径和其它依赖端点 box 几何的径向尺寸变化仍离散。同步 MCP 工具、API、架构、系统提示和动画 Skill；本次未运行测试或媒体画面对比。
+
 2026-12-13 OpenFilm 多层 CSS mask-size 动画插值：兼容的多层渐变蒙版在相邻关键帧除 mask-size 外字段相同时，最多 8 层按解析后的像素宽高和位置偏移逐层 Linear/Bezier 插值。每个变化尺寸层必须是固定角度/方位 linear 或 conic 渐变，且 repeat 轴为 repeat/no-repeat；未变尺寸层保持静态。radial/角点方向变化和 space/round 重复仍离散。同步 MCP 工具说明、API、架构、系统提示和动画 Skill；本次未运行测试或媒体画面对比。
 
 2026-12-13 OpenFilm CSS mask gradient 几何动画：兼容的线性/径向/圆锥渐变层（相同函数类型、repeat 模式、stop 数量与其它 mask 布局）可在共享预览/导出表达式中连续插值线性角度、径向中心与半径、圆锥中心与 from 角度，并与 stop 位置及 sRGB 预乘通道联合采样；最多 8 层。几何差值非有限、函数类型/repeat/stop 数量不匹配和 Hold 仍离散回退；重复渐变位置变化还要求端点周期为正。仍不支持 URL 图片蒙版与任意 CSS mask 函数；masks.css_animation 保持部分能力状态。同步 MCP、API、架构和 parity 文档；无测试或帧画面对比。
