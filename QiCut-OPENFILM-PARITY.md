@@ -731,3 +731,7 @@ The desktop Crop inspector now draws both the full fitted clip bounds and the ac
 ## 2026-12-13 Native timeline transition strips
 
 The Win32 timeline now draws saved Fade In/Out, Dip to Black/White, Dissolve, Crossfade, and Move transitions on their owning clip rows. Clicking a strip selects it; the duration edge supported by that transition can be dragged for a frame-aligned preview, then committed as one revision-checked, undoable `ResizeTimelineTransition`. Escape or lost capture cancels the drag. Right-clicking a strip offers `Remove Transition`, routed through `RemoveTimelineTransition`; existing Transitions-menu and MCP operations remain unchanged. The displayed intervals follow the transition model: clip edges for fades and one-sided dips, centered around paired dips, and from incoming-head start to the cut for overlap transitions. Formatting, workspace compile, and strict desktop Clippy checks passed; no tests or hands-on UI visual verification were run.
+
+## 2026-12-13 Fal Seedance/Kling 视频任务闭环
+
+按 OpenFilm `fal.mjs` 对照实现 Fal Seedance 2.0、Seedance 2.0 Fast、Kling 3.0 Pro 与 Kling 3.0 Standard 的离线模型目录、文本生成、首尾帧及 Seedance 多图参考输入；对应 MCP 工具为 `media.fal_video_models/submit/jobs/status/take`。任务 journal 在计费 POST 前写入 operation ID 与请求指纹，故意不保存图片 data URI；同一 operation ID 不会重新提交。项目重启后可查询队列状态、受控下载 MP4、探测并导入带来源 provenance 的素材。Queue 只发往固定 `https://queue.fal.run`，生成文件只从固定 Fal CDN 路径下载，禁用重定向且不向 CDN 转发 key。Fal 片段改写、视频/音频参考、Avatar/口型同步及其余 provider/model 家族仍未实现；成本审批与 live account discovery 仍未实现。离线 workspace compile 与严格 Clippy 通过；没有运行测试。

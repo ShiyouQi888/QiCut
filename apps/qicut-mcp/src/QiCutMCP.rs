@@ -29,6 +29,10 @@ mod qicut_caption_word_timing;
 mod qicut_community_skills;
 #[path = "QiCutFalAudioJobs.rs"]
 mod qicut_fal_audio_jobs;
+#[path = "QiCutFalVideo.rs"]
+mod qicut_fal_video;
+#[path = "QiCutFalVideoJobs.rs"]
+mod qicut_fal_video_jobs;
 #[path = "QiCutFcpXmlImport.rs"]
 mod qicut_fcpxml_import;
 #[path = "QiCutFcpXmlInterchange.rs"]
@@ -93,6 +97,12 @@ use qicut_core::{
     qicut_timeline_clipboard_with_captions,
 };
 use qicut_fal_audio_jobs::{QiCutFalAudioJob, QiCutFalAudioJobs};
+use qicut_fal_video::{
+    qicut_fal_video_build_request, qicut_fal_video_models, qicut_fal_video_request_fingerprint,
+    qicut_fal_video_result, qicut_fal_video_status, qicut_fal_video_submit,
+    qicut_fal_video_validate_receipt, qicut_fal_video_validate_request,
+};
+use qicut_fal_video_jobs::{QiCutFalVideoJob, QiCutFalVideoJobs};
 use qicut_ipc::{
     QICUT_DESKTOP_IPC_SCHEMA_VERSION, QICUT_DESKTOP_PLAYBACK_SOLO_TRACK_LIMIT,
     QiCutDesktopIpcEndpoint, QiCutPlaybackAction, QiCutPlaybackControlRequest,
@@ -173,7 +183,8 @@ use qicut_render_jobs::{
 };
 use qicut_services::{
     QiCutMcpStdioStore, QiCutServiceCallResponse, QiCutServiceError, QiCutServiceRequest,
-    QiCutServiceStore, qicut_fetch_fal_audio_file, qicut_fetch_openfilm_library_file,
+    QiCutServiceStore, qicut_fetch_fal_audio_file, qicut_fetch_fal_video_file,
+    qicut_fetch_openfilm_library_file,
 };
 use rmcp::{
     ErrorData as McpError, RoleServer, ServerHandler, ServiceExt,
@@ -323,6 +334,7 @@ pub struct QiCutMcpServer {
     render_jobs: QiCutRenderJobManager,
     openrouter_video_jobs: QiCutOpenRouterVideoJobs,
     fal_audio_jobs: QiCutFalAudioJobs,
+    fal_video_jobs: QiCutFalVideoJobs,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1652,6 +1664,70 @@ pub struct QiCutServiceCallInput {
     pub expected_asset_kind: Option<QiCutAssetKind>,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutFalVideoProjectInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+pub struct QiCutFalVideoSubmitInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+    /// Stable ID returned by service.list; configure exactly https://queue.fal.run.
+    #[schemars(length(min = 1, max = 64))]
+    pub service_id: String,
+    /// Model ID returned by media.fal_video_models.
+    #[schemars(length(min = 1, max = 64))]
+    pub model: String,
+    /// Video prompt; limited to 8192 printable characters.
+    #[schemars(length(min = 1, max = 8192))]
+    pub prompt: String,
+    /// Whole seconds supported by the selected Fal model.
+    pub duration_seconds: u32,
+    /// Optional exact model-supported aspect ratio.
+    #[schemars(length(min = 1, max = 8))]
+    pub aspect_ratio: Option<String>,
+    /// Optional registered QiCut image used as the starting frame.
+    #[schemars(length(min = 1, max = 128))]
+    pub first_frame_asset_id: Option<String>,
+    /// Optional registered QiCut image used as the ending frame.
+    #[schemars(length(min = 1, max = 128))]
+    pub last_frame_asset_id: Option<String>,
+    /// Ordered registered PNG/JPEG/WebP reference images; Seedance supports up to nine.
+    #[serde(default)]
+    #[schemars(length(max = 9))]
+    pub reference_image_asset_ids: Vec<String>,
+    /// Stable unique operation ID. A repeated operation ID never submits twice.
+    #[schemars(length(min = 1, max = 128))]
+    pub operation_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutFalVideoOperationInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+    /// Stable QiCut operation ID returned by media.fal_video_submit.
+    #[schemars(length(min = 1, max = 128))]
+    pub operation_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutFalVideoTakeInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+    /// Stable QiCut operation ID returned by media.fal_video_submit.
+    #[schemars(length(min = 1, max = 128))]
+    pub operation_id: String,
+    /// New project-unique QiCut asset ID for the generated MP4.
+    #[schemars(length(min = 1, max = 96))]
+    pub asset_id: String,
+    /// Current revision returned by project.inspect.
+    pub expected_revision: u64,
+    /// Unique operation ID used to make the managed media import idempotent.
+    #[schemars(length(min = 1, max = 128))]
+    pub import_operation_id: String,
+}
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutOpenRouterVideoProjectInput {
     /// Project ID returned by project.inspect.
@@ -4817,12 +4893,14 @@ impl QiCutMcpServer {
         let openrouter_video_jobs =
             QiCutOpenRouterVideoJobs::open(&project_root, &project.project_id)?;
         let fal_audio_jobs = QiCutFalAudioJobs::open(&project_root, &project.project_id)?;
+        let fal_video_jobs = QiCutFalVideoJobs::open(&project_root, &project.project_id)?;
         Ok(Self {
             store,
             project_id: project.project_id.clone(),
             render_jobs,
             openrouter_video_jobs,
             fal_audio_jobs,
+            fal_video_jobs,
         })
     }
 
@@ -5437,6 +5515,11 @@ impl QiCutMcpServer {
                 "media.openrouter_video_jobs",
                 "media.openrouter_video_status",
                 "media.openrouter_video_take",
+                "media.fal_video_models",
+                "media.fal_video_submit",
+                "media.fal_video_jobs",
+                "media.fal_video_status",
+                "media.fal_video_take",
                 "media.pexels_video_search",
                 "media.pexels_video_take",
                 "media.pexels_photo_search",
@@ -6312,7 +6395,7 @@ impl QiCutMcpServer {
             "transition_conflicts": "clips_owned_by_saved_transitions_are_rejected"
         });
         capabilities["provider_video_generation"] = json!(
-            "OpenRouter video generation uses an exact protected https://openrouter.ai service and an OpenFilm-aligned model snapshot; it supports model-bounded registered reference image sets, optional first/last frames, and Gemini Omni inline registered video editing (MP4/QuickTime/WebM, 48 MiB, 30 seconds). Direct Google Gemini Omni generation uses the exact protected generativelanguage.googleapis.com origin, text/registered image inputs, and fixed-origin output download. It also uploads one registered MP4/QuickTime/WebM reference clip through the Google Files API resumable flow (up to 30 seconds and 200 MiB), optionally paired with reference images; clip input preserves its aspect ratio when omitted. Inline images are capped at 64 MiB encoded per Google request; OpenRouter inline media is capped at 66 MiB and HeyGen images at 5 MB each. OpenRouter task IDs and reference asset IDs are saved in QiCut-OpenRouter-Video-Jobs.json (200 records; no credentials/signed URLs), with restart-safe polling, fixed-origin MP4 take, probe and generation provenance. Canvas OpenRouter jobs also persist board/node/operation bindings and a pre-submit reservation; `canvas.generate_video` resumes the same task and refuses an ambiguous re-submit after restart. Google generation is a synchronous one-shot and cannot be automatically retried. Audio references, URL-only reference clips that need a public relay, provider cost approval, and other model providers remain unsupported; downloaded video cap is 200 MiB."
+            "OpenRouter video generation uses an exact protected https://openrouter.ai service and an OpenFilm-aligned model snapshot; it supports model-bounded registered reference image sets, optional first/last frames, and Gemini Omni inline registered video editing (MP4/QuickTime/WebM, 48 MiB, 30 seconds). Direct Google Gemini Omni generation uses the exact protected generativelanguage.googleapis.com origin, text/registered image inputs, and fixed-origin output download. It also uploads one registered MP4/QuickTime/WebM reference clip through the Google Files API resumable flow (up to 30 seconds and 200 MiB), optionally paired with reference images; clip input preserves its aspect ratio when omitted. Inline images are capped at 64 MiB encoded per Google request; OpenRouter inline media is capped at 66 MiB and HeyGen images at 5 MB each. OpenRouter task IDs and reference asset IDs are saved in QiCut-OpenRouter-Video-Jobs.json (200 records; no credentials/signed URLs), with restart-safe polling, fixed-origin MP4 take, probe and generation provenance. Canvas OpenRouter jobs also persist board/node/operation bindings and a pre-submit reservation; `canvas.generate_video` resumes the same task and refuses an ambiguous re-submit after restart. Google generation is a synchronous one-shot and cannot be automatically retried. Fal supports four Seedance/Kling text, frame, and Seedance image-reference models through media.fal_video_*; its project-local QiCut-Fal-Video-Jobs.json journal persists the pre-submit reservation, request fingerprint, task ID, prompt, and reference asset IDs (no key or inline image data) for restart-safe polling and MP4 import. Fal clip editing, reference clips/audio, avatar generation, lip-sync, live account/model discovery, provider cost approval, and the remaining video model families remain unsupported; downloaded video cap is 200 MiB."
         );
         capabilities["provider_image_generation"] = json!(
             "Direct Google Gemini image generation supports an offline model catalog, text and registered PNG/JPEG/WebP references, eight OpenFilm aspect ratios, model-bounded 1K/2K/4K output sizes, structured generation provenance, and managed QiCut image import. It uses the exact protected generativelanguage.googleapis.com origin and makes a synchronous one-shot request without automatic retry. Existing image.generate remains the OpenAI-compatible image/editing and animation-capable GIF path. Google transparency, masks/markup, live model discovery, provider cost approval, and other dedicated image providers remain unsupported."
@@ -6327,6 +6410,11 @@ impl QiCutMcpServer {
                 json!("media.openrouter_video_jobs"),
                 json!("media.openrouter_video_status"),
                 json!("media.openrouter_video_take"),
+                json!("media.fal_video_models"),
+                json!("media.fal_video_submit"),
+                json!("media.fal_video_jobs"),
+                json!("media.fal_video_status"),
+                json!("media.fal_video_take"),
                 json!("media.google_video_models"),
                 json!("media.google_video_generate"),
                 json!("media.google_image_models"),
@@ -13345,6 +13433,641 @@ impl QiCutMcpServer {
         Self::response_ok(json!({
             "project_id": input.project_id,
             "task": job,
+            "asset": imported.asset,
+            "mutation": imported.mutation,
+            "media_info": imported.media_info,
+            "already_imported": false
+        }))
+    }
+
+    async fn qicut_refresh_fal_video_job(
+        &self,
+        project_id: &str,
+        mut job: QiCutFalVideoJob,
+    ) -> Result<(QiCutFalVideoJob, Value), (String, String)> {
+        if job.status == "submitting" || job.request_id.is_none() {
+            return Err((
+                "FAL_SUBMISSION_INDETERMINATE".to_owned(),
+                "QiCut reserved this operation before submission but has no saved Fal request ID. QiCut will not submit it again; check the Fal account queue before starting a new operation.".to_owned(),
+            ));
+        }
+        let service_id = job.service_id.clone();
+        let model = job.model.clone();
+        let endpoint = job.endpoint.clone();
+        let request_id = job.request_id.clone().expect("checked Fal request ID");
+        let response = tokio::task::spawn_blocking(move || {
+            let services =
+                QiCutServiceStore::for_current_user().map_err(|error| error.to_string())?;
+            qicut_fal_video_status(&services, &service_id, &model, &endpoint, &request_id)
+        })
+        .await
+        .map_err(|error| ("FAL_STATUS_FAILED".to_owned(), error.to_string()))?
+        .map_err(|message| ("FAL_STATUS_FAILED".to_owned(), message))?;
+        let provider_status = response
+            .get("status")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                (
+                    "FAL_STATUS_INVALID".to_owned(),
+                    "Fal status response has no status".to_owned(),
+                )
+            })?;
+        let (status, error) = match provider_status {
+            "IN_QUEUE" => ("accepted", None),
+            "IN_PROGRESS" => ("in_progress", None),
+            "COMPLETED" if response.get("error").is_none_or(Value::is_null) => ("completed", None),
+            "COMPLETED" | "FAILED" | "CANCELLED" | "CANCELED" => (
+                if matches!(provider_status, "CANCELLED" | "CANCELED") {
+                    "cancelled"
+                } else {
+                    "failed"
+                },
+                Some(
+                    response
+                        .get("error")
+                        .map(Value::to_string)
+                        .unwrap_or_else(|| format!("Fal marked the job {provider_status}")),
+                ),
+            ),
+            other => {
+                return Err((
+                    "FAL_STATUS_INVALID".to_owned(),
+                    format!("Fal returned unsupported video task status {other}"),
+                ));
+            }
+        };
+        self.fal_video_jobs
+            .update_status(project_id, &job.operation_id, status, error)
+            .map_err(|code| {
+                (
+                    code.to_owned(),
+                    "Fal video status could not be saved to the project journal".to_owned(),
+                )
+            })?;
+        job = self
+            .fal_video_jobs
+            .get(project_id, &job.operation_id)
+            .map_err(|code| (code.to_owned(), code.to_owned()))?
+            .ok_or_else(|| {
+                (
+                    "JOB_NOT_FOUND".to_owned(),
+                    "Fal video job disappeared from its project journal".to_owned(),
+                )
+            })?;
+        Ok((job, response))
+    }
+
+    #[tool(
+        name = "media.fal_video_models",
+        description = "List QiCut's OpenFilm-aligned Fal text/image video model snapshot: Seedance 2.0, Seedance Fast, Kling 3.0 Pro, and Kling 3.0 Standard, including endpoints, duration and aspect limits, resolution, and image-reference support. Offline only; configure a protected service at the exact https://queue.fal.run origin before submitting."
+    )]
+    fn fal_video_models(
+        &self,
+        Parameters(input): Parameters<QiCutFalVideoProjectInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        Self::response_ok(json!({
+            "project_id": input.project_id,
+            "provider": "Fal AI",
+            "models": qicut_fal_video_models(),
+            "supported_modes": ["text_to_video", "first_frame_to_video", "seedance_reference_images"],
+            "unsupported_modes": ["reference_video", "voice_audio", "video_to_video", "lip_sync"]
+        }))
+    }
+
+    #[tool(
+        name = "media.fal_video_submit",
+        description = "Submit one billable Fal video generation through a protected user-configured service at exactly https://queue.fal.run. Supports text, optional registered first/last images, and up to nine Seedance reference images. QiCut stores a request fingerprint and operation reservation before submission, never retries an ambiguous or repeated operation ID, and returns a durable operation ID for polling and taking the result."
+    )]
+    async fn fal_video_submit(
+        &self,
+        Parameters(input): Parameters<QiCutFalVideoSubmitInput>,
+    ) -> Json<QiCutToolResponse> {
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        if input
+            .reference_image_asset_ids
+            .iter()
+            .collect::<HashSet<_>>()
+            .len()
+            != input.reference_image_asset_ids.len()
+        {
+            return Self::response_error(
+                "INVALID_GENERATION_REQUEST",
+                "reference_image_asset_ids must contain unique IDs",
+            );
+        }
+        if let Err(message) = qicut_fal_video_validate_request(
+            &input.model,
+            &input.prompt,
+            input.duration_seconds,
+            input.aspect_ratio.as_deref(),
+            input.first_frame_asset_id.is_some(),
+            input.last_frame_asset_id.is_some(),
+            input.reference_image_asset_ids.len(),
+        ) {
+            return Self::response_error("INVALID_GENERATION_REQUEST", message);
+        }
+        let store = self.store.clone();
+        let prepare_project = project.clone();
+        let prepare_input = input.clone();
+        let prepared = tokio::task::spawn_blocking(move || {
+            let mut inline_bytes_used = 0usize;
+            let mut prepare = |asset_id: &str| {
+                let data_uri = qicut_openrouter_prepare_image(
+                    &store,
+                    &prepare_project,
+                    asset_id,
+                    "fal-video",
+                    QICUT_OPENROUTER_INLINE_REFERENCE_BUDGET_BYTES
+                        .saturating_sub(inline_bytes_used),
+                )?;
+                inline_bytes_used = inline_bytes_used.saturating_add(data_uri.len());
+                Ok::<String, String>(data_uri)
+            };
+            let first = prepare_input
+                .first_frame_asset_id
+                .as_deref()
+                .map(&mut prepare)
+                .transpose()?;
+            let last = prepare_input
+                .last_frame_asset_id
+                .as_deref()
+                .map(&mut prepare)
+                .transpose()?;
+            let mut references = Vec::with_capacity(prepare_input.reference_image_asset_ids.len());
+            for asset_id in &prepare_input.reference_image_asset_ids {
+                references.push(prepare(asset_id)?);
+            }
+            let (endpoint, body) = qicut_fal_video_build_request(
+                &prepare_input.model,
+                &prepare_input.prompt,
+                prepare_input.duration_seconds,
+                prepare_input.aspect_ratio.as_deref(),
+                first.as_deref(),
+                last.as_deref(),
+                &references,
+            )?;
+            Ok::<_, String>((endpoint, body))
+        })
+        .await;
+        let (endpoint, request_body) = match prepared {
+            Ok(Ok(prepared)) => prepared,
+            Ok(Err(message)) => return Self::response_error("INVALID_GENERATION_REQUEST", message),
+            Err(error) => {
+                return Self::response_error("INVALID_GENERATION_REQUEST", error.to_string());
+            }
+        };
+        let request_body = zeroize::Zeroizing::new(request_body);
+        let request_fingerprint = qicut_fal_video_request_fingerprint(&endpoint, &request_body);
+        let now = qicut_unix_time_ms();
+        let reservation = QiCutFalVideoJob {
+            operation_id: input.operation_id.clone(),
+            request_fingerprint,
+            service_id: input.service_id.clone(),
+            model: input.model.clone(),
+            endpoint: endpoint.clone(),
+            prompt: input.prompt.clone(),
+            duration_seconds: input.duration_seconds,
+            aspect_ratio: input.aspect_ratio.clone(),
+            first_frame_asset_id: input.first_frame_asset_id.clone(),
+            last_frame_asset_id: input.last_frame_asset_id.clone(),
+            reference_image_asset_ids: input.reference_image_asset_ids.clone(),
+            status: "submitting".to_owned(),
+            request_id: None,
+            error: None,
+            imported_asset_id: None,
+            created_at_unix_ms: now,
+            updated_at_unix_ms: now,
+        };
+        let existing = match self.fal_video_jobs.reserve(&input.project_id, reservation) {
+            Ok(existing) => existing,
+            Err(code) => {
+                return Self::response_error(code, "Fal video operation could not be reserved");
+            }
+        };
+        if let Some(job) = existing {
+            if job.status == "submitting" {
+                return Self::response_error(
+                    "FAL_SUBMISSION_INDETERMINATE",
+                    "This operation ID was already reserved, but Fal's acknowledgement was not saved. QiCut will not resubmit it; check the Fal account queue.",
+                );
+            }
+            return Self::response_ok(json!({
+                "project_id": input.project_id,
+                "job": job,
+                "already_submitted": true,
+                "automatic_resubmission": false
+            }));
+        }
+        let service_id = input.service_id.clone();
+        let model_id = input.model.clone();
+        let endpoint_for_worker = endpoint.clone();
+        let receipt = tokio::task::spawn_blocking(move || {
+            let services =
+                QiCutServiceStore::for_current_user().map_err(|error| error.to_string())?;
+            let receipt = qicut_fal_video_submit(
+                &services,
+                &service_id,
+                &endpoint_for_worker,
+                &request_body,
+            )?;
+            let request_id =
+                qicut_fal_video_validate_receipt(&model_id, &endpoint_for_worker, &receipt)?;
+            Ok::<_, String>((receipt, request_id))
+        })
+        .await;
+        let (receipt, request_id) = match receipt {
+            Ok(Ok(receipt)) => receipt,
+            Ok(Err(message)) => {
+                return Self::response_error(
+                    "FAL_SUBMISSION_INDETERMINATE",
+                    format!(
+                        "QiCut reserved this operation but could not confirm Fal's acknowledgement: {message}. It will not resubmit this operation; check the Fal account queue."
+                    ),
+                );
+            }
+            Err(error) => {
+                return Self::response_error(
+                    "FAL_SUBMISSION_INDETERMINATE",
+                    format!(
+                        "QiCut reserved this operation but the Fal request worker ended before saving a receipt: {error}. It will not resubmit this operation; check the Fal account queue."
+                    ),
+                );
+            }
+        };
+        if let Err(code) =
+            self.fal_video_jobs
+                .accept(&input.project_id, &input.operation_id, request_id)
+        {
+            return Self::response_error(
+                code,
+                "Fal accepted the billable video job, but QiCut could not checkpoint its request ID. Do not resubmit; inspect Fal's queue before proceeding.",
+            );
+        }
+        let job = match self
+            .fal_video_jobs
+            .get(&input.project_id, &input.operation_id)
+        {
+            Ok(Some(job)) => job,
+            Ok(None) => {
+                return Self::response_error(
+                    "JOB_NOT_FOUND",
+                    "Fal video task disappeared after acceptance",
+                );
+            }
+            Err(code) => {
+                return Self::response_error(
+                    code,
+                    "Fal video task could not be read after acceptance",
+                );
+            }
+        };
+        Self::response_ok(json!({
+            "project_id": input.project_id,
+            "job": job,
+            "provider_receipt": {
+                "status": receipt.get("status"),
+                "request_id": receipt.get("request_id")
+            },
+            "next_tool": "media.fal_video_status",
+            "automatic_resubmission": false
+        }))
+    }
+
+    #[tool(
+        name = "media.fal_video_jobs",
+        description = "List durable Fal video generation jobs saved for this QiCut project, including operation IDs, provider request IDs, prompts, selected references, status, and imported asset IDs. The journal is project-local and survives MCP restarts; it contains no credentials or signed storage URLs."
+    )]
+    fn fal_video_jobs(
+        &self,
+        Parameters(input): Parameters<QiCutFalVideoProjectInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        match self.fal_video_jobs.list(&input.project_id) {
+            Ok(jobs) => Self::response_ok(json!({
+                "project_id": input.project_id,
+                "job_count": jobs.len(),
+                "jobs": jobs
+            })),
+            Err(code) => Self::response_error(code, "Fal video job journal could not be read"),
+        }
+    }
+
+    #[tool(
+        name = "media.fal_video_status",
+        description = "Poll an existing Fal video task by its stable QiCut operation ID, refreshing and saving queue status. This never submits a generation. Operations left in submitting state without an acknowledgement are reported as indeterminate and are never retried."
+    )]
+    async fn fal_video_status(
+        &self,
+        Parameters(input): Parameters<QiCutFalVideoOperationInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let job = match self
+            .fal_video_jobs
+            .get(&input.project_id, &input.operation_id)
+        {
+            Ok(Some(job)) => job,
+            Ok(None) => {
+                return Self::response_error(
+                    "JOB_NOT_FOUND",
+                    "Fal operation was not found in this project's journal",
+                );
+            }
+            Err(code) => {
+                return Self::response_error(code, "Fal video job journal could not be read");
+            }
+        };
+        match self
+            .qicut_refresh_fal_video_job(&input.project_id, job)
+            .await
+        {
+            Ok((job, response)) => Self::response_ok(json!({
+                "project_id": input.project_id,
+                "job": job,
+                "provider_status": response.get("status"),
+                "provider_error": response.get("error")
+            })),
+            Err((code, message)) => Self::response_error(code, message),
+        }
+    }
+
+    #[tool(
+        name = "media.fal_video_take",
+        description = "Recheck a completed Fal video task, download its unsigned *.fal.media MP4 with a 200 MiB cap and redirects disabled, probe it, and import it as managed QiCut media with model, prompt, and reference provenance. Repeating a take with the same import_operation_id and asset_id is safe."
+    )]
+    async fn fal_video_take(
+        &self,
+        Parameters(input): Parameters<QiCutFalVideoTakeInput>,
+    ) -> Json<QiCutToolResponse> {
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        let mut job = match self
+            .fal_video_jobs
+            .get(&input.project_id, &input.operation_id)
+        {
+            Ok(Some(job)) => job,
+            Ok(None) => {
+                return Self::response_error(
+                    "JOB_NOT_FOUND",
+                    "Fal operation was not found in this project's journal",
+                );
+            }
+            Err(code) => {
+                return Self::response_error(code, "Fal video job journal could not be read");
+            }
+        };
+        if let Some(imported_id) = job.imported_asset_id.as_deref() {
+            let Some(asset) = project.assets.iter().find(|asset| asset.id == imported_id) else {
+                return Self::response_error(
+                    "JOB_ASSET_MISSING",
+                    "Fal task journal points to an asset that is missing from the project",
+                );
+            };
+            return Self::response_ok(json!({
+                "project_id": input.project_id,
+                "operation_id": input.operation_id,
+                "asset": asset,
+                "already_imported": true
+            }));
+        }
+        if let Some(existing_asset) = project
+            .assets
+            .iter()
+            .find(|asset| asset.id == input.asset_id)
+        {
+            let expected_source = job
+                .request_id
+                .as_deref()
+                .map(|request_id| format!("fal://queue/{}/requests/{request_id}", job.endpoint));
+            let is_recovered_fal_import = existing_asset.kind == QiCutAssetKind::Video
+                && expected_source.as_deref().is_some_and(|source| {
+                    existing_asset
+                        .provenance
+                        .as_ref()
+                        .is_some_and(|provenance| {
+                            provenance.source == source
+                                && provenance.generation.as_ref().is_some_and(|generation| {
+                                    generation.provider == "Fal AI"
+                                        && generation.model.as_deref() == Some(job.model.as_str())
+                                        && generation.prompt.as_deref() == Some(job.prompt.as_str())
+                                        && generation.parameters.get("operation_id")
+                                            == Some(&job.operation_id)
+                                        && generation.parameters.get("request_id")
+                                            == job.request_id.as_ref()
+                                })
+                        })
+                });
+            if !is_recovered_fal_import {
+                return Self::response_error(
+                    "ASSET_ID_CONFLICT",
+                    format!("asset ID {} is already registered", input.asset_id),
+                );
+            }
+            if let Err(code) = self.fal_video_jobs.mark_imported(
+                &input.project_id,
+                &input.operation_id,
+                existing_asset.id.clone(),
+            ) {
+                return Self::response_error(
+                    code,
+                    "the Fal MP4 already exists, but its task journal could not record the import",
+                );
+            }
+            let recovered_job = match self
+                .fal_video_jobs
+                .get(&input.project_id, &input.operation_id)
+            {
+                Ok(Some(job)) => job,
+                Ok(None) => {
+                    return Self::response_error(
+                        "JOB_NOT_FOUND",
+                        "Fal video job disappeared during import recovery",
+                    );
+                }
+                Err(code) => {
+                    return Self::response_error(
+                        code,
+                        "Fal video job journal could not be read after import recovery",
+                    );
+                }
+            };
+            return Self::response_ok(json!({
+                "project_id": input.project_id,
+                "operation_id": input.operation_id,
+                "job": recovered_job,
+                "asset": existing_asset,
+                "already_imported": true,
+                "recovered_journal": true
+            }));
+        }
+        if input.expected_revision != project.revision {
+            return Self::response_error(
+                "REVISION_CONFLICT",
+                format!(
+                    "expected revision {}, current project revision is {}",
+                    input.expected_revision, project.revision
+                ),
+            );
+        }
+        let (refreshed, _) = match self
+            .qicut_refresh_fal_video_job(&input.project_id, job.clone())
+            .await
+        {
+            Ok(result) => result,
+            Err((code, message)) => return Self::response_error(code, message),
+        };
+        job = refreshed;
+        if job.status != "completed" {
+            return Self::response_error(
+                "GENERATION_NOT_COMPLETE",
+                format!(
+                    "Fal video status is {}; poll media.fal_video_status and take it after completion",
+                    job.status
+                ),
+            );
+        }
+        let service_id = job.service_id.clone();
+        let model_id = job.model.clone();
+        let endpoint = job.endpoint.clone();
+        let request_id = job
+            .request_id
+            .clone()
+            .expect("completed Fal job has request ID");
+        let request_id_for_worker = request_id.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            let services =
+                QiCutServiceStore::for_current_user().map_err(|error| error.to_string())?;
+            qicut_fal_video_result(
+                &services,
+                &service_id,
+                &model_id,
+                &endpoint,
+                &request_id_for_worker,
+            )
+        })
+        .await;
+        let result = match result {
+            Ok(Ok(result)) => result,
+            Ok(Err(message)) => return Self::response_error("FAL_RESULT_FAILED", message),
+            Err(error) => return Self::response_error("FAL_RESULT_FAILED", error.to_string()),
+        };
+        let Some(video_url) = result
+            .pointer("/video/url")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+        else {
+            return Self::response_error("FAL_RESULT_INVALID", "Fal result has no video.url");
+        };
+        let video_url = video_url.to_owned();
+        let fetched =
+            tokio::task::spawn_blocking(move || qicut_fetch_fal_video_file(&video_url, 200 << 20))
+                .await;
+        let fetched = match fetched {
+            Ok(Ok(file)) => file,
+            Ok(Err(error)) => {
+                return Self::response_error("FAL_DOWNLOAD_FAILED", error.to_string());
+            }
+            Err(error) => return Self::response_error("FAL_DOWNLOAD_FAILED", error.to_string()),
+        };
+        let mut parameters = BTreeMap::from([
+            ("operation_id".to_owned(), job.operation_id.clone()),
+            ("request_id".to_owned(), request_id.clone()),
+            (
+                "duration_seconds".to_owned(),
+                job.duration_seconds.to_string(),
+            ),
+            ("service_id".to_owned(), job.service_id.clone()),
+            ("queue_endpoint".to_owned(), job.endpoint.clone()),
+        ]);
+        if let Some(aspect_ratio) = &job.aspect_ratio {
+            parameters.insert("aspect_ratio".to_owned(), aspect_ratio.clone());
+        }
+        if let Some(asset_id) = &job.first_frame_asset_id {
+            parameters.insert("first_frame_asset_id".to_owned(), asset_id.clone());
+        }
+        if let Some(asset_id) = &job.last_frame_asset_id {
+            parameters.insert("last_frame_asset_id".to_owned(), asset_id.clone());
+        }
+        for (index, asset_id) in job.reference_image_asset_ids.iter().enumerate() {
+            parameters.insert(
+                format!("reference_image_asset_id_{}", index + 1),
+                asset_id.clone(),
+            );
+        }
+        let import = qicut_provider_media_import::qicut_import_provider_media(
+            self.store.clone(),
+            qicut_provider_media_import::QiCutProviderMediaImportRequest {
+                bytes: fetched.bytes,
+                content_type: fetched.content_type,
+                expected_kind: QiCutAssetKind::Video,
+                asset_id: input.asset_id.clone(),
+                expected_revision: input.expected_revision,
+                operation_id: input.import_operation_id,
+                provenance: QiCutAssetProvenance {
+                    source: format!("fal://queue/{}/requests/{request_id}", job.endpoint),
+                    license: None,
+                    attribution: Some("Generated through the user's Fal AI account".to_owned()),
+                    generation: Some(QiCutAssetGeneration {
+                        provider: "Fal AI".to_owned(),
+                        model: Some(job.model.clone()),
+                        prompt: Some(job.prompt.clone()),
+                        parameters,
+                    }),
+                },
+                provider: "Fal AI".to_owned(),
+            },
+        )
+        .await;
+        let imported = match import {
+            Ok(imported) => imported,
+            Err(error) => return Self::provider_media_import_error("FAL", error),
+        };
+        if let Err(code) = self.fal_video_jobs.mark_imported(
+            &input.project_id,
+            &input.operation_id,
+            imported.asset.id.clone(),
+        ) {
+            return Self::response_error(
+                code,
+                format!(
+                    "MP4 was imported as asset {}, but the Fal task journal could not be updated; retry with the same import_operation_id and asset_id",
+                    imported.asset.id
+                ),
+            );
+        }
+        let saved_job = match self
+            .fal_video_jobs
+            .get(&input.project_id, &input.operation_id)
+        {
+            Ok(Some(job)) => job,
+            Ok(None) => {
+                return Self::response_error(
+                    "JOB_NOT_FOUND",
+                    "Fal video job disappeared after media import",
+                );
+            }
+            Err(code) => {
+                return Self::response_error(
+                    code,
+                    "Fal video job journal could not be read after media import",
+                );
+            }
+        };
+        Self::response_ok(json!({
+            "project_id": input.project_id,
+            "operation_id": input.operation_id,
+            "job": saved_job,
             "asset": imported.asset,
             "mutation": imported.mutation,
             "media_info": imported.media_info,

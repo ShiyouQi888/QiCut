@@ -957,6 +957,17 @@ Batch jobs have a shared `batch_id` and separate durable render job IDs. The FIF
 
 `media.index_build` performs the same bounded, offline, no-symlink scan and atomically replaces `QiCut-Media-Index.json` inside the authorized QiCut project. It records relative paths, media kinds, file sizes, modification times, and scan limits; it never writes into the selected source directory. `media.index_search` queries that project-local snapshot without recursively walking the source tree and accepts a stable `offset`, returns `total_matches` and one page of results, and includes per-file `stale` plus `refresh_recommended` when matching entries changed or disappeared. Rebuild after moving the root, adding files, or when stale results appear. The index is limited to 20,000 entries and 64 MiB; network/UNC roots are rejected. These tools do not authorize `media.link`; authorize the containing directory separately before linking.
 
+
+### Fal Seedance/Kling video generation
+
+Configure Fal once with `qicut service add --name "Fal" --url https://queue.fal.run --key-env FAL_KEY --note "Fal video generation"`. The saved service must use exactly `https://queue.fal.run`; QiCut sends `Authorization: Key {key}` only to that pinned queue origin. Fal storage results are downloaded separately without credentials from bounded `https://*.fal.media/files/` URLs, with redirects disabled.
+
+Call `media.fal_video_models` for the offline Seedance 2.0, Seedance 2.0 Fast, Kling 3.0 Pro, and Kling 3.0 Standard catalog. `media.fal_video_submit` takes `project_id`, `service_id`, `model`, `prompt`, `duration_seconds`, a unique `operation_id`, optional `aspect_ratio`, and optional registered `first_frame_asset_id`, `last_frame_asset_id`, or ordered `reference_image_asset_ids`. Frame and reference-image modes cannot be combined. Seedance supports 4–15 seconds, six aspect ratios, and up to nine reference images; Fast outputs 720p and standard Seedance outputs 1080p. Kling supports 3–15 seconds and 16:9, 9:16, or 1:1. Registered PNG/JPEG/WebP references are reauthorized from project assets, limited to 24 MiB per image and 64 MiB encoded in aggregate.
+
+Each submission first records its operation ID, request fingerprint, prompt, model, and source asset IDs in `QiCut-Fal-Video-Jobs.json` (up to 200 records and 16 MiB). The journal stores no API key or inline reference image data. If a provider acknowledgement is lost, QiCut reports `FAL_SUBMISSION_INDETERMINATE` and never resubmits that operation; inspect the Fal account queue before starting a new operation. Use `media.fal_video_status` to resume queue polling after a restart, `media.fal_video_jobs` to list saved tasks, and `media.fal_video_take` after completion with a new `asset_id`, current `expected_revision`, and stable `import_operation_id`. The take path rechecks status, requires an MP4 output, caps the download at 200 MiB, probes it, and imports it with generation provenance.
+
+This Fal workflow does not yet support reference video/audio, video-to-video editing, avatar generation, lip-sync, other Fal video model families, live account/model discovery, or provider cost approval.
+
 ### OpenRouter text-to-video generation
 
 Configure OpenRouter once with `qicut service add --name "OpenRouter" --url https://openrouter.ai --key-env OPENROUTER_API_KEY --note "OpenRouter video generation"`. The credential is sealed in current-user QiCut settings. The dedicated workflow accepts only that exact HTTPS origin; provider-returned polling URLs and signed file URLs are not followed with the user's key.
@@ -965,7 +976,7 @@ Call `media.openrouter_video_models` to read each model's duration, aspect, reso
 
 Use `media.openrouter_video_status` to poll an existing task; it can resume after the MCP process restarts. `media.openrouter_video_jobs` lists remembered tasks. After a task reports `completed`, call `media.openrouter_video_take` with a new `asset_id`, current `expected_revision`, and stable `operation_id`. QiCut rechecks the task, downloads content only from `/api/v1/videos/{task_id}/content?index=0` on `openrouter.ai`, requires MP4, disables redirects, caps the file at 200 MiB, probes the media, then imports it using the normal managed-media transaction with prompt/model/task provenance. An already imported task returns its project asset.
 
-Reference image sets and Gemini Omni inline clip editing/continuation are supported. Seedance/Wan/HeyGen and other URL-only video references need a public file relay that QiCut does not currently provide; audio references, live model/account discovery, user cost approval, and video generation through other providers remain unsupported.
+OpenRouter reference image sets and Gemini Omni inline clip editing/continuation, plus Fal text/frame generation with four Seedance/Kling models, are supported. Other URL-only video references still need a public file relay that QiCut does not provide; Fal clip editing, avatar generation and lip-sync, audio references, live model/account discovery, provider cost approval, and the remaining video provider families are unsupported.
 
 ### Direct Google Gemini image generation
 

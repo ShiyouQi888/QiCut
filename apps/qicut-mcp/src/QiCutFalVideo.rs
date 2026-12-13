@@ -1,0 +1,360 @@
+//! Fal AI video model catalog, queue protocol, and bounded input validation for QiCut.
+
+use qicut_services::{QiCutServiceRequest, QiCutServiceStore};
+use serde::Serialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+pub const QICUT_FAL_QUEUE_ORIGIN: &str = "https://queue.fal.run";
+const QICUT_FAL_QUEUE_RESPONSE_LIMIT: u64 = 8 << 20;
+const QICUT_FAL_VIDEO_REQUEST_LIMIT: usize = 64 << 20;
+
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct QiCutFalVideoModel {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub text_endpoint: &'static str,
+    pub image_endpoint: &'static str,
+    pub reference_endpoint: Option<&'static str>,
+    pub min_duration_seconds: u32,
+    pub max_duration_seconds: u32,
+    pub aspect_ratios: &'static [&'static str],
+    pub resolution: Option<&'static str>,
+    pub reference_image_limit: u8,
+}
+
+const QICUT_FAL_VIDEO_MODELS: &[QiCutFalVideoModel] = &[
+    QiCutFalVideoModel {
+        id: "seedance-2.0",
+        name: "Seedance 2.0",
+        text_endpoint: "bytedance/seedance-2.0/text-to-video",
+        image_endpoint: "bytedance/seedance-2.0/image-to-video",
+        reference_endpoint: Some("bytedance/seedance-2.0/reference-to-video"),
+        min_duration_seconds: 4,
+        max_duration_seconds: 15,
+        aspect_ratios: &["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
+        resolution: Some("1080p"),
+        reference_image_limit: 9,
+    },
+    QiCutFalVideoModel {
+        id: "seedance-2.0-fast",
+        name: "Seedance 2.0 Fast",
+        text_endpoint: "bytedance/seedance-2.0/fast/text-to-video",
+        image_endpoint: "bytedance/seedance-2.0/fast/image-to-video",
+        reference_endpoint: Some("bytedance/seedance-2.0/fast/reference-to-video"),
+        min_duration_seconds: 4,
+        max_duration_seconds: 15,
+        aspect_ratios: &["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
+        resolution: Some("720p"),
+        reference_image_limit: 9,
+    },
+    QiCutFalVideoModel {
+        id: "kling-3.0-pro",
+        name: "Kling 3.0 Pro",
+        text_endpoint: "fal-ai/kling-video/v3/pro/text-to-video",
+        image_endpoint: "fal-ai/kling-video/v3/pro/image-to-video",
+        reference_endpoint: None,
+        min_duration_seconds: 3,
+        max_duration_seconds: 15,
+        aspect_ratios: &["16:9", "9:16", "1:1"],
+        resolution: None,
+        reference_image_limit: 0,
+    },
+    QiCutFalVideoModel {
+        id: "kling-3.0-standard",
+        name: "Kling 3.0 Standard",
+        text_endpoint: "fal-ai/kling-video/v3/standard/text-to-video",
+        image_endpoint: "fal-ai/kling-video/v3/standard/image-to-video",
+        reference_endpoint: None,
+        min_duration_seconds: 3,
+        max_duration_seconds: 15,
+        aspect_ratios: &["16:9", "9:16", "1:1"],
+        resolution: None,
+        reference_image_limit: 0,
+    },
+];
+
+pub fn qicut_fal_video_models() -> &'static [QiCutFalVideoModel] {
+    QICUT_FAL_VIDEO_MODELS
+}
+
+pub fn qicut_fal_video_model(model_id: &str) -> Option<&'static QiCutFalVideoModel> {
+    QICUT_FAL_VIDEO_MODELS
+        .iter()
+        .find(|model| model.id == model_id)
+}
+
+pub fn qicut_fal_video_endpoint_is_valid(model_id: &str, endpoint: &str) -> bool {
+    qicut_fal_video_model(model_id).is_some_and(|model| {
+        endpoint == model.text_endpoint
+            || endpoint == model.image_endpoint
+            || model.reference_endpoint == Some(endpoint)
+    })
+}
+
+pub fn qicut_fal_video_validate_request(
+    model_id: &str,
+    prompt: &str,
+    duration_seconds: u32,
+    aspect_ratio: Option<&str>,
+    first_frame: bool,
+    last_frame: bool,
+    reference_image_count: usize,
+) -> Result<(), String> {
+    let model = qicut_fal_video_model(model_id)
+        .ok_or_else(|| format!("model is not in QiCut's Fal video catalog: {model_id}"))?;
+    if prompt.trim().is_empty()
+        || prompt.chars().count() > 8192
+        || prompt
+            .chars()
+            .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
+    {
+        return Err("prompt must contain 1-8192 printable characters".to_owned());
+    }
+    if !(model.min_duration_seconds..=model.max_duration_seconds).contains(&duration_seconds) {
+        return Err(format!(
+            "{} duration must be {} through {} seconds",
+            model.name, model.min_duration_seconds, model.max_duration_seconds
+        ));
+    }
+    if let Some(ratio) = aspect_ratio
+        && !model.aspect_ratios.contains(&ratio)
+    {
+        return Err(format!(
+            "{} aspect_ratio must be one of {}",
+            model.name,
+            model.aspect_ratios.join(", ")
+        ));
+    }
+    if reference_image_count > model.reference_image_limit as usize {
+        return Err(format!(
+            "{} accepts at most {} reference images",
+            model.name, model.reference_image_limit
+        ));
+    }
+    if reference_image_count > 0 && (first_frame || last_frame) {
+        return Err("reference images cannot be combined with first/last-frame inputs; choose one image input mode".to_owned());
+    }
+    Ok(())
+}
+
+pub fn qicut_fal_video_build_request(
+    model_id: &str,
+    prompt: &str,
+    duration_seconds: u32,
+    aspect_ratio: Option<&str>,
+    first_frame_data_uri: Option<&str>,
+    last_frame_data_uri: Option<&str>,
+    reference_image_data_uris: &[String],
+) -> Result<(String, Vec<u8>), String> {
+    qicut_fal_video_validate_request(
+        model_id,
+        prompt,
+        duration_seconds,
+        aspect_ratio,
+        first_frame_data_uri.is_some(),
+        last_frame_data_uri.is_some(),
+        reference_image_data_uris.len(),
+    )?;
+    let model = qicut_fal_video_model(model_id).expect("validated Fal model");
+    for (label, data_uri) in [
+        ("first frame", first_frame_data_uri),
+        ("last frame", last_frame_data_uri),
+    ] {
+        if data_uri.is_some_and(|uri| !qicut_fal_video_image_data_uri_is_valid(uri)) {
+            return Err(format!(
+                "{label} must use an inline PNG, JPEG, or WebP image"
+            ));
+        }
+    }
+    if reference_image_data_uris
+        .iter()
+        .any(|uri| !qicut_fal_video_image_data_uri_is_valid(uri))
+    {
+        return Err("reference images must use inline PNG, JPEG, or WebP data URIs".to_owned());
+    }
+    let inline_bytes = first_frame_data_uri.map_or(0, str::len)
+        + last_frame_data_uri.map_or(0, str::len)
+        + reference_image_data_uris
+            .iter()
+            .map(String::len)
+            .sum::<usize>();
+    if inline_bytes > QICUT_FAL_VIDEO_REQUEST_LIMIT {
+        return Err("Fal reference images exceed QiCut's 64 MiB inline request limit".to_owned());
+    }
+
+    let endpoint = if !reference_image_data_uris.is_empty() {
+        model
+            .reference_endpoint
+            .ok_or_else(|| format!("{} does not accept reference images", model.name))?
+    } else if first_frame_data_uri.is_some() {
+        model.image_endpoint
+    } else {
+        model.text_endpoint
+    };
+    let mut body = json!({"prompt": prompt, "duration": duration_seconds.to_string()});
+    if let Some(resolution) = model.resolution {
+        body["resolution"] = json!(resolution);
+    }
+    if let Some(ratio) = aspect_ratio
+        && !(model.id.starts_with("kling-") && first_frame_data_uri.is_some())
+    {
+        body["aspect_ratio"] = json!(ratio);
+    }
+    if !reference_image_data_uris.is_empty() {
+        body["image_urls"] = json!(reference_image_data_uris);
+    } else {
+        if let Some(frame) = first_frame_data_uri {
+            let field = if model.id.starts_with("kling-") {
+                "start_image_url"
+            } else {
+                "image_url"
+            };
+            body[field] = json!(frame);
+        }
+        if let Some(frame) = last_frame_data_uri {
+            body["end_image_url"] = json!(frame);
+        }
+    }
+    let bytes = serde_json::to_vec(&body)
+        .map_err(|error| format!("could not encode Fal video request: {error}"))?;
+    if bytes.len() > QICUT_FAL_VIDEO_REQUEST_LIMIT {
+        return Err("Fal video request exceeds QiCut's 64 MiB request limit".to_owned());
+    }
+    Ok((endpoint.to_owned(), bytes))
+}
+
+pub fn qicut_fal_video_request_fingerprint(endpoint: &str, request_body: &[u8]) -> String {
+    let mut hash = Sha256::new();
+    hash.update(endpoint.as_bytes());
+    hash.update([0]);
+    hash.update(request_body);
+    format!("{:x}", hash.finalize())
+}
+
+pub fn qicut_fal_video_submit(
+    services: &QiCutServiceStore,
+    service_id: &str,
+    endpoint: &str,
+    request_body: &[u8],
+) -> Result<Value, String> {
+    qicut_fal_video_json_request(services, service_id, "POST", endpoint, Some(request_body))
+}
+
+pub fn qicut_fal_video_status(
+    services: &QiCutServiceStore,
+    service_id: &str,
+    model_id: &str,
+    endpoint: &str,
+    request_id: &str,
+) -> Result<Value, String> {
+    let path = qicut_fal_video_queue_path(model_id, endpoint, request_id, true)?;
+    qicut_fal_video_json_request(services, service_id, "GET", &path, None)
+}
+
+pub fn qicut_fal_video_result(
+    services: &QiCutServiceStore,
+    service_id: &str,
+    model_id: &str,
+    endpoint: &str,
+    request_id: &str,
+) -> Result<Value, String> {
+    let path = qicut_fal_video_queue_path(model_id, endpoint, request_id, false)?;
+    qicut_fal_video_json_request(services, service_id, "GET", &path, None)
+}
+
+pub fn qicut_fal_video_validate_receipt(
+    model_id: &str,
+    endpoint: &str,
+    receipt: &Value,
+) -> Result<String, String> {
+    if !qicut_fal_video_endpoint_is_valid(model_id, endpoint) {
+        return Err("Fal endpoint is not part of the selected video model".to_owned());
+    }
+    let request_id = receipt
+        .get("request_id")
+        .and_then(Value::as_str)
+        .filter(|id| {
+            !id.is_empty()
+                && id.len() <= 256
+                && id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        })
+        .ok_or_else(|| "Fal did not return a valid request_id".to_owned())?;
+    let expected_status =
+        format!("{QICUT_FAL_QUEUE_ORIGIN}{endpoint}/requests/{request_id}/status");
+    let expected_response = format!("{QICUT_FAL_QUEUE_ORIGIN}{endpoint}/requests/{request_id}");
+    if receipt.get("status_url").and_then(Value::as_str) != Some(expected_status.as_str())
+        || receipt.get("response_url").and_then(Value::as_str) != Some(expected_response.as_str())
+    {
+        return Err(
+            "Fal returned a status or response URL outside the matching fixed queue path"
+                .to_owned(),
+        );
+    }
+    Ok(request_id.to_owned())
+}
+
+fn qicut_fal_video_queue_path(
+    model_id: &str,
+    endpoint: &str,
+    request_id: &str,
+    status: bool,
+) -> Result<String, String> {
+    if !qicut_fal_video_endpoint_is_valid(model_id, endpoint)
+        || request_id.is_empty()
+        || request_id.len() > 256
+        || !request_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return Err("Fal queue task path did not match the saved model and request ID".to_owned());
+    }
+    Ok(if status {
+        format!("{endpoint}/requests/{request_id}/status")
+    } else {
+        format!("{endpoint}/requests/{request_id}")
+    })
+}
+
+fn qicut_fal_video_json_request(
+    services: &QiCutServiceStore,
+    service_id: &str,
+    method: &str,
+    path: &str,
+    body: Option<&[u8]>,
+) -> Result<Value, String> {
+    let headers = [("Authorization".to_owned(), "Key {key}".to_owned())];
+    let response = services
+        .call_fixed_origin_bounded(
+            service_id,
+            QICUT_FAL_QUEUE_ORIGIN,
+            QiCutServiceRequest {
+                method,
+                path,
+                headers: &headers,
+                content_type: body.map(|_| "application/json"),
+                body,
+                response_completion: None,
+            },
+            QICUT_FAL_QUEUE_RESPONSE_LIMIT,
+        )
+        .map_err(|error| error.to_string())?;
+    if !(200..300).contains(&response.status) {
+        let detail = String::from_utf8_lossy(&response.body);
+        return Err(format!(
+            "Fal queue returned HTTP {}: {}",
+            response.status,
+            detail.chars().take(2000).collect::<String>()
+        ));
+    }
+    serde_json::from_slice(&response.body)
+        .map_err(|error| format!("Fal queue returned invalid JSON: {error}"))
+}
+
+fn qicut_fal_video_image_data_uri_is_valid(value: &str) -> bool {
+    value.starts_with("data:image/png;base64,")
+        || value.starts_with("data:image/jpeg;base64,")
+        || value.starts_with("data:image/webp;base64,")
+}
