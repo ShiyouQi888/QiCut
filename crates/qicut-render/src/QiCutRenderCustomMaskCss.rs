@@ -54,6 +54,8 @@ enum QiCutMaskComposite {
 struct QiCutCssMaskLayout {
     width_px: f64,
     height_px: f64,
+    position_x: QiCutCssMaskAxisPosition,
+    position_y: QiCutCssMaskAxisPosition,
     width_expression: Option<String>,
     height_expression: Option<String>,
     offset_x_px: f64,
@@ -417,7 +419,6 @@ fn qicut_custom_mask_css_size_transition(
     if left_mask.image != right_mask.image
         || left_mask.composite != right_mask.composite
         || left_mask.mode != right_mask.mode
-        || left_mask.position != right_mask.position
         || left_mask.repeat != right_mask.repeat
         || left_mask.origin != right_mask.origin
         || left_mask.clip != right_mask.clip
@@ -449,7 +450,7 @@ fn qicut_custom_mask_css_size_transition(
     {
         return Ok(None);
     }
-    let mut any_size_changed = false;
+    let mut any_size_or_position_changed = false;
     let mut overrides = Vec::with_capacity(images.len());
     for (index, image) in images.iter().enumerate() {
         let left_layout = &left_layouts[index];
@@ -464,6 +465,8 @@ fn qicut_custom_mask_css_size_transition(
 
         let layer_size_changed = left_layout.width_px != right_layout.width_px
             || left_layout.height_px != right_layout.height_px;
+        let position_x_changed = left_layout.position_x != right_layout.position_x;
+        let position_y_changed = left_layout.position_y != right_layout.position_y;
         let width_expression = qicut_custom_mask_css_interpolate_number(
             left_layout.width_px,
             right_layout.width_px,
@@ -516,25 +519,32 @@ fn qicut_custom_mask_css_size_transition(
                 );
             }
         }
-        any_size_changed |= layer_size_changed;
+        any_size_or_position_changed |=
+            layer_size_changed || position_x_changed || position_y_changed;
+        let offset_x_expression = qicut_custom_css_mask_position_expression(
+            f64::from(width.max(1)),
+            &width_expression,
+            left_layout.position_x,
+            right_layout.position_x,
+            &progress,
+        );
+        let offset_y_expression = qicut_custom_css_mask_position_expression(
+            f64::from(height.max(1)),
+            &height_expression,
+            left_layout.position_y,
+            right_layout.position_y,
+            &progress,
+        );
         overrides.push(QiCutCssMaskLayoutExpressionOverrides {
             width: Some(width_expression),
             height: Some(height_expression),
             geometry,
-            offset_x: Some(qicut_custom_mask_css_interpolate_number(
-                left_layout.offset_x_px,
-                right_layout.offset_x_px,
-                &progress,
-            )),
-            offset_y: Some(qicut_custom_mask_css_interpolate_number(
-                left_layout.offset_y_px,
-                right_layout.offset_y_px,
-                &progress,
-            )),
+            offset_x: Some(offset_x_expression),
+            offset_y: Some(offset_y_expression),
             ..QiCutCssMaskLayoutExpressionOverrides::default()
         });
     }
-    Ok(any_size_changed.then_some(overrides))
+    Ok(any_size_or_position_changed.then_some(overrides))
 }
 fn qicut_custom_mask_css_gradient_stop_transition(
     left: &qicut_project::QiCutKeyframe,
@@ -892,6 +902,24 @@ fn qicut_custom_mask_css_interpolate_number(start: f64, end: f64, progress: &str
     let start = qicut_css_mask_number(start);
     let end = qicut_css_mask_number(end);
     format!("({start}+({end}-{start})*({progress}))")
+}
+
+fn qicut_custom_css_mask_position_expression(
+    box_size_px: f64,
+    tile_size_expression: &str,
+    start: QiCutCssMaskAxisPosition,
+    end: QiCutCssMaskAxisPosition,
+    progress: &str,
+) -> String {
+    let box_size = qicut_css_mask_number(box_size_px);
+    let percent = qicut_custom_mask_css_interpolate_number(start.percent, end.percent, progress);
+    let offset_px =
+        qicut_custom_mask_css_interpolate_number(start.offset_px, end.offset_px, progress);
+    let box_percent =
+        qicut_custom_mask_css_interpolate_number(start.box_percent, end.box_percent, progress);
+    format!(
+        "((({box_size}-{tile_size_expression})*({percent}))+({box_size}*({box_percent}))+({offset_px}))"
+    )
 }
 
 fn qicut_css_mask_sizes_are_interpolable(value: Option<&str>) -> bool {
@@ -1412,6 +1440,8 @@ fn qicut_css_mask_layout(
     Ok(QiCutCssMaskLayout {
         width_px,
         height_px,
+        position_x,
+        position_y,
         width_expression: None,
         height_expression: None,
         offset_x_px,
@@ -1520,7 +1550,7 @@ fn qicut_css_mask_dimension(value: &str, reference: f64) -> Result<f64, String> 
     Ok(dimension)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct QiCutCssMaskAxisPosition {
     percent: f64,
     offset_px: f64,

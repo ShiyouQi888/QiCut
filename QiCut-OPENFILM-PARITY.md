@@ -1,3 +1,5 @@
+2026-12-13 OpenFilm CSS mask-size 与 mask-position 联合动画：共享预览/导出渲染器现在允许兼容的多层渐变在同一关键帧区间同时改变数值 px/百分比 mask-size 和 mask-position。位置百分比、像素长度及 edge-offset 分量先按 Linear/Bezier 插值，再结合动态 tile 宽高解析最终偏移，保持 CSS 位置随蒙版尺寸变化的语义；兼容层数最多 8，尺寸变化层仍要求受支持的 linear/conic/radial 几何和 repeat/no-repeat 轴，Hold 与不兼容布局继续离散。MCP 能力、clip/layer 关键帧工具说明、API、架构、系统提示和动画技能已同步；未运行测试或逐帧媒体对比。
+
 2026-12-13 OpenFilm diagonal CSS linear mask-size 动画：对 numeric px/百分比层尺寸变化，linear-gradient(to top/right、to bottom/left 等)依据动态图层宽高以 atan2 重算 CSS 方向角；cardinal 方向和显式角度保持常量。保持其它 mask 字段与 position 不变且 repeat/no-repeat 时，可与多层 radial/conic size 插值共同采样。MCP capability、API、架构和动画 Skill 已同步；本次未运行测试或媒体画面对比。
 
 2026-12-13 OpenFilm radial size keyword 动画：多层 mask-size 变化时，ellipse 的 closest/farthest side/corner 归一半径随图层 box 缩放；circle 的百分比和 closest/farthest side/corner 半径以动态 min/max/sqrt 表达式随宽高重算，显式 px 半径保持恒定。中心限百分比/边缘关键字；其它 CSS position 格式仍离散。同步 renderer、MCP capability、工具说明、API、架构和动画 Skill；本次未运行测试或媒体画面对比。
