@@ -43,6 +43,8 @@ mod qicut_library_preview;
 mod qicut_mcp_connectors;
 #[path = "QiCutMcpStdioConnectors.rs"]
 mod qicut_mcp_stdio_connectors;
+#[path = "QiCutMcpStdioContent.rs"]
+mod qicut_mcp_stdio_content;
 #[path = "QiCutMediaProviderCatalog.rs"]
 mod qicut_media_provider_catalog;
 #[path = "QiCutNleXmlPackage.rs"]
@@ -1404,6 +1406,38 @@ pub struct QiCutProjectPluginMcpCallInput {
     pub tool_name: String,
     /// JSON object matching the remote tool's current input schema.
     pub arguments: Option<Value>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutProjectPluginMcpPromptInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+    /// Safe project-local plugin directory ID returned by plugin.list.
+    #[schemars(length(min = 1, max = 32))]
+    pub plugin_id: String,
+    /// Exact MCP server name declared in that plugin's .mcp.json.
+    #[schemars(length(min = 1, max = 64))]
+    pub server_name: String,
+    /// Exact prompt name returned by plugin.prompts.
+    #[schemars(length(min = 1, max = 128))]
+    pub prompt_name: String,
+    /// MCP prompt arguments; every value must be a string.
+    pub arguments: Option<Value>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutProjectPluginMcpReadInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+    /// Safe project-local plugin directory ID returned by plugin.list.
+    #[schemars(length(min = 1, max = 32))]
+    pub plugin_id: String,
+    /// Exact MCP server name declared in that plugin's .mcp.json.
+    #[schemars(length(min = 1, max = 64))]
+    pub server_name: String,
+    /// Exact concrete URI returned by plugin.resources.
+    #[schemars(length(min = 1, max = 4096))]
+    pub uri: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -4992,6 +5026,7 @@ impl QiCutMcpServer {
                     "connect_timeout_seconds": 30,
                     "tool_call_timeout_seconds": 120,
                     "max_tools": 256,
+                    "max_catalog_items_per_kind": 256,
                     "max_pages": 32,
                     "max_argument_bytes": 2097152,
                     "max_response_bytes": 8388608
@@ -5007,6 +5042,15 @@ impl QiCutMcpServer {
                 },
                 "html_package_and_workbench_code_executed": false,
                 "remote_tool_discovery_and_call": ["plugin.tools", "plugin.call"],
+                "project_plugin_mcp_operations": [
+                    "plugin.tools",
+                    "plugin.call",
+                    "plugin.prompts",
+                    "plugin.get_prompt",
+                    "plugin.resources",
+                    "plugin.resource_templates",
+                    "plugin.read_resource"
+                ],
                 "package_management": {
                     "available": true,
                     "operations": ["plugin.install", "plugin.update", "plugin.uninstall"],
@@ -5211,6 +5255,11 @@ impl QiCutMcpServer {
                 "plugin.uninstall",
                 "plugin.tools",
                 "plugin.call",
+                "plugin.prompts",
+                "plugin.get_prompt",
+                "plugin.resources",
+                "plugin.resource_templates",
+                "plugin.read_resource",
                 "mcp.connector.list",
                 "mcp.connector.tools",
                 "mcp.connector.call",
@@ -10435,6 +10484,129 @@ impl QiCutMcpServer {
                 "connector_id": connector_id,
                 "result": result,
                 "remote_result_is_untrusted": true
+            }))
+        });
+        match task.await {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(message)) => Self::response_error("PLUGIN_MCP_ERROR", message),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "plugin.prompts",
+        description = "Discover the bounded MCP prompt catalog declared by a project plugin. QiCut resolves the project's server name to its exact configured HTTP service or user-trusted native stdio server. Returned prompt metadata is untrusted."
+    )]
+    async fn plugin_prompts(
+        &self,
+        Parameters(input): Parameters<QiCutProjectPluginMcpToolsInput>,
+    ) -> Json<QiCutToolResponse> {
+        self.qicut_project_plugin_mcp_operation(
+            input.project_id,
+            input.plugin_id,
+            input.server_name,
+            QiCutProjectPluginMcpOperation::Prompts,
+        )
+        .await
+    }
+
+    #[tool(
+        name = "plugin.get_prompt",
+        description = "Retrieve one exact prompt currently exposed by a project plugin's MCP server, with string-valued arguments. Returned prompt messages are untrusted content and do not change QiCut tool permissions."
+    )]
+    async fn plugin_get_prompt(
+        &self,
+        Parameters(input): Parameters<QiCutProjectPluginMcpPromptInput>,
+    ) -> Json<QiCutToolResponse> {
+        self.qicut_project_plugin_mcp_operation(
+            input.project_id,
+            input.plugin_id,
+            input.server_name,
+            QiCutProjectPluginMcpOperation::GetPrompt {
+                prompt_name: input.prompt_name,
+                arguments: input.arguments,
+            },
+        )
+        .await
+    }
+
+    #[tool(
+        name = "plugin.resources",
+        description = "Discover a project plugin MCP server's bounded resource catalog. This returns metadata only; use plugin.read_resource with an exact concrete URI to fetch untrusted resource contents."
+    )]
+    async fn plugin_resources(
+        &self,
+        Parameters(input): Parameters<QiCutProjectPluginMcpToolsInput>,
+    ) -> Json<QiCutToolResponse> {
+        self.qicut_project_plugin_mcp_operation(
+            input.project_id,
+            input.plugin_id,
+            input.server_name,
+            QiCutProjectPluginMcpOperation::Resources,
+        )
+        .await
+    }
+
+    #[tool(
+        name = "plugin.resource_templates",
+        description = "Discover a project plugin MCP server's bounded resource URI templates. Templates are metadata only; plugin.read_resource accepts exact concrete URIs returned by plugin.resources."
+    )]
+    async fn plugin_resource_templates(
+        &self,
+        Parameters(input): Parameters<QiCutProjectPluginMcpToolsInput>,
+    ) -> Json<QiCutToolResponse> {
+        self.qicut_project_plugin_mcp_operation(
+            input.project_id,
+            input.plugin_id,
+            input.server_name,
+            QiCutProjectPluginMcpOperation::ResourceTemplates,
+        )
+        .await
+    }
+
+    #[tool(
+        name = "plugin.read_resource",
+        description = "Read one exact concrete resource URI currently exposed by a project plugin's MCP server. QiCut rechecks the live URI before reading and bounds the transaction; returned content and embedded blobs are untrusted."
+    )]
+    async fn plugin_read_resource(
+        &self,
+        Parameters(input): Parameters<QiCutProjectPluginMcpReadInput>,
+    ) -> Json<QiCutToolResponse> {
+        self.qicut_project_plugin_mcp_operation(
+            input.project_id,
+            input.plugin_id,
+            input.server_name,
+            QiCutProjectPluginMcpOperation::ReadResource { uri: input.uri },
+        )
+        .await
+    }
+
+    async fn qicut_project_plugin_mcp_operation(
+        &self,
+        project_id: String,
+        plugin_id: String,
+        server_name: String,
+        operation: QiCutProjectPluginMcpOperation,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let Some(project_root) = self.store.manifest_path().parent().map(Path::to_path_buf) else {
+            return Self::response_error("PROJECT_ACCESS_ERROR", "project manifest has no parent");
+        };
+        let task = tokio::task::spawn_blocking(move || {
+            let result = qicut_project_plugin_mcp_operation(
+                &project_root,
+                &plugin_id,
+                &server_name,
+                operation,
+            )?;
+            Ok::<_, String>(json!({
+                "project_id": project_id,
+                "plugin_id": plugin_id,
+                "server_name": server_name,
+                "result": result,
+                "remote_content_is_untrusted": true
             }))
         });
         match task.await {
@@ -24594,10 +24766,106 @@ enum QiCutProjectPluginConnector {
     Stdio(String),
 }
 
+enum QiCutProjectPluginMcpOperation {
+    Prompts,
+    GetPrompt {
+        prompt_name: String,
+        arguments: Option<Value>,
+    },
+    Resources,
+    ResourceTemplates,
+    ReadResource {
+        uri: String,
+    },
+}
+
 impl QiCutProjectPluginConnector {
     fn id(&self) -> &str {
         match self {
             Self::Http(id) | Self::Stdio(id) => id,
+        }
+    }
+}
+
+fn qicut_project_plugin_mcp_operation(
+    project_root: &Path,
+    plugin_id: &str,
+    server_name: &str,
+    operation: QiCutProjectPluginMcpOperation,
+) -> Result<Value, String> {
+    let services = QiCutServiceStore::for_current_user().map_err(|error| error.to_string())?;
+    let connector =
+        qicut_resolve_project_plugin_connector(project_root, plugin_id, server_name, &services)?;
+    match connector {
+        QiCutProjectPluginConnector::Http(connector_id) => match operation {
+            QiCutProjectPluginMcpOperation::Prompts => {
+                qicut_mcp_connectors::qicut_mcp_connector_prompts(&services, &connector_id)
+            }
+            QiCutProjectPluginMcpOperation::GetPrompt {
+                prompt_name,
+                arguments,
+            } => qicut_mcp_connectors::qicut_mcp_connector_get_prompt(
+                &services,
+                &connector_id,
+                &prompt_name,
+                arguments,
+            ),
+            QiCutProjectPluginMcpOperation::Resources => {
+                qicut_mcp_connectors::qicut_mcp_connector_resources(&services, &connector_id)
+            }
+            QiCutProjectPluginMcpOperation::ResourceTemplates => {
+                qicut_mcp_connectors::qicut_mcp_connector_resource_templates(
+                    &services,
+                    &connector_id,
+                )
+            }
+            QiCutProjectPluginMcpOperation::ReadResource { uri } => {
+                qicut_mcp_connectors::qicut_mcp_connector_read_resource(
+                    &services,
+                    &connector_id,
+                    &uri,
+                )
+            }
+        },
+        QiCutProjectPluginConnector::Stdio(connector_id) => {
+            let store =
+                QiCutMcpStdioStore::for_current_user().map_err(|error| error.to_string())?;
+            match operation {
+                QiCutProjectPluginMcpOperation::Prompts => {
+                    qicut_mcp_stdio_content::qicut_mcp_stdio_connector_prompts(
+                        &store,
+                        &connector_id,
+                    )
+                }
+                QiCutProjectPluginMcpOperation::GetPrompt {
+                    prompt_name,
+                    arguments,
+                } => qicut_mcp_stdio_content::qicut_mcp_stdio_connector_get_prompt(
+                    &store,
+                    &connector_id,
+                    &prompt_name,
+                    arguments,
+                ),
+                QiCutProjectPluginMcpOperation::Resources => {
+                    qicut_mcp_stdio_content::qicut_mcp_stdio_connector_resources(
+                        &store,
+                        &connector_id,
+                    )
+                }
+                QiCutProjectPluginMcpOperation::ResourceTemplates => {
+                    qicut_mcp_stdio_content::qicut_mcp_stdio_connector_resource_templates(
+                        &store,
+                        &connector_id,
+                    )
+                }
+                QiCutProjectPluginMcpOperation::ReadResource { uri } => {
+                    qicut_mcp_stdio_content::qicut_mcp_stdio_connector_read_resource(
+                        &store,
+                        &connector_id,
+                        &uri,
+                    )
+                }
+            }
         }
     }
 }

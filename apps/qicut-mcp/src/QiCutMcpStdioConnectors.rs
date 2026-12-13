@@ -9,13 +9,13 @@ use rmcp::{
 };
 use serde_json::{Map, Value, json};
 
-const QICUT_MCP_STDIO_TOOL_LIMIT: usize = 256;
-const QICUT_MCP_STDIO_PAGE_LIMIT: usize = 32;
-const QICUT_MCP_STDIO_RESPONSE_LIMIT: usize = 8 << 20;
-const QICUT_MCP_STDIO_ARGUMENT_LIMIT: usize = 2 << 20;
-const QICUT_MCP_STDIO_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
-const QICUT_MCP_STDIO_CALL_TIMEOUT: Duration = Duration::from_secs(120);
-const QICUT_MCP_STDIO_CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
+pub(super) const QICUT_MCP_STDIO_TOOL_LIMIT: usize = 256;
+pub(super) const QICUT_MCP_STDIO_PAGE_LIMIT: usize = 32;
+pub(super) const QICUT_MCP_STDIO_RESPONSE_LIMIT: usize = 8 << 20;
+pub(super) const QICUT_MCP_STDIO_ARGUMENT_LIMIT: usize = 2 << 20;
+pub(super) const QICUT_MCP_STDIO_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+pub(super) const QICUT_MCP_STDIO_CALL_TIMEOUT: Duration = Duration::from_secs(120);
+pub(super) const QICUT_MCP_STDIO_CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub fn qicut_mcp_stdio_connector_tools(
     store: &QiCutMcpStdioStore,
@@ -49,7 +49,7 @@ pub fn qicut_mcp_stdio_connector_call(
     ))
 }
 
-fn qicut_mcp_stdio_runtime() -> Result<tokio::runtime::Runtime, String> {
+pub(super) fn qicut_mcp_stdio_runtime() -> Result<tokio::runtime::Runtime, String> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -191,7 +191,7 @@ async fn qicut_mcp_stdio_call_tool(
     }
 }
 
-async fn qicut_mcp_stdio_connect(
+pub(super) async fn qicut_mcp_stdio_connect(
     server: &QiCutMcpStdioServer,
 ) -> Result<
     (
@@ -238,7 +238,7 @@ async fn qicut_mcp_stdio_connect(
         .map_err(|error| format!("local MCP server initialization failed: {error}"))
 }
 
-async fn qicut_mcp_stdio_close(
+pub(super) async fn qicut_mcp_stdio_close(
     client: &mut rmcp::service::RunningService<rmcp::RoleClient, ()>,
     child: &mut tokio::process::Child,
 ) -> Result<(), String> {
@@ -263,7 +263,7 @@ async fn qicut_mcp_stdio_close(
     }
 }
 
-fn qicut_mcp_stdio_check_size(value: &impl serde::Serialize) -> Result<(), String> {
+pub(super) fn qicut_mcp_stdio_check_size(value: &impl serde::Serialize) -> Result<(), String> {
     let encoded = serde_json::to_vec(value).map_err(|error| error.to_string())?;
     if encoded.len() > QICUT_MCP_STDIO_RESPONSE_LIMIT {
         return Err("local MCP payload exceeds QiCut's 8 MiB response limit".to_owned());
@@ -271,7 +271,9 @@ fn qicut_mcp_stdio_check_size(value: &impl serde::Serialize) -> Result<(), Strin
     Ok(())
 }
 
-fn qicut_mcp_stdio_check_argument_size(arguments: &Map<String, Value>) -> Result<(), String> {
+pub(super) fn qicut_mcp_stdio_check_argument_size(
+    arguments: &Map<String, Value>,
+) -> Result<(), String> {
     let encoded = serde_json::to_vec(arguments).map_err(|error| error.to_string())?;
     if encoded.len() > QICUT_MCP_STDIO_ARGUMENT_LIMIT {
         return Err("MCP tool arguments exceed QiCut's 2 MiB limit".to_owned());
