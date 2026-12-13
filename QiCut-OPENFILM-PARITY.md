@@ -1,3 +1,5 @@
+2026-12-13 OpenFilm diagonal CSS linear mask-size 动画：对 numeric px/百分比层尺寸变化，linear-gradient(to top/right、to bottom/left 等)依据动态图层宽高以 atan2 重算 CSS 方向角；cardinal 方向和显式角度保持常量。保持其它 mask 字段与 position 不变且 repeat/no-repeat 时，可与多层 radial/conic size 插值共同采样。MCP capability、API、架构和动画 Skill 已同步；本次未运行测试或媒体画面对比。
+
 2026-12-13 OpenFilm radial size keyword 动画：多层 mask-size 变化时，ellipse 的 closest/farthest side/corner 归一半径随图层 box 缩放；circle 的百分比和 closest/farthest side/corner 半径以动态 min/max/sqrt 表达式随宽高重算，显式 px 半径保持恒定。中心限百分比/边缘关键字；其它 CSS position 格式仍离散。同步 renderer、MCP capability、工具说明、API、架构和动画 Skill；本次未运行测试或媒体画面对比。
 
 2026-12-13 OpenFilm radial px mask-size 动画：兼容的径向显式 ellipse px 半径和 px circle 半径在逐层 mask-size 变化时以动态归一半径表达式保持固定像素半径；ellipse 支持 X/Y 混用 px 与百分比，中心须为百分比或边缘关键字。关键字半径与不受支持的位置格式仍离散。MCP capability 和编辑说明已同步；本次未运行测试或媒体画面对比。

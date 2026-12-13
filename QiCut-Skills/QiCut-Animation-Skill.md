@@ -20,7 +20,7 @@ OpenFilm 的 11 个内嵌动态贴纸可通过 `media.library_search` / `media.l
 
 ## 自定义 CSS 蒙版动画
 
-对片段使用 `clip.set_keyframes`，对合成图层使用 `animation.set_keyframes`，属性名为 `custom_mask_css`，值为 `{"kind":"custom_mask_css","value":<QiCutCustomMaskCss|null>}`。先读回目标对象和现有关键帧；重写完整属性轨前使用整轨接口，单点修改使用 `clip.keyframe.set` 或 `animation.keyframe.set`。每个蒙版最多 8 个 image 图层；当 image、position、repeat、composite、mode、origin 和 clip 保持一致时，兼容的 px/百分比 mask-size 可逐层插值；每个尺寸变化层须为固定角度/方位 linear、conic，或中心为百分比/边缘关键字的 radial 渐变，支持 ellipse/circle size keyword 和显式 px/百分比半径；circle percentage/side/corner 按变化中的 layer box 重算，px 半径保持固定像素值，并使用 repeat/no-repeat；keyword/px radial 几何仍离散，具体渲染限制以 `engine.capabilities.mask_rendering.custom_css_layout` 为准。
+对片段使用 `clip.set_keyframes`，对合成图层使用 `animation.set_keyframes`，属性名为 `custom_mask_css`，值为 `{"kind":"custom_mask_css","value":<QiCutCustomMaskCss|null>}`。先读回目标对象和现有关键帧；重写完整属性轨前使用整轨接口，单点修改使用 `clip.keyframe.set` 或 `animation.keyframe.set`。每个蒙版最多 8 个 image 图层；当 image、position、repeat、composite、mode、origin 和 clip 保持一致时，兼容的 px/百分比 mask-size 可逐层插值；每个尺寸变化层须为 linear（包括动态对角 CSS 方向）、conic，或中心为百分比/边缘关键字的 radial 渐变；支持 ellipse/circle size keyword 和显式 px/百分比半径，circle percentage/side/corner 按变化中的 layer box 重算，px 半径保持固定像素值，并使用 repeat/no-repeat；radial 中心若使用 px/边缘偏移仍离散，具体渲染限制以 `engine.capabilities.mask_rendering.custom_css_layout` 为准。
 
 同层的 linear/radial/conic 渐变只有在函数类型、repeating 模式和 stop 数量一致、其余 CSS mask 字段不变时，才会用 Linear/Bezier 同步插值几何与 stop 数据：linear 角度、radial 中心/半径、conic 中心/from 角度、stop 位置及 sRGB 预乘颜色通道。重复渐变的 stop 位置变化要求两端周期为正。Hold、函数类型/repeating 模式/stop 数量不匹配或其它 mask 布局改变会离散切换。播放头关键帧和区间中点都用 `preview.render_frame` 检查；不支持的 CSS 值会保留但可能产生渲染诊断。
 

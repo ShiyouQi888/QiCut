@@ -495,6 +495,13 @@ fn qicut_custom_mask_css_size_transition(
             if !qicut_css_mask_layer_supports_size_animation(image, &layer) {
                 return Ok(None);
             }
+            if let QiCutCssMaskLayer::Linear { .. } = &layer {
+                geometry = qicut_css_mask_linear_size_geometry_expressions(
+                    image,
+                    &width_expression,
+                    &height_expression,
+                );
+            }
             if let QiCutCssMaskLayer::Radial { .. } = &layer {
                 let Some(size_animation) = qicut_css_radial_size_animation(image) else {
                     return Ok(None);
@@ -1026,13 +1033,45 @@ fn qicut_css_mask_layer_supports_size_animation(image: &str, layer: &QiCutCssMas
                 return true;
             };
             let direction = first.trim().to_ascii_lowercase();
-            direction
-                .strip_prefix("to ")
-                .is_none_or(|sides| sides.split_ascii_whitespace().count() < 2)
+            !direction.starts_with("to ")
+                || qicut_parse_css_direction(&direction, 1.0, 1.0).is_some()
         }
         QiCutCssMaskLayer::Conic { .. } => true,
         QiCutCssMaskLayer::Radial { .. } => qicut_css_radial_size_animation(image).is_some(),
     }
+}
+fn qicut_css_mask_linear_size_geometry_expressions(
+    image: &str,
+    width_expression: &str,
+    height_expression: &str,
+) -> Option<QiCutCssMaskGeometryExpressions> {
+    let open = image.find('(')?;
+    if !image.ends_with(')') {
+        return None;
+    }
+    let direction = qicut_split_css_components(&image[open + 1..image.len() - 1])
+        .first()?
+        .trim()
+        .to_ascii_lowercase();
+    let sides = direction
+        .strip_prefix("to ")?
+        .split_ascii_whitespace()
+        .collect::<Vec<_>>();
+    if sides.len() != 2 || qicut_parse_css_direction(&direction, 1.0, 1.0).is_none() {
+        return None;
+    }
+    let corner = format!(
+        "(atan2(({width_expression}),({height_expression}))*{})",
+        qicut_css_mask_number(180.0 / std::f64::consts::PI),
+    );
+    let angle_degrees = match sides.as_slice() {
+        ["top", "right"] | ["right", "top"] => corner,
+        ["bottom", "right"] | ["right", "bottom"] => format!("(180-({corner}))"),
+        ["bottom", "left"] | ["left", "bottom"] => format!("(180+({corner}))"),
+        ["top", "left"] | ["left", "top"] => format!("(360-({corner}))"),
+        _ => return None,
+    };
+    Some(QiCutCssMaskGeometryExpressions::Linear { angle_degrees })
 }
 fn qicut_css_mask_reduce_radius_expression(values: Vec<String>, farthest: bool) -> Option<String> {
     let mut values = values.into_iter();
