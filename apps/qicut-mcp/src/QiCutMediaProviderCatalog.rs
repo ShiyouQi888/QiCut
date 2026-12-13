@@ -76,6 +76,18 @@ pub(super) fn qicut_media_provider_catalog(services: &[QiCutServiceSummary]) -> 
             "notes": "Searches at most three queries and returns up to eight bounded results per query. The provider does not fetch result pages; agent calls require explicit desktop approval."
         }),
         json!({
+            "id": "tavily_web_search",
+            "name": "Tavily",
+            "media_kinds": ["web_page"],
+            "actions": ["search", "extract"],
+            "tools": ["media.tavily_web_search", "media.tavily_web_extract"],
+            "configuration": {"required": true, "type": "configured_qicut_service", "https_origin": "https://api.tavily.com", "credential_header": "Authorization: Bearer {key}", "matching_services": provider_service("api.tavily.com")},
+            "may_contact_network": true,
+            "may_incur_provider_costs": true,
+            "automatic_retries": false,
+            "notes": "Search supports basic and advanced depth; extract returns bounded Markdown from up to three URLs. Calls do not fetch pages locally, change project files, or follow redirects; AI agent calls require explicit desktop approval."
+        }),
+        json!({
             "id": "pexels",
             "name": "Pexels",
             "media_kinds": ["image", "video"],

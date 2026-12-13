@@ -85,6 +85,8 @@ mod qicut_render_jobs;
 mod qicut_speech_import;
 #[path = "QiCutSpeechStreamAdapters.rs"]
 mod qicut_speech_stream_adapters;
+#[path = "QiCutTavilySearch.rs"]
+mod qicut_tavily_search;
 #[path = "QiCutVideoReferences.rs"]
 mod qicut_video_references;
 #[path = "QiCutVisionTools.rs"]
@@ -1129,6 +1131,32 @@ pub struct QiCutBraveWebSearchInput {
     /// One to 32 query phrases. QiCut sends at most three to Brave and reports the remaining phrases as ignored.
     #[schemars(length(min = 1, max = 32))]
     pub query: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutTavilyWebSearchInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+    /// Stable ID returned by service.list for Tavily at https://api.tavily.com with a saved key.
+    #[schemars(length(min = 1, max = 64))]
+    pub service_id: String,
+    /// One to 32 query phrases; at most three are sent and the remaining phrases are reported as ignored.
+    #[schemars(length(min = 1, max = 32))]
+    pub query: Vec<String>,
+    /// Tavily search depth. basic is the default; advanced may use more provider credits.
+    pub search_depth: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutTavilyWebExtractInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+    /// Stable ID returned by service.list for Tavily at https://api.tavily.com with a saved key.
+    #[schemars(length(min = 1, max = 64))]
+    pub service_id: String,
+    /// One to 32 HTTP or HTTPS pages; at most three are sent and the rest are reported as ignored.
+    #[schemars(length(min = 1, max = 32))]
+    pub url: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -5715,6 +5743,8 @@ impl QiCutMcpServer {
                 "asset.relink_links",
                 "media.search_local",
                 "media.brave_web_search",
+                "media.tavily_web_search",
+                "media.tavily_web_extract",
                 "media.search_remote",
                 "media.take_remote",
                 "media.index_build",
@@ -6622,16 +6652,22 @@ impl QiCutMcpServer {
             "Direct Google Gemini image generation supports registered image references, eight aspect ratios, model-bounded 1K/2K/4K output, structured provenance, and managed QiCut imports through the exact protected generativelanguage.googleapis.com origin; its synchronous one-shot request is not automatically retried. OpenRouter image generation supports its pinned OpenFilm-aligned model snapshot, registered image references, eight ratios, model-bounded 1K/2K/4K sizing, quality/transparency rules, bounded PNG/JPEG/WebP output validation, and provenance-aware import through the exact protected openrouter.ai origin; requests are synchronous one-shots with no automatic retry. Fal FLUX.2 Pro and Max support prompt-only PNGs, eight OpenFilm aspect ratios, and 1K/2K sizing through a durable project-local queue journal, fixed queue/CDN origins, status recovery, and provenance-aware import. Existing image.generate remains the OpenAI-compatible image/editing and animation-capable GIF path. Fal references, masks/markup, transparency, live model discovery, and provider cost approval remain unavailable."
         );
         capabilities["provider_web_search"] = json!({
-            "tools": ["media.brave_web_search"],
-            "provider": "Brave Search",
-            "https_origin": "https://api.search.brave.com",
-            "credential_header": "X-Subscription-Token",
+            "tools": ["media.brave_web_search", "media.tavily_web_search", "media.tavily_web_extract"],
+            "providers": {
+                "brave": {"https_origin": "https://api.search.brave.com", "credential_header": "X-Subscription-Token"},
+                "tavily": {"https_origin": "https://api.tavily.com", "credential_header": "Authorization: Bearer {key}"}
+            },
             "maximum_queries_per_call": 3,
             "maximum_hits_per_query": 8,
             "maximum_excerpt_characters": 300,
+            "maximum_extract_pages_per_call": 3,
+            "maximum_extracted_page_characters": 20_000,
+            "tavily_search_depths": ["basic", "advanced"],
             "may_incur_provider_costs": true,
             "automatic_retries": false,
-            "page_fetching": false
+            "brave_page_fetching": false,
+            "tavily_remote_page_extraction": true,
+            "project_files_modified": false
         });
         if let Some(available) = capabilities
             .get_mut("available")
@@ -6658,6 +6694,8 @@ impl QiCutMcpServer {
                 json!("media.google_image_models"),
                 json!("media.google_image_generate"),
                 json!("media.brave_web_search"),
+                json!("media.tavily_web_search"),
+                json!("media.tavily_web_extract"),
             ]);
         }
         Self::response_ok(capabilities)
@@ -16858,6 +16896,72 @@ impl QiCutMcpServer {
             Err(error) => Self::response_error(
                 "BRAVE_WEB_SEARCH_FAILED",
                 format!("Brave web-search worker failed: {error}"),
+            ),
+        }
+    }
+
+    #[tool(
+        name = "media.tavily_web_search",
+        description = "Search the public web through a user-configured Tavily service whose base URL is exactly https://api.tavily.com and whose API key is saved in protected QiCut settings. Supply one to 32 query phrases; at most three are sent, with up to eight bounded web results per query. Search depth is basic by default or advanced, which may use more provider credits. Remaining phrases are reported as ignored. Credentials are sent only to Tavily. This external search may incur provider costs, requires explicit QiCut desktop approval from an AI agent, and is never automatically retried. It does not modify project files.",
+        annotations(read_only_hint = false)
+    )]
+    async fn media_tavily_web_search(
+        &self,
+        Parameters(input): Parameters<QiCutTavilyWebSearchInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let service_id = input.service_id;
+        let queries = input.query;
+        let depth = input.search_depth;
+        match tokio::task::spawn_blocking(move || {
+            let services =
+                QiCutServiceStore::for_current_user().map_err(|error| error.to_string())?;
+            qicut_tavily_search::qicut_tavily_search(
+                &services,
+                &service_id,
+                &queries,
+                depth.as_deref(),
+            )
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error("TAVILY_WEB_SEARCH_FAILED", error),
+            Err(error) => Self::response_error(
+                "TAVILY_WEB_SEARCH_FAILED",
+                format!("Tavily web-search worker failed: {error}"),
+            ),
+        }
+    }
+
+    #[tool(
+        name = "media.tavily_web_extract",
+        description = "Ask Tavily to extract up to three supplied public HTTP/HTTPS pages as bounded Markdown text. QiCut sends URLs only to the exact https://api.tavily.com origin, rejects URLs containing credentials, returns at most 20,000 characters per page, and does not fetch pages locally or modify project files. Remaining URLs are reported as ignored. This external operation may incur provider costs, requires explicit QiCut desktop approval from an AI agent, and is never automatically retried.",
+        annotations(read_only_hint = false)
+    )]
+    async fn media_tavily_web_extract(
+        &self,
+        Parameters(input): Parameters<QiCutTavilyWebExtractInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let service_id = input.service_id;
+        let urls = input.url;
+        match tokio::task::spawn_blocking(move || {
+            let services =
+                QiCutServiceStore::for_current_user().map_err(|error| error.to_string())?;
+            qicut_tavily_search::qicut_tavily_extract(&services, &service_id, &urls)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error("TAVILY_WEB_EXTRACT_FAILED", error),
+            Err(error) => Self::response_error(
+                "TAVILY_WEB_EXTRACT_FAILED",
+                format!("Tavily web-extract worker failed: {error}"),
             ),
         }
     }
