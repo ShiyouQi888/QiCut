@@ -80,6 +80,7 @@ enum QiCutCliRenderVideoCodec {
     H264,
     H265,
     Vp9,
+    Png,
     #[value(name = "prores422hq")]
     Prores422Hq,
     #[value(name = "prores4444")]
@@ -92,6 +93,7 @@ impl From<QiCutCliRenderVideoCodec> for QiCutRenderVideoCodec {
             QiCutCliRenderVideoCodec::H264 => Self::H264,
             QiCutCliRenderVideoCodec::H265 => Self::H265,
             QiCutCliRenderVideoCodec::Vp9 => Self::Vp9,
+            QiCutCliRenderVideoCodec::Png => Self::Png,
             QiCutCliRenderVideoCodec::Prores422Hq => Self::Prores422Hq,
             QiCutCliRenderVideoCodec::Prores4444 => Self::Prores4444,
         }
@@ -235,7 +237,7 @@ enum QiCutCliCommand {
         /// Defaults to QiCut-export with the selected codec extension (.mp4, .webm, or .mov).
         #[arg(long)]
         output_name: Option<String>,
-        /// Preserve transparency with the selected alpha-capable codec (H.264 QTRLE, VP9, or ProRes 4444).
+        /// Preserve transparency with an alpha-capable codec or PNG frame-sequence ZIP.
         #[arg(long)]
         alpha: bool,
         /// Output 3840 pixels wide while preserving aspect ratio.
@@ -262,10 +264,10 @@ enum QiCutCliCommand {
         /// Normalize the mix to an integrated loudness target from -70 through -5 LUFS.
         #[arg(long = "loudness-lufs")]
         loudness_lufs: Option<f64>,
-        /// Video codec; H.264 is the default. VP9 uses WebM and FFmpeg libvpx-vp9; ProRes uses MOV/prores_ks.
+        /// Video codec; H.264 is the default. PNG emits a silent ZIP of numbered frames; other codecs emit MP4/WebM/MOV.
         #[arg(long, value_enum, default_value = "h264")]
         video_codec: QiCutCliRenderVideoCodec,
-        /// H.264/H.265/VP9 quality: CRF 23/18/14, 28/23/14, or 36/30/20. ProRes uses a fixed profile.
+        /// H.264/H.265/VP9 quality: CRF 23/18/14, 28/23/14, or 36/30/20. ProRes and PNG use fixed encoding.
         #[arg(long, value_enum, conflicts_with = "bitrate")]
         quality: Option<QiCutCliRenderQuality>,
         /// H.264/H.265/VP9 bitrate in bits per second, from 100000 through 200000000.

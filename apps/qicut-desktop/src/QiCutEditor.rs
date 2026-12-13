@@ -25515,7 +25515,9 @@ pub(super) fn qicut_spawn_configured_video_export(
     let mut render_options = QiCutRenderOptions {
         alpha: matches!(
             configuration.video_codec,
-            QiCutVideoExportCodec::Vp9 | QiCutVideoExportCodec::Prores4444
+            QiCutVideoExportCodec::Vp9
+                | QiCutVideoExportCodec::Prores4444
+                | QiCutVideoExportCodec::Png
         ),
         motion_blur: configuration.motion_blur_samples.is_some(),
         samples: configuration.motion_blur_samples,
@@ -25525,6 +25527,7 @@ pub(super) fn qicut_spawn_configured_video_export(
             QiCutVideoExportCodec::H264 => qicut_render::QiCutRenderVideoCodec::H264,
             QiCutVideoExportCodec::H265 => qicut_render::QiCutRenderVideoCodec::H265,
             QiCutVideoExportCodec::Vp9 => qicut_render::QiCutRenderVideoCodec::Vp9,
+            QiCutVideoExportCodec::Png => qicut_render::QiCutRenderVideoCodec::Png,
             QiCutVideoExportCodec::Prores422Hq => qicut_render::QiCutRenderVideoCodec::Prores422Hq,
             QiCutVideoExportCodec::Prores4444 => qicut_render::QiCutRenderVideoCodec::Prores4444,
         },

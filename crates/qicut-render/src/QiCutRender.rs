@@ -55,6 +55,8 @@ mod qicut_loudness;
 mod qicut_mask;
 #[path = "QiCutOpenFilmFilter.rs"]
 mod qicut_openfilm_filter;
+#[path = "QiCutPngSequenceExport.rs"]
+mod qicut_png_sequence_export;
 #[path = "QiCutProxy.rs"]
 mod qicut_proxy;
 #[path = "QiCutSvg.rs"]
@@ -423,6 +425,9 @@ impl QiCutRenderQuality {
             (QiCutRenderVideoCodec::Prores422Hq | QiCutRenderVideoCodec::Prores4444, _) => {
                 unreachable!("ProRes uses a fixed codec profile")
             }
+            (QiCutRenderVideoCodec::Png, _) => {
+                unreachable!("PNG sequences are lossless and have no quality control")
+            }
         }
     }
 
@@ -442,6 +447,7 @@ pub enum QiCutRenderVideoCodec {
     H264,
     H265,
     Vp9,
+    Png,
     #[serde(rename = "prores422hq")]
     Prores422Hq,
     #[serde(rename = "prores4444")]
@@ -454,6 +460,7 @@ impl QiCutRenderVideoCodec {
             Self::H264 => "libx264",
             Self::H265 => "libx265",
             Self::Vp9 => "libvpx-vp9",
+            Self::Png => "png",
             Self::Prores422Hq | Self::Prores4444 => "prores_ks",
         }
     }
@@ -466,20 +473,21 @@ impl QiCutRenderVideoCodec {
         match self {
             Self::Prores422Hq | Self::Prores4444 => "mov",
             Self::Vp9 => "webm",
+            Self::Png => "zip",
             Self::H264 if alpha => "mov",
             Self::H264 | Self::H265 => "mp4",
         }
     }
 
     fn supports_alpha(self) -> bool {
-        matches!(self, Self::H264 | Self::Vp9 | Self::Prores4444)
+        matches!(self, Self::H264 | Self::Vp9 | Self::Png | Self::Prores4444)
     }
 }
 
 /// Output options applied by the shared preview/export render engine.
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct QiCutRenderOptions {
-    /// Preserve a transparent sequence background for alpha-capable video and PNG output.
+    /// Preserve transparency for alpha-capable video codecs or PNG frame sequences.
     pub alpha: bool,
     /// Scale the output while preserving its aspect ratio. Valid values are 0.1 through 8.
     pub scale: Option<f64>,
@@ -496,7 +504,7 @@ pub struct QiCutRenderOptions {
     pub shutter: Option<f64>,
     /// Optional integrated loudness target in LUFS, from -70 through -5.
     pub loudness_lufs: Option<f64>,
-    /// Video codec; defaults to H.264. H.264 alpha uses QTRLE/ARGB; ProRes 4444 preserves alpha.
+    /// Video codec; defaults to H.264. PNG emits a silent frame-sequence ZIP; alpha is supported.
     #[serde(default)]
     pub video_codec: QiCutRenderVideoCodec,
     /// Codec-specific quality; omitted means high. Mutually exclusive with bitrate.
@@ -987,6 +995,10 @@ pub enum QiCutRenderError {
     InvalidStillBatchName,
     #[error("still ZIP archive failed: {0}")]
     StillArchive(String),
+    #[error("PNG sequence ZIP packaging failed: {0}")]
+    PngSequenceArchive(String),
+    #[error("PNG sequence export is limited to 108000 frames (requested {requested_frames})")]
+    PngSequenceFrameLimit { requested_frames: u64 },
     #[error("still document packaging failed: {0}")]
     StillDocument(String),
     #[error("delivery frame must be native or a ratio from 1:4 through 4:1")]
@@ -1139,6 +1151,8 @@ impl QiCutRenderError {
             Self::InvalidStillDocumentCount => "INVALID_STILL_DOCUMENT_SIZE",
             Self::InvalidStillBatchName => "INVALID_STILL_BATCH_NAME",
             Self::StillArchive(_) => "STILL_ARCHIVE_ERROR",
+            Self::PngSequenceArchive(_) => "PNG_SEQUENCE_ERROR",
+            Self::PngSequenceFrameLimit { .. } => "PNG_SEQUENCE_LIMIT",
             Self::StillDocument(_) => "STILL_DOCUMENT_ERROR",
             Self::InvalidDeliveryFrame => "INVALID_DELIVERY_FRAME",
             Self::InvalidGifWidth => "INVALID_GIF_WIDTH",
@@ -3511,8 +3525,13 @@ impl QiCutRenderEngine {
             .qicut_build_plan(store, project, sequence_id, options, false)
             .await?;
         let output = store.resolve_export_path(output_relative_path)?;
-        let loudness_measurements = self
-            .qicut_export_with_audio_bus(QiCutRenderAudioBusExportContext {
+        let loudness_measurements = if plan.render_options.video_codec == QiCutRenderVideoCodec::Png
+        {
+            self.qicut_export_png_sequence(&plan, &output, overwrite, None)
+                .await?;
+            None
+        } else {
+            self.qicut_export_with_audio_bus(QiCutRenderAudioBusExportContext {
                 store,
                 project,
                 sequence_id,
@@ -3522,7 +3541,8 @@ impl QiCutRenderEngine {
                 progress: None,
                 checkpoint_directory: None,
             })
-            .await?;
+            .await?
+        };
         Ok(self.qicut_result(project, &plan, output_relative_path, loudness_measurements))
     }
 
@@ -3699,8 +3719,21 @@ impl QiCutRenderEngine {
             .qicut_build_plan(store, project, sequence_id, job_options.render, false)
             .await?;
         let output = store.resolve_export_path(output_relative_path)?;
-        let loudness_measurements = self
-            .qicut_export_with_audio_bus(QiCutRenderAudioBusExportContext {
+        let loudness_measurements = if plan.render_options.video_codec == QiCutRenderVideoCodec::Png
+        {
+            self.qicut_export_png_sequence(
+                &plan,
+                &output,
+                overwrite,
+                Some(job_options.progress.clone()),
+            )
+            .await?;
+            if let Some(checkpoint_directory) = job_options.checkpoint_directory.as_deref() {
+                qicut_clear_render_checkpoint_files(checkpoint_directory);
+            }
+            None
+        } else {
+            self.qicut_export_with_audio_bus(QiCutRenderAudioBusExportContext {
                 store,
                 project,
                 sequence_id,
@@ -3710,7 +3743,8 @@ impl QiCutRenderEngine {
                 progress: Some(job_options.progress),
                 checkpoint_directory: job_options.checkpoint_directory.as_deref(),
             })
-            .await?;
+            .await?
+        };
         Ok(self.qicut_result(project, &plan, output_relative_path, loudness_measurements))
     }
 
@@ -3766,7 +3800,9 @@ impl QiCutRenderEngine {
         }
         let fixed_profile = matches!(
             options.video_codec,
-            QiCutRenderVideoCodec::Prores422Hq | QiCutRenderVideoCodec::Prores4444
+            QiCutRenderVideoCodec::Prores422Hq
+                | QiCutRenderVideoCodec::Prores4444
+                | QiCutRenderVideoCodec::Png
         );
         let qtrle_alpha = options.alpha && options.video_codec == QiCutRenderVideoCodec::H264;
         if (fixed_profile || qtrle_alpha)
@@ -5476,6 +5512,193 @@ impl QiCutRenderEngine {
         qicut_parse_ebur128_summary(&result.stderr)
     }
 
+    async fn qicut_export_png_sequence(
+        &self,
+        plan: &QiCutRenderPlan,
+        output_path: &PathBuf,
+        overwrite: bool,
+        progress: Option<Arc<AtomicU8>>,
+    ) -> Result<(), QiCutRenderError> {
+        if plan.loudness_target_lufs.is_some() {
+            return Err(QiCutRenderError::LoudnessWithoutAudio);
+        }
+        if output_path.exists() && !overwrite {
+            return Err(QiCutRenderError::OutputExists(
+                output_path.display().to_string(),
+            ));
+        }
+        let total_frames =
+            qicut_render_frame_count(plan.render_duration_us, plan.sequence.frame_rate)?;
+        if total_frames > qicut_png_sequence_export::QICUT_PNG_SEQUENCE_MAX_FRAMES {
+            return Err(QiCutRenderError::PngSequenceFrameLimit {
+                requested_frames: total_frames,
+            });
+        }
+        let output_parent = output_path
+            .parent()
+            .ok_or(QiCutRenderError::InvalidVideoOutput)?;
+        let frame_directory = Builder::new()
+            .prefix("QiCut-PNG-Frames-")
+            .tempdir_in(output_parent)?;
+        let archive = Builder::new()
+            .prefix("QiCut-PNG-Sequence-")
+            .suffix(".zip")
+            .tempfile_in(output_parent)?
+            .into_temp_path();
+        let (_caption_files, filter_file) = qicut_prepare_filter_graph(
+            &plan.caption_ass,
+            plan.video_filter_graph.clone(),
+            frame_directory.path(),
+        )?;
+        let mut command = Command::new(&self.ffmpeg_executable);
+        command
+            .args(["-hide_banner", "-loglevel", "error", "-y"])
+            .args(&plan.input_args)
+            .arg("-filter_complex_script")
+            .arg(filter_file.path())
+            .args(["-map", "[vout]", "-an", "-frames:v"])
+            .arg(total_frames.to_string())
+            .args(["-r"])
+            .arg(qicut_rate(plan.sequence.frame_rate))
+            .args([
+                "-c:v",
+                "png",
+                "-pix_fmt",
+                if plan.alpha_export { "rgba" } else { "rgb24" },
+                "-start_number",
+                "1",
+                "-f",
+                "image2",
+            ])
+            .arg(frame_directory.path().join("QiCut-PNG-Frame-%08d.png"))
+            .args(["-progress", "pipe:1", "-nostats"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let mut child = command.spawn()?;
+        let stdout = child.stdout.take().ok_or_else(|| {
+            QiCutRenderError::Media("PNG sequence progress pipe was not available".to_owned())
+        })?;
+        let mut stderr = child.stderr.take().ok_or_else(|| {
+            QiCutRenderError::Media("PNG sequence diagnostic pipe was not available".to_owned())
+        })?;
+        let duration_us = plan.render_duration_us.max(1);
+        let progress_reader_state = progress.clone();
+        let progress_reader = tokio::spawn(async move {
+            let mut lines = BufReader::new(stdout).lines();
+            while let Some(line) = lines.next_line().await? {
+                if let (Some(progress), Some(value)) = (
+                    progress_reader_state.as_ref(),
+                    line.strip_prefix("out_time_us=")
+                        .and_then(|value| value.parse::<u64>().ok()),
+                ) {
+                    let percent = (u128::from(value) * 80 / u128::from(duration_us)).min(80) as u8;
+                    progress.store(percent, Ordering::Release);
+                }
+            }
+            Ok::<(), std::io::Error>(())
+        });
+        let stderr_reader = tokio::spawn(async move {
+            let mut bytes = Vec::new();
+            stderr.read_to_end(&mut bytes).await.map(|_| bytes)
+        });
+        let mut completed_frames = 0_u64;
+        let mut completed_frame_bytes = 0_u64;
+        let render_status = timeout(self.timeout, async {
+            loop {
+                if let Some(status) = child.try_wait()? {
+                    return Ok::<_, QiCutRenderError>(status);
+                }
+                let observed_bytes = qicut_png_sequence_export::qicut_observed_png_sequence_bytes(
+                    frame_directory.path(),
+                    total_frames,
+                    &mut completed_frames,
+                    &mut completed_frame_bytes,
+                )
+                .map_err(QiCutRenderError::PngSequenceArchive)?;
+                if observed_bytes > qicut_png_sequence_export::QICUT_PNG_SEQUENCE_MAX_ARCHIVE_BYTES
+                {
+                    return Err(QiCutRenderError::PngSequenceArchive(format!(
+                        "PNG sequence exceeds the {} byte archive limit",
+                        qicut_png_sequence_export::QICUT_PNG_SEQUENCE_MAX_ARCHIVE_BYTES
+                    )));
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await;
+        let status = match render_status {
+            Ok(Ok(status)) => status,
+            Ok(Err(error)) => {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                let _ = progress_reader.await;
+                let _ = stderr_reader.await;
+                return Err(error);
+            }
+            Err(_) => {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                let _ = progress_reader.await;
+                let _ = stderr_reader.await;
+                return Err(QiCutRenderError::Timeout {
+                    timeout_ms: self.timeout.as_millis().try_into().unwrap_or(u64::MAX),
+                });
+            }
+        };
+        progress_reader
+            .await
+            .map_err(|error| QiCutRenderError::Media(error.to_string()))??;
+        let stderr = stderr_reader
+            .await
+            .map_err(|error| QiCutRenderError::Media(error.to_string()))??;
+        if !status.success() {
+            return Err(qicut_process_error(status, &stderr));
+        }
+
+        let frames =
+            qicut_png_sequence_export::qicut_collect_png_sequence_frames(frame_directory.path())
+                .map_err(QiCutRenderError::PngSequenceArchive)?;
+        if frames.len() as u64 != total_frames {
+            return Err(QiCutRenderError::Media(format!(
+                "PNG sequence produced {} frames; expected {total_frames}",
+                frames.len()
+            )));
+        }
+        let archive = tokio::task::spawn_blocking({
+            let progress = progress.clone();
+            move || {
+                qicut_png_sequence_export::qicut_package_png_sequence(
+                    &frames,
+                    &archive,
+                    progress.as_deref(),
+                )
+                .map(|_| archive)
+            }
+        })
+        .await
+        .map_err(|error| QiCutRenderError::Media(error.to_string()))?
+        .map_err(QiCutRenderError::PngSequenceArchive)?;
+        if overwrite {
+            archive
+                .persist(output_path)
+                .map_err(|error| QiCutRenderError::Io(error.error))?;
+        } else {
+            archive.persist_noclobber(output_path).map_err(|error| {
+                if error.error.kind() == std::io::ErrorKind::AlreadyExists {
+                    QiCutRenderError::OutputExists(output_path.display().to_string())
+                } else {
+                    QiCutRenderError::Io(error.error)
+                }
+            })?;
+        }
+        if let Some(progress) = progress {
+            progress.store(100, Ordering::Release);
+        }
+        Ok(())
+    }
+
     async fn qicut_export_with_audio_bus(
         &self,
         context: QiCutRenderAudioBusExportContext<'_>,
@@ -5491,6 +5714,11 @@ impl QiCutRenderEngine {
             progress,
             checkpoint_directory,
         } = context;
+        if plan.render_options.video_codec == QiCutRenderVideoCodec::Png {
+            return Err(QiCutRenderError::Media(
+                "PNG frame sequences are exported through the dedicated sequence path".to_owned(),
+            ));
+        }
         if output_path.exists() && !overwrite {
             return Err(QiCutRenderError::OutputExists(
                 output_path.display().to_string(),
@@ -5957,6 +6185,11 @@ impl QiCutRenderEngine {
             QiCutRenderVideoCodec::Prores422Hq | QiCutRenderVideoCodec::Prores4444 => "pcm_s16le",
             QiCutRenderVideoCodec::Vp9 => "libopus",
             QiCutRenderVideoCodec::H264 | QiCutRenderVideoCodec::H265 => "aac",
+            QiCutRenderVideoCodec::Png => {
+                return Err(QiCutRenderError::Media(
+                    "PNG frame sequences do not contain audio".to_owned(),
+                ));
+            }
         };
         command.arg(audio_encoder);
         match codec {
@@ -5966,6 +6199,11 @@ impl QiCutRenderEngine {
             }
             QiCutRenderVideoCodec::H264 | QiCutRenderVideoCodec::H265 => {
                 command.args(["-b:a", "192k"]);
+            }
+            QiCutRenderVideoCodec::Png => {
+                return Err(QiCutRenderError::Media(
+                    "PNG frame sequences do not contain audio".to_owned(),
+                ));
             }
         }
         command
@@ -6036,6 +6274,11 @@ impl QiCutRenderEngine {
         progress: Option<Arc<AtomicU8>>,
         pass_options: QiCutRenderPassOptions,
     ) -> Result<Option<QiCutLoudnessMeasurement>, QiCutRenderError> {
+        if plan.render_options.video_codec == QiCutRenderVideoCodec::Png {
+            return Err(QiCutRenderError::Media(
+                "PNG frame sequences are exported through the dedicated sequence path".to_owned(),
+            ));
+        }
         if output_path.exists() && !overwrite {
             return Err(QiCutRenderError::OutputExists(
                 output_path.display().to_string(),
@@ -6210,6 +6453,11 @@ impl QiCutRenderEngine {
                     }
                     QiCutRenderVideoCodec::H264 | QiCutRenderVideoCodec::H265 => {
                         command.args(["-c:a", "aac", "-b:a", "192k", "-ar"]);
+                    }
+                    QiCutRenderVideoCodec::Png => {
+                        return Err(QiCutRenderError::Media(
+                            "PNG frame sequences do not contain audio".to_owned(),
+                        ));
                     }
                 }
                 command.arg(plan.sequence.audio_sample_rate.to_string());

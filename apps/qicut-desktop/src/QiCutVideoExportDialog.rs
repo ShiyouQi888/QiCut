@@ -335,7 +335,7 @@ unsafe fn qicut_create_controls(window: HWND) {
         (QICUT_EXPORT_TITLE, "Video export settings"),
         (
             QICUT_EXPORT_SUBTITLE,
-            "H.264/H.265 MP4, VP9 WebM or ProRes QuickTime MOV  |  AAC/Opus/PCM audio  |  project exports folder",
+            "H.264/H.265 MP4, VP9 WebM, ProRes MOV or silent PNG sequence ZIP  |  project exports folder",
         ),
         (QICUT_EXPORT_RESOLUTION_LABEL, "Resolution"),
         (QICUT_EXPORT_QUALITY_LABEL, "Quality / rate"),
@@ -348,7 +348,7 @@ unsafe fn qicut_create_controls(window: HWND) {
         (QICUT_EXPORT_CAPTIONS_LABEL, "Caption tracks"),
         (
             QICUT_EXPORT_HINT,
-            "H.264/H.265/VP9 use codec quality or bitrate. ProRes uses fixed FFmpeg prores_ks profiles; VP9 and ProRes 4444 can preserve alpha. Motion blur increases render time.",
+            "H.264/H.265/VP9 use codec quality or bitrate. ProRes uses fixed profiles; PNG writes a silent ZIP (up to 108000 frames / 32 GiB). VP9, ProRes 4444 and PNG can preserve alpha.",
         ),
         (QICUT_EXPORT_STATUS, ""),
     ] {
@@ -479,6 +479,7 @@ unsafe fn qicut_create_controls(window: HWND) {
             "WebM VP9 / Alpha",
             "ProRes 422 HQ",
             "ProRes 4444 / Alpha",
+            "PNG Sequence ZIP / Alpha",
         ]
         .map(str::to_owned),
     );
@@ -564,6 +565,7 @@ unsafe fn qicut_create_controls(window: HWND) {
         QiCutVideoExportCodec::Vp9 => 2,
         QiCutVideoExportCodec::Prores422Hq => 3,
         QiCutVideoExportCodec::Prores4444 => 4,
+        QiCutVideoExportCodec::Png => 5,
     };
     let audio_index = usize::from(!state.1.include_audio);
     let bitrate_text = state.1.bitrate_bps.map_or_else(
@@ -751,14 +753,25 @@ fn qicut_control_text(window: HWND, control_id: u16) -> String {
 fn qicut_update_control_states(window: HWND) {
     let bitrate_mode = qicut_selected_index(window, QICUT_EXPORT_QUALITY) == Some(3);
     let include_audio = qicut_selected_index(window, QICUT_EXPORT_AUDIO) == Some(0);
+    let codec_index = qicut_selected_index(window, QICUT_EXPORT_CODEC);
+    let fixed_profile = matches!(codec_index, Some(3..=5));
+    let png_sequence = codec_index == Some(5);
     unsafe {
         EnableWindow(
+            GetDlgItem(window, i32::from(QICUT_EXPORT_QUALITY)),
+            i32::from(!fixed_profile),
+        );
+        EnableWindow(
             GetDlgItem(window, i32::from(QICUT_EXPORT_BITRATE)),
-            i32::from(bitrate_mode),
+            i32::from(bitrate_mode && !fixed_profile),
+        );
+        EnableWindow(
+            GetDlgItem(window, i32::from(QICUT_EXPORT_AUDIO)),
+            i32::from(!png_sequence),
         );
         EnableWindow(
             GetDlgItem(window, i32::from(QICUT_EXPORT_LOUDNESS)),
-            i32::from(include_audio),
+            i32::from(include_audio && !png_sequence),
         );
     }
 }
@@ -792,6 +805,7 @@ fn qicut_configuration_from_controls(
         2 => QiCutVideoExportCodec::Vp9,
         3 => QiCutVideoExportCodec::Prores422Hq,
         4 => QiCutVideoExportCodec::Prores4444,
+        5 => QiCutVideoExportCodec::Png,
         _ => return Err("The selected video codec is unavailable".to_owned()),
     };
     let audio_index = qicut_selected_index(window, QICUT_EXPORT_AUDIO)
@@ -814,17 +828,24 @@ fn qicut_configuration_from_controls(
     let motion_blur_samples = *QICUT_EXPORT_BLUR_CHOICES
         .get(blur_index)
         .ok_or_else(|| "The selected motion blur setting is unavailable".to_owned())?;
-    let loudness_lufs = *QICUT_EXPORT_LOUDNESS_CHOICES
-        .get(loudness_index)
-        .ok_or_else(|| "The selected audio loudness setting is unavailable".to_owned())?;
+    let loudness_lufs = if video_codec == QiCutVideoExportCodec::Png {
+        None
+    } else {
+        *QICUT_EXPORT_LOUDNESS_CHOICES
+            .get(loudness_index)
+            .ok_or_else(|| "The selected audio loudness setting is unavailable".to_owned())?
+    };
     let fixed_profile = matches!(
         video_codec,
-        QiCutVideoExportCodec::Prores422Hq | QiCutVideoExportCodec::Prores4444
+        QiCutVideoExportCodec::Prores422Hq
+            | QiCutVideoExportCodec::Prores4444
+            | QiCutVideoExportCodec::Png
     );
     let (quality, bitrate_bps) = if fixed_profile {
         if quality_index == 3 {
             return Err(
-                "ProRes uses a fixed profile and does not accept target bitrate".to_owned(),
+                "The selected format uses fixed encoding and does not accept target bitrate"
+                    .to_owned(),
             );
         }
         (None, None)
@@ -846,10 +867,14 @@ fn qicut_configuration_from_controls(
             _ => return Err("The selected video quality is unavailable".to_owned()),
         }
     };
-    let include_audio = match audio_index {
-        0 => true,
-        1 => false,
-        _ => return Err("The selected audio setting is unavailable".to_owned()),
+    let include_audio = if video_codec == QiCutVideoExportCodec::Png {
+        false
+    } else {
+        match audio_index {
+            0 => true,
+            1 => false,
+            _ => return Err("The selected audio setting is unavailable".to_owned()),
+        }
     };
     let burn_captions = match captions_index {
         0 => true,
