@@ -1155,6 +1155,7 @@ pub(super) fn qicut_prepare_canvas_fal_video_plan(
             has_last_frame: last_frame_asset_id.is_some(),
             reference_image_count: reference_image_asset_ids.len(),
             has_reference_video: reference_video_asset_id.is_some(),
+            source_video_duration_us: None,
         },
     )
     .map_err(|message| qicut_error("INVALID_GENERATION_REQUEST", message))?;

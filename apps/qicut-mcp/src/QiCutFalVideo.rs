@@ -75,6 +75,88 @@ const QICUT_FAL_VIDEO_MODELS: &[QiCutFalVideoModel] = &[
     },
 ];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QiCutFalVideoClipOperation {
+    Edit,
+    Follow,
+    Modify,
+    Recast,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QiCutFalVideoClipDurationPolicy {
+    PreserveSource,
+    Requested,
+    FiveOrTenFromSource,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct QiCutFalVideoClipModel {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub endpoint: &'static str,
+    pub operation: QiCutFalVideoClipOperation,
+    pub source_duration_min_seconds: u32,
+    pub source_duration_max_seconds: u32,
+    pub output_duration_policy: QiCutFalVideoClipDurationPolicy,
+    pub aspect_ratios: &'static [&'static str],
+    pub min_reference_image_count: u8,
+    pub max_reference_image_count: u8,
+}
+
+const QICUT_FAL_VIDEO_CLIP_MODELS: &[QiCutFalVideoClipModel] = &[
+    QiCutFalVideoClipModel {
+        id: "kling-o3-edit",
+        name: "Kling O3 Edit",
+        endpoint: "fal-ai/kling-video/o3/pro/video-to-video/edit",
+        operation: QiCutFalVideoClipOperation::Edit,
+        source_duration_min_seconds: 3,
+        source_duration_max_seconds: 15,
+        output_duration_policy: QiCutFalVideoClipDurationPolicy::PreserveSource,
+        aspect_ratios: &[],
+        min_reference_image_count: 0,
+        max_reference_image_count: 4,
+    },
+    QiCutFalVideoClipModel {
+        id: "kling-o3-reference",
+        name: "Kling O3 Reference",
+        endpoint: "fal-ai/kling-video/o3/pro/video-to-video/reference",
+        operation: QiCutFalVideoClipOperation::Follow,
+        source_duration_min_seconds: 3,
+        source_duration_max_seconds: 15,
+        output_duration_policy: QiCutFalVideoClipDurationPolicy::Requested,
+        aspect_ratios: &["16:9", "9:16", "1:1"],
+        min_reference_image_count: 0,
+        max_reference_image_count: 4,
+    },
+    QiCutFalVideoClipModel {
+        id: "luma-ray-3.2",
+        name: "Luma Ray 3.2 Modify",
+        endpoint: "luma/agent/ray/v3.2/video-to-video",
+        operation: QiCutFalVideoClipOperation::Modify,
+        source_duration_min_seconds: 1,
+        source_duration_max_seconds: 18,
+        output_duration_policy: QiCutFalVideoClipDurationPolicy::FiveOrTenFromSource,
+        aspect_ratios: &[],
+        min_reference_image_count: 0,
+        max_reference_image_count: 1,
+    },
+    QiCutFalVideoClipModel {
+        id: "minimax-h3-max-recast",
+        name: "MiniMax H3 Max Recast",
+        endpoint: "minimax/h3-max/recast",
+        operation: QiCutFalVideoClipOperation::Recast,
+        source_duration_min_seconds: 5,
+        source_duration_max_seconds: 30,
+        output_duration_policy: QiCutFalVideoClipDurationPolicy::PreserveSource,
+        aspect_ratios: &[],
+        min_reference_image_count: 1,
+        max_reference_image_count: 4,
+    },
+];
+
 pub fn qicut_fal_video_models() -> &'static [QiCutFalVideoModel] {
     QICUT_FAL_VIDEO_MODELS
 }
@@ -85,12 +167,22 @@ pub fn qicut_fal_video_model(model_id: &str) -> Option<&'static QiCutFalVideoMod
         .find(|model| model.id == model_id)
 }
 
+pub fn qicut_fal_video_clip_models() -> &'static [QiCutFalVideoClipModel] {
+    QICUT_FAL_VIDEO_CLIP_MODELS
+}
+
+pub fn qicut_fal_video_clip_model(model_id: &str) -> Option<&'static QiCutFalVideoClipModel> {
+    QICUT_FAL_VIDEO_CLIP_MODELS
+        .iter()
+        .find(|model| model.id == model_id)
+}
+
 pub fn qicut_fal_video_endpoint_is_valid(model_id: &str, endpoint: &str) -> bool {
     qicut_fal_video_model(model_id).is_some_and(|model| {
         endpoint == model.text_endpoint
             || endpoint == model.image_endpoint
             || model.reference_endpoint == Some(endpoint)
-    })
+    }) || qicut_fal_video_clip_model(model_id).is_some_and(|model| model.endpoint == endpoint)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -99,6 +191,7 @@ pub struct QiCutFalVideoInputProfile {
     pub has_last_frame: bool,
     pub reference_image_count: usize,
     pub has_reference_video: bool,
+    pub source_video_duration_us: Option<u64>,
 }
 
 pub struct QiCutFalVideoBodyInput<'a> {
@@ -110,6 +203,8 @@ pub struct QiCutFalVideoBodyInput<'a> {
     pub last_frame_data_uri: Option<&'a str>,
     pub reference_image_data_uris: &'a [String],
     pub reference_video_data_uri: Option<&'a str>,
+    pub source_video_data_uri: Option<&'a str>,
+    pub source_video_duration_us: Option<u64>,
 }
 
 pub fn qicut_fal_video_validate_request(
@@ -124,17 +219,99 @@ pub fn qicut_fal_video_validate_request(
         has_last_frame: last_frame,
         reference_image_count,
         has_reference_video: reference_video,
+        source_video_duration_us,
     } = input_profile;
-    let model = qicut_fal_video_model(model_id)
-        .ok_or_else(|| format!("model is not in QiCut's Fal video catalog: {model_id}"))?;
-    if prompt.trim().is_empty()
+    let prompt_allowed_empty = qicut_fal_video_clip_model(model_id)
+        .is_some_and(|model| model.operation == QiCutFalVideoClipOperation::Recast);
+    if (prompt.trim().is_empty() && !prompt_allowed_empty)
         || prompt.chars().count() > 8192
         || prompt
             .chars()
             .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
     {
-        return Err("prompt must contain 1-8192 printable characters".to_owned());
+        return Err("prompt must contain 1-8192 printable characters for this model".to_owned());
     }
+    if let Some(model) = qicut_fal_video_clip_model(model_id) {
+        let source_duration_us = source_video_duration_us.ok_or_else(|| {
+            format!(
+                "{} requires a registered source_video_asset_id with known duration",
+                model.name
+            )
+        })?;
+        if first_frame || last_frame || reference_video {
+            return Err("video-to-video editing cannot be combined with frame or Seedance reference-video inputs".to_owned());
+        }
+        let minimum_us = u64::from(model.source_duration_min_seconds) * 1_000_000;
+        let maximum_us = u64::from(model.source_duration_max_seconds) * 1_000_000;
+        if source_duration_us.saturating_add(50_000) < minimum_us
+            || source_duration_us > maximum_us.saturating_add(50_000)
+        {
+            return Err(format!(
+                "{} source clip must be {} through {} seconds",
+                model.name, model.source_duration_min_seconds, model.source_duration_max_seconds
+            ));
+        }
+        if reference_image_count < model.min_reference_image_count as usize
+            || reference_image_count > model.max_reference_image_count as usize
+        {
+            return Err(format!(
+                "{} requires {} through {} registered reference images",
+                model.name, model.min_reference_image_count, model.max_reference_image_count
+            ));
+        }
+        match model.output_duration_policy {
+            QiCutFalVideoClipDurationPolicy::PreserveSource => {
+                let source_seconds = source_duration_us.saturating_add(500_000) / 1_000_000;
+                if duration_seconds != source_seconds as u32 {
+                    return Err(format!(
+                        "{} preserves source duration; set duration_seconds to the source clip rounded to the nearest second ({source_seconds})",
+                        model.name
+                    ));
+                }
+            }
+            QiCutFalVideoClipDurationPolicy::Requested => {
+                if !(3..=15).contains(&duration_seconds) {
+                    return Err(format!(
+                        "{} output duration must be 3 through 15 seconds",
+                        model.name
+                    ));
+                }
+            }
+            QiCutFalVideoClipDurationPolicy::FiveOrTenFromSource => {
+                let expected = if source_duration_us > 5_000_000 {
+                    10
+                } else {
+                    5
+                };
+                if duration_seconds != expected {
+                    return Err(format!(
+                        "{} selects a {expected}-second output from the source clip duration",
+                        model.name
+                    ));
+                }
+            }
+        }
+        if let Some(ratio) = aspect_ratio
+            && !model.aspect_ratios.contains(&ratio)
+        {
+            return Err(format!(
+                "{} aspect_ratio must be omitted or one of {}",
+                model.name,
+                model.aspect_ratios.join(", ")
+            ));
+        }
+        if model.operation != QiCutFalVideoClipOperation::Follow && aspect_ratio.is_some() {
+            return Err(format!("{} does not accept aspect_ratio", model.name));
+        }
+        return Ok(());
+    }
+    if source_video_duration_us.is_some() {
+        return Err(
+            "source_video_asset_id is only valid with a Fal video-to-video model".to_owned(),
+        );
+    }
+    let model = qicut_fal_video_model(model_id)
+        .ok_or_else(|| format!("model is not in QiCut's Fal video catalog: {model_id}"))?;
     if !(model.min_duration_seconds..=model.max_duration_seconds).contains(&duration_seconds) {
         return Err(format!(
             "{} duration must be {} through {} seconds",
@@ -186,6 +363,8 @@ pub fn qicut_fal_video_build_request(
         last_frame_data_uri,
         reference_image_data_uris,
         reference_video_data_uri,
+        source_video_data_uri,
+        source_video_duration_us,
     } = input;
     qicut_fal_video_validate_request(
         model_id,
@@ -197,9 +376,9 @@ pub fn qicut_fal_video_build_request(
             has_last_frame: last_frame_data_uri.is_some(),
             reference_image_count: reference_image_data_uris.len(),
             has_reference_video: reference_video_data_uri.is_some(),
+            source_video_duration_us,
         },
     )?;
-    let model = qicut_fal_video_model(model_id).expect("validated Fal model");
     for (label, data_uri) in [
         ("first frame", first_frame_data_uri),
         ("last frame", last_frame_data_uri),
@@ -216,16 +395,20 @@ pub fn qicut_fal_video_build_request(
     {
         return Err("reference images must use inline PNG, JPEG, or WebP data URIs".to_owned());
     }
-    if reference_video_data_uri.is_some_and(|uri| {
-        !(uri.starts_with("data:video/mp4;base64,")
-            || uri.starts_with("data:video/quicktime;base64,")
-            || uri.starts_with("data:video/webm;base64,"))
-            || uri.len() > QICUT_FAL_INLINE_REFERENCE_VIDEO_BUDGET_BYTES
-    }) {
-        return Err(
-            "Fal reference video must be a bounded inline MP4, QuickTime, or WebM data URI"
-                .to_owned(),
-        );
+    for (label, data_uri) in [
+        ("Seedance reference video", reference_video_data_uri),
+        ("video-to-video source", source_video_data_uri),
+    ] {
+        if data_uri.is_some_and(|uri| {
+            !(uri.starts_with("data:video/mp4;base64,")
+                || uri.starts_with("data:video/quicktime;base64,")
+                || uri.starts_with("data:video/webm;base64,"))
+                || uri.len() > QICUT_FAL_INLINE_REFERENCE_VIDEO_BUDGET_BYTES
+        }) {
+            return Err(format!(
+                "{label} must use a bounded inline MP4, QuickTime, or WebM data URI"
+            ));
+        }
     }
     let inline_bytes = first_frame_data_uri.map_or(0, str::len)
         + last_frame_data_uri.map_or(0, str::len)
@@ -233,11 +416,68 @@ pub fn qicut_fal_video_build_request(
             .iter()
             .map(String::len)
             .sum::<usize>()
-        + reference_video_data_uri.map_or(0, str::len);
+        + reference_video_data_uri.map_or(0, str::len)
+        + source_video_data_uri.map_or(0, str::len);
     if inline_bytes > QICUT_FAL_VIDEO_REQUEST_LIMIT {
         return Err("Fal inline reference media exceed QiCut's 64 MiB request limit".to_owned());
     }
 
+    if let Some(model) = qicut_fal_video_clip_model(model_id) {
+        let video = source_video_data_uri
+            .ok_or_else(|| format!("{} requires source_video_asset_id", model.name))?;
+        let mut body = json!({"video_url": video});
+        let named_prompt = if prompt.contains("@Video1") {
+            prompt.to_owned()
+        } else {
+            format!("@Video1: {prompt}")
+        };
+        match model.operation {
+            QiCutFalVideoClipOperation::Edit => {
+                body["prompt"] = json!(named_prompt);
+                body["keep_audio"] = json!(true);
+                if !reference_image_data_uris.is_empty() {
+                    body["image_urls"] = json!(reference_image_data_uris);
+                }
+            }
+            QiCutFalVideoClipOperation::Follow => {
+                body["prompt"] = json!(named_prompt);
+                body["duration"] = json!(duration_seconds.to_string());
+                body["aspect_ratio"] = json!(aspect_ratio.unwrap_or("auto"));
+                body["keep_audio"] = json!(true);
+                if !reference_image_data_uris.is_empty() {
+                    body["image_urls"] = json!(reference_image_data_uris);
+                }
+            }
+            QiCutFalVideoClipOperation::Modify => {
+                body["prompt"] = json!(prompt);
+                body["duration"] = json!(format!("{duration_seconds}s"));
+                body["resolution"] = json!("720p");
+                if let Some(reference_image) = reference_image_data_uris.first() {
+                    body["start_image_url"] = json!(reference_image);
+                }
+            }
+            QiCutFalVideoClipOperation::Recast => {
+                body["resolution"] = json!("1080P");
+                body["reference_image_urls"] = json!(reference_image_data_uris);
+                if !prompt.trim().is_empty() {
+                    body["prompt"] = json!(prompt);
+                }
+            }
+        }
+        let bytes = serde_json::to_vec(&body)
+            .map_err(|error| format!("could not encode Fal video request: {error}"))?;
+        if bytes.len() > QICUT_FAL_VIDEO_REQUEST_LIMIT {
+            return Err("Fal video request exceeds QiCut's 64 MiB request limit".to_owned());
+        }
+        return Ok((model.endpoint.to_owned(), bytes));
+    }
+
+    if source_video_data_uri.is_some() {
+        return Err(
+            "source_video_asset_id is only valid with a Fal video-to-video model".to_owned(),
+        );
+    }
+    let model = qicut_fal_video_model(model_id).expect("validated Fal video model");
     let endpoint = if !reference_image_data_uris.is_empty() || reference_video_data_uri.is_some() {
         model
             .reference_endpoint

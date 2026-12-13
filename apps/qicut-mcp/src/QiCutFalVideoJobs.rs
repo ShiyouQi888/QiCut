@@ -47,6 +47,10 @@ pub(super) struct QiCutFalVideoJob {
     pub(super) reference_image_asset_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) reference_video_asset_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) source_video_asset_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) source_video_duration_us: Option<u64>,
     pub(super) status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) request_id: Option<String>,
@@ -160,6 +164,8 @@ impl QiCutFalVideoJobs {
                 && existing.last_frame_asset_id == job.last_frame_asset_id
                 && existing.reference_image_asset_ids == job.reference_image_asset_ids
                 && existing.reference_video_asset_id == job.reference_video_asset_id
+                && existing.source_video_asset_id == job.source_video_asset_id
+                && existing.source_video_duration_us == job.source_video_duration_us
                 && existing.canvas_target == job.canvas_target
             {
                 return Ok(Some(existing.clone()));
@@ -348,17 +354,20 @@ fn qicut_fal_video_job_is_valid(job: &QiCutFalVideoJob) -> bool {
     let valid_id = |value: &str, maximum: usize| {
         !value.is_empty() && value.len() <= maximum && !value.chars().any(char::is_control)
     };
-    let Some(model) = super::qicut_fal_video::qicut_fal_video_model(&job.model) else {
-        return false;
-    };
-    let expected_endpoint =
+    let expected_endpoint = if job.source_video_asset_id.is_some() {
+        super::qicut_fal_video::qicut_fal_video_clip_model(&job.model).map(|model| model.endpoint)
+    } else {
+        let Some(model) = super::qicut_fal_video::qicut_fal_video_model(&job.model) else {
+            return false;
+        };
         if !job.reference_image_asset_ids.is_empty() || job.reference_video_asset_id.is_some() {
             model.reference_endpoint
         } else if job.first_frame_asset_id.is_some() {
             Some(model.image_endpoint)
         } else {
             Some(model.text_endpoint)
-        };
+        }
+    };
     let unique_references = job
         .reference_image_asset_ids
         .iter()
@@ -374,18 +383,20 @@ fn qicut_fal_video_job_is_valid(job: &QiCutFalVideoJob) -> bool {
         && valid_id(&job.service_id, 64)
         && super::qicut_fal_video::qicut_fal_video_endpoint_is_valid(&job.model, &job.endpoint)
         && expected_endpoint == Some(job.endpoint.as_str())
-        && !job.prompt.trim().is_empty()
-        && job.prompt.chars().count() <= 8192
-        && !job
-            .prompt
-            .chars()
-            .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
-        && (model.min_duration_seconds..=model.max_duration_seconds).contains(&job.duration_seconds)
-        && job
-            .aspect_ratio
-            .as_deref()
-            .is_none_or(|ratio| model.aspect_ratios.contains(&ratio))
-        && job.reference_image_asset_ids.len() <= model.reference_image_limit as usize
+        && super::qicut_fal_video::qicut_fal_video_validate_request(
+            &job.model,
+            &job.prompt,
+            job.duration_seconds,
+            job.aspect_ratio.as_deref(),
+            super::qicut_fal_video::QiCutFalVideoInputProfile {
+                has_first_frame: job.first_frame_asset_id.is_some(),
+                has_last_frame: job.last_frame_asset_id.is_some(),
+                reference_image_count: job.reference_image_asset_ids.len(),
+                has_reference_video: job.reference_video_asset_id.is_some(),
+                source_video_duration_us: job.source_video_duration_us,
+            },
+        )
+        .is_ok()
         && unique_references
         && job
             .reference_image_asset_ids
@@ -395,6 +406,11 @@ fn qicut_fal_video_job_is_valid(job: &QiCutFalVideoJob) -> bool {
             .reference_video_asset_id
             .as_deref()
             .is_none_or(|id| valid_id(id, 128))
+        && job
+            .source_video_asset_id
+            .as_deref()
+            .is_none_or(|id| valid_id(id, 128))
+        && (job.source_video_asset_id.is_some() == job.source_video_duration_us.is_some())
         && (job.reference_video_asset_id.is_none()
             || (job.first_frame_asset_id.is_none() && job.last_frame_asset_id.is_none()))
         && job
