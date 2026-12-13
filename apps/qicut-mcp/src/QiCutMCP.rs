@@ -25,6 +25,8 @@ mod qicut_canvas_video_generation;
 mod qicut_caption_translation;
 #[path = "QiCutCaptionWordTiming.rs"]
 mod qicut_caption_word_timing;
+#[path = "QiCutCommunitySkills.rs"]
+mod qicut_community_skills;
 #[path = "QiCutFalAudioJobs.rs"]
 mod qicut_fal_audio_jobs;
 #[path = "QiCutFcpXmlImport.rs"]
@@ -1421,6 +1423,48 @@ pub struct QiCutProjectSkillUninstallInput {
     #[schemars(length(min = 1, max = 64))]
     pub skill_name: String,
     /// Exact content_sha256 from the project skills index; prevents archiving a newer skill revision.
+    #[schemars(length(min = 64, max = 64))]
+    pub expected_skill_sha256: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutCommunitySkillCatalogInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+    /// Bypass the ten-minute in-memory catalog cache. Defaults to false.
+    #[serde(default)]
+    pub refresh: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutCommunitySkillInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+    /// Lowercase catalog skill name returned by skill.catalog.list.
+    #[schemars(length(min = 1, max = 64))]
+    pub skill_name: String,
+    /// Exact GitHub HTTPS repository URL returned by skill.catalog.list.
+    #[schemars(length(min = 29, max = 160))]
+    pub repo: String,
+    /// Exact lowercase 40-character commit from skill.catalog.list.
+    #[schemars(length(min = 40, max = 40))]
+    pub commit: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutCommunitySkillUpdateInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+    /// Existing community skill name from the project skills index.
+    #[schemars(length(min = 1, max = 64))]
+    pub skill_name: String,
+    /// Exact original repository URL recorded in the project's skill source metadata.
+    #[schemars(length(min = 29, max = 160))]
+    pub repo: String,
+    /// Exact target lowercase 40-character commit from skill.catalog.list.
+    #[schemars(length(min = 40, max = 40))]
+    pub commit: String,
+    /// Exact content_sha256 from the project skills index; prevents overwriting a newer skill revision.
     #[schemars(length(min = 64, max = 64))]
     pub expected_skill_sha256: String,
 }
@@ -5074,7 +5118,24 @@ impl QiCutMcpServer {
                 "directory": "skills/<name>/SKILL.md",
                 "discovery_is_read_only": true,
                 "package_management_writes_project_files": true,
-                "package_management_operations": ["skill.install", "skill.update", "skill.uninstall"],
+                "package_management_operations": ["skill.install", "skill.update", "skill.uninstall", "skill.catalog.install", "skill.catalog.update"],
+                "community_catalog": {
+                    "available": true,
+                    "official_index_url": "https://raw.githubusercontent.com/openfilm/community/main/index.json",
+                    "refresh_ttl_seconds": 600,
+                    "read_tool": "skill.catalog.read",
+                    "list_tool": "skill.catalog.list",
+                    "install_tool": "skill.catalog.install",
+                    "update_tool": "skill.catalog.update",
+                    "fixed_origin": "https://raw.githubusercontent.com",
+                    "redirects": false,
+                    "credentials_sent": false,
+                    "requires_pinned_commit": true,
+                    "requires_skill_manifest_sha256": true,
+                    "fetched_files": ["SKILL.md", "index.json"],
+                    "companion_files_fetched": false,
+                    "scripts_executed": false
+                },
                 "install_and_update_accept_only": ["SKILL.md"],
                 "update_compare_and_swap_field": "expected_skill_sha256",
                 "update_archives_previous_markdown": true,
@@ -5337,6 +5398,10 @@ impl QiCutMcpServer {
                 "skill.install",
                 "skill.update",
                 "skill.uninstall",
+                "skill.catalog.list",
+                "skill.catalog.read",
+                "skill.catalog.install",
+                "skill.catalog.update",
                 "plugin.tools",
                 "plugin.call",
                 "plugin.prompts",
@@ -11450,6 +11515,122 @@ impl QiCutMcpServer {
                 "skill": skill
             })),
             Ok(Err(message)) => Self::response_error("SKILL_UNINSTALL_ERROR", message),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "skill.catalog.list",
+        description = "List skills in the fixed official OpenFilm community index. Index entries are metadata only; only entries with a pinned SKILL.md size and SHA-256 manifest are installable. Refresh uses raw.githubusercontent.com over HTTPS without redirects or credentials; a cached snapshot may be returned on network failure.",
+        annotations(read_only_hint = true)
+    )]
+    async fn skill_catalog_list(
+        &self,
+        Parameters(input): Parameters<QiCutCommunitySkillCatalogInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let refresh = input.refresh;
+        let task = tokio::task::spawn_blocking(move || {
+            qicut_community_skills::qicut_community_skill_catalog(refresh)
+        });
+        match task.await {
+            Ok(Ok(catalog)) => Self::response_ok(catalog),
+            Ok(Err(message)) => Self::response_error("SKILL_CATALOG_UNAVAILABLE", message),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "skill.catalog.read",
+        description = "Refresh the official OpenFilm community index, fetch one exact listed skill at its pinned commit, and verify the manifest size, SHA-256, and Agent Skill name/description frontmatter. Returns untrusted Markdown only; no companion files or scripts are fetched or executed.",
+        annotations(read_only_hint = true)
+    )]
+    async fn skill_catalog_read(
+        &self,
+        Parameters(input): Parameters<QiCutCommunitySkillInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let name = input.skill_name;
+        let repo = input.repo;
+        let commit = input.commit;
+        let task = tokio::task::spawn_blocking(move || {
+            qicut_community_skills::qicut_community_skill_read(&name, &repo, &commit)
+        });
+        match task.await {
+            Ok(Ok(skill)) => Self::response_ok(skill),
+            Ok(Err(message)) => Self::response_error("SKILL_CATALOG_READ_ERROR", message),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "skill.catalog.install",
+        description = "Refresh the fixed official OpenFilm community index and install one exact listed commit into skills/<skill_name>/SKILL.md after manifest and frontmatter validation. Writes source provenance metadata. Fetches Markdown only; companion files, scripts, and package code are never downloaded or executed. Requires desktop approval."
+    )]
+    async fn skill_catalog_install(
+        &self,
+        Parameters(input): Parameters<QiCutCommunitySkillInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let Some(project_root) = self.store.manifest_path().parent().map(Path::to_path_buf) else {
+            return Self::response_error("PROJECT_ACCESS_ERROR", "project manifest has no parent");
+        };
+        let project_id = input.project_id;
+        let name = input.skill_name;
+        let repo = input.repo;
+        let commit = input.commit;
+        let task = tokio::task::spawn_blocking(move || {
+            qicut_community_skills::qicut_community_skill_install(
+                &project_root,
+                &name,
+                &repo,
+                &commit,
+            )
+        });
+        match task.await {
+            Ok(Ok(skill)) => Self::response_ok(json!({"project_id": project_id, "skill": skill})),
+            Ok(Err(message)) => Self::response_error("SKILL_CATALOG_INSTALL_ERROR", message),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "skill.catalog.update",
+        description = "Refresh the fixed official OpenFilm community index and replace one unchanged catalog-installed skill with an exact pinned commit from its original repository and path. Compares expected_skill_sha256, archives the previous Markdown and provenance, and updates source metadata atomically. Fetches Markdown only; no scripts or companion files are executed. Requires desktop approval."
+    )]
+    async fn skill_catalog_update(
+        &self,
+        Parameters(input): Parameters<QiCutCommunitySkillUpdateInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let Some(project_root) = self.store.manifest_path().parent().map(Path::to_path_buf) else {
+            return Self::response_error("PROJECT_ACCESS_ERROR", "project manifest has no parent");
+        };
+        let project_id = input.project_id;
+        let name = input.skill_name;
+        let repo = input.repo;
+        let commit = input.commit;
+        let expected_skill_sha256 = input.expected_skill_sha256;
+        let task = tokio::task::spawn_blocking(move || {
+            qicut_community_skills::qicut_community_skill_update(
+                &project_root,
+                &name,
+                &repo,
+                &commit,
+                &expected_skill_sha256,
+            )
+        });
+        match task.await {
+            Ok(Ok(skill)) => Self::response_ok(json!({"project_id": project_id, "skill": skill})),
+            Ok(Err(message)) => Self::response_error("SKILL_CATALOG_UPDATE_ERROR", message),
             Err(error) => Self::response_error("INTERNAL", error.to_string()),
         }
     }
@@ -25281,6 +25462,8 @@ impl ServerHandler for QiCutMcpServer {
                         "directory": skill.directory,
                         "description": skill.description,
                         "content_sha256": skill.content_sha256,
+                        "source": skill.source,
+                        "source_content_matches": skill.source_content_matches,
                         "resource_uri": format!("{base}skills/{}", skill.name),
                     })
                 })

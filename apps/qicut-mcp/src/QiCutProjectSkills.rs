@@ -8,6 +8,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -19,6 +20,17 @@ const QICUT_PROJECT_SKILLS_MAX_COUNT: usize = 64;
 const QICUT_PROJECT_SKILLS_MAX_TOTAL_BYTES: u64 = 8 * 1024 * 1024;
 const QICUT_PROJECT_SKILLS_MAX_ENTRIES: usize = 256;
 const QICUT_PROJECT_SKILL_ARCHIVE_MAX_ENTRIES: usize = 256;
+const QICUT_PROJECT_SKILL_SOURCE_FILE: &str = "QiCut-SKILL-SOURCE.json";
+const QICUT_PROJECT_SKILL_SOURCE_MAX_BYTES: u64 = 16 * 1024;
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct QiCutProjectSkillSource {
+    pub repo: String,
+    pub path: String,
+    pub version: String,
+    pub commit: String,
+    pub content_sha256: String,
+}
 
 #[derive(Clone, Debug)]
 pub struct QiCutProjectSkillSummary {
@@ -26,6 +38,8 @@ pub struct QiCutProjectSkillSummary {
     pub directory: String,
     pub description: String,
     pub content_sha256: String,
+    pub source: Option<QiCutProjectSkillSource>,
+    pub source_content_matches: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -118,6 +132,26 @@ pub fn qicut_install_project_skill(
     name: &str,
     content: &str,
 ) -> Result<Value, String> {
+    qicut_install_project_skill_inner(project_root, name, content, None)
+}
+
+pub fn qicut_install_community_project_skill(
+    project_root: &Path,
+    name: &str,
+    content: &str,
+    source: &QiCutProjectSkillSource,
+) -> Result<Value, String> {
+    qicut_validate_project_skill_source(name, content, source)?;
+    let source_bytes = serde_json::to_vec_pretty(source).map_err(|error| error.to_string())?;
+    qicut_install_project_skill_inner(project_root, name, content, Some(&source_bytes))
+}
+
+fn qicut_install_project_skill_inner(
+    project_root: &Path,
+    name: &str,
+    content: &str,
+    source_json: Option<&[u8]>,
+) -> Result<Value, String> {
     qicut_validate_project_skill_content(name, content)?;
     let project_root = fs::canonicalize(project_root).map_err(|error| error.to_string())?;
     let _project_lock =
@@ -145,6 +179,13 @@ pub fn qicut_install_project_skill(
         let _ = fs::remove_dir_all(&staging);
         return Err(error);
     }
+    if let Some(source_json) = source_json
+        && let Err(error) =
+            qicut_write_new_skill_file(&staging.join(QICUT_PROJECT_SKILL_SOURCE_FILE), source_json)
+    {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(error);
+    }
     if let Err(error) = fs::rename(&staging, &destination) {
         let _ = fs::remove_dir_all(&staging);
         return Err(error.to_string());
@@ -154,6 +195,7 @@ pub fn qicut_install_project_skill(
         "name": name,
         "directory": format!("skills/{name}"),
         "content_sha256": qicut_skill_sha256(content.as_bytes()),
+        "source_recorded": source_json.is_some(),
         "installed": true,
         "companion_files_installed": false,
         "arbitrary_code_executed": false
@@ -166,6 +208,34 @@ pub fn qicut_update_project_skill(
     name: &str,
     expected_sha256: &str,
     content: &str,
+) -> Result<Value, String> {
+    qicut_update_project_skill_inner(project_root, name, expected_sha256, content, None)
+}
+
+pub fn qicut_update_community_project_skill(
+    project_root: &Path,
+    name: &str,
+    expected_sha256: &str,
+    content: &str,
+    source: &QiCutProjectSkillSource,
+) -> Result<Value, String> {
+    qicut_validate_project_skill_source(name, content, source)?;
+    let source_json = serde_json::to_vec_pretty(source).map_err(|error| error.to_string())?;
+    qicut_update_project_skill_inner(
+        project_root,
+        name,
+        expected_sha256,
+        content,
+        Some(&source_json),
+    )
+}
+
+fn qicut_update_project_skill_inner(
+    project_root: &Path,
+    name: &str,
+    expected_sha256: &str,
+    content: &str,
+    source_json: Option<&[u8]>,
 ) -> Result<Value, String> {
     qicut_validate_project_skill_content(name, content)?;
     if !qicut_sha256_is_valid(expected_sha256) {
@@ -188,13 +258,41 @@ pub fn qicut_update_project_skill(
             "project skill '{name}' changed since it was read; expected_skill_sha256 does not match"
         ));
     }
+    if let Some(source_bytes) = source_json {
+        let installed_source = current
+            .summary
+            .source
+            .as_ref()
+            .filter(|_| current.summary.source_content_matches)
+            .ok_or_else(|| "only an unchanged catalog-installed skill can be updated from the community catalog".to_owned())?;
+        let requested_source: QiCutProjectSkillSource = serde_json::from_slice(source_bytes)
+            .map_err(|error| format!("community source metadata is invalid: {error}"))?;
+        if installed_source.repo != requested_source.repo
+            || installed_source.path != requested_source.path
+        {
+            return Err(
+                "community updates must use the skill's original repository and path".to_owned(),
+            );
+        }
+    }
 
     let target = qicut_safe_project_skill_file(&skill_folder)?;
+    let source_path = skill_folder.join(QICUT_PROJECT_SKILL_SOURCE_FILE);
+    let previous_source = qicut_read_skill_source_file(&skill_folder)?;
     let archive_root = qicut_skill_archive_root(&project_root)?;
     let archive = qicut_create_skill_archive(&archive_root, name, "update")?;
     let archive_file = archive.join("QiCut-Previous-SKILL.md");
     if let Err(error) = qicut_write_new_skill_file(&archive_file, current.content.as_bytes()) {
         let _ = fs::remove_dir(&archive);
+        return Err(error);
+    }
+    if let Some(previous_source) = &previous_source
+        && let Err(error) = qicut_write_new_skill_file(
+            &archive.join("QiCut-Previous-SKILL-SOURCE.json"),
+            previous_source,
+        )
+    {
+        let _ = fs::remove_dir_all(&archive);
         return Err(error);
     }
     let archive_metadata = json!({
@@ -235,11 +333,36 @@ pub fn qicut_update_project_skill(
         let _ = fs::remove_dir_all(&archive);
         return Err(error.error.to_string());
     }
+    if let Some(source_json) = source_json
+        && let Err(error) = qicut_atomic_replace_skill_file(&source_path, source_json)
+    {
+        let rollback_content = qicut_atomic_replace_skill_file(&target, current.content.as_bytes());
+        let rollback_source = match &previous_source {
+            Some(previous_source) => qicut_atomic_replace_skill_file(&source_path, previous_source),
+            None => match fs::remove_file(&source_path) {
+                Ok(()) => Ok(()),
+                Err(remove_error) if remove_error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(remove_error) => Err(remove_error.to_string()),
+            },
+        };
+        if rollback_content.is_ok() && rollback_source.is_ok() {
+            let _ = fs::remove_dir_all(&archive);
+            return Err(error);
+        }
+        return Err(format!(
+            "skill source metadata update failed: {error}; rollback was incomplete; recovery files remain at {}",
+            archive
+                .strip_prefix(&project_root)
+                .unwrap_or(&archive)
+                .display()
+        ));
+    }
 
     Ok(json!({
         "name": name,
         "content_sha256": qicut_skill_sha256(content.as_bytes()),
         "previous_content_sha256": current_sha256,
+        "source_recorded": source_json.is_some() || previous_source.is_some(),
         "updated": true,
         "archived_relative_path": archive.strip_prefix(&project_root)
             .map_err(|error| error.to_string())?.to_string_lossy(),
@@ -344,6 +467,15 @@ pub(crate) fn qicut_load_project_skill(
     if !qicut_skill_name_is_valid(&skill_name) {
         return None;
     }
+    let content_sha256 = qicut_skill_sha256(content.as_bytes());
+    let source = qicut_read_skill_source_file(&canonical_folder)
+        .ok()
+        .flatten()
+        .and_then(|bytes| serde_json::from_slice::<QiCutProjectSkillSource>(&bytes).ok())
+        .filter(|source| qicut_validate_skill_source_metadata(name, source).is_ok());
+    let source_content_matches = source
+        .as_ref()
+        .is_some_and(|source| source.content_sha256 == content_sha256);
     Some(QiCutProjectSkill {
         summary: QiCutProjectSkillSummary {
             name: skill_name,
@@ -355,7 +487,9 @@ pub(crate) fn qicut_load_project_skill(
                 .chars()
                 .take(512)
                 .collect(),
-            content_sha256: qicut_skill_sha256(content.as_bytes()),
+            content_sha256,
+            source,
+            source_content_matches,
         },
         content,
     })
@@ -373,7 +507,10 @@ fn qicut_project_skill_directory_for_name(
         .ok_or_else(|| format!("project skill '{name}' was not found or is invalid"))
 }
 
-fn qicut_validate_project_skill_content(name: &str, content: &str) -> Result<(), String> {
+pub(crate) fn qicut_validate_project_skill_content(
+    name: &str,
+    content: &str,
+) -> Result<(), String> {
     if !qicut_skill_name_is_valid(name) {
         return Err("skill_name must be a lowercase slug of 1 through 64 characters".to_owned());
     }
@@ -396,6 +533,141 @@ fn qicut_validate_project_skill_content(name: &str, content: &str) -> Result<(),
         );
     }
     Ok(())
+}
+
+pub(crate) fn qicut_skill_sha256_hex(bytes: &[u8]) -> String {
+    qicut_skill_sha256(bytes)
+}
+
+fn qicut_validate_project_skill_source(
+    name: &str,
+    content: &str,
+    source: &QiCutProjectSkillSource,
+) -> Result<(), String> {
+    qicut_validate_project_skill_content(name, content)?;
+    qicut_validate_skill_source_metadata(name, source)?;
+    if source.content_sha256 != qicut_skill_sha256(content.as_bytes()) {
+        return Err("community skill source digest does not match SKILL.md".to_owned());
+    }
+    Ok(())
+}
+
+fn qicut_validate_skill_source_metadata(
+    name: &str,
+    source: &QiCutProjectSkillSource,
+) -> Result<(), String> {
+    if !qicut_skill_name_is_valid(name) {
+        return Err("skill_name must be a lowercase slug of 1 through 64 characters".to_owned());
+    }
+    if source.path != format!("skills/{name}") {
+        return Err("community skill source path does not match its skill name".to_owned());
+    }
+    if !qicut_skill_version_is_valid(&source.version) {
+        return Err("community skill source version must be a stable x.y.z release".to_owned());
+    }
+    if !qicut_git_commit_is_valid(&source.commit) {
+        return Err("community skill source commit must be a pinned lowercase Git SHA".to_owned());
+    }
+    if !qicut_sha256_is_valid(&source.content_sha256) {
+        return Err("community skill source digest must be a lowercase SHA-256".to_owned());
+    }
+    let Some(repo_path) = source.repo.strip_prefix("https://github.com/") else {
+        return Err("community skill source must use a GitHub HTTPS repository URL".to_owned());
+    };
+    let mut segments = repo_path.split('/');
+    let (Some(owner), Some(repository), None) = (segments.next(), segments.next(), segments.next())
+    else {
+        return Err("community skill source repository URL is invalid".to_owned());
+    };
+    if !qicut_github_segment_is_valid(owner) || !qicut_github_segment_is_valid(repository) {
+        return Err("community skill source repository URL is invalid".to_owned());
+    }
+    Ok(())
+}
+
+fn qicut_github_segment_is_valid(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-'))
+}
+
+fn qicut_skill_version_is_valid(version: &str) -> bool {
+    let mut parts = version.split('.');
+    let Some(major) = parts.next() else {
+        return false;
+    };
+    let Some(minor) = parts.next() else {
+        return false;
+    };
+    let Some(patch) = parts.next() else {
+        return false;
+    };
+    [major, minor, patch].iter().all(|part| {
+        !part.is_empty()
+            && (part == &"0" || !part.starts_with('0'))
+            && part.bytes().all(|byte| byte.is_ascii_digit())
+    }) && parts.next().is_none()
+}
+
+fn qicut_git_commit_is_valid(commit: &str) -> bool {
+    commit.len() == 40
+        && commit
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn qicut_read_skill_source_file(skill_folder: &Path) -> Result<Option<Vec<u8>>, String> {
+    let path = skill_folder.join(QICUT_PROJECT_SKILL_SOURCE_FILE);
+    let metadata = match fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+    if !metadata.is_file()
+        || metadata.file_type().is_symlink()
+        || metadata.len() > QICUT_PROJECT_SKILL_SOURCE_MAX_BYTES
+    {
+        return Err("project skill source metadata is not a safe bounded file".to_owned());
+    }
+    let canonical = fs::canonicalize(&path).map_err(|error| error.to_string())?;
+    if !canonical.starts_with(skill_folder) {
+        return Err("project skill source metadata escapes its directory".to_owned());
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    fs::File::open(canonical)
+        .map_err(|error| error.to_string())?
+        .take(QICUT_PROJECT_SKILL_SOURCE_MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if bytes.len() as u64 > QICUT_PROJECT_SKILL_SOURCE_MAX_BYTES {
+        return Err("project skill source metadata exceeds its size limit".to_owned());
+    }
+    Ok(Some(bytes))
+}
+
+fn qicut_atomic_replace_skill_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {}
+        Ok(_) => {
+            return Err("project skill source metadata target is not a regular file".to_owned());
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.to_string()),
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| "project skill source metadata has no parent directory".to_owned())?;
+    let mut temporary =
+        tempfile::NamedTempFile::new_in(parent).map_err(|error| error.to_string())?;
+    temporary
+        .write_all(bytes)
+        .and_then(|()| temporary.as_file().sync_all())
+        .map_err(|error| error.to_string())?;
+    temporary
+        .persist(path)
+        .map(|_| ())
+        .map_err(|error| error.error.to_string())
 }
 
 fn qicut_skill_front_matter_declares_name(content: &str) -> bool {
@@ -548,7 +820,7 @@ fn qicut_sha256_is_valid(value: &str) -> bool {
             .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
 }
 
-fn qicut_skill_name_is_valid(name: &str) -> bool {
+pub(crate) fn qicut_skill_name_is_valid(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= QICUT_PROJECT_SKILL_NAME_MAX_BYTES
         && matches!(name.as_bytes().first(), Some(byte) if byte.is_ascii_lowercase())

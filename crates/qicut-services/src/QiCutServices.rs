@@ -4,7 +4,7 @@ use std::{
     env, fs,
     io::Write,
     path::PathBuf,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -260,6 +260,100 @@ pub fn qicut_fetch_openfilm_library_file(
     }
     Ok(QiCutOpenFilmLibraryFile {
         content_type,
+        bytes: response.body,
+    })
+}
+
+/// A byte file fetched from the fixed `raw.githubusercontent.com` origin without redirects or credentials.
+pub struct QiCutGithubRawFile {
+    pub content_type: Option<String>,
+    pub bytes: Vec<u8>,
+}
+
+/// Fetch one GitHub raw file using validated owner, repository, revision, and path segments.
+/// This deliberately has no caller-selectable host, headers, or redirect behavior.
+pub fn qicut_fetch_github_raw_file(
+    owner: &str,
+    repository: &str,
+    revision: &str,
+    relative_path: &str,
+    response_limit: u64,
+) -> Result<QiCutGithubRawFile, QiCutServiceError> {
+    const MAX_GITHUB_FILE_BYTES: u64 = 2 << 20;
+    let valid_segment = |segment: &str| {
+        !segment.is_empty()
+            && segment != "."
+            && segment != ".."
+            && segment
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+    };
+    if !valid_segment(owner)
+        || !valid_segment(repository)
+        || !(revision == "main"
+            || (revision.len() == 40
+                && revision
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))))
+        || relative_path.is_empty()
+        || relative_path.len() > 512
+        || relative_path.contains('\\')
+        || relative_path.contains('%')
+        || relative_path.chars().any(char::is_control)
+        || relative_path
+            .split('/')
+            .any(|segment| !valid_segment(segment))
+        || !(1..=MAX_GITHUB_FILE_BYTES).contains(&response_limit)
+    {
+        return Err(QiCutServiceError::InvalidConfiguration(
+            "GitHub raw file path, revision, or response limit is invalid".to_owned(),
+        ));
+    }
+
+    let mut target = Url::parse("https://raw.githubusercontent.com/").map_err(|error| {
+        QiCutServiceError::InvalidConfiguration(format!("fixed GitHub raw URL is invalid: {error}"))
+    })?;
+    {
+        let mut path_segments = target.path_segments_mut().map_err(|_| {
+            QiCutServiceError::InvalidConfiguration(
+                "fixed GitHub raw URL cannot accept path segments".to_owned(),
+            )
+        })?;
+        path_segments
+            .clear()
+            .push(owner)
+            .push(repository)
+            .push(revision);
+        for segment in relative_path.split('/') {
+            path_segments.push(segment);
+        }
+    }
+    let cache_buster = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| QiCutServiceError::Request(error.to_string()))?
+        .as_nanos()
+        .to_string();
+    target.query_pairs_mut().append_pair("read", &cache_buster);
+    if target.scheme() != "https" || target.host_str() != Some("raw.githubusercontent.com") {
+        return Err(QiCutServiceError::InvalidConfiguration(
+            "GitHub raw file downloads require the fixed HTTPS origin".to_owned(),
+        ));
+    }
+    let response =
+        qicut_send_service_request("GET", target, &[], Vec::new(), response_limit, None, None)?;
+    if response.status != 200 {
+        return Err(QiCutServiceError::Request(format!(
+            "GitHub raw returned HTTP {}",
+            response.status
+        )));
+    }
+    if response.body.is_empty() {
+        return Err(QiCutServiceError::Request(
+            "GitHub raw returned an empty file".to_owned(),
+        ));
+    }
+    Ok(QiCutGithubRawFile {
+        content_type: response.content_type,
         bytes: response.body,
     })
 }
