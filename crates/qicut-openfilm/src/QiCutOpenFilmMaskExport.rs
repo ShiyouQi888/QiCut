@@ -224,7 +224,7 @@ fn qicut_openfilm_mask_is_supported(mask: &QiCutMask) -> bool {
         || !(0.0..=100.0).contains(&mask.radius_percent)
         || (mask.feather_basis == QiCutMaskFeatherBasis::Width
             && mask.shape != QiCutMaskShape::Linear)
-        || mask.corner_radii_percent.is_some()
+        || !qicut_openfilm_mask_corner_radii_are_supported(mask)
     {
         return false;
     }
@@ -261,6 +261,32 @@ fn qicut_openfilm_mask_is_supported(mask: &QiCutMask) -> bool {
         }
         QiCutMaskShape::Diamond => false,
     }
+}
+
+fn qicut_openfilm_mask_corner_radii_are_supported(mask: &QiCutMask) -> bool {
+    let Some(radii) = mask.corner_radii_percent else {
+        return true;
+    };
+    if mask.shape != QiCutMaskShape::Rect || mask.radius_percent != 0.0 {
+        return false;
+    }
+    let corners = [
+        radii.top_left,
+        radii.top_right,
+        radii.bottom_right,
+        radii.bottom_left,
+    ];
+    corners
+        .iter()
+        .flat_map(|corner| [corner.x_percent, corner.y_percent])
+        .all(|percent| percent.is_finite() && (0.0..=100.0).contains(&percent))
+        && radii.top_left.x_percent + radii.top_right.x_percent <= 100.0 + 1e-9
+        && radii.bottom_left.x_percent + radii.bottom_right.x_percent <= 100.0 + 1e-9
+        && radii.top_left.y_percent + radii.bottom_left.y_percent <= 100.0 + 1e-9
+        && radii.top_right.y_percent + radii.bottom_right.y_percent <= 100.0 + 1e-9
+        && corners
+            .iter()
+            .any(|corner| corner.x_percent > 0.0 || corner.y_percent > 0.0)
 }
 
 fn qicut_openfilm_mask_css_units(
@@ -485,6 +511,47 @@ fn qicut_openfilm_rect_mask_layers(
 ) -> Vec<QiCutOpenFilmMaskLayer> {
     let width = mask.width_percent / 100.0 * units.width;
     let height = mask.height_percent / 100.0 * units.height;
+    if let Some(corners) = mask.corner_radii_percent {
+        let feather = mask.feather_percent.min(width).min(height);
+        let (filter, filter_reference) = if feather > 0.0 {
+            (
+                format!(
+                    "<filter id='f' x='-1' y='-1' width='3' height='3'><feGaussianBlur stdDeviation='{}'/></filter>",
+                    qicut_openfilm_mask_number(feather / 3.0)
+                ),
+                " filter='url(#f)'",
+            )
+        } else {
+            (String::new(), "")
+        };
+        let path = qicut_openfilm_rounded_rect_path(corners);
+        let corner_metadata = [
+            corners.top_left.x_percent,
+            corners.top_left.y_percent,
+            corners.top_right.x_percent,
+            corners.top_right.y_percent,
+            corners.bottom_right.x_percent,
+            corners.bottom_right.y_percent,
+            corners.bottom_left.x_percent,
+            corners.bottom_left.y_percent,
+        ]
+        .into_iter()
+        .map(qicut_openfilm_mask_number)
+        .collect::<Vec<_>>()
+        .join(" ");
+        let body = format!(
+            "{filter}<path transform='translate({} {}) rotate({}) scale({} {})' d='{path}' fill='black' data-qicut-corners='{corner_metadata}' data-qicut-feather='{}'{filter_reference}/>",
+            qicut_openfilm_mask_number(x),
+            qicut_openfilm_mask_number(y),
+            qicut_openfilm_mask_number(mask.rotation_deg),
+            qicut_openfilm_mask_number(width / 2.0),
+            qicut_openfilm_mask_number(height / 2.0),
+            qicut_openfilm_mask_number(mask.feather_percent),
+        );
+        return vec![layer(qicut_openfilm_svg_mask_url(
+            &qicut_openfilm_mask_svg(units, &body),
+        ))];
+    }
     if mask.radius_percent > 0.0 {
         let radius = mask.radius_percent.min(width / 2.0).min(height / 2.0);
         let feather = mask.feather_percent.min(width).min(height);
@@ -535,6 +602,44 @@ fn qicut_openfilm_rect_mask_layers(
             false,
         )),
     ]
+}
+
+fn qicut_openfilm_rounded_rect_path(corners: qicut_project::QiCutCornerRadii) -> String {
+    let tl_x = corners.top_left.x_percent / 50.0;
+    let tl_y = corners.top_left.y_percent / 50.0;
+    let tr_x = corners.top_right.x_percent / 50.0;
+    let tr_y = corners.top_right.y_percent / 50.0;
+    let br_x = corners.bottom_right.x_percent / 50.0;
+    let br_y = corners.bottom_right.y_percent / 50.0;
+    let bl_x = corners.bottom_left.x_percent / 50.0;
+    let bl_y = corners.bottom_left.y_percent / 50.0;
+    let number = qicut_openfilm_mask_svg_number;
+    let arc = |radius_x: f64, radius_y: f64, x: f64, y: f64| {
+        if radius_x <= f64::EPSILON || radius_y <= f64::EPSILON {
+            format!("L{} {}", number(x), number(y))
+        } else {
+            format!(
+                "A{} {} 0 0 1 {} {}",
+                number(radius_x),
+                number(radius_y),
+                number(x),
+                number(y)
+            )
+        }
+    };
+    [
+        format!("M{} {}", number(-1.0 + tl_x), number(-1.0)),
+        format!("H{}", number(1.0 - tr_x)),
+        arc(tr_x, tr_y, 1.0, -1.0 + tr_y),
+        format!("V{}", number(1.0 - br_y)),
+        arc(br_x, br_y, 1.0 - br_x, 1.0),
+        format!("H{}", number(-1.0 + bl_x)),
+        arc(bl_x, bl_y, -1.0, 1.0 - bl_y),
+        format!("V{}", number(-1.0 + tl_y)),
+        arc(tl_x, tl_y, -1.0 + tl_x, -1.0),
+        "Z".to_owned(),
+    ]
+    .join("")
 }
 
 fn qicut_openfilm_mask_band_gradient(
@@ -780,6 +885,17 @@ fn qicut_openfilm_stroke_shape(mask: &QiCutMask, units: QiCutOpenFilmMaskUnits) 
         QiCutMaskShape::Rect => {
             let width = mask.width_percent / 100.0 * units.width;
             let height = mask.height_percent / 100.0 * units.height;
+            if let Some(corners) = mask.corner_radii_percent {
+                let path = qicut_openfilm_rounded_rect_path(corners);
+                return format!(
+                    "<path id='s' transform='translate({} {}) rotate({}) scale({} {})' d='{path}'/>",
+                    qicut_openfilm_mask_number(x),
+                    qicut_openfilm_mask_number(y),
+                    qicut_openfilm_mask_number(mask.rotation_deg),
+                    qicut_openfilm_mask_number(width / 2.0),
+                    qicut_openfilm_mask_number(height / 2.0),
+                );
+            }
             let radius = mask.radius_percent.min(width / 2.0).min(height / 2.0);
             let radius_attribute = if radius > 0.0 {
                 format!(" rx='{}'", qicut_openfilm_mask_number(radius))

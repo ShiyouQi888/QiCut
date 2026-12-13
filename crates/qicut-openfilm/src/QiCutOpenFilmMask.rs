@@ -1,8 +1,8 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use qicut_project::{
-    QICUT_MASK_POLYGON_VERTEX_LIMIT, QiCutCustomMaskCss, QiCutMask, QiCutMaskFade,
-    QiCutMaskFeatherBasis, QiCutMaskPoint, QiCutMaskShape, QiCutMaskStroke,
-    QiCutMaskStrokePosition, qicut_mask_polygon_is_valid,
+    QICUT_MASK_POLYGON_VERTEX_LIMIT, QiCutCornerRadii, QiCutCornerRadius, QiCutCustomMaskCss,
+    QiCutMask, QiCutMaskFade, QiCutMaskFeatherBasis, QiCutMaskPoint, QiCutMaskShape,
+    QiCutMaskStroke, QiCutMaskStrokePosition, qicut_mask_polygon_is_valid,
 };
 
 #[derive(Clone, Debug)]
@@ -1033,6 +1033,9 @@ fn qicut_parse_svg_mask(value: &str) -> Option<QiCutMask> {
     let body_end = svg.rfind("</svg>")?;
     let body = &svg[root_end + 1..body_end];
     if let Some(path) = qicut_svg_element(body, "path") {
+        if qicut_svg_attribute(path, "data-qicut-corners").is_some() {
+            return qicut_parse_svg_rounded_rect_mask(path, view_width, view_height);
+        }
         return qicut_parse_svg_path_mask(path, view_width, view_height);
     }
     if let Some(polygon) = qicut_svg_element(body, "polygon") {
@@ -1113,6 +1116,89 @@ fn qicut_parse_svg_polygon_mask(
         };
     }
     qicut_mask_polygon_is_valid(&mask).then_some(mask)
+}
+
+fn qicut_parse_svg_rounded_rect_mask(
+    path: &str,
+    view_width: f64,
+    view_height: f64,
+) -> Option<QiCutMask> {
+    if qicut_svg_attribute(path, "fill").is_some_and(|fill| !fill.eq_ignore_ascii_case("black")) {
+        return None;
+    }
+    let transform = qicut_svg_attribute(path, "transform")?;
+    let translations = qicut_transform_values(transform, "translate")?;
+    let rotations = qicut_transform_values(transform, "rotate")?;
+    let scales = qicut_transform_values(transform, "scale")?;
+    if translations.len() != 2
+        || rotations.len() != 1
+        || scales.len() != 2
+        || !view_width.is_finite()
+        || !view_height.is_finite()
+        || view_width <= 0.0
+        || view_height <= 0.0
+        || scales.iter().any(|scale| *scale <= 0.0)
+    {
+        return None;
+    }
+    let values = qicut_svg_attribute(path, "data-qicut-corners")?
+        .split_ascii_whitespace()
+        .map(str::parse::<f64>)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    if values.len() != 8
+        || values
+            .iter()
+            .any(|value| !value.is_finite() || !(0.0..=100.0).contains(value))
+    {
+        return None;
+    }
+    let corner_radii_percent = QiCutCornerRadii {
+        top_left: QiCutCornerRadius {
+            x_percent: values[0],
+            y_percent: values[1],
+        },
+        top_right: QiCutCornerRadius {
+            x_percent: values[2],
+            y_percent: values[3],
+        },
+        bottom_right: QiCutCornerRadius {
+            x_percent: values[4],
+            y_percent: values[5],
+        },
+        bottom_left: QiCutCornerRadius {
+            x_percent: values[6],
+            y_percent: values[7],
+        },
+    };
+    if corner_radii_percent.top_left.x_percent + corner_radii_percent.top_right.x_percent
+        > 100.0 + 1e-9
+        || corner_radii_percent.bottom_left.x_percent + corner_radii_percent.bottom_right.x_percent
+            > 100.0 + 1e-9
+        || corner_radii_percent.top_left.y_percent + corner_radii_percent.bottom_left.y_percent
+            > 100.0 + 1e-9
+        || corner_radii_percent.top_right.y_percent + corner_radii_percent.bottom_right.y_percent
+            > 100.0 + 1e-9
+    {
+        return None;
+    }
+    let feather_percent = qicut_svg_attribute(path, "data-qicut-feather")
+        .and_then(|value| value.parse::<f64>().ok())
+        .unwrap_or(0.0);
+    if !feather_percent.is_finite() || !(0.0..=100.0).contains(&feather_percent) {
+        return None;
+    }
+    Some(QiCutMask {
+        shape: QiCutMaskShape::Rect,
+        x_percent: qicut_percent(translations[0], view_width),
+        y_percent: qicut_percent(translations[1], view_height),
+        width_percent: qicut_percent(scales[0] * 2.0, view_width),
+        height_percent: qicut_percent(scales[1] * 2.0, view_height),
+        rotation_deg: qicut_degrees_180(rotations[0]),
+        feather_percent,
+        corner_radii_percent: Some(corner_radii_percent),
+        ..QiCutMask::default()
+    })
 }
 
 fn qicut_parse_svg_path_mask(path: &str, view_width: f64, view_height: f64) -> Option<QiCutMask> {

@@ -1,8 +1,8 @@
 //! Bounded conversion of static CSS clip-path basic shapes into native QiCut crop and mask data.
 
 use qicut_project::{
-    QICUT_MASK_POLYGON_VERTEX_LIMIT, QiCutCrop, QiCutMask, QiCutMaskPoint, QiCutMaskShape,
-    qicut_mask_polygon_is_valid,
+    QICUT_MASK_POLYGON_VERTEX_LIMIT, QiCutCornerRadii, QiCutCornerRadius, QiCutCrop, QiCutMask,
+    QiCutMaskPoint, QiCutMaskShape, qicut_mask_polygon_is_valid,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -439,58 +439,96 @@ fn qicut_parse_css_inset(
         .enumerate()
         .filter_map(|(index, token)| token.eq_ignore_ascii_case("round").then_some(index))
         .collect::<Vec<_>>();
-    let (inset_tokens, radius_tokens) = match round_positions.as_slice() {
-        [] => (tokens.as_slice(), &[][..]),
+    let (inset_tokens, radius_text) = match round_positions.as_slice() {
+        [] => (tokens.as_slice(), None),
         [index] if *index > 0 && *index + 1 < tokens.len() => {
-            (&tokens[..*index], &tokens[*index + 1..])
+            (&tokens[..*index], Some(tokens[*index + 1..].join(" ")))
         }
         _ => return Err("inset() has an invalid round radius clause".to_owned()),
     };
     let crop = qicut_parse_inset_offsets(inset_tokens, box_dimensions)?;
-    if radius_tokens.is_empty() {
+    let Some(radius_text) = radius_text else {
         return Ok(QiCutOpenFilmClipPath::Crop(crop));
-    }
-    if radius_tokens.len() != 1 {
-        return Err(
-            "inset() supports one uniform round radius; elliptical and per-corner radii are not supported"
-                .to_owned(),
-        );
-    }
+    };
     if box_dimensions.0 == 0 || box_dimensions.1 == 0 {
         return Err("rounded inset() needs a non-empty reference box".to_owned());
     }
-    let radius_token = radius_tokens[0];
-    let radius_px = if let Some(percent) = radius_token.strip_suffix('%') {
-        let percent = percent
-            .trim()
-            .parse::<f64>()
-            .map_err(|_| format!("invalid inset() round radius '{radius_token}'"))?;
-        if box_dimensions.0 != box_dimensions.1 {
-            return Err(
-                "percentage inset() round radii are supported only on square reference boxes"
-                    .to_owned(),
-            );
-        }
-        f64::from(box_dimensions.0) * percent / 100.0
-    } else {
-        qicut_parse_px(radius_token)?
-    };
-    if !radius_px.is_finite() || !(0.0..=65_536.0).contains(&radius_px) {
-        return Err("inset() round radius must be within 0..=65536 px".to_owned());
+
+    let mut sides = radius_text.split('/');
+    let horizontal_tokens = sides.next().unwrap_or_default().split_ascii_whitespace();
+    let vertical_tokens = sides.next().map(str::split_ascii_whitespace);
+    if sides.next().is_some() {
+        return Err("inset() round accepts at most one slash for elliptical radii".to_owned());
     }
-    if radius_px == 0.0 {
+    let horizontal = qicut_parse_inset_radius_list(horizontal_tokens, box_dimensions.0)?;
+    let vertical = match vertical_tokens {
+        Some(tokens) => qicut_parse_inset_radius_list(tokens, box_dimensions.1)?,
+        None => horizontal.clone(),
+    };
+    let mut x_radii = qicut_expand_inset_radius_list(&horizontal)?;
+    let mut y_radii = qicut_expand_inset_radius_list(&vertical)?;
+    for index in 0..4 {
+        if x_radii[index] == 0.0 || y_radii[index] == 0.0 {
+            x_radii[index] = 0.0;
+            y_radii[index] = 0.0;
+        }
+    }
+
+    let width =
+        f64::from(box_dimensions.0) * (1.0 - (crop.left_percent + crop.right_percent) / 100.0);
+    let height =
+        f64::from(box_dimensions.1) * (1.0 - (crop.top_percent + crop.bottom_percent) / 100.0);
+    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+        return Err("rounded inset() must leave a positive reference-box area".to_owned());
+    }
+    let overlap_scale = [
+        qicut_inset_radius_overlap_scale(width, x_radii[0] + x_radii[1]),
+        qicut_inset_radius_overlap_scale(width, x_radii[3] + x_radii[2]),
+        qicut_inset_radius_overlap_scale(height, y_radii[0] + y_radii[3]),
+        qicut_inset_radius_overlap_scale(height, y_radii[1] + y_radii[2]),
+    ]
+    .into_iter()
+    .fold(1.0_f64, f64::min);
+    for radius in &mut x_radii {
+        *radius *= overlap_scale;
+    }
+    for radius in &mut y_radii {
+        *radius *= overlap_scale;
+    }
+    if x_radii
+        .iter()
+        .chain(&y_radii)
+        .all(|radius| *radius <= f64::EPSILON)
+    {
         return Ok(QiCutOpenFilmClipPath::Crop(crop));
     }
+
+    let corner_radii_percent = QiCutCornerRadii {
+        top_left: QiCutCornerRadius {
+            x_percent: x_radii[0] * 100.0 / width,
+            y_percent: y_radii[0] * 100.0 / height,
+        },
+        top_right: QiCutCornerRadius {
+            x_percent: x_radii[1] * 100.0 / width,
+            y_percent: y_radii[1] * 100.0 / height,
+        },
+        bottom_right: QiCutCornerRadius {
+            x_percent: x_radii[2] * 100.0 / width,
+            y_percent: y_radii[2] * 100.0 / height,
+        },
+        bottom_left: QiCutCornerRadius {
+            x_percent: x_radii[3] * 100.0 / width,
+            y_percent: y_radii[3] * 100.0 / height,
+        },
+    };
     let width_percent = 100.0 - crop.left_percent - crop.right_percent;
     let height_percent = 100.0 - crop.top_percent - crop.bottom_percent;
     let x_percent = 50.0 + (crop.left_percent - crop.right_percent) / 2.0;
     let y_percent = 50.0 + (crop.top_percent - crop.bottom_percent) / 2.0;
-    let radius_percent = radius_px / f64::from(box_dimensions.0.min(box_dimensions.1)) * 100.0;
     if !(0.5..=1000.0).contains(&width_percent)
         || !(0.5..=1000.0).contains(&height_percent)
         || !(-500.0..=600.0).contains(&x_percent)
         || !(-500.0..=600.0).contains(&y_percent)
-        || radius_percent > 100.0
     {
         return Err("rounded inset() exceeds QiCut's bounded native mask geometry".to_owned());
     }
@@ -502,10 +540,60 @@ fn qicut_parse_css_inset(
             y_percent,
             width_percent,
             height_percent,
-            radius_percent,
+            corner_radii_percent: Some(corner_radii_percent),
             ..QiCutMask::default()
         },
     ))
+}
+
+fn qicut_parse_inset_radius_list<'a>(
+    tokens: impl Iterator<Item = &'a str>,
+    reference_px: u32,
+) -> Result<Vec<f64>, String> {
+    let values = tokens
+        .map(|token| qicut_parse_inset_radius(token, reference_px))
+        .collect::<Result<Vec<_>, _>>()?;
+    if !(1..=4).contains(&values.len()) {
+        return Err("inset() round needs one to four radii on each axis".to_owned());
+    }
+    Ok(values)
+}
+
+fn qicut_parse_inset_radius(value: &str, reference_px: u32) -> Result<f64, String> {
+    let value = value.trim().to_ascii_lowercase();
+    if let Some(percent) = value.strip_suffix('%') {
+        let percent = percent
+            .trim()
+            .parse::<f64>()
+            .map_err(|_| format!("invalid inset() round radius '{value}'"))?;
+        if !percent.is_finite() || !(0.0..=1000.0).contains(&percent) {
+            return Err("inset() round percentages must be within 0..=1000".to_owned());
+        }
+        return Ok(f64::from(reference_px) * percent / 100.0);
+    }
+    let pixels = qicut_parse_px(&value)?;
+    if pixels < 0.0 || (!value.ends_with("px") && pixels != 0.0) {
+        return Err("inset() round radii must use px, percent, or unitless zero".to_owned());
+    }
+    Ok(pixels)
+}
+
+fn qicut_expand_inset_radius_list(values: &[f64]) -> Result<[f64; 4], String> {
+    match values {
+        [a] => Ok([*a; 4]),
+        [a, b] => Ok([*a, *b, *a, *b]),
+        [a, b, c] => Ok([*a, *b, *c, *b]),
+        [a, b, c, d] => Ok([*a, *b, *c, *d]),
+        _ => Err("inset() round needs one to four radii on each axis".to_owned()),
+    }
+}
+
+fn qicut_inset_radius_overlap_scale(box_px: f64, radius_sum_px: f64) -> f64 {
+    if radius_sum_px <= 0.0 {
+        1.0
+    } else {
+        (box_px / radius_sum_px).min(1.0)
+    }
 }
 
 fn qicut_parse_inset_offsets(
