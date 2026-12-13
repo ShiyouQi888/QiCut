@@ -30,6 +30,7 @@ pub enum QiCutVideoExportCodec {
     #[default]
     H264,
     H265,
+    Vp9,
     #[serde(rename = "prores422hq")]
     Prores422Hq,
     #[serde(rename = "prores4444")]

@@ -20,7 +20,7 @@
 - 先用 `preview.render_frame` 检查单帧；逐帧浏览时使用 `preview.step_frame`，按序列帧率步进。
 - 调色分析使用 `color.scopes.inspect`，默认返回选定序列帧经共享 grade/overlay/caption 管线渲染后的数值 RGB/luma 直方图、波形、RGB Parade、BT.709 vectorscope 和 IRE/白平衡等读数；传入 `clip_id` 可只分析该片段及自身动画/效果。该工具只读，不修改工程。桌面 Color Scopes 也提供 CLIP/SEQ 目标切换。
 - 导出用 `render.start` 固定 revision，轮询 `render.get` 直至完成/失败/取消。MCP 重启后先用 `render.list` 查找中断任务，再用 `render.resume` 从固定工程快照重新开始。报告实际的百分比、状态、输出路径和错误。
-- `render.cancel` 只取消对应活动 job。默认导出为 H.264/AAC MP4；`video_codec: h265` 需要 FFmpeg `libx265`，`prores422hq`/`prores4444` 输出使用 MOV 和 PCM 音频并需要 `prores_ks`。需要透明通道时设置 `alpha: true`：H.264 输出 lossless QTRLE/ARGB，ProRes 4444 输出透明 ProRes MOV。导出需要本机 FFmpeg；字幕渲染还需要支持 libass subtitles filter 的构建。
+- `render.cancel` 只取消对应活动 job。默认导出为 H.264/AAC MP4；`h265` 需要 `libx265`，`vp9` 需要 `libvpx-vp9` 并输出 WebM/Opus，ProRes 422 HQ/4444 需要 `prores_ks` 并输出 MOV/PCM。设置 `alpha: true` 时，H.264 输出 QTRLE/ARGB MOV，VP9 输出 yuva420p WebM，ProRes 4444 输出透明 ProRes MOV。导出需要本机 FFmpeg；字幕渲染还需要支持 libass subtitles filter 的构建。
 - 重复交付时先用 `render.preset.list` 查找项目预设；没有合适配置时用 `render.preset.create`，需要更改时 `render.preset.update`，移除时 `render.preset.delete`。用 `render.start_preset` 启动时，预设渲染选项按原值使用，序列、输出名、revision 和覆盖策略仍由任务提供。预设改变或删除不会改变已经启动的任务。
 - 多版本交付时用 `render.batch.start` 一次提交 1–20 个预设输出；先确认每个输出名、扩展名与 overwrite 策略，并确保同一批次路径唯一。批次整体验证通过后才会入队，最多两个任务同时渲染。轮询 `render.batch.get` 获取聚合和单项状态；`render.batch.cancel` 停止排队/运行中的剩余任务。失败或重启中断的子任务可分别用 `render.resume` 重试。
 - 可设置 `four_k: true` 输出 3840 像素宽的画面，或用 `scale` 指定 0.1–8 的比例；显式 `scale` 优先于 4K 默认值。缩放不会改项目序列尺寸。

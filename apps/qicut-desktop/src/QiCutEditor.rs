@@ -25513,7 +25513,10 @@ pub(super) fn qicut_spawn_configured_video_export(
         .find(|sequence| sequence.id == sequence_id)
         .ok_or_else(|| "The selected QiCut sequence is unavailable".to_owned())?;
     let mut render_options = QiCutRenderOptions {
-        alpha: configuration.video_codec == QiCutVideoExportCodec::Prores4444,
+        alpha: matches!(
+            configuration.video_codec,
+            QiCutVideoExportCodec::Vp9 | QiCutVideoExportCodec::Prores4444
+        ),
         motion_blur: configuration.motion_blur_samples.is_some(),
         samples: configuration.motion_blur_samples,
         shutter: configuration.motion_blur_samples.map(|_| 0.5),
@@ -25521,6 +25524,7 @@ pub(super) fn qicut_spawn_configured_video_export(
         video_codec: match configuration.video_codec {
             QiCutVideoExportCodec::H264 => qicut_render::QiCutRenderVideoCodec::H264,
             QiCutVideoExportCodec::H265 => qicut_render::QiCutRenderVideoCodec::H265,
+            QiCutVideoExportCodec::Vp9 => qicut_render::QiCutRenderVideoCodec::Vp9,
             QiCutVideoExportCodec::Prores422Hq => qicut_render::QiCutRenderVideoCodec::Prores422Hq,
             QiCutVideoExportCodec::Prores4444 => qicut_render::QiCutRenderVideoCodec::Prores4444,
         },

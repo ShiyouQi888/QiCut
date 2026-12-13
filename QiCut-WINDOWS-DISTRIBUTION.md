@@ -27,7 +27,7 @@ FFmpeg and FFprobe are external runtime dependencies. To include a Windows build
   -FfmpegLicenseFile 'D:\licensed-ffmpeg\LICENSE.txt'
 ```
 
-QiCut copies those two executables and DLL dependencies from that directory into `media-tools\`; the launcher sets `QICUT_FFMPEG` and `QICUT_FFPROBE` to those files. The packager does not infer or change the FFmpeg build's LGPL/GPL terms, so only distribute binaries with their matching license and notices. H.265 exports require an FFmpeg build with `libx265`; ProRes 422 HQ/4444 exports require `prores_ks`. These optional encoders are not bundled separately and are available only when present in the configured FFmpeg build.
+QiCut copies those two executables and DLL dependencies from that directory into `media-tools\`; the launcher sets `QICUT_FFMPEG` and `QICUT_FFPROBE` to those files. The packager does not infer or change the FFmpeg build's LGPL/GPL terms, so only distribute binaries with their matching license and notices. H.265 exports require an FFmpeg build with `libx265`; VP9 WebM exports require `libvpx-vp9` (and `libopus` for audio); ProRes 422 HQ/4444 exports require `prores_ks`. These optional encoders are not bundled separately and are available only when present in the configured FFmpeg build.
 
 ## Install and remove
 

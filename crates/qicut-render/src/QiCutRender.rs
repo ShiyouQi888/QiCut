@@ -416,7 +416,10 @@ impl QiCutRenderQuality {
             (QiCutRenderVideoCodec::H264, Self::Master) => 14,
             (QiCutRenderVideoCodec::H265, Self::Standard) => 28,
             (QiCutRenderVideoCodec::H265, Self::High) => 23,
-            (QiCutRenderVideoCodec::H265, Self::Master) => 18,
+            (QiCutRenderVideoCodec::H265, Self::Master) => 14,
+            (QiCutRenderVideoCodec::Vp9, Self::Standard) => 36,
+            (QiCutRenderVideoCodec::Vp9, Self::High) => 30,
+            (QiCutRenderVideoCodec::Vp9, Self::Master) => 20,
             (QiCutRenderVideoCodec::Prores422Hq | QiCutRenderVideoCodec::Prores4444, _) => {
                 unreachable!("ProRes uses a fixed codec profile")
             }
@@ -438,6 +441,7 @@ pub enum QiCutRenderVideoCodec {
     #[default]
     H264,
     H265,
+    Vp9,
     #[serde(rename = "prores422hq")]
     Prores422Hq,
     #[serde(rename = "prores4444")]
@@ -449,6 +453,7 @@ impl QiCutRenderVideoCodec {
         match self {
             Self::H264 => "libx264",
             Self::H265 => "libx265",
+            Self::Vp9 => "libvpx-vp9",
             Self::Prores422Hq | Self::Prores4444 => "prores_ks",
         }
     }
@@ -460,13 +465,14 @@ impl QiCutRenderVideoCodec {
     pub fn output_extension(self, alpha: bool) -> &'static str {
         match self {
             Self::Prores422Hq | Self::Prores4444 => "mov",
+            Self::Vp9 => "webm",
             Self::H264 if alpha => "mov",
             Self::H264 | Self::H265 => "mp4",
         }
     }
 
     fn supports_alpha(self) -> bool {
-        matches!(self, Self::H264 | Self::Prores4444)
+        matches!(self, Self::H264 | Self::Vp9 | Self::Prores4444)
     }
 }
 
@@ -3758,11 +3764,12 @@ impl QiCutRenderEngine {
         }) {
             return Err(QiCutRenderError::InvalidVideoMaxrate);
         }
-        if (options.alpha
-            || matches!(
-                options.video_codec,
-                QiCutRenderVideoCodec::Prores422Hq | QiCutRenderVideoCodec::Prores4444
-            ))
+        let fixed_profile = matches!(
+            options.video_codec,
+            QiCutRenderVideoCodec::Prores422Hq | QiCutRenderVideoCodec::Prores4444
+        );
+        let qtrle_alpha = options.alpha && options.video_codec == QiCutRenderVideoCodec::H264;
+        if (fixed_profile || qtrle_alpha)
             && (options.quality.is_some() || options.bitrate.is_some() || options.maxrate.is_some())
         {
             return Err(QiCutRenderError::UnsupportedVideoRateControl);
@@ -5890,8 +5897,11 @@ impl QiCutRenderEngine {
                 "-i",
             ])
             .arg(concat_list.path())
-            .args(["-map", "0:v:0", "-an", "-c:v", "copy"])
-            .args(["-movflags", "+faststart"])
+            .args(["-map", "0:v:0", "-an", "-c:v", "copy"]);
+        if !extension.eq_ignore_ascii_case("webm") {
+            command.args(["-movflags", "+faststart"]);
+        }
+        command
             .arg(&output_temp)
             .current_dir(checkpoint_directory)
             .stdin(Stdio::null())
@@ -5942,27 +5952,29 @@ impl QiCutRenderEngine {
             .arg(QICUT_LOUDNESS_SAMPLE_RATE.to_string())
             .args(["-ac", "2", "-i"])
             .arg(pcm_path)
-            .args(["-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a"])
-            .arg(
-                if matches!(
-                    codec,
-                    QiCutRenderVideoCodec::Prores422Hq | QiCutRenderVideoCodec::Prores4444
-                ) {
-                    "pcm_s16le"
-                } else {
-                    "aac"
-                },
-            );
-        if !matches!(
-            codec,
-            QiCutRenderVideoCodec::Prores422Hq | QiCutRenderVideoCodec::Prores4444
-        ) {
-            command.args(["-b:a", "192k"]);
+            .args(["-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a"]);
+        let audio_encoder = match codec {
+            QiCutRenderVideoCodec::Prores422Hq | QiCutRenderVideoCodec::Prores4444 => "pcm_s16le",
+            QiCutRenderVideoCodec::Vp9 => "libopus",
+            QiCutRenderVideoCodec::H264 | QiCutRenderVideoCodec::H265 => "aac",
+        };
+        command.arg(audio_encoder);
+        match codec {
+            QiCutRenderVideoCodec::Prores422Hq | QiCutRenderVideoCodec::Prores4444 => {}
+            QiCutRenderVideoCodec::Vp9 => {
+                command.args(["-b:a", "160k"]);
+            }
+            QiCutRenderVideoCodec::H264 | QiCutRenderVideoCodec::H265 => {
+                command.args(["-b:a", "192k"]);
+            }
         }
         command
             .args(["-ar", "48000", "-t"])
-            .arg(qicut_seconds(duration_us))
-            .args(["-movflags", "+faststart"])
+            .arg(qicut_seconds(duration_us));
+        if !extension.eq_ignore_ascii_case("webm") {
+            command.args(["-movflags", "+faststart"]);
+        }
+        command
             .arg(&output_temp_path)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -6119,6 +6131,48 @@ impl QiCutRenderEngine {
                         "yuv444p10le"
                     },
                 ]);
+            } else if codec == QiCutRenderVideoCodec::Vp9 {
+                command.args(["-c:v", "libvpx-vp9", "-row-mt", "1"]);
+                if plan.alpha_export {
+                    command.args(["-auto-alt-ref", "0"]);
+                }
+                if let Some(bitrate) = plan.render_options.bitrate {
+                    let maxrate = plan
+                        .render_options
+                        .maxrate
+                        .unwrap_or_else(|| bitrate.saturating_add(bitrate / 5));
+                    command
+                        .args(["-b:v"])
+                        .arg(bitrate.to_string())
+                        .arg("-maxrate")
+                        .arg(maxrate.to_string())
+                        .arg("-bufsize")
+                        .arg(bitrate.to_string());
+                } else {
+                    let quality = plan.render_options.quality.unwrap_or_default();
+                    command
+                        .args(["-b:v", "0", "-crf"])
+                        .arg(quality.crf(codec).to_string());
+                }
+                command
+                    .args([
+                        "-pix_fmt",
+                        if plan.alpha_export {
+                            "yuva420p"
+                        } else {
+                            "yuv420p"
+                        },
+                    ])
+                    .args([
+                        "-colorspace",
+                        "bt709",
+                        "-color_primaries",
+                        "bt709",
+                        "-color_trc",
+                        "bt709",
+                        "-color_range",
+                        "tv",
+                    ]);
             } else {
                 command.args(["-c:v", codec.ffmpeg_encoder()]);
                 if codec.requires_hvc1_tag() {
@@ -6147,19 +6201,24 @@ impl QiCutRenderEngine {
                 command.args(["-pix_fmt", "yuv420p"]);
             }
             if include_audio {
-                if matches!(
-                    codec,
-                    QiCutRenderVideoCodec::Prores422Hq | QiCutRenderVideoCodec::Prores4444
-                ) {
-                    command.args(["-c:a", "pcm_s16le", "-ar"]);
-                } else {
-                    command.args(["-c:a", "aac", "-b:a", "192k", "-ar"]);
+                match codec {
+                    QiCutRenderVideoCodec::Prores422Hq | QiCutRenderVideoCodec::Prores4444 => {
+                        command.args(["-c:a", "pcm_s16le", "-ar"]);
+                    }
+                    QiCutRenderVideoCodec::Vp9 => {
+                        command.args(["-c:a", "libopus", "-b:a", "160k", "-ar"]);
+                    }
+                    QiCutRenderVideoCodec::H264 | QiCutRenderVideoCodec::H265 => {
+                        command.args(["-c:a", "aac", "-b:a", "192k", "-ar"]);
+                    }
                 }
                 command.arg(plan.sequence.audio_sample_rate.to_string());
             } else {
                 command.arg("-an");
             }
-            command.args(["-movflags", "+faststart"]);
+            if !extension.eq_ignore_ascii_case("webm") {
+                command.args(["-movflags", "+faststart"]);
+            }
         }
         command
             .arg("-progress")

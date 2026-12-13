@@ -335,7 +335,7 @@ unsafe fn qicut_create_controls(window: HWND) {
         (QICUT_EXPORT_TITLE, "Video export settings"),
         (
             QICUT_EXPORT_SUBTITLE,
-            "H.264/H.265 MP4 or ProRes QuickTime MOV  |  PCM audio for ProRes  |  project exports folder",
+            "H.264/H.265 MP4, VP9 WebM or ProRes QuickTime MOV  |  AAC/Opus/PCM audio  |  project exports folder",
         ),
         (QICUT_EXPORT_RESOLUTION_LABEL, "Resolution"),
         (QICUT_EXPORT_QUALITY_LABEL, "Quality / rate"),
@@ -348,7 +348,7 @@ unsafe fn qicut_create_controls(window: HWND) {
         (QICUT_EXPORT_CAPTIONS_LABEL, "Caption tracks"),
         (
             QICUT_EXPORT_HINT,
-            "H.264/H.265 use codec quality or bitrate. ProRes 422 HQ and 4444 use fixed FFmpeg prores_ks profiles; 4444 preserves alpha. Motion blur increases render time.",
+            "H.264/H.265/VP9 use codec quality or bitrate. ProRes uses fixed FFmpeg prores_ks profiles; VP9 and ProRes 4444 can preserve alpha. Motion blur increases render time.",
         ),
         (QICUT_EXPORT_STATUS, ""),
     ] {
@@ -476,6 +476,7 @@ unsafe fn qicut_create_controls(window: HWND) {
         &[
             "H.264 / AVC",
             "H.265 / HEVC",
+            "WebM VP9 / Alpha",
             "ProRes 422 HQ",
             "ProRes 4444 / Alpha",
         ]
@@ -560,8 +561,9 @@ unsafe fn qicut_create_controls(window: HWND) {
     let codec_index = match state.1.video_codec {
         QiCutVideoExportCodec::H264 => 0,
         QiCutVideoExportCodec::H265 => 1,
-        QiCutVideoExportCodec::Prores422Hq => 2,
-        QiCutVideoExportCodec::Prores4444 => 3,
+        QiCutVideoExportCodec::Vp9 => 2,
+        QiCutVideoExportCodec::Prores422Hq => 3,
+        QiCutVideoExportCodec::Prores4444 => 4,
     };
     let audio_index = usize::from(!state.1.include_audio);
     let bitrate_text = state.1.bitrate_bps.map_or_else(
@@ -787,8 +789,9 @@ fn qicut_configuration_from_controls(
     let video_codec = match codec_index {
         0 => QiCutVideoExportCodec::H264,
         1 => QiCutVideoExportCodec::H265,
-        2 => QiCutVideoExportCodec::Prores422Hq,
-        3 => QiCutVideoExportCodec::Prores4444,
+        2 => QiCutVideoExportCodec::Vp9,
+        3 => QiCutVideoExportCodec::Prores422Hq,
+        4 => QiCutVideoExportCodec::Prores4444,
         _ => return Err("The selected video codec is unavailable".to_owned()),
     };
     let audio_index = qicut_selected_index(window, QICUT_EXPORT_AUDIO)

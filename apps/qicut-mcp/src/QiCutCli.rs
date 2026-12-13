@@ -79,6 +79,7 @@ enum QiCutCliRenderVideoCodec {
     #[default]
     H264,
     H265,
+    Vp9,
     #[value(name = "prores422hq")]
     Prores422Hq,
     #[value(name = "prores4444")]
@@ -90,6 +91,7 @@ impl From<QiCutCliRenderVideoCodec> for QiCutRenderVideoCodec {
         match codec {
             QiCutCliRenderVideoCodec::H264 => Self::H264,
             QiCutCliRenderVideoCodec::H265 => Self::H265,
+            QiCutCliRenderVideoCodec::Vp9 => Self::Vp9,
             QiCutCliRenderVideoCodec::Prores422Hq => Self::Prores422Hq,
             QiCutCliRenderVideoCodec::Prores4444 => Self::Prores4444,
         }
@@ -230,10 +232,10 @@ enum QiCutCliCommand {
         project: PathBuf,
         #[arg(long)]
         sequence_id: String,
-        /// Defaults to QiCut-export.mp4, or QiCut-export.mov with --alpha.
+        /// Defaults to QiCut-export with the selected codec extension (.mp4, .webm, or .mov).
         #[arg(long)]
         output_name: Option<String>,
-        /// Preserve transparency using the lossless QTRLE/ARGB QuickTime codec.
+        /// Preserve transparency with the selected alpha-capable codec (H.264 QTRLE, VP9, or ProRes 4444).
         #[arg(long)]
         alpha: bool,
         /// Output 3840 pixels wide while preserving aspect ratio.
@@ -260,13 +262,13 @@ enum QiCutCliCommand {
         /// Normalize the mix to an integrated loudness target from -70 through -5 LUFS.
         #[arg(long = "loudness-lufs")]
         loudness_lufs: Option<f64>,
-        /// Video codec; H.264 is the default. ProRes uses QuickTime MOV and needs FFmpeg prores_ks.
+        /// Video codec; H.264 is the default. VP9 uses WebM and FFmpeg libvpx-vp9; ProRes uses MOV/prores_ks.
         #[arg(long, value_enum, default_value = "h264")]
         video_codec: QiCutCliRenderVideoCodec,
-        /// H.264/H.265 quality: H.264 CRF 23/18/14; H.265 CRF 28/23/18. ProRes uses a fixed profile.
+        /// H.264/H.265/VP9 quality: CRF 23/18/14, 28/23/14, or 36/30/20. ProRes uses a fixed profile.
         #[arg(long, value_enum, conflicts_with = "bitrate")]
         quality: Option<QiCutCliRenderQuality>,
-        /// H.264/H.265 bitrate in bits per second, from 100000 through 200000000.
+        /// H.264/H.265/VP9 bitrate in bits per second, from 100000 through 200000000.
         #[arg(long, conflicts_with = "quality")]
         bitrate: Option<u64>,
         /// Peak bitrate from bitrate through twice bitrate; requires --bitrate.
