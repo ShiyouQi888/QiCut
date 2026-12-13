@@ -71,8 +71,8 @@ use qicut_project::{
     qicut_snap_clip_start_for_duration, qicut_timeline_marker_position_us,
     qicut_update_caption_animation_preset, qicut_update_caption_cue_placement,
     qicut_update_caption_look_for_cue, qicut_update_caption_look_styles,
-    qicut_update_caption_visual_styles, qicut_update_caption_visual_styles_for_cue,
-    qicut_update_caption_visual_styles_for_track, qicut_update_caption_word_effect_styles,
+    qicut_update_caption_visual_styles_for_cue, qicut_update_caption_visual_styles_for_track,
+    qicut_update_caption_word_effect_styles,
 };
 use qicut_render::{
     QiCutAudioExportFormat, QiCutAudioExportOptions, QiCutAudioPcmStream,
@@ -158,6 +158,7 @@ static QICUT_COLOR_SHOT_THUMBNAIL_QUEUE: OnceLock<Mutex<QiCutColorShotThumbnailQ
 static QICUT_COLOR_STYLE_CATALOG: OnceLock<Vec<QiCutOpenFilmFilterSearchResult>> = OnceLock::new();
 static QICUT_COLOR_STYLE_PREVIEW_WORKER_ACTIVE: AtomicBool = AtomicBool::new(false);
 static QICUT_WIDE_COLOR_STYLES_PANEL_ACTIVE: AtomicBool = AtomicBool::new(false);
+static QICUT_CAPTION_STYLE_APPLY_ALL: AtomicBool = AtomicBool::new(true);
 static QICUT_LOCAL_MEDIA_THUMBNAIL_QUEUE: OnceLock<Mutex<QiCutLocalMediaThumbnailQueue>> =
     OnceLock::new();
 static QICUT_TIMELINE_SKIM_WORKER_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -8505,8 +8506,34 @@ pub(super) fn qicut_saved_caption_looks() -> Result<Vec<QiCutSavedCaptionLook>, 
         .map_err(|error| error.to_string())
 }
 
+pub(super) fn qicut_caption_style_apply_all() -> bool {
+    QICUT_CAPTION_STYLE_APPLY_ALL.load(Ordering::Relaxed)
+}
+
+fn qicut_caption_style_target_cue(
+    selected_cue_id: Option<String>,
+) -> Result<Option<String>, String> {
+    if qicut_caption_style_apply_all() {
+        Ok(None)
+    } else {
+        selected_cue_id
+            .map(Some)
+            .ok_or_else(|| "Select a caption cue or switch the visual scope to all cues".to_owned())
+    }
+}
+
+pub(super) fn qicut_set_caption_style_apply_all(apply_all: bool) -> Result<(), String> {
+    if !apply_all {
+        let (_, _, selected_cue_id) = qicut_selected_caption_track_snapshot()?;
+        qicut_caption_style_target_cue(selected_cue_id)?;
+    }
+    QICUT_CAPTION_STYLE_APPLY_ALL.store(apply_all, Ordering::Relaxed);
+    Ok(())
+}
+
 pub(super) fn qicut_save_selected_caption_look() -> Result<QiCutSavedCaptionLook, String> {
     let (_, track, selected_cue_id) = qicut_selected_caption_track_snapshot()?;
+    let selected_cue_id = qicut_caption_style_target_cue(selected_cue_id)?;
     let style = selected_cue_id.as_deref().map_or_else(
         || qicut_caption_visual_style_from_styles(&track.caption_styles),
         |caption_id| qicut_caption_visual_style_for_cue(&track.caption_styles, caption_id),
@@ -8531,6 +8558,7 @@ pub(super) fn qicut_apply_selected_saved_caption_look(look_id: &str) -> Result<(
         .and_then(|store| store.get(look_id))
         .map_err(|error| error.to_string())?;
     let (sequence_id, track, selected_cue_id) = qicut_selected_caption_track_snapshot()?;
+    let selected_cue_id = qicut_caption_style_target_cue(selected_cue_id)?;
     let track_id = track.id.clone();
     let command = if let Some(caption_id) = selected_cue_id {
         let (cue, styles) =
@@ -8596,14 +8624,20 @@ pub(super) fn qicut_apply_selected_caption_look(look: QiCutCaptionLook) -> Resul
     }
     let sequence_id = sequence.id.clone();
     let track_id = track.id.clone();
-    let selected_cue = state.selected_caption_id.as_deref().filter(|caption_id| {
-        track
-            .captions
-            .iter()
-            .any(|cue| cue.id.as_str() == *caption_id)
-    });
+    let selected_cue = qicut_caption_style_target_cue(
+        state
+            .selected_caption_id
+            .as_deref()
+            .filter(|caption_id| {
+                track
+                    .captions
+                    .iter()
+                    .any(|cue| cue.id.as_str() == *caption_id)
+            })
+            .map(str::to_owned),
+    )?;
     let command = if let Some(caption_id) = selected_cue {
-        let (cue, styles) = qicut_update_caption_look_for_cue(track, caption_id, look)?;
+        let (cue, styles) = qicut_update_caption_look_for_cue(track, &caption_id, look)?;
         QiCutEditCommand::SetCaptionCueAndStyles {
             sequence_id,
             track_id,
@@ -8757,7 +8791,11 @@ fn qicut_caption_transcript_snapshot(
 
 pub(super) fn qicut_selected_caption_visual_values() -> Option<[String; 17]> {
     let (_, styles, _) = qicut_selected_caption_styles()?;
-    let selected_caption_id = qicut_lock_state()?.selected_caption_id.clone();
+    let selected_caption_id = if qicut_caption_style_apply_all() {
+        None
+    } else {
+        qicut_lock_state()?.selected_caption_id.clone()
+    };
     let visual = selected_caption_id.as_deref().map_or_else(
         || qicut_caption_visual_style_from_styles(&styles),
         |caption_id| qicut_caption_visual_style_for_cue(&styles, caption_id),
@@ -9083,14 +9121,21 @@ pub(super) fn qicut_apply_selected_caption_visual_style(
         shadow_blur_em,
         shadow_color,
     };
-    let selected_caption_id = state.selected_caption_id.as_deref().filter(|caption_id| {
-        track
-            .captions
-            .iter()
-            .any(|cue| cue.id.as_str() == *caption_id)
-    });
+    let selected_caption_id = qicut_caption_style_target_cue(
+        state
+            .selected_caption_id
+            .as_deref()
+            .filter(|caption_id| {
+                track
+                    .captions
+                    .iter()
+                    .any(|cue| cue.id.as_str() == *caption_id)
+            })
+            .map(str::to_owned),
+    )?;
     let command = if let Some(caption_id) = selected_caption_id {
-        let (cue, styles) = qicut_update_caption_visual_styles_for_cue(track, caption_id, &visual)?;
+        let (cue, styles) =
+            qicut_update_caption_visual_styles_for_cue(track, &caption_id, &visual)?;
         QiCutEditCommand::SetCaptionCueAndStyles {
             sequence_id,
             track_id,
@@ -9098,7 +9143,7 @@ pub(super) fn qicut_apply_selected_caption_visual_style(
             styles,
         }
     } else {
-        let styles = qicut_update_caption_visual_styles(&track.caption_styles, &visual)?;
+        let styles = qicut_update_caption_visual_styles_for_track(track, &visual)?;
         QiCutEditCommand::SetCaptionStyles {
             sequence_id,
             track_id,

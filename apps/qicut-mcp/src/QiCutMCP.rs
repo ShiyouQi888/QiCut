@@ -197,8 +197,8 @@ use qicut_project::{
     qicut_timeline_transition_is_current, qicut_transcript_page, qicut_transcript_selection_ranges,
     qicut_update_caption_animation_preset, qicut_update_caption_cue_placement,
     qicut_update_caption_look_for_cue, qicut_update_caption_look_styles,
-    qicut_update_caption_visual_styles, qicut_update_caption_visual_styles_for_cue,
-    qicut_update_caption_visual_styles_for_track, qicut_update_caption_word_effect_styles,
+    qicut_update_caption_visual_styles_for_cue, qicut_update_caption_visual_styles_for_track,
+    qicut_update_caption_word_effect_styles,
 };
 use qicut_render::{
     QICUT_CSS_MASK_MAX_EXPRESSION_BYTES, QICUT_CSS_MASK_MAX_LAYERS, QICUT_CSS_MASK_MAX_STOPS,
@@ -3897,7 +3897,11 @@ pub struct QiCutCaptionVisualStyleSetInput {
     pub operation_id: String,
     pub sequence_id: String,
     pub track_id: String,
-    /// Replace QiCut's generated visual override; null properties are cleared while other CSS remains unchanged.
+    /// Optional QiCut cue ID. Omit it to apply the visual style to all cues on the track.
+    #[schemars(length(max = 128))]
+    #[serde(default)]
+    pub cue_id: Option<String>,
+    /// Replace QiCut's generated visual override at the requested scope; null properties are cleared while authored CSS remains unchanged.
     pub style: QiCutCaptionVisualStyle,
 }
 
@@ -6670,8 +6674,10 @@ impl QiCutMcpServer {
                 "outline_width_px": [0, 16]
             },
             "shadow_offset_axis": "horizontal_and_vertical",
-            "scope": "One captions track. The generated QiCut ::cue rule preserves all user-authored WebVTT STYLE blocks.",
-            "mutation": "Revision-checked, undoable, shared by the Win32 editor and MCP."
+            "scope": {"default": "all_cues_on_track", "optional_cue_id": "one_cue"},
+            "track_mutation": "Replaces track visual style and removes QiCut-generated cue overrides that would shadow it; authored WebVTT STYLE blocks are preserved.",
+            "cue_mutation": "Replaces only the selected cue visual style through SetCaptionCueAndStyles; authored WebVTT STYLE blocks are preserved.",
+            "mutation": "Revision-checked and undoable; the Win32 editor and MCP share the same style operations."
         });
         capabilities["caption_looks"] = json!({
             "catalog_tool": "caption.look.catalog",
@@ -26410,7 +26416,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "caption.set_visual_style",
-        description = "Set typed caption font family/size, line_height_multiplier (0.5..5 times font size), text/background/outline/shadow colors, opacity_percent (0..100), letter_spacing_px (-64..64), shadow_offset_x_px and shadow_offset_y_px (-8..8 each; legacy shadow_offset_px remains accepted as X), shadow_blur_px (0..8), font weight, italic, underline, strike, and outline width for one captions track. Font weight is 100..900 in 100-step increments; outline width is 0..16 px. This replaces only QiCut's generated ::cue visual override, keeps user-authored STYLE rules, and uses the shared revision-checked undo history and subtitle renderer. Set a property to null to clear it."
+        description = "Set typed caption font family/size, line_height_multiplier (0.5..5 times font size), text/background/outline/shadow colors, opacity_percent (0..100), letter_spacing_px (-64..64), shadow_offset_x_px and shadow_offset_y_px (-8..8 each; legacy shadow_offset_px remains accepted as X), shadow_blur_px (0..8), font weight, italic, underline, strike, and outline width for a captions track or one cue. Omit cue_id to apply to all cues; provide cue_id to apply only to that cue. Font weight is 100..900 in 100-step increments; outline width is 0..16 px. This replaces QiCut-generated visual overrides at the requested scope, preserves user-authored STYLE rules, uses shared revision-checked undo history and subtitle rendering, and reports the resulting scope. Set a property to null to clear it."
     )]
     async fn caption_set_visual_style(
         &self,
@@ -26442,22 +26448,47 @@ impl QiCutMcpServer {
         if track.locked {
             return Self::response_error("TRACK_LOCKED", "captions track is locked");
         }
-        let styles = match qicut_update_caption_visual_styles(&track.caption_styles, &input.style) {
-            Ok(styles) => styles,
-            Err(message) => return Self::response_error("INVALID_CAPTION_STYLE", message),
+        let command = if let Some(cue_id) = input.cue_id.as_deref() {
+            let (cue, styles) =
+                match qicut_update_caption_visual_styles_for_cue(track, cue_id, &input.style) {
+                    Ok(updated) => updated,
+                    Err(message) => {
+                        return Self::response_error("INVALID_CAPTION_STYLE", message);
+                    }
+                };
+            QiCutEditCommand::SetCaptionCueAndStyles {
+                sequence_id: input.sequence_id.clone(),
+                track_id: input.track_id.clone(),
+                cue,
+                styles,
+            }
+        } else {
+            let styles = match qicut_update_caption_visual_styles_for_track(track, &input.style) {
+                Ok(styles) => styles,
+                Err(message) => return Self::response_error("INVALID_CAPTION_STYLE", message),
+            };
+            QiCutEditCommand::SetCaptionStyles {
+                sequence_id: input.sequence_id.clone(),
+                track_id: input.track_id.clone(),
+                styles,
+            }
         };
-        let command = QiCutEditCommand::SetCaptionStyles {
-            sequence_id: input.sequence_id,
-            track_id: input.track_id,
-            styles,
-        };
+        let scope = input.cue_id.as_deref().map_or_else(
+            || json!({"kind": "track", "track_id": &input.track_id}),
+            |cue_id| json!({"kind": "cue", "cue_id": cue_id}),
+        );
+        let operation_id = input.operation_id;
+        let expected_revision = input.expected_revision;
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {
-            store.apply(&input.operation_id, input.expected_revision, command)
+            store.apply(&operation_id, expected_revision, command)
         })
         .await
         {
-            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Ok(mutation)) => Self::response_ok(json!({
+                "scope": scope,
+                "mutation": mutation
+            })),
             Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
             Err(error) => Self::response_error("INTERNAL", error.to_string()),
         }

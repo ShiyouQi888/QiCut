@@ -293,12 +293,19 @@ pub(in crate::qicut_window) fn qicut_preview_caption_font_family(
             })
             .filter(|track| track.kind == qicut_project::QiCutTrackKind::Captions)
             .ok_or_else(|| "Select a captions track or cue before previewing a font".to_owned())?;
-        let caption_id = state.selected_caption_id.clone().filter(|caption_id| {
+        let selected_caption_id = state.selected_caption_id.clone().filter(|caption_id| {
             track
                 .captions
                 .iter()
                 .any(|caption| &caption.id == caption_id)
         });
+        let caption_id = if super::qicut_caption_style_apply_all() {
+            None
+        } else {
+            Some(selected_caption_id.ok_or_else(|| {
+                "Select a caption cue or switch the visual scope to all cues".to_owned()
+            })?)
+        };
         let target_track_id = track.id.clone();
         let target = QiCutFontPreviewTarget::Caption {
             track_id: target_track_id.clone(),
@@ -369,7 +376,7 @@ pub(in crate::qicut_window) fn qicut_preview_caption_font_family(
             track.caption_styles = styles;
         } else {
             track.caption_styles =
-                qicut_project::qicut_update_caption_visual_styles(&track.caption_styles, &visual)?;
+                qicut_project::qicut_update_caption_visual_styles_for_track(track, &visual)?;
         }
 
         state.font_preview_generation = state.font_preview_generation.wrapping_add(1);
@@ -722,33 +729,39 @@ fn qicut_font_preview_state_matches(
             QiCutFontPreviewTarget::Caption {
                 track_id,
                 caption_id,
-            } => {
-                state.selected_caption_id.as_deref() == caption_id.as_deref()
-                    && state
-                        .project
-                        .as_ref()
-                        .and_then(|project| {
-                            project
-                                .sequences
-                                .iter()
-                                .find(|sequence| sequence.id == request.sequence_id)
-                        })
-                        .and_then(|sequence| {
-                            sequence.tracks.iter().find(|track| track.id == *track_id)
-                        })
-                        .is_some_and(|track| {
-                            track.kind == qicut_project::QiCutTrackKind::Captions
-                                && caption_id.as_ref().map_or(
-                                    state.selected_track_id.as_deref() == Some(track_id.as_str()),
-                                    |caption_id| {
-                                        track
-                                            .captions
-                                            .iter()
-                                            .any(|caption| caption.id == *caption_id)
-                                    },
-                                )
-                        })
-            }
+            } => state
+                .project
+                .as_ref()
+                .and_then(|project| {
+                    project
+                        .sequences
+                        .iter()
+                        .find(|sequence| sequence.id == request.sequence_id)
+                })
+                .and_then(|sequence| sequence.tracks.iter().find(|track| track.id == *track_id))
+                .is_some_and(|track| {
+                    track.kind == qicut_project::QiCutTrackKind::Captions
+                        && caption_id.as_ref().map_or_else(
+                            || {
+                                state.selected_track_id.as_deref() == Some(track_id.as_str())
+                                    || state.selected_caption_id.as_ref().is_some_and(
+                                        |caption_id| {
+                                            track
+                                                .captions
+                                                .iter()
+                                                .any(|caption| &caption.id == caption_id)
+                                        },
+                                    )
+                            },
+                            |caption_id| {
+                                state.selected_caption_id.as_deref() == Some(caption_id.as_str())
+                                    && track
+                                        .captions
+                                        .iter()
+                                        .any(|caption| caption.id == *caption_id)
+                            },
+                        )
+                }),
             QiCutFontPreviewTarget::CaptionStyles { track_id } => state
                 .project
                 .as_ref()
