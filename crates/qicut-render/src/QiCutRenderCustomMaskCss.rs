@@ -396,6 +396,7 @@ fn qicut_custom_mask_css_size_transition(
     else {
         return Ok(None);
     };
+    let images = qicut_split_css_layers(&left_mask.image);
     if left_mask.image != right_mask.image
         || left_mask.composite != right_mask.composite
         || left_mask.mode != right_mask.mode
@@ -404,9 +405,10 @@ fn qicut_custom_mask_css_size_transition(
         || left_mask.origin != right_mask.origin
         || left_mask.clip != right_mask.clip
         || left_mask.size == right_mask.size
-        || qicut_split_css_layers(&left_mask.image).len() != 1
-        || !qicut_css_mask_size_is_interpolable(left_mask.size.as_deref())
-        || !qicut_css_mask_size_is_interpolable(right_mask.size.as_deref())
+        || images.is_empty()
+        || images.len() > QICUT_CSS_MASK_MAX_LAYERS
+        || !qicut_css_mask_sizes_are_interpolable(left_mask.size.as_deref())
+        || !qicut_css_mask_sizes_are_interpolable(right_mask.size.as_deref())
     {
         return Ok(None);
     }
@@ -414,72 +416,85 @@ fn qicut_custom_mask_css_size_transition(
     else {
         return Ok(None);
     };
-    let left_repeat =
-        qicut_css_mask_property_layers(left_mask.repeat.as_deref(), "repeat", 1, "mask-repeat")?[0];
-    let (repeat_x, repeat_y) = qicut_css_mask_repeat(left_repeat)?;
-    if matches!(
-        repeat_x,
-        QiCutCssMaskRepeatMode::Space | QiCutCssMaskRepeatMode::Round
-    ) || matches!(
-        repeat_y,
-        QiCutCssMaskRepeatMode::Space | QiCutCssMaskRepeatMode::Round
-    ) {
-        return Ok(None);
-    }
-
-    let left_layout = qicut_css_mask_layouts(left_mask, width, height, 1)?
-        .into_iter()
-        .next()
-        .ok_or_else(|| "custom CSS mask layout is empty".to_owned())?;
-    let right_layout = qicut_css_mask_layouts(right_mask, width, height, 1)?
-        .into_iter()
-        .next()
-        .ok_or_else(|| "custom CSS mask layout is empty".to_owned())?;
-    if left_layout.width_px <= 0.0
-        || left_layout.height_px <= 0.0
-        || right_layout.width_px <= 0.0
-        || right_layout.height_px <= 0.0
-        || (left_layout.width_px == right_layout.width_px
-            && left_layout.height_px == right_layout.height_px)
+    let left_layouts = qicut_css_mask_layouts(left_mask, width, height, images.len())?;
+    let right_layouts = qicut_css_mask_layouts(right_mask, width, height, images.len())?;
+    let left_modes = qicut_css_mask_modes(left_mask.mode.as_deref(), images.len())?;
+    let right_modes = qicut_css_mask_modes(right_mask.mode.as_deref(), images.len())?;
+    let left_repeats = qicut_css_mask_property_layers(
+        left_mask.repeat.as_deref(),
+        "repeat",
+        images.len(),
+        "mask-repeat",
+    )?;
+    if left_layouts.len() != images.len()
+        || right_layouts.len() != images.len()
+        || left_modes != right_modes
     {
         return Ok(None);
     }
+    let mut any_size_changed = false;
+    let mut overrides = Vec::with_capacity(images.len());
+    for (index, image) in images.iter().enumerate() {
+        let left_layout = &left_layouts[index];
+        let right_layout = &right_layouts[index];
+        if left_layout.width_px <= 0.0
+            || left_layout.height_px <= 0.0
+            || right_layout.width_px <= 0.0
+            || right_layout.height_px <= 0.0
+        {
+            return Ok(None);
+        }
 
-    let mode = qicut_css_mask_modes(left_mask.mode.as_deref(), 1)?[0];
-    let layer = qicut_parse_css_mask_layer(
-        &left_mask.image,
-        left_layout.width_px,
-        left_layout.height_px,
-        mode,
-    )?;
-    if !qicut_css_mask_layer_supports_size_animation(&left_mask.image, &layer) {
-        return Ok(None);
+        let layer_size_changed = left_layout.width_px != right_layout.width_px
+            || left_layout.height_px != right_layout.height_px;
+        if layer_size_changed {
+            let (repeat_x, repeat_y) = qicut_css_mask_repeat(left_repeats[index])?;
+            if matches!(
+                repeat_x,
+                QiCutCssMaskRepeatMode::Space | QiCutCssMaskRepeatMode::Round
+            ) || matches!(
+                repeat_y,
+                QiCutCssMaskRepeatMode::Space | QiCutCssMaskRepeatMode::Round
+            ) {
+                return Ok(None);
+            }
+            let layer = qicut_parse_css_mask_layer(
+                image,
+                left_layout.width_px,
+                left_layout.height_px,
+                left_modes[index],
+            )?;
+            if !qicut_css_mask_layer_supports_size_animation(image, &layer) {
+                return Ok(None);
+            }
+        }
+        any_size_changed |= layer_size_changed;
+        overrides.push(QiCutCssMaskLayoutExpressionOverrides {
+            width: Some(qicut_custom_mask_css_interpolate_number(
+                left_layout.width_px,
+                right_layout.width_px,
+                &progress,
+            )),
+            height: Some(qicut_custom_mask_css_interpolate_number(
+                left_layout.height_px,
+                right_layout.height_px,
+                &progress,
+            )),
+            offset_x: Some(qicut_custom_mask_css_interpolate_number(
+                left_layout.offset_x_px,
+                right_layout.offset_x_px,
+                &progress,
+            )),
+            offset_y: Some(qicut_custom_mask_css_interpolate_number(
+                left_layout.offset_y_px,
+                right_layout.offset_y_px,
+                &progress,
+            )),
+            ..QiCutCssMaskLayoutExpressionOverrides::default()
+        });
     }
-    Ok(Some(vec![QiCutCssMaskLayoutExpressionOverrides {
-        width: Some(qicut_custom_mask_css_interpolate_number(
-            left_layout.width_px,
-            right_layout.width_px,
-            &progress,
-        )),
-        height: Some(qicut_custom_mask_css_interpolate_number(
-            left_layout.height_px,
-            right_layout.height_px,
-            &progress,
-        )),
-        offset_x: Some(qicut_custom_mask_css_interpolate_number(
-            left_layout.offset_x_px,
-            right_layout.offset_x_px,
-            &progress,
-        )),
-        offset_y: Some(qicut_custom_mask_css_interpolate_number(
-            left_layout.offset_y_px,
-            right_layout.offset_y_px,
-            &progress,
-        )),
-        ..QiCutCssMaskLayoutExpressionOverrides::default()
-    }]))
+    Ok(any_size_changed.then_some(overrides))
 }
-
 fn qicut_custom_mask_css_gradient_stop_transition(
     left: &qicut_project::QiCutKeyframe,
     right: &qicut_project::QiCutKeyframe,
@@ -838,30 +853,30 @@ fn qicut_custom_mask_css_interpolate_number(start: f64, end: f64, progress: &str
     format!("({start}+({end}-{start})*({progress}))")
 }
 
-fn qicut_css_mask_size_is_interpolable(value: Option<&str>) -> bool {
-    let value = value
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or("auto auto");
-    let layers = qicut_split_css_layers(value);
-    if layers.len() != 1 {
+fn qicut_css_mask_sizes_are_interpolable(value: Option<&str>) -> bool {
+    let Some(value) = value.filter(|value| !value.trim().is_empty()) else {
         return false;
-    }
-    let dimensions = qicut_split_css_components(layers[0]);
-    (1..=2).contains(&dimensions.len())
-        && dimensions.iter().all(|dimension| {
-            let dimension = dimension.trim();
-            dimension
-                .strip_suffix('%')
-                .or_else(|| dimension.strip_suffix("px"))
-                .is_some_and(|number| {
-                    number
-                        .trim()
-                        .parse::<f64>()
-                        .is_ok_and(|value| value.is_finite() && value >= 0.0)
+    };
+    let layers = qicut_split_css_layers(value);
+    !layers.is_empty()
+        && layers.len() <= QICUT_CSS_MASK_MAX_LAYERS
+        && layers.iter().all(|layer| {
+            let dimensions = qicut_split_css_components(layer);
+            (1..=2).contains(&dimensions.len())
+                && dimensions.iter().all(|dimension| {
+                    let dimension = dimension.trim();
+                    dimension
+                        .strip_suffix('%')
+                        .or_else(|| dimension.strip_suffix("px"))
+                        .is_some_and(|number| {
+                            number
+                                .trim()
+                                .parse::<f64>()
+                                .is_ok_and(|value| value.is_finite() && value >= 0.0)
+                        })
                 })
         })
 }
-
 fn qicut_css_mask_layer_supports_size_animation(image: &str, layer: &QiCutCssMaskLayer) -> bool {
     // Radial radii and diagonal linear directions are resolved against the endpoint box today.
     match layer {
