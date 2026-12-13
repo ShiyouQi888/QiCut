@@ -1,3 +1,5 @@
+2026-12-13 MCP CSS 蒙版往返能力发现校正：源码已将 OpenFilm clip/page 的 fallback `mask-image` 与布局声明保留到 `QiCutCustomMaskCss`，项目 OpenFilm exporter 会重写这些声明；原生共享渲染器只执行已列出的渐变与布局子集，其它语法保留并在渲染时报诊断。移除 `engine.capabilities.not_yet_available` 中误报的 `masks.custom_css_roundtrip`，新增 `mask_rendering.openfilm_custom_css_roundtrip` 机器可读地列明导入、保留、导出和渲染边界。
+
 2026-12-13 OpenFilm ColorDesk / transform role parity 复核：依据 `ColorDesk.tsx`、`QiCutEditor.rs`、`QiCutPaint.rs`、`QiCutColorShotScrub.rs`、`QiCutOpenFilmExport.rs`、`QiCutOpenFilmLut.rs` 与 `QiCutMCP.rs` 源码，确认宽样式检查器自适应网格、Color SH 主预览全宽胶片条及视频片段输入/输出颜色角色 CTF 导入/导出均已实现。历史中的固定两列、未实现全宽胶片条和输出角色通用 `.cube` 三条旧缺口现标记为已被后续实现覆盖。本文仅为源码对照校正，没有桌面视觉验收、真实 OpenFilm 视觉往返或媒体画面对比。
 
 2026-12-13 OpenFilm 媒体目录权限管理：用户设置注册表从 schema v1 迁移至 v2，每个最多 64 个规范本地授权目录可带 64 字符分组；旧记录读取时保持兼容，在下一次成功写入时升级。qicut-core 新增最多 64 项原子 add/remove/set-group 批量接口；MCP 暴露 `media.link_locations.add_batch/remove_batch/set_group` 并在 `engine.capabilities.linked_media` 声明目录上限、分组、迁移和原子语义。Win32 素材右键菜单提供授权目录管理窗，支持查看、多选分组/清除分组、选择文件夹授权、确认批量撤销；项目链接的逐次用户授权校验、拒绝 UNC/网络目录保持不变。`cargo fmt --all --check`、`cargo check --workspace --locked --offline`、严格 Clippy（`-D warnings`）及 `git diff --check` 通过；未运行测试或 UI 人工验收。

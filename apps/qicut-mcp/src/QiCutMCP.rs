@@ -5356,7 +5356,6 @@ impl QiCutMcpServer {
                 "color.full_ocio_pipeline",
                 "color.node_graph_workbench",
                 "caption.full_css_visual_workbench",
-                "masks.custom_css_roundtrip",
                 "masks.custom_css_and_arbitrary_compositing",
                 "masks.css_animation",
                 "media.remote_search_and_download",
@@ -5371,6 +5370,7 @@ impl QiCutMcpServer {
             ],
             "mask_rendering": {
                 "custom_css_mode_values": ["alpha", "match-source", "luminance"],
+                "openfilm_custom_css_roundtrip": {"clip_and_page_import": true, "fallback_declarations_retained_in_project": true, "openfilm_export_reemits_retained_declarations": true, "native_rendering": "supported_gradient_and_layout_subset; unsupported_values_remain_retained_and_report_render_diagnostics"},
                 "custom_css_max_layers": QICUT_CSS_MASK_MAX_LAYERS,
                 "custom_css_max_stops_per_layer": QICUT_CSS_MASK_MAX_STOPS,
                 "max_generated_expression_bytes": QICUT_CSS_MASK_MAX_EXPRESSION_BYTES,
