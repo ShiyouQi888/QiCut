@@ -159,15 +159,15 @@ pub(super) fn qicut_media_provider_catalog(services: &[QiCutServiceSummary]) -> 
         }),
         json!({
             "id": "fal",
-            "name": "Fal video, music, and sound-effect generation",
-            "media_kinds": ["audio", "video"],
-            "actions": ["list_models", "generate_video", "check_status", "take", "generate_music", "generate_sound_effect"],
-            "tools": ["media.fal_video_models", "media.fal_video_submit", "media.fal_video_jobs", "media.fal_video_status", "media.fal_video_take", "canvas.generate_video", "canvas.generate_audio"],
+            "name": "Fal image, video, music, and sound-effect generation",
+            "media_kinds": ["image", "audio", "video"],
+            "actions": ["list_models", "generate_image", "generate_video", "check_status", "take", "generate_music", "generate_sound_effect"],
+            "tools": ["media.fal_image_models", "media.fal_image_submit", "media.fal_image_jobs", "media.fal_image_status", "media.fal_image_take", "media.fal_video_models", "media.fal_video_submit", "media.fal_video_jobs", "media.fal_video_status", "media.fal_video_take", "canvas.generate_video", "canvas.generate_audio"],
             "configuration": {"required": true, "type": "configured_qicut_service", "https_origin": "https://queue.fal.run", "matching_services": provider_service("queue.fal.run")},
             "may_contact_network": true,
             "may_incur_provider_costs": true,
             "automatic_submit_retry": false,
-            "notes": "Video supports the pinned Seedance 2.0/Fast and Kling 3.0 Pro/Standard generation models, Seedance voice references, Kling O3/Luma/MiniMax clip-to-clip editing, OmniHuman/Kling Avatar talking-picture, and Sync-3 lip-sync. Source video/audio/picture inputs must be registered project assets and are read through bounded inline data URIs; model-specific duration/image rules appear in `media.fal_video_models`. Canvas video briefs currently expose the Seedance/Kling generation models only. Audio uses Stable Audio 2.5 for 1-190 second music/effects or Lyria 2 for fixed 30 second music. Queue submissions are checkpointed before dispatch and resumed without duplicate paid submissions. Results download from an allowlisted Fal storage CDN without forwarding the API key."
+            "notes": "Images use FLUX.2 Pro and Max for prompt-only PNG output at 1K/2K in eight aspect ratios; no references, masks, or transparency. Image and video queue submissions are checkpointed before dispatch and resume without duplicate paid submissions. Video supports the pinned Seedance 2.0/Fast and Kling 3.0 Pro/Standard generation models, Seedance voice references, Kling O3/Luma/MiniMax clip-to-clip editing, OmniHuman/Kling Avatar talking-picture, and Sync-3 lip-sync. Source video/audio/picture inputs must be registered project assets and are read through bounded inline data URIs; model-specific duration/image rules appear in media.fal_video_models. Canvas video briefs currently expose the Seedance/Kling generation models only. Audio uses Stable Audio 2.5 for 1-190 second music/effects or Lyria 2 for fixed 30 second music. Results download from allowlisted Fal storage without forwarding the API key."
         }),
         json!({
             "id": "google_gemini_speech",

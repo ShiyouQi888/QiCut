@@ -21,6 +21,9 @@ pub use qicut_pexels_video_fetch::{QiCutPexelsVideoFile, qicut_fetch_pexels_vide
 #[path = "QiCutFalAudioFetch.rs"]
 mod qicut_fal_audio_fetch;
 pub use qicut_fal_audio_fetch::{QiCutFalAudioFile, qicut_fetch_fal_audio_file};
+#[path = "QiCutFalImageFetch.rs"]
+mod qicut_fal_image_fetch;
+pub use qicut_fal_image_fetch::{QiCutFalImageFile, qicut_fetch_fal_image_file};
 #[path = "QiCutFalVideoFetch.rs"]
 mod qicut_fal_video_fetch;
 pub use qicut_fal_video_fetch::{QiCutFalVideoFile, qicut_fetch_fal_video_file};

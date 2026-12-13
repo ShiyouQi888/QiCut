@@ -29,6 +29,10 @@ mod qicut_caption_word_timing;
 mod qicut_community_skills;
 #[path = "QiCutFalAudioJobs.rs"]
 mod qicut_fal_audio_jobs;
+#[path = "QiCutFalImage.rs"]
+mod qicut_fal_image;
+#[path = "QiCutFalImageJobs.rs"]
+mod qicut_fal_image_jobs;
 #[path = "QiCutFalVideo.rs"]
 mod qicut_fal_video;
 #[path = "QiCutFalVideoJobs.rs"]
@@ -99,6 +103,12 @@ use qicut_core::{
     qicut_timeline_clipboard_with_captions,
 };
 use qicut_fal_audio_jobs::{QiCutFalAudioJob, QiCutFalAudioJobs};
+use qicut_fal_image::{
+    QiCutFalImageRequest, qicut_fal_image_models, qicut_fal_image_plan,
+    qicut_fal_image_request_fingerprint, qicut_fal_image_result, qicut_fal_image_status,
+    qicut_fal_image_submit, qicut_fal_image_validate_receipt,
+};
+use qicut_fal_image_jobs::{QiCutFalImageJob, QiCutFalImageJobs};
 use qicut_fal_video::{
     QICUT_FAL_INLINE_REFERENCE_AUDIO_BUDGET_BYTES,
     QICUT_FAL_INLINE_REFERENCE_AUDIO_FILE_BUDGET_BYTES,
@@ -344,6 +354,7 @@ pub struct QiCutMcpServer {
     render_jobs: QiCutRenderJobManager,
     openrouter_video_jobs: QiCutOpenRouterVideoJobs,
     fal_audio_jobs: QiCutFalAudioJobs,
+    fal_image_jobs: QiCutFalImageJobs,
     fal_video_jobs: QiCutFalVideoJobs,
 }
 
@@ -1690,6 +1701,62 @@ pub struct QiCutServiceCallInput {
 pub struct QiCutFalVideoProjectInput {
     /// Project ID returned by project.inspect.
     pub project_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutFalImageProjectInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutFalImageSubmitInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+    /// Stable ID returned by service.list; configure exactly https://queue.fal.run.
+    #[schemars(length(min = 1, max = 64))]
+    pub service_id: String,
+    /// Model ID returned by media.fal_image_models.
+    #[schemars(length(min = 1, max = 64))]
+    pub model: String,
+    /// Image prompt; limited to 8192 printable characters.
+    #[schemars(length(min = 1, max = 8192))]
+    pub prompt: String,
+    /// Optional exact output aspect ratio; defaults to 3:2.
+    #[schemars(length(min = 1, max = 8))]
+    pub aspect_ratio: Option<String>,
+    /// Output size: 1k or 2k; defaults to 1k.
+    #[schemars(length(min = 1, max = 8))]
+    pub size: Option<String>,
+    /// Stable unique operation ID. Reusing it with identical options never submits twice.
+    #[schemars(length(min = 1, max = 128))]
+    pub operation_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutFalImageOperationInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+    /// Stable QiCut operation ID returned by media.fal_image_submit.
+    #[schemars(length(min = 1, max = 128))]
+    pub operation_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutFalImageTakeInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+    /// Stable QiCut operation ID returned by media.fal_image_submit.
+    #[schemars(length(min = 1, max = 128))]
+    pub operation_id: String,
+    /// New project-unique QiCut asset ID for the generated PNG.
+    #[schemars(length(min = 1, max = 96))]
+    pub asset_id: String,
+    /// Current project revision returned by project.inspect.
+    pub expected_revision: u64,
+    /// Unique operation ID used for the managed media import.
+    #[schemars(length(min = 1, max = 128))]
+    pub import_operation_id: String,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
@@ -4927,6 +4994,7 @@ impl QiCutMcpServer {
         let openrouter_video_jobs =
             QiCutOpenRouterVideoJobs::open(&project_root, &project.project_id)?;
         let fal_audio_jobs = QiCutFalAudioJobs::open(&project_root, &project.project_id)?;
+        let fal_image_jobs = QiCutFalImageJobs::open(&project_root, &project.project_id)?;
         let fal_video_jobs = QiCutFalVideoJobs::open(&project_root, &project.project_id)?;
         Ok(Self {
             store,
@@ -4934,6 +5002,7 @@ impl QiCutMcpServer {
             render_jobs,
             openrouter_video_jobs,
             fal_audio_jobs,
+            fal_image_jobs,
             fal_video_jobs,
         })
     }
@@ -6432,7 +6501,7 @@ impl QiCutMcpServer {
             "OpenRouter video generation uses an exact protected https://openrouter.ai service and an OpenFilm-aligned model snapshot; it supports model-bounded registered reference image sets, optional first/last frames, and Gemini Omni inline registered video editing (MP4/QuickTime/WebM, 48 MiB, 30 seconds). Direct Google Gemini Omni generation uses the exact protected generativelanguage.googleapis.com origin, text/registered image inputs, and fixed-origin output download. It also uploads one registered MP4/QuickTime/WebM reference clip through the Google Files API resumable flow (up to 30 seconds and 200 MiB), optionally paired with reference images; clip input preserves its aspect ratio when omitted. Inline images are capped at 64 MiB encoded per Google request; OpenRouter inline media is capped at 66 MiB and HeyGen images at 5 MB each. OpenRouter task IDs and reference asset IDs are saved in QiCut-OpenRouter-Video-Jobs.json (200 records; no credentials/signed URLs), with restart-safe polling, fixed-origin MP4 take, probe and generation provenance. Canvas OpenRouter jobs persist board/node/operation bindings and a pre-submit reservation; Canvas Fal jobs persist the same binding in QiCut-Fal-Video-Jobs.json beside their request fingerprint, task ID, prompt, and reference IDs. `canvas.generate_video` resumes either task and refuses an ambiguous re-submit after restart; Fal outputs are imported with provenance and linked by a revision-checked undoable edit after the brief and inputs are revalidated. Google generation is a synchronous one-shot and cannot be automatically retried. Fal supports four Seedance/Kling text, frame, and Seedance image-reference models through media.fal_video_*; Seedance also accepts one registered MP4/QuickTime/WebM reference clip up to 14 MiB encoded, optionally combined with reference images, through a bounded inline request. The standalone `media.fal_video_submit` workflow additionally supports Kling O3 Edit/Reference, Luma Ray 3.2 Modify, and MiniMax H3 Max Recast from one registered source clip up to 14 MiB; model duration and image-reference rules are returned by `media.fal_video_models`. Canvas does not expose these clip-to-clip edit models. Fal Seedance voice references, OmniHuman/Kling Avatar talking-picture, and Sync-3 lip-sync are available through standalone `media.fal_video_submit` with registered media inputs. Fal audio cloning, live account/model discovery, provider cost approval, and the remaining video model families remain unsupported; downloaded video cap is 200 MiB."
         );
         capabilities["provider_image_generation"] = json!(
-            "Direct Google Gemini image generation supports an offline model catalog, text and registered PNG/JPEG/WebP references, eight OpenFilm aspect ratios, model-bounded 1K/2K/4K output sizes, structured generation provenance, and managed QiCut image import. It uses the exact protected generativelanguage.googleapis.com origin and makes a synchronous one-shot request without automatic retry. Existing image.generate remains the OpenAI-compatible image/editing and animation-capable GIF path. Google transparency, masks/markup, live model discovery, provider cost approval, and other dedicated image providers remain unsupported."
+            "Direct Google Gemini image generation supports registered image references, eight aspect ratios, model-bounded 1K/2K/4K output, structured provenance, and managed QiCut imports through the exact protected generativelanguage.googleapis.com origin; its synchronous one-shot request is not automatically retried. Fal FLUX.2 Pro and Max support prompt-only PNGs, eight OpenFilm aspect ratios, and 1K/2K sizing through a durable project-local queue journal, fixed queue/CDN origins, status recovery, and provenance-aware import. Existing image.generate remains the OpenAI-compatible image/editing and animation-capable GIF path. Fal references, masks/markup, transparency, live model discovery, and provider cost approval remain unavailable."
         );
         if let Some(available) = capabilities
             .get_mut("available")
@@ -6449,6 +6518,11 @@ impl QiCutMcpServer {
                 json!("media.fal_video_jobs"),
                 json!("media.fal_video_status"),
                 json!("media.fal_video_take"),
+                json!("media.fal_image_models"),
+                json!("media.fal_image_submit"),
+                json!("media.fal_image_jobs"),
+                json!("media.fal_image_status"),
+                json!("media.fal_image_take"),
                 json!("media.google_video_models"),
                 json!("media.google_video_generate"),
                 json!("media.google_image_models"),
@@ -13943,6 +14017,567 @@ impl QiCutMcpServer {
             "mutation": imported.mutation,
             "media_info": imported.media_info,
             "already_imported": false
+        }))
+    }
+
+    async fn qicut_refresh_fal_image_job(
+        &self,
+        project_id: &str,
+        mut job: QiCutFalImageJob,
+    ) -> Result<(QiCutFalImageJob, Value), (String, String)> {
+        if job.status == "submitting" || job.request_id.is_none() {
+            return Err((
+                "FAL_SUBMISSION_INDETERMINATE".to_owned(),
+                "QiCut reserved this operation before submission but has no saved Fal request ID. It will not resubmit the image; check the Fal account queue before starting a new operation.".to_owned(),
+            ));
+        }
+        let service_id = job.service_id.clone();
+        let model = job.model.clone();
+        let request_id = job.request_id.clone().expect("checked Fal request ID");
+        let response = tokio::task::spawn_blocking(move || {
+            let services =
+                QiCutServiceStore::for_current_user().map_err(|error| error.to_string())?;
+            qicut_fal_image_status(&services, &service_id, &model, &request_id)
+        })
+        .await
+        .map_err(|error| ("FAL_STATUS_FAILED".to_owned(), error.to_string()))?
+        .map_err(|message| ("FAL_STATUS_FAILED".to_owned(), message))?;
+        let provider_status = response
+            .get("status")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                (
+                    "FAL_STATUS_INVALID".to_owned(),
+                    "Fal image status response has no status".to_owned(),
+                )
+            })?;
+        let error_message = || {
+            response.get("error").map(|value| {
+                value
+                    .to_string()
+                    .chars()
+                    .filter(|character| !character.is_control())
+                    .take(1000)
+                    .collect::<String>()
+            })
+        };
+        let (status, error) = match provider_status {
+            "IN_QUEUE" => ("accepted", None),
+            "IN_PROGRESS" => ("in_progress", None),
+            "COMPLETED" if response.get("error").is_none_or(Value::is_null) => ("completed", None),
+            "COMPLETED" | "FAILED" | "CANCELLED" | "CANCELED" => (
+                if matches!(provider_status, "CANCELLED" | "CANCELED") {
+                    "cancelled"
+                } else {
+                    "failed"
+                },
+                Some(
+                    error_message()
+                        .unwrap_or_else(|| format!("Fal marked the image job {provider_status}")),
+                ),
+            ),
+            other => {
+                return Err((
+                    "FAL_STATUS_INVALID".to_owned(),
+                    format!("Fal returned unsupported image task status {other}"),
+                ));
+            }
+        };
+        self.fal_image_jobs
+            .update_status(project_id, &job.operation_id, status, error)
+            .map_err(|code| {
+                (
+                    code.to_owned(),
+                    "Fal image status could not be saved to the project journal".to_owned(),
+                )
+            })?;
+        job = self
+            .fal_image_jobs
+            .get(project_id, &job.operation_id)
+            .map_err(|code| (code.to_owned(), code.to_owned()))?
+            .ok_or_else(|| {
+                (
+                    "JOB_NOT_FOUND".to_owned(),
+                    "Fal image job disappeared from its project journal".to_owned(),
+                )
+            })?;
+        Ok((job, response))
+    }
+
+    #[tool(
+        name = "media.fal_image_models",
+        description = "List QiCut's OpenFilm-aligned Fal FLUX.2 Pro and Max image models, with their accepted aspect ratios, 1K/2K sizes, and prompt-only PNG output contract. Offline catalog; configure a protected service at exactly https://queue.fal.run before submitting."
+    )]
+    fn fal_image_models(
+        &self,
+        Parameters(input): Parameters<QiCutFalImageProjectInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        Self::response_ok(json!({
+            "project_id": input.project_id,
+            "catalog": qicut_fal_image_models()
+        }))
+    }
+
+    #[tool(
+        name = "media.fal_image_submit",
+        description = "Submit one billable Fal FLUX.2 image job. Model, ratio, and size constraints come from media.fal_image_models. QiCut writes a project-local reservation before submission, pins requests to https://queue.fal.run, and never automatically resubmits an ambiguous or repeated operation ID."
+    )]
+    async fn fal_image_submit(
+        &self,
+        Parameters(input): Parameters<QiCutFalImageSubmitInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let request = QiCutFalImageRequest {
+            model: input.model.clone(),
+            prompt: input.prompt.clone(),
+            aspect_ratio: input.aspect_ratio.clone(),
+            size: input.size.clone(),
+        };
+        let plan = match qicut_fal_image_plan(&request) {
+            Ok(plan) => plan,
+            Err(message) => return Self::response_error("INVALID_GENERATION_REQUEST", message),
+        };
+        let request_fingerprint = qicut_fal_image_request_fingerprint(&plan.endpoint, &plan.body);
+        let now = qicut_unix_time_ms();
+        let reservation = QiCutFalImageJob {
+            operation_id: input.operation_id.clone(),
+            request_fingerprint,
+            service_id: input.service_id.clone(),
+            model: input.model.clone(),
+            endpoint: plan.endpoint.clone(),
+            prompt: input.prompt.clone(),
+            aspect_ratio: plan.aspect_ratio,
+            size: plan.size,
+            width: plan.width,
+            height: plan.height,
+            status: "submitting".to_owned(),
+            request_id: None,
+            error: None,
+            imported_asset_id: None,
+            created_at_unix_ms: now,
+            updated_at_unix_ms: now,
+        };
+        let existing = match self.fal_image_jobs.reserve(&input.project_id, reservation) {
+            Ok(existing) => existing,
+            Err(code) => {
+                return Self::response_error(code, "Fal image operation could not be reserved");
+            }
+        };
+        if let Some(job) = existing {
+            if job.status == "submitting" {
+                return Self::response_error(
+                    "FAL_SUBMISSION_INDETERMINATE",
+                    "This operation ID was already reserved, but Fal's acknowledgement was not saved. QiCut will not resubmit it; check the Fal account queue.",
+                );
+            }
+            return Self::response_ok(json!({
+                "project_id": input.project_id,
+                "job": job,
+                "already_submitted": true,
+                "automatic_resubmission": false
+            }));
+        }
+        let service_id = input.service_id.clone();
+        let model = input.model.clone();
+        let endpoint = plan.endpoint.clone();
+        let body = zeroize::Zeroizing::new(plan.body);
+        let receipt = tokio::task::spawn_blocking(move || {
+            let services =
+                QiCutServiceStore::for_current_user().map_err(|error| error.to_string())?;
+            let receipt = qicut_fal_image_submit(&services, &service_id, &endpoint, &body)?;
+            let request_id = qicut_fal_image_validate_receipt(&model, &receipt)?;
+            Ok::<_, String>((receipt, request_id))
+        })
+        .await;
+        let (receipt, request_id) = match receipt {
+            Ok(Ok(receipt)) => receipt,
+            Ok(Err(message)) => {
+                return Self::response_error(
+                    "FAL_SUBMISSION_INDETERMINATE",
+                    format!(
+                        "QiCut reserved this operation but could not confirm Fal's acknowledgement: {message}. It will not resubmit; check the Fal account queue."
+                    ),
+                );
+            }
+            Err(error) => {
+                return Self::response_error(
+                    "FAL_SUBMISSION_INDETERMINATE",
+                    format!(
+                        "QiCut reserved this operation but the Fal request worker ended before saving a receipt: {error}. It will not resubmit; check the Fal account queue."
+                    ),
+                );
+            }
+        };
+        if let Err(code) =
+            self.fal_image_jobs
+                .accept(&input.project_id, &input.operation_id, request_id)
+        {
+            return Self::response_error(
+                code,
+                "Fal accepted the billable image job, but QiCut could not checkpoint its request ID. Do not resubmit; inspect Fal's queue before proceeding.",
+            );
+        }
+        let job = match self
+            .fal_image_jobs
+            .get(&input.project_id, &input.operation_id)
+        {
+            Ok(Some(job)) => job,
+            Ok(None) => {
+                return Self::response_error(
+                    "JOB_NOT_FOUND",
+                    "Fal image task disappeared after acceptance",
+                );
+            }
+            Err(code) => {
+                return Self::response_error(
+                    code,
+                    "Fal image task could not be read after acceptance",
+                );
+            }
+        };
+        Self::response_ok(json!({
+            "project_id": input.project_id,
+            "job": job,
+            "provider_receipt": {
+                "status": receipt.get("status"),
+                "request_id": receipt.get("request_id")
+            },
+            "next_tool": "media.fal_image_status",
+            "automatic_resubmission": false
+        }))
+    }
+
+    #[tool(
+        name = "media.fal_image_jobs",
+        description = "List the project's durable Fal FLUX.2 image jobs. The journal survives MCP restarts and contains operation IDs, prompts, model options, statuses, and imported asset IDs, but no credentials or signed result URLs."
+    )]
+    fn fal_image_jobs(
+        &self,
+        Parameters(input): Parameters<QiCutFalImageProjectInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        match self.fal_image_jobs.list(&input.project_id) {
+            Ok(jobs) => Self::response_ok(json!({
+                "project_id": input.project_id,
+                "jobs": jobs
+            })),
+            Err(code) => Self::response_error(code, "Fal image job journal could not be read"),
+        }
+    }
+
+    #[tool(
+        name = "media.fal_image_status",
+        description = "Poll a Fal FLUX.2 image operation by its stable QiCut operation ID and persist the result status. This only checks the existing queue task and never submits a generation."
+    )]
+    async fn fal_image_status(
+        &self,
+        Parameters(input): Parameters<QiCutFalImageOperationInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let job = match self
+            .fal_image_jobs
+            .get(&input.project_id, &input.operation_id)
+        {
+            Ok(Some(job)) => job,
+            Ok(None) => {
+                return Self::response_error("JOB_NOT_FOUND", "Fal image operation was not found");
+            }
+            Err(code) => {
+                return Self::response_error(code, "Fal image job journal could not be read");
+            }
+        };
+        if job.imported_asset_id.is_some() {
+            return Self::response_ok(json!({
+                "project_id": input.project_id,
+                "job": job,
+                "already_imported": true
+            }));
+        }
+        match self
+            .qicut_refresh_fal_image_job(&input.project_id, job)
+            .await
+        {
+            Ok((job, provider_status)) => Self::response_ok(json!({
+                "project_id": input.project_id,
+                "job": job,
+                "provider_status": provider_status.get("status")
+            })),
+            Err((code, message)) => Self::response_error(code, message),
+        }
+    }
+
+    #[tool(
+        name = "media.fal_image_take",
+        description = "Download the completed Fal FLUX.2 PNG from the allowlisted Fal storage CDN and import it into managed QiCut media with prompt/model/size provenance. Requires the current project revision and an import operation ID; repeating the same operation and asset IDs safely recovers an import."
+    )]
+    async fn fal_image_take(
+        &self,
+        Parameters(input): Parameters<QiCutFalImageTakeInput>,
+    ) -> Json<QiCutToolResponse> {
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        let mut job = match self
+            .fal_image_jobs
+            .get(&input.project_id, &input.operation_id)
+        {
+            Ok(Some(job)) => job,
+            Ok(None) => {
+                return Self::response_error("JOB_NOT_FOUND", "Fal image operation was not found");
+            }
+            Err(code) => {
+                return Self::response_error(code, "Fal image job journal could not be read");
+            }
+        };
+        if let Some(imported_asset_id) = &job.imported_asset_id {
+            if imported_asset_id != &input.asset_id {
+                return Self::response_error(
+                    "ASSET_ID_CONFLICT",
+                    format!(
+                        "Fal image operation was already imported as asset {imported_asset_id}"
+                    ),
+                );
+            }
+            let Some(asset) = project
+                .assets
+                .iter()
+                .find(|asset| &asset.id == imported_asset_id)
+            else {
+                return Self::response_error(
+                    "FAL_IMAGE_IMPORT_FAILED",
+                    "Fal image journal points to a missing managed project asset",
+                );
+            };
+            return Self::response_ok(json!({
+                "project_id": input.project_id,
+                "operation_id": input.operation_id,
+                "job": job,
+                "asset": asset,
+                "already_imported": true
+            }));
+        }
+        if let Some(existing_asset) = project
+            .assets
+            .iter()
+            .find(|asset| asset.id == input.asset_id)
+        {
+            let expected_source = job
+                .request_id
+                .as_deref()
+                .map(|request_id| format!("fal://queue/{}/requests/{request_id}", job.endpoint));
+            let recovered = existing_asset.kind == QiCutAssetKind::Image
+                && expected_source.as_deref().is_some_and(|source| {
+                    existing_asset
+                        .provenance
+                        .as_ref()
+                        .is_some_and(|provenance| {
+                            provenance.source == source
+                                && provenance.generation.as_ref().is_some_and(|generation| {
+                                    generation.provider == "Fal AI"
+                                        && generation.model.as_deref() == Some(job.model.as_str())
+                                        && generation.prompt.as_deref() == Some(job.prompt.as_str())
+                                        && generation.parameters.get("operation_id")
+                                            == Some(&job.operation_id)
+                                        && generation.parameters.get("request_id")
+                                            == job.request_id.as_ref()
+                                })
+                        })
+                });
+            if !recovered {
+                return Self::response_error(
+                    "ASSET_ID_CONFLICT",
+                    format!("asset ID {} is already registered", input.asset_id),
+                );
+            }
+            if let Err(code) = self.fal_image_jobs.mark_imported(
+                &input.project_id,
+                &input.operation_id,
+                existing_asset.id.clone(),
+            ) {
+                return Self::response_error(
+                    code,
+                    "Fal PNG exists in project media, but the task journal could not record it",
+                );
+            }
+            let recovered_job = match self
+                .fal_image_jobs
+                .get(&input.project_id, &input.operation_id)
+            {
+                Ok(Some(job)) => job,
+                Ok(None) => {
+                    return Self::response_error(
+                        "JOB_NOT_FOUND",
+                        "Fal image job disappeared during import recovery",
+                    );
+                }
+                Err(code) => {
+                    return Self::response_error(
+                        code,
+                        "Fal image journal could not be read after recovery",
+                    );
+                }
+            };
+            return Self::response_ok(json!({
+                "project_id": input.project_id,
+                "operation_id": input.operation_id,
+                "job": recovered_job,
+                "asset": existing_asset,
+                "already_imported": true,
+                "recovered_journal": true
+            }));
+        }
+        if input.expected_revision != project.revision {
+            return Self::response_error(
+                "REVISION_CONFLICT",
+                format!(
+                    "expected revision {}, current project revision is {}",
+                    input.expected_revision, project.revision
+                ),
+            );
+        }
+        let (refreshed, _) = match self
+            .qicut_refresh_fal_image_job(&input.project_id, job.clone())
+            .await
+        {
+            Ok(result) => result,
+            Err((code, message)) => return Self::response_error(code, message),
+        };
+        job = refreshed;
+        if job.status != "completed" {
+            return Self::response_error(
+                "GENERATION_NOT_COMPLETE",
+                format!(
+                    "Fal image status is {}; poll media.fal_image_status and take it after completion",
+                    job.status
+                ),
+            );
+        }
+        let service_id = job.service_id.clone();
+        let model = job.model.clone();
+        let request_id = job
+            .request_id
+            .clone()
+            .expect("completed Fal image job has request ID");
+        let result_request_id = request_id.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            let services =
+                QiCutServiceStore::for_current_user().map_err(|error| error.to_string())?;
+            qicut_fal_image_result(&services, &service_id, &model, &result_request_id)
+        })
+        .await;
+        let result = match result {
+            Ok(Ok(result)) => result,
+            Ok(Err(message)) => return Self::response_error("FAL_RESULT_FAILED", message),
+            Err(error) => return Self::response_error("FAL_RESULT_FAILED", error.to_string()),
+        };
+        let Some(image_url) = result
+            .pointer("/images/0/url")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+        else {
+            return Self::response_error("FAL_RESULT_INVALID", "Fal result has no images[0].url");
+        };
+        let image_url = image_url.to_owned();
+        let fetched = tokio::task::spawn_blocking(move || {
+            qicut_services::qicut_fetch_fal_image_file(&image_url, 64 << 20)
+        })
+        .await;
+        let fetched = match fetched {
+            Ok(Ok(file)) => file,
+            Ok(Err(error)) => {
+                return Self::response_error("FAL_DOWNLOAD_FAILED", error.to_string());
+            }
+            Err(error) => return Self::response_error("FAL_DOWNLOAD_FAILED", error.to_string()),
+        };
+        let parameters = BTreeMap::from([
+            ("operation_id".to_owned(), job.operation_id.clone()),
+            ("request_id".to_owned(), request_id.clone()),
+            ("service_id".to_owned(), job.service_id.clone()),
+            ("queue_endpoint".to_owned(), job.endpoint.clone()),
+            ("aspect_ratio".to_owned(), job.aspect_ratio.clone()),
+            ("size".to_owned(), job.size.clone()),
+            ("requested_width".to_owned(), job.width.to_string()),
+            ("requested_height".to_owned(), job.height.to_string()),
+            ("output_format".to_owned(), "png".to_owned()),
+        ]);
+        let import = qicut_provider_media_import::qicut_import_provider_media(
+            self.store.clone(),
+            qicut_provider_media_import::QiCutProviderMediaImportRequest {
+                bytes: fetched.bytes,
+                content_type: fetched.content_type,
+                expected_kind: QiCutAssetKind::Image,
+                asset_id: input.asset_id.clone(),
+                expected_revision: input.expected_revision,
+                operation_id: input.import_operation_id,
+                provenance: QiCutAssetProvenance {
+                    source: format!("fal://queue/{}/requests/{request_id}", job.endpoint),
+                    license: None,
+                    attribution: Some("Generated through the user's Fal AI account".to_owned()),
+                    generation: Some(QiCutAssetGeneration {
+                        provider: "Fal AI".to_owned(),
+                        model: Some(job.model.clone()),
+                        prompt: Some(job.prompt.clone()),
+                        parameters,
+                    }),
+                },
+                provider: "Fal AI".to_owned(),
+            },
+        )
+        .await;
+        let imported = match import {
+            Ok(imported) => imported,
+            Err(error) => return Self::provider_media_import_error("FAL", error),
+        };
+        if let Err(code) = self.fal_image_jobs.mark_imported(
+            &input.project_id,
+            &input.operation_id,
+            imported.asset.id.clone(),
+        ) {
+            return Self::response_error(
+                code,
+                format!(
+                    "Fal PNG was imported as asset {}, but the task journal could not record it; retry with the same operation_id and asset_id",
+                    imported.asset.id
+                ),
+            );
+        }
+        let imported_job = match self
+            .fal_image_jobs
+            .get(&input.project_id, &input.operation_id)
+        {
+            Ok(Some(job)) => job,
+            Ok(None) => {
+                return Self::response_error(
+                    "JOB_NOT_FOUND",
+                    "Fal image job disappeared after media import",
+                );
+            }
+            Err(code) => {
+                return Self::response_error(
+                    code,
+                    "Fal image journal could not be read after import",
+                );
+            }
+        };
+        Self::response_ok(json!({
+            "project_id": input.project_id,
+            "operation_id": input.operation_id,
+            "provider": "Fal AI",
+            "job": imported_job,
+            "asset": imported.asset,
+            "mutation": imported.mutation,
+            "media_info": imported.media_info,
+            "automatic_provider_retries": false
         }))
     }
 

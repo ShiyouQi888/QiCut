@@ -53,6 +53,8 @@
 - **静帧导出**：单张封面用 `render.export_still`，指定 `at_us` 或用序列中点；构建分镜点时，使用 `render.moments.suggest` 按 scenes/markers/every 生成帧对齐候选，再由用户意图筛选；跨桌面会话复用时先调用 `render.moments.inspect`，需要保存/替换选择时用带最新 revision 的 `render.moments.set`（最多 500 个，空数组清除；选择保存在 QiCut 用户配置，不改项目 revision），然后把 `at_us` 传给 `render.export_stills`。ZIP/编号图片最多 500 个时点，PDF/PPTX 最多 200 个；省略 `at_us` 时自动选择最多 120 个场景中点。PNG/JPG 支持 ZIP 或编号文件，PDF/PPTX 使用 JPEG 页面；PPTX speaker notes 保留时间戳。返回后核对时间点、尺寸和输出路径。需要主视频时仍用 `render.start`/`render.export`，GIF 使用 `render.export_gif`。
 - **撤销**：先 `history.inspect`，再按当前 revision 调用 `history.undo` 或 `history.redo`。
 
+- **Fal 图片生成**：先调用 `media.fal_image_models` 确认 FLUX.2 Pro/Max、比例和尺寸，再读取 `service.list` 并使用用户配置的 Fal 服务。一次计费生成用唯一 `operation_id` 调用 `media.fal_image_submit`；之后通过 `media.fal_image_status` 轮询、`media.fal_image_jobs` 查看恢复状态，完成后以最新 project revision 调用 `media.fal_image_take` 导入 PNG。遇到 indeterminate submission 不要重提同一操作或自动换 ID；先检查 Fal 队列。此接口只支持提示词生成和不透明 PNG，不支持参考图、mask、markup 或透明输出。
+
 ## 回复要求
 
 说明实际调用的能力、关键时间/对象和导出状态。若某个动作无法从当前 capabilities 或工程状态证明已完成，应明确说明限制；不要声称已在桌面上人工查看画面，除非确实完成了该操作。
