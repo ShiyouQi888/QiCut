@@ -13,6 +13,7 @@
 
 ## 修改规则
 
+- **Canvas 音乐与音效生成**：`canvas.generate_audio` 支持 ElevenLabs、Doubao 和 Fal；先查看能力目录与用户已配置服务，显式选择模型/服务。Fal 的 Stable Audio 2.5 支持 1–190 秒，Lyria 2 固定 30 秒音乐。`FAL_AUDIO_PENDING` 时使用相同 `operation_id` 和相同生成参数续跑；`FAL_SUBMISSION_INDETERMINATE` 时不得换新 ID 重新提交，先让用户核对 Fal 队列，避免重复计费。
 - **原生合成创作**：用户要在序列中新建动画时，先从 `timeline.inspect` 确认目标 sequence、未锁定 Video/Overlay track 和最新 revision，再调用 `composition.create_clip` 一次创建空合成与精确起点片段；序列画幅由 core 继承。随后用 `layer.add`、`layer.set_content`、`layer.set_visual` 和动画工具逐步创作，必要时用 `layer.delete` 清理；每次调用后使用回执中的新 revision，并通过 `preview.render_frame` 验收关键时间点。桌面 Layer Effects 检查器也支持播放头创建及基础文字/形状/图片视频图层编辑。
 - 所有修改都通过 MCP 工具，不直接改写 `QiCut.project.json` 或历史/事务文件。
 - 每次写入都使用最近确认的 `expected_revision`、唯一的 `operation_id` 和正确的 `project_id`。修改返回新 revision 后，下一次修改使用新 revision；遇到 `REVISION_CONFLICT` 时重新读取工程状态并重算，不盲目重试。

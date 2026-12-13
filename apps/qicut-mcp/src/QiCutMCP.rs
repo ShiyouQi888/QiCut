@@ -25,6 +25,8 @@ mod qicut_canvas_video_generation;
 mod qicut_caption_translation;
 #[path = "QiCutCaptionWordTiming.rs"]
 mod qicut_caption_word_timing;
+#[path = "QiCutFalAudioJobs.rs"]
+mod qicut_fal_audio_jobs;
 #[path = "QiCutFcpXmlImport.rs"]
 mod qicut_fcpxml_import;
 #[path = "QiCutFcpXmlInterchange.rs"]
@@ -86,6 +88,7 @@ use qicut_core::{
     QiCutUserMediaLocationStore, qicut_plan_media_import_timeline,
     qicut_timeline_clipboard_with_captions,
 };
+use qicut_fal_audio_jobs::{QiCutFalAudioJob, QiCutFalAudioJobs};
 use qicut_ipc::{
     QICUT_DESKTOP_IPC_SCHEMA_VERSION, QICUT_DESKTOP_PLAYBACK_SOLO_TRACK_LIMIT,
     QiCutDesktopIpcEndpoint, QiCutPlaybackAction, QiCutPlaybackControlRequest,
@@ -165,7 +168,7 @@ use qicut_render_jobs::{
 };
 use qicut_services::{
     QiCutMcpStdioStore, QiCutServiceCallResponse, QiCutServiceError, QiCutServiceRequest,
-    QiCutServiceStore, qicut_fetch_openfilm_library_file,
+    QiCutServiceStore, qicut_fetch_fal_audio_file, qicut_fetch_openfilm_library_file,
 };
 use rmcp::{
     ErrorData as McpError, RoleServer, ServerHandler, ServiceExt,
@@ -184,6 +187,7 @@ use rmcp::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use url::Url;
 use zeroize::Zeroizing;
 
@@ -313,6 +317,7 @@ pub struct QiCutMcpServer {
     project_id: String,
     render_jobs: QiCutRenderJobManager,
     openrouter_video_jobs: QiCutOpenRouterVideoJobs,
+    fal_audio_jobs: QiCutFalAudioJobs,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -525,13 +530,13 @@ pub struct QiCutCanvasGenerateAudioInput {
     pub operation_id: String,
     pub board_id: String,
     pub node_id: String,
-    /// Provider adapter; accepts `elevenlabs` or `doubao`. Defaults from model, then ElevenLabs.
+    /// Provider adapter; accepts `elevenlabs`, `doubao`, or `fal`. Defaults from model, then ElevenLabs.
     #[schemars(length(min = 1, max = 32))]
     pub provider: Option<String>,
     /// Override the protected provider service stored in the generation brief.
     #[schemars(length(min = 1, max = 64))]
     pub service_id: Option<String>,
-    /// Override the ElevenLabs music or sound-effect model stored in the generation brief.
+    /// Override the provider model. Fal models: fal-ai/stable-audio-25/text-to-audio and (music only) fal-ai/lyria2.
     #[schemars(length(min = 1, max = 128))]
     pub model: Option<String>,
     /// Optional provider duration override in seconds. The supported range depends on the brief kind.
@@ -4655,11 +4660,13 @@ impl QiCutMcpServer {
         let render_jobs = QiCutRenderJobManager::open(project_root.clone(), &project.project_id)?;
         let openrouter_video_jobs =
             QiCutOpenRouterVideoJobs::open(&project_root, &project.project_id)?;
+        let fal_audio_jobs = QiCutFalAudioJobs::open(&project_root, &project.project_id)?;
         Ok(Self {
             store,
             project_id: project.project_id.clone(),
             render_jobs,
             openrouter_video_jobs,
+            fal_audio_jobs,
         })
     }
 
@@ -5005,7 +5012,7 @@ impl QiCutMcpServer {
                 "image": "canvas.generate_image runs a Canvas image brief through a configured OpenAI-compatible image service; incoming media edges become references, note edges become prompt context, and the imported result is linked back to the node",
                 "video": "canvas.generate_video runs a Canvas video brief through direct Google Gemini Omni or a supported OpenRouter model; provider can be explicit or inferred from model ID, incoming image/video edges map to model-supported frame/reference modes, and the imported output is linked back to the node. OpenRouter tasks and pre-submit operation reservations are durably journaled; repeating the same operation polls and resumes without a second billable submission.",
                 "speech": "canvas.generate_speech runs a Canvas speech brief through a protected OpenAI-compatible TTS service or fixed-origin ElevenLabs/Inworld adapters; task text is spoken, supported note/style inputs become delivery instructions, and the imported audio asset is linked back to the node",
-                "music_and_sound_effects": "canvas.generate_audio runs music and sound_effect briefs through protected ElevenLabs or Doubao services, each restricted to its exact HTTPS API origin; note/style/markup context is incorporated into the prompt and one imported audio asset is linked back to the node"
+                "music_and_sound_effects": "canvas.generate_audio runs music and sound_effect briefs through protected ElevenLabs, Doubao, or Fal services, each restricted to its exact HTTPS API origin; Fal queue jobs are durably checkpointed and resumed without another submission, and imported audio is linked back to the node"
             },
             "read_only_resources": {
                 "system_prompt": "qicut://guides/system-prompt",
@@ -8027,7 +8034,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "canvas.generate_audio",
-        description = "Execute a Canvas music or sound_effect brief through a protected ElevenLabs or Doubao service fixed to that provider's HTTPS API origin. The node prompt plus connected notes/style/markup are sent once to the provider; the returned audio is imported with provenance and linked back to the node. Reusing operation_id returns or relinks the matching imported output without another provider request."
+        description = "Execute a Canvas music or sound_effect brief through a protected ElevenLabs, Doubao, or Fal service fixed to that provider's HTTPS API origin. Fal supports Stable Audio 2.5 text-to-audio (1–190 seconds) and Lyria 2 (fixed 30 seconds for music). Fal queue jobs are checkpointed in the project and resume only when the same operation_id and generation parameters are repeated; QiCut never automatically resubmits an indeterminate paid operation. The returned audio is downloaded from an allowlisted Fal storage origin without sending the API key, probed, imported with provenance, and linked to the node."
     )]
     async fn canvas_generate_audio(
         &self,
@@ -8145,60 +8152,76 @@ impl QiCutMcpServer {
                     ),
                 );
             }
-            let headers = if plan.provider
-                == qicut_canvas_audio_generation::QiCutCanvasAudioProvider::Doubao
-            {
-                vec![
-                    QiCutServiceHeaderInput {
-                        name: "X-Api-Key".to_owned(),
-                        value: "{key}".to_owned(),
-                    },
-                    QiCutServiceHeaderInput {
-                        name: "X-Api-Request-Id".to_owned(),
-                        value: plan.request_id.clone().unwrap_or_default(),
-                    },
-                ]
+            if plan.provider == qicut_canvas_audio_generation::QiCutCanvasAudioProvider::Fal {
+                if let Err((code, message)) = self
+                    .qicut_generate_fal_audio(
+                        &project_id,
+                        &board_id,
+                        &node_id,
+                        &operation_id,
+                        &asset_id,
+                        &plan,
+                    )
+                    .await
+                {
+                    return Self::response_error(code, message);
+                }
             } else {
-                vec![QiCutServiceHeaderInput {
-                    name: "xi-api-key".to_owned(),
-                    value: "{key}".to_owned(),
-                }]
-            };
-            let Json(audio_response) = self
-                .qicut_service_call(
-                    QiCutServiceCallInput {
-                        project_id: project_id.clone(),
-                        service_id: plan.service_id.clone(),
-                        method: Some("POST".to_owned()),
-                        path: plan.path.clone(),
-                        headers: Some(headers),
-                        body_json: Some(plan.body.clone()),
-                        body_text: None,
-                        form_fields: None,
-                        files: None,
-                        content_type: None,
-                        asset_id: Some(asset_id.clone()),
-                        asset_generation: Some(plan.expected_generation.clone()),
-                        response_base64_json_pointer: plan.response_base64_json_pointer.clone(),
-                        expected_asset_kind: Some(QiCutAssetKind::Audio),
-                    },
-                    Some(plan.provider.origin()),
-                )
-                .await;
-            if !audio_response.ok {
-                return Json(audio_response);
-            }
-            if audio_response
-                .data
-                .as_ref()
-                .and_then(|data| data.pointer("/asset/id"))
-                .and_then(Value::as_str)
-                != Some(asset_id.as_str())
-            {
-                return Self::response_error(
-                    "AUDIO_RESPONSE_INVALID",
-                    "the audio provider did not import the expected Canvas audio asset",
-                );
+                let headers = if plan.provider
+                    == qicut_canvas_audio_generation::QiCutCanvasAudioProvider::Doubao
+                {
+                    vec![
+                        QiCutServiceHeaderInput {
+                            name: "X-Api-Key".to_owned(),
+                            value: "{key}".to_owned(),
+                        },
+                        QiCutServiceHeaderInput {
+                            name: "X-Api-Request-Id".to_owned(),
+                            value: plan.request_id.clone().unwrap_or_default(),
+                        },
+                    ]
+                } else {
+                    vec![QiCutServiceHeaderInput {
+                        name: "xi-api-key".to_owned(),
+                        value: "{key}".to_owned(),
+                    }]
+                };
+                let Json(audio_response) = self
+                    .qicut_service_call(
+                        QiCutServiceCallInput {
+                            project_id: project_id.clone(),
+                            service_id: plan.service_id.clone(),
+                            method: Some("POST".to_owned()),
+                            path: plan.path.clone(),
+                            headers: Some(headers),
+                            body_json: Some(plan.body.clone()),
+                            body_text: None,
+                            form_fields: None,
+                            files: None,
+                            content_type: None,
+                            asset_id: Some(asset_id.clone()),
+                            asset_generation: Some(plan.expected_generation.clone()),
+                            response_base64_json_pointer: plan.response_base64_json_pointer.clone(),
+                            expected_asset_kind: Some(QiCutAssetKind::Audio),
+                        },
+                        Some(plan.provider.origin()),
+                    )
+                    .await;
+                if !audio_response.ok {
+                    return Json(audio_response);
+                }
+                if audio_response
+                    .data
+                    .as_ref()
+                    .and_then(|data| data.pointer("/asset/id"))
+                    .and_then(Value::as_str)
+                    != Some(asset_id.as_str())
+                {
+                    return Self::response_error(
+                        "AUDIO_RESPONSE_INVALID",
+                        "the audio provider did not import the expected Canvas audio asset",
+                    );
+                }
             }
         }
 
@@ -8336,6 +8359,378 @@ impl QiCutMcpServer {
             Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
             Err(error) => Self::response_error("INTERNAL", error.to_string()),
         }
+    }
+
+    async fn qicut_fal_queue_json(
+        &self,
+        project_id: &str,
+        service_id: &str,
+        method: &str,
+        path: String,
+        body_json: Option<Value>,
+    ) -> Result<Value, (String, String)> {
+        let Json(response) = self
+            .qicut_service_call(
+                QiCutServiceCallInput {
+                    project_id: project_id.to_owned(),
+                    service_id: service_id.to_owned(),
+                    method: Some(method.to_owned()),
+                    path,
+                    headers: Some(vec![QiCutServiceHeaderInput {
+                        name: "Authorization".to_owned(),
+                        value: "Key {key}".to_owned(),
+                    }]),
+                    body_json,
+                    body_text: None,
+                    form_fields: None,
+                    files: None,
+                    content_type: None,
+                    asset_id: None,
+                    asset_generation: None,
+                    response_base64_json_pointer: None,
+                    expected_asset_kind: None,
+                },
+                Some(qicut_canvas_audio_generation::QICUT_FAL_QUEUE_ORIGIN),
+            )
+            .await;
+        if !response.ok {
+            let error = response.error;
+            return Err((
+                "FAL_QUEUE_REQUEST_FAILED".to_owned(),
+                error.map_or_else(
+                    || "Fal queue request failed without a provider response".to_owned(),
+                    |error| error.message,
+                ),
+            ));
+        }
+        let data = response.data.ok_or_else(|| {
+            (
+                "FAL_QUEUE_RESPONSE_INVALID".to_owned(),
+                "Fal queue returned no response data".to_owned(),
+            )
+        })?;
+        if data.get("truncated").and_then(Value::as_bool) == Some(true) {
+            return Err((
+                "FAL_QUEUE_RESPONSE_INVALID".to_owned(),
+                "Fal queue response exceeded QiCut's JSON response limit".to_owned(),
+            ));
+        }
+        let body_text = data
+            .get("body_text")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                (
+                    "FAL_QUEUE_RESPONSE_INVALID".to_owned(),
+                    "Fal queue did not return a JSON response body".to_owned(),
+                )
+            })?;
+        serde_json::from_str(body_text).map_err(|error| {
+            (
+                "FAL_QUEUE_RESPONSE_INVALID".to_owned(),
+                format!("Fal queue response is invalid JSON: {error}"),
+            )
+        })
+    }
+
+    async fn qicut_generate_fal_audio(
+        &self,
+        project_id: &str,
+        board_id: &str,
+        node_id: &str,
+        operation_id: &str,
+        asset_id: &str,
+        plan: &qicut_canvas_audio_generation::QiCutCanvasAudioPlan,
+    ) -> Result<(), (String, String)> {
+        let fingerprint_bytes = serde_json::to_vec(&plan.expected_generation)
+            .map_err(|error| ("FAL_AUDIO_REQUEST_INVALID".to_owned(), error.to_string()))?;
+        let request_fingerprint = format!("{:x}", Sha256::digest(&fingerprint_bytes));
+        let now = qicut_unix_time_ms();
+        let reservation = QiCutFalAudioJob {
+            board_id: board_id.to_owned(),
+            node_id: node_id.to_owned(),
+            operation_id: operation_id.to_owned(),
+            asset_id: asset_id.to_owned(),
+            request_fingerprint,
+            service_id: plan.service_id.clone(),
+            model: plan.model.clone(),
+            status: "submitting".to_owned(),
+            request_id: None,
+            status_path: None,
+            response_path: None,
+            error: None,
+            imported_asset_id: None,
+            created_at_unix_ms: now,
+            updated_at_unix_ms: now,
+        };
+        let existing = self
+            .fal_audio_jobs
+            .reserve(project_id, reservation)
+            .map_err(|code| {
+                (
+                    code.to_owned(),
+                    format!("Fal audio operation could not be reserved: {code}"),
+                )
+            })?;
+        let job = if let Some(existing) = existing {
+            existing
+        } else {
+            let receipt = self
+                .qicut_fal_queue_json(
+                    project_id,
+                    &plan.service_id,
+                    "POST",
+                    plan.path.clone(),
+                    Some(plan.body.clone()),
+                )
+                .await?;
+            let request_id = receipt
+                .get("request_id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    (
+                        "FAL_QUEUE_RESPONSE_INVALID".to_owned(),
+                        "Fal accepted no request_id; QiCut will not resubmit this operation"
+                            .to_owned(),
+                    )
+                })?
+                .to_owned();
+            let status_url = receipt
+                .get("status_url")
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    (
+                        "FAL_QUEUE_RESPONSE_INVALID".to_owned(),
+                        "Fal accepted no status_url; QiCut will not resubmit this operation"
+                            .to_owned(),
+                    )
+                })?;
+            let response_url = receipt
+                .get("response_url")
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    (
+                        "FAL_QUEUE_RESPONSE_INVALID".to_owned(),
+                        "Fal accepted no response_url; QiCut will not resubmit this operation"
+                            .to_owned(),
+                    )
+                })?;
+            let status_path =
+                qicut_fal_queue_endpoint_path(status_url, &plan.model, &request_id, "status")
+                    .map_err(|message| ("FAL_QUEUE_RESPONSE_INVALID".to_owned(), message))?;
+            let response_path =
+                qicut_fal_queue_endpoint_path(response_url, &plan.model, &request_id, "response")
+                    .map_err(|message| ("FAL_QUEUE_RESPONSE_INVALID".to_owned(), message))?;
+            self.fal_audio_jobs
+                .accept(
+                    project_id,
+                    operation_id,
+                    request_id,
+                    status_path,
+                    response_path,
+                )
+                .map_err(|code| {
+                    (
+                        code.to_owned(),
+                        format!("Fal accepted the audio job but QiCut could not checkpoint it: {code}; do not create a replacement operation until checking Fal's queue"),
+                    )
+                })?;
+            self.fal_audio_jobs
+                .get(project_id, operation_id)
+                .map_err(|code| (code.to_owned(), code.to_owned()))?
+                .ok_or_else(|| {
+                    (
+                        "FAL_AUDIO_JOB_MISSING".to_owned(),
+                        "Fal queue checkpoint disappeared after submission".to_owned(),
+                    )
+                })?
+        };
+
+        match job.status.as_str() {
+            "submitting" => {
+                return Err((
+                    "FAL_SUBMISSION_INDETERMINATE".to_owned(),
+                    "QiCut reserved this operation before submission but did not save Fal's acknowledgement. QiCut will not submit it again. Check Fal's account queue; only use a new operation_id after confirming the task was not accepted.".to_owned(),
+                ));
+            }
+            "failed" => {
+                return Err((
+                    "FAL_AUDIO_FAILED".to_owned(),
+                    job.error
+                        .unwrap_or_else(|| "Fal marked this audio job as failed".to_owned()),
+                ));
+            }
+            "completed" => {
+                return Err((
+                    "FAL_AUDIO_ASSET_MISSING".to_owned(),
+                    "Fal marked this operation complete, but its imported project asset is missing; QiCut will not resubmit it".to_owned(),
+                ));
+            }
+            "accepted" => {}
+            _ => {
+                return Err((
+                    "FAL_AUDIO_JOB_INVALID".to_owned(),
+                    "Fal audio job has an invalid persisted state".to_owned(),
+                ));
+            }
+        }
+
+        let status_path = job.status_path.clone().ok_or_else(|| {
+            (
+                "FAL_AUDIO_JOB_INVALID".to_owned(),
+                "accepted Fal job has no status endpoint".to_owned(),
+            )
+        })?;
+        let response_path = job.response_path.clone().ok_or_else(|| {
+            (
+                "FAL_AUDIO_JOB_INVALID".to_owned(),
+                "accepted Fal job has no response endpoint".to_owned(),
+            )
+        })?;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(40);
+        loop {
+            let status = self
+                .qicut_fal_queue_json(
+                    project_id,
+                    &plan.service_id,
+                    "GET",
+                    status_path.clone(),
+                    None,
+                )
+                .await?;
+            match status.get("status").and_then(Value::as_str) {
+                Some("COMPLETED") if status.get("error").is_none_or(Value::is_null) => {
+                    break;
+                }
+                Some("COMPLETED") => {
+                    let message = status
+                        .get("error")
+                        .map(Value::to_string)
+                        .unwrap_or_else(|| {
+                            "Fal reported an error for a completed audio job".to_owned()
+                        });
+                    let _ = self
+                        .fal_audio_jobs
+                        .fail(project_id, operation_id, message.clone());
+                    return Err(("FAL_AUDIO_FAILED".to_owned(), message));
+                }
+                Some("FAILED" | "CANCELLED" | "CANCELED") => {
+                    let message = status
+                        .get("error")
+                        .map(Value::to_string)
+                        .unwrap_or_else(|| "Fal marked this audio job as failed".to_owned());
+                    let _ = self
+                        .fal_audio_jobs
+                        .fail(project_id, operation_id, message.clone());
+                    return Err(("FAL_AUDIO_FAILED".to_owned(), message));
+                }
+                Some("IN_QUEUE" | "IN_PROGRESS") => {}
+                other => {
+                    return Err((
+                        "FAL_QUEUE_STATUS_INVALID".to_owned(),
+                        format!("Fal returned an unsupported audio job status {other:?}"),
+                    ));
+                }
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err((
+                    "FAL_AUDIO_PENDING".to_owned(),
+                    format!(
+                        "Fal audio job {} is still running. Call canvas.generate_audio again with the same operation_id and generation parameters to resume polling without another submission.",
+                        job.request_id.as_deref().unwrap_or("unknown")
+                    ),
+                ));
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
+
+        let result = self
+            .qicut_fal_queue_json(project_id, &plan.service_id, "GET", response_path, None)
+            .await?;
+        let audio_url = result
+            .pointer("/audio/url")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                (
+                    "FAL_AUDIO_RESPONSE_INVALID".to_owned(),
+                    "Fal result has no audio.url".to_owned(),
+                )
+            })?
+            .to_owned();
+        let fallback_content_type = result
+            .pointer("/audio/content_type")
+            .and_then(Value::as_str)
+            .unwrap_or("audio/wav")
+            .to_owned();
+        let fetched = tokio::task::spawn_blocking(move || {
+            qicut_fetch_fal_audio_file(&audio_url, 256 << 20, Some(&fallback_content_type))
+        })
+        .await
+        .map_err(|error| ("FAL_AUDIO_DOWNLOAD_FAILED".to_owned(), error.to_string()))?
+        .map_err(|error| ("FAL_AUDIO_DOWNLOAD_FAILED".to_owned(), error.to_string()))?;
+        let mut temporary = tempfile::Builder::new()
+            .prefix("QiCut-Fal-Audio-")
+            .suffix(fetched.extension)
+            .tempfile()
+            .map_err(|error| ("FAL_AUDIO_IMPORT_FAILED".to_owned(), error.to_string()))?;
+        temporary
+            .write_all(&fetched.bytes)
+            .and_then(|()| temporary.as_file().sync_all())
+            .map_err(|error| ("FAL_AUDIO_IMPORT_FAILED".to_owned(), error.to_string()))?;
+        let analysis =
+            qicut_analyze_media_import(&QiCutMediaProbe::from_environment(), temporary.path())
+                .await
+                .map_err(|error| ("FAL_AUDIO_IMPORT_FAILED".to_owned(), error.to_string()))?;
+        if analysis.kind != QiCutAssetKind::Audio {
+            return Err((
+                "FAL_AUDIO_KIND_MISMATCH".to_owned(),
+                "Fal storage returned media that QiCut did not identify as audio".to_owned(),
+            ));
+        }
+        let current_project = self
+            .project_for(project_id)
+            .map_err(|message| ("PROJECT_ACCESS_ERROR".to_owned(), message))?;
+        let media_probe = Some((&analysis.media_info).into());
+        let generation = plan.expected_generation.clone();
+        let service_id = plan.service_id.clone();
+        let asset_id = asset_id.to_owned();
+        let import_target = format!("{}\0{}\0{}", board_id, node_id, operation_id);
+        let import_operation_id = format!(
+            "canvas-fal-audio-{:x}",
+            Sha256::digest(import_target.as_bytes())
+        );
+        let store = self.store.clone();
+        let import = tokio::task::spawn_blocking(move || {
+            store.import_media_file_with_provenance(
+                temporary.path(),
+                QiCutMediaImportRequest {
+                    media_dimensions: None,
+                    media_probe,
+                    asset_id,
+                    kind: analysis.kind,
+                    duration_us: analysis.duration_us,
+                    expected_revision: current_project.revision,
+                    operation_id: import_operation_id,
+                    provenance: Some(QiCutAssetProvenance {
+                        source: format!("qicut://service/{service_id}"),
+                        license: None,
+                        attribution: Some("Fal generated audio".to_owned()),
+                        generation: Some(generation),
+                    }),
+                },
+            )
+        })
+        .await
+        .map_err(|error| ("FAL_AUDIO_IMPORT_FAILED".to_owned(), error.to_string()))?
+        .map_err(|error| ("FAL_AUDIO_IMPORT_FAILED".to_owned(), error.to_string()))?;
+        self.fal_audio_jobs
+            .complete(project_id, operation_id, import.0.id.clone())
+            .map_err(|code| {
+                (
+                    code.to_owned(),
+                    format!("QiCut imported Fal audio, but could not persist the completion marker: {code}; retry with the same operation_id"),
+                )
+            })?;
+        Ok(())
     }
 
     #[tool(
@@ -25398,6 +25793,43 @@ fn qicut_service_upload_content_type(asset: &QiCutAsset) -> &'static str {
         (QiCutAssetKind::Video, "mkv") => "video/x-matroska",
         _ => "application/octet-stream",
     }
+}
+
+fn qicut_fal_queue_endpoint_path(
+    value: &str,
+    model: &str,
+    request_id: &str,
+    endpoint: &str,
+) -> Result<String, String> {
+    if request_id.is_empty()
+        || !request_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return Err("Fal request_id contains unsupported path characters".to_owned());
+    }
+    let url =
+        Url::parse(value).map_err(|error| format!("Fal queue endpoint is invalid: {error}"))?;
+    let request_path = format!("/{model}/requests/{request_id}");
+    let expected_path = match endpoint {
+        "status" => format!("{request_path}/status"),
+        "response" => request_path,
+        _ => return Err("Fal queue endpoint type is invalid".to_owned()),
+    };
+    if url.scheme() != "https"
+        || url.host_str() != Some("queue.fal.run")
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url.path() != expected_path
+    {
+        return Err(format!(
+            "Fal {endpoint} endpoint must use the matching queue.fal.run request path"
+        ));
+    }
+    Ok(url.path().to_owned())
 }
 
 fn qicut_service_media_extension(content_type: &str) -> Option<&'static str> {

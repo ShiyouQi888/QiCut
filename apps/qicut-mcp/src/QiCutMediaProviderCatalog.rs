@@ -158,6 +158,18 @@ pub(super) fn qicut_media_provider_catalog(services: &[QiCutServiceSummary]) -> 
             "notes": "Speech uses seed-tts-2.0; Canvas music and sound effects use seed-audio-1.0 with a stable operation-derived request ID."
         }),
         json!({
+            "id": "fal",
+            "name": "Fal music and sound-effect generation",
+            "media_kinds": ["audio"],
+            "actions": ["generate_music", "generate_sound_effect"],
+            "tools": ["canvas.generate_audio"],
+            "configuration": {"required": true, "type": "configured_qicut_service", "https_origin": "https://queue.fal.run", "matching_services": provider_service("queue.fal.run")},
+            "may_contact_network": true,
+            "may_incur_provider_costs": true,
+            "automatic_submit_retry": false,
+            "notes": "Uses Stable Audio 2.5 text-to-audio for 1-190 second music and sound effects, or Lyria 2 for fixed 30 second music. Queue submissions are checkpointed before dispatch and resumed without a duplicate paid submission. Audio files download from an allowlisted Fal storage CDN without forwarding the API key."
+        }),
+        json!({
             "id": "google_gemini_speech",
             "name": "Google Gemini speech synthesis",
             "media_kinds": ["audio"],

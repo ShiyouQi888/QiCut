@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 
 pub(super) const QICUT_ELEVENLABS_ORIGIN: &str = "https://api.elevenlabs.io";
 pub(super) const QICUT_DOUBAO_ORIGIN: &str = "https://openspeech.bytedance.com";
+pub(super) const QICUT_FAL_QUEUE_ORIGIN: &str = "https://queue.fal.run";
 
 #[derive(Clone, Hash, PartialEq, Eq)]
 struct QiCutCanvasAudioOperationKey {
@@ -73,6 +74,7 @@ fn qicut_operation_key(
 pub(super) enum QiCutCanvasAudioProvider {
     ElevenLabs,
     Doubao,
+    Fal,
 }
 
 impl QiCutCanvasAudioProvider {
@@ -80,6 +82,7 @@ impl QiCutCanvasAudioProvider {
         match self {
             Self::ElevenLabs => "elevenlabs",
             Self::Doubao => "doubao",
+            Self::Fal => "fal",
         }
     }
 
@@ -87,6 +90,7 @@ impl QiCutCanvasAudioProvider {
         match self {
             Self::ElevenLabs => QICUT_ELEVENLABS_ORIGIN,
             Self::Doubao => QICUT_DOUBAO_ORIGIN,
+            Self::Fal => QICUT_FAL_QUEUE_ORIGIN,
         }
     }
 }
@@ -146,6 +150,7 @@ pub(super) fn qicut_prepare_canvas_audio_plan(
     {
         Some("elevenlabs") => QiCutCanvasAudioProvider::ElevenLabs,
         Some("doubao") => QiCutCanvasAudioProvider::Doubao,
+        Some("fal") => QiCutCanvasAudioProvider::Fal,
         Some(other) => {
             return Err(qicut_error(
                 "UNSUPPORTED_AUDIO_PROVIDER",
@@ -155,6 +160,12 @@ pub(super) fn qicut_prepare_canvas_audio_plan(
         None if requested_model.as_deref() == Some("seed-audio-1.0") => {
             QiCutCanvasAudioProvider::Doubao
         }
+        None if requested_model
+            .as_deref()
+            .is_some_and(|model| model.starts_with("fal-ai/")) =>
+        {
+            QiCutCanvasAudioProvider::Fal
+        }
         None => QiCutCanvasAudioProvider::ElevenLabs,
     };
     let default_model = match (provider, task.media_kind) {
@@ -163,19 +174,14 @@ pub(super) fn qicut_prepare_canvas_audio_plan(
             "eleven_text_to_sound_v3"
         }
         (QiCutCanvasAudioProvider::Doubao, _) => "seed-audio-1.0",
+        (QiCutCanvasAudioProvider::Fal, QiCutCanvasMediaKind::Music) => {
+            "fal-ai/stable-audio-25/text-to-audio"
+        }
+        (QiCutCanvasAudioProvider::Fal, QiCutCanvasMediaKind::SoundEffect) => {
+            "fal-ai/stable-audio-25/text-to-audio"
+        }
         (_, _) => unreachable!("the media kind was checked above"),
     };
-    let path = match (provider, task.media_kind) {
-        (QiCutCanvasAudioProvider::ElevenLabs, QiCutCanvasMediaKind::Music) => {
-            "/v1/music?output_format=mp3_44100_128"
-        }
-        (QiCutCanvasAudioProvider::ElevenLabs, QiCutCanvasMediaKind::SoundEffect) => {
-            "/v1/sound-generation?output_format=mp3_44100_128"
-        }
-        (QiCutCanvasAudioProvider::Doubao, _) => "/api/v3/tts/create",
-        (_, _) => unreachable!("the media kind was checked above"),
-    };
-
     let options = task.options.clone().unwrap_or_default();
     if options.aspect_ratio.is_some()
         || options.frames
@@ -216,6 +222,17 @@ pub(super) fn qicut_prepare_canvas_audio_plan(
     }
     let model = requested_model.unwrap_or_else(|| default_model.to_owned());
     let model = model.trim().to_owned();
+    let path = match (provider, task.media_kind) {
+        (QiCutCanvasAudioProvider::ElevenLabs, QiCutCanvasMediaKind::Music) => {
+            "/v1/music?output_format=mp3_44100_128".to_owned()
+        }
+        (QiCutCanvasAudioProvider::ElevenLabs, QiCutCanvasMediaKind::SoundEffect) => {
+            "/v1/sound-generation?output_format=mp3_44100_128".to_owned()
+        }
+        (QiCutCanvasAudioProvider::Doubao, _) => "/api/v3/tts/create".to_owned(),
+        (QiCutCanvasAudioProvider::Fal, _) => format!("/{model}"),
+        (_, _) => unreachable!("the media kind was checked above"),
+    };
     let supported_model = match (provider, task.media_kind) {
         (QiCutCanvasAudioProvider::ElevenLabs, QiCutCanvasMediaKind::Music) => {
             matches!(model.as_str(), "music_v2_5" | "music_v2")
@@ -224,6 +241,13 @@ pub(super) fn qicut_prepare_canvas_audio_plan(
             model == "eleven_text_to_sound_v3"
         }
         (QiCutCanvasAudioProvider::Doubao, _) => model == "seed-audio-1.0",
+        (QiCutCanvasAudioProvider::Fal, QiCutCanvasMediaKind::Music) => matches!(
+            model.as_str(),
+            "fal-ai/stable-audio-25/text-to-audio" | "fal-ai/lyria2"
+        ),
+        (QiCutCanvasAudioProvider::Fal, QiCutCanvasMediaKind::SoundEffect) => {
+            model == "fal-ai/stable-audio-25/text-to-audio"
+        }
         (_, _) => false,
     };
     if !supported_model {
@@ -323,6 +347,25 @@ pub(super) fn qicut_prepare_canvas_audio_plan(
         }
         requested_duration_us = Some((duration_seconds * 1_000_000.0).round() as u64);
     }
+    if provider == QiCutCanvasAudioProvider::Fal && requested_duration_us.is_none() {
+        requested_duration_us = Some(if model == "fal-ai/lyria2" {
+            30_000_000
+        } else if task.media_kind == QiCutCanvasMediaKind::Music {
+            60_000_000
+        } else {
+            5_000_000
+        });
+    }
+    if provider == QiCutCanvasAudioProvider::Fal
+        && let Some(duration_us) = requested_duration_us
+    {
+        if model == "fal-ai/lyria2" {
+            requested_duration_us = Some(30_000_000);
+        } else {
+            let seconds = (duration_us.saturating_add(500_000) / 1_000_000).clamp(1, 190);
+            requested_duration_us = Some(seconds * 1_000_000);
+        }
+    }
     if let Some(duration_us) = requested_duration_us {
         let (minimum, maximum, minimum_seconds) = match (provider, task.media_kind) {
             (QiCutCanvasAudioProvider::ElevenLabs, QiCutCanvasMediaKind::Music) => {
@@ -332,6 +375,7 @@ pub(super) fn qicut_prepare_canvas_audio_plan(
                 (500_000, 30_000_000, "0.5")
             }
             (QiCutCanvasAudioProvider::Doubao, _) => (1_000_000, 120_000_000, "1"),
+            (QiCutCanvasAudioProvider::Fal, _) => (1_000_000, 190_000_000, "1"),
             _ => unreachable!("the media kind was checked above"),
         };
         if !(minimum..=maximum).contains(&duration_us) {
@@ -405,16 +449,21 @@ pub(super) fn qicut_prepare_canvas_audio_plan(
             "text_prompt": prompt,
             "audio_config": { "format": "mp3", "sample_rate": 44100 }
         }),
+        QiCutCanvasAudioProvider::Fal if model == "fal-ai/lyria2" => json!({ "prompt": prompt }),
+        QiCutCanvasAudioProvider::Fal => json!({
+            "prompt": prompt,
+            "seconds_total": requested_duration_us.unwrap_or(60_000_000) / 1_000_000
+        }),
     };
     let mut parameters = BTreeMap::from([
         ("media_kind".to_owned(), kind_name.to_owned()),
         ("provider".to_owned(), provider.id().to_owned()),
         (
             "response_format".to_owned(),
-            if provider == QiCutCanvasAudioProvider::ElevenLabs {
-                "mp3_44100_128"
-            } else {
-                "mp3_44100"
+            match provider {
+                QiCutCanvasAudioProvider::ElevenLabs => "mp3_44100_128",
+                QiCutCanvasAudioProvider::Doubao => "mp3_44100",
+                QiCutCanvasAudioProvider::Fal => "provider_default",
             }
             .to_owned(),
         ),
@@ -459,7 +508,7 @@ pub(super) fn qicut_prepare_canvas_audio_plan(
         service_id,
         provider,
         model,
-        path: path.to_owned(),
+        path,
         body,
         request_id,
         response_base64_json_pointer,
