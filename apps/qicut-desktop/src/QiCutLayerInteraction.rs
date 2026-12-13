@@ -105,6 +105,19 @@ pub(super) struct QiCutClipPositionDrag {
     keyframe_mode: bool,
 }
 
+pub(super) struct QiCutClipCropDrag {
+    edge: QiCutDesktopCropEdge,
+    clip_id: String,
+    expected_revision: u64,
+    image_rect: (i32, i32, i32, i32),
+    viewport: QiCutCompositionLayerViewport,
+    geometry: QiCutCompositionLayerScreenGeometry,
+    start_local_x: f64,
+    start_local_y: f64,
+    original_crop: qicut_project::QiCutCrop,
+    preview_crop: qicut_project::QiCutCrop,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct QiCutCompositionLayerScreenGeometry {
     pub(crate) bounds_x: f64,
@@ -123,6 +136,22 @@ pub(crate) struct QiCutCompositionLayerOverlay {
     pub(crate) viewport: QiCutCompositionLayerViewport,
     pub(crate) geometry: QiCutCompositionLayerScreenGeometry,
     pub(crate) mask: Option<qicut_project::QiCutMask>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct QiCutClipCropOverlay {
+    pub(crate) stage_width: u32,
+    pub(crate) stage_height: u32,
+    pub(crate) viewport: QiCutCompositionLayerViewport,
+    pub(crate) geometry: QiCutCompositionLayerScreenGeometry,
+    pub(crate) crop: qicut_project::QiCutCrop,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct QiCutClipCropOverlayScreenPoints {
+    pub(crate) clip_boundary: [(i32, i32); 4],
+    pub(crate) crop_boundary: [(i32, i32); 4],
+    pub(crate) edge_handles: [(i32, i32); 4],
 }
 
 #[derive(Clone, Copy)]
@@ -859,7 +888,9 @@ fn qicut_selected_clip_interaction(state: &QiCutDesktopState) -> Option<QiCutCli
         || state.review_panel_open
         || !matches!(
             state.inspector_mode,
-            QiCutDesktopInspectorMode::Animation | QiCutDesktopInspectorMode::Mask
+            QiCutDesktopInspectorMode::Animation
+                | QiCutDesktopInspectorMode::Crop
+                | QiCutDesktopInspectorMode::Mask
         )
     {
         return None;
@@ -1305,6 +1336,51 @@ pub(crate) fn qicut_composition_layer_overlay_screen_points(
     })
 }
 
+pub(crate) fn qicut_clip_crop_overlay_screen_points(
+    image_rect: (i32, i32, i32, i32),
+    overlay: QiCutClipCropOverlay,
+) -> Option<QiCutClipCropOverlayScreenPoints> {
+    if overlay.stage_width == 0 || overlay.stage_height == 0 {
+        return None;
+    }
+    let geometry = overlay.geometry;
+    let half_width = geometry.content_width / 2.0;
+    let half_height = geometry.content_height / 2.0;
+    let angle = geometry.rotation_deg.to_radians();
+    let project = |local_x: f64, local_y: f64| {
+        let stage_x = geometry.center_x + local_x * angle.cos() - local_y * angle.sin();
+        let stage_y = geometry.center_y + local_x * angle.sin() + local_y * angle.cos();
+        qicut_composition_layer_stage_to_screen(image_rect, overlay.viewport, stage_x, stage_y)
+    };
+    let clip_boundary = [
+        project(-half_width, -half_height)?,
+        project(half_width, -half_height)?,
+        project(half_width, half_height)?,
+        project(-half_width, half_height)?,
+    ];
+    let left = -half_width + geometry.content_width * overlay.crop.left_percent / 100.0;
+    let right = half_width - geometry.content_width * overlay.crop.right_percent / 100.0;
+    let top = -half_height + geometry.content_height * overlay.crop.top_percent / 100.0;
+    let bottom = half_height - geometry.content_height * overlay.crop.bottom_percent / 100.0;
+    let crop_boundary = [
+        project(left, top)?,
+        project(right, top)?,
+        project(right, bottom)?,
+        project(left, bottom)?,
+    ];
+    let edge_handles = [
+        project(0.0, top)?,
+        project(right, 0.0)?,
+        project(0.0, bottom)?,
+        project(left, 0.0)?,
+    ];
+    Some(QiCutClipCropOverlayScreenPoints {
+        clip_boundary,
+        crop_boundary,
+        edge_handles,
+    })
+}
+
 fn qicut_mask_handle_transform_kind(
     mask_points: &QiCutCompositionLayerMaskOverlayScreenPoints,
     overlay: QiCutCompositionLayerOverlay,
@@ -1375,6 +1451,9 @@ fn qicut_mask_handle_transform_kind(
 pub(crate) fn qicut_selected_clip_mask_overlay(
     state: &QiCutDesktopState,
 ) -> Option<QiCutCompositionLayerOverlay> {
+    if state.inspector_mode == QiCutDesktopInspectorMode::Crop {
+        return None;
+    }
     let interaction = qicut_selected_clip_interaction(state)?;
     let mask = interaction.mask?;
     let mut position = (interaction.position_x, interaction.position_y);
@@ -1472,6 +1551,134 @@ pub(crate) fn qicut_selected_clip_transform_overlay(
         ),
         mask: None,
     })
+}
+
+pub(crate) fn qicut_selected_clip_crop_overlay(
+    state: &QiCutDesktopState,
+) -> Option<QiCutClipCropOverlay> {
+    if state.inspector_mode != QiCutDesktopInspectorMode::Crop
+        || state.composition_layer_animation_target
+    {
+        return None;
+    }
+    let interaction = qicut_selected_clip_interaction(state)?;
+    let mut position = (interaction.position_x, interaction.position_y);
+    if let Some(drag) = state.clip_position_drag.as_ref()
+        && drag.clip_id == interaction.clip.id
+    {
+        position.0 += drag.preview_x - drag.original_x;
+        position.1 += drag.preview_y - drag.original_y;
+    }
+    let mut scale = (interaction.scale_x, interaction.scale_y);
+    let mut rotation = interaction.geometry.rotation_deg;
+    if let Some(drag) = state.clip_transform_drag.as_ref()
+        && drag.clip_id == interaction.clip.id
+    {
+        match (drag.kind, &drag.preview_value) {
+            (QiCutCompositionLayerTransformKind::Scale { .. }, QiCutValue::Vector2 { x, y }) => {
+                scale = (*x, *y)
+            }
+            (QiCutCompositionLayerTransformKind::Rotation, QiCutValue::Scalar { value }) => {
+                rotation = *value;
+            }
+            _ => {}
+        }
+    }
+    let crop = state
+        .clip_crop_drag
+        .as_ref()
+        .filter(|drag| drag.clip_id == interaction.clip.id)
+        .map_or(interaction.clip.visual.crop, |drag| drag.preview_crop);
+    Some(QiCutClipCropOverlay {
+        stage_width: interaction.viewport.canvas_width,
+        stage_height: interaction.viewport.canvas_height,
+        viewport: interaction.viewport,
+        geometry: qicut_clip_screen_geometry_with_override(
+            &interaction,
+            Some(position),
+            Some(scale),
+            Some(rotation),
+        ),
+        crop,
+    })
+}
+
+pub(crate) fn qicut_begin_selected_clip_crop_drag(
+    image_rect: (i32, i32, i32, i32),
+    screen_x: i32,
+    screen_y: i32,
+) -> Result<bool, String> {
+    if !(image_rect.0..image_rect.2).contains(&screen_x)
+        || !(image_rect.1..image_rect.3).contains(&screen_y)
+    {
+        return Ok(false);
+    }
+    let mut state =
+        qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    if state.inspector_mode != QiCutDesktopInspectorMode::Crop
+        || state.composition_layer_animation_target
+    {
+        return Ok(false);
+    }
+    let Some(interaction) = qicut_selected_clip_interaction(&state) else {
+        return Ok(false);
+    };
+    let overlay = QiCutClipCropOverlay {
+        stage_width: interaction.viewport.canvas_width,
+        stage_height: interaction.viewport.canvas_height,
+        viewport: interaction.viewport,
+        geometry: interaction.geometry,
+        crop: interaction.clip.visual.crop,
+    };
+    let Some(points) = qicut_clip_crop_overlay_screen_points(image_rect, overlay) else {
+        return Ok(false);
+    };
+    let edge = points
+        .edge_handles
+        .iter()
+        .enumerate()
+        .find_map(|(index, (handle_x, handle_y))| {
+            let dx = i64::from(screen_x) - i64::from(*handle_x);
+            let dy = i64::from(screen_y) - i64::from(*handle_y);
+            (dx.saturating_mul(dx).saturating_add(dy.saturating_mul(dy)) <= 144).then_some(
+                [
+                    QiCutDesktopCropEdge::Top,
+                    QiCutDesktopCropEdge::Right,
+                    QiCutDesktopCropEdge::Bottom,
+                    QiCutDesktopCropEdge::Left,
+                ][index],
+            )
+        });
+    let Some(edge) = edge else {
+        return Ok(false);
+    };
+    let Some((stage_x, stage_y)) = qicut_composition_layer_screen_to_stage(
+        image_rect,
+        interaction.viewport,
+        screen_x,
+        screen_y,
+    ) else {
+        return Ok(false);
+    };
+    let angle = -interaction.geometry.rotation_deg.to_radians();
+    let world_x = stage_x - interaction.geometry.center_x;
+    let world_y = stage_y - interaction.geometry.center_y;
+    let start_local_x = world_x * angle.cos() - world_y * angle.sin();
+    let start_local_y = world_x * angle.sin() + world_y * angle.cos();
+    let crop = interaction.clip.visual.crop;
+    state.clip_crop_drag = Some(QiCutClipCropDrag {
+        edge,
+        clip_id: interaction.clip.id,
+        expected_revision: interaction.expected_revision,
+        image_rect,
+        viewport: interaction.viewport,
+        geometry: interaction.geometry,
+        start_local_x,
+        start_local_y,
+        original_crop: crop,
+        preview_crop: crop,
+    });
+    Ok(true)
 }
 
 pub(crate) fn qicut_begin_selected_clip_mask_drag(
@@ -1947,6 +2154,85 @@ pub(crate) fn qicut_finish_clip_position_drag() -> Result<bool, String> {
 pub(crate) fn qicut_cancel_clip_position_drag() {
     if let Some(mut state) = qicut_lock_state() {
         state.clip_position_drag = None;
+    }
+}
+
+pub(crate) fn qicut_clip_crop_drag_active() -> bool {
+    qicut_lock_state().is_some_and(|state| state.clip_crop_drag.is_some())
+}
+
+pub(crate) fn qicut_update_clip_crop_drag(screen_x: i32, screen_y: i32) {
+    let Some(mut state) = qicut_lock_state() else {
+        return;
+    };
+    let Some(drag) = state.clip_crop_drag.as_mut() else {
+        return;
+    };
+    let Some((stage_x, stage_y)) =
+        qicut_composition_layer_screen_to_stage(drag.image_rect, drag.viewport, screen_x, screen_y)
+    else {
+        return;
+    };
+    let angle = -drag.geometry.rotation_deg.to_radians();
+    let world_x = stage_x - drag.geometry.center_x;
+    let world_y = stage_y - drag.geometry.center_y;
+    let local_x = world_x * angle.cos() - world_y * angle.sin();
+    let local_y = world_x * angle.sin() + world_y * angle.cos();
+    let delta_x_percent =
+        (local_x - drag.start_local_x) * 100.0 / drag.geometry.content_width.max(1.0);
+    let delta_y_percent =
+        (local_y - drag.start_local_y) * 100.0 / drag.geometry.content_height.max(1.0);
+    let mut crop = drag.original_crop;
+    match drag.edge {
+        QiCutDesktopCropEdge::Top => {
+            crop.top_percent = (crop.top_percent + delta_y_percent).clamp(-100.0, 100.0);
+        }
+        QiCutDesktopCropEdge::Right => {
+            crop.right_percent = (crop.right_percent - delta_x_percent).clamp(-100.0, 100.0);
+        }
+        QiCutDesktopCropEdge::Bottom => {
+            crop.bottom_percent = (crop.bottom_percent - delta_y_percent).clamp(-100.0, 100.0);
+        }
+        QiCutDesktopCropEdge::Left => {
+            crop.left_percent = (crop.left_percent + delta_x_percent).clamp(-100.0, 100.0);
+        }
+    }
+    drag.preview_crop = crop;
+    let value = match drag.edge {
+        QiCutDesktopCropEdge::Top => crop.top_percent,
+        QiCutDesktopCropEdge::Right => crop.right_percent,
+        QiCutDesktopCropEdge::Bottom => crop.bottom_percent,
+        QiCutDesktopCropEdge::Left => crop.left_percent,
+    };
+    state.status = format!("Adjusting QiCut clip {:?} crop to {value:.1}%", drag.edge);
+}
+
+pub(crate) fn qicut_finish_clip_crop_drag() -> Result<bool, String> {
+    let Some(mut state) = qicut_lock_state() else {
+        return Err("QiCut editor state is unavailable".to_owned());
+    };
+    let Some(drag) = state.clip_crop_drag.take() else {
+        return Ok(false);
+    };
+    if drag.preview_crop == drag.original_crop {
+        return Ok(false);
+    }
+    let status = format!("Adjusted QiCut clip {:?} crop", drag.edge);
+    drop(state);
+    qicut_apply_command_at_revision(
+        QiCutEditCommand::SetClipCrop {
+            clip_id: drag.clip_id,
+            crop: drag.preview_crop,
+        },
+        status,
+        drag.expected_revision,
+    )?;
+    Ok(true)
+}
+
+pub(crate) fn qicut_cancel_clip_crop_drag() {
+    if let Some(mut state) = qicut_lock_state() {
+        state.clip_crop_drag = None;
     }
 }
 

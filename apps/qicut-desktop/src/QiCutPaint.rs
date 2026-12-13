@@ -1212,6 +1212,9 @@ unsafe fn qicut_draw_preview_panel(
                 if let Some(overlay) = layer_overlay {
                     qicut_draw_composition_layer_overlay(hdc, preview, &frame_rect, overlay);
                 }
+                if let Some(overlay) = qicut_editor::qicut_selected_clip_crop_overlay(state) {
+                    qicut_draw_clip_crop_overlay(hdc, preview, &frame_rect, overlay);
+                }
                 if let Some(overlay) = qicut_editor::qicut_selected_clip_mask_overlay(state) {
                     qicut_draw_clip_mask_overlay(hdc, preview, &frame_rect, overlay);
                 }
@@ -8243,6 +8246,94 @@ unsafe fn qicut_draw_clip_mask_overlay(
         && let Some(mask_points) = points.mask
     {
         unsafe { qicut_draw_mask_overlay_points(hdc, image_rect, mask_points) };
+    }
+}
+
+unsafe fn qicut_draw_clip_crop_overlay(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    preview: &QiCutPreviewFrame,
+    target: &RECT,
+    overlay: qicut_editor::QiCutClipCropOverlay,
+) {
+    if preview.width == 0 || preview.height == 0 {
+        return;
+    }
+    let target_width = (target.right - target.left).max(1);
+    let target_height = (target.bottom - target.top).max(1);
+    let scale = (f64::from(target_width) / f64::from(preview.width))
+        .min(f64::from(target_height) / f64::from(preview.height));
+    let image_width = (f64::from(preview.width) * scale).round() as i32;
+    let image_height = (f64::from(preview.height) * scale).round() as i32;
+    let image_left = target.left + (target_width - image_width) / 2;
+    let image_top = target.top + (target_height - image_height) / 2;
+    let image_rect = (
+        image_left,
+        image_top,
+        image_left + image_width,
+        image_top + image_height,
+    );
+    let Some(points) = qicut_editor::qicut_clip_crop_overlay_screen_points(image_rect, overlay)
+    else {
+        return;
+    };
+    let saved_dc = unsafe { SaveDC(hdc) };
+    if saved_dc != 0 {
+        let _ = unsafe {
+            IntersectClipRect(hdc, image_rect.0, image_rect.1, image_rect.2, image_rect.3)
+        };
+    }
+    let clip_pen = unsafe { CreatePen(PS_SOLID, 1, QICUT_TEXT_MUTED) };
+    if !clip_pen.is_null() {
+        unsafe {
+            let previous = SelectObject(hdc, clip_pen as _);
+            let _ = MoveToEx(
+                hdc,
+                points.clip_boundary[0].0,
+                points.clip_boundary[0].1,
+                std::ptr::null_mut(),
+            );
+            for (x, y) in points.clip_boundary.iter().skip(1).copied() {
+                let _ = LineTo(hdc, x, y);
+            }
+            let _ = LineTo(hdc, points.clip_boundary[0].0, points.clip_boundary[0].1);
+            SelectObject(hdc, previous);
+            DeleteObject(clip_pen as _);
+        }
+    }
+    let crop_pen = unsafe { CreatePen(PS_SOLID, 2, QICUT_ACCENT) };
+    if !crop_pen.is_null() {
+        unsafe {
+            let previous = SelectObject(hdc, crop_pen as _);
+            let _ = MoveToEx(
+                hdc,
+                points.crop_boundary[0].0,
+                points.crop_boundary[0].1,
+                std::ptr::null_mut(),
+            );
+            for (x, y) in points.crop_boundary.iter().skip(1).copied() {
+                let _ = LineTo(hdc, x, y);
+            }
+            let _ = LineTo(hdc, points.crop_boundary[0].0, points.crop_boundary[0].1);
+            SelectObject(hdc, previous);
+            DeleteObject(crop_pen as _);
+        }
+    }
+    for (x, y) in points.edge_handles {
+        unsafe {
+            qicut_fill_rect(
+                hdc,
+                RECT {
+                    left: x - 5,
+                    top: y - 5,
+                    right: x + 6,
+                    bottom: y + 6,
+                },
+                QICUT_ACCENT,
+            );
+        }
+    }
+    if saved_dc != 0 {
+        let _ = unsafe { RestoreDC(hdc, saved_dc) };
     }
 }
 

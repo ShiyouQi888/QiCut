@@ -115,23 +115,26 @@ pub(super) use qicut_color_activity::{QiCutColorActivityActor, QiCutColorActivit
 mod qicut_layer_interaction;
 
 use qicut_layer_interaction::{
-    QiCutClipPositionDrag, QiCutClipTransformDrag, QiCutCompositionLayerDrag,
+    QiCutClipCropDrag, QiCutClipPositionDrag, QiCutClipTransformDrag, QiCutCompositionLayerDrag,
     QiCutCompositionLayerTransformDrag,
 };
 pub(super) use qicut_layer_interaction::{
-    QiCutCompositionLayerMaskOverlayScreenPoints, QiCutCompositionLayerOverlay,
+    QiCutClipCropOverlay, QiCutCompositionLayerMaskOverlayScreenPoints,
+    QiCutCompositionLayerOverlay, qicut_begin_selected_clip_crop_drag,
     qicut_begin_selected_clip_mask_drag, qicut_begin_selected_clip_position_drag,
     qicut_begin_selected_clip_transform_drag, qicut_begin_selected_composition_layer_drag,
-    qicut_begin_selected_composition_layer_transform_drag, qicut_cancel_clip_position_drag,
-    qicut_cancel_clip_transform_drag, qicut_cancel_composition_layer_drag,
-    qicut_clip_position_drag_active, qicut_clip_transform_drag_active,
-    qicut_composition_layer_drag_active, qicut_composition_layer_drag_bounds,
-    qicut_composition_layer_overlay_screen_points, qicut_finish_clip_position_drag,
-    qicut_finish_clip_transform_drag, qicut_finish_composition_layer_drag,
-    qicut_hit_test_selected_composition_layer, qicut_nudge_selected_composition_layer,
+    qicut_begin_selected_composition_layer_transform_drag, qicut_cancel_clip_crop_drag,
+    qicut_cancel_clip_position_drag, qicut_cancel_clip_transform_drag,
+    qicut_cancel_composition_layer_drag, qicut_clip_crop_drag_active,
+    qicut_clip_crop_overlay_screen_points, qicut_clip_position_drag_active,
+    qicut_clip_transform_drag_active, qicut_composition_layer_drag_active,
+    qicut_composition_layer_drag_bounds, qicut_composition_layer_overlay_screen_points,
+    qicut_finish_clip_crop_drag, qicut_finish_clip_position_drag, qicut_finish_clip_transform_drag,
+    qicut_finish_composition_layer_drag, qicut_hit_test_selected_composition_layer,
+    qicut_nudge_selected_composition_layer, qicut_selected_clip_crop_overlay,
     qicut_selected_clip_mask_overlay, qicut_selected_clip_transform_overlay,
     qicut_selected_composition_layer_index, qicut_selected_composition_layer_overlay,
-    qicut_update_clip_position_drag, qicut_update_clip_transform_drag,
+    qicut_update_clip_crop_drag, qicut_update_clip_position_drag, qicut_update_clip_transform_drag,
     qicut_update_composition_layer_drag,
 };
 
@@ -827,6 +830,7 @@ pub(super) struct QiCutDesktopState {
     canvas_drag: Option<QiCutCanvasDrag>,
     composition_layer_drag: Option<QiCutCompositionLayerDrag>,
     composition_layer_transform_drag: Option<QiCutCompositionLayerTransformDrag>,
+    clip_crop_drag: Option<QiCutClipCropDrag>,
     clip_transform_drag: Option<QiCutClipTransformDrag>,
     clip_position_drag: Option<QiCutClipPositionDrag>,
     pub(super) review_annotation_scroll: usize,

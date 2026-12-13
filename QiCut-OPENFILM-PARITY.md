@@ -704,3 +704,7 @@ Source audit of `packages/openfilm/src/timeline.mjs`, `packages/openfilm/SPEC.md
 2026-12-13 项目 Agent Skill 生命周期：补齐独立项目技能 MCP `skill.install/update/uninstall`，与既有 skills-index/resource 发现形成闭环。安装只接受有界 UTF-8 `SKILL.md`，验证封闭 YAML frontmatter 中的 `name` 与 `description`，原子发布且不获取或执行伴随文件；更新/卸载要求 index 暴露的 SHA-256 compare-and-swap，更新归档旧 Markdown，卸载移动整个独立技能目录到项目归档。插件根技能受保护，工程锁覆盖所有写入，三项写操作沿用桌面显式审批。同步 MCP API、系统提示、README 与架构文档。
 
 2026-12-13 OpenFilm 官方社区 Agent Skill 目录：新增 MCP 固定官方目录 `skill.catalog.list/read/install/update`。索引使用 10 分钟内存缓存；写入操作强制刷新索引、只接受精确仓库/提交和带 SHA-256 清单的 `SKILL.md`，再校验 UTF-8、大小、摘要和 frontmatter。工程技能索引包含来源仓库、路径、版本、提交和内容摘要；社区更新只接受原来源、当前摘要匹配的安装项，归档旧 Markdown 与来源。请求仅访问固定 raw.githubusercontent.com HTTPS origin、无凭据、禁用重定向、带 cache-busting 参数；不下载 companion，不执行技能代码。无效、无清单或撤回条目不会进入可安装目录。用户级/跨工程市场、自定义目录、全局撤回扫描和许可/授权管理仍未实现。同步系统提示、能力清单、MCP API、README、架构和 parity 台账。
+
+## 2026-12-13 Native canvas crop handles
+
+The desktop Crop inspector now draws both the full fitted clip bounds and the active crop inset in the sequence preview. Top/right/bottom/left handles drag the corresponding percent inset, including clips with 2D rotation or supported 3D projection. Preview feedback follows the pointer; release records one revision-checked, undoable `SetClipCrop` edit, and Escape or lost capture cancels. MCP continues to use the existing `clip.set_crop` interface. Crop is still static and is not an animation property. No tests were run.

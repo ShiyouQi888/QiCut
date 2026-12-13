@@ -848,6 +848,19 @@ unsafe extern "system" fn qicut_window_proc(
                 if let Some(image_rect) = qicut_review_image_rect(hwnd) {
                     let screen_x = (lparam as i16) as i32;
                     let screen_y = ((lparam >> 16) as i16) as i32;
+                    match qicut_editor::qicut_begin_selected_clip_crop_drag(
+                        image_rect, screen_x, screen_y,
+                    ) {
+                        Ok(true) => {
+                            SetCapture(hwnd);
+                            InvalidateRect(hwnd, null(), 0);
+                            return 0;
+                        }
+                        Ok(false) => {}
+                        Err(error) => {
+                            qicut_set_status(format!("Clip crop drag unavailable: {error}"));
+                        }
+                    }
                     match qicut_editor::qicut_begin_selected_clip_mask_drag(
                         image_rect,
                         screen_x,
@@ -1137,6 +1150,14 @@ unsafe extern "system" fn qicut_window_proc(
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
                 }
+                if qicut_editor::qicut_clip_crop_drag_active() {
+                    qicut_editor::qicut_update_clip_crop_drag(
+                        (lparam as i16) as i32,
+                        ((lparam >> 16) as i16) as i32,
+                    );
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
                 if qicut_editor::qicut_clip_transform_drag_active() {
                     qicut_editor::qicut_update_clip_transform_drag(
                         (lparam as i16) as i32,
@@ -1340,6 +1361,10 @@ unsafe extern "system" fn qicut_window_proc(
                     qicut_editor::qicut_cancel_motion_graph_drag();
                     InvalidateRect(hwnd, null(), 0);
                 }
+                if qicut_editor::qicut_clip_crop_drag_active() {
+                    qicut_editor::qicut_cancel_clip_crop_drag();
+                    InvalidateRect(hwnd, null(), 0);
+                }
                 if qicut_editor::qicut_clip_transform_drag_active() {
                     qicut_editor::qicut_cancel_clip_transform_drag();
                     InvalidateRect(hwnd, null(), 0);
@@ -1487,6 +1512,27 @@ unsafe extern "system" fn qicut_window_proc(
                         qicut_set_status(format!("Curve edit failed: {error}"));
                     }
                     ReleaseCapture();
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
+                if qicut_editor::qicut_clip_crop_drag_active() {
+                    qicut_editor::qicut_update_clip_crop_drag(
+                        (lparam as i16) as i32,
+                        ((lparam >> 16) as i16) as i32,
+                    );
+                    let result = qicut_editor::qicut_finish_clip_crop_drag();
+                    ReleaseCapture();
+                    match result {
+                        Ok(true) => {
+                            if let Err(error) = qicut_editor::qicut_spawn_preview(hwnd) {
+                                qicut_set_status(format!(
+                                    "Clip crop updated; preview refresh failed: {error}"
+                                ));
+                            }
+                        }
+                        Ok(false) => {}
+                        Err(error) => qicut_set_status(format!("Clip crop failed: {error}")),
+                    }
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
                 }
@@ -1944,6 +1990,14 @@ unsafe extern "system" fn qicut_window_proc(
                     && qicut_editor::qicut_clip_position_drag_active()
                 {
                     qicut_editor::qicut_cancel_clip_position_drag();
+                    ReleaseCapture();
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
+                if wparam as u32 == u32::from(VK_ESCAPE)
+                    && qicut_editor::qicut_clip_crop_drag_active()
+                {
+                    qicut_editor::qicut_cancel_clip_crop_drag();
                     ReleaseCapture();
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
