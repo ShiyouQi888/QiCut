@@ -40,7 +40,7 @@ mod qicut_fal_video;
 #[path = "QiCutFalVideoJobs.rs"]
 mod qicut_fal_video_jobs;
 #[path = "QiCutFcpXmlImport.rs"]
-mod qicut_fcpxml_import;
+pub(crate) mod qicut_fcpxml_import;
 #[path = "QiCutFcpXmlInterchange.rs"]
 mod qicut_fcpxml_interchange;
 #[path = "QiCutFreezeFrame.rs"]
@@ -30403,6 +30403,7 @@ fn qicut_openfilm_image_dimensions(ratio: &str, size: &str) -> Option<(u32, u32)
     (width > 0 && height > 0).then_some((width, height))
 }
 
+#[allow(dead_code)] // The CLI hosts QiCutMcpServer in-process; the separate MCP binary uses this stdio entrypoint.
 pub async fn run_qicut_mcp(store: QiCutProjectStore, project: &QiCutProject) -> anyhow::Result<()> {
     let service = QiCutMcpServer::new(store, project)
         .map_err(anyhow::Error::msg)?

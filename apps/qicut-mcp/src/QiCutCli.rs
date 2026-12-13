@@ -1,14 +1,17 @@
+#![recursion_limit = "512"]
+
 //! QiCut command line for environment diagnosis and project inspection.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     env,
     io::{Read, Write},
     path::{Path, PathBuf},
     process::{Command, ExitCode},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use anyhow::Context;
 use clap::{Parser, Subcommand, ValueEnum};
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage, imageops::FilterType};
 use qicut_core::{
@@ -21,7 +24,7 @@ use qicut_media::{
 };
 use qicut_openfilm::QiCutOpenFilmImporter;
 use qicut_project::{
-    QiCutAssetDimensions, QiCutAssetKind, QiCutAssetProvenance, QiCutSequence,
+    QiCutAssetDimensions, QiCutAssetKind, QiCutAssetProvenance, QiCutProject, QiCutSequence,
     qicut_build_canvas_template, qicut_canvas_template_catalog,
 };
 use qicut_render::{
@@ -34,14 +37,15 @@ use qicut_services::{
     QiCutMcpStdioServerInput, QiCutMcpStdioStore, QiCutServiceConfigInput, QiCutServiceStore,
     qicut_fetch_openfilm_library_file,
 };
+use rmcp::ServiceExt;
 use serde::Serialize;
 use serde_json::json;
 use zeroize::Zeroizing;
 
-#[path = "QiCutFcpXmlImport.rs"]
-mod qicut_fcpxml_import;
 #[path = "QiCutGuides.rs"]
 mod qicut_guides;
+#[path = "QiCutMCP.rs"]
+mod qicut_mcp;
 
 #[derive(Debug, Parser)]
 #[command(name = "qicut", version, about = "QiCut project and media tools")]
@@ -551,6 +555,30 @@ enum QiCutServiceCliCommand {
 
 #[derive(Debug, Subcommand)]
 enum QiCutCliMcpCommand {
+    /// List the tools exposed by the local QiCut MCP server for a project.
+    Tools {
+        /// A QiCut.project.json file or its containing project directory.
+        #[arg(long, value_name = "PROJECT")]
+        project: PathBuf,
+    },
+    /// Call one tool exposed by the local QiCut MCP server.
+    Call {
+        /// A QiCut.project.json file or its containing project directory.
+        #[arg(long, value_name = "PROJECT")]
+        project: PathBuf,
+        /// MCP tool name returned by qicut mcp tools.
+        #[arg(long)]
+        tool: String,
+        /// Tool arguments as a JSON object.
+        #[arg(long, conflicts_with = "arguments_file")]
+        arguments_json: Option<String>,
+        /// Read tool arguments from a UTF-8 JSON file.
+        #[arg(long, conflicts_with = "arguments_json")]
+        arguments_file: Option<PathBuf>,
+        /// Explicitly authorize a tool without a read-only annotation.
+        #[arg(long)]
+        yes: bool,
+    },
     /// Manage local MCP servers launched directly over stdio.
     Stdio {
         #[command(subcommand)]
@@ -658,7 +686,7 @@ async fn qicut_run(cli: QiCutCli) -> anyhow::Result<ExitCode> {
         },
         QiCutCliCommand::Get { command } => qicut_get(command).await,
         QiCutCliCommand::Service { command } => qicut_service_cli(command),
-        QiCutCliCommand::Mcp { command } => qicut_mcp_cli(command),
+        QiCutCliCommand::Mcp { command } => qicut_mcp_cli(command).await,
         QiCutCliCommand::Canvas { command } => qicut_canvas_cli(command),
         QiCutCliCommand::Open { project } => qicut_open(&project),
         QiCutCliCommand::Inspect { project } => qicut_inspect(&project),
@@ -991,7 +1019,7 @@ fn qicut_import_fcpxml(
     }
     let asset_map = qicut_parse_cli_id_map(asset_entries, "asset-map")?;
     let track_map = qicut_parse_cli_id_map(track_entries, "track-map")?;
-    let imported = qicut_fcpxml_import::qicut_import_fcpxml(
+    let imported = qicut_mcp::qicut_fcpxml_import::qicut_import_fcpxml(
         &snapshot,
         sequence_id,
         clip_id_prefix,
@@ -1447,9 +1475,263 @@ fn qicut_service_cli(command: QiCutServiceCliCommand) -> anyhow::Result<ExitCode
     Ok(ExitCode::SUCCESS)
 }
 
-fn qicut_mcp_cli(command: QiCutCliMcpCommand) -> anyhow::Result<ExitCode> {
+async fn qicut_mcp_cli(command: QiCutCliMcpCommand) -> anyhow::Result<ExitCode> {
     match command {
+        QiCutCliMcpCommand::Tools { project } => {
+            let (snapshot, mut client, server) = qicut_mcp_local_connect(&project).await?;
+            let result =
+                match tokio::time::timeout(
+                    Duration::from_secs(30),
+                    qicut_mcp_local_list_tools(&mut client),
+                )
+                .await
+                {
+                    Ok(Ok(tools)) => Ok(json!({
+                        "product": "QiCut",
+                        "project_id": snapshot.project_id,
+                        "tools": tools
+                    })),
+                    Ok(Err(error)) => Err(error),
+                    Err(error) => Err(anyhow::Error::new(error)
+                        .context("listing local QiCut MCP tools timed out")),
+                };
+            let output = qicut_mcp_local_close(client, server, result).await?;
+            qicut_mcp_local_check_size(&output)?;
+            println!("{}", serde_json::to_string_pretty(&output)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        QiCutCliMcpCommand::Call {
+            project,
+            tool,
+            arguments_json,
+            arguments_file,
+            yes,
+        } => {
+            let arguments = qicut_mcp_cli_arguments(arguments_json, arguments_file)?;
+            let (snapshot, mut client, server) = qicut_mcp_local_connect(&project).await?;
+            let result = match tokio::time::timeout(Duration::from_secs(120), async {
+                let tools = qicut_mcp_local_list_tools(&mut client).await?;
+                let descriptor = tools
+                    .iter()
+                    .find(|descriptor| {
+                        descriptor.get("name").and_then(serde_json::Value::as_str)
+                            == Some(&tool)
+                    })
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("QiCut MCP tool {tool:?} is not available")
+                    })?;
+                let read_only = descriptor
+                    .get("annotations")
+                    .and_then(|annotations| annotations.get("readOnlyHint"))
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(true);
+                anyhow::ensure!(
+                    read_only || yes,
+                    "QiCut MCP tool {tool:?} is not marked read-only; review its schema and rerun with --yes to authorize it"
+                );
+                if let Some(requested_project_id) = arguments.get("project_id") {
+                    anyhow::ensure!(
+                        requested_project_id.as_str() == Some(snapshot.project_id.as_str()),
+                        "tool argument project_id must match the opened QiCut project ({})",
+                        snapshot.project_id
+                    );
+                }
+                let response = client
+                    .call_tool_once(
+                        rmcp::model::CallToolRequestParams::new(tool.clone())
+                            .with_arguments(arguments),
+                    )
+                    .await
+                    .context("local QiCut MCP tools/call failed")?;
+                let value = match response {
+                    rmcp::model::CallToolResponse::Complete(result) => {
+                        serde_json::to_value(result)?
+                    }
+                    rmcp::model::CallToolResponse::InputRequired(_) => {
+                        anyhow::bail!("QiCut MCP tool requested interactive client input")
+                    }
+                    rmcp::model::CallToolResponse::Task(task) => serde_json::to_value(task)?,
+                    _ => anyhow::bail!("QiCut MCP server returned an unsupported tool result"),
+                };
+                qicut_mcp_local_check_size(&value)?;
+                Ok::<_, anyhow::Error>(json!({
+                    "product": "QiCut",
+                    "project_id": snapshot.project_id,
+                    "tool": tool,
+                    "result": value
+                }))
+            })
+            .await
+            {
+                Ok(result) => result,
+                Err(error) => Err(anyhow::Error::new(error).context("QiCut MCP tool call timed out")),
+            };
+            let output = qicut_mcp_local_close(client, server, result).await?;
+            qicut_mcp_local_check_size(&output)?;
+            println!("{}", serde_json::to_string_pretty(&output)?);
+            Ok(ExitCode::SUCCESS)
+        }
         QiCutCliMcpCommand::Stdio { command } => qicut_mcp_stdio_cli(command),
+    }
+}
+
+type QiCutLocalMcpClient = rmcp::service::RunningService<rmcp::RoleClient, ()>;
+type QiCutLocalMcpServer =
+    rmcp::service::RunningService<rmcp::RoleServer, qicut_mcp::QiCutMcpServer>;
+
+async fn qicut_mcp_local_connect(
+    project_path: &Path,
+) -> anyhow::Result<(QiCutProject, QiCutLocalMcpClient, QiCutLocalMcpServer)> {
+    let manifest = if project_path.is_dir() {
+        project_path.join(qicut_core::QICUT_MANIFEST_NAME)
+    } else {
+        project_path.to_path_buf()
+    };
+    let manifest = std::fs::canonicalize(&manifest)
+        .with_context(|| format!("cannot resolve QiCut project {}", manifest.display()))?;
+    let store = QiCutProjectStore::open(&manifest)
+        .with_context(|| format!("cannot open QiCut project {}", manifest.display()))?;
+    let snapshot = store.snapshot()?;
+    let server = qicut_mcp::QiCutMcpServer::new(store, &snapshot).map_err(anyhow::Error::msg)?;
+
+    let (client_io, server_io) = tokio::io::duplex(256 * 1024);
+    let (client_read, client_write) = tokio::io::split(client_io);
+    let (server_read, server_write) = tokio::io::split(server_io);
+    let server_transport =
+        rmcp::transport::async_rw::AsyncRwTransport::new(server_read, server_write);
+    let mut server = server.serve(server_transport).await?;
+    let client_transport =
+        rmcp::transport::async_rw::AsyncRwTransport::new(client_read, client_write);
+    let client =
+        match tokio::time::timeout(Duration::from_secs(15), ().serve(client_transport)).await {
+            Ok(Ok(client)) => client,
+            Ok(Err(error)) => {
+                let _ = server.close_with_timeout(Duration::from_secs(3)).await;
+                return Err(error.into());
+            }
+            Err(error) => {
+                let _ = server.close_with_timeout(Duration::from_secs(3)).await;
+                return Err(
+                    anyhow::Error::new(error).context("local QiCut MCP initialization timed out")
+                );
+            }
+        };
+    Ok((snapshot, client, server))
+}
+
+async fn qicut_mcp_local_list_tools(
+    client: &mut QiCutLocalMcpClient,
+) -> anyhow::Result<Vec<serde_json::Value>> {
+    let mut tools = Vec::new();
+    let mut cursor = None;
+    let mut seen_cursors = BTreeSet::new();
+    loop {
+        let params = cursor
+            .clone()
+            .map(|cursor| rmcp::model::PaginatedRequestParams::default().with_cursor(Some(cursor)));
+        let page = client
+            .list_tools(params)
+            .await
+            .context("local QiCut MCP tools/list failed")?;
+        for tool in page.tools {
+            tools.push(serde_json::to_value(tool)?);
+            anyhow::ensure!(
+                tools.len() <= 4096,
+                "QiCut MCP server returned more than 4096 tools"
+            );
+        }
+        let Some(next_cursor) = page.next_cursor else {
+            break;
+        };
+        anyhow::ensure!(
+            !next_cursor.is_empty()
+                && next_cursor.len() <= 1024
+                && seen_cursors.insert(next_cursor.clone()),
+            "QiCut MCP server returned an invalid or repeated pagination cursor"
+        );
+        cursor = Some(next_cursor);
+    }
+    qicut_mcp_local_check_size(&tools)?;
+    Ok(tools)
+}
+
+fn qicut_mcp_cli_arguments(
+    arguments_json: Option<String>,
+    arguments_file: Option<PathBuf>,
+) -> anyhow::Result<serde_json::Map<String, serde_json::Value>> {
+    const ARGUMENT_LIMIT: usize = 2 * 1024 * 1024;
+    let bytes = match (arguments_json, arguments_file) {
+        (Some(value), None) => {
+            anyhow::ensure!(
+                value.len() <= ARGUMENT_LIMIT,
+                "MCP tool arguments exceed QiCut's 2 MiB limit"
+            );
+            value.into_bytes()
+        }
+        (None, Some(path)) => {
+            let metadata = std::fs::metadata(&path)
+                .with_context(|| format!("cannot inspect MCP arguments file {}", path.display()))?;
+            anyhow::ensure!(
+                metadata.len() <= ARGUMENT_LIMIT as u64,
+                "MCP tool arguments exceed QiCut's 2 MiB limit"
+            );
+            let bytes = std::fs::read(&path)
+                .with_context(|| format!("cannot read MCP arguments file {}", path.display()))?;
+            anyhow::ensure!(
+                bytes.len() <= ARGUMENT_LIMIT,
+                "MCP tool arguments exceed QiCut's 2 MiB limit"
+            );
+            bytes
+        }
+        (None, None) => b"{}".to_vec(),
+        (Some(_), Some(_)) => {
+            anyhow::bail!("provide either --arguments-json or --arguments-file, not both")
+        }
+    };
+    let arguments: serde_json::Value =
+        serde_json::from_slice(&bytes).context("MCP tool arguments must be valid JSON")?;
+    let serde_json::Value::Object(arguments) = arguments else {
+        anyhow::bail!("MCP tool arguments must be a JSON object");
+    };
+    Ok(arguments)
+}
+
+fn qicut_mcp_local_check_size(value: &impl Serialize) -> anyhow::Result<()> {
+    const RESPONSE_LIMIT: usize = 8 * 1024 * 1024;
+    let encoded = serde_json::to_vec(value)?;
+    anyhow::ensure!(
+        encoded.len() <= RESPONSE_LIMIT,
+        "local QiCut MCP payload exceeds QiCut's 8 MiB response limit"
+    );
+    Ok(())
+}
+
+async fn qicut_mcp_local_close<T>(
+    mut client: QiCutLocalMcpClient,
+    mut server: QiCutLocalMcpServer,
+    result: anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    let client_close = client
+        .close_with_timeout(Duration::from_secs(3))
+        .await
+        .map_err(anyhow::Error::from);
+    let server_close = server
+        .close_with_timeout(Duration::from_secs(3))
+        .await
+        .map_err(anyhow::Error::from);
+    match result {
+        Err(error) => Err(error),
+        Ok(value) => {
+            let client_close =
+                client_close.context("local QiCut MCP client did not close cleanly")?;
+            let server_close =
+                server_close.context("local QiCut MCP server did not close cleanly")?;
+            anyhow::ensure!(
+                client_close.is_some() && server_close.is_some(),
+                "local QiCut MCP connection shutdown timed out"
+            );
+            Ok(value)
+        }
     }
 }
 
