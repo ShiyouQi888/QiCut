@@ -72,6 +72,33 @@ struct QiCutCssMaskLayoutExpressionOverrides {
     offset_x: Option<String>,
     offset_y: Option<String>,
     stop_positions: Option<Vec<String>>,
+    stop_channels: Option<Vec<QiCutCssMaskStopChannelExpressions>>,
+}
+
+struct QiCutCssMaskStopChannelExpressions {
+    alpha: String,
+    red_premultiplied: String,
+    green_premultiplied: String,
+    blue_premultiplied: String,
+}
+
+#[derive(Clone, Copy)]
+enum QiCutCssMaskStopChannel {
+    Alpha,
+    RedPremultiplied,
+    GreenPremultiplied,
+    BluePremultiplied,
+}
+
+impl QiCutCssMaskStopChannelExpressions {
+    fn get(&self, channel: QiCutCssMaskStopChannel) -> &str {
+        match channel {
+            QiCutCssMaskStopChannel::Alpha => &self.alpha,
+            QiCutCssMaskStopChannel::RedPremultiplied => &self.red_premultiplied,
+            QiCutCssMaskStopChannel::GreenPremultiplied => &self.green_premultiplied,
+            QiCutCssMaskStopChannel::BluePremultiplied => &self.blue_premultiplied,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -494,7 +521,7 @@ fn qicut_custom_mask_css_gradient_stop_transition(
         return Ok(None);
     }
 
-    let mut any_stop_moved = false;
+    let mut any_stops_changed = false;
     let mut overrides = Vec::with_capacity(left_images.len());
     for index in 0..left_images.len() {
         let mode = left_modes[index];
@@ -513,7 +540,7 @@ fn qicut_custom_mask_css_gradient_stop_transition(
             mode,
         )?;
         let Some((left_stops, right_stops)) =
-            qicut_css_mask_layers_matching_stop_colors(&left_layer, &right_layer)
+            qicut_css_mask_layers_matching_gradient_stops(&left_layer, &right_layer)
         else {
             return Ok(None);
         };
@@ -521,6 +548,13 @@ fn qicut_custom_mask_css_gradient_stop_transition(
             .iter()
             .zip(right_stops)
             .any(|(left, right)| left.position_percent != right.position_percent);
+        let colors_changed = left_stops.iter().zip(right_stops).any(|(left, right)| {
+            left.alpha != right.alpha
+                || (mode == QiCutCssMaskMode::Luminance
+                    && (left.red != right.red
+                        || left.green != right.green
+                        || left.blue != right.blue))
+        });
         if positions_changed
             && matches!(
                 left_layer,
@@ -544,44 +578,59 @@ fn qicut_custom_mask_css_gradient_stop_transition(
                 return Ok(None);
             }
         }
-        if positions_changed {
-            any_stop_moved = true;
-            overrides.push(QiCutCssMaskLayoutExpressionOverrides {
-                stop_positions: Some(
-                    left_stops
-                        .iter()
-                        .zip(right_stops)
-                        .map(|(left, right)| {
-                            qicut_custom_mask_css_interpolate_number(
-                                left.position_percent,
-                                right.position_percent,
-                                &progress,
-                            )
-                        })
-                        .collect(),
-                ),
-                ..QiCutCssMaskLayoutExpressionOverrides::default()
-            });
-        } else {
-            overrides.push(QiCutCssMaskLayoutExpressionOverrides::default());
-        }
+        any_stops_changed |= positions_changed || colors_changed;
+        overrides.push(QiCutCssMaskLayoutExpressionOverrides {
+            stop_positions: positions_changed.then(|| {
+                left_stops
+                    .iter()
+                    .zip(right_stops)
+                    .map(|(left, right)| {
+                        qicut_custom_mask_css_interpolate_number(
+                            left.position_percent,
+                            right.position_percent,
+                            &progress,
+                        )
+                    })
+                    .collect()
+            }),
+            stop_channels: colors_changed.then(|| {
+                left_stops
+                    .iter()
+                    .zip(right_stops)
+                    .map(|(left, right)| QiCutCssMaskStopChannelExpressions {
+                        alpha: qicut_custom_mask_css_interpolate_number(
+                            left.alpha,
+                            right.alpha,
+                            &progress,
+                        ),
+                        red_premultiplied: qicut_custom_mask_css_interpolate_number(
+                            left.red * left.alpha,
+                            right.red * right.alpha,
+                            &progress,
+                        ),
+                        green_premultiplied: qicut_custom_mask_css_interpolate_number(
+                            left.green * left.alpha,
+                            right.green * right.alpha,
+                            &progress,
+                        ),
+                        blue_premultiplied: qicut_custom_mask_css_interpolate_number(
+                            left.blue * left.alpha,
+                            right.blue * right.alpha,
+                            &progress,
+                        ),
+                    })
+                    .collect()
+            }),
+            ..QiCutCssMaskLayoutExpressionOverrides::default()
+        });
     }
-    Ok(any_stop_moved.then_some(overrides))
+    Ok(any_stops_changed.then_some(overrides))
 }
 
-fn qicut_css_mask_layers_matching_stop_colors<'a>(
+fn qicut_css_mask_layers_matching_gradient_stops<'a>(
     left: &'a QiCutCssMaskLayer,
     right: &'a QiCutCssMaskLayer,
 ) -> Option<(&'a [QiCutMaskColorStop], &'a [QiCutMaskColorStop])> {
-    let same_stop_colors = |left: &[QiCutMaskColorStop], right: &[QiCutMaskColorStop]| {
-        left.len() == right.len()
-            && left.iter().zip(right).all(|(left, right)| {
-                left.alpha == right.alpha
-                    && left.red == right.red
-                    && left.green == right.green
-                    && left.blue == right.blue
-            })
-    };
     match (left, right) {
         (
             QiCutCssMaskLayer::Linear {
@@ -596,7 +645,7 @@ fn qicut_css_mask_layers_matching_stop_colors<'a>(
             },
         ) if left_angle == right_angle
             && left_repeating == right_repeating
-            && same_stop_colors(left_stops, right_stops) =>
+            && left_stops.len() == right_stops.len() =>
         {
             Some((left_stops, right_stops))
         }
@@ -622,7 +671,7 @@ fn qicut_css_mask_layers_matching_stop_colors<'a>(
             && left_rx == right_rx
             && left_ry == right_ry
             && left_repeating == right_repeating
-            && same_stop_colors(left_stops, right_stops) =>
+            && left_stops.len() == right_stops.len() =>
         {
             Some((left_stops, right_stops))
         }
@@ -645,7 +694,7 @@ fn qicut_css_mask_layers_matching_stop_colors<'a>(
             && left_y == right_y
             && left_from == right_from
             && left_repeating == right_repeating
-            && same_stop_colors(left_stops, right_stops) =>
+            && left_stops.len() == right_stops.len() =>
         {
             Some((left_stops, right_stops))
         }
@@ -786,9 +835,7 @@ fn qicut_custom_mask_css_coverage_with_layout_expressions(
             continue;
         }
         let layer = qicut_parse_css_mask_layer(image, layout.width_px, layout.height_px, mode)?;
-        let stop_positions = expression_overrides
-            .and_then(|overrides| overrides.get(index))
-            .and_then(|overrides| overrides.stop_positions.as_deref());
+        let layer_overrides = expression_overrides.and_then(|overrides| overrides.get(index));
         layer_coverages.push(qicut_css_mask_layer_expression(
             &layer,
             layout,
@@ -796,7 +843,7 @@ fn qicut_custom_mask_css_coverage_with_layout_expressions(
             height,
             padding,
             mode,
-            stop_positions,
+            layer_overrides,
         ));
     }
     let operations = qicut_parse_mask_composite(mask.composite.as_deref(), layer_coverages.len())?;
@@ -2433,8 +2480,12 @@ fn qicut_css_mask_layer_expression(
     box_height: u32,
     padding: u32,
     mask_mode: QiCutCssMaskMode,
-    stop_position_expressions: Option<&[String]>,
+    expression_overrides: Option<&QiCutCssMaskLayoutExpressionOverrides>,
 ) -> String {
+    let stop_position_expressions =
+        expression_overrides.and_then(|overrides| overrides.stop_positions.as_deref());
+    let stop_channel_expressions =
+        expression_overrides.and_then(|overrides| overrides.stop_channels.as_deref());
     let width = layout.width_px;
     let height = layout.height_px;
     let width_layout_expression = layout
@@ -2534,7 +2585,13 @@ fn qicut_css_mask_layer_expression(
                 position,
                 stop_position_expressions,
             );
-            qicut_mask_stops_expression(stops, &position, mask_mode, stop_position_expressions)
+            qicut_mask_stops_expression(
+                stops,
+                &position,
+                mask_mode,
+                stop_position_expressions,
+                stop_channel_expressions,
+            )
         }
         QiCutCssMaskLayer::Radial {
             center_x_percent,
@@ -2561,7 +2618,13 @@ fn qicut_css_mask_layer_expression(
                 position,
                 stop_position_expressions,
             );
-            qicut_mask_stops_expression(stops, &position, mask_mode, stop_position_expressions)
+            qicut_mask_stops_expression(
+                stops,
+                &position,
+                mask_mode,
+                stop_position_expressions,
+                stop_channel_expressions,
+            )
         }
         QiCutCssMaskLayer::Conic {
             center_x_percent,
@@ -2602,7 +2665,13 @@ fn qicut_css_mask_layer_expression(
                 position,
                 stop_position_expressions,
             );
-            qicut_mask_stops_expression(stops, &position, mask_mode, stop_position_expressions)
+            qicut_mask_stops_expression(
+                stops,
+                &position,
+                mask_mode,
+                stop_position_expressions,
+                stop_channel_expressions,
+            )
         }
     };
     if clip.is_empty() {
@@ -2683,26 +2752,43 @@ fn qicut_mask_stops_expression(
     position: &str,
     mask_mode: QiCutCssMaskMode,
     stop_position_expressions: Option<&[String]>,
+    stop_channel_expressions: Option<&[QiCutCssMaskStopChannelExpressions]>,
 ) -> String {
-    let alpha =
-        qicut_mask_stops_channel_expression(stops, position, stop_position_expressions, |stop| {
-            stop.alpha
-        });
+    let alpha = qicut_mask_stops_channel_expression(
+        stops,
+        position,
+        stop_position_expressions,
+        stop_channel_expressions,
+        QiCutCssMaskStopChannel::Alpha,
+        |stop| stop.alpha,
+    );
     if mask_mode == QiCutCssMaskMode::Alpha {
         return alpha;
     }
-    let red =
-        qicut_mask_stops_channel_expression(stops, position, stop_position_expressions, |stop| {
-            stop.red * stop.alpha
-        });
-    let green =
-        qicut_mask_stops_channel_expression(stops, position, stop_position_expressions, |stop| {
-            stop.green * stop.alpha
-        });
-    let blue =
-        qicut_mask_stops_channel_expression(stops, position, stop_position_expressions, |stop| {
-            stop.blue * stop.alpha
-        });
+    let red = qicut_mask_stops_channel_expression(
+        stops,
+        position,
+        stop_position_expressions,
+        stop_channel_expressions,
+        QiCutCssMaskStopChannel::RedPremultiplied,
+        |stop| stop.red * stop.alpha,
+    );
+    let green = qicut_mask_stops_channel_expression(
+        stops,
+        position,
+        stop_position_expressions,
+        stop_channel_expressions,
+        QiCutCssMaskStopChannel::GreenPremultiplied,
+        |stop| stop.green * stop.alpha,
+    );
+    let blue = qicut_mask_stops_channel_expression(
+        stops,
+        position,
+        stop_position_expressions,
+        stop_channel_expressions,
+        QiCutCssMaskStopChannel::BluePremultiplied,
+        |stop| stop.blue * stop.alpha,
+    );
     let red = format!("if(gt(({alpha}),0),({red})/({alpha}),0)");
     let green = format!("if(gt(({alpha}),0),({green})/({alpha}),0)");
     let blue = format!("if(gt(({alpha}),0),({blue})/({alpha}),0)");
@@ -2721,10 +2807,21 @@ fn qicut_mask_stops_channel_expression(
     stops: &[QiCutMaskColorStop],
     position: &str,
     stop_position_expressions: Option<&[String]>,
-    channel: impl Fn(QiCutMaskColorStop) -> f64,
+    stop_channel_expressions: Option<&[QiCutCssMaskStopChannelExpressions]>,
+    channel_role: QiCutCssMaskStopChannel,
+    value_for_stop: impl Fn(QiCutMaskColorStop) -> f64,
 ) -> String {
-    let last_value = stops.last().map_or(1.0, |stop| channel(*stop));
-    let mut expression = qicut_css_mask_number(last_value);
+    let channel_value = |index: usize, stop: QiCutMaskColorStop| {
+        stop_channel_expressions
+            .and_then(|values| values.get(index))
+            .map(|values| values.get(channel_role).to_owned())
+            .unwrap_or_else(|| qicut_css_mask_number(value_for_stop(stop)))
+    };
+    let last_value = stops.last().map_or_else(
+        || qicut_css_mask_number(1.0),
+        |stop| channel_value(stops.len() - 1, *stop),
+    );
+    let mut expression = last_value;
     for (index, pair) in stops.windows(2).enumerate().rev() {
         let left = pair[0];
         let right = pair[1];
@@ -2736,9 +2833,29 @@ fn qicut_mask_stops_channel_expression(
             .and_then(|positions| positions.get(index + 1))
             .cloned()
             .unwrap_or_else(|| qicut_css_mask_number(right.position_percent));
-        let left_value = channel(left);
-        let slope = qicut_css_mask_number(channel(right) - left_value);
-        let alpha = if stop_position_expressions.is_some() {
+        let left_value = channel_value(index, left);
+        let right_value = channel_value(index + 1, right);
+        let alpha = if stop_channel_expressions.is_some() {
+            let span = format!("(({right_position})-({left_position}))");
+            let interpolation = format!(
+                "(({left_value})+(({right_value})-({left_value}))*clip(({position}-({left_position}))/max({span},0.0000001),0,1))"
+            );
+            if stop_position_expressions.is_some() {
+                format!("if(gt({span},0.0000001),{interpolation},{left_value})")
+            } else {
+                let interval = right.position_percent - left.position_percent;
+                if interval.abs() <= f64::EPSILON {
+                    left_value
+                } else {
+                    format!(
+                        "(({left_value})+(({right_value})-({left_value}))*clip(({position}-({left_position}))/{},0,1))",
+                        qicut_css_mask_number(interval),
+                    )
+                }
+            }
+        } else if stop_position_expressions.is_some() {
+            let left_value = value_for_stop(left);
+            let slope = qicut_css_mask_number(value_for_stop(right) - left_value);
             let span = format!("(({right_position})-({left_position}))");
             let interpolation = format!(
                 "({}+{}*clip(({position}-({left_position}))/max({span},0.0000001),0,1))",
@@ -2750,13 +2867,13 @@ fn qicut_mask_stops_channel_expression(
                 qicut_css_mask_number(left_value)
             )
         } else if (right.position_percent - left.position_percent).abs() <= f64::EPSILON {
-            qicut_css_mask_number(left_value)
+            qicut_css_mask_number(value_for_stop(left))
         } else {
             let interval = qicut_css_mask_number(right.position_percent - left.position_percent);
             format!(
                 "({}+{}*clip(({}-{})/{},0,1))",
-                qicut_css_mask_number(left_value),
-                slope,
+                qicut_css_mask_number(value_for_stop(left)),
+                qicut_css_mask_number(value_for_stop(right) - value_for_stop(left)),
                 position,
                 left_position,
                 interval,
@@ -2771,7 +2888,7 @@ fn qicut_mask_stops_channel_expression(
         .unwrap_or_else(|| qicut_css_mask_number(first.position_percent));
     format!(
         "if(lt({position},{first_position}),{},{expression})",
-        qicut_css_mask_number(channel(first)),
+        channel_value(0, first),
     )
 }
 
