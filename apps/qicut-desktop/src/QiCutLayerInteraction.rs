@@ -65,7 +65,7 @@ pub(super) struct QiCutCompositionLayerTransformDrag {
     keyframe_mode: bool,
 }
 
-pub(super) struct QiCutClipMaskTransformDrag {
+pub(super) struct QiCutClipTransformDrag {
     kind: QiCutCompositionLayerTransformKind,
     clip_id: String,
     expected_revision: u64,
@@ -78,6 +78,8 @@ pub(super) struct QiCutClipMaskTransformDrag {
     grab_offset_x: f64,
     grab_offset_y: f64,
     last_angle_rad: f64,
+    base_width: u32,
+    base_height: u32,
     visual: qicut_project::QiCutClipVisual,
     mask: Option<qicut_project::QiCutMask>,
     keyframes: Vec<QiCutKeyframe>,
@@ -92,7 +94,6 @@ pub(super) struct QiCutClipPositionDrag {
     at_us: u64,
     image_rect: (i32, i32, i32, i32),
     viewport: QiCutCompositionLayerViewport,
-    geometry: QiCutCompositionLayerScreenGeometry,
     start_stage_x: f64,
     start_stage_y: f64,
     visual: qicut_project::QiCutClipVisual,
@@ -271,6 +272,14 @@ struct QiCutClipInteraction {
     viewport: QiCutCompositionLayerViewport,
     geometry: QiCutCompositionLayerScreenGeometry,
     mask: Option<qicut_project::QiCutMask>,
+    base_width: f64,
+    base_height: f64,
+    position_x: f64,
+    position_y: f64,
+    scale_x: f64,
+    scale_y: f64,
+    anchor_x: f64,
+    anchor_y: f64,
 }
 
 pub(crate) struct QiCutCompositionLayerOverlayScreenPoints {
@@ -1053,7 +1062,45 @@ fn qicut_selected_clip_interaction(state: &QiCutDesktopState) -> Option<QiCutCli
         },
         geometry,
         mask,
+        base_width: width,
+        base_height: height,
+        position_x,
+        position_y,
+        scale_x,
+        scale_y,
+        anchor_x,
+        anchor_y,
     })
+}
+
+fn qicut_clip_screen_geometry_with_override(
+    interaction: &QiCutClipInteraction,
+    position_override: Option<(f64, f64)>,
+    scale_override: Option<(f64, f64)>,
+    rotation_override: Option<f64>,
+) -> QiCutCompositionLayerScreenGeometry {
+    let (position_x, position_y) =
+        position_override.unwrap_or((interaction.position_x, interaction.position_y));
+    let (scale_x, scale_y) = scale_override.unwrap_or((interaction.scale_x, interaction.scale_y));
+    let rotation_deg = rotation_override.unwrap_or(interaction.geometry.rotation_deg);
+    let angle = rotation_deg.to_radians();
+    let anchor_shift_x = (1.0 - scale_x * angle.cos()) * interaction.anchor_x
+        + scale_y * angle.sin() * interaction.anchor_y;
+    let anchor_shift_y = -scale_x * angle.sin() * interaction.anchor_x
+        + (1.0 - scale_y * angle.cos()) * interaction.anchor_y;
+    let center_x = position_x + interaction.base_width / 2.0 + anchor_shift_x;
+    let center_y = position_y + interaction.base_height / 2.0 + anchor_shift_y;
+    let content_width = interaction.base_width * scale_x;
+    let content_height = interaction.base_height * scale_y;
+    QiCutCompositionLayerScreenGeometry {
+        bounds_x: center_x - content_width / 2.0,
+        bounds_y: center_y - content_height / 2.0,
+        content_width,
+        content_height,
+        center_x,
+        center_y,
+        rotation_deg,
+    }
 }
 
 fn qicut_composition_layer_overlay_for_interaction(
@@ -1330,31 +1377,101 @@ pub(crate) fn qicut_selected_clip_mask_overlay(
 ) -> Option<QiCutCompositionLayerOverlay> {
     let interaction = qicut_selected_clip_interaction(state)?;
     let mask = interaction.mask?;
+    let mut position = (interaction.position_x, interaction.position_y);
+    if let Some(drag) = state.clip_position_drag.as_ref()
+        && drag.clip_id == interaction.clip.id
+    {
+        position.0 += drag.preview_x - drag.original_x;
+        position.1 += drag.preview_y - drag.original_y;
+    }
+    let mut scale = (interaction.scale_x, interaction.scale_y);
+    let mut rotation = interaction.geometry.rotation_deg;
+    if let Some(drag) = state.clip_transform_drag.as_ref()
+        && drag.clip_id == interaction.clip.id
+    {
+        match (drag.kind, &drag.preview_value) {
+            (QiCutCompositionLayerTransformKind::Scale { .. }, QiCutValue::Vector2 { x, y }) => {
+                scale = (*x, *y)
+            }
+            (QiCutCompositionLayerTransformKind::Rotation, QiCutValue::Scalar { value }) => {
+                rotation = *value;
+            }
+            _ => {}
+        }
+    }
     let mut overlay = QiCutCompositionLayerOverlay {
         stage_width: interaction.viewport.canvas_width,
         stage_height: interaction.viewport.canvas_height,
         viewport: interaction.viewport,
-        geometry: interaction.geometry,
+        geometry: qicut_clip_screen_geometry_with_override(
+            &interaction,
+            Some(position),
+            Some(scale),
+            Some(rotation),
+        ),
         mask: Some(mask),
     };
-    if let Some(drag) = state.clip_mask_transform_drag.as_ref()
+    if let Some(drag) = state.clip_transform_drag.as_ref()
         && drag.clip_id == interaction.clip.id
     {
         let property = qicut_composition_layer_transform_property(drag.kind);
-        overlay.mask =
-            qicut_composition_layer_mask_with_value(mask, property, drag.preview_value.clone());
+        if matches!(
+            drag.kind,
+            QiCutCompositionLayerTransformKind::MaskPosition
+                | QiCutCompositionLayerTransformKind::MaskSize { .. }
+                | QiCutCompositionLayerTransformKind::MaskRotation
+        ) {
+            overlay.mask =
+                qicut_composition_layer_mask_with_value(mask, property, drag.preview_value.clone());
+        }
     }
+    Some(overlay)
+}
+
+pub(crate) fn qicut_selected_clip_transform_overlay(
+    state: &QiCutDesktopState,
+) -> Option<QiCutCompositionLayerOverlay> {
+    let interaction = qicut_selected_clip_interaction(state)?;
+    if matches!(interaction.clip.source, QiCutClipSource::Composition { .. })
+        || state.composition_layer_animation_target
+        || state.inspector_mode != QiCutDesktopInspectorMode::Animation
+    {
+        return None;
+    }
+    let mut position = (interaction.position_x, interaction.position_y);
     if let Some(drag) = state.clip_position_drag.as_ref()
         && drag.clip_id == interaction.clip.id
     {
-        let delta_x = drag.preview_x - drag.original_x;
-        let delta_y = drag.preview_y - drag.original_y;
-        overlay.geometry.bounds_x += delta_x;
-        overlay.geometry.bounds_y += delta_y;
-        overlay.geometry.center_x += delta_x;
-        overlay.geometry.center_y += delta_y;
+        position.0 += drag.preview_x - drag.original_x;
+        position.1 += drag.preview_y - drag.original_y;
     }
-    Some(overlay)
+    let mut scale = (interaction.scale_x, interaction.scale_y);
+    let mut rotation = interaction.geometry.rotation_deg;
+    if let Some(drag) = state.clip_transform_drag.as_ref()
+        && drag.clip_id == interaction.clip.id
+    {
+        match (drag.kind, &drag.preview_value) {
+            (QiCutCompositionLayerTransformKind::Scale { .. }, QiCutValue::Vector2 { x, y }) => {
+                scale = (*x, *y)
+            }
+            (QiCutCompositionLayerTransformKind::Rotation, QiCutValue::Scalar { value }) => {
+                rotation = *value;
+            }
+            _ => {}
+        }
+    }
+    Some(QiCutCompositionLayerOverlay {
+        stage_width: interaction.viewport.canvas_width,
+        stage_height: interaction.viewport.canvas_height,
+        viewport: interaction.viewport,
+        geometry: qicut_clip_screen_geometry_with_override(
+            &interaction,
+            Some(position),
+            Some(scale),
+            Some(rotation),
+        ),
+        mask: None,
+    })
 }
 
 pub(crate) fn qicut_begin_selected_clip_mask_drag(
@@ -1455,7 +1572,7 @@ pub(crate) fn qicut_begin_selected_clip_mask_drag(
         ),
         _ => (pointer_local_x, pointer_local_y, 0.0, 0.0),
     };
-    state.clip_mask_transform_drag = Some(QiCutClipMaskTransformDrag {
+    state.clip_transform_drag = Some(QiCutClipTransformDrag {
         kind,
         clip_id: clip.id.clone(),
         expected_revision: interaction.expected_revision,
@@ -1468,6 +1585,8 @@ pub(crate) fn qicut_begin_selected_clip_mask_drag(
         grab_offset_x,
         grab_offset_y,
         last_angle_rad: world_y.atan2(world_x),
+        base_width: interaction.base_width.round().clamp(1.0, 16_384.0) as u32,
+        base_height: interaction.base_height.round().clamp(1.0, 16_384.0) as u32,
         visual: clip.visual.clone(),
         mask: Some(mask),
         keyframes,
@@ -1546,7 +1665,6 @@ pub(crate) fn qicut_begin_selected_clip_position_drag(
         at_us: interaction.at_us,
         image_rect,
         viewport: interaction.viewport,
-        geometry: interaction.geometry,
         start_stage_x,
         start_stage_y,
         visual: clip.visual.clone(),
@@ -1555,6 +1673,158 @@ pub(crate) fn qicut_begin_selected_clip_position_drag(
         original_y,
         preview_x: original_x,
         preview_y: original_y,
+        keyframe_mode,
+    });
+    Ok(true)
+}
+
+pub(crate) fn qicut_begin_selected_clip_transform_drag(
+    image_rect: (i32, i32, i32, i32),
+    screen_x: i32,
+    screen_y: i32,
+    auto_keyframe: bool,
+) -> Result<bool, String> {
+    if !(image_rect.0..image_rect.2).contains(&screen_x)
+        || !(image_rect.1..image_rect.3).contains(&screen_y)
+    {
+        return Ok(false);
+    }
+    let mut state =
+        qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    if state.inspector_mode != QiCutDesktopInspectorMode::Animation
+        || state.composition_layer_animation_target
+    {
+        return Ok(false);
+    }
+    let Some(interaction) = qicut_selected_clip_interaction(&state) else {
+        return Ok(false);
+    };
+    if matches!(interaction.clip.source, QiCutClipSource::Composition { .. }) {
+        return Ok(false);
+    }
+    let overlay = QiCutCompositionLayerOverlay {
+        stage_width: interaction.viewport.canvas_width,
+        stage_height: interaction.viewport.canvas_height,
+        viewport: interaction.viewport,
+        geometry: interaction.geometry,
+        mask: None,
+    };
+    let Some(screen_points) = qicut_composition_layer_overlay_screen_points(image_rect, overlay)
+    else {
+        return Ok(false);
+    };
+    let distance_squared = |(handle_x, handle_y): (i32, i32)| {
+        let dx = i64::from(screen_x) - i64::from(handle_x);
+        let dy = i64::from(screen_y) - i64::from(handle_y);
+        dx.saturating_mul(dx).saturating_add(dy.saturating_mul(dy))
+    };
+    let kind = if distance_squared(screen_points.rotation_handle) <= 100 {
+        Some(QiCutCompositionLayerTransformKind::Rotation)
+    } else {
+        let half_width = interaction.geometry.content_width / 2.0;
+        let half_height = interaction.geometry.content_height / 2.0;
+        let handles = [
+            (-half_width, -half_height, true, true),
+            (0.0, -half_height, false, true),
+            (half_width, -half_height, true, true),
+            (half_width, 0.0, true, false),
+            (half_width, half_height, true, true),
+            (0.0, half_height, false, true),
+            (-half_width, half_height, true, true),
+            (-half_width, 0.0, true, false),
+        ];
+        screen_points
+            .scale_handles
+            .iter()
+            .enumerate()
+            .find(|(_, point)| distance_squared(**point) <= 64)
+            .map(|(index, _)| {
+                let (local_x, local_y, horizontal, vertical) = handles[index];
+                QiCutCompositionLayerTransformKind::Scale {
+                    local_x,
+                    local_y,
+                    horizontal,
+                    vertical,
+                }
+            })
+    };
+    let Some(
+        kind @ (QiCutCompositionLayerTransformKind::Scale { .. }
+        | QiCutCompositionLayerTransformKind::Rotation),
+    ) = kind
+    else {
+        return Ok(false);
+    };
+    let (property, original_value) = match kind {
+        QiCutCompositionLayerTransformKind::Scale { .. } => (
+            QiCutAnimatedProperty::Scale,
+            QiCutValue::Vector2 {
+                x: interaction.scale_x,
+                y: interaction.scale_y,
+            },
+        ),
+        QiCutCompositionLayerTransformKind::Rotation => (
+            QiCutAnimatedProperty::RotationDeg,
+            QiCutValue::Scalar {
+                value: interaction.geometry.rotation_deg,
+            },
+        ),
+        _ => unreachable!(),
+    };
+    let keyframes = interaction
+        .clip
+        .animations
+        .iter()
+        .find(|track| track.property == property)
+        .map_or_else(Vec::new, |track| track.keyframes.clone());
+    let keyframe_mode = auto_keyframe || !keyframes.is_empty();
+    let Some((pointer_stage_x, pointer_stage_y)) = qicut_composition_layer_screen_to_stage(
+        image_rect,
+        interaction.viewport,
+        screen_x,
+        screen_y,
+    ) else {
+        return Ok(false);
+    };
+    let world_x = pointer_stage_x - interaction.geometry.center_x;
+    let world_y = pointer_stage_y - interaction.geometry.center_y;
+    let angle = -interaction.geometry.rotation_deg.to_radians();
+    let pointer_local_x = world_x * angle.cos() - world_y * angle.sin();
+    let pointer_local_y = world_x * angle.sin() + world_y * angle.cos();
+    let (start_local_x, start_local_y, grab_offset_x, grab_offset_y) = match kind {
+        QiCutCompositionLayerTransformKind::Scale {
+            local_x, local_y, ..
+        } => (
+            local_x,
+            local_y,
+            pointer_local_x - local_x,
+            pointer_local_y - local_y,
+        ),
+        QiCutCompositionLayerTransformKind::Rotation => {
+            (pointer_local_x, pointer_local_y, 0.0, 0.0)
+        }
+        _ => unreachable!(),
+    };
+    state.clip_transform_drag = Some(QiCutClipTransformDrag {
+        kind,
+        clip_id: interaction.clip.id.clone(),
+        expected_revision: interaction.expected_revision,
+        at_us: interaction.at_us,
+        image_rect,
+        viewport: interaction.viewport,
+        geometry: interaction.geometry,
+        start_local_x,
+        start_local_y,
+        grab_offset_x,
+        grab_offset_y,
+        last_angle_rad: world_y.atan2(world_x),
+        base_width: interaction.base_width.round().clamp(1.0, 16_384.0) as u32,
+        base_height: interaction.base_height.round().clamp(1.0, 16_384.0) as u32,
+        visual: interaction.clip.visual.clone(),
+        mask: interaction.mask,
+        keyframes,
+        original_value: original_value.clone(),
+        preview_value: original_value,
         keyframe_mode,
     });
     Ok(true)
@@ -1585,30 +1855,6 @@ fn qicut_point_in_quad(point: (i32, i32), boundary: [(i32, i32); 4]) -> bool {
 
 pub(crate) fn qicut_clip_position_drag_active() -> bool {
     qicut_lock_state().is_some_and(|state| state.clip_position_drag.is_some())
-}
-
-pub(crate) fn qicut_selected_clip_position_drag_bounds(
-    state: &QiCutDesktopState,
-) -> Option<QiCutCompositionLayerOverlay> {
-    let drag = state.clip_position_drag.as_ref()?;
-    let interaction = qicut_selected_clip_interaction(state)?;
-    if interaction.clip.id != drag.clip_id {
-        return None;
-    }
-    let delta_x = drag.preview_x - drag.original_x;
-    let delta_y = drag.preview_y - drag.original_y;
-    let mut geometry = drag.geometry;
-    geometry.bounds_x += delta_x;
-    geometry.bounds_y += delta_y;
-    geometry.center_x += delta_x;
-    geometry.center_y += delta_y;
-    Some(QiCutCompositionLayerOverlay {
-        stage_width: drag.viewport.canvas_width,
-        stage_height: drag.viewport.canvas_height,
-        viewport: drag.viewport,
-        geometry,
-        mask: None,
-    })
 }
 
 pub(crate) fn qicut_update_clip_position_drag(screen_x: i32, screen_y: i32) {
@@ -1704,15 +1950,15 @@ pub(crate) fn qicut_cancel_clip_position_drag() {
     }
 }
 
-pub(crate) fn qicut_clip_mask_drag_active() -> bool {
-    qicut_lock_state().is_some_and(|state| state.clip_mask_transform_drag.is_some())
+pub(crate) fn qicut_clip_transform_drag_active() -> bool {
+    qicut_lock_state().is_some_and(|state| state.clip_transform_drag.is_some())
 }
 
-pub(crate) fn qicut_update_clip_mask_drag(screen_x: i32, screen_y: i32) {
+pub(crate) fn qicut_update_clip_transform_drag(screen_x: i32, screen_y: i32) {
     let Some(mut state) = qicut_lock_state() else {
         return;
     };
-    let Some(drag) = state.clip_mask_transform_drag.as_mut() else {
+    let Some(drag) = state.clip_transform_drag.as_mut() else {
         return;
     };
     let Some((stage_x, stage_y)) =
@@ -1723,6 +1969,53 @@ pub(crate) fn qicut_update_clip_mask_drag(screen_x: i32, screen_y: i32) {
     let world_x = stage_x - drag.geometry.center_x;
     let world_y = stage_y - drag.geometry.center_y;
     match drag.kind {
+        QiCutCompositionLayerTransformKind::Scale {
+            horizontal,
+            vertical,
+            ..
+        } => {
+            let angle = -drag.geometry.rotation_deg.to_radians();
+            let local_x = world_x * angle.cos() - world_y * angle.sin();
+            let local_y = world_x * angle.sin() + world_y * angle.cos();
+            if let QiCutValue::Vector2 { x, y } = &drag.original_value {
+                let scale_x = if drag.start_local_x.abs() > f64::EPSILON {
+                    ((local_x - drag.grab_offset_x) / drag.start_local_x).abs()
+                } else {
+                    1.0
+                };
+                let scale_y = if drag.start_local_y.abs() > f64::EPSILON {
+                    ((local_y - drag.grab_offset_y) / drag.start_local_y).abs()
+                } else {
+                    1.0
+                };
+                let maximum_x = (16_384.0 / f64::from(drag.base_width)).min(32.0).max(*x);
+                let maximum_y = (16_384.0 / f64::from(drag.base_height)).min(32.0).max(*y);
+                drag.preview_value = QiCutValue::Vector2 {
+                    x: if horizontal {
+                        (*x * scale_x).clamp(0.01, maximum_x)
+                    } else {
+                        *x
+                    },
+                    y: if vertical {
+                        (*y * scale_y).clamp(0.01, maximum_y)
+                    } else {
+                        *y
+                    },
+                };
+            }
+        }
+        QiCutCompositionLayerTransformKind::Rotation => {
+            let angle = world_y.atan2(world_x);
+            let delta = (angle - drag.last_angle_rad + std::f64::consts::PI)
+                .rem_euclid(std::f64::consts::TAU)
+                - std::f64::consts::PI;
+            if let QiCutValue::Scalar { value } = &drag.preview_value {
+                drag.preview_value = QiCutValue::Scalar {
+                    value: (*value + delta.to_degrees()).clamp(-36_000.0, 36_000.0),
+                };
+            }
+            drag.last_angle_rad = angle;
+        }
         QiCutCompositionLayerTransformKind::MaskPosition => {
             let angle = -drag.geometry.rotation_deg.to_radians();
             let local_x = world_x * angle.cos() - world_y * angle.sin();
@@ -1803,9 +2096,18 @@ pub(crate) fn qicut_update_clip_mask_drag(screen_x: i32, screen_y: i32) {
             }
             drag.last_angle_rad = angle;
         }
-        _ => return,
     }
     state.status = match (&drag.kind, &drag.preview_value) {
+        (QiCutCompositionLayerTransformKind::Scale { .. }, QiCutValue::Vector2 { x, y }) => {
+            format!(
+                "Resizing QiCut clip to {:.1} × {:.1}px",
+                f64::from(drag.base_width) * x,
+                f64::from(drag.base_height) * y
+            )
+        }
+        (QiCutCompositionLayerTransformKind::Rotation, QiCutValue::Scalar { value }) => {
+            format!("Rotating QiCut clip to {value:.1}°")
+        }
         (QiCutCompositionLayerTransformKind::MaskPosition, QiCutValue::Vector2 { x, y }) => {
             format!("Moving QiCut clip mask to {x:.1}%, {y:.1}%")
         }
@@ -1815,24 +2117,24 @@ pub(crate) fn qicut_update_clip_mask_drag(screen_x: i32, screen_y: i32) {
         (QiCutCompositionLayerTransformKind::MaskRotation, QiCutValue::Scalar { value }) => {
             format!("Rotating QiCut clip mask to {value:.1}°")
         }
-        _ => "Transforming QiCut clip mask".to_owned(),
+        _ => "Transforming selected QiCut clip".to_owned(),
     };
 }
 
-pub(crate) fn qicut_finish_clip_mask_drag() -> Result<bool, String> {
+pub(crate) fn qicut_finish_clip_transform_drag() -> Result<bool, String> {
     let Some(mut state) = qicut_lock_state() else {
         return Err("QiCut editor state is unavailable".to_owned());
     };
-    let Some(drag) = state.clip_mask_transform_drag.take() else {
+    let Some(drag) = state.clip_transform_drag.take() else {
         return Ok(false);
     };
     drop(state);
-    qicut_apply_clip_mask_transform_drag(drag)
+    qicut_apply_clip_transform_drag(drag)
 }
 
-pub(crate) fn qicut_cancel_clip_mask_drag() {
+pub(crate) fn qicut_cancel_clip_transform_drag() {
     if let Some(mut state) = qicut_lock_state() {
-        state.clip_mask_transform_drag = None;
+        state.clip_transform_drag = None;
     }
 }
 
@@ -2752,12 +3054,22 @@ fn qicut_apply_composition_layer_transform_drag(
     Ok(true)
 }
 
-fn qicut_apply_clip_mask_transform_drag(drag: QiCutClipMaskTransformDrag) -> Result<bool, String> {
+fn qicut_apply_clip_transform_drag(drag: QiCutClipTransformDrag) -> Result<bool, String> {
     if drag.preview_value == drag.original_value {
         return Ok(false);
     }
     let property = qicut_composition_layer_transform_property(drag.kind);
     let status = match (&drag.kind, &drag.preview_value) {
+        (QiCutCompositionLayerTransformKind::Scale { .. }, QiCutValue::Vector2 { x, y }) => {
+            format!(
+                "Resized QiCut clip to {:.1} × {:.1}px",
+                f64::from(drag.base_width) * x,
+                f64::from(drag.base_height) * y
+            )
+        }
+        (QiCutCompositionLayerTransformKind::Rotation, QiCutValue::Scalar { value }) => {
+            format!("Rotated QiCut clip to {value:.1}°")
+        }
         (QiCutCompositionLayerTransformKind::MaskPosition, QiCutValue::Vector2 { x, y }) => {
             format!("Moved QiCut clip mask to {x:.1}%, {y:.1}%")
         }
@@ -2767,7 +3079,7 @@ fn qicut_apply_clip_mask_transform_drag(drag: QiCutClipMaskTransformDrag) -> Res
         (QiCutCompositionLayerTransformKind::MaskRotation, QiCutValue::Scalar { value }) => {
             format!("Rotated QiCut clip mask to {value:.1}°")
         }
-        _ => return Err("The selected clip mask transform has an incompatible value".to_owned()),
+        _ => return Err("The selected clip transform has an incompatible value".to_owned()),
     };
     if drag.keyframe_mode {
         let mut keyframes = drag.keyframes;
@@ -2798,19 +3110,42 @@ fn qicut_apply_clip_mask_transform_drag(drag: QiCutClipMaskTransformDrag) -> Res
             drag.expected_revision,
         )?;
     } else {
-        let Some(fallback_mask) = drag.mask else {
-            return Err("The selected clip no longer has a mask".to_owned());
-        };
-        let mask = drag.visual.mask.unwrap_or(fallback_mask);
-        let Some(mask) =
-            qicut_composition_layer_mask_with_value(mask, property, drag.preview_value)
-        else {
-            return Err("The selected clip mask transform has an incompatible value".to_owned());
-        };
-        let visual = qicut_project::QiCutClipVisual {
-            mask: Some(mask),
-            ..drag.visual
-        };
+        let mut visual = drag.visual;
+        match drag.preview_value {
+            QiCutValue::Vector2 { x, y } if property == QiCutAnimatedProperty::Scale => {
+                let width = (f64::from(drag.base_width) * x).round();
+                let height = (f64::from(drag.base_height) * y).round();
+                if !(1.0..=16_384.0).contains(&width) || !(1.0..=16_384.0).contains(&height) {
+                    return Err("Clip dimensions must be between 1 and 16384 pixels".to_owned());
+                }
+                visual.width_px = Some(width as u32);
+                visual.height_px = Some(height as u32);
+            }
+            QiCutValue::Scalar { value } if property == QiCutAnimatedProperty::RotationDeg => {
+                visual.rotation_deg = value;
+            }
+            value
+                if matches!(
+                    property,
+                    QiCutAnimatedProperty::MaskPosition
+                        | QiCutAnimatedProperty::MaskSize
+                        | QiCutAnimatedProperty::MaskRotationDeg
+                ) =>
+            {
+                let fallback_mask = drag
+                    .mask
+                    .ok_or_else(|| "The selected clip no longer has a mask".to_owned())?;
+                let mask = visual.mask.unwrap_or(fallback_mask);
+                let Some(mask) = qicut_composition_layer_mask_with_value(mask, property, value)
+                else {
+                    return Err(
+                        "The selected clip mask transform has an incompatible value".to_owned()
+                    );
+                };
+                visual.mask = Some(mask);
+            }
+            _ => return Err("The selected clip transform has an incompatible value".to_owned()),
+        }
         qicut_apply_command_at_revision(
             QiCutEditCommand::SetClipVisual {
                 clip_id: drag.clip_id,

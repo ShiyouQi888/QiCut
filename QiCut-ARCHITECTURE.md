@@ -2,7 +2,7 @@
 
 **Status: full OpenFilm feature-parity program; implementation in progress.** QiCut recreates OpenFilm user workflows with a native Rust product. It does not execute browser pages; see QiCut-OPENFILM-PARITY.md for native equivalents and the HTML import boundary.
 
-Selected media clips can be moved directly in the preview while the Animation inspector is active. `QiCutLayerInteraction.rs` maps pointer coordinates through the preview viewport and rotated clip bounds, renders a temporary drag overlay, then commits static position or a playhead-local Position keyframe through the existing revision-checked undo command. The gesture uses the existing MCP `clip.set_visual` and `clip.keyframe.set` operations as its AI-facing counterparts; no new MCP method is required. Escape and lost mouse capture cancel the preview transaction.
+Selected media clips can be moved, resized, and rotated directly in the preview while the Animation inspector is active. `QiCutLayerInteraction.rs` maps pointer coordinates through the preview viewport and rotated clip bounds, draws the shared transform handles and temporary geometry, then commits static transforms or playhead-local Position/Scale/Rotation keyframes through existing revision-checked undo commands. Static scale is stored as pixel dimensions; animated scale remains relative to the clip's fitted dimensions. The gesture uses existing MCP `clip.set_visual` and `clip.keyframe.set` operations as its AI-facing counterparts; no new MCP method is required. Escape and lost mouse capture cancel the preview transaction.
 
 ## Runtime boundaries
 
