@@ -435,7 +435,13 @@ impl QiCutCanvasGenerationOptions {
             || self.mode.as_deref().is_some_and(|mode| {
                 !matches!(
                     mode,
-                    "text" | "omni" | "first" | "first_last" | "references" | "voice_reference"
+                    "text"
+                        | "omni"
+                        | "first"
+                        | "first_last"
+                        | "references"
+                        | "voice_reference"
+                        | "video_to_video"
                 )
             })
             || self

@@ -902,6 +902,8 @@ pub(super) struct QiCutCanvasFalVideoPlan {
     pub(super) reference_video_asset_id: Option<String>,
     pub(super) reference_audio_asset_id: Option<String>,
     pub(super) source_audio_duration_us: Option<u64>,
+    pub(super) source_video_asset_id: Option<String>,
+    pub(super) source_video_duration_us: Option<u64>,
     pub(super) input_mode: &'static str,
 }
 
@@ -957,12 +959,18 @@ pub(super) fn qicut_prepare_canvas_fal_video_plan(
         .or_else(|| task.model_id.clone())
         .unwrap_or_default();
     let model = model.trim().to_owned();
-    let model_spec = super::qicut_fal_video::qicut_fal_video_model(&model).ok_or_else(|| {
-        qicut_error(
+    let model_spec = super::qicut_fal_video::qicut_fal_video_model(&model);
+    let clip_model = super::qicut_fal_video::qicut_fal_video_clip_model(&model);
+    if model_spec.is_none() && clip_model.is_none() {
+        return Err(qicut_error(
             "UNSUPPORTED_CANVAS_VIDEO_MODEL",
             format!("`{model}` is not in the supported Fal video model catalog"),
-        )
-    })?;
+        ));
+    }
+    let model_name = model_spec
+        .map(|candidate| candidate.name)
+        .or_else(|| clip_model.map(|candidate| candidate.name))
+        .unwrap_or("Fal video model");
 
     let mut image_asset_ids = Vec::new();
     let mut video_asset_ids = Vec::new();
@@ -1034,7 +1042,7 @@ pub(super) fn qicut_prepare_canvas_fal_video_plan(
     if video_asset_ids.len() > 1 {
         return Err(qicut_error(
             "INVALID_CANVAS_INPUT",
-            "Fal Seedance accepts at most one registered reference video clip",
+            "Fal Canvas video modes accept at most one registered video input",
         ));
     }
     if audio_asset_ids.len() > 1 {
@@ -1043,7 +1051,9 @@ pub(super) fn qicut_prepare_canvas_fal_video_plan(
             "Fal Seedance voice-reference mode accepts one registered audio asset",
         ));
     }
-    let inferred_mode = if !audio_asset_ids.is_empty() {
+    let inferred_mode = if clip_model.is_some() {
+        "video_to_video"
+    } else if !audio_asset_ids.is_empty() {
         "voice_reference"
     } else if !video_asset_ids.is_empty() {
         "omni"
@@ -1068,15 +1078,17 @@ pub(super) fn qicut_prepare_canvas_fal_video_plan(
         reference_image_asset_ids,
         reference_video_asset_id,
         reference_audio_asset_id,
+        source_video_asset_id,
         input_mode,
     ) = match mode {
         "text" if image_asset_ids.is_empty() && video_asset_ids.is_empty() => {
-            (None, None, Vec::new(), None, None, "text_prompt")
+            (None, None, Vec::new(), None, None, None, "text_prompt")
         }
         "first" if image_asset_ids.len() == 1 && video_asset_ids.is_empty() => (
             image_asset_ids.first().cloned(),
             None,
             Vec::new(),
+            None,
             None,
             None,
             "first_frame",
@@ -1087,12 +1099,14 @@ pub(super) fn qicut_prepare_canvas_fal_video_plan(
             Vec::new(),
             None,
             None,
+            None,
             "first_and_last_frames",
         ),
         "references" if !image_asset_ids.is_empty() && video_asset_ids.is_empty() => (
             None,
             None,
             image_asset_ids.clone(),
+            None,
             None,
             None,
             "reference_images",
@@ -1102,6 +1116,7 @@ pub(super) fn qicut_prepare_canvas_fal_video_plan(
             None,
             image_asset_ids.clone(),
             video_asset_ids.first().cloned(),
+            None,
             None,
             if image_asset_ids.is_empty() {
                 "reference_video"
@@ -1119,10 +1134,25 @@ pub(super) fn qicut_prepare_canvas_fal_video_plan(
                 image_asset_ids.clone(),
                 video_asset_ids.first().cloned(),
                 audio_asset_ids.first().cloned(),
+                None,
                 "voice_reference",
             )
         }
-        "text" | "first" | "first_last" | "references" | "omni" | "voice_reference" => {
+        "video_to_video"
+            if clip_model.is_some() && video_asset_ids.len() == 1 && audio_asset_ids.is_empty() =>
+        {
+            (
+                None,
+                None,
+                image_asset_ids.clone(),
+                None,
+                None,
+                video_asset_ids.first().cloned(),
+                "video_to_video",
+            )
+        }
+        "text" | "first" | "first_last" | "references" | "omni" | "voice_reference"
+        | "video_to_video" => {
             return Err(qicut_error(
                 "INVALID_CANVAS_INPUT_MODE",
                 format!(
@@ -1133,17 +1163,18 @@ pub(super) fn qicut_prepare_canvas_fal_video_plan(
         _ => {
             return Err(qicut_error(
                 "INVALID_CANVAS_INPUT_MODE",
-                "mode must be text, first, first_last, references, omni, or voice_reference for Fal video",
+                "mode must be text, first, first_last, references, omni, voice_reference, or video_to_video for Fal video",
             ));
         }
     };
-    if reference_image_asset_ids.len() > model_spec.reference_image_limit as usize {
+    let reference_image_limit = model_spec
+        .map(|candidate| candidate.reference_image_limit)
+        .or_else(|| clip_model.map(|candidate| candidate.max_reference_image_count))
+        .unwrap_or(0);
+    if reference_image_asset_ids.len() > reference_image_limit as usize {
         return Err(qicut_error(
             "INVALID_CANVAS_INPUT",
-            format!(
-                "{} accepts at most {} Canvas reference images",
-                model_spec.name, model_spec.reference_image_limit
-            ),
+            format!("{model_name} accepts at most {reference_image_limit} Canvas reference images"),
         ));
     }
 
@@ -1156,20 +1187,53 @@ pub(super) fn qicut_prepare_canvas_fal_video_plan(
         prompt.push_str("\n\nAdditional visual instructions:\n");
         prompt.push_str(markup);
     }
-    let duration_seconds = options
-        .duration_us
-        .map(|duration_us| ((duration_us.saturating_add(500_000)) / 1_000_000).clamp(1, 600) as u32)
-        .unwrap_or(model_spec.min_duration_seconds);
+    let source_video_duration_us = source_video_asset_id.as_deref().and_then(|asset_id| {
+        project
+            .assets
+            .iter()
+            .find(|asset| asset.id == asset_id)
+            .and_then(|asset| asset.duration_us)
+    });
+    let requested_duration_seconds = options.duration_us.map(|duration_us| {
+        ((duration_us.saturating_add(500_000)) / 1_000_000).clamp(1, 600) as u32
+    });
+    let duration_seconds = if let Some(clip_model) = clip_model {
+        use super::qicut_fal_video::QiCutFalVideoClipDurationPolicy;
+        match clip_model.output_duration_policy {
+            QiCutFalVideoClipDurationPolicy::PreserveSource => requested_duration_seconds
+                .or_else(|| {
+                    source_video_duration_us.map(|duration| {
+                        duration.saturating_add(500_000).saturating_div(1_000_000) as u32
+                    })
+                })
+                .unwrap_or(0),
+            QiCutFalVideoClipDurationPolicy::Requested => requested_duration_seconds.unwrap_or(3),
+            QiCutFalVideoClipDurationPolicy::FiveOrTenFromSource => requested_duration_seconds
+                .unwrap_or_else(|| {
+                    if source_video_duration_us.is_some_and(|duration| duration > 5_000_000) {
+                        10
+                    } else {
+                        5
+                    }
+                }),
+        }
+    } else {
+        requested_duration_seconds.unwrap_or_else(|| {
+            model_spec
+                .map(|candidate| candidate.min_duration_seconds)
+                .unwrap_or(0)
+        })
+    };
     let aspect_ratio = options
         .aspect_ratio
         .as_deref()
         .map(str::trim)
         .map(str::to_owned);
     if let Some(requested_resolution) = options.size.as_deref() {
-        let Some(model_resolution) = model_spec.resolution else {
+        let Some(model_resolution) = model_spec.and_then(|candidate| candidate.resolution) else {
             return Err(qicut_error(
                 "UNSUPPORTED_CANVAS_GENERATION_OPTION",
-                format!("{} does not expose a resolution option", model_spec.name),
+                format!("{model_name} does not expose a resolution option"),
             ));
         };
         if !requested_resolution
@@ -1178,7 +1242,7 @@ pub(super) fn qicut_prepare_canvas_fal_video_plan(
         {
             return Err(qicut_error(
                 "UNSUPPORTED_CANVAS_GENERATION_OPTION",
-                format!("{} always generates at {model_resolution}", model_spec.name),
+                format!("{model_name} always generates at {model_resolution}"),
             ));
         }
     }
@@ -1200,7 +1264,7 @@ pub(super) fn qicut_prepare_canvas_fal_video_plan(
             reference_image_count: reference_image_asset_ids.len(),
             has_reference_video: reference_video_asset_id.is_some(),
             has_reference_audio: reference_audio_asset_id.is_some(),
-            source_video_duration_us: None,
+            source_video_duration_us,
             source_audio_duration_us,
         },
     )
@@ -1217,6 +1281,8 @@ pub(super) fn qicut_prepare_canvas_fal_video_plan(
         reference_video_asset_id,
         reference_audio_asset_id,
         source_audio_duration_us,
+        source_video_asset_id,
+        source_video_duration_us,
         input_mode,
     })
 }
@@ -1256,6 +1322,8 @@ pub(super) fn qicut_canvas_fal_video_asset_matches(
         || job.reference_video_asset_id != plan.reference_video_asset_id
         || job.reference_audio_asset_id != plan.reference_audio_asset_id
         || job.source_audio_duration_us != plan.source_audio_duration_us
+        || job.source_video_asset_id != plan.source_video_asset_id
+        || job.source_video_duration_us != plan.source_video_duration_us
         || job
             .canvas_target
             .as_ref()
@@ -1306,6 +1374,16 @@ pub(super) fn qicut_canvas_fal_video_asset_matches(
                 .reference_audio_asset_id
                 .as_ref()
                 .map(|_| "seedance_voice_reference")
+        || parameters.get("source_video_asset_id").cloned() != plan.source_video_asset_id
+        || parameters.get("source_video_duration_us").cloned()
+            != plan
+                .source_video_duration_us
+                .map(|duration| duration.to_string())
+        || parameters.get("video_input_mode").map(String::as_str)
+            != plan
+                .source_video_asset_id
+                .as_ref()
+                .map(|_| "video_to_video")
     {
         return false;
     }
