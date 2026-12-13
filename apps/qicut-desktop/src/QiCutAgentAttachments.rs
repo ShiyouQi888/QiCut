@@ -1,4 +1,4 @@
-//! Bounded native image attachment selection for QiCut's AI workspace.
+//! Bounded native file attachment selection for QiCut's AI workspace.
 
 use std::{ffi::OsString, mem::size_of, os::windows::ffi::OsStringExt, path::PathBuf, slice};
 
@@ -20,7 +20,7 @@ use windows_sys::Win32::{
 pub(super) unsafe fn qicut_agent_choose_files(owner: HWND) -> Option<Vec<PathBuf>> {
     let mut filename = vec![0_u16; 32_768];
     let filter = qicut_agent_wide(
-        "Image files\0*.png;*.jpg;*.jpeg;*.webp\0PNG images\0*.png\0JPEG images\0*.jpg;*.jpeg\0WebP images\0*.webp\0",
+        "Images and text files\0*.png;*.jpg;*.jpeg;*.webp;*.txt;*.md;*.mdx;*.csv;*.tsv;*.json;*.jsonl;*.yaml;*.yml;*.toml;*.xml;*.html;*.htm;*.css;*.js;*.jsx;*.ts;*.tsx;*.rs;*.py;*.go;*.java;*.cs;*.cpp;*.h;*.sql;*.sh;*.ps1;*.bat;*.log;*.vtt;*.srt;*.svg;*.ini;*.cfg\0Images\0*.png;*.jpg;*.jpeg;*.webp\0All files\0*.*\0",
     );
     let mut dialog = OPENFILENAMEW {
         lStructSize: size_of::<OPENFILENAMEW>() as u32,
