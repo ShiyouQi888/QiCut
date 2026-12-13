@@ -14,10 +14,12 @@ use tempfile::Builder;
 use thiserror::Error;
 
 const QICUT_MEDIA_LOCATION_FILE: &str = "QiCut-Media-Locations.json";
-const QICUT_MEDIA_LOCATION_SCHEMA_VERSION: u32 = 1;
+const QICUT_MEDIA_LOCATION_SCHEMA_VERSION: u32 = 2;
 const QICUT_MEDIA_LOCATION_LIMIT: usize = 64;
+const QICUT_MEDIA_LOCATION_BATCH_LIMIT: usize = 64;
 const QICUT_MEDIA_LOCATION_FILE_MAX_BYTES: u64 = 256 * 1024;
 const QICUT_MEDIA_PATH_MAX_BYTES: usize = 32_768;
+const QICUT_MEDIA_GROUP_MAX_CHARS: usize = 64;
 
 #[derive(Debug, Error)]
 pub enum QiCutMediaLinkError {
@@ -35,11 +37,33 @@ pub enum QiCutMediaLinkError {
     LocationNotAuthorized,
     #[error("the authorized media location was not found")]
     LocationNotFound,
+    #[error(
+        "a media location batch must contain between 1 and {QICUT_MEDIA_LOCATION_BATCH_LIMIT} paths"
+    )]
+    InvalidBatch,
+    #[error("media location group must contain 1–{QICUT_MEDIA_GROUP_MAX_CHARS} visible characters")]
+    InvalidGroup,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct QiCutMediaLocationRegistry {
+    product: String,
+    schema_version: u32,
+    locations: Vec<QiCutMediaLocationEntry>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct QiCutMediaLocationEntry {
+    path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    group: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QiCutMediaLocationRegistryV1 {
     product: String,
     schema_version: u32,
     locations: Vec<String>,
@@ -59,6 +83,8 @@ impl Default for QiCutMediaLocationRegistry {
 pub struct QiCutMediaLocationSummary {
     /// Canonical local directory explicitly authorized by the current user.
     pub path: String,
+    /// Optional user-facing group name for organizing authorized directories.
+    pub group: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -89,7 +115,7 @@ impl QiCutUserMediaLocationStore {
             .load_registry()?
             .locations
             .into_iter()
-            .map(|path| QiCutMediaLocationSummary { path })
+            .map(qicut_location_summary)
             .collect())
     }
 
@@ -98,47 +124,176 @@ impl QiCutUserMediaLocationStore {
         &self,
         path: impl AsRef<Path>,
     ) -> Result<QiCutMediaLocationSummary, QiCutMediaLinkError> {
-        let canonical = qicut_canonical_local_directory(path.as_ref())?;
-        let canonical_text = qicut_path_to_string(&canonical)?;
-        let mut registry = self.load_registry()?;
-        if let Some(existing) = registry
-            .locations
-            .iter()
-            .find(|existing| qicut_paths_equal(existing, &canonical_text))
-        {
-            return Ok(QiCutMediaLocationSummary {
-                path: existing.clone(),
-            });
+        self.add_many(&[path.as_ref().to_path_buf()], None)?
+            .into_iter()
+            .next()
+            .ok_or(QiCutMediaLinkError::InvalidBatch)
+    }
+
+    /// Add or organize up to 64 directories in one atomic settings update.
+    /// Existing groups are preserved when `group` is `None`; a supplied group
+    /// is applied to both existing and newly authorized paths in this batch.
+    pub fn add_many(
+        &self,
+        paths: &[PathBuf],
+        group: Option<&str>,
+    ) -> Result<Vec<QiCutMediaLocationSummary>, QiCutMediaLinkError> {
+        qicut_validate_location_batch(paths.len())?;
+        if let Some(group) = group {
+            qicut_validate_media_group(group)?;
         }
-        if registry.locations.len() >= QICUT_MEDIA_LOCATION_LIMIT {
+        let mut canonical_paths: Vec<String> = Vec::with_capacity(paths.len());
+        for path in paths {
+            let canonical = qicut_path_to_string(&qicut_canonical_local_directory(path)?)?;
+            if !canonical_paths
+                .iter()
+                .any(|existing| qicut_paths_equal(existing, &canonical))
+            {
+                canonical_paths.push(canonical);
+            }
+        }
+
+        let mut registry = self.load_registry()?;
+        let added_count = canonical_paths
+            .iter()
+            .filter(|path| {
+                !registry
+                    .locations
+                    .iter()
+                    .any(|entry| qicut_paths_equal(&entry.path, path))
+            })
+            .count();
+        if registry.locations.len().saturating_add(added_count) > QICUT_MEDIA_LOCATION_LIMIT {
             return Err(QiCutMediaLinkError::TooManyLocations);
         }
-        registry.locations.push(canonical_text.clone());
-        registry.locations.sort_by_key(|value| value.to_lowercase());
-        self.save_registry(&registry)?;
-        Ok(QiCutMediaLocationSummary {
-            path: canonical_text,
-        })
+
+        let mut changed = false;
+        for path in &canonical_paths {
+            if let Some(existing) = registry
+                .locations
+                .iter_mut()
+                .find(|entry| qicut_paths_equal(&entry.path, path))
+            {
+                if let Some(group) = group
+                    && existing.group.as_deref() != Some(group)
+                {
+                    existing.group = Some(group.to_owned());
+                    changed = true;
+                }
+            } else {
+                registry.locations.push(QiCutMediaLocationEntry {
+                    path: path.clone(),
+                    group: group.map(str::to_owned),
+                });
+                changed = true;
+            }
+        }
+        if changed {
+            qicut_sort_media_locations(&mut registry.locations);
+            self.save_registry(&registry)?;
+        }
+        Ok(canonical_paths
+            .iter()
+            .filter_map(|path| {
+                registry
+                    .locations
+                    .iter()
+                    .find(|entry| qicut_paths_equal(&entry.path, path))
+                    .cloned()
+                    .map(qicut_location_summary)
+            })
+            .collect())
     }
 
     /// Remove one exact canonical location from the user's allowlist.
     pub fn remove(&self, path: &str) -> Result<(), QiCutMediaLinkError> {
-        if path.is_empty()
-            || path.len() > QICUT_MEDIA_PATH_MAX_BYTES
-            || path.chars().any(char::is_control)
-            || qicut_is_network_path(path)
-        {
-            return Err(QiCutMediaLinkError::InvalidLocation);
+        self.remove_many(&[path.to_owned()]).map(|_| ())
+    }
+
+    /// Revoke up to 64 exact canonical directories as one atomic update.
+    pub fn remove_many(&self, paths: &[String]) -> Result<Vec<String>, QiCutMediaLinkError> {
+        qicut_validate_location_batch(paths.len())?;
+        let mut requested: Vec<&str> = Vec::with_capacity(paths.len());
+        for path in paths {
+            if !qicut_valid_location_text(path) {
+                return Err(QiCutMediaLinkError::InvalidLocation);
+            }
+            if !requested
+                .iter()
+                .any(|existing| qicut_paths_equal(existing, path))
+            {
+                requested.push(path.as_str());
+            }
         }
         let mut registry = self.load_registry()?;
-        let previous_count = registry.locations.len();
-        registry
-            .locations
-            .retain(|location| !qicut_paths_equal(location, path));
-        if registry.locations.len() == previous_count {
-            return Err(QiCutMediaLinkError::LocationNotFound);
+        let mut matched = Vec::with_capacity(requested.len());
+        for path in requested {
+            let Some(entry) = registry
+                .locations
+                .iter()
+                .find(|entry| qicut_paths_equal(&entry.path, path))
+            else {
+                return Err(QiCutMediaLinkError::LocationNotFound);
+            };
+            matched.push(entry.path.clone());
         }
-        self.save_registry(&registry)
+        registry.locations.retain(|entry| {
+            !matched
+                .iter()
+                .any(|path| qicut_paths_equal(&entry.path, path))
+        });
+        self.save_registry(&registry)?;
+        Ok(matched)
+    }
+
+    /// Assign a group to existing authorized directories; `None` clears it.
+    pub fn set_group(
+        &self,
+        paths: &[String],
+        group: Option<&str>,
+    ) -> Result<Vec<QiCutMediaLocationSummary>, QiCutMediaLinkError> {
+        qicut_validate_location_batch(paths.len())?;
+        if let Some(group) = group {
+            qicut_validate_media_group(group)?;
+        }
+        let mut requested: Vec<&str> = Vec::with_capacity(paths.len());
+        for path in paths {
+            if !qicut_valid_location_text(path) {
+                return Err(QiCutMediaLinkError::InvalidLocation);
+            }
+            if !requested
+                .iter()
+                .any(|existing| qicut_paths_equal(existing, path))
+            {
+                requested.push(path.as_str());
+            }
+        }
+        let mut registry = self.load_registry()?;
+        let mut selected_paths = Vec::with_capacity(requested.len());
+        for path in requested {
+            let Some(entry) = registry
+                .locations
+                .iter_mut()
+                .find(|entry| qicut_paths_equal(&entry.path, path))
+            else {
+                return Err(QiCutMediaLinkError::LocationNotFound);
+            };
+            entry.group = group.map(str::to_owned);
+            selected_paths.push(entry.path.clone());
+        }
+        qicut_sort_media_locations(&mut registry.locations);
+        self.save_registry(&registry)?;
+        Ok(selected_paths
+            .iter()
+            .filter_map(|path| {
+                registry
+                    .locations
+                    .iter()
+                    .find(|entry| qicut_paths_equal(&entry.path, path))
+                    .cloned()
+                    .map(qicut_location_summary)
+            })
+            .collect())
     }
 
     /// Resolve a project-stored linked file only when its canonical location is still authorized.
@@ -150,13 +305,13 @@ impl QiCutUserMediaLocationStore {
         let source_text = qicut_path_to_string(&source)?;
         let registry = self.load_registry()?;
         for location in registry.locations {
-            let root = PathBuf::from(&location);
+            let root = PathBuf::from(&location.path);
             let Ok(canonical_root) = fs::canonicalize(&root) else {
                 continue;
             };
             let canonical_root_text = qicut_path_to_string(&canonical_root)?;
             if !canonical_root.is_dir()
-                || !qicut_paths_equal(&location, &canonical_root_text)
+                || !qicut_paths_equal(&location.path, &canonical_root_text)
                 || !qicut_path_is_within(&source_text, &canonical_root_text)
             {
                 continue;
@@ -188,22 +343,53 @@ impl QiCutUserMediaLocationStore {
                 "media location file exceeds its size limit".to_owned(),
             ));
         }
-        let registry: QiCutMediaLocationRegistry = serde_json::from_slice(&bytes)?;
+        let value: serde_json::Value = serde_json::from_slice(&bytes)?;
+        let schema_version = value
+            .get("schema_version")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|version| u32::try_from(version).ok());
+        let mut registry = match schema_version {
+            Some(1) => {
+                let legacy: QiCutMediaLocationRegistryV1 = serde_json::from_value(value)?;
+                if legacy.product != "QiCut" || legacy.schema_version != 1 {
+                    return Err(QiCutMediaLinkError::SettingsUnavailable(
+                        "media location file has an unsupported QiCut schema".to_owned(),
+                    ));
+                }
+                QiCutMediaLocationRegistry {
+                    product: "QiCut".to_owned(),
+                    schema_version: QICUT_MEDIA_LOCATION_SCHEMA_VERSION,
+                    locations: legacy
+                        .locations
+                        .into_iter()
+                        .map(|path| QiCutMediaLocationEntry { path, group: None })
+                        .collect(),
+                }
+            }
+            Some(QICUT_MEDIA_LOCATION_SCHEMA_VERSION) => {
+                serde_json::from_value::<QiCutMediaLocationRegistry>(value)?
+            }
+            _ => {
+                return Err(QiCutMediaLinkError::SettingsUnavailable(
+                    "media location file has an unsupported QiCut schema".to_owned(),
+                ));
+            }
+        };
         if registry.product != "QiCut"
-            || registry.schema_version != QICUT_MEDIA_LOCATION_SCHEMA_VERSION
             || registry.locations.len() > QICUT_MEDIA_LOCATION_LIMIT
-            || registry.locations.iter().any(|path| {
-                path.is_empty()
-                    || path.len() > QICUT_MEDIA_PATH_MAX_BYTES
-                    || path.chars().any(char::is_control)
-                    || qicut_is_network_path(path)
-                    || !Path::new(path).is_absolute()
+            || registry.locations.iter().any(|entry| {
+                !qicut_valid_location_text(&entry.path)
+                    || entry
+                        .group
+                        .as_deref()
+                        .is_some_and(|group| qicut_validate_media_group(group).is_err())
             })
         {
             return Err(QiCutMediaLinkError::SettingsUnavailable(
                 "media location file has an unsupported or invalid QiCut schema".to_owned(),
             ));
         }
+        registry.schema_version = QICUT_MEDIA_LOCATION_SCHEMA_VERSION;
         Ok(registry)
     }
 
@@ -226,6 +412,48 @@ impl QiCutUserMediaLocationStore {
             .map_err(|error| QiCutMediaLinkError::Io(error.error))?;
         Ok(())
     }
+}
+
+fn qicut_validate_location_batch(count: usize) -> Result<(), QiCutMediaLinkError> {
+    if !(1..=QICUT_MEDIA_LOCATION_BATCH_LIMIT).contains(&count) {
+        return Err(QiCutMediaLinkError::InvalidBatch);
+    }
+    Ok(())
+}
+
+fn qicut_validate_media_group(group: &str) -> Result<(), QiCutMediaLinkError> {
+    if group.is_empty()
+        || group.trim() != group
+        || group.chars().count() > QICUT_MEDIA_GROUP_MAX_CHARS
+        || group.chars().any(char::is_control)
+    {
+        return Err(QiCutMediaLinkError::InvalidGroup);
+    }
+    Ok(())
+}
+
+fn qicut_valid_location_text(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= QICUT_MEDIA_PATH_MAX_BYTES
+        && !path.chars().any(char::is_control)
+        && !qicut_is_network_path(path)
+        && Path::new(path).is_absolute()
+}
+
+fn qicut_location_summary(entry: QiCutMediaLocationEntry) -> QiCutMediaLocationSummary {
+    QiCutMediaLocationSummary {
+        path: entry.path,
+        group: entry.group,
+    }
+}
+
+fn qicut_sort_media_locations(locations: &mut [QiCutMediaLocationEntry]) {
+    locations.sort_by_key(|entry| {
+        (
+            entry.group.as_deref().unwrap_or_default().to_lowercase(),
+            entry.path.to_lowercase(),
+        )
+    });
 }
 
 fn qicut_canonical_local_directory(path: &Path) -> Result<PathBuf, QiCutMediaLinkError> {

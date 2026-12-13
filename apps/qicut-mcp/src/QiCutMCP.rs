@@ -1916,6 +1916,39 @@ pub struct QiCutMediaLocationInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutMediaLocationBatchInput {
+    /// Project ID returned by project.inspect; location permissions belong to the current user.
+    pub project_id: String,
+    /// One to 64 existing local directories to authorize in a single atomic settings update.
+    #[schemars(length(min = 1, max = 64), inner(length(min = 1, max = 32768)))]
+    pub paths: Vec<String>,
+    /// Optional shared group name; when omitted, existing groups are preserved and new folders are ungrouped.
+    #[schemars(length(min = 1, max = 64))]
+    pub group: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutMediaLocationPathsInput {
+    /// Project ID returned by project.inspect; location permissions belong to the current user.
+    pub project_id: String,
+    /// One to 64 exact canonical locations to revoke atomically.
+    #[schemars(length(min = 1, max = 64), inner(length(min = 1, max = 32768)))]
+    pub paths: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutMediaLocationGroupInput {
+    /// Project ID returned by project.inspect; location permissions belong to the current user.
+    pub project_id: String,
+    /// One to 64 exact canonical locations already in the current-user allowlist.
+    #[schemars(length(min = 1, max = 64), inner(length(min = 1, max = 32768)))]
+    pub paths: Vec<String>,
+    /// Group to assign; null clears the group. Names are limited to 64 visible characters.
+    #[schemars(length(min = 1, max = 64))]
+    pub group: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutMediaLutImportInput {
     pub project_id: String,
     pub expected_revision: u64,
@@ -4908,6 +4941,13 @@ impl QiCutMcpServer {
             "linked_media": {
                 "available": true,
                 "authorization_scope": "current-user canonical local directories in QiCut-Media-Locations.json",
+                "authorization_registry_schema_version": 2,
+                "maximum_authorized_directories": 64,
+                "maximum_batch_size": 64,
+                "directory_groups": {"available": true, "maximum_name_characters": 64, "group_scope": "current-user authorization registry"},
+                "management_tools": ["media.link_locations.list", "media.link_location.add", "media.link_locations.add_batch", "media.link_locations.remove_batch", "media.link_locations.set_group", "media.link_location.remove"],
+                "batch_updates_are_atomic": true,
+                "schema_v1_migrates_on_next_write": true,
                 "project_asset_storage": "absolute local source path plus a QiCut virtual relative_path; original media is not copied",
                 "reads_recheck_user_allowlist": true,
                 "symlink_escape_outside_authorized_root": false,
@@ -5026,6 +5066,9 @@ impl QiCutMcpServer {
                 "media.proxy_generate",
                 "media.link_locations.list",
                 "media.link_location.add",
+                "media.link_locations.add_batch",
+                "media.link_locations.remove_batch",
+                "media.link_locations.set_group",
                 "media.link_location.remove",
                 "media.link",
                 "asset.relink_link",
@@ -13424,6 +13467,115 @@ impl QiCutMcpServer {
             Ok(Err(error)) => Self::response_error("MEDIA_LOCATION_ADD_FAILED", error),
             Err(error) => Self::response_error(
                 "MEDIA_LOCATION_ADD_FAILED",
+                format!("media location task failed: {error}"),
+            ),
+        }
+    }
+
+    #[tool(
+        name = "media.link_locations.add_batch",
+        description = "Atomically authorize 1–64 existing local directories for non-copying media links. The full batch is canonicalized and validated before one settings-file update, so any invalid directory rejects the whole batch. Network shares and UNC paths are rejected. An optional group is applied to each path; when omitted existing groups are preserved and new paths are ungrouped. Permissions remain current-user scoped."
+    )]
+    async fn media_link_locations_add_batch(
+        &self,
+        Parameters(input): Parameters<QiCutMediaLocationBatchInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let paths = input
+            .paths
+            .into_iter()
+            .map(PathBuf::from)
+            .collect::<Vec<_>>();
+        let group = input.group;
+        let response_group = group.clone();
+        match tokio::task::spawn_blocking(move || {
+            QiCutUserMediaLocationStore::for_current_user()
+                .and_then(|locations| locations.add_many(&paths, group.as_deref()))
+                .map_err(|error| error.to_string())
+        })
+        .await
+        {
+            Ok(Ok(locations)) => {
+                let count = locations.len();
+                Self::response_ok(json!({
+                    "authorized": locations,
+                    "count": count,
+                    "group": response_group
+                }))
+            }
+            Ok(Err(error)) => Self::response_error("MEDIA_LOCATION_BATCH_ADD_FAILED", error),
+            Err(error) => Self::response_error(
+                "MEDIA_LOCATION_BATCH_ADD_FAILED",
+                format!("media location task failed: {error}"),
+            ),
+        }
+    }
+
+    #[tool(
+        name = "media.link_locations.remove_batch",
+        description = "Atomically revoke 1–64 exact canonical directories from the current user's media-link allowlist. Every path must be present before the single settings-file update; one missing path rejects the whole batch. Project assets that point into removed directories remain registered but become unreadable until access is restored or the asset is relinked."
+    )]
+    async fn media_link_locations_remove_batch(
+        &self,
+        Parameters(input): Parameters<QiCutMediaLocationPathsInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let paths = input.paths;
+        match tokio::task::spawn_blocking(move || {
+            QiCutUserMediaLocationStore::for_current_user()
+                .and_then(|locations| locations.remove_many(&paths))
+                .map_err(|error| error.to_string())
+        })
+        .await
+        {
+            Ok(Ok(removed)) => {
+                let count = removed.len();
+                Self::response_ok(json!({ "removed": removed, "count": count }))
+            }
+            Ok(Err(error)) => Self::response_error("MEDIA_LOCATION_BATCH_REMOVE_FAILED", error),
+            Err(error) => Self::response_error(
+                "MEDIA_LOCATION_BATCH_REMOVE_FAILED",
+                format!("media location task failed: {error}"),
+            ),
+        }
+    }
+
+    #[tool(
+        name = "media.link_locations.set_group",
+        description = "Atomically assign or clear a group for 1–64 exact canonical directories already in the current user's allowlist. A null group clears the group. Names must contain 1–64 visible characters."
+    )]
+    async fn media_link_locations_set_group(
+        &self,
+        Parameters(input): Parameters<QiCutMediaLocationGroupInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let paths = input.paths;
+        let group = input.group;
+        let response_group = group.clone();
+        match tokio::task::spawn_blocking(move || {
+            QiCutUserMediaLocationStore::for_current_user()
+                .and_then(|locations| locations.set_group(&paths, group.as_deref()))
+                .map_err(|error| error.to_string())
+        })
+        .await
+        {
+            Ok(Ok(locations)) => {
+                let count = locations.len();
+                Self::response_ok(json!({
+                    "locations": locations,
+                    "count": count,
+                    "group": response_group
+                }))
+            }
+            Ok(Err(error)) => Self::response_error("MEDIA_LOCATION_GROUP_FAILED", error),
+            Err(error) => Self::response_error(
+                "MEDIA_LOCATION_GROUP_FAILED",
                 format!("media location task failed: {error}"),
             ),
         }

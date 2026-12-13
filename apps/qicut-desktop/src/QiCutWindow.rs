@@ -26,6 +26,8 @@ mod qicut_editor;
 mod qicut_font_picker;
 #[path = "QiCutLibraryPreview.rs"]
 mod qicut_library_preview;
+#[path = "QiCutMediaLocationManager.rs"]
+mod qicut_media_location_manager;
 #[path = "QiCutPaint.rs"]
 mod qicut_paint;
 #[path = "QiCutServiceSettings.rs"]
@@ -6199,7 +6201,7 @@ unsafe fn qicut_choose_media_files(hwnd: HWND) -> Option<Vec<PathBuf>> {
 
 unsafe fn qicut_choose_local_media_directory(hwnd: HWND) -> Option<PathBuf> {
     let mut display_name = vec![0_u16; 32_768];
-    let title = qicut_wide("Choose a local media folder to index");
+    let title = qicut_wide("Choose a local media folder");
     let dialog = BROWSEINFOW {
         hwndOwner: hwnd,
         pszDisplayName: display_name.as_mut_ptr(),
@@ -6228,7 +6230,7 @@ unsafe fn qicut_confirm_media_link_location(hwnd: HWND, path: &Path) -> bool {
         |parent| parent.display().to_string(),
     );
     let prompt = qicut_wide(&format!(
-        "Linking without copying lets QiCut read media files in this directory:\n\n{location}\n\nAuthorize this directory for QiCut media links? You can revoke it later through QiCut's MCP location tools."
+        "Linking without copying lets QiCut read media files in this directory:\n\n{location}\n\nAuthorize this directory for QiCut media links? You can review or revoke it later from Manage Authorized Media Folders or QiCut's MCP location tools."
     ));
     let title = qicut_wide("QiCut — Authorize Linked Media");
     unsafe {
@@ -8739,6 +8741,7 @@ fn qicut_track_library_menu(hwnd: HWND, menu: HMENU) -> Result<u32, String> {
 
 const QICUT_MEDIA_CONTEXT_INSPECT_INFO: i32 = 4_559;
 const QICUT_MEDIA_CONTEXT_EDIT_METADATA: i32 = 4_560;
+const QICUT_MEDIA_CONTEXT_MANAGE_LOCATIONS: i32 = 4_561;
 
 unsafe fn qicut_handle_media_context_click(hwnd: HWND, lparam: LPARAM) -> bool {
     let x = (lparam as i16) as i32;
@@ -8781,6 +8784,7 @@ unsafe fn qicut_handle_media_context_click(hwnd: HWND, lparam: LPARAM) -> bool {
     }
     let inspect_label = qicut_wide("Inspect Technical Details...");
     let metadata_label = qicut_wide("Edit Asset Metadata...");
+    let locations_label = qicut_wide("Manage Authorized Media Folders...");
     unsafe {
         AppendMenuW(
             menu,
@@ -8793,6 +8797,12 @@ unsafe fn qicut_handle_media_context_click(hwnd: HWND, lparam: LPARAM) -> bool {
             MF_STRING,
             QICUT_MEDIA_CONTEXT_EDIT_METADATA as usize,
             metadata_label.as_ptr(),
+        );
+        AppendMenuW(
+            menu,
+            MF_STRING,
+            QICUT_MEDIA_CONTEXT_MANAGE_LOCATIONS as usize,
+            locations_label.as_ptr(),
         );
     }
     let mut screen_point = POINT { x, y };
@@ -8817,6 +8827,10 @@ unsafe fn qicut_handle_media_context_click(hwnd: HWND, lparam: LPARAM) -> bool {
         && let Err(error) = qicut_asset_metadata_dialog::qicut_open(hwnd)
     {
         qicut_set_status(format!("Could not edit asset metadata: {error}"));
+    } else if selected == QICUT_MEDIA_CONTEXT_MANAGE_LOCATIONS
+        && let Err(error) = qicut_media_location_manager::qicut_open(hwnd)
+    {
+        qicut_set_status(format!("Could not manage authorized folders: {error}"));
     }
     true
 }
