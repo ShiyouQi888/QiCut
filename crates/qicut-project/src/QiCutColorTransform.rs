@@ -1494,14 +1494,36 @@ fn qicut_parse_supported_transform_operations(
     version: u32,
     format: &str,
 ) -> Result<Vec<QiCutColorTransformOp>, String> {
-    if operations.len() > 256 {
-        return Err(format!("{format} transform chain exceeds 256 operations"));
-    }
+    let mut state = QiCutTransformParseState {
+        parsed: Vec::with_capacity(operations.len()),
+        ..QiCutTransformParseState::default()
+    };
+    qicut_parse_transform_operation_nodes(operations, version, format, 0, &mut state)?;
+    Ok(state.parsed)
+}
 
-    let mut parsed = Vec::with_capacity(operations.len());
-    let mut previous_output_depth: Option<&str> = None;
-    let mut table_value_count = 0_usize;
-    for node in operations {
+#[derive(Default)]
+struct QiCutTransformParseState {
+    operation_count: usize,
+    group_count: usize,
+    table_value_count: usize,
+    parsed: Vec<QiCutColorTransformOp>,
+}
+
+fn qicut_parse_transform_operation_nodes(
+    nodes: &[Node<'_, '_>],
+    version: u32,
+    format: &str,
+    group_depth: usize,
+    state: &mut QiCutTransformParseState,
+) -> Result<Option<(String, String)>, String> {
+    const QICUT_CTF_MAX_GROUP_DEPTH: usize = 16;
+    const QICUT_CTF_MAX_GROUPS: usize = 1024;
+    const QICUT_CTF_MAX_OPERATIONS: usize = 256;
+
+    let mut previous_output_depth: Option<String> = None;
+    let mut first_input_depth: Option<String> = None;
+    for node in nodes {
         let name = node.tag_name().name();
         let input_depth = qicut_attribute(*node, "inBitDepth")
             .ok_or_else(|| format!("<{name}> requires inBitDepth"))?;
@@ -1511,13 +1533,72 @@ fn qicut_parse_supported_transform_operations(
             .ok_or_else(|| format!("<{name}> has unsupported inBitDepth '{input_depth}'"))?;
         let output_maximum = qicut_parse_bit_depth(output_depth)
             .ok_or_else(|| format!("<{name}> has unsupported outBitDepth '{output_depth}'"))?;
-        if previous_output_depth.is_some_and(|previous| !previous.eq_ignore_ascii_case(input_depth))
+        if previous_output_depth
+            .as_deref()
+            .is_some_and(|previous| !previous.eq_ignore_ascii_case(input_depth))
         {
             return Err(format!(
                 "<{name}> inBitDepth '{input_depth}' does not match the previous operation's outBitDepth"
             ));
         }
-        previous_output_depth = Some(output_depth);
+        first_input_depth.get_or_insert_with(|| input_depth.to_owned());
+
+        if name.eq_ignore_ascii_case("Group") {
+            if group_depth >= QICUT_CTF_MAX_GROUP_DEPTH {
+                return Err(format!(
+                    "{format} transform groups exceed the nesting limit of {QICUT_CTF_MAX_GROUP_DEPTH}"
+                ));
+            }
+            state.group_count = state.group_count.saturating_add(1);
+            if state.group_count > QICUT_CTF_MAX_GROUPS {
+                return Err(format!(
+                    "{format} transform chain exceeds {QICUT_CTF_MAX_GROUPS} Group wrappers"
+                ));
+            }
+            qicut_validate_operation_attributes(
+                *node,
+                &["inBitDepth", "outBitDepth", "id", "name"],
+            )?;
+            let mut children = Vec::new();
+            for child in node.children() {
+                if child.is_text() && !child.text().unwrap_or_default().trim().is_empty() {
+                    return Err(
+                        "Group contains unexpected text outside transform elements".to_owned()
+                    );
+                }
+                if child.is_element() && !qicut_is_metadata_element(child.tag_name().name()) {
+                    children.push(child);
+                }
+            }
+            if children.is_empty() {
+                return Err("Group must contain at least one transform operation".to_owned());
+            }
+            let expanded = qicut_parse_transform_operation_nodes(
+                &children,
+                version,
+                format,
+                group_depth + 1,
+                state,
+            )?
+            .ok_or_else(|| "Group must contain at least one transform operation".to_owned())?;
+            if !expanded.0.eq_ignore_ascii_case(input_depth)
+                || !expanded.1.eq_ignore_ascii_case(output_depth)
+            {
+                return Err(format!(
+                    "Group declares {input_depth}→{output_depth}, but its operations use {}→{}",
+                    expanded.0, expanded.1
+                ));
+            }
+            previous_output_depth = Some(output_depth.to_owned());
+            continue;
+        }
+
+        state.operation_count = state.operation_count.saturating_add(1);
+        if state.operation_count > QICUT_CTF_MAX_OPERATIONS {
+            return Err(format!(
+                "{format} transform chain exceeds {QICUT_CTF_MAX_OPERATIONS} operations"
+            ));
+        }
 
         let operation = match name.to_ascii_lowercase().as_str() {
             "matrix" => qicut_parse_matrix(*node, version, input_maximum, output_maximum)?,
@@ -1535,20 +1616,23 @@ fn qicut_parse_supported_transform_operations(
             "lut3d" => qicut_parse_lut3d(*node, output_maximum)?,
             _ => {
                 return Err(format!(
-                    "Unsupported <{name}> in {format} transform chain; supported operations are Matrix, Range, ASC_CDL, Exponent, Log, ExposureContrast, GradingPrimary, forward GradingTone, forward/reverse GradingRGBCurve, forward GradingHueCurve, FixedFunction, LUT1D, and LUT3D"
+                    "Unsupported <{name}> in {format} transform chain; supported operations are Group (nested), Matrix, Range, ASC_CDL, Exponent, Log, ExposureContrast, GradingPrimary, forward GradingTone, forward/reverse GradingRGBCurve, forward GradingHueCurve, FixedFunction, LUT1D, and LUT3D"
                 ));
             }
         };
-        table_value_count = table_value_count.saturating_add(operation.table_value_count());
-        if table_value_count > QICUT_CTF_MAX_CHAIN_TABLE_VALUES {
+        state.table_value_count = state
+            .table_value_count
+            .saturating_add(operation.table_value_count());
+        if state.table_value_count > QICUT_CTF_MAX_CHAIN_TABLE_VALUES {
             return Err(format!(
                 "{format} transform chain exceeds the {} sampled table-value limit",
                 QICUT_CTF_MAX_CHAIN_TABLE_VALUES
             ));
         }
-        parsed.push(operation);
+        state.parsed.push(operation);
+        previous_output_depth = Some(output_depth.to_owned());
     }
-    Ok(parsed)
+    Ok(first_input_depth.zip(previous_output_depth))
 }
 
 fn qicut_bake_supported_transform_chain(
