@@ -61,6 +61,8 @@ mod qicut_mcp_stdio_connectors;
 mod qicut_mcp_stdio_content;
 #[path = "QiCutMediaProviderCatalog.rs"]
 mod qicut_media_provider_catalog;
+#[path = "QiCutMimoSpeech.rs"]
+mod qicut_mimo_speech;
 #[path = "QiCutNleXmlPackage.rs"]
 mod qicut_nle_xml_package;
 #[path = "QiCutOpenRouterImage.rs"]
@@ -2218,7 +2220,7 @@ pub struct QiCutAudioSynthesizeInput {
     /// Stable ID returned by service.list; configure a protected speech provider endpoint.
     #[schemars(length(min = 1, max = 64))]
     pub service_id: String,
-    /// Provider adapter; accepts OpenAI-compatible, ElevenLabs, Inworld, Cartesia, Doubao, or Google Gemini. Defaults from the model, then OpenAI-compatible.
+    /// Provider adapter; accepts OpenAI-compatible, ElevenLabs, Inworld, Cartesia, Doubao, Google Gemini, or MiMo. Defaults from the model, then OpenAI-compatible.
     #[schemars(length(min = 1, max = 32))]
     pub provider: Option<String>,
     /// OpenAI-compatible endpoint path; provider adapters use fixed endpoints and reject overrides.
@@ -2227,7 +2229,7 @@ pub struct QiCutAudioSynthesizeInput {
     /// Optional project asset ID. QiCut generates one when omitted.
     #[schemars(length(min = 1, max = 96))]
     pub asset_id: Option<String>,
-    /// TTS model understood by the configured endpoint; native adapters support provider-specific ElevenLabs, Inworld, Cartesia, Doubao, and Google Gemini TTS models.
+    /// TTS model understood by the configured endpoint; native adapters support ElevenLabs, Inworld, Cartesia, Doubao, Google Gemini, and MiMo models.
     #[schemars(length(min = 1, max = 256))]
     pub model: String,
     /// Voice ID understood by the selected model.
@@ -2236,7 +2238,7 @@ pub struct QiCutAudioSynthesizeInput {
     /// Text to speak; limited to 4096 characters.
     #[schemars(length(min = 1, max = 4096))]
     pub text: String,
-    /// Output format; OpenAI-compatible supports mp3/opus/aac/flac/wav, ElevenLabs/Inworld require mp3, and Cartesia/Doubao/Google Gemini return wav.
+    /// Output format; OpenAI-compatible supports mp3/opus/aac/flac/wav, ElevenLabs/Inworld require mp3, and Cartesia/Doubao/Google Gemini/MiMo return wav.
     pub format: Option<String>,
     /// OpenAI-compatible speech speed from 0.25 through 4.0; provider adapters do not support this override.
     pub speed: Option<f64>,
@@ -11520,7 +11522,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "audio.synthesize",
-        description = "Generate a voice-over through a configured OpenAI-compatible endpoint or fixed-origin ElevenLabs, Inworld, Cartesia, Doubao, and Google Gemini adapters. QiCut handles provider MP3/base64 or streamed/inline PCM, imports verified media into the project, and records prompt, provider, model, voice, and output provenance. Configure protected credentials with qicut service commands; provider requests are sent once without automatic retry."
+        description = "Generate a voice-over through a configured OpenAI-compatible endpoint or fixed-origin ElevenLabs, Inworld, Cartesia, Doubao, Google Gemini, and MiMo adapters. QiCut handles provider MP3/base64 or streamed/inline PCM, imports verified media into the project, and records prompt, provider, model, voice, and output provenance. Configure protected credentials with qicut service commands; provider requests are sent once without automatic retry."
     )]
     async fn audio_synthesize(
         &self,
@@ -11539,6 +11541,103 @@ impl QiCutMcpServer {
             speed,
             instructions,
         } = input;
+        let mimo_speech = match qicut_mimo_speech::qicut_select_mimo_speech_provider(
+            provider_override.as_deref(),
+            model.trim(),
+        ) {
+            Ok(selected) => selected,
+            Err(message) => return Self::response_error("UNSUPPORTED_AUDIO_MODEL", message),
+        };
+        if mimo_speech {
+            let request = match qicut_mimo_speech::qicut_prepare_mimo_speech_request(
+                qicut_mimo_speech::QiCutMimoSpeechRequestInput {
+                    model,
+                    voice,
+                    text,
+                    format,
+                    speed,
+                    instructions,
+                    path_override: path,
+                },
+            ) {
+                Ok(request) => request,
+                Err(message) => {
+                    return Self::response_error("INVALID_SYNTHESIS_REQUEST", message);
+                }
+            };
+            let project = match self.project_for(&project_id) {
+                Ok(project) => project,
+                Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+            };
+            if asset_id
+                .as_ref()
+                .is_some_and(|asset_id| project.assets.iter().any(|asset| asset.id == *asset_id))
+            {
+                return Self::response_error(
+                    "ASSET_ID_CONFLICT",
+                    format!(
+                        "asset ID {} is already registered",
+                        asset_id.unwrap_or_default()
+                    ),
+                );
+            }
+            let request_id = match qicut_speech_stream_adapters::qicut_new_uuid_v4() {
+                Ok(request_id) => request_id,
+                Err(message) => {
+                    return Self::response_error("SPEECH_REQUEST_ID_FAILED", message);
+                }
+            };
+            let service_id_for_worker = service_id.clone();
+            let request_model = request.model.clone();
+            let request_voice = request.voice.clone();
+            let request_text = request.text.clone();
+            let request_id_for_worker = request_id.clone();
+            let generated = tokio::task::spawn_blocking(move || {
+                let services =
+                    QiCutServiceStore::for_current_user().map_err(|error| error.to_string())?;
+                qicut_mimo_speech::qicut_mimo_synthesize_speech(
+                    &services,
+                    &service_id_for_worker,
+                    &request,
+                )
+                .map_err(|error| format!("{error}; request_id={request_id_for_worker}"))
+            })
+            .await;
+            let generated = match generated {
+                Ok(Ok(generated)) => generated,
+                Ok(Err(message)) => {
+                    return Self::response_error("SPEECH_PROVIDER_FAILED", message);
+                }
+                Err(error) => {
+                    return Self::response_error(
+                        "SPEECH_PROVIDER_FAILED",
+                        format!("speech provider worker failed: {error}; request_id={request_id}"),
+                    );
+                }
+            };
+            return match qicut_speech_import::qicut_import_speech_audio(
+                self.store.clone(),
+                qicut_speech_import::QiCutSpeechAudioImportInput {
+                    project_id,
+                    base_revision: project.revision,
+                    service_id,
+                    provider_id: "mimo".to_owned(),
+                    provider_name: "Xiaomi MiMo".to_owned(),
+                    model: request_model,
+                    voice: request_voice,
+                    prompt: request_text,
+                    bytes: generated.bytes,
+                    request_id,
+                    word_timings: Vec::new(),
+                    asset_id,
+                },
+            )
+            .await
+            {
+                Ok(data) => Self::response_ok(data),
+                Err(message) => Self::response_error("SPEECH_IMPORT_FAILED", message),
+            };
+        }
         let google_speech = match qicut_google_speech::qicut_select_google_speech_provider(
             provider_override.as_deref(),
             model.trim(),
@@ -11822,7 +11921,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "audio.voice_catalog",
-        description = "Search the bundled OpenFilm voice catalog and Google Gemini prebuilt TTS voice snapshot by provider, TTS model, exact language, gender, tag, featured status, or text. Returns stable provider-specific voice IDs and model IDs in bounded pages. This catalog is discovery metadata only; it does not verify live account availability."
+        description = "Search the bundled OpenFilm voice catalog and Google Gemini/MiMo TTS snapshots by provider, TTS model, exact language, gender, tag, featured status, or text. Returns stable provider-specific voice IDs and model IDs in bounded pages. This catalog is discovery metadata only; it does not verify live account availability."
     )]
     fn audio_voice_catalog(
         &self,

@@ -802,3 +802,6 @@ The media and static-page importer now parses one-to-four horizontal and optiona
 ## 2026-12-14 QiCut SVG mask round-trip validation
 
 Hardened OpenFilm re-import of QiCut rounded-rectangle SVG masks: the importer now accepts only the exact QiCut root/viewBox, one canonical rounded-rectangle path, the ordered translate/rotate/scale transform, expected corner metadata, and the matching bounded Gaussian-feather filter. SVGs with extra geometry, altered paths, unsupported transforms, or forged marker attributes remain on the diagnostic path instead of being mislabeled as editable rectangles. Formatting and strict workspace Clippy passed; no tests were run.
+## 2026-12-14 Native Xiaomi MiMo TTS
+
+Added the direct OpenFilm MiMo TTS workflow to QiCut's `audio.synthesize` and `audio.voice_catalog` MCP tools. The adapter supports `mimo-v2.5-tts` and the nine bundled MiMo voice IDs, the official regular and Token Plan HTTPS origins, the protected `api-key` credential header, the fixed `/v1/chat/completions` request, and bounded base64 WAV validation/import with project provenance. Calls are single-shot with no automatic retry; MiMo ASR, live voice/account discovery, instructions/speed controls, and word timings remain unsupported.

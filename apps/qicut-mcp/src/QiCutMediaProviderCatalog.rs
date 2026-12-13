@@ -232,6 +232,18 @@ pub(super) fn qicut_media_provider_catalog(services: &[QiCutServiceSummary]) -> 
             "notes": "Uses the pinned Gemini TTS model and 30-voice snapshot; the catalog does not check account access."
         }),
         json!({
+            "id": "mimo_tts",
+            "name": "Xiaomi MiMo speech synthesis",
+            "media_kinds": ["audio"],
+            "actions": ["list_voices", "synthesize_speech"],
+            "tools": ["audio.voice_catalog", "audio.synthesize"],
+            "configuration": {"required": true, "type": "configured_qicut_service", "https_origins": ["https://api.xiaomimimo.com", "https://token-plan-cn.xiaomimimo.com"], "matching_services": services.iter().filter(|service| qicut_service_matches_https_origin(service, "api.xiaomimimo.com") || qicut_service_matches_https_origin(service, "token-plan-cn.xiaomimimo.com")).map(|service| json!({"service_id": service.id, "name": service.name, "has_key": service.has_key})).collect::<Vec<_>>()},
+            "may_contact_network": true,
+            "may_incur_provider_costs": true,
+            "automatic_submit_retry": false,
+            "notes": "Uses the fixed mimo-v2.5-tts model, a bundled nine-voice snapshot, and a single WAV request to the configured official HTTPS origin. No live account discovery or word timings are available."
+        }),
+        json!({
             "id": "openrouter_image",
             "name": "OpenRouter image generation",
             "media_kinds": ["image"],
