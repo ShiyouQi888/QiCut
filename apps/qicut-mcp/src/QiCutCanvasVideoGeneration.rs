@@ -961,7 +961,8 @@ pub(super) fn qicut_prepare_canvas_fal_video_plan(
     let model = model.trim().to_owned();
     let model_spec = super::qicut_fal_video::qicut_fal_video_model(&model);
     let clip_model = super::qicut_fal_video::qicut_fal_video_clip_model(&model);
-    if model_spec.is_none() && clip_model.is_none() {
+    let speech_model = super::qicut_fal_video::qicut_fal_video_speech_model(&model);
+    if model_spec.is_none() && clip_model.is_none() && speech_model.is_none() {
         return Err(qicut_error(
             "UNSUPPORTED_CANVAS_VIDEO_MODEL",
             format!("`{model}` is not in the supported Fal video model catalog"),
@@ -970,6 +971,7 @@ pub(super) fn qicut_prepare_canvas_fal_video_plan(
     let model_name = model_spec
         .map(|candidate| candidate.name)
         .or_else(|| clip_model.map(|candidate| candidate.name))
+        .or_else(|| speech_model.map(|candidate| candidate.name))
         .unwrap_or("Fal video model");
 
     let mut image_asset_ids = Vec::new();
@@ -1051,7 +1053,12 @@ pub(super) fn qicut_prepare_canvas_fal_video_plan(
             "Fal Seedance voice-reference mode accepts one registered audio asset",
         ));
     }
-    let inferred_mode = if clip_model.is_some() {
+    let inferred_mode = if let Some(speech_model) = speech_model {
+        match speech_model.source {
+            super::qicut_fal_video::QiCutFalVideoSpeechSource::Picture => "talking_picture",
+            super::qicut_fal_video::QiCutFalVideoSpeechSource::Clip => "lip_sync",
+        }
+    } else if clip_model.is_some() {
         "video_to_video"
     } else if !audio_asset_ids.is_empty() {
         "voice_reference"
@@ -1066,10 +1073,12 @@ pub(super) fn qicut_prepare_canvas_fal_video_plan(
         }
     };
     let mode = options.mode.as_deref().unwrap_or(inferred_mode);
-    if !audio_asset_ids.is_empty() && mode != "voice_reference" {
+    if !audio_asset_ids.is_empty()
+        && !matches!(mode, "voice_reference" | "talking_picture" | "lip_sync")
+    {
         return Err(qicut_error(
             "INVALID_CANVAS_INPUT_MODE",
-            "Fal audio-reference assets require mode `voice_reference`; this mode uses registered image and/or video references with one audio asset",
+            "Fal audio inputs require `voice_reference`, `talking_picture`, or `lip_sync`, according to the selected model",
         ));
     }
     let (
@@ -1124,8 +1133,43 @@ pub(super) fn qicut_prepare_canvas_fal_video_plan(
                 "reference_video_with_images"
             },
         ),
+        "talking_picture"
+            if speech_model.is_some_and(|candidate| {
+                candidate.source == super::qicut_fal_video::QiCutFalVideoSpeechSource::Picture
+            }) && image_asset_ids.len() == 1
+                && video_asset_ids.is_empty()
+                && audio_asset_ids.len() == 1 =>
+        {
+            (
+                image_asset_ids.first().cloned(),
+                None,
+                Vec::new(),
+                None,
+                audio_asset_ids.first().cloned(),
+                None,
+                "talking_picture",
+            )
+        }
+        "lip_sync"
+            if speech_model.is_some_and(|candidate| {
+                candidate.source == super::qicut_fal_video::QiCutFalVideoSpeechSource::Clip
+            }) && image_asset_ids.is_empty()
+                && video_asset_ids.len() == 1
+                && audio_asset_ids.len() == 1 =>
+        {
+            (
+                None,
+                None,
+                Vec::new(),
+                None,
+                audio_asset_ids.first().cloned(),
+                video_asset_ids.first().cloned(),
+                "lip_sync",
+            )
+        }
         "voice_reference"
-            if audio_asset_ids.len() == 1
+            if speech_model.is_none()
+                && audio_asset_ids.len() == 1
                 && (!image_asset_ids.is_empty() || !video_asset_ids.is_empty()) =>
         {
             (
@@ -1152,7 +1196,7 @@ pub(super) fn qicut_prepare_canvas_fal_video_plan(
             )
         }
         "text" | "first" | "first_last" | "references" | "omni" | "voice_reference"
-        | "video_to_video" => {
+        | "video_to_video" | "talking_picture" | "lip_sync" => {
             return Err(qicut_error(
                 "INVALID_CANVAS_INPUT_MODE",
                 format!(
@@ -1163,7 +1207,7 @@ pub(super) fn qicut_prepare_canvas_fal_video_plan(
         _ => {
             return Err(qicut_error(
                 "INVALID_CANVAS_INPUT_MODE",
-                "mode must be text, first, first_last, references, omni, voice_reference, or video_to_video for Fal video",
+                "mode must be text, first, first_last, references, omni, voice_reference, video_to_video, talking_picture, or lip_sync for Fal video",
             ));
         }
     };
@@ -1194,6 +1238,13 @@ pub(super) fn qicut_prepare_canvas_fal_video_plan(
             .find(|asset| asset.id == asset_id)
             .and_then(|asset| asset.duration_us)
     });
+    let source_audio_duration_us = reference_audio_asset_id.as_deref().and_then(|asset_id| {
+        project
+            .assets
+            .iter()
+            .find(|asset| asset.id == asset_id)
+            .and_then(|asset| asset.duration_us)
+    });
     let requested_duration_seconds = options.duration_us.map(|duration_us| {
         ((duration_us.saturating_add(500_000)) / 1_000_000).clamp(1, 600) as u32
     });
@@ -1217,6 +1268,12 @@ pub(super) fn qicut_prepare_canvas_fal_video_plan(
                     }
                 }),
         }
+    } else if speech_model.is_some() {
+        requested_duration_seconds.unwrap_or_else(|| {
+            source_audio_duration_us
+                .map(|duration| duration.saturating_add(500_000) / 1_000_000)
+                .unwrap_or(0) as u32
+        })
     } else {
         requested_duration_seconds.unwrap_or_else(|| {
             model_spec
@@ -1246,13 +1303,6 @@ pub(super) fn qicut_prepare_canvas_fal_video_plan(
             ));
         }
     }
-    let source_audio_duration_us = reference_audio_asset_id.as_deref().and_then(|asset_id| {
-        project
-            .assets
-            .iter()
-            .find(|asset| asset.id == asset_id)
-            .and_then(|asset| asset.duration_us)
-    });
     super::qicut_fal_video::qicut_fal_video_validate_request(
         &model,
         &prompt,
@@ -1354,6 +1404,25 @@ pub(super) fn qicut_canvas_fal_video_asset_matches(
         return false;
     }
     let parameters = &generation.parameters;
+    let speech_source =
+        super::qicut_fal_video::qicut_fal_video_speech_model(&plan.model).map(|model| model.source);
+    let expected_audio_input_mode =
+        plan.reference_audio_asset_id
+            .as_ref()
+            .map(|_| match speech_source {
+                Some(super::qicut_fal_video::QiCutFalVideoSpeechSource::Picture) => {
+                    "talking_picture"
+                }
+                Some(super::qicut_fal_video::QiCutFalVideoSpeechSource::Clip) => "lip_sync",
+                None => "seedance_voice_reference",
+            });
+    let expected_video_input_mode = plan.source_video_asset_id.as_ref().map(|_| {
+        if speech_source == Some(super::qicut_fal_video::QiCutFalVideoSpeechSource::Clip) {
+            "lip_sync"
+        } else {
+            "video_to_video"
+        }
+    });
     if parameters.get("operation_id").map(String::as_str) != Some(job.operation_id.as_str())
         || parameters.get("request_id").map(String::as_str) != Some(request_id)
         || parameters.get("service_id").map(String::as_str) != Some(plan.service_id.as_str())
@@ -1369,21 +1438,13 @@ pub(super) fn qicut_canvas_fal_video_asset_matches(
             != plan
                 .source_audio_duration_us
                 .map(|duration| duration.to_string())
-        || parameters.get("audio_input_mode").map(String::as_str)
-            != plan
-                .reference_audio_asset_id
-                .as_ref()
-                .map(|_| "seedance_voice_reference")
+        || parameters.get("audio_input_mode").map(String::as_str) != expected_audio_input_mode
         || parameters.get("source_video_asset_id").cloned() != plan.source_video_asset_id
         || parameters.get("source_video_duration_us").cloned()
             != plan
                 .source_video_duration_us
                 .map(|duration| duration.to_string())
-        || parameters.get("video_input_mode").map(String::as_str)
-            != plan
-                .source_video_asset_id
-                .as_ref()
-                .map(|_| "video_to_video")
+        || parameters.get("video_input_mode").map(String::as_str) != expected_video_input_mode
     {
         return false;
     }

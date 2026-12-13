@@ -442,6 +442,8 @@ impl QiCutCanvasGenerationOptions {
                         | "references"
                         | "voice_reference"
                         | "video_to_video"
+                        | "talking_picture"
+                        | "lip_sync"
                 )
             })
             || self
