@@ -1,3 +1,5 @@
+2026-12-13 OpenFilm radial size keyword 动画：多层 mask-size 变化时，ellipse 的 closest/farthest side/corner 归一半径随图层 box 缩放；circle 的百分比和 closest/farthest side/corner 半径以动态 min/max/sqrt 表达式随宽高重算，显式 px 半径保持恒定。中心限百分比/边缘关键字；其它 CSS position 格式仍离散。同步 renderer、MCP capability、工具说明、API、架构和动画 Skill；本次未运行测试或媒体画面对比。
+
 2026-12-13 OpenFilm radial px mask-size 动画：兼容的径向显式 ellipse px 半径和 px circle 半径在逐层 mask-size 变化时以动态归一半径表达式保持固定像素半径；ellipse 支持 X/Y 混用 px 与百分比，中心须为百分比或边缘关键字。关键字半径与不受支持的位置格式仍离散。MCP capability 和编辑说明已同步；本次未运行测试或媒体画面对比。
 
 2026-12-13 OpenFilm radial CSS mask-size 动画扩展：多层 mask-size 插值现在也支持显式百分比椭圆半径、百分比/边缘关键字中心的 radial 渐变层；解析后半径和中心保持 box 归一比例，尺寸表达式随 layer box 连续采样。closest/farthest-side/corner、显式 px 半径、circle 半径和其它依赖端点 box 几何的径向尺寸变化仍离散。同步 MCP 工具、API、架构、系统提示和动画 Skill；本次未运行测试或媒体画面对比。
