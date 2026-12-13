@@ -167,7 +167,7 @@ pub(super) fn qicut_media_provider_catalog(services: &[QiCutServiceSummary]) -> 
             "may_contact_network": true,
             "may_incur_provider_costs": true,
             "automatic_submit_retry": false,
-            "notes": "Video supports the pinned Seedance 2.0/Fast and Kling 3.0 Pro/Standard model snapshot; Canvas video briefs can resume, import, and link jobs through canvas.generate_video. Audio uses Stable Audio 2.5 for 1-190 second music/effects or Lyria 2 for fixed 30 second music. Queue submissions are checkpointed before dispatch and resumed without duplicate paid submissions. Results download from an allowlisted Fal storage CDN without forwarding the API key."
+            "notes": "Video supports the pinned Seedance 2.0/Fast and Kling 3.0 Pro/Standard model snapshot; Seedance accepts one bounded registered reference clip with optional image references, and Canvas video briefs resume, import, and link jobs through canvas.generate_video. Audio uses Stable Audio 2.5 for 1-190 second music/effects or Lyria 2 for fixed 30 second music. Queue submissions are checkpointed before dispatch and resumed without duplicate paid submissions. Results download from an allowlisted Fal storage CDN without forwarding the API key."
         }),
         json!({
             "id": "google_gemini_speech",

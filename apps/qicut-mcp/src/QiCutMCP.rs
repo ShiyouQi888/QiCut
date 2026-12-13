@@ -77,6 +77,8 @@ mod qicut_render_jobs;
 mod qicut_speech_import;
 #[path = "QiCutSpeechStreamAdapters.rs"]
 mod qicut_speech_stream_adapters;
+#[path = "QiCutVideoReferences.rs"]
+mod qicut_video_references;
 #[path = "QiCutVisionTools.rs"]
 mod qicut_vision_tools;
 #[path = "QiCutVoiceCatalog.rs"]
@@ -98,9 +100,10 @@ use qicut_core::{
 };
 use qicut_fal_audio_jobs::{QiCutFalAudioJob, QiCutFalAudioJobs};
 use qicut_fal_video::{
-    qicut_fal_video_build_request, qicut_fal_video_models, qicut_fal_video_request_fingerprint,
-    qicut_fal_video_result, qicut_fal_video_status, qicut_fal_video_submit,
-    qicut_fal_video_validate_receipt, qicut_fal_video_validate_request,
+    QICUT_FAL_INLINE_REFERENCE_VIDEO_BUDGET_BYTES, QiCutFalVideoBodyInput,
+    QiCutFalVideoInputProfile, qicut_fal_video_build_request, qicut_fal_video_models,
+    qicut_fal_video_request_fingerprint, qicut_fal_video_result, qicut_fal_video_status,
+    qicut_fal_video_submit, qicut_fal_video_validate_receipt, qicut_fal_video_validate_request,
 };
 use qicut_fal_video_jobs::{QiCutFalVideoCanvasTarget, QiCutFalVideoJob, QiCutFalVideoJobs};
 use qicut_ipc::{
@@ -186,6 +189,7 @@ use qicut_services::{
     QiCutServiceStore, qicut_fetch_fal_audio_file, qicut_fetch_fal_video_file,
     qicut_fetch_openfilm_library_file,
 };
+use qicut_video_references::qicut_prepare_registered_video_reference;
 use rmcp::{
     ErrorData as McpError, RoleServer, ServerHandler, ServiceExt,
     handler::server::wrapper::{Json, Parameters},
@@ -1710,6 +1714,9 @@ pub struct QiCutFalVideoSubmitInput {
     #[serde(default)]
     #[schemars(length(max = 9))]
     pub reference_image_asset_ids: Vec<String>,
+    /// Optional registered MP4/MOV/WebM video reference for Seedance; input is bounded to 14 MiB encoded.
+    #[schemars(length(min = 1, max = 128))]
+    pub reference_video_asset_id: Option<String>,
     /// Stable unique operation ID. A repeated operation ID never submits twice.
     #[schemars(length(min = 1, max = 128))]
     pub operation_id: String,
@@ -5259,7 +5266,7 @@ impl QiCutMcpServer {
             },
             "canvas_generation": {
                 "image": "canvas.generate_image runs a Canvas image brief through a configured OpenAI-compatible image service; incoming media edges become references, note edges become prompt context, and the imported result is linked back to the node",
-                "video": "canvas.generate_video runs a Canvas video brief through direct Google Gemini Omni, a supported OpenRouter model, or Fal Seedance/Kling; provider can be explicit or inferred from model ID, incoming image/video edges map to provider-supported frame/reference modes, and the imported output is linked back to the node. OpenRouter and Fal tasks persist their Canvas target and pre-submit reservation; repeating the same operation polls, imports, and resumes without a second billable submission.",
+                "video": "canvas.generate_video runs a Canvas video brief through direct Google Gemini Omni, a supported OpenRouter model, or Fal Seedance/Kling; provider can be explicit or inferred from model ID, incoming image/video edges map to provider-supported frame/reference modes, and the imported output is linked back to the node. Fal Seedance can combine one bounded registered reference clip with reference images. OpenRouter and Fal tasks persist their Canvas target and pre-submit reservation; repeating the same operation polls, imports, and resumes without a second billable submission.",
                 "speech": "canvas.generate_speech runs a Canvas speech brief through a protected OpenAI-compatible TTS service or fixed-origin ElevenLabs/Inworld adapters; task text is spoken, supported note/style inputs become delivery instructions, and the imported audio asset is linked back to the node",
                 "music_and_sound_effects": "canvas.generate_audio runs music and sound_effect briefs through protected ElevenLabs, Doubao, or Fal services, each restricted to its exact HTTPS API origin; Fal queue jobs are durably checkpointed and resumed without another submission, and imported audio is linked back to the node"
             },
@@ -6410,7 +6417,7 @@ impl QiCutMcpServer {
             "transition_conflicts": "clips_owned_by_saved_transitions_are_rejected"
         });
         capabilities["provider_video_generation"] = json!(
-            "OpenRouter video generation uses an exact protected https://openrouter.ai service and an OpenFilm-aligned model snapshot; it supports model-bounded registered reference image sets, optional first/last frames, and Gemini Omni inline registered video editing (MP4/QuickTime/WebM, 48 MiB, 30 seconds). Direct Google Gemini Omni generation uses the exact protected generativelanguage.googleapis.com origin, text/registered image inputs, and fixed-origin output download. It also uploads one registered MP4/QuickTime/WebM reference clip through the Google Files API resumable flow (up to 30 seconds and 200 MiB), optionally paired with reference images; clip input preserves its aspect ratio when omitted. Inline images are capped at 64 MiB encoded per Google request; OpenRouter inline media is capped at 66 MiB and HeyGen images at 5 MB each. OpenRouter task IDs and reference asset IDs are saved in QiCut-OpenRouter-Video-Jobs.json (200 records; no credentials/signed URLs), with restart-safe polling, fixed-origin MP4 take, probe and generation provenance. Canvas OpenRouter jobs persist board/node/operation bindings and a pre-submit reservation; Canvas Fal jobs persist the same binding in QiCut-Fal-Video-Jobs.json beside their request fingerprint, task ID, prompt, and reference IDs. `canvas.generate_video` resumes either task and refuses an ambiguous re-submit after restart; Fal outputs are imported with provenance and linked by a revision-checked undoable edit after the brief and inputs are revalidated. Google generation is a synchronous one-shot and cannot be automatically retried. Fal supports four Seedance/Kling text, frame, and Seedance image-reference models through media.fal_video_* (Canvas Fal rejects video-reference clips). Fal clip editing, reference clips/audio, avatar generation, lip-sync, live account/model discovery, provider cost approval, and the remaining video model families remain unsupported; downloaded video cap is 200 MiB."
+            "OpenRouter video generation uses an exact protected https://openrouter.ai service and an OpenFilm-aligned model snapshot; it supports model-bounded registered reference image sets, optional first/last frames, and Gemini Omni inline registered video editing (MP4/QuickTime/WebM, 48 MiB, 30 seconds). Direct Google Gemini Omni generation uses the exact protected generativelanguage.googleapis.com origin, text/registered image inputs, and fixed-origin output download. It also uploads one registered MP4/QuickTime/WebM reference clip through the Google Files API resumable flow (up to 30 seconds and 200 MiB), optionally paired with reference images; clip input preserves its aspect ratio when omitted. Inline images are capped at 64 MiB encoded per Google request; OpenRouter inline media is capped at 66 MiB and HeyGen images at 5 MB each. OpenRouter task IDs and reference asset IDs are saved in QiCut-OpenRouter-Video-Jobs.json (200 records; no credentials/signed URLs), with restart-safe polling, fixed-origin MP4 take, probe and generation provenance. Canvas OpenRouter jobs persist board/node/operation bindings and a pre-submit reservation; Canvas Fal jobs persist the same binding in QiCut-Fal-Video-Jobs.json beside their request fingerprint, task ID, prompt, and reference IDs. `canvas.generate_video` resumes either task and refuses an ambiguous re-submit after restart; Fal outputs are imported with provenance and linked by a revision-checked undoable edit after the brief and inputs are revalidated. Google generation is a synchronous one-shot and cannot be automatically retried. Fal supports four Seedance/Kling text, frame, and Seedance image-reference models through media.fal_video_*; Seedance also accepts one MP4/QuickTime/WebM reference clip up to 14 MiB encoded, optionally combined with reference images, through a bounded inline request. Canvas Fal maps a video edge to this mode. Fal video-to-video clip editing, audio references, avatar generation, lip-sync, live account/model discovery, provider cost approval, and the remaining video model families remain unsupported; downloaded video cap is 200 MiB."
         );
         capabilities["provider_image_generation"] = json!(
             "Direct Google Gemini image generation supports an offline model catalog, text and registered PNG/JPEG/WebP references, eight OpenFilm aspect ratios, model-bounded 1K/2K/4K output sizes, structured generation provenance, and managed QiCut image import. It uses the exact protected generativelanguage.googleapis.com origin and makes a synchronous one-shot request without automatic retry. Existing image.generate remains the OpenAI-compatible image/editing and animation-capable GIF path. Google transparency, masks/markup, live model discovery, provider cost approval, and other dedicated image providers remain unsupported."
@@ -7815,6 +7822,7 @@ impl QiCutMcpServer {
             first_frame_asset_id: plan.first_frame_asset_id.clone(),
             last_frame_asset_id: plan.last_frame_asset_id.clone(),
             reference_image_asset_ids: plan.reference_image_asset_ids.clone(),
+            reference_video_asset_id: plan.reference_video_asset_id.clone(),
             operation_id: operation_id.clone(),
             canvas_target: Some(target.clone()),
         };
@@ -8189,7 +8197,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "canvas.generate_video",
-        description = "Run a Canvas video-generation brief through Google Gemini Omni, OpenRouter, or Fal Seedance/Kling. Incoming registered image/video edges map to provider-supported first/last frames and reference images; note edges extend the prompt. OpenRouter and Fal task IDs are durably journaled and canvas.generate_video can be called again to poll, import and link the result. Reusing operation_id resumes an imported-but-unlinked result without resubmitting a provider job."
+        description = "Run a Canvas video-generation brief through Google Gemini Omni, OpenRouter, or Fal Seedance/Kling. Incoming registered image/video edges map to provider-supported first/last frames and reference images; Fal Seedance accepts one bounded registered video clip with optional reference images. Note edges extend the prompt. OpenRouter and Fal task IDs are durably journaled and canvas.generate_video can be called again to poll, import and link the result. Reusing operation_id resumes an imported-but-unlinked result without resubmitting a provider job."
     )]
     async fn canvas_generate_video(
         &self,
@@ -14003,7 +14011,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "media.fal_video_models",
-        description = "List QiCut's OpenFilm-aligned Fal text/image video model snapshot: Seedance 2.0, Seedance Fast, Kling 3.0 Pro, and Kling 3.0 Standard, including endpoints, duration and aspect limits, resolution, and image-reference support. Offline only; configure a protected service at the exact https://queue.fal.run origin before submitting."
+        description = "List QiCut's OpenFilm-aligned Fal text/image video model snapshot: Seedance 2.0, Seedance Fast, Kling 3.0 Pro, and Kling 3.0 Standard, including endpoints, duration/aspect limits, resolution, and reference-image/video support. Offline only; configure a protected service at the exact https://queue.fal.run origin before submitting."
     )]
     fn fal_video_models(
         &self,
@@ -14016,14 +14024,14 @@ impl QiCutMcpServer {
             "project_id": input.project_id,
             "provider": "Fal AI",
             "models": qicut_fal_video_models(),
-            "supported_modes": ["text_to_video", "first_frame_to_video", "seedance_reference_images"],
-            "unsupported_modes": ["reference_video", "voice_audio", "video_to_video", "lip_sync"]
+            "supported_modes": ["text_to_video", "first_frame_to_video", "seedance_reference_images", "seedance_reference_video"],
+            "unsupported_modes": ["voice_audio", "video_to_video", "lip_sync"]
         }))
     }
 
     #[tool(
         name = "media.fal_video_submit",
-        description = "Submit one billable Fal video generation through a protected user-configured service at exactly https://queue.fal.run. Supports text, optional registered first/last images, and up to nine Seedance reference images. QiCut stores a request fingerprint and operation reservation before submission, never retries an ambiguous or repeated operation ID, and returns a durable operation ID for polling and taking the result."
+        description = "Submit one billable Fal video generation through a protected user-configured service at exactly https://queue.fal.run. Supports text, registered first/last images, up to nine Seedance reference images, and one registered MP4/QuickTime/WebM Seedance reference clip up to 14 MiB encoded (the clip may accompany reference images). QiCut stores a request fingerprint and operation reservation before submission, never retries an ambiguous or repeated operation ID, and returns a durable operation ID for polling and taking the result."
     )]
     async fn fal_video_submit(
         &self,
@@ -14050,9 +14058,12 @@ impl QiCutMcpServer {
             &input.prompt,
             input.duration_seconds,
             input.aspect_ratio.as_deref(),
-            input.first_frame_asset_id.is_some(),
-            input.last_frame_asset_id.is_some(),
-            input.reference_image_asset_ids.len(),
+            QiCutFalVideoInputProfile {
+                has_first_frame: input.first_frame_asset_id.is_some(),
+                has_last_frame: input.last_frame_asset_id.is_some(),
+                reference_image_count: input.reference_image_asset_ids.len(),
+                has_reference_video: input.reference_video_asset_id.is_some(),
+            },
         ) {
             return Self::response_error("INVALID_GENERATION_REQUEST", message);
         }
@@ -14087,15 +14098,30 @@ impl QiCutMcpServer {
             for asset_id in &prepare_input.reference_image_asset_ids {
                 references.push(prepare(asset_id)?);
             }
-            let (endpoint, body) = qicut_fal_video_build_request(
-                &prepare_input.model,
-                &prepare_input.prompt,
-                prepare_input.duration_seconds,
-                prepare_input.aspect_ratio.as_deref(),
-                first.as_deref(),
-                last.as_deref(),
-                &references,
-            )?;
+            let reference_video = prepare_input
+                .reference_video_asset_id
+                .as_deref()
+                .map(|asset_id| {
+                    qicut_prepare_registered_video_reference(
+                        &store,
+                        &prepare_project,
+                        asset_id,
+                        30,
+                        QICUT_FAL_INLINE_REFERENCE_VIDEO_BUDGET_BYTES,
+                        QICUT_FAL_INLINE_REFERENCE_VIDEO_BUDGET_BYTES,
+                    )
+                })
+                .transpose()?;
+            let (endpoint, body) = qicut_fal_video_build_request(QiCutFalVideoBodyInput {
+                model_id: &prepare_input.model,
+                prompt: &prepare_input.prompt,
+                duration_seconds: prepare_input.duration_seconds,
+                aspect_ratio: prepare_input.aspect_ratio.as_deref(),
+                first_frame_data_uri: first.as_deref(),
+                last_frame_data_uri: last.as_deref(),
+                reference_image_data_uris: &references,
+                reference_video_data_uri: reference_video.as_deref(),
+            })?;
             Ok::<_, String>((endpoint, body))
         })
         .await;
@@ -14122,6 +14148,7 @@ impl QiCutMcpServer {
             first_frame_asset_id: input.first_frame_asset_id.clone(),
             last_frame_asset_id: input.last_frame_asset_id.clone(),
             reference_image_asset_ids: input.reference_image_asset_ids.clone(),
+            reference_video_asset_id: input.reference_video_asset_id.clone(),
             status: "submitting".to_owned(),
             request_id: None,
             error: None,
@@ -14499,6 +14526,9 @@ impl QiCutMcpServer {
                 format!("reference_image_asset_id_{}", index + 1),
                 asset_id.clone(),
             );
+        }
+        if let Some(asset_id) = &job.reference_video_asset_id {
+            parameters.insert("reference_video_asset_id".to_owned(), asset_id.clone());
         }
         let import = qicut_provider_media_import::qicut_import_provider_media(
             self.store.clone(),

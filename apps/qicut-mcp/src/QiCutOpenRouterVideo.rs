@@ -1172,9 +1172,6 @@ pub fn qicut_openrouter_prepare_reference_video(
     model_id: &str,
     remaining_encoded_budget: usize,
 ) -> Result<String, String> {
-    if asset_id.is_empty() || asset_id.len() > 128 || asset_id.chars().any(char::is_control) {
-        return Err("reference asset ID must contain 1-128 printable characters".to_owned());
-    }
     let spec = QICUT_OPENROUTER_VIDEO_MODELS
         .iter()
         .find(|spec| spec.id == model_id)
@@ -1182,61 +1179,14 @@ pub fn qicut_openrouter_prepare_reference_video(
     let max_duration_seconds = spec
         .reference_clip_max_duration_seconds
         .ok_or_else(|| format!("{} does not accept inline reference clips", spec.name))?;
-    let asset = project
-        .assets
-        .iter()
-        .find(|asset| asset.id == asset_id)
-        .ok_or_else(|| {
-            format!("reference video asset {asset_id} is not registered in this project")
-        })?;
-    if asset.kind != QiCutAssetKind::Video {
-        return Err(format!("reference asset {asset_id} is not a video"));
-    }
-    if asset.duration_us.is_none_or(|duration| {
-        duration == 0 || duration > u64::from(max_duration_seconds) * 1_000_000 + 50_000
-    }) {
-        return Err(format!(
-            "reference video asset {asset_id} must have a known duration no longer than {max_duration_seconds} seconds"
-        ));
-    }
-    let path = store
-        .resolve_asset_path(&asset.relative_path)
-        .map_err(|error| format!("cannot resolve reference video asset {asset_id}: {error}"))?;
-    let metadata = fs::metadata(&path)
-        .map_err(|error| format!("cannot inspect reference video asset {asset_id}: {error}"))?;
-    if !metadata.is_file()
-        || metadata.len() == 0
-        || metadata.len() > QICUT_OPENROUTER_INLINE_VIDEO_LIMIT
-    {
-        return Err(format!(
-            "reference video asset {asset_id} must be a regular file between 1 byte and 48 MiB"
-        ));
-    }
-    let bytes = fs::read(&path)
-        .map_err(|error| format!("cannot read reference video asset {asset_id}: {error}"))?;
-    if bytes.is_empty() || bytes.len() as u64 > QICUT_OPENROUTER_INLINE_VIDEO_LIMIT {
-        return Err(format!(
-            "reference video asset {asset_id} exceeds the 48 MiB inline limit"
-        ));
-    }
-    let content_type = if bytes.get(4..8) == Some(b"ftyp") {
-        if bytes.get(8..12) == Some(b"qt  ") {
-            "video/quicktime"
-        } else {
-            "video/mp4"
-        }
-    } else if bytes.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) {
-        "video/webm"
-    } else {
-        return Err(format!(
-            "reference video asset {asset_id} must be a valid MP4, QuickTime, or WebM file"
-        ));
-    };
-    qicut_openrouter_check_inline_budget(content_type, bytes.len(), remaining_encoded_budget)?;
-    Ok(format!(
-        "data:{content_type};base64,{}",
-        STANDARD.encode(bytes)
-    ))
+    super::qicut_video_references::qicut_prepare_registered_video_reference(
+        store,
+        project,
+        asset_id,
+        max_duration_seconds,
+        QICUT_OPENROUTER_INLINE_VIDEO_LIMIT as usize,
+        remaining_encoded_budget,
+    )
 }
 
 fn qicut_openrouter_check_inline_budget(

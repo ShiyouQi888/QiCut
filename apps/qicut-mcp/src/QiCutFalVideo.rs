@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 pub const QICUT_FAL_QUEUE_ORIGIN: &str = "https://queue.fal.run";
 const QICUT_FAL_QUEUE_RESPONSE_LIMIT: u64 = 8 << 20;
 const QICUT_FAL_VIDEO_REQUEST_LIMIT: usize = 64 << 20;
+pub const QICUT_FAL_INLINE_REFERENCE_VIDEO_BUDGET_BYTES: usize = 14 << 20;
 
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct QiCutFalVideoModel {
@@ -92,15 +93,38 @@ pub fn qicut_fal_video_endpoint_is_valid(model_id: &str, endpoint: &str) -> bool
     })
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct QiCutFalVideoInputProfile {
+    pub has_first_frame: bool,
+    pub has_last_frame: bool,
+    pub reference_image_count: usize,
+    pub has_reference_video: bool,
+}
+
+pub struct QiCutFalVideoBodyInput<'a> {
+    pub model_id: &'a str,
+    pub prompt: &'a str,
+    pub duration_seconds: u32,
+    pub aspect_ratio: Option<&'a str>,
+    pub first_frame_data_uri: Option<&'a str>,
+    pub last_frame_data_uri: Option<&'a str>,
+    pub reference_image_data_uris: &'a [String],
+    pub reference_video_data_uri: Option<&'a str>,
+}
+
 pub fn qicut_fal_video_validate_request(
     model_id: &str,
     prompt: &str,
     duration_seconds: u32,
     aspect_ratio: Option<&str>,
-    first_frame: bool,
-    last_frame: bool,
-    reference_image_count: usize,
+    input_profile: QiCutFalVideoInputProfile,
 ) -> Result<(), String> {
+    let QiCutFalVideoInputProfile {
+        has_first_frame: first_frame,
+        has_last_frame: last_frame,
+        reference_image_count,
+        has_reference_video: reference_video,
+    } = input_profile;
     let model = qicut_fal_video_model(model_id)
         .ok_or_else(|| format!("model is not in QiCut's Fal video catalog: {model_id}"))?;
     if prompt.trim().is_empty()
@@ -132,6 +156,12 @@ pub fn qicut_fal_video_validate_request(
             model.name, model.reference_image_limit
         ));
     }
+    if reference_video && model.reference_endpoint.is_none() {
+        return Err(format!("{} does not accept a reference video", model.name));
+    }
+    if reference_video && (first_frame || last_frame) {
+        return Err("a reference video cannot be combined with first/last-frame inputs".to_owned());
+    }
     if model.id.starts_with("kling-") && first_frame && aspect_ratio.is_some() {
         return Err(
             "Kling image-to-video derives its aspect ratio from the starting frame; omit aspect_ratio"
@@ -145,22 +175,29 @@ pub fn qicut_fal_video_validate_request(
 }
 
 pub fn qicut_fal_video_build_request(
-    model_id: &str,
-    prompt: &str,
-    duration_seconds: u32,
-    aspect_ratio: Option<&str>,
-    first_frame_data_uri: Option<&str>,
-    last_frame_data_uri: Option<&str>,
-    reference_image_data_uris: &[String],
+    input: QiCutFalVideoBodyInput<'_>,
 ) -> Result<(String, Vec<u8>), String> {
+    let QiCutFalVideoBodyInput {
+        model_id,
+        prompt,
+        duration_seconds,
+        aspect_ratio,
+        first_frame_data_uri,
+        last_frame_data_uri,
+        reference_image_data_uris,
+        reference_video_data_uri,
+    } = input;
     qicut_fal_video_validate_request(
         model_id,
         prompt,
         duration_seconds,
         aspect_ratio,
-        first_frame_data_uri.is_some(),
-        last_frame_data_uri.is_some(),
-        reference_image_data_uris.len(),
+        QiCutFalVideoInputProfile {
+            has_first_frame: first_frame_data_uri.is_some(),
+            has_last_frame: last_frame_data_uri.is_some(),
+            reference_image_count: reference_image_data_uris.len(),
+            has_reference_video: reference_video_data_uri.is_some(),
+        },
     )?;
     let model = qicut_fal_video_model(model_id).expect("validated Fal model");
     for (label, data_uri) in [
@@ -179,20 +216,32 @@ pub fn qicut_fal_video_build_request(
     {
         return Err("reference images must use inline PNG, JPEG, or WebP data URIs".to_owned());
     }
+    if reference_video_data_uri.is_some_and(|uri| {
+        !(uri.starts_with("data:video/mp4;base64,")
+            || uri.starts_with("data:video/quicktime;base64,")
+            || uri.starts_with("data:video/webm;base64,"))
+            || uri.len() > QICUT_FAL_INLINE_REFERENCE_VIDEO_BUDGET_BYTES
+    }) {
+        return Err(
+            "Fal reference video must be a bounded inline MP4, QuickTime, or WebM data URI"
+                .to_owned(),
+        );
+    }
     let inline_bytes = first_frame_data_uri.map_or(0, str::len)
         + last_frame_data_uri.map_or(0, str::len)
         + reference_image_data_uris
             .iter()
             .map(String::len)
-            .sum::<usize>();
+            .sum::<usize>()
+        + reference_video_data_uri.map_or(0, str::len);
     if inline_bytes > QICUT_FAL_VIDEO_REQUEST_LIMIT {
-        return Err("Fal reference images exceed QiCut's 64 MiB inline request limit".to_owned());
+        return Err("Fal inline reference media exceed QiCut's 64 MiB request limit".to_owned());
     }
 
-    let endpoint = if !reference_image_data_uris.is_empty() {
+    let endpoint = if !reference_image_data_uris.is_empty() || reference_video_data_uri.is_some() {
         model
             .reference_endpoint
-            .ok_or_else(|| format!("{} does not accept reference images", model.name))?
+            .ok_or_else(|| format!("{} does not accept reference media", model.name))?
     } else if first_frame_data_uri.is_some() {
         model.image_endpoint
     } else {
@@ -209,7 +258,11 @@ pub fn qicut_fal_video_build_request(
     }
     if !reference_image_data_uris.is_empty() {
         body["image_urls"] = json!(reference_image_data_uris);
-    } else {
+    }
+    if let Some(video) = reference_video_data_uri {
+        body["video_urls"] = json!([video]);
+    }
+    if reference_image_data_uris.is_empty() {
         if let Some(frame) = first_frame_data_uri {
             let field = if model.id.starts_with("kling-") {
                 "start_image_url"

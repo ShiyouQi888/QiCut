@@ -10,6 +10,7 @@ use qicut_project::{
 use qicut_services::QiCutServiceStore;
 use serde_json::Value;
 
+use super::qicut_fal_video::QiCutFalVideoInputProfile;
 use super::qicut_google_video::{QICUT_GOOGLE_VIDEO_MODEL_ID, QiCutGoogleVideoRequest};
 use super::qicut_openrouter_video::{
     QICUT_OPENROUTER_INLINE_REFERENCE_BUDGET_BYTES, QiCutOpenRouterVideoBodyInput,
@@ -898,6 +899,7 @@ pub(super) struct QiCutCanvasFalVideoPlan {
     pub(super) first_frame_asset_id: Option<String>,
     pub(super) last_frame_asset_id: Option<String>,
     pub(super) reference_image_asset_ids: Vec<String>,
+    pub(super) reference_video_asset_id: Option<String>,
     pub(super) input_mode: &'static str,
 }
 
@@ -1019,57 +1021,85 @@ pub(super) fn qicut_prepare_canvas_fal_video_plan(
             QiCutCanvasNodeKind::Group { .. } | QiCutCanvasNodeKind::Cut => {
                 return Err(qicut_error(
                     "INVALID_CANVAS_INPUT",
-                    "incoming video-generation edges must come from registered image assets or notes",
+                    "incoming video-generation edges must come from registered image/video assets or notes",
                 ));
             }
         }
     }
-    if !video_asset_ids.is_empty() {
+    if video_asset_ids.len() > 1 {
         return Err(qicut_error(
-            "UNSUPPORTED_CANVAS_INPUT",
-            "Fal Canvas video currently accepts image inputs, not reference video clips",
+            "INVALID_CANVAS_INPUT",
+            "Fal Seedance accepts at most one registered reference video clip",
         ));
     }
-    let inferred_mode = match image_asset_ids.len() {
-        0 => "text",
-        1 => "first",
-        2 => "first_last",
-        _ => "references",
+    let inferred_mode = if !video_asset_ids.is_empty() {
+        "omni"
+    } else {
+        match image_asset_ids.len() {
+            0 => "text",
+            1 => "first",
+            2 => "first_last",
+            _ => "references",
+        }
     };
     let mode = options.mode.as_deref().unwrap_or(inferred_mode);
-    let (first_frame_asset_id, last_frame_asset_id, reference_image_asset_ids, input_mode) =
-        match mode {
-            "text" if image_asset_ids.is_empty() => (None, None, Vec::new(), "text_prompt"),
-            "first" if image_asset_ids.len() == 1 => (
-                image_asset_ids.first().cloned(),
-                None,
-                Vec::new(),
-                "first_frame",
-            ),
-            "first_last" if image_asset_ids.len() == 2 => (
-                image_asset_ids.first().cloned(),
-                image_asset_ids.get(1).cloned(),
-                Vec::new(),
-                "first_and_last_frames",
-            ),
-            "references" if !image_asset_ids.is_empty() => {
-                (None, None, image_asset_ids.clone(), "reference_images")
-            }
-            "text" | "first" | "first_last" | "references" | "omni" => {
-                return Err(qicut_error(
-                    "INVALID_CANVAS_INPUT_MODE",
-                    format!(
-                        "Canvas mode `{mode}` does not match its connected image inputs or is unsupported by Fal",
-                    ),
-                ));
-            }
-            _ => {
-                return Err(qicut_error(
-                    "INVALID_CANVAS_INPUT_MODE",
-                    "mode must be text, first, first_last, or references for Fal video",
-                ));
-            }
-        };
+    let (
+        first_frame_asset_id,
+        last_frame_asset_id,
+        reference_image_asset_ids,
+        reference_video_asset_id,
+        input_mode,
+    ) = match mode {
+        "text" if image_asset_ids.is_empty() && video_asset_ids.is_empty() => {
+            (None, None, Vec::new(), None, "text_prompt")
+        }
+        "first" if image_asset_ids.len() == 1 && video_asset_ids.is_empty() => (
+            image_asset_ids.first().cloned(),
+            None,
+            Vec::new(),
+            None,
+            "first_frame",
+        ),
+        "first_last" if image_asset_ids.len() == 2 && video_asset_ids.is_empty() => (
+            image_asset_ids.first().cloned(),
+            image_asset_ids.get(1).cloned(),
+            Vec::new(),
+            None,
+            "first_and_last_frames",
+        ),
+        "references" if !image_asset_ids.is_empty() && video_asset_ids.is_empty() => (
+            None,
+            None,
+            image_asset_ids.clone(),
+            None,
+            "reference_images",
+        ),
+        "omni" if video_asset_ids.len() == 1 => (
+            None,
+            None,
+            image_asset_ids.clone(),
+            video_asset_ids.first().cloned(),
+            if image_asset_ids.is_empty() {
+                "reference_video"
+            } else {
+                "reference_video_with_images"
+            },
+        ),
+        "text" | "first" | "first_last" | "references" | "omni" => {
+            return Err(qicut_error(
+                "INVALID_CANVAS_INPUT_MODE",
+                format!(
+                    "Canvas mode `{mode}` does not match its connected inputs or is unsupported by Fal",
+                ),
+            ));
+        }
+        _ => {
+            return Err(qicut_error(
+                "INVALID_CANVAS_INPUT_MODE",
+                "mode must be text, first, first_last, references, or omni for Fal video",
+            ));
+        }
+    };
     if reference_image_asset_ids.len() > model_spec.reference_image_limit as usize {
         return Err(qicut_error(
             "INVALID_CANVAS_INPUT",
@@ -1120,9 +1150,12 @@ pub(super) fn qicut_prepare_canvas_fal_video_plan(
         &prompt,
         duration_seconds,
         aspect_ratio.as_deref(),
-        first_frame_asset_id.is_some(),
-        last_frame_asset_id.is_some(),
-        reference_image_asset_ids.len(),
+        QiCutFalVideoInputProfile {
+            has_first_frame: first_frame_asset_id.is_some(),
+            has_last_frame: last_frame_asset_id.is_some(),
+            reference_image_count: reference_image_asset_ids.len(),
+            has_reference_video: reference_video_asset_id.is_some(),
+        },
     )
     .map_err(|message| qicut_error("INVALID_GENERATION_REQUEST", message))?;
     Ok(QiCutCanvasFalVideoPlan {
@@ -1134,6 +1167,7 @@ pub(super) fn qicut_prepare_canvas_fal_video_plan(
         first_frame_asset_id,
         last_frame_asset_id,
         reference_image_asset_ids,
+        reference_video_asset_id,
         input_mode,
     })
 }
@@ -1170,6 +1204,7 @@ pub(super) fn qicut_canvas_fal_video_asset_matches(
         || job.first_frame_asset_id != plan.first_frame_asset_id
         || job.last_frame_asset_id != plan.last_frame_asset_id
         || job.reference_image_asset_ids != plan.reference_image_asset_ids
+        || job.reference_video_asset_id != plan.reference_video_asset_id
         || job
             .canvas_target
             .as_ref()
@@ -1209,6 +1244,7 @@ pub(super) fn qicut_canvas_fal_video_asset_matches(
         || parameters.get("aspect_ratio").cloned() != plan.aspect_ratio
         || parameters.get("first_frame_asset_id").cloned() != plan.first_frame_asset_id
         || parameters.get("last_frame_asset_id").cloned() != plan.last_frame_asset_id
+        || parameters.get("reference_video_asset_id").cloned() != plan.reference_video_asset_id
     {
         return false;
     }
