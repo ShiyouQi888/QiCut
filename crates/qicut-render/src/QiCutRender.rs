@@ -398,7 +398,7 @@ pub struct QiCutRenderEngine {
     timeout: Duration,
 }
 
-/// H.264 rate control choices shared by QiCut UI, CLI, MCP, and asynchronous render jobs.
+/// Codec-aware rate-control quality choices shared by QiCut UI, CLI, MCP, and asynchronous render jobs.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum QiCutRenderQuality {
@@ -409,11 +409,14 @@ pub enum QiCutRenderQuality {
 }
 
 impl QiCutRenderQuality {
-    fn crf(self) -> u8 {
-        match self {
-            Self::Standard => 23,
-            Self::High => 18,
-            Self::Master => 14,
+    fn crf(self, codec: QiCutRenderVideoCodec) -> u8 {
+        match (codec, self) {
+            (QiCutRenderVideoCodec::H264, Self::Standard) => 23,
+            (QiCutRenderVideoCodec::H264, Self::High) => 18,
+            (QiCutRenderVideoCodec::H264, Self::Master) => 14,
+            (QiCutRenderVideoCodec::H265, Self::Standard) => 28,
+            (QiCutRenderVideoCodec::H265, Self::High) => 23,
+            (QiCutRenderVideoCodec::H265, Self::Master) => 18,
         }
     }
 
@@ -422,6 +425,28 @@ impl QiCutRenderQuality {
             Self::Master => "slow",
             Self::Standard | Self::High => "medium",
         }
+    }
+}
+
+/// Video encoders available to the shared QiCut render pipeline.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QiCutRenderVideoCodec {
+    #[default]
+    H264,
+    H265,
+}
+
+impl QiCutRenderVideoCodec {
+    fn ffmpeg_encoder(self) -> &'static str {
+        match self {
+            Self::H264 => "libx264",
+            Self::H265 => "libx265",
+        }
+    }
+
+    fn requires_hvc1_tag(self) -> bool {
+        self == Self::H265
     }
 }
 
@@ -445,11 +470,14 @@ pub struct QiCutRenderOptions {
     pub shutter: Option<f64>,
     /// Optional integrated loudness target in LUFS, from -70 through -5.
     pub loudness_lufs: Option<f64>,
-    /// H.264 quality; omitted means high. Mutually exclusive with bitrate.
+    /// Video codec; defaults to H.264. Alpha export always uses QTRLE/ARGB.
+    #[serde(default)]
+    pub video_codec: QiCutRenderVideoCodec,
+    /// Codec-specific quality; omitted means high. Mutually exclusive with bitrate.
     pub quality: Option<QiCutRenderQuality>,
-    /// Average H.264 bitrate in bits per second, from 100,000 through 200,000,000.
+    /// Average H.264/H.265 bitrate in bits per second, from 100,000 through 200,000,000.
     pub bitrate: Option<u64>,
-    /// Optional peak H.264 bitrate, from bitrate through twice bitrate.
+    /// Optional peak H.264/H.265 bitrate, from bitrate through twice bitrate.
     pub maxrate: Option<u64>,
     /// Include the sequence mix; omitted means true for backward compatibility.
     pub include_audio: Option<bool>,
@@ -477,6 +505,8 @@ pub struct QiCutRenderResult {
     pub width: u32,
     pub height: u32,
     pub frame_rate: QiCutRational,
+    #[serde(default)]
+    pub video_codec: QiCutRenderVideoCodec,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub loudness: Option<QiCutRenderLoudness>,
 }
@@ -955,8 +985,10 @@ pub enum QiCutRenderError {
     InvalidVideoBitrate,
     #[error("maxrate requires bitrate and must be between bitrate and twice bitrate")]
     InvalidVideoMaxrate,
-    #[error("quality and bitrate controls are supported for H.264 MP4 output only")]
+    #[error("quality and bitrate controls are supported for H.264 and H.265 MP4 output only")]
     UnsupportedVideoRateControl,
+    #[error("H.265 cannot be combined with transparent QTRLE/ARGB output")]
+    UnsupportedAlphaVideoCodec,
     #[error("loudness normalization requires included audio")]
     LoudnessWithoutAudio,
     #[error(
@@ -1094,6 +1126,7 @@ impl QiCutRenderError {
             Self::InvalidVideoBitrate => "INVALID_BITRATE",
             Self::InvalidVideoMaxrate => "INVALID_MAXRATE",
             Self::UnsupportedVideoRateControl => "UNSUPPORTED_RATE_CONTROL",
+            Self::UnsupportedAlphaVideoCodec => "UNSUPPORTED_VIDEO_CODEC",
             Self::LoudnessWithoutAudio => "INVALID_AUDIO_CONFIGURATION",
             Self::RenderOutputOutOfBounds { .. } => "RENDER_BOUNDS",
             Self::InvalidPreviewOutput => "INVALID_PREVIEW_OUTPUT",
@@ -3706,6 +3739,9 @@ impl QiCutRenderEngine {
         {
             return Err(QiCutRenderError::UnsupportedVideoRateControl);
         }
+        if options.alpha && options.video_codec != QiCutRenderVideoCodec::H264 {
+            return Err(QiCutRenderError::UnsupportedAlphaVideoCodec);
+        }
         if options.include_audio == Some(false) && options.loudness_lufs.is_some() {
             return Err(QiCutRenderError::LoudnessWithoutAudio);
         }
@@ -6012,7 +6048,11 @@ impl QiCutRenderEngine {
             if plan.alpha_export {
                 command.args(["-c:v", "qtrle", "-pix_fmt", "argb"]);
             } else {
-                command.args(["-c:v", "libx264"]);
+                let codec = plan.render_options.video_codec;
+                command.args(["-c:v", codec.ffmpeg_encoder()]);
+                if codec.requires_hvc1_tag() {
+                    command.args(["-tag:v", "hvc1"]);
+                }
                 if let Some(bitrate) = plan.render_options.bitrate {
                     let maxrate = plan
                         .render_options
@@ -6031,7 +6071,7 @@ impl QiCutRenderEngine {
                         .arg("-preset")
                         .arg(quality.encoder_preset())
                         .arg("-crf")
-                        .arg(quality.crf().to_string());
+                        .arg(quality.crf(codec).to_string());
                 }
                 command.args(["-pix_fmt", "yuv420p"]);
             }
@@ -6149,6 +6189,7 @@ impl QiCutRenderEngine {
             width: plan.output_width,
             height: plan.output_height,
             frame_rate: plan.sequence.frame_rate,
+            video_codec: plan.render_options.video_codec,
             loudness: plan.loudness_target_lufs.zip(loudness_measurements).map(
                 |(target_lufs, (before, after))| QiCutRenderLoudness {
                     target_lufs,

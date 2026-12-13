@@ -24,6 +24,14 @@ pub enum QiCutVideoExportRange {
     MarkedRange,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QiCutVideoExportCodec {
+    #[default]
+    H264,
+    H265,
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum QiCutVideoExportQuality {
@@ -41,6 +49,8 @@ pub struct QiCutVideoExportSettings {
     pub loudness_lufs: Option<f64>,
     pub burn_captions: bool,
     #[serde(default)]
+    pub video_codec: QiCutVideoExportCodec,
+    #[serde(default)]
     pub quality: Option<QiCutVideoExportQuality>,
     #[serde(default)]
     pub bitrate_bps: Option<u64>,
@@ -56,6 +66,7 @@ impl Default for QiCutVideoExportSettings {
             motion_blur_samples: None,
             loudness_lufs: None,
             burn_captions: true,
+            video_codec: QiCutVideoExportCodec::default(),
             quality: Some(QiCutVideoExportQuality::High),
             bitrate_bps: None,
             include_audio: true,

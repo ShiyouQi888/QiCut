@@ -27,8 +27,8 @@ use qicut_project::{
 use qicut_render::{
     QiCutAudioExportOptions, QiCutAudioStemExportOptions, QiCutAudioStemGrouping, QiCutFrameFill,
     QiCutGifExportOptions, QiCutRenderEngine, QiCutRenderOptions, QiCutRenderQuality,
-    QiCutStillBatchExportOptions, QiCutStillExportOptions, QiCutStillFormat, QiCutStillSetDelivery,
-    qicut_render_openfilm_animated_sticker,
+    QiCutRenderVideoCodec, QiCutStillBatchExportOptions, QiCutStillExportOptions, QiCutStillFormat,
+    QiCutStillSetDelivery, qicut_render_openfilm_animated_sticker,
 };
 use qicut_services::{
     QiCutMcpStdioServerInput, QiCutMcpStdioStore, QiCutServiceConfigInput, QiCutServiceStore,
@@ -70,6 +70,22 @@ impl From<QiCutCliRenderQuality> for QiCutRenderQuality {
             QiCutCliRenderQuality::Standard => Self::Standard,
             QiCutCliRenderQuality::High => Self::High,
             QiCutCliRenderQuality::Master => Self::Master,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, ValueEnum)]
+enum QiCutCliRenderVideoCodec {
+    #[default]
+    H264,
+    H265,
+}
+
+impl From<QiCutCliRenderVideoCodec> for QiCutRenderVideoCodec {
+    fn from(codec: QiCutCliRenderVideoCodec) -> Self {
+        match codec {
+            QiCutCliRenderVideoCodec::H264 => Self::H264,
+            QiCutCliRenderVideoCodec::H265 => Self::H265,
         }
     }
 }
@@ -238,10 +254,13 @@ enum QiCutCliCommand {
         /// Normalize the mix to an integrated loudness target from -70 through -5 LUFS.
         #[arg(long = "loudness-lufs")]
         loudness_lufs: Option<f64>,
-        /// H.264 quality: standard (CRF 23), high (CRF 18), or master (CRF 14).
+        /// MP4 video codec; H.264 is the default. H.265 needs libx265 in the configured FFmpeg.
+        #[arg(long, value_enum, default_value = "h264")]
+        video_codec: QiCutCliRenderVideoCodec,
+        /// Codec-specific quality: H.264 CRF 23/18/14; H.265 CRF 28/23/18.
         #[arg(long, value_enum, conflicts_with = "bitrate")]
         quality: Option<QiCutCliRenderQuality>,
-        /// Average H.264 bitrate in bits per second, from 100000 through 200000000.
+        /// Average H.264/H.265 bitrate in bits per second, from 100000 through 200000000.
         #[arg(long, conflicts_with = "quality")]
         bitrate: Option<u64>,
         /// Peak bitrate from bitrate through twice bitrate; requires --bitrate.
@@ -689,6 +708,7 @@ async fn qicut_run(cli: QiCutCli) -> anyhow::Result<ExitCode> {
             samples,
             shutter,
             loudness_lufs,
+            video_codec,
             quality,
             bitrate,
             maxrate,
@@ -702,6 +722,7 @@ async fn qicut_run(cli: QiCutCli) -> anyhow::Result<ExitCode> {
                 overwrite,
                 options: QiCutRenderOptions {
                     alpha,
+                    video_codec: video_codec.into(),
                     scale,
                     four_k,
                     from_us,

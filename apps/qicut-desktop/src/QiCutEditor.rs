@@ -44,7 +44,7 @@ use qicut_preferences::{
     QiCutTimelineMagnetStore, QiCutTimelineSkimmingStore,
 };
 pub(super) use qicut_preferences::{
-    QiCutVideoExportQuality, QiCutVideoExportRange,
+    QiCutVideoExportCodec, QiCutVideoExportQuality, QiCutVideoExportRange,
     QiCutVideoExportSettings as QiCutVideoExportConfiguration,
 };
 use qicut_project::{
@@ -25517,6 +25517,10 @@ pub(super) fn qicut_spawn_configured_video_export(
         samples: configuration.motion_blur_samples,
         shutter: configuration.motion_blur_samples.map(|_| 0.5),
         loudness_lufs: configuration.loudness_lufs,
+        video_codec: match configuration.video_codec {
+            QiCutVideoExportCodec::H264 => qicut_render::QiCutRenderVideoCodec::H264,
+            QiCutVideoExportCodec::H265 => qicut_render::QiCutRenderVideoCodec::H265,
+        },
         quality: configuration.quality.map(|quality| match quality {
             QiCutVideoExportQuality::Standard => QiCutRenderQuality::Standard,
             QiCutVideoExportQuality::High => QiCutRenderQuality::High,
@@ -26076,15 +26080,15 @@ fn qicut_spawn_export_with_context(
     qicut_mark_busy(if render_options.alpha {
         "Exporting transparent QTRLE/ARGB MOV…"
     } else if render_options.four_k {
-        "Exporting 4K H.264/AAC MP4…"
+        "Exporting 4K MP4 with the selected codec…"
     } else if render_options.motion_blur {
-        "Exporting motion-blurred H.264/AAC MP4…"
+        "Exporting motion-blurred MP4 with the selected codec…"
     } else if render_options.from_us.is_some() {
         "Exporting timeline range as MP4…"
     } else if render_options.loudness_lufs.is_some() {
         "Measuring and normalizing audio to the selected loudness target…"
     } else {
-        "Exporting H.264/AAC MP4…"
+        "Exporting MP4 with the selected codec…"
     })?;
     let hwnd_token = hwnd as usize;
     thread::spawn(move || {

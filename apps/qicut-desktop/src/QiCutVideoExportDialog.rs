@@ -1,4 +1,4 @@
-//! Native, composable H.264/AAC export settings for the QiCut editor.
+//! Native, composable H.264/H.265/AAC export settings for the QiCut editor.
 
 use std::{
     ptr::{null, null_mut},
@@ -31,8 +31,8 @@ use super::{QICUT_WM_REFRESH, qicut_editor};
 use qicut_preferences::QiCutVideoExportSettingsStore;
 
 use qicut_editor::{
-    QiCutVideoExportConfiguration, QiCutVideoExportDialogContext, QiCutVideoExportQuality,
-    QiCutVideoExportRange,
+    QiCutVideoExportCodec, QiCutVideoExportConfiguration, QiCutVideoExportDialogContext,
+    QiCutVideoExportQuality, QiCutVideoExportRange,
 };
 
 const QICUT_EXPORT_TITLE: u16 = 4700;
@@ -57,6 +57,8 @@ const QICUT_EXPORT_BITRATE: u16 = 4718;
 const QICUT_EXPORT_BITRATE_UNIT: u16 = 4719;
 const QICUT_EXPORT_AUDIO_LABEL: u16 = 4720;
 const QICUT_EXPORT_AUDIO: u16 = 4721;
+const QICUT_EXPORT_CODEC_LABEL: u16 = 4722;
+const QICUT_EXPORT_CODEC: u16 = 4723;
 
 const QICUT_EXPORT_BLUR_CHOICES: [Option<u32>; 6] =
     [None, Some(4), Some(8), Some(16), Some(32), Some(64)];
@@ -134,7 +136,7 @@ pub(super) fn qicut_open(parent: HWND) -> Result<(), String> {
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             680,
-            610,
+            666,
             parent,
             null_mut(),
             instance,
@@ -291,7 +293,7 @@ unsafe extern "system" fn qicut_export_window_proc(
                     QICUT_EXPORT_CANCEL => {
                         DestroyWindow(window);
                     }
-                    QICUT_EXPORT_QUALITY | QICUT_EXPORT_AUDIO => {
+                    QICUT_EXPORT_QUALITY | QICUT_EXPORT_AUDIO | QICUT_EXPORT_CODEC => {
                         qicut_update_control_states(window);
                     }
                     _ => return DefWindowProcW(window, message, wparam, lparam),
@@ -333,10 +335,11 @@ unsafe fn qicut_create_controls(window: HWND) {
         (QICUT_EXPORT_TITLE, "Video export settings"),
         (
             QICUT_EXPORT_SUBTITLE,
-            "H.264 MP4  |  optional AAC audio  |  source frame rate  |  project exports folder",
+            "H.264/H.265 MP4  |  optional AAC audio  |  source frame rate  |  project exports folder",
         ),
         (QICUT_EXPORT_RESOLUTION_LABEL, "Resolution"),
         (QICUT_EXPORT_QUALITY_LABEL, "Quality / rate"),
+        (QICUT_EXPORT_CODEC_LABEL, "Video codec"),
         (QICUT_EXPORT_BITRATE_UNIT, "Mbps"),
         (QICUT_EXPORT_RANGE_LABEL, "Export range"),
         (QICUT_EXPORT_BLUR_LABEL, "Motion blur"),
@@ -345,7 +348,7 @@ unsafe fn qicut_create_controls(window: HWND) {
         (QICUT_EXPORT_CAPTIONS_LABEL, "Caption tracks"),
         (
             QICUT_EXPORT_HINT,
-            "Standard/high/master match OpenFilm CRF 23/18/14. Target bitrate: 0.1–200 Mbps; motion blur increases render time.",
+            "H.264 CRF: 23/18/14; H.265 CRF: 28/23/18 (requires FFmpeg libx265). Target bitrate: 0.1–200 Mbps; motion blur increases render time.",
         ),
         (QICUT_EXPORT_STATUS, ""),
     ] {
@@ -370,6 +373,7 @@ unsafe fn qicut_create_controls(window: HWND) {
     for id in [
         QICUT_EXPORT_RESOLUTION,
         QICUT_EXPORT_QUALITY,
+        QICUT_EXPORT_CODEC,
         QICUT_EXPORT_RANGE,
         QICUT_EXPORT_BLUR,
         QICUT_EXPORT_LOUDNESS,
@@ -459,12 +463,17 @@ unsafe fn qicut_create_controls(window: HWND) {
         window,
         QICUT_EXPORT_QUALITY,
         &[
-            "Standard · CRF 23",
-            "High · CRF 18",
-            "Master · CRF 14",
+            "Standard quality",
+            "High quality",
+            "Master quality",
             "Target bitrate",
         ]
         .map(str::to_owned),
+    );
+    qicut_fill_combo(
+        window,
+        QICUT_EXPORT_CODEC,
+        &["H.264 / AVC", "H.265 / HEVC"].map(str::to_owned),
     );
     qicut_fill_combo(
         window,
@@ -542,6 +551,10 @@ unsafe fn qicut_create_controls(window: HWND) {
             QiCutVideoExportQuality::Master => 2,
         }
     };
+    let codec_index = match state.1.video_codec {
+        QiCutVideoExportCodec::H264 => 0,
+        QiCutVideoExportCodec::H265 => 1,
+    };
     let audio_index = usize::from(!state.1.include_audio);
     let bitrate_text = state.1.bitrate_bps.map_or_else(
         || "8.0".to_owned(),
@@ -557,6 +570,7 @@ unsafe fn qicut_create_controls(window: HWND) {
     for (id, index) in [
         (QICUT_EXPORT_RESOLUTION, resolution_index),
         (QICUT_EXPORT_QUALITY, quality_index),
+        (QICUT_EXPORT_CODEC, codec_index),
         (QICUT_EXPORT_AUDIO, audio_index),
         (QICUT_EXPORT_RANGE, range_index),
         (QICUT_EXPORT_BLUR, blur_index),
@@ -607,6 +621,7 @@ unsafe fn qicut_layout_controls(window: HWND) {
         for (index, (label_id, combo_id)) in [
             (QICUT_EXPORT_RESOLUTION_LABEL, QICUT_EXPORT_RESOLUTION),
             (QICUT_EXPORT_QUALITY_LABEL, QICUT_EXPORT_QUALITY),
+            (QICUT_EXPORT_CODEC_LABEL, QICUT_EXPORT_CODEC),
             (QICUT_EXPORT_RANGE_LABEL, QICUT_EXPORT_RANGE),
             (QICUT_EXPORT_BLUR_LABEL, QICUT_EXPORT_BLUR),
             (QICUT_EXPORT_LOUDNESS_LABEL, QICUT_EXPORT_LOUDNESS),
@@ -759,6 +774,13 @@ fn qicut_configuration_from_controls(
         .ok_or_else(|| "Choose whether to burn caption tracks".to_owned())?;
     let quality_index = qicut_selected_index(window, QICUT_EXPORT_QUALITY)
         .ok_or_else(|| "Choose a video quality or target bitrate".to_owned())?;
+    let codec_index = qicut_selected_index(window, QICUT_EXPORT_CODEC)
+        .ok_or_else(|| "Choose H.264 or H.265 video encoding".to_owned())?;
+    let video_codec = match codec_index {
+        0 => QiCutVideoExportCodec::H264,
+        1 => QiCutVideoExportCodec::H265,
+        _ => return Err("The selected video codec is unavailable".to_owned()),
+    };
     let audio_index = qicut_selected_index(window, QICUT_EXPORT_AUDIO)
         .ok_or_else(|| "Choose whether to include sequence audio".to_owned())?;
 
@@ -814,6 +836,7 @@ fn qicut_configuration_from_controls(
         motion_blur_samples,
         loudness_lufs: if include_audio { loudness_lufs } else { None },
         burn_captions,
+        video_codec,
         quality,
         bitrate_bps,
         include_audio,

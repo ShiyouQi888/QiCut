@@ -35,8 +35,8 @@ pub use qicut_timeline_linkage::QiCutTimelineLinkageStore;
 #[path = "QiCutVideoExportSettings.rs"]
 mod qicut_video_export_settings;
 pub use qicut_video_export_settings::{
-    QiCutVideoExportQuality, QiCutVideoExportRange, QiCutVideoExportSettings,
-    QiCutVideoExportSettingsStore,
+    QiCutVideoExportCodec, QiCutVideoExportQuality, QiCutVideoExportRange,
+    QiCutVideoExportSettings, QiCutVideoExportSettingsStore,
 };
 
 #[derive(Debug, Error)]

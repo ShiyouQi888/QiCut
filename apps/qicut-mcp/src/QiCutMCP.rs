@@ -194,7 +194,7 @@ use qicut_render::{
     QICUT_CSS_MASK_MAX_EXPRESSION_BYTES, QICUT_CSS_MASK_MAX_LAYERS, QICUT_CSS_MASK_MAX_STOPS,
     QiCutAudioExportOptions, QiCutColorMatchReference, QiCutFrameFill, QiCutGifExportOptions,
     QiCutRenderEngine, QiCutRenderJobOptions, QiCutRenderOptions, QiCutRenderQuality,
-    QiCutStillBatchExportOptions, QiCutStillExportOptions, QiCutStillFormat,
+    QiCutRenderVideoCodec, QiCutStillBatchExportOptions, QiCutStillExportOptions, QiCutStillFormat,
     QiCutStillMomentSuggestionSource, QiCutStillSetDelivery, QiCutWhiteBalancePointRequest,
     qicut_isolate_visual_clip_project, qicut_list_system_fonts, qicut_normalize_still_moments,
     qicut_render_openfilm_animated_sticker, qicut_still_moment_suggestions,
@@ -2602,6 +2602,23 @@ impl From<QiCutMcpRenderQuality> for QiCutRenderQuality {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QiCutMcpRenderVideoCodec {
+    #[default]
+    H264,
+    H265,
+}
+
+impl From<QiCutMcpRenderVideoCodec> for QiCutRenderVideoCodec {
+    fn from(codec: QiCutMcpRenderVideoCodec) -> Self {
+        match codec {
+            QiCutMcpRenderVideoCodec::H264 => Self::H264,
+            QiCutMcpRenderVideoCodec::H265 => Self::H265,
+        }
+    }
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutRenderInput {
     pub project_id: String,
@@ -2616,6 +2633,9 @@ pub struct QiCutRenderInput {
     /// Scale the output width to 3840 pixels while preserving aspect ratio.
     #[serde(default)]
     pub four_k: bool,
+    /// H.264 or H.265 MP4 encoding; omitted defaults to H.264.
+    #[serde(default)]
+    pub video_codec: Option<QiCutMcpRenderVideoCodec>,
     /// Scale output by 0.1–8; when provided, overrides four_k.
     pub scale: Option<f64>,
     /// Inclusive range start in timeline microseconds. Supply this together with to_us.
@@ -2631,9 +2651,9 @@ pub struct QiCutRenderInput {
     pub shutter: Option<f64>,
     /// Normalize the final sequence mix to an integrated loudness target from -70 through -5 LUFS.
     pub loudness_lufs: Option<f64>,
-    /// H.264 quality: standard, high, or master. Omit to use high. Mutually exclusive with bitrate.
+    /// Codec-specific standard, high, or master quality. Omit to use high. Mutually exclusive with bitrate.
     pub quality: Option<QiCutMcpRenderQuality>,
-    /// Average H.264 bitrate in bits per second (100000–200000000); mutually exclusive with quality.
+    /// Average H.264/H.265 bitrate in bits per second (100000–200000000); mutually exclusive with quality.
     pub bitrate: Option<u64>,
     /// Optional peak bitrate in bits per second, from bitrate to twice bitrate.
     pub maxrate: Option<u64>,
@@ -2848,6 +2868,9 @@ pub struct QiCutRenderPresetInput {
     /// Scale output width to 3840 pixels while preserving aspect ratio.
     #[serde(default)]
     pub four_k: bool,
+    /// H.264 or H.265 MP4 encoding; omitted defaults to H.264.
+    #[serde(default)]
+    pub video_codec: Option<QiCutMcpRenderVideoCodec>,
     /// Scale output by 0.1–8; when provided, overrides four_k.
     pub scale: Option<f64>,
     /// Inclusive range start in timeline microseconds. Supply this together with to_us.
@@ -2863,9 +2886,9 @@ pub struct QiCutRenderPresetInput {
     pub shutter: Option<f64>,
     /// Normalize the final sequence mix to an integrated loudness target from -70 through -5 LUFS.
     pub loudness_lufs: Option<f64>,
-    /// H.264 quality: standard, high, or master. Omit to use high. Mutually exclusive with bitrate.
+    /// Codec-specific standard, high, or master quality. Omit to use high. Mutually exclusive with bitrate.
     pub quality: Option<QiCutMcpRenderQuality>,
-    /// Average H.264 bitrate in bits per second (100000–200000000); mutually exclusive with quality.
+    /// Average H.264/H.265 bitrate in bits per second (100000–200000000); mutually exclusive with quality.
     pub bitrate: Option<u64>,
     /// Optional peak bitrate in bits per second, from bitrate to twice bitrate.
     pub maxrate: Option<u64>,
@@ -2917,6 +2940,7 @@ impl QiCutRenderPresetInput {
     fn render_options(&self) -> QiCutRenderOptions {
         QiCutRenderOptions {
             alpha: self.alpha,
+            video_codec: self.video_codec.map(Into::into).unwrap_or_default(),
             scale: self.scale,
             four_k: self.four_k,
             from_us: self.from_us,
@@ -5988,11 +6012,13 @@ impl QiCutMcpServer {
                 "start_behavior": "render.start_preset uses the saved preset options exactly; output filename and overwrite are supplied per job"
             },
             "render": {
-                "video_export": "H.264 MP4 uses standard/high/master CRF 23/18/14 or a bounded target bitrate; AAC audio is included by default and can be omitted; alpha export remains lossless QTRLE/ARGB MOV",
+                "video_export": "H.264 or H.265 MP4 uses standard/high/master quality (H.264 CRF 23/18/14; H.265 CRF 28/23/18) or a bounded target bitrate; AAC audio is included by default and can be omitted; alpha export remains lossless QTRLE/ARGB MOV and requires the H.264 default codec selection",
+                "video_codecs": ["h264", "h265"],
+                "video_codec_requirements": {"h265": "the configured FFmpeg build must provide libx265"},
                 "still_export": "render.export_still writes one full-quality PNG/JPG still at a requested microsecond or the sequence midpoint, with native/custom frame, contain/cover, and short-edge sizing",
                 "still_set_export": "render.moments.suggest returns frame-aligned scene midpoints, marker positions, or one moment every supported interval; render.moments.inspect/set persist up to 500 frame-aligned timestamps per project sequence in the QiCut user profile, retaining 50 recent project-sequence selections; render.export_stills writes up to 500 PNG/JPG stills to ZIP or numbered files and up to 200 JPEG pages to PDF/PPTX; PPTX slides are full-bleed with timestamp speaker notes; packages commit atomically without overwrite; numbered files roll back if a commit fails; omitted timestamps select up to 120 scene midpoints",
                 "gif_export": "render.export_gif writes an infinitely looping palette-optimized GIF from the shared video render graph; width is 64-1920 px (default 640), fps is 1-50 (default 15), frame ratios from 1:4 through 4:1 and contain/cover framing are supported, along with an optional half-open timeline range",
-                "alpha_export": "MOV, lossless QTRLE video with ARGB alpha and optional AAC audio; set alpha=true and use an .mov output_name; H.264 quality and bitrate controls do not apply",
+                "alpha_export": "MOV, lossless QTRLE video with ARGB alpha and optional AAC audio; set alpha=true and use an .mov output_name; H.265 and quality/bitrate controls do not apply",
                 "resolution_scaling": "Set four_k=true for 3840 px output width, or scale to a factor from 0.1 to 8; explicit scale takes precedence",
                 "range_export": "Set from_us and to_us together to export the timeline interval [from_us, to_us); both are integer microseconds and to_us must not exceed sequence duration",
                 "motion_blur": "Set motion_blur=true or samples>1 for temporal supersampling; samples may be 1 through 64 (default 8 when motion_blur is enabled), shutter is a 0..1 fraction of one frame (default 0.5)",
@@ -19897,7 +19923,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "render.preset.create",
-        description = "Create a durable project-scoped export preset for MP4 or alpha MOV, resolution scaling, timeline range, H.264 standard/high/master quality or target bitrate, optional audio, motion blur, and loudness normalization. Quality and bitrate are mutually exclusive; bitrate is 100000–200000000 bits per second and maxrate may be 1–2 times bitrate. The preset ID is a stable lowercase key; at most 100 presets are retained per project."
+        description = "Create a durable project-scoped export preset for H.264/H.265 MP4 or alpha MOV, resolution scaling, timeline range, codec-specific standard/high/master quality or target bitrate, optional audio, motion blur, and loudness normalization. Quality and bitrate are mutually exclusive; bitrate is 100000–200000000 bits per second and maxrate may be 1–2 times bitrate. Alpha export requires the default h264 selection. The preset ID is a stable lowercase key; at most 100 presets are retained per project."
     )]
     fn render_preset_create(
         &self,
@@ -20011,7 +20037,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "render.export",
-        description = "Export a sequence as H.264 MP4 with AAC audio by default, or lossless QTRLE/ARGB alpha MOV when alpha is true. For H.264 choose quality=standard|high|master (CRF 23/18/14; default high) or bitrate=100000–200000000 bits/s, optionally maxrate between bitrate and twice bitrate. quality and bitrate are mutually exclusive; these controls are unavailable for alpha MOV. Set include_audio=false to omit AAC; loudness_lufs requires audio. Set four_k=true for 3840-pixel-wide output or scale to 0.1–8; set from_us and to_us together for a half-open timeline range. Motion blur accepts 1–64 samples and 0–1 frame shutter. Uses the deterministic native timeline graph, writes inside project exports, refuses overwrite unless explicitly enabled, and renders the supplied revision."
+        description = "Export a sequence as H.264 or H.265 MP4 with AAC audio by default, or lossless QTRLE/ARGB alpha MOV when alpha is true. video_codec=h264|h265 defaults to h264. H.265 requires libx265 in the configured FFmpeg build. Quality selects codec-specific CRF (H.264 23/18/14; H.265 28/23/18) or bitrate=100000–200000000 bits/s, optionally maxrate between bitrate and twice bitrate. quality and bitrate are mutually exclusive; H.265 and these controls are unavailable for alpha MOV. Set include_audio=false to omit AAC; loudness_lufs requires audio. Set four_k=true for 3840-pixel-wide output or scale to 0.1–8; set from_us and to_us together for a half-open timeline range. Motion blur accepts 1–64 samples and 0–1 frame shutter. Uses the deterministic native timeline graph, writes inside project exports, refuses overwrite unless explicitly enabled, and renders the supplied revision."
     )]
     async fn render_export(
         &self,
@@ -20045,6 +20071,7 @@ impl QiCutMcpServer {
                 input.overwrite,
                 QiCutRenderOptions {
                     alpha: input.alpha,
+                    video_codec: input.video_codec.map(Into::into).unwrap_or_default(),
                     scale: input.scale,
                     four_k: input.four_k,
                     from_us: input.from_us,
@@ -20068,7 +20095,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "render.start",
-        description = "Start a durable H.264 MP4 export (AAC included by default) or a lossless QTRLE/ARGB alpha MOV from an immutable project revision. H.264 accepts standard/high/master quality (CRF 23/18/14, default high) or a 100000–200000000 bits/s target bitrate with optional peak rate from 1–2×; quality and bitrate are exclusive. include_audio=false omits AAC; loudness_lufs requires included audio. Scale, time range, motion blur, and loudness options are applied to the pinned render. Jobs use the durable FIFO queue with at most two concurrent renders; use render.get/list/cancel for status and control."
+        description = "Start a durable H.264 or H.265 MP4 export (AAC included by default) or a lossless QTRLE/ARGB alpha MOV from an immutable project revision. video_codec=h264|h265 defaults to h264; H.265 requires libx265 in the configured FFmpeg build; quality selects codec-specific CRF (H.264 23/18/14, H.265 28/23/18) or a 100000–200000000 bits/s target bitrate with optional peak rate from 1–2×; quality and bitrate are exclusive. Alpha export requires h264. include_audio=false omits AAC; loudness_lufs requires included audio. Scale, time range, motion blur, and loudness options are applied to the pinned render. Jobs use the durable FIFO queue with at most two concurrent renders; use render.get/list/cancel for status and control."
     )]
     async fn render_start(
         &self,
@@ -20136,6 +20163,7 @@ impl QiCutMcpServer {
         }
         let render_options = QiCutRenderOptions {
             alpha: input.alpha,
+            video_codec: input.video_codec.map(Into::into).unwrap_or_default(),
             scale: input.scale,
             four_k: input.four_k,
             from_us: input.from_us,
@@ -20226,6 +20254,10 @@ impl QiCutMcpServer {
             output_name: input.output_name,
             overwrite: input.overwrite,
             alpha: render.alpha,
+            video_codec: Some(match render.video_codec {
+                QiCutRenderVideoCodec::H264 => QiCutMcpRenderVideoCodec::H264,
+                QiCutRenderVideoCodec::H265 => QiCutMcpRenderVideoCodec::H265,
+            }),
             four_k: render.four_k,
             scale: render.scale,
             from_us: render.from_us,
