@@ -766,3 +766,6 @@ The Win32 timeline now draws saved Fade In/Out, Dip to Black/White, Dissolve, Cr
 ## SRT 字幕导入增量（2026-12-14）
 
 OpenFilm 的静态字幕导入可将 SRT 规范化为 WebVTT cue。QiCut 现提供 caption.import_subtitles 接受 UTF-8 SRT/WebVTT 文本，SRT 时间戳、跨行 cue 与 c1、c2 source ID 进入统一 WebVTT 项目模型，并清理 ASS override 块；原 caption.import_vtt 继续用于保留 WebVTT 文件级元数据的导入。Win32 文件选择器、文件拖放和单文件导入路径均识别 .srt 与 .vtt。
+## 2026-12-14 Brave web search
+
+QiCut adds web research through MCP media.brave_web_search, backed by the current user's protected Brave API service. Calls use only the exact https://api.search.brave.com origin and X-Subscription-Token, send at most three queries, return at most eight results per query with 300-character excerpts, and do not fetch result pages or modify the project. Because the external search may incur provider costs, the MCP operation explicitly sets read_only_hint=false and the desktop AI workspace asks for explicit approval; submission is never automatically retried. Tavily search/extract and safe native page fetching remain open parity items. Workspace offline compilation, strict Clippy, rustfmt and diff checks passed; no tests or live Brave API calls were run.

@@ -13,6 +13,8 @@ use std::{
 };
 
 use crate::qicut_guides;
+#[path = "QiCutBraveSearch.rs"]
+mod qicut_brave_search;
 #[path = "QiCutCanvasAudioGeneration.rs"]
 mod qicut_canvas_audio_generation;
 #[path = "QiCutCanvasGeneration.rs"]
@@ -1115,6 +1117,18 @@ pub struct QiCutLocalMediaIndexWaveformInput {
     /// Number of min/max/RMS bins per second, from 1 through 60.
     #[schemars(range(min = 1, max = 60))]
     pub bins_per_second: u32,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutBraveWebSearchInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+    /// Stable ID returned by service.list for a Brave Search service at https://api.search.brave.com with a saved key.
+    #[schemars(length(min = 1, max = 64))]
+    pub service_id: String,
+    /// One to 32 query phrases. QiCut sends at most three to Brave and reports the remaining phrases as ignored.
+    #[schemars(length(min = 1, max = 32))]
+    pub query: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -5700,6 +5714,7 @@ impl QiCutMcpServer {
                 "asset.relink_link",
                 "asset.relink_links",
                 "media.search_local",
+                "media.brave_web_search",
                 "media.search_remote",
                 "media.take_remote",
                 "media.index_build",
@@ -6606,6 +6621,18 @@ impl QiCutMcpServer {
         capabilities["provider_image_generation"] = json!(
             "Direct Google Gemini image generation supports registered image references, eight aspect ratios, model-bounded 1K/2K/4K output, structured provenance, and managed QiCut imports through the exact protected generativelanguage.googleapis.com origin; its synchronous one-shot request is not automatically retried. OpenRouter image generation supports its pinned OpenFilm-aligned model snapshot, registered image references, eight ratios, model-bounded 1K/2K/4K sizing, quality/transparency rules, bounded PNG/JPEG/WebP output validation, and provenance-aware import through the exact protected openrouter.ai origin; requests are synchronous one-shots with no automatic retry. Fal FLUX.2 Pro and Max support prompt-only PNGs, eight OpenFilm aspect ratios, and 1K/2K sizing through a durable project-local queue journal, fixed queue/CDN origins, status recovery, and provenance-aware import. Existing image.generate remains the OpenAI-compatible image/editing and animation-capable GIF path. Fal references, masks/markup, transparency, live model discovery, and provider cost approval remain unavailable."
         );
+        capabilities["provider_web_search"] = json!({
+            "tools": ["media.brave_web_search"],
+            "provider": "Brave Search",
+            "https_origin": "https://api.search.brave.com",
+            "credential_header": "X-Subscription-Token",
+            "maximum_queries_per_call": 3,
+            "maximum_hits_per_query": 8,
+            "maximum_excerpt_characters": 300,
+            "may_incur_provider_costs": true,
+            "automatic_retries": false,
+            "page_fetching": false
+        });
         if let Some(available) = capabilities
             .get_mut("available")
             .and_then(Value::as_array_mut)
@@ -6630,6 +6657,7 @@ impl QiCutMcpServer {
                 json!("media.google_video_generate"),
                 json!("media.google_image_models"),
                 json!("media.google_image_generate"),
+                json!("media.brave_web_search"),
             ]);
         }
         Self::response_ok(capabilities)
@@ -16801,6 +16829,36 @@ impl QiCutMcpServer {
                 "copied": true
             })),
             Err(error) => Self::provider_media_import_error("REMOTE_MEDIA", error),
+        }
+    }
+
+    #[tool(
+        name = "media.brave_web_search",
+        description = "Search the public web through a user-configured Brave Search service whose base URL is exactly https://api.search.brave.com and whose API key is saved in protected QiCut settings. Supply one to 32 query phrases; at most three are sent, with up to eight bounded web results per query, and any remaining phrases are reported as ignored. The X-Subscription-Token credential is sent only to Brave. This external search may incur provider costs, requires explicit QiCut desktop approval from an AI agent, and is never automatically retried. It does not fetch result pages or change project files.",
+        annotations(read_only_hint = false)
+    )]
+    async fn media_brave_web_search(
+        &self,
+        Parameters(input): Parameters<QiCutBraveWebSearchInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let service_id = input.service_id;
+        let queries = input.query;
+        match tokio::task::spawn_blocking(move || {
+            let services =
+                QiCutServiceStore::for_current_user().map_err(|error| error.to_string())?;
+            qicut_brave_search::qicut_brave_search(&services, &service_id, &queries)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error("BRAVE_WEB_SEARCH_FAILED", error),
+            Err(error) => Self::response_error(
+                "BRAVE_WEB_SEARCH_FAILED",
+                format!("Brave web-search worker failed: {error}"),
+            ),
         }
     }
 

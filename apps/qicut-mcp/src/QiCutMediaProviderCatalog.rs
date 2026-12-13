@@ -64,6 +64,18 @@ pub(super) fn qicut_media_provider_catalog(services: &[QiCutServiceSummary]) -> 
             "notes": "Search and index operations are local. The caller must explicitly select the search directory; linked-media reads require a previously authorized location."
         }),
         json!({
+            "id": "brave_web_search",
+            "name": "Brave Search",
+            "media_kinds": ["web_page"],
+            "actions": ["search"],
+            "tools": ["media.brave_web_search"],
+            "configuration": {"required": true, "type": "configured_qicut_service", "https_origin": "https://api.search.brave.com", "credential_header": "X-Subscription-Token", "matching_services": provider_service("api.search.brave.com")},
+            "may_contact_network": true,
+            "may_incur_provider_costs": true,
+            "automatic_retries": false,
+            "notes": "Searches at most three queries and returns up to eight bounded results per query. The provider does not fetch result pages; agent calls require explicit desktop approval."
+        }),
+        json!({
             "id": "pexels",
             "name": "Pexels",
             "media_kinds": ["image", "video"],
