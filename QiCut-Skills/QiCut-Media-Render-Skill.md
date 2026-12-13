@@ -30,4 +30,4 @@
 - `render.resume` 会从头重新执行 FFmpeg 导出，不会从某一帧续跑。当前导出支持能力以 `engine.capabilities` 为准，不要承诺未实现的效果。
 
 
-- Groq TTS 使用 service.list 返回的 https://api.groq.com 服务与 Bearer 凭据。先用 audio.voice_catalog 按 groq 及模型筛选 Orpheus 音色；每段不超过 200 个字符，只能请求 WAV。
+- Groq TTS 使用 service.list 返回的 https://api.groq.com 服务与 Bearer 凭据。先用 audio.voice_catalog 按 groq 及模型筛选 Orpheus 音色；每段不超过 200 个字符，只能请求 WAV。Canvas 语音 brief 也能选择 `provider: groq`，但必须移除 notes/style/markup，并使用 voice_catalog 返回的模型匹配 voice。

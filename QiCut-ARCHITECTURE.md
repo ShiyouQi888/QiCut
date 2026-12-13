@@ -230,4 +230,4 @@ The QiCut MCP adapter snapshots the supported Seedance 2.0/2.5 model limits offl
 
 ### Groq speech adapters
 
-QiCut exposes OpenFilm's Groq Whisper ASR and Orpheus TTS as native MCP workflows. Both use a protected service credential bound to exactly https://api.groq.com; Whisper uploads normalized registered audio and retains provider word timestamps, while Orpheus returns bounded WAV that is probed, imported, and recorded with generation provenance.
+QiCut exposes OpenFilm's Groq Whisper ASR and Orpheus TTS as native MCP workflows. Both use a protected service credential bound to exactly https://api.groq.com; Whisper uploads normalized registered audio and retains provider word timestamps, while Orpheus returns bounded WAV that is probed, imported, and recorded with generation provenance. `canvas.generate_speech` can run the same Orpheus models from Canvas briefs, links imported WAV assets back to their generation node, and rejects unsupported delivery-instruction inputs.
