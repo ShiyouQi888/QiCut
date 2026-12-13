@@ -18,6 +18,14 @@ OpenFilm 的 11 个内嵌动态贴纸可通过 `media.library_search` / `media.l
 
 ## 字幕关键帧动画
 
+## 自定义 CSS 蒙版动画
+
+对片段使用 `clip.set_keyframes`，对合成图层使用 `animation.set_keyframes`，属性名为 `custom_mask_css`，值为 `{"kind":"custom_mask_css","value":<QiCutCustomMaskCss|null>}`。先读回目标对象和现有关键帧；重写完整属性轨前使用整轨接口，单点修改使用 `clip.keyframe.set` 或 `animation.keyframe.set`。每个蒙版最多 8 个 image 图层，具体语法和渲染限制以 `engine.capabilities.mask_rendering.custom_css_layout` 为准。
+
+同层的 linear/radial/conic 渐变只有在函数类型、repeating 模式和 stop 数量一致、其余 CSS mask 字段不变时，才会用 Linear/Bezier 同步插值几何与 stop 数据：linear 角度、radial 中心/半径、conic 中心/from 角度、stop 位置及 sRGB 预乘颜色通道。重复渐变的 stop 位置变化要求两端周期为正。Hold、函数类型/repeating 模式/stop 数量不匹配或其它 mask 布局改变会离散切换。播放头关键帧和区间中点都用 `preview.render_frame` 检查；不支持的 CSS 值会保留但可能产生渲染诊断。
+
+## 字幕关键帧动画
+
 用户要求动画字幕时，使用 `caption.set_styles` 更新目标字幕轨的 WebVTT `STYLE` 块；不要用 `caption.set_visual_style` 覆盖用户 CSS。渲染器支持匹配 `::cue` 规则的有界 `@keyframes` 子集，每 cue 最多 8 条动画；动画在同一渲染属性冲突时整组拒绝。可动画属性包括 `opacity`、`font-size`、`letter-spacing`、`color`、`background-color`、`text-shadow`、`filter: blur` 和受限 `transform`。动画可使用 `animation` shorthand 或顺序级联的 `animation-name`、`animation-duration`、`animation-delay`、`animation-timing-function`、`animation-fill-mode`、`animation-iteration-count`、`animation-direction` 与 `animation-play-state` 长属性。迭代次数为 0–100，精度 0.001；方向支持 `normal`、`reverse`、`alternate` 和 `alternate-reverse`。`infinite` 会在 cue 剩余时长内循环并受每 cue 512 点采样预算限制；`paused` 按 delay、direction 与 fill-mode 的时间零点状态冻结。每个关键帧的 `animation-timing-function` 控制后继区间。时间支持 `s`/`ms`，缓动支持 `linear`、`ease*`、有界 `cubic-bezier()`、`step-start`、`step-end` 和 `steps(1..64, jump-start|jump-end|jump-none|jump-both)`；省略 steps 位置时为 `jump-end`，`jump-none` 至少需要 2 步，跳变边界前 1 ms 和边界点均采样。`transform` 限于正向缩放、2D 旋转及零平移且可分解的 matrix；平移、斜切、反射和 transform-origin 尚不支持。受支持的 `::cue` 声明按 specificity/source order 应用普通规则和 `!important`；有效的 `!important` 会阻止同一属性的关键帧动画覆盖。复杂 `background` 简写动画、完整 CSS cascade/inheritance/layout 仍未支持。设置后使用 `preview.render_frame` 检查开始、步骤跳变、中间、迭代交界和结束位置。
 
 ## 边界

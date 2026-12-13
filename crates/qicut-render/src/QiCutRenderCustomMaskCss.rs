@@ -71,8 +71,26 @@ struct QiCutCssMaskLayoutExpressionOverrides {
     height: Option<String>,
     offset_x: Option<String>,
     offset_y: Option<String>,
+    geometry: Option<QiCutCssMaskGeometryExpressions>,
     stop_positions: Option<Vec<String>>,
     stop_channels: Option<Vec<QiCutCssMaskStopChannelExpressions>>,
+}
+
+enum QiCutCssMaskGeometryExpressions {
+    Linear {
+        angle_degrees: String,
+    },
+    Radial {
+        center_x_percent: String,
+        center_y_percent: String,
+        radius_x_percent: String,
+        radius_y_percent: String,
+    },
+    Conic {
+        center_x_percent: String,
+        center_y_percent: String,
+        from_degrees: String,
+    },
 }
 
 struct QiCutCssMaskStopChannelExpressions {
@@ -521,7 +539,7 @@ fn qicut_custom_mask_css_gradient_stop_transition(
         return Ok(None);
     }
 
-    let mut any_stops_changed = false;
+    let mut any_gradient_changed = false;
     let mut overrides = Vec::with_capacity(left_images.len());
     for index in 0..left_images.len() {
         let mode = left_modes[index];
@@ -543,6 +561,14 @@ fn qicut_custom_mask_css_gradient_stop_transition(
             qicut_css_mask_layers_matching_gradient_stops(&left_layer, &right_layer)
         else {
             return Ok(None);
+        };
+        let geometry = match qicut_css_mask_gradient_geometry_expressions(
+            &left_layer,
+            &right_layer,
+            &progress,
+        ) {
+            Ok(geometry) => geometry,
+            Err(()) => return Ok(None),
         };
         let positions_changed = left_stops
             .iter()
@@ -578,8 +604,9 @@ fn qicut_custom_mask_css_gradient_stop_transition(
                 return Ok(None);
             }
         }
-        any_stops_changed |= positions_changed || colors_changed;
+        any_gradient_changed |= positions_changed || colors_changed || geometry.is_some();
         overrides.push(QiCutCssMaskLayoutExpressionOverrides {
+            geometry,
             stop_positions: positions_changed.then(|| {
                 left_stops
                     .iter()
@@ -624,7 +651,112 @@ fn qicut_custom_mask_css_gradient_stop_transition(
             ..QiCutCssMaskLayoutExpressionOverrides::default()
         });
     }
-    Ok(any_stops_changed.then_some(overrides))
+    Ok(any_gradient_changed.then_some(overrides))
+}
+
+fn qicut_css_mask_geometry_interpolation(
+    left: f64,
+    right: f64,
+    progress: &str,
+) -> Result<String, ()> {
+    if !left.is_finite() || !right.is_finite() || !(right - left).is_finite() {
+        return Err(());
+    }
+    Ok(qicut_custom_mask_css_interpolate_number(
+        left, right, progress,
+    ))
+}
+
+fn qicut_css_mask_gradient_geometry_expressions(
+    left: &QiCutCssMaskLayer,
+    right: &QiCutCssMaskLayer,
+    progress: &str,
+) -> Result<Option<QiCutCssMaskGeometryExpressions>, ()> {
+    match (left, right) {
+        (
+            QiCutCssMaskLayer::Linear {
+                angle_degrees: left_angle,
+                ..
+            },
+            QiCutCssMaskLayer::Linear {
+                angle_degrees: right_angle,
+                ..
+            },
+        ) if left_angle != right_angle => Ok(Some(QiCutCssMaskGeometryExpressions::Linear {
+            angle_degrees: qicut_css_mask_geometry_interpolation(
+                *left_angle,
+                *right_angle,
+                progress,
+            )?,
+        })),
+        (
+            QiCutCssMaskLayer::Radial {
+                center_x_percent: left_x,
+                center_y_percent: left_y,
+                radius_x_percent: left_rx,
+                radius_y_percent: left_ry,
+                ..
+            },
+            QiCutCssMaskLayer::Radial {
+                center_x_percent: right_x,
+                center_y_percent: right_y,
+                radius_x_percent: right_rx,
+                radius_y_percent: right_ry,
+                ..
+            },
+        ) if left_x != right_x
+            || left_y != right_y
+            || left_rx != right_rx
+            || left_ry != right_ry =>
+        {
+            Ok(Some(QiCutCssMaskGeometryExpressions::Radial {
+                center_x_percent: qicut_css_mask_geometry_interpolation(
+                    *left_x, *right_x, progress,
+                )?,
+                center_y_percent: qicut_css_mask_geometry_interpolation(
+                    *left_y, *right_y, progress,
+                )?,
+                radius_x_percent: qicut_css_mask_geometry_interpolation(
+                    *left_rx, *right_rx, progress,
+                )?,
+                radius_y_percent: qicut_css_mask_geometry_interpolation(
+                    *left_ry, *right_ry, progress,
+                )?,
+            }))
+        }
+        (
+            QiCutCssMaskLayer::Conic {
+                center_x_percent: left_x,
+                center_y_percent: left_y,
+                from_degrees: left_from,
+                ..
+            },
+            QiCutCssMaskLayer::Conic {
+                center_x_percent: right_x,
+                center_y_percent: right_y,
+                from_degrees: right_from,
+                ..
+            },
+        ) if left_x != right_x || left_y != right_y || left_from != right_from => {
+            Ok(Some(QiCutCssMaskGeometryExpressions::Conic {
+                center_x_percent: qicut_css_mask_geometry_interpolation(
+                    *left_x, *right_x, progress,
+                )?,
+                center_y_percent: qicut_css_mask_geometry_interpolation(
+                    *left_y, *right_y, progress,
+                )?,
+                from_degrees: qicut_css_mask_geometry_interpolation(
+                    *left_from,
+                    *right_from,
+                    progress,
+                )?,
+            }))
+        }
+        (QiCutCssMaskLayer::Linear { .. }, QiCutCssMaskLayer::Linear { .. })
+        | (QiCutCssMaskLayer::Radial { .. }, QiCutCssMaskLayer::Radial { .. })
+        | (QiCutCssMaskLayer::Conic { .. }, QiCutCssMaskLayer::Conic { .. }) => Ok(None),
+        _ => Err(()),
+    }
 }
 
 fn qicut_css_mask_layers_matching_gradient_stops<'a>(
@@ -634,68 +766,44 @@ fn qicut_css_mask_layers_matching_gradient_stops<'a>(
     match (left, right) {
         (
             QiCutCssMaskLayer::Linear {
-                angle_degrees: left_angle,
                 repeating: left_repeating,
                 stops: left_stops,
+                ..
             },
             QiCutCssMaskLayer::Linear {
-                angle_degrees: right_angle,
                 repeating: right_repeating,
                 stops: right_stops,
+                ..
             },
-        ) if left_angle == right_angle
-            && left_repeating == right_repeating
-            && left_stops.len() == right_stops.len() =>
-        {
+        ) if left_repeating == right_repeating && left_stops.len() == right_stops.len() => {
             Some((left_stops, right_stops))
         }
         (
             QiCutCssMaskLayer::Radial {
-                center_x_percent: left_x,
-                center_y_percent: left_y,
-                radius_x_percent: left_rx,
-                radius_y_percent: left_ry,
                 repeating: left_repeating,
                 stops: left_stops,
+                ..
             },
             QiCutCssMaskLayer::Radial {
-                center_x_percent: right_x,
-                center_y_percent: right_y,
-                radius_x_percent: right_rx,
-                radius_y_percent: right_ry,
                 repeating: right_repeating,
                 stops: right_stops,
+                ..
             },
-        ) if left_x == right_x
-            && left_y == right_y
-            && left_rx == right_rx
-            && left_ry == right_ry
-            && left_repeating == right_repeating
-            && left_stops.len() == right_stops.len() =>
-        {
+        ) if left_repeating == right_repeating && left_stops.len() == right_stops.len() => {
             Some((left_stops, right_stops))
         }
         (
             QiCutCssMaskLayer::Conic {
-                center_x_percent: left_x,
-                center_y_percent: left_y,
-                from_degrees: left_from,
                 repeating: left_repeating,
                 stops: left_stops,
+                ..
             },
             QiCutCssMaskLayer::Conic {
-                center_x_percent: right_x,
-                center_y_percent: right_y,
-                from_degrees: right_from,
                 repeating: right_repeating,
                 stops: right_stops,
+                ..
             },
-        ) if left_x == right_x
-            && left_y == right_y
-            && left_from == right_from
-            && left_repeating == right_repeating
-            && left_stops.len() == right_stops.len() =>
-        {
+        ) if left_repeating == right_repeating && left_stops.len() == right_stops.len() => {
             Some((left_stops, right_stops))
         }
         _ => None,
@@ -2486,6 +2594,8 @@ fn qicut_css_mask_layer_expression(
         expression_overrides.and_then(|overrides| overrides.stop_positions.as_deref());
     let stop_channel_expressions =
         expression_overrides.and_then(|overrides| overrides.stop_channels.as_deref());
+    let geometry_expressions =
+        expression_overrides.and_then(|overrides| overrides.geometry.as_ref());
     let width = layout.width_px;
     let height = layout.height_px;
     let width_layout_expression = layout
@@ -2556,9 +2666,23 @@ fn qicut_css_mask_layer_expression(
             let radians = angle_degrees.to_radians();
             let sin = radians.sin();
             let cos = radians.cos();
-            let position = if layout.width_expression.is_some()
-                || layout.height_expression.is_some()
-            {
+            let animated_angle = match geometry_expressions {
+                Some(QiCutCssMaskGeometryExpressions::Linear { angle_degrees }) => {
+                    Some(angle_degrees.as_str())
+                }
+                _ => None,
+            };
+            let position = if let Some(angle_degrees) = animated_angle {
+                let radians = format!("(({angle_degrees})*0.017453292519943295)");
+                let sin = format!("sin({radians})");
+                let cos = format!("cos({radians})");
+                let length = format!(
+                    "(abs(({width_layout_expression})*{sin})+abs(({height_layout_expression})*{cos}))"
+                );
+                format!(
+                    "((({x}-({width_layout_expression}/2))*{sin}-({y}-({height_layout_expression}/2))*{cos}+({length}/2))/max(({length}),0.001)*100)"
+                )
+            } else if layout.width_expression.is_some() || layout.height_expression.is_some() {
                 let sin = qicut_css_mask_number(sin);
                 let cos = qicut_css_mask_number(cos);
                 let length = format!(
@@ -2601,17 +2725,37 @@ fn qicut_css_mask_layer_expression(
             repeating,
             stops,
         } => {
-            let center_x = width * center_x_percent / 100.0;
-            let center_y = height * center_y_percent / 100.0;
-            let radius_x = width * radius_x_percent / 100.0;
-            let radius_y = height * radius_y_percent / 100.0;
-            let position = format!(
-                "(sqrt(pow(({x}-{})/{},2)+pow(({y}-{})/{},2))*100)",
-                qicut_css_mask_number(center_x),
-                qicut_css_mask_number(radius_x.max(0.001)),
-                qicut_css_mask_number(center_y),
-                qicut_css_mask_number(radius_y.max(0.001)),
-            );
+            let position = match geometry_expressions {
+                Some(QiCutCssMaskGeometryExpressions::Radial {
+                    center_x_percent,
+                    center_y_percent,
+                    radius_x_percent,
+                    radius_y_percent,
+                }) => {
+                    let center_x = format!("({width_layout_expression}*({center_x_percent})/100)");
+                    let center_y = format!("({height_layout_expression}*({center_y_percent})/100)");
+                    let radius_x =
+                        format!("max(({width_layout_expression})*({radius_x_percent})/100,0.001)");
+                    let radius_y =
+                        format!("max(({height_layout_expression})*({radius_y_percent})/100,0.001)");
+                    format!(
+                        "(sqrt(pow(({x}-({center_x}))/({radius_x}),2)+pow(({y}-({center_y}))/({radius_y}),2))*100)"
+                    )
+                }
+                _ => {
+                    let center_x = width * center_x_percent / 100.0;
+                    let center_y = height * center_y_percent / 100.0;
+                    let radius_x = width * radius_x_percent / 100.0;
+                    let radius_y = height * radius_y_percent / 100.0;
+                    format!(
+                        "(sqrt(pow(({x}-{})/{},2)+pow(({y}-{})/{},2))*100)",
+                        qicut_css_mask_number(center_x),
+                        qicut_css_mask_number(radius_x.max(0.001)),
+                        qicut_css_mask_number(center_y),
+                        qicut_css_mask_number(radius_y.max(0.001)),
+                    )
+                }
+            };
             let position = qicut_repeating_gradient_position(
                 stops,
                 *repeating,
@@ -2633,21 +2777,38 @@ fn qicut_css_mask_layer_expression(
             repeating,
             stops,
         } => {
-            let center_x = if layout.width_expression.is_some() {
-                format!(
-                    "({width_layout_expression}*{})",
-                    qicut_css_mask_number(center_x_percent / 100.0)
-                )
-            } else {
-                qicut_css_mask_number(width * center_x_percent / 100.0)
+            let animated_geometry = match geometry_expressions {
+                Some(QiCutCssMaskGeometryExpressions::Conic {
+                    center_x_percent,
+                    center_y_percent,
+                    from_degrees,
+                }) => Some((
+                    format!("({width_layout_expression}*({center_x_percent})/100)"),
+                    format!("({height_layout_expression}*({center_y_percent})/100)"),
+                    from_degrees.as_str(),
+                )),
+                _ => None,
             };
-            let center_y = if layout.height_expression.is_some() {
-                format!(
-                    "({height_layout_expression}*{})",
-                    qicut_css_mask_number(center_y_percent / 100.0)
-                )
+            let (center_x, center_y) = if let Some((center_x, center_y, _)) = &animated_geometry {
+                (center_x.clone(), center_y.clone())
             } else {
-                qicut_css_mask_number(height * center_y_percent / 100.0)
+                let center_x = if layout.width_expression.is_some() {
+                    format!(
+                        "({width_layout_expression}*{})",
+                        qicut_css_mask_number(center_x_percent / 100.0)
+                    )
+                } else {
+                    qicut_css_mask_number(width * center_x_percent / 100.0)
+                };
+                let center_y = if layout.height_expression.is_some() {
+                    format!(
+                        "({height_layout_expression}*{})",
+                        qicut_css_mask_number(center_y_percent / 100.0)
+                    )
+                } else {
+                    qicut_css_mask_number(height * center_y_percent / 100.0)
+                };
+                (center_x, center_y)
             };
             let angle = format!(
                 "(atan2({x}-{},{}-{y})*{})",
@@ -2655,10 +2816,14 @@ fn qicut_css_mask_layer_expression(
                 center_y,
                 qicut_css_mask_number(180.0 / std::f64::consts::PI),
             );
-            let position = format!(
-                "(mod(mod(({angle})-{},360)+360,360)/3.6)",
-                qicut_css_mask_number(*from_degrees),
-            );
+            let position = if let Some((_, _, from_degrees)) = animated_geometry {
+                format!("(mod(mod(({angle})-({from_degrees}),360)+360,360)/3.6)")
+            } else {
+                format!(
+                    "(mod(mod(({angle})-{},360)+360,360)/3.6)",
+                    qicut_css_mask_number(*from_degrees),
+                )
+            };
             let position = qicut_repeating_gradient_position(
                 stops,
                 *repeating,
