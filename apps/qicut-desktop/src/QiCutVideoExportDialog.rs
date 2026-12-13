@@ -335,7 +335,7 @@ unsafe fn qicut_create_controls(window: HWND) {
         (QICUT_EXPORT_TITLE, "Video export settings"),
         (
             QICUT_EXPORT_SUBTITLE,
-            "H.264/H.265 MP4  |  optional AAC audio  |  source frame rate  |  project exports folder",
+            "H.264/H.265 MP4 or ProRes QuickTime MOV  |  PCM audio for ProRes  |  project exports folder",
         ),
         (QICUT_EXPORT_RESOLUTION_LABEL, "Resolution"),
         (QICUT_EXPORT_QUALITY_LABEL, "Quality / rate"),
@@ -348,7 +348,7 @@ unsafe fn qicut_create_controls(window: HWND) {
         (QICUT_EXPORT_CAPTIONS_LABEL, "Caption tracks"),
         (
             QICUT_EXPORT_HINT,
-            "H.264 CRF: 23/18/14; H.265 CRF: 28/23/18 (requires FFmpeg libx265). Target bitrate: 0.1–200 Mbps; motion blur increases render time.",
+            "H.264/H.265 use codec quality or bitrate. ProRes 422 HQ and 4444 use fixed FFmpeg prores_ks profiles; 4444 preserves alpha. Motion blur increases render time.",
         ),
         (QICUT_EXPORT_STATUS, ""),
     ] {
@@ -416,7 +416,7 @@ unsafe fn qicut_create_controls(window: HWND) {
     }
 
     for (id, label) in [
-        (QICUT_EXPORT_START, "Export MP4"),
+        (QICUT_EXPORT_START, "Export video"),
         (QICUT_EXPORT_CANCEL, "Cancel"),
     ] {
         unsafe {
@@ -473,7 +473,13 @@ unsafe fn qicut_create_controls(window: HWND) {
     qicut_fill_combo(
         window,
         QICUT_EXPORT_CODEC,
-        &["H.264 / AVC", "H.265 / HEVC"].map(str::to_owned),
+        &[
+            "H.264 / AVC",
+            "H.265 / HEVC",
+            "ProRes 422 HQ",
+            "ProRes 4444 / Alpha",
+        ]
+        .map(str::to_owned),
     );
     qicut_fill_combo(
         window,
@@ -554,6 +560,8 @@ unsafe fn qicut_create_controls(window: HWND) {
     let codec_index = match state.1.video_codec {
         QiCutVideoExportCodec::H264 => 0,
         QiCutVideoExportCodec::H265 => 1,
+        QiCutVideoExportCodec::Prores422Hq => 2,
+        QiCutVideoExportCodec::Prores4444 => 3,
     };
     let audio_index = usize::from(!state.1.include_audio);
     let bitrate_text = state.1.bitrate_bps.map_or_else(
@@ -775,10 +783,12 @@ fn qicut_configuration_from_controls(
     let quality_index = qicut_selected_index(window, QICUT_EXPORT_QUALITY)
         .ok_or_else(|| "Choose a video quality or target bitrate".to_owned())?;
     let codec_index = qicut_selected_index(window, QICUT_EXPORT_CODEC)
-        .ok_or_else(|| "Choose H.264 or H.265 video encoding".to_owned())?;
+        .ok_or_else(|| "Choose a video encoding".to_owned())?;
     let video_codec = match codec_index {
         0 => QiCutVideoExportCodec::H264,
         1 => QiCutVideoExportCodec::H265,
+        2 => QiCutVideoExportCodec::Prores422Hq,
+        3 => QiCutVideoExportCodec::Prores4444,
         _ => return Err("The selected video codec is unavailable".to_owned()),
     };
     let audio_index = qicut_selected_index(window, QICUT_EXPORT_AUDIO)
@@ -804,21 +814,34 @@ fn qicut_configuration_from_controls(
     let loudness_lufs = *QICUT_EXPORT_LOUDNESS_CHOICES
         .get(loudness_index)
         .ok_or_else(|| "The selected audio loudness setting is unavailable".to_owned())?;
-    let (quality, bitrate_bps) = match quality_index {
-        0 => (Some(QiCutVideoExportQuality::Standard), None),
-        1 => (Some(QiCutVideoExportQuality::High), None),
-        2 => (Some(QiCutVideoExportQuality::Master), None),
-        3 => {
-            let mbps = qicut_control_text(window, QICUT_EXPORT_BITRATE)
-                .trim()
-                .parse::<f64>()
-                .map_err(|_| "Enter target bitrate in Mbps (0.1–200)".to_owned())?;
-            if !mbps.is_finite() || !(0.1..=200.0).contains(&mbps) {
-                return Err("Target bitrate must be between 0.1 and 200 Mbps".to_owned());
-            }
-            (None, Some((mbps * 1_000_000.0).round() as u64))
+    let fixed_profile = matches!(
+        video_codec,
+        QiCutVideoExportCodec::Prores422Hq | QiCutVideoExportCodec::Prores4444
+    );
+    let (quality, bitrate_bps) = if fixed_profile {
+        if quality_index == 3 {
+            return Err(
+                "ProRes uses a fixed profile and does not accept target bitrate".to_owned(),
+            );
         }
-        _ => return Err("The selected video quality is unavailable".to_owned()),
+        (None, None)
+    } else {
+        match quality_index {
+            0 => (Some(QiCutVideoExportQuality::Standard), None),
+            1 => (Some(QiCutVideoExportQuality::High), None),
+            2 => (Some(QiCutVideoExportQuality::Master), None),
+            3 => {
+                let mbps = qicut_control_text(window, QICUT_EXPORT_BITRATE)
+                    .trim()
+                    .parse::<f64>()
+                    .map_err(|_| "Enter target bitrate in Mbps (0.1–200)".to_owned())?;
+                if !mbps.is_finite() || !(0.1..=200.0).contains(&mbps) {
+                    return Err("Target bitrate must be between 0.1 and 200 Mbps".to_owned());
+                }
+                (None, Some((mbps * 1_000_000.0).round() as u64))
+            }
+            _ => return Err("The selected video quality is unavailable".to_owned()),
+        }
     };
     let include_audio = match audio_index {
         0 => true,

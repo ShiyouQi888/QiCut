@@ -417,6 +417,9 @@ impl QiCutRenderQuality {
             (QiCutRenderVideoCodec::H265, Self::Standard) => 28,
             (QiCutRenderVideoCodec::H265, Self::High) => 23,
             (QiCutRenderVideoCodec::H265, Self::Master) => 18,
+            (QiCutRenderVideoCodec::Prores422Hq | QiCutRenderVideoCodec::Prores4444, _) => {
+                unreachable!("ProRes uses a fixed codec profile")
+            }
         }
     }
 
@@ -435,6 +438,10 @@ pub enum QiCutRenderVideoCodec {
     #[default]
     H264,
     H265,
+    #[serde(rename = "prores422hq")]
+    Prores422Hq,
+    #[serde(rename = "prores4444")]
+    Prores4444,
 }
 
 impl QiCutRenderVideoCodec {
@@ -442,11 +449,24 @@ impl QiCutRenderVideoCodec {
         match self {
             Self::H264 => "libx264",
             Self::H265 => "libx265",
+            Self::Prores422Hq | Self::Prores4444 => "prores_ks",
         }
     }
 
     fn requires_hvc1_tag(self) -> bool {
         self == Self::H265
+    }
+
+    pub fn output_extension(self, alpha: bool) -> &'static str {
+        match self {
+            Self::Prores422Hq | Self::Prores4444 => "mov",
+            Self::H264 if alpha => "mov",
+            Self::H264 | Self::H265 => "mp4",
+        }
+    }
+
+    fn supports_alpha(self) -> bool {
+        matches!(self, Self::H264 | Self::Prores4444)
     }
 }
 
@@ -470,7 +490,7 @@ pub struct QiCutRenderOptions {
     pub shutter: Option<f64>,
     /// Optional integrated loudness target in LUFS, from -70 through -5.
     pub loudness_lufs: Option<f64>,
-    /// Video codec; defaults to H.264. Alpha export always uses QTRLE/ARGB.
+    /// Video codec; defaults to H.264. H.264 alpha uses QTRLE/ARGB; ProRes 4444 preserves alpha.
     #[serde(default)]
     pub video_codec: QiCutRenderVideoCodec,
     /// Codec-specific quality; omitted means high. Mutually exclusive with bitrate.
@@ -943,7 +963,7 @@ pub enum QiCutRenderError {
     AudioStreamMissing(String),
     #[error("output already exists: {0}")]
     OutputExists(String),
-    #[error("video export requires .mp4 for standard output or .mov for alpha output")]
+    #[error("video output extension does not match the selected codec and alpha mode")]
     InvalidVideoOutput,
     #[error("audio export requires a .wav, .m4a, or .mp3 output path")]
     InvalidAudioOutput,
@@ -987,7 +1007,7 @@ pub enum QiCutRenderError {
     InvalidVideoMaxrate,
     #[error("quality and bitrate controls are supported for H.264 and H.265 MP4 output only")]
     UnsupportedVideoRateControl,
-    #[error("H.265 cannot be combined with transparent QTRLE/ARGB output")]
+    #[error("the selected video codec cannot preserve alpha transparency")]
     UnsupportedAlphaVideoCodec,
     #[error("loudness normalization requires included audio")]
     LoudnessWithoutAudio,
@@ -3478,7 +3498,7 @@ impl QiCutRenderEngine {
         overwrite: bool,
         options: QiCutRenderOptions,
     ) -> Result<QiCutRenderResult, QiCutRenderError> {
-        if !qicut_valid_video_output(output_relative_path, options.alpha) {
+        if !qicut_valid_video_output(output_relative_path, options.alpha, options.video_codec) {
             return Err(QiCutRenderError::InvalidVideoOutput);
         }
         let plan = self
@@ -3661,7 +3681,11 @@ impl QiCutRenderEngine {
         overwrite: bool,
         job_options: QiCutRenderJobOptions,
     ) -> Result<QiCutRenderResult, QiCutRenderError> {
-        if !qicut_valid_video_output(output_relative_path, job_options.render.alpha) {
+        if !qicut_valid_video_output(
+            output_relative_path,
+            job_options.render.alpha,
+            job_options.render.video_codec,
+        ) {
             return Err(QiCutRenderError::InvalidVideoOutput);
         }
         job_options.progress.store(0, Ordering::Release);
@@ -3734,12 +3758,16 @@ impl QiCutRenderEngine {
         }) {
             return Err(QiCutRenderError::InvalidVideoMaxrate);
         }
-        if options.alpha
+        if (options.alpha
+            || matches!(
+                options.video_codec,
+                QiCutRenderVideoCodec::Prores422Hq | QiCutRenderVideoCodec::Prores4444
+            ))
             && (options.quality.is_some() || options.bitrate.is_some() || options.maxrate.is_some())
         {
             return Err(QiCutRenderError::UnsupportedVideoRateControl);
         }
-        if options.alpha && options.video_codec != QiCutRenderVideoCodec::H264 {
+        if options.alpha && !options.video_codec.supports_alpha() {
             return Err(QiCutRenderError::UnsupportedAlphaVideoCodec);
         }
         if options.include_audio == Some(false) && options.loudness_lufs.is_some() {
@@ -5593,7 +5621,7 @@ impl QiCutRenderEngine {
                     &video_only,
                     &processed_audio,
                     &staged_output.to_path_buf(),
-                    extension,
+                    plan.render_options.video_codec,
                     plan.render_duration_us,
                     requested_target.is_some(),
                 )
@@ -5612,7 +5640,7 @@ impl QiCutRenderEngine {
             })?;
             let encoded_measurement = measurement.ok_or_else(|| {
                 QiCutRenderError::Media(
-                    "loudness-target export did not measure its AAC output".to_owned(),
+                    "loudness-target export did not measure its encoded audio output".to_owned(),
                 )
             })?;
             if before_measurement.integrated_lufs.is_none()
@@ -5689,7 +5717,10 @@ impl QiCutRenderEngine {
         }
         let fingerprint =
             qicut_render_checkpoint_fingerprint(store, project, plan, &self.ffmpeg_executable)?;
-        let extension = if plan.alpha_export { "mov" } else { "mp4" };
+        let extension = plan
+            .render_options
+            .video_codec
+            .output_extension(plan.alpha_export);
         let manifest_path = checkpoint_directory.join("QiCut-Render-Checkpoint.json");
         let mut manifest = qicut_load_render_checkpoint_manifest(
             checkpoint_directory,
@@ -5886,10 +5917,14 @@ impl QiCutRenderEngine {
         video_path: &Path,
         pcm_path: &Path,
         output_path: &PathBuf,
-        extension: &str,
+        codec: QiCutRenderVideoCodec,
         duration_us: u64,
         measure_loudness: bool,
     ) -> Result<Option<QiCutLoudnessMeasurement>, QiCutRenderError> {
+        let extension = output_path
+            .extension()
+            .and_then(|value| value.to_str())
+            .ok_or(QiCutRenderError::InvalidVideoOutput)?;
         let output_temp = Builder::new()
             .prefix("QiCut-loudness-mux-")
             .suffix(&format!(".{extension}"))
@@ -5907,10 +5942,25 @@ impl QiCutRenderEngine {
             .arg(QICUT_LOUDNESS_SAMPLE_RATE.to_string())
             .args(["-ac", "2", "-i"])
             .arg(pcm_path)
-            .args([
-                "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
-                "-ar", "48000", "-t",
-            ])
+            .args(["-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a"])
+            .arg(
+                if matches!(
+                    codec,
+                    QiCutRenderVideoCodec::Prores422Hq | QiCutRenderVideoCodec::Prores4444
+                ) {
+                    "pcm_s16le"
+                } else {
+                    "aac"
+                },
+            );
+        if !matches!(
+            codec,
+            QiCutRenderVideoCodec::Prores422Hq | QiCutRenderVideoCodec::Prores4444
+        ) {
+            command.args(["-b:a", "192k"]);
+        }
+        command
+            .args(["-ar", "48000", "-t"])
             .arg(qicut_seconds(duration_us))
             .args(["-movflags", "+faststart"])
             .arg(&output_temp_path)
@@ -6045,10 +6095,31 @@ impl QiCutRenderEngine {
             command
                 .args(["-r"])
                 .arg(qicut_rate(plan.sequence.frame_rate));
-            if plan.alpha_export {
+            let codec = plan.render_options.video_codec;
+            if plan.alpha_export && codec == QiCutRenderVideoCodec::H264 {
                 command.args(["-c:v", "qtrle", "-pix_fmt", "argb"]);
+            } else if codec == QiCutRenderVideoCodec::Prores422Hq {
+                command.args([
+                    "-c:v",
+                    "prores_ks",
+                    "-profile:v",
+                    "3",
+                    "-vendor",
+                    "apl0",
+                    "-pix_fmt",
+                    "yuv422p10le",
+                ]);
+            } else if codec == QiCutRenderVideoCodec::Prores4444 {
+                command.args(["-c:v", "prores_ks", "-profile:v", "4", "-vendor", "apl0"]);
+                command.args([
+                    "-pix_fmt",
+                    if plan.alpha_export {
+                        "yuva444p10le"
+                    } else {
+                        "yuv444p10le"
+                    },
+                ]);
             } else {
-                let codec = plan.render_options.video_codec;
                 command.args(["-c:v", codec.ffmpeg_encoder()]);
                 if codec.requires_hvc1_tag() {
                     command.args(["-tag:v", "hvc1"]);
@@ -6076,9 +6147,15 @@ impl QiCutRenderEngine {
                 command.args(["-pix_fmt", "yuv420p"]);
             }
             if include_audio {
-                command
-                    .args(["-c:a", "aac", "-b:a", "192k", "-ar"])
-                    .arg(plan.sequence.audio_sample_rate.to_string());
+                if matches!(
+                    codec,
+                    QiCutRenderVideoCodec::Prores422Hq | QiCutRenderVideoCodec::Prores4444
+                ) {
+                    command.args(["-c:a", "pcm_s16le", "-ar"]);
+                } else {
+                    command.args(["-c:a", "aac", "-b:a", "192k", "-ar"]);
+                }
+                command.arg(plan.sequence.audio_sample_rate.to_string());
             } else {
                 command.arg("-an");
             }
@@ -11958,13 +12035,15 @@ fn qicut_prepare_filter_graph(
     Ok((caption_files, filter_file))
 }
 
-fn qicut_valid_video_output(output_relative_path: &str, alpha: bool) -> bool {
-    let output = output_relative_path.to_ascii_lowercase();
-    if alpha {
-        output.ends_with(".mov")
-    } else {
-        output.ends_with(".mp4")
-    }
+fn qicut_valid_video_output(
+    output_relative_path: &str,
+    alpha: bool,
+    codec: QiCutRenderVideoCodec,
+) -> bool {
+    let expected_extension = format!(".{}", codec.output_extension(alpha));
+    output_relative_path
+        .to_ascii_lowercase()
+        .ends_with(&expected_extension)
 }
 
 fn qicut_render_output_dimensions(

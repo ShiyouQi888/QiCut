@@ -25513,6 +25513,7 @@ pub(super) fn qicut_spawn_configured_video_export(
         .find(|sequence| sequence.id == sequence_id)
         .ok_or_else(|| "The selected QiCut sequence is unavailable".to_owned())?;
     let mut render_options = QiCutRenderOptions {
+        alpha: configuration.video_codec == QiCutVideoExportCodec::Prores4444,
         motion_blur: configuration.motion_blur_samples.is_some(),
         samples: configuration.motion_blur_samples,
         shutter: configuration.motion_blur_samples.map(|_| 0.5),
@@ -25520,6 +25521,8 @@ pub(super) fn qicut_spawn_configured_video_export(
         video_codec: match configuration.video_codec {
             QiCutVideoExportCodec::H264 => qicut_render::QiCutRenderVideoCodec::H264,
             QiCutVideoExportCodec::H265 => qicut_render::QiCutRenderVideoCodec::H265,
+            QiCutVideoExportCodec::Prores422Hq => qicut_render::QiCutRenderVideoCodec::Prores422Hq,
+            QiCutVideoExportCodec::Prores4444 => qicut_render::QiCutRenderVideoCodec::Prores4444,
         },
         quality: configuration.quality.map(|quality| match quality {
             QiCutVideoExportQuality::Standard => QiCutRenderQuality::Standard,
@@ -26078,17 +26081,17 @@ fn qicut_spawn_export_with_context(
     render_options: QiCutRenderOptions,
 ) -> Result<(), String> {
     qicut_mark_busy(if render_options.alpha {
-        "Exporting transparent QTRLE/ARGB MOV…"
+        "Exporting transparent video to QuickTime MOV…"
     } else if render_options.four_k {
-        "Exporting 4K MP4 with the selected codec…"
+        "Exporting 4K video with the selected codec…"
     } else if render_options.motion_blur {
-        "Exporting motion-blurred MP4 with the selected codec…"
+        "Exporting motion-blurred video with the selected codec…"
     } else if render_options.from_us.is_some() {
-        "Exporting timeline range as MP4…"
+        "Exporting the selected timeline range…"
     } else if render_options.loudness_lufs.is_some() {
         "Measuring and normalizing audio to the selected loudness target…"
     } else {
-        "Exporting MP4 with the selected codec…"
+        "Exporting video with the selected codec…"
     })?;
     let hwnd_token = hwnd as usize;
     thread::spawn(move || {
@@ -26104,7 +26107,9 @@ fn qicut_export(
     sequence_id: &str,
     render_options: QiCutRenderOptions,
 ) -> Result<QiCutUiOperationResult, String> {
-    let extension = if render_options.alpha { "mov" } else { "mp4" };
+    let extension = render_options
+        .video_codec
+        .output_extension(render_options.alpha);
     let suffix = if render_options.loudness_lufs.is_some() {
         "loudness"
     } else if render_options.motion_blur {

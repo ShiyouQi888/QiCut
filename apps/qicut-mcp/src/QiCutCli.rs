@@ -79,6 +79,10 @@ enum QiCutCliRenderVideoCodec {
     #[default]
     H264,
     H265,
+    #[value(name = "prores422hq")]
+    Prores422Hq,
+    #[value(name = "prores4444")]
+    Prores4444,
 }
 
 impl From<QiCutCliRenderVideoCodec> for QiCutRenderVideoCodec {
@@ -86,6 +90,8 @@ impl From<QiCutCliRenderVideoCodec> for QiCutRenderVideoCodec {
         match codec {
             QiCutCliRenderVideoCodec::H264 => Self::H264,
             QiCutCliRenderVideoCodec::H265 => Self::H265,
+            QiCutCliRenderVideoCodec::Prores422Hq => Self::Prores422Hq,
+            QiCutCliRenderVideoCodec::Prores4444 => Self::Prores4444,
         }
     }
 }
@@ -254,13 +260,13 @@ enum QiCutCliCommand {
         /// Normalize the mix to an integrated loudness target from -70 through -5 LUFS.
         #[arg(long = "loudness-lufs")]
         loudness_lufs: Option<f64>,
-        /// MP4 video codec; H.264 is the default. H.265 needs libx265 in the configured FFmpeg.
+        /// Video codec; H.264 is the default. ProRes uses QuickTime MOV and needs FFmpeg prores_ks.
         #[arg(long, value_enum, default_value = "h264")]
         video_codec: QiCutCliRenderVideoCodec,
-        /// Codec-specific quality: H.264 CRF 23/18/14; H.265 CRF 28/23/18.
+        /// H.264/H.265 quality: H.264 CRF 23/18/14; H.265 CRF 28/23/18. ProRes uses a fixed profile.
         #[arg(long, value_enum, conflicts_with = "bitrate")]
         quality: Option<QiCutCliRenderQuality>,
-        /// Average H.264/H.265 bitrate in bits per second, from 100000 through 200000000.
+        /// H.264/H.265 bitrate in bits per second, from 100000 through 200000000.
         #[arg(long, conflicts_with = "quality")]
         bitrate: Option<u64>,
         /// Peak bitrate from bitrate through twice bitrate; requires --bitrate.
@@ -1947,12 +1953,11 @@ async fn qicut_render(request: QiCutCliRenderRequest<'_>) -> anyhow::Result<Exit
     let store = QiCutProjectStore::open(manifest)?;
     let project = store.snapshot()?;
     let engine = QiCutRenderEngine::from_environment();
-    let default_output_name = if options.alpha {
-        "QiCut-export.mov"
-    } else {
-        "QiCut-export.mp4"
-    };
-    let output_name = output_name.unwrap_or(default_output_name);
+    let default_output_name = format!(
+        "QiCut-export.{}",
+        options.video_codec.output_extension(options.alpha)
+    );
+    let output_name = output_name.unwrap_or(&default_output_name);
     let output_path = format!("exports/{output_name}");
     let result = engine
         .export_sequence_with_options(

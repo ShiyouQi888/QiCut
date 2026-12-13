@@ -2608,6 +2608,10 @@ pub enum QiCutMcpRenderVideoCodec {
     #[default]
     H264,
     H265,
+    #[serde(rename = "prores422hq")]
+    Prores422Hq,
+    #[serde(rename = "prores4444")]
+    Prores4444,
 }
 
 impl From<QiCutMcpRenderVideoCodec> for QiCutRenderVideoCodec {
@@ -2615,6 +2619,8 @@ impl From<QiCutMcpRenderVideoCodec> for QiCutRenderVideoCodec {
         match codec {
             QiCutMcpRenderVideoCodec::H264 => Self::H264,
             QiCutMcpRenderVideoCodec::H265 => Self::H265,
+            QiCutMcpRenderVideoCodec::Prores422Hq => Self::Prores422Hq,
+            QiCutMcpRenderVideoCodec::Prores4444 => Self::Prores4444,
         }
     }
 }
@@ -2624,16 +2630,16 @@ pub struct QiCutRenderInput {
     pub project_id: String,
     pub expected_revision: u64,
     pub sequence_id: String,
-    /// Filename written inside the project exports directory; use .mp4 normally or .mov when alpha is true.
+    /// Filename written inside project exports; extension must match the codec (.mp4 for H.264/H.265, .mov for ProRes or alpha).
     pub output_name: String,
     pub overwrite: bool,
-    /// Preserve transparent sequence background in a lossless QTRLE/ARGB QuickTime MOV.
+    /// Preserve transparency in QuickTime MOV; H.264 uses lossless QTRLE/ARGB and ProRes 4444 uses yuva444p10le.
     #[serde(default)]
     pub alpha: bool,
     /// Scale the output width to 3840 pixels while preserving aspect ratio.
     #[serde(default)]
     pub four_k: bool,
-    /// H.264 or H.265 MP4 encoding; omitted defaults to H.264.
+    /// H.264/H.265 MP4 or ProRes 422 HQ/4444 MOV encoding; omitted defaults to H.264. ProRes requires FFmpeg prores_ks.
     #[serde(default)]
     pub video_codec: Option<QiCutMcpRenderVideoCodec>,
     /// Scale output by 0.1–8; when provided, overrides four_k.
@@ -2651,9 +2657,9 @@ pub struct QiCutRenderInput {
     pub shutter: Option<f64>,
     /// Normalize the final sequence mix to an integrated loudness target from -70 through -5 LUFS.
     pub loudness_lufs: Option<f64>,
-    /// Codec-specific standard, high, or master quality. Omit to use high. Mutually exclusive with bitrate.
+    /// H.264/H.265 quality (CRF based); omit for ProRes fixed profiles. Mutually exclusive with bitrate.
     pub quality: Option<QiCutMcpRenderQuality>,
-    /// Average H.264/H.265 bitrate in bits per second (100000–200000000); mutually exclusive with quality.
+    /// H.264/H.265 bitrate in bits per second (100000–200000000); unsupported for ProRes and mutually exclusive with quality.
     pub bitrate: Option<u64>,
     /// Optional peak bitrate in bits per second, from bitrate to twice bitrate.
     pub maxrate: Option<u64>,
@@ -2862,13 +2868,13 @@ pub struct QiCutRenderPresetInput {
     /// Stable lowercase identifier containing letters, digits, hyphens, or underscores.
     pub preset_id: String,
     pub name: String,
-    /// Preserve transparent sequence background in a lossless QTRLE/ARGB QuickTime MOV.
+    /// Preserve transparency in QuickTime MOV; H.264 uses lossless QTRLE/ARGB and ProRes 4444 uses yuva444p10le.
     #[serde(default)]
     pub alpha: bool,
     /// Scale output width to 3840 pixels while preserving aspect ratio.
     #[serde(default)]
     pub four_k: bool,
-    /// H.264 or H.265 MP4 encoding; omitted defaults to H.264.
+    /// H.264/H.265 MP4 or ProRes 422 HQ/4444 MOV encoding; omitted defaults to H.264. ProRes requires FFmpeg prores_ks.
     #[serde(default)]
     pub video_codec: Option<QiCutMcpRenderVideoCodec>,
     /// Scale output by 0.1–8; when provided, overrides four_k.
@@ -2886,9 +2892,9 @@ pub struct QiCutRenderPresetInput {
     pub shutter: Option<f64>,
     /// Normalize the final sequence mix to an integrated loudness target from -70 through -5 LUFS.
     pub loudness_lufs: Option<f64>,
-    /// Codec-specific standard, high, or master quality. Omit to use high. Mutually exclusive with bitrate.
+    /// H.264/H.265 quality (CRF based); omit for ProRes fixed profiles. Mutually exclusive with bitrate.
     pub quality: Option<QiCutMcpRenderQuality>,
-    /// Average H.264/H.265 bitrate in bits per second (100000–200000000); mutually exclusive with quality.
+    /// H.264/H.265 bitrate in bits per second (100000–200000000); unsupported for ProRes and mutually exclusive with quality.
     pub bitrate: Option<u64>,
     /// Optional peak bitrate in bits per second, from bitrate to twice bitrate.
     pub maxrate: Option<u64>,
@@ -6012,13 +6018,13 @@ impl QiCutMcpServer {
                 "start_behavior": "render.start_preset uses the saved preset options exactly; output filename and overwrite are supplied per job"
             },
             "render": {
-                "video_export": "H.264 or H.265 MP4 uses standard/high/master quality (H.264 CRF 23/18/14; H.265 CRF 28/23/18) or a bounded target bitrate; AAC audio is included by default and can be omitted; alpha export remains lossless QTRLE/ARGB MOV and requires the H.264 default codec selection",
-                "video_codecs": ["h264", "h265"],
-                "video_codec_requirements": {"h265": "the configured FFmpeg build must provide libx265"},
+                "video_export": "H.264 or H.265 MP4 supports codec-specific quality or bounded bitrate; ProRes 422 HQ and ProRes 4444 produce QuickTime MOV with PCM audio. H.264 alpha uses lossless QTRLE/ARGB; ProRes 4444 alpha uses yuva444p10le. Alpha export and ProRes fixed profiles do not accept quality/bitrate controls.",
+                "video_codecs": ["h264", "h265", "prores422hq", "prores4444"],
+                "video_codec_requirements": {"h265": "the configured FFmpeg build must provide libx265", "prores422hq": "the configured FFmpeg build must provide prores_ks", "prores4444": "the configured FFmpeg build must provide prores_ks"},
                 "still_export": "render.export_still writes one full-quality PNG/JPG still at a requested microsecond or the sequence midpoint, with native/custom frame, contain/cover, and short-edge sizing",
                 "still_set_export": "render.moments.suggest returns frame-aligned scene midpoints, marker positions, or one moment every supported interval; render.moments.inspect/set persist up to 500 frame-aligned timestamps per project sequence in the QiCut user profile, retaining 50 recent project-sequence selections; render.export_stills writes up to 500 PNG/JPG stills to ZIP or numbered files and up to 200 JPEG pages to PDF/PPTX; PPTX slides are full-bleed with timestamp speaker notes; packages commit atomically without overwrite; numbered files roll back if a commit fails; omitted timestamps select up to 120 scene midpoints",
                 "gif_export": "render.export_gif writes an infinitely looping palette-optimized GIF from the shared video render graph; width is 64-1920 px (default 640), fps is 1-50 (default 15), frame ratios from 1:4 through 4:1 and contain/cover framing are supported, along with an optional half-open timeline range",
-                "alpha_export": "MOV, lossless QTRLE video with ARGB alpha and optional AAC audio; set alpha=true and use an .mov output_name; H.265 and quality/bitrate controls do not apply",
+                "alpha_export": "MOV with transparency; choose alpha=true and codec h264 (lossless QTRLE/ARGB) or prores4444 (ProRes 4444); H.265, ProRes 422 HQ, and quality/bitrate controls do not apply",
                 "resolution_scaling": "Set four_k=true for 3840 px output width, or scale to a factor from 0.1 to 8; explicit scale takes precedence",
                 "range_export": "Set from_us and to_us together to export the timeline interval [from_us, to_us); both are integer microseconds and to_us must not exceed sequence duration",
                 "motion_blur": "Set motion_blur=true or samples>1 for temporal supersampling; samples may be 1 through 64 (default 8 when motion_blur is enabled), shutter is a 0..1 fraction of one frame (default 0.5)",
@@ -19923,7 +19929,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "render.preset.create",
-        description = "Create a durable project-scoped export preset for H.264/H.265 MP4 or alpha MOV, resolution scaling, timeline range, codec-specific standard/high/master quality or target bitrate, optional audio, motion blur, and loudness normalization. Quality and bitrate are mutually exclusive; bitrate is 100000–200000000 bits per second and maxrate may be 1–2 times bitrate. Alpha export requires the default h264 selection. The preset ID is a stable lowercase key; at most 100 presets are retained per project."
+        description = "Create a durable project-scoped export preset for H.264/H.265 MP4 or ProRes 422 HQ/4444 MOV, including alpha with h264 or prores4444, resolution scaling, timeline range, optional audio, motion blur, and loudness normalization. H.264/H.265 support codec-specific quality or bitrate; ProRes uses fixed profiles. Alpha and ProRes do not accept quality/bitrate controls. ProRes requires FFmpeg prores_ks. The preset ID is a stable lowercase key; at most 100 presets are retained per project."
     )]
     fn render_preset_create(
         &self,
@@ -20037,7 +20043,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "render.export",
-        description = "Export a sequence as H.264 or H.265 MP4 with AAC audio by default, or lossless QTRLE/ARGB alpha MOV when alpha is true. video_codec=h264|h265 defaults to h264. H.265 requires libx265 in the configured FFmpeg build. Quality selects codec-specific CRF (H.264 23/18/14; H.265 28/23/18) or bitrate=100000–200000000 bits/s, optionally maxrate between bitrate and twice bitrate. quality and bitrate are mutually exclusive; H.265 and these controls are unavailable for alpha MOV. Set include_audio=false to omit AAC; loudness_lufs requires audio. Set four_k=true for 3840-pixel-wide output or scale to 0.1–8; set from_us and to_us together for a half-open timeline range. Motion blur accepts 1–64 samples and 0–1 frame shutter. Uses the deterministic native timeline graph, writes inside project exports, refuses overwrite unless explicitly enabled, and renders the supplied revision."
+        description = "Export a sequence as H.264/H.265 MP4 or ProRes 422 HQ/4444 QuickTime MOV. video_codec=h264|h265|prores422hq|prores4444 defaults to h264; H.265 requires libx265 and ProRes requires prores_ks in configured FFmpeg. H.264 alpha uses lossless QTRLE/ARGB; ProRes 4444 alpha uses yuva444p10le. ProRes encodes fixed profiles with PCM audio; H.264/H.265 use AAC. H.264/H.265 quality selects CRF (23/18/14 and 28/23/18) or bitrate=100000–200000000 bits/s, optionally maxrate between bitrate and twice bitrate. Quality/bitrate controls do not apply to ProRes or alpha output. Set include_audio=false to omit audio; loudness_lufs requires audio. Set four_k=true for 3840-pixel-wide output or scale to 0.1–8; set from_us and to_us together for a half-open timeline range. Motion blur accepts 1–64 samples and 0–1 frame shutter. Uses the deterministic native timeline graph, writes inside project exports, refuses overwrite unless explicitly enabled, and renders the supplied revision."
     )]
     async fn render_export(
         &self,
@@ -20095,7 +20101,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "render.start",
-        description = "Start a durable H.264 or H.265 MP4 export (AAC included by default) or a lossless QTRLE/ARGB alpha MOV from an immutable project revision. video_codec=h264|h265 defaults to h264; H.265 requires libx265 in the configured FFmpeg build; quality selects codec-specific CRF (H.264 23/18/14, H.265 28/23/18) or a 100000–200000000 bits/s target bitrate with optional peak rate from 1–2×; quality and bitrate are exclusive. Alpha export requires h264. include_audio=false omits AAC; loudness_lufs requires included audio. Scale, time range, motion blur, and loudness options are applied to the pinned render. Jobs use the durable FIFO queue with at most two concurrent renders; use render.get/list/cancel for status and control."
+        description = "Start a durable H.264/H.265 MP4 or ProRes 422 HQ/4444 MOV export from an immutable project revision. video_codec=h264|h265|prores422hq|prores4444 defaults to h264; H.265 requires libx265 and ProRes requires prores_ks. H.264 alpha uses lossless QTRLE/ARGB; alpha is also supported by ProRes 4444. ProRes uses fixed profiles and PCM audio; H.264/H.265 use codec-specific CRF (23/18/14 and 28/23/18) or a 100000–200000000 bits/s target bitrate with optional peak rate from 1–2×. Quality/bitrate controls are unavailable for ProRes and alpha output. include_audio=false omits audio; loudness_lufs requires included audio. Scale, time range, motion blur, and loudness options are applied to the pinned render. Jobs use the durable FIFO queue with at most two concurrent renders; use render.get/list/cancel for status and control."
     )]
     async fn render_start(
         &self,
@@ -20144,15 +20150,19 @@ impl QiCutMcpServer {
             Ok(path) => path,
             Err(error) => return Self::response_error(error.code(), error.to_string()),
         };
-        let output_extension_valid = if input.alpha {
-            input.output_name.to_ascii_lowercase().ends_with(".mov")
-        } else {
-            input.output_name.to_ascii_lowercase().ends_with(".mp4")
-        };
+        let requested_codec: QiCutRenderVideoCodec =
+            input.video_codec.map(Into::into).unwrap_or_default();
+        let expected_extension = format!(".{}", requested_codec.output_extension(input.alpha));
+        let output_extension_valid = input
+            .output_name
+            .to_ascii_lowercase()
+            .ends_with(&expected_extension);
         if !output_extension_valid {
             return Self::response_error(
                 "INVALID_VIDEO_OUTPUT",
-                "standard render jobs require .mp4; alpha render jobs require .mov",
+                format!(
+                    "output extension must be {expected_extension} for the selected codec and alpha mode"
+                ),
             );
         }
         if output_path.exists() && !input.overwrite {
@@ -20257,6 +20267,8 @@ impl QiCutMcpServer {
             video_codec: Some(match render.video_codec {
                 QiCutRenderVideoCodec::H264 => QiCutMcpRenderVideoCodec::H264,
                 QiCutRenderVideoCodec::H265 => QiCutMcpRenderVideoCodec::H265,
+                QiCutRenderVideoCodec::Prores422Hq => QiCutMcpRenderVideoCodec::Prores422Hq,
+                QiCutRenderVideoCodec::Prores4444 => QiCutMcpRenderVideoCodec::Prores4444,
             }),
             four_k: render.four_k,
             scale: render.scale,
@@ -20355,11 +20367,12 @@ impl QiCutMcpServer {
                     format!("preset {} has a range outside the sequence", item.preset_id),
                 );
             }
-            let output_extension_valid = if render.alpha {
-                item.output_name.to_ascii_lowercase().ends_with(".mov")
-            } else {
-                item.output_name.to_ascii_lowercase().ends_with(".mp4")
-            };
+            let expected_extension =
+                format!(".{}", render.video_codec.output_extension(render.alpha));
+            let output_extension_valid = item
+                .output_name
+                .to_ascii_lowercase()
+                .ends_with(&expected_extension);
             if !output_extension_valid {
                 return Self::response_error(
                     "INVALID_VIDEO_OUTPUT",
