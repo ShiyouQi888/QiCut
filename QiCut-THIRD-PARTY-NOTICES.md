@@ -1,8 +1,8 @@
 # QiCut third-party notices
 
-## OpenFilm camera and HDR input transforms
+## OpenFilm camera/HDR input and display output transforms
 
-`crates/qicut-project/QiCut-Color-Transforms/QiCut-in-*.ctf` bundles OpenFilm's named Rec.709, HLG, PQ, Apple Log, Sony S-Log3, ARRI LogC, Canon Log, Panasonic V-Log, Fujifilm F-Log, Nikon N-Log, DJI D-Log, and Blackmagic Film Gen 5 input transforms. They are converted through QiCut's bounded CTF importer and stored as project-managed LUTs when selected. The source files are from `packages/openfilm/src/color/transforms/` and remain under OpenFilm contributors' MIT license.
+`crates/qicut-project/QiCut-Color-Transforms/QiCut-in-*.ctf` bundles OpenFilm's named Rec.709, HLG, PQ, Apple Log, Sony S-Log3, ARRI LogC, Canon Log, Panasonic V-Log, Fujifilm F-Log, Nikon N-Log, DJI D-Log, and Blackmagic Film Gen 5 input transforms. `QiCut-out-rec709.ctf` bundles OpenFilm ColorDesk's default ACEScct-to-SDR-Rec.709 output transform (ACES 2.0, 100 nit, Rec.1886). These are converted through QiCut's bounded CTF importer and stored as project-managed LUTs when selected. The source files are from `packages/openfilm/src/color/transforms/` and remain under OpenFilm contributors' MIT license.
 
 Copyright (c) 2026 OpenFilm contributors
 

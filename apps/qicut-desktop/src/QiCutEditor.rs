@@ -64,15 +64,15 @@ use qicut_project::{
     QiCutTextTransform, QiCutTimelineMarker, QiCutTimelineMarkerAnchor, QiCutTimelineMarkerColor,
     QiCutTimelineMovePreset, QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrack,
     QiCutTrackKind, QiCutTransformAnchor, QiCutValue, qicut_auto_time_caption_words,
-    qicut_build_canvas_template, qicut_builtin_input_transform, qicut_caption_cue_id,
-    qicut_caption_visual_style_for_cue, qicut_caption_visual_style_from_styles,
-    qicut_clip_motion_preset_catalog, qicut_convert_ctf_lut_to_cube, qicut_parse_webvtt_document,
-    qicut_snap_clip_start_excluding, qicut_snap_clip_start_for_duration,
-    qicut_timeline_marker_position_us, qicut_update_caption_animation_preset,
-    qicut_update_caption_cue_placement, qicut_update_caption_look_for_cue,
-    qicut_update_caption_look_styles, qicut_update_caption_visual_styles,
-    qicut_update_caption_visual_styles_for_cue, qicut_update_caption_visual_styles_for_track,
-    qicut_update_caption_word_effect_styles,
+    qicut_build_canvas_template, qicut_builtin_input_transform, qicut_builtin_output_transform,
+    qicut_caption_cue_id, qicut_caption_visual_style_for_cue,
+    qicut_caption_visual_style_from_styles, qicut_clip_motion_preset_catalog,
+    qicut_convert_ctf_lut_to_cube, qicut_parse_webvtt_document, qicut_snap_clip_start_excluding,
+    qicut_snap_clip_start_for_duration, qicut_timeline_marker_position_us,
+    qicut_update_caption_animation_preset, qicut_update_caption_cue_placement,
+    qicut_update_caption_look_for_cue, qicut_update_caption_look_styles,
+    qicut_update_caption_visual_styles, qicut_update_caption_visual_styles_for_cue,
+    qicut_update_caption_visual_styles_for_track, qicut_update_caption_word_effect_styles,
 };
 use qicut_render::{
     QiCutAudioExportFormat, QiCutAudioExportOptions, QiCutAudioPcmStream,
@@ -16304,6 +16304,48 @@ pub(super) fn qicut_spawn_builtin_input_transform(
     Ok(())
 }
 
+pub(super) fn qicut_spawn_builtin_output_transform(
+    hwnd: HWND,
+    profile_id: String,
+) -> Result<(), String> {
+    let profile = qicut_builtin_output_transform(&profile_id)
+        .ok_or_else(|| format!("Unknown OpenFilm output profile: {profile_id}"))?;
+    let (store, _, _) = qicut_operation_context()?;
+    let (clip, _, _, track_kind) = qicut_selected_clip_context()?;
+    qicut_require_visual_track(track_kind)?;
+    qicut_mark_busy(&format!("Applying {} clip output…", profile.title))?;
+    let clip_id = clip.id;
+    let hwnd_token = hwnd as usize;
+    thread::spawn(move || {
+        let result =
+            qicut_import_and_assign_builtin_output_transform(&store, &clip_id, &profile_id);
+        qicut_finish_operation(hwnd_token as HWND, result);
+    });
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum QiCutBuiltinTransformAssignment<'a> {
+    ClipInput { clip_id: &'a str },
+    ClipOutput { clip_id: &'a str },
+}
+
+fn qicut_import_and_assign_builtin_output_transform(
+    store: &QiCutProjectStore,
+    clip_id: &str,
+    profile_id: &str,
+) -> Result<QiCutUiOperationResult, String> {
+    let profile = qicut_builtin_output_transform(profile_id)
+        .ok_or_else(|| format!("Unknown OpenFilm output profile: {profile_id}"))?;
+    qicut_import_and_assign_builtin_ctf_transform(
+        store,
+        profile.id,
+        profile.title,
+        profile.ctf,
+        QiCutBuiltinTransformAssignment::ClipOutput { clip_id },
+    )
+}
+
 fn qicut_import_and_assign_builtin_input_transform(
     store: &QiCutProjectStore,
     clip_id: &str,
@@ -16311,9 +16353,29 @@ fn qicut_import_and_assign_builtin_input_transform(
 ) -> Result<QiCutUiOperationResult, String> {
     let profile = qicut_builtin_input_transform(profile_id)
         .ok_or_else(|| format!("Unknown OpenFilm input profile: {profile_id}"))?;
-    let cube = qicut_convert_ctf_lut_to_cube(profile.ctf, "ctf")?;
-    let cube = format!("TITLE \"OpenFilm Input: {}\"\n{cube}", profile.title);
-    let lut_id = format!("qicut_openfilm_input_{}", profile.id.replace('-', "_"));
+    qicut_import_and_assign_builtin_ctf_transform(
+        store,
+        profile.id,
+        profile.title,
+        profile.ctf,
+        QiCutBuiltinTransformAssignment::ClipInput { clip_id },
+    )
+}
+
+fn qicut_import_and_assign_builtin_ctf_transform(
+    store: &QiCutProjectStore,
+    profile_id: &str,
+    title: &str,
+    ctf: &str,
+    assignment: QiCutBuiltinTransformAssignment<'_>,
+) -> Result<QiCutUiOperationResult, String> {
+    let (role, id_prefix) = match assignment {
+        QiCutBuiltinTransformAssignment::ClipInput { .. } => ("Input", "qicut_openfilm_input"),
+        QiCutBuiltinTransformAssignment::ClipOutput { .. } => ("Output", "qicut_openfilm_output"),
+    };
+    let cube = qicut_convert_ctf_lut_to_cube(ctf, "ctf")?;
+    let cube = format!("TITLE \"OpenFilm {role}: {title}\"\n{cube}");
+    let lut_id = format!("{id_prefix}_{}", profile_id.replace('-', "_"));
     let stamp = qicut_timestamp();
     let current = store.snapshot().map_err(|error| error.to_string())?;
     let (lut, imported) = if let Some(existing) = current.luts.iter().find(|lut| lut.id == lut_id) {
@@ -16323,7 +16385,7 @@ fn qicut_import_and_assign_builtin_input_transform(
         let existing_cube = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
         if existing.source_format != Some(QiCutLutSourceFormat::Ctf) || existing_cube != cube {
             return Err(format!(
-                "The managed LUT ID '{}' contains data that differs from the bundled OpenFilm profile",
+                "The managed LUT ID '{}' contains data that differs from the bundled OpenFilm {role} profile",
                 lut_id
             ));
         }
@@ -16335,21 +16397,41 @@ fn qicut_import_and_assign_builtin_input_transform(
                 &cube,
                 QiCutLutSourceFormat::Ctf,
                 current.revision,
-                &format!("desktop_input_profile_import_{stamp:x}"),
+                &format!(
+                    "desktop_{role_lower}_profile_import_{stamp:x}",
+                    role_lower = role.to_ascii_lowercase()
+                ),
             )
             .map_err(|error| error.to_string())?;
         (lut, true)
     };
     let project = store.snapshot().map_err(|error| error.to_string())?;
+    let command = match assignment {
+        QiCutBuiltinTransformAssignment::ClipInput { clip_id } => {
+            QiCutEditCommand::SetClipInputColorTransform {
+                clip_id: clip_id.to_owned(),
+                lut_id: Some(lut.id.clone()),
+            }
+        }
+        QiCutBuiltinTransformAssignment::ClipOutput { clip_id } => {
+            QiCutEditCommand::SetClipOutputColorTransform {
+                clip_id: clip_id.to_owned(),
+                lut_id: Some(lut.id.clone()),
+            }
+        }
+    };
     if let Err(error) = store.apply(
-        &format!("desktop_input_profile_assign_{stamp:x}"),
+        &format!(
+            "desktop_{role_lower}_profile_assign_{stamp:x}",
+            role_lower = role.to_ascii_lowercase()
+        ),
         project.revision,
-        QiCutEditCommand::SetClipInputColorTransform {
-            clip_id: clip_id.to_owned(),
-            lut_id: Some(lut.id.clone()),
-        },
+        command,
     ) {
-        let message = format!("Could not set the selected clip's input transform: {error}");
+        let message = format!(
+            "Could not set the selected clip's {role_lower} transform: {error}",
+            role_lower = role.to_ascii_lowercase()
+        );
         return if imported {
             Err(qicut_cleanup_lut_registration(
                 store, &lut.id, stamp, &message,
@@ -16359,16 +16441,22 @@ fn qicut_import_and_assign_builtin_input_transform(
         };
     }
     let project = store.snapshot().map_err(|error| error.to_string())?;
+    let selected_clip_id = match assignment {
+        QiCutBuiltinTransformAssignment::ClipInput { clip_id } => Some(clip_id.to_owned()),
+        QiCutBuiltinTransformAssignment::ClipOutput { clip_id } => Some(clip_id.to_owned()),
+    };
     Ok(QiCutUiOperationResult {
-        status: format!("Applied OpenFilm input transform: {}", profile.title),
+        status: format!(
+            "Applied OpenFilm {role_lower} transform: {title}",
+            role_lower = role.to_ascii_lowercase()
+        ),
         project: Some(project),
         selected_track_id: None,
-        selected_clip_id: Some(clip_id.to_owned()),
+        selected_clip_id,
         playhead_us: None,
         preview: None,
     })
 }
-
 pub(super) fn qicut_spawn_lut_export(hwnd: HWND, path: PathBuf) -> Result<(), String> {
     let (store, project, _) = qicut_operation_context()?;
     let (clip, _, _, track_kind) = qicut_selected_clip_context()?;

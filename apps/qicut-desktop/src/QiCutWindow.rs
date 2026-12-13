@@ -119,8 +119,8 @@ use qicut_media::{
 use qicut_project::{
     QiCutAssetKind, QiCutAudioRole, QiCutClipMotionSlot, QiCutEffect, QiCutTimelineMovePreset,
     QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrackHeightPreset,
-    QiCutTrackKind, qicut_builtin_input_transform_catalog, qicut_canvas_template_catalog,
-    qicut_clip_motion_preset_catalog,
+    QiCutTrackKind, qicut_builtin_input_transform_catalog, qicut_builtin_output_transform_catalog,
+    qicut_canvas_template_catalog, qicut_clip_motion_preset_catalog,
 };
 
 const QICUT_CLASS_NAME: &[u16] = &[
@@ -213,6 +213,7 @@ const QICUT_MENU_OPENFILM_FILTER_BASE: u32 = 12_000;
 const QICUT_OPENFILM_FILTER_COUNT: u32 = 66;
 const QICUT_MENU_LUT_APPLY_BASE: u32 = 1_000;
 const QICUT_MENU_LUT_BUILTIN_INPUT_BASE: u32 = 0x0800_0000;
+const QICUT_MENU_LUT_BUILTIN_OUTPUT_BASE: u32 = 0x0800_0010;
 const QICUT_MENU_LUT_INPUT_BASE: u32 = 0x1000_0000;
 const QICUT_MENU_LUT_OUTPUT_BASE: u32 = 0x2000_0000;
 const QICUT_MENU_LUT_CLIP_OUTPUT_BASE: u32 = 0x3000_0000;
@@ -12307,6 +12308,53 @@ fn qicut_show_lut_menu(hwnd: HWND, x: i32, y: i32) -> Result<(), String> {
             unsafe { DestroyMenu(input_profile_menu) };
             return Err("Windows could not attach the OpenFilm input profile menu".to_owned());
         }
+        let output_profile_menu = unsafe { CreatePopupMenu() };
+        if output_profile_menu.is_null() {
+            return Err("Windows could not create the OpenFilm display output menu".to_owned());
+        }
+        let output_profiles = qicut_builtin_output_transform_catalog();
+        let mut output_profile_labels = Vec::<Vec<u16>>::with_capacity(output_profiles.len());
+        for (index, profile) in output_profiles.iter().enumerate() {
+            let Some(command) = u32::try_from(index)
+                .ok()
+                .and_then(|index| QICUT_MENU_LUT_BUILTIN_OUTPUT_BASE.checked_add(index))
+            else {
+                unsafe { DestroyMenu(output_profile_menu) };
+                return Err("OpenFilm output profile command is out of range".to_owned());
+            };
+            output_profile_labels.push(qicut_wide(profile.title));
+            let label = output_profile_labels
+                .last()
+                .ok_or_else(|| "OpenFilm output profile label was not created".to_owned())?;
+            if unsafe {
+                AppendMenuW(
+                    output_profile_menu,
+                    MF_STRING,
+                    command as usize,
+                    label.as_ptr(),
+                )
+            } == 0
+            {
+                unsafe { DestroyMenu(output_profile_menu) };
+                return Err("Windows could not add an OpenFilm output profile".to_owned());
+            }
+        }
+        labels.push(qicut_wide("OpenFilm Display Output (selected clip)"));
+        let output_profile_menu_label = labels
+            .last()
+            .ok_or_else(|| "OpenFilm output profile menu label was not created".to_owned())?;
+        if unsafe {
+            AppendMenuW(
+                menu,
+                MF_POPUP | MF_STRING,
+                output_profile_menu as usize,
+                output_profile_menu_label.as_ptr(),
+            )
+        } == 0
+        {
+            unsafe { DestroyMenu(output_profile_menu) };
+            return Err("Windows could not attach the OpenFilm output profile menu".to_owned());
+        }
         labels.push(qicut_wide("Add OpenFilm Glow"));
         let glow_label = labels
             .last()
@@ -12833,6 +12881,15 @@ fn qicut_show_lut_menu(hwnd: HWND, x: i32, y: i32) -> Result<(), String> {
         let index = (command - QICUT_MENU_LUT_BUILTIN_INPUT_BASE) as usize;
         if let Some(profile) = qicut_builtin_input_transform_catalog().get(index) {
             qicut_editor::qicut_spawn_builtin_input_transform(hwnd, profile.id.to_owned())?;
+        }
+    } else if (QICUT_MENU_LUT_BUILTIN_OUTPUT_BASE
+        ..QICUT_MENU_LUT_BUILTIN_OUTPUT_BASE
+            + qicut_builtin_output_transform_catalog().len() as u32)
+        .contains(&command)
+    {
+        let index = (command - QICUT_MENU_LUT_BUILTIN_OUTPUT_BASE) as usize;
+        if let Some(profile) = qicut_builtin_output_transform_catalog().get(index) {
+            qicut_editor::qicut_spawn_builtin_output_transform(hwnd, profile.id.to_owned())?;
         }
     } else if command == QICUT_MENU_LUT_CLEAR_INPUT {
         qicut_editor::qicut_set_selected_clip_input_color_transform(None)?;

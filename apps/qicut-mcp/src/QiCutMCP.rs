@@ -85,9 +85,9 @@ use qicut_core::{
     QiCutClipTrimEdge, QiCutClipTrimTarget, QiCutEditCommand, QiCutFreezeFrameMode,
     QiCutFreezeFrameRequest, QiCutLinkedAssetRelink, QiCutMediaAssetInfo,
     QiCutMediaImportBatchEntry, QiCutMediaImportPlacementOptions, QiCutMediaImportRequest,
-    QiCutProjectStore, QiCutRippleTrimEdge, QiCutTimelineClipboard, QiCutTimelineKeyframeRef,
-    QiCutTimelinePasteMode, QiCutTrackCaptionBatch, QiCutTrackClipBatch, QiCutTrackTransitionBatch,
-    QiCutUserMediaLocationStore, qicut_plan_media_import_timeline,
+    QiCutMutationResult, QiCutProjectStore, QiCutRippleTrimEdge, QiCutTimelineClipboard,
+    QiCutTimelineKeyframeRef, QiCutTimelinePasteMode, QiCutTrackCaptionBatch, QiCutTrackClipBatch,
+    QiCutTrackTransitionBatch, QiCutUserMediaLocationStore, qicut_plan_media_import_timeline,
     qicut_timeline_clipboard_with_captions,
 };
 use qicut_fal_audio_jobs::{QiCutFalAudioJob, QiCutFalAudioJobs};
@@ -137,13 +137,14 @@ use qicut_project::{
     QiCutColorCurveChannel, QiCutColorCurveKind, QiCutColorGradeLayer, QiCutColorWheels,
     QiCutColorWheelsPatch, QiCutComposition, QiCutCrop, QiCutCustomMaskCss, QiCutEffect,
     QiCutKeyframe, QiCutLayer, QiCutLayerAnimationPreset, QiCutLayerContent, QiCutLayerVisual,
-    QiCutLutSourceFormat, QiCutMask, QiCutMaskFade, QiCutMaskStroke, QiCutProject, QiCutRational,
-    QiCutReviewAnnotation, QiCutReviewReply, QiCutSequence, QiCutTextAnimation,
+    QiCutLut, QiCutLutSourceFormat, QiCutMask, QiCutMaskFade, QiCutMaskStroke, QiCutProject,
+    QiCutRational, QiCutReviewAnnotation, QiCutReviewReply, QiCutSequence, QiCutTextAnimation,
     QiCutTimelineMarker, QiCutTimelineMovePreset, QiCutTimelineTransitionEdge,
     QiCutTimelineTransitionKind, QiCutTrack, QiCutTrackKind, QiCutTransformAnchor,
     QiCutWebVttDocument, qicut_animated_property_catalog, qicut_auto_time_caption_words,
     qicut_build_canvas_template, qicut_builtin_input_transform,
-    qicut_builtin_input_transform_catalog, qicut_canvas_template_catalog, qicut_caption_cue_id,
+    qicut_builtin_input_transform_catalog, qicut_builtin_output_transform,
+    qicut_builtin_output_transform_catalog, qicut_canvas_template_catalog, qicut_caption_cue_id,
     qicut_caption_look_catalog, qicut_clip_motion_preset_catalog, qicut_convert_ctf_lut_to_cube,
     qicut_export_canvas_template, qicut_format_webvtt_document, qicut_import_canvas_template,
     qicut_layer_animation_preset_catalog, qicut_parse_cube_lut, qicut_parse_webvtt_document,
@@ -2119,6 +2120,26 @@ pub struct QiCutBuiltinInputTransformImportInput {
     #[schemars(length(min = 1, max = 64))]
     pub profile_id: String,
     /// Unique project LUT ID; prefix with qicut_input_ to avoid collisions.
+    #[schemars(length(min = 1, max = 64))]
+    pub lut_id: String,
+    /// Unique operation key for this managed LUT registration.
+    #[schemars(length(min = 1, max = 128))]
+    pub operation_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutBuiltinOutputTransformCatalogInput {
+    pub project_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutBuiltinOutputTransformImportInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    /// Stable OpenFilm display-output profile ID returned by color.output_transform_catalog.
+    #[schemars(length(min = 1, max = 64))]
+    pub profile_id: String,
+    /// Unique project LUT ID; prefix with qicut_output_ to avoid collisions.
     #[schemars(length(min = 1, max = 64))]
     pub lut_id: String,
     /// Unique operation key for this managed LUT registration.
@@ -4733,6 +4754,56 @@ fn qicut_schedule_render_tasks(
     }
 }
 
+fn qicut_register_builtin_ctf_lut(
+    store: &QiCutProjectStore,
+    lut_id: &str,
+    title: &str,
+    ctf: &str,
+    transform_role: &str,
+    expected_revision: u64,
+    operation_id: &str,
+) -> Result<(QiCutLut, Option<QiCutMutationResult>, bool), (String, String)> {
+    let cube = qicut_convert_ctf_lut_to_cube(ctf, "ctf")
+        .map_err(|message| (format!("{transform_role}_TRANSFORM_IMPORT_FAILED"), message))?;
+    let cube = format!("TITLE \"OpenFilm {transform_role}: {title}\"\n{cube}");
+    let current = store
+        .snapshot()
+        .map_err(|error| (error.code().to_owned(), error.to_string()))?;
+    if let Some(existing) = current.luts.iter().find(|lut| lut.id == lut_id) {
+        if current.revision != expected_revision {
+            return Err((
+                "REVISION_CONFLICT".to_owned(),
+                format!(
+                    "expected project revision {expected_revision}, current revision is {}",
+                    current.revision
+                ),
+            ));
+        }
+        let path = store
+            .resolve_asset_path(&existing.relative_path)
+            .map_err(|error| (error.code().to_owned(), error.to_string()))?;
+        let existing_cube = fs::read_to_string(path)
+            .map_err(|error| ("LUT_READ_FAILED".to_owned(), error.to_string()))?;
+        if existing.source_format != Some(QiCutLutSourceFormat::Ctf) || existing_cube != cube {
+            return Err((
+                "OBJECT_ID_ALREADY_EXISTS".to_owned(),
+                format!("LUT ID '{lut_id}' is already registered with different content"),
+            ));
+        }
+        return Ok((existing.clone(), None, true));
+    }
+    let (lut, mutation) = store
+        .import_lut_cube_text(
+            lut_id,
+            &cube,
+            QiCutLutSourceFormat::Ctf,
+            expected_revision,
+            operation_id,
+        )
+        .map_err(|error| (error.code().to_owned(), error.to_string()))?;
+    Ok((lut, Some(mutation), false))
+}
+
 impl QiCutMcpServer {
     pub fn new(store: QiCutProjectStore, project: &QiCutProject) -> Result<Self, String> {
         let project_root = store
@@ -5422,6 +5493,8 @@ impl QiCutMcpServer {
                 "media.lut_import",
                 "media.lut_import_builtin",
                 "color.input_transform_catalog",
+                "color.output_transform_catalog",
+                "media.lut_import_builtin_output",
                 "lut.inspect",
                 "lut.remove",
                 "asset.remove",
@@ -5843,6 +5916,7 @@ impl QiCutMcpServer {
                 "color_management": {
                     "input_transform": "One registered .cube/.ctf/.clf transform per video/overlay clip; applied before the clip's grade and visual effects",
                         "builtin_input_profiles": {"available": true, "catalog_tool": "color.input_transform_catalog", "import_tool": "media.lut_import_builtin", "apply_tool": "clip.set_input_color_transform", "count": qicut_builtin_input_transform_catalog().len(), "profiles": qicut_builtin_input_transform_catalog().iter().map(|profile| json!({"id": profile.id, "title": profile.title, "description": profile.description})).collect::<Vec<_>>(), "source": "OpenFilm ColorDesk's bundled Rec.709, HLG, PQ and 13 camera-log profiles", "conversion": "bounded CTF import sampled into a project-managed 65-cubed LUT", "limits": ["conversion is a sampled tetrahedral cube", "QiCut's full OCIO scene-linear pipeline remains unavailable"]},
+                    "builtin_output_profiles": {"available": true, "catalog_tool": "color.output_transform_catalog", "import_tool": "media.lut_import_builtin_output", "apply_tool": "clip.set_output_color_transform", "count": qicut_builtin_output_transform_catalog().len(), "profiles": qicut_builtin_output_transform_catalog().iter().map(|profile| json!({"id": profile.id, "title": profile.title, "description": profile.description})).collect::<Vec<_>>(), "source": "OpenFilm ColorDesk's bundled display-output CTF profiles", "working_space": "ACEScct", "conversion": "bounded CTF import sampled into a project-managed 65-cubed LUT", "limits": ["the bundled Rec.709 target is 100-nit Rec.1886", "conversion is a sampled tetrahedral cube"]},
                     "output_transform": "One registered .cube/.ctf/.clf transform per project; applied after the sequence has composited every layer and caption in preview, scopes, playback and export",
                     "shared_project_grade_layers": {
                         "available": true,
@@ -5856,7 +5930,7 @@ impl QiCutMcpServer {
                         "openfilm_export": "Writes looks/group-qicut-<id>.ctf and ordered clip references for basic controls, wheels, and up to one RGB plus one Hue curve; unsupported effects and excess package entries are diagnostics",
                         "known_limits": ["the native Win32 inspector now manages shared layers, edits their basic controls/wheels/RGB/Hue curves, browses sequence shots with bounded asynchronous grade-rendered thumbnails, selects/seeks shots, and stores a sequence-scoped reference for undoable full-grade copying; the Match action uses the shared display-referred SDR clip.match_color analyzer and revision-checked undoable ColorMatch effect", "unsupported shared color effects and duplicate same-family curves are omitted with lossy-export diagnostics"]
                     },
-                    "ctf_clf_import": "CTF/CLF sources with up to 16 nested and 1024 total Group wrappers are flattened and converted to QiCut-managed tetrahedral 65-cubed LUTs", "ctf_clf_group_bit_depth_boundaries_validated": true,
+                    "ctf_clf_import": "CTF/CLF sources with up to 16 nested and 1024 total Group wrappers are flattened and converted to QiCut-managed tetrahedral 65-cubed LUTs", "ctf_clf_group_bit_depth_boundaries_validated": true, "builtin_rec709_output_transform": {"available": true, "profile_id": "rec709", "aces_output_transform": "ACES 2.0", "peak_luminance_nits": 100, "display_primaries": "Rec.709", "display_transfer": "Rec.1886"},
                     "known_limits": ["Clips with an input color transform use OpenFilm GradingPrimary/GradingTone operations in the assumed ACEScct output domain; clips without an input transform retain the SDR approximation, and the full OCIO pipeline remains unavailable", "The output transform is a registered 3D LUT; full OCIO configuration, color-space discovery, and scene-linear precision management are not implemented"]
                 },
                 "clip_color_wheel_parameters": {
@@ -5997,6 +6071,7 @@ impl QiCutMcpServer {
                 "limitations": [
                     "ctf_clf_import_supports_sampled_matrix_range_cdl_exponent_log_exposurecontrast_gradingprimary_gradingtone_lut1d_lut3d_subset",
                     "ctf_clf_import_supports_nested_groups",
+                    "ctf_clf_import_bundles_openfilm_rec709_output_transform",
                     "ctf_clf_import_rejects_alpha_channel_transforms_not_representable_as_rgb_lut",
                     "full_ocio_ctf_clf_transform_chains_are_not_supported",
                     "no_gpu_acceleration",
@@ -16237,50 +16312,130 @@ impl QiCutMcpServer {
                     worker_profile_id.clone(),
                 )
             })?;
-            let cube = qicut_convert_ctf_lut_to_cube(profile.ctf, "ctf")
-                .map_err(|message| ("INPUT_TRANSFORM_IMPORT_FAILED".to_owned(), message))?;
-            let cube = format!("TITLE \"OpenFilm Input: {}\"\n{cube}", profile.title);
-            let current = store
-                .snapshot()
-                .map_err(|error| (error.code().to_owned(), error.to_string()))?;
-            if let Some(existing) = current.luts.iter().find(|lut| lut.id == lut_id) {
-                if current.revision != expected_revision {
-                    return Err((
-                        "REVISION_CONFLICT".to_owned(),
-                        format!(
-                            "expected project revision {expected_revision}, current revision is {}",
-                            current.revision
-                        ),
-                    ));
-                }
-                let path = store
-                    .resolve_asset_path(&existing.relative_path)
-                    .map_err(|error| (error.code().to_owned(), error.to_string()))?;
-                let existing_cube = fs::read_to_string(path)
-                    .map_err(|error| ("LUT_READ_FAILED".to_owned(), error.to_string()))?;
-                if existing.source_format != Some(QiCutLutSourceFormat::Ctf)
-                    || existing_cube != cube
-                {
-                    return Err((
-                        "OBJECT_ID_ALREADY_EXISTS".to_owned(),
-                        format!(
-                            "LUT ID '{}' is already registered with different content",
-                            lut_id
-                        ),
-                    ));
-                }
-                return Ok((existing.clone(), None, true));
-            }
-            let (lut, mutation) = store
-                .import_lut_cube_text(
-                    &lut_id,
-                    &cube,
-                    QiCutLutSourceFormat::Ctf,
-                    expected_revision,
-                    &operation_id,
+            qicut_register_builtin_ctf_lut(
+                &store,
+                &lut_id,
+                profile.title,
+                profile.ctf,
+                "INPUT",
+                expected_revision,
+                &operation_id,
+            )
+        })
+        .await
+        {
+            Ok(Ok((lut, mutation, already_registered))) => Self::response_ok(json!({
+                "profile_id": profile_id,
+                "lut": lut,
+                "already_registered": already_registered,
+                "mutation": mutation
+            })),
+            Ok(Err((code, message))) => Self::response_error(code, message),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "color.output_transform_catalog",
+        description = "List OpenFilm ColorDesk's built-in display-output transforms. The bundled Rec.709 profile converts ACEScct through the ACES 2.0 Output Transform to a 100-nit Rec.709 / Rec.1886 display. Call media.lut_import_builtin_output to register it, then clip.set_output_color_transform to apply it at the selected clip output stage."
+    )]
+    fn color_output_transform_catalog(
+        &self,
+        Parameters(input): Parameters<QiCutBuiltinOutputTransformCatalogInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        Self::response_ok(json!({
+            "profiles": qicut_builtin_output_transform_catalog()
+                .iter()
+                .map(|profile| json!({
+                    "profile_id": profile.id,
+                    "title": profile.title,
+                    "description": profile.description,
+                    "source_format": "ctf",
+                    "input_working_space": "ACEScct",
+                    "display_output": "Rec.709 / Rec.1886, 100 nit, ACES 2.0"
+                }))
+                .collect::<Vec<_>>(),
+            "import_tool": "media.lut_import_builtin_output",
+            "apply_tool": "clip.set_output_color_transform"
+        }))
+    }
+
+    #[tool(
+        name = "media.lut_import_builtin_output",
+        description = "Convert a named OpenFilm display-output profile from QiCut's bundled CTF catalog into a project-managed 65-cube LUT. Use the stable profile_id from color.output_transform_catalog and a unique lut_id. The importer is revision-checked and idempotent when the same LUT ID already contains identical CTF-derived data. Then call clip.set_output_color_transform with that lut_id to apply the transform at the selected clip output boundary."
+    )]
+    async fn media_lut_import_builtin_output(
+        &self,
+        Parameters(input): Parameters<QiCutBuiltinOutputTransformImportInput>,
+    ) -> Json<QiCutToolResponse> {
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        if qicut_builtin_output_transform(&input.profile_id).is_none() {
+            return Self::response_error(
+                "UNKNOWN_OUTPUT_TRANSFORM_PROFILE",
+                format!(
+                    "unknown OpenFilm output profile '{}'; call color.output_transform_catalog",
+                    input.profile_id
+                ),
+            );
+        }
+        if input.lut_id.is_empty()
+            || input.lut_id.len() > 64
+            || !input
+                .lut_id
+                .bytes()
+                .all(|character| character.is_ascii_alphanumeric() || b"_-".contains(&character))
+        {
+            return Self::response_error(
+                "INVALID_LUT_ID",
+                "lut_id must contain 1-64 ASCII letters, digits, '_' or '-'",
+            );
+        }
+        if input.operation_id.trim().is_empty()
+            || input.operation_id.len() > 128
+            || input.operation_id.chars().any(char::is_control)
+        {
+            return Self::response_error(
+                "INVALID_OPERATION_ID",
+                "operation_id must contain 1-128 printable characters",
+            );
+        }
+        if project.revision != input.expected_revision {
+            return Self::response_error(
+                "REVISION_CONFLICT",
+                format!(
+                    "expected project revision {}, current revision is {}",
+                    input.expected_revision, project.revision
+                ),
+            );
+        }
+        let profile_id = input.profile_id;
+        let worker_profile_id = profile_id.clone();
+        let lut_id = input.lut_id;
+        let expected_revision = input.expected_revision;
+        let operation_id = input.operation_id;
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            let profile = qicut_builtin_output_transform(&worker_profile_id).ok_or_else(|| {
+                (
+                    "UNKNOWN_OUTPUT_TRANSFORM_PROFILE".to_owned(),
+                    worker_profile_id.clone(),
                 )
-                .map_err(|error| (error.code().to_owned(), error.to_string()))?;
-            Ok((lut, Some(mutation), false))
+            })?;
+            qicut_register_builtin_ctf_lut(
+                &store,
+                &lut_id,
+                profile.title,
+                profile.ctf,
+                "OUTPUT",
+                expected_revision,
+                &operation_id,
+            )
         })
         .await
         {

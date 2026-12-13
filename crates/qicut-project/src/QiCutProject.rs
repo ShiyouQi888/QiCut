@@ -46,6 +46,12 @@ pub use qicut_builtin_input_transforms::{
     QiCutBuiltinInputTransform, qicut_builtin_input_transform,
     qicut_builtin_input_transform_catalog,
 };
+#[path = "QiCutBuiltinOutputTransforms.rs"]
+mod qicut_builtin_output_transforms;
+pub use qicut_builtin_output_transforms::{
+    QiCutBuiltinOutputTransform, qicut_builtin_output_transform,
+    qicut_builtin_output_transform_catalog,
+};
 #[path = "QiCutCaptionStyle.rs"]
 mod qicut_caption_style;
 pub use qicut_caption_style::{
