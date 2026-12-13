@@ -47,7 +47,7 @@ qicut-render = { path = "crates/qicut-render" }
 qicut-services = { path = "crates/qicut-services" }
 qicut-project = { path = "crates/qicut-project" }
 qicut-nle-interchange = { path = "crates/qicut-nle-interchange" }
-rmcp = { version = "3", default-features = false, features = ["server", "macros", "schemars", "transport-io"] }
+rmcp = { version = "3", default-features = false, features = ["client", "server", "macros", "schemars", "transport-async-rw", "transport-io"] }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -56,7 +56,7 @@ thiserror = "2"
 url = "2.5.9"
 zip = { version = "6.0.0", default-features = false }
 zeroize = "1.9.0"
-tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
 html5ever = "0.39"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
 mediapipe = "=0.1.0"

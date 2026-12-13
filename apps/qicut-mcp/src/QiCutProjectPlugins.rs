@@ -12,7 +12,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use qicut_services::QiCutServiceSummary;
+use qicut_services::{QiCutMcpStdioServer, QiCutMcpStdioStore, QiCutServiceSummary};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -35,7 +35,9 @@ pub struct QiCutProjectPluginPackage<'a> {
     pub root_skill: Option<&'a str>,
     pub nested_skills: &'a [(String, String)],
     pub mcp_servers: &'a [(String, String)],
+    pub local_mcp_servers: &'a [(String, String)],
     pub services: &'a [QiCutServiceSummary],
+    pub trusted_local_servers: &'a [QiCutMcpStdioServer],
 }
 
 /// Install a project-local package without running plugin-provided code.
@@ -67,7 +69,9 @@ fn qicut_write_project_plugin_package(
         root_skill,
         nested_skills,
         mcp_servers,
+        local_mcp_servers,
         services,
+        trusted_local_servers,
     } = package;
     if !qicut_plugin_id_is_valid(plugin_id) {
         return Err("plugin_id must be a lowercase slug of 1 through 32 characters".to_owned());
@@ -126,8 +130,8 @@ fn qicut_write_project_plugin_package(
         }
     }
 
-    if mcp_servers.len() > 8 {
-        return Err("plugin package exceeds the 8 remote MCP connector limit".to_owned());
+    if mcp_servers.len().saturating_add(local_mcp_servers.len()) > 8 {
+        return Err("plugin package exceeds the 8 MCP connector limit".to_owned());
     }
     let mut connector_names = BTreeSet::new();
     let mut connector_map = serde_json::Map::new();
@@ -148,6 +152,26 @@ fn qicut_write_project_plugin_package(
         connector_map.insert(
             server_name.clone(),
             json!({"type": "http", "url": service.base_url}),
+        );
+    }
+    for (server_name, server_id) in local_mcp_servers {
+        if !qicut_server_name_is_valid(server_name) || !connector_names.insert(server_name.as_str())
+        {
+            return Err(format!(
+                "plugin MCP server name is invalid or duplicated: {server_name}"
+            ));
+        }
+        if !trusted_local_servers
+            .iter()
+            .any(|server| server.id == *server_id)
+        {
+            return Err(format!(
+                "QiCut local MCP server '{server_id}' is not configured for this user"
+            ));
+        }
+        connector_map.insert(
+            server_name.clone(),
+            json!({"type": "stdio", "qicutServerId": server_id}),
         );
     }
     let connector_json = if connector_map.is_empty() {
@@ -428,6 +452,7 @@ pub struct QiCutProjectPluginMcpServer {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub connector_id: Option<String>,
     pub headers_present_but_ignored: bool,
+    pub environment_present_but_ignored: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<&'static str>,
 }
@@ -437,6 +462,16 @@ pub fn qicut_list_project_plugins(
     project_root: &Path,
     services: &[QiCutServiceSummary],
 ) -> Result<QiCutProjectPluginListing, String> {
+    let local_servers = QiCutMcpStdioStore::for_current_user()
+        .and_then(|store| {
+            store.list().map(|servers| {
+                servers
+                    .into_iter()
+                    .filter_map(|server| store.get(&server.id).ok())
+                    .collect::<Vec<_>>()
+            })
+        })
+        .unwrap_or_default();
     let Some(skills_root) = super::qicut_project_skills::qicut_project_skills_root(project_root)
     else {
         return Ok(QiCutProjectPluginListing {
@@ -508,7 +543,7 @@ pub fn qicut_list_project_plugins(
                     total_bytes += config_bytes.len() as u64;
                     serde_json::from_slice::<Value>(&config_bytes)
                         .ok()
-                        .map(|config| qicut_plugin_mcp_servers(&config, services))
+                        .map(|config| qicut_plugin_mcp_servers(&config, services, &local_servers))
                         .unwrap_or_default()
                 } else {
                     truncated = true;
@@ -548,9 +583,6 @@ pub fn qicut_list_project_plugins(
         }
         if has_index_html {
             unsupported_features.push("html_entrypoint");
-        }
-        if mcp_servers.iter().any(|server| server.transport == "stdio") {
-            unsupported_features.push("local_stdio_processes");
         }
 
         plugins.push(QiCutProjectPlugin {
@@ -697,6 +729,7 @@ fn qicut_read_bounded(path: &Path, maximum: u64) -> Option<Vec<u8>> {
 fn qicut_plugin_mcp_servers(
     config: &Value,
     services: &[QiCutServiceSummary],
+    local_servers: &[QiCutMcpStdioServer],
 ) -> Vec<QiCutProjectPluginMcpServer> {
     let Some(servers) = config.get("mcpServers").and_then(Value::as_object) else {
         return Vec::new();
@@ -730,17 +763,35 @@ fn qicut_plugin_mcp_servers(
                         .get("headers")
                         .and_then(Value::as_object)
                         .is_some_and(|headers| !headers.is_empty()),
+                    environment_present_but_ignored: server
+                        .get("env")
+                        .and_then(Value::as_object)
+                        .is_some_and(|environment| !environment.is_empty()),
                     reason,
                 });
             }
-            Some("stdio") => output.push(QiCutProjectPluginMcpServer {
-                name: name.clone(),
-                transport: "stdio",
-                available: false,
-                connector_id: None,
-                headers_present_but_ignored: false,
-                reason: Some("local_process_execution_is_unsupported"),
-            }),
+            Some("stdio") => {
+                let connector_id = server
+                    .get("qicutServerId")
+                    .and_then(Value::as_str)
+                    .filter(|id| local_servers.iter().any(|server| server.id == *id))
+                    .map(str::to_owned);
+                let reason = connector_id
+                    .is_none()
+                    .then_some("trusted_local_server_not_configured");
+                output.push(QiCutProjectPluginMcpServer {
+                    name: name.clone(),
+                    transport: "stdio",
+                    available: connector_id.is_some(),
+                    connector_id,
+                    headers_present_but_ignored: false,
+                    environment_present_but_ignored: server
+                        .get("env")
+                        .and_then(Value::as_object)
+                        .is_some_and(|environment| !environment.is_empty()),
+                    reason,
+                });
+            }
             _ => {}
         }
     }

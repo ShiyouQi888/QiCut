@@ -31,7 +31,8 @@ use qicut_render::{
     qicut_render_openfilm_animated_sticker,
 };
 use qicut_services::{
-    QiCutServiceConfigInput, QiCutServiceStore, qicut_fetch_openfilm_library_file,
+    QiCutMcpStdioServerInput, QiCutMcpStdioStore, QiCutServiceConfigInput, QiCutServiceStore,
+    qicut_fetch_openfilm_library_file,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -108,6 +109,11 @@ enum QiCutCliCommand {
     Service {
         #[command(subcommand)]
         command: QiCutServiceCliCommand,
+    },
+    /// Configure native local MCP servers trusted by this Windows user.
+    Mcp {
+        #[command(subcommand)]
+        command: QiCutCliMcpCommand,
     },
     /// List and apply built-in, editable Canvas templates.
     Canvas {
@@ -514,6 +520,38 @@ enum QiCutServiceCliCommand {
     RemoveKey { id: String },
 }
 
+#[derive(Debug, Subcommand)]
+enum QiCutCliMcpCommand {
+    /// Manage local MCP servers launched directly over stdio.
+    Stdio {
+        #[command(subcommand)]
+        command: QiCutCliMcpStdioCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum QiCutCliMcpStdioCommand {
+    /// List trusted servers without revealing argument or environment values.
+    List,
+    /// Trust a native executable. Project plugin manifests can only refer to its ID.
+    Add {
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        command: PathBuf,
+        /// Fixed process argument; repeat for multiple arguments.
+        #[arg(long = "arg")]
+        args: Vec<String>,
+        /// Environment variable name to pass from the current user environment; repeat as needed.
+        #[arg(long = "env")]
+        environment: Vec<String>,
+    },
+    /// Remove one trusted server by ID.
+    Remove { id: String },
+}
+
 #[derive(Clone, Copy, Debug, clap::ValueEnum)]
 enum QiCutCliAssetKind {
     Video,
@@ -591,6 +629,7 @@ async fn qicut_run(cli: QiCutCli) -> anyhow::Result<ExitCode> {
         },
         QiCutCliCommand::Get { command } => qicut_get(command).await,
         QiCutCliCommand::Service { command } => qicut_service_cli(command),
+        QiCutCliCommand::Mcp { command } => qicut_mcp_cli(command),
         QiCutCliCommand::Canvas { command } => qicut_canvas_cli(command),
         QiCutCliCommand::Open { project } => qicut_open(&project),
         QiCutCliCommand::Inspect { project } => qicut_inspect(&project),
@@ -1372,6 +1411,42 @@ fn qicut_service_cli(command: QiCutServiceCliCommand) -> anyhow::Result<ExitCode
         QiCutServiceCliCommand::RemoveKey { id } => {
             let summary = store.remove_key(&id)?;
             println!("{}", serde_json::to_string_pretty(&summary)?);
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn qicut_mcp_cli(command: QiCutCliMcpCommand) -> anyhow::Result<ExitCode> {
+    match command {
+        QiCutCliMcpCommand::Stdio { command } => qicut_mcp_stdio_cli(command),
+    }
+}
+
+fn qicut_mcp_stdio_cli(command: QiCutCliMcpStdioCommand) -> anyhow::Result<ExitCode> {
+    let store = QiCutMcpStdioStore::for_current_user()?;
+    match command {
+        QiCutCliMcpStdioCommand::List => {
+            println!("{}", serde_json::to_string_pretty(&store.summaries()?)?);
+        }
+        QiCutCliMcpStdioCommand::Add {
+            id,
+            name,
+            command,
+            args,
+            environment,
+        } => {
+            let summary = store.put(QiCutMcpStdioServerInput {
+                id,
+                name,
+                command,
+                args,
+                environment,
+            })?;
+            println!("{}", serde_json::to_string_pretty(&summary)?);
+        }
+        QiCutCliMcpStdioCommand::Remove { id } => {
+            store.remove(&id)?;
+            println!("{}", serde_json::to_string_pretty(&json!({"removed": id}))?);
         }
     }
     Ok(ExitCode::SUCCESS)

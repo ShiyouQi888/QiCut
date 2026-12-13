@@ -33,6 +33,12 @@ pub use qicut_pinned_vision_model_fetch::qicut_fetch_openfilm_vitmatte_model;
 #[path = "QiCutServiceModels.rs"]
 mod qicut_service_models;
 pub use qicut_service_models::{QiCutServiceModel, QiCutServiceModelCatalog};
+#[path = "QiCutMcpStdioStore.rs"]
+mod qicut_mcp_stdio_store;
+pub use qicut_mcp_stdio_store::{
+    QiCutMcpStdioError, QiCutMcpStdioServer, QiCutMcpStdioServerInput, QiCutMcpStdioServerSummary,
+    QiCutMcpStdioStore,
+};
 
 const QICUT_SERVICE_SCHEMA_VERSION: u32 = 1;
 const QICUT_SERVICE_FILE_NAME: &str = "QiCut-Services.json";
@@ -1620,14 +1626,22 @@ fn qicut_unprotect_key(protected_key: &str) -> Result<String, QiCutServiceError>
 
 #[cfg(windows)]
 fn qicut_dpapi_protect(plaintext: &[u8]) -> Result<Vec<u8>, QiCutServiceError> {
+    qicut_dpapi_protect_with_entropy(plaintext, QICUT_DPAPI_ENTROPY)
+}
+
+#[cfg(windows)]
+fn qicut_dpapi_protect_with_entropy(
+    plaintext: &[u8],
+    entropy_bytes: &[u8],
+) -> Result<Vec<u8>, QiCutServiceError> {
     use windows_sys::Win32::{
         Foundation::LocalFree,
         Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData},
     };
 
     let entropy = CRYPT_INTEGER_BLOB {
-        cbData: QICUT_DPAPI_ENTROPY.len() as u32,
-        pbData: QICUT_DPAPI_ENTROPY.as_ptr().cast_mut(),
+        cbData: entropy_bytes.len() as u32,
+        pbData: entropy_bytes.as_ptr().cast_mut(),
     };
     let input = CRYPT_INTEGER_BLOB {
         cbData: plaintext
@@ -1668,6 +1682,14 @@ fn qicut_dpapi_protect(plaintext: &[u8]) -> Result<Vec<u8>, QiCutServiceError> {
 
 #[cfg(windows)]
 fn qicut_dpapi_unprotect(ciphertext: &[u8]) -> Result<Vec<u8>, QiCutServiceError> {
+    qicut_dpapi_unprotect_with_entropy(ciphertext, QICUT_DPAPI_ENTROPY)
+}
+
+#[cfg(windows)]
+fn qicut_dpapi_unprotect_with_entropy(
+    ciphertext: &[u8],
+    entropy_bytes: &[u8],
+) -> Result<Vec<u8>, QiCutServiceError> {
     use windows_sys::Win32::{
         Foundation::LocalFree,
         Security::Cryptography::{
@@ -1676,8 +1698,8 @@ fn qicut_dpapi_unprotect(ciphertext: &[u8]) -> Result<Vec<u8>, QiCutServiceError
     };
 
     let entropy = CRYPT_INTEGER_BLOB {
-        cbData: QICUT_DPAPI_ENTROPY.len() as u32,
-        pbData: QICUT_DPAPI_ENTROPY.as_ptr().cast_mut(),
+        cbData: entropy_bytes.len() as u32,
+        pbData: entropy_bytes.as_ptr().cast_mut(),
     };
     let input = CRYPT_INTEGER_BLOB {
         cbData: ciphertext.len().try_into().map_err(|_| {
