@@ -68,22 +68,22 @@ pub(super) fn qicut_media_provider_catalog(services: &[QiCutServiceSummary]) -> 
             "name": "Pexels",
             "media_kinds": ["image", "video"],
             "actions": ["search", "take"],
-            "tools": ["media.pexels_photo_search", "media.pexels_photo_take", "media.pexels_video_search", "media.pexels_video_take"],
+            "tools": ["media.search_remote", "media.take_remote", "media.pexels_photo_search", "media.pexels_photo_take", "media.pexels_video_search", "media.pexels_video_take"],
             "configuration": {"required": true, "type": "configured_qicut_service", "https_origin": "https://api.pexels.com", "matching_services": provider_service("api.pexels.com")},
             "may_contact_network": true,
             "may_incur_provider_costs": false,
-            "notes": "Search is read-only. Taking a result re-queries its ID and downloads from a fixed Pexels CDN origin; attribution and the source page are recorded."
+            "notes": "Search is read-only. The provider-neutral media.search_remote/media.take_remote tools are preferred; legacy provider-specific tools remain available. Taking a result re-queries its ID and downloads from a fixed Pexels CDN origin; attribution, license, and source page are recorded."
         }),
         json!({
             "id": "pixabay",
             "name": "Pixabay",
             "media_kinds": ["image", "video"],
             "actions": ["search", "take"],
-            "tools": ["media.pixabay_photo_search", "media.pixabay_photo_take", "media.pixabay_video_search", "media.pixabay_video_take"],
+            "tools": ["media.search_remote", "media.take_remote", "media.pixabay_photo_search", "media.pixabay_photo_take", "media.pixabay_video_search", "media.pixabay_video_take"],
             "configuration": {"required": true, "type": "configured_qicut_service", "https_origin": "https://pixabay.com", "matching_services": provider_service("pixabay.com")},
             "may_contact_network": true,
             "may_incur_provider_costs": false,
-            "notes": "Search is read-only and uses safe search. Taking a result repeats the selected search and records the source page and contributor attribution."
+            "notes": "Search is read-only and uses safe search. The provider-neutral media.search_remote/media.take_remote tools are preferred; take repeats the selected search and records the source page, license, and contributor attribution."
         }),
         json!({
             "id": "google_gemini_image",

@@ -65,6 +65,8 @@ mod qicut_project_plugins;
 mod qicut_project_skills;
 #[path = "QiCutProviderMediaImport.rs"]
 mod qicut_provider_media_import;
+#[path = "QiCutRemoteMedia.rs"]
+mod qicut_remote_media;
 #[path = "QiCutRenderJobs.rs"]
 mod qicut_render_jobs;
 #[path = "QiCutSpeechImport.rs"]
@@ -5332,6 +5334,10 @@ impl QiCutMcpServer {
                 "existing_destinations_overwritten": false
             },
             "provider_media_search": {
+                "unified_search_and_take_tools": ["media.search_remote", "media.take_remote"],
+                "supported_providers": ["pexels", "pixabay"],
+                "take_revalidates_remote_selection": true,
+                "provider_api_keys": "QiCut user settings only; tool arguments cannot supply credentials",
                 "pixabay_photo_search": "Available through a user-configured https://pixabay.com service with a protected API key; results use safe search and selected takes are re-resolved by repeating the search",
                 "pixabay_video_search": "Available through a user-configured https://pixabay.com service with a protected API key; results use safe search and selected takes are re-resolved by repeating the search",
                 "pexels_photo_search": "Available through a user-configured https://api.pexels.com service with a protected API key; selected takes re-resolve metadata from Pexels and download raster images from the fixed HTTPS Pexels CDN origin",
@@ -5415,6 +5421,8 @@ impl QiCutMcpServer {
                 "asset.relink_link",
                 "asset.relink_links",
                 "media.search_local",
+                "media.search_remote",
+                "media.take_remote",
                 "media.index_build",
                 "media.index_search",
                 "media.index_probe",
@@ -5669,7 +5677,7 @@ impl QiCutMcpServer {
                 "caption.full_css_visual_workbench",
                 "masks.custom_css_and_arbitrary_compositing",
                 "masks.css_animation",
-                "media.remote_search_and_download",
+                "media.remote_search_additional_providers",
                 "media.music_sfx_cutout_generation",
                 "media.video_generation_external_video_audio_references",
                 "media.video_generation_other_providers",
@@ -14133,6 +14141,145 @@ impl QiCutMcpServer {
                 "project_mutated": false
             })),
             Err(error) => Self::response_error(error.code(), error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "media.search_remote",
+        description = "Search the supported Pexels or Pixabay photo/video catalog through a QiCut-configured provider service. Returns normalized result metadata and stable remote IDs. QiCut sends credentials only from protected user settings to the fixed provider API origin; search does not download files or change the project. Use media.take_remote with the same provider, media_type, service_id, and remote_id to revalidate, download, and add one result to the project.",
+        annotations(read_only_hint = true)
+    )]
+    async fn media_search_remote(
+        &self,
+        Parameters(input): Parameters<qicut_remote_media::QiCutRemoteMediaSearchInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let service_id = input.service_id;
+        let provider = input.provider;
+        let media_type = input.media_type;
+        let query = input.query;
+        let provider_filter = input.provider_filter;
+        let limit = input.limit.unwrap_or(10);
+        match tokio::task::spawn_blocking(move || {
+            let services =
+                QiCutServiceStore::for_current_user().map_err(|error| error.to_string())?;
+            qicut_remote_media::qicut_search_remote_media(
+                &services,
+                &service_id,
+                provider,
+                media_type,
+                &query,
+                provider_filter.as_deref(),
+                limit,
+            )
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(json!(result)),
+            Ok(Err(error)) => Self::response_error("REMOTE_MEDIA_SEARCH_FAILED", error),
+            Err(error) => Self::response_error(
+                "REMOTE_MEDIA_SEARCH_FAILED",
+                format!("remote media search worker failed: {error}"),
+            ),
+        }
+    }
+
+    #[tool(
+        name = "media.take_remote",
+        description = "Revalidate one Pexels or Pixabay result by its provider, media_type, service_id, and remote_id, then download it through the fixed provider/CDN HTTPS origins and copy it into the QiCut project with license and creator attribution. Pixabay also requires the exact query and provider_filter returned by media.search_remote because its API has no single-result endpoint. Supply the current project revision, a unique asset_id, and a unique operation_id."
+    )]
+    async fn media_take_remote(
+        &self,
+        Parameters(input): Parameters<qicut_remote_media::QiCutRemoteMediaTakeInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let service_id = input.service_id.clone();
+        let provider = input.provider;
+        let media_type = input.media_type;
+        let remote_id = input.remote_id;
+        let query = input.query.clone();
+        let provider_filter = input.provider_filter.clone();
+        let download = match tokio::task::spawn_blocking(move || {
+            let services =
+                QiCutServiceStore::for_current_user().map_err(|error| error.to_string())?;
+            qicut_remote_media::qicut_download_remote_media(
+                &services,
+                &service_id,
+                provider,
+                media_type,
+                remote_id,
+                query.as_deref(),
+                provider_filter.as_deref(),
+            )
+        })
+        .await
+        {
+            Ok(Ok(download)) => download,
+            Ok(Err(error)) => return Self::response_error("REMOTE_MEDIA_TAKE_FAILED", error),
+            Err(error) => {
+                return Self::response_error(
+                    "REMOTE_MEDIA_TAKE_FAILED",
+                    format!("remote media download worker failed: {error}"),
+                );
+            }
+        };
+        let qicut_remote_media::QiCutRemoteMediaTakeInput {
+            asset_id,
+            expected_revision,
+            operation_id,
+            ..
+        } = input;
+        let qicut_remote_media::QiCutRemoteMediaDownload {
+            item,
+            bytes,
+            content_type,
+            license,
+        } = download;
+        let provider_name = item.provider.name().to_owned();
+        let asset_kind = match item.media_type {
+            qicut_remote_media::QiCutRemoteMediaType::Photo => QiCutAssetKind::Image,
+            qicut_remote_media::QiCutRemoteMediaType::Video => QiCutAssetKind::Video,
+        };
+        let media_label = match item.media_type {
+            qicut_remote_media::QiCutRemoteMediaType::Photo => "Photo",
+            qicut_remote_media::QiCutRemoteMediaType::Video => "Video",
+        };
+        let provenance = QiCutAssetProvenance {
+            source: item.page_url.clone(),
+            license: Some(license.to_owned()),
+            attribution: Some(format!(
+                "{media_label} by {} on {provider_name}",
+                item.creator
+            )),
+            generation: None,
+        };
+        let result = qicut_provider_media_import::qicut_import_provider_media(
+            self.store.clone(),
+            qicut_provider_media_import::QiCutProviderMediaImportRequest {
+                bytes,
+                content_type,
+                expected_kind: asset_kind,
+                asset_id,
+                expected_revision,
+                operation_id,
+                provenance,
+                provider: provider_name,
+            },
+        )
+        .await;
+        match result {
+            Ok(result) => Self::response_ok(json!({
+                "asset": result.asset,
+                "mutation": result.mutation,
+                "remote_media": item,
+                "media_info": result.media_info,
+                "copied": true
+            })),
+            Err(error) => Self::provider_media_import_error("REMOTE_MEDIA", error),
         }
     }
 
