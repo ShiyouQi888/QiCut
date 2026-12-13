@@ -29,8 +29,6 @@ mod qicut_caption_word_timing;
 mod qicut_fcpxml_import;
 #[path = "QiCutFcpXmlInterchange.rs"]
 mod qicut_fcpxml_interchange;
-#[path = "QiCutFcpXmlPackage.rs"]
-mod qicut_fcpxml_package;
 #[path = "QiCutFreezeFrame.rs"]
 mod qicut_freeze_frame;
 #[path = "QiCutGoogleImage.rs"]
@@ -45,6 +43,8 @@ mod qicut_library_preview;
 mod qicut_mcp_connectors;
 #[path = "QiCutMediaProviderCatalog.rs"]
 mod qicut_media_provider_catalog;
+#[path = "QiCutNleXmlPackage.rs"]
+mod qicut_nle_xml_package;
 #[path = "QiCutOpenRouterVideo.rs"]
 mod qicut_openrouter_video;
 #[path = "QiCutPexelsMedia.rs"]
@@ -67,6 +67,8 @@ mod qicut_speech_stream_adapters;
 mod qicut_vision_tools;
 #[path = "QiCutVoiceCatalog.rs"]
 mod qicut_voice_catalog;
+#[path = "QiCutXmemlExport.rs"]
+mod qicut_xmeml_export;
 use qicut_caption_word_timing::qicut_apply_caption_word_timing;
 use qicut_core::{
     QICUT_DESKTOP_CONTEXT_FILE_NAME, QiCutClipDuplicateTarget, QiCutClipMoveTarget,
@@ -3463,7 +3465,7 @@ pub struct QiCutEdlBundleExportInput {
 }
 #[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum QiCutFcpxmlMediaMode {
+pub enum QiCutNleXmlMediaMode {
     /// Copy every referenced source into the package (OpenFilm default).
     #[default]
     Copy,
@@ -3482,7 +3484,50 @@ pub struct QiCutFcpxmlExportInput {
     pub output_name: String,
     /// Copy media into an atomic project package by default, or keep media linked at its existing path.
     #[serde(default)]
-    pub media: Option<QiCutFcpxmlMediaMode>,
+    pub media: Option<QiCutNleXmlMediaMode>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutXmemlExportInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+    /// Sequence to export as an editable Premiere Pro / DaVinci Resolve xmeml v4 project.
+    pub sequence_id: String,
+    /// Filename for the xmeml document. In copy mode this document is placed inside a package directory named after its stem.
+    #[schemars(length(min = 5, max = 180))]
+    pub output_name: String,
+    /// Copy media into an atomic project package by default, or keep media linked at its existing path.
+    #[serde(default)]
+    pub media: Option<QiCutNleXmlMediaMode>,
+}
+
+struct QiCutNleXmlExportInput {
+    project_id: String,
+    sequence_id: String,
+    output_name: String,
+    media: Option<QiCutNleXmlMediaMode>,
+}
+
+#[derive(Clone, Copy)]
+enum QiCutNleXmlFormat {
+    Fcpxml,
+    Xmeml,
+}
+
+impl QiCutNleXmlFormat {
+    const fn extension(self) -> &'static str {
+        match self {
+            Self::Fcpxml => "fcpxml",
+            Self::Xmeml => "xml",
+        }
+    }
+
+    const fn format_name(self) -> &'static str {
+        match self {
+            Self::Fcpxml => "fcpxml_1_10",
+            Self::Xmeml => "xmeml_v4",
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -4330,12 +4375,12 @@ fn qicut_new_render_job_id() -> String {
     format!("render_{:x}_{sequence:x}", qicut_unix_time_ms())
 }
 
-fn qicut_new_fcpxml_composition_filename() -> Result<String, String> {
+fn qicut_new_nle_xml_composition_filename() -> Result<String, String> {
     let mut nonce = [0_u8; 16];
     getrandom::fill(&mut nonce)
-        .map_err(|error| format!("could not create a QiCut FCPXML media filename: {error}"))?;
+        .map_err(|error| format!("could not create a QiCut NLE XML media filename: {error}"))?;
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut filename = String::from("QiCut-FCPXML-Composition-");
+    let mut filename = String::from("QiCut-NLE-XML-Composition-");
     for byte in nonce {
         filename.push(char::from(HEX[usize::from(byte >> 4)]));
         filename.push(char::from(HEX[usize::from(byte & 0x0f)]));
@@ -4360,18 +4405,18 @@ fn qicut_new_openfilm_composition_filename() -> Result<String, String> {
 }
 
 #[derive(Default)]
-struct QiCutFcpxmlIntermediates {
+struct QiCutNleXmlIntermediates {
     paths: Vec<PathBuf>,
     retained: bool,
 }
 
-impl QiCutFcpxmlIntermediates {
+impl QiCutNleXmlIntermediates {
     fn retain(&mut self) {
         self.retained = true;
     }
 }
 
-impl Drop for QiCutFcpxmlIntermediates {
+impl Drop for QiCutNleXmlIntermediates {
     fn drop(&mut self) {
         if !self.retained {
             for path in &self.paths {
@@ -5256,6 +5301,7 @@ impl QiCutMcpServer {
                 "nle.import_edl_tracks",
                 "nle.import_fcpxml",
                 "nle.export_fcpxml",
+                "nle.export_xmeml",
                 "history.inspect",
                 "history.undo",
                 "history.redo",
@@ -5499,7 +5545,7 @@ impl QiCutMcpServer {
                     "constraints": "Static and animated one-to-four horizontal values and optional slash-separated vertical values follow CSS corner order and CSS overlap normalization. Omitted keyframe endpoints inherit the static element-box radius baseline. Element-box radius keyframes are independent of mask-box radius tracks and compose with a separate geometric mask."
                 },
                 "nle_interchange": {
-                    "formats": ["CMX 3600 EDL", "QiCut multitrack EDL ZIP bundle", "Final Cut Pro XML 1.10 import/export"],
+                    "formats": ["CMX 3600 EDL", "QiCut multitrack EDL ZIP bundle", "Final Cut Pro XML 1.10 import/export", "xmeml v4 Premiere Pro / DaVinci Resolve export"],
                     "supported_frame_rates": ["24/1", "25/1", "30/1", "50/1", "60/1", "24000/1001", "30000/1001", "60000/1001"],
                     "drop_frame_rates": ["30000/1001", "60000/1001"],
                     "edl_constant_retime": {"available": true, "encoding": "source/record frame-count ratio", "speed_range": ["0.1×", "100×"], "supported": "constant positive playback rate", "limitations": ["variable-speed ramps", "reverse playback"], "quantization": "export returns a loss diagnostic when frame-aligned source/record ranges approximate the stored rational playback rate"},
@@ -5509,6 +5555,7 @@ impl QiCutMcpServer {
                     "edl_multitrack_import": {"available": true, "tool": "nle.import_edl_tracks", "transaction": "all media clips, caption cues and metadata, bounded constant positive retimes, and supported dissolve/crossfade transitions are validated before one revision-checked undoable AddTimelineContentToTracks commit", "mapping": "1–256 combined EDL/WebVTT documents target distinct existing enabled/unlocked tracks; media uses unique clip_id_prefix values and captions use unique cue_id_prefix values; up to 999 bounded reel_asset_bindings", "limits": {"track_documents": 256, "edl_document_bytes": 262144, "webvtt_document_bytes": 1048576, "combined_text_bytes": 67108864, "reel_asset_bindings": 999, "total_events_and_cues": 999}, "caption_only_import": true},
                     "import_validation": "EDL requires explicit FCM declaration; semicolon labels for drop-frame; reject skipped labels at non-tenth minutes; cuts and D-frame dissolve events import on one track; constant positive retimes are inferred from source/record frame-count ratios and bounded to 0.1×–100×; each dissolve applies to an adjacent incoming event through one revision-checked transition transaction; mapped still images derive duration from record in/out; reverse and variable-speed ramps remain unsupported",
                     "fcpxml_export": "one QiCut sequence; original local media remains linked by file URL; native and nested compositions render to companion QiCut QTRLE/ARGB MOV files and link by file URL; multitrack video/audio, transforms, opacity, gain/fades, retiming, and caption titles are written where representable; unsupported crop/masks, non-center anchors, blend/grade/effects, animation, picture fades, pan, and WebVTT caption formatting/placement are reported as diagnostics",
+                    "xmeml_export": "one QiCut sequence exported as xmeml v4 for Premiere Pro/DaVinci Resolve; media: copy atomically packages every referenced registered source and rendered native/nested composition by default, while media: link references current local files; video/audio tracks including overlapping lanes, linked clips, clip enable/track lock/mute, source-native media rates, constant positive retiming, basic position/uniform scale/rotation/opacity, and audio gain/fade keyframes are written where representable; clip crop/masks/object-position/non-center anchors, non-uniform fill approximation, blend/grading/effects, animation/3D transforms, audio pan, and caption tracks are reported as diagnostics; exact 30000/1001 and 60000/1001 use drop-frame timecode",
                     "fcpxml_import": "one FCPXML 1.10 sequence with at most 999 timeline items and matching frame rate and dimensions; media must resolve to registered QiCut assets by embedded QiCut metadata or explicit asset_map; primary and connected lanes map to existing enabled/unlocked media tracks, optional titles mapping targets an enabled/unlocked captions track; editable title text, first-run font family/size/color, approximate stroke, cue placement/alignment, adjacent picture Cross Dissolve, adjacent audio Crossfade, two-point linear retimes, clip enable state, static position/scale/rotation when source dimensions are known, static opacity and static dB audio gain are supported; unsupported transition types, multiple inline styles, title shadow/scale/rotation, animated gain and other visual adjustments are reported; media, titles and supported transitions commit in one revision-checked undoable transaction; XML media URLs are never followed"
                 },
                 "supported_static_css_filters": ["blur", "drop-shadow", "brightness", "contrast", "saturate", "hue-rotate", "grayscale", "sepia", "invert"],
@@ -21660,13 +21707,54 @@ impl QiCutMcpServer {
         &self,
         Parameters(input): Parameters<QiCutFcpxmlExportInput>,
     ) -> Json<QiCutToolResponse> {
+        self.qicut_export_nle_xml(
+            QiCutNleXmlExportInput {
+                project_id: input.project_id,
+                sequence_id: input.sequence_id,
+                output_name: input.output_name,
+                media: input.media,
+            },
+            QiCutNleXmlFormat::Fcpxml,
+        )
+        .await
+    }
+
+    #[tool(
+        name = "nle.export_xmeml",
+        description = "Export one QiCut sequence as an editable xmeml v4 timeline for Adobe Premiere Pro or DaVinci Resolve. media=copy (default) atomically packages the XML and referenced local media under project exports; media=link writes standalone XML referencing the existing files. Native and nested compositions render to alpha-capable QiCut MOV media. Supports multitrack picture/audio, overlapping clips, links, constant retiming, basic transforms, opacity and audio fades where the target format permits. Returns package/XML paths, copied media size, counts, timecode mode, and loss diagnostics."
+    )]
+    async fn nle_export_xmeml(
+        &self,
+        Parameters(input): Parameters<QiCutXmemlExportInput>,
+    ) -> Json<QiCutToolResponse> {
+        self.qicut_export_nle_xml(
+            QiCutNleXmlExportInput {
+                project_id: input.project_id,
+                sequence_id: input.sequence_id,
+                output_name: input.output_name,
+                media: input.media,
+            },
+            QiCutNleXmlFormat::Xmeml,
+        )
+        .await
+    }
+
+    async fn qicut_export_nle_xml(
+        &self,
+        input: QiCutNleXmlExportInput,
+        format: QiCutNleXmlFormat,
+    ) -> Json<QiCutToolResponse> {
         let project = match self.project_for(&input.project_id) {
             Ok(project) => project,
             Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
         };
         let media_mode = input.media.unwrap_or_default();
-        let copy_media = media_mode == QiCutFcpxmlMediaMode::Copy;
-        if !input.output_name.to_ascii_lowercase().ends_with(".fcpxml")
+        let copy_media = media_mode == QiCutNleXmlMediaMode::Copy;
+        let extension_suffix = format!(".{}", format.extension());
+        if !input
+            .output_name
+            .to_ascii_lowercase()
+            .ends_with(&extension_suffix)
             || input.output_name.chars().any(char::is_control)
             || input.output_name.trim() != input.output_name
             || input.output_name.chars().any(|character| {
@@ -21675,18 +21763,23 @@ impl QiCutMcpServer {
                     '/' | '\\' | ':' | '"' | '<' | '>' | '|' | '?' | '*'
                 )
             })
-            || matches!(input.output_name.as_str(), ".fcpxml" | "..fcpxml")
+            || input.output_name.eq_ignore_ascii_case(&extension_suffix)
+            || input
+                .output_name
+                .eq_ignore_ascii_case(&format!(".{extension_suffix}"))
         {
             return Self::response_error(
                 "INVALID_OUTPUT_NAME",
-                "output_name must be a plain .fcpxml filename without surrounding whitespace, path separators, reserved filename characters, or control characters",
+                format!(
+                    "output_name must be a plain {extension_suffix} filename without surrounding whitespace, path separators, reserved filename characters, or control characters"
+                ),
             );
         }
         let package_stem = std::path::Path::new(&input.output_name)
             .file_stem()
             .and_then(|name| name.to_str())
             .filter(|name| !name.is_empty())
-            .ok_or_else(|| "FCPXML output name has no package stem".to_owned());
+            .ok_or_else(|| format!("{} output name has no package stem", format.format_name()));
         let package_stem = match package_stem {
             Ok(stem) => stem,
             Err(message) => return Self::response_error("INVALID_OUTPUT_NAME", message),
@@ -21696,7 +21789,7 @@ impl QiCutMcpServer {
         } else {
             format!("exports/{}", input.output_name)
         };
-        let fcpxml_relative_path = if copy_media {
+        let document_relative_path = if copy_media {
             format!("{output_relative_path}/{}", input.output_name)
         } else {
             output_relative_path.clone()
@@ -21745,7 +21838,7 @@ impl QiCutMcpServer {
             }
         };
         let mut export_project = project.clone();
-        let mut intermediates = QiCutFcpxmlIntermediates::default();
+        let mut intermediates = QiCutNleXmlIntermediates::default();
         let mut composition_asset_ids = BTreeMap::new();
         let mut composition_media_paths = Vec::new();
         let render_engine = QiCutRenderEngine::from_environment();
@@ -21764,7 +21857,7 @@ impl QiCutMcpServer {
             };
             let asset_id = loop {
                 asset_id_index += 1;
-                let candidate = format!("qicut_fcpxml_comp_{asset_id_index:04}");
+                let candidate = format!("qicut_nle_xml_comp_{asset_id_index:04}");
                 if export_project
                     .assets
                     .iter()
@@ -21773,7 +21866,7 @@ impl QiCutMcpServer {
                     break candidate;
                 }
             };
-            let filename = match qicut_new_fcpxml_composition_filename() {
+            let filename = match qicut_new_nle_xml_composition_filename() {
                 Ok(filename) => filename,
                 Err(message) => return Self::response_error("INTERNAL", message),
             };
@@ -21882,12 +21975,12 @@ impl QiCutMcpServer {
             };
             let media_source_path = if copy_media {
                 package_media_index += 1;
-                let file_name = qicut_fcpxml_package::qicut_fcpxml_package_media_filename(
+                let file_name = qicut_nle_xml_package::qicut_nle_xml_package_media_filename(
                     package_media_index,
                     &asset.relative_path,
                 );
                 package_media_names.insert(asset.id.clone(), file_name.clone());
-                package_media_sources.push(qicut_fcpxml_package::QiCutFcpxmlPackageMedia {
+                package_media_sources.push(qicut_nle_xml_package::QiCutNleXmlPackageMedia {
                     source_path: asset_path.clone(),
                     file_name: file_name.clone(),
                 });
@@ -21920,7 +22013,7 @@ impl QiCutMcpServer {
             let audio = media_info.audio_streams.first();
             resolved_media.insert(
                 asset.id.clone(),
-                qicut_fcpxml_interchange::QiCutFcpxmlAssetMedia {
+                qicut_fcpxml_interchange::QiCutNleXmlAssetMedia {
                     source_url,
                     probed_duration_us: media_info.duration_us,
                     video_width: video.and_then(|stream| stream.width),
@@ -21928,6 +22021,15 @@ impl QiCutMcpServer {
                     video_frame_rate: video
                         .and_then(|stream| stream.frame_rate)
                         .filter(|rate| rate.is_valid()),
+                    video_alpha: video.and_then(|stream| stream.pixel_format.as_deref()).map(
+                        |pixel_format| {
+                            let pixel_format = pixel_format.to_ascii_lowercase();
+                            pixel_format.starts_with("yuva")
+                                || ["rgba", "bgra", "argb", "abgr", "gbrap", "ya"]
+                                    .iter()
+                                    .any(|prefix| pixel_format.starts_with(prefix))
+                        },
+                    ),
                     audio_channels: audio.and_then(|stream| stream.channels),
                     audio_sample_rate_hz: audio.and_then(|stream| stream.sample_rate_hz),
                 },
@@ -21945,18 +22047,47 @@ impl QiCutMcpServer {
             composition_media_paths
         };
         match tokio::task::spawn_blocking(move || {
-            let export = qicut_fcpxml_interchange::qicut_render_fcpxml(
-                &export_project,
-                &input.sequence_id,
-                &resolved_media,
-            )
-            .map_err(|message| ("INVALID_OPERATION".to_owned(), message))?;
+            let (document_text, media_count, clip_count, title_count, drop_frame, diagnostics) =
+                match format {
+                    QiCutNleXmlFormat::Fcpxml => {
+                        let export = qicut_fcpxml_interchange::qicut_render_fcpxml(
+                            &export_project,
+                            &input.sequence_id,
+                            &resolved_media,
+                        )
+                        .map_err(|message| ("INVALID_OPERATION".to_owned(), message))?;
+                        (
+                            export.text,
+                            export.media_count,
+                            export.clip_count,
+                            export.title_count,
+                            export.drop_frame,
+                            export.diagnostics,
+                        )
+                    }
+                    QiCutNleXmlFormat::Xmeml => {
+                        let export = qicut_xmeml_export::qicut_render_xmeml(
+                            &export_project,
+                            &input.sequence_id,
+                            &resolved_media,
+                        )
+                        .map_err(|message| ("INVALID_OPERATION".to_owned(), message))?;
+                        (
+                            export.text,
+                            export.media_count,
+                            export.clip_count,
+                            0,
+                            export.drop_frame,
+                            export.diagnostics,
+                        )
+                    }
+                };
             let output_path = requested_output_path;
             let copied_media_bytes = if copy_media {
-                qicut_fcpxml_package::qicut_write_fcpxml_package(
+                qicut_nle_xml_package::qicut_write_nle_xml_package(
                     &output_path,
                     &output_name,
-                    &export.text,
+                    &document_text,
                     &package_media_sources,
                 )
                 .map_err(|error| {
@@ -21979,7 +22110,7 @@ impl QiCutMcpServer {
                     })?)
                     .map_err(|error| ("EXPORT_WRITE_ERROR".to_owned(), error.to_string()))?;
                 temporary
-                    .write_all(export.text.as_bytes())
+                    .write_all(document_text.as_bytes())
                     .map_err(|error| ("EXPORT_WRITE_ERROR".to_owned(), error.to_string()))?;
                 temporary
                     .as_file()
@@ -21997,22 +22128,34 @@ impl QiCutMcpServer {
                 0
             };
 
-            Ok::<_, (String, String)>(json!({
-                "format": "fcpxml_1_10",
+            let mut response = json!({
+                "format": format.format_name(),
                 "media": if copy_media { "copy" } else { "link" },
                 "output_relative_path": output_relative_path,
-                "fcpxml_relative_path": fcpxml_relative_path,
+                "document_relative_path": document_relative_path,
+                "xml_relative_path": document_relative_path,
                 "media_directory_relative_path": media_directory_relative_path,
                 "output_path": output_path.to_string_lossy(),
                 "copied_media_bytes": copied_media_bytes,
-                "media_count": export.media_count,
-                "clip_count": export.clip_count,
-                "title_count": export.title_count,
-                "drop_frame": export.drop_frame,
+                "media_count": media_count,
+                "clip_count": clip_count,
+                "title_count": title_count,
+                "drop_frame": drop_frame,
                 "composition_media": composition_media_paths,
-                "diagnostics": export.diagnostics,
-                "fcpxml": export.text
-            }))
+                "diagnostics": diagnostics,
+                "document": document_text
+            });
+            match format {
+                QiCutNleXmlFormat::Fcpxml => {
+                    response["fcpxml_relative_path"] = json!(document_relative_path);
+                    response["fcpxml"] = response["document"].clone();
+                }
+                QiCutNleXmlFormat::Xmeml => {
+                    response["xmeml_relative_path"] = json!(document_relative_path);
+                    response["xmeml"] = response["document"].clone();
+                }
+            }
+            Ok::<_, (String, String)>(response)
         })
         .await
         {
@@ -22137,7 +22280,7 @@ impl QiCutMcpServer {
                 )
             })
             .collect::<BTreeMap<_, _>>();
-        let mut composition_intermediates = QiCutFcpxmlIntermediates::default();
+        let mut composition_intermediates = QiCutNleXmlIntermediates::default();
         let mut composition_source_paths = BTreeMap::new();
         let mut composition_relative_paths = BTreeMap::new();
         if input.allow_lossy && !render_composition_ids.is_empty() {

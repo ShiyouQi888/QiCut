@@ -1,4 +1,4 @@
-//! Atomic copy-media packaging for QiCut Final Cut Pro XML exports.
+//! Atomic copy-media packaging shared by QiCut NLE XML exports.
 
 use std::{
     collections::HashSet,
@@ -7,12 +7,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(super) struct QiCutFcpxmlPackageMedia {
+pub(super) struct QiCutNleXmlPackageMedia {
     pub(super) source_path: PathBuf,
     pub(super) file_name: String,
 }
 
-pub(super) fn qicut_fcpxml_package_media_filename(index: usize, relative_path: &str) -> String {
+pub(super) fn qicut_nle_xml_package_media_filename(index: usize, relative_path: &str) -> String {
     let path = Path::new(relative_path);
     let stem = path
         .file_stem()
@@ -43,11 +43,11 @@ pub(super) fn qicut_fcpxml_package_media_filename(index: usize, relative_path: &
     )
 }
 
-pub(super) fn qicut_write_fcpxml_package(
+pub(super) fn qicut_write_nle_xml_package(
     output_path: &Path,
     fcpxml_file_name: &str,
     fcpxml: &str,
-    media_files: &[QiCutFcpxmlPackageMedia],
+    media_files: &[QiCutNleXmlPackageMedia],
 ) -> io::Result<u64> {
     if output_path.exists() {
         return Err(io::Error::new(
@@ -58,17 +58,17 @@ pub(super) fn qicut_write_fcpxml_package(
     if !qicut_package_file_name_is_safe(fcpxml_file_name) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "FCPXML package document name is unsafe",
+            "NLE XML package document name is unsafe",
         ));
     }
     let parent = output_path.parent().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            "FCPXML package output path has no parent",
+            "NLE XML package output path has no parent",
         )
     })?;
     let staging = tempfile::Builder::new()
-        .prefix(".qicut-fcpxml-")
+        .prefix(".qicut-nle-xml-")
         .tempdir_in(parent)?;
     let media_directory = staging.path().join("media");
     fs::create_dir(&media_directory)?;
@@ -81,7 +81,7 @@ pub(super) fn qicut_write_fcpxml_package(
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "FCPXML package contains an unsafe or duplicate media filename",
+                "NLE XML package contains an unsafe or duplicate media filename",
             ));
         }
         let destination = media_directory.join(&media.file_name);

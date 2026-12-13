@@ -12,12 +12,13 @@ const QICUT_FCPXML_TITLE_UID: &str =
 const QICUT_MICROSECONDS_PER_SECOND: u64 = 1_000_000;
 
 #[derive(Clone, Debug)]
-pub struct QiCutFcpxmlAssetMedia {
+pub struct QiCutNleXmlAssetMedia {
     pub source_url: String,
     pub probed_duration_us: Option<u64>,
     pub video_width: Option<u32>,
     pub video_height: Option<u32>,
     pub video_frame_rate: Option<QiCutRational>,
+    pub video_alpha: Option<bool>,
     pub audio_channels: Option<u32>,
     pub audio_sample_rate_hz: Option<u32>,
 }
@@ -67,7 +68,7 @@ pub fn qicut_fcpxml_composition_ids(
 
 struct QiCutFcpxmlMediaResource<'a> {
     asset: &'a QiCutAsset,
-    media: &'a QiCutFcpxmlAssetMedia,
+    media: &'a QiCutNleXmlAssetMedia,
     reference: String,
     format_reference: Option<String>,
     duration_us: u64,
@@ -126,7 +127,7 @@ pub fn qicut_fcpxml_asset_ids(
 pub fn qicut_render_fcpxml(
     project: &QiCutProject,
     sequence_id: &str,
-    resolved_media: &BTreeMap<String, QiCutFcpxmlAssetMedia>,
+    resolved_media: &BTreeMap<String, QiCutNleXmlAssetMedia>,
 ) -> Result<QiCutFcpxmlExport, String> {
     let sequence = qicut_fcpxml_sequence(project, sequence_id)?;
     if sequence.width == 0 || sequence.height == 0 || !sequence.frame_rate.is_valid() {
@@ -511,7 +512,7 @@ fn qicut_fcpxml_sequence<'a>(
 fn qicut_fcpxml_media_geometry(
     sequence: &QiCutSequence,
     asset: &QiCutAsset,
-    media: &QiCutFcpxmlAssetMedia,
+    media: &QiCutNleXmlAssetMedia,
 ) -> Result<(u64, u32, u32, QiCutRational), String> {
     let used_source_duration = sequence
         .tracks
