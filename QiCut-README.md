@@ -175,3 +175,7 @@ Visible video clips on video and overlay tracks show a cropped frame strip sampl
 
 
 OpenRouter image generation is available through `media.openrouter_image_models` and `media.openrouter_image_generate`, and through Canvas image briefs. Configure a protected service at `https://openrouter.ai` and pass its saved service ID. The offline catalog reports eight image models, ratio/size/quality/transparency support, and reference limits; only registered project images can be referenced. Requests are synchronous one-shots and are never retried automatically. Results are format-checked, imported with generation provenance, and include reported provider cost when available. Masks and markup are not supported.
+
+## Volcengine Seedance MCP adapter
+
+QiCut now exposes the direct Seedance 2.0/2.5 model catalog, protected Ark task submission, project-local restart-safe task journal, status polling, and managed MP4 import through five MCP tools. The adapter uses registered image references/frames, enforces per-model limits, prevents automatic resubmission after ambiguous acknowledgements, and never stores signed output URLs or credentials. See [QiCut-MCP-API.md](QiCut-MCP-API.md) and [QiCut-OPENFILM-PARITY.md](QiCut-OPENFILM-PARITY.md) for the exact contract and outstanding parity gaps.

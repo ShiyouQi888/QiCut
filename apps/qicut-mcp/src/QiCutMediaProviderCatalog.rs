@@ -123,6 +123,19 @@ pub(super) fn qicut_media_provider_catalog(services: &[QiCutServiceSummary]) -> 
             "notes": "Seedream 5.5 supports PNG at eight ratios and 1K/2K, transparent backgrounds, and up to ten registered image references within an 8 MiB combined inline limit. The synchronous one-shot tool requires explicit QiCut desktop approval for AI-agent calls; after an ambiguous failure, inspect provider usage before retrying."
         }),
         json!({
+            "id": "volcengine_seedance_video",
+            "name": "Volcengine Seedance video generation",
+            "media_kinds": ["video"],
+            "actions": ["list_models", "submit", "check_status", "take"],
+            "tools": ["media.volcengine_video_models", "media.volcengine_video_submit", "media.volcengine_video_jobs", "media.volcengine_video_status", "media.volcengine_video_take"],
+            "configuration": {"required": true, "type": "configured_qicut_service", "https_origin": "https://ark.cn-beijing.volces.com", "matching_services": provider_service("ark.cn-beijing.volces.com")},
+            "may_contact_network": true,
+            "may_incur_provider_costs": true,
+            "automatic_submit_retry": false,
+            "ai_agent_approval_required": true,
+            "notes": "Seedance 2.0/Fast/Mini and 2.5/2.5 Flash support registered image frames/references under model-specific duration, count, ratio, and resolution limits. Reference audio/video is unavailable without a public relay. The project journal persists a reservation before submission; matching operation IDs never submit again, and signed MP4 files are downloaded without forwarding credentials from HTTPS Volcengine storage hosts."
+        }),
+        json!({
             "id": "google_gemini_image",
             "name": "Google Gemini image generation",
             "media_kinds": ["image"],

@@ -65,3 +65,10 @@
 更多工作流见 `QiCut-Skills/` 和 `QiCut-MCP-API.md`。
 
 
+
+## Volcengine Seedance MCP workflow
+
+- Call `media.volcengine_video_models` and `service.list` first. Use only a saved service with a protected key and exact `https://ark.cn-beijing.volces.com` origin.
+- Before a new task, confirm the current project revision and obtain approval for the potentially billable `media.volcengine_video_submit` call. Supply a unique `operation_id`; never invent a replacement ID to retry an ambiguous submission until the provider task list has been checked.
+- Use only registered project images for first/last frames or reference images and follow the selected model's catalog limits. First/last frames supersede simultaneous reference-image inputs. This adapter has no public audio/video relay and cannot take reference audio/video.
+- Poll with `media.volcengine_video_status`; inspect `media.volcengine_video_jobs` after an MCP restart. Once the task succeeds, call `media.volcengine_video_take` with the latest `expected_revision`, a new asset ID, and stable `import_operation_id` to probe and import the MP4.

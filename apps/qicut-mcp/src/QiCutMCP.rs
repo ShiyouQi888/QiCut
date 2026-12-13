@@ -95,6 +95,10 @@ mod qicut_vision_tools;
 mod qicut_voice_catalog;
 #[path = "QiCutVolcengineImage.rs"]
 mod qicut_volcengine_image;
+#[path = "QiCutVolcengineVideo.rs"]
+mod qicut_volcengine_video;
+#[path = "QiCutVolcengineVideoJobs.rs"]
+mod qicut_volcengine_video_jobs;
 #[path = "QiCutXmemlExport.rs"]
 mod qicut_xmeml_export;
 #[path = "QiCutXmemlImport.rs"]
@@ -213,11 +217,12 @@ use qicut_render_jobs::{
 use qicut_services::{
     QiCutMcpStdioStore, QiCutServiceCallResponse, QiCutServiceError, QiCutServiceRequest,
     QiCutServiceStore, qicut_fetch_fal_audio_file, qicut_fetch_fal_video_file,
-    qicut_fetch_openfilm_library_file,
+    qicut_fetch_openfilm_library_file, qicut_fetch_volcengine_video_file,
 };
 use qicut_video_references::{
     qicut_prepare_registered_audio_reference, qicut_prepare_registered_video_reference,
 };
+use qicut_volcengine_video_jobs::{QiCutVolcengineVideoJob, QiCutVolcengineVideoJobs};
 use rmcp::{
     ErrorData as McpError, RoleServer, ServerHandler, ServiceExt,
     handler::server::wrapper::{Json, Parameters},
@@ -368,6 +373,7 @@ pub struct QiCutMcpServer {
     fal_audio_jobs: QiCutFalAudioJobs,
     fal_image_jobs: QiCutFalImageJobs,
     fal_video_jobs: QiCutFalVideoJobs,
+    volcengine_video_jobs: QiCutVolcengineVideoJobs,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1881,6 +1887,76 @@ pub struct QiCutFalVideoTakeInput {
     #[schemars(length(min = 1, max = 128))]
     pub import_operation_id: String,
 }
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutVolcengineVideoProjectInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutVolcengineVideoSubmitInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+    /// Current project revision returned by project.inspect.
+    pub expected_revision: u64,
+    /// Saved user service ID bound to the exact https://ark.cn-beijing.volces.com origin.
+    #[schemars(length(min = 1, max = 64))]
+    pub service_id: String,
+    /// Seedance model ID returned by media.volcengine_video_models.
+    #[schemars(length(min = 1, max = 128))]
+    pub model: String,
+    /// Video prompt; limited to 8192 printable characters.
+    #[schemars(length(min = 1, max = 8192))]
+    pub prompt: String,
+    /// Requested whole seconds; clamped to the selected model's range, default 5.
+    pub duration_seconds: Option<u32>,
+    /// Supported ratio or adaptive; defaults to adaptive.
+    #[schemars(length(min = 1, max = 8))]
+    pub aspect_ratio: Option<String>,
+    /// Requested resolution; adjusted to the closest supported model size, default 720p.
+    #[schemars(length(min = 1, max = 8))]
+    pub resolution: Option<String>,
+    /// Optional registered QiCut image used as the starting frame.
+    #[schemars(length(min = 1, max = 128))]
+    pub first_frame_asset_id: Option<String>,
+    /// Optional registered QiCut image used as the ending frame; requires a first frame.
+    #[schemars(length(min = 1, max = 128))]
+    pub last_frame_asset_id: Option<String>,
+    /// Ordered registered PNG/JPEG/WebP references; model limits are reported by the catalog.
+    #[serde(default)]
+    #[schemars(length(max = 30))]
+    pub reference_image_asset_ids: Vec<String>,
+    /// Stable operation ID. A matching repeat resumes the journal and never submits twice.
+    #[schemars(length(min = 1, max = 128))]
+    pub operation_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutVolcengineVideoOperationInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+    /// Stable operation ID returned by media.volcengine_video_submit.
+    #[schemars(length(min = 1, max = 128))]
+    pub operation_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutVolcengineVideoTakeInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+    /// Stable operation ID returned by media.volcengine_video_submit.
+    #[schemars(length(min = 1, max = 128))]
+    pub operation_id: String,
+    /// New project-unique QiCut asset ID for the generated MP4.
+    #[schemars(length(min = 1, max = 96))]
+    pub asset_id: String,
+    /// Current project revision returned by project.inspect.
+    pub expected_revision: u64,
+    /// Unique operation ID used to make the managed media import idempotent.
+    #[schemars(length(min = 1, max = 128))]
+    pub import_operation_id: String,
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutOpenRouterVideoProjectInput {
     /// Project ID returned by project.inspect.
@@ -5172,6 +5248,8 @@ impl QiCutMcpServer {
         let fal_audio_jobs = QiCutFalAudioJobs::open(&project_root, &project.project_id)?;
         let fal_image_jobs = QiCutFalImageJobs::open(&project_root, &project.project_id)?;
         let fal_video_jobs = QiCutFalVideoJobs::open(&project_root, &project.project_id)?;
+        let volcengine_video_jobs =
+            QiCutVolcengineVideoJobs::open(&project_root, &project.project_id)?;
         Ok(Self {
             store,
             project_id: project.project_id.clone(),
@@ -5180,6 +5258,7 @@ impl QiCutMcpServer {
             fal_audio_jobs,
             fal_image_jobs,
             fal_video_jobs,
+            volcengine_video_jobs,
         })
     }
 
@@ -5799,6 +5878,11 @@ impl QiCutMcpServer {
                 "media.google_image_generate",
                 "media.volcengine_image_models",
                 "media.volcengine_image_generate",
+                "media.volcengine_video_models",
+                "media.volcengine_video_submit",
+                "media.volcengine_video_jobs",
+                "media.volcengine_video_status",
+                "media.volcengine_video_take",
                 "media.openrouter_image_models",
                 "media.openrouter_image_generate",
                 "media.google_video_models",
@@ -6696,6 +6780,18 @@ impl QiCutMcpServer {
         capabilities["provider_image_generation"] = json!(
             "Direct Google Gemini image generation supports registered image references, eight aspect ratios, model-bounded 1K/2K/4K output, structured provenance, and managed QiCut imports through the exact protected generativelanguage.googleapis.com origin; its synchronous one-shot request is not automatically retried. Volcengine Seedream 5.5 supports registered references, eight aspect ratios, 1K/2K PNG output, and transparent backgrounds through the exact protected ark.cn-beijing.volces.com origin; the bounded one-shot tool requires explicit AI-agent approval and is never retried automatically. OpenRouter image generation supports its pinned OpenFilm-aligned model snapshot, registered image references, eight ratios, model-bounded 1K/2K/4K sizing, quality/transparency rules, bounded PNG/JPEG/WebP output validation, and provenance-aware import through the exact protected openrouter.ai origin; requests are synchronous one-shots with no automatic retry. Fal FLUX.2 Pro and Max support prompt-only PNGs, eight OpenFilm aspect ratios, and 1K/2K sizing through a durable project-local queue journal, fixed queue/CDN origins, status recovery, and provenance-aware import. Existing image.generate remains the OpenAI-compatible image/editing and animation-capable GIF path. Fal references, masks/markup, live model discovery, and durable submit-resume support for synchronous image provider calls remain incomplete."
         );
+        capabilities["provider_volcengine_video_generation"] = json!({
+            "tools": ["media.volcengine_video_models", "media.volcengine_video_submit", "media.volcengine_video_jobs", "media.volcengine_video_status", "media.volcengine_video_take"],
+            "models": ["doubao-seedance-2-0-fast-260128", "doubao-seedance-2-0-mini-260615", "doubao-seedance-2-0-260128", "doubao-seedance-2-5-flash-261115", "doubao-seedance-2-5-260628"],
+            "https_origin": "https://ark.cn-beijing.volces.com",
+            "supports_registered_image_frames_and_references": true,
+            "supports_registered_audio_or_video_references": false,
+            "durable_task_journal": true,
+            "may_incur_provider_costs": true,
+            "automatic_submit_retry": false,
+            "ai_agent_submit_approval_required": true,
+            "maximum_output_bytes": qicut_volcengine_video::QICUT_VOLCENGINE_VIDEO_OUTPUT_LIMIT
+        });
         capabilities["provider_web_search"] = json!({
             "tools": ["media.brave_web_search", "media.tavily_web_search", "media.tavily_web_extract"],
             "providers": {
@@ -6740,6 +6836,11 @@ impl QiCutMcpServer {
                 json!("media.google_image_generate"),
                 json!("media.volcengine_image_models"),
                 json!("media.volcengine_image_generate"),
+                json!("media.volcengine_video_models"),
+                json!("media.volcengine_video_submit"),
+                json!("media.volcengine_video_jobs"),
+                json!("media.volcengine_video_status"),
+                json!("media.volcengine_video_take"),
                 json!("media.brave_web_search"),
                 json!("media.tavily_web_search"),
                 json!("media.tavily_web_extract"),
@@ -15440,6 +15541,681 @@ impl QiCutMcpServer {
                 )
             })?;
         Ok((job, response))
+    }
+
+    async fn qicut_refresh_volcengine_video_job(
+        &self,
+        project_id: &str,
+        job: QiCutVolcengineVideoJob,
+    ) -> Result<
+        (
+            QiCutVolcengineVideoJob,
+            qicut_volcengine_video::QiCutVolcengineVideoTaskStatus,
+        ),
+        (String, String),
+    > {
+        if job.status == "submitting" || job.task_id.is_none() {
+            return Err((
+                "VOLCENGINE_SUBMISSION_INDETERMINATE".to_owned(),
+                "QiCut reserved this operation before submission but has no saved provider task ID. QiCut will not submit it again; check the Volcengine account's task list before starting a new operation.".to_owned(),
+            ));
+        }
+        let service_id = job.plan.service_id.clone();
+        let task_id = job.task_id.clone().expect("checked Seedance task ID");
+        let status = tokio::task::spawn_blocking(move || {
+            let services =
+                QiCutServiceStore::for_current_user().map_err(|error| error.to_string())?;
+            qicut_volcengine_video::qicut_volcengine_video_status(&services, &service_id, &task_id)
+        })
+        .await
+        .map_err(|error| ("VOLCENGINE_STATUS_FAILED".to_owned(), error.to_string()))?
+        .map_err(|message| ("VOLCENGINE_STATUS_FAILED".to_owned(), message))?;
+        self.volcengine_video_jobs
+            .update_status(
+                project_id,
+                &job.operation_id,
+                &status.status,
+                status.error.clone(),
+                status.duration_seconds,
+                status.completion_tokens,
+            )
+            .map_err(|code| {
+                (
+                    code.to_owned(),
+                    "Volcengine Seedance status could not be saved to the project journal"
+                        .to_owned(),
+                )
+            })?;
+        let job = self
+            .volcengine_video_jobs
+            .get(project_id, &job.operation_id)
+            .map_err(|code| {
+                (
+                    code.to_owned(),
+                    "Seedance job journal could not be read".to_owned(),
+                )
+            })?
+            .ok_or_else(|| {
+                (
+                    "JOB_NOT_FOUND".to_owned(),
+                    "Seedance job disappeared from its journal".to_owned(),
+                )
+            })?;
+        Ok((job, status))
+    }
+
+    #[tool(
+        name = "media.volcengine_video_models",
+        description = "List QiCut's pinned Volcengine Seedance 2.0 and 2.5 video models, duration, image-reference, aspect-ratio, and resolution limits. Offline only; does not contact Ark or spend credits."
+    )]
+    fn volcengine_video_models(
+        &self,
+        Parameters(input): Parameters<QiCutVolcengineVideoProjectInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        Self::response_ok(json!({
+            "project_id": input.project_id,
+            "catalog": qicut_volcengine_video::qicut_volcengine_video_models()
+        }))
+    }
+
+    #[tool(
+        name = "media.volcengine_video_submit",
+        description = "Submit one billable Volcengine Seedance video task using the exact protected Ark origin. Requires explicit QiCut desktop approval for AI-agent calls. QiCut writes a durable operation reservation before sending, does not automatically retry, and treats a missing acknowledgement as indeterminate. Supports registered image first/last frames or model-limited image references; reference audio/video is unavailable without a safe public relay.",
+        annotations(read_only_hint = false)
+    )]
+    async fn volcengine_video_submit(
+        &self,
+        Parameters(input): Parameters<QiCutVolcengineVideoSubmitInput>,
+    ) -> Json<QiCutToolResponse> {
+        if input.operation_id.is_empty()
+            || input.operation_id.len() > 128
+            || input.operation_id.chars().any(char::is_control)
+        {
+            return Self::response_error(
+                "INVALID_GENERATION_REQUEST",
+                "operation_id must contain 1-128 printable characters",
+            );
+        }
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        let plan = match qicut_volcengine_video::qicut_volcengine_video_plan(
+            qicut_volcengine_video::QiCutVolcengineVideoPlanRequest {
+                service_id: &input.service_id,
+                model_id: &input.model,
+                prompt: &input.prompt,
+                duration_seconds: input.duration_seconds,
+                aspect_ratio: input.aspect_ratio.as_deref(),
+                resolution: input.resolution.as_deref(),
+                first_frame_asset_id: input.first_frame_asset_id.as_deref(),
+                last_frame_asset_id: input.last_frame_asset_id.as_deref(),
+                reference_image_asset_ids: &input.reference_image_asset_ids,
+            },
+        ) {
+            Ok(plan) => plan,
+            Err(message) => return Self::response_error("INVALID_GENERATION_REQUEST", message),
+        };
+        let serialized_plan = match serde_json::to_vec(&plan) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                return Self::response_error("INVALID_GENERATION_REQUEST", error.to_string());
+            }
+        };
+        let request_fingerprint = format!("{:x}", Sha256::digest(&serialized_plan));
+        match self
+            .volcengine_video_jobs
+            .get(&input.project_id, &input.operation_id)
+        {
+            Ok(Some(existing)) => {
+                if existing.request_fingerprint != request_fingerprint || existing.plan != plan {
+                    return Self::response_error(
+                        "OPERATION_CONFLICT",
+                        "operation_id is already reserved for a different Seedance request",
+                    );
+                }
+                if existing.task_id.is_none() {
+                    return Self::response_error(
+                        "VOLCENGINE_SUBMISSION_INDETERMINATE",
+                        "This operation has a durable reservation but no task acknowledgement. QiCut will not submit it again; check the provider account before creating a new operation ID.",
+                    );
+                }
+                return Self::response_ok(json!({
+                    "project_id": input.project_id,
+                    "operation_id": input.operation_id,
+                    "job": existing,
+                    "reused_operation": true,
+                    "automatic_provider_retries": false
+                }));
+            }
+            Ok(None) => {}
+            Err(code) => {
+                return Self::response_error(code, "Seedance job journal could not be read");
+            }
+        }
+        if project.revision != input.expected_revision {
+            return Self::response_error(
+                "REVISION_CONFLICT",
+                format!(
+                    "expected project revision {}, current revision is {}",
+                    input.expected_revision, project.revision
+                ),
+            );
+        }
+        if let Err(message) = qicut_volcengine_video::qicut_volcengine_video_validate_assets(
+            &self.store,
+            &project,
+            &plan,
+        ) {
+            return Self::response_error("INVALID_GENERATION_REQUEST", message);
+        }
+        let services = match QiCutServiceStore::for_current_user() {
+            Ok(services) => services,
+            Err(error) => {
+                return Self::response_error("SERVICE_CONFIGURATION_ERROR", error.to_string());
+            }
+        };
+        let configured_service = match services.list() {
+            Ok(services) => services
+                .into_iter()
+                .find(|service| service.id == input.service_id),
+            Err(error) => {
+                return Self::response_error("SERVICE_CONFIGURATION_ERROR", error.to_string());
+            }
+        };
+        let Some(configured_service) = configured_service else {
+            return Self::response_error(
+                "SERVICE_NOT_FOUND",
+                "configured Volcengine service was not found",
+            );
+        };
+        if configured_service.base_url.trim_end_matches('/')
+            != qicut_volcengine_video::QICUT_VOLCENGINE_VIDEO_ORIGIN
+            || !configured_service.has_key
+        {
+            return Self::response_error(
+                "SERVICE_CONFIGURATION_ERROR",
+                "Seedance requires a saved API key and the exact https://ark.cn-beijing.volces.com service origin",
+            );
+        }
+        match self.volcengine_video_jobs.reserve(
+            &input.project_id,
+            &input.operation_id,
+            &request_fingerprint,
+            plan.clone(),
+        ) {
+            Ok(Some(existing)) => {
+                if existing.task_id.is_none() {
+                    return Self::response_error(
+                        "VOLCENGINE_SUBMISSION_INDETERMINATE",
+                        "This operation is already reserved without a task acknowledgement. QiCut will not submit it again.",
+                    );
+                }
+                return Self::response_ok(json!({
+                    "project_id": input.project_id,
+                    "operation_id": input.operation_id,
+                    "job": existing,
+                    "reused_operation": true,
+                    "automatic_provider_retries": false
+                }));
+            }
+            Ok(None) => {}
+            Err(code) => return Self::response_error(code, "Seedance task could not be reserved"),
+        }
+        let store = self.store.clone();
+        let services_for_worker = services.clone();
+        let worker_project = project.clone();
+        let worker_plan = plan.clone();
+        let project_id = input.project_id.clone();
+        let operation_id = input.operation_id.clone();
+        let jobs = self.volcengine_video_jobs.clone();
+        let submitted = tokio::task::spawn_blocking(move || {
+            let task_id = qicut_volcengine_video::qicut_volcengine_video_submit(
+                &store,
+                &worker_project,
+                &services_for_worker,
+                &worker_plan,
+            )?;
+            jobs.set_task(&project_id, &operation_id, &task_id)
+                .map_err(|code| format!("task was accepted as {task_id}, but QiCut could not save the acknowledgement: {code}"))?;
+            Ok::<_, String>(task_id)
+        })
+        .await;
+        let task_id = match submitted {
+            Ok(Ok(task_id)) => task_id,
+            Ok(Err(message)) => {
+                return Self::response_error(
+                    "VOLCENGINE_SUBMISSION_INDETERMINATE",
+                    format!(
+                        "Seedance submission outcome is not safe to retry: {message}. Check provider usage and the task list before creating a new operation."
+                    ),
+                );
+            }
+            Err(error) => {
+                return Self::response_error(
+                    "VOLCENGINE_SUBMISSION_INDETERMINATE",
+                    format!(
+                        "Seedance worker ended before its acknowledgement was saved: {error}. Check provider usage before starting another operation."
+                    ),
+                );
+            }
+        };
+        let job = match self
+            .volcengine_video_jobs
+            .get(&input.project_id, &input.operation_id)
+        {
+            Ok(Some(job)) => job,
+            Ok(None) => {
+                return Self::response_error(
+                    "JOB_NOT_FOUND",
+                    "Seedance job disappeared after submission",
+                );
+            }
+            Err(code) => {
+                return Self::response_error(
+                    code,
+                    "Seedance job journal could not be read after submission",
+                );
+            }
+        };
+        Self::response_ok(json!({
+            "project_id": input.project_id,
+            "operation_id": input.operation_id,
+            "task_id": task_id,
+            "job": job,
+            "provider_notes": plan.provider_notes,
+            "reused_operation": false,
+            "automatic_provider_retries": false
+        }))
+    }
+
+    #[tool(
+        name = "media.volcengine_video_jobs",
+        description = "List durable Volcengine Seedance task summaries for this QiCut project. The journal contains no API credentials, inline images, or signed video URLs."
+    )]
+    fn volcengine_video_jobs(
+        &self,
+        Parameters(input): Parameters<QiCutVolcengineVideoProjectInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        match self.volcengine_video_jobs.list(&input.project_id) {
+            Ok(jobs) => Self::response_ok(json!({
+                "project_id": input.project_id,
+                "job_count": jobs.len(),
+                "jobs": jobs
+            })),
+            Err(code) => Self::response_error(code, "Seedance task journal could not be read"),
+        }
+    }
+
+    #[tool(
+        name = "media.volcengine_video_status",
+        description = "Poll and durably save an existing Seedance task by QiCut operation ID. This never submits a new task. The temporary signed result URL is never returned or persisted.",
+        annotations(read_only_hint = false)
+    )]
+    async fn volcengine_video_status(
+        &self,
+        Parameters(input): Parameters<QiCutVolcengineVideoOperationInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let job = match self
+            .volcengine_video_jobs
+            .get(&input.project_id, &input.operation_id)
+        {
+            Ok(Some(job)) => job,
+            Ok(None) => {
+                return Self::response_error(
+                    "JOB_NOT_FOUND",
+                    "Seedance operation was not found in this project's journal",
+                );
+            }
+            Err(code) => {
+                return Self::response_error(code, "Seedance task journal could not be read");
+            }
+        };
+        if job.imported_asset_id.is_some() {
+            return Self::response_ok(json!({
+                "project_id": input.project_id,
+                "job": job,
+                "provider_status": "succeeded",
+                "already_imported": true
+            }));
+        }
+        match self
+            .qicut_refresh_volcengine_video_job(&input.project_id, job)
+            .await
+        {
+            Ok((job, status)) => Self::response_ok(json!({
+                "project_id": input.project_id,
+                "job": job,
+                "provider_status": status.status,
+                "provider_error": status.error,
+                "output_duration_seconds": status.duration_seconds,
+                "completion_tokens": status.completion_tokens,
+                "signed_video_url_exposed": false
+            })),
+            Err((code, message)) => Self::response_error(code, message),
+        }
+    }
+
+    #[tool(
+        name = "media.volcengine_video_take",
+        description = "Recheck a completed Seedance task, download its temporary MP4 from an allowlisted Volcengine HTTPS storage host with redirects and credential forwarding disabled, probe it, and import it as managed QiCut media with generation provenance. Requires the current revision and a stable import operation ID; retrying after an interrupted import recovers the same asset.",
+        annotations(read_only_hint = false)
+    )]
+    async fn volcengine_video_take(
+        &self,
+        Parameters(input): Parameters<QiCutVolcengineVideoTakeInput>,
+    ) -> Json<QiCutToolResponse> {
+        let valid_id = |value: &str, maximum: usize| {
+            !value.is_empty() && value.len() <= maximum && !value.chars().any(char::is_control)
+        };
+        if !valid_id(&input.asset_id, 96) || !valid_id(&input.import_operation_id, 128) {
+            return Self::response_error(
+                "INVALID_IMPORT_REQUEST",
+                "asset_id and import_operation_id must contain printable characters within their documented limits",
+            );
+        }
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        let mut job = match self
+            .volcengine_video_jobs
+            .get(&input.project_id, &input.operation_id)
+        {
+            Ok(Some(job)) => job,
+            Ok(None) => {
+                return Self::response_error(
+                    "JOB_NOT_FOUND",
+                    "Seedance operation was not found in this project's journal",
+                );
+            }
+            Err(code) => {
+                return Self::response_error(code, "Seedance task journal could not be read");
+            }
+        };
+        if let Some(imported_asset_id) = job.imported_asset_id.as_deref() {
+            if imported_asset_id != input.asset_id {
+                return Self::response_error(
+                    "ASSET_ID_CONFLICT",
+                    format!("Seedance operation was already imported as asset {imported_asset_id}"),
+                );
+            }
+            let Some(asset) = project
+                .assets
+                .iter()
+                .find(|asset| asset.id == imported_asset_id)
+            else {
+                return Self::response_error(
+                    "JOB_ASSET_MISSING",
+                    "Seedance journal points to a missing project asset",
+                );
+            };
+            return Self::response_ok(json!({
+                "project_id": input.project_id,
+                "operation_id": input.operation_id,
+                "job": job,
+                "asset": asset,
+                "already_imported": true
+            }));
+        }
+        if let Some(existing_asset) = project
+            .assets
+            .iter()
+            .find(|asset| asset.id == input.asset_id)
+        {
+            let task_id = job.task_id.as_deref().unwrap_or_default();
+            let expected_source = format!(
+                "volcengine://ark.cn-beijing.volces.com/api/v3/contents/generations/tasks/{task_id}"
+            );
+            let recovered = existing_asset.kind == QiCutAssetKind::Video
+                && !task_id.is_empty()
+                && existing_asset
+                    .provenance
+                    .as_ref()
+                    .is_some_and(|provenance| {
+                        provenance.source == expected_source
+                            && provenance.generation.as_ref().is_some_and(|generation| {
+                                generation.provider == "Volcengine Seedance"
+                                    && generation.model.as_deref() == Some(job.plan.model.as_str())
+                                    && generation.prompt.as_deref()
+                                        == Some(job.plan.prompt.as_str())
+                                    && generation.parameters.get("operation_id")
+                                        == Some(&job.operation_id)
+                                    && generation.parameters.get("task_id")
+                                        == Some(&task_id.to_owned())
+                            })
+                    });
+            if !recovered {
+                return Self::response_error(
+                    "ASSET_ID_CONFLICT",
+                    format!("asset ID {} is already registered", input.asset_id),
+                );
+            }
+            if let Err(code) = self.volcengine_video_jobs.mark_imported(
+                &input.project_id,
+                &input.operation_id,
+                &existing_asset.id,
+            ) {
+                return Self::response_error(
+                    code,
+                    "Seedance MP4 exists in project media, but the task journal could not record it",
+                );
+            }
+            job = match self
+                .volcengine_video_jobs
+                .get(&input.project_id, &input.operation_id)
+            {
+                Ok(Some(job)) => job,
+                Ok(None) => {
+                    return Self::response_error(
+                        "JOB_NOT_FOUND",
+                        "Seedance job disappeared during import recovery",
+                    );
+                }
+                Err(code) => {
+                    return Self::response_error(
+                        code,
+                        "Seedance journal could not be read after import recovery",
+                    );
+                }
+            };
+            return Self::response_ok(json!({
+                "project_id": input.project_id,
+                "operation_id": input.operation_id,
+                "job": job,
+                "asset": existing_asset,
+                "already_imported": true,
+                "recovered_journal": true
+            }));
+        }
+        if project.revision != input.expected_revision {
+            return Self::response_error(
+                "REVISION_CONFLICT",
+                format!(
+                    "expected revision {}, current project revision is {}",
+                    input.expected_revision, project.revision
+                ),
+            );
+        }
+        let (refreshed, status) = match self
+            .qicut_refresh_volcengine_video_job(&input.project_id, job.clone())
+            .await
+        {
+            Ok(result) => result,
+            Err((code, message)) => return Self::response_error(code, message),
+        };
+        job = refreshed;
+        if job.status != "succeeded" {
+            return Self::response_error(
+                "GENERATION_NOT_COMPLETE",
+                format!(
+                    "Seedance task status is {}; poll media.volcengine_video_status and take it after completion",
+                    job.status
+                ),
+            );
+        }
+        let Some(video_url) = status.video_url else {
+            return Self::response_error(
+                "VOLCENGINE_RESULT_INVALID",
+                "Seedance completed without a temporary video result",
+            );
+        };
+        let fetched = tokio::task::spawn_blocking(move || {
+            qicut_fetch_volcengine_video_file(
+                &video_url,
+                qicut_volcengine_video::QICUT_VOLCENGINE_VIDEO_OUTPUT_LIMIT,
+            )
+        })
+        .await;
+        let fetched = match fetched {
+            Ok(Ok(file)) => file,
+            Ok(Err(error)) => {
+                return Self::response_error("VOLCENGINE_DOWNLOAD_FAILED", error.to_string());
+            }
+            Err(error) => {
+                return Self::response_error("VOLCENGINE_DOWNLOAD_FAILED", error.to_string());
+            }
+        };
+        let import_revision = match self.store.snapshot() {
+            Ok(project) => {
+                if project
+                    .assets
+                    .iter()
+                    .any(|asset| asset.id == input.asset_id)
+                {
+                    return Self::response_error(
+                        "ASSET_ID_CONFLICT",
+                        format!(
+                            "asset ID {} was registered while Seedance was completing",
+                            input.asset_id
+                        ),
+                    );
+                }
+                project.revision
+            }
+            Err(error) => {
+                return Self::response_error(
+                    "VOLCENGINE_IMPORT_FAILED",
+                    format!(
+                        "MP4 downloaded, but QiCut could not read the project before import: {error}"
+                    ),
+                );
+            }
+        };
+        let mut parameters = BTreeMap::from([
+            ("operation_id".to_owned(), job.operation_id.clone()),
+            (
+                "task_id".to_owned(),
+                job.task_id.clone().unwrap_or_default(),
+            ),
+            ("service_id".to_owned(), job.plan.service_id.clone()),
+            (
+                "duration_seconds".to_owned(),
+                job.plan.duration_seconds.to_string(),
+            ),
+            ("aspect_ratio".to_owned(), job.plan.aspect_ratio.clone()),
+            ("resolution".to_owned(), job.plan.resolution.clone()),
+            ("generate_audio".to_owned(), "true".to_owned()),
+            ("watermark".to_owned(), "false".to_owned()),
+        ]);
+        if let Some(asset_id) = &job.plan.first_frame_asset_id {
+            parameters.insert("first_frame_asset_id".to_owned(), asset_id.clone());
+        }
+        if let Some(asset_id) = &job.plan.last_frame_asset_id {
+            parameters.insert("last_frame_asset_id".to_owned(), asset_id.clone());
+        }
+        for (index, asset_id) in job.plan.reference_image_asset_ids.iter().enumerate() {
+            parameters.insert(
+                format!("reference_image_asset_id_{}", index + 1),
+                asset_id.clone(),
+            );
+        }
+        if let Some(tokens) = status.completion_tokens {
+            parameters.insert("completion_tokens".to_owned(), tokens.to_string());
+        }
+        let imported = match qicut_provider_media_import::qicut_import_provider_media(
+            self.store.clone(),
+            qicut_provider_media_import::QiCutProviderMediaImportRequest {
+                bytes: fetched.bytes,
+                content_type: fetched.content_type,
+                expected_kind: QiCutAssetKind::Video,
+                asset_id: input.asset_id.clone(),
+                expected_revision: import_revision,
+                operation_id: input.import_operation_id,
+                provenance: QiCutAssetProvenance {
+                    source: format!(
+                        "volcengine://ark.cn-beijing.volces.com/api/v3/contents/generations/tasks/{}",
+                        job.task_id.as_deref().unwrap_or_default()
+                    ),
+                    license: None,
+                    attribution: Some("Generated through the user's Volcengine account".to_owned()),
+                    generation: Some(QiCutAssetGeneration {
+                        provider: "Volcengine Seedance".to_owned(),
+                        model: Some(job.plan.model.clone()),
+                        prompt: Some(job.plan.prompt.clone()),
+                        parameters,
+                    }),
+                },
+                provider: "Volcengine Seedance".to_owned(),
+            },
+        )
+        .await
+        {
+            Ok(imported) => imported,
+            Err(error) => return Self::provider_media_import_error("VOLCENGINE", error),
+        };
+        if let Err(code) = self.volcengine_video_jobs.mark_imported(
+            &input.project_id,
+            &input.operation_id,
+            &imported.asset.id,
+        ) {
+            return Self::response_error(
+                code,
+                format!(
+                    "Seedance MP4 was imported as asset {}, but the journal could not be updated; retry with the same operation ID, asset ID, and import operation ID",
+                    imported.asset.id
+                ),
+            );
+        }
+        let saved_job = match self
+            .volcengine_video_jobs
+            .get(&input.project_id, &input.operation_id)
+        {
+            Ok(Some(job)) => job,
+            Ok(None) => {
+                return Self::response_error(
+                    "JOB_NOT_FOUND",
+                    "Seedance task disappeared after import",
+                );
+            }
+            Err(code) => {
+                return Self::response_error(
+                    code,
+                    "Seedance job journal could not be read after import",
+                );
+            }
+        };
+        Self::response_ok(json!({
+            "project_id": input.project_id,
+            "operation_id": input.operation_id,
+            "provider": "Volcengine Seedance",
+            "job": saved_job,
+            "asset": imported.asset,
+            "mutation": imported.mutation,
+            "media_info": imported.media_info,
+            "already_imported": false,
+            "project_revision_rebased": import_revision != input.expected_revision,
+            "signed_video_url_exposed": false
+        }))
     }
 
     #[tool(

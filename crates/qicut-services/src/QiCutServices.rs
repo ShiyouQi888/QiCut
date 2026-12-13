@@ -27,6 +27,11 @@ pub use qicut_fal_image_fetch::{QiCutFalImageFile, qicut_fetch_fal_image_file};
 #[path = "QiCutFalVideoFetch.rs"]
 mod qicut_fal_video_fetch;
 pub use qicut_fal_video_fetch::{QiCutFalVideoFile, qicut_fetch_fal_video_file};
+#[path = "QiCutVolcengineVideoFetch.rs"]
+mod qicut_volcengine_video_fetch;
+pub use qicut_volcengine_video_fetch::{
+    QiCutVolcengineVideoFile, qicut_fetch_volcengine_video_file,
+};
 #[path = "QiCutPexelsImageFetch.rs"]
 mod qicut_pexels_image_fetch;
 pub use qicut_pexels_image_fetch::{QiCutPexelsImageFile, qicut_fetch_pexels_image_file};
