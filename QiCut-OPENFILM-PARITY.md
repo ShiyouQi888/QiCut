@@ -797,3 +797,8 @@ OpenFilm media clips and static iframe composition layers now convert `clip-path
 ## 2026-12-14 OpenFilm inset() elliptical corner round-trip
 
 The media and static-page importer now parses one-to-four horizontal and optional slash-separated vertical `inset(... round ...)` radii in px or percent, applies CSS adjacent-edge overlap normalization, and stores the resulting editable per-corner X/Y percentages alongside the inset crop. OpenFilm export writes rounded SVG paths with bounded QiCut metadata so re-import restores the native corner values and feather; mask-stroke outlines now reuse the same per-corner path. README, MCP export semantics, architecture, and parity descriptions reflect that custom corner radii are supported; diamond masks and unresolved required aspect dimensions remain export losses. Formatting and strict workspace Clippy passed; no tests or visual OpenFilm/FFmpeg comparison were run.
+
+
+## 2026-12-14 QiCut SVG mask round-trip validation
+
+Hardened OpenFilm re-import of QiCut rounded-rectangle SVG masks: the importer now accepts only the exact QiCut root/viewBox, one canonical rounded-rectangle path, the ordered translate/rotate/scale transform, expected corner metadata, and the matching bounded Gaussian-feather filter. SVGs with extra geometry, altered paths, unsupported transforms, or forged marker attributes remain on the diagnostic path instead of being mislabeled as editable rectangles. Formatting and strict workspace Clippy passed; no tests were run.

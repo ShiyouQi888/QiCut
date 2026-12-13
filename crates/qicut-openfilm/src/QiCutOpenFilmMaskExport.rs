@@ -604,7 +604,7 @@ fn qicut_openfilm_rect_mask_layers(
     ]
 }
 
-fn qicut_openfilm_rounded_rect_path(corners: qicut_project::QiCutCornerRadii) -> String {
+pub(super) fn qicut_openfilm_rounded_rect_path(corners: qicut_project::QiCutCornerRadii) -> String {
     let tl_x = corners.top_left.x_percent / 50.0;
     let tl_y = corners.top_left.y_percent / 50.0;
     let tr_x = corners.top_right.x_percent / 50.0;
@@ -1213,7 +1213,7 @@ pub(super) fn qicut_openfilm_mask_clip_path(mask: &QiCutMask) -> Option<String> 
     }
 }
 
-fn qicut_openfilm_mask_number(value: f64) -> String {
+pub(super) fn qicut_openfilm_mask_number(value: f64) -> String {
     let mut number = format!("{value:.6}");
     while number.contains('.') && number.ends_with('0') {
         number.pop();

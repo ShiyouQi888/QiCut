@@ -5,6 +5,10 @@ use qicut_project::{
     QiCutMaskStroke, QiCutMaskStrokePosition, qicut_mask_polygon_is_valid,
 };
 
+use super::qicut_openfilm_mask_export::{
+    qicut_openfilm_mask_number, qicut_openfilm_rounded_rect_path,
+};
+
 #[derive(Clone, Debug)]
 pub(super) struct QiCutOpenFilmMask {
     pub mask: Option<QiCutMask>,
@@ -1034,7 +1038,7 @@ fn qicut_parse_svg_mask(value: &str) -> Option<QiCutMask> {
     let body = &svg[root_end + 1..body_end];
     if let Some(path) = qicut_svg_element(body, "path") {
         if qicut_svg_attribute(path, "data-qicut-corners").is_some() {
-            return qicut_parse_svg_rounded_rect_mask(path, view_width, view_height);
+            return qicut_parse_svg_rounded_rect_mask(root, body, path, view_width, view_height);
         }
         return qicut_parse_svg_path_mask(path, view_width, view_height);
     }
@@ -1119,6 +1123,8 @@ fn qicut_parse_svg_polygon_mask(
 }
 
 fn qicut_parse_svg_rounded_rect_mask(
+    root: &str,
+    body: &str,
     path: &str,
     view_width: f64,
     view_height: f64,
@@ -1127,13 +1133,8 @@ fn qicut_parse_svg_rounded_rect_mask(
         return None;
     }
     let transform = qicut_svg_attribute(path, "transform")?;
-    let translations = qicut_transform_values(transform, "translate")?;
-    let rotations = qicut_transform_values(transform, "rotate")?;
-    let scales = qicut_transform_values(transform, "scale")?;
-    if translations.len() != 2
-        || rotations.len() != 1
-        || scales.len() != 2
-        || !view_width.is_finite()
+    let (translations, rotations, scales) = qicut_svg_rounded_rect_transform(transform)?;
+    if !view_width.is_finite()
         || !view_height.is_finite()
         || view_width <= 0.0
         || view_height <= 0.0
@@ -1182,10 +1183,63 @@ fn qicut_parse_svg_rounded_rect_mask(
     {
         return None;
     }
-    let feather_percent = qicut_svg_attribute(path, "data-qicut-feather")
-        .and_then(|value| value.parse::<f64>().ok())
-        .unwrap_or(0.0);
+    let expected_root = format!(
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 {} {}' preserveAspectRatio='none'",
+        qicut_openfilm_mask_number(view_width),
+        qicut_openfilm_mask_number(view_height),
+    );
+    if root != expected_root || body.matches("<path ").count() != 1 {
+        return None;
+    }
+    let feather_percent = qicut_svg_attribute(path, "data-qicut-feather")?
+        .parse::<f64>()
+        .ok()?;
     if !feather_percent.is_finite() || !(0.0..=100.0).contains(&feather_percent) {
+        return None;
+    }
+    let corners_metadata = values
+        .iter()
+        .map(|value| qicut_openfilm_mask_number(*value))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let expected_path = qicut_openfilm_rounded_rect_path(corner_radii_percent);
+    let expected_transform = format!(
+        "translate({} {}) rotate({}) scale({} {})",
+        qicut_openfilm_mask_number(translations[0]),
+        qicut_openfilm_mask_number(translations[1]),
+        qicut_openfilm_mask_number(rotations[0]),
+        qicut_openfilm_mask_number(scales[0]),
+        qicut_openfilm_mask_number(scales[1]),
+    );
+    let body_path_start = body.find(path)?;
+    let filter_markup = &body[..body_path_start];
+    if !body[body_path_start + path.len()..].is_empty() {
+        return None;
+    }
+    let filter_reference = match qicut_svg_attribute(path, "filter") {
+        Some("url(#f)") if feather_percent > 0.0 => {
+            let prefix =
+                "<filter id='f' x='-1' y='-1' width='3' height='3'><feGaussianBlur stdDeviation='";
+            let suffix = "'/></filter>";
+            let sigma = filter_markup
+                .strip_prefix(prefix)?
+                .strip_suffix(suffix)?
+                .parse::<f64>()
+                .ok()?;
+            let expected_sigma = feather_percent.min(scales[0] * 2.0).min(scales[1] * 2.0) / 3.0;
+            if !sigma.is_finite() || (sigma - expected_sigma).abs() > 1e-6 {
+                return None;
+            }
+            " filter='url(#f)'"
+        }
+        None if feather_percent <= 0.0 && filter_markup.is_empty() => "",
+        _ => return None,
+    };
+    let expected_path_element = format!(
+        "<path transform='{expected_transform}' d='{expected_path}' fill='black' data-qicut-corners='{corners_metadata}' data-qicut-feather='{}'{filter_reference}/>",
+        qicut_openfilm_mask_number(feather_percent),
+    );
+    if path != expected_path_element {
         return None;
     }
     Some(QiCutMask {
@@ -1199,6 +1253,42 @@ fn qicut_parse_svg_rounded_rect_mask(
         corner_radii_percent: Some(corner_radii_percent),
         ..QiCutMask::default()
     })
+}
+
+fn qicut_svg_rounded_rect_transform(transform: &str) -> Option<([f64; 2], [f64; 1], [f64; 2])> {
+    fn parse_function(transform: &mut &str, name: &str) -> Option<Vec<f64>> {
+        *transform = transform.trim_start();
+        let expression = transform.strip_prefix(name)?.strip_prefix('(')?;
+        let end = expression.find(')')?;
+        let values = expression[..end]
+            .split_ascii_whitespace()
+            .map(|value| {
+                value
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|number| number.is_finite())
+            })
+            .collect::<Option<Vec<_>>>()?;
+        *transform = &expression[end + 1..];
+        Some(values)
+    }
+
+    let mut remaining = transform;
+    let translations = parse_function(&mut remaining, "translate")?;
+    let rotations = parse_function(&mut remaining, "rotate")?;
+    let scales = parse_function(&mut remaining, "scale")?;
+    if !remaining.trim().is_empty()
+        || translations.len() != 2
+        || rotations.len() != 1
+        || scales.len() != 2
+    {
+        return None;
+    }
+    Some((
+        [translations[0], translations[1]],
+        [rotations[0]],
+        [scales[0], scales[1]],
+    ))
 }
 
 fn qicut_parse_svg_path_mask(path: &str, view_width: f64, view_height: f64) -> Option<QiCutMask> {
