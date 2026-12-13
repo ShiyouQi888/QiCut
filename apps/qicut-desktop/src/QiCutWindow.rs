@@ -4983,7 +4983,18 @@ unsafe fn qicut_handle_caption_font_notification(
     if command != QICUT_CONTROL_CAPTION_VISUAL_FONT {
         return false;
     }
+    if notification == CBN_SELCHANGE as u16 {
+        if let Some(family) = qicut_font_picker::qicut_selected_font_picker_family(
+            hwnd,
+            QICUT_CONTROL_CAPTION_VISUAL_FONT,
+        ) && let Err(error) = qicut_editor::qicut_preview_caption_font_family(hwnd, &family)
+        {
+            qicut_set_status(format!("Caption font preview: {error}"));
+        }
+        return true;
+    }
     if notification == CBN_SELENDCANCEL as u16 {
+        qicut_editor::qicut_cancel_font_preview(hwnd);
         if let Some(values) = qicut_editor::qicut_selected_caption_visual_values() {
             qicut_font_picker::qicut_select_font_picker_family(
                 hwnd,
@@ -4996,6 +5007,7 @@ unsafe fn qicut_handle_caption_font_notification(
     if notification != CBN_SELENDOK as u16 {
         return false;
     }
+    qicut_editor::qicut_cancel_font_preview(hwnd);
     let Some(family) = qicut_font_picker::qicut_selected_font_picker_family(
         hwnd,
         QICUT_CONTROL_CAPTION_VISUAL_FONT,

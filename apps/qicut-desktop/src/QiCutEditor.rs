@@ -103,7 +103,8 @@ use windows_sys::Win32::{
 mod qicut_font_preview;
 
 pub(super) use qicut_font_preview::{
-    qicut_cancel_font_preview, qicut_preview_composition_font_family,
+    qicut_cancel_font_preview, qicut_preview_caption_font_family,
+    qicut_preview_composition_font_family,
 };
 
 #[path = "QiCutColorActivity.rs"]
