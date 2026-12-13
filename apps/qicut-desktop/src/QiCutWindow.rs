@@ -146,6 +146,7 @@ const QICUT_MENU_REPLACE_CLIP_ASSET: u32 = 0xD510;
 const QICUT_MENU_REMOVE_TIMELINE_TRANSITION: u32 = 0xD511;
 static QICUT_MOUSE_LEAVE_TRACKED: AtomicBool = AtomicBool::new(false);
 pub(super) const QICUT_WM_REFRESH: u32 = 0x8000 + 41;
+pub(super) const QICUT_WM_CAPTION_BATCH_SELECTION: u32 = 0x8000 + 48;
 const QICUT_WM_CANVAS_GENERATION_FINISHED: u32 = 0x8000 + 42;
 const QICUT_BUTTON_NEW: u16 = 4101;
 const QICUT_BUTTON_OPEN: u16 = 4102;
@@ -2226,6 +2227,14 @@ unsafe extern "system" fn qicut_window_proc(
                 InvalidateRect(hwnd, null(), 0);
                 0
             }
+            QICUT_WM_CAPTION_BATCH_SELECTION => {
+                QICUT_CAPTION_STYLE_EDITOR_OPEN.store(true, Ordering::Relaxed);
+                qicut_layout_caption_controls(hwnd);
+                qicut_sync_caption_controls(hwnd);
+                qicut_sync_caption_style_controls(hwnd);
+                InvalidateRect(hwnd, null(), 0);
+                0
+            }
             QICUT_WM_CANVAS_GENERATION_FINISHED => {
                 if let Some((node_id, result)) = qicut_editor::qicut_take_canvas_generation_result()
                 {
@@ -3985,11 +3994,12 @@ unsafe fn qicut_layout_caption_controls(hwnd: HWND) {
     let available_width = (client.right - left - 32).max(1);
     let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
     let controls_fit = timeline_top >= 350 && available_width >= 180;
+    let caption_style_selection_count = qicut_editor::qicut_caption_style_selection_count();
     let selected = qicut_editor::qicut_lock_state().map(|state| {
         (
             state.project.is_some(),
             state.selected_clip_id.is_some(),
-            state.selected_caption_id.is_some(),
+            state.selected_caption_id.is_some() || caption_style_selection_count > 0,
             state.sequence_settings_open,
             state.review_panel_open,
             state.canvas_panel_open,
@@ -4192,11 +4202,16 @@ unsafe fn qicut_layout_caption_controls(hwnd: HWND) {
             );
         }
         SetWindowTextW(styles_toggle, styles_toggle_label.as_ptr());
-        let style_scope_label = qicut_wide(match (caption_style_apply_all, has_caption) {
-            (true, _) => "Visual: All Cues",
-            (false, true) => "Visual: Selected Cue",
-            (false, false) => "Visual: Select a Cue",
-        });
+        let style_scope_text = if caption_style_apply_all {
+            "Visual: All Cues".to_owned()
+        } else if caption_style_selection_count > 1 {
+            format!("Visual: {} Selected Cues", caption_style_selection_count)
+        } else if has_caption {
+            "Visual: Selected Cue".to_owned()
+        } else {
+            "Visual: Select a Cue".to_owned()
+        };
+        let style_scope_label = qicut_wide(&style_scope_text);
         SetWindowTextW(style_scope, style_scope_label.as_ptr());
         ShowWindow(text, if show_caption { SW_SHOW } else { SW_HIDE });
         ShowWindow(settings_label, if show_caption { SW_SHOW } else { SW_HIDE });

@@ -66,7 +66,7 @@ mod qicut_caption_look;
 pub use qicut_caption_look::{
     QICUT_CAPTION_LOOK_MARKER, QiCutCaptionLook, QiCutCaptionLookDescriptor,
     qicut_caption_look_catalog, qicut_update_caption_look_for_cue,
-    qicut_update_caption_look_styles,
+    qicut_update_caption_look_for_cues, qicut_update_caption_look_styles,
 };
 #[path = "QiCutCaptionPlacement.rs"]
 mod qicut_caption_placement;

@@ -4,6 +4,8 @@
 //! `studio/server/film-subtitle.mjs`. Short-edge-relative `cqmin` and `em` values
 //! are kept in the WebVTT STYLE block and resolved against the active render frame.
 
+use std::collections::BTreeSet;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -219,6 +221,39 @@ pub fn qicut_update_caption_look_for_cue(
     ));
     qicut_validate_caption_style_blocks(&styles)?;
     Ok((updated_cue, styles))
+}
+
+/// Apply one generated look to a distinct group of cues in a single track-style result.
+pub fn qicut_update_caption_look_for_cues(
+    track: &QiCutTrack,
+    caption_ids: &[String],
+    look: QiCutCaptionLook,
+) -> Result<(Vec<QiCutCaptionCue>, Vec<String>), String> {
+    if caption_ids.is_empty() || caption_ids.len() > 256 {
+        return Err("caption_ids must contain 1–256 cue IDs".to_owned());
+    }
+
+    let mut unique_caption_ids = BTreeSet::new();
+    let mut updated_track = track.clone();
+    let mut updated_cues = Vec::with_capacity(caption_ids.len());
+    for caption_id in caption_ids {
+        if !unique_caption_ids.insert(caption_id.as_str()) {
+            return Err(format!(
+                "caption_ids contains a duplicate cue ID: {caption_id}"
+            ));
+        }
+        let (cue, styles) = qicut_update_caption_look_for_cue(&updated_track, caption_id, look)?;
+        let existing = updated_track
+            .captions
+            .iter_mut()
+            .find(|existing| existing.id == cue.id)
+            .ok_or_else(|| "caption cue not found".to_owned())?;
+        *existing = cue.clone();
+        updated_track.caption_styles = styles;
+        updated_cues.push(cue);
+    }
+
+    Ok((updated_cues, updated_track.caption_styles))
 }
 
 fn qicut_caption_cue_look_marker(caption_id: &str) -> String {
