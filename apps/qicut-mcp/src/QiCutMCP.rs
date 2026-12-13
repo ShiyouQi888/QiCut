@@ -491,6 +491,8 @@ pub struct QiCutCanvasGenerateImageInput {
     pub operation_id: String,
     pub board_id: String,
     pub node_id: String,
+    /// Adapter: openai_compatible, google_gemini, or fal. Defaults from the selected model.
+    pub provider: Option<String>,
     /// Override the provider service stored in the generation brief.
     #[schemars(length(min = 1, max = 64))]
     pub service_id: Option<String>,
@@ -5346,7 +5348,9 @@ impl QiCutMcpServer {
                 "controls": "native Play/Pause and Space key; desktop.playback_control exposes play, pause, seek, playback-only audio track solo, marked timeline range set/clear, and range playback over authenticated loopback IPC while the desktop context heartbeat is fresh; solo and marked ranges never change the project or exports"
             },
             "canvas_generation": {
-                "image": "canvas.generate_image runs a Canvas image brief through a configured OpenAI-compatible image service; incoming media edges become references, note edges become prompt context, and the imported result is linked back to the node",
+                "implemented_image_providers": ["openai_compatible", "google_gemini", "fal"],
+                "remaining_image_provider_adapters": ["OpenRouter image", "other OpenFilm image provider families"],
+                "image": "canvas.generate_image routes Canvas image briefs through configured OpenAI-compatible, Google Gemini, or Fal FLUX.2 services; provider can be explicit or inferred from Gemini/Fal model IDs, notes extend the prompt, provider-supported image edges become references, and the imported output is linked back to the node. Fal queue work resumes by reusing operation_id without resubmission; unsupported Fal reference and quality hints are reported in provider_notes",
                 "video": "canvas.generate_video runs a Canvas video brief through direct Google Gemini Omni, a supported OpenRouter model, or Fal Seedance/Kling; provider can be explicit or inferred from model ID, incoming image/video edges map to provider-supported frame/reference modes, and the imported output is linked back to the node. Fal Seedance can combine one bounded registered reference clip with reference images. OpenRouter and Fal tasks persist their Canvas target and pre-submit reservation; repeating the same operation polls, imports, and resumes without a second billable submission.",
                 "speech": "canvas.generate_speech runs a Canvas speech brief through a protected OpenAI-compatible TTS service or fixed-origin ElevenLabs/Inworld adapters; task text is spoken, supported note/style inputs become delivery instructions, and the imported audio asset is linked back to the node",
                 "music_and_sound_effects": "canvas.generate_audio runs music and sound_effect briefs through protected ElevenLabs, Doubao, or Fal services, each restricted to its exact HTTPS API origin; Fal queue jobs are durably checkpointed and resumed without another submission, and imported audio is linked back to the node"
@@ -7169,7 +7173,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "canvas.generate_image",
-        description = "Run a Canvas image brief through a user-configured OpenAI-compatible image service. Incoming image edges become references and note edges extend the prompt. The generated image is imported with provenance, linked to the node, and can flow through canvas.to_timeline. Reusing operation_id resumes an imported-but-unlinked result or returns the existing output without another provider call."
+        description = "Run a Canvas image brief through OpenAI-compatible, Google Gemini, or Fal FLUX.2. Provider defaults from a Gemini/Fal model ID, otherwise OpenAI-compatible. Incoming image edges become references where supported; note edges extend the prompt. The generated image is imported with provenance, linked to the node, and can flow through canvas.to_timeline. Fal queue work is resumable by repeating operation_id."
     )]
     async fn canvas_generate_image(
         &self,
@@ -7181,6 +7185,7 @@ impl QiCutMcpServer {
             operation_id,
             board_id,
             node_id,
+            provider,
             service_id,
             model,
             path,
@@ -7212,26 +7217,56 @@ impl QiCutMcpServer {
             );
         };
         let task = task.as_ref().clone();
-        let plan = match qicut_canvas_generation::qicut_prepare_canvas_image_plan(
-            board, &node_id, &task, service_id, model,
-        ) {
-            Ok(plan) => plan,
-            Err(error) => return Self::response_error(error.code, error.message),
-        };
         let asset_id = qicut_canvas_generation::qicut_canvas_generation_asset_id(
             &project_id,
             &board_id,
             &node_id,
             &operation_id,
         );
+        let model_hint = model.as_deref().or(task.model_id.as_deref());
+        let provider = match qicut_canvas_generation::qicut_select_canvas_image_provider(
+            provider.as_deref(),
+            model_hint,
+        ) {
+            Ok(provider) => provider,
+            Err(message) => {
+                return Self::response_error("UNSUPPORTED_CANVAS_IMAGE_PROVIDER", message);
+            }
+        };
+        let plan = match qicut_canvas_generation::qicut_prepare_canvas_image_plan(
+            qicut_canvas_generation::QiCutCanvasImagePlanRequest {
+                board,
+                node_id: &node_id,
+                task: &task,
+                provider,
+                service_override: service_id,
+                model_override: model,
+                fal_operation_id: &asset_id,
+            },
+        ) {
+            Ok(plan) => plan,
+            Err(error) => return Self::response_error(error.code, error.message),
+        };
+        if plan.provider != qicut_canvas_generation::QiCutCanvasImageProvider::OpenAiCompatible
+            && path.is_some()
+        {
+            return Self::response_error(
+                "UNSUPPORTED_CANVAS_GENERATION_OPTION",
+                "path override is available only for OpenAI-compatible image services",
+            );
+        }
 
         if let Some(asset) = project.assets.iter().find(|asset| asset.id == asset_id) {
-            let has_matching_provenance = asset
+            let matching_generation = asset
                 .provenance
                 .as_ref()
                 .and_then(|provenance| provenance.generation.as_ref())
-                == Some(&plan.expected_generation);
-            if !has_matching_provenance {
+                .is_some_and(|generation| {
+                    qicut_canvas_generation::qicut_canvas_image_generation_matches(
+                        generation, &plan,
+                    )
+                });
+            if !matching_generation {
                 return Self::response_error(
                     "CANVAS_GENERATION_ID_CONFLICT",
                     "operation_id was already used for a different Canvas generation request",
@@ -7243,8 +7278,10 @@ impl QiCutMcpServer {
                     "revision": project.revision,
                     "board_id": board_id,
                     "node_id": node_id,
+                    "provider": plan.provider.name(),
                     "asset_id": asset_id,
                     "asset": asset,
+                    "provider_notes": plan.provider_notes,
                     "already_completed": true
                 }));
             }
@@ -7264,40 +7301,150 @@ impl QiCutMcpServer {
                     ),
                 );
             }
-            let Json(image_response) = self
-                .image_generate(Parameters(QiCutImageGenerateInput {
-                    project_id: project_id.clone(),
-                    service_id: plan.service_id.clone(),
-                    path,
-                    asset_id: Some(asset_id.clone()),
-                    model: plan.model.clone(),
-                    prompt: plan.prompt.clone(),
-                    ratio: Some(plan.ratio.clone()),
-                    size: Some(plan.size.clone()),
-                    quality: Some(plan.quality.clone()),
-                    transparent: Some(plan.transparent),
-                    reference_asset_ids: (!plan.reference_asset_ids.is_empty())
-                        .then(|| plan.reference_asset_ids.clone()),
-                    mask_asset_id: plan.mask_asset_id.clone(),
-                    markup_asset_id: None,
-                    format: Some(plan.format.clone()),
-                    frames: plan.frame_count,
-                    frame_duration_ms: plan.frame_duration_ms,
-                }))
-                .await;
-            if !image_response.ok {
-                return Json(image_response);
-            }
-            if image_response
-                .data
-                .as_ref()
-                .and_then(|data| data.pointer("/asset/id"))
-                .and_then(Value::as_str)
-                != Some(asset_id.as_str())
-            {
+
+            let generated_asset_id = match plan.provider {
+                qicut_canvas_generation::QiCutCanvasImageProvider::OpenAiCompatible => {
+                    let Json(image_response) = self
+                        .image_generate(Parameters(QiCutImageGenerateInput {
+                            project_id: project_id.clone(),
+                            service_id: plan.service_id.clone(),
+                            path,
+                            asset_id: Some(asset_id.clone()),
+                            model: plan.model.clone(),
+                            prompt: plan.prompt.clone(),
+                            ratio: Some(plan.ratio.clone()),
+                            size: Some(plan.size.clone()),
+                            quality: Some(plan.quality.clone()),
+                            transparent: Some(plan.transparent),
+                            reference_asset_ids: (!plan.reference_asset_ids.is_empty())
+                                .then(|| plan.reference_asset_ids.clone()),
+                            mask_asset_id: plan.mask_asset_id.clone(),
+                            markup_asset_id: None,
+                            format: Some(plan.format.clone()),
+                            frames: plan.frame_count,
+                            frame_duration_ms: plan.frame_duration_ms,
+                        }))
+                        .await;
+                    if !image_response.ok {
+                        return Json(image_response);
+                    }
+                    image_response
+                        .data
+                        .as_ref()
+                        .and_then(|data| data.pointer("/asset/id"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                }
+                qicut_canvas_generation::QiCutCanvasImageProvider::GoogleGemini => {
+                    let Json(image_response) = self
+                        .google_image_generate(Parameters(QiCutGoogleImageGenerateInput {
+                            project_id: project_id.clone(),
+                            service_id: plan.service_id.clone(),
+                            model: plan.model.clone(),
+                            prompt: plan.prompt.clone(),
+                            aspect_ratio: Some(plan.ratio.clone()),
+                            size: Some(plan.size.clone()),
+                            quality: Some(plan.quality.clone()),
+                            reference_image_asset_ids: plan.reference_asset_ids.clone(),
+                            asset_id: asset_id.clone(),
+                            expected_revision,
+                            operation_id: format!("{asset_id}_import"),
+                        }))
+                        .await;
+                    if !image_response.ok {
+                        return Json(image_response);
+                    }
+                    image_response
+                        .data
+                        .as_ref()
+                        .and_then(|data| data.pointer("/asset/id"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                }
+                qicut_canvas_generation::QiCutCanvasImageProvider::Fal => {
+                    let fal_operation_id = asset_id.clone();
+                    let Json(submit_response) = self
+                        .fal_image_submit(Parameters(QiCutFalImageSubmitInput {
+                            project_id: project_id.clone(),
+                            service_id: plan.service_id.clone(),
+                            model: plan.model.clone(),
+                            prompt: plan.prompt.clone(),
+                            aspect_ratio: Some(plan.ratio.clone()),
+                            size: Some(plan.size.clone()),
+                            operation_id: fal_operation_id.clone(),
+                        }))
+                        .await;
+                    if !submit_response.ok {
+                        return Json(submit_response);
+                    }
+                    let Json(status_response) = self
+                        .fal_image_status(Parameters(QiCutFalImageOperationInput {
+                            project_id: project_id.clone(),
+                            operation_id: fal_operation_id.clone(),
+                        }))
+                        .await;
+                    if !status_response.ok {
+                        return Json(status_response);
+                    }
+                    let status = status_response
+                        .data
+                        .as_ref()
+                        .and_then(|data| data.pointer("/job/status"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown");
+                    if matches!(status, "failed" | "cancelled") {
+                        return Self::response_error(
+                            "FAL_GENERATION_FAILED",
+                            format!(
+                                "Fal image generation ended with status {status}; inspect media.fal_image_jobs before starting a new operation"
+                            ),
+                        );
+                    }
+                    if !matches!(status, "accepted" | "in_progress" | "completed") {
+                        return Self::response_error(
+                            "FAL_STATUS_INVALID",
+                            "Fal image status was missing or unsupported",
+                        );
+                    }
+                    if status != "completed" {
+                        return Self::response_ok(json!({
+                            "project_id": project_id,
+                            "board_id": board_id,
+                            "node_id": node_id,
+                            "provider": "fal",
+                            "operation_id": operation_id,
+                            "asset_id": asset_id,
+                            "job": status_response.data.as_ref().and_then(|data| data.get("job")),
+                            "provider_notes": plan.provider_notes,
+                            "pending": true,
+                            "next_tool": "canvas.generate_image",
+                            "resume_with_same_operation_id": true
+                        }));
+                    }
+                    let Json(take_response) = self
+                        .fal_image_take(Parameters(QiCutFalImageTakeInput {
+                            project_id: project_id.clone(),
+                            operation_id: fal_operation_id,
+                            asset_id: asset_id.clone(),
+                            expected_revision,
+                            import_operation_id: format!("{asset_id}_import"),
+                        }))
+                        .await;
+                    if !take_response.ok {
+                        return Json(take_response);
+                    }
+                    take_response
+                        .data
+                        .as_ref()
+                        .and_then(|data| data.pointer("/asset/id"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                }
+            };
+            if generated_asset_id.as_deref() != Some(asset_id.as_str()) {
                 return Self::response_error(
                     "IMAGE_RESPONSE_INVALID",
-                    "image service did not import the expected idempotent Canvas asset",
+                    "the selected image provider did not import the expected idempotent Canvas asset",
                 );
             }
         }
@@ -7350,8 +7497,10 @@ impl QiCutMcpServer {
                 "revision": current_project.revision,
                 "board_id": board_id,
                 "node_id": node_id,
+                "provider": plan.provider.name(),
                 "asset_id": asset_id,
                 "asset": asset,
+                "provider_notes": plan.provider_notes,
                 "already_completed": true
             }));
         }
@@ -7371,12 +7520,14 @@ impl QiCutMcpServer {
                 "the provider result is not registered in the project",
             );
         };
-        if asset
+        let matching_generation = asset
             .provenance
             .as_ref()
             .and_then(|provenance| provenance.generation.as_ref())
-            != Some(&plan.expected_generation)
-        {
+            .is_some_and(|generation| {
+                qicut_canvas_generation::qicut_canvas_image_generation_matches(generation, &plan)
+            });
+        if !matching_generation {
             return Self::response_error(
                 "CANVAS_GENERATION_ID_CONFLICT",
                 "registered asset provenance does not match the Canvas generation request",
@@ -7405,8 +7556,10 @@ impl QiCutMcpServer {
                 "project_id": project_id,
                 "board_id": board_id,
                 "node_id": node_id,
+                "provider": plan.provider.name(),
                 "asset_id": asset_id,
                 "asset": asset,
+                "provider_notes": plan.provider_notes,
                 "canvas_mutation": mutation,
                 "already_completed": false
             })),
@@ -7414,6 +7567,7 @@ impl QiCutMcpServer {
             Err(error) => Self::response_error("INTERNAL", error.to_string()),
         }
     }
+
     async fn qicut_generate_canvas_openrouter_video(
         &self,
         execution: QiCutCanvasOpenRouterVideoExecution,

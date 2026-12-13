@@ -8,6 +8,7 @@ use qicut_project::{
 };
 
 pub(super) struct QiCutCanvasImagePlan {
+    pub(super) provider: QiCutCanvasImageProvider,
     pub(super) service_id: String,
     pub(super) model: String,
     pub(super) prompt: String,
@@ -20,7 +21,25 @@ pub(super) struct QiCutCanvasImagePlan {
     pub(super) mask_asset_id: Option<String>,
     pub(super) frame_count: Option<u8>,
     pub(super) frame_duration_ms: Option<u32>,
+    pub(super) provider_notes: Vec<String>,
     pub(super) expected_generation: QiCutAssetGeneration,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum QiCutCanvasImageProvider {
+    OpenAiCompatible,
+    GoogleGemini,
+    Fal,
+}
+
+impl QiCutCanvasImageProvider {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::OpenAiCompatible => "openai_compatible",
+            Self::GoogleGemini => "google_gemini",
+            Self::Fal => "fal",
+        }
+    }
 }
 
 pub(super) struct QiCutCanvasGenerationError {
@@ -28,13 +47,50 @@ pub(super) struct QiCutCanvasGenerationError {
     pub(super) message: String,
 }
 
+pub(super) struct QiCutCanvasImagePlanRequest<'a> {
+    pub(super) board: &'a QiCutCanvasBoard,
+    pub(super) node_id: &'a str,
+    pub(super) task: &'a QiCutCanvasGeneration,
+    pub(super) provider: QiCutCanvasImageProvider,
+    pub(super) service_override: Option<String>,
+    pub(super) model_override: Option<String>,
+    pub(super) fal_operation_id: &'a str,
+}
+
+pub(super) fn qicut_select_canvas_image_provider(
+    provider_override: Option<&str>,
+    model_hint: Option<&str>,
+) -> Result<QiCutCanvasImageProvider, String> {
+    if let Some(provider) = provider_override
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return match provider {
+            "openai_compatible" => Ok(QiCutCanvasImageProvider::OpenAiCompatible),
+            "google_gemini" => Ok(QiCutCanvasImageProvider::GoogleGemini),
+            "fal" => Ok(QiCutCanvasImageProvider::Fal),
+            _ => Err("provider must be openai_compatible, google_gemini, or fal".to_owned()),
+        };
+    }
+    Ok(match model_hint.unwrap_or_default() {
+        model if model.starts_with("gemini-") => QiCutCanvasImageProvider::GoogleGemini,
+        model if model.starts_with("fal-ai/") => QiCutCanvasImageProvider::Fal,
+        _ => QiCutCanvasImageProvider::OpenAiCompatible,
+    })
+}
+
 pub(super) fn qicut_prepare_canvas_image_plan(
-    board: &QiCutCanvasBoard,
-    node_id: &str,
-    task: &QiCutCanvasGeneration,
-    service_override: Option<String>,
-    model_override: Option<String>,
+    request: QiCutCanvasImagePlanRequest<'_>,
 ) -> Result<QiCutCanvasImagePlan, QiCutCanvasGenerationError> {
+    let QiCutCanvasImagePlanRequest {
+        board,
+        node_id,
+        task,
+        provider,
+        service_override,
+        model_override,
+        fal_operation_id,
+    } = request;
     if task.media_kind != QiCutCanvasMediaKind::Image {
         return Err(qicut_error(
             "UNSUPPORTED_CANVAS_GENERATION",
@@ -206,67 +262,172 @@ pub(super) fn qicut_prepare_canvas_image_plan(
         prompt.push_str("\n\nAdditional visual instructions:\n");
         prompt.push_str(markup);
     }
+    let prompt_limit = if provider == QiCutCanvasImageProvider::OpenAiCompatible {
+        4096
+    } else {
+        8192
+    };
     if prompt.trim().is_empty()
-        || prompt.chars().count() > 4096
+        || prompt.chars().count() > prompt_limit
         || prompt
             .chars()
             .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
     {
         return Err(qicut_error(
             "INVALID_IMAGE_REQUEST",
-            "combined Canvas prompt and note context must contain 1-4096 printable characters",
+            format!(
+                "combined Canvas prompt and note context must contain 1-{prompt_limit} printable characters"
+            ),
         ));
     }
     let mask_asset_id = options.mask_asset_id.clone();
-    if reference_asset_ids.len() + usize::from(mask_asset_id.is_some()) > 16 {
+    if provider == QiCutCanvasImageProvider::OpenAiCompatible
+        && reference_asset_ids.len() + usize::from(mask_asset_id.is_some()) > 16
+    {
         return Err(qicut_error(
             "INVALID_IMAGE_REQUEST",
             "connected image references and mask together are limited to 16 assets",
         ));
     }
-    if mask_asset_id.is_some() && reference_asset_ids.is_empty() {
+    if provider == QiCutCanvasImageProvider::OpenAiCompatible
+        && mask_asset_id.is_some()
+        && reference_asset_ids.is_empty()
+    {
         return Err(qicut_error(
             "INVALID_IMAGE_REQUEST",
             "a Canvas mask requires at least one incoming image reference",
         ));
     }
 
-    let (width, height) = super::qicut_openfilm_image_dimensions(&ratio, &size)
-        .ok_or_else(|| qicut_error("INVALID_IMAGE_REQUEST", "invalid image dimensions"))?;
-    let mut parameters = BTreeMap::from([
-        ("aspect_ratio".to_owned(), ratio.clone()),
-        ("size".to_owned(), size.clone()),
-        ("width".to_owned(), width.to_string()),
-        ("height".to_owned(), height.to_string()),
-        ("quality".to_owned(), quality.clone()),
-        ("output_format".to_owned(), format.clone()),
-        ("transparent".to_owned(), options.transparent.to_string()),
-    ]);
-    if let Some(frames) = frame_count {
-        parameters.insert("frame_count".to_owned(), frames.to_string());
-    }
-    if let Some(frame_duration_ms) = frame_duration_ms {
-        parameters.insert(
-            "frame_duration_ms".to_owned(),
-            frame_duration_ms.to_string(),
-        );
-    }
-    if !reference_asset_ids.is_empty() {
-        parameters.insert(
-            "reference_asset_ids".to_owned(),
-            reference_asset_ids.join(","),
-        );
-    }
-    if let Some(mask_asset_id) = &mask_asset_id {
-        parameters.insert("mask_asset_id".to_owned(), mask_asset_id.clone());
-    }
+    let mut provider_notes = Vec::new();
+    let (provider_name, parameters) = match provider {
+        QiCutCanvasImageProvider::OpenAiCompatible => {
+            let (width, height) = super::qicut_openfilm_image_dimensions(&ratio, &size)
+                .ok_or_else(|| qicut_error("INVALID_IMAGE_REQUEST", "invalid image dimensions"))?;
+            let mut parameters = BTreeMap::from([
+                ("aspect_ratio".to_owned(), ratio.clone()),
+                ("size".to_owned(), size.clone()),
+                ("width".to_owned(), width.to_string()),
+                ("height".to_owned(), height.to_string()),
+                ("quality".to_owned(), quality.clone()),
+                ("output_format".to_owned(), format.clone()),
+                ("transparent".to_owned(), options.transparent.to_string()),
+            ]);
+            if let Some(frames) = frame_count {
+                parameters.insert("frame_count".to_owned(), frames.to_string());
+            }
+            if let Some(frame_duration_ms) = frame_duration_ms {
+                parameters.insert(
+                    "frame_duration_ms".to_owned(),
+                    frame_duration_ms.to_string(),
+                );
+            }
+            if !reference_asset_ids.is_empty() {
+                parameters.insert(
+                    "reference_asset_ids".to_owned(),
+                    reference_asset_ids.join(","),
+                );
+            }
+            if let Some(mask_asset_id) = &mask_asset_id {
+                parameters.insert("mask_asset_id".to_owned(), mask_asset_id.clone());
+            }
+            (service_id.clone(), parameters)
+        }
+        QiCutCanvasImageProvider::GoogleGemini => {
+            if format != "png" || options.transparent || mask_asset_id.is_some() {
+                return Err(qicut_error(
+                    "UNSUPPORTED_CANVAS_GENERATION_OPTION",
+                    "Google Gemini Canvas image generation supports PNG only and does not support transparency or masks",
+                ));
+            }
+            let request = super::qicut_google_image::QiCutGoogleImageRequest {
+                service_id: service_id.clone(),
+                model: model.clone(),
+                prompt: prompt.clone(),
+                aspect_ratio: Some(ratio.clone()),
+                size: Some(size.clone()),
+                quality: Some(quality.clone()),
+                reference_image_asset_ids: reference_asset_ids.clone(),
+            };
+            super::qicut_google_image::qicut_google_image_validate_request(&request)
+                .map_err(|message| qicut_error("INVALID_IMAGE_REQUEST", message))?;
+            let effective_size = if model == "gemini-3.1-flash-lite-image" {
+                "1k"
+            } else if size != "1k" {
+                size.as_str()
+            } else if matches!(quality.as_str(), "high" | "xhigh" | "max") {
+                "2k"
+            } else {
+                "1k"
+            };
+            let mut parameters = BTreeMap::from([
+                ("aspect_ratio".to_owned(), ratio.clone()),
+                ("requested_size".to_owned(), size.clone()),
+                ("effective_size".to_owned(), effective_size.to_owned()),
+                ("quality".to_owned(), quality.clone()),
+            ]);
+            if !reference_asset_ids.is_empty() {
+                parameters.insert(
+                    "reference_image_asset_ids".to_owned(),
+                    reference_asset_ids.join(","),
+                );
+            }
+            ("Google Gemini".to_owned(), parameters)
+        }
+        QiCutCanvasImageProvider::Fal => {
+            if format != "png" || options.transparent || mask_asset_id.is_some() {
+                return Err(qicut_error(
+                    "UNSUPPORTED_CANVAS_GENERATION_OPTION",
+                    "Fal FLUX.2 Canvas generation supports PNG only and does not support transparency or masks",
+                ));
+            }
+            if size == "4k" {
+                return Err(qicut_error(
+                    "INVALID_IMAGE_REQUEST",
+                    "Fal FLUX.2 Canvas generation supports only 1k or 2k output",
+                ));
+            }
+            if options.quality.is_some() {
+                provider_notes.push("Fal FLUX.2 does not accept a quality setting; the Canvas quality hint was not sent.".to_owned());
+            }
+            if !reference_asset_ids.is_empty() {
+                provider_notes.push(format!(
+                    "Fal FLUX.2 does not support image references; {} connected media input(s) were not sent.",
+                    reference_asset_ids.len()
+                ));
+            }
+            let request = super::qicut_fal_image::QiCutFalImageRequest {
+                model: model.clone(),
+                prompt: prompt.clone(),
+                aspect_ratio: Some(ratio.clone()),
+                size: Some(size.clone()),
+            };
+            let plan = super::qicut_fal_image::qicut_fal_image_plan(&request)
+                .map_err(|message| qicut_error("INVALID_IMAGE_REQUEST", message))?;
+            let parameters = BTreeMap::from([
+                ("operation_id".to_owned(), fal_operation_id.to_owned()),
+                ("service_id".to_owned(), service_id.clone()),
+                (
+                    "queue_endpoint".to_owned(),
+                    super::qicut_fal_image::QICUT_FAL_IMAGE_QUEUE_ORIGIN.to_owned(),
+                ),
+                ("aspect_ratio".to_owned(), plan.aspect_ratio),
+                ("size".to_owned(), plan.size),
+                ("requested_width".to_owned(), plan.width.to_string()),
+                ("requested_height".to_owned(), plan.height.to_string()),
+                ("output_format".to_owned(), "png".to_owned()),
+            ]);
+            ("Fal AI".to_owned(), parameters)
+        }
+    };
     let expected_generation = QiCutAssetGeneration {
-        provider: service_id.clone(),
+        provider: provider_name,
         model: Some(model.clone()),
         prompt: Some(prompt.clone()),
         parameters,
     };
     Ok(QiCutCanvasImagePlan {
+        provider,
         service_id,
         model,
         prompt,
@@ -279,8 +440,23 @@ pub(super) fn qicut_prepare_canvas_image_plan(
         mask_asset_id,
         frame_count,
         frame_duration_ms,
+        provider_notes,
         expected_generation,
     })
+}
+
+pub(super) fn qicut_canvas_image_generation_matches(
+    generation: &QiCutAssetGeneration,
+    plan: &QiCutCanvasImagePlan,
+) -> bool {
+    let mut actual_parameters = generation.parameters.clone();
+    if plan.provider == QiCutCanvasImageProvider::Fal {
+        actual_parameters.remove("request_id");
+    }
+    generation.provider == plan.expected_generation.provider
+        && generation.model == plan.expected_generation.model
+        && generation.prompt == plan.expected_generation.prompt
+        && actual_parameters == plan.expected_generation.parameters
 }
 
 pub(super) fn qicut_canvas_generation_asset_id(
