@@ -93,6 +93,8 @@ mod qicut_video_references;
 mod qicut_vision_tools;
 #[path = "QiCutVoiceCatalog.rs"]
 mod qicut_voice_catalog;
+#[path = "QiCutVolcengineImage.rs"]
+mod qicut_volcengine_image;
 #[path = "QiCutXmemlExport.rs"]
 mod qicut_xmeml_export;
 #[path = "QiCutXmemlImport.rs"]
@@ -1994,6 +1996,47 @@ pub struct QiCutGoogleImageGenerateInput {
     /// Ordered registered PNG/JPEG/WebP assets to use as image references.
     #[serde(default)]
     #[schemars(length(max = 14))]
+    pub reference_image_asset_ids: Vec<String>,
+    /// New project-unique QiCut asset ID for the generated image.
+    #[schemars(length(min = 1, max = 96))]
+    pub asset_id: String,
+    /// Current revision returned by project.inspect.
+    pub expected_revision: u64,
+    /// Unique operation ID used to make the media import idempotent.
+    #[schemars(length(min = 1, max = 128))]
+    pub operation_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutVolcengineImageModelsInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutVolcengineImageGenerateInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+    /// Stable ID returned by service.list; configure the exact Volcengine Ark origin.
+    #[schemars(length(min = 1, max = 64))]
+    pub service_id: String,
+    /// Seedream image model ID returned by media.volcengine_image_models.
+    #[schemars(length(min = 1, max = 128))]
+    pub model: String,
+    /// Image prompt; limited to 8192 printable characters.
+    #[schemars(length(min = 1, max = 8192))]
+    pub prompt: String,
+    /// Exact output aspect ratio; defaults to 3:2.
+    #[schemars(length(min = 1, max = 8))]
+    pub aspect_ratio: Option<String>,
+    /// Requested output size: 1k or 2k; 4k is accepted and clamped to 2k; defaults to 1k.
+    #[schemars(length(min = 1, max = 8))]
+    pub size: Option<String>,
+    /// Generate a transparent PNG background when true.
+    pub transparent: Option<bool>,
+    /// Ordered registered PNG/JPEG/WebP QiCut image asset IDs, up to ten and 8 MiB total inline bytes.
+    #[serde(default)]
+    #[schemars(length(max = 10))]
     pub reference_image_asset_ids: Vec<String>,
     /// New project-unique QiCut asset ID for the generated image.
     #[schemars(length(min = 1, max = 96))]
@@ -5754,6 +5797,8 @@ impl QiCutMcpServer {
                 "media.index_waveform",
                 "media.google_image_models",
                 "media.google_image_generate",
+                "media.volcengine_image_models",
+                "media.volcengine_image_generate",
                 "media.openrouter_image_models",
                 "media.openrouter_image_generate",
                 "media.google_video_models",
@@ -6649,7 +6694,7 @@ impl QiCutMcpServer {
             "OpenRouter video generation uses an exact protected https://openrouter.ai service and an OpenFilm-aligned model snapshot; it supports model-bounded registered reference image sets, optional first/last frames, and Gemini Omni inline registered video editing (MP4/QuickTime/WebM, 48 MiB, 30 seconds). Direct Google Gemini Omni generation uses the exact protected generativelanguage.googleapis.com origin, text/registered image inputs, and fixed-origin output download. It also uploads one registered MP4/QuickTime/WebM reference clip through the Google Files API resumable flow (up to 30 seconds and 200 MiB), optionally paired with reference images; clip input preserves its aspect ratio when omitted. Inline images are capped at 64 MiB encoded per Google request; OpenRouter inline media is capped at 66 MiB and HeyGen images at 5 MB each. OpenRouter task IDs and reference asset IDs are saved in QiCut-OpenRouter-Video-Jobs.json (200 records; no credentials/signed URLs), with restart-safe polling, fixed-origin MP4 take, probe and generation provenance. Canvas OpenRouter jobs persist board/node/operation bindings and a pre-submit reservation; Canvas Fal jobs persist the same binding in QiCut-Fal-Video-Jobs.json beside their request fingerprint, task ID, prompt, and reference IDs. `canvas.generate_video` resumes either task and refuses an ambiguous re-submit after restart; Fal outputs are imported with provenance and linked by a revision-checked undoable edit after the brief and inputs are revalidated. Google generation is a synchronous one-shot and cannot be automatically retried. Fal supports four Seedance/Kling text, frame, and Seedance image-reference models through media.fal_video_*; Seedance also accepts one registered MP4/QuickTime/WebM reference clip up to 14 MiB encoded, optionally combined with reference images, through a bounded inline request. The standalone `media.fal_video_submit` workflow supports the same clip-edit and speech-driven models with registered inputs. Canvas also routes Kling O3 Edit/Reference, Luma Ray 3.2 Modify, MiniMax H3 Max Recast, OmniHuman/Kling Avatar talking-picture, and Sync-3 lip-sync through its durable Fal job path. Fal audio cloning, live account/model discovery, provider cost approval, and the remaining video model families remain unsupported; downloaded video cap is 200 MiB."
         );
         capabilities["provider_image_generation"] = json!(
-            "Direct Google Gemini image generation supports registered image references, eight aspect ratios, model-bounded 1K/2K/4K output, structured provenance, and managed QiCut imports through the exact protected generativelanguage.googleapis.com origin; its synchronous one-shot request is not automatically retried. OpenRouter image generation supports its pinned OpenFilm-aligned model snapshot, registered image references, eight ratios, model-bounded 1K/2K/4K sizing, quality/transparency rules, bounded PNG/JPEG/WebP output validation, and provenance-aware import through the exact protected openrouter.ai origin; requests are synchronous one-shots with no automatic retry. Fal FLUX.2 Pro and Max support prompt-only PNGs, eight OpenFilm aspect ratios, and 1K/2K sizing through a durable project-local queue journal, fixed queue/CDN origins, status recovery, and provenance-aware import. Existing image.generate remains the OpenAI-compatible image/editing and animation-capable GIF path. Fal references, masks/markup, transparency, live model discovery, and provider cost approval remain unavailable."
+            "Direct Google Gemini image generation supports registered image references, eight aspect ratios, model-bounded 1K/2K/4K output, structured provenance, and managed QiCut imports through the exact protected generativelanguage.googleapis.com origin; its synchronous one-shot request is not automatically retried. Volcengine Seedream 5.5 supports registered references, eight aspect ratios, 1K/2K PNG output, and transparent backgrounds through the exact protected ark.cn-beijing.volces.com origin; the bounded one-shot tool requires explicit AI-agent approval and is never retried automatically. OpenRouter image generation supports its pinned OpenFilm-aligned model snapshot, registered image references, eight ratios, model-bounded 1K/2K/4K sizing, quality/transparency rules, bounded PNG/JPEG/WebP output validation, and provenance-aware import through the exact protected openrouter.ai origin; requests are synchronous one-shots with no automatic retry. Fal FLUX.2 Pro and Max support prompt-only PNGs, eight OpenFilm aspect ratios, and 1K/2K sizing through a durable project-local queue journal, fixed queue/CDN origins, status recovery, and provenance-aware import. Existing image.generate remains the OpenAI-compatible image/editing and animation-capable GIF path. Fal references, masks/markup, live model discovery, and durable submit-resume support for synchronous image provider calls remain incomplete."
         );
         capabilities["provider_web_search"] = json!({
             "tools": ["media.brave_web_search", "media.tavily_web_search", "media.tavily_web_extract"],
@@ -6693,6 +6738,8 @@ impl QiCutMcpServer {
                 json!("media.google_video_generate"),
                 json!("media.google_image_models"),
                 json!("media.google_image_generate"),
+                json!("media.volcengine_image_models"),
+                json!("media.volcengine_image_generate"),
                 json!("media.brave_web_search"),
                 json!("media.tavily_web_search"),
                 json!("media.tavily_web_extract"),
@@ -13507,6 +13554,23 @@ impl QiCutMcpServer {
     }
 
     #[tool(
+        name = "media.volcengine_image_models",
+        description = "List QiCut's pinned Volcengine Seedream 5.5 image model, eight supported aspect ratios, 1K/2K sizes, registered reference image limits, PNG output, and transparency support. This offline catalog makes no provider request."
+    )]
+    fn volcengine_image_models(
+        &self,
+        Parameters(input): Parameters<QiCutVolcengineImageModelsInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        Self::response_ok(json!({
+            "project_id": input.project_id,
+            "catalog": qicut_volcengine_image::qicut_volcengine_image_models()
+        }))
+    }
+
+    #[tool(
         name = "media.google_image_generate",
         description = "Generate one billable image directly through the configured Google Gemini API, then import the verified PNG/JPEG/WebP into QiCut with structured prompt/model/options provenance. Supports text and model-bounded registered image references. Checks expected_revision before generation, uses no automatic provider retries, and rechecks revision before a non-destructive media import."
     )]
@@ -13686,6 +13750,187 @@ impl QiCutMcpServer {
             "project_id": input.project_id,
             "provider": "Google Gemini",
             "model": model,
+            "asset": imported.asset,
+            "mutation": imported.mutation,
+            "media_info": imported.media_info,
+            "project_revision_rebased": import_revision != input.expected_revision,
+            "automatic_provider_retries": false
+        }))
+    }
+
+    #[tool(
+        name = "media.volcengine_image_generate",
+        description = "Make one potentially billable Volcengine Seedream 5.5 image request through the exact protected Ark origin and import the verified PNG with prompt/model/options provenance. Supports eight ratios, 1K/2K output (a 4K request is clamped to 2K), transparent backgrounds, and up to ten registered PNG/JPEG/WebP references within 8 MiB combined. Checks expected_revision, requires explicit QiCut desktop approval for AI-agent calls, and never retries automatically; after an ambiguous failure, inspect provider usage before submitting another operation.",
+        annotations(read_only_hint = false)
+    )]
+    async fn volcengine_image_generate(
+        &self,
+        Parameters(input): Parameters<QiCutVolcengineImageGenerateInput>,
+    ) -> Json<QiCutToolResponse> {
+        if input.asset_id.is_empty()
+            || input.asset_id.len() > 96
+            || input.asset_id.chars().any(char::is_control)
+            || input.operation_id.is_empty()
+            || input.operation_id.len() > 128
+            || input.operation_id.chars().any(char::is_control)
+        {
+            return Self::response_error(
+                "INVALID_GENERATION_REQUEST",
+                "asset_id and operation_id must contain printable characters within their documented limits",
+            );
+        }
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        if project.revision != input.expected_revision {
+            return Self::response_error(
+                "REVISION_CONFLICT",
+                format!(
+                    "expected project revision {}, current revision is {}",
+                    input.expected_revision, project.revision
+                ),
+            );
+        }
+        if project
+            .assets
+            .iter()
+            .any(|asset| asset.id == input.asset_id)
+        {
+            return Self::response_error(
+                "ASSET_ID_CONFLICT",
+                format!("asset ID {} is already registered", input.asset_id),
+            );
+        }
+        let request = qicut_volcengine_image::QiCutVolcengineImageRequest {
+            service_id: input.service_id.clone(),
+            model: input.model.clone(),
+            prompt: input.prompt.clone(),
+            aspect_ratio: input.aspect_ratio.clone(),
+            size: input.size.clone(),
+            transparent: input.transparent.unwrap_or(false),
+            reference_image_asset_ids: input.reference_image_asset_ids.clone(),
+        };
+        if let Err(message) =
+            qicut_volcengine_image::qicut_volcengine_image_validate_request(&request)
+        {
+            return Self::response_error("INVALID_GENERATION_REQUEST", message);
+        }
+        let store = self.store.clone();
+        let worker_request = request.clone();
+        let expected_revision = input.expected_revision;
+        let generated = tokio::task::spawn_blocking(move || {
+            let latest_project = store.snapshot().map_err(|error| error.to_string())?;
+            if latest_project.revision != expected_revision {
+                return Err(format!(
+                    "expected project revision {expected_revision}, current revision is {}",
+                    latest_project.revision
+                ));
+            }
+            let services =
+                QiCutServiceStore::for_current_user().map_err(|error| error.to_string())?;
+            qicut_volcengine_image::qicut_volcengine_image_generate(
+                &store,
+                &latest_project,
+                &services,
+                &worker_request,
+            )
+        })
+        .await;
+        let generated = match generated {
+            Ok(Ok(generated)) => generated,
+            Ok(Err(message)) if message.starts_with("expected project revision ") => {
+                return Self::response_error("REVISION_CONFLICT", message);
+            }
+            Ok(Err(message)) => {
+                return Self::response_error("VOLCENGINE_IMAGE_GENERATION_FAILED", message);
+            }
+            Err(error) => {
+                return Self::response_error(
+                    "VOLCENGINE_IMAGE_GENERATION_FAILED",
+                    format!("Seedream worker failed: {error}"),
+                );
+            }
+        };
+        let import_revision = match self.store.snapshot() {
+            Ok(project) => {
+                if project
+                    .assets
+                    .iter()
+                    .any(|asset| asset.id == input.asset_id)
+                {
+                    return Self::response_error(
+                        "VOLCENGINE_IMAGE_IMPORT_FAILED",
+                        format!(
+                            "Seedream generated an image, but asset ID {} was registered while generation was running. Check provider usage before submitting again.",
+                            input.asset_id
+                        ),
+                    );
+                }
+                project.revision
+            }
+            Err(error) => {
+                return Self::response_error(
+                    "VOLCENGINE_IMAGE_IMPORT_FAILED",
+                    format!(
+                        "Seedream generated an image, but QiCut could not read the project before importing it: {error}. Check provider usage before submitting again."
+                    ),
+                );
+            }
+        };
+        let model = generated.model.clone();
+        let provenance = qicut_volcengine_image::qicut_volcengine_image_generation(
+            &generated,
+            &request.service_id,
+        );
+        let imported = match qicut_provider_media_import::qicut_import_provider_media(
+            self.store.clone(),
+            qicut_provider_media_import::QiCutProviderMediaImportRequest {
+                bytes: generated.bytes,
+                content_type: "image/png".to_owned(),
+                expected_kind: QiCutAssetKind::Image,
+                asset_id: input.asset_id,
+                expected_revision: import_revision,
+                operation_id: input.operation_id,
+                provenance: QiCutAssetProvenance {
+                    source: "volcengine://ark.cn-beijing.volces.com/api/v3/images/generations"
+                        .to_owned(),
+                    license: None,
+                    attribution: Some("Generated through the user's Volcengine account".to_owned()),
+                    generation: Some(provenance),
+                },
+                provider: "Volcengine Seedream".to_owned(),
+            },
+        )
+        .await
+        {
+            Ok(imported) => imported,
+            Err(error) => {
+                let detail = match error {
+                    qicut_provider_media_import::QiCutProviderMediaImportError::Media(message)
+                    | qicut_provider_media_import::QiCutProviderMediaImportError::Worker(message) => {
+                        message
+                    }
+                    qicut_provider_media_import::QiCutProviderMediaImportError::Project(error) => {
+                        format!("{}: {error}", error.code())
+                    }
+                };
+                return Self::response_error(
+                    "VOLCENGINE_IMAGE_IMPORT_FAILED",
+                    format!(
+                        "Seedream generated an image, but QiCut could not import it: {detail}. Check provider usage before submitting again."
+                    ),
+                );
+            }
+        };
+        Self::response_ok(json!({
+            "project_id": input.project_id,
+            "provider": "Volcengine Seedream",
+            "model": model,
+            "aspect_ratio": generated.aspect_ratio,
+            "requested_size": generated.requested_size,
+            "effective_size": generated.effective_size,
+            "provider_notes": generated.provider_notes,
             "asset": imported.asset,
             "mutation": imported.mutation,
             "media_info": imported.media_info,

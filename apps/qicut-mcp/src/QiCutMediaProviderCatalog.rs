@@ -110,6 +110,19 @@ pub(super) fn qicut_media_provider_catalog(services: &[QiCutServiceSummary]) -> 
             "notes": "Search is read-only and uses safe search. The provider-neutral media.search_remote/media.take_remote tools are preferred; take repeats the selected search and records the source page, license, and contributor attribution."
         }),
         json!({
+            "id": "volcengine_seedream_image",
+            "name": "Volcengine Seedream image generation",
+            "media_kinds": ["image"],
+            "actions": ["list_models", "generate"],
+            "tools": ["media.volcengine_image_models", "media.volcengine_image_generate"],
+            "configuration": {"required": true, "type": "configured_qicut_service", "https_origin": "https://ark.cn-beijing.volces.com", "matching_services": provider_service("ark.cn-beijing.volces.com")},
+            "may_contact_network": true,
+            "may_incur_provider_costs": true,
+            "automatic_submit_retry": false,
+            "ai_agent_approval_required": true,
+            "notes": "Seedream 5.5 supports PNG at eight ratios and 1K/2K, transparent backgrounds, and up to ten registered image references within an 8 MiB combined inline limit. The synchronous one-shot tool requires explicit QiCut desktop approval for AI-agent calls; after an ambiguous failure, inspect provider usage before retrying."
+        }),
+        json!({
             "id": "google_gemini_image",
             "name": "Google Gemini image generation",
             "media_kinds": ["image"],
@@ -252,7 +265,7 @@ pub(super) fn qicut_media_provider_catalog(services: &[QiCutServiceSummary]) -> 
         "providers": providers,
         "limitations": [
             "This catalog describes QiCut's implemented MCP workflows; it is not the full OpenFilm provider registry.",
-            "Other provider-specific media search, model families, public reference-media relay, and provider cost-approval workflows remain unavailable."
+            "Other provider-specific media search, model families, public reference-media relay, and durable submit-resume or cross-provider cost-estimate workflows remain unavailable."
         ]
     })
 }
