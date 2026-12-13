@@ -182,6 +182,18 @@ pub(super) fn qicut_media_provider_catalog(services: &[QiCutServiceSummary]) -> 
             "notes": "Uses the pinned Gemini TTS model and 30-voice snapshot; the catalog does not check account access."
         }),
         json!({
+            "id": "openrouter_image",
+            "name": "OpenRouter image generation",
+            "media_kinds": ["image"],
+            "actions": ["list_models", "generate"],
+            "tools": ["media.openrouter_image_models", "media.openrouter_image_generate", "canvas.generate_image"],
+            "configuration": {"required": true, "type": "configured_qicut_service", "https_origin": "https://openrouter.ai", "matching_services": provider_service("openrouter.ai")},
+            "may_contact_network": true,
+            "may_incur_provider_costs": true,
+            "automatic_submit_retry": false,
+            "notes": "Uses a pinned OpenFilm-aligned image model snapshot and registered project image references. Generation is a synchronous one-shot request; outputs are verified before import and no automatic retry occurs. Masks and markup are unsupported."
+        }),
+        json!({
             "id": "openrouter_video",
             "name": "OpenRouter video generation",
             "media_kinds": ["video"],

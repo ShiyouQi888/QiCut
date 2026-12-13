@@ -30,6 +30,7 @@ pub(super) enum QiCutCanvasImageProvider {
     OpenAiCompatible,
     GoogleGemini,
     Fal,
+    OpenRouter,
 }
 
 impl QiCutCanvasImageProvider {
@@ -38,6 +39,7 @@ impl QiCutCanvasImageProvider {
             Self::OpenAiCompatible => "openai_compatible",
             Self::GoogleGemini => "google_gemini",
             Self::Fal => "fal",
+            Self::OpenRouter => "openrouter",
         }
     }
 }
@@ -69,12 +71,20 @@ pub(super) fn qicut_select_canvas_image_provider(
             "openai_compatible" => Ok(QiCutCanvasImageProvider::OpenAiCompatible),
             "google_gemini" => Ok(QiCutCanvasImageProvider::GoogleGemini),
             "fal" => Ok(QiCutCanvasImageProvider::Fal),
-            _ => Err("provider must be openai_compatible, google_gemini, or fal".to_owned()),
+            "openrouter" => Ok(QiCutCanvasImageProvider::OpenRouter),
+            _ => Err(
+                "provider must be openai_compatible, google_gemini, fal, or openrouter".to_owned(),
+            ),
         };
     }
     Ok(match model_hint.unwrap_or_default() {
         model if model.starts_with("gemini-") => QiCutCanvasImageProvider::GoogleGemini,
         model if model.starts_with("fal-ai/") => QiCutCanvasImageProvider::Fal,
+        model
+            if super::qicut_openrouter_image::qicut_openrouter_image_model_is_supported(model) =>
+        {
+            QiCutCanvasImageProvider::OpenRouter
+        }
         _ => QiCutCanvasImageProvider::OpenAiCompatible,
     })
 }
@@ -203,6 +213,12 @@ pub(super) fn qicut_prepare_canvas_image_plan(
     };
     let frame_duration_ms =
         (format == "gif").then(|| u32::from(options.frame_duration_ms.unwrap_or(200)));
+    if provider == QiCutCanvasImageProvider::OpenRouter && format != "png" {
+        return Err(qicut_error(
+            "UNSUPPORTED_CANVAS_GENERATION_FORMAT",
+            "OpenRouter Canvas image generation supports PNG output only",
+        ));
+    }
 
     let mut prompt = task.prompt.clone();
     let mut reference_asset_ids = Vec::new();
@@ -281,6 +297,14 @@ pub(super) fn qicut_prepare_canvas_image_plan(
         ));
     }
     let mask_asset_id = options.mask_asset_id.clone();
+    if provider == QiCutCanvasImageProvider::OpenRouter
+        && (mask_asset_id.is_some() || options.markup.is_some())
+    {
+        return Err(qicut_error(
+            "UNSUPPORTED_CANVAS_GENERATION_OPTION",
+            "OpenRouter Canvas image generation does not support masks or markup options",
+        ));
+    }
     if provider == QiCutCanvasImageProvider::OpenAiCompatible
         && reference_asset_ids.len() + usize::from(mask_asset_id.is_some()) > 16
     {
@@ -418,6 +442,22 @@ pub(super) fn qicut_prepare_canvas_image_plan(
                 ("output_format".to_owned(), "png".to_owned()),
             ]);
             ("Fal AI".to_owned(), parameters)
+        }
+        QiCutCanvasImageProvider::OpenRouter => {
+            let request = super::qicut_openrouter_image::QiCutOpenRouterImageRequest {
+                service_id: service_id.clone(),
+                model: model.clone(),
+                prompt: prompt.clone(),
+                aspect_ratio: Some(ratio.clone()),
+                size: Some(size.clone()),
+                quality: Some(quality.clone()),
+                transparent: options.transparent,
+                reference_image_asset_ids: reference_asset_ids.clone(),
+            };
+            let image_plan = super::qicut_openrouter_image::qicut_openrouter_image_plan(&request)
+                .map_err(|message| qicut_error("INVALID_IMAGE_REQUEST", message))?;
+            provider_notes.extend(image_plan.provider_notes.iter().cloned());
+            ("OpenRouter".to_owned(), image_plan.provenance_parameters)
         }
     };
     let expected_generation = QiCutAssetGeneration {
