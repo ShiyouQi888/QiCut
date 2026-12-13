@@ -232,6 +232,18 @@ pub(super) fn qicut_media_provider_catalog(services: &[QiCutServiceSummary]) -> 
             "notes": "Uses the pinned Gemini TTS model and 30-voice snapshot; the catalog does not check account access."
         }),
         json!({
+            "id": "groq_speech",
+            "name": "Groq Whisper and Orpheus speech",
+            "media_kinds": ["audio"],
+            "actions": ["transcribe", "synthesize_speech", "list_voices"],
+            "tools": ["audio.transcribe", "audio.synthesize", "audio.voice_catalog"],
+            "configuration": {"required": true, "type": "configured_qicut_service", "https_origin": "https://api.groq.com", "credential_header": "Authorization: Bearer {key}", "matching_services": provider_service("api.groq.com")},
+            "may_contact_network": true,
+            "may_incur_provider_costs": true,
+            "automatic_submit_retry": false,
+            "notes": "Whisper uses whisper-large-v3-turbo or whisper-large-v3 with verbose word timestamps and a 100 MiB normalized audio limit. Orpheus uses English or Saudi Arabic models, twelve bundled voices, WAV output, and a 200-character text limit."
+        }),
+        json!({
             "id": "mimo_tts",
             "name": "Xiaomi MiMo speech synthesis",
             "media_kinds": ["audio"],

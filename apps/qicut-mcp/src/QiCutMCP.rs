@@ -51,6 +51,8 @@ mod qicut_google_image;
 mod qicut_google_speech;
 #[path = "QiCutGoogleVideo.rs"]
 mod qicut_google_video;
+#[path = "QiCutGroqSpeech.rs"]
+mod qicut_groq_speech;
 #[path = "QiCutLibraryPreview.rs"]
 mod qicut_library_preview;
 #[path = "QiCutMcpConnectors.rs"]
@@ -11394,7 +11396,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "audio.transcribe",
-        description = "Transcribe one registered QiCut audio or video asset through a configured OpenAI-compatible endpoint or fixed-origin MiMo ASR. QiCut extracts the first audio stream and normalizes it to mono 16 kHz MP3 at 32 kbps; OpenAI-compatible uploads are capped at 25 MiB and MiMo source/prepared audio at 100 MiB. MiMo splits at pauses into chunks up to 30 seconds when FFmpeg can analyze the media; if splitting fails, one bounded full-file request is used. Word times are estimated by character position and are approximate. Returns text, timed words/segments, and source-relative WebVTT. Provider requests are sent once without automatic retry."
+        description = "Transcribe one registered QiCut audio or video asset through a configured OpenAI-compatible endpoint or fixed-origin Groq Whisper/MiMo ASR. QiCut extracts the first audio stream and normalizes it to mono 16 kHz MP3 at 32 kbps; OpenAI-compatible uploads are capped at 25 MiB and Groq/MiMo source/prepared audio at 100 MiB. MiMo splits at pauses into chunks up to 30 seconds when FFmpeg can analyze the media; if splitting fails, one bounded full-file request is used. MiMo word times are approximate character-based estimates; Groq may return provider word timestamps. Returns text, timed words/segments, and source-relative WebVTT. Provider requests are sent once without automatic retry."
     )]
     async fn audio_transcribe(
         &self,
@@ -11420,6 +11422,130 @@ impl QiCutMcpServer {
         let model = input.model.trim();
         if model.is_empty() {
             return Self::response_error("INVALID_TRANSCRIPTION_REQUEST", "model cannot be empty");
+        }
+        let groq_asr = match qicut_groq_speech::qicut_select_groq_asr_provider(
+            input.provider.as_deref(),
+            model,
+        ) {
+            Ok(selected) => selected,
+            Err(message) => {
+                return Self::response_error("UNSUPPORTED_TRANSCRIPTION_PROVIDER", message);
+            }
+        };
+        if groq_asr {
+            if input
+                .path
+                .as_deref()
+                .is_some_and(|path| !path.trim().is_empty())
+            {
+                return Self::response_error(
+                    "INVALID_TRANSCRIPTION_REQUEST",
+                    "Groq Whisper uses a fixed endpoint; path overrides are not supported",
+                );
+            }
+            let speech_source_path = match self.store.resolve_asset_path(&asset.relative_path) {
+                Ok(path) => path,
+                Err(error) => return Self::response_error(error.code(), error.to_string()),
+            };
+            let source_metadata = match fs::symlink_metadata(&speech_source_path) {
+                Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
+                    metadata
+                }
+                Ok(_) => {
+                    return Self::response_error(
+                        "INVALID_ASSET",
+                        "audio source is not a regular file",
+                    );
+                }
+                Err(error) => return Self::response_error("ASSET_READ_ERROR", error.to_string()),
+            };
+            if source_metadata.len() >= qicut_groq_speech::QICUT_GROQ_ASR_MAX_INPUT_BYTES {
+                return Self::response_error(
+                    "SPEECH_PREPARATION_FAILED",
+                    "Groq Whisper accepts source audio files under 100 MiB",
+                );
+            }
+            let services = match QiCutServiceStore::for_current_user() {
+                Ok(services) => services,
+                Err(error) => {
+                    return Self::response_error("SERVICE_SETTINGS_ERROR", error.to_string());
+                }
+            };
+            if let Err(message) =
+                qicut_groq_speech::qicut_groq_validate_service(&services, &input.service_id)
+            {
+                return Self::response_error("SERVICE_CONFIGURATION_ERROR", message);
+            }
+            let speech_upload = match qicut_prepare_speech_upload(
+                &speech_source_path,
+                qicut_groq_speech::QICUT_GROQ_ASR_MAX_INPUT_BYTES,
+            )
+            .await
+            {
+                Ok(upload) => upload,
+                Err(error) => {
+                    return Self::response_error("SPEECH_PREPARATION_FAILED", error.to_string());
+                }
+            };
+            let prepared_audio_bytes = speech_upload.size_bytes();
+            let speech_path = speech_upload.path().to_path_buf();
+            let service_id = input.service_id.clone();
+            let model = model.to_owned();
+            let model_for_worker = model.clone();
+            let language = input.language.clone();
+            let prompt = input.prompt.clone();
+            let services_for_worker = services.clone();
+            let generated = tokio::task::spawn_blocking(move || {
+                qicut_groq_speech::qicut_groq_transcribe_speech(
+                    &services_for_worker,
+                    &service_id,
+                    &model_for_worker,
+                    &speech_path,
+                    language.as_deref(),
+                    prompt.as_deref(),
+                )
+            })
+            .await;
+            drop(speech_upload);
+            let response = match generated {
+                Ok(Ok(response)) => response,
+                Ok(Err(message)) => {
+                    return Self::response_error("TRANSCRIPTION_REQUEST_FAILED", message);
+                }
+                Err(error) => {
+                    return Self::response_error(
+                        "TRANSCRIPTION_REQUEST_FAILED",
+                        format!("Groq ASR worker failed: {error}"),
+                    );
+                }
+            };
+            let mut transcription = match qicut_parse_transcription_payload(&response) {
+                Ok(transcription) => transcription,
+                Err(message) => {
+                    return Self::response_error("TRANSCRIPTION_RESPONSE_INVALID", message);
+                }
+            };
+            if let Some(object) = transcription.as_object_mut() {
+                object.insert(
+                    "word_timing_method".to_owned(),
+                    json!("provider word timestamps"),
+                );
+            }
+            return Self::response_ok(json!({
+                "project_id": input.project_id,
+                "asset_id": input.asset_id,
+                "service_id": input.service_id,
+                "provider": "groq",
+                "model": model,
+                "provider_requests": 1,
+                "prepared_audio_bytes": prepared_audio_bytes,
+                "source_kind": match asset.kind {
+                    QiCutAssetKind::Audio => "audio",
+                    QiCutAssetKind::Video => "video",
+                    QiCutAssetKind::Image => "image",
+                },
+                "transcription": transcription
+            }));
         }
         let mimo_asr = match qicut_mimo_speech::qicut_select_mimo_asr_provider(
             input.provider.as_deref(),
@@ -11661,7 +11787,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "audio.synthesize",
-        description = "Generate a voice-over through a configured OpenAI-compatible endpoint or fixed-origin ElevenLabs, Inworld, Cartesia, Doubao, Google Gemini, and MiMo adapters. QiCut handles provider MP3/base64 or streamed/inline PCM, imports verified media into the project, and records prompt, provider, model, voice, and output provenance. Configure protected credentials with qicut service commands; provider requests are sent once without automatic retry."
+        description = "Generate a voice-over through a configured OpenAI-compatible endpoint or fixed-origin Groq Orpheus, ElevenLabs, Inworld, Cartesia, Doubao, Google Gemini, and MiMo adapters. QiCut handles provider MP3/base64 or streamed/inline PCM, imports verified media into the project, and records prompt, provider, model, voice, and output provenance. Configure protected credentials with qicut service commands; provider requests are sent once without automatic retry."
     )]
     async fn audio_synthesize(
         &self,
@@ -11680,6 +11806,95 @@ impl QiCutMcpServer {
             speed,
             instructions,
         } = input;
+        let groq_speech = match qicut_groq_speech::qicut_select_groq_tts_provider(
+            provider_override.as_deref(),
+            model.trim(),
+        ) {
+            Ok(selected) => selected,
+            Err(message) => return Self::response_error("UNSUPPORTED_AUDIO_MODEL", message),
+        };
+        if groq_speech {
+            let request = match qicut_groq_speech::qicut_prepare_groq_speech_request(
+                model.trim(),
+                &voice,
+                &text,
+                format.as_deref(),
+                speed,
+                instructions.as_deref(),
+                path.as_deref(),
+            ) {
+                Ok(request) => request,
+                Err(message) => return Self::response_error("INVALID_SYNTHESIS_REQUEST", message),
+            };
+            let project = match self.project_for(&project_id) {
+                Ok(project) => project,
+                Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+            };
+            if asset_id
+                .as_ref()
+                .is_some_and(|id| project.assets.iter().any(|asset| asset.id == *id))
+            {
+                return Self::response_error(
+                    "ASSET_ID_CONFLICT",
+                    format!(
+                        "asset ID {} is already registered",
+                        asset_id.unwrap_or_default()
+                    ),
+                );
+            }
+            let request_id = match qicut_speech_stream_adapters::qicut_new_uuid_v4() {
+                Ok(request_id) => request_id,
+                Err(message) => return Self::response_error("SPEECH_REQUEST_ID_FAILED", message),
+            };
+            let request_service_id = service_id.clone();
+            let request_model = request.model.clone();
+            let request_voice = request.voice.clone();
+            let request_text = request.text.clone();
+            let request_id_for_worker = request_id.clone();
+            let generated = tokio::task::spawn_blocking(move || {
+                let services =
+                    QiCutServiceStore::for_current_user().map_err(|error| error.to_string())?;
+                qicut_groq_speech::qicut_groq_synthesize_speech(
+                    &services,
+                    &request_service_id,
+                    &request,
+                )
+                .map_err(|error| format!("{error}; request_id={request_id_for_worker}"))
+            })
+            .await;
+            let generated = match generated {
+                Ok(Ok(generated)) => generated,
+                Ok(Err(message)) => return Self::response_error("SPEECH_PROVIDER_FAILED", message),
+                Err(error) => {
+                    return Self::response_error(
+                        "SPEECH_PROVIDER_FAILED",
+                        format!("Groq speech worker failed: {error}; request_id={request_id}"),
+                    );
+                }
+            };
+            return match qicut_speech_import::qicut_import_speech_audio(
+                self.store.clone(),
+                qicut_speech_import::QiCutSpeechAudioImportInput {
+                    project_id,
+                    base_revision: project.revision,
+                    service_id,
+                    provider_id: "groq".to_owned(),
+                    provider_name: "Groq".to_owned(),
+                    model: request_model,
+                    voice: request_voice,
+                    prompt: request_text,
+                    bytes: generated.bytes,
+                    request_id,
+                    word_timings: Vec::new(),
+                    asset_id,
+                },
+            )
+            .await
+            {
+                Ok(data) => Self::response_ok(data),
+                Err(message) => Self::response_error("SPEECH_IMPORT_FAILED", message),
+            };
+        }
         let mimo_speech = match qicut_mimo_speech::qicut_select_mimo_speech_provider(
             provider_override.as_deref(),
             model.trim(),
@@ -12060,7 +12275,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "audio.voice_catalog",
-        description = "Search the bundled OpenFilm voice catalog and Google Gemini/MiMo TTS snapshots by provider, TTS model, exact language, gender, tag, featured status, or text. Returns stable provider-specific voice IDs and model IDs in bounded pages. This catalog is discovery metadata only; it does not verify live account availability."
+        description = "Search the bundled OpenFilm voice catalog and Groq/Google Gemini/MiMo TTS snapshots by provider, TTS model, exact language, gender, tag, featured status, or text. Returns stable provider-specific voice IDs and model IDs in bounded pages. This catalog is discovery metadata only; it does not verify live account availability."
     )]
     fn audio_voice_catalog(
         &self,

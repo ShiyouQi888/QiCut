@@ -1,4 +1,4 @@
-//! Read-only OpenFilm and Google Gemini voice catalog used by QiCut's AI voice discovery tool.
+//! Read-only OpenFilm and provider voice snapshots used by QiCut's AI voice discovery tool.
 
 use std::sync::OnceLock;
 
@@ -10,30 +10,37 @@ fn qicut_catalog() -> &'static Value {
     QICUT_VOICE_CATALOG.get_or_init(|| {
         let mut catalog: Value = serde_json::from_str(include_str!("QiCut-Voice-Catalog.json"))
             .expect("bundled QiCut voice catalog must be valid JSON");
+        let groq = super::qicut_groq_speech::qicut_groq_speech_voice_catalog();
         let google = super::qicut_google_speech::qicut_google_speech_voice_catalog();
         let mimo = super::qicut_mimo_speech::qicut_mimo_speech_voice_catalog();
         let object = catalog
             .as_object_mut()
             .expect("bundled QiCut voice catalog root must be an object");
-        object.insert("version".to_owned(), json!(3));
+        object.insert("version".to_owned(), json!(4));
         object.insert(
             "source".to_owned(),
-            json!("OpenFilm packages/openfilm/library/voices.json plus Google Gemini and MiMo TTS voice snapshots from packages/openfilm/studio/server/providers/google.mjs and mimo.mjs"),
+            json!("OpenFilm packages/openfilm/library/voices.json plus Groq, Google Gemini, and MiMo TTS voice snapshots from packages/openfilm/studio/server/providers/groq.mjs, google.mjs, and mimo.mjs"),
         );
         object
             .get_mut("providers")
             .and_then(Value::as_array_mut)
             .expect("bundled QiCut voice catalog providers must be an array")
-            .extend([google["provider"].clone(), mimo["provider"].clone()]);
+            .extend([groq["provider"].clone(), google["provider"].clone(), mimo["provider"].clone()]);
         object
             .get_mut("voices")
             .and_then(Value::as_array_mut)
             .expect("bundled QiCut voice catalog voices must be an array")
             .extend(
-                google["voices"]
+                groq["voices"]
                     .as_array()
-                    .expect("Google Gemini TTS voices must be an array")
+                    .expect("Groq TTS voices must be an array")
                     .iter()
+                    .chain(
+                        google["voices"]
+                            .as_array()
+                            .expect("Google Gemini TTS voices must be an array")
+                            .iter(),
+                    )
                     .chain(
                         mimo["voices"]
                             .as_array()
