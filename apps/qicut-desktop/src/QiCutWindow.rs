@@ -143,6 +143,7 @@ const QICUT_MENU_COMPOUND_CLIPS: u32 = 0xD50D;
 const QICUT_MENU_PASTE_AT_POINT: u32 = 0xD50E;
 const QICUT_MENU_TOGGLE_SPEED_MODE: u32 = 0xD50F;
 const QICUT_MENU_REPLACE_CLIP_ASSET: u32 = 0xD510;
+const QICUT_MENU_REMOVE_TIMELINE_TRANSITION: u32 = 0xD511;
 static QICUT_MOUSE_LEAVE_TRACKED: AtomicBool = AtomicBool::new(false);
 pub(super) const QICUT_WM_REFRESH: u32 = 0x8000 + 41;
 const QICUT_WM_CANVAS_GENERATION_FINISHED: u32 = 0x8000 + 42;
@@ -987,6 +988,13 @@ unsafe extern "system" fn qicut_window_proc(
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
                 }
+                if qicut_handle_timeline_transition_click(hwnd, lparam) {
+                    if qicut_editor::qicut_timeline_transition_drag_active() {
+                        SetCapture(hwnd);
+                    }
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
                 if qicut_begin_timeline_audio_gain_drag(hwnd, lparam) {
                     SetCapture(hwnd);
                     InvalidateRect(hwnd, null(), 0);
@@ -1213,6 +1221,11 @@ unsafe extern "system" fn qicut_window_proc(
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
                 }
+                if qicut_editor::qicut_timeline_transition_drag_active() {
+                    qicut_editor::qicut_update_timeline_transition_drag((lparam as i16) as i32);
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
                 if qicut_editor::qicut_timeline_keyframe_drag_active() {
                     qicut_editor::qicut_update_timeline_keyframe_drag((lparam as i16) as i32);
                     InvalidateRect(hwnd, null(), 0);
@@ -1391,6 +1404,10 @@ unsafe extern "system" fn qicut_window_proc(
                 }
                 if qicut_editor::qicut_timeline_fade_drag_active() {
                     qicut_editor::qicut_cancel_timeline_fade_drag();
+                    InvalidateRect(hwnd, null(), 0);
+                }
+                if qicut_editor::qicut_timeline_transition_drag_active() {
+                    qicut_editor::qicut_cancel_timeline_transition_drag();
                     InvalidateRect(hwnd, null(), 0);
                 }
                 if qicut_editor::qicut_timeline_audio_gain_drag_active() {
@@ -1752,6 +1769,15 @@ unsafe extern "system" fn qicut_window_proc(
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
                 }
+                if qicut_editor::qicut_timeline_transition_drag_active() {
+                    qicut_editor::qicut_update_timeline_transition_drag((lparam as i16) as i32);
+                    if let Err(error) = qicut_editor::qicut_finish_timeline_transition_drag() {
+                        qicut_set_status(format!("Transition adjustment failed: {error}"));
+                    }
+                    ReleaseCapture();
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
                 if qicut_editor::qicut_caption_timeline_drag_active() {
                     qicut_editor::qicut_update_caption_timeline_drag((lparam as i16) as i32);
                     if let Err(error) =
@@ -2028,6 +2054,14 @@ unsafe extern "system" fn qicut_window_proc(
                     && qicut_editor::qicut_timeline_marker_drag_active()
                 {
                     qicut_editor::qicut_cancel_timeline_marker_drag();
+                    ReleaseCapture();
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
+                if wparam as u32 == u32::from(VK_ESCAPE)
+                    && qicut_editor::qicut_timeline_transition_drag_active()
+                {
+                    qicut_editor::qicut_cancel_timeline_transition_drag();
                     ReleaseCapture();
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
@@ -9611,6 +9645,127 @@ unsafe fn qicut_begin_timeline_fade_drag(hwnd: HWND, lparam: LPARAM) -> bool {
     })
 }
 
+unsafe fn qicut_handle_timeline_transition_click(hwnd: HWND, lparam: LPARAM) -> bool {
+    let mut client = RECT::default();
+    unsafe { GetClientRect(hwnd, &mut client) };
+    let x = (lparam as i16) as i32;
+    let y = ((lparam >> 16) as i16) as i32;
+    let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
+    let track_area_top = timeline_top + 54;
+    let timeline_left = 390;
+    let timeline_right = client.right - qicut_editor::qicut_inspector_panel_width(client.right);
+    let timeline_width = (timeline_right - timeline_left - 12).max(1) as f64;
+    if x < timeline_left || x >= timeline_left + timeline_width as i32 || y < track_area_top {
+        return false;
+    }
+    let Some(state) = qicut_editor::qicut_lock_state() else {
+        return false;
+    };
+    let Some(project) = state.project.as_ref() else {
+        return false;
+    };
+    let Some(sequence) = project
+        .sequences
+        .iter()
+        .find(|sequence| Some(&sequence.id) == state.selected_sequence_id.as_ref())
+    else {
+        return false;
+    };
+    let display_duration_us = qicut_timeline::qicut_timeline_display_duration_us(sequence);
+    let (view_start_us, view_duration_us) = qicut_timeline::qicut_timeline_view_range(
+        display_duration_us,
+        state.timeline_zoom,
+        state.timeline_scroll_us,
+    );
+    if view_duration_us == 0 {
+        return false;
+    }
+    let visible_rows = qicut_timeline::qicut_visible_track_rows_for_state(
+        sequence,
+        state.timeline_track_scroll,
+        &state,
+        None,
+    );
+    let hit = project
+        .transitions
+        .iter()
+        .rev()
+        .filter(|transition| transition.sequence_id == sequence.id)
+        .find_map(|transition| {
+            let block = qicut_timeline::qicut_timeline_transition_block(
+                &state,
+                sequence,
+                transition,
+                &visible_rows,
+                qicut_timeline::QiCutTimelineTransitionViewport {
+                    left: timeline_left,
+                    width: timeline_width,
+                    track_area_top,
+                    view_start_us,
+                    view_duration_us,
+                },
+            )?;
+            if x < block.left || x >= block.right || y < block.top || y >= block.bottom {
+                return None;
+            }
+            let range = block.range;
+            let handle = if block.actual_right - block.actual_left >= 12 {
+                let start_handle = range.resize_start
+                    && range.start_us >= view_start_us
+                    && x.abs_diff(block.actual_left) <= 7;
+                let end_handle = range.resize_end
+                    && range.end_us <= view_start_us.saturating_add(view_duration_us)
+                    && x.abs_diff(block.actual_right) <= 7;
+                match (start_handle, end_handle) {
+                    (true, true) => Some(
+                        if x.abs_diff(block.actual_left) <= x.abs_diff(block.actual_right) {
+                            qicut_editor::QiCutTimelineTransitionResizeHandle::Start
+                        } else {
+                            qicut_editor::QiCutTimelineTransitionResizeHandle::End
+                        },
+                    ),
+                    (true, false) => Some(qicut_editor::QiCutTimelineTransitionResizeHandle::Start),
+                    (false, true) => Some(qicut_editor::QiCutTimelineTransitionResizeHandle::End),
+                    (false, false) => None,
+                }
+            } else {
+                None
+            };
+            Some((
+                transition.id.clone(),
+                range.anchor_us,
+                range.resize_mode,
+                handle,
+                sequence.frame_rate,
+            ))
+        });
+    let Some((transition_id, anchor_us, resize_mode, handle, frame_rate)) = hit else {
+        return false;
+    };
+    drop(state);
+    if !qicut_editor::qicut_select_timeline_transition(&transition_id) {
+        return false;
+    }
+    if let Some(handle) = handle {
+        let _ = qicut_editor::qicut_begin_timeline_transition_drag(
+            qicut_editor::QiCutTimelineTransitionDragStart {
+                transition_id,
+                anchor_us,
+                resize_mode,
+                handle,
+                cursor_x: x,
+                timeline_left,
+                timeline_width_px: timeline_width,
+                view_start_us,
+                view_duration_us,
+                sequence_duration_us: display_duration_us,
+                frame_rate,
+            },
+        );
+    }
+    true
+}
+
 unsafe fn qicut_handle_timeline_click(hwnd: HWND, lparam: LPARAM) -> bool {
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
@@ -9621,9 +9776,12 @@ unsafe fn qicut_handle_timeline_click(hwnd: HWND, lparam: LPARAM) -> bool {
         return false;
     }
     let track_area_top = timeline_top + 54;
-    let Some(state) = qicut_editor::qicut_lock_state() else {
+    let Some(mut state) = qicut_editor::qicut_lock_state() else {
         return false;
     };
+    if x >= 390 && y >= track_area_top {
+        state.selected_timeline_transition_id = None;
+    }
     let Some(project) = state.project.as_ref() else {
         return false;
     };
@@ -10491,30 +10649,106 @@ fn qicut_handle_timeline_clip_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
     if track.locked {
         return true;
     }
-    let Some(row_layout) = qicut_timeline::qicut_visible_track_rows_for_state(
+    let visible_rows = qicut_timeline::qicut_visible_track_rows_for_state(
         sequence,
         state.timeline_track_scroll,
         &state,
         None,
-    )
-    .get(visible_row)
-    .copied() else {
+    );
+    let Some(row_layout) = visible_rows.get(visible_row).copied() else {
         return false;
     };
-    let lane_top = track_area_top + row_layout.y_offset + row_layout.base_height_px + 4;
-    if y >= lane_top {
-        return false;
-    }
     let display_duration_us = qicut_timeline::qicut_timeline_display_duration_us(sequence);
     let (view_start_us, view_duration_us) = qicut_timeline::qicut_timeline_view_range(
         display_duration_us,
         state.timeline_zoom,
         state.timeline_scroll_us,
     );
-    if view_duration_us == 0 {
-        return false;
+    if view_duration_us > 0 {
+        let transition_id = state.project.as_ref().and_then(|project| {
+            project
+                .transitions
+                .iter()
+                .rev()
+                .filter(|transition| transition.sequence_id == sequence.id)
+                .find_map(|transition| {
+                    let block = qicut_timeline::qicut_timeline_transition_block(
+                        &state,
+                        sequence,
+                        transition,
+                        &visible_rows,
+                        qicut_timeline::QiCutTimelineTransitionViewport {
+                            left: timeline_left,
+                            width: timeline_width,
+                            track_area_top,
+                            view_start_us,
+                            view_duration_us,
+                        },
+                    )?;
+                    if block.range.track_index != track_index
+                        || x < block.left
+                        || x >= block.right
+                        || y < block.top
+                        || y >= block.bottom
+                    {
+                        return None;
+                    }
+                    Some(transition.id.clone())
+                })
+        });
+        if let Some(transition_id) = transition_id {
+            drop(state);
+            if !qicut_editor::qicut_select_timeline_transition(&transition_id) {
+                return true;
+            }
+            let menu = unsafe { CreatePopupMenu() };
+            if menu.is_null() {
+                return true;
+            }
+            let label = qicut_wide("Remove Transition");
+            let appended = unsafe {
+                AppendMenuW(
+                    menu,
+                    MF_STRING,
+                    QICUT_MENU_REMOVE_TIMELINE_TRANSITION as usize,
+                    label.as_ptr(),
+                )
+            } != 0;
+            if !appended {
+                unsafe { DestroyMenu(menu) };
+                return true;
+            }
+            let mut point = POINT { x, y };
+            if unsafe { ClientToScreen(hwnd, &mut point) } == 0 {
+                unsafe { DestroyMenu(menu) };
+                return true;
+            }
+            let command = unsafe {
+                TrackPopupMenu(
+                    menu,
+                    TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                    point.x,
+                    point.y,
+                    0,
+                    hwnd,
+                    null(),
+                ) as u32
+            };
+            unsafe { DestroyMenu(menu) };
+            if command == QICUT_MENU_REMOVE_TIMELINE_TRANSITION
+                && let Err(error) = qicut_editor::qicut_remove_timeline_transition(&transition_id)
+            {
+                qicut_set_status(format!("Transition removal failed: {error}"));
+            }
+            unsafe { InvalidateRect(hwnd, null(), 0) };
+            return true;
+        }
     }
     let view_end_us = view_start_us.saturating_add(view_duration_us);
+    let lane_top = track_area_top + row_layout.y_offset + row_layout.base_height_px + 4;
+    if y >= lane_top {
+        return false;
+    }
     let target_clip_id = track.clips.iter().find_map(|clip| {
         let duration_us = clip.timeline_duration_us()?;
         let clip_end_us = clip.start_us.saturating_add(duration_us);

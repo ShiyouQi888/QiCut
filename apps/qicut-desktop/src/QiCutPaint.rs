@@ -6068,6 +6068,19 @@ unsafe fn qicut_draw_timeline(
                 },
             );
         }
+        qicut_draw_timeline_transitions(
+            hdc,
+            state,
+            sequence,
+            &visible_rows,
+            QiCutTimelineViewport {
+                left: track_left,
+                top,
+                width: timeline_width,
+                view_start_us,
+                view_duration_us,
+            },
+        );
         if let Some(drop_preview) = state
             .timeline_asset_drop
             .as_ref()
@@ -6688,6 +6701,137 @@ struct QiCutTimelineRowLayout {
     timeline_width: f64,
     view_start_us: u64,
     view_duration_us: u64,
+}
+
+struct QiCutTimelineViewport {
+    left: i32,
+    top: i32,
+    width: f64,
+    view_start_us: u64,
+    view_duration_us: u64,
+}
+
+unsafe fn qicut_draw_timeline_transitions(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    state: &QiCutDesktopState,
+    sequence: &QiCutSequence,
+    visible_rows: &[super::qicut_timeline::QiCutVisibleTrackRow],
+    viewport: QiCutTimelineViewport,
+) {
+    let Some(project) = state.project.as_ref() else {
+        return;
+    };
+    let transition_viewport = super::qicut_timeline::QiCutTimelineTransitionViewport {
+        left: viewport.left,
+        width: viewport.width,
+        track_area_top: viewport.top + 54,
+        view_start_us: viewport.view_start_us,
+        view_duration_us: viewport.view_duration_us,
+    };
+    for transition in project
+        .transitions
+        .iter()
+        .filter(|transition| transition.sequence_id == sequence.id)
+    {
+        let Some(block) = super::qicut_timeline::qicut_timeline_transition_block(
+            state,
+            sequence,
+            transition,
+            visible_rows,
+            transition_viewport,
+        ) else {
+            continue;
+        };
+        let (block_left, block_right, block_top, block_bottom) =
+            (block.left, block.right, block.top, block.bottom);
+        let selected = state.selected_timeline_transition_id.as_deref() == Some(&transition.id);
+        let fill = if selected {
+            QICUT_ACCENT
+        } else if transition.kind == qicut_project::QiCutTimelineTransitionKind::Crossfade {
+            QICUT_WAVEFORM
+        } else {
+            QICUT_OVERLAY_TRACK
+        };
+        unsafe {
+            qicut_fill_rect(
+                hdc,
+                RECT {
+                    left: block_left,
+                    top: block_top,
+                    right: block_right,
+                    bottom: block_bottom,
+                },
+                QICUT_PANEL,
+            );
+            qicut_fill_rect(
+                hdc,
+                RECT {
+                    left: block_left,
+                    top: block_top,
+                    right: block_right,
+                    bottom: block_top + 2,
+                },
+                fill,
+            );
+            for edge_x in [block_left, block_right - 2] {
+                qicut_fill_rect(
+                    hdc,
+                    RECT {
+                        left: edge_x,
+                        top: block_top,
+                        right: edge_x + 2,
+                        bottom: block_bottom,
+                    },
+                    if selected { QICUT_TEXT } else { fill },
+                );
+            }
+            qicut_fill_rect(
+                hdc,
+                RECT {
+                    left: block_left,
+                    top: block_bottom - 2,
+                    right: block_right,
+                    bottom: block_bottom,
+                },
+                if selected { QICUT_TEXT } else { fill },
+            );
+            let preview_duration_us =
+                qicut_editor::qicut_timeline_transition_preview(state, &transition.id)
+                    .unwrap_or(transition.duration_us);
+            if preview_duration_us != transition.duration_us {
+                qicut_draw_text(
+                    hdc,
+                    block_right + 4,
+                    block_top,
+                    &format!("{:.2}s", preview_duration_us as f64 / 1_000_000.0),
+                    QICUT_TEXT,
+                );
+            } else if block_right - block_left >= 72 {
+                qicut_draw_text(
+                    hdc,
+                    block_left + 5,
+                    block_top + 1,
+                    qicut_timeline_transition_label(transition.kind),
+                    QICUT_TEXT,
+                );
+            }
+        }
+    }
+}
+
+fn qicut_timeline_transition_label(
+    kind: qicut_project::QiCutTimelineTransitionKind,
+) -> &'static str {
+    use qicut_project::QiCutTimelineTransitionKind as Kind;
+    match kind {
+        Kind::FadeIn => "Fade In",
+        Kind::FadeOut => "Fade Out",
+        Kind::DipBlack => "Dip Black",
+        Kind::DipWhite => "Dip White",
+        Kind::Dissolve => "Dissolve",
+        Kind::Crossfade => "Crossfade",
+        Kind::Move => "Move",
+    }
 }
 
 unsafe fn qicut_draw_timeline_move_preview_outline(

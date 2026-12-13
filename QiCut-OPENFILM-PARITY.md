@@ -708,3 +708,7 @@ Source audit of `packages/openfilm/src/timeline.mjs`, `packages/openfilm/SPEC.md
 ## 2026-12-13 Native canvas crop handles
 
 The desktop Crop inspector now draws both the full fitted clip bounds and the active crop inset in the sequence preview. Top/right/bottom/left handles drag the corresponding percent inset, including clips with 2D rotation or supported 3D projection. Preview feedback follows the pointer; release records one revision-checked, undoable `SetClipCrop` edit, and Escape or lost capture cancels. MCP continues to use the existing `clip.set_crop` interface. Crop is still static and is not an animation property. No tests were run.
+
+## 2026-12-13 Native timeline transition strips
+
+The Win32 timeline now draws saved Fade In/Out, Dip to Black/White, Dissolve, Crossfade, and Move transitions on their owning clip rows. Clicking a strip selects it; the duration edge supported by that transition can be dragged for a frame-aligned preview, then committed as one revision-checked, undoable `ResizeTimelineTransition`. Escape or lost capture cancels the drag. Right-clicking a strip offers `Remove Transition`, routed through `RemoveTimelineTransition`; existing Transitions-menu and MCP operations remain unchanged. The displayed intervals follow the transition model: clip edges for fades and one-sided dips, centered around paired dips, and from incoming-head start to the cut for overlap transitions. Formatting, workspace compile, and strict desktop Clippy checks passed; no tests or hands-on UI visual verification were run.

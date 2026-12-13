@@ -857,6 +857,7 @@ pub(super) struct QiCutDesktopState {
     pub(super) timeline_drag: Option<QiCutTimelineDrag>,
     pub(super) timeline_caption_drag: Option<QiCutCaptionTimelineDrag>,
     pub(super) timeline_fade_drag: Option<QiCutTimelineFadeDrag>,
+    pub(super) timeline_transition_drag: Option<QiCutTimelineTransitionDrag>,
     pub(super) timeline_audio_gain_drag: Option<QiCutTimelineAudioGainDrag>,
     pub(super) timeline_hover_audio_clip_id: Option<String>,
     pub(super) timeline_keyframe_drag: Option<QiCutTimelineKeyframeDrag>,
@@ -871,6 +872,7 @@ pub(super) struct QiCutDesktopState {
     pub(super) timeline_range_drag: Option<QiCutTimelineRangeDrag>,
     pub(super) timeline_marker_drag: Option<QiCutTimelineMarkerDrag>,
     pub(super) selected_timeline_marker_id: Option<String>,
+    pub(super) selected_timeline_transition_id: Option<String>,
     pub(super) timeline_range: Option<(String, QiCutPlaybackRange)>,
     pub(super) timeline_zoom: f64,
     pub(super) timeline_snap_enabled: bool,
@@ -1735,6 +1737,45 @@ pub(super) struct QiCutTimelineFadeDrag {
     start_x: i32,
     dragged: bool,
     expected_revision: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum QiCutTimelineTransitionResizeHandle {
+    Start,
+    End,
+}
+
+pub(super) struct QiCutTimelineTransitionDrag {
+    transition_id: String,
+    sequence_id: String,
+    anchor_us: u64,
+    resize_mode: super::qicut_timeline::QiCutTimelineTransitionResizeMode,
+    handle: QiCutTimelineTransitionResizeHandle,
+    original_duration_us: u64,
+    preview_duration_us: u64,
+    timeline_left: i32,
+    timeline_width_px: f64,
+    view_start_us: u64,
+    view_duration_us: u64,
+    sequence_duration_us: u64,
+    frame_rate: QiCutRational,
+    start_x: i32,
+    dragged: bool,
+    expected_revision: u64,
+}
+
+pub(super) struct QiCutTimelineTransitionDragStart {
+    pub(super) transition_id: String,
+    pub(super) anchor_us: u64,
+    pub(super) resize_mode: super::qicut_timeline::QiCutTimelineTransitionResizeMode,
+    pub(super) handle: QiCutTimelineTransitionResizeHandle,
+    pub(super) cursor_x: i32,
+    pub(super) timeline_left: i32,
+    pub(super) timeline_width_px: f64,
+    pub(super) view_start_us: u64,
+    pub(super) view_duration_us: u64,
+    pub(super) sequence_duration_us: u64,
+    pub(super) frame_rate: QiCutRational,
 }
 
 pub(super) struct QiCutTimelineAudioGainDrag {
@@ -6945,6 +6986,7 @@ pub(super) fn qicut_select_timeline_context_clip(track_id: String, clip_id: Stri
     };
 
     qicut_stop_playback_locked(&mut state);
+    state.selected_timeline_transition_id = None;
     if !state
         .selected_clip_ids
         .iter()
@@ -13099,6 +13141,13 @@ fn qicut_selected_transition_id() -> Result<String, String> {
         .project
         .as_ref()
         .ok_or_else(|| "Create or open a project first".to_owned())?;
+    if let Some(transition_id) = state.selected_timeline_transition_id.as_ref()
+        && project.transitions.iter().any(|transition| {
+            transition.id == *transition_id && transition.sequence_id == sequence_id
+        })
+    {
+        return Ok(transition_id.clone());
+    }
     let mut clip_ids = state
         .selected_clip_ids
         .iter()
@@ -13141,9 +13190,266 @@ fn qicut_selected_transition_id() -> Result<String, String> {
 
 pub(super) fn qicut_resize_selected_transition(duration_us: u64) -> Result<(), String> {
     let transition_id = qicut_selected_transition_id()?;
+    qicut_resize_timeline_transition(&transition_id, duration_us)
+}
+
+pub(super) fn qicut_remove_selected_transition() -> Result<(), String> {
+    let transition_id = qicut_selected_transition_id()?;
+    qicut_remove_timeline_transition(&transition_id)
+}
+
+pub(super) fn qicut_select_timeline_transition(transition_id: &str) -> bool {
+    let Some(mut state) = qicut_lock_state() else {
+        return false;
+    };
+    let Some(sequence_id) = state.selected_sequence_id.as_deref() else {
+        return false;
+    };
+    if !state.project.as_ref().is_some_and(|project| {
+        project.transitions.iter().any(|transition| {
+            transition.id == transition_id && transition.sequence_id == sequence_id
+        })
+    }) {
+        return false;
+    }
+    state.selected_timeline_transition_id = Some(transition_id.to_owned());
+    true
+}
+
+pub(super) fn qicut_begin_timeline_transition_drag(
+    start: QiCutTimelineTransitionDragStart,
+) -> bool {
+    let QiCutTimelineTransitionDragStart {
+        transition_id,
+        anchor_us,
+        resize_mode,
+        handle,
+        cursor_x,
+        timeline_left,
+        timeline_width_px,
+        view_start_us,
+        view_duration_us,
+        sequence_duration_us,
+        frame_rate,
+    } = start;
+    if !timeline_width_px.is_finite() || timeline_width_px <= 0.0 || view_duration_us == 0 {
+        return false;
+    }
+    let Some(mut state) = qicut_lock_state() else {
+        return false;
+    };
+    if state.busy {
+        return false;
+    }
+    let Some(sequence_id) = state.selected_sequence_id.clone() else {
+        return false;
+    };
+    let Some(snapshot) = state.store.as_ref().and_then(|store| store.snapshot().ok()) else {
+        return false;
+    };
+    let Some(transition) = snapshot
+        .transitions
+        .iter()
+        .find(|transition| transition.id == transition_id && transition.sequence_id == sequence_id)
+    else {
+        return false;
+    };
+    let Some(sequence) = snapshot
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == sequence_id)
+    else {
+        return false;
+    };
+    let Some(range) =
+        super::qicut_timeline::qicut_timeline_transition_range(&state, sequence, transition)
+    else {
+        return false;
+    };
+    if range.anchor_us != anchor_us
+        || range.resize_mode != resize_mode
+        || match handle {
+            QiCutTimelineTransitionResizeHandle::Start => !range.resize_start,
+            QiCutTimelineTransitionResizeHandle::End => !range.resize_end,
+        }
+        || sequence
+            .tracks
+            .get(range.track_index)
+            .is_none_or(|track| track.locked)
+    {
+        return false;
+    }
+    state.selected_timeline_transition_id = Some(transition_id.clone());
+    state.timeline_transition_drag = Some(QiCutTimelineTransitionDrag {
+        transition_id,
+        sequence_id,
+        anchor_us,
+        resize_mode,
+        handle,
+        original_duration_us: transition.duration_us,
+        preview_duration_us: transition.duration_us,
+        timeline_left,
+        timeline_width_px,
+        view_start_us,
+        view_duration_us,
+        sequence_duration_us,
+        frame_rate,
+        start_x: cursor_x,
+        dragged: false,
+        expected_revision: snapshot.revision,
+    });
+    true
+}
+
+pub(super) fn qicut_timeline_transition_drag_active() -> bool {
+    qicut_lock_state().is_some_and(|state| state.timeline_transition_drag.is_some())
+}
+
+pub(super) fn qicut_timeline_transition_preview(
+    state: &QiCutDesktopState,
+    transition_id: &str,
+) -> Option<u64> {
+    state
+        .timeline_transition_drag
+        .as_ref()
+        .filter(|drag| drag.transition_id == transition_id)
+        .map(|drag| drag.preview_duration_us)
+}
+
+pub(super) fn qicut_update_timeline_transition_drag(cursor_x: i32) {
+    let Some(mut state) = qicut_lock_state() else {
+        return;
+    };
+    let update = state.timeline_transition_drag.as_mut().map(|drag| {
+        drag.dragged |= cursor_x.abs_diff(drag.start_x) >= 4;
+        if drag.dragged {
+            let cursor_us = qicut_timeline_range_time_at_x(
+                cursor_x,
+                drag.timeline_left,
+                drag.timeline_width_px,
+                drag.view_start_us,
+                drag.view_duration_us,
+                drag.sequence_duration_us,
+                drag.frame_rate,
+            );
+            let duration_us = match (drag.resize_mode, drag.handle) {
+                (super::qicut_timeline::QiCutTimelineTransitionResizeMode::FromStart, _) => {
+                    cursor_us.saturating_sub(drag.anchor_us)
+                }
+                (super::qicut_timeline::QiCutTimelineTransitionResizeMode::ToEnd, _) => {
+                    drag.anchor_us.saturating_sub(cursor_us)
+                }
+                (
+                    super::qicut_timeline::QiCutTimelineTransitionResizeMode::AroundCenter,
+                    QiCutTimelineTransitionResizeHandle::Start,
+                ) => drag.anchor_us.saturating_sub(cursor_us).saturating_mul(2),
+                (
+                    super::qicut_timeline::QiCutTimelineTransitionResizeMode::AroundCenter,
+                    QiCutTimelineTransitionResizeHandle::End,
+                ) => cursor_us.saturating_sub(drag.anchor_us).saturating_mul(2),
+            };
+            let frame_duration_us = ((1_000_000_u128
+                * u128::from(drag.frame_rate.denominator.max(1)))
+                / u128::from(drag.frame_rate.numerator.max(1)))
+            .max(1) as u64;
+            drag.preview_duration_us = duration_us.max(frame_duration_us);
+        }
+        (drag.preview_duration_us, drag.dragged)
+    });
+    if let Some((duration_us, dragged)) = update {
+        state.status = if dragged {
+            format!(
+                "Adjust transition duration · {:.3}s",
+                duration_us as f64 / 1_000_000.0
+            )
+        } else {
+            "Drag a transition edge to change its duration".to_owned()
+        };
+    }
+}
+
+pub(super) fn qicut_finish_timeline_transition_drag() -> Result<(), String> {
+    let drag = {
+        let mut state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        state.timeline_transition_drag.take()
+    };
+    let Some(drag) = drag else {
+        return Ok(());
+    };
+    if !drag.dragged || drag.preview_duration_us == drag.original_duration_us {
+        return Ok(());
+    }
+    qicut_apply_command_at_revision(
+        QiCutEditCommand::ResizeTimelineTransition {
+            transition_id: drag.transition_id.clone(),
+            duration_us: drag.preview_duration_us,
+            ripple: false,
+        },
+        "Resized timeline transition".to_owned(),
+        drag.expected_revision,
+    )?;
+    if let Some(mut state) = qicut_lock_state()
+        && state.selected_sequence_id.as_deref() == Some(drag.sequence_id.as_str())
+    {
+        state.selected_timeline_transition_id = Some(drag.transition_id);
+    }
+    Ok(())
+}
+
+pub(super) fn qicut_cancel_timeline_transition_drag() {
+    if let Some(mut state) = qicut_lock_state() {
+        state.timeline_transition_drag = None;
+    }
+}
+
+pub(super) fn qicut_remove_timeline_transition(transition_id: &str) -> Result<(), String> {
+    let (expected_revision, sequence_id) = {
+        let state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        let sequence_id = state
+            .selected_sequence_id
+            .clone()
+            .ok_or_else(|| "Select a sequence first".to_owned())?;
+        let project = state
+            .project
+            .as_ref()
+            .ok_or_else(|| "Create or open a project first".to_owned())?;
+        if !project.transitions.iter().any(|transition| {
+            transition.id == transition_id && transition.sequence_id == sequence_id
+        }) {
+            return Err("The selected timeline transition no longer exists".to_owned());
+        }
+        let revision = state
+            .store
+            .as_ref()
+            .ok_or_else(|| "Create or open a project first".to_owned())?
+            .snapshot()
+            .map_err(|error| error.to_string())?
+            .revision;
+        (revision, sequence_id)
+    };
+    qicut_apply_command_at_revision(
+        QiCutEditCommand::RemoveTimelineTransition {
+            transition_id: transition_id.to_owned(),
+            ripple: false,
+        },
+        "Removed timeline transition".to_owned(),
+        expected_revision,
+    )?;
+    if let Some(mut state) = qicut_lock_state()
+        && state.selected_sequence_id.as_deref() == Some(sequence_id.as_str())
+        && state.selected_timeline_transition_id.as_deref() == Some(transition_id)
+    {
+        state.selected_timeline_transition_id = None;
+    }
+    Ok(())
+}
+
+fn qicut_resize_timeline_transition(transition_id: &str, duration_us: u64) -> Result<(), String> {
     qicut_apply_command(
         QiCutEditCommand::ResizeTimelineTransition {
-            transition_id,
+            transition_id: transition_id.to_owned(),
             duration_us,
             ripple: false,
         },
@@ -13151,17 +13457,6 @@ pub(super) fn qicut_resize_selected_transition(duration_us: u64) -> Result<(), S
             "Resized transition to {:.3} seconds",
             duration_us as f64 / 1_000_000.0
         ),
-    )
-}
-
-pub(super) fn qicut_remove_selected_transition() -> Result<(), String> {
-    let transition_id = qicut_selected_transition_id()?;
-    qicut_apply_command(
-        QiCutEditCommand::RemoveTimelineTransition {
-            transition_id,
-            ripple: false,
-        },
-        "Removed selected transition".to_owned(),
     )
 }
 

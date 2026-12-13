@@ -1,5 +1,6 @@
 use qicut_project::{
     QiCutAnimatedProperty, QiCutAssetKind, QiCutClipSource, QiCutKeyframe, QiCutSequence,
+    QiCutTimelineTransition, QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind,
     QiCutTrackKind,
 };
 use std::{
@@ -9,8 +10,8 @@ use std::{
 use windows_sys::Win32::Foundation::RECT;
 
 use super::qicut_editor::{
-    QiCutDesktopState, QiCutMediaThumbnailKey, qicut_lock_state, qicut_timeline_preview_clip_range,
-    qicut_timeline_preview_clip_source_range,
+    self, QiCutDesktopState, QiCutMediaThumbnailKey, qicut_lock_state,
+    qicut_timeline_preview_clip_range, qicut_timeline_preview_clip_source_range,
 };
 
 pub(super) const QICUT_TIMELINE_KEYFRAME_MARKER_BUDGET: usize = 2048;
@@ -39,6 +40,195 @@ pub(super) struct QiCutVisibleTrackRow {
     pub(super) base_height_px: i32,
     pub(super) height_px: i32,
     pub(super) visible_height_px: i32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum QiCutTimelineTransitionResizeMode {
+    /// The transition starts at `anchor_us` and its right edge controls duration.
+    FromStart,
+    /// The transition ends at `anchor_us` and its left edge controls duration.
+    ToEnd,
+    /// The transition is centered at `anchor_us`; either edge controls half-duration.
+    AroundCenter,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct QiCutTimelineTransitionRange {
+    pub(super) track_index: usize,
+    pub(super) start_us: u64,
+    pub(super) end_us: u64,
+    pub(super) anchor_us: u64,
+    pub(super) resize_mode: QiCutTimelineTransitionResizeMode,
+    pub(super) resize_start: bool,
+    pub(super) resize_end: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct QiCutTimelineTransitionViewport {
+    pub(super) left: i32,
+    pub(super) width: f64,
+    pub(super) track_area_top: i32,
+    pub(super) view_start_us: u64,
+    pub(super) view_duration_us: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct QiCutTimelineTransitionBlock {
+    pub(super) range: QiCutTimelineTransitionRange,
+    pub(super) left: i32,
+    pub(super) right: i32,
+    pub(super) top: i32,
+    pub(super) bottom: i32,
+    pub(super) actual_left: i32,
+    pub(super) actual_right: i32,
+}
+
+pub(super) fn qicut_timeline_transition_range(
+    state: &QiCutDesktopState,
+    sequence: &QiCutSequence,
+    transition: &QiCutTimelineTransition,
+) -> Option<QiCutTimelineTransitionRange> {
+    if transition.sequence_id != sequence.id || transition.duration_us == 0 {
+        return None;
+    }
+    let (track_index, first_clip) =
+        sequence
+            .tracks
+            .iter()
+            .enumerate()
+            .find_map(|(track_index, track)| {
+                track
+                    .clips
+                    .iter()
+                    .find(|clip| clip.id == transition.first_clip_id)
+                    .map(|clip| (track_index, clip))
+            })?;
+    let (first_start_us, first_duration_us) = qicut_timeline_preview_clip_range(state, first_clip)
+        .or_else(|| Some((first_clip.start_us, first_clip.timeline_duration_us()?)))?;
+    let first_end_us = first_start_us.saturating_add(first_duration_us);
+    let duration_us = qicut_editor::qicut_timeline_transition_preview(state, &transition.id)
+        .unwrap_or(transition.duration_us);
+    let range = match transition.kind {
+        QiCutTimelineTransitionKind::FadeIn => QiCutTimelineTransitionRange {
+            track_index,
+            start_us: first_start_us,
+            end_us: first_start_us.saturating_add(duration_us),
+            anchor_us: first_start_us,
+            resize_mode: QiCutTimelineTransitionResizeMode::FromStart,
+            resize_start: false,
+            resize_end: true,
+        },
+        QiCutTimelineTransitionKind::FadeOut => QiCutTimelineTransitionRange {
+            track_index,
+            start_us: first_end_us.saturating_sub(duration_us),
+            end_us: first_end_us,
+            anchor_us: first_end_us,
+            resize_mode: QiCutTimelineTransitionResizeMode::ToEnd,
+            resize_start: true,
+            resize_end: false,
+        },
+        QiCutTimelineTransitionKind::DipBlack | QiCutTimelineTransitionKind::DipWhite => {
+            match transition.edge {
+                Some(QiCutTimelineTransitionEdge::In) => QiCutTimelineTransitionRange {
+                    track_index,
+                    start_us: first_start_us,
+                    end_us: first_start_us.saturating_add(duration_us),
+                    anchor_us: first_start_us,
+                    resize_mode: QiCutTimelineTransitionResizeMode::FromStart,
+                    resize_start: false,
+                    resize_end: true,
+                },
+                Some(QiCutTimelineTransitionEdge::Out) => QiCutTimelineTransitionRange {
+                    track_index,
+                    start_us: first_end_us.saturating_sub(duration_us),
+                    end_us: first_end_us,
+                    anchor_us: first_end_us,
+                    resize_mode: QiCutTimelineTransitionResizeMode::ToEnd,
+                    resize_start: true,
+                    resize_end: false,
+                },
+                None => {
+                    let left_duration = duration_us / 2;
+                    QiCutTimelineTransitionRange {
+                        track_index,
+                        start_us: first_end_us.saturating_sub(left_duration),
+                        end_us: first_end_us.saturating_add(duration_us - left_duration),
+                        anchor_us: first_end_us,
+                        resize_mode: QiCutTimelineTransitionResizeMode::AroundCenter,
+                        resize_start: true,
+                        resize_end: true,
+                    }
+                }
+            }
+        }
+        QiCutTimelineTransitionKind::Dissolve
+        | QiCutTimelineTransitionKind::Crossfade
+        | QiCutTimelineTransitionKind::Move => QiCutTimelineTransitionRange {
+            track_index,
+            start_us: first_end_us.saturating_sub(duration_us),
+            end_us: first_end_us,
+            anchor_us: first_end_us,
+            resize_mode: QiCutTimelineTransitionResizeMode::ToEnd,
+            resize_start: true,
+            resize_end: false,
+        },
+    };
+    Some(range)
+}
+
+pub(super) fn qicut_timeline_transition_block(
+    state: &QiCutDesktopState,
+    sequence: &QiCutSequence,
+    transition: &QiCutTimelineTransition,
+    visible_rows: &[QiCutVisibleTrackRow],
+    viewport: QiCutTimelineTransitionViewport,
+) -> Option<QiCutTimelineTransitionBlock> {
+    if !viewport.width.is_finite() || viewport.width <= 0.0 || viewport.view_duration_us == 0 {
+        return None;
+    }
+    let range = qicut_timeline_transition_range(state, sequence, transition)?;
+    let view_end_us = viewport
+        .view_start_us
+        .saturating_add(viewport.view_duration_us);
+    if range.end_us <= viewport.view_start_us || range.start_us >= view_end_us {
+        return None;
+    }
+    let row = visible_rows
+        .iter()
+        .find(|row| row.track_index == range.track_index)?;
+    let visible_start_us = range.start_us.max(viewport.view_start_us);
+    let visible_end_us = range.end_us.min(view_end_us);
+    let content_right = viewport.left + viewport.width.round() as i32;
+    let actual_left = (viewport.left
+        + ((visible_start_us - viewport.view_start_us) as f64 / viewport.view_duration_us as f64
+            * viewport.width)
+            .round() as i32)
+        .max(viewport.left);
+    let actual_right = (viewport.left
+        + ((visible_end_us - viewport.view_start_us) as f64 / viewport.view_duration_us as f64
+            * viewport.width)
+            .round() as i32)
+        .min(content_right);
+    if actual_right < actual_left {
+        return None;
+    }
+    let block_width = (actual_right - actual_left).max(14);
+    let center = actual_left + (actual_right - actual_left) / 2;
+    let left = (center - block_width / 2).max(viewport.left);
+    let right = (left + block_width).min(content_right);
+    let strip_height = 16.min((row.base_height_px - 8).max(8));
+    let row_top = viewport.track_area_top + row.y_offset;
+    let top = row_top + (row.base_height_px - strip_height).max(0) / 2;
+    let bottom = (top + strip_height).min(row_top + row.visible_height_px - 2);
+    (right > left && bottom > top).then_some(QiCutTimelineTransitionBlock {
+        range,
+        left,
+        right,
+        top,
+        bottom,
+        actual_left,
+        actual_right,
+    })
 }
 
 pub(super) fn qicut_timeline_track_badges(sequence: &QiCutSequence) -> Vec<Option<String>> {
