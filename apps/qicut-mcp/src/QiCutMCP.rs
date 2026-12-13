@@ -73,6 +73,8 @@ mod qicut_vision_tools;
 mod qicut_voice_catalog;
 #[path = "QiCutXmemlExport.rs"]
 mod qicut_xmeml_export;
+#[path = "QiCutXmemlImport.rs"]
+mod qicut_xmeml_import;
 use qicut_caption_word_timing::qicut_apply_caption_word_timing;
 use qicut_core::{
     QICUT_DESKTOP_CONTEXT_FILE_NAME, QiCutClipDuplicateTarget, QiCutClipMoveTarget,
@@ -3707,6 +3709,31 @@ pub struct QiCutFcpxmlImportInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutXmemlImportInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+    pub expected_revision: u64,
+    /// Unique operation key for the atomic multi-track import transaction.
+    pub operation_id: String,
+    /// Existing QiCut sequence. Its frame rate must match xmeml.
+    pub sequence_id: String,
+    /// Prefix used to generate globally unique clip IDs.
+    #[schemars(length(min = 1, max = 120))]
+    pub clip_id_prefix: String,
+    /// xmeml v4 XML, limited to 4 MiB. Paths in pathurl fields are never followed.
+    #[schemars(length(min = 1, max = 4_194_304))]
+    pub xmeml: String,
+    /// Required mapping from xmeml file IDs to already registered QiCut asset IDs.
+    #[schemars(length(max = 2000))]
+    #[serde(default)]
+    pub asset_map: BTreeMap<String, String>,
+    /// Maps video_track_<n> and audio_track_<n> (1-based xmeml track order) to existing QiCut media tracks.
+    #[schemars(length(max = 256))]
+    #[serde(default)]
+    pub track_map: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutClipVisualInput {
     pub project_id: String,
     pub expected_revision: u64,
@@ -5388,6 +5415,7 @@ impl QiCutMcpServer {
                 "nle.import_edl",
                 "nle.import_edl_tracks",
                 "nle.import_fcpxml",
+                "nle.import_xmeml",
                 "nle.export_fcpxml",
                 "nle.export_xmeml",
                 "history.inspect",
@@ -5633,7 +5661,7 @@ impl QiCutMcpServer {
                     "constraints": "Static and animated one-to-four horizontal values and optional slash-separated vertical values follow CSS corner order and CSS overlap normalization. Omitted keyframe endpoints inherit the static element-box radius baseline. Element-box radius keyframes are independent of mask-box radius tracks and compose with a separate geometric mask."
                 },
                 "nle_interchange": {
-                    "formats": ["CMX 3600 EDL", "QiCut multitrack EDL ZIP bundle", "Final Cut Pro XML 1.10 import/export", "xmeml v4 Premiere Pro / DaVinci Resolve export"],
+                    "formats": ["CMX 3600 EDL", "QiCut multitrack EDL ZIP bundle", "Final Cut Pro XML 1.10 import/export", "xmeml v4 Premiere Pro / DaVinci Resolve import/export"],
                     "supported_frame_rates": ["24/1", "25/1", "30/1", "50/1", "60/1", "24000/1001", "30000/1001", "60000/1001"],
                     "drop_frame_rates": ["30000/1001", "60000/1001"],
                     "edl_constant_retime": {"available": true, "encoding": "source/record frame-count ratio", "speed_range": ["0.1×", "100×"], "supported": "constant positive playback rate", "limitations": ["variable-speed ramps", "reverse playback"], "quantization": "export returns a loss diagnostic when frame-aligned source/record ranges approximate the stored rational playback rate"},
@@ -5644,7 +5672,8 @@ impl QiCutMcpServer {
                     "import_validation": "EDL requires explicit FCM declaration; semicolon labels for drop-frame; reject skipped labels at non-tenth minutes; cuts and D-frame dissolve events import on one track; constant positive retimes are inferred from source/record frame-count ratios and bounded to 0.1×–100×; each dissolve applies to an adjacent incoming event through one revision-checked transition transaction; mapped still images derive duration from record in/out; reverse and variable-speed ramps remain unsupported",
                     "fcpxml_export": "one QiCut sequence; original local media remains linked by file URL; native and nested compositions render to companion QiCut QTRLE/ARGB MOV files and link by file URL; multitrack video/audio, transforms, opacity, gain/fades, retiming, and caption titles are written where representable; unsupported crop/masks, non-center anchors, blend/grade/effects, animation, picture fades, pan, and WebVTT caption formatting/placement are reported as diagnostics",
                     "xmeml_export": "one QiCut sequence exported as xmeml v4 for Premiere Pro/DaVinci Resolve; media: copy atomically packages every referenced registered source and rendered native/nested composition by default, while media: link references current local files; video/audio tracks including overlapping lanes, linked clips, clip enable/track lock/mute, source-native media rates, constant positive retiming, basic position/uniform scale/rotation/opacity, and audio gain/fade keyframes are written where representable; clip crop/masks/object-position/non-center anchors, non-uniform fill approximation, blend/grading/effects, animation/3D transforms, audio pan, and caption tracks are reported as diagnostics; exact 30000/1001 and 60000/1001 use drop-frame timecode",
-                    "fcpxml_import": "one FCPXML 1.10 sequence with at most 999 timeline items and matching frame rate and dimensions; media must resolve to registered QiCut assets by embedded QiCut metadata or explicit asset_map; primary and connected lanes map to existing enabled/unlocked media tracks, optional titles mapping targets an enabled/unlocked captions track; editable title text, first-run font family/size/color, approximate stroke, cue placement/alignment, adjacent picture Cross Dissolve, adjacent audio Crossfade, two-point linear retimes, clip enable state, static position/scale/rotation when source dimensions are known, static opacity and static dB audio gain are supported; unsupported transition types, multiple inline styles, title shadow/scale/rotation, animated gain and other visual adjustments are reported; media, titles and supported transitions commit in one revision-checked undoable transaction; XML media URLs are never followed"
+                    "fcpxml_import": "one FCPXML 1.10 sequence with at most 999 timeline items and matching frame rate and dimensions; media must resolve to registered QiCut assets by embedded QiCut metadata or explicit asset_map; primary and connected lanes map to existing enabled/unlocked media tracks, optional titles mapping targets an enabled/unlocked captions track; editable title text, first-run font family/size/color, approximate stroke, cue placement/alignment, adjacent picture Cross Dissolve, adjacent audio Crossfade, two-point linear retimes, clip enable state, static position/scale/rotation when source dimensions are known, static opacity and static dB audio gain are supported; unsupported transition types, multiple inline styles, title shadow/scale/rotation, animated gain and other visual adjustments are reported; media, titles and supported transitions commit in one revision-checked undoable transaction; XML media URLs are never followed",
+                    "xmeml_import": {"available": true, "tool": "nle.import_xmeml", "schema": "xmeml v4", "limits": {"xml_bytes": 4194304, "timeline_items": 999, "parser_nodes": 40000, "nesting_levels": 128, "tracks_per_media_type": 256, "total_track_mappings": 256}, "mapping": "Each file ID maps explicitly to an already registered project asset; each non-empty one-based video_track_<n>/audio_track_<n> maps to an existing enabled/unlocked compatible track; multiple source lanes may share a destination if project timeline invariants pass", "transaction": "supported clips, linked-clip groups, motion/opacity/audio levels/fades and constant positive retimes validate together before one revision-checked undoable AddTimelineContentToTracks mutation", "supported": "matching sequence frame rate and dimensions; registered video/image/audio assets; source/record frame ranges; clip and track enable state; linked clips; constant positive 0.1×–100× retime; static Basic Motion center/scale/rotation; animated opacity; static audio gain and representable linear audio fades", "limitations": "reverse and variable speed clips are skipped with diagnostics; non-linear audio automation and animated Basic Motion are reduced/omitted with diagnostics; unsupported effects, transitions, captions and path URLs are not imported; media URLs and XML paths are never opened"}
                 },
                 "supported_static_css_filters": ["blur", "drop-shadow", "brightness", "contrast", "saturate", "hue-rotate", "grayscale", "sepia", "invert"],
                 "css_glow": "Static centered white drop-shadow using the OpenFilm 85% alpha; render bounds expand by four times sigma on each side and remain within 16384 px",
@@ -23584,6 +23613,71 @@ impl QiCutMcpServer {
                 "transition_count": imported.imported_transition_count,
                 "frame_rate": imported.frame_rate,
                 "diagnostics": imported.diagnostics
+            }))
+        })
+        .await
+        {
+            Ok(Ok(data)) => Self::response_ok(data),
+            Ok(Err((code, message))) => Self::response_error(code, message),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "nle.import_xmeml",
+        description = "Import one xmeml v4 sequence into an existing QiCut sequence. Explicitly maps XML file IDs to already registered assets and each non-empty video/audio track to an existing enabled and unlocked QiCut media track. Imports supported source/record timing, constant positive speed, clip/track enable state, linked-clip groups, Basic Motion, opacity, and Audio Levels in one revision-checked undoable transaction. Media paths and URLs inside XML are never followed."
+    )]
+    async fn nle_import_xmeml(
+        &self,
+        Parameters(input): Parameters<QiCutXmemlImportInput>,
+    ) -> Json<QiCutToolResponse> {
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            let imported = qicut_xmeml_import::qicut_import_xmeml(
+                &project,
+                &input.sequence_id,
+                &input.clip_id_prefix,
+                &input.xmeml,
+                &input.asset_map,
+                &input.track_map,
+            )
+            .map_err(|message| ("INVALID_XMEML".to_owned(), message))?;
+            let imported_clip_ids = imported
+                .batches
+                .iter()
+                .flat_map(|batch| batch.clips.iter().map(|clip| clip.id.clone()))
+                .collect::<Vec<_>>();
+            let imported_track_ids = imported
+                .batches
+                .iter()
+                .map(|batch| batch.track_id.clone())
+                .collect::<Vec<_>>();
+            let imported_clip_count = imported.imported_clip_count;
+            let source_track_keys = imported.source_track_keys;
+            let frame_rate = imported.frame_rate;
+            let diagnostics = imported.diagnostics;
+            let command = QiCutEditCommand::AddTimelineContentToTracks {
+                sequence_id: input.sequence_id,
+                clip_batches: imported.batches,
+                caption_batches: Vec::new(),
+                transition_batches: Vec::new(),
+            };
+            let mutation = store
+                .apply(&input.operation_id, input.expected_revision, command)
+                .map_err(|error| (error.code().to_owned(), error.to_string()))?;
+            Ok::<_, (String, String)>(json!({
+                "format": "xmeml_v4",
+                "mutation": mutation,
+                "imported_clip_ids": imported_clip_ids,
+                "imported_track_ids": imported_track_ids,
+                "source_track_keys": source_track_keys,
+                "clip_count": imported_clip_count,
+                "frame_rate": frame_rate,
+                "diagnostics": diagnostics
             }))
         })
         .await

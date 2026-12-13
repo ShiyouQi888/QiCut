@@ -1280,6 +1280,7 @@ dependencies = [
  "qicut-services",
  "qicut-vision",
  "rmcp",
+ "roxmltree 0.21.1",
  "schemars",
  "serde",
  "serde_json",
