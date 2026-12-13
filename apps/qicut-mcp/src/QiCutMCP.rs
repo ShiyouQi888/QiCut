@@ -5388,7 +5388,12 @@ impl QiCutMcpServer {
                 "implemented_image_providers": ["openai_compatible", "google_gemini", "fal", "openrouter"],
                 "remaining_image_provider_adapters": ["other OpenFilm image provider families"],
                 "image": "canvas.generate_image routes Canvas image briefs through configured OpenAI-compatible, Google Gemini, Fal FLUX.2, or OpenRouter image services; provider can be explicit or inferred from Gemini/Fal/OpenRouter model IDs, notes extend the prompt, provider-supported image edges become references, and the imported output is linked back to the node. Fal queue work resumes by reusing operation_id without resubmission; Fal unsupported reference/quality hints and OpenRouter model-specific size/transparency adjustments are reported in provider_notes",
-                "video": "canvas.generate_video runs a Canvas video brief through direct Google Gemini Omni, a supported OpenRouter model, or Fal Seedance/Kling; provider can be explicit or inferred from model ID, incoming image/video edges map to provider-supported frame/reference modes, and the imported output is linked back to the node. Fal Seedance can combine one bounded registered reference clip with reference images. OpenRouter and Fal tasks persist their Canvas target and pre-submit reservation; repeating the same operation polls, imports, and resumes without a second billable submission.",
+                "video": "canvas.generate_video runs a Canvas video brief through direct Google Gemini Omni, a supported OpenRouter model, or Fal Seedance/Kling; provider can be explicit or inferred from model ID, incoming image/video edges map to provider-supported frame/reference modes, and the imported output is linked back to the node. Fal Seedance `voice_reference` mode can combine one registered audio asset with image references and/or one bounded registered video reference. OpenRouter and Fal tasks persist their Canvas target and pre-submit reservation; repeating the same operation polls, imports, and resumes without a second billable submission.",
+                "video_input_modes_by_provider": {
+                    "google_gemini": ["text", "first", "first_last", "references", "omni"],
+                    "openrouter": ["text", "first", "first_last", "references", "omni"],
+                    "fal": ["text", "first", "first_last", "references", "omni", "voice_reference"]
+                },
                 "speech": "canvas.generate_speech runs a Canvas speech brief through a protected OpenAI-compatible TTS service or fixed-origin ElevenLabs/Inworld adapters; task text is spoken, supported note/style inputs become delivery instructions, and the imported audio asset is linked back to the node",
                 "music_and_sound_effects": "canvas.generate_audio runs music and sound_effect briefs through protected ElevenLabs, Doubao, or Fal services, each restricted to its exact HTTPS API origin; Fal queue jobs are durably checkpointed and resumed without another submission, and imported audio is linked back to the node"
             },
@@ -8130,7 +8135,7 @@ impl QiCutMcpServer {
             reference_image_asset_ids: plan.reference_image_asset_ids.clone(),
             reference_video_asset_id: plan.reference_video_asset_id.clone(),
             source_video_asset_id: None,
-            reference_audio_asset_id: None,
+            reference_audio_asset_id: plan.reference_audio_asset_id.clone(),
             operation_id: operation_id.clone(),
             canvas_target: Some(target.clone()),
         };
@@ -8505,7 +8510,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "canvas.generate_video",
-        description = "Run a Canvas video-generation brief through Google Gemini Omni, OpenRouter, or Fal Seedance/Kling. Incoming registered image/video edges map to provider-supported first/last frames and reference images; Fal Seedance accepts one bounded registered video clip with optional reference images. Note edges extend the prompt. OpenRouter and Fal task IDs are durably journaled and canvas.generate_video can be called again to poll, import and link the result. Reusing operation_id resumes an imported-but-unlinked result without resubmitting a provider job."
+        description = "Run a Canvas video-generation brief through Google Gemini Omni, OpenRouter, or Fal Seedance/Kling. Incoming registered image/video edges map to provider-supported first/last frames and references; Fal Seedance also accepts one registered audio reference with images and/or a video when the task `options.mode` is `voice_reference` (or inferred from the connected audio input). Note edges extend the prompt. OpenRouter and Fal task IDs are durably journaled and canvas.generate_video can be called again to poll, import and link the result. Reusing operation_id resumes an imported-but-unlinked result without resubmitting a provider job."
     )]
     async fn canvas_generate_video(
         &self,

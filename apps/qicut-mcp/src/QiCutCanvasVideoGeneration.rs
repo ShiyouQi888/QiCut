@@ -900,6 +900,8 @@ pub(super) struct QiCutCanvasFalVideoPlan {
     pub(super) last_frame_asset_id: Option<String>,
     pub(super) reference_image_asset_ids: Vec<String>,
     pub(super) reference_video_asset_id: Option<String>,
+    pub(super) reference_audio_asset_id: Option<String>,
+    pub(super) source_audio_duration_us: Option<u64>,
     pub(super) input_mode: &'static str,
 }
 
@@ -932,7 +934,7 @@ pub(super) fn qicut_prepare_canvas_fal_video_plan(
     {
         return Err(qicut_error(
             "UNSUPPORTED_CANVAS_GENERATION_OPTION",
-            "Fal Canvas video does not support quality, frame-count, output-format, transparency, mask, voice, style, effect, or camera options",
+            "Fal Canvas video does not support quality, frame-count, output-format, transparency, masks, provider voice selection, style, effect, or camera options",
         ));
     }
     if options.count.is_some_and(|count| count != 1) {
@@ -964,6 +966,7 @@ pub(super) fn qicut_prepare_canvas_fal_video_plan(
 
     let mut image_asset_ids = Vec::new();
     let mut video_asset_ids = Vec::new();
+    let mut audio_asset_ids = Vec::new();
     let mut seen_assets = HashSet::new();
     let mut note_context = Vec::new();
     let mut incoming_edges = board
@@ -986,12 +989,13 @@ pub(super) fn qicut_prepare_canvas_fal_video_plan(
             })?;
         match &source.kind {
             QiCutCanvasNodeKind::Asset { asset_id, .. } => {
-                qicut_add_canvas_video_input(
+                qicut_add_canvas_fal_video_input(
                     project,
                     asset_id,
                     &mut seen_assets,
                     &mut image_asset_ids,
                     &mut video_asset_ids,
+                    &mut audio_asset_ids,
                 )?;
             }
             QiCutCanvasNodeKind::Generation { task: source_task } => {
@@ -1004,12 +1008,13 @@ pub(super) fn qicut_prepare_canvas_fal_video_plan(
                         ),
                     )
                 })?;
-                qicut_add_canvas_video_input(
+                qicut_add_canvas_fal_video_input(
                     project,
                     asset_id,
                     &mut seen_assets,
                     &mut image_asset_ids,
                     &mut video_asset_ids,
+                    &mut audio_asset_ids,
                 )?;
             }
             QiCutCanvasNodeKind::Note { text, title, .. } => {
@@ -1021,7 +1026,7 @@ pub(super) fn qicut_prepare_canvas_fal_video_plan(
             QiCutCanvasNodeKind::Group { .. } | QiCutCanvasNodeKind::Cut => {
                 return Err(qicut_error(
                     "INVALID_CANVAS_INPUT",
-                    "incoming video-generation edges must come from registered image/video assets or notes",
+                    "incoming Fal video-generation edges must come from registered image, video, or supported voice-reference audio assets, or notes",
                 ));
             }
         }
@@ -1032,7 +1037,15 @@ pub(super) fn qicut_prepare_canvas_fal_video_plan(
             "Fal Seedance accepts at most one registered reference video clip",
         ));
     }
-    let inferred_mode = if !video_asset_ids.is_empty() {
+    if audio_asset_ids.len() > 1 {
+        return Err(qicut_error(
+            "INVALID_CANVAS_INPUT",
+            "Fal Seedance voice-reference mode accepts one registered audio asset",
+        ));
+    }
+    let inferred_mode = if !audio_asset_ids.is_empty() {
+        "voice_reference"
+    } else if !video_asset_ids.is_empty() {
         "omni"
     } else {
         match image_asset_ids.len() {
@@ -1043,20 +1056,28 @@ pub(super) fn qicut_prepare_canvas_fal_video_plan(
         }
     };
     let mode = options.mode.as_deref().unwrap_or(inferred_mode);
+    if !audio_asset_ids.is_empty() && mode != "voice_reference" {
+        return Err(qicut_error(
+            "INVALID_CANVAS_INPUT_MODE",
+            "Fal audio-reference assets require mode `voice_reference`; this mode uses registered image and/or video references with one audio asset",
+        ));
+    }
     let (
         first_frame_asset_id,
         last_frame_asset_id,
         reference_image_asset_ids,
         reference_video_asset_id,
+        reference_audio_asset_id,
         input_mode,
     ) = match mode {
         "text" if image_asset_ids.is_empty() && video_asset_ids.is_empty() => {
-            (None, None, Vec::new(), None, "text_prompt")
+            (None, None, Vec::new(), None, None, "text_prompt")
         }
         "first" if image_asset_ids.len() == 1 && video_asset_ids.is_empty() => (
             image_asset_ids.first().cloned(),
             None,
             Vec::new(),
+            None,
             None,
             "first_frame",
         ),
@@ -1065,6 +1086,7 @@ pub(super) fn qicut_prepare_canvas_fal_video_plan(
             image_asset_ids.get(1).cloned(),
             Vec::new(),
             None,
+            None,
             "first_and_last_frames",
         ),
         "references" if !image_asset_ids.is_empty() && video_asset_ids.is_empty() => (
@@ -1072,20 +1094,35 @@ pub(super) fn qicut_prepare_canvas_fal_video_plan(
             None,
             image_asset_ids.clone(),
             None,
+            None,
             "reference_images",
         ),
-        "omni" if video_asset_ids.len() == 1 => (
+        "omni" if video_asset_ids.len() == 1 && audio_asset_ids.is_empty() => (
             None,
             None,
             image_asset_ids.clone(),
             video_asset_ids.first().cloned(),
+            None,
             if image_asset_ids.is_empty() {
                 "reference_video"
             } else {
                 "reference_video_with_images"
             },
         ),
-        "text" | "first" | "first_last" | "references" | "omni" => {
+        "voice_reference"
+            if audio_asset_ids.len() == 1
+                && (!image_asset_ids.is_empty() || !video_asset_ids.is_empty()) =>
+        {
+            (
+                None,
+                None,
+                image_asset_ids.clone(),
+                video_asset_ids.first().cloned(),
+                audio_asset_ids.first().cloned(),
+                "voice_reference",
+            )
+        }
+        "text" | "first" | "first_last" | "references" | "omni" | "voice_reference" => {
             return Err(qicut_error(
                 "INVALID_CANVAS_INPUT_MODE",
                 format!(
@@ -1096,7 +1133,7 @@ pub(super) fn qicut_prepare_canvas_fal_video_plan(
         _ => {
             return Err(qicut_error(
                 "INVALID_CANVAS_INPUT_MODE",
-                "mode must be text, first, first_last, references, or omni for Fal video",
+                "mode must be text, first, first_last, references, omni, or voice_reference for Fal video",
             ));
         }
     };
@@ -1145,6 +1182,13 @@ pub(super) fn qicut_prepare_canvas_fal_video_plan(
             ));
         }
     }
+    let source_audio_duration_us = reference_audio_asset_id.as_deref().and_then(|asset_id| {
+        project
+            .assets
+            .iter()
+            .find(|asset| asset.id == asset_id)
+            .and_then(|asset| asset.duration_us)
+    });
     super::qicut_fal_video::qicut_fal_video_validate_request(
         &model,
         &prompt,
@@ -1155,9 +1199,9 @@ pub(super) fn qicut_prepare_canvas_fal_video_plan(
             has_last_frame: last_frame_asset_id.is_some(),
             reference_image_count: reference_image_asset_ids.len(),
             has_reference_video: reference_video_asset_id.is_some(),
-            has_reference_audio: false,
+            has_reference_audio: reference_audio_asset_id.is_some(),
             source_video_duration_us: None,
-            source_audio_duration_us: None,
+            source_audio_duration_us,
         },
     )
     .map_err(|message| qicut_error("INVALID_GENERATION_REQUEST", message))?;
@@ -1171,6 +1215,8 @@ pub(super) fn qicut_prepare_canvas_fal_video_plan(
         last_frame_asset_id,
         reference_image_asset_ids,
         reference_video_asset_id,
+        reference_audio_asset_id,
+        source_audio_duration_us,
         input_mode,
     })
 }
@@ -1208,6 +1254,8 @@ pub(super) fn qicut_canvas_fal_video_asset_matches(
         || job.last_frame_asset_id != plan.last_frame_asset_id
         || job.reference_image_asset_ids != plan.reference_image_asset_ids
         || job.reference_video_asset_id != plan.reference_video_asset_id
+        || job.reference_audio_asset_id != plan.reference_audio_asset_id
+        || job.source_audio_duration_us != plan.source_audio_duration_us
         || job
             .canvas_target
             .as_ref()
@@ -1248,6 +1296,16 @@ pub(super) fn qicut_canvas_fal_video_asset_matches(
         || parameters.get("first_frame_asset_id").cloned() != plan.first_frame_asset_id
         || parameters.get("last_frame_asset_id").cloned() != plan.last_frame_asset_id
         || parameters.get("reference_video_asset_id").cloned() != plan.reference_video_asset_id
+        || parameters.get("reference_audio_asset_id").cloned() != plan.reference_audio_asset_id
+        || parameters.get("reference_audio_duration_us").cloned()
+            != plan
+                .source_audio_duration_us
+                .map(|duration| duration.to_string())
+        || parameters.get("audio_input_mode").map(String::as_str)
+            != plan
+                .reference_audio_asset_id
+                .as_ref()
+                .map(|_| "seedance_voice_reference")
     {
         return false;
     }
@@ -1388,6 +1446,43 @@ fn qicut_add_canvas_video_input(
         }
     }
     Ok(())
+}
+
+fn qicut_add_canvas_fal_video_input(
+    project: &QiCutProject,
+    asset_id: &str,
+    seen_assets: &mut HashSet<String>,
+    image_asset_ids: &mut Vec<String>,
+    video_asset_ids: &mut Vec<String>,
+    audio_asset_ids: &mut Vec<String>,
+) -> Result<(), QiCutCanvasVideoGenerationError> {
+    let asset = project
+        .assets
+        .iter()
+        .find(|asset| asset.id == asset_id)
+        .ok_or_else(|| {
+            qicut_error(
+                "NOT_FOUND",
+                format!("Canvas input asset `{asset_id}` is not registered in the project"),
+            )
+        })?;
+    if asset.kind == QiCutAssetKind::Audio {
+        if !seen_assets.insert(asset_id.to_owned()) {
+            return Err(qicut_error(
+                "DUPLICATE_CANVAS_INPUT",
+                format!("asset `{asset_id}` is connected more than once"),
+            ));
+        }
+        audio_asset_ids.push(asset_id.to_owned());
+        return Ok(());
+    }
+    qicut_add_canvas_video_input(
+        project,
+        asset_id,
+        seen_assets,
+        image_asset_ids,
+        video_asset_ids,
+    )
 }
 
 fn qicut_error(code: &'static str, message: impl Into<String>) -> QiCutCanvasVideoGenerationError {
