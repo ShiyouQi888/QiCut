@@ -115,19 +115,24 @@ pub(super) use qicut_color_activity::{QiCutColorActivityActor, QiCutColorActivit
 mod qicut_layer_interaction;
 
 use qicut_layer_interaction::{
-    QiCutClipMaskTransformDrag, QiCutCompositionLayerDrag, QiCutCompositionLayerTransformDrag,
+    QiCutClipMaskTransformDrag, QiCutClipPositionDrag, QiCutCompositionLayerDrag,
+    QiCutCompositionLayerTransformDrag,
 };
 pub(super) use qicut_layer_interaction::{
     QiCutCompositionLayerMaskOverlayScreenPoints, QiCutCompositionLayerOverlay,
-    qicut_begin_selected_clip_mask_drag, qicut_begin_selected_composition_layer_drag,
+    qicut_begin_selected_clip_mask_drag, qicut_begin_selected_clip_position_drag,
+    qicut_begin_selected_composition_layer_drag,
     qicut_begin_selected_composition_layer_transform_drag, qicut_cancel_clip_mask_drag,
-    qicut_cancel_composition_layer_drag, qicut_clip_mask_drag_active,
+    qicut_cancel_clip_position_drag, qicut_cancel_composition_layer_drag,
+    qicut_clip_mask_drag_active, qicut_clip_position_drag_active,
     qicut_composition_layer_drag_active, qicut_composition_layer_drag_bounds,
     qicut_composition_layer_overlay_screen_points, qicut_finish_clip_mask_drag,
-    qicut_finish_composition_layer_drag, qicut_hit_test_selected_composition_layer,
-    qicut_nudge_selected_composition_layer, qicut_selected_clip_mask_overlay,
+    qicut_finish_clip_position_drag, qicut_finish_composition_layer_drag,
+    qicut_hit_test_selected_composition_layer, qicut_nudge_selected_composition_layer,
+    qicut_selected_clip_mask_overlay, qicut_selected_clip_position_drag_bounds,
     qicut_selected_composition_layer_index, qicut_selected_composition_layer_overlay,
-    qicut_update_clip_mask_drag, qicut_update_composition_layer_drag,
+    qicut_update_clip_mask_drag, qicut_update_clip_position_drag,
+    qicut_update_composition_layer_drag,
 };
 
 #[path = "QiCutMotionGraph.rs"]
@@ -823,6 +828,7 @@ pub(super) struct QiCutDesktopState {
     composition_layer_drag: Option<QiCutCompositionLayerDrag>,
     composition_layer_transform_drag: Option<QiCutCompositionLayerTransformDrag>,
     clip_mask_transform_drag: Option<QiCutClipMaskTransformDrag>,
+    clip_position_drag: Option<QiCutClipPositionDrag>,
     pub(super) review_annotation_scroll: usize,
     pub(super) review_annotation_wheel_remainder: i32,
     pub(super) review_reply_scroll: usize,

@@ -79,10 +79,28 @@ pub(super) struct QiCutClipMaskTransformDrag {
     grab_offset_y: f64,
     last_angle_rad: f64,
     visual: qicut_project::QiCutClipVisual,
-    mask: qicut_project::QiCutMask,
+    mask: Option<qicut_project::QiCutMask>,
     keyframes: Vec<QiCutKeyframe>,
     original_value: QiCutValue,
     preview_value: QiCutValue,
+    keyframe_mode: bool,
+}
+
+pub(super) struct QiCutClipPositionDrag {
+    clip_id: String,
+    expected_revision: u64,
+    at_us: u64,
+    image_rect: (i32, i32, i32, i32),
+    viewport: QiCutCompositionLayerViewport,
+    geometry: QiCutCompositionLayerScreenGeometry,
+    start_stage_x: f64,
+    start_stage_y: f64,
+    visual: qicut_project::QiCutClipVisual,
+    keyframes: Vec<QiCutKeyframe>,
+    original_x: f64,
+    original_y: f64,
+    preview_x: f64,
+    preview_y: f64,
     keyframe_mode: bool,
 }
 
@@ -246,13 +264,13 @@ struct QiCutCompositionLayerInteraction {
     at_us: u64,
 }
 
-struct QiCutClipMaskInteraction {
+struct QiCutClipInteraction {
     clip: QiCutClip,
     expected_revision: u64,
     at_us: u64,
     viewport: QiCutCompositionLayerViewport,
     geometry: QiCutCompositionLayerScreenGeometry,
-    mask: qicut_project::QiCutMask,
+    mask: Option<qicut_project::QiCutMask>,
 }
 
 pub(crate) struct QiCutCompositionLayerOverlayScreenPoints {
@@ -826,9 +844,7 @@ fn qicut_selected_composition_layer_interaction(
     })
 }
 
-fn qicut_selected_clip_mask_interaction(
-    state: &QiCutDesktopState,
-) -> Option<QiCutClipMaskInteraction> {
+fn qicut_selected_clip_interaction(state: &QiCutDesktopState) -> Option<QiCutClipInteraction> {
     if state.busy
         || state.canvas_panel_open
         || state.review_panel_open
@@ -865,7 +881,7 @@ fn qicut_selected_clip_mask_interaction(
                 .is_some_and(|duration| *elapsed_us < duration)
         })?;
     let at_us = clip.animation_offset_us.checked_add(elapsed_us)?;
-    let mask = qicut_mask_at(clip.visual.mask, &clip.animations, at_us)?;
+    let mask = qicut_mask_at(clip.visual.mask, &clip.animations, at_us);
     let sample_vector = |property, fallback_x, fallback_y| {
         clip.animations
             .iter()
@@ -1020,7 +1036,7 @@ fn qicut_selected_clip_mask_interaction(
         center_y,
         rotation_deg,
     };
-    Some(QiCutClipMaskInteraction {
+    Some(QiCutClipInteraction {
         clip: clip.clone(),
         expected_revision: project.revision,
         at_us,
@@ -1312,23 +1328,31 @@ fn qicut_mask_handle_transform_kind(
 pub(crate) fn qicut_selected_clip_mask_overlay(
     state: &QiCutDesktopState,
 ) -> Option<QiCutCompositionLayerOverlay> {
-    let interaction = qicut_selected_clip_mask_interaction(state)?;
+    let interaction = qicut_selected_clip_interaction(state)?;
+    let mask = interaction.mask?;
     let mut overlay = QiCutCompositionLayerOverlay {
         stage_width: interaction.viewport.canvas_width,
         stage_height: interaction.viewport.canvas_height,
         viewport: interaction.viewport,
         geometry: interaction.geometry,
-        mask: Some(interaction.mask),
+        mask: Some(mask),
     };
     if let Some(drag) = state.clip_mask_transform_drag.as_ref()
         && drag.clip_id == interaction.clip.id
     {
         let property = qicut_composition_layer_transform_property(drag.kind);
-        overlay.mask = qicut_composition_layer_mask_with_value(
-            interaction.mask,
-            property,
-            drag.preview_value.clone(),
-        );
+        overlay.mask =
+            qicut_composition_layer_mask_with_value(mask, property, drag.preview_value.clone());
+    }
+    if let Some(drag) = state.clip_position_drag.as_ref()
+        && drag.clip_id == interaction.clip.id
+    {
+        let delta_x = drag.preview_x - drag.original_x;
+        let delta_y = drag.preview_y - drag.original_y;
+        overlay.geometry.bounds_x += delta_x;
+        overlay.geometry.bounds_y += delta_y;
+        overlay.geometry.center_x += delta_x;
+        overlay.geometry.center_y += delta_y;
     }
     Some(overlay)
 }
@@ -1346,7 +1370,10 @@ pub(crate) fn qicut_begin_selected_clip_mask_drag(
     }
     let mut state =
         qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
-    let Some(interaction) = qicut_selected_clip_mask_interaction(&state) else {
+    let Some(interaction) = qicut_selected_clip_interaction(&state) else {
+        return Ok(false);
+    };
+    let Some(mask) = interaction.mask else {
         return Ok(false);
     };
     let overlay = QiCutCompositionLayerOverlay {
@@ -1354,7 +1381,7 @@ pub(crate) fn qicut_begin_selected_clip_mask_drag(
         stage_height: interaction.viewport.canvas_height,
         viewport: interaction.viewport,
         geometry: interaction.geometry,
-        mask: Some(interaction.mask),
+        mask: Some(mask),
     };
     let Some(screen_points) = qicut_composition_layer_overlay_screen_points(image_rect, overlay)
     else {
@@ -1371,15 +1398,15 @@ pub(crate) fn qicut_begin_selected_clip_mask_drag(
     let property = qicut_composition_layer_transform_property(kind);
     let original_value = match kind {
         QiCutCompositionLayerTransformKind::MaskPosition => QiCutValue::Vector2 {
-            x: interaction.mask.x_percent,
-            y: interaction.mask.y_percent,
+            x: mask.x_percent,
+            y: mask.y_percent,
         },
         QiCutCompositionLayerTransformKind::MaskSize { .. } => QiCutValue::Vector2 {
-            x: interaction.mask.width_percent,
-            y: interaction.mask.height_percent,
+            x: mask.width_percent,
+            y: mask.height_percent,
         },
         QiCutCompositionLayerTransformKind::MaskRotation => QiCutValue::Scalar {
-            value: interaction.mask.rotation_deg,
+            value: mask.rotation_deg,
         },
         _ => return Ok(false),
     };
@@ -1394,12 +1421,12 @@ pub(crate) fn qicut_begin_selected_clip_mask_drag(
     else {
         return Ok(false);
     };
-    let mask_center = qicut_mask_center_in_geometry(interaction.geometry, interaction.mask);
+    let mask_center = qicut_mask_center_in_geometry(interaction.geometry, mask);
     let (pivot_x, pivot_y, local_rotation_deg) = match kind {
         QiCutCompositionLayerTransformKind::MaskSize { .. } => (
             mask_center.0,
             mask_center.1,
-            interaction.geometry.rotation_deg + interaction.mask.rotation_deg,
+            interaction.geometry.rotation_deg + mask.rotation_deg,
         ),
         QiCutCompositionLayerTransformKind::MaskRotation => (
             mask_center.0,
@@ -1442,13 +1469,239 @@ pub(crate) fn qicut_begin_selected_clip_mask_drag(
         grab_offset_y,
         last_angle_rad: world_y.atan2(world_x),
         visual: clip.visual.clone(),
-        mask: interaction.mask,
+        mask: Some(mask),
         keyframes,
         original_value: original_value.clone(),
         preview_value: original_value,
         keyframe_mode,
     });
     Ok(true)
+}
+
+pub(crate) fn qicut_begin_selected_clip_position_drag(
+    image_rect: (i32, i32, i32, i32),
+    screen_x: i32,
+    screen_y: i32,
+    auto_keyframe: bool,
+) -> Result<bool, String> {
+    if !(image_rect.0..image_rect.2).contains(&screen_x)
+        || !(image_rect.1..image_rect.3).contains(&screen_y)
+    {
+        return Ok(false);
+    }
+    let mut state =
+        qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    if state.inspector_mode != QiCutDesktopInspectorMode::Animation
+        || state.composition_layer_animation_target
+    {
+        return Ok(false);
+    }
+    let Some(interaction) = qicut_selected_clip_interaction(&state) else {
+        return Ok(false);
+    };
+    if matches!(interaction.clip.source, QiCutClipSource::Composition { .. }) {
+        return Ok(false);
+    }
+    let overlay = QiCutCompositionLayerOverlay {
+        stage_width: interaction.viewport.canvas_width,
+        stage_height: interaction.viewport.canvas_height,
+        viewport: interaction.viewport,
+        geometry: interaction.geometry,
+        mask: None,
+    };
+    let Some(points) = qicut_composition_layer_overlay_screen_points(image_rect, overlay) else {
+        return Ok(false);
+    };
+    if !qicut_point_in_quad((screen_x, screen_y), points.boundary) {
+        return Ok(false);
+    }
+    let Some((start_stage_x, start_stage_y)) = qicut_composition_layer_screen_to_stage(
+        image_rect,
+        interaction.viewport,
+        screen_x,
+        screen_y,
+    ) else {
+        return Ok(false);
+    };
+    let clip = &interaction.clip;
+    let keyframes = clip
+        .animations
+        .iter()
+        .find(|track| track.property == QiCutAnimatedProperty::Position)
+        .map_or_else(Vec::new, |track| track.keyframes.clone());
+    let (original_x, original_y) = clip
+        .animations
+        .iter()
+        .find(|track| track.property == QiCutAnimatedProperty::Position)
+        .and_then(|track| track.sample(interaction.at_us))
+        .and_then(|value| match value {
+            QiCutValue::Vector2 { x, y } => Some((x, y)),
+            _ => None,
+        })
+        .unwrap_or((clip.visual.x_px, clip.visual.y_px));
+    let keyframe_mode = auto_keyframe || !keyframes.is_empty();
+    state.clip_position_drag = Some(QiCutClipPositionDrag {
+        clip_id: clip.id.clone(),
+        expected_revision: interaction.expected_revision,
+        at_us: interaction.at_us,
+        image_rect,
+        viewport: interaction.viewport,
+        geometry: interaction.geometry,
+        start_stage_x,
+        start_stage_y,
+        visual: clip.visual.clone(),
+        keyframes,
+        original_x,
+        original_y,
+        preview_x: original_x,
+        preview_y: original_y,
+        keyframe_mode,
+    });
+    Ok(true)
+}
+
+fn qicut_point_in_quad(point: (i32, i32), boundary: [(i32, i32); 4]) -> bool {
+    let (x, y) = (f64::from(point.0), f64::from(point.1));
+    let mut inside = false;
+    let mut previous = boundary.len() - 1;
+    for current in 0..boundary.len() {
+        let (current_x, current_y) = (
+            f64::from(boundary[current].0),
+            f64::from(boundary[current].1),
+        );
+        let (previous_x, previous_y) = (
+            f64::from(boundary[previous].0),
+            f64::from(boundary[previous].1),
+        );
+        if (current_y > y) != (previous_y > y)
+            && x < (previous_x - current_x) * (y - current_y) / (previous_y - current_y) + current_x
+        {
+            inside = !inside;
+        }
+        previous = current;
+    }
+    inside
+}
+
+pub(crate) fn qicut_clip_position_drag_active() -> bool {
+    qicut_lock_state().is_some_and(|state| state.clip_position_drag.is_some())
+}
+
+pub(crate) fn qicut_selected_clip_position_drag_bounds(
+    state: &QiCutDesktopState,
+) -> Option<QiCutCompositionLayerOverlay> {
+    let drag = state.clip_position_drag.as_ref()?;
+    let interaction = qicut_selected_clip_interaction(state)?;
+    if interaction.clip.id != drag.clip_id {
+        return None;
+    }
+    let delta_x = drag.preview_x - drag.original_x;
+    let delta_y = drag.preview_y - drag.original_y;
+    let mut geometry = drag.geometry;
+    geometry.bounds_x += delta_x;
+    geometry.bounds_y += delta_y;
+    geometry.center_x += delta_x;
+    geometry.center_y += delta_y;
+    Some(QiCutCompositionLayerOverlay {
+        stage_width: drag.viewport.canvas_width,
+        stage_height: drag.viewport.canvas_height,
+        viewport: drag.viewport,
+        geometry,
+        mask: None,
+    })
+}
+
+pub(crate) fn qicut_update_clip_position_drag(screen_x: i32, screen_y: i32) {
+    let Some(mut state) = qicut_lock_state() else {
+        return;
+    };
+    let Some(drag) = state.clip_position_drag.as_mut() else {
+        return;
+    };
+    let Some((stage_x, stage_y)) =
+        qicut_composition_layer_screen_to_stage(drag.image_rect, drag.viewport, screen_x, screen_y)
+    else {
+        return;
+    };
+    drag.preview_x = (drag.original_x + stage_x - drag.start_stage_x).clamp(-65_536.0, 65_536.0);
+    drag.preview_y = (drag.original_y + stage_y - drag.start_stage_y).clamp(-65_536.0, 65_536.0);
+    state.status = format!(
+        "Moving selected QiCut clip to {:.1}, {:.1}px",
+        drag.preview_x, drag.preview_y
+    );
+}
+
+pub(crate) fn qicut_finish_clip_position_drag() -> Result<bool, String> {
+    let Some(mut state) = qicut_lock_state() else {
+        return Err("QiCut editor state is unavailable".to_owned());
+    };
+    let Some(drag) = state.clip_position_drag.take() else {
+        return Ok(false);
+    };
+    let moved = (drag.preview_x - drag.original_x).abs() > f64::EPSILON
+        || (drag.preview_y - drag.original_y).abs() > f64::EPSILON;
+    drop(state);
+    if !moved {
+        return Ok(false);
+    }
+    let status = format!(
+        "Moved QiCut clip to {:.1}, {:.1}px",
+        drag.preview_x, drag.preview_y
+    );
+    if drag.keyframe_mode {
+        let mut keyframes = drag.keyframes;
+        let value = QiCutValue::Vector2 {
+            x: drag.preview_x,
+            y: drag.preview_y,
+        };
+        if let Some(existing) = keyframes
+            .iter_mut()
+            .find(|keyframe| keyframe.at_us == drag.at_us)
+        {
+            existing.value = value;
+        } else {
+            let insertion = keyframes.partition_point(|keyframe| keyframe.at_us < drag.at_us);
+            keyframes.insert(
+                insertion,
+                QiCutKeyframe {
+                    at_us: drag.at_us,
+                    value,
+                    easing: QiCutEasing::Linear,
+                    bezier: None,
+                },
+            );
+        }
+        qicut_apply_command_at_revision(
+            QiCutEditCommand::SetClipKeyframes {
+                clip_id: drag.clip_id,
+                property: QiCutAnimatedProperty::Position,
+                keyframes,
+            },
+            status,
+            drag.expected_revision,
+        )?;
+    } else {
+        let visual = qicut_project::QiCutClipVisual {
+            x_px: drag.preview_x,
+            y_px: drag.preview_y,
+            ..drag.visual
+        };
+        qicut_apply_command_at_revision(
+            QiCutEditCommand::SetClipVisual {
+                clip_id: drag.clip_id,
+                visual,
+            },
+            status,
+            drag.expected_revision,
+        )?;
+    }
+    Ok(true)
+}
+
+pub(crate) fn qicut_cancel_clip_position_drag() {
+    if let Some(mut state) = qicut_lock_state() {
+        state.clip_position_drag = None;
+    }
 }
 
 pub(crate) fn qicut_clip_mask_drag_active() -> bool {
@@ -1492,15 +1745,16 @@ pub(crate) fn qicut_update_clip_mask_drag(screen_x: i32, screen_y: i32) {
             vertical,
             ..
         } => {
-            let pivot = qicut_mask_center_in_geometry(drag.geometry, drag.mask);
+            let Some(mask) = drag.mask else { return };
+            let pivot = qicut_mask_center_in_geometry(drag.geometry, mask);
             let world_x = stage_x - pivot.0;
             let world_y = stage_y - pivot.1;
-            let angle = -(drag.geometry.rotation_deg + drag.mask.rotation_deg).to_radians();
+            let angle = -(drag.geometry.rotation_deg + mask.rotation_deg).to_radians();
             let local_x = world_x * angle.cos() - world_y * angle.sin();
             let local_y = world_x * angle.sin() + world_y * angle.cos();
             if let QiCutValue::Vector2 { x, y } = &drag.original_value {
                 let minimum = if matches!(
-                    drag.mask.shape,
+                    mask.shape,
                     qicut_project::QiCutMaskShape::Ellipse
                         | qicut_project::QiCutMaskShape::Rect
                         | qicut_project::QiCutMaskShape::Diamond
@@ -1536,7 +1790,8 @@ pub(crate) fn qicut_update_clip_mask_drag(screen_x: i32, screen_y: i32) {
             }
         }
         QiCutCompositionLayerTransformKind::MaskRotation => {
-            let pivot = qicut_mask_center_in_geometry(drag.geometry, drag.mask);
+            let Some(mask) = drag.mask else { return };
+            let pivot = qicut_mask_center_in_geometry(drag.geometry, mask);
             let angle = (stage_y - pivot.1).atan2(stage_x - pivot.0);
             let delta = (angle - drag.last_angle_rad + std::f64::consts::PI)
                 .rem_euclid(std::f64::consts::TAU)
@@ -2543,7 +2798,10 @@ fn qicut_apply_clip_mask_transform_drag(drag: QiCutClipMaskTransformDrag) -> Res
             drag.expected_revision,
         )?;
     } else {
-        let mask = drag.visual.mask.unwrap_or(drag.mask);
+        let Some(fallback_mask) = drag.mask else {
+            return Err("The selected clip no longer has a mask".to_owned());
+        };
+        let mask = drag.visual.mask.unwrap_or(fallback_mask);
         let Some(mask) =
             qicut_composition_layer_mask_with_value(mask, property, drag.preview_value)
         else {

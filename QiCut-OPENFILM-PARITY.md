@@ -1,3 +1,5 @@
+2026-12-13 Win32 Animation 预览直接移动媒体片段：在 Animation 检查器中可于预览画面拖动所选视频/叠加媒体片段的位置，支持旋转后的四边形命中、播放头位置动画采样、自动关键帧/已有位置轨插入或替换；边界随拖动实时移动，松开后以开始时工程 revision 提交到现有撤销事务，Esc 或鼠标捕获丢失会取消。MCP 不增加重复接口，AI 可继续用 `clip.set_visual` 或 `clip.keyframe.set` 写入相同位置属性。仅支持位置拖动，没有为媒体片段添加缩放/旋转手柄；未运行测试或桌面人工验收。
+
 2026-12-13 MCP CSS 蒙版往返能力发现校正：源码已将 OpenFilm clip/page 的 fallback `mask-image` 与布局声明保留到 `QiCutCustomMaskCss`，项目 OpenFilm exporter 会重写这些声明；原生共享渲染器只执行已列出的渐变与布局子集，其它语法保留并在渲染时报诊断。移除 `engine.capabilities.not_yet_available` 中误报的 `masks.custom_css_roundtrip`，新增 `mask_rendering.openfilm_custom_css_roundtrip` 机器可读地列明导入、保留、导出和渲染边界。
 
 2026-12-13 OpenFilm ColorDesk / transform role parity 复核：依据 `ColorDesk.tsx`、`QiCutEditor.rs`、`QiCutPaint.rs`、`QiCutColorShotScrub.rs`、`QiCutOpenFilmExport.rs`、`QiCutOpenFilmLut.rs` 与 `QiCutMCP.rs` 源码，确认宽样式检查器自适应网格、Color SH 主预览全宽胶片条及视频片段输入/输出颜色角色 CTF 导入/导出均已实现。历史中的固定两列、未实现全宽胶片条和输出角色通用 `.cube` 三条旧缺口现标记为已被后续实现覆盖。本文仅为源码对照校正，没有桌面视觉验收、真实 OpenFilm 视觉往返或媒体画面对比。
