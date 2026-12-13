@@ -132,6 +132,12 @@ pub fn qicut_fal_video_validate_request(
             model.name, model.reference_image_limit
         ));
     }
+    if model.id.starts_with("kling-") && first_frame && aspect_ratio.is_some() {
+        return Err(
+            "Kling image-to-video derives its aspect ratio from the starting frame; omit aspect_ratio"
+                .to_owned(),
+        );
+    }
     if reference_image_count > 0 && (first_frame || last_frame) {
         return Err("reference images cannot be combined with first/last-frame inputs; choose one image input mode".to_owned());
     }

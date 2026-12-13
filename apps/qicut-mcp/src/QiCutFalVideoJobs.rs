@@ -18,10 +18,20 @@ const QICUT_FAL_VIDEO_SCHEMA: u32 = 1;
 const QICUT_FAL_VIDEO_JOB_LIMIT: usize = 200;
 const QICUT_FAL_VIDEO_JOURNAL_LIMIT_BYTES: u64 = 16 << 20;
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct QiCutFalVideoCanvasTarget {
+    pub(super) board_id: String,
+    pub(super) node_id: String,
+    pub(super) operation_id: String,
+    pub(super) asset_id: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct QiCutFalVideoJob {
     pub(super) operation_id: String,
     pub(super) request_fingerprint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) canvas_target: Option<QiCutFalVideoCanvasTarget>,
     pub(super) service_id: String,
     pub(super) model: String,
     pub(super) endpoint: String,
@@ -141,6 +151,13 @@ impl QiCutFalVideoJobs {
             if existing.request_fingerprint == job.request_fingerprint
                 && existing.service_id == job.service_id
                 && existing.model == job.model
+                && existing.prompt == job.prompt
+                && existing.duration_seconds == job.duration_seconds
+                && existing.aspect_ratio == job.aspect_ratio
+                && existing.first_frame_asset_id == job.first_frame_asset_id
+                && existing.last_frame_asset_id == job.last_frame_asset_id
+                && existing.reference_image_asset_ids == job.reference_image_asset_ids
+                && existing.canvas_target == job.canvas_target
             {
                 return Ok(Some(existing.clone()));
             }
@@ -397,6 +414,16 @@ fn qicut_fal_video_job_is_valid(job: &QiCutFalVideoJob) -> bool {
             .imported_asset_id
             .as_deref()
             .is_none_or(|id| valid_id(id, 96))
+        && job.canvas_target.as_ref().is_none_or(|target| {
+            valid_id(&target.board_id, 128)
+                && valid_id(&target.node_id, 128)
+                && target.operation_id == job.operation_id
+                && valid_id(&target.asset_id, 96)
+                && job
+                    .imported_asset_id
+                    .as_deref()
+                    .is_none_or(|asset_id| asset_id == target.asset_id)
+        })
         && (job.imported_asset_id.is_none() || job.status == "completed")
         && job.created_at_unix_ms > 0
         && job.updated_at_unix_ms >= job.created_at_unix_ms

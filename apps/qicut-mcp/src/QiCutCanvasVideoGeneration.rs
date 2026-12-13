@@ -888,6 +888,336 @@ pub(super) fn qicut_prepare_canvas_video_plan(
     })
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct QiCutCanvasFalVideoPlan {
+    pub(super) service_id: String,
+    pub(super) model: String,
+    pub(super) prompt: String,
+    pub(super) duration_seconds: u32,
+    pub(super) aspect_ratio: Option<String>,
+    pub(super) first_frame_asset_id: Option<String>,
+    pub(super) last_frame_asset_id: Option<String>,
+    pub(super) reference_image_asset_ids: Vec<String>,
+    pub(super) input_mode: &'static str,
+}
+
+pub(super) fn qicut_prepare_canvas_fal_video_plan(
+    project: &QiCutProject,
+    board: &QiCutCanvasBoard,
+    node_id: &str,
+    task: &QiCutCanvasGeneration,
+    service_override: Option<String>,
+    model_override: Option<String>,
+) -> Result<QiCutCanvasFalVideoPlan, QiCutCanvasVideoGenerationError> {
+    if task.media_kind != QiCutCanvasMediaKind::Video {
+        return Err(qicut_error(
+            "UNSUPPORTED_CANVAS_GENERATION",
+            "canvas.generate_video executes video generation briefs only",
+        ));
+    }
+    let options = task.options.clone().unwrap_or_default();
+    if options.quality.is_some()
+        || options.frames
+        || options.frame_count.is_some()
+        || options.frame_duration_ms.is_some()
+        || options.format.is_some()
+        || options.transparent
+        || options.mask_asset_id.is_some()
+        || options.voice.is_some()
+        || options.style.is_some()
+        || options.effect.is_some()
+        || options.camera.is_some()
+    {
+        return Err(qicut_error(
+            "UNSUPPORTED_CANVAS_GENERATION_OPTION",
+            "Fal Canvas video does not support quality, frame-count, output-format, transparency, mask, voice, style, effect, or camera options",
+        ));
+    }
+    if options.count.is_some_and(|count| count != 1) {
+        return Err(qicut_error(
+            "UNSUPPORTED_CANVAS_GENERATION_OPTION",
+            "one Canvas video generation call creates one provider output; create separate nodes for additional clips",
+        ));
+    }
+    let service_id = service_override
+        .or_else(|| task.provider_id.clone())
+        .unwrap_or_default();
+    let service_id = service_id.trim().to_owned();
+    if service_id.is_empty() || service_id.len() > 64 || service_id.chars().any(char::is_control) {
+        return Err(qicut_error(
+            "INVALID_GENERATION_REQUEST",
+            "service_id is required or must contain 1-64 printable characters",
+        ));
+    }
+    let model = model_override
+        .or_else(|| task.model_id.clone())
+        .unwrap_or_default();
+    let model = model.trim().to_owned();
+    let model_spec = super::qicut_fal_video::qicut_fal_video_model(&model).ok_or_else(|| {
+        qicut_error(
+            "UNSUPPORTED_CANVAS_VIDEO_MODEL",
+            format!("`{model}` is not in the supported Fal video model catalog"),
+        )
+    })?;
+
+    let mut image_asset_ids = Vec::new();
+    let mut video_asset_ids = Vec::new();
+    let mut seen_assets = HashSet::new();
+    let mut note_context = Vec::new();
+    let mut incoming_edges = board
+        .edges
+        .iter()
+        .enumerate()
+        .filter(|(_, edge)| edge.to == node_id)
+        .collect::<Vec<_>>();
+    incoming_edges.sort_by_key(|(index, edge)| (edge.order.unwrap_or(usize::MAX), *index));
+    for (_, edge) in incoming_edges {
+        let source = board
+            .nodes
+            .iter()
+            .find(|candidate| candidate.id == edge.from)
+            .ok_or_else(|| {
+                qicut_error(
+                    "INVALID_CANVAS_GRAPH",
+                    "an incoming generation edge has no source node",
+                )
+            })?;
+        match &source.kind {
+            QiCutCanvasNodeKind::Asset { asset_id, .. } => {
+                qicut_add_canvas_video_input(
+                    project,
+                    asset_id,
+                    &mut seen_assets,
+                    &mut image_asset_ids,
+                    &mut video_asset_ids,
+                )?;
+            }
+            QiCutCanvasNodeKind::Generation { task: source_task } => {
+                let asset_id = source_task.active_asset_id.as_deref().ok_or_else(|| {
+                    qicut_error(
+                        "UNRESOLVED_CANVAS_INPUT",
+                        format!(
+                            "incoming generation node `{}` has no active output",
+                            source.id
+                        ),
+                    )
+                })?;
+                qicut_add_canvas_video_input(
+                    project,
+                    asset_id,
+                    &mut seen_assets,
+                    &mut image_asset_ids,
+                    &mut video_asset_ids,
+                )?;
+            }
+            QiCutCanvasNodeKind::Note { text, title, .. } => {
+                note_context.push(match title {
+                    Some(title) => format!("{title}: {text}"),
+                    None => text.clone(),
+                });
+            }
+            QiCutCanvasNodeKind::Group { .. } | QiCutCanvasNodeKind::Cut => {
+                return Err(qicut_error(
+                    "INVALID_CANVAS_INPUT",
+                    "incoming video-generation edges must come from registered image assets or notes",
+                ));
+            }
+        }
+    }
+    if !video_asset_ids.is_empty() {
+        return Err(qicut_error(
+            "UNSUPPORTED_CANVAS_INPUT",
+            "Fal Canvas video currently accepts image inputs, not reference video clips",
+        ));
+    }
+    let inferred_mode = match image_asset_ids.len() {
+        0 => "text",
+        1 => "first",
+        2 => "first_last",
+        _ => "references",
+    };
+    let mode = options.mode.as_deref().unwrap_or(inferred_mode);
+    let (first_frame_asset_id, last_frame_asset_id, reference_image_asset_ids, input_mode) =
+        match mode {
+            "text" if image_asset_ids.is_empty() => (None, None, Vec::new(), "text_prompt"),
+            "first" if image_asset_ids.len() == 1 => (
+                image_asset_ids.first().cloned(),
+                None,
+                Vec::new(),
+                "first_frame",
+            ),
+            "first_last" if image_asset_ids.len() == 2 => (
+                image_asset_ids.first().cloned(),
+                image_asset_ids.get(1).cloned(),
+                Vec::new(),
+                "first_and_last_frames",
+            ),
+            "references" if !image_asset_ids.is_empty() => {
+                (None, None, image_asset_ids.clone(), "reference_images")
+            }
+            "text" | "first" | "first_last" | "references" | "omni" => {
+                return Err(qicut_error(
+                    "INVALID_CANVAS_INPUT_MODE",
+                    format!(
+                        "Canvas mode `{mode}` does not match its connected image inputs or is unsupported by Fal",
+                    ),
+                ));
+            }
+            _ => {
+                return Err(qicut_error(
+                    "INVALID_CANVAS_INPUT_MODE",
+                    "mode must be text, first, first_last, or references for Fal video",
+                ));
+            }
+        };
+    if reference_image_asset_ids.len() > model_spec.reference_image_limit as usize {
+        return Err(qicut_error(
+            "INVALID_CANVAS_INPUT",
+            format!(
+                "{} accepts at most {} Canvas reference images",
+                model_spec.name, model_spec.reference_image_limit
+            ),
+        ));
+    }
+
+    let mut prompt = task.prompt.clone();
+    if !note_context.is_empty() {
+        prompt.push_str("\n\nCanvas notes:\n");
+        prompt.push_str(&note_context.join("\n"));
+    }
+    if let Some(markup) = options.markup.as_deref() {
+        prompt.push_str("\n\nAdditional visual instructions:\n");
+        prompt.push_str(markup);
+    }
+    let duration_seconds = options
+        .duration_us
+        .map(|duration_us| ((duration_us.saturating_add(500_000)) / 1_000_000).clamp(1, 600) as u32)
+        .unwrap_or(model_spec.min_duration_seconds);
+    let aspect_ratio = options
+        .aspect_ratio
+        .as_deref()
+        .map(str::trim)
+        .map(str::to_owned);
+    if let Some(requested_resolution) = options.size.as_deref() {
+        let Some(model_resolution) = model_spec.resolution else {
+            return Err(qicut_error(
+                "UNSUPPORTED_CANVAS_GENERATION_OPTION",
+                format!("{} does not expose a resolution option", model_spec.name),
+            ));
+        };
+        if !requested_resolution
+            .trim()
+            .eq_ignore_ascii_case(model_resolution)
+        {
+            return Err(qicut_error(
+                "UNSUPPORTED_CANVAS_GENERATION_OPTION",
+                format!("{} always generates at {model_resolution}", model_spec.name),
+            ));
+        }
+    }
+    super::qicut_fal_video::qicut_fal_video_validate_request(
+        &model,
+        &prompt,
+        duration_seconds,
+        aspect_ratio.as_deref(),
+        first_frame_asset_id.is_some(),
+        last_frame_asset_id.is_some(),
+        reference_image_asset_ids.len(),
+    )
+    .map_err(|message| qicut_error("INVALID_GENERATION_REQUEST", message))?;
+    Ok(QiCutCanvasFalVideoPlan {
+        service_id,
+        model,
+        prompt,
+        duration_seconds,
+        aspect_ratio,
+        first_frame_asset_id,
+        last_frame_asset_id,
+        reference_image_asset_ids,
+        input_mode,
+    })
+}
+
+pub(super) fn qicut_canvas_fal_video_plan_matches(
+    project: &QiCutProject,
+    board: &QiCutCanvasBoard,
+    node_id: &str,
+    task: &QiCutCanvasGeneration,
+    plan: &QiCutCanvasFalVideoPlan,
+) -> Result<bool, QiCutCanvasVideoGenerationError> {
+    let current = qicut_prepare_canvas_fal_video_plan(
+        project,
+        board,
+        node_id,
+        task,
+        Some(plan.service_id.clone()),
+        Some(plan.model.clone()),
+    )?;
+    Ok(current == *plan)
+}
+
+pub(super) fn qicut_canvas_fal_video_asset_matches(
+    asset: &QiCutAsset,
+    plan: &QiCutCanvasFalVideoPlan,
+    job: &super::qicut_fal_video_jobs::QiCutFalVideoJob,
+) -> bool {
+    if asset.kind != QiCutAssetKind::Video
+        || job.model != plan.model
+        || job.service_id != plan.service_id
+        || job.prompt != plan.prompt
+        || job.duration_seconds != plan.duration_seconds
+        || job.aspect_ratio != plan.aspect_ratio
+        || job.first_frame_asset_id != plan.first_frame_asset_id
+        || job.last_frame_asset_id != plan.last_frame_asset_id
+        || job.reference_image_asset_ids != plan.reference_image_asset_ids
+        || job
+            .canvas_target
+            .as_ref()
+            .is_none_or(|target| target.asset_id != asset.id)
+        || job
+            .imported_asset_id
+            .as_deref()
+            .is_some_and(|id| id != asset.id)
+    {
+        return false;
+    }
+    let Some(request_id) = job.request_id.as_deref() else {
+        return false;
+    };
+    let Some(provenance) = asset.provenance.as_ref() else {
+        return false;
+    };
+    if provenance.source != format!("fal://queue/{}/requests/{request_id}", job.endpoint) {
+        return false;
+    }
+    let Some(generation) = provenance.generation.as_ref() else {
+        return false;
+    };
+    if generation.provider != "Fal AI"
+        || generation.model.as_deref() != Some(plan.model.as_str())
+        || generation.prompt.as_deref() != Some(plan.prompt.as_str())
+    {
+        return false;
+    }
+    let parameters = &generation.parameters;
+    if parameters.get("operation_id").map(String::as_str) != Some(job.operation_id.as_str())
+        || parameters.get("request_id").map(String::as_str) != Some(request_id)
+        || parameters.get("service_id").map(String::as_str) != Some(plan.service_id.as_str())
+        || parameters.get("queue_endpoint").map(String::as_str) != Some(job.endpoint.as_str())
+        || parameters.get("duration_seconds").map(String::as_str)
+            != Some(plan.duration_seconds.to_string().as_str())
+        || parameters.get("aspect_ratio").cloned() != plan.aspect_ratio
+        || parameters.get("first_frame_asset_id").cloned() != plan.first_frame_asset_id
+        || parameters.get("last_frame_asset_id").cloned() != plan.last_frame_asset_id
+    {
+        return false;
+    }
+    (0..9).all(|index| {
+        let key = format!("reference_image_asset_id_{}", index + 1);
+        parameters.get(&key).cloned() == plan.reference_image_asset_ids.get(index).cloned()
+    })
+}
+
 pub(super) fn qicut_canvas_video_asset_matches(
     asset: &QiCutAsset,
     plan: &QiCutCanvasVideoPlan,

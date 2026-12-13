@@ -102,12 +102,12 @@ pub(super) fn qicut_media_provider_catalog(services: &[QiCutServiceSummary]) -> 
             "name": "Google Gemini video generation",
             "media_kinds": ["video"],
             "actions": ["list_models", "generate", "import"],
-            "tools": ["media.google_video_models", "media.google_video_generate"],
+            "tools": ["media.google_video_models", "media.google_video_generate", "canvas.generate_video"],
             "configuration": {"required": true, "type": "configured_qicut_service", "https_origin": "https://generativelanguage.googleapis.com", "matching_services": provider_service("generativelanguage.googleapis.com")},
             "may_contact_network": true,
             "may_incur_provider_costs": true,
             "automatic_submit_retry": false,
-            "notes": "Generation is a synchronous one-shot request. Registered media references and model constraints are reported by the model catalog."
+            "notes": "Generation is a synchronous one-shot request. Registered media references and model constraints are reported by the model catalog. Canvas video briefs can use this provider through canvas.generate_video."
         }),
         json!({
             "id": "elevenlabs",
@@ -159,15 +159,15 @@ pub(super) fn qicut_media_provider_catalog(services: &[QiCutServiceSummary]) -> 
         }),
         json!({
             "id": "fal",
-            "name": "Fal music and sound-effect generation",
-            "media_kinds": ["audio"],
-            "actions": ["generate_music", "generate_sound_effect"],
-            "tools": ["canvas.generate_audio"],
+            "name": "Fal video, music, and sound-effect generation",
+            "media_kinds": ["audio", "video"],
+            "actions": ["list_models", "generate_video", "check_status", "take", "generate_music", "generate_sound_effect"],
+            "tools": ["media.fal_video_models", "media.fal_video_submit", "media.fal_video_jobs", "media.fal_video_status", "media.fal_video_take", "canvas.generate_video", "canvas.generate_audio"],
             "configuration": {"required": true, "type": "configured_qicut_service", "https_origin": "https://queue.fal.run", "matching_services": provider_service("queue.fal.run")},
             "may_contact_network": true,
             "may_incur_provider_costs": true,
             "automatic_submit_retry": false,
-            "notes": "Uses Stable Audio 2.5 text-to-audio for 1-190 second music and sound effects, or Lyria 2 for fixed 30 second music. Queue submissions are checkpointed before dispatch and resumed without a duplicate paid submission. Audio files download from an allowlisted Fal storage CDN without forwarding the API key."
+            "notes": "Video supports the pinned Seedance 2.0/Fast and Kling 3.0 Pro/Standard model snapshot; Canvas video briefs can resume, import, and link jobs through canvas.generate_video. Audio uses Stable Audio 2.5 for 1-190 second music/effects or Lyria 2 for fixed 30 second music. Queue submissions are checkpointed before dispatch and resumed without duplicate paid submissions. Results download from an allowlisted Fal storage CDN without forwarding the API key."
         }),
         json!({
             "id": "google_gemini_speech",
@@ -186,12 +186,12 @@ pub(super) fn qicut_media_provider_catalog(services: &[QiCutServiceSummary]) -> 
             "name": "OpenRouter video generation",
             "media_kinds": ["video"],
             "actions": ["list_models", "submit", "check_status", "take"],
-            "tools": ["media.openrouter_video_models", "media.openrouter_video_submit", "media.openrouter_video_jobs", "media.openrouter_video_status", "media.openrouter_video_take"],
+            "tools": ["media.openrouter_video_models", "media.openrouter_video_submit", "media.openrouter_video_jobs", "media.openrouter_video_status", "media.openrouter_video_take", "canvas.generate_video"],
             "configuration": {"required": true, "type": "configured_qicut_service", "https_origin": "https://openrouter.ai", "matching_services": provider_service("openrouter.ai")},
             "may_contact_network": true,
             "may_incur_provider_costs": true,
             "automatic_submit_retry": false,
-            "notes": "Submit may incur provider cost. The task journal supports status checks and recovery; inspect the existing job before considering another submission."
+            "notes": "Submit may incur provider cost. The task journal supports status checks and recovery; inspect the existing job before considering another submission. Canvas video briefs can use this provider through canvas.generate_video."
         }),
         json!({
             "id": "openai_compatible_services",

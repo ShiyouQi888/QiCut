@@ -102,7 +102,7 @@ use qicut_fal_video::{
     qicut_fal_video_result, qicut_fal_video_status, qicut_fal_video_submit,
     qicut_fal_video_validate_receipt, qicut_fal_video_validate_request,
 };
-use qicut_fal_video_jobs::{QiCutFalVideoJob, QiCutFalVideoJobs};
+use qicut_fal_video_jobs::{QiCutFalVideoCanvasTarget, QiCutFalVideoJob, QiCutFalVideoJobs};
 use qicut_ipc::{
     QICUT_DESKTOP_IPC_SCHEMA_VERSION, QICUT_DESKTOP_PLAYBACK_SOLO_TRACK_LIMIT,
     QiCutDesktopIpcEndpoint, QiCutPlaybackAction, QiCutPlaybackControlRequest,
@@ -490,7 +490,7 @@ pub struct QiCutCanvasGenerateVideoInput {
     pub operation_id: String,
     pub board_id: String,
     pub node_id: String,
-    /// Provider adapter: `google_gemini` or `openrouter`. Defaults from the selected model.
+    /// Provider adapter: `google_gemini`, `openrouter`, or `fal`. Defaults from the selected model.
     pub provider: Option<String>,
     /// Override the provider service ID stored in the generation brief.
     #[schemars(length(min = 1, max = 64))]
@@ -510,6 +510,18 @@ struct QiCutCanvasOpenRouterVideoExecution {
     project: QiCutProject,
     task: QiCutCanvasGeneration,
     plan: qicut_canvas_video_generation::QiCutCanvasOpenRouterVideoPlan,
+}
+
+#[derive(Debug)]
+struct QiCutCanvasFalVideoExecution {
+    project_id: String,
+    expected_revision: u64,
+    operation_id: String,
+    board_id: String,
+    node_id: String,
+    project: QiCutProject,
+    task: QiCutCanvasGeneration,
+    plan: qicut_canvas_video_generation::QiCutCanvasFalVideoPlan,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1701,6 +1713,9 @@ pub struct QiCutFalVideoSubmitInput {
     /// Stable unique operation ID. A repeated operation ID never submits twice.
     #[schemars(length(min = 1, max = 128))]
     pub operation_id: String,
+    #[serde(skip)]
+    #[schemars(skip)]
+    canvas_target: Option<QiCutFalVideoCanvasTarget>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -5244,7 +5259,7 @@ impl QiCutMcpServer {
             },
             "canvas_generation": {
                 "image": "canvas.generate_image runs a Canvas image brief through a configured OpenAI-compatible image service; incoming media edges become references, note edges become prompt context, and the imported result is linked back to the node",
-                "video": "canvas.generate_video runs a Canvas video brief through direct Google Gemini Omni or a supported OpenRouter model; provider can be explicit or inferred from model ID, incoming image/video edges map to model-supported frame/reference modes, and the imported output is linked back to the node. OpenRouter tasks and pre-submit operation reservations are durably journaled; repeating the same operation polls and resumes without a second billable submission.",
+                "video": "canvas.generate_video runs a Canvas video brief through direct Google Gemini Omni, a supported OpenRouter model, or Fal Seedance/Kling; provider can be explicit or inferred from model ID, incoming image/video edges map to provider-supported frame/reference modes, and the imported output is linked back to the node. OpenRouter and Fal tasks persist their Canvas target and pre-submit reservation; repeating the same operation polls, imports, and resumes without a second billable submission.",
                 "speech": "canvas.generate_speech runs a Canvas speech brief through a protected OpenAI-compatible TTS service or fixed-origin ElevenLabs/Inworld adapters; task text is spoken, supported note/style inputs become delivery instructions, and the imported audio asset is linked back to the node",
                 "music_and_sound_effects": "canvas.generate_audio runs music and sound_effect briefs through protected ElevenLabs, Doubao, or Fal services, each restricted to its exact HTTPS API origin; Fal queue jobs are durably checkpointed and resumed without another submission, and imported audio is linked back to the node"
             },
@@ -6395,7 +6410,7 @@ impl QiCutMcpServer {
             "transition_conflicts": "clips_owned_by_saved_transitions_are_rejected"
         });
         capabilities["provider_video_generation"] = json!(
-            "OpenRouter video generation uses an exact protected https://openrouter.ai service and an OpenFilm-aligned model snapshot; it supports model-bounded registered reference image sets, optional first/last frames, and Gemini Omni inline registered video editing (MP4/QuickTime/WebM, 48 MiB, 30 seconds). Direct Google Gemini Omni generation uses the exact protected generativelanguage.googleapis.com origin, text/registered image inputs, and fixed-origin output download. It also uploads one registered MP4/QuickTime/WebM reference clip through the Google Files API resumable flow (up to 30 seconds and 200 MiB), optionally paired with reference images; clip input preserves its aspect ratio when omitted. Inline images are capped at 64 MiB encoded per Google request; OpenRouter inline media is capped at 66 MiB and HeyGen images at 5 MB each. OpenRouter task IDs and reference asset IDs are saved in QiCut-OpenRouter-Video-Jobs.json (200 records; no credentials/signed URLs), with restart-safe polling, fixed-origin MP4 take, probe and generation provenance. Canvas OpenRouter jobs also persist board/node/operation bindings and a pre-submit reservation; `canvas.generate_video` resumes the same task and refuses an ambiguous re-submit after restart. Google generation is a synchronous one-shot and cannot be automatically retried. Fal supports four Seedance/Kling text, frame, and Seedance image-reference models through media.fal_video_*; its project-local QiCut-Fal-Video-Jobs.json journal persists the pre-submit reservation, request fingerprint, task ID, prompt, and reference asset IDs (no key or inline image data) for restart-safe polling and MP4 import. Fal clip editing, reference clips/audio, avatar generation, lip-sync, live account/model discovery, provider cost approval, and the remaining video model families remain unsupported; downloaded video cap is 200 MiB."
+            "OpenRouter video generation uses an exact protected https://openrouter.ai service and an OpenFilm-aligned model snapshot; it supports model-bounded registered reference image sets, optional first/last frames, and Gemini Omni inline registered video editing (MP4/QuickTime/WebM, 48 MiB, 30 seconds). Direct Google Gemini Omni generation uses the exact protected generativelanguage.googleapis.com origin, text/registered image inputs, and fixed-origin output download. It also uploads one registered MP4/QuickTime/WebM reference clip through the Google Files API resumable flow (up to 30 seconds and 200 MiB), optionally paired with reference images; clip input preserves its aspect ratio when omitted. Inline images are capped at 64 MiB encoded per Google request; OpenRouter inline media is capped at 66 MiB and HeyGen images at 5 MB each. OpenRouter task IDs and reference asset IDs are saved in QiCut-OpenRouter-Video-Jobs.json (200 records; no credentials/signed URLs), with restart-safe polling, fixed-origin MP4 take, probe and generation provenance. Canvas OpenRouter jobs persist board/node/operation bindings and a pre-submit reservation; Canvas Fal jobs persist the same binding in QiCut-Fal-Video-Jobs.json beside their request fingerprint, task ID, prompt, and reference IDs. `canvas.generate_video` resumes either task and refuses an ambiguous re-submit after restart; Fal outputs are imported with provenance and linked by a revision-checked undoable edit after the brief and inputs are revalidated. Google generation is a synchronous one-shot and cannot be automatically retried. Fal supports four Seedance/Kling text, frame, and Seedance image-reference models through media.fal_video_* (Canvas Fal rejects video-reference clips). Fal clip editing, reference clips/audio, avatar generation, lip-sync, live account/model discovery, provider cost approval, and the remaining video model families remain unsupported; downloaded video cap is 200 MiB."
         );
         capabilities["provider_image_generation"] = json!(
             "Direct Google Gemini image generation supports an offline model catalog, text and registered PNG/JPEG/WebP references, eight OpenFilm aspect ratios, model-bounded 1K/2K/4K output sizes, structured generation provenance, and managed QiCut image import. It uses the exact protected generativelanguage.googleapis.com origin and makes a synchronous one-shot request without automatic retry. Existing image.generate remains the OpenAI-compatible image/editing and animation-capable GIF path. Google transparency, masks/markup, live model discovery, provider cost approval, and other dedicated image providers remain unsupported."
@@ -7729,9 +7744,452 @@ impl QiCutMcpServer {
         }
     }
 
+    async fn qicut_generate_canvas_fal_video(
+        &self,
+        execution: QiCutCanvasFalVideoExecution,
+    ) -> Json<QiCutToolResponse> {
+        let QiCutCanvasFalVideoExecution {
+            project_id,
+            expected_revision,
+            operation_id,
+            board_id,
+            node_id,
+            project,
+            task,
+            plan,
+        } = execution;
+        let asset_id = qicut_canvas_generation::qicut_canvas_generation_asset_id(
+            &project_id,
+            &board_id,
+            &node_id,
+            &operation_id,
+        );
+        let target = QiCutFalVideoCanvasTarget {
+            board_id: board_id.clone(),
+            node_id: node_id.clone(),
+            operation_id: operation_id.clone(),
+            asset_id: asset_id.clone(),
+        };
+        if task.output_asset_ids.len() >= 50 && !task.output_asset_ids.contains(&asset_id) {
+            return Self::response_error(
+                "CANVAS_OUTPUT_LIMIT",
+                "the generation node already retains the maximum of 50 outputs",
+            );
+        }
+        let existing = match self.fal_video_jobs.get(&project_id, &operation_id) {
+            Ok(existing) => existing,
+            Err(code) => return Self::response_error(code, "Fal Canvas job lookup failed"),
+        };
+        if let Some(job) = &existing {
+            if job.canvas_target.as_ref() != Some(&target) {
+                return Self::response_error(
+                    "CANVAS_GENERATION_ID_CONFLICT",
+                    "operation_id is already bound to a different Fal request or Canvas target",
+                );
+            }
+        } else {
+            if project.revision != expected_revision {
+                return Self::response_error(
+                    "REVISION_CONFLICT",
+                    format!(
+                        "expected revision {expected_revision}, current revision is {}",
+                        project.revision
+                    ),
+                );
+            }
+            if project.assets.iter().any(|asset| asset.id == asset_id) {
+                return Self::response_error(
+                    "CANVAS_GENERATION_ID_CONFLICT",
+                    "operation_id already has a registered asset without a matching Fal Canvas job",
+                );
+            }
+        }
+
+        let submit_input = QiCutFalVideoSubmitInput {
+            project_id: project_id.clone(),
+            service_id: plan.service_id.clone(),
+            model: plan.model.clone(),
+            prompt: plan.prompt.clone(),
+            duration_seconds: plan.duration_seconds,
+            aspect_ratio: plan.aspect_ratio.clone(),
+            first_frame_asset_id: plan.first_frame_asset_id.clone(),
+            last_frame_asset_id: plan.last_frame_asset_id.clone(),
+            reference_image_asset_ids: plan.reference_image_asset_ids.clone(),
+            operation_id: operation_id.clone(),
+            canvas_target: Some(target.clone()),
+        };
+        let Json(submit_response) = self.fal_video_submit(Parameters(submit_input)).await;
+        if !submit_response.ok {
+            return Json(submit_response);
+        }
+        let mut job = match self.fal_video_jobs.get(&project_id, &operation_id) {
+            Ok(Some(job)) if job.canvas_target.as_ref() == Some(&target) => job,
+            Ok(Some(_)) => {
+                return Self::response_error(
+                    "CANVAS_GENERATION_ID_CONFLICT",
+                    "Fal reservation is bound to a different Canvas target",
+                );
+            }
+            Ok(None) => {
+                return Self::response_error(
+                    "JOB_NOT_FOUND",
+                    "Fal accepted the Canvas request but no durable task was found",
+                );
+            }
+            Err(code) => {
+                return Self::response_error(
+                    code,
+                    "Fal Canvas job could not be read after submission",
+                );
+            }
+        };
+        if existing.is_none() {
+            return Self::response_ok(json!({
+                "project_id": project_id,
+                "board_id": board_id,
+                "node_id": node_id,
+                "provider": "Fal AI",
+                "phase": "submitted",
+                "task": job,
+                "input_mode": plan.input_mode,
+                "next_tool": "canvas.generate_video",
+                "retry_after_seconds": 10,
+                "automatic_resubmission": false
+            }));
+        }
+        if job.status == "submitting" {
+            return Self::response_error(
+                "FAL_SUBMISSION_INDETERMINATE",
+                "this Canvas operation has a durable reservation but no saved Fal request ID; QiCut will not submit it again",
+            );
+        }
+        if matches!(job.status.as_str(), "failed" | "cancelled") {
+            return Self::response_error(
+                "FAL_GENERATION_FAILED",
+                job.error.clone().unwrap_or_else(|| {
+                    format!("Fal operation {} is {}", job.operation_id, job.status)
+                }),
+            );
+        }
+        if job.status != "completed" {
+            let refreshed = match self.qicut_refresh_fal_video_job(&project_id, job).await {
+                Ok((job, _)) => job,
+                Err((code, message)) => return Self::response_error(code, message),
+            };
+            job = refreshed;
+            if matches!(job.status.as_str(), "failed" | "cancelled") {
+                return Self::response_error(
+                    "FAL_GENERATION_FAILED",
+                    job.error.clone().unwrap_or_else(|| {
+                        format!("Fal operation {} is {}", job.operation_id, job.status)
+                    }),
+                );
+            }
+            if job.status != "completed" {
+                return Self::response_ok(json!({
+                    "project_id": project_id,
+                    "board_id": board_id,
+                    "node_id": node_id,
+                    "provider": "Fal AI",
+                    "phase": "processing",
+                    "task": job,
+                    "next_tool": "canvas.generate_video",
+                    "retry_after_seconds": 10,
+                    "automatic_resubmission": false
+                }));
+            }
+        }
+
+        let current_project = match self.project_for(&project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        if current_project.revision != expected_revision {
+            return Self::response_error(
+                "REVISION_CONFLICT",
+                format!(
+                    "expected revision {expected_revision}, current revision is {}",
+                    current_project.revision
+                ),
+            );
+        }
+        let Some(current_board) = current_project
+            .canvases
+            .iter()
+            .find(|board| board.id == board_id)
+        else {
+            return Self::response_error(
+                "CANVAS_CHANGED_DURING_GENERATION",
+                "the Fal task completed, but its Canvas board was removed",
+            );
+        };
+        let Some(current_node) = current_board.nodes.iter().find(|node| node.id == node_id) else {
+            return Self::response_error(
+                "CANVAS_CHANGED_DURING_GENERATION",
+                "the Fal task completed, but its Canvas node was removed",
+            );
+        };
+        let QiCutCanvasNodeKind::Generation { task: current_task } = &current_node.kind else {
+            return Self::response_error(
+                "CANVAS_CHANGED_DURING_GENERATION",
+                "the Fal task completed, but the Canvas node is no longer a generation brief",
+            );
+        };
+        match qicut_canvas_video_generation::qicut_canvas_fal_video_plan_matches(
+            &current_project,
+            current_board,
+            &node_id,
+            current_task,
+            &plan,
+        ) {
+            Ok(true) => {}
+            Ok(false) => {
+                return Self::response_error(
+                    "CANVAS_CHANGED_DURING_GENERATION",
+                    "the Canvas brief, connected inputs, or prompt context changed while Fal was processing",
+                );
+            }
+            Err(error) => {
+                return Self::response_error(
+                    "CANVAS_CHANGED_DURING_GENERATION",
+                    format!(
+                        "the Canvas request could not be revalidated: {}",
+                        error.message
+                    ),
+                );
+            }
+        }
+        if let Some(asset) = current_project
+            .assets
+            .iter()
+            .find(|asset| asset.id == asset_id)
+        {
+            if !qicut_canvas_video_generation::qicut_canvas_fal_video_asset_matches(
+                asset, &plan, &job,
+            ) {
+                return Self::response_error(
+                    "CANVAS_GENERATION_ID_CONFLICT",
+                    "registered Fal asset provenance does not match this Canvas request",
+                );
+            }
+            if current_task.output_asset_ids.contains(&asset_id) {
+                if job.imported_asset_id.as_deref() != Some(asset_id.as_str()) {
+                    let Json(recovery_response) = self
+                        .fal_video_take(Parameters(QiCutFalVideoTakeInput {
+                            project_id: project_id.clone(),
+                            operation_id: operation_id.clone(),
+                            asset_id: asset_id.clone(),
+                            expected_revision: current_project.revision,
+                            import_operation_id: format!("canvas-fal-take-{asset_id}"),
+                        }))
+                        .await;
+                    if !recovery_response.ok {
+                        return Json(recovery_response);
+                    }
+                    job = match self.fal_video_jobs.get(&project_id, &operation_id) {
+                        Ok(Some(job)) => job,
+                        Ok(None) => {
+                            return Self::response_error(
+                                "JOB_NOT_FOUND",
+                                "Fal video job disappeared during import recovery",
+                            );
+                        }
+                        Err(code) => {
+                            return Self::response_error(
+                                code,
+                                "Fal video job journal could not be read after import recovery",
+                            );
+                        }
+                    };
+                }
+                return Self::response_ok(json!({
+                    "project_id": project_id,
+                    "revision": current_project.revision,
+                    "board_id": board_id,
+                    "node_id": node_id,
+                    "asset_id": asset_id,
+                    "asset": asset,
+                    "provider": "Fal AI",
+                    "task": job,
+                    "already_completed": true
+                }));
+            }
+        }
+        if current_task.output_asset_ids.len() >= 50 {
+            return Self::response_error(
+                "CANVAS_OUTPUT_LIMIT",
+                "the generation node already retains the maximum of 50 outputs",
+            );
+        }
+
+        let imported_asset_id = if let Some(imported_asset_id) = job.imported_asset_id.clone() {
+            imported_asset_id
+        } else {
+            let Json(take_response) = self
+                .fal_video_take(Parameters(QiCutFalVideoTakeInput {
+                    project_id: project_id.clone(),
+                    operation_id: operation_id.clone(),
+                    asset_id: asset_id.clone(),
+                    expected_revision: current_project.revision,
+                    import_operation_id: format!("canvas-fal-take-{asset_id}"),
+                }))
+                .await;
+            if !take_response.ok {
+                return Json(take_response);
+            }
+            match take_response
+                .data
+                .as_ref()
+                .and_then(|data| data.pointer("/asset/id"))
+                .and_then(Value::as_str)
+            {
+                Some(imported_asset_id) if imported_asset_id == asset_id => {
+                    imported_asset_id.to_owned()
+                }
+                _ => {
+                    return Self::response_error(
+                        "FAL_IMPORT_INVALID",
+                        "Fal did not import the expected deterministic Canvas asset",
+                    );
+                }
+            }
+        };
+        job = match self.fal_video_jobs.get(&project_id, &operation_id) {
+            Ok(Some(job)) => job,
+            Ok(None) => {
+                return Self::response_error(
+                    "JOB_NOT_FOUND",
+                    "Fal video job disappeared after import",
+                );
+            }
+            Err(code) => {
+                return Self::response_error(
+                    code,
+                    "Fal video job journal could not be read after import",
+                );
+            }
+        };
+        let linked_project = match self.project_for(&project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        let Some(linked_board) = linked_project
+            .canvases
+            .iter()
+            .find(|board| board.id == board_id)
+        else {
+            return Self::response_error(
+                "CANVAS_CHANGED_DURING_GENERATION",
+                "the Fal video was imported, but its Canvas board was removed",
+            );
+        };
+        let Some(linked_node) = linked_board.nodes.iter().find(|node| node.id == node_id) else {
+            return Self::response_error(
+                "CANVAS_CHANGED_DURING_GENERATION",
+                "the Fal video was imported, but its Canvas node was removed",
+            );
+        };
+        let QiCutCanvasNodeKind::Generation { task: linked_task } = &linked_node.kind else {
+            return Self::response_error(
+                "CANVAS_CHANGED_DURING_GENERATION",
+                "the Fal video was imported, but the Canvas node is no longer a generation brief",
+            );
+        };
+        match qicut_canvas_video_generation::qicut_canvas_fal_video_plan_matches(
+            &linked_project,
+            linked_board,
+            &node_id,
+            linked_task,
+            &plan,
+        ) {
+            Ok(true) => {}
+            Ok(false) => {
+                return Self::response_error(
+                    "CANVAS_CHANGED_DURING_GENERATION",
+                    "the Canvas brief or its connected inputs changed before the Fal video could be linked",
+                );
+            }
+            Err(error) => {
+                return Self::response_error(
+                    "CANVAS_CHANGED_DURING_GENERATION",
+                    format!(
+                        "the Canvas request could not be revalidated: {}",
+                        error.message
+                    ),
+                );
+            }
+        }
+        let Some(asset) = linked_project
+            .assets
+            .iter()
+            .find(|asset| asset.id == imported_asset_id)
+        else {
+            return Self::response_error(
+                "CANVAS_GENERATION_ASSET_MISSING",
+                "the Fal video was not registered in the project",
+            );
+        };
+        if imported_asset_id != asset_id
+            || !qicut_canvas_video_generation::qicut_canvas_fal_video_asset_matches(
+                asset, &plan, &job,
+            )
+        {
+            return Self::response_error(
+                "CANVAS_GENERATION_ID_CONFLICT",
+                "registered Fal asset provenance does not match this Canvas request",
+            );
+        }
+        if linked_task.output_asset_ids.contains(&asset_id) {
+            return Self::response_ok(json!({
+                "project_id": project_id,
+                "revision": linked_project.revision,
+                "board_id": board_id,
+                "node_id": node_id,
+                "asset_id": asset_id,
+                "asset": asset,
+                "provider": "Fal AI",
+                "task": job,
+                "already_completed": true
+            }));
+        }
+        let mut updated_node = linked_node.clone();
+        if let QiCutCanvasNodeKind::Generation { task } = &mut updated_node.kind {
+            task.provider_id = Some(plan.service_id.clone());
+            task.model_id = Some(plan.model.clone());
+            task.output_asset_ids.push(asset_id.clone());
+            task.active_asset_id = Some(asset_id.clone());
+        }
+        let command = QiCutEditCommand::EditCanvasBoard {
+            board_id: board_id.clone(),
+            edits: vec![QiCutCanvasEdit::ReplaceNode { node: updated_node }],
+        };
+        let current_revision = linked_project.revision;
+        let store = self.store.clone();
+        let link_operation_id = format!("canvas-link-{asset_id}");
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&link_operation_id, current_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(mutation)) => Self::response_ok(json!({
+                "project_id": project_id,
+                "board_id": board_id,
+                "node_id": node_id,
+                "asset_id": asset_id,
+                "asset": asset,
+                "provider": "Fal AI",
+                "task": job,
+                "canvas_mutation": mutation,
+                "already_completed": false
+            })),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
     #[tool(
         name = "canvas.generate_video",
-        description = "Run a Canvas video-generation brief through direct Google Gemini Omni or a supported OpenRouter video model. Incoming registered image/video edges map to first/last frames, reference images, or a reference video; note edges extend the prompt. OpenRouter task IDs are durably journaled and canvas.generate_video can be called again to poll, import and link the result. Reusing operation_id resumes an imported-but-unlinked result or returns existing output without resubmitting a provider job."
+        description = "Run a Canvas video-generation brief through Google Gemini Omni, OpenRouter, or Fal Seedance/Kling. Incoming registered image/video edges map to provider-supported first/last frames and reference images; note edges extend the prompt. OpenRouter and Fal task IDs are durably journaled and canvas.generate_video can be called again to poll, import and link the result. Reusing operation_id resumes an imported-but-unlinked result without resubmitting a provider job."
     )]
     async fn canvas_generate_video(
         &self,
@@ -7780,6 +8238,12 @@ impl QiCutMcpServer {
                 .any(|candidate| candidate.id == model)
         }) {
             "openrouter"
+        } else if model_hint.is_some_and(|model| {
+            qicut_fal_video_models()
+                .iter()
+                .any(|candidate| candidate.id == model)
+        }) {
+            "fal"
         } else {
             "google_gemini"
         };
@@ -7788,6 +8252,26 @@ impl QiCutMcpServer {
             .map(str::trim)
             .filter(|provider| !provider.is_empty())
             .unwrap_or(inferred_provider);
+        if provider == "fal" {
+            let plan = match qicut_canvas_video_generation::qicut_prepare_canvas_fal_video_plan(
+                &project, board, &node_id, &task, service_id, model,
+            ) {
+                Ok(plan) => plan,
+                Err(error) => return Self::response_error(error.code, error.message),
+            };
+            return self
+                .qicut_generate_canvas_fal_video(QiCutCanvasFalVideoExecution {
+                    project_id,
+                    expected_revision,
+                    operation_id,
+                    board_id,
+                    node_id,
+                    project,
+                    task,
+                    plan,
+                })
+                .await;
+        }
         if provider == "openrouter" {
             let plan =
                 match qicut_canvas_video_generation::qicut_prepare_canvas_openrouter_video_plan(
@@ -7812,7 +8296,7 @@ impl QiCutMcpServer {
         if provider != "google_gemini" {
             return Self::response_error(
                 "UNSUPPORTED_CANVAS_VIDEO_PROVIDER",
-                "provider must be `google_gemini` or `openrouter`",
+                "provider must be `google_gemini`, `openrouter`, or `fal`",
             );
         }
         let plan = match qicut_canvas_video_generation::qicut_prepare_canvas_video_plan(
@@ -13628,6 +14112,7 @@ impl QiCutMcpServer {
         let reservation = QiCutFalVideoJob {
             operation_id: input.operation_id.clone(),
             request_fingerprint,
+            canvas_target: input.canvas_target.clone(),
             service_id: input.service_id.clone(),
             model: input.model.clone(),
             endpoint: endpoint.clone(),
@@ -13827,6 +14312,16 @@ impl QiCutMcpServer {
                 return Self::response_error(code, "Fal video job journal could not be read");
             }
         };
+        if job
+            .canvas_target
+            .as_ref()
+            .is_some_and(|target| target.asset_id != input.asset_id)
+        {
+            return Self::response_error(
+                "CANVAS_ASSET_ID_MISMATCH",
+                "the requested Fal asset ID does not match this Canvas operation reservation",
+            );
+        }
         if let Some(imported_id) = job.imported_asset_id.as_deref() {
             let Some(asset) = project.assets.iter().find(|asset| asset.id == imported_id) else {
                 return Self::response_error(
