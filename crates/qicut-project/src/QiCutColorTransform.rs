@@ -19,7 +19,28 @@ const QICUT_CTF_LUT_MAX_BYTES: usize = 64 * 1024 * 1024;
 const QICUT_CTF_LUT_MAX_EDGE: usize = 129;
 const QICUT_CTF_LUT_BAKE_EDGE: usize = 65;
 const QICUT_CTF_MAX_CHAIN_TABLE_VALUES: usize = 8_000_000;
+const QICUT_CTF_MAX_BAKE_OPERATION_EVALUATIONS: usize = 100_000_000;
 const QICUT_CTF_FLOAT_MIN: f64 = 1.175_494_350_822_287_5e-38;
+
+/// Resolution used when a CTF/CLF chain must be sampled into QiCut's 3D LUT format.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QiCutCtfLutBakeQuality {
+    /// A 65-cubed table that balances import time, storage size, and transform fidelity.
+    #[default]
+    Balanced,
+    /// A 129-cubed table for transforms where preserving gradients and saturated edges matters more.
+    High,
+}
+
+impl QiCutCtfLutBakeQuality {
+    pub const fn edge(self) -> usize {
+        match self {
+            Self::Balanced => QICUT_CTF_LUT_BAKE_EDGE,
+            Self::High => QICUT_CTF_LUT_MAX_EDGE,
+        }
+    }
+}
 
 const QICUT_ACESCCT_GRADE_LUT_SIZE: usize = 4096;
 const QICUT_ACESCCT_HUE_CURVE_CUBE_EDGE: usize = 33;
@@ -330,6 +351,21 @@ pub struct QiCutColorTransformChainEntry<'a> {
 /// Direct tetrahedral LUT3D tables retain their edge size. Supported transform chains and
 /// trilinear tables are sampled into a 65-edge tetrahedral LUT for the shared renderer.
 pub fn qicut_convert_ctf_lut_to_cube(input: &str, source_format: &str) -> Result<String, String> {
+    qicut_convert_ctf_lut_to_cube_with_quality(
+        input,
+        source_format,
+        QiCutCtfLutBakeQuality::Balanced,
+    )
+}
+
+/// Convert a CTF/CLF transform using the requested sampled-cube resolution.
+///
+/// A direct tetrahedral LUT3D operation retains its original table size for either quality.
+pub fn qicut_convert_ctf_lut_to_cube_with_quality(
+    input: &str,
+    source_format: &str,
+    quality: QiCutCtfLutBakeQuality,
+) -> Result<String, String> {
     if input.len() > QICUT_CTF_LUT_MAX_BYTES {
         return Err(format!(
             "CTF/CLF LUT exceeds the {} byte limit",
@@ -382,7 +418,7 @@ pub fn qicut_convert_ctf_lut_to_cube(input: &str, source_format: &str) -> Result
         || qicut_attribute(operations[0], "interpolation")
             .is_none_or(|interpolation| !interpolation.eq_ignore_ascii_case("tetrahedral"))
     {
-        return qicut_bake_supported_transform_chain(&operations, version, &format);
+        return qicut_bake_supported_transform_chain(&operations, version, &format, quality.edge());
     }
 
     // Keep a direct LUT3D in its original table resolution. Chained transforms are baked below
@@ -1639,10 +1675,22 @@ fn qicut_bake_supported_transform_chain(
     operations: &[Node<'_, '_>],
     version: u32,
     format: &str,
+    edge: usize,
 ) -> Result<String, String> {
     let parsed = qicut_parse_supported_transform_operations(operations, version, format)?;
-
-    let edge = QICUT_CTF_LUT_BAKE_EDGE;
+    let samples = edge
+        .checked_mul(edge)
+        .and_then(|area| area.checked_mul(edge))
+        .ok_or_else(|| format!("{format} LUT edge is too large"))?;
+    let evaluations = samples
+        .checked_mul(parsed.len())
+        .ok_or_else(|| format!("{format} LUT operation count is too large"))?;
+    if evaluations > QICUT_CTF_MAX_BAKE_OPERATION_EVALUATIONS {
+        return Err(format!(
+            "{format} transform exceeds QiCut's {} voxel-operation bake budget; choose balanced quality or simplify the chain",
+            QICUT_CTF_MAX_BAKE_OPERATION_EVALUATIONS
+        ));
+    }
     let denominator = (edge - 1) as f64;
     let mut cube = format!("LUT_3D_SIZE {edge}\n");
     for blue in 0..edge {

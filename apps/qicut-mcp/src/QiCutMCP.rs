@@ -110,8 +110,8 @@ mod qicut_xmeml_import;
 use qicut_caption_word_timing::qicut_apply_caption_word_timing;
 use qicut_core::{
     QICUT_DESKTOP_CONTEXT_FILE_NAME, QiCutClipDuplicateTarget, QiCutClipMoveTarget,
-    QiCutClipTrimEdge, QiCutClipTrimTarget, QiCutEditCommand, QiCutFreezeFrameMode,
-    QiCutFreezeFrameRequest, QiCutLinkedAssetRelink, QiCutMediaAssetInfo,
+    QiCutClipTrimEdge, QiCutClipTrimTarget, QiCutCtfLutBakeQuality, QiCutEditCommand,
+    QiCutFreezeFrameMode, QiCutFreezeFrameRequest, QiCutLinkedAssetRelink, QiCutMediaAssetInfo,
     QiCutMediaImportBatchEntry, QiCutMediaImportPlacementOptions, QiCutMediaImportRequest,
     QiCutMutationResult, QiCutProjectStore, QiCutRippleTrimEdge, QiCutTimelineClipboard,
     QiCutTimelineKeyframeRef, QiCutTimelinePasteMode, QiCutTrackCaptionBatch, QiCutTrackClipBatch,
@@ -2491,6 +2491,9 @@ pub struct QiCutMediaLutImportInput {
     pub lut_id: String,
     /// Local .cube, .ctf, or .clf file; supported CTF/CLF files are converted into managed .cube storage.
     pub source_path: String,
+    /// CTF/CLF chain bake resolution. Defaults to balanced (65 cubed); high samples a 129-cubed cube.
+    #[serde(default)]
+    pub bake_quality: QiCutCtfLutBakeQuality,
     /// Unique operation key; retries with the same arguments return the original mutation receipt.
     pub operation_id: String,
 }
@@ -20675,7 +20678,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "media.lut_import",
-        description = "Import a local 3D LUT from .cube, .ctf, or .clf into QiCut-managed storage. Complete .cube tables accept edge sizes 2-129, finite RGB entries, and optional TITLE/DOMAIN directives. Direct tetrahedral CTF/CLF LUT3D tables preserve their edge size and are reordered into .cube layout. Ordered chains may include nested Group wrappers (maximum depth 16, 1024 wrappers total) around Matrix, Range, ASC_CDL, Exponent/Gamma, Log, ExposureContrast, GradingPrimary (linear/log/video forward and reverse), forward GradingTone (linear/log/video), GradingRGBCurve (linear/log/video forward and reverse, optional Slopes and bypassLinToLog), forward GradingHueCurve (linear/log/video, eight channels, optional Slopes and hsyTransform=none), FixedFunction GamutComp13/Rec2100Surround/HSV/HSY/XYZ/Luv/PQ/ACESOutputTransform20Fwd/Inv, linear and half-domain LUT1D (halfDomain requires 65536 entries; rawHalfs uses uint16 half-float bit patterns; hueAdjust=dw3 from CTF 1.4), and LUT3D operations (up to 256 leaf operations; Group wrappers do not count toward this limit; 8i/10i/12i/16i/16f/32f bit depths) and trilinear/default LUT3D operations are sampled into a 65-cubed tetrahedral LUT; chain baking is approximate. Exponent/Gamma supports basic forward/reverse, version-appropriate mirror/pass-through, and monCurve styles. Log supports log/log-inverse, Cineon, and camera-log styles with bounded channel parameters. ExposureContrast supports linear/video/log forward and reverse styles with OpenFilm parameter defaults. Inverse GradingTone styles, alpha-channel transforms outside the RGB LUT model, and LogParams alpha references are rejected. Other unsupported CTF/CLF operations fail with a diagnostic. Source files are limited to 64 MiB; aggregate chain tables are bounded to 8 million values; network paths are rejected. The project registers the LUT through revision checking so clip.set_effects can reference its lut_id."
+        description = "Import a local 3D LUT from .cube, .ctf, or .clf into QiCut-managed storage. Complete .cube tables accept edge sizes 2-129, finite RGB entries, and optional TITLE/DOMAIN directives. Direct tetrahedral CTF/CLF LUT3D tables preserve their edge size and are reordered into .cube layout. Ordered chains may include nested Group wrappers (maximum depth 16, 1024 wrappers total) around Matrix, Range, ASC_CDL, Exponent/Gamma, Log, ExposureContrast, GradingPrimary (linear/log/video forward and reverse), forward GradingTone (linear/log/video), GradingRGBCurve (linear/log/video forward and reverse, optional Slopes and bypassLinToLog), forward GradingHueCurve (linear/log/video, eight channels, optional Slopes and hsyTransform=none), FixedFunction GamutComp13/Rec2100Surround/HSV/HSY/XYZ/Luv/PQ/ACESOutputTransform20Fwd/Inv, linear and half-domain LUT1D (halfDomain requires 65536 entries; rawHalfs uses uint16 half-float bit patterns; hueAdjust=dw3 from CTF 1.4), and LUT3D operations (up to 256 leaf operations; Group wrappers do not count toward this limit; 8i/10i/12i/16i/16f/32f bit depths) and trilinear/default LUT3D operations are sampled through the selected resolution; bake_quality defaults to balanced (65 cubed) and high selects 129 cubed for better transform fidelity at higher import time and storage cost. Chains exceeding 100 million voxel-operation evaluations are rejected with guidance to use balanced quality or simplify the chain. Chain baking remains approximate. Exponent/Gamma supports basic forward/reverse, version-appropriate mirror/pass-through, and monCurve styles. Log supports log/log-inverse, Cineon, and camera-log styles with bounded channel parameters. ExposureContrast supports linear/video/log forward and reverse styles with OpenFilm parameter defaults. Inverse GradingTone styles, alpha-channel transforms outside the RGB LUT model, and LogParams alpha references are rejected. Other unsupported CTF/CLF operations fail with a diagnostic. Source files are limited to 64 MiB; aggregate chain tables are bounded to 8 million values; network paths are rejected. The project registers the LUT through revision checking so clip.set_effects can reference its lut_id."
     )]
     async fn media_lut_import(
         &self,
@@ -20689,13 +20692,22 @@ impl QiCutMcpServer {
         let source_path = input.source_path;
         let expected_revision = input.expected_revision;
         let operation_id = input.operation_id;
+        let bake_quality = input.bake_quality;
         match tokio::task::spawn_blocking(move || {
-            store.import_lut_file(&source_path, &lut_id, expected_revision, &operation_id)
+            store.import_lut_file_with_quality(
+                &source_path,
+                &lut_id,
+                expected_revision,
+                &operation_id,
+                bake_quality,
+            )
         })
         .await
         {
             Ok(Ok((lut, mutation))) => Self::response_ok(json!({
                 "lut": lut,
+                "bake_quality": bake_quality,
+                "baked_edge": lut.size,
                 "mutation": mutation,
             })),
             Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),

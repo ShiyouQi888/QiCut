@@ -9,6 +9,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+pub use qicut_project::QiCutCtfLutBakeQuality;
 use qicut_project::{
     QICUT_CANVAS_BOARD_LIMIT, QICUT_MAIN_VIDEO_TRACK_HEIGHT_MIN_PX, QICUT_PRODUCT_MARKER,
     QICUT_REVIEW_REPLY_LIMIT, QICUT_SCHEMA_VERSION, QICUT_TRACK_HEIGHT_MAX_PX,
@@ -25,9 +26,9 @@ use qicut_project::{
     QiCutTimelineMarker, QiCutTimelineMovePreset, QiCutTimelineTransitionEdge,
     QiCutTimelineTransitionKind, QiCutTrack, QiCutTrackKind, QiCutTransformAnchor,
     qicut_apply_canvas_edits, qicut_apply_clip_motion_preset, qicut_canvas_id_is_valid,
-    qicut_canvas_node_asset_ids, qicut_clear_clip_motion_preset, qicut_convert_ctf_lut_to_cube,
-    qicut_effect_is_valid, qicut_forget_clip_motion_properties, qicut_parse_cube_lut,
-    qicut_snap_clip_start,
+    qicut_canvas_node_asset_ids, qicut_clear_clip_motion_preset,
+    qicut_convert_ctf_lut_to_cube_with_quality, qicut_effect_is_valid,
+    qicut_forget_clip_motion_properties, qicut_parse_cube_lut, qicut_snap_clip_start,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -1923,6 +1924,23 @@ impl QiCutProjectStore {
         expected_revision: u64,
         operation_id: &str,
     ) -> Result<(QiCutLut, QiCutMutationResult), QiCutCoreError> {
+        self.import_lut_file_with_quality(
+            source_path,
+            lut_id,
+            expected_revision,
+            operation_id,
+            QiCutCtfLutBakeQuality::Balanced,
+        )
+    }
+
+    pub fn import_lut_file_with_quality(
+        &self,
+        source_path: impl AsRef<Path>,
+        lut_id: &str,
+        expected_revision: u64,
+        operation_id: &str,
+        quality: QiCutCtfLutBakeQuality,
+    ) -> Result<(QiCutLut, QiCutMutationResult), QiCutCoreError> {
         let source = qicut_canonicalize_local_media_source(source_path.as_ref())?;
         let source_format = source
             .extension()
@@ -1953,8 +1971,10 @@ impl QiCutProjectStore {
         let source_text = fs::read_to_string(source)?;
         let cube_text = match source_format.as_str() {
             "cube" => source_text,
-            "ctf" | "clf" => qicut_convert_ctf_lut_to_cube(&source_text, &source_format)
-                .map_err(QiCutCoreError::InvalidOperation)?,
+            "ctf" | "clf" => {
+                qicut_convert_ctf_lut_to_cube_with_quality(&source_text, &source_format, quality)
+                    .map_err(QiCutCoreError::InvalidOperation)?
+            }
             _ => unreachable!("the source format is checked above"),
         };
         self.import_lut_text_with_source_format(

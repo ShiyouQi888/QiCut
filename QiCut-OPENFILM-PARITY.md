@@ -814,3 +814,7 @@ Added the OpenFilm Groq provider's Whisper transcription and Orpheus speech work
 ## 2026-12-14 Canvas Groq speech
 
 `canvas.generate_speech` now selects Groq explicitly or infers it from either Orpheus model ID. It validates model-specific voices and the 200-character limit, rejects note/style/markup, path, speed, and non-WAV overrides, calls the fixed-origin Bearer adapter once, probes and imports bounded WAV with the planned generation provenance, then revalidates the brief and links the stable asset ID. MCP discovery, provider catalog, AI guidance, README, architecture, and parity matrix are synchronized. This workspace pass used formatting, offline compilation, strict Clippy, and diff checks; it did not run tests or billable live Groq calls.
+
+## CTF/CLF LUT bake quality selection
+
+2026-12-14 media.lut_import now accepts optional bake_quality: balanced samples supported CTF/CLF chains into a 65³ tetrahedral LUT (the default), while high samples 129³ for greater transform fidelity at higher import time and storage cost. Direct tetrahedral LUT3D operations retain their source resolution. MCP returns the requested quality and effective baked_edge; a 100-million voxel-operation evaluation budget bounds expensive chains. Desktop imports and built-in catalogs retain the balanced default. This reduces sampling error but remains a baked approximation and does not complete the full OCIO scene-linear pipeline.

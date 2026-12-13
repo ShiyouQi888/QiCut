@@ -32,8 +32,9 @@ pub use qicut_timeline_transitions::*;
 mod qicut_color_transform;
 pub use qicut_color_transform::qicut_parse_openfilm_clip_color_grade_ctf as qicut_parse_qicut_clip_color_grade_ctf;
 pub use qicut_color_transform::{
-    QiCutClipColorGrade, QiCutColorAdjustAcescctLuts, QiCutColorGradeLayer,
-    qicut_color_adjust_acescct_luts, qicut_convert_ctf_lut_to_cube, qicut_hue_curves_acescct_cube,
+    QiCutClipColorGrade, QiCutColorAdjustAcescctLuts, QiCutColorGradeLayer, QiCutCtfLutBakeQuality,
+    qicut_color_adjust_acescct_luts, qicut_convert_ctf_lut_to_cube,
+    qicut_convert_ctf_lut_to_cube_with_quality, qicut_hue_curves_acescct_cube,
     qicut_parse_openfilm_clip_color_grade_ctf, qicut_rgb_curves_acescct_cube,
 };
 pub use qicut_color_transform::{
