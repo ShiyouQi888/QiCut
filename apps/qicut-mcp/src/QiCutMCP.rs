@@ -16938,7 +16938,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "media.tavily_web_extract",
-        description = "Ask Tavily to extract up to three supplied public HTTP/HTTPS pages as bounded Markdown text. QiCut sends URLs only to the exact https://api.tavily.com origin, rejects URLs containing credentials, returns at most 20,000 characters per page, and does not fetch pages locally or modify project files. Remaining URLs are reported as ignored. This external operation may incur provider costs, requires explicit QiCut desktop approval from an AI agent, and is never automatically retried.",
+        description = "Ask Tavily to extract up to three public HTTP/HTTPS pages as bounded Markdown text. QiCut sends URLs only to the exact https://api.tavily.com origin; URLs with credentials, localhost/private IPs, internal hostnames, and nonstandard ports are rejected. Results are capped at 20,000 characters per page. QiCut does not fetch pages locally or modify project files. Remaining URLs are reported as ignored. This external operation may incur provider costs, requires explicit QiCut desktop approval from an AI agent, and is never automatically retried.",
         annotations(read_only_hint = false)
     )]
     async fn media_tavily_web_extract(

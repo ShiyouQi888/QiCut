@@ -3,6 +3,7 @@
 use qicut_services::{QiCutServiceRequest, QiCutServiceStore};
 use serde::Serialize;
 use serde_json::{Value, json};
+use std::net::{IpAddr, Ipv4Addr};
 use url::Url;
 
 const QICUT_TAVILY_API_HOST: &str = "api.tavily.com";
@@ -333,12 +334,74 @@ fn qicut_tavily_page_url_is_valid(value: &str) -> bool {
     if value.len() > 4096 || value.chars().any(char::is_control) {
         return false;
     }
-    Url::parse(value).is_ok_and(|url| {
-        matches!(url.scheme(), "http" | "https")
-            && url.host_str().is_some()
-            && url.username().is_empty()
-            && url.password().is_none()
-    })
+    let Ok(url) = Url::parse(value) else {
+        return false;
+    };
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some_and(|port| !matches!(port, 80 | 443))
+    {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host = host
+        .trim_matches(['[', ']'])
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if matches!(
+        host.as_str(),
+        "localhost" | "localhost.localdomain" | "local" | "internal" | "lan" | "home.arpa"
+    ) || [
+        ".localhost",
+        ".local",
+        ".internal",
+        ".lan",
+        ".test",
+        ".invalid",
+    ]
+    .iter()
+    .any(|suffix| host.ends_with(suffix))
+    {
+        return false;
+    }
+    if let Ok(address) = host.parse::<IpAddr>() {
+        return qicut_tavily_public_ip(address);
+    }
+    host.contains('.')
+}
+
+fn qicut_tavily_public_ip(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(address) => qicut_tavily_public_ipv4(address),
+        IpAddr::V6(address) => {
+            if let Some(mapped) = address.to_ipv4_mapped() {
+                return qicut_tavily_public_ipv4(mapped);
+            }
+            !address.is_loopback()
+                && !address.is_unspecified()
+                && !address.is_multicast()
+                && !address.is_unique_local()
+                && !address.is_unicast_link_local()
+        }
+    }
+}
+
+fn qicut_tavily_public_ipv4(address: Ipv4Addr) -> bool {
+    let [first, second, third, _] = address.octets();
+    !(address.is_private()
+        || address.is_loopback()
+        || address.is_link_local()
+        || address.is_broadcast()
+        || address.is_unspecified()
+        || address.is_multicast()
+        || (first == 100 && (64..=127).contains(&second))
+        || (first == 192 && second == 0 && (third == 0 || third == 2))
+        || (first == 198 && (second == 18 || second == 19 || second == 51))
+        || (first == 203 && second == 0 && third == 113)
+        || first >= 240)
 }
 
 fn qicut_tavily_markdown(markdown: &str) -> (String, String) {
