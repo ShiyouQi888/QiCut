@@ -3,6 +3,8 @@
 //! This module keeps visual-style mutations independent of the desktop and MCP adapters. It
 //! updates one QiCut-owned `::cue` rule while retaining every user-authored WebVTT STYLE block.
 
+use std::collections::BTreeSet;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -566,40 +568,85 @@ pub fn qicut_update_caption_visual_styles_for_cue(
     caption_id: &str,
     visual: &QiCutCaptionVisualStyle,
 ) -> Result<(QiCutCaptionCue, Vec<String>), String> {
-    if !qicut_is_project_id(caption_id) {
-        return Err("caption cue ID must be a valid QiCut project ID".to_owned());
-    }
-    let cue = track
-        .captions
-        .iter()
-        .find(|cue| cue.id == caption_id)
-        .cloned()
+    let (mut cues, styles) =
+        qicut_update_caption_visual_styles_for_cues(track, &[caption_id.to_owned()], visual)?;
+    let cue = cues
+        .pop()
         .ok_or_else(|| "caption cue not found".to_owned())?;
-    let mut updated_cue = cue;
-    let selector_id = qicut_caption_selector_id(track, &mut updated_cue)?;
-    let cue_visual_marker = qicut_caption_cue_visual_style_marker(caption_id);
-    let cue_look_marker = format!(
-        "{QICUT_CAPTION_LOOK_MARKER} cue={} ",
-        qicut_caption_scope_key(caption_id)
-    );
-    let mut updated = track
+    Ok((cue, styles))
+}
+
+/// Replace the generated visual look for a distinct set of selected cues.
+///
+/// The generated overrides and cue selector IDs are calculated before returning one complete track
+/// state, which the caller can commit as a single undoable project mutation.
+pub fn qicut_update_caption_visual_styles_for_cues(
+    track: &QiCutTrack,
+    caption_ids: &[String],
+    visual: &QiCutCaptionVisualStyle,
+) -> Result<(Vec<QiCutCaptionCue>, Vec<String>), String> {
+    if caption_ids.is_empty() || caption_ids.len() > 256 {
+        return Err("caption_ids must contain 1–256 cue IDs".to_owned());
+    }
+
+    let mut unique_caption_ids = BTreeSet::new();
+    let mut updated_track = track.clone();
+    let mut updated_cues = Vec::with_capacity(caption_ids.len());
+    let mut cue_visual_markers = Vec::with_capacity(caption_ids.len());
+    let mut cue_look_markers = Vec::with_capacity(caption_ids.len());
+    let mut generated_rules = Vec::with_capacity(caption_ids.len());
+    let mut generated = qicut_update_caption_visual_styles(&[], visual)?;
+    let rule_template = generated
+        .pop()
+        .ok_or_else(|| "caption style has no supported visual properties".to_owned())?;
+    for caption_id in caption_ids {
+        if !qicut_is_project_id(caption_id) {
+            return Err("caption cue ID must be a valid QiCut project ID".to_owned());
+        }
+        if !unique_caption_ids.insert(caption_id.as_str()) {
+            return Err(format!(
+                "caption_ids contains a duplicate cue ID: {caption_id}"
+            ));
+        }
+        let cue_index = updated_track
+            .captions
+            .iter()
+            .position(|cue| cue.id == *caption_id)
+            .ok_or_else(|| "caption cue not found".to_owned())?;
+        let mut cue = updated_track.captions[cue_index].clone();
+        let selector_id = qicut_caption_selector_id(&updated_track, &mut cue)?;
+        updated_track.captions[cue_index] = cue.clone();
+        let cue_visual_marker = qicut_caption_cue_visual_style_marker(caption_id);
+        cue_visual_markers.push(cue_visual_marker.clone());
+        cue_look_markers.push(format!(
+            "{QICUT_CAPTION_LOOK_MARKER} cue={} ",
+            qicut_caption_scope_key(caption_id)
+        ));
+        let rule = rule_template
+            .replacen(QICUT_CAPTION_VISUAL_STYLE_MARKER, &cue_visual_marker, 1)
+            .replacen("::cue {", &format!("::cue(#{selector_id}) {{"), 1);
+        updated_cues.push(cue);
+        generated_rules.push(rule);
+    }
+
+    let mut styles = track
         .caption_styles
         .iter()
         .filter(|style| {
             let style = style.trim_start();
-            !style.starts_with(&cue_visual_marker) && !style.starts_with(&cue_look_marker)
+            !cue_visual_markers
+                .iter()
+                .any(|marker| style.starts_with(marker))
+                && !cue_look_markers
+                    .iter()
+                    .any(|marker| style.starts_with(marker))
         })
         .cloned()
         .collect::<Vec<_>>();
-    let mut generated = qicut_update_caption_visual_styles(&[], visual)?;
-    let rule = generated
-        .pop()
-        .ok_or_else(|| "caption style has no supported visual properties".to_owned())?;
-    let rule = rule.replacen(QICUT_CAPTION_VISUAL_STYLE_MARKER, &cue_visual_marker, 1);
-    let rule = rule.replacen("::cue {", &format!("::cue(#{selector_id}) {{"), 1);
-    updated.push(rule);
-    qicut_validate_caption_style_list(&updated)?;
-    Ok((updated_cue, updated))
+    styles.extend(generated_rules);
+    qicut_validate_caption_style_list(&styles)?;
+
+    Ok((updated_cues, styles))
 }
 
 fn qicut_validate_caption_style_list(styles: &[String]) -> Result<(), String> {
