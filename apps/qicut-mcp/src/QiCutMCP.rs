@@ -1387,6 +1387,45 @@ pub struct QiCutProjectPluginUninstallInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutProjectSkillInstallInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+    /// Lowercase slug used as skills/<skill_name>/SKILL.md.
+    #[schemars(length(min = 1, max = 64))]
+    pub skill_name: String,
+    /// Agent Skill Markdown with matching name and non-empty description frontmatter; scripts and companions are not accepted.
+    #[schemars(length(min = 1, max = 524288))]
+    pub content: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutProjectSkillUpdateInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+    /// Existing standalone project skill name from the skills index.
+    #[schemars(length(min = 1, max = 64))]
+    pub skill_name: String,
+    /// Exact content_sha256 from the project skills index; prevents overwriting a newer skill revision.
+    #[schemars(length(min = 64, max = 64))]
+    pub expected_skill_sha256: String,
+    /// Replacement Agent Skill Markdown with matching name and non-empty description frontmatter.
+    #[schemars(length(min = 1, max = 524288))]
+    pub content: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutProjectSkillUninstallInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+    /// Existing standalone project skill name from the skills index.
+    #[schemars(length(min = 1, max = 64))]
+    pub skill_name: String,
+    /// Exact content_sha256 from the project skills index; prevents archiving a newer skill revision.
+    #[schemars(length(min = 64, max = 64))]
+    pub expected_skill_sha256: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutProjectPluginMcpToolsInput {
     /// Project ID returned by project.inspect.
     pub project_id: String,
@@ -5035,12 +5074,20 @@ impl QiCutMcpServer {
                 "directory": "skills/<name>/SKILL.md",
                 "discovery_is_read_only": true,
                 "package_management_writes_project_files": true,
+                "package_management_operations": ["skill.install", "skill.update", "skill.uninstall"],
+                "install_and_update_accept_only": ["SKILL.md"],
+                "update_compare_and_swap_field": "expected_skill_sha256",
+                "update_archives_previous_markdown": true,
+                "uninstall_archives_entire_skill_directory": true,
+                "max_archive_entries": 256,
+                "plugin_root_skills_are_protected": true,
                 "max_skills": 64,
                 "max_scanned_entries": 256,
                 "max_file_bytes": 524288,
                 "max_total_bytes": 8388608,
                 "companion_files_exposed": false,
-                "companion_files_executed": false
+                "companion_files_executed": false,
+                "arbitrary_code_executed": false
             },
             "project_plugin_discovery": {
                 "available": true,
@@ -5287,6 +5334,9 @@ impl QiCutMcpServer {
                 "plugin.install",
                 "plugin.update",
                 "plugin.uninstall",
+                "skill.install",
+                "skill.update",
+                "skill.uninstall",
                 "plugin.tools",
                 "plugin.call",
                 "plugin.prompts",
@@ -11300,6 +11350,106 @@ impl QiCutMcpServer {
                 "plugin": result
             })),
             Ok(Err(message)) => Self::response_error("PLUGIN_UNINSTALL_ERROR", message),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "skill.install",
+        description = "Install one standalone project Agent Skill by writing only skills/<skill_name>/SKILL.md. Requires matching lowercase name and non-empty description frontmatter. Companion files and script files are not accepted; Markdown instructions and code examples are never executed. Remote sources are not fetched. Requires desktop approval."
+    )]
+    async fn skill_install(
+        &self,
+        Parameters(input): Parameters<QiCutProjectSkillInstallInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let Some(project_root) = self.store.manifest_path().parent().map(Path::to_path_buf) else {
+            return Self::response_error("PROJECT_ACCESS_ERROR", "project manifest has no parent");
+        };
+        let project_id = input.project_id;
+        let skill_name = input.skill_name;
+        let content = input.content;
+        let task = tokio::task::spawn_blocking(move || {
+            qicut_project_skills::qicut_install_project_skill(&project_root, &skill_name, &content)
+        });
+        match task.await {
+            Ok(Ok(skill)) => Self::response_ok(json!({
+                "project_id": project_id,
+                "skill": skill
+            })),
+            Ok(Err(message)) => Self::response_error("SKILL_INSTALL_ERROR", message),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "skill.update",
+        description = "Replace one standalone project skill's SKILL.md after comparing expected_skill_sha256 with the digest from the project skills index. The old Markdown is archived before an atomic file replacement. Project plugin root skills cannot be modified through this tool. Requires desktop approval."
+    )]
+    async fn skill_update(
+        &self,
+        Parameters(input): Parameters<QiCutProjectSkillUpdateInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let Some(project_root) = self.store.manifest_path().parent().map(Path::to_path_buf) else {
+            return Self::response_error("PROJECT_ACCESS_ERROR", "project manifest has no parent");
+        };
+        let project_id = input.project_id;
+        let skill_name = input.skill_name;
+        let expected_skill_sha256 = input.expected_skill_sha256;
+        let content = input.content;
+        let task = tokio::task::spawn_blocking(move || {
+            qicut_project_skills::qicut_update_project_skill(
+                &project_root,
+                &skill_name,
+                &expected_skill_sha256,
+                &content,
+            )
+        });
+        match task.await {
+            Ok(Ok(skill)) => Self::response_ok(json!({
+                "project_id": project_id,
+                "skill": skill
+            })),
+            Ok(Err(message)) => Self::response_error("SKILL_UPDATE_ERROR", message),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "skill.uninstall",
+        description = "Move one standalone project skill folder into .qicut-skill-archive after comparing expected_skill_sha256 with the project skills index. All files remain recoverable and project plugin root skills are protected. Requires desktop approval."
+    )]
+    async fn skill_uninstall(
+        &self,
+        Parameters(input): Parameters<QiCutProjectSkillUninstallInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let Some(project_root) = self.store.manifest_path().parent().map(Path::to_path_buf) else {
+            return Self::response_error("PROJECT_ACCESS_ERROR", "project manifest has no parent");
+        };
+        let project_id = input.project_id;
+        let skill_name = input.skill_name;
+        let expected_skill_sha256 = input.expected_skill_sha256;
+        let task = tokio::task::spawn_blocking(move || {
+            qicut_project_skills::qicut_uninstall_project_skill(
+                &project_root,
+                &skill_name,
+                &expected_skill_sha256,
+            )
+        });
+        match task.await {
+            Ok(Ok(skill)) => Self::response_ok(json!({
+                "project_id": project_id,
+                "skill": skill
+            })),
+            Ok(Err(message)) => Self::response_error("SKILL_UNINSTALL_ERROR", message),
             Err(error) => Self::response_error("INTERNAL", error.to_string()),
         }
     }
@@ -25130,6 +25280,7 @@ impl ServerHandler for QiCutMcpServer {
                         "name": skill.name,
                         "directory": skill.directory,
                         "description": skill.description,
+                        "content_sha256": skill.content_sha256,
                         "resource_uri": format!("{base}skills/{}", skill.name),
                     })
                 })
