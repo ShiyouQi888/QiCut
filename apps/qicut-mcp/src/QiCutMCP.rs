@@ -6988,7 +6988,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "canvas.template.list",
-        description = "List versioned built-in QiCut Canvas templates and their frame counts. Each template creates an editable storyboard with generation briefs linked to cut nodes; this read-only operation does not change a project."
+        description = "List versioned built-in QiCut storyboards and OpenFilm Canvas workflow templates. The frame count is the number of generated image frames; workflow graphs may also contain notes, video briefs, reference edges, and ordered cut nodes. This read-only operation does not change a project."
     )]
     fn canvas_template_list(&self) -> Json<QiCutToolResponse> {
         Self::response_ok(json!({ "templates": qicut_canvas_template_catalog() }))
@@ -6996,7 +6996,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "canvas.template.apply",
-        description = "Create a built-in Canvas storyboard from canvas.template.list. The board contains editable project notes, image-generation briefs, and ordered brief-to-cut links; it is applied as one revision-checked, undoable project transaction."
+        description = "Create a built-in Canvas workflow from canvas.template.list. Depending on the template, the editable graph contains notes, image or video generation briefs, reference edges, and ordered cut nodes. Applies the complete board in one revision-checked, undoable project transaction."
     )]
     async fn canvas_template_apply(
         &self,

@@ -13,6 +13,7 @@
 
 ## 修改规则
 
+- **Canvas 工作流模板**：开始 Canvas 规划前先调用 `canvas.template.list`，再按用户目标选择模板并用最新 revision 调用 `canvas.template.apply`。QiCut 的三个分镜模板适合按 beat 生成图片并把有序结果接入 cut；OpenFilm `builtin:clip` 是关键画面到视频的参考链，`builtin:character` 是角色肖像到转面图，`builtin:storyboard` 是三行便签到图片，`builtin:episode` 是角色肖像参考下的三组镜头图片/视频并按顺序连到 cut。`frame_count` 表示生成图片数，`builtin:episode` 包含角色肖像和三个镜头画面。只有 cut 节点连接的输出能经 `canvas.to_timeline` 放入时间线。
 - **Canvas 音乐与音效生成**：`canvas.generate_audio` 支持 ElevenLabs、Doubao 和 Fal；先查看能力目录与用户已配置服务，显式选择模型/服务。Fal 的 Stable Audio 2.5 支持 1–190 秒，Lyria 2 固定 30 秒音乐。`FAL_AUDIO_PENDING` 时使用相同 `operation_id` 和相同生成参数续跑；`FAL_SUBMISSION_INDETERMINATE` 时不得换新 ID 重新提交，先让用户核对 Fal 队列，避免重复计费。
 - **原生合成创作**：用户要在序列中新建动画时，先从 `timeline.inspect` 确认目标 sequence、未锁定 Video/Overlay track 和最新 revision，再调用 `composition.create_clip` 一次创建空合成与精确起点片段；序列画幅由 core 继承。随后用 `layer.add`、`layer.set_content`、`layer.set_visual` 和动画工具逐步创作，必要时用 `layer.delete` 清理；每次调用后使用回执中的新 revision，并通过 `preview.render_frame` 验收关键时间点。桌面 Layer Effects 检查器也支持播放头创建及基础文字/形状/图片视频图层编辑。
 - 所有修改都通过 MCP 工具，不直接改写 `QiCut.project.json` 或历史/事务文件。
