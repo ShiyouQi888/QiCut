@@ -48,6 +48,10 @@ pub(super) struct QiCutFalVideoJob {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) reference_video_asset_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) reference_audio_asset_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) source_audio_duration_us: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) source_video_asset_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) source_video_duration_us: Option<u64>,
@@ -164,6 +168,8 @@ impl QiCutFalVideoJobs {
                 && existing.last_frame_asset_id == job.last_frame_asset_id
                 && existing.reference_image_asset_ids == job.reference_image_asset_ids
                 && existing.reference_video_asset_id == job.reference_video_asset_id
+                && existing.reference_audio_asset_id == job.reference_audio_asset_id
+                && existing.source_audio_duration_us == job.source_audio_duration_us
                 && existing.source_video_asset_id == job.source_video_asset_id
                 && existing.source_video_duration_us == job.source_video_duration_us
                 && existing.canvas_target == job.canvas_target
@@ -354,13 +360,20 @@ fn qicut_fal_video_job_is_valid(job: &QiCutFalVideoJob) -> bool {
     let valid_id = |value: &str, maximum: usize| {
         !value.is_empty() && value.len() <= maximum && !value.chars().any(char::is_control)
     };
-    let expected_endpoint = if job.source_video_asset_id.is_some() {
+    let expected_endpoint = if let Some(model) =
+        super::qicut_fal_video::qicut_fal_video_speech_model(&job.model)
+    {
+        Some(model.endpoint)
+    } else if job.source_video_asset_id.is_some() {
         super::qicut_fal_video::qicut_fal_video_clip_model(&job.model).map(|model| model.endpoint)
     } else {
         let Some(model) = super::qicut_fal_video::qicut_fal_video_model(&job.model) else {
             return false;
         };
-        if !job.reference_image_asset_ids.is_empty() || job.reference_video_asset_id.is_some() {
+        if !job.reference_image_asset_ids.is_empty()
+            || job.reference_video_asset_id.is_some()
+            || job.reference_audio_asset_id.is_some()
+        {
             model.reference_endpoint
         } else if job.first_frame_asset_id.is_some() {
             Some(model.image_endpoint)
@@ -393,7 +406,9 @@ fn qicut_fal_video_job_is_valid(job: &QiCutFalVideoJob) -> bool {
                 has_last_frame: job.last_frame_asset_id.is_some(),
                 reference_image_count: job.reference_image_asset_ids.len(),
                 has_reference_video: job.reference_video_asset_id.is_some(),
+                has_reference_audio: job.reference_audio_asset_id.is_some(),
                 source_video_duration_us: job.source_video_duration_us,
+                source_audio_duration_us: job.source_audio_duration_us,
             },
         )
         .is_ok()
@@ -406,6 +421,11 @@ fn qicut_fal_video_job_is_valid(job: &QiCutFalVideoJob) -> bool {
             .reference_video_asset_id
             .as_deref()
             .is_none_or(|id| valid_id(id, 128))
+        && job
+            .reference_audio_asset_id
+            .as_deref()
+            .is_none_or(|id| valid_id(id, 128))
+        && (job.reference_audio_asset_id.is_some() == job.source_audio_duration_us.is_some())
         && job
             .source_video_asset_id
             .as_deref()
@@ -422,7 +442,14 @@ fn qicut_fal_video_job_is_valid(job: &QiCutFalVideoJob) -> bool {
             .as_deref()
             .is_none_or(|id| valid_id(id, 128))
         && (job.reference_image_asset_ids.is_empty()
+            || job.reference_audio_asset_id.is_some()
             || (job.first_frame_asset_id.is_none() && job.last_frame_asset_id.is_none()))
+        && (job.reference_audio_asset_id.is_none()
+            || job.first_frame_asset_id.as_ref().is_none_or(|first| {
+                !job.reference_image_asset_ids
+                    .iter()
+                    .any(|reference| reference == first)
+            }))
         && matches!(
             job.status.as_str(),
             "submitting" | "accepted" | "in_progress" | "completed" | "failed" | "cancelled"
