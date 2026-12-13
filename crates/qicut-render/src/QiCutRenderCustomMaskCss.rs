@@ -447,6 +447,17 @@ fn qicut_custom_mask_css_size_transition(
 
         let layer_size_changed = left_layout.width_px != right_layout.width_px
             || left_layout.height_px != right_layout.height_px;
+        let width_expression = qicut_custom_mask_css_interpolate_number(
+            left_layout.width_px,
+            right_layout.width_px,
+            &progress,
+        );
+        let height_expression = qicut_custom_mask_css_interpolate_number(
+            left_layout.height_px,
+            right_layout.height_px,
+            &progress,
+        );
+        let mut geometry = None;
         if layer_size_changed {
             let (repeat_x, repeat_y) = qicut_css_mask_repeat(left_repeats[index])?;
             if matches!(
@@ -467,19 +478,52 @@ fn qicut_custom_mask_css_size_transition(
             if !qicut_css_mask_layer_supports_size_animation(image, &layer) {
                 return Ok(None);
             }
+            if let QiCutCssMaskLayer::Radial {
+                center_x_percent,
+                center_y_percent,
+                radius_x_percent,
+                radius_y_percent,
+                ..
+            } = &layer
+            {
+                let Some((radius_x_is_percentage, radius_y_is_percentage)) =
+                    qicut_css_radial_size_radii_are_supported(image)
+                else {
+                    return Ok(None);
+                };
+                if !radius_x_is_percentage || !radius_y_is_percentage {
+                    let radius_x_px = left_layout.width_px * radius_x_percent / 100.0;
+                    let radius_y_px = left_layout.height_px * radius_y_percent / 100.0;
+                    let radius_x_expression = if radius_x_is_percentage {
+                        qicut_css_mask_number(*radius_x_percent)
+                    } else {
+                        format!(
+                            "({}/max(({width_expression}),0.001)*100)",
+                            qicut_css_mask_number(radius_x_px)
+                        )
+                    };
+                    let radius_y_expression = if radius_y_is_percentage {
+                        qicut_css_mask_number(*radius_y_percent)
+                    } else {
+                        format!(
+                            "({}/max(({height_expression}),0.001)*100)",
+                            qicut_css_mask_number(radius_y_px)
+                        )
+                    };
+                    geometry = Some(QiCutCssMaskGeometryExpressions::Radial {
+                        center_x_percent: qicut_css_mask_number(*center_x_percent),
+                        center_y_percent: qicut_css_mask_number(*center_y_percent),
+                        radius_x_percent: radius_x_expression,
+                        radius_y_percent: radius_y_expression,
+                    });
+                }
+            }
         }
         any_size_changed |= layer_size_changed;
         overrides.push(QiCutCssMaskLayoutExpressionOverrides {
-            width: Some(qicut_custom_mask_css_interpolate_number(
-                left_layout.width_px,
-                right_layout.width_px,
-                &progress,
-            )),
-            height: Some(qicut_custom_mask_css_interpolate_number(
-                left_layout.height_px,
-                right_layout.height_px,
-                &progress,
-            )),
+            width: Some(width_expression),
+            height: Some(height_expression),
+            geometry,
             offset_x: Some(qicut_custom_mask_css_interpolate_number(
                 left_layout.offset_x_px,
                 right_layout.offset_x_px,
@@ -877,19 +921,15 @@ fn qicut_css_mask_sizes_are_interpolable(value: Option<&str>) -> bool {
                 })
         })
 }
-fn qicut_css_radial_size_is_box_invariant(image: &str) -> bool {
-    let Some(open) = image.find('(') else {
-        return false;
-    };
+fn qicut_css_radial_size_radii_are_supported(image: &str) -> Option<(bool, bool)> {
+    let open = image.find('(')?;
     if !image.ends_with(')') {
-        return false;
+        return None;
     }
     let components = qicut_split_css_layers(&image[open + 1..image.len() - 1]);
-    let Some(geometry) = components.first().copied() else {
-        return false;
-    };
+    let geometry = components.first().copied()?;
     if qicut_is_css_color_stop(geometry) {
-        return false;
+        return None;
     }
 
     let normalized_geometry = geometry.to_ascii_lowercase();
@@ -901,15 +941,32 @@ fn qicut_css_radial_size_is_box_invariant(image: &str) -> bool {
         (geometry, "50% 50%")
     };
     let size = specification.split_ascii_whitespace().collect::<Vec<_>>();
-    let explicit_percentage_ellipse = match size.as_slice() {
+    let (radii, is_circle) = match size.as_slice() {
         [shape, radius_x, radius_y] if shape.eq_ignore_ascii_case("ellipse") => {
-            qicut_parse_percent(radius_x).is_ok() && qicut_parse_percent(radius_y).is_ok()
+            ((*radius_x, *radius_y), false)
         }
-        [radius_x, radius_y] => {
-            qicut_parse_percent(radius_x).is_ok() && qicut_parse_percent(radius_y).is_ok()
-        }
-        _ => false,
+        [shape, radius] if shape.eq_ignore_ascii_case("circle") => ((*radius, *radius), true),
+        [radius_x, radius_y] => ((*radius_x, *radius_y), false),
+        _ => return None,
     };
+    let radius_is_percentage = |radius: &str| {
+        let normalized = radius.trim().to_ascii_lowercase();
+        let is_percentage = normalized.ends_with('%');
+        let is_length = normalized.ends_with("px");
+        (is_percentage || is_length)
+            .then(|| {
+                qicut_parse_radial_length(radius, 100.0)
+                    .is_ok()
+                    .then_some(is_percentage)
+            })
+            .flatten()
+    };
+    let radius_x_is_percentage = radius_is_percentage(radii.0)?;
+    let radius_y_is_percentage = radius_is_percentage(radii.1)?;
+    if is_circle && (radius_x_is_percentage || radius_y_is_percentage) {
+        return None;
+    }
+
     let position_tokens = qicut_split_css_components(position);
     let position_is_box_invariant = (1..=2).contains(&position_tokens.len())
         && position_tokens.iter().all(|token| {
@@ -920,11 +977,10 @@ fn qicut_css_radial_size_is_box_invariant(image: &str) -> bool {
                 )
         })
         && qicut_parse_radial_position(position, 50.0, 50.0).is_ok();
-    explicit_percentage_ellipse && position_is_box_invariant
+    position_is_box_invariant.then_some((radius_x_is_percentage, radius_y_is_percentage))
 }
-
 fn qicut_css_mask_layer_supports_size_animation(image: &str, layer: &QiCutCssMaskLayer) -> bool {
-    // Keyword/px radial geometry and diagonal linear directions are resolved against endpoint boxes.
+    // Keyword radial geometry and diagonal linear directions are resolved against endpoint boxes.
     match layer {
         QiCutCssMaskLayer::Linear { .. } => {
             let Some(open) = image.find('(') else {
@@ -942,7 +998,9 @@ fn qicut_css_mask_layer_supports_size_animation(image: &str, layer: &QiCutCssMas
                 .is_none_or(|sides| sides.split_ascii_whitespace().count() < 2)
         }
         QiCutCssMaskLayer::Conic { .. } => true,
-        QiCutCssMaskLayer::Radial { .. } => qicut_css_radial_size_is_box_invariant(image),
+        QiCutCssMaskLayer::Radial { .. } => {
+            qicut_css_radial_size_radii_are_supported(image).is_some()
+        }
     }
 }
 fn qicut_custom_mask_css_coverage(
