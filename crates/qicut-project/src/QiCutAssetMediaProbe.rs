@@ -53,6 +53,19 @@ impl QiCutAssetMediaProbe {
                 || stream.pixel_format.as_ref().is_some_and(|format| {
                     format.is_empty() || format.len() > 128 || format.chars().any(char::is_control)
                 })
+                || [
+                    stream.color_primaries.as_ref(),
+                    stream.color_transfer.as_ref(),
+                    stream.color_matrix.as_ref(),
+                    stream.color_range.as_ref(),
+                    stream.chroma_location.as_ref(),
+                ]
+                .into_iter()
+                .flatten()
+                .any(|tag| !qicut_valid_ffprobe_color_tag(tag))
+                || stream
+                    .bits_per_raw_sample
+                    .is_some_and(|bits| !(1..=64).contains(&bits))
             {
                 return Err("asset media probe contains an invalid video stream".to_owned());
             }
@@ -79,6 +92,14 @@ impl QiCutAssetMediaProbe {
     }
 }
 
+fn qicut_valid_ffprobe_color_tag(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct QiCutAssetVideoStream {
@@ -93,6 +114,18 @@ pub struct QiCutAssetVideoStream {
     pub frame_rate: Option<QiCutRational>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pixel_format: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_primaries: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_transfer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_matrix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_range: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chroma_location: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bits_per_raw_sample: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_us: Option<u64>,
 }

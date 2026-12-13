@@ -9908,7 +9908,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "media.probe",
-        description = "Inspect a registered QiCut project media file using FFprobe. Returns duration, format, video dimensions/rate, audio layout, size, and bitrate. Linked files are reauthorized against current-user locations before reading; the project is not modified."
+        description = "Inspect a registered QiCut project media file using FFprobe. Returns duration, format, video dimensions/rate/pixel format, source color primaries/transfer/matrix/range/chroma location/bit depth when present, audio layout, size, and bitrate. Linked files are reauthorized against current-user locations before reading; the project is not modified."
     )]
     async fn media_probe(
         &self,
@@ -18188,7 +18188,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "asset.inspect",
-        description = "Inspect one registered QiCut media asset, including its last successful FFprobe snapshot: stream indexes, codecs, video dimensions/frame rates/pixel formats, audio sample rates/channel layouts, file size, bitrate, and container formats. Absolute linked source paths are omitted. The cached snapshot is refreshed on import/relink and may become stale if a linked or managed file changes; use media.probe for a non-mutating fresh read or asset.refresh_probe to persist updated facts."
+        description = "Inspect one registered QiCut media asset, including its last successful FFprobe snapshot: stream indexes, codecs, video dimensions/frame rates/pixel formats, optional source color primaries/transfer/matrix/range/chroma location/bit depth, audio sample rates/channel layouts, file size, bitrate, and container formats. Absolute linked source paths are omitted. The cached snapshot is refreshed on import/relink and may become stale if a linked or managed file changes; use media.probe for a non-mutating fresh read or asset.refresh_probe to persist updated facts."
     )]
     fn asset_inspect(
         &self,

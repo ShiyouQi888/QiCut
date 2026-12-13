@@ -111,7 +111,7 @@ use qicut_mask::{
     QiCutCornerRadiiExpressions, QiCutCornerRadiusExpressions, QiCutMaskExpressions,
     qicut_mask_fade_filter, qicut_mask_filter, qicut_mask_stroke_filter,
 };
-use qicut_media::{QiCutMediaInfo, QiCutMediaProbe};
+use qicut_media::{QiCutMediaInfo, QiCutMediaProbe, QiCutVideoStream};
 use qicut_openfilm_filter::qicut_openfilm_filter_curve_cube;
 use qicut_project::{
     QiCutAnimatedProperty, QiCutAnimationTrack, QiCutAsset, QiCutAssetKind, QiCutBezierCurve,
@@ -3991,10 +3991,15 @@ impl QiCutRenderEngine {
                 } else {
                     None
                 };
+                let hdr_input = media
+                    .video_streams
+                    .first()
+                    .is_some_and(|stream| qicut_hdr_input_transfer(stream).is_some());
                 let preview_proxy = if use_video_proxies
                     && is_visual_track
                     && video_cutout_proxy.is_none()
                     && video_cutout_frame_preview.is_none()
+                    && !hdr_input
                 {
                     if let Some(asset) = asset {
                         if !preview_proxy_cache.contains_key(&asset.id) {
@@ -4494,20 +4499,6 @@ impl QiCutRenderEngine {
                     .video_streams
                     .first()
                     .ok_or_else(|| QiCutRenderError::VideoStreamMissing(item.clip.id.clone()))?;
-                let source_width =
-                    video
-                        .width
-                        .filter(|dimension| *dimension > 0)
-                        .ok_or_else(|| {
-                            QiCutRenderError::VideoDimensionsMissing(item.clip.id.clone())
-                        })?;
-                let source_height =
-                    video
-                        .height
-                        .filter(|dimension| *dimension > 0)
-                        .ok_or_else(|| {
-                            QiCutRenderError::VideoDimensionsMissing(item.clip.id.clone())
-                        })?;
                 let source_labels = if motion_blur_samples == 1 {
                     vec![format!("[{video_input_index}:{}]", video.index)]
                 } else {
@@ -4530,8 +4521,7 @@ impl QiCutRenderEngine {
                     let geometry = qicut_visual_geometry(
                         item.clip,
                         &sequence,
-                        source_width,
-                        source_height,
+                        video,
                         &render_lut_paths,
                         *sample_offset,
                         QiCutAnimatedFilterTiming {
@@ -9563,16 +9553,51 @@ fn qicut_append_shared_color_grade_filters(
     Ok(())
 }
 
+fn qicut_hdr_input_transfer(video: &QiCutVideoStream) -> Option<&'static str> {
+    match video.color_transfer.as_deref()? {
+        "smpte2084" => Some("smpte2084"),
+        "arib-std-b67" => Some("arib-std-b67"),
+        _ => None,
+    }
+}
+
+fn qicut_hdr_sdr_input_filter(video: &QiCutVideoStream) -> Option<String> {
+    let transfer = qicut_hdr_input_transfer(video)?;
+    if video.color_primaries.as_deref()? != "bt2020" {
+        return None;
+    }
+    let matrix = match video.color_matrix.as_deref()? {
+        "bt2020nc" => "bt2020nc",
+        "bt2020c" => "bt2020c",
+        _ => return None,
+    };
+    let input_range = match video.color_range.as_deref() {
+        Some("tv") => ":rangein=limited",
+        Some("pc") => ":rangein=full",
+        _ => "",
+    };
+    Some(format!(
+        "zscale=primariesin=bt2020:transferin={transfer}:matrixin={matrix}{input_range}:primaries=bt2020:transfer=linear:npl=100:matrix=gbr,format=gbrpf32le,tonemap=mobius:desat=2,zscale=primaries=bt709:transfer=bt709:matrix=bt709:range=limited,format=rgba"
+    ))
+}
+
 fn qicut_visual_geometry(
     clip: &QiCutClip,
     sequence: &QiCutSequence,
-    source_width: u32,
-    source_height: u32,
+    source_video: &QiCutVideoStream,
     lut_paths: &QiCutRenderLutPaths<'_>,
     sample_offset_seconds: f64,
     filter_timing: QiCutAnimatedFilterTiming,
 ) -> Result<QiCutVisualGeometry, QiCutRenderError> {
     let visual = &clip.visual;
+    let source_width = source_video
+        .width
+        .filter(|dimension| *dimension > 0)
+        .ok_or_else(|| QiCutRenderError::VideoDimensionsMissing(clip.id.clone()))?;
+    let source_height = source_video
+        .height
+        .filter(|dimension| *dimension > 0)
+        .ok_or_else(|| QiCutRenderError::VideoDimensionsMissing(clip.id.clone()))?;
     let (width, height) = match (visual.width_px, visual.height_px) {
         (Some(width), Some(height)) => (width, height),
         (Some(width), None) => (
@@ -9620,6 +9645,9 @@ fn qicut_visual_geometry(
         .effects
         .iter()
         .any(|effect| matches!(effect, QiCutEffect::ColorInputTransform { .. }));
+    if !acescct_working_space && let Some(filter) = qicut_hdr_sdr_input_filter(source_video) {
+        filters.push(QiCutVisualFilter::Chain(filter));
+    }
     for effect in &visual.effects {
         if let QiCutEffect::ChromaKey {
             color,

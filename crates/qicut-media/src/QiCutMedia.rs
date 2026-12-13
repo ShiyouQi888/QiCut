@@ -65,6 +65,12 @@ impl From<&QiCutMediaInfo> for QiCutAssetMediaProbe {
                     height: stream.height,
                     frame_rate: stream.frame_rate,
                     pixel_format: stream.pixel_format.clone(),
+                    color_primaries: stream.color_primaries.clone(),
+                    color_transfer: stream.color_transfer.clone(),
+                    color_matrix: stream.color_matrix.clone(),
+                    color_range: stream.color_range.clone(),
+                    chroma_location: stream.chroma_location.clone(),
+                    bits_per_raw_sample: stream.bits_per_raw_sample,
                     duration_us: stream.duration_us,
                 })
                 .collect(),
@@ -106,6 +112,18 @@ pub struct QiCutVideoStream {
     pub height: Option<u32>,
     pub frame_rate: Option<QiCutRational>,
     pub pixel_format: Option<String>,
+    #[serde(default)]
+    pub color_primaries: Option<String>,
+    #[serde(default)]
+    pub color_transfer: Option<String>,
+    #[serde(default)]
+    pub color_matrix: Option<String>,
+    #[serde(default)]
+    pub color_range: Option<String>,
+    #[serde(default)]
+    pub chroma_location: Option<String>,
+    #[serde(default)]
+    pub bits_per_raw_sample: Option<u32>,
     #[serde(default)]
     pub duration_us: Option<u64>,
 }
@@ -1891,7 +1909,7 @@ impl QiCutMediaProbe {
                 "-protocol_whitelist",
                 "file,pipe",
                 "-show_entries",
-                "format=format_name,duration,size,bit_rate:stream=index,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,pix_fmt,sample_rate,channels,channel_layout,duration",
+                "format=format_name,duration,size,bit_rate:stream=index,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,pix_fmt,bits_per_raw_sample,color_primaries,color_transfer,color_space,color_range,chroma_location,sample_rate,channels,channel_layout,duration",
                 "-of",
                 "json",
             ])
@@ -1984,6 +2002,12 @@ struct QiCutRawStream {
     avg_frame_rate: Option<String>,
     r_frame_rate: Option<String>,
     pix_fmt: Option<String>,
+    bits_per_raw_sample: Option<u32>,
+    color_primaries: Option<String>,
+    color_transfer: Option<String>,
+    color_space: Option<String>,
+    color_range: Option<String>,
+    chroma_location: Option<String>,
     sample_rate: Option<String>,
     channels: Option<u32>,
     channel_layout: Option<String>,
@@ -2046,6 +2070,14 @@ impl From<QiCutRawProbe> for QiCutMediaInfo {
                         height: stream.height,
                         frame_rate,
                         pixel_format: stream.pix_fmt,
+                        color_primaries: qicut_probe_color_tag(stream.color_primaries),
+                        color_transfer: qicut_probe_color_tag(stream.color_transfer),
+                        color_matrix: qicut_probe_color_tag(stream.color_space),
+                        color_range: qicut_probe_color_tag(stream.color_range),
+                        chroma_location: qicut_probe_color_tag(stream.chroma_location),
+                        bits_per_raw_sample: stream
+                            .bits_per_raw_sample
+                            .filter(|bits| (1..=64).contains(bits)),
                         duration_us: stream
                             .duration
                             .as_deref()
@@ -2072,6 +2104,16 @@ impl From<QiCutRawProbe> for QiCutMediaInfo {
             audio_streams,
         }
     }
+}
+
+fn qicut_probe_color_tag(value: Option<String>) -> Option<String> {
+    value.filter(|tag| {
+        !tag.is_empty()
+            && tag.len() <= 64
+            && tag
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    })
 }
 
 fn qicut_parse_rational(value: &str) -> Option<QiCutRational> {
