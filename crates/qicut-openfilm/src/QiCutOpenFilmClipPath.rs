@@ -1,6 +1,9 @@
 //! Bounded conversion of static CSS clip-path basic shapes into native QiCut crop and mask data.
 
-use qicut_project::{QiCutCrop, QiCutMask, QiCutMaskShape};
+use qicut_project::{
+    QICUT_MASK_POLYGON_VERTEX_LIMIT, QiCutCrop, QiCutMask, QiCutMaskPoint, QiCutMaskShape,
+    qicut_mask_polygon_is_valid,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum QiCutOpenFilmClipPath {
@@ -28,13 +31,16 @@ pub(super) fn qicut_parse_openfilm_clip_path(
     if let Some(body) = qicut_css_function_body(value, "inset") {
         return qicut_parse_css_inset(body, box_dimensions);
     }
+    if let Some(body) = qicut_css_function_body(value, "polygon") {
+        return qicut_parse_css_polygon(body, box_dimensions);
+    }
     let (is_circle, body) = if let Some(body) = qicut_css_function_body(value, "circle") {
         (true, body)
     } else if let Some(body) = qicut_css_function_body(value, "ellipse") {
         (false, body)
     } else {
         return Err(
-            "supported static clip-path shapes are inset(), circle(), ellipse(), and none"
+            "supported static clip-path shapes are inset(), circle(), ellipse(), polygon(), and none"
                 .to_owned(),
         );
     };
@@ -105,6 +111,131 @@ pub(super) fn qicut_parse_openfilm_clip_path(
         height_percent,
         ..QiCutMask::default()
     }))
+}
+
+fn qicut_parse_css_polygon(
+    body: &str,
+    box_dimensions: (u32, u32),
+) -> Result<QiCutOpenFilmClipPath, String> {
+    if box_dimensions.0 == 0 || box_dimensions.1 == 0 {
+        return Err("polygon() needs a non-empty reference box".to_owned());
+    }
+    let mut components = body.split(',').map(str::trim).collect::<Vec<_>>();
+    if components.first().is_some_and(|component| {
+        matches!(
+            component.to_ascii_lowercase().as_str(),
+            "evenodd" | "nonzero"
+        )
+    }) {
+        components.remove(0);
+    }
+    if !(3..=QICUT_MASK_POLYGON_VERTEX_LIMIT).contains(&components.len()) {
+        return Err(format!(
+            "polygon() requires 3..={QICUT_MASK_POLYGON_VERTEX_LIMIT} vertices"
+        ));
+    }
+    let mut absolute_points = Vec::with_capacity(components.len());
+    for component in components {
+        let coordinates = component.split_ascii_whitespace().collect::<Vec<_>>();
+        if coordinates.len() != 2 {
+            return Err(
+                "polygon() vertices must each contain one x and one y coordinate".to_owned(),
+            );
+        }
+        absolute_points.push((
+            qicut_parse_polygon_coordinate(coordinates[0], box_dimensions.0)?,
+            qicut_parse_polygon_coordinate(coordinates[1], box_dimensions.1)?,
+        ));
+    }
+    if absolute_points.first() == absolute_points.last() {
+        absolute_points.pop();
+    }
+    if !(3..=QICUT_MASK_POLYGON_VERTEX_LIMIT).contains(&absolute_points.len()) {
+        return Err("polygon() must contain at least three distinct vertices".to_owned());
+    }
+    let min_x = absolute_points
+        .iter()
+        .map(|point| point.0)
+        .fold(f64::INFINITY, f64::min);
+    let max_x = absolute_points
+        .iter()
+        .map(|point| point.0)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let min_y = absolute_points
+        .iter()
+        .map(|point| point.1)
+        .fold(f64::INFINITY, f64::min);
+    let max_y = absolute_points
+        .iter()
+        .map(|point| point.1)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let width_percent = max_x - min_x;
+    let height_percent = max_y - min_y;
+    let x_percent = (min_x + max_x) / 2.0;
+    let y_percent = (min_y + max_y) / 2.0;
+    if !(0.5..=1000.0).contains(&width_percent)
+        || !(0.5..=1000.0).contains(&height_percent)
+        || !(-500.0..=600.0).contains(&x_percent)
+        || !(-500.0..=600.0).contains(&y_percent)
+    {
+        return Err("polygon() exceeds QiCut's bounded native mask geometry".to_owned());
+    }
+    let mut mask = QiCutMask {
+        shape: QiCutMaskShape::Polygon,
+        x_percent,
+        y_percent,
+        width_percent,
+        height_percent,
+        polygon_vertex_count: absolute_points.len() as u8,
+        ..QiCutMask::default()
+    };
+    for (slot, (x, y)) in mask
+        .polygon_vertices
+        .iter_mut()
+        .zip(absolute_points.iter().copied())
+    {
+        *slot = QiCutMaskPoint {
+            x_percent: (x - min_x) * 100.0 / width_percent,
+            y_percent: (y - min_y) * 100.0 / height_percent,
+        };
+    }
+    if !qicut_mask_polygon_is_valid(&mask) {
+        return Err(
+            "polygon() must have a non-zero area and simple edges within QiCut's native mask bounds"
+                .to_owned(),
+        );
+    }
+    Ok(QiCutOpenFilmClipPath::Mask(mask))
+}
+
+fn qicut_parse_polygon_coordinate(value: &str, reference_px: u32) -> Result<f64, String> {
+    let value = value.trim();
+    let percent = if let Some(percent) = value.strip_suffix('%') {
+        percent
+            .trim()
+            .parse::<f64>()
+            .map_err(|_| format!("invalid polygon() coordinate '{value}'"))?
+    } else {
+        let pixels = value
+            .strip_suffix("px")
+            .map(str::trim)
+            .unwrap_or(value)
+            .parse::<f64>()
+            .map_err(|_| format!("polygon() coordinate '{value}' must use px or percent"))?;
+        if !pixels.is_finite()
+            || pixels.abs() > 65_536.0
+            || (!value.ends_with("px") && pixels != 0.0)
+        {
+            return Err(format!(
+                "polygon() pixel coordinate '{value}' must be 0 or within -65536..=65536 px"
+            ));
+        }
+        pixels * 100.0 / f64::from(reference_px)
+    };
+    if !percent.is_finite() || !(-500.0..=600.0).contains(&percent) {
+        return Err("polygon() coordinates must map within -500..=600 percent".to_owned());
+    }
+    Ok(percent)
 }
 
 fn qicut_css_function_body<'a>(value: &'a str, name: &str) -> Option<&'a str> {

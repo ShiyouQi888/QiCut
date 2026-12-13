@@ -1818,7 +1818,33 @@ pub struct QiCutMask {
     pub radius_percent: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub corner_radii_percent: Option<QiCutCornerRadii>,
+    #[serde(
+        default,
+        skip_serializing_if = "qicut_mask_polygon_vertex_count_is_zero"
+    )]
+    pub polygon_vertex_count: u8,
+    #[serde(default, skip_serializing_if = "qicut_mask_polygon_is_empty")]
+    pub polygon_vertices: [QiCutMaskPoint; QICUT_MASK_POLYGON_VERTEX_LIMIT],
     pub invert: bool,
+}
+
+pub const QICUT_MASK_POLYGON_VERTEX_LIMIT: usize = 32;
+
+/// One normalized vertex in a native polygon mask's bounding box.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[serde(default)]
+pub struct QiCutMaskPoint {
+    pub x_percent: f64,
+    pub y_percent: f64,
+}
+
+fn qicut_mask_polygon_is_empty(mask: &[QiCutMaskPoint; QICUT_MASK_POLYGON_VERTEX_LIMIT]) -> bool {
+    mask.iter()
+        .all(|point| point.x_percent == 0.0 && point.y_percent == 0.0)
+}
+
+fn qicut_mask_polygon_vertex_count_is_zero(count: &u8) -> bool {
+    *count == 0
 }
 
 impl Default for QiCutMask {
@@ -1834,6 +1860,8 @@ impl Default for QiCutMask {
             feather_basis: QiCutMaskFeatherBasis::ShortSide,
             radius_percent: 0.0,
             corner_radii_percent: None,
+            polygon_vertex_count: 0,
+            polygon_vertices: [QiCutMaskPoint::default(); QICUT_MASK_POLYGON_VERTEX_LIMIT],
             invert: false,
         }
     }
@@ -1937,6 +1965,7 @@ pub enum QiCutMaskShape {
     Diamond,
     Star,
     Heart,
+    Polygon,
 }
 
 /// Static fade-in/fade-out coverage at the fitted box edges, matching OpenFilm's mask-based fade control.
@@ -5553,6 +5582,87 @@ fn qicut_mask_stroke_is_valid(stroke: &QiCutMaskStroke) -> bool {
             .all(|byte| byte.is_ascii_hexdigit())
 }
 
+pub fn qicut_mask_polygon_is_valid(mask: &QiCutMask) -> bool {
+    let count = usize::from(mask.polygon_vertex_count);
+    if !(3..=QICUT_MASK_POLYGON_VERTEX_LIMIT).contains(&count) {
+        return false;
+    }
+    let vertices = &mask.polygon_vertices[..count];
+    if !vertices.iter().all(|point| {
+        point.x_percent.is_finite()
+            && point.y_percent.is_finite()
+            && (0.0..=100.0).contains(&point.x_percent)
+            && (0.0..=100.0).contains(&point.y_percent)
+    }) {
+        return false;
+    }
+    let cross = |a: QiCutMaskPoint, b: QiCutMaskPoint, c: QiCutMaskPoint| {
+        (b.x_percent - a.x_percent) * (c.y_percent - a.y_percent)
+            - (b.y_percent - a.y_percent) * (c.x_percent - a.x_percent)
+    };
+    let area_twice = (0..count)
+        .map(|index| {
+            let left = vertices[index];
+            let right = vertices[(index + 1) % count];
+            left.x_percent * right.y_percent - right.x_percent * left.y_percent
+        })
+        .sum::<f64>();
+    if area_twice.abs() <= 1e-6
+        || (0..count).any(|index| {
+            let left = vertices[index];
+            let right = vertices[(index + 1) % count];
+            (left.x_percent - right.x_percent).abs() <= 1e-9
+                && (left.y_percent - right.y_percent).abs() <= 1e-9
+        })
+    {
+        return false;
+    }
+    for index in 0..count {
+        let previous = vertices[(index + count - 1) % count];
+        let current = vertices[index];
+        let next = vertices[(index + 1) % count];
+        let previous_dx = current.x_percent - previous.x_percent;
+        let previous_dy = current.y_percent - previous.y_percent;
+        let next_dx = next.x_percent - current.x_percent;
+        let next_dy = next.y_percent - current.y_percent;
+        if cross(previous, current, next).abs() <= 1e-9
+            && previous_dx * next_dx + previous_dy * next_dy < -1e-9
+        {
+            return false;
+        }
+    }
+    let on_segment = |a: QiCutMaskPoint, b: QiCutMaskPoint, p: QiCutMaskPoint| {
+        p.x_percent >= a.x_percent.min(b.x_percent) - 1e-9
+            && p.x_percent <= a.x_percent.max(b.x_percent) + 1e-9
+            && p.y_percent >= a.y_percent.min(b.y_percent) - 1e-9
+            && p.y_percent <= a.y_percent.max(b.y_percent) + 1e-9
+    };
+    for left_index in 0..count {
+        let left_start = vertices[left_index];
+        let left_end = vertices[(left_index + 1) % count];
+        for right_index in (left_index + 1)..count {
+            if right_index == left_index + 1 || (left_index == 0 && right_index == count - 1) {
+                continue;
+            }
+            let right_start = vertices[right_index];
+            let right_end = vertices[(right_index + 1) % count];
+            let a = cross(left_start, left_end, right_start);
+            let b = cross(left_start, left_end, right_end);
+            let c = cross(right_start, right_end, left_start);
+            let d = cross(right_start, right_end, left_end);
+            let intersects = (a * b < 0.0 && c * d < 0.0)
+                || (a.abs() <= 1e-9 && on_segment(left_start, left_end, right_start))
+                || (b.abs() <= 1e-9 && on_segment(left_start, left_end, right_end))
+                || (c.abs() <= 1e-9 && on_segment(right_start, right_end, left_start))
+                || (d.abs() <= 1e-9 && on_segment(right_start, right_end, left_end));
+            if intersects {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 fn qicut_mask_is_valid(mask: &QiCutMask) -> bool {
     let sized_shape = matches!(
         mask.shape,
@@ -5561,6 +5671,7 @@ fn qicut_mask_is_valid(mask: &QiCutMask) -> bool {
             | QiCutMaskShape::Diamond
             | QiCutMaskShape::Star
             | QiCutMaskShape::Heart
+            | QiCutMaskShape::Polygon
     );
     mask.x_percent.is_finite()
         && (-500.0..=600.0).contains(&mask.x_percent)
@@ -5587,6 +5698,17 @@ fn qicut_mask_is_valid(mask: &QiCutMask) -> bool {
             || mask.shape == QiCutMaskShape::Linear)
         && (!matches!(mask.shape, QiCutMaskShape::Star | QiCutMaskShape::Heart)
             || mask.feather_percent == 0.0)
+        && match mask.shape {
+            QiCutMaskShape::Polygon => {
+                mask.radius_percent == 0.0
+                    && mask.corner_radii_percent.is_none()
+                    && qicut_mask_polygon_is_valid(mask)
+            }
+            _ => {
+                mask.polygon_vertex_count == 0
+                    && qicut_mask_polygon_is_empty(&mask.polygon_vertices)
+            }
+        }
         && mask.radius_percent.is_finite()
         && (0.0..=100.0).contains(&mask.radius_percent)
         && mask.corner_radii_percent.is_none_or(|radii| {

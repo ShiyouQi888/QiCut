@@ -1,7 +1,8 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use qicut_project::{
-    QiCutCustomMaskCss, QiCutMask, QiCutMaskFade, QiCutMaskFeatherBasis, QiCutMaskShape,
-    QiCutMaskStroke, QiCutMaskStrokePosition,
+    QICUT_MASK_POLYGON_VERTEX_LIMIT, QiCutCustomMaskCss, QiCutMask, QiCutMaskFade,
+    QiCutMaskFeatherBasis, QiCutMaskPoint, QiCutMaskShape, QiCutMaskStroke,
+    QiCutMaskStrokePosition, qicut_mask_polygon_is_valid,
 };
 
 #[derive(Clone, Debug)]
@@ -327,6 +328,7 @@ fn qicut_native_mask_bounds(mask: &QiCutMask) -> bool {
             | QiCutMaskShape::Diamond
             | QiCutMaskShape::Star
             | QiCutMaskShape::Heart
+            | QiCutMaskShape::Polygon
     );
     mask.x_percent.is_finite()
         && (-500.0..=600.0).contains(&mask.x_percent)
@@ -351,6 +353,7 @@ fn qicut_native_mask_bounds(mask: &QiCutMask) -> bool {
         && (0.0..=100.0).contains(&mask.feather_percent)
         && (!matches!(mask.shape, QiCutMaskShape::Star | QiCutMaskShape::Heart)
             || mask.feather_percent == 0.0)
+        && (mask.shape != QiCutMaskShape::Polygon || qicut_mask_polygon_is_valid(mask))
         && mask.radius_percent.is_finite()
         && (0.0..=100.0).contains(&mask.radius_percent)
 }
@@ -584,7 +587,10 @@ fn qicut_mask_from_shape_layers(
         let mut inner = qicut_mask_from_shape_layers(&layers[1..], &ops[1..], units)?;
         if !matches!(
             inner.shape,
-            QiCutMaskShape::Rect | QiCutMaskShape::Star | QiCutMaskShape::Heart
+            QiCutMaskShape::Rect
+                | QiCutMaskShape::Star
+                | QiCutMaskShape::Heart
+                | QiCutMaskShape::Polygon
         ) || inner.invert
         {
             return None;
@@ -664,6 +670,7 @@ fn qicut_parse_rect_bands(
         radius_percent: 0.0,
         corner_radii_percent: None,
         invert: false,
+        ..QiCutMask::default()
     })
 }
 
@@ -722,6 +729,7 @@ fn qicut_parse_linear_mask(value: &str, units: QiCutMaskUnits) -> Option<QiCutMa
             radius_percent: 0.0,
             corner_radii_percent: None,
             invert: !gradient.solid[0],
+            ..QiCutMask::default()
         });
     }
     let band = qicut_band_of(units, gradient)?;
@@ -738,6 +746,7 @@ fn qicut_parse_linear_mask(value: &str, units: QiCutMaskUnits) -> Option<QiCutMa
         radius_percent: 0.0,
         corner_radii_percent: None,
         invert: band.invert,
+        ..QiCutMask::default()
     })
 }
 
@@ -772,6 +781,7 @@ fn qicut_parse_radial_ellipse(value: &str, units: QiCutMaskUnits) -> Option<QiCu
         radius_percent: 0.0,
         corner_radii_percent: None,
         invert,
+        ..QiCutMask::default()
     })
 }
 
@@ -1025,8 +1035,84 @@ fn qicut_parse_svg_mask(value: &str) -> Option<QiCutMask> {
     if let Some(path) = qicut_svg_element(body, "path") {
         return qicut_parse_svg_path_mask(path, view_width, view_height);
     }
+    if let Some(polygon) = qicut_svg_element(body, "polygon") {
+        return qicut_parse_svg_polygon_mask(polygon, view_width, view_height);
+    }
     let rect = qicut_svg_element(body, "rect")?;
     qicut_parse_svg_rect_mask(body, rect, view_width, view_height)
+}
+
+fn qicut_parse_svg_polygon_mask(
+    polygon: &str,
+    view_width: f64,
+    view_height: f64,
+) -> Option<QiCutMask> {
+    if qicut_svg_attribute(polygon, "fill").is_some_and(|fill| !fill.eq_ignore_ascii_case("black"))
+    {
+        return None;
+    }
+    let raw_points = qicut_svg_attribute(polygon, "points")?;
+    let values = raw_points
+        .split(|character: char| character == ',' || character.is_ascii_whitespace())
+        .filter(|value| !value.is_empty())
+        .map(str::parse::<f64>)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    if values.len() % 2 != 0 {
+        return None;
+    }
+    let count = values.len() / 2;
+    if !(3..=QICUT_MASK_POLYGON_VERTEX_LIMIT).contains(&count)
+        || !view_width.is_finite()
+        || !view_height.is_finite()
+        || view_width <= 0.0
+        || view_height <= 0.0
+    {
+        return None;
+    }
+    let points = values
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| (pair[0] * 100.0 / view_width, pair[1] * 100.0 / view_height))
+        .collect::<Vec<_>>();
+    let min_x = points
+        .iter()
+        .map(|point| point.0)
+        .fold(f64::INFINITY, f64::min);
+    let max_x = points
+        .iter()
+        .map(|point| point.0)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let min_y = points
+        .iter()
+        .map(|point| point.1)
+        .fold(f64::INFINITY, f64::min);
+    let max_y = points
+        .iter()
+        .map(|point| point.1)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let width_percent = max_x - min_x;
+    let height_percent = max_y - min_y;
+    if width_percent <= 0.0 || height_percent <= 0.0 {
+        return None;
+    }
+    let mut mask = QiCutMask {
+        shape: QiCutMaskShape::Polygon,
+        x_percent: (min_x + max_x) / 2.0,
+        y_percent: (min_y + max_y) / 2.0,
+        width_percent,
+        height_percent,
+        polygon_vertex_count: count as u8,
+        ..QiCutMask::default()
+    };
+    for (destination, (x, y)) in mask.polygon_vertices.iter_mut().zip(points) {
+        *destination = QiCutMaskPoint {
+            x_percent: (x - min_x) * 100.0 / width_percent,
+            y_percent: (y - min_y) * 100.0 / height_percent,
+        };
+    }
+    qicut_mask_polygon_is_valid(&mask).then_some(mask)
 }
 
 fn qicut_parse_svg_path_mask(path: &str, view_width: f64, view_height: f64) -> Option<QiCutMask> {
@@ -1057,6 +1143,7 @@ fn qicut_parse_svg_path_mask(path: &str, view_width: f64, view_height: f64) -> O
         radius_percent: 0.0,
         corner_radii_percent: None,
         invert: false,
+        ..QiCutMask::default()
     })
 }
 
@@ -1111,6 +1198,7 @@ fn qicut_parse_svg_rect_mask(
         radius_percent: qicut_round(radius / short_side),
         corner_radii_percent: None,
         invert: false,
+        ..QiCutMask::default()
     })
 }
 

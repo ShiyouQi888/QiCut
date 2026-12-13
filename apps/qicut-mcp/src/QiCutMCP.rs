@@ -172,18 +172,19 @@ use qicut_preferences::{
     QICUT_SAVED_CAPTION_LOOK_LIMIT, QiCutCaptionLookStore, QiCutStillMomentStore,
 };
 use qicut_project::{
-    QICUT_PRODUCT_MARKER, QICUT_TRANSCRIPT_PAGE_LIMIT, QiCutAnimatedProperty, QiCutAnimationTrack,
-    QiCutAsset, QiCutAssetGeneration, QiCutAssetKind, QiCutAssetMediaProbe, QiCutAssetMetadata,
-    QiCutAssetProvenance, QiCutAudioRole, QiCutBlendMode, QiCutCanvasBoard, QiCutCanvasEdit,
-    QiCutCanvasGeneration, QiCutCanvasNodeKind, QiCutCanvasTemplatePackage,
-    QiCutCaptionAnimationEasing, QiCutCaptionAnimationPreset, QiCutCaptionCue, QiCutCaptionLook,
-    QiCutCaptionPlacementEdit, QiCutCaptionVisualStyle, QiCutCaptionWordEffect, QiCutClip,
-    QiCutClipMotionSlot, QiCutClipSource, QiCutClipVisual, QiCutColorAdjust, QiCutColorAdjustField,
-    QiCutColorCurveChannel, QiCutColorCurveKind, QiCutColorGradeLayer, QiCutColorWheels,
-    QiCutColorWheelsPatch, QiCutComposition, QiCutCrop, QiCutCustomMaskCss, QiCutEffect,
-    QiCutKeyframe, QiCutLayer, QiCutLayerAnimationPreset, QiCutLayerContent, QiCutLayerVisual,
-    QiCutLut, QiCutLutSourceFormat, QiCutMask, QiCutMaskFade, QiCutMaskStroke, QiCutProject,
-    QiCutRational, QiCutReviewAnnotation, QiCutReviewReply, QiCutSequence, QiCutTextAnimation,
+    QICUT_MASK_POLYGON_VERTEX_LIMIT, QICUT_PRODUCT_MARKER, QICUT_TRANSCRIPT_PAGE_LIMIT,
+    QiCutAnimatedProperty, QiCutAnimationTrack, QiCutAsset, QiCutAssetGeneration, QiCutAssetKind,
+    QiCutAssetMediaProbe, QiCutAssetMetadata, QiCutAssetProvenance, QiCutAudioRole, QiCutBlendMode,
+    QiCutCanvasBoard, QiCutCanvasEdit, QiCutCanvasGeneration, QiCutCanvasNodeKind,
+    QiCutCanvasTemplatePackage, QiCutCaptionAnimationEasing, QiCutCaptionAnimationPreset,
+    QiCutCaptionCue, QiCutCaptionLook, QiCutCaptionPlacementEdit, QiCutCaptionVisualStyle,
+    QiCutCaptionWordEffect, QiCutClip, QiCutClipMotionSlot, QiCutClipSource, QiCutClipVisual,
+    QiCutColorAdjust, QiCutColorAdjustField, QiCutColorCurveChannel, QiCutColorCurveKind,
+    QiCutColorGradeLayer, QiCutColorWheels, QiCutColorWheelsPatch, QiCutComposition, QiCutCrop,
+    QiCutCustomMaskCss, QiCutEffect, QiCutKeyframe, QiCutLayer, QiCutLayerAnimationPreset,
+    QiCutLayerContent, QiCutLayerVisual, QiCutLut, QiCutLutSourceFormat, QiCutMask, QiCutMaskFade,
+    QiCutMaskPoint, QiCutMaskShape, QiCutMaskStroke, QiCutProject, QiCutRational,
+    QiCutReviewAnnotation, QiCutReviewReply, QiCutSequence, QiCutTextAnimation,
     QiCutTimelineMarker, QiCutTimelineMovePreset, QiCutTimelineTransitionEdge,
     QiCutTimelineTransitionKind, QiCutTrack, QiCutTrackKind, QiCutTransformAnchor,
     QiCutWebVttDocument, qicut_animated_property_catalog, qicut_auto_time_caption_words,
@@ -4319,6 +4320,35 @@ pub struct QiCutClipMaskInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutMaskPolygonShapeInput {
+    #[schemars(length(min = 3, max = 32))]
+    pub vertices: Vec<QiCutMaskPoint>,
+    #[serde(default)]
+    pub x_percent: Option<f64>,
+    #[serde(default)]
+    pub y_percent: Option<f64>,
+    #[serde(default)]
+    pub width_percent: Option<f64>,
+    #[serde(default)]
+    pub height_percent: Option<f64>,
+    #[serde(default)]
+    pub rotation_deg: Option<f64>,
+    #[serde(default)]
+    pub feather_percent: Option<f64>,
+    #[serde(default)]
+    pub invert: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutClipMaskPolygonInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    pub clip_id: String,
+    pub polygon: QiCutMaskPolygonShapeInput,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutClipMaskFadeInput {
     pub project_id: String,
     pub expected_revision: u64,
@@ -4834,6 +4864,39 @@ pub struct QiCutLayerMaskInput {
     pub layer_id: String,
     #[serde(default)]
     pub mask: Option<QiCutMask>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutLayerMaskPolygonInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    pub layer_id: String,
+    pub polygon: QiCutMaskPolygonShapeInput,
+}
+
+fn qicut_build_polygon_mask(polygon: QiCutMaskPolygonShapeInput) -> Result<QiCutMask, String> {
+    if !(3..=QICUT_MASK_POLYGON_VERTEX_LIMIT).contains(&polygon.vertices.len()) {
+        return Err(format!(
+            "polygon requires 3..={QICUT_MASK_POLYGON_VERTEX_LIMIT} vertices"
+        ));
+    }
+    let mut mask = QiCutMask {
+        shape: QiCutMaskShape::Polygon,
+        x_percent: polygon.x_percent.unwrap_or(50.0),
+        y_percent: polygon.y_percent.unwrap_or(50.0),
+        width_percent: polygon.width_percent.unwrap_or(100.0),
+        height_percent: polygon.height_percent.unwrap_or(100.0),
+        rotation_deg: polygon.rotation_deg.unwrap_or(0.0),
+        feather_percent: polygon.feather_percent.unwrap_or(0.0),
+        invert: polygon.invert.unwrap_or(false),
+        polygon_vertex_count: polygon.vertices.len() as u8,
+        ..QiCutMask::default()
+    };
+    for (destination, point) in mask.polygon_vertices.iter_mut().zip(polygon.vertices) {
+        *destination = point;
+    }
+    Ok(mask)
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -6024,6 +6087,7 @@ impl QiCutMcpServer {
                 "clip.set_crop",
                 "clip.set_anchor",
                 "clip.set_mask",
+                "clip.set_mask_polygon",
                 "clip.set_custom_mask_css",
                 "clip.set_mask_fade",
                 "clip.set_mask_stroke",
@@ -6114,6 +6178,7 @@ impl QiCutMcpServer {
                 "layer.set_crop",
                 "layer.set_anchor",
                 "layer.set_mask",
+                "layer.set_mask_polygon",
                 "layer.set_custom_mask_css",
                 "layer.set_mask_fade",
                 "layer.set_mask_stroke",
@@ -6166,6 +6231,9 @@ impl QiCutMcpServer {
                 "project.nle.edl_cross_editor_effect_fidelity"
             ],
             "mask_rendering": {
+                "native_geometry_shapes": ["linear", "mirror", "ellipse", "rect", "diamond", "star", "heart", "polygon"],
+                "native_polygon_mask": {"max_vertices": QICUT_MASK_POLYGON_VERTEX_LIMIT, "vertex_coordinates": "0..100 percent within the local polygon bounds", "self_intersections": "rejected", "preview_and_export": "shared signed-distance mask renderer"},
+                "openfilm_clip_path_import": {"static_shapes": ["inset", "circle", "ellipse", "polygon"], "polygon_coordinates": ["px", "percentage"], "max_vertices": QICUT_MASK_POLYGON_VERTEX_LIMIT, "self_intersections": "migration diagnostic"},
                 "custom_css_mode_values": ["alpha", "match-source", "luminance"],
                 "openfilm_custom_css_roundtrip": {"clip_and_page_import": true, "fallback_declarations_retained_in_project": true, "openfilm_export_reemits_retained_declarations": true, "native_rendering": "supported_gradient_and_layout_subset; unsupported_values_remain_retained_and_report_render_diagnostics"},
                 "custom_css_max_layers": QICUT_CSS_MASK_MAX_LAYERS,
@@ -23238,7 +23306,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "clip.set_mask",
-        description = "Set or clear a static native mask on a timeline clip without changing its transform, crop, effects, or blend mode. Shapes: linear, mirror, ellipse, rect, star, heart. x_percent/y_percent locate the mask center or linear/mirror boundary; width_percent/height_percent size box shapes, while mirror uses height_percent as its band width. `feather_basis` is `short_side` by default or `width` for linear masks; legacy uniform radius uses the fitted box's shorter side. Set `corner_radii_percent` for independent top_left/top_right/bottom_right/bottom_left elliptical corner pairs; each x/y value is a 0..100 percentage of mask width/height, and adjacent sums on each edge must not exceed 100. Rotation is -180..180 degrees, feather/radius are 0..100, position is -500..600; ellipse/rect/star/heart dimensions and mirror band height are 0.5..1000, while linear ignores dimensions. Ellipse rotation and star/heart feathering are zero. Set mask to null to clear it. The mask is applied after clip effects in the shared preview/export graph."
+        description = "Set or clear a static native mask on a timeline clip without changing its transform, crop, effects, or blend mode. Shapes: linear, mirror, ellipse, rect, diamond, star, heart, polygon. Polygon masks carry 3..=32 `polygon_vertices`, each with x_percent/y_percent in 0..100 relative to the local polygon bounds; self-intersecting, zero-area, duplicate-edge, and out-of-range polygons are rejected. x_percent/y_percent locate the mask center or linear/mirror boundary; width_percent/height_percent size box shapes, while mirror uses height_percent as its band width. `feather_basis` is `short_side` by default or `width` for linear masks; legacy uniform radius uses the fitted box's shorter side. Set `corner_radii_percent` for independent top_left/top_right/bottom_right/bottom_left elliptical corner pairs; each x/y value is a 0..100 percentage of mask width/height, and adjacent sums on each edge must not exceed 100. Rotation is -180..180 degrees, feather/radius are 0..100, position is -500..600; ellipse/rect/diamond/star/heart/polygon dimensions and mirror band height are 0.5..1000, while linear ignores dimensions. Ellipse rotation and star/heart feathering are zero. Set mask to null to clear it. The mask is applied after clip effects in the shared preview/export graph."
     )]
     async fn clip_set_mask(
         &self,
@@ -23250,6 +23318,37 @@ impl QiCutMcpServer {
         let command = QiCutEditCommand::SetClipMask {
             clip_id: input.clip_id,
             mask: input.mask,
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "clip.set_mask_polygon",
+        description = "Set a static polygon mask on a timeline clip using a natural 3..=32 point `vertices` array. Each vertex uses x_percent/y_percent from 0..100 within the polygon's local bounds. Optional x_percent/y_percent (default 50/50) locate the mask center; width_percent/height_percent default to 100; rotation_deg, feather_percent, and invert default to 0/0/false. Project geometry, area, repeated-edge, and self-intersection validation is shared with clip.set_mask. The edit is revision-checked and undoable."
+    )]
+    async fn clip_set_mask_polygon(
+        &self,
+        Parameters(input): Parameters<QiCutClipMaskPolygonInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let mask = match qicut_build_polygon_mask(input.polygon) {
+            Ok(mask) => mask,
+            Err(message) => return Self::response_error("INVALID_POLYGON", message),
+        };
+        let command = QiCutEditCommand::SetClipMask {
+            clip_id: input.clip_id,
+            mask: Some(mask),
         };
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {
@@ -28828,7 +28927,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "layer.set_mask",
-        description = "Set or clear a static native OpenFilm-style mask on a composition layer. Shapes, `feather_basis` (`short_side` by default; `width` for linear masks), scalar and `corner_radii_percent` units, validation, and rendering behavior match clip.set_mask; masks are preserved in the QiCut project and use the shared preview/export compositor. Set mask to null to clear it."
+        description = "Set or clear a static native OpenFilm-style mask on a composition layer. Shapes (including polygon with 3..=32 local-bounds `polygon_vertices`), `feather_basis` (`short_side` by default; `width` for linear masks), scalar and `corner_radii_percent` units, validation, and rendering behavior match clip.set_mask; masks are preserved in the QiCut project and use the shared preview/export compositor. Set mask to null to clear it."
     )]
     async fn layer_set_mask(
         &self,
@@ -28840,6 +28939,37 @@ impl QiCutMcpServer {
         let command = QiCutEditCommand::SetLayerMask {
             layer_id: input.layer_id,
             mask: input.mask,
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "layer.set_mask_polygon",
+        description = "Set a static polygon mask on a composition layer using a natural 3..=32 point `vertices` array. Each vertex uses x_percent/y_percent from 0..100 within the polygon's local bounds. Optional x_percent/y_percent (default 50/50) locate the mask center; width_percent/height_percent default to 100; rotation_deg, feather_percent, and invert default to 0/0/false. Validation and rendering use the same project mask model as clip.set_mask_polygon. The edit is revision-checked and undoable."
+    )]
+    async fn layer_set_mask_polygon(
+        &self,
+        Parameters(input): Parameters<QiCutLayerMaskPolygonInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let mask = match qicut_build_polygon_mask(input.polygon) {
+            Ok(mask) => mask,
+            Err(message) => return Self::response_error("INVALID_POLYGON", message),
+        };
+        let command = QiCutEditCommand::SetLayerMask {
+            layer_id: input.layer_id,
+            mask: Some(mask),
         };
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {

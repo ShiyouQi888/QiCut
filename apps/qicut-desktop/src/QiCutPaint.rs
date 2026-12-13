@@ -3259,6 +3259,7 @@ unsafe fn qicut_draw_inspector_mask(
             qicut_project::QiCutMaskShape::Diamond => "Diamond",
             qicut_project::QiCutMaskShape::Star => "Star",
             qicut_project::QiCutMaskShape::Heart => "Heart",
+            qicut_project::QiCutMaskShape::Polygon => "Polygon",
         };
         let radius_label = if mask.shape != qicut_project::QiCutMaskShape::Rect {
             "Round: —".to_owned()
@@ -3349,6 +3350,7 @@ unsafe fn qicut_draw_inspector_mask(
                             | qicut_project::QiCutMaskShape::Diamond
                             | qicut_project::QiCutMaskShape::Star
                             | qicut_project::QiCutMaskShape::Heart
+                            | qicut_project::QiCutMaskShape::Polygon
                     );
                     let band = mask.shape == qicut_project::QiCutMaskShape::Mirror;
                     vec![

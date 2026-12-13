@@ -48,17 +48,18 @@ pub(super) use qicut_preferences::{
     QiCutVideoExportSettings as QiCutVideoExportConfiguration,
 };
 use qicut_project::{
-    QiCutAnimatedProperty, QiCutAsset, QiCutAssetDimensions, QiCutAssetGeneration, QiCutAssetKind,
-    QiCutAssetMediaProbe, QiCutAssetMetadata, QiCutAssetProvenance, QiCutAudioRole, QiCutBlendMode,
-    QiCutCanvasAuthor, QiCutCanvasBoard, QiCutCanvasColor, QiCutCanvasEdge, QiCutCanvasEdit,
-    QiCutCanvasGeneration, QiCutCanvasMediaKind, QiCutCanvasNode, QiCutCanvasNodeKind,
-    QiCutCaptionAnimationEasing, QiCutCaptionAnimationPreset, QiCutCaptionCue, QiCutCaptionLook,
-    QiCutCaptionPlacementEdit, QiCutCaptionVisualStyle, QiCutCaptionWordEffect,
-    QiCutChromaKeyAlgorithm, QiCutClip, QiCutClipColorGrade, QiCutClipMotionSlot, QiCutClipSource,
-    QiCutClipVisual, QiCutColorAdjust, QiCutColorAdjustField, QiCutColorCurveChannel,
-    QiCutColorCurveKind, QiCutColorGradeLayer, QiCutColorWheelPatch, QiCutColorWheels,
-    QiCutColorWheelsPatch, QiCutCornerRadii, QiCutCornerRadius, QiCutEasing, QiCutEffect,
-    QiCutFontStyle, QiCutKeyframe, QiCutLutSourceFormat, QiCutMask, QiCutMaskFade, QiCutMaskShape,
+    QICUT_MASK_POLYGON_VERTEX_LIMIT, QiCutAnimatedProperty, QiCutAsset, QiCutAssetDimensions,
+    QiCutAssetGeneration, QiCutAssetKind, QiCutAssetMediaProbe, QiCutAssetMetadata,
+    QiCutAssetProvenance, QiCutAudioRole, QiCutBlendMode, QiCutCanvasAuthor, QiCutCanvasBoard,
+    QiCutCanvasColor, QiCutCanvasEdge, QiCutCanvasEdit, QiCutCanvasGeneration,
+    QiCutCanvasMediaKind, QiCutCanvasNode, QiCutCanvasNodeKind, QiCutCaptionAnimationEasing,
+    QiCutCaptionAnimationPreset, QiCutCaptionCue, QiCutCaptionLook, QiCutCaptionPlacementEdit,
+    QiCutCaptionVisualStyle, QiCutCaptionWordEffect, QiCutChromaKeyAlgorithm, QiCutClip,
+    QiCutClipColorGrade, QiCutClipMotionSlot, QiCutClipSource, QiCutClipVisual, QiCutColorAdjust,
+    QiCutColorAdjustField, QiCutColorCurveChannel, QiCutColorCurveKind, QiCutColorGradeLayer,
+    QiCutColorWheelPatch, QiCutColorWheels, QiCutColorWheelsPatch, QiCutCornerRadii,
+    QiCutCornerRadius, QiCutEasing, QiCutEffect, QiCutFontStyle, QiCutKeyframe,
+    QiCutLutSourceFormat, QiCutMask, QiCutMaskFade, QiCutMaskPoint, QiCutMaskShape,
     QiCutMaskStroke, QiCutMaskStrokePosition, QiCutProject, QiCutRational, QiCutReviewAnnotation,
     QiCutReviewRegion, QiCutReviewReply, QiCutSequence, QiCutTextAlign, QiCutTextAnimation,
     QiCutTextTransform, QiCutTimelineMarker, QiCutTimelineMarkerAnchor, QiCutTimelineMarkerColor,
@@ -18234,6 +18235,7 @@ pub(super) fn qicut_cycle_selected_clip_mask_shape(direction: i32) -> Result<(),
         QiCutMaskShape::Diamond,
         QiCutMaskShape::Star,
         QiCutMaskShape::Heart,
+        QiCutMaskShape::Polygon,
     ];
     let current = shapes
         .iter()
@@ -18249,6 +18251,7 @@ pub(super) fn qicut_cycle_selected_clip_mask_shape(direction: i32) -> Result<(),
             | QiCutMaskShape::Diamond
             | QiCutMaskShape::Star
             | QiCutMaskShape::Heart
+            | QiCutMaskShape::Polygon
     );
     let next_is_sized = matches!(
         shape,
@@ -18257,6 +18260,7 @@ pub(super) fn qicut_cycle_selected_clip_mask_shape(direction: i32) -> Result<(),
             | QiCutMaskShape::Diamond
             | QiCutMaskShape::Star
             | QiCutMaskShape::Heart
+            | QiCutMaskShape::Polygon
     );
     if !next_is_sized {
         mask.width_percent = 0.0;
@@ -18274,6 +18278,27 @@ pub(super) fn qicut_cycle_selected_clip_mask_shape(direction: i32) -> Result<(),
     }
     if matches!(shape, QiCutMaskShape::Star | QiCutMaskShape::Heart) {
         mask.feather_percent = 0.0;
+    }
+    if shape == QiCutMaskShape::Polygon {
+        if previous != QiCutMaskShape::Polygon {
+            mask.polygon_vertex_count = 3;
+            mask.polygon_vertices = [QiCutMaskPoint::default(); QICUT_MASK_POLYGON_VERTEX_LIMIT];
+            mask.polygon_vertices[0] = QiCutMaskPoint {
+                x_percent: 50.0,
+                y_percent: 0.0,
+            };
+            mask.polygon_vertices[1] = QiCutMaskPoint {
+                x_percent: 100.0,
+                y_percent: 100.0,
+            };
+            mask.polygon_vertices[2] = QiCutMaskPoint {
+                x_percent: 0.0,
+                y_percent: 100.0,
+            };
+        }
+    } else {
+        mask.polygon_vertex_count = 0;
+        mask.polygon_vertices = [QiCutMaskPoint::default(); QICUT_MASK_POLYGON_VERTEX_LIMIT];
     }
     if shape != QiCutMaskShape::Rect {
         mask.radius_percent = 0.0;
@@ -18310,6 +18335,7 @@ pub(super) fn qicut_adjust_selected_clip_mask(
                 | QiCutMaskShape::Diamond
                 | QiCutMaskShape::Star
                 | QiCutMaskShape::Heart
+                | QiCutMaskShape::Polygon
         ),
         QiCutDesktopMaskField::Height => matches!(
             mask.shape,
@@ -18319,6 +18345,7 @@ pub(super) fn qicut_adjust_selected_clip_mask(
                 | QiCutMaskShape::Diamond
                 | QiCutMaskShape::Star
                 | QiCutMaskShape::Heart
+                | QiCutMaskShape::Polygon
         ),
         QiCutDesktopMaskField::Rotation => mask.shape != QiCutMaskShape::Ellipse,
         QiCutDesktopMaskField::Feather => {

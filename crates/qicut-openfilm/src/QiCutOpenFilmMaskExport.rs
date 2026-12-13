@@ -2,8 +2,8 @@
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use qicut_project::{
-    QiCutMask, QiCutMaskFade, QiCutMaskFeatherBasis, QiCutMaskShape, QiCutMaskStroke,
-    QiCutMaskStrokePosition,
+    QICUT_MASK_POLYGON_VERTEX_LIMIT, QiCutMask, QiCutMaskFade, QiCutMaskFeatherBasis,
+    QiCutMaskShape, QiCutMaskStroke, QiCutMaskStrokePosition, qicut_mask_polygon_is_valid,
 };
 
 pub(super) struct QiCutOpenFilmMaskFadeCss {
@@ -246,6 +246,19 @@ fn qicut_openfilm_mask_is_supported(mask: &QiCutMask) -> bool {
         QiCutMaskShape::Star | QiCutMaskShape::Heart => {
             box_sized && mask.feather_percent == 0.0 && mask.radius_percent == 0.0
         }
+        QiCutMaskShape::Polygon => {
+            box_sized
+                && mask.feather_percent == 0.0
+                && mask.radius_percent == 0.0
+                && qicut_openfilm_mask_polygon_points(
+                    mask,
+                    QiCutOpenFilmMaskUnits {
+                        width: 100.0,
+                        height: 100.0,
+                    },
+                )
+                .is_some()
+        }
         QiCutMaskShape::Diamond => false,
     }
 }
@@ -293,6 +306,47 @@ fn qicut_openfilm_mask_units(width: f64, height: f64) -> Option<QiCutOpenFilmMas
         && units.width <= 100_000.0
         && units.height <= 100_000.0)
         .then_some(units)
+}
+
+fn qicut_openfilm_mask_polygon_points(
+    mask: &QiCutMask,
+    units: QiCutOpenFilmMaskUnits,
+) -> Option<Vec<(f64, f64)>> {
+    let count = usize::from(mask.polygon_vertex_count);
+    if !(3..=QICUT_MASK_POLYGON_VERTEX_LIMIT).contains(&count)
+        || !qicut_mask_polygon_is_valid(mask)
+        || !mask.width_percent.is_finite()
+        || !mask.height_percent.is_finite()
+        || !mask.rotation_deg.is_finite()
+        || !mask.x_percent.is_finite()
+        || !mask.y_percent.is_finite()
+    {
+        return None;
+    }
+    let angle = mask.rotation_deg.to_radians();
+    let (sin, cos) = (angle.sin(), angle.cos());
+    let center_x = mask.x_percent * units.width / 100.0;
+    let center_y = mask.y_percent * units.height / 100.0;
+    mask.polygon_vertices[..count]
+        .iter()
+        .map(|point| {
+            if !point.x_percent.is_finite()
+                || !point.y_percent.is_finite()
+                || !(0.0..=100.0).contains(&point.x_percent)
+                || !(0.0..=100.0).contains(&point.y_percent)
+            {
+                return None;
+            }
+            let local_x =
+                (point.x_percent / 100.0 - 0.5) * mask.width_percent * units.width / 100.0;
+            let local_y =
+                (point.y_percent / 100.0 - 0.5) * mask.height_percent * units.height / 100.0;
+            let x = center_x + local_x * cos - local_y * sin;
+            let y = center_y + local_x * sin + local_y * cos;
+            (x.is_finite() && y.is_finite() && x.abs() <= 1_000_000.0 && y.abs() <= 1_000_000.0)
+                .then_some((x, y))
+        })
+        .collect()
 }
 
 fn qicut_openfilm_mask_shape_layers(
@@ -382,12 +436,33 @@ fn qicut_openfilm_mask_shape_layers(
             );
             vec![layer(qicut_openfilm_svg_mask_url(&svg))]
         }
+        QiCutMaskShape::Polygon => {
+            let points = qicut_openfilm_mask_polygon_points(mask, units)?
+                .iter()
+                .map(|(point_x, point_y)| {
+                    format!(
+                        "{} {}",
+                        qicut_openfilm_mask_number(*point_x),
+                        qicut_openfilm_mask_number(*point_y)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            let svg = qicut_openfilm_mask_svg(
+                units,
+                &format!("<polygon points='{points}' fill='black'/>"),
+            );
+            vec![layer(qicut_openfilm_svg_mask_url(&svg))]
+        }
         QiCutMaskShape::Diamond => return None,
     };
     if mask.invert
         && matches!(
             mask.shape,
-            QiCutMaskShape::Rect | QiCutMaskShape::Star | QiCutMaskShape::Heart
+            QiCutMaskShape::Rect
+                | QiCutMaskShape::Star
+                | QiCutMaskShape::Heart
+                | QiCutMaskShape::Polygon
         )
     {
         layers.insert(
@@ -737,6 +812,21 @@ fn qicut_openfilm_stroke_shape(mask: &QiCutMask, units: QiCutOpenFilmMaskUnits) 
             .unwrap_or_default();
             format!("<path id='s' d='{d}'/>")
         }
+        QiCutMaskShape::Polygon => {
+            let points = qicut_openfilm_mask_polygon_points(mask, units)
+                .unwrap_or_default()
+                .iter()
+                .map(|(x, y)| {
+                    format!(
+                        "{} {}",
+                        qicut_openfilm_mask_number(*x),
+                        qicut_openfilm_mask_number(*y)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            format!("<polygon id='s' points='{points}'/>")
+        }
         QiCutMaskShape::Diamond => String::new(),
     }
 }
@@ -902,6 +992,54 @@ fn qicut_openfilm_mask_fade_gradient(
 
 /// Serialize mask geometry that has an exact CSS basic-shape equivalent in QiCut's importer.
 pub(super) fn qicut_openfilm_mask_clip_path(mask: &QiCutMask) -> Option<String> {
+    if mask.shape == QiCutMaskShape::Polygon {
+        if !mask.x_percent.is_finite()
+            || !mask.y_percent.is_finite()
+            || !mask.width_percent.is_finite()
+            || !mask.height_percent.is_finite()
+            || !mask.rotation_deg.is_finite()
+            || mask.rotation_deg.abs() > f64::EPSILON
+            || !mask.feather_percent.is_finite()
+            || mask.feather_percent.abs() > f64::EPSILON
+            || !mask.radius_percent.is_finite()
+            || mask.radius_percent.abs() > f64::EPSILON
+            || !(-500.0..=600.0).contains(&mask.x_percent)
+            || !(-500.0..=600.0).contains(&mask.y_percent)
+            || !(0.5..=1000.0).contains(&mask.width_percent)
+            || !(0.5..=1000.0).contains(&mask.height_percent)
+            || mask.invert
+            || mask.corner_radii_percent.is_some()
+        {
+            return None;
+        }
+        let points = mask
+            .polygon_vertices
+            .get(..usize::from(mask.polygon_vertex_count))?;
+        if !(3..=QICUT_MASK_POLYGON_VERTEX_LIMIT).contains(&points.len())
+            || points.iter().any(|point| {
+                !point.x_percent.is_finite()
+                    || !point.y_percent.is_finite()
+                    || !(0.0..=100.0).contains(&point.x_percent)
+                    || !(0.0..=100.0).contains(&point.y_percent)
+            })
+        {
+            return None;
+        }
+        let points = points
+            .iter()
+            .map(|point| {
+                let x = mask.x_percent + (point.x_percent / 100.0 - 0.5) * mask.width_percent;
+                let y = mask.y_percent + (point.y_percent / 100.0 - 0.5) * mask.height_percent;
+                format!(
+                    "{}% {}%",
+                    qicut_openfilm_mask_number(x),
+                    qicut_openfilm_mask_number(y)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Some(format!("polygon({points})"));
+    }
     if !mask.x_percent.is_finite()
         || !mask.y_percent.is_finite()
         || !mask.width_percent.is_finite()
@@ -953,6 +1091,7 @@ pub(super) fn qicut_openfilm_mask_clip_path(mask: &QiCutMask) -> Option<String> 
         | QiCutMaskShape::Diamond
         | QiCutMaskShape::Star
         | QiCutMaskShape::Heart
+        | QiCutMaskShape::Polygon
         | QiCutMaskShape::Rect
         | QiCutMaskShape::Ellipse => None,
     }

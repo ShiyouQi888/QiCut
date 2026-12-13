@@ -85,7 +85,8 @@ pub(super) fn qicut_mask_filter(
         | QiCutMaskShape::Rect
         | QiCutMaskShape::Diamond
         | QiCutMaskShape::Star
-        | QiCutMaskShape::Heart => format!(
+        | QiCutMaskShape::Heart
+        | QiCutMaskShape::Polygon => format!(
             "gt(({}),0)*gt(({}),0)",
             geometry.mask_width, geometry.mask_height
         ),
@@ -229,11 +230,25 @@ fn qicut_mask_geometry(
                 )
             }
         }
-        QiCutMaskShape::Diamond | QiCutMaskShape::Star | QiCutMaskShape::Heart => {
+        QiCutMaskShape::Diamond
+        | QiCutMaskShape::Star
+        | QiCutMaskShape::Heart
+        | QiCutMaskShape::Polygon => {
             let normalized = match mask.shape {
                 QiCutMaskShape::Diamond => diamond_vertices(),
                 QiCutMaskShape::Star => star_vertices(),
                 QiCutMaskShape::Heart => heart_vertices(),
+                QiCutMaskShape::Polygon => mask
+                    .polygon_vertices
+                    .iter()
+                    .take(usize::from(mask.polygon_vertex_count).min(mask.polygon_vertices.len()))
+                    .map(|point| {
+                        (
+                            (point.x_percent - 50.0) / 50.0,
+                            (point.y_percent - 50.0) / 50.0,
+                        )
+                    })
+                    .collect(),
                 _ => unreachable!("polygon mask arm only handles polygon masks"),
             };
             polygon_signed_distance_expr(
