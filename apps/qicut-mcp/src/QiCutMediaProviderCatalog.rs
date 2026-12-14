@@ -175,13 +175,13 @@ pub(super) fn qicut_media_provider_catalog(services: &[QiCutServiceSummary]) -> 
             "id": "inworld",
             "name": "Inworld speech synthesis",
             "media_kinds": ["audio"],
-            "actions": ["list_voices", "synthesize_speech"],
-            "tools": ["audio.voice_catalog", "audio.synthesize", "canvas.generate_speech"],
+            "actions": ["list_voices", "list_voice_clones", "create_voice_clone", "delete_voice_clone", "synthesize_speech"],
+            "tools": ["audio.voice_catalog", "audio.voice_clone_list", "audio.voice_clone_create", "audio.voice_clone_delete", "audio.synthesize", "canvas.generate_speech"],
             "configuration": {"required": true, "type": "configured_qicut_service", "https_origin": "https://api.inworld.ai", "matching_services": provider_service("api.inworld.ai")},
             "may_contact_network": true,
             "may_incur_provider_costs": true,
             "automatic_submit_retry": false,
-            "notes": "Live voices are discoverable through audio.voice_catalog with this exact-origin service; synthesis uses provider-specific voice IDs and a 2,000-character text limit."
+            "notes": "Live voices and owned IVC clones are discoverable through audio.voice_catalog and audio.voice_clone_list. audio.voice_clone_create uploads a registered audio sample (first 30 seconds maximum) and creates an external clone; audio.voice_clone_delete verifies clone ownership and permanently deletes it. Clone operations use protected Basic credentials, the exact Inworld origin, and no automatic retry."
         }),
         json!({
             "id": "cartesia",

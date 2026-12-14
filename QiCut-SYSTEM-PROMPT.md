@@ -76,3 +76,6 @@
 
 - Groq 语音：使用 service.list 选择精确 https://api.groq.com 的服务；audio.transcribe 支持 whisper-large-v3-turbo/whisper-large-v3 并返回模型词时间戳，audio.synthesize 支持两种 Orpheus 模型及目录返回的 12 个 English/Saudi Arabic voice，限制 200 字符并只输出 WAV。不要传 path override，也不要自动重试。
 - Volcengine Seedance 可通过 canvas.generate_video 执行文本、首帧、首尾帧和登记图片参考模式；每次只生成一个视频，不接受连接的音频/视频素材，并拒绝未支持的样式、镜头、语音、遮罩、透明度和输出格式。提交新任务前必须取得明确费用同意；已保存任务可用相同 operation_id 和 cost_approved_by_user=false 轮询、取回并恢复回连。
+## Inworld instant voice clones
+
+Use `audio.voice_clone_list` to inspect existing owned clones for the configured Inworld service. Before `audio.voice_clone_create`, obtain user approval to upload the selected registered project audio; QiCut sends at most its first 30 seconds as mono 48 kHz PCM WAV with background-noise removal. Save the returned `voice_id`, then use it with `audio.synthesize` and the same service. Before deletion, confirm the user wants the external voice permanently removed and call `audio.voice_clone_delete` with the exact `voice_id`; QiCut verifies it is an owned IVC clone. Clone creation/deletion requests are not retried. If creation returns an ambiguous error, inspect the clone list before considering another create.
