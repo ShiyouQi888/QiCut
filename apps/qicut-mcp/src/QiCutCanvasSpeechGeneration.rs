@@ -64,6 +64,7 @@ pub(super) fn qicut_claim_canvas_speech_operation(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum QiCutCanvasSpeechProvider {
     OpenAiCompatible,
+    Azure,
     ElevenLabs,
     Inworld,
     Groq,
@@ -73,6 +74,7 @@ impl QiCutCanvasSpeechProvider {
     pub(super) fn id(self) -> &'static str {
         match self {
             Self::OpenAiCompatible => "openai_compatible",
+            Self::Azure => "azure",
             Self::ElevenLabs => "elevenlabs",
             Self::Inworld => "inworld",
             Self::Groq => "groq",
@@ -81,7 +83,7 @@ impl QiCutCanvasSpeechProvider {
 
     pub(super) fn fixed_origin(self) -> Option<&'static str> {
         match self {
-            Self::OpenAiCompatible => None,
+            Self::OpenAiCompatible | Self::Azure => None,
             Self::ElevenLabs => Some(QICUT_ELEVENLABS_SPEECH_ORIGIN),
             Self::Inworld => Some(QICUT_INWORLD_SPEECH_ORIGIN),
             Self::Groq => Some(QICUT_GROQ_SPEECH_ORIGIN),
@@ -101,6 +103,7 @@ pub(super) fn qicut_select_speech_provider(
         Some("openai_compatible") | Some("openai-compatible") => {
             Ok(QiCutCanvasSpeechProvider::OpenAiCompatible)
         }
+        Some("azure") => Ok(QiCutCanvasSpeechProvider::Azure),
         Some("elevenlabs") => Ok(QiCutCanvasSpeechProvider::ElevenLabs),
         Some("inworld") => Ok(QiCutCanvasSpeechProvider::Inworld),
         Some("groq") => Ok(QiCutCanvasSpeechProvider::Groq),
@@ -115,6 +118,7 @@ pub(super) fn qicut_select_speech_provider(
         {
             Ok(QiCutCanvasSpeechProvider::Groq)
         }
+        None if matches!(model, Some("azure-neural-tts")) => Ok(QiCutCanvasSpeechProvider::Azure),
         None if matches!(model, Some("eleven_v4" | "eleven_v4_turbo")) => {
             Ok(QiCutCanvasSpeechProvider::ElevenLabs)
         }
@@ -129,7 +133,9 @@ pub(super) fn qicut_speech_provider_headers(
     provider: QiCutCanvasSpeechProvider,
 ) -> Vec<(String, String)> {
     match provider {
-        QiCutCanvasSpeechProvider::OpenAiCompatible => Vec::new(),
+        QiCutCanvasSpeechProvider::OpenAiCompatible | QiCutCanvasSpeechProvider::Azure => {
+            Vec::new()
+        }
         QiCutCanvasSpeechProvider::ElevenLabs => {
             vec![("xi-api-key".to_owned(), "{key}".to_owned())]
         }
@@ -210,6 +216,7 @@ pub(super) fn qicut_prepare_speech_provider_request(
     }
     let model_supported = match provider {
         QiCutCanvasSpeechProvider::OpenAiCompatible => true,
+        QiCutCanvasSpeechProvider::Azure => model == "azure-neural-tts",
         QiCutCanvasSpeechProvider::ElevenLabs => {
             matches!(model.as_str(), "eleven_v4" | "eleven_v4_turbo")
         }
@@ -250,7 +257,9 @@ pub(super) fn qicut_prepare_speech_provider_request(
     let maximum_text_characters = match provider {
         QiCutCanvasSpeechProvider::Inworld => 2000,
         QiCutCanvasSpeechProvider::Groq => 200,
-        QiCutCanvasSpeechProvider::OpenAiCompatible | QiCutCanvasSpeechProvider::ElevenLabs => 4096,
+        QiCutCanvasSpeechProvider::OpenAiCompatible
+        | QiCutCanvasSpeechProvider::ElevenLabs
+        | QiCutCanvasSpeechProvider::Azure => 4096,
     };
     if text.trim().is_empty()
         || text.chars().count() > maximum_text_characters
@@ -303,6 +312,13 @@ pub(super) fn qicut_prepare_speech_provider_request(
                 "speed must be finite and between 0.25 and 4.0",
             ));
         }
+    } else if provider == QiCutCanvasSpeechProvider::Azure {
+        if format != "wav" || speed.is_some() {
+            return Err(qicut_error(
+                "UNSUPPORTED_SPEECH_OPTION",
+                "Azure Speech supports WAV output without a speed override",
+            ));
+        }
     } else if provider == QiCutCanvasSpeechProvider::Groq {
         if format != "wav" || speed.is_some() {
             return Err(qicut_error(
@@ -320,6 +336,18 @@ pub(super) fn qicut_prepare_speech_provider_request(
         ));
     }
 
+    if provider == QiCutCanvasSpeechProvider::Azure {
+        super::qicut_azure_speech::qicut_prepare_azure_speech_request(
+            Some(&model),
+            &voice,
+            &text,
+            Some(&format),
+            speed,
+            instructions.as_deref(),
+            path_override.as_deref(),
+        )
+        .map_err(|message| qicut_error("INVALID_SYNTHESIS_REQUEST", message))?;
+    }
     if provider == QiCutCanvasSpeechProvider::Groq {
         super::qicut_groq_speech::qicut_prepare_groq_speech_request(
             &model,
@@ -337,6 +365,7 @@ pub(super) fn qicut_prepare_speech_provider_request(
         QiCutCanvasSpeechProvider::OpenAiCompatible => path_override
             .filter(|path| !path.trim().is_empty())
             .unwrap_or_else(|| "/v1/audio/speech".to_owned()),
+        QiCutCanvasSpeechProvider::Azure => "/cognitiveservices/v1".to_owned(),
         QiCutCanvasSpeechProvider::Groq => "/openai/v1/audio/speech".to_owned(),
         QiCutCanvasSpeechProvider::ElevenLabs => {
             if path_override.is_some() {
@@ -385,6 +414,7 @@ pub(super) fn qicut_prepare_speech_provider_request(
             "audioConfig": { "audioEncoding": "MP3", "bitRate": 128000 },
             "timestampType": "WORD"
         }),
+        QiCutCanvasSpeechProvider::Azure => json!({}),
         QiCutCanvasSpeechProvider::Groq => json!({
             "model": model,
             "input": text,
@@ -396,7 +426,7 @@ pub(super) fn qicut_prepare_speech_provider_request(
         QiCutCanvasSpeechProvider::OpenAiCompatible => None,
         QiCutCanvasSpeechProvider::ElevenLabs => Some("/audio_base64".to_owned()),
         QiCutCanvasSpeechProvider::Inworld => Some("/audioContent".to_owned()),
-        QiCutCanvasSpeechProvider::Groq => None,
+        QiCutCanvasSpeechProvider::Azure | QiCutCanvasSpeechProvider::Groq => None,
     };
 
     Ok(QiCutSpeechProviderRequest {
@@ -450,8 +480,9 @@ pub(super) fn qicut_prepare_canvas_speech_plan(
         ));
     }
 
-    let requested_model = overrides
-        .model
+    let model_override = overrides.model;
+    let requested_model = model_override
+        .clone()
         .or_else(|| task.model_id.clone())
         .map(|model| model.trim().to_owned());
     let provider =
@@ -468,12 +499,26 @@ pub(super) fn qicut_prepare_canvas_speech_plan(
             "service_id is required or must contain 1-64 printable characters",
         ));
     }
-    let model = requested_model.unwrap_or_else(|| match provider {
-        QiCutCanvasSpeechProvider::OpenAiCompatible => String::new(),
-        QiCutCanvasSpeechProvider::ElevenLabs => "eleven_v4".to_owned(),
-        QiCutCanvasSpeechProvider::Inworld => "inworld-tts-2".to_owned(),
-        QiCutCanvasSpeechProvider::Groq => "canopylabs/orpheus-v1-english".to_owned(),
-    });
+    let model = if provider == QiCutCanvasSpeechProvider::Azure {
+        if model_override
+            .as_deref()
+            .is_some_and(|model| !matches!(model.trim(), "azure" | "azure-neural-tts"))
+        {
+            return Err(qicut_error(
+                "UNSUPPORTED_AUDIO_MODEL",
+                "Azure Speech selects a voice directly; omit the model ID",
+            ));
+        }
+        "azure-neural-tts".to_owned()
+    } else {
+        requested_model.unwrap_or_else(|| match provider {
+            QiCutCanvasSpeechProvider::OpenAiCompatible => String::new(),
+            QiCutCanvasSpeechProvider::Azure => "azure-neural-tts".to_owned(),
+            QiCutCanvasSpeechProvider::ElevenLabs => "eleven_v4".to_owned(),
+            QiCutCanvasSpeechProvider::Inworld => "inworld-tts-2".to_owned(),
+            QiCutCanvasSpeechProvider::Groq => "canopylabs/orpheus-v1-english".to_owned(),
+        })
+    };
     let model = model.trim().to_owned();
     if model.is_empty() || model.chars().count() > 256 || model.chars().any(char::is_control) {
         return Err(qicut_error(
@@ -488,6 +533,7 @@ pub(super) fn qicut_prepare_canvas_speech_plan(
             QiCutCanvasSpeechProvider::OpenAiCompatible => "alloy".to_owned(),
             QiCutCanvasSpeechProvider::ElevenLabs => String::new(),
             QiCutCanvasSpeechProvider::Inworld => String::new(),
+            QiCutCanvasSpeechProvider::Azure => String::new(),
             QiCutCanvasSpeechProvider::Groq => {
                 if model == "canopylabs/orpheus-arabic-saudi" {
                     "aisha".to_owned()
@@ -516,7 +562,9 @@ pub(super) fn qicut_prepare_canvas_speech_plan(
     let maximum_text_characters = match provider {
         QiCutCanvasSpeechProvider::Inworld => 2000,
         QiCutCanvasSpeechProvider::Groq => 200,
-        QiCutCanvasSpeechProvider::OpenAiCompatible | QiCutCanvasSpeechProvider::ElevenLabs => 4096,
+        QiCutCanvasSpeechProvider::OpenAiCompatible
+        | QiCutCanvasSpeechProvider::ElevenLabs
+        | QiCutCanvasSpeechProvider::Azure => 4096,
     };
     if text.trim().is_empty()
         || text.chars().count() > maximum_text_characters
@@ -619,7 +667,10 @@ pub(super) fn qicut_prepare_canvas_speech_plan(
         text,
         instructions,
         path_override: overrides.path,
-        format: if provider == QiCutCanvasSpeechProvider::Groq {
+        format: if matches!(
+            provider,
+            QiCutCanvasSpeechProvider::Groq | QiCutCanvasSpeechProvider::Azure
+        ) {
             "wav".to_owned()
         } else {
             "mp3".to_owned()
@@ -633,7 +684,7 @@ pub(super) fn qicut_prepare_canvas_speech_plan(
             "response_format".to_owned(),
             match provider {
                 QiCutCanvasSpeechProvider::ElevenLabs => "mp3_44100_128",
-                QiCutCanvasSpeechProvider::Groq => "wav",
+                QiCutCanvasSpeechProvider::Azure | QiCutCanvasSpeechProvider::Groq => "wav",
                 QiCutCanvasSpeechProvider::Inworld
                 | QiCutCanvasSpeechProvider::OpenAiCompatible => request.format.as_str(),
             }
@@ -690,7 +741,8 @@ pub(super) fn qicut_canvas_speech_plan_matches(
             voice: Some(original_plan.voice.clone()),
             path: match original_plan.provider {
                 QiCutCanvasSpeechProvider::OpenAiCompatible => Some(original_plan.path.clone()),
-                QiCutCanvasSpeechProvider::ElevenLabs
+                QiCutCanvasSpeechProvider::Azure
+                | QiCutCanvasSpeechProvider::ElevenLabs
                 | QiCutCanvasSpeechProvider::Inworld
                 | QiCutCanvasSpeechProvider::Groq => None,
             },

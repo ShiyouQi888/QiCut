@@ -224,7 +224,7 @@ pub(super) fn qicut_media_provider_catalog(services: &[QiCutServiceSummary]) -> 
             "name": "Microsoft Azure Speech synthesis",
             "media_kinds": ["audio"],
             "actions": ["list_voices", "synthesize_speech"],
-            "tools": ["audio.voice_catalog", "audio.synthesize"],
+            "tools": ["audio.voice_catalog", "audio.synthesize", "canvas.generate_speech"],
             "configuration": {"required": true, "type": "configured_qicut_service", "https_origin_pattern": "https://<region>.tts.speech.microsoft.com", "credential_header": "ocp-apim-subscription-key: {key}", "matching_services": services.iter().filter(|service| qicut_service_matches_azure_origin(service)).map(|service| json!({"service_id": service.id, "name": service.name, "has_key": service.has_key})).collect::<Vec<_>>()},
             "may_contact_network": true,
             "may_incur_provider_costs": true,

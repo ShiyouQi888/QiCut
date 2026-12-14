@@ -1,3 +1,5 @@
+2026-12-14 Canvas Azure Speech：canvas.generate_speech 新增 Azure 区域 voice 路由，要求显式 voice 与 Azure 专用服务头；Azure WAV 经正常项目素材导入、provenance 校验及稳定 asset ID 回连，保留 brief 复核和 operation_id 恢复行为。同步 MCP tool/capability、API、架构、README 与 AI 系统提示；未发起真实 Azure 请求。
+
 2026-12-14 Azure Speech TTS：新增 audio.synthesize provider=azure 与 audio.voice_catalog provider=azure 实时区域语音目录；凭据通过受保护服务以 ocp-apim-subscription-key 发送，区域 origin 固定为 https://<region>.tts.speech.microsoft.com。SSML 字符转义、24 kHz mono WAV 响应验证、音频探测/入库与 provenance 已闭环。Azure 没有模型选择和词级时间戳。已同步 MCP provider catalog、API、架构、README、系统提示与本台账；本轮不发真实 Azure 请求。
 
 2026-12-14 OpenFilm 默认 SDR 调色角色：共享 Rust 渲染器在启用非中性基础调色/色轮、共享调色层、OpenFilm picture look、RGB/Hue 曲线或 3D LUT 时，自动在缺少显式角色的位置烘焙并复用 in-rec709 与 out-rec709 CTF 采样 LUT，将素材送入假定 ACEScct 工作域并在首个屏幕空间滤镜前输出回 Rec.709；显式 clip 角色优先，项目级输出角色取消 clip 默认输出。display-referred ColorMatch 仍在输出变换后执行。预览、播放、scopes、视频导出和单片静态 LUT 烘焙共享规则；单片 LUT 导出明确拒绝共享调色层，且不包含项目最终输出 LUT。MCP `engine.capabilities.color_management.managed_grading_roles` 以结构化字段暴露默认值、触发项、优先级、渲染路径与 OCIO 限制。同步 API、架构、README 和颜色技能。cargo fmt、workspace 离线 check、严格 Clippy、diff 检查通过；未运行测试或逐帧媒体视觉对比。完整 OCIO pipeline 与 node graph workbench 仍未实现。

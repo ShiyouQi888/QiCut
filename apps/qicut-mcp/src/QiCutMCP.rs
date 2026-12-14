@@ -601,13 +601,13 @@ pub struct QiCutCanvasGenerateSpeechInput {
     pub operation_id: String,
     pub board_id: String,
     pub node_id: String,
-    /// Provider adapter; accepts `openai_compatible`, `groq`, `elevenlabs`, or `inworld`. Defaults from model, then OpenAI-compatible.
+    /// Provider adapter; accepts Azure, OpenAI-compatible, Groq, ElevenLabs, or Inworld. Defaults from model, then OpenAI-compatible.
     #[schemars(length(min = 1, max = 32))]
     pub provider: Option<String>,
     /// Override the protected speech service stored in the generation brief.
     #[schemars(length(min = 1, max = 64))]
     pub service_id: Option<String>,
-    /// Override the TTS model stored in the generation brief. Provider-specific models are validated by the adapter.
+    /// Override the TTS model stored in the generation brief. Azure selects a voice directly and does not accept a model ID.
     #[schemars(length(min = 1, max = 256))]
     pub model: Option<String>,
     /// Override the voice stored in the generation brief; OpenAI-compatible defaults to `alloy`, provider adapters require their voice ID.
@@ -5755,7 +5755,7 @@ impl QiCutMcpServer {
                     "fal": ["text", "first", "first_last", "references", "omni", "voice_reference", "video_to_video", "talking_picture", "lip_sync"],
                     "volcengine": ["text", "first", "first_last", "references"]
                 },
-                "speech": "audio.synthesize supports Azure Speech regional voices plus protected OpenAI-compatible, Groq Orpheus, ElevenLabs, Inworld, Cartesia, Doubao, Google Gemini, and MiMo adapters. canvas.generate_speech runs a Canvas speech brief through a protected OpenAI-compatible TTS service or fixed-origin Groq Orpheus, ElevenLabs, and Inworld adapters; Groq, ElevenLabs, and Inworld accept only spoken prompt text and the imported audio asset is linked back to the node",
+                "speech": "audio.synthesize supports Azure Speech regional voices plus protected OpenAI-compatible, Groq Orpheus, ElevenLabs, Inworld, Cartesia, Doubao, Google Gemini, and MiMo adapters. canvas.generate_speech runs speech briefs through Azure Speech regional voices, protected OpenAI-compatible TTS, or fixed-origin Groq Orpheus, ElevenLabs, and Inworld adapters; Groq, ElevenLabs, and Inworld accept only spoken prompt text and the imported audio asset is linked back to the node",
                 "music_and_sound_effects": "canvas.generate_audio runs music and sound_effect briefs through protected ElevenLabs, Doubao, or Fal services, each restricted to its exact HTTPS API origin; Fal queue jobs are durably checkpointed and resumed without another submission, and imported audio is linked back to the node"
             },
             "read_only_resources": {
@@ -9770,7 +9770,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "canvas.generate_speech",
-        description = "Run a Canvas speech brief through a configured OpenAI-compatible TTS service or protected Groq Orpheus, ElevenLabs, and Inworld adapters fixed to their HTTPS API origins. The node prompt is spoken; only OpenAI-compatible services accept note edges and style/markup as delivery instructions. Groq Orpheus uses model-matched English/Saudi Arabic voices, a 200-character limit, and WAV output. The imported audio is linked back to the node for canvas.to_timeline. Reusing operation_id resumes an imported-but-unlinked result or returns the existing output without another provider call."
+        description = "Run a Canvas speech brief through a configured OpenAI-compatible TTS service or protected Azure Speech, Groq Orpheus, ElevenLabs, and Inworld adapters fixed to their HTTPS API origins. Azure selects a live regional voice directly and returns WAV without word timings. The node prompt is spoken; only OpenAI-compatible services accept note edges and style/markup as delivery instructions. Groq Orpheus uses model-matched English/Saudi Arabic voices, a 200-character limit, and WAV output. The imported audio is linked back to the node for canvas.to_timeline. Reusing operation_id resumes an imported-but-unlinked result or returns the existing output without another provider call."
     )]
     async fn canvas_generate_speech(
         &self,
@@ -9970,6 +9970,98 @@ impl QiCutMcpServer {
                     return Self::response_error(
                         "SPEECH_RESPONSE_INVALID",
                         "Groq did not import the expected Canvas audio asset",
+                    );
+                }
+            } else if plan.provider
+                == qicut_canvas_speech_generation::QiCutCanvasSpeechProvider::Azure
+            {
+                let request = match qicut_azure_speech::qicut_prepare_azure_speech_request(
+                    Some(&plan.model),
+                    &plan.voice,
+                    &task.prompt,
+                    Some("wav"),
+                    None,
+                    None,
+                    None,
+                ) {
+                    Ok(request) => request,
+                    Err(message) => {
+                        return Self::response_error("INVALID_SYNTHESIS_REQUEST", message);
+                    }
+                };
+                let service_id_for_worker = plan.service_id.clone();
+                let generated = tokio::task::spawn_blocking(move || {
+                    let services =
+                        QiCutServiceStore::for_current_user().map_err(|error| error.to_string())?;
+                    qicut_azure_speech::qicut_azure_synthesize_speech(
+                        &services,
+                        &service_id_for_worker,
+                        &request,
+                    )
+                })
+                .await;
+                let generated = match generated {
+                    Ok(Ok(generated)) => generated,
+                    Ok(Err(message)) => {
+                        return Self::response_error("SPEECH_PROVIDER_FAILED", message);
+                    }
+                    Err(error) => {
+                        return Self::response_error(
+                            "SPEECH_PROVIDER_FAILED",
+                            format!("Azure Canvas speech worker failed: {error}"),
+                        );
+                    }
+                };
+                let import_project = match self.project_for(&project_id) {
+                    Ok(project) => project,
+                    Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+                };
+                let service_id = plan.service_id.clone();
+                let imported = qicut_provider_media_import::qicut_import_provider_media(
+                    self.store.clone(),
+                    qicut_provider_media_import::QiCutProviderMediaImportRequest {
+                        bytes: generated.bytes,
+                        content_type: "audio/wav".to_owned(),
+                        expected_kind: QiCutAssetKind::Audio,
+                        asset_id: asset_id.clone(),
+                        expected_revision: import_project.revision,
+                        operation_id: format!("canvas-speech-{asset_id}"),
+                        provenance: QiCutAssetProvenance {
+                            source: format!("qicut://service/{service_id}"),
+                            license: None,
+                            attribution: Some("User-configured QiCut HTTP service".to_owned()),
+                            generation: Some(plan.expected_generation.clone()),
+                        },
+                        provider: "Microsoft Azure Speech".to_owned(),
+                    },
+                )
+                .await;
+                let imported = match imported {
+                    Ok(imported) => imported,
+                    Err(error) => {
+                        let detail = match error {
+                            qicut_provider_media_import::QiCutProviderMediaImportError::Media(
+                                message,
+                            )
+                            | qicut_provider_media_import::QiCutProviderMediaImportError::Worker(
+                                message,
+                            ) => message,
+                            qicut_provider_media_import::QiCutProviderMediaImportError::Project(
+                                error,
+                            ) => format!("{}: {error}", error.code()),
+                        };
+                        return Self::response_error(
+                            "SPEECH_RESPONSE_IMPORT_FAILED",
+                            format!(
+                                "Azure generated audio but QiCut could not import it: {detail}"
+                            ),
+                        );
+                    }
+                };
+                if imported.asset.id != asset_id {
+                    return Self::response_error(
+                        "SPEECH_RESPONSE_INVALID",
+                        "Azure did not import the expected Canvas audio asset",
                     );
                 }
             } else {
