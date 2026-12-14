@@ -268,6 +268,18 @@ pub(super) fn qicut_media_provider_catalog(services: &[QiCutServiceSummary]) -> 
             "notes": "Voice discovery queries the configured regional Azure account live. Synthesis selects a voice directly, returns bounded 24 kHz mono PCM WAV, has no word timings, and does not use a model ID."
         }),
         json!({
+            "id": "google_gemini_asr",
+            "name": "Google Gemini transcription",
+            "media_kinds": ["audio"],
+            "actions": ["list_models", "transcribe"],
+            "tools": ["media.google_asr_models", "audio.transcribe"],
+            "configuration": {"required": true, "type": "configured_qicut_service", "https_origin": "https://generativelanguage.googleapis.com", "matching_services": provider_service("generativelanguage.googleapis.com"), "credential_header": "x-goog-api-key: {key}"},
+            "may_contact_network": true,
+            "may_incur_provider_costs": true,
+            "automatic_submit_retry": false,
+            "notes": "Uploads the normalized audio as a temporary Google Files API object, calls the fixed Gemini Interactions endpoint once for verbatim word timings, and best-effort deletes the temporary file after parsing."
+        }),
+        json!({
             "id": "google_gemini_speech",
             "name": "Google Gemini speech synthesis",
             "media_kinds": ["audio"],

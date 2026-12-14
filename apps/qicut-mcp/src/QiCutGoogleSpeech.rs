@@ -1,10 +1,15 @@
-//! Google Gemini's prebuilt-voice TTS workflow over QiCut's protected service layer.
+//! Google Gemini transcription and prebuilt-voice TTS over QiCut's protected service layer.
+
+use std::{fs, path::Path};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use qicut_services::QiCutServiceStore;
 use serde_json::{Value, json};
 
 const QICUT_GOOGLE_TTS_JSON_LIMIT: u64 = 96 << 20;
+const QICUT_GOOGLE_ASR_MODEL: &str = "gemini-3.5-transcribe";
+pub(super) const QICUT_GOOGLE_ASR_UPLOAD_LIMIT: u64 = 25 << 20;
+const QICUT_GOOGLE_ASR_RESPONSE_LIMIT: u64 = 8 << 20;
 const QICUT_GOOGLE_TTS_AUDIO_LIMIT: usize = 64 << 20;
 const QICUT_GOOGLE_TTS_MODELS: &[(&str, &str)] = &[
     ("gemini-3.8-flash-tts", "Gemini 3.8 Flash TTS"),
@@ -42,6 +47,301 @@ const QICUT_GOOGLE_TTS_VOICES: &[(&str, &str)] = &[
     ("Sadaltager", "Knowledgeable"),
     ("Sulafat", "Warm"),
 ];
+
+pub(super) fn qicut_select_google_asr_provider(
+    provider_override: Option<&str>,
+    model: &str,
+) -> Result<bool, String> {
+    let supported_model = model.trim() == QICUT_GOOGLE_ASR_MODEL;
+    match provider_override
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("google") if supported_model => Ok(true),
+        Some("google") => Err(format!(
+            "Google Gemini transcription supports only {QICUT_GOOGLE_ASR_MODEL}"
+        )),
+        Some(_) => Ok(false),
+        None => Ok(supported_model),
+    }
+}
+
+pub(super) fn qicut_google_asr_validate_service(
+    services: &QiCutServiceStore,
+    service_id: &str,
+) -> Result<(), String> {
+    super::qicut_google_video::qicut_google_provider_validate_service(services, service_id)
+}
+
+pub(super) fn qicut_google_asr_catalog() -> Value {
+    json!({
+        "provider": "Google Gemini",
+        "api_origin": "https://generativelanguage.googleapis.com",
+        "models": [{
+            "id": QICUT_GOOGLE_ASR_MODEL,
+            "name": "Gemini 3.5 Transcribe",
+            "input_modes": ["registered_audio", "registered_video_first_audio_stream"],
+            "output": ["transcript_text", "provider_word_timestamps", "source_relative_webvtt"],
+            "timestamp_granularities": ["word"],
+            "mime_type": "audio/mpeg"
+        }],
+        "limits": { "normalized_audio_bytes": QICUT_GOOGLE_ASR_UPLOAD_LIMIT },
+        "endpoint_path": "/v1beta/interactions",
+        "path_override_supported": false,
+        "language_hint_supported": false,
+        "prompt_hint_supported": false,
+        "automatic_retry": false,
+        "uploaded_file_cleanup": "best_effort_after_transcription"
+    })
+}
+
+pub(super) fn qicut_google_transcribe_speech(
+    services: &QiCutServiceStore,
+    service_id: &str,
+    model: &str,
+    speech_path: &Path,
+) -> Result<Value, String> {
+    if model.trim() != QICUT_GOOGLE_ASR_MODEL {
+        return Err(format!(
+            "unsupported Google Gemini transcription model: {model}"
+        ));
+    }
+    qicut_google_asr_validate_service(services, service_id)?;
+    let metadata = fs::symlink_metadata(speech_path)
+        .map_err(|error| format!("cannot inspect normalized speech upload: {error}"))?;
+    if !metadata.is_file()
+        || metadata.file_type().is_symlink()
+        || metadata.len() == 0
+        || metadata.len() > QICUT_GOOGLE_ASR_UPLOAD_LIMIT
+    {
+        return Err(
+            "normalized Google Gemini speech must be a regular file from 1 byte to 25 MiB"
+                .to_owned(),
+        );
+    }
+    let bytes = fs::read(speech_path)
+        .map_err(|error| format!("cannot read normalized speech upload: {error}"))?;
+    if bytes.is_empty() || bytes.len() as u64 > QICUT_GOOGLE_ASR_UPLOAD_LIMIT {
+        return Err("normalized Google Gemini speech must be from 1 byte to 25 MiB".to_owned());
+    }
+    let file = super::qicut_google_video::qicut_google_provider_upload_file(
+        services,
+        service_id,
+        &bytes,
+        "qicut-speech.mp3",
+        "audio/mpeg",
+    )?;
+    let body = json!({
+        "model": model,
+        "input": [{ "type": "audio", "uri": file.uri, "mime_type": file.mime_type }],
+        "generation_config": {
+            "transcription_config": {
+                "mode": { "type": "verbatim", "timestamp_granularities": ["word"] }
+            }
+        }
+    });
+    let result = super::qicut_google_video::qicut_google_provider_post_json(
+        services,
+        service_id,
+        "/v1beta/interactions",
+        &body,
+        QICUT_GOOGLE_ASR_RESPONSE_LIMIT,
+        "transcription",
+    )
+    .and_then(qicut_google_asr_parse_interaction);
+    // Cleanup is best-effort and must not hide a successful transcription or its primary error.
+    super::qicut_google_video::qicut_google_provider_delete_file(services, service_id, &file.name);
+    result
+}
+
+struct QiCutGoogleAsrWord {
+    token: String,
+    start: f64,
+    end: f64,
+}
+
+fn qicut_google_asr_parse_interaction(body: Value) -> Result<Value, String> {
+    let contents = body
+        .get("steps")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|step| {
+            step.get("type")
+                .and_then(Value::as_str)
+                .is_none_or(|kind| kind == "model_output")
+        })
+        .flat_map(|step| {
+            step.get("content")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+        })
+        .collect::<Vec<_>>();
+    let direct_text = body
+        .get("output_text")
+        .or_else(|| body.get("outputText"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim();
+    let mut said = if direct_text.is_empty() {
+        contents
+            .iter()
+            .filter_map(|part| part.get("text").and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    } else {
+        direct_text.to_owned()
+    };
+    let mut words = Vec::new();
+    let mut previous_start = 0.0_f64;
+    for annotation in contents.iter().flat_map(|part| {
+        part.get("annotations")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+    }) {
+        if annotation.get("type").and_then(Value::as_str) != Some("word_info") {
+            continue;
+        }
+        let Some(token) = annotation
+            .get("text")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|token| {
+                !token.is_empty()
+                    && token.chars().count() <= 256
+                    && !token.chars().any(char::is_control)
+            })
+        else {
+            continue;
+        };
+        let Some(start) = annotation
+            .get("start_offset")
+            .or_else(|| annotation.get("startOffset"))
+            .and_then(qicut_google_asr_offset_seconds)
+        else {
+            continue;
+        };
+        if !words.is_empty() && start < previous_start {
+            return Err("Google Gemini returned word timestamps out of order".to_owned());
+        }
+        previous_start = start;
+        let end = annotation
+            .get("end_offset")
+            .or_else(|| annotation.get("endOffset"))
+            .and_then(qicut_google_asr_offset_seconds)
+            .filter(|end| *end >= start)
+            .unwrap_or(start);
+        words.push(QiCutGoogleAsrWord {
+            token: token.to_owned(),
+            start,
+            end,
+        });
+        if words.len() > 100_000 {
+            return Err(
+                "Google Gemini returned more than QiCut's 100,000-word transcription limit"
+                    .to_owned(),
+            );
+        }
+    }
+    if !said.is_empty() && words.is_empty() {
+        return Err(
+            "Google Gemini returned transcript text without provider word timestamps".to_owned(),
+        );
+    }
+    if said.is_empty() && !words.is_empty() {
+        said = qicut_google_asr_join_tokens(words.iter().map(|word| word.token.as_str()));
+    }
+    let segments = qicut_google_asr_segments(&words);
+    let duration = words.iter().map(|word| word.end).reduce(f64::max);
+    Ok(json!({
+        "text": said,
+        "words": words.iter().map(|word| json!({ "word": word.token, "start": word.start, "end": word.end })).collect::<Vec<_>>(),
+        "segments": segments,
+        "duration": duration
+    }))
+}
+
+fn qicut_google_asr_offset_seconds(value: &Value) -> Option<f64> {
+    let seconds = match value {
+        Value::Number(number) => number.as_f64()?,
+        Value::String(value) => value
+            .trim()
+            .strip_suffix('s')
+            .unwrap_or(value.trim())
+            .parse()
+            .ok()?,
+        _ => return None,
+    };
+    (seconds.is_finite() && (0.0..=86_400.0).contains(&seconds)).then_some(seconds)
+}
+
+fn qicut_google_asr_segments(words: &[QiCutGoogleAsrWord]) -> Vec<Value> {
+    let mut segments = Vec::new();
+    let mut start = None;
+    let mut end = 0.0_f64;
+    let mut text = String::new();
+    for (index, word) in words.iter().enumerate() {
+        let pause = !text.is_empty() && word.start - end >= 0.65;
+        if pause {
+            segments.push(
+                json!({ "text": text.trim(), "start": start.unwrap_or(word.start), "end": end }),
+            );
+            start = None;
+            text.clear();
+        }
+        if start.is_none() {
+            start = Some(word.start);
+        }
+        if qicut_google_asr_needs_space(&text, &word.token) {
+            text.push(' ');
+        }
+        text.push_str(&word.token);
+        end = word.end.max(word.start);
+        let sentence_end = word
+            .token
+            .chars()
+            .last()
+            .is_some_and(|character| ".!?。！？".contains(character));
+        let too_long = text.chars().count() >= 48 || end - start.unwrap_or(end) >= 7.0;
+        let last_word = index + 1 == words.len();
+        if sentence_end || too_long || last_word {
+            segments
+                .push(json!({ "text": text.trim(), "start": start.unwrap_or(end), "end": end }));
+            start = None;
+            text.clear();
+        }
+    }
+    segments
+}
+
+fn qicut_google_asr_needs_space(current: &str, token: &str) -> bool {
+    let Some(previous) = current.chars().last() else {
+        return false;
+    };
+    let Some(next) = token.chars().next() else {
+        return false;
+    };
+    !previous.is_whitespace()
+        && !next.is_whitespace()
+        && previous.is_ascii_alphanumeric()
+        && next.is_ascii_alphanumeric()
+}
+
+fn qicut_google_asr_join_tokens<'a>(tokens: impl IntoIterator<Item = &'a str>) -> String {
+    let mut text = String::new();
+    for token in tokens {
+        if qicut_google_asr_needs_space(&text, token) {
+            text.push(' ');
+        }
+        text.push_str(token);
+    }
+    text
+}
 
 pub(super) fn qicut_select_google_speech_provider(
     provider_override: Option<&str>,

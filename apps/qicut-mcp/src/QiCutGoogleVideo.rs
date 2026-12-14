@@ -280,6 +280,160 @@ fn qicut_google_video_validate_service(
     Ok(())
 }
 
+#[derive(Clone, Debug)]
+pub struct QiCutGoogleProviderFile {
+    pub name: String,
+    pub uri: String,
+    pub mime_type: String,
+}
+
+pub fn qicut_google_provider_validate_service(
+    services: &QiCutServiceStore,
+    service_id: &str,
+) -> Result<(), String> {
+    qicut_google_video_validate_service(services, service_id)
+}
+
+pub fn qicut_google_provider_upload_file(
+    services: &QiCutServiceStore,
+    service_id: &str,
+    bytes: &[u8],
+    display_name: &str,
+    mime_type: &str,
+) -> Result<QiCutGoogleProviderFile, String> {
+    qicut_google_video_validate_service(services, service_id)?;
+    if bytes.is_empty() || bytes.len() as u64 > QICUT_GOOGLE_VIDEO_OUTPUT_LIMIT {
+        return Err("Google Gemini file uploads must contain 1 byte to 200 MiB".to_owned());
+    }
+    if display_name.is_empty()
+        || display_name.len() > 128
+        || display_name.chars().any(char::is_control)
+        || mime_type.is_empty()
+        || mime_type.len() > 128
+        || !mime_type.is_ascii()
+        || mime_type.chars().any(char::is_control)
+    {
+        return Err("Google Gemini upload name or MIME type is invalid".to_owned());
+    }
+    let start_body = serde_json::to_vec(&json!({ "file": { "display_name": display_name } }))
+        .map_err(|error| {
+            format!("Google Gemini upload request JSON could not be encoded: {error}")
+        })?;
+    let start_headers = vec![
+        ("x-goog-upload-protocol".to_owned(), "resumable".to_owned()),
+        ("x-goog-upload-command".to_owned(), "start".to_owned()),
+        (
+            "x-goog-upload-header-content-length".to_owned(),
+            bytes.len().to_string(),
+        ),
+        (
+            "x-goog-upload-header-content-type".to_owned(),
+            mime_type.to_owned(),
+        ),
+    ];
+    let started = qicut_google_video_call_with_headers(
+        services,
+        service_id,
+        QiCutGoogleVideoCall {
+            method: "POST",
+            path: "/upload/v1beta/files",
+            headers: &start_headers,
+            content_type: Some("application/json"),
+            body: Some(&start_body),
+            response_limit: QICUT_GOOGLE_VIDEO_JSON_RESPONSE_LIMIT,
+        },
+    )?;
+    if !(200..300).contains(&started.status) {
+        return Err(format!(
+            "Google Gemini upload setup returned HTTP {}",
+            started.status
+        ));
+    }
+    let upload_url = started
+        .google_upload_url
+        .as_deref()
+        .ok_or_else(|| "Google Gemini did not return its resumable upload URL".to_owned())?;
+    let upload_path = qicut_google_video_validate_upload_uri(upload_url)?;
+    let upload_headers = vec![
+        ("x-goog-upload-offset".to_owned(), "0".to_owned()),
+        (
+            "x-goog-upload-command".to_owned(),
+            "upload, finalize".to_owned(),
+        ),
+    ];
+    let uploaded = qicut_google_video_call_with_headers(
+        services,
+        service_id,
+        QiCutGoogleVideoCall {
+            method: "POST",
+            path: &upload_path,
+            headers: &upload_headers,
+            content_type: Some(mime_type),
+            body: Some(bytes),
+            response_limit: QICUT_GOOGLE_VIDEO_JSON_RESPONSE_LIMIT,
+        },
+    )?;
+    let uploaded_body = qicut_google_video_json_response(&uploaded, "file upload")?;
+    let file = uploaded_body
+        .get("file")
+        .ok_or_else(|| "Google Gemini did not retain the uploaded file".to_owned())?;
+    let name = file.get("name").and_then(Value::as_str).unwrap_or_default();
+    let Some(file_id) = name.strip_prefix("files/") else {
+        return Err("Google Gemini returned an invalid uploaded file name".to_owned());
+    };
+    if file_id.is_empty()
+        || !file_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    {
+        return Err("Google Gemini returned an invalid uploaded file ID".to_owned());
+    }
+    let name = format!("files/{file_id}");
+    let uri = file.get("uri").and_then(Value::as_str).unwrap_or_default();
+    let uri = match qicut_google_video_validate_output_uri(uri) {
+        Ok(uri) => uri,
+        Err(error) => {
+            qicut_google_video_delete_file(services, service_id, &name);
+            return Err(error);
+        }
+    };
+    if let Err(error) = qicut_google_video_wait_file_ready(
+        services,
+        service_id,
+        file_id,
+        "prepare the uploaded file",
+    ) {
+        qicut_google_video_delete_file(services, service_id, &name);
+        return Err(error);
+    }
+    let returned_mime = file
+        .get("mime_type")
+        .or_else(|| file.get("mimeType"))
+        .and_then(Value::as_str)
+        .unwrap_or(mime_type);
+    if !returned_mime.eq_ignore_ascii_case(mime_type) {
+        qicut_google_video_delete_file(services, service_id, &name);
+        return Err(format!(
+            "Google Gemini stored the file as {returned_mime}, but QiCut uploaded it as {mime_type}"
+        ));
+    }
+    Ok(QiCutGoogleProviderFile {
+        name,
+        uri,
+        mime_type: mime_type.to_owned(),
+    })
+}
+
+pub fn qicut_google_provider_delete_file(
+    services: &QiCutServiceStore,
+    service_id: &str,
+    name: &str,
+) {
+    if qicut_google_video_validate_service(services, service_id).is_ok() {
+        qicut_google_video_delete_file(services, service_id, name);
+    }
+}
+
 pub fn qicut_google_provider_post_json(
     services: &QiCutServiceStore,
     service_id: &str,

@@ -2087,6 +2087,12 @@ pub struct QiCutOpenAiSpeechModelsInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutGoogleSpeechModelsInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutOpenAiImageModelsInput {
     /// Project ID returned by project.inspect.
     pub project_id: String,
@@ -2327,19 +2333,19 @@ pub struct QiCutOpenRouterVideoTakeInput {
 pub struct QiCutAudioTranscribeInput {
     /// Project ID returned by project.inspect.
     pub project_id: String,
-    /// Stable ID returned by service.list; native OpenAI, Groq, and MiMo require their matching official HTTPS origin.
+    /// Stable ID returned by service.list; native Google, OpenAI, Groq, and MiMo require their matching official HTTPS origin.
     #[schemars(length(min = 1, max = 64))]
     pub service_id: String,
-    /// Transcription adapter: openai uses fixed-origin Whisper-1; openai_compatible uses a configured endpoint; groq and mimo select native providers. If omitted, known Groq/MiMo model IDs are inferred and other models use OpenAI-compatible.
+    /// Transcription adapter: google uses fixed-origin Gemini Interactions; openai uses fixed-origin Whisper-1; openai_compatible uses a configured endpoint; groq and mimo select native providers. If omitted, known Google, Groq, and MiMo model IDs are inferred and other models use OpenAI-compatible.
     #[schemars(length(min = 1, max = 32))]
     pub provider: Option<String>,
-    /// OpenAI-compatible endpoint path. Native OpenAI, Groq, and MiMo routes use fixed endpoints and reject overrides.
+    /// OpenAI-compatible endpoint path. Native Google, OpenAI, Groq, and MiMo routes use fixed endpoints and reject overrides.
     #[schemars(length(min = 1, max = 8192))]
     pub path: Option<String>,
     /// Registered QiCut audio or video asset; QiCut extracts and normalizes its first audio stream.
     #[schemars(length(min = 1, max = 128))]
     pub asset_id: String,
-    /// Transcription model; native OpenAI accepts only whisper-1.
+    /// Transcription model; native Google accepts gemini-3.5-transcribe and native OpenAI accepts whisper-1.
     #[schemars(length(min = 1, max = 256))]
     pub model: String,
     /// Optional BCP-47 language hint, such as `zh` or `en`.
@@ -6179,6 +6185,7 @@ impl QiCutMcpServer {
                 "media.index_preview",
                 "media.index_waveform",
                 "media.openai_asr_models",
+                "media.google_asr_models",
                 "media.openai_image_models",
                 "media.openai_image_generate",
                 "media.google_image_models",
@@ -7174,6 +7181,7 @@ impl QiCutMcpServer {
                 json!("media.google_video_models"),
                 json!("media.google_video_generate"),
                 json!("media.openai_asr_models"),
+                json!("media.google_asr_models"),
                 json!("media.openai_image_models"),
                 json!("media.openai_image_generate"),
                 json!("media.google_image_models"),
@@ -12352,7 +12360,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "audio.transcribe",
-        description = "Transcribe one registered QiCut audio or video asset through native fixed-origin OpenAI Whisper, a configured OpenAI-compatible endpoint, fixed-origin Groq Whisper, or MiMo ASR. Native OpenAI accepts whisper-1, sends verbose_json with provider word timestamps, and requires a protected service at exactly https://api.openai.com; its normalized upload is capped at 25 MiB. QiCut extracts the first audio stream and normalizes it to mono 16 kHz MP3 at 32 kbps. Groq/MiMo source and prepared audio are capped at 100 MiB. MiMo splits at pauses into chunks up to 30 seconds when FFmpeg can analyze the media; if splitting fails, one bounded full-file request is used. MiMo word times are approximate character-based estimates; Groq and OpenAI return provider word timestamps when available. Returns text, timed words/segments, and source-relative WebVTT. Provider requests are sent once without automatic retry."
+        description = "Transcribe one registered QiCut audio or video asset through native fixed-origin Google Gemini, OpenAI Whisper, a configured OpenAI-compatible endpoint, fixed-origin Groq Whisper, or MiMo ASR. Google accepts gemini-3.5-transcribe, uploads normalized mono 16 kHz MP3 through Google's resumable Files API, calls the fixed Interactions endpoint once with verbatim word timestamps, and best-effort deletes the temporary provider file; it requires exactly https://generativelanguage.googleapis.com and accepts no path, language, or prompt overrides. Native OpenAI accepts whisper-1 with provider word timestamps at exactly https://api.openai.com. QiCut extracts the first audio stream and normalizes to mono 16 kHz MP3 at 32 kbps; Google/OpenAI normalized uploads are capped at 25 MiB, Groq/MiMo source and prepared audio at 100 MiB. MiMo pause-splits audio into chunks up to 30 seconds when FFmpeg can analyze it and otherwise uses one bounded full-file request. MiMo timing is approximate; Google, Groq, and OpenAI return provider word timestamps. Returns text, timed words/segments, and source-relative WebVTT. Provider requests are sent once without automatic retry."
     )]
     async fn audio_transcribe(
         &self,
@@ -12501,6 +12509,118 @@ impl QiCutMcpServer {
                 "asset_id": input.asset_id,
                 "service_id": input.service_id,
                 "provider": "groq",
+                "model": model,
+                "provider_requests": 1,
+                "prepared_audio_bytes": prepared_audio_bytes,
+                "source_kind": match asset.kind {
+                    QiCutAssetKind::Audio => "audio",
+                    QiCutAssetKind::Video => "video",
+                    QiCutAssetKind::Image => "image",
+                },
+                "transcription": transcription
+            }));
+        }
+        let google_asr = match qicut_google_speech::qicut_select_google_asr_provider(
+            input.provider.as_deref(),
+            model,
+        ) {
+            Ok(selected) => selected,
+            Err(message) => {
+                return Self::response_error("UNSUPPORTED_TRANSCRIPTION_PROVIDER", message);
+            }
+        };
+        if google_asr {
+            if input.path.is_some() {
+                return Self::response_error(
+                    "INVALID_TRANSCRIPTION_REQUEST",
+                    "Google Gemini transcription uses a fixed endpoint; path overrides are not supported",
+                );
+            }
+            if input
+                .language
+                .as_deref()
+                .is_some_and(|value| !value.trim().is_empty())
+                || input
+                    .prompt
+                    .as_deref()
+                    .is_some_and(|value| !value.trim().is_empty())
+            {
+                return Self::response_error(
+                    "INVALID_TRANSCRIPTION_REQUEST",
+                    "Google Gemini transcription does not accept language or vocabulary prompt hints",
+                );
+            }
+            let speech_source_path = match self.store.resolve_asset_path(&asset.relative_path) {
+                Ok(path) => path,
+                Err(error) => return Self::response_error(error.code(), error.to_string()),
+            };
+            let services = match QiCutServiceStore::for_current_user() {
+                Ok(services) => services,
+                Err(error) => {
+                    return Self::response_error("SERVICE_SETTINGS_ERROR", error.to_string());
+                }
+            };
+            if let Err(message) =
+                qicut_google_speech::qicut_google_asr_validate_service(&services, &input.service_id)
+            {
+                return Self::response_error("SERVICE_CONFIGURATION_ERROR", message);
+            }
+            let speech_upload = match qicut_prepare_speech_upload(
+                &speech_source_path,
+                qicut_google_speech::QICUT_GOOGLE_ASR_UPLOAD_LIMIT,
+            )
+            .await
+            {
+                Ok(upload) => upload,
+                Err(error) => {
+                    return Self::response_error("SPEECH_PREPARATION_FAILED", error.to_string());
+                }
+            };
+            let prepared_audio_bytes = speech_upload.size_bytes();
+            let speech_path = speech_upload.path().to_path_buf();
+            let service_id = input.service_id.clone();
+            let model = model.to_owned();
+            let model_for_worker = model.clone();
+            let services_for_worker = services.clone();
+            let generated = tokio::task::spawn_blocking(move || {
+                qicut_google_speech::qicut_google_transcribe_speech(
+                    &services_for_worker,
+                    &service_id,
+                    &model_for_worker,
+                    &speech_path,
+                )
+            })
+            .await;
+            drop(speech_upload);
+            let generated = match generated {
+                Ok(Ok(response)) => response,
+                Ok(Err(message)) => {
+                    return Self::response_error("TRANSCRIPTION_REQUEST_FAILED", message);
+                }
+                Err(error) => {
+                    return Self::response_error(
+                        "TRANSCRIPTION_REQUEST_FAILED",
+                        format!("Google Gemini ASR worker failed: {error}"),
+                    );
+                }
+            };
+            let mut transcription = match qicut_parse_transcription_payload(&generated) {
+                Ok(transcription) => transcription,
+                Err(message) => {
+                    return Self::response_error("TRANSCRIPTION_RESPONSE_INVALID", message);
+                }
+            };
+            if let Some(object) = transcription.as_object_mut() {
+                object.insert(
+                    "word_timing_method".to_owned(),
+                    json!("provider word timestamps"),
+                );
+            }
+            return Self::response_ok(json!({
+                "project_id": input.project_id,
+                "asset_id": input.asset_id,
+                "service_id": input.service_id,
+                "provider": "google",
                 "model": model,
                 "provider_requests": 1,
                 "prepared_audio_bytes": prepared_audio_bytes,
@@ -15639,6 +15759,23 @@ impl QiCutMcpServer {
             "provider": "OpenRouter",
             "input_mode": "text_prompt_with_model_supported_registered_frames_or_reference_images_and_gemini_inline_video_edit",
             "models": qicut_openrouter_video_models()
+        }))
+    }
+
+    #[tool(
+        name = "media.google_asr_models",
+        description = "List QiCut's offline OpenFilm-aligned Google Gemini transcription model, exact API origin, word timestamp contract, normalized upload bound, fixed Interactions endpoint, and file cleanup policy. This discovery tool makes no network request; configure a protected service at exactly https://generativelanguage.googleapis.com before transcription."
+    )]
+    fn google_asr_models(
+        &self,
+        Parameters(input): Parameters<QiCutGoogleSpeechModelsInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        Self::response_ok(json!({
+            "project_id": input.project_id,
+            "catalog": qicut_google_speech::qicut_google_asr_catalog()
         }))
     }
 
