@@ -10,7 +10,7 @@ use super::qicut_openai_service::{QICUT_OPENAI_API_ORIGIN, qicut_openai_validate
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use image::ImageReader;
 use qicut_core::QiCutProjectStore;
-use qicut_project::{QiCutAssetKind, QiCutProject};
+use qicut_project::{QiCutAssetKind, QiCutProject, qicut_validate_vector_svg};
 use qicut_services::{QiCutServiceRequest, QiCutServiceStore};
 use serde_json::{Value, json};
 
@@ -99,18 +99,35 @@ pub fn qicut_openai_image_models() -> Value {
         "aspect_ratios": ["16:9", "9:16", "1:1", "4:3", "3:4", "3:2", "2:3", "21:9"],
         "sizes": ["1k", "2k", "4k"],
         "qualities": ["low", "medium", "high", "xhigh", "max"],
-        "output_formats": ["png", "gif"],
+        "output_formats": ["png", "gif", "svg"],
         "models": QICUT_OPENAI_IMAGE_MODELS.iter().map(|model| json!({
             "id": model.id,
             "name": model.name,
             "maximum_reference_images": 16,
-            "output_formats": if qicut_openai_image_model_supports_gif(model.id) { vec!["png", "gif"] } else { vec!["png"] },
+            "output_formats": if qicut_openai_image_model_supports_gif(model.id) { vec!["png", "gif", "svg"] } else { vec!["png"] },
             "mask_formats": ["png"],
             "markup_formats": if qicut_openai_image_model_supports_gif(model.id) { vec!["png", "gif"] } else { vec!["png"] },
             "supports_transparency": true,
             "supports_mask": true,
             "supports_markup": true
         })).collect::<Vec<_>>(),
+        "svg": {
+            "supported_models": ["gpt-image-2.6-flare", "gpt-image-2.6-sunburst"],
+            "fallback_model_for_unsupported_selection": "gpt-image-2.6-flare",
+            "author_model": "gpt-6-luna",
+            "prompt_only": true,
+            "transparent_option": false,
+            "accepted_vector_subset": {
+                "elements": ["svg", "g", "defs", "path", "rect", "circle", "ellipse", "line", "polyline", "polygon", "linearGradient", "radialGradient", "stop", "clipPath"],
+                "references": "local IDs only",
+                "maximum_bytes": 1048576,
+                "maximum_xml_nodes": 8192,
+                "maximum_nesting_depth": 64,
+                "maximum_edge_px": 16384,
+                "maximum_pixels": 100000000,
+                "rejects": ["scripts", "CSS", "text", "embedded images", "external references", "SVG animation"]
+            }
+        },
         "gif": {
             "supported_models": ["gpt-image-2.6-flare", "gpt-image-2.6-sunburst"],
             "fallback_model_for_unsupported_selection": "gpt-image-2.6-flare",
@@ -161,14 +178,21 @@ pub fn qicut_openai_image_plan(
         .map(str::trim)
         .map(str::to_ascii_lowercase)
         .unwrap_or_else(|| "png".to_owned());
-    if !matches!(format.as_str(), "png" | "gif") {
-        return Err(
-            "OpenAI image format must be png or gif; SVG generation is not available in this route"
-                .to_owned(),
-        );
+    if !matches!(format.as_str(), "png" | "gif" | "svg") {
+        return Err("OpenAI image format must be png, gif, or svg".to_owned());
     }
     if request.reference_image_asset_ids.len() > 16 {
         return Err("OpenAI image generation accepts at most 16 reference images".to_owned());
+    }
+    if format == "svg"
+        && (!request.reference_image_asset_ids.is_empty()
+            || request.mask_asset_id.is_some()
+            || request.markup_asset_id.is_some())
+    {
+        return Err(
+            "OpenAI SVG output is prompt-only; references, masks, and markup are unsupported"
+                .to_owned(),
+        );
     }
     let mut seen = HashSet::new();
     for asset_id in &request.reference_image_asset_ids {
@@ -223,19 +247,25 @@ pub fn qicut_openai_image_plan(
         None
     };
     let mut provider_notes = Vec::new();
-    let model = if format == "gif" && !qicut_openai_image_model_supports_gif(requested_model.id) {
+    let model = if format != "png" && !qicut_openai_image_model_supports_gif(requested_model.id) {
         let fallback = QICUT_OPENAI_IMAGE_MODELS
             .iter()
             .find(|model| qicut_openai_image_model_supports_gif(model.id))
-            .ok_or_else(|| "no OpenAI model supports GIF output".to_owned())?;
+            .ok_or_else(|| format!("no OpenAI model supports {format} output"))?;
         provider_notes.push(format!(
-            "{} does not support GIF output; using {}.",
+            "{} does not support {format} output; using {}.",
             requested_model.name, fallback.name
         ));
         fallback.id.to_owned()
     } else {
         requested_model.id.to_owned()
     };
+    if format == "svg" && request.transparent {
+        provider_notes.push(
+            "SVG output carries vector transparency; the PNG background option was not sent."
+                .to_owned(),
+        );
+    }
 
     let aspect_ratio = request
         .aspect_ratio
@@ -286,6 +316,10 @@ pub fn qicut_openai_image_plan(
         ("transparent".to_owned(), request.transparent.to_string()),
         ("output_format".to_owned(), format.clone()),
     ]);
+    if format == "svg" {
+        provenance_parameters.insert("svg_author_model".to_owned(), "gpt-6-luna".to_owned());
+        provenance_parameters.insert("svg_author_reasoning".to_owned(), "low".to_owned());
+    }
     if let (Some(frames), Some(duration)) = (frame_count, frame_duration_ms) {
         provenance_parameters.insert("frame_count".to_owned(), frames.to_string());
         provenance_parameters.insert("frame_duration_ms".to_owned(), duration.to_string());
@@ -420,7 +454,14 @@ pub fn qicut_openai_image_generate(
         if let Some(duration) = plan.frame_duration_ms {
             request_body["frame_duration_ms"] = json!(duration);
         }
-        if plan.transparent {
+        if plan.format == "svg" {
+            request_body["n"] = json!(1);
+            request_body["svg"] = json!({
+                "model": "gpt-6-luna",
+                "reasoning": {"effort": "low"}
+            });
+        }
+        if plan.transparent && plan.format != "svg" {
             request_body["background"] = json!("transparent");
         }
         let body = serde_json::to_vec(&request_body)
@@ -567,10 +608,10 @@ pub fn qicut_openai_image_generate(
             plan.format
         ));
     }
-    let content_type = if plan.format == "gif" {
-        "image/gif"
-    } else {
-        "image/png"
+    let content_type = match plan.format.as_str() {
+        "gif" => "image/gif",
+        "svg" => "image/svg+xml",
+        _ => "image/png",
     };
     let reported_cost_usd = qicut_openai_image_reported_cost(&answer, &plan.model);
     Ok(QiCutOpenAiImageOutput {
@@ -590,6 +631,7 @@ fn qicut_openai_image_output_signature_matches(
         "png" => image::guess_format(bytes).is_ok_and(|format| format == image::ImageFormat::Png),
         "gif" => expected_frames
             .is_some_and(|expected| qicut_openai_gif_frame_count(bytes) == Some(expected)),
+        "svg" => std::str::from_utf8(bytes).is_ok_and(|svg| qicut_validate_vector_svg(svg).is_ok()),
         _ => false,
     }
 }
@@ -808,9 +850,19 @@ fn qicut_openai_image_reported_cost(answer: &Value, model: &str) -> Option<f64> 
         | "gpt-image-2.5-sunburst" => (5e-6, 8e-6, 30e-6),
         _ => return None,
     };
-    let cost = text_tokens as f64 * text_rate
+    let image_cost = text_tokens as f64 * text_rate
         + image_tokens as f64 * image_rate
         + output_tokens as f64 * output_rate;
+    let svg_cost = answer
+        .get("svg_usage")
+        .and_then(|svg| {
+            Some(
+                svg.get("input_tokens")?.as_u64()? as f64 * 0.1e-6
+                    + svg.get("output_tokens")?.as_u64()? as f64 * 0.5e-6,
+            )
+        })
+        .unwrap_or_default();
+    let cost = image_cost + svg_cost;
     cost.is_finite()
         .then_some((cost * 1_000_000.0).round() / 1_000_000.0)
 }

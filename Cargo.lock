@@ -1296,6 +1296,7 @@ name = "qicut-media"
 version = "0.1.0"
 dependencies = [
  "qicut-project",
+ "resvg",
  "serde",
  "serde_json",
  "tempfile",

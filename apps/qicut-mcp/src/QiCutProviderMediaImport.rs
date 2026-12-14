@@ -144,6 +144,7 @@ fn qicut_provider_media_extension(
         (QiCutAssetKind::Image, "image/png") => Some(".png"),
         (QiCutAssetKind::Image, "image/webp") => Some(".webp"),
         (QiCutAssetKind::Image, "image/gif") => Some(".gif"),
+        (QiCutAssetKind::Image, "image/svg+xml") => Some(".svg"),
         (QiCutAssetKind::Video, "video/mp4") => Some(".mp4"),
         (QiCutAssetKind::Audio, "audio/wav" | "audio/wave" | "audio/x-wav") => Some(".wav"),
         _ => None,

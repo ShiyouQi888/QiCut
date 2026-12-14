@@ -2,7 +2,8 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    env, fs, io,
+    env, fs,
+    io::{self, Read},
     path::{Path, PathBuf},
     process::Stdio,
     sync::OnceLock,
@@ -11,8 +12,9 @@ use std::{
 
 use qicut_project::{
     QiCutAssetAudioStream, QiCutAssetKind, QiCutAssetMediaProbe, QiCutAssetVideoStream,
-    QiCutRational,
+    QiCutRational, qicut_validate_vector_svg,
 };
+use resvg::usvg;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::{process::Command, time::timeout};
@@ -1735,7 +1737,7 @@ fn qicut_local_media_kind(path: &Path) -> Option<QiCutAssetKind> {
         "wav" | "mp3" | "aac" | "flac" | "m4a" | "ogg" | "opus" | "wma" | "aif" | "aiff" => {
             Some(QiCutAssetKind::Audio)
         }
-        "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif" | "tif" | "tiff" => {
+        "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif" | "tif" | "tiff" | "svg" => {
             Some(QiCutAssetKind::Image)
         }
         _ => None,
@@ -1752,6 +1754,83 @@ fn qicut_path_is_network(_path: &Path) -> bool {
     false
 }
 
+const QICUT_SVG_MEDIA_MAX_BYTES: usize = 1 << 20;
+const QICUT_SVG_MEDIA_MAX_EDGE: u32 = 16_384;
+const QICUT_SVG_MEDIA_MAX_PIXELS: u64 = 100_000_000;
+
+fn qicut_probe_svg_media(path: &Path) -> Result<QiCutMediaInfo, QiCutMediaError> {
+    let metadata = fs::metadata(path).map_err(QiCutMediaError::SvgRead)?;
+    if !metadata.is_file()
+        || metadata.len() == 0
+        || metadata.len() > QICUT_SVG_MEDIA_MAX_BYTES as u64
+    {
+        return Err(QiCutMediaError::SvgInvalid(format!(
+            "SVG media must contain 1 to {} bytes",
+            QICUT_SVG_MEDIA_MAX_BYTES
+        )));
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    fs::File::open(path)
+        .map_err(QiCutMediaError::SvgRead)?
+        .take(QICUT_SVG_MEDIA_MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(QiCutMediaError::SvgRead)?;
+    if bytes.is_empty() || bytes.len() > QICUT_SVG_MEDIA_MAX_BYTES {
+        return Err(QiCutMediaError::SvgInvalid(format!(
+            "SVG media must contain 1 to {} bytes",
+            QICUT_SVG_MEDIA_MAX_BYTES
+        )));
+    }
+    let svg = std::str::from_utf8(&bytes)
+        .map_err(|error| QiCutMediaError::SvgInvalid(format!("SVG is not UTF-8: {error}")))?;
+    qicut_validate_vector_svg(svg).map_err(QiCutMediaError::SvgInvalid)?;
+    let tree = usvg::Tree::from_str(svg, &usvg::Options::default()).map_err(|error| {
+        QiCutMediaError::SvgInvalid(format!("SVG could not be parsed: {error}"))
+    })?;
+    let size = tree.size();
+    let width = size.width().ceil();
+    let height = size.height().ceil();
+    if !width.is_finite() || !height.is_finite() || width < 1.0 || height < 1.0 {
+        return Err(QiCutMediaError::SvgInvalid(
+            "SVG dimensions must be finite and positive".to_owned(),
+        ));
+    }
+    let width = width as u32;
+    let height = height as u32;
+    if width > QICUT_SVG_MEDIA_MAX_EDGE
+        || height > QICUT_SVG_MEDIA_MAX_EDGE
+        || u64::from(width) * u64::from(height) > QICUT_SVG_MEDIA_MAX_PIXELS
+    {
+        return Err(QiCutMediaError::SvgInvalid(format!(
+            "SVG dimensions exceed the {}-pixel edge or {}-megapixel limit",
+            QICUT_SVG_MEDIA_MAX_EDGE,
+            QICUT_SVG_MEDIA_MAX_PIXELS / 1_000_000
+        )));
+    }
+    Ok(QiCutMediaInfo {
+        duration_us: None,
+        size_bytes: Some(bytes.len() as u64),
+        bit_rate_bps: None,
+        format_names: vec!["svg".to_owned()],
+        video_streams: vec![QiCutVideoStream {
+            index: 0,
+            codec: Some("svg".to_owned()),
+            width: Some(width),
+            height: Some(height),
+            frame_rate: None,
+            pixel_format: Some("rgba".to_owned()),
+            color_primaries: None,
+            color_transfer: None,
+            color_matrix: None,
+            color_range: None,
+            chroma_location: None,
+            bits_per_raw_sample: None,
+            duration_us: None,
+        }],
+        audio_streams: Vec::new(),
+    })
+}
+
 #[derive(Debug, Error)]
 pub enum QiCutMediaError {
     #[error("cannot start FFprobe: {0}")]
@@ -1762,6 +1841,10 @@ pub enum QiCutMediaError {
     ProcessFailed { status: String, stderr: String },
     #[error("FFprobe returned invalid JSON: {0}")]
     InvalidJson(#[from] serde_json::Error),
+    #[error("cannot read QiCut SVG media: {0}")]
+    SvgRead(#[source] std::io::Error),
+    #[error("invalid QiCut SVG media: {0}")]
+    SvgInvalid(String),
 }
 
 #[derive(Debug, Error)]
@@ -1910,6 +1993,14 @@ impl QiCutMediaProbe {
         &self,
         media_path: impl AsRef<Path>,
     ) -> Result<QiCutMediaInfo, QiCutMediaError> {
+        let media_path = media_path.as_ref();
+        if media_path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("svg"))
+        {
+            return qicut_probe_svg_media(media_path);
+        }
         let mut command = Command::new(&self.executable);
         command
             .args([
@@ -1922,7 +2013,7 @@ impl QiCutMediaProbe {
                 "-of",
                 "json",
             ])
-            .arg(media_path.as_ref())
+            .arg(media_path)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1956,15 +2047,15 @@ pub async fn qicut_analyze_media_import(
     media_path: impl AsRef<Path>,
 ) -> Result<QiCutMediaImportAnalysis, QiCutMediaImportAnalysisError> {
     let media_path = media_path.as_ref();
-    let media_info = probe.probe_file(media_path).await?;
     let extension = media_path
         .extension()
         .and_then(|extension| extension.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
+    let media_info = probe.probe_file(media_path).await?;
     let is_image = matches!(
         extension.as_str(),
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "avif"
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "avif" | "svg"
     );
     let kind = if is_image && !media_info.video_streams.is_empty() {
         QiCutAssetKind::Image

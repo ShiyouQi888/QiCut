@@ -133,7 +133,7 @@ pub use qicut_proxy::{QiCutProxyError, QiCutProxyResult};
 use qicut_proxy::{
     qicut_generate_asset_proxy, qicut_inspect_asset_proxy, qicut_resolve_preview_proxy,
 };
-use qicut_svg::qicut_render_static_svg_png;
+use qicut_svg::{qicut_render_static_svg_file_png, qicut_render_static_svg_png};
 use qicut_text_gradient::{QiCutTextGradientFilter, qicut_append_text_gradient_fill};
 use read_fonts::{FontRef, TableProvider};
 use serde::{Deserialize, Serialize};
@@ -156,6 +156,7 @@ const QICUT_LOCAL_AUDIO_PREVIEW_HEADER_ALLOWANCE_BYTES: u64 = 64 * 1024;
 const QICUT_COLOR_SCOPE_TIMEOUT: Duration = Duration::from_secs(120);
 const QICUT_THUMBNAIL_MAX_DIMENSION: u32 = 4096;
 const QICUT_THUMBNAIL_MAX_SOURCE_PIXELS: u64 = 100_000_000;
+const QICUT_RENDER_SVG_PROXY_BUDGET: u64 = 1 << 30;
 const QICUT_THUMBNAIL_MAX_BYTES: u64 = 16 * 1024 * 1024;
 const QICUT_THUMBNAIL_CACHE_MAX_BYTES: u64 = 512 * 1024 * 1024;
 const QICUT_THUMBNAIL_MAX_ALLOCATION_BYTES: &str = "536870912";
@@ -1225,6 +1226,7 @@ struct QiCutRenderPlan {
     output_height: u32,
     sequence: QiCutSequence,
     _composition_temp_dir: Option<TempDir>,
+    _svg_temp_dir: Option<TempDir>,
     _lut_temp_dir: Option<TempDir>,
     _video_cutout_frame_previews: Vec<NamedTempFile>,
 }
@@ -1551,6 +1553,16 @@ impl QiCutRenderEngine {
         let source_path = store.resolve_asset_path(&asset.relative_path)?;
         let (source_size_bytes, source_modified_unix_ns) =
             qicut_media_file_signature(&source_path)?;
+        let mut _svg_render_temp_dir = None;
+        let render_input_path = if qicut_render_path_is_svg(&source_path) {
+            let directory = Builder::new().prefix("QiCut-svg-thumbnail-").tempdir()?;
+            let output_path = directory.path().join("QiCut-thumbnail-source.png");
+            qicut_render_svg_asset_path(source_path.clone(), output_path.clone()).await?;
+            _svg_render_temp_dir = Some(directory);
+            output_path
+        } else {
+            source_path.clone()
+        };
         let media_info = self
             .media_probe
             .probe_file(&source_path)
@@ -1683,7 +1695,7 @@ impl QiCutRenderEngine {
                 "file,pipe",
                 "-i",
             ])
-            .arg(&source_path)
+            .arg(&render_input_path)
             .arg("-ss")
             .arg(qicut_seconds(time_us))
             .args(["-map", "0:v:0", "-frames:v", "1", "-vf"])
@@ -1788,6 +1800,18 @@ impl QiCutRenderEngine {
         }
         let source_path = fs::canonicalize(source_path)?;
         let source_signature = qicut_media_file_signature(&source_path)?;
+        let mut _svg_render_temp_dir = None;
+        let render_input_path = if qicut_render_path_is_svg(&source_path) {
+            let directory = Builder::new()
+                .prefix("QiCut-svg-local-preview-")
+                .tempdir()?;
+            let output_path = directory.path().join("QiCut-local-preview-source.png");
+            qicut_render_svg_asset_path(source_path.clone(), output_path.clone()).await?;
+            _svg_render_temp_dir = Some(directory);
+            output_path
+        } else {
+            source_path.clone()
+        };
         let media_info = self
             .media_probe
             .probe_file(&source_path)
@@ -1849,7 +1873,7 @@ impl QiCutRenderEngine {
                 "file,pipe",
                 "-i",
             ])
-            .arg(&source_path)
+            .arg(&render_input_path)
             .arg("-ss")
             .arg(qicut_seconds(time_us))
             .args(["-map", "0:v:0", "-frames:v", "1", "-vf"])
@@ -3902,6 +3926,9 @@ impl QiCutRenderEngine {
         };
 
         let mut media_cache = HashMap::<PathBuf, QiCutMediaInfo>::new();
+        let mut svg_render_paths = HashMap::<PathBuf, PathBuf>::new();
+        let mut svg_render_bytes = 0_u64;
+        let mut svg_temp_dir = None;
         let mut preview_proxy_cache = HashMap::<String, Option<(PathBuf, QiCutMediaInfo)>>::new();
         let mut cutout_preview_files = Vec::<NamedTempFile>::new();
         let mut schedule = Vec::new();
@@ -3982,6 +4009,46 @@ impl QiCutRenderEngine {
                     .get(&path)
                     .cloned()
                     .ok_or_else(|| QiCutRenderError::Media("media cache miss".to_owned()))?;
+                let render_path =
+                    if asset_kind == QiCutAssetKind::Image && qicut_render_path_is_svg(&path) {
+                        if let Some(render_path) = svg_render_paths.get(&path) {
+                            render_path.clone()
+                        } else {
+                            if svg_temp_dir.is_none() {
+                                svg_temp_dir =
+                                    Some(Builder::new().prefix("QiCut-svg-assets-").tempdir()?);
+                            }
+                            let directory = svg_temp_dir.as_ref().ok_or_else(|| {
+                                QiCutRenderError::Media(
+                                    "SVG render workspace is unavailable".to_owned(),
+                                )
+                            })?;
+                            let output_path = directory
+                                .path()
+                                .join(format!("QiCut-svg-asset-{:04}.png", svg_render_paths.len()));
+                            qicut_render_svg_asset_path(path.clone(), output_path.clone()).await?;
+                            let size_bytes = tokio::fs::metadata(&output_path)
+                                .await
+                                .map_err(QiCutRenderError::Io)?
+                                .len();
+                            svg_render_bytes =
+                                svg_render_bytes.checked_add(size_bytes).ok_or_else(|| {
+                                    QiCutRenderError::Media(
+                                        "SVG render proxy size overflowed".to_owned(),
+                                    )
+                                })?;
+                            if svg_render_bytes > QICUT_RENDER_SVG_PROXY_BUDGET {
+                                return Err(QiCutRenderError::Media(format!(
+                                    "SVG render proxies exceed QiCut's {} MiB per-render budget",
+                                    QICUT_RENDER_SVG_PROXY_BUDGET >> 20
+                                )));
+                            }
+                            svg_render_paths.insert(path.clone(), output_path.clone());
+                            output_path
+                        }
+                    } else {
+                        path.clone()
+                    };
                 let is_visual_track =
                     matches!(track.kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay);
                 let video_cutout_effect = clip
@@ -4121,6 +4188,7 @@ impl QiCutRenderEngine {
                     && video_cutout_proxy.is_none()
                     && video_cutout_frame_preview.is_none()
                     && !hdr_input
+                    && !qicut_render_path_is_svg(&path)
                 {
                     if let Some(asset) = asset {
                         if !preview_proxy_cache.contains_key(&asset.id) {
@@ -4150,7 +4218,7 @@ impl QiCutRenderEngine {
                     timeline_duration_us: clip_duration,
                     asset_kind,
                     media,
-                    path,
+                    path: render_path,
                     preview_proxy,
                     video_source_range_us: video_cutout_proxy
                         .as_ref()
@@ -4983,6 +5051,7 @@ impl QiCutRenderEngine {
             output_height,
             sequence,
             _composition_temp_dir: composition_temp_dir,
+            _svg_temp_dir: svg_temp_dir,
             _lut_temp_dir: lut_temp_dir,
             _video_cutout_frame_previews: cutout_preview_files,
         })
@@ -5133,12 +5202,21 @@ impl QiCutRenderEngine {
                     if asset.kind == QiCutAssetKind::Audio {
                         return Err(QiCutRenderError::LayerAssetNotVisual(layer.id.clone()));
                     }
-                    let path = store.resolve_asset_path(&asset.relative_path)?;
+                    let source_path = store.resolve_asset_path(&asset.relative_path)?;
                     let media = self
                         .media_probe
-                        .probe_file(&path)
+                        .probe_file(&source_path)
                         .await
                         .map_err(|error| QiCutRenderError::Media(error.to_string()))?;
+                    let path = if asset.kind == QiCutAssetKind::Image
+                        && qicut_render_path_is_svg(&source_path)
+                    {
+                        let output_path = workspace.join(format!("QiCut-layer-svg-{index:04}.png"));
+                        qicut_render_svg_asset_path(source_path, output_path.clone()).await?;
+                        output_path
+                    } else {
+                        source_path
+                    };
                     let video = media.video_streams.first().ok_or_else(|| {
                         QiCutRenderError::LayerVideoStreamMissing(layer.id.clone())
                     })?;
@@ -10031,6 +10109,24 @@ fn qicut_append_shared_color_grade_filters(
         }
     }
     Ok(())
+}
+
+fn qicut_render_path_is_svg(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("svg"))
+}
+
+async fn qicut_render_svg_asset_path(
+    source: PathBuf,
+    output: PathBuf,
+) -> Result<PathBuf, QiCutRenderError> {
+    let worker_output = output.clone();
+    tokio::task::spawn_blocking(move || qicut_render_static_svg_file_png(&source, &worker_output))
+        .await
+        .map_err(|error| QiCutRenderError::Media(format!("SVG raster worker failed: {error}")))?
+        .map_err(QiCutRenderError::Media)?;
+    Ok(output)
 }
 
 fn qicut_hdr_input_transfer(video: &QiCutVideoStream) -> Option<&'static str> {

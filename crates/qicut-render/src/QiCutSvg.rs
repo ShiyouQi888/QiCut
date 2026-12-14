@@ -1,6 +1,6 @@
 //! Deterministic rasterization for bounded static SVG composition layers.
 
-use std::{fs, path::Path};
+use std::{fs, io::Read, path::Path};
 
 use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
 use qicut_project::qicut_validate_vector_svg;
@@ -8,6 +8,32 @@ use resvg::{tiny_skia, usvg};
 
 const QICUT_SVG_MAX_DIMENSION: u32 = 16_384;
 const QICUT_SVG_MAX_PIXELS: u64 = 100_000_000;
+
+pub(super) fn qicut_render_static_svg_file_png(
+    source: &Path,
+    output: &Path,
+) -> Result<(u32, u32), String> {
+    let metadata = fs::symlink_metadata(source)
+        .map_err(|error| format!("SVG media could not be inspected: {error}"))?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Err("SVG media must be a regular file".to_owned());
+    }
+    if metadata.len() == 0 || metadata.len() > 1_048_576 {
+        return Err("SVG media must contain 1 byte to 1 MiB".to_owned());
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    fs::File::open(source)
+        .map_err(|error| format!("SVG media could not be opened: {error}"))?
+        .take(1_048_577)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("SVG media could not be read: {error}"))?;
+    if bytes.is_empty() || bytes.len() > 1_048_576 {
+        return Err("SVG media must contain 1 byte to 1 MiB".to_owned());
+    }
+    let svg =
+        String::from_utf8(bytes).map_err(|error| format!("SVG media is not UTF-8: {error}"))?;
+    qicut_render_static_svg_png(&svg, output)
+}
 
 pub(super) fn qicut_render_static_svg_png(svg: &str, output: &Path) -> Result<(u32, u32), String> {
     qicut_validate_vector_svg(svg)?;

@@ -193,16 +193,16 @@ pub(super) fn qicut_prepare_canvas_image_plan(
         .map(str::trim)
         .map(str::to_ascii_lowercase)
         .unwrap_or_else(|| if options.frames { "gif" } else { "png" }.to_owned());
-    if format == "svg" {
+    if format == "svg" && provider != QiCutCanvasImageProvider::OpenAi {
         return Err(qicut_error(
             "UNSUPPORTED_CANVAS_GENERATION_FORMAT",
-            "the configured image endpoint returns raster media; SVG generation is not available",
+            "SVG generation is available only through the native OpenAI GPT Image provider",
         ));
     }
-    if !matches!(format.as_str(), "png" | "jpeg" | "webp" | "gif") {
+    if !matches!(format.as_str(), "png" | "jpeg" | "webp" | "gif" | "svg") {
         return Err(qicut_error(
             "INVALID_IMAGE_REQUEST",
-            "image format must be png, jpeg, webp, or gif",
+            "image format must be png, jpeg, webp, gif, or svg",
         ));
     }
     let frame_count = if format == "gif" {

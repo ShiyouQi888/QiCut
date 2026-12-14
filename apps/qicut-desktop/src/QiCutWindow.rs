@@ -6385,7 +6385,7 @@ unsafe fn qicut_choose_file(hwnd: HWND, purpose: QiCutFileDialogPurpose) -> Opti
             )
         }
         QiCutFileDialogPurpose::ImportMedia | QiCutFileDialogPurpose::RelinkMedia => (
-            "Media and SRT/WebVTT files\0*.mp4;*.mov;*.mkv;*.webm;*.wav;*.mp3;*.m4a;*.aac;*.ogg;*.flac;*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.tif;*.tiff;*.avif;*.vtt;*.srt\0All files\0*.*\0",
+            "Media and SRT/WebVTT files\0*.mp4;*.mov;*.mkv;*.webm;*.wav;*.mp3;*.m4a;*.aac;*.ogg;*.flac;*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.tif;*.tiff;*.avif;*.svg;*.vtt;*.srt\0All files\0*.*\0",
             "",
         ),
         QiCutFileDialogPurpose::ImportProjectFont => (
@@ -6452,7 +6452,7 @@ unsafe fn qicut_choose_file(hwnd: HWND, purpose: QiCutFileDialogPurpose) -> Opti
 unsafe fn qicut_choose_media_files(hwnd: HWND) -> Option<Vec<PathBuf>> {
     let mut filename = vec![0_u16; 32_768];
     let filter = qicut_wide(
-        "Media and SRT/WebVTT files\0*.mp4;*.mov;*.mkv;*.webm;*.wav;*.mp3;*.m4a;*.aac;*.ogg;*.flac;*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.tif;*.tiff;*.avif;*.vtt;*.srt\0All files\0*.*\0",
+        "Media and SRT/WebVTT files\0*.mp4;*.mov;*.mkv;*.webm;*.wav;*.mp3;*.m4a;*.aac;*.ogg;*.flac;*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.tif;*.tiff;*.avif;*.svg;*.vtt;*.srt\0All files\0*.*\0",
     );
     let mut dialog = OPENFILENAMEW {
         lStructSize: size_of::<OPENFILENAMEW>() as u32,
