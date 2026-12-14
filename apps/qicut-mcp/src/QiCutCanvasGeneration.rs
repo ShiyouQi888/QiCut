@@ -28,6 +28,7 @@ pub(super) struct QiCutCanvasImagePlan {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum QiCutCanvasImageProvider {
     OpenAiCompatible,
+    OpenAi,
     GoogleGemini,
     Fal,
     OpenRouter,
@@ -37,6 +38,7 @@ impl QiCutCanvasImageProvider {
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::OpenAiCompatible => "openai_compatible",
+            Self::OpenAi => "openai",
             Self::GoogleGemini => "google_gemini",
             Self::Fal => "fal",
             Self::OpenRouter => "openrouter",
@@ -69,15 +71,18 @@ pub(super) fn qicut_select_canvas_image_provider(
     {
         return match provider {
             "openai_compatible" => Ok(QiCutCanvasImageProvider::OpenAiCompatible),
+            "openai" => Ok(QiCutCanvasImageProvider::OpenAi),
             "google_gemini" => Ok(QiCutCanvasImageProvider::GoogleGemini),
             "fal" => Ok(QiCutCanvasImageProvider::Fal),
             "openrouter" => Ok(QiCutCanvasImageProvider::OpenRouter),
             _ => Err(
-                "provider must be openai_compatible, google_gemini, fal, or openrouter".to_owned(),
+                "provider must be openai_compatible, openai, google_gemini, fal, or openrouter"
+                    .to_owned(),
             ),
         };
     }
     Ok(match model_hint.unwrap_or_default() {
+        model if model.starts_with("gpt-image-") => QiCutCanvasImageProvider::OpenAi,
         model if model.starts_with("gemini-") => QiCutCanvasImageProvider::GoogleGemini,
         model if model.starts_with("fal-ai/") => QiCutCanvasImageProvider::Fal,
         model
@@ -356,6 +361,30 @@ pub(super) fn qicut_prepare_canvas_image_plan(
                 parameters.insert("mask_asset_id".to_owned(), mask_asset_id.clone());
             }
             (service_id.clone(), parameters)
+        }
+        QiCutCanvasImageProvider::OpenAi => {
+            if format != "png" {
+                return Err(qicut_error(
+                    "UNSUPPORTED_CANVAS_GENERATION_FORMAT",
+                    "OpenAI Canvas image generation currently supports PNG output only",
+                ));
+            }
+            let request = super::qicut_openai_image::QiCutOpenAiImageRequest {
+                service_id: service_id.clone(),
+                model: model.clone(),
+                prompt: prompt.clone(),
+                aspect_ratio: Some(ratio.clone()),
+                size: Some(size.clone()),
+                quality: Some(quality.clone()),
+                transparent: options.transparent,
+                reference_image_asset_ids: reference_asset_ids.clone(),
+                mask_asset_id: mask_asset_id.clone(),
+                markup_asset_id: None,
+            };
+            let image_plan = super::qicut_openai_image::qicut_openai_image_plan(&request)
+                .map_err(|message| qicut_error("INVALID_IMAGE_REQUEST", message))?;
+            provider_notes.extend(image_plan.provider_notes.iter().cloned());
+            ("OpenAI".to_owned(), image_plan.provenance_parameters)
         }
         QiCutCanvasImageProvider::GoogleGemini => {
             if format != "png" || options.transparent || mask_asset_id.is_some() {

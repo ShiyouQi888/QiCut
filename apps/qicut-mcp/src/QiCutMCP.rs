@@ -81,6 +81,8 @@ mod qicut_media_provider_catalog;
 mod qicut_mimo_speech;
 #[path = "QiCutNleXmlPackage.rs"]
 mod qicut_nle_xml_package;
+#[path = "QiCutOpenAiImage.rs"]
+mod qicut_openai_image;
 #[path = "QiCutOpenRouterImage.rs"]
 mod qicut_openrouter_image;
 #[path = "QiCutOpenRouterVideo.rs"]
@@ -172,6 +174,10 @@ use qicut_media::{
     qicut_prepare_speech_upload, qicut_probe_local_media_index_entry, qicut_search_builtin_sounds,
     qicut_search_local_media, qicut_search_local_media_index_page, qicut_search_openfilm_filters,
     qicut_search_openfilm_library,
+};
+use qicut_openai_image::{
+    QiCutOpenAiImageRequest, qicut_openai_image_generate, qicut_openai_image_generation,
+    qicut_openai_image_models, qicut_openai_image_plan,
 };
 use qicut_openfilm::{
     QiCutOpenFilmCompanionFile, QiCutOpenFilmImporter,
@@ -2059,6 +2065,56 @@ pub struct QiCutGoogleVideoGenerateInput {
     /// Explicit user approval before a new one-shot provider generation is sent.
     pub cost_approved_by_user: bool,
     /// New project-unique QiCut asset ID for the generated MP4.
+    #[schemars(length(min = 1, max = 96))]
+    pub asset_id: String,
+    /// Current revision returned by project.inspect.
+    pub expected_revision: u64,
+    /// Unique operation ID used to make the media import idempotent.
+    #[schemars(length(min = 1, max = 128))]
+    pub operation_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutOpenAiImageModelsInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutOpenAiImageGenerateInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+    /// Stable ID returned by service.list; configure the exact https://api.openai.com origin.
+    #[schemars(length(min = 1, max = 64))]
+    pub service_id: String,
+    /// OpenAI image model ID returned by media.openai_image_models.
+    #[schemars(length(min = 1, max = 128))]
+    pub model: String,
+    /// Image prompt; limited to 8192 printable characters.
+    #[schemars(length(min = 1, max = 8192))]
+    pub prompt: String,
+    /// Output aspect ratio; defaults to 3:2.
+    #[schemars(length(min = 1, max = 8))]
+    pub aspect_ratio: Option<String>,
+    /// Output resolution: 1k, 2k, or 4k.
+    #[schemars(length(min = 1, max = 8))]
+    pub size: Option<String>,
+    /// Optional image quality: low, medium, high, xhigh, or max.
+    #[schemars(length(min = 1, max = 8))]
+    pub quality: Option<String>,
+    /// Generate transparent PNG output when true.
+    pub transparent: Option<bool>,
+    /// Ordered registered PNG/JPEG/WebP references, up to 16.
+    #[serde(default)]
+    #[schemars(length(max = 16))]
+    pub reference_image_asset_ids: Vec<String>,
+    /// Optional registered PNG mask for an edit; requires at least one reference.
+    #[schemars(length(min = 1, max = 128))]
+    pub mask_asset_id: Option<String>,
+    /// Optional registered PNG markup guide for an edit; exclusive with mask_asset_id.
+    #[schemars(length(min = 1, max = 128))]
+    pub markup_asset_id: Option<String>,
+    /// New project-unique QiCut asset ID for the generated image.
     #[schemars(length(min = 1, max = 96))]
     pub asset_id: String,
     /// Current revision returned by project.inspect.
@@ -5815,9 +5871,9 @@ impl QiCutMcpServer {
                 "controls": "native Play/Pause and Space key; desktop.playback_control exposes play, pause, seek, playback-only audio track solo, marked timeline range set/clear, and range playback over authenticated loopback IPC while the desktop context heartbeat is fresh; solo and marked ranges never change the project or exports"
             },
             "canvas_generation": {
-                "implemented_image_providers": ["openai_compatible", "google_gemini", "fal", "openrouter"],
+                "implemented_image_providers": ["openai_compatible", "openai", "google_gemini", "fal", "openrouter"],
                 "remaining_image_provider_adapters": ["other OpenFilm image provider families"],
-                "image": "canvas.generate_image routes Canvas image briefs through configured OpenAI-compatible, Google Gemini, Fal FLUX.2, or OpenRouter image services; provider can be explicit or inferred from Gemini/Fal/OpenRouter model IDs, notes extend the prompt, provider-supported image edges become references, and the imported output is linked back to the node. Fal queue work resumes by reusing operation_id without resubmission; Fal unsupported reference/quality hints and OpenRouter model-specific size/transparency adjustments are reported in provider_notes",
+                "image": "canvas.generate_image routes Canvas image briefs through configured OpenAI-compatible, OpenAI GPT Image, Google Gemini, Fal FLUX.2, or OpenRouter image services; provider can be explicit or inferred from GPT Image/Gemini/Fal/OpenRouter model IDs, notes extend the prompt, provider-supported image edges become references, and the imported output is linked back to the node. Fal queue work resumes by reusing operation_id without resubmission; Fal unsupported reference/quality hints and OpenRouter model-specific size/transparency adjustments are reported in provider_notes",
                 "video": "canvas.generate_video runs a Canvas video brief through direct Google Gemini Omni, a supported OpenRouter model, Fal Seedance/Kling, or Volcengine Seedance; provider can be explicit or inferred from model ID, incoming image/video edges map to provider-supported frame/reference modes, and the imported output is linked back to the node. Volcengine Seedance accepts text and registered image modes only; audio/video references and unsupported Canvas options are rejected. A new billable submission requires cost_approved_by_user=true after explicit user consent; existing OpenRouter/Fal/Volcengine job recovery never resubmits. Fal Seedance `voice_reference` mode can combine one registered audio asset with image references and/or one bounded registered video reference. `video_to_video` accepts a registered source video and model-bounded reference images for Kling O3 Edit/Reference, Luma Ray 3.2 Modify, or MiniMax H3 Max Recast; OmniHuman/Kling Avatar `talking_picture` requires one registered image plus audio, and Sync-3 `lip_sync` requires one registered video plus audio. Speech-driven output duration follows the registered audio. OpenRouter, Fal, and Volcengine tasks persist their Canvas target and pre-submit reservation; repeating the same operation polls, imports, and resumes without a second billable submission.",
                 "video_cost_approval": {"tool": "canvas.generate_video", "required_input": "cost_approved_by_user", "new_job_requires_user_consent": true, "live_price_estimate": false, "existing_job_recovery_requires_approval": false, "standalone_video_tools": ["media.google_video_generate", "media.openrouter_video_submit", "media.fal_video_submit", "media.volcengine_video_submit"], "standalone_video_new_submission_requires_user_consent": true, "standalone_video_live_price_estimate": false, "standalone_task_recovery_requires_approval": false, "standalone_nonvideo_provider_tools": "dedicated_cost_approval_remains_unavailable"},
                 "video_input_modes_by_provider": {
@@ -6090,6 +6146,8 @@ impl QiCutMcpServer {
                 "media.index_probe",
                 "media.index_preview",
                 "media.index_waveform",
+                "media.openai_image_models",
+                "media.openai_image_generate",
                 "media.google_image_models",
                 "media.google_image_generate",
                 "media.volcengine_image_models",
@@ -7021,7 +7079,7 @@ impl QiCutMcpServer {
             "OpenRouter video generation uses an exact protected https://openrouter.ai service and an OpenFilm-aligned model snapshot; it supports model-bounded registered reference image sets, optional first/last frames, and Gemini Omni inline registered video editing (MP4/QuickTime/WebM, 48 MiB, 30 seconds). Direct Google Gemini Omni generation uses the exact protected generativelanguage.googleapis.com origin, text/registered image inputs, and fixed-origin output download. It also uploads one registered MP4/QuickTime/WebM reference clip through the Google Files API resumable flow (up to 30 seconds and 200 MiB), optionally paired with reference images; clip input preserves its aspect ratio when omitted. Inline images are capped at 64 MiB encoded per Google request; OpenRouter inline media is capped at 66 MiB and HeyGen images at 5 MB each. OpenRouter task IDs and reference asset IDs are saved in QiCut-OpenRouter-Video-Jobs.json (200 records; no credentials/signed URLs), with restart-safe polling, fixed-origin MP4 take, probe and generation provenance. Canvas OpenRouter jobs persist board/node/operation bindings and a pre-submit reservation; Canvas Fal jobs persist the same binding in QiCut-Fal-Video-Jobs.json beside their request fingerprint, task ID, prompt, and reference IDs. Canvas and standalone Google, OpenRouter, Fal, and Volcengine video submissions require explicit cost_approved_by_user consent for a new job; matching saved Fal/Volcengine operations can resume with false, and OpenRouter polling/recovery uses separate status/take tools without resubmission. Fal outputs are imported with provenance and linked by a revision-checked undoable edit after the brief and inputs are revalidated. Google generation is a synchronous one-shot and cannot be automatically retried. Fal supports four Seedance/Kling text, frame, and Seedance image-reference models through media.fal_video_*; Seedance also accepts one registered MP4/QuickTime/WebM reference clip up to 14 MiB encoded, optionally combined with reference images, through a bounded inline request. The standalone `media.fal_video_submit` workflow supports the same clip-edit and speech-driven models with registered inputs. Canvas also routes Kling O3 Edit/Reference, Luma Ray 3.2 Modify, MiniMax H3 Max Recast, OmniHuman/Kling Avatar talking-picture, and Sync-3 lip-sync through its durable Fal job path. Fal audio cloning, live account/model discovery, dedicated approval for standalone non-video generation tools, and the remaining video model families remain unsupported; downloaded video cap is 200 MiB."
         );
         capabilities["provider_image_generation"] = json!(
-            "Direct Google Gemini image generation supports registered image references, eight aspect ratios, model-bounded 1K/2K/4K output, structured provenance, and managed QiCut imports through the exact protected generativelanguage.googleapis.com origin; its synchronous one-shot request is not automatically retried. Volcengine Seedream 5.5 supports registered references, eight aspect ratios, 1K/2K PNG output, and transparent backgrounds through the exact protected ark.cn-beijing.volces.com origin; the bounded one-shot tool requires explicit AI-agent approval and is never retried automatically. OpenRouter image generation supports its pinned OpenFilm-aligned model snapshot, registered image references, eight ratios, model-bounded 1K/2K/4K sizing, quality/transparency rules, bounded PNG/JPEG/WebP output validation, and provenance-aware import through the exact protected openrouter.ai origin; requests are synchronous one-shots with no automatic retry. Fal FLUX.2 Pro and Max support prompt-only PNGs, eight OpenFilm aspect ratios, and 1K/2K sizing through a durable project-local queue journal, fixed queue/CDN origins, status recovery, and provenance-aware import. Existing image.generate remains the OpenAI-compatible image/editing and animation-capable GIF path. Fal references, masks/markup, live model discovery, and durable submit-resume support for synchronous image provider calls remain incomplete."
+            "Direct OpenAI GPT Image generation/editing supports registered PNG/JPEG/WebP references, one PNG mask or markup guide, eight aspect ratios, 1K/2K/4K sizing, quality selection, transparent PNG, bounded response validation, and provenance-aware import through the exact protected api.openai.com origin; Canvas can infer this route from GPT Image model IDs. GIF/SVG output and durable recovery of ambiguous synchronous image calls remain unavailable. Direct Google Gemini image generation supports registered image references, eight aspect ratios, model-bounded 1K/2K/4K output, structured provenance, and managed QiCut imports through the exact protected generativelanguage.googleapis.com origin; its synchronous one-shot request is not automatically retried. Volcengine Seedream 5.5 supports registered references, eight aspect ratios, 1K/2K PNG output, and transparent backgrounds through the exact protected ark.cn-beijing.volces.com origin; the bounded one-shot tool requires explicit AI-agent approval and is never retried automatically. OpenRouter image generation supports its pinned OpenFilm-aligned model snapshot, registered image references, eight ratios, model-bounded 1K/2K/4K sizing, quality/transparency rules, bounded PNG/JPEG/WebP output validation, and provenance-aware import through the exact protected openrouter.ai origin; requests are synchronous one-shots with no automatic retry. Fal FLUX.2 Pro and Max support prompt-only PNGs, eight OpenFilm aspect ratios, and 1K/2K sizing through a durable project-local queue journal, fixed queue/CDN origins, status recovery, and provenance-aware import. Existing image.generate remains the OpenAI-compatible image/editing and animation-capable GIF path. Fal references, masks/markup, live model discovery, and durable submit-resume support for synchronous image provider calls remain incomplete."
         );
         capabilities["provider_volcengine_video_generation"] = json!({
             "tools": ["media.volcengine_video_models", "media.volcengine_video_submit", "media.volcengine_video_jobs", "media.volcengine_video_status", "media.volcengine_video_take"],
@@ -7081,6 +7139,8 @@ impl QiCutMcpServer {
                 json!("media.fal_image_take"),
                 json!("media.google_video_models"),
                 json!("media.google_video_generate"),
+                json!("media.openai_image_models"),
+                json!("media.openai_image_generate"),
                 json!("media.google_image_models"),
                 json!("media.google_image_generate"),
                 json!("media.volcengine_image_models"),
@@ -7885,6 +7945,35 @@ impl QiCutMcpServer {
                             format: Some(plan.format.clone()),
                             frames: plan.frame_count,
                             frame_duration_ms: plan.frame_duration_ms,
+                        }))
+                        .await;
+                    if !image_response.ok {
+                        return Json(image_response);
+                    }
+                    image_response
+                        .data
+                        .as_ref()
+                        .and_then(|data| data.pointer("/asset/id"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                }
+                qicut_canvas_generation::QiCutCanvasImageProvider::OpenAi => {
+                    let Json(image_response) = self
+                        .openai_image_generate(Parameters(QiCutOpenAiImageGenerateInput {
+                            project_id: project_id.clone(),
+                            service_id: plan.service_id.clone(),
+                            model: plan.model.clone(),
+                            prompt: plan.prompt.clone(),
+                            aspect_ratio: Some(plan.ratio.clone()),
+                            size: Some(plan.size.clone()),
+                            quality: Some(plan.quality.clone()),
+                            transparent: Some(plan.transparent),
+                            reference_image_asset_ids: plan.reference_asset_ids.clone(),
+                            mask_asset_id: plan.mask_asset_id.clone(),
+                            markup_asset_id: None,
+                            asset_id: asset_id.clone(),
+                            expected_revision,
+                            operation_id: format!("{asset_id}_import"),
                         }))
                         .await;
                     if !image_response.ok {
@@ -15448,6 +15537,192 @@ impl QiCutMcpServer {
             "provider": "OpenRouter",
             "input_mode": "text_prompt_with_model_supported_registered_frames_or_reference_images_and_gemini_inline_video_edit",
             "models": qicut_openrouter_video_models()
+        }))
+    }
+
+    #[tool(
+        name = "media.openai_image_models",
+        description = "List the OpenFilm-aligned OpenAI GPT Image model snapshot, output ratios and resolutions, quality levels, transparency, and registered reference/mask/markup editing support. This is offline discovery; configure a protected service at exactly https://api.openai.com before generation."
+    )]
+    fn openai_image_models(
+        &self,
+        Parameters(input): Parameters<QiCutOpenAiImageModelsInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        Self::response_ok(json!({
+            "project_id": input.project_id,
+            "catalog": qicut_openai_image_models()
+        }))
+    }
+
+    #[tool(
+        name = "media.openai_image_generate",
+        description = "Make one billable OpenAI GPT Image request and import a verified PNG with prompt/model/options provenance. Supports eight ratios, 1k/2k/4k sizes, transparency, up to 16 registered image references, and one registered PNG mask or markup guide. Checks project revision before the one-shot request and never retries automatically; OpenFilm GIF/SVG output formats are not included in this QiCut route."
+    )]
+    async fn openai_image_generate(
+        &self,
+        Parameters(input): Parameters<QiCutOpenAiImageGenerateInput>,
+    ) -> Json<QiCutToolResponse> {
+        if input.asset_id.is_empty()
+            || input.asset_id.len() > 96
+            || input.asset_id.chars().any(char::is_control)
+            || input.operation_id.is_empty()
+            || input.operation_id.len() > 128
+            || input.operation_id.chars().any(char::is_control)
+        {
+            return Self::response_error(
+                "INVALID_GENERATION_REQUEST",
+                "asset_id and operation_id must contain printable characters within their documented limits",
+            );
+        }
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        if project.revision != input.expected_revision {
+            return Self::response_error(
+                "REVISION_CONFLICT",
+                format!(
+                    "expected project revision {}, current revision is {}",
+                    input.expected_revision, project.revision
+                ),
+            );
+        }
+        if project
+            .assets
+            .iter()
+            .any(|asset| asset.id == input.asset_id)
+        {
+            return Self::response_error(
+                "ASSET_ID_CONFLICT",
+                format!("asset ID {} is already registered", input.asset_id),
+            );
+        }
+        let request = QiCutOpenAiImageRequest {
+            service_id: input.service_id.clone(),
+            model: input.model.clone(),
+            prompt: input.prompt.clone(),
+            aspect_ratio: input.aspect_ratio.clone(),
+            size: input.size.clone(),
+            quality: input.quality.clone(),
+            transparent: input.transparent.unwrap_or(false),
+            reference_image_asset_ids: input.reference_image_asset_ids.clone(),
+            mask_asset_id: input.mask_asset_id.clone(),
+            markup_asset_id: input.markup_asset_id.clone(),
+        };
+        if let Err(message) = qicut_openai_image_plan(&request) {
+            return Self::response_error("INVALID_GENERATION_REQUEST", message);
+        }
+        let store = self.store.clone();
+        let worker_request = request.clone();
+        let expected_revision = input.expected_revision;
+        let generated = tokio::task::spawn_blocking(move || {
+            let latest_project = store.snapshot().map_err(|error| error.to_string())?;
+            if latest_project.revision != expected_revision {
+                return Err(format!(
+                    "expected project revision {expected_revision}, current revision is {}",
+                    latest_project.revision
+                ));
+            }
+            let services =
+                QiCutServiceStore::for_current_user().map_err(|error| error.to_string())?;
+            qicut_openai_image_generate(&store, &latest_project, &services, &worker_request)
+        })
+        .await;
+        let generated = match generated {
+            Ok(Ok(generated)) => generated,
+            Ok(Err(message)) if message.starts_with("expected project revision ") => {
+                return Self::response_error("REVISION_CONFLICT", message);
+            }
+            Ok(Err(message)) => {
+                return Self::response_error("OPENAI_IMAGE_GENERATION_FAILED", message);
+            }
+            Err(error) => {
+                return Self::response_error("OPENAI_IMAGE_GENERATION_FAILED", error.to_string());
+            }
+        };
+        let import_revision = match self.store.snapshot() {
+            Ok(project) => {
+                if project
+                    .assets
+                    .iter()
+                    .any(|asset| asset.id == input.asset_id)
+                {
+                    return Self::response_error(
+                        "OPENAI_IMAGE_IMPORT_FAILED",
+                        format!(
+                            "OpenAI generated an image, but asset ID {} was registered while generation was running. Check provider usage before submitting again.",
+                            input.asset_id
+                        ),
+                    );
+                }
+                project.revision
+            }
+            Err(error) => {
+                return Self::response_error(
+                    "OPENAI_IMAGE_IMPORT_FAILED",
+                    format!(
+                        "OpenAI generated the image, but QiCut could not read the project before importing it: {error}. Check provider usage before submitting again."
+                    ),
+                );
+            }
+        };
+        let model = generated.plan.model.clone();
+        let provider_notes = generated.plan.provider_notes.clone();
+        let reported_cost_usd = generated.reported_cost_usd;
+        let provenance = qicut_openai_image_generation(&generated.plan);
+        let imported = match qicut_provider_media_import::qicut_import_provider_media(
+            self.store.clone(),
+            qicut_provider_media_import::QiCutProviderMediaImportRequest {
+                bytes: generated.bytes,
+                content_type: generated.content_type,
+                expected_kind: QiCutAssetKind::Image,
+                asset_id: input.asset_id,
+                expected_revision: import_revision,
+                operation_id: input.operation_id,
+                provenance: QiCutAssetProvenance {
+                    source: "openai://api/v1/images".to_owned(),
+                    license: None,
+                    attribution: Some("Generated through the user's OpenAI account".to_owned()),
+                    generation: Some(provenance),
+                },
+                provider: "OpenAI".to_owned(),
+            },
+        )
+        .await
+        {
+            Ok(imported) => imported,
+            Err(error) => {
+                let detail = match error {
+                    qicut_provider_media_import::QiCutProviderMediaImportError::Media(message)
+                    | qicut_provider_media_import::QiCutProviderMediaImportError::Worker(message) => {
+                        message
+                    }
+                    qicut_provider_media_import::QiCutProviderMediaImportError::Project(error) => {
+                        format!("{}: {error}", error.code())
+                    }
+                };
+                return Self::response_error(
+                    "OPENAI_IMAGE_IMPORT_FAILED",
+                    format!(
+                        "OpenAI generated the image, but QiCut could not import it: {detail}. Check provider usage before submitting again."
+                    ),
+                );
+            }
+        };
+        Self::response_ok(json!({
+            "project_id": input.project_id,
+            "provider": "OpenAI",
+            "model": model,
+            "asset": imported.asset,
+            "mutation": imported.mutation,
+            "media_info": imported.media_info,
+            "provider_notes": provider_notes,
+            "reported_cost_usd": reported_cost_usd,
+            "project_revision_rebased": import_revision != input.expected_revision,
+            "automatic_provider_retries": false
         }))
     }
 

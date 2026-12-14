@@ -136,6 +136,18 @@ pub(super) fn qicut_media_provider_catalog(services: &[QiCutServiceSummary]) -> 
             "notes": "Seedance 2.0/Fast/Mini and 2.5/2.5 Flash support registered image frames/references under model-specific duration, count, ratio, and resolution limits. Reference audio/video is unavailable without a public relay. The project journal persists a reservation before submission; matching operation IDs never submit again, and signed MP4 files are downloaded without forwarding credentials from HTTPS Volcengine storage hosts."
         }),
         json!({
+            "id": "openai_image",
+            "name": "OpenAI GPT Image generation and editing",
+            "media_kinds": ["image"],
+            "actions": ["list_models", "generate", "edit"],
+            "tools": ["media.openai_image_models", "media.openai_image_generate", "canvas.generate_image"],
+            "configuration": {"required": true, "type": "configured_qicut_service", "https_origin": "https://api.openai.com", "matching_services": provider_service("api.openai.com")},
+            "may_contact_network": true,
+            "may_incur_provider_costs": true,
+            "automatic_submit_retry": false,
+            "notes": "The offline model catalog lists four OpenFilm-aligned GPT Image 2.5/2.6 models. Synchronous PNG generation supports registered image references, one PNG mask or markup guide, eight aspect ratios, 1K/2K/4K sizing, quality, and transparency. GIF/SVG generation and durable recovery of ambiguous one-shot calls are not included."
+        }),
+        json!({
             "id": "google_gemini_image",
             "name": "Google Gemini image generation",
             "media_kinds": ["image"],
