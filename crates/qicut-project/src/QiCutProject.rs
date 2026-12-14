@@ -1399,9 +1399,9 @@ pub struct QiCutClipVisual {
 }
 
 /// Seven basic clip-color controls shared by the native inspector, render graph, and MCP API.
-/// Values and neutral points follow OpenFilm's inspector contract. Clips with an input transform
-/// use OpenFilm's ACEScct GradingPrimary/GradingTone operators; clips without one retain the SDR
-/// FFmpeg mapping because no scene-referred working space has been declared.
+/// Values and neutral points follow OpenFilm's inspector contract. A non-neutral basic grade
+/// activates the managed ACEScct path, which uses default Rec.709 input/output roles unless the
+/// clip or project supplies explicit transform roles.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
 #[serde(default)]
 pub struct QiCutColorAdjust {

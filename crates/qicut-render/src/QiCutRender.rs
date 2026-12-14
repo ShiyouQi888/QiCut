@@ -118,13 +118,14 @@ use qicut_openfilm_filter::qicut_openfilm_filter_curve_cube;
 use qicut_project::{
     QiCutAnimatedProperty, QiCutAnimationTrack, QiCutAsset, QiCutAssetKind, QiCutBezierCurve,
     QiCutBlendMode, QiCutChromaKeyAlgorithm, QiCutClip, QiCutClipColorGrade, QiCutClipSource,
-    QiCutColorAdjust, QiCutColorGradeLayer, QiCutColorWheels, QiCutComposition, QiCutCornerRadii,
-    QiCutCrop, QiCutEffect, QiCutFontStyle, QiCutHueCurves, QiCutLayer, QiCutLayerContent,
-    QiCutMask, QiCutObjectFit, QiCutObjectPosition, QiCutProject, QiCutRational, QiCutSequence,
-    QiCutShape, QiCutTextAlign, QiCutTextAnimation, QiCutTextGradientFill, QiCutTextPreset,
-    QiCutTextShadow, QiCutTextSplit, QiCutTextTransform, QiCutTextUnit, QiCutTrack, QiCutTrackKind,
-    QiCutTransform3d, QiCutTransformAnchor, QiCutTransformProjection, QiCutValue,
-    QiCutVideoCutoutModel, QiCutWebVttDocument, qicut_color_adjust_acescct_luts,
+    QiCutClipVisual, QiCutColorAdjust, QiCutColorGradeLayer, QiCutColorWheels, QiCutComposition,
+    QiCutCornerRadii, QiCutCrop, QiCutEffect, QiCutFontStyle, QiCutHueCurves, QiCutLayer,
+    QiCutLayerContent, QiCutMask, QiCutObjectFit, QiCutObjectPosition, QiCutProject, QiCutRational,
+    QiCutSequence, QiCutShape, QiCutTextAlign, QiCutTextAnimation, QiCutTextGradientFill,
+    QiCutTextPreset, QiCutTextShadow, QiCutTextSplit, QiCutTextTransform, QiCutTextUnit,
+    QiCutTrack, QiCutTrackKind, QiCutTransform3d, QiCutTransformAnchor, QiCutTransformProjection,
+    QiCutValue, QiCutVideoCutoutModel, QiCutWebVttDocument, qicut_builtin_input_transform,
+    qicut_builtin_output_transform, qicut_color_adjust_acescct_luts, qicut_convert_ctf_lut_to_cube,
     qicut_hue_curves_acescct_cube, qicut_openfilm_filter_interpolate, qicut_parse_cube_lut,
     qicut_rgb_curves_acescct_cube,
 };
@@ -398,6 +399,7 @@ pub struct QiCutRenderEngine {
     ffmpeg_executable: PathBuf,
     media_probe: QiCutMediaProbe,
     timeout: Duration,
+    default_rec709_luts: Arc<OnceLock<Result<Arc<QiCutDefaultRec709Luts>, String>>>,
 }
 
 /// Codec-aware rate-control quality choices shared by QiCut UI, CLI, MCP, and asynchronous render jobs.
@@ -1316,12 +1318,22 @@ struct QiCutRenderVideoLayer {
 #[derive(Clone, Copy)]
 struct QiCutRenderLutPaths<'a> {
     lut3d: &'a HashMap<String, PathBuf>,
+    default_input_transform: Option<&'a Path>,
+    default_output_transform: Option<&'a Path>,
+    has_project_output_transform: bool,
     rgb_curves: &'a HashMap<String, PathBuf>,
     color_wheels: &'a HashMap<String, PathBuf>,
     color_adjust: &'a HashMap<String, QiCutRenderColorAdjustLutPaths>,
     hue_curves: &'a HashMap<String, PathBuf>,
     openfilm_filter_curves: &'a HashMap<String, PathBuf>,
     color_grade_layers: &'a [QiCutColorGradeLayer],
+}
+
+#[derive(Debug)]
+struct QiCutDefaultRec709Luts {
+    _temp_dir: TempDir,
+    input: PathBuf,
+    output: PathBuf,
 }
 
 #[derive(Clone)]
@@ -1454,6 +1466,7 @@ impl QiCutRenderEngine {
             ffmpeg_executable,
             media_probe: QiCutMediaProbe::from_environment(),
             timeout: QICUT_RENDER_TIMEOUT,
+            default_rec709_luts: Arc::new(OnceLock::new()),
         }
     }
 
@@ -1466,6 +1479,7 @@ impl QiCutRenderEngine {
             ffmpeg_executable: ffmpeg_executable.into(),
             media_probe,
             timeout,
+            default_rec709_luts: Arc::new(OnceLock::new()),
         }
     }
 
@@ -4162,6 +4176,46 @@ impl QiCutRenderEngine {
         let mut color_adjust_paths = HashMap::<String, QiCutRenderColorAdjustLutPaths>::new();
         let mut hue_curve_paths = HashMap::<String, PathBuf>::new();
         let mut openfilm_filter_curve_paths = HashMap::<String, PathBuf>::new();
+        let project_has_output_transform =
+            project.color_management.output_transform_lut_id.is_some();
+        let needs_default_input_transform = schedule.iter().any(|item| {
+            qicut_visual_uses_acescct_working_space(&item.clip.visual, &project.color_grade_layers)
+                && !qicut_visual_has_input_transform(&item.clip.visual)
+        });
+        let needs_default_output_transform = !project_has_output_transform
+            && schedule.iter().any(|item| {
+                qicut_visual_uses_acescct_working_space(
+                    &item.clip.visual,
+                    &project.color_grade_layers,
+                ) && !qicut_visual_has_output_transform(&item.clip.visual)
+            });
+        let default_rec709_luts = if needs_default_input_transform || needs_default_output_transform
+        {
+            let cache = Arc::clone(&self.default_rec709_luts);
+            Some(
+                tokio::task::spawn_blocking(move || {
+                    cache
+                        .get_or_init(|| qicut_create_default_rec709_luts().map(Arc::new))
+                        .as_ref()
+                        .map(Arc::clone)
+                        .map_err(|error| QiCutRenderError::Media(error.clone()))
+                })
+                .await
+                .map_err(|error| {
+                    QiCutRenderError::Media(format!("default Rec.709 LUT worker failed: {error}"))
+                })??,
+            )
+        } else {
+            None
+        };
+        let default_input_transform_path = default_rec709_luts
+            .as_ref()
+            .filter(|_| needs_default_input_transform)
+            .map(|luts| luts.input.as_path());
+        let default_output_transform_path = default_rec709_luts
+            .as_ref()
+            .filter(|_| needs_default_output_transform)
+            .map(|luts| luts.output.as_path());
         for item in &schedule {
             let grade_layers = item
                 .clip
@@ -4176,12 +4230,10 @@ impl QiCutRenderEngine {
                         .ok_or_else(|| QiCutRenderError::AssetNotFound(layer_id.clone()))
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            let acescct_working_space = item
-                .clip
-                .visual
-                .effects
-                .iter()
-                .any(|effect| matches!(effect, QiCutEffect::ColorInputTransform { .. }));
+            let acescct_working_space = qicut_visual_uses_acescct_working_space(
+                &item.clip.visual,
+                &project.color_grade_layers,
+            );
             if acescct_working_space {
                 for adjust in std::iter::once(&item.clip.visual.color_adjust)
                     .chain(grade_layers.iter().map(|layer| &layer.grade.color_adjust))
@@ -4536,6 +4588,9 @@ impl QiCutRenderEngine {
 
         let render_lut_paths = QiCutRenderLutPaths {
             lut3d: &lut_paths,
+            default_input_transform: default_input_transform_path,
+            default_output_transform: default_output_transform_path,
+            has_project_output_transform: project_has_output_transform,
             rgb_curves: &rgb_curve_paths,
             color_wheels: &color_wheel_paths,
             color_adjust: &color_adjust_paths,
@@ -9986,6 +10041,102 @@ fn qicut_hdr_input_transfer(video: &QiCutVideoStream) -> Option<&'static str> {
     }
 }
 
+fn qicut_visual_has_input_transform(visual: &QiCutClipVisual) -> bool {
+    visual
+        .effects
+        .iter()
+        .any(|effect| matches!(effect, QiCutEffect::ColorInputTransform { .. }))
+}
+
+fn qicut_visual_has_output_transform(visual: &QiCutClipVisual) -> bool {
+    visual
+        .effects
+        .iter()
+        .any(|effect| matches!(effect, QiCutEffect::ColorOutputTransform { .. }))
+}
+
+fn qicut_effect_is_acescct_grade(effect: &QiCutEffect) -> bool {
+    matches!(
+        effect,
+        QiCutEffect::OpenFilmFilter { .. }
+            | QiCutEffect::RgbCurves { .. }
+            | QiCutEffect::HueCurves { .. }
+            | QiCutEffect::ColorInputTransform { .. }
+            | QiCutEffect::ColorOutputTransform { .. }
+            | QiCutEffect::Lut3d { .. }
+    )
+}
+
+fn qicut_visual_uses_acescct_working_space(
+    visual: &QiCutClipVisual,
+    color_grade_layers: &[QiCutColorGradeLayer],
+) -> bool {
+    let has_managed_shared_grade = visual.color_grade_layer_ids.iter().any(|layer_id| {
+        color_grade_layers
+            .iter()
+            .find(|layer| layer.id == *layer_id)
+            .is_some_and(|layer| {
+                layer.grade.color_adjust != QiCutColorAdjust::default()
+                    || layer.grade.color_wheels != QiCutColorWheels::default()
+                    || layer
+                        .grade
+                        .color_effects
+                        .iter()
+                        .any(qicut_effect_is_acescct_grade)
+            })
+    });
+    visual.color_adjust != QiCutColorAdjust::default()
+        || *visual.color_wheels != QiCutColorWheels::default()
+        || has_managed_shared_grade
+        || visual.effects.iter().any(qicut_effect_is_acescct_grade)
+}
+
+fn qicut_create_default_rec709_luts() -> Result<QiCutDefaultRec709Luts, String> {
+    let input = qicut_builtin_input_transform("rec709")
+        .ok_or_else(|| "built-in Rec.709 input transform is unavailable".to_owned())?;
+    let output = qicut_builtin_output_transform("rec709")
+        .ok_or_else(|| "built-in Rec.709 output transform is unavailable".to_owned())?;
+    let input_cube = qicut_convert_ctf_lut_to_cube(input.ctf, "ctf")
+        .map_err(|error| format!("could not compile Rec.709 input transform: {error}"))?;
+    let output_cube = qicut_convert_ctf_lut_to_cube(output.ctf, "ctf")
+        .map_err(|error| format!("could not compile Rec.709 output transform: {error}"))?;
+    let temp_dir = Builder::new()
+        .prefix("QiCut-default-rec709-luts-")
+        .tempdir()
+        .map_err(|error| format!("could not create default color LUT directory: {error}"))?;
+    let input_path = temp_dir.path().join("QiCut-default-in-rec709.cube");
+    let output_path = temp_dir.path().join("QiCut-default-out-rec709.cube");
+    fs::write(&input_path, input_cube.as_bytes())
+        .map_err(|error| format!("could not write default input LUT: {error}"))?;
+    fs::write(&output_path, output_cube.as_bytes())
+        .map_err(|error| format!("could not write default output LUT: {error}"))?;
+    Ok(QiCutDefaultRec709Luts {
+        _temp_dir: temp_dir,
+        input: input_path,
+        output: output_path,
+    })
+}
+
+fn qicut_append_default_output_transform_filter(
+    clip_id: &str,
+    lut_paths: &QiCutRenderLutPaths<'_>,
+    filters: &mut Vec<QiCutVisualFilter>,
+) -> Result<(), QiCutRenderError> {
+    let path =
+        lut_paths
+            .default_output_transform
+            .ok_or_else(|| QiCutRenderError::InvalidEffect {
+                clip_id: clip_id.to_owned(),
+                message: "default Rec.709 output transform was not prepared for rendering"
+                    .to_owned(),
+            })?;
+    filters.push(QiCutVisualFilter::Chain(format!(
+        "lut3d=file='{}':interp=tetrahedral",
+        qicut_escape_filter_option(&path.to_string_lossy())
+    )));
+    Ok(())
+}
+
 fn qicut_hdr_sdr_input_filter(video: &QiCutVideoStream) -> Option<String> {
     let transfer = qicut_hdr_input_transfer(video)?;
     if video.color_primaries.as_deref()? != "bt2020" {
@@ -10066,11 +10217,16 @@ fn qicut_visual_geometry(
     let fit_filter = qicut_object_fit_filter(visual.fit, visual.object_position, width, height);
 
     let mut filters = Vec::new();
-    let acescct_working_space = visual
-        .effects
-        .iter()
-        .any(|effect| matches!(effect, QiCutEffect::ColorInputTransform { .. }));
-    if !acescct_working_space && let Some(filter) = qicut_hdr_sdr_input_filter(source_video) {
+    let acescct_working_space =
+        qicut_visual_uses_acescct_working_space(visual, lut_paths.color_grade_layers);
+    let has_explicit_input_transform = qicut_visual_has_input_transform(visual);
+    let has_explicit_output_transform = qicut_visual_has_output_transform(visual);
+    let use_default_input_transform = acescct_working_space && !has_explicit_input_transform;
+    let use_default_output_transform = acescct_working_space
+        && !has_explicit_output_transform
+        && !lut_paths.has_project_output_transform;
+    if !has_explicit_input_transform && let Some(filter) = qicut_hdr_sdr_input_filter(source_video)
+    {
         filters.push(QiCutVisualFilter::Chain(filter));
     }
     for effect in &visual.effects {
@@ -10111,6 +10267,20 @@ fn qicut_visual_geometry(
                 qicut_escape_filter_option(&path.to_string_lossy())
             )));
         }
+    }
+    if use_default_input_transform {
+        let path =
+            lut_paths
+                .default_input_transform
+                .ok_or_else(|| QiCutRenderError::InvalidEffect {
+                    clip_id: clip.id.clone(),
+                    message: "default Rec.709 input transform was not prepared for rendering"
+                        .to_owned(),
+                })?;
+        filters.push(QiCutVisualFilter::Chain(format!(
+            "lut3d=file='{}':interp=tetrahedral",
+            qicut_escape_filter_option(&path.to_string_lossy())
+        )));
     }
     filters.push(QiCutVisualFilter::Chain(fit_filter));
     for layer_id in &visual.color_grade_layer_ids {
@@ -10176,7 +10346,19 @@ fn qicut_visual_geometry(
     let filter_command_budget = QICUT_RENDER_MAX_ANIMATED_FILTER_COMMANDS
         / u128::from(filter_timing.graph_multiplicity.max(1))
         / filter_stage_count;
-    for effect in &visual.effects {
+    let mut ordered_effects = visual.effects.iter().collect::<Vec<_>>();
+    if use_default_output_transform {
+        ordered_effects.sort_by_key(|effect| !qicut_effect_is_acescct_grade(effect));
+    }
+    let mut default_output_transform_inserted = false;
+    for effect in ordered_effects {
+        if use_default_output_transform
+            && !default_output_transform_inserted
+            && !qicut_effect_is_acescct_grade(effect)
+        {
+            qicut_append_default_output_transform_filter(&clip.id, lut_paths, &mut filters)?;
+            default_output_transform_inserted = true;
+        }
         if let QiCutEffect::GaussianBlur { sigma_px } = effect {
             blur_effect_seen = true;
             if let Some(track) = blur_track.filter(|track| qicut_scalar_track_max(track) > 0.0) {
@@ -10481,6 +10663,9 @@ fn qicut_visual_geometry(
         if let Some(filter) = filter {
             filters.push(QiCutVisualFilter::Chain(filter));
         }
+    }
+    if use_default_output_transform && !default_output_transform_inserted {
+        qicut_append_default_output_transform_filter(&clip.id, lut_paths, &mut filters)?;
     }
     if !blur_effect_seen
         && let Some(track) = blur_track.filter(|track| qicut_scalar_track_max(track) > 0.0)

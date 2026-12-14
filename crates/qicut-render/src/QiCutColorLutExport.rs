@@ -149,11 +149,34 @@ fn qicut_clip_color_lut_filters(
 ) -> Result<Vec<String>, QiCutRenderError> {
     let mut filters = Vec::new();
     let mut color_effect_seen = false;
-    let acescct_working_space = clip
-        .visual
-        .effects
-        .iter()
-        .any(|effect| matches!(effect, QiCutEffect::ColorInputTransform { .. }));
+    if !clip.visual.color_grade_layer_ids.is_empty() {
+        return Err(qicut_color_lut_effect_error(
+            clip,
+            "shared project color grade layers cannot be baked into a clip-only LUT yet",
+        ));
+    }
+    let acescct_working_space =
+        super::qicut_visual_uses_acescct_working_space(&clip.visual, &project.color_grade_layers);
+    let has_explicit_input_transform = super::qicut_visual_has_input_transform(&clip.visual);
+    let has_explicit_output_transform = super::qicut_visual_has_output_transform(&clip.visual);
+    let use_default_output_transform = acescct_working_space
+        && !has_explicit_output_transform
+        && project.color_management.output_transform_lut_id.is_none();
+
+    if acescct_working_space && !has_explicit_input_transform {
+        let profile = super::qicut_builtin_input_transform("rec709").ok_or_else(|| {
+            qicut_color_lut_effect_error(clip, "built-in Rec.709 input transform is unavailable")
+        })?;
+        let cube = super::qicut_convert_ctf_lut_to_cube(profile.ctf, "ctf")
+            .map_err(QiCutRenderError::Media)?;
+        filters.push(qicut_staged_lut_filter(
+            staging_directory,
+            "QiCut-default-in-rec709",
+            &cube,
+            true,
+        )?);
+        color_effect_seen = true;
+    }
 
     // QiCut applies source transforms before clip grading, independent of their stored effect
     // positions. Keep that ordering aligned with `qicut_visual_geometry`.
@@ -230,7 +253,19 @@ fn qicut_clip_color_lut_filters(
         color_effect_seen = true;
     }
 
-    for (index, effect) in clip.visual.effects.iter().enumerate() {
+    let mut ordered_effects = clip.visual.effects.iter().enumerate().collect::<Vec<_>>();
+    if use_default_output_transform {
+        ordered_effects.sort_by_key(|(_, effect)| !super::qicut_effect_is_acescct_grade(effect));
+    }
+    let mut default_output_transform_inserted = false;
+    for (index, effect) in ordered_effects {
+        if use_default_output_transform
+            && !default_output_transform_inserted
+            && !super::qicut_effect_is_acescct_grade(effect)
+        {
+            qicut_append_default_rec709_output_lut(staging_directory, clip, &mut filters)?;
+            default_output_transform_inserted = true;
+        }
         if matches!(effect, QiCutEffect::ColorInputTransform { .. }) {
             continue;
         }
@@ -400,6 +435,11 @@ fn qicut_clip_color_lut_filters(
         }
     }
 
+    if use_default_output_transform && !default_output_transform_inserted {
+        qicut_append_default_rec709_output_lut(staging_directory, clip, &mut filters)?;
+        color_effect_seen = true;
+    }
+
     if !color_effect_seen {
         return Err(qicut_color_lut_effect_error(
             clip,
@@ -407,6 +447,25 @@ fn qicut_clip_color_lut_filters(
         ));
     }
     Ok(filters)
+}
+
+fn qicut_append_default_rec709_output_lut(
+    staging_directory: &Path,
+    clip: &QiCutClip,
+    filters: &mut Vec<String>,
+) -> Result<(), QiCutRenderError> {
+    let profile = super::qicut_builtin_output_transform("rec709").ok_or_else(|| {
+        qicut_color_lut_effect_error(clip, "built-in Rec.709 output transform is unavailable")
+    })?;
+    let cube = super::qicut_convert_ctf_lut_to_cube(profile.ctf, "ctf")
+        .map_err(QiCutRenderError::Media)?;
+    filters.push(qicut_staged_lut_filter(
+        staging_directory,
+        "QiCut-default-out-rec709",
+        &cube,
+        true,
+    )?);
+    Ok(())
 }
 
 fn qicut_lut3d_filter(
