@@ -20,6 +20,7 @@ use super::qicut_openrouter_video::{
     qicut_openrouter_prepare_reference_video, qicut_openrouter_submit_video,
     qicut_openrouter_task_id, qicut_openrouter_validate_video_request,
 };
+use super::qicut_volcengine_video::QiCutVolcengineVideoPlan;
 
 #[derive(PartialEq)]
 pub(super) struct QiCutCanvasVideoPlan {
@@ -591,6 +592,295 @@ pub(super) fn qicut_canvas_openrouter_video_asset_matches(
         })
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct QiCutCanvasVolcengineVideoPlan {
+    pub(super) plan: QiCutVolcengineVideoPlan,
+    pub(super) input_mode: &'static str,
+}
+
+pub(super) fn qicut_prepare_canvas_volcengine_video_plan(
+    project: &QiCutProject,
+    board: &QiCutCanvasBoard,
+    node_id: &str,
+    task: &QiCutCanvasGeneration,
+    service_override: Option<String>,
+    model_override: Option<String>,
+) -> Result<QiCutCanvasVolcengineVideoPlan, QiCutCanvasVideoGenerationError> {
+    if task.media_kind != QiCutCanvasMediaKind::Video {
+        return Err(qicut_error(
+            "UNSUPPORTED_CANVAS_GENERATION",
+            "canvas.generate_video executes video generation briefs only",
+        ));
+    }
+    let options = task.options.clone().unwrap_or_default();
+    if options.quality.is_some()
+        || options.frames
+        || options.frame_count.is_some()
+        || options.frame_duration_ms.is_some()
+        || options.format.is_some()
+        || options.transparent
+        || options.mask_asset_id.is_some()
+        || options.voice.is_some()
+        || options.style.is_some()
+        || options.effect.is_some()
+        || options.camera.is_some()
+    {
+        return Err(qicut_error(
+            "UNSUPPORTED_CANVAS_GENERATION_OPTION",
+            "Volcengine Canvas video does not support quality, frame-count, output-format, transparency, masks, voice selection, style, effect, or camera options",
+        ));
+    }
+    if options.count.is_some_and(|count| count != 1) {
+        return Err(qicut_error(
+            "UNSUPPORTED_CANVAS_GENERATION_OPTION",
+            "one Canvas video generation call creates one provider output; create separate nodes for additional clips",
+        ));
+    }
+    let service_id = service_override
+        .or_else(|| task.provider_id.clone())
+        .unwrap_or_default();
+    let service_id = service_id.trim().to_owned();
+    if service_id.is_empty() || service_id.len() > 64 || service_id.chars().any(char::is_control) {
+        return Err(qicut_error(
+            "INVALID_VOLCENGINE_VIDEO_REQUEST",
+            "service_id is required or must contain 1-64 printable characters",
+        ));
+    }
+    let requested_model = model_override
+        .or_else(|| task.model_id.clone())
+        .unwrap_or_else(|| {
+            super::qicut_volcengine_video::qicut_volcengine_video_default_model_id().to_owned()
+        });
+    let model = super::qicut_volcengine_video::qicut_volcengine_video_model_id(&requested_model)
+        .ok_or_else(|| {
+            qicut_error(
+                "UNSUPPORTED_CANVAS_VIDEO_MODEL",
+                format!("model {requested_model} is not in the Volcengine Seedance catalog"),
+            )
+        })?
+        .to_owned();
+
+    let mut image_asset_ids = Vec::new();
+    let mut video_asset_ids = Vec::new();
+    let mut seen_assets = HashSet::new();
+    let mut note_context = Vec::new();
+    let mut incoming_edges = board
+        .edges
+        .iter()
+        .enumerate()
+        .filter(|(_, edge)| edge.to == node_id)
+        .collect::<Vec<_>>();
+    incoming_edges.sort_by_key(|(index, edge)| (edge.order.unwrap_or(usize::MAX), *index));
+    for (_, edge) in incoming_edges {
+        let source = board
+            .nodes
+            .iter()
+            .find(|candidate| candidate.id == edge.from)
+            .ok_or_else(|| {
+                qicut_error(
+                    "INVALID_CANVAS_GRAPH",
+                    "an incoming generation edge has no source node",
+                )
+            })?;
+        match &source.kind {
+            QiCutCanvasNodeKind::Asset { asset_id, .. } => {
+                qicut_add_canvas_video_input(
+                    project,
+                    asset_id,
+                    &mut seen_assets,
+                    &mut image_asset_ids,
+                    &mut video_asset_ids,
+                )?;
+            }
+            QiCutCanvasNodeKind::Generation { task: source_task } => {
+                let asset_id = source_task.active_asset_id.as_deref().ok_or_else(|| {
+                    qicut_error(
+                        "UNRESOLVED_CANVAS_INPUT",
+                        format!(
+                            "incoming generation node {} has no active output",
+                            source.id
+                        ),
+                    )
+                })?;
+                qicut_add_canvas_video_input(
+                    project,
+                    asset_id,
+                    &mut seen_assets,
+                    &mut image_asset_ids,
+                    &mut video_asset_ids,
+                )?;
+            }
+            QiCutCanvasNodeKind::Note { text, title, .. } => {
+                note_context.push(match title {
+                    Some(title) => format!("{title}: {text}"),
+                    None => text.clone(),
+                });
+            }
+            QiCutCanvasNodeKind::Group { .. } | QiCutCanvasNodeKind::Cut => {
+                return Err(qicut_error(
+                    "INVALID_CANVAS_INPUT",
+                    "Volcengine video inputs must come from registered images or notes",
+                ));
+            }
+        }
+    }
+    if !video_asset_ids.is_empty() {
+        return Err(qicut_error(
+            "UNSUPPORTED_CANVAS_INPUT",
+            "Volcengine Seedance does not accept registered video or audio references through this provider route",
+        ));
+    }
+
+    let inferred_mode = match image_asset_ids.len() {
+        0 => "text",
+        1 => "first",
+        2 => "first_last",
+        _ => "references",
+    };
+    let mode = options.mode.as_deref().unwrap_or(inferred_mode);
+    let (first_frame_asset_id, last_frame_asset_id, reference_image_asset_ids, input_mode) =
+        match mode {
+            "text" if image_asset_ids.is_empty() => (None, None, Vec::new(), "text_prompt"),
+            "first" if image_asset_ids.len() == 1 => (
+                image_asset_ids.first().cloned(),
+                None,
+                Vec::new(),
+                "first_frame",
+            ),
+            "first_last" if image_asset_ids.len() == 2 => (
+                image_asset_ids.first().cloned(),
+                image_asset_ids.get(1).cloned(),
+                Vec::new(),
+                "first_and_last_frames",
+            ),
+            "references" if !image_asset_ids.is_empty() => {
+                (None, None, image_asset_ids.clone(), "reference_images")
+            }
+            "text" | "first" | "first_last" | "references" => {
+                return Err(qicut_error(
+                    "INVALID_CANVAS_INPUT_MODE",
+                    format!(
+                        "Canvas mode {mode} does not match connected image inputs; connect the required images or select a matching mode"
+                    ),
+                ));
+            }
+            _ => {
+                return Err(qicut_error(
+                    "INVALID_CANVAS_INPUT_MODE",
+                    "Volcengine Canvas mode must be text, first, first_last, or references",
+                ));
+            }
+        };
+
+    let mut prompt = task.prompt.clone();
+    if !note_context.is_empty() {
+        prompt.push_str("\n\nCanvas notes:\n");
+        prompt.push_str(&note_context.join("\n"));
+    }
+    if let Some(markup) = options.markup.as_deref() {
+        prompt.push_str("\n\nAdditional visual instructions:\n");
+        prompt.push_str(markup);
+    }
+    let duration_seconds = options.duration_us.map(|duration_us| {
+        ((duration_us.saturating_add(500_000)) / 1_000_000).min(u64::from(u32::MAX)) as u32
+    });
+    let plan = super::qicut_volcengine_video::qicut_volcengine_video_plan(
+        super::qicut_volcengine_video::QiCutVolcengineVideoPlanRequest {
+            service_id: &service_id,
+            model_id: &model,
+            prompt: &prompt,
+            duration_seconds,
+            aspect_ratio: options.aspect_ratio.as_deref(),
+            resolution: options.size.as_deref(),
+            first_frame_asset_id: first_frame_asset_id.as_deref(),
+            last_frame_asset_id: last_frame_asset_id.as_deref(),
+            reference_image_asset_ids: &reference_image_asset_ids,
+        },
+    )
+    .map_err(|message| qicut_error("INVALID_VOLCENGINE_VIDEO_REQUEST", message))?;
+
+    Ok(QiCutCanvasVolcengineVideoPlan { plan, input_mode })
+}
+
+pub(super) fn qicut_canvas_volcengine_video_plan_matches(
+    current_project: &QiCutProject,
+    current_board: &QiCutCanvasBoard,
+    node_id: &str,
+    current_task: &QiCutCanvasGeneration,
+    original_plan: &QiCutCanvasVolcengineVideoPlan,
+) -> Result<bool, QiCutCanvasVideoGenerationError> {
+    let current_plan = qicut_prepare_canvas_volcengine_video_plan(
+        current_project,
+        current_board,
+        node_id,
+        current_task,
+        Some(original_plan.plan.service_id.clone()),
+        Some(original_plan.plan.model.clone()),
+    )?;
+    Ok(current_plan == *original_plan)
+}
+
+pub(super) fn qicut_canvas_volcengine_video_asset_matches(
+    asset: &QiCutAsset,
+    plan: &QiCutCanvasVolcengineVideoPlan,
+    operation_id: &str,
+    task_id: &str,
+) -> bool {
+    if asset.kind != QiCutAssetKind::Video {
+        return false;
+    }
+    let Some(provenance) = asset.provenance.as_ref() else {
+        return false;
+    };
+    if provenance.source
+        != format!(
+            "volcengine://ark.cn-beijing.volces.com/api/v3/contents/generations/tasks/{task_id}"
+        )
+    {
+        return false;
+    }
+    let Some(generation) = provenance.generation.as_ref() else {
+        return false;
+    };
+    if generation.provider != "Volcengine Seedance"
+        || generation.model.as_deref() != Some(plan.plan.model.as_str())
+        || generation.prompt.as_deref() != Some(plan.plan.prompt.as_str())
+    {
+        return false;
+    }
+    let parameters = &generation.parameters;
+    if parameters.get("operation_id").map(String::as_str) != Some(operation_id)
+        || parameters.get("task_id").map(String::as_str) != Some(task_id)
+        || parameters.get("service_id").map(String::as_str) != Some(plan.plan.service_id.as_str())
+        || parameters.get("duration_seconds").map(String::as_str)
+            != Some(plan.plan.duration_seconds.to_string().as_str())
+        || parameters.get("aspect_ratio").map(String::as_str)
+            != Some(plan.plan.aspect_ratio.as_str())
+        || parameters.get("resolution").map(String::as_str) != Some(plan.plan.resolution.as_str())
+        || parameters.get("first_frame_asset_id").map(String::as_str)
+            != plan.plan.first_frame_asset_id.as_deref()
+        || parameters.get("last_frame_asset_id").map(String::as_str)
+            != plan.plan.last_frame_asset_id.as_deref()
+        || parameters.get("generate_audio").map(String::as_str) != Some("true")
+        || parameters.get("watermark").map(String::as_str) != Some("false")
+    {
+        return false;
+    }
+    let reference_keys = parameters
+        .keys()
+        .filter(|key| key.starts_with("reference_image_asset_id_"))
+        .collect::<Vec<_>>();
+    if reference_keys.len() != plan.plan.reference_image_asset_ids.len() {
+        return false;
+    }
+    plan.plan
+        .reference_image_asset_ids
+        .iter()
+        .enumerate()
+        .all(|(index, asset_id)| {
+            parameters.get(&format!("reference_image_asset_id_{}", index + 1)) == Some(asset_id)
+        })
+}
 pub(super) fn qicut_prepare_canvas_video_plan(
     project: &QiCutProject,
     board: &QiCutCanvasBoard,

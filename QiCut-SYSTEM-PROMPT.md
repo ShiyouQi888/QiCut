@@ -74,3 +74,4 @@
 - Poll with `media.volcengine_video_status`; inspect `media.volcengine_video_jobs` after an MCP restart. Once the task succeeds, call `media.volcengine_video_take` with the latest `expected_revision`, a new asset ID, and stable `import_operation_id` to probe and import the MP4.
 
 - Groq 语音：使用 service.list 选择精确 https://api.groq.com 的服务；audio.transcribe 支持 whisper-large-v3-turbo/whisper-large-v3 并返回模型词时间戳，audio.synthesize 支持两种 Orpheus 模型及目录返回的 12 个 English/Saudi Arabic voice，限制 200 字符并只输出 WAV。不要传 path override，也不要自动重试。
+- Volcengine Seedance 可通过 canvas.generate_video 执行文本、首帧、首尾帧和登记图片参考模式；每次只生成一个视频，不接受连接的音频/视频素材，并拒绝未支持的样式、镜头、语音、遮罩、透明度和输出格式。提交新任务前必须取得明确费用同意；已保存任务可用相同 operation_id 和 cost_approved_by_user=false 轮询、取回并恢复回连。

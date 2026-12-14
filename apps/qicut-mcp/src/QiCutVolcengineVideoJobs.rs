@@ -18,11 +18,20 @@ const QICUT_VOLCENGINE_VIDEO_SCHEMA: u32 = 1;
 const QICUT_VOLCENGINE_VIDEO_JOB_LIMIT: usize = 200;
 const QICUT_VOLCENGINE_VIDEO_JOURNAL_LIMIT: u64 = 16 << 20;
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QiCutVolcengineVideoCanvasTarget {
+    pub board_id: String,
+    pub node_id: String,
+    pub operation_id: String,
+    pub asset_id: String,
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct QiCutVolcengineVideoJob {
     pub operation_id: String,
     pub request_fingerprint: String,
     pub plan: super::qicut_volcengine_video::QiCutVolcengineVideoPlan,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canvas_target: Option<QiCutVolcengineVideoCanvasTarget>,
     pub status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_id: Option<String>,
@@ -168,12 +177,14 @@ impl QiCutVolcengineVideoJobs {
         operation_id: &str,
         request_fingerprint: &str,
         plan: super::qicut_volcengine_video::QiCutVolcengineVideoPlan,
+        canvas_target: Option<QiCutVolcengineVideoCanvasTarget>,
     ) -> Result<Option<QiCutVolcengineVideoJob>, &'static str> {
         let now = qicut_volcengine_video_now_ms();
         let job = QiCutVolcengineVideoJob {
             operation_id: operation_id.to_owned(),
             request_fingerprint: request_fingerprint.to_owned(),
             plan,
+            canvas_target,
             status: "submitting".to_owned(),
             task_id: None,
             error: None,
@@ -191,7 +202,10 @@ impl QiCutVolcengineVideoJobs {
             return Err("PROJECT_ACCESS_ERROR");
         }
         if let Some(existing) = state.jobs.get(operation_id) {
-            if existing.request_fingerprint == request_fingerprint && existing.plan == job.plan {
+            if existing.request_fingerprint == request_fingerprint
+                && existing.plan == job.plan
+                && existing.canvas_target == job.canvas_target
+            {
                 return Ok(Some(existing.clone()));
             }
             return Err("OPERATION_CONFLICT");
@@ -397,6 +411,13 @@ fn qicut_volcengine_video_job_is_valid(job: &QiCutVolcengineVideoJob) -> bool {
             .imported_asset_id
             .as_ref()
             .is_none_or(|id| valid_id(id, 96))
+        && job.canvas_target.as_ref().is_none_or(|target| {
+            valid_id(&target.board_id, 128)
+                && valid_id(&target.node_id, 128)
+                && valid_id(&target.operation_id, 128)
+                && target.operation_id == job.operation_id
+                && valid_id(&target.asset_id, 96)
+        })
         && (job.imported_asset_id.is_none() || job.status == "succeeded")
         && (job.status != "succeeded" || job.error.is_none())
 }

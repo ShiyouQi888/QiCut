@@ -228,7 +228,9 @@ use qicut_services::{
 use qicut_video_references::{
     qicut_prepare_registered_audio_reference, qicut_prepare_registered_video_reference,
 };
-use qicut_volcengine_video_jobs::{QiCutVolcengineVideoJob, QiCutVolcengineVideoJobs};
+use qicut_volcengine_video_jobs::{
+    QiCutVolcengineVideoCanvasTarget, QiCutVolcengineVideoJob, QiCutVolcengineVideoJobs,
+};
 use rmcp::{
     ErrorData as McpError, RoleServer, ServerHandler, ServiceExt,
     handler::server::wrapper::{Json, Parameters},
@@ -539,7 +541,7 @@ pub struct QiCutCanvasGenerateVideoInput {
     pub cost_approved_by_user: bool,
     pub board_id: String,
     pub node_id: String,
-    /// Provider adapter: `google_gemini`, `openrouter`, or `fal`. Defaults from the selected model.
+    /// Provider adapter: `google_gemini`, `openrouter`, `fal`, or `volcengine`. Defaults from the selected model.
     pub provider: Option<String>,
     /// Override the provider service ID stored in the generation brief.
     #[schemars(length(min = 1, max = 64))]
@@ -573,6 +575,19 @@ struct QiCutCanvasFalVideoExecution {
     project: QiCutProject,
     task: QiCutCanvasGeneration,
     plan: qicut_canvas_video_generation::QiCutCanvasFalVideoPlan,
+}
+
+#[derive(Debug)]
+struct QiCutCanvasVolcengineVideoExecution {
+    project_id: String,
+    expected_revision: u64,
+    operation_id: String,
+    cost_approved_by_user: bool,
+    board_id: String,
+    node_id: String,
+    project: QiCutProject,
+    task: QiCutCanvasGeneration,
+    plan: qicut_canvas_video_generation::QiCutCanvasVolcengineVideoPlan,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1941,6 +1956,9 @@ pub struct QiCutVolcengineVideoSubmitInput {
     pub reference_image_asset_ids: Vec<String>,
     /// Explicitly approves charges for a new task; matching operations can be resumed with false.
     pub cost_approved_by_user: bool,
+    #[serde(skip)]
+    #[schemars(skip)]
+    canvas_target: Option<QiCutVolcengineVideoCanvasTarget>,
     /// Stable operation ID. A matching repeat resumes the journal and never submits twice.
     #[schemars(length(min = 1, max = 128))]
     pub operation_id: String,
@@ -5724,12 +5742,13 @@ impl QiCutMcpServer {
                 "implemented_image_providers": ["openai_compatible", "google_gemini", "fal", "openrouter"],
                 "remaining_image_provider_adapters": ["other OpenFilm image provider families"],
                 "image": "canvas.generate_image routes Canvas image briefs through configured OpenAI-compatible, Google Gemini, Fal FLUX.2, or OpenRouter image services; provider can be explicit or inferred from Gemini/Fal/OpenRouter model IDs, notes extend the prompt, provider-supported image edges become references, and the imported output is linked back to the node. Fal queue work resumes by reusing operation_id without resubmission; Fal unsupported reference/quality hints and OpenRouter model-specific size/transparency adjustments are reported in provider_notes",
-                "video": "canvas.generate_video runs a Canvas video brief through direct Google Gemini Omni, a supported OpenRouter model, or Fal Seedance/Kling; provider can be explicit or inferred from model ID, incoming image/video edges map to provider-supported frame/reference modes, and the imported output is linked back to the node. A new billable submission requires cost_approved_by_user=true after explicit user consent; existing OpenRouter/Fal job recovery never resubmits. Fal Seedance `voice_reference` mode can combine one registered audio asset with image references and/or one bounded registered video reference. `video_to_video` accepts a registered source video and model-bounded reference images for Kling O3 Edit/Reference, Luma Ray 3.2 Modify, or MiniMax H3 Max Recast; OmniHuman/Kling Avatar `talking_picture` requires one registered image plus audio, and Sync-3 `lip_sync` requires one registered video plus audio. Speech-driven output duration follows the registered audio. OpenRouter and Fal tasks persist their Canvas target and pre-submit reservation; repeating the same operation polls, imports, and resumes without a second billable submission.",
+                "video": "canvas.generate_video runs a Canvas video brief through direct Google Gemini Omni, a supported OpenRouter model, Fal Seedance/Kling, or Volcengine Seedance; provider can be explicit or inferred from model ID, incoming image/video edges map to provider-supported frame/reference modes, and the imported output is linked back to the node. Volcengine Seedance accepts text and registered image modes only; audio/video references and unsupported Canvas options are rejected. A new billable submission requires cost_approved_by_user=true after explicit user consent; existing OpenRouter/Fal/Volcengine job recovery never resubmits. Fal Seedance `voice_reference` mode can combine one registered audio asset with image references and/or one bounded registered video reference. `video_to_video` accepts a registered source video and model-bounded reference images for Kling O3 Edit/Reference, Luma Ray 3.2 Modify, or MiniMax H3 Max Recast; OmniHuman/Kling Avatar `talking_picture` requires one registered image plus audio, and Sync-3 `lip_sync` requires one registered video plus audio. Speech-driven output duration follows the registered audio. OpenRouter, Fal, and Volcengine tasks persist their Canvas target and pre-submit reservation; repeating the same operation polls, imports, and resumes without a second billable submission.",
                 "video_cost_approval": {"tool": "canvas.generate_video", "required_input": "cost_approved_by_user", "new_job_requires_user_consent": true, "live_price_estimate": false, "existing_job_recovery_requires_approval": false, "standalone_video_tools": ["media.google_video_generate", "media.openrouter_video_submit", "media.fal_video_submit", "media.volcengine_video_submit"], "standalone_video_new_submission_requires_user_consent": true, "standalone_video_live_price_estimate": false, "standalone_task_recovery_requires_approval": false, "standalone_nonvideo_provider_tools": "dedicated_cost_approval_remains_unavailable"},
                 "video_input_modes_by_provider": {
                     "google_gemini": ["text", "first", "first_last", "references", "omni"],
                     "openrouter": ["text", "first", "first_last", "references", "omni"],
-                    "fal": ["text", "first", "first_last", "references", "omni", "voice_reference", "video_to_video", "talking_picture", "lip_sync"]
+                    "fal": ["text", "first", "first_last", "references", "omni", "voice_reference", "video_to_video", "talking_picture", "lip_sync"],
+                    "volcengine": ["text", "first", "first_last", "references"]
                 },
                 "speech": "canvas.generate_speech runs a Canvas speech brief through a protected OpenAI-compatible TTS service or fixed-origin Groq Orpheus, ElevenLabs, and Inworld adapters; Groq, ElevenLabs, and Inworld accept only spoken prompt text and the imported audio asset is linked back to the node",
                 "music_and_sound_effects": "canvas.generate_audio runs music and sound_effect briefs through protected ElevenLabs, Doubao, or Fal services, each restricted to its exact HTTPS API origin; Fal queue jobs are durably checkpointed and resumed without another submission, and imported audio is linked back to the node"
@@ -6931,6 +6950,12 @@ impl QiCutMcpServer {
             "https_origin": "https://ark.cn-beijing.volces.com",
             "supports_registered_image_frames_and_references": true,
             "supports_registered_audio_or_video_references": false,
+            "canvas": {
+                "tool": "canvas.generate_video",
+                "input_modes": ["text", "first", "first_last", "references"],
+                "durable_board_node_operation_asset_binding": true,
+                "audio_or_video_references": false
+            },
             "durable_task_journal": true,
             "may_incur_provider_costs": true,
             "automatic_submit_retry": false,
@@ -8941,9 +8966,416 @@ impl QiCutMcpServer {
         }
     }
 
+    async fn qicut_generate_canvas_volcengine_video(
+        &self,
+        execution: QiCutCanvasVolcengineVideoExecution,
+    ) -> Json<QiCutToolResponse> {
+        let QiCutCanvasVolcengineVideoExecution {
+            project_id,
+            expected_revision,
+            operation_id,
+            cost_approved_by_user,
+            board_id,
+            node_id,
+            project,
+            task,
+            plan,
+        } = execution;
+        let asset_id = qicut_canvas_generation::qicut_canvas_generation_asset_id(
+            &project_id,
+            &board_id,
+            &node_id,
+            &operation_id,
+        );
+        let target = QiCutVolcengineVideoCanvasTarget {
+            board_id: board_id.clone(),
+            node_id: node_id.clone(),
+            operation_id: operation_id.clone(),
+            asset_id: asset_id.clone(),
+        };
+        let provider_plan = &plan.plan;
+        if task.output_asset_ids.len() >= 50 && !task.output_asset_ids.contains(&asset_id) {
+            return Self::response_error(
+                "CANVAS_OUTPUT_LIMIT",
+                "the generation node already retains the maximum of 50 outputs",
+            );
+        }
+
+        let existing = match self.volcengine_video_jobs.get(&project_id, &operation_id) {
+            Ok(existing) => existing,
+            Err(code) => return Self::response_error(code, "Seedance Canvas job lookup failed"),
+        };
+        if let Some(job) = &existing {
+            if job.canvas_target.as_ref() != Some(&target) || job.plan != *provider_plan {
+                return Self::response_error(
+                    "CANVAS_GENERATION_ID_CONFLICT",
+                    "operation_id is already bound to a different Seedance request or Canvas target",
+                );
+            }
+        } else {
+            if project.revision != expected_revision {
+                return Self::response_error(
+                    "REVISION_CONFLICT",
+                    format!(
+                        "expected revision {expected_revision}, current revision is {}",
+                        project.revision
+                    ),
+                );
+            }
+            if project.assets.iter().any(|asset| asset.id == asset_id) {
+                return Self::response_error(
+                    "CANVAS_GENERATION_ID_CONFLICT",
+                    "operation_id already has a registered asset without a matching Seedance Canvas job",
+                );
+            }
+            if !cost_approved_by_user {
+                return Self::qicut_video_cost_approval_required(
+                    "Volcengine Seedance",
+                    &provider_plan.model,
+                    &format!("{} seconds", provider_plan.duration_seconds),
+                    Some(provider_plan.resolution.as_str()),
+                );
+            }
+        }
+
+        if existing.is_none() {
+            let Json(submit_response) = self
+                .volcengine_video_submit(Parameters(QiCutVolcengineVideoSubmitInput {
+                    project_id: project_id.clone(),
+                    expected_revision,
+                    service_id: provider_plan.service_id.clone(),
+                    model: provider_plan.model.clone(),
+                    prompt: provider_plan.prompt.clone(),
+                    duration_seconds: Some(provider_plan.duration_seconds),
+                    aspect_ratio: Some(provider_plan.aspect_ratio.clone()),
+                    resolution: Some(provider_plan.resolution.clone()),
+                    first_frame_asset_id: provider_plan.first_frame_asset_id.clone(),
+                    last_frame_asset_id: provider_plan.last_frame_asset_id.clone(),
+                    reference_image_asset_ids: provider_plan.reference_image_asset_ids.clone(),
+                    cost_approved_by_user: true,
+                    canvas_target: Some(target.clone()),
+                    operation_id: operation_id.clone(),
+                }))
+                .await;
+            if !submit_response.ok {
+                return Json(submit_response);
+            }
+            let job = match self.volcengine_video_jobs.get(&project_id, &operation_id) {
+                Ok(Some(job)) if job.canvas_target.as_ref() == Some(&target) => job,
+                Ok(Some(_)) => {
+                    return Self::response_error(
+                        "CANVAS_GENERATION_ID_CONFLICT",
+                        "Seedance reservation is bound to a different Canvas target",
+                    );
+                }
+                Ok(None) => {
+                    return Self::response_error(
+                        "JOB_NOT_FOUND",
+                        "Seedance accepted the Canvas request but no durable task was found",
+                    );
+                }
+                Err(code) => {
+                    return Self::response_error(
+                        code,
+                        "Seedance Canvas job could not be read after submission",
+                    );
+                }
+            };
+            return Self::response_ok(json!({
+                "project_id": project_id, "board_id": board_id, "node_id": node_id,
+                "provider": "Volcengine Seedance", "phase": "submitted", "task": job,
+                "input_mode": plan.input_mode, "provider_notes": provider_plan.provider_notes,
+                "next_tool": "canvas.generate_video", "retry_after_seconds": 10,
+                "automatic_resubmission": false
+            }));
+        }
+
+        let Some(mut job) = existing else {
+            return Self::response_error(
+                "JOB_NOT_FOUND",
+                "Seedance Canvas job disappeared before recovery",
+            );
+        };
+        if job.task_id.is_none() {
+            return Self::response_error(
+                "VOLCENGINE_SUBMISSION_INDETERMINATE",
+                "this Canvas operation has a durable Seedance reservation but no task acknowledgement; QiCut will not submit it again",
+            );
+        }
+        if matches!(job.status.as_str(), "failed" | "expired" | "cancelled") {
+            return Self::response_error(
+                "VOLCENGINE_GENERATION_FAILED",
+                job.error.clone().unwrap_or_else(|| {
+                    format!("Seedance operation {} is {}", job.operation_id, job.status)
+                }),
+            );
+        }
+        if job.imported_asset_id.is_none() && job.status != "succeeded" {
+            let Json(status_response) = self
+                .volcengine_video_status(Parameters(QiCutVolcengineVideoOperationInput {
+                    project_id: project_id.clone(),
+                    operation_id: operation_id.clone(),
+                }))
+                .await;
+            if !status_response.ok {
+                return Json(status_response);
+            }
+            job = match self.volcengine_video_jobs.get(&project_id, &operation_id) {
+                Ok(Some(job)) => job,
+                Ok(None) => {
+                    return Self::response_error(
+                        "JOB_NOT_FOUND",
+                        "Seedance Canvas task disappeared after status refresh",
+                    );
+                }
+                Err(code) => {
+                    return Self::response_error(
+                        code,
+                        "Seedance Canvas task journal could not be read after status refresh",
+                    );
+                }
+            };
+            if matches!(job.status.as_str(), "failed" | "expired" | "cancelled") {
+                return Self::response_error(
+                    "VOLCENGINE_GENERATION_FAILED",
+                    job.error.clone().unwrap_or_else(|| {
+                        format!("Seedance operation {} is {}", job.operation_id, job.status)
+                    }),
+                );
+            }
+            if job.status != "succeeded" {
+                return Self::response_ok(json!({
+                    "project_id": project_id, "board_id": board_id, "node_id": node_id,
+                    "provider": "Volcengine Seedance", "phase": "processing", "task": job,
+                    "input_mode": plan.input_mode, "next_tool": "canvas.generate_video",
+                    "retry_after_seconds": 10, "automatic_resubmission": false
+                }));
+            }
+        }
+
+        let current_project = match self.project_for(&project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        if current_project.revision != expected_revision {
+            return Self::response_error(
+                "REVISION_CONFLICT",
+                format!(
+                    "expected revision {expected_revision}, current revision is {}",
+                    current_project.revision
+                ),
+            );
+        }
+        let Some(current_board) = current_project
+            .canvases
+            .iter()
+            .find(|board| board.id == board_id)
+        else {
+            return Self::response_error(
+                "CANVAS_CHANGED_DURING_GENERATION",
+                "the Seedance task completed, but its Canvas board was removed",
+            );
+        };
+        let Some(current_node) = current_board.nodes.iter().find(|node| node.id == node_id) else {
+            return Self::response_error(
+                "CANVAS_CHANGED_DURING_GENERATION",
+                "the Seedance task completed, but its Canvas node was removed",
+            );
+        };
+        let QiCutCanvasNodeKind::Generation { task: current_task } = &current_node.kind else {
+            return Self::response_error(
+                "CANVAS_CHANGED_DURING_GENERATION",
+                "the Seedance task completed, but the Canvas node is no longer a generation brief",
+            );
+        };
+        match qicut_canvas_video_generation::qicut_canvas_volcengine_video_plan_matches(
+            &current_project,
+            current_board,
+            &node_id,
+            current_task,
+            &plan,
+        ) {
+            Ok(true) => {}
+            Ok(false) => {
+                return Self::response_error(
+                    "CANVAS_CHANGED_DURING_GENERATION",
+                    "the Canvas brief, connected inputs, or prompt context changed while Seedance was processing",
+                );
+            }
+            Err(error) => {
+                return Self::response_error(
+                    "CANVAS_CHANGED_DURING_GENERATION",
+                    format!(
+                        "the Canvas request could not be revalidated: {}",
+                        error.message
+                    ),
+                );
+            }
+        }
+
+        let Json(take_response) = self
+            .volcengine_video_take(Parameters(QiCutVolcengineVideoTakeInput {
+                project_id: project_id.clone(),
+                operation_id: operation_id.clone(),
+                asset_id: asset_id.clone(),
+                expected_revision: current_project.revision,
+                import_operation_id: format!("canvas-volcengine-take-{asset_id}"),
+            }))
+            .await;
+        if !take_response.ok {
+            return Json(take_response);
+        }
+        if take_response
+            .data
+            .as_ref()
+            .and_then(|data| data.pointer("/asset/id"))
+            .and_then(Value::as_str)
+            != Some(asset_id.as_str())
+        {
+            return Self::response_error(
+                "VOLCENGINE_IMPORT_INVALID",
+                "Seedance did not import the expected deterministic Canvas asset",
+            );
+        }
+
+        let job = match self.volcengine_video_jobs.get(&project_id, &operation_id) {
+            Ok(Some(job)) if job.canvas_target.as_ref() == Some(&target) => job,
+            Ok(Some(_)) => {
+                return Self::response_error(
+                    "CANVAS_GENERATION_ID_CONFLICT",
+                    "Seedance job journal is bound to a different Canvas target",
+                );
+            }
+            Ok(None) => {
+                return Self::response_error(
+                    "JOB_NOT_FOUND",
+                    "Seedance Canvas job disappeared after import",
+                );
+            }
+            Err(code) => {
+                return Self::response_error(
+                    code,
+                    "Seedance Canvas job journal could not be read after import",
+                );
+            }
+        };
+        let linked_project = match self.project_for(&project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        let Some(linked_board) = linked_project
+            .canvases
+            .iter()
+            .find(|board| board.id == board_id)
+        else {
+            return Self::response_error(
+                "CANVAS_CHANGED_DURING_GENERATION",
+                "the Seedance video was imported, but its Canvas board was removed",
+            );
+        };
+        let Some(linked_node) = linked_board.nodes.iter().find(|node| node.id == node_id) else {
+            return Self::response_error(
+                "CANVAS_CHANGED_DURING_GENERATION",
+                "the Seedance video was imported, but its Canvas node was removed",
+            );
+        };
+        let QiCutCanvasNodeKind::Generation { task: linked_task } = &linked_node.kind else {
+            return Self::response_error(
+                "CANVAS_CHANGED_DURING_GENERATION",
+                "the Seedance video was imported, but the Canvas node is no longer a generation brief",
+            );
+        };
+        match qicut_canvas_video_generation::qicut_canvas_volcengine_video_plan_matches(
+            &linked_project,
+            linked_board,
+            &node_id,
+            linked_task,
+            &plan,
+        ) {
+            Ok(true) => {}
+            Ok(false) => {
+                return Self::response_error(
+                    "CANVAS_CHANGED_DURING_GENERATION",
+                    "the Canvas brief or connected inputs changed before the Seedance video could be linked",
+                );
+            }
+            Err(error) => {
+                return Self::response_error(
+                    "CANVAS_CHANGED_DURING_GENERATION",
+                    format!(
+                        "the Canvas request could not be revalidated: {}",
+                        error.message
+                    ),
+                );
+            }
+        }
+        let Some(asset) = linked_project
+            .assets
+            .iter()
+            .find(|asset| asset.id == asset_id)
+        else {
+            return Self::response_error(
+                "CANVAS_GENERATION_ASSET_MISSING",
+                "the Seedance video was not registered in the project",
+            );
+        };
+        if !qicut_canvas_video_generation::qicut_canvas_volcengine_video_asset_matches(
+            asset,
+            &plan,
+            &operation_id,
+            job.task_id.as_deref().unwrap_or_default(),
+        ) {
+            return Self::response_error(
+                "CANVAS_GENERATION_ID_CONFLICT",
+                "registered Seedance asset provenance does not match this Canvas request",
+            );
+        }
+        if linked_task.output_asset_ids.contains(&asset_id) {
+            return Self::response_ok(json!({
+                "project_id": project_id, "revision": linked_project.revision,
+                "board_id": board_id, "node_id": node_id, "asset_id": asset_id,
+                "asset": asset, "provider": "Volcengine Seedance", "task": job,
+                "already_completed": true
+            }));
+        }
+        if linked_task.output_asset_ids.len() >= 50 {
+            return Self::response_error(
+                "CANVAS_OUTPUT_LIMIT",
+                "the generation node already retains the maximum of 50 outputs",
+            );
+        }
+        let mut updated_node = linked_node.clone();
+        if let QiCutCanvasNodeKind::Generation { task } = &mut updated_node.kind {
+            task.provider_id = Some(provider_plan.service_id.clone());
+            task.model_id = Some(provider_plan.model.clone());
+            task.output_asset_ids.push(asset_id.clone());
+            task.active_asset_id = Some(asset_id.clone());
+        }
+        let command = QiCutEditCommand::EditCanvasBoard {
+            board_id: board_id.clone(),
+            edits: vec![QiCutCanvasEdit::ReplaceNode { node: updated_node }],
+        };
+        let current_revision = linked_project.revision;
+        let store = self.store.clone();
+        let link_operation_id = format!("canvas-link-{asset_id}");
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&link_operation_id, current_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(mutation)) => Self::response_ok(json!({
+                "project_id": project_id, "board_id": board_id, "node_id": node_id,
+                "asset_id": asset_id, "asset": asset, "provider": "Volcengine Seedance",
+                "task": job, "canvas_mutation": mutation, "already_completed": false
+            })),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
     #[tool(
         name = "canvas.generate_video",
-        description = "Run a Canvas video-generation brief through Google Gemini Omni, OpenRouter, or Fal Seedance/Kling. A new provider submission may incur charges: set cost_approved_by_user=true only after the person explicitly approves this exact provider/model/duration request; QiCut cannot query a live price estimate. Existing OpenRouter/Fal jobs can be polled and recovered with cost_approved_by_user=false and are never resubmitted automatically. Incoming registered image/video edges map to provider-supported first/last frames and references; Fal supports Seedance `voice_reference`, Kling O3/Luma/MiniMax `video_to_video`, OmniHuman/Kling Avatar `talking_picture` (one registered image plus audio), and Sync-3 `lip_sync` (one registered video plus audio). The speech and clip-edit modes are inferred from the selected model when `options.mode` is unset; Seedance voice-reference is inferred from a connected audio input. Note edges extend the prompt. OpenRouter and Fal task IDs are durably journaled and canvas.generate_video can be called again to poll, import and link the result. Reusing operation_id resumes an imported-but-unlinked result without resubmitting a provider job."
+        description = "Run a Canvas video-generation brief through Google Gemini Omni, OpenRouter, Fal Seedance/Kling, or Volcengine Seedance. A new provider submission may incur charges: set cost_approved_by_user=true only after the person explicitly approves this exact provider/model/duration request; QiCut cannot query a live price estimate. Existing OpenRouter/Fal/Volcengine jobs can be polled and recovered with cost_approved_by_user=false and are never resubmitted automatically. Incoming registered image/video edges map to provider-supported first/last frames and references; Fal supports Seedance `voice_reference`, Kling O3/Luma/MiniMax `video_to_video`, OmniHuman/Kling Avatar `talking_picture` (one registered image plus audio), and Sync-3 `lip_sync` (one registered video plus audio). The speech and clip-edit modes are inferred from the selected model when `options.mode` is unset; Seedance voice-reference is inferred from a connected audio input. Volcengine supports text, first-frame, first/last-frame, and registered image-reference modes, with one video output and no audio/video references. Note edges extend the prompt. OpenRouter, Fal, and Volcengine task IDs are durably journaled and canvas.generate_video can be called again to poll, import and link the result. Reusing operation_id resumes an imported-but-unlinked result without resubmitting a provider job."
     )]
     async fn canvas_generate_video(
         &self,
@@ -8988,6 +9420,10 @@ impl QiCutMcpServer {
         let task = task.as_ref().clone();
         let model_hint = model.as_deref().or(task.model_id.as_deref());
         let inferred_provider = if model_hint.is_some_and(|model| {
+            qicut_volcengine_video::qicut_volcengine_video_model_id(model).is_some()
+        }) {
+            "volcengine"
+        } else if model_hint.is_some_and(|model| {
             qicut_openrouter_video_models()
                 .iter()
                 .any(|candidate| candidate.id == model)
@@ -9013,6 +9449,28 @@ impl QiCutMcpServer {
             .map(str::trim)
             .filter(|provider| !provider.is_empty())
             .unwrap_or(inferred_provider);
+        if provider == "volcengine" {
+            let plan =
+                match qicut_canvas_video_generation::qicut_prepare_canvas_volcengine_video_plan(
+                    &project, board, &node_id, &task, service_id, model,
+                ) {
+                    Ok(plan) => plan,
+                    Err(error) => return Self::response_error(error.code, error.message),
+                };
+            return self
+                .qicut_generate_canvas_volcengine_video(QiCutCanvasVolcengineVideoExecution {
+                    project_id,
+                    expected_revision,
+                    operation_id,
+                    cost_approved_by_user,
+                    board_id,
+                    node_id,
+                    project,
+                    task,
+                    plan,
+                })
+                .await;
+        }
         if provider == "fal" {
             let plan = match qicut_canvas_video_generation::qicut_prepare_canvas_fal_video_plan(
                 &project, board, &node_id, &task, service_id, model,
@@ -9059,7 +9517,7 @@ impl QiCutMcpServer {
         if provider != "google_gemini" {
             return Self::response_error(
                 "UNSUPPORTED_CANVAS_VIDEO_PROVIDER",
-                "provider must be `google_gemini`, `openrouter`, or `fal`",
+                "provider must be `google_gemini`, `openrouter`, `fal`, or `volcengine`",
             );
         }
         let plan = match qicut_canvas_video_generation::qicut_prepare_canvas_video_plan(
@@ -16469,7 +16927,10 @@ impl QiCutMcpServer {
             .get(&input.project_id, &input.operation_id)
         {
             Ok(Some(existing)) => {
-                if existing.request_fingerprint != request_fingerprint || existing.plan != plan {
+                if existing.request_fingerprint != request_fingerprint
+                    || existing.plan != plan
+                    || existing.canvas_target != input.canvas_target
+                {
                     return Self::response_error(
                         "OPERATION_CONFLICT",
                         "operation_id is already reserved for a different Seedance request",
@@ -16552,6 +17013,7 @@ impl QiCutMcpServer {
             &input.operation_id,
             &request_fingerprint,
             plan.clone(),
+            input.canvas_target.clone(),
         ) {
             Ok(Some(existing)) => {
                 if existing.task_id.is_none() {
@@ -16748,6 +17210,18 @@ impl QiCutMcpServer {
                 return Self::response_error(code, "Seedance task journal could not be read");
             }
         };
+        if let Some(target) = job.canvas_target.as_ref() {
+            let expected_import_operation_id =
+                format!("canvas-volcengine-take-{}", target.asset_id);
+            if input.asset_id != target.asset_id
+                || input.import_operation_id != expected_import_operation_id
+            {
+                return Self::response_error(
+                    "CANVAS_GENERATION_ID_CONFLICT",
+                    "this Seedance operation is bound to a specific Canvas output asset and import operation",
+                );
+            }
+        }
         if let Some(imported_asset_id) = job.imported_asset_id.as_deref() {
             if imported_asset_id != input.asset_id {
                 return Self::response_error(

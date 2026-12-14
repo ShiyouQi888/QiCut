@@ -110,6 +110,17 @@ pub struct QiCutVolcengineVideoTaskStatus {
     pub completion_tokens: Option<u64>,
 }
 
+pub fn qicut_volcengine_video_model_id(model_id: &str) -> Option<&'static str> {
+    let normalized = model_id.strip_prefix("volcengine/").unwrap_or(model_id);
+    QICUT_VOLCENGINE_VIDEO_MODELS
+        .iter()
+        .find(|model| model.id == normalized)
+        .map(|model| model.id)
+}
+
+pub fn qicut_volcengine_video_default_model_id() -> &'static str {
+    QICUT_VOLCENGINE_VIDEO_MODELS[0].id
+}
 pub fn qicut_volcengine_video_models() -> Value {
     json!({
         "provider": "Volcengine Seedance",
