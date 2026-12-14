@@ -181,19 +181,19 @@ pub(super) fn qicut_media_provider_catalog(services: &[QiCutServiceSummary]) -> 
             "may_contact_network": true,
             "may_incur_provider_costs": true,
             "automatic_submit_retry": false,
-            "notes": "Uses provider-specific voice IDs and a 2,000-character text limit for the Inworld adapter."
+            "notes": "Live voices are discoverable through audio.voice_catalog with this exact-origin service; synthesis uses provider-specific voice IDs and a 2,000-character text limit."
         }),
         json!({
             "id": "cartesia",
             "name": "Cartesia speech synthesis",
             "media_kinds": ["audio"],
-            "actions": ["synthesize_speech"],
-            "tools": ["audio.synthesize"],
+            "actions": ["list_voices", "synthesize_speech"],
+            "tools": ["audio.voice_catalog", "audio.synthesize"],
             "configuration": {"required": true, "type": "configured_qicut_service", "https_origin": "https://api.cartesia.ai", "matching_services": provider_service("api.cartesia.ai")},
             "may_contact_network": true,
             "may_incur_provider_costs": true,
             "automatic_submit_retry": false,
-            "notes": "The supported sonic-3.6 adapter returns bounded PCM audio and may include word timings."
+            "notes": "Live voices are discoverable through audio.voice_catalog with this exact-origin service. The sonic-3.6 adapter returns bounded PCM audio and may include word timings."
         }),
         json!({
             "id": "doubao",

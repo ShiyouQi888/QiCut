@@ -29,6 +29,8 @@ mod qicut_canvas_video_generation;
 mod qicut_caption_translation;
 #[path = "QiCutCaptionWordTiming.rs"]
 mod qicut_caption_word_timing;
+#[path = "QiCutCartesiaVoiceCatalog.rs"]
+mod qicut_cartesia_voice_catalog;
 #[path = "QiCutCommunitySkills.rs"]
 mod qicut_community_skills;
 #[path = "QiCutElevenLabsVoiceCatalog.rs"]
@@ -57,8 +59,12 @@ mod qicut_google_speech;
 mod qicut_google_video;
 #[path = "QiCutGroqSpeech.rs"]
 mod qicut_groq_speech;
+#[path = "QiCutInworldVoiceCatalog.rs"]
+mod qicut_inworld_voice_catalog;
 #[path = "QiCutLibraryPreview.rs"]
 mod qicut_library_preview;
+#[path = "QiCutLiveVoiceCatalog.rs"]
+mod qicut_live_voice_catalog;
 #[path = "QiCutMcpConnectors.rs"]
 mod qicut_mcp_connectors;
 #[path = "QiCutMcpStdioConnectors.rs"]
@@ -2293,10 +2299,10 @@ pub struct QiCutAudioVoiceCatalogInput {
     /// Optional exact provider ID from the bundled voice catalog, such as `elevenlabs` or `google`.
     #[schemars(length(max = 64))]
     pub provider: Option<String>,
-    /// Selects the configured service for live Azure Speech or ElevenLabs voice discovery.
+    /// Selects the configured service for live Azure Speech, ElevenLabs, Inworld, or Cartesia voice discovery.
     #[schemars(length(max = 64))]
     pub service_id: Option<String>,
-    /// Optional exact TTS model ID; live ElevenLabs discovery accepts eleven_v4 or eleven_v4_turbo.
+    /// Optional exact TTS model ID; live ElevenLabs, Cartesia, and Inworld catalogs validate their supported models.
     #[schemars(length(max = 128))]
     pub model: Option<String>,
     /// Optional exact BCP-47 language tag, such as `zh` or `en-US`.
@@ -5757,7 +5763,7 @@ impl QiCutMcpServer {
                     "fal": ["text", "first", "first_last", "references", "omni", "voice_reference", "video_to_video", "talking_picture", "lip_sync"],
                     "volcengine": ["text", "first", "first_last", "references"]
                 },
-                "speech": "audio.synthesize supports Azure Speech regional voices plus protected OpenAI-compatible, Groq Orpheus, ElevenLabs, Inworld, Cartesia, Doubao, Google Gemini, and MiMo adapters. canvas.generate_speech runs speech briefs through Azure Speech regional voices, protected OpenAI-compatible TTS, or fixed-origin Groq Orpheus, ElevenLabs, and Inworld adapters; Groq, ElevenLabs, and Inworld accept only spoken prompt text and the imported audio asset is linked back to the node",
+                "speech": "audio.voice_catalog searches bundled snapshots and queries live Azure, ElevenLabs, Cartesia, and Inworld catalogs through explicit protected service IDs; audio.synthesize supports Azure Speech regional voices plus protected OpenAI-compatible, Groq Orpheus, ElevenLabs, Inworld, Cartesia, Doubao, Google Gemini, and MiMo adapters. canvas.generate_speech runs speech briefs through Azure Speech regional voices, protected OpenAI-compatible TTS, or fixed-origin Groq Orpheus, ElevenLabs, and Inworld adapters; Groq, ElevenLabs, and Inworld accept only spoken prompt text and the imported audio asset is linked back to the node",
                 "music_and_sound_effects": "canvas.generate_audio runs music and sound_effect briefs through protected ElevenLabs, Doubao, or Fal services, each restricted to its exact HTTPS API origin; Fal queue jobs are durably checkpointed and resumed without another submission, and imported audio is linked back to the node"
             },
             "read_only_resources": {
@@ -13117,7 +13123,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "audio.voice_catalog",
-        description = "Search the bundled OpenFilm voice catalog and Groq/Google Gemini/MiMo TTS snapshots by provider, TTS model, exact language, gender, tag, featured status, or text. With provider azure and a configured regional service_id, it queries live Azure Speech voices. With provider elevenlabs and a configured service_id, it searches live account voices at the fixed ElevenLabs origin. Both live routes return bounded pages; ElevenLabs without service_id uses the bundled snapshot."
+        description = "Search bundled OpenFilm and TTS voice snapshots by provider, model, language, gender, tag, featured status, or text. With a configured service_id, azure queries live regional voices; elevenlabs, cartesia, and inworld query their live fixed-origin catalogs. Live results are bounded; provider-specific unsupported filters return clear errors."
     )]
     async fn audio_voice_catalog(
         &self,
@@ -13222,59 +13228,60 @@ impl QiCutMcpServer {
                 ),
             };
         }
-        if provider
+        let live_provider = provider
             .as_deref()
-            .is_some_and(|provider| provider.eq_ignore_ascii_case("elevenlabs"))
-            && service_id.is_some()
-        {
+            .and_then(qicut_live_voice_catalog::QiCutLiveVoiceProvider::from_provider);
+        if let Some(live_provider) = live_provider.filter(|_| service_id.is_some()) {
             if input.featured.is_some() {
                 return Self::response_error(
                     "INVALID_VOICE_CATALOG_QUERY",
-                    "ElevenLabs live voice discovery does not provide a featured classification",
+                    format!(
+                        "{} live voice discovery does not provide a featured classification",
+                        live_provider.display_name()
+                    ),
                 );
             }
             let Some(service_id) = service_id else {
                 return Self::response_error(
                     "INVALID_VOICE_CATALOG_QUERY",
-                    "service_id is required for live ElevenLabs voice discovery",
+                    format!(
+                        "service_id is required for live {} voice discovery",
+                        live_provider.display_name()
+                    ),
                 );
             };
-            let model_for_worker = model.clone();
-            let language_for_worker = language.clone();
-            let gender_for_worker = gender.clone();
-            let tag_for_worker = tag.clone();
-            let search_for_worker = search.clone();
+            let query = qicut_live_voice_catalog::QiCutLiveVoiceCatalogQuery {
+                provider: live_provider,
+                service_id,
+                model,
+                language,
+                gender,
+                tag,
+                search,
+                offset,
+                limit,
+            };
+            let error_code = live_provider.error_code();
+            let provider_name = live_provider.display_name();
             let result = tokio::task::spawn_blocking(move || {
                 let services =
                     QiCutServiceStore::for_current_user().map_err(|error| error.to_string())?;
-                qicut_elevenlabs_voice_catalog::qicut_elevenlabs_live_voice_catalog(
-                    &services,
-                    &service_id,
-                    model_for_worker.as_deref(),
-                    language_for_worker.as_deref(),
-                    gender_for_worker.as_deref(),
-                    tag_for_worker.as_deref(),
-                    search_for_worker.as_deref(),
-                    offset,
-                    limit,
-                )
+                qicut_live_voice_catalog::qicut_call_live_voice_catalog(&services, query)
             })
             .await;
             return match result {
                 Ok(Ok(result)) => Self::response_ok(result),
-                Ok(Err(message)) => {
-                    Self::response_error("ELEVENLABS_VOICE_CATALOG_FAILED", message)
-                }
+                Ok(Err(message)) => Self::response_error(error_code, message),
                 Err(error) => Self::response_error(
-                    "ELEVENLABS_VOICE_CATALOG_FAILED",
-                    format!("ElevenLabs voice discovery worker failed: {error}"),
+                    error_code,
+                    format!("{provider_name} voice discovery worker failed: {error}"),
                 ),
             };
         }
         if service_id.is_some() {
             return Self::response_error(
                 "INVALID_VOICE_CATALOG_QUERY",
-                "service_id is supported only with provider azure or elevenlabs",
+                "service_id is supported only with provider azure, elevenlabs, cartesia, or inworld",
             );
         }
         match qicut_voice_catalog::qicut_search_voice_catalog(

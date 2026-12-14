@@ -1,3 +1,5 @@
+2026-12-14 Cartesia 与 Inworld 实时音色发现：按本地 OpenFilm voice providers 接入 Cartesia /voices 与 Inworld /voices/v1/voices；Cartesia 固定 origin、Bearer key、版本头、100 条分页及 query/language/gender 服务端筛选，无搜索结果时保留其余筛选回退；Inworld 使用 Basic key 单次读取最多 1000 条，在本地按 language/gender/tag/all-words search 筛选，无匹配时回退到其余筛选结果。模型 ID 映射到现有 TTS adapter；Cartesia 不支持 tag，且两者不支持 featured 筛选，文档与接口均明确说明。MCP、Provider catalog、API、架构、README 和系统提示同步。未发起真实 provider 请求。
+
 2026-12-14 ElevenLabs 实时音色发现：对齐 OpenFilm voices provider，新增使用固定 https://api.elevenlabs.io 与受保护 xi-api-key 的 live voice catalog；每次读取有界首批 100 条，支持服务端 search、语言/性别/标签/模型筛选，搜索无结果时无 search 回退并返回说明。未提供 service_id 时继续提供 ElevenLabs 静态快照；不支持 live featured 筛选。MCP、Provider catalog、API、架构、README 与系统提示已同步。未请求真实 ElevenLabs API。
 
 2026-12-14 Canvas Azure Speech：canvas.generate_speech 新增 Azure 区域 voice 路由，要求显式 voice 与 Azure 专用服务头；Azure WAV 经正常项目素材导入、provenance 校验及稳定 asset ID 回连，保留 brief 复核和 operation_id 恢复行为。同步 MCP tool/capability、API、架构、README 与 AI 系统提示；未发起真实 Azure 请求。
