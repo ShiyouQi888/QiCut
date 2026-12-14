@@ -73,7 +73,7 @@ pub(super) fn qicut_select_mimo_asr_provider(
         Some("mimo" | "xiaomi_mimo") => {
             Err(format!("MiMo ASR supports only {QICUT_MIMO_ASR_MODEL}"))
         }
-        Some("openai_compatible" | "openai-compatible") => Ok(false),
+        Some("openai" | "openai_compatible" | "openai-compatible") => Ok(false),
         Some(provider) => Err(format!("unsupported transcription provider: {provider}")),
         None => Ok(supported_model),
     }

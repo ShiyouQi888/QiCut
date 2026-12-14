@@ -83,6 +83,10 @@ mod qicut_mimo_speech;
 mod qicut_nle_xml_package;
 #[path = "QiCutOpenAiImage.rs"]
 mod qicut_openai_image;
+#[path = "QiCutOpenAiService.rs"]
+mod qicut_openai_service;
+#[path = "QiCutOpenAiSpeech.rs"]
+mod qicut_openai_speech;
 #[path = "QiCutOpenRouterImage.rs"]
 mod qicut_openrouter_image;
 #[path = "QiCutOpenRouterVideo.rs"]
@@ -2075,6 +2079,12 @@ pub struct QiCutGoogleVideoGenerateInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutOpenAiSpeechModelsInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutOpenAiImageModelsInput {
     /// Project ID returned by project.inspect.
     pub project_id: String,
@@ -2315,19 +2325,19 @@ pub struct QiCutOpenRouterVideoTakeInput {
 pub struct QiCutAudioTranscribeInput {
     /// Project ID returned by project.inspect.
     pub project_id: String,
-    /// Stable ID returned by service.list; MiMo requires one of its official API origins.
+    /// Stable ID returned by service.list; native OpenAI, Groq, and MiMo require their matching official HTTPS origin.
     #[schemars(length(min = 1, max = 64))]
     pub service_id: String,
-    /// Transcription adapter; accepts OpenAI-compatible services or MiMo, inferred from model when omitted.
+    /// Transcription adapter: openai uses fixed-origin Whisper-1; openai_compatible uses a configured endpoint; groq and mimo select native providers. If omitted, known Groq/MiMo model IDs are inferred and other models use OpenAI-compatible.
     #[schemars(length(min = 1, max = 32))]
     pub provider: Option<String>,
-    /// OpenAI-compatible endpoint path. MiMo uses a fixed endpoint and rejects overrides.
+    /// OpenAI-compatible endpoint path. Native OpenAI, Groq, and MiMo routes use fixed endpoints and reject overrides.
     #[schemars(length(min = 1, max = 8192))]
     pub path: Option<String>,
     /// Registered QiCut audio or video asset; QiCut extracts and normalizes its first audio stream.
     #[schemars(length(min = 1, max = 128))]
     pub asset_id: String,
-    /// Transcription model understood by the configured OpenAI-compatible endpoint.
+    /// Transcription model; native OpenAI accepts only whisper-1.
     #[schemars(length(min = 1, max = 256))]
     pub model: String,
     /// Optional BCP-47 language hint, such as `zh` or `en`.
@@ -6157,6 +6167,7 @@ impl QiCutMcpServer {
                 "media.index_probe",
                 "media.index_preview",
                 "media.index_waveform",
+                "media.openai_asr_models",
                 "media.openai_image_models",
                 "media.openai_image_generate",
                 "media.google_image_models",
@@ -7150,6 +7161,7 @@ impl QiCutMcpServer {
                 json!("media.fal_image_take"),
                 json!("media.google_video_models"),
                 json!("media.google_video_generate"),
+                json!("media.openai_asr_models"),
                 json!("media.openai_image_models"),
                 json!("media.openai_image_generate"),
                 json!("media.google_image_models"),
@@ -12328,7 +12340,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "audio.transcribe",
-        description = "Transcribe one registered QiCut audio or video asset through a configured OpenAI-compatible endpoint or fixed-origin Groq Whisper/MiMo ASR. QiCut extracts the first audio stream and normalizes it to mono 16 kHz MP3 at 32 kbps; OpenAI-compatible uploads are capped at 25 MiB and Groq/MiMo source/prepared audio at 100 MiB. MiMo splits at pauses into chunks up to 30 seconds when FFmpeg can analyze the media; if splitting fails, one bounded full-file request is used. MiMo word times are approximate character-based estimates; Groq may return provider word timestamps. Returns text, timed words/segments, and source-relative WebVTT. Provider requests are sent once without automatic retry."
+        description = "Transcribe one registered QiCut audio or video asset through native fixed-origin OpenAI Whisper, a configured OpenAI-compatible endpoint, fixed-origin Groq Whisper, or MiMo ASR. Native OpenAI accepts whisper-1, sends verbose_json with provider word timestamps, and requires a protected service at exactly https://api.openai.com; its normalized upload is capped at 25 MiB. QiCut extracts the first audio stream and normalizes it to mono 16 kHz MP3 at 32 kbps. Groq/MiMo source and prepared audio are capped at 100 MiB. MiMo splits at pauses into chunks up to 30 seconds when FFmpeg can analyze the media; if splitting fails, one bounded full-file request is used. MiMo word times are approximate character-based estimates; Groq and OpenAI return provider word timestamps when available. Returns text, timed words/segments, and source-relative WebVTT. Provider requests are sent once without automatic retry."
     )]
     async fn audio_transcribe(
         &self,
@@ -12355,6 +12367,15 @@ impl QiCutMcpServer {
         if model.is_empty() {
             return Self::response_error("INVALID_TRANSCRIPTION_REQUEST", "model cannot be empty");
         }
+        let openai_asr = match qicut_openai_speech::qicut_select_openai_asr_provider(
+            input.provider.as_deref(),
+            model,
+        ) {
+            Ok(selected) => selected,
+            Err(message) => {
+                return Self::response_error("UNSUPPORTED_TRANSCRIPTION_PROVIDER", message);
+            }
+        };
         let groq_asr = match qicut_groq_speech::qicut_select_groq_asr_provider(
             input.provider.as_deref(),
             model,
@@ -12606,6 +12627,12 @@ impl QiCutMcpServer {
             });
             return Self::response_ok(result);
         }
+        if openai_asr && input.path.is_some() {
+            return Self::response_error(
+                "INVALID_TRANSCRIPTION_REQUEST",
+                "OpenAI Whisper uses a fixed endpoint; path overrides are not supported",
+            );
+        }
         let mut fields = vec![
             QiCutServiceFormFieldInput {
                 name: "model".to_owned(),
@@ -12653,15 +12680,19 @@ impl QiCutMcpServer {
         let store = self.store.clone();
         let request_project = project.clone();
         let service_id = input.service_id;
-        let path = match input.path {
-            Some(path) if path.trim().is_empty() => {
-                return Self::response_error(
-                    "INVALID_TRANSCRIPTION_REQUEST",
-                    "path cannot be blank",
-                );
+        let path = if openai_asr {
+            "/v1/audio/transcriptions".to_owned()
+        } else {
+            match input.path {
+                Some(path) if path.trim().is_empty() => {
+                    return Self::response_error(
+                        "INVALID_TRANSCRIPTION_REQUEST",
+                        "path cannot be blank",
+                    );
+                }
+                Some(path) => path,
+                None => "/v1/audio/transcriptions".to_owned(),
             }
-            Some(path) => path,
-            None => "/v1/audio/transcriptions".to_owned(),
         };
         let response = tokio::task::spawn_blocking(move || {
             let (mut body, content_type) = qicut_service_multipart_body(
@@ -12674,16 +12705,35 @@ impl QiCutMcpServer {
             qicut_service_multipart_add_speech_file(&mut body, &content_type, &speech_path)?;
             let services =
                 QiCutServiceStore::for_current_user().map_err(|error| error.to_string())?;
-            services
-                .call(
-                    &service_id,
-                    "POST",
-                    &path,
-                    &[],
-                    Some(&content_type),
-                    Some(body.as_slice()),
-                )
-                .map_err(|error| error.to_string())
+            if openai_asr {
+                qicut_openai_service::qicut_openai_validate_service(&services, &service_id)?;
+                services
+                    .call_fixed_origin_bounded(
+                        &service_id,
+                        qicut_openai_service::QICUT_OPENAI_API_ORIGIN,
+                        QiCutServiceRequest {
+                            method: "POST",
+                            path: &path,
+                            headers: &[],
+                            content_type: Some(&content_type),
+                            body: Some(body.as_slice()),
+                            response_completion: None,
+                        },
+                        qicut_openai_speech::QICUT_OPENAI_ASR_RESPONSE_LIMIT,
+                    )
+                    .map_err(|error| error.to_string())
+            } else {
+                services
+                    .call(
+                        &service_id,
+                        "POST",
+                        &path,
+                        &[],
+                        Some(&content_type),
+                        Some(body.as_slice()),
+                    )
+                    .map_err(|error| error.to_string())
+            }
         })
         .await;
         drop(speech_upload);
@@ -12700,19 +12750,31 @@ impl QiCutMcpServer {
             }
         };
         match qicut_parse_transcription_response(&response) {
-            Ok(transcription) => Self::response_ok(json!({
-                "project_id": input.project_id,
-                "asset_id": input.asset_id,
-                "service_id": response.service_id,
-                "model": model,
-                "prepared_audio_bytes": speech_bytes,
-                "source_kind": match asset.kind {
-                    QiCutAssetKind::Audio => "audio",
-                    QiCutAssetKind::Video => "video",
-                    QiCutAssetKind::Image => "image",
-                },
-                "transcription": transcription
-            })),
+            Ok(mut transcription) => {
+                if openai_asr && let Some(object) = transcription.as_object_mut() {
+                    object.insert(
+                        "word_timing_method".to_owned(),
+                        json!("provider word timestamps"),
+                    );
+                }
+                let mut result = json!({
+                    "project_id": input.project_id,
+                    "asset_id": input.asset_id,
+                    "service_id": response.service_id,
+                    "model": model,
+                    "prepared_audio_bytes": speech_bytes,
+                    "source_kind": match asset.kind {
+                        QiCutAssetKind::Audio => "audio",
+                        QiCutAssetKind::Video => "video",
+                        QiCutAssetKind::Image => "image",
+                    },
+                    "transcription": transcription
+                });
+                if openai_asr && let Some(object) = result.as_object_mut() {
+                    object.insert("provider".to_owned(), json!("openai"));
+                }
+                Self::response_ok(result)
+            }
             Err(message) => Self::response_error("TRANSCRIPTION_RESPONSE_INVALID", message),
         }
     }
@@ -15565,6 +15627,23 @@ impl QiCutMcpServer {
             "provider": "OpenRouter",
             "input_mode": "text_prompt_with_model_supported_registered_frames_or_reference_images_and_gemini_inline_video_edit",
             "models": qicut_openrouter_video_models()
+        }))
+    }
+
+    #[tool(
+        name = "media.openai_asr_models",
+        description = "List QiCut's offline OpenFilm-aligned OpenAI Whisper transcription model, fixed endpoint, verbose JSON response, word timestamp support, upload bound, and language/prompt hints. This is offline discovery; configure a protected service at exactly https://api.openai.com before transcription."
+    )]
+    fn openai_asr_models(
+        &self,
+        Parameters(input): Parameters<QiCutOpenAiSpeechModelsInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        Self::response_ok(json!({
+            "project_id": input.project_id,
+            "catalog": qicut_openai_speech::qicut_openai_asr_catalog()
         }))
     }
 

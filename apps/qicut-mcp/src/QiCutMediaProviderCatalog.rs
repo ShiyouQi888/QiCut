@@ -148,6 +148,18 @@ pub(super) fn qicut_media_provider_catalog(services: &[QiCutServiceSummary]) -> 
             "notes": "The offline model catalog lists four OpenFilm-aligned GPT Image 2.5/2.6 models and their output formats. PNG generation supports registered image references, one PNG mask or markup guide, eight aspect ratios, 1K/2K/4K sizing, quality, and transparency. GPT Image 2.6 supports bounded 2-16-frame GIF output at 20-2000 ms per frame; a 2.5 selection falls back to 2.6 Flare with a provider note, and GIF masks are unsupported. SVG generation and durable recovery of ambiguous one-shot calls are not included."
         }),
         json!({
+            "id": "openai_speech",
+            "name": "OpenAI Whisper transcription",
+            "media_kinds": ["audio"],
+            "actions": ["transcribe"],
+            "tools": ["media.openai_asr_models", "audio.transcribe"],
+            "configuration": {"required": true, "type": "configured_qicut_service", "https_origin": "https://api.openai.com", "matching_services": provider_service("api.openai.com")},
+            "may_contact_network": true,
+            "may_incur_provider_costs": true,
+            "automatic_submit_retry": false,
+            "notes": "Uses the fixed whisper-1 model and /v1/audio/transcriptions endpoint, verbose_json response, and provider word timestamps. Prepared mono 16 kHz MP3 uploads are limited to 25 MiB. Optional language and prompt hints are supported; endpoint overrides and automatic retries are disabled."
+        }),
+        json!({
             "id": "google_gemini_image",
             "name": "Google Gemini image generation",
             "media_kinds": ["image"],
