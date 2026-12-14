@@ -210,6 +210,7 @@ fn qicut_normalize_caption_look_style(
         .font_family
         .get_or_insert_with(|| "sans-serif".to_owned());
     style.font_weight.get_or_insert(400);
+    style.font_stretch_percent.get_or_insert(100);
     style.text_color.get_or_insert_with(|| "#ffffff".to_owned());
     style
         .background_color

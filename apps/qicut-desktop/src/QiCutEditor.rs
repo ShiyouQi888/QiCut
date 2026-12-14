@@ -8964,7 +8964,7 @@ fn qicut_caption_transcript_snapshot(
     })
 }
 
-pub(super) fn qicut_selected_caption_visual_values() -> Option<[String; 17]> {
+pub(super) fn qicut_selected_caption_visual_values() -> Option<[String; 18]> {
     let (track_id, styles, _) = qicut_selected_caption_styles()?;
     let state = qicut_lock_state()?;
     let sequence_id = state.selected_sequence_id.as_deref()?;
@@ -9055,11 +9055,14 @@ pub(super) fn qicut_selected_caption_visual_values() -> Option<[String; 17]> {
         visual
             .line_height_multiplier
             .map_or_else(String::new, |multiplier| format!("{multiplier:.3}")),
+        visual
+            .font_stretch_percent
+            .map_or_else(String::new, |percent| percent.to_string()),
     ])
 }
 
 pub(super) fn qicut_apply_selected_caption_visual_style(
-    values: [String; 17],
+    values: [String; 18],
 ) -> Result<(), String> {
     let [
         font_family,
@@ -9079,6 +9082,7 @@ pub(super) fn qicut_apply_selected_caption_visual_style(
         shadow_blur,
         shadow_color,
         line_height_multiplier,
+        font_stretch,
     ] = values;
     let font_family = font_family.trim();
     let font_family = (!font_family.is_empty()).then(|| font_family.to_owned());
@@ -9250,6 +9254,18 @@ pub(super) fn qicut_apply_selected_caption_visual_style(
                 .ok_or_else(|| "Line height must be from 0.5 to 5 times font size".to_owned())?,
         )
     };
+    let font_stretch = font_stretch.trim();
+    let font_stretch_percent = if font_stretch.is_empty() {
+        None
+    } else {
+        Some(
+            font_stretch
+                .parse::<u8>()
+                .ok()
+                .filter(|percent| (50..=200).contains(percent))
+                .ok_or_else(|| "Font stretch must be from 50 to 200 percent".to_owned())?,
+        )
+    };
 
     let state = qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
     let project = state
@@ -9293,6 +9309,7 @@ pub(super) fn qicut_apply_selected_caption_visual_style(
     let visual = QiCutCaptionVisualStyle {
         font_family,
         font_size_px: font_size,
+        font_stretch_percent,
         line_height_multiplier,
         text_color,
         background_color,

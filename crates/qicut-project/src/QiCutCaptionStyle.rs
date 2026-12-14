@@ -26,6 +26,10 @@ pub struct QiCutCaptionVisualStyle {
     #[schemars(range(min = 6, max = 400))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_size_px: Option<u32>,
+    /// Horizontal glyph scaling percentage for static font-stretch, from 50 through 200.
+    #[schemars(range(min = 50, max = 200))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_stretch_percent: Option<u8>,
     /// Cue line height as a unitless multiple of the computed font size, from 0.5 through 5.
     #[schemars(range(min = 0.5, max = 5))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -168,6 +172,9 @@ fn qicut_caption_visual_style_parse_block(style: &str, visual: &mut QiCutCaption
                     .filter(|number| number.is_finite() && (6.0..=400.0).contains(number))
                     .map(|number| number.round() as u32);
             }
+            "font-stretch" => {
+                visual.font_stretch_percent = qicut_caption_font_stretch_percent(value);
+            }
             "line-height" => {
                 visual.line_height_multiplier = qicut_caption_visual_line_height_multiplier(value);
             }
@@ -285,6 +292,26 @@ fn qicut_caption_visual_line_height_multiplier(value: &str) -> Option<f64> {
     (multiplier.is_finite() && (0.5..=5.0).contains(&multiplier)).then_some(multiplier)
 }
 
+/// Parse CSS font-stretch into a bounded whole-percent horizontal glyph scale.
+///
+/// ASS scales glyph geometry rather than selecting a matching font face or variable-font axis.
+pub fn qicut_caption_font_stretch_percent(value: &str) -> Option<u8> {
+    let value = value.trim().to_ascii_lowercase();
+    let percent = match value.as_str() {
+        "ultra-condensed" => 50.0,
+        "extra-condensed" => 62.5,
+        "condensed" => 75.0,
+        "semi-condensed" => 87.5,
+        "normal" => 100.0,
+        "semi-expanded" => 112.5,
+        "expanded" => 125.0,
+        "extra-expanded" => 150.0,
+        "ultra-expanded" => 200.0,
+        value => value.strip_suffix('%')?.trim().parse::<f64>().ok()?,
+    };
+    (percent.is_finite() && (50.0..=200.0).contains(&percent)).then(|| percent.round() as u8)
+}
+
 fn qicut_caption_cue_visual_style_marker(caption_id: &str) -> String {
     format!(
         "{QICUT_CAPTION_CUE_VISUAL_STYLE_MARKER} cue={} */",
@@ -318,6 +345,12 @@ pub fn qicut_update_caption_visual_styles(
         .is_some_and(|size| !(6..=400).contains(&size))
     {
         return Err("Font size must be from 6 to 400 pixels".to_owned());
+    }
+    if visual
+        .font_stretch_percent
+        .is_some_and(|percent| !(50..=200).contains(&percent))
+    {
+        return Err("Font stretch must be from 50 to 200 percent".to_owned());
     }
     if visual
         .line_height_multiplier
@@ -402,6 +435,7 @@ pub fn qicut_update_caption_visual_styles(
         .collect::<Vec<_>>();
     if font_family.is_none()
         && visual.font_size_px.is_none()
+        && visual.font_stretch_percent.is_none()
         && visual.line_height_multiplier.is_none()
         && text_color.is_none()
         && background_color.is_none()
@@ -433,6 +467,9 @@ pub fn qicut_update_caption_visual_styles(
     }
     if let Some(font_size_px) = visual.font_size_px {
         declarations.push(format!("  font-size: {font_size_px}px;"));
+    }
+    if let Some(font_stretch_percent) = visual.font_stretch_percent {
+        declarations.push(format!("  font-stretch: {font_stretch_percent}%;"));
     }
     if let Some(line_height_multiplier) = visual.line_height_multiplier {
         declarations.push(format!("  line-height: {line_height_multiplier:.3};"));

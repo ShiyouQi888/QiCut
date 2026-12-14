@@ -320,6 +320,8 @@ const QICUT_CONTROL_CAPTION_VISUAL_SHADOW_OFFSET_Y: u16 = 4436;
 const QICUT_CONTROL_CAPTION_VISUAL_SHADOW_OFFSET_Y_LABEL: u16 = 4437;
 const QICUT_CONTROL_CAPTION_VISUAL_LINE_HEIGHT: u16 = 4442;
 const QICUT_CONTROL_CAPTION_VISUAL_LINE_HEIGHT_LABEL: u16 = 4443;
+const QICUT_CONTROL_CAPTION_VISUAL_FONT_STRETCH: u16 = 4444;
+const QICUT_CONTROL_CAPTION_VISUAL_FONT_STRETCH_LABEL: u16 = 4445;
 const QICUT_CONTROL_CAPTION_SETTINGS: u16 = 4440;
 const QICUT_CONTROL_CAPTION_BROWSER: u16 = 4450;
 const QICUT_CONTROL_CAPTION_SETTINGS_LABEL: u16 = 4441;
@@ -2595,6 +2597,7 @@ unsafe fn qicut_create_caption_controls(hwnd: HWND) {
         QICUT_CONTROL_CAPTION_VISUAL_SHADOW_BLUR,
         QICUT_CONTROL_CAPTION_VISUAL_SHADOW_COLOR,
         QICUT_CONTROL_CAPTION_VISUAL_LINE_HEIGHT,
+        QICUT_CONTROL_CAPTION_VISUAL_FONT_STRETCH,
     ] {
         let class = qicut_wide("EDIT");
         let value = qicut_wide("");
@@ -2659,6 +2662,7 @@ unsafe fn qicut_create_caption_controls(hwnd: HWND) {
             QICUT_CONTROL_CAPTION_VISUAL_LINE_HEIGHT_LABEL,
             "Line height ×",
         ),
+        (QICUT_CONTROL_CAPTION_VISUAL_FONT_STRETCH_LABEL, "Stretch %"),
     ] {
         let class = qicut_wide("STATIC");
         let caption = qicut_wide(label);
@@ -4069,6 +4073,7 @@ unsafe fn qicut_layout_caption_controls(hwnd: HWND) {
         QICUT_CONTROL_CAPTION_VISUAL_SHADOW_BLUR,
         QICUT_CONTROL_CAPTION_VISUAL_SHADOW_COLOR,
         QICUT_CONTROL_CAPTION_VISUAL_LINE_HEIGHT,
+        QICUT_CONTROL_CAPTION_VISUAL_FONT_STRETCH,
     ]
     .map(|id| unsafe { GetDlgItem(hwnd, i32::from(id)) });
     let visual_labels = [
@@ -4089,6 +4094,7 @@ unsafe fn qicut_layout_caption_controls(hwnd: HWND) {
         QICUT_CONTROL_CAPTION_VISUAL_SHADOW_BLUR_LABEL,
         QICUT_CONTROL_CAPTION_VISUAL_SHADOW_COLOR_LABEL,
         QICUT_CONTROL_CAPTION_VISUAL_LINE_HEIGHT_LABEL,
+        QICUT_CONTROL_CAPTION_VISUAL_FONT_STRETCH_LABEL,
     ]
     .map(|id| unsafe { GetDlgItem(hwnd, i32::from(id)) });
     let visual_apply = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_CAPTION_VISUAL_APPLY)) };
@@ -5173,6 +5179,7 @@ unsafe fn qicut_sync_caption_visual_controls(hwnd: HWND) {
         QICUT_CONTROL_CAPTION_VISUAL_SHADOW_BLUR,
         QICUT_CONTROL_CAPTION_VISUAL_SHADOW_COLOR,
         QICUT_CONTROL_CAPTION_VISUAL_LINE_HEIGHT,
+        QICUT_CONTROL_CAPTION_VISUAL_FONT_STRETCH,
     ]
     .into_iter()
     .zip(values)
@@ -5207,6 +5214,7 @@ unsafe fn qicut_save_caption_visual_from_controls(hwnd: HWND) -> Result<(), Stri
         read(QICUT_CONTROL_CAPTION_VISUAL_SHADOW_BLUR)?,
         read(QICUT_CONTROL_CAPTION_VISUAL_SHADOW_COLOR)?,
         read(QICUT_CONTROL_CAPTION_VISUAL_LINE_HEIGHT)?,
+        read(QICUT_CONTROL_CAPTION_VISUAL_FONT_STRETCH)?,
     ];
     let family = values[0].clone();
     qicut_editor::qicut_apply_selected_caption_visual_style(values)?;

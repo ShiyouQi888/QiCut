@@ -820,3 +820,7 @@ Added the OpenFilm Groq provider's Whisper transcription and Orpheus speech work
 ## CTF/CLF LUT bake quality selection
 
 2026-12-14 media.lut_import now accepts optional bake_quality: balanced samples supported CTF/CLF chains into a 65³ tetrahedral LUT (the default), while high samples 129³ for greater transform fidelity at higher import time and storage cost. Direct tetrahedral LUT3D operations retain their source resolution. MCP returns the requested quality and effective baked_edge; a 100-million voxel-operation evaluation budget bounds expensive chains. Desktop imports and built-in catalogs retain the balanced default. This reduces sampling error but remains a baked approximation and does not complete the full OCIO scene-linear pipeline.
+
+## WebVTT static font-stretch
+
+2026-12-14 WebVTT cue CSS now maps `font-stretch` keywords and percentages from 50% through 200% into the shared ASS renderer's horizontal glyph scale, including the corresponding optional token in CSS `font` shorthand. `caption.set_visual_style` and the Win32 caption style panel expose the same 50–200% value, saved looks retain it, and MCP capability/API documentation describes it. CSS fractional percentages and condensed/expanded keywords round to a whole percent; ASS changes glyph geometry rather than selecting a matching font face or variable-font axis. Animated `font-stretch` is not modeled. Formatting, offline workspace compilation, strict Clippy, and diff checks passed; no tests or frame comparison were run.

@@ -12,7 +12,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use qicut_project::{QiCutCaptionCue, QiCutWebVttDocument};
+use qicut_project::{QiCutCaptionCue, QiCutWebVttDocument, qicut_caption_font_stretch_percent};
 #[path = "QiCutCaptionAnimation.rs"]
 mod qicut_caption_animation;
 use qicut_caption_animation::{
@@ -86,6 +86,7 @@ struct QiCutCaptionStaticShadow {
 struct QiCutCaptionStyle {
     font_family: String,
     font_size_px: u32,
+    font_stretch_percent: u8,
     canvas_short_edge_px: u32,
     line_height_css: Option<String>,
     letter_spacing_hundredths_px: i32,
@@ -116,6 +117,7 @@ impl QiCutCaptionStyle {
             font_size_px: (f64::from(canvas_short_edge_px) * 0.04)
                 .round()
                 .clamp(6.0, 400.0) as u32,
+            font_stretch_percent: 100,
             canvas_short_edge_px,
             line_height_css: None,
             letter_spacing_hundredths_px: 0,
@@ -177,6 +179,11 @@ impl QiCutCaptionStyle {
                         qicut_css_font_size_for_canvas(value, base_size, self.canvas_short_edge_px)
                     {
                         self.font_size_px = size;
+                    }
+                }
+                "font-stretch" => {
+                    if let Some(percent) = qicut_caption_font_stretch_percent(value) {
+                        self.font_stretch_percent = percent;
                     }
                 }
                 "line-height" => {
@@ -289,8 +296,9 @@ impl QiCutCaptionStyle {
 
     fn ass_override(&self) -> String {
         let mut tags = format!(
-            "\\fn{}\\fs{}\\fsp{:.2}\\b{}\\i{}\\scaps{}\\u{}\\s{}\\q{}\\1c{}\\1a&H{:02X}&\\3c{}\\bord{}",
+            "\\fn{}\\fscx{}\\fs{}\\fsp{:.2}\\b{}\\i{}\\scaps{}\\u{}\\s{}\\q{}\\1c{}\\1a&H{:02X}&\\3c{}\\bord{}",
             qicut_ass_field(&self.font_family),
+            self.font_stretch_percent,
             self.font_size_px,
             f64::from(self.letter_spacing_hundredths_px) / 100.0,
             i32::from(self.bold),
@@ -359,7 +367,7 @@ impl QiCutCaptionStyle {
             1
         };
         format!(
-            "Style: {name},{},{},{},{},{},{},{},{},{},{},100,100,{:.2},0,{border_style},{},{},{default_alignment},40,40,{default_margin},1\n",
+            "Style: {name},{},{},{},{},{},{},{},{},{},{},{},100,{:.2},0,{border_style},{},{},{default_alignment},40,40,{default_margin},1\n",
             qicut_ass_field(&self.font_family),
             self.font_size_px,
             primary.ass_ass(),
@@ -370,6 +378,7 @@ impl QiCutCaptionStyle {
             i32::from(self.italic),
             i32::from(self.underline),
             i32::from(self.strike),
+            self.font_stretch_percent,
             f64::from(self.letter_spacing_hundredths_px) / 100.0,
             self.outline_px,
             0,
@@ -1333,8 +1342,12 @@ fn qicut_apply_font_shorthand(style: &mut QiCutCaptionStyle, value: &str, base_s
     }) else {
         return;
     };
+    style.font_stretch_percent = 100;
     let parts = value.split_ascii_whitespace().collect::<Vec<_>>();
     for part in &parts[..size_index] {
+        if let Some(percent) = qicut_caption_font_stretch_percent(part) {
+            style.font_stretch_percent = percent;
+        }
         match *part {
             "italic" | "oblique" => style.italic = true,
             "bold" | "bolder" => style.bold = true,
