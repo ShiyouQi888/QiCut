@@ -24,7 +24,7 @@ pub(super) fn qicut_inworld_create_voice_clone(
         return Err("voice display name or description is invalid".to_owned());
     }
     if !qicut_inworld_clone_sample_is_wav(sample_wav) {
-        return Err("voice sample must be a bounded mono 48 kHz, 16-bit PCM WAV".to_owned());
+        return Err("voice sample must be a bounded mono 24 kHz, 16-bit PCM WAV".to_owned());
     }
 
     let mut request_body = serde_json::Map::new();

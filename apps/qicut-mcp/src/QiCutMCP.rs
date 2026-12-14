@@ -35,6 +35,8 @@ mod qicut_cartesia_voice_catalog;
 mod qicut_community_skills;
 #[path = "QiCutElevenLabsVoiceCatalog.rs"]
 mod qicut_elevenlabs_voice_catalog;
+#[path = "QiCutElevenLabsVoiceClones.rs"]
+mod qicut_elevenlabs_voice_clones;
 #[path = "QiCutFalAudioJobs.rs"]
 mod qicut_fal_audio_jobs;
 #[path = "QiCutFalImage.rs"]
@@ -130,6 +132,10 @@ use qicut_core::{
     QiCutTrackTransitionBatch, QiCutUserMediaLocationStore, qicut_plan_media_import_timeline,
     qicut_timeline_clipboard_with_captions,
 };
+use qicut_elevenlabs_voice_clones::{
+    qicut_elevenlabs_create_voice_clone, qicut_elevenlabs_delete_voice_clone,
+    qicut_elevenlabs_list_voice_clones,
+};
 use qicut_fal_audio_jobs::{QiCutFalAudioJob, QiCutFalAudioJobs};
 use qicut_fal_image::{
     QiCutFalImageRequest, qicut_fal_image_models, qicut_fal_image_plan,
@@ -161,7 +167,8 @@ use qicut_media::{
     QICUT_LOCAL_MEDIA_INDEX_FILENAME, QiCutMediaProbe, qicut_analyze_media_import,
     qicut_browse_openfilm_library, qicut_build_local_media_index, qicut_builtin_sound,
     qicut_find_local_media_index_entry, qicut_list_openfilm_library_categories,
-    qicut_openfilm_filter_effect, qicut_openfilm_library_item, qicut_prepare_inworld_voice_sample,
+    qicut_openfilm_filter_effect, qicut_openfilm_library_item,
+    qicut_prepare_elevenlabs_voice_sample, qicut_prepare_inworld_voice_sample,
     qicut_prepare_speech_upload, qicut_probe_local_media_index_entry, qicut_search_builtin_sounds,
     qicut_search_local_media, qicut_search_local_media_index_page, qicut_search_openfilm_filters,
     qicut_search_openfilm_library,
@@ -2335,26 +2342,35 @@ pub struct QiCutAudioVoiceCatalogInput {
 pub struct QiCutAudioVoiceCloneCreateInput {
     /// Project ID returned by project.inspect.
     pub project_id: String,
-    /// Stable ID returned by service.list for the protected Inworld service at https://api.inworld.ai.
+    /// Clone provider; accepts `inworld` or `elevenlabs`, and defaults to `inworld`.
+    #[schemars(length(min = 1, max = 32))]
+    pub provider: Option<String>,
+    /// Stable ID returned by service.list for the provider's protected exact-origin service.
     #[schemars(length(min = 1, max = 64))]
     pub service_id: String,
-    /// Registered project audio asset to use as the voice sample; QiCut sends at most its first 30 seconds to Inworld.
+    /// Registered project audio asset to use as a voice sample; Inworld takes the first 30 seconds and ElevenLabs up to 180 seconds.
     #[schemars(length(min = 1, max = 128))]
     pub asset_id: String,
-    /// Display name for the new Inworld workspace voice.
+    /// Display name for the new provider voice.
     #[schemars(length(min = 1, max = 64))]
     pub display_name: String,
     /// Optional description for the new voice.
     #[schemars(length(max = 500))]
     pub description: Option<String>,
+    /// Optional language label; supported only by ElevenLabs.
+    #[schemars(length(max = 64))]
+    pub language: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutAudioVoiceCloneListInput {
-    /// Stable ID returned by service.list for the protected Inworld service at https://api.inworld.ai.
+    /// Clone provider; accepts `inworld` or `elevenlabs`, and defaults to `inworld`.
+    #[schemars(length(min = 1, max = 32))]
+    pub provider: Option<String>,
+    /// Stable ID returned by service.list for the provider's protected exact-origin service.
     #[schemars(length(min = 1, max = 64))]
     pub service_id: String,
-    /// Zero-based offset into the account's Inworld custom voices; maximum 2000.
+    /// Zero-based offset; Inworld lists at most 2000 voices and ElevenLabs at most 3000.
     pub offset: Option<u32>,
     /// Page size from 1 through 100; defaults to 30.
     pub limit: Option<u16>,
@@ -2362,7 +2378,10 @@ pub struct QiCutAudioVoiceCloneListInput {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutAudioVoiceCloneDeleteInput {
-    /// Stable ID returned by service.list for the protected Inworld service at https://api.inworld.ai.
+    /// Clone provider; accepts `inworld` or `elevenlabs`, and defaults to `inworld`.
+    #[schemars(length(min = 1, max = 32))]
+    pub provider: Option<String>,
+    /// Stable ID returned by service.list for the provider's protected exact-origin service.
     #[schemars(length(min = 1, max = 64))]
     pub service_id: String,
     /// Exact voice_id returned by audio.voice_clone_list or audio.voice_clone_create.
@@ -5807,7 +5826,7 @@ impl QiCutMcpServer {
                     "fal": ["text", "first", "first_last", "references", "omni", "voice_reference", "video_to_video", "talking_picture", "lip_sync"],
                     "volcengine": ["text", "first", "first_last", "references"]
                 },
-                "speech": "audio.voice_catalog searches bundled snapshots and queries live Azure, ElevenLabs, Cartesia, and Inworld catalogs through explicit protected service IDs; audio.voice_clone_create uploads at most the first 30 seconds of registered audio for an Inworld clone; audio.voice_clone_list reads owned IVC clones; audio.voice_clone_delete verifies ownership before deletion; audio.synthesize supports Azure Speech regional voices plus protected OpenAI-compatible, Groq Orpheus, ElevenLabs, Inworld, Cartesia, Doubao, Google Gemini, and MiMo adapters. canvas.generate_speech runs speech briefs through Azure Speech regional voices, protected OpenAI-compatible TTS, or fixed-origin Groq Orpheus, ElevenLabs, and Inworld adapters; Groq, ElevenLabs, and Inworld accept only spoken prompt text and the imported audio asset is linked back to the node",
+                "speech": "audio.voice_catalog searches bundled snapshots and queries live Azure, ElevenLabs, Cartesia, and Inworld catalogs through explicit protected service IDs; audio.voice_clone_create uploads registered audio normalized to mono 24 kHz PCM WAV, using at most 30 seconds for Inworld or 180 seconds for ElevenLabs; audio.voice_clone_list reads owned Inworld IVC and ElevenLabs cloned voices; audio.voice_clone_delete verifies ownership before deletion; audio.synthesize supports Azure Speech regional voices plus protected OpenAI-compatible, Groq Orpheus, ElevenLabs, Inworld, Cartesia, Doubao, Google Gemini, and MiMo adapters. canvas.generate_speech runs speech briefs through Azure Speech regional voices, protected OpenAI-compatible TTS, or fixed-origin Groq Orpheus, ElevenLabs, and Inworld adapters; Groq, ElevenLabs, and Inworld accept only spoken prompt text and the imported audio asset is linked back to the node",
                 "music_and_sound_effects": "canvas.generate_audio runs music and sound_effect briefs through protected ElevenLabs, Doubao, or Fal services, each restricted to its exact HTTPS API origin; Fal queue jobs are durably checkpointed and resumed without another submission, and imported audio is linked back to the node"
             },
             "read_only_resources": {
@@ -13358,25 +13377,41 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "audio.voice_clone_create",
-        description = "Create one Inworld instant voice clone from a registered QiCut project audio asset. QiCut extracts at most the first 30 seconds as mono 48 kHz, 16-bit PCM WAV and uploads it to the configured exact-origin Inworld account with background-noise removal. This uploads personal audio and creates an external account resource; obtain user approval first. Uses protected Basic credentials and does not retry. If the result is ambiguous, inspect audio.voice_clone_list before submitting again.",
+        description = "Create one Inworld or ElevenLabs instant voice clone from a registered QiCut project audio asset. Select provider=inworld (default) or provider=elevenlabs. QiCut converts the first audio stream to mono 24 kHz, 16-bit PCM WAV, requires 5 seconds of speech, and sends at most 30 seconds to Inworld or 180 seconds to ElevenLabs. ElevenLabs additionally accepts an optional language label and requires an eligible paid account plan. This uploads personal audio and creates an external account resource; obtain user approval first. Uses protected credentials and does not retry. If the result is ambiguous, inspect audio.voice_clone_list before submitting again.",
         annotations(read_only_hint = false)
     )]
     async fn audio_voice_clone_create(
         &self,
         Parameters(input): Parameters<QiCutAudioVoiceCloneCreateInput>,
     ) -> Json<QiCutToolResponse> {
+        let provider = input
+            .provider
+            .as_deref()
+            .unwrap_or("inworld")
+            .trim()
+            .to_ascii_lowercase();
         let display_name = input.display_name.trim();
         let description = input
             .description
             .as_deref()
             .map(str::trim)
             .filter(|description| !description.is_empty());
-        if display_name.is_empty()
+        let language = input
+            .language
+            .as_deref()
+            .map(str::trim)
+            .filter(|language| !language.is_empty());
+        if !matches!(provider.as_str(), "inworld" | "elevenlabs")
+            || display_name.is_empty()
             || display_name.chars().count() > 64
             || display_name.chars().any(char::is_control)
             || description.is_some_and(|description| {
                 description.chars().count() > 500 || description.chars().any(char::is_control)
             })
+            || language.is_some_and(|language| {
+                language.chars().count() > 64 || language.chars().any(char::is_control)
+            })
+            || (provider == "inworld" && language.is_some())
             || input.asset_id.is_empty()
             || input.asset_id.chars().count() > 128
             || input.asset_id.chars().any(char::is_control)
@@ -13386,7 +13421,7 @@ impl QiCutMcpServer {
         {
             return Self::response_error(
                 "INVALID_VOICE_CLONE_REQUEST",
-                "service_id, asset_id, display_name, or description is invalid",
+                "provider, service_id, asset_id, display_name, description, or language is invalid; language labels are supported only by ElevenLabs",
             );
         }
         let project = match self.project_for(&input.project_id) {
@@ -13417,29 +13452,53 @@ impl QiCutMcpServer {
             Ok(path) => path,
             Err(error) => return Self::response_error(error.code(), error.to_string()),
         };
-        let prepared_sample = match qicut_prepare_inworld_voice_sample(&source_path).await {
+        let prepared_sample = match provider.as_str() {
+            "inworld" => qicut_prepare_inworld_voice_sample(&source_path).await,
+            "elevenlabs" => qicut_prepare_elevenlabs_voice_sample(&source_path).await,
+            _ => unreachable!("provider was validated above"),
+        };
+        let prepared_sample = match prepared_sample {
             Ok(sample) => sample,
             Err(error) => {
                 return Self::response_error("VOICE_SAMPLE_PREPARATION_FAILED", error.to_string());
             }
         };
-        let sample_bytes = prepared_sample.bytes().to_vec();
+        let sample_bytes = Zeroizing::new(prepared_sample.bytes().to_vec());
         drop(prepared_sample);
         let service_id = input.service_id.trim().to_owned();
+        let provider_name = if provider == "inworld" {
+            "Inworld"
+        } else {
+            "ElevenLabs"
+        };
         let display_name = display_name.to_owned();
         let description = description.map(str::to_owned);
+        let language = language.map(str::to_owned);
         let worker_asset_id = source_asset_id;
+        let worker_provider = provider.clone();
         let result = tokio::task::spawn_blocking(move || {
             let services =
                 QiCutServiceStore::for_current_user().map_err(|error| error.to_string())?;
-            qicut_inworld_create_voice_clone(
-                &services,
-                &service_id,
-                &worker_asset_id,
-                &display_name,
-                description.as_deref(),
-                &sample_bytes,
-            )
+            match worker_provider.as_str() {
+                "inworld" => qicut_inworld_create_voice_clone(
+                    &services,
+                    &service_id,
+                    &worker_asset_id,
+                    &display_name,
+                    description.as_deref(),
+                    &sample_bytes,
+                ),
+                "elevenlabs" => qicut_elevenlabs_create_voice_clone(
+                    &services,
+                    &service_id,
+                    &worker_asset_id,
+                    &display_name,
+                    description.as_deref(),
+                    language.as_deref(),
+                    &sample_bytes,
+                ),
+                _ => unreachable!("provider was validated before the worker started"),
+            }
         })
         .await;
         match result {
@@ -13450,15 +13509,15 @@ impl QiCutMcpServer {
                 Self::response_ok(result)
             }
             Ok(Err(message)) => Self::response_error(
-                "INWORLD_VOICE_CLONE_FAILED",
+                "VOICE_CLONE_FAILED",
                 format!(
-                    "{message}. Provider requests are not retried; inspect audio.voice_clone_list before retrying an ambiguous create."
+                    "{message}. {provider_name} requests are not retried; inspect audio.voice_clone_list before retrying an ambiguous create."
                 ),
             ),
             Err(error) => Self::response_error(
-                "INWORLD_VOICE_CLONE_FAILED",
+                "VOICE_CLONE_FAILED",
                 format!(
-                    "Inworld voice clone worker failed: {error}. Provider requests are not retried; inspect audio.voice_clone_list before retrying an ambiguous create."
+                    "{provider_name} voice clone worker failed: {error}. Provider requests are not retried; inspect audio.voice_clone_list before retrying an ambiguous create."
                 ),
             ),
         }
@@ -13466,57 +13525,85 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "audio.voice_clone_list",
-        description = "List bounded Inworld custom voice clones (source IVC) from the configured exact-origin account. Returns voice IDs, names, descriptions, language, totals, and pagination; it does not include built-in voices or expose credentials.",
+        description = "List bounded owned clones from the configured Inworld or ElevenLabs account. Select provider=inworld (default) or provider=elevenlabs. Inworld lists source IVC voices with pageSize=2000; ElevenLabs follows at most 30 cursor pages of cloned voices, filtering out voices not owned by the key. Credentials are never returned.",
         annotations(read_only_hint = true)
     )]
     async fn audio_voice_clone_list(
         &self,
         Parameters(input): Parameters<QiCutAudioVoiceCloneListInput>,
     ) -> Json<QiCutToolResponse> {
-        if input.service_id.trim().is_empty()
+        let provider = input
+            .provider
+            .as_deref()
+            .unwrap_or("inworld")
+            .trim()
+            .to_ascii_lowercase();
+        if !matches!(provider.as_str(), "inworld" | "elevenlabs")
+            || input.service_id.trim().is_empty()
             || input.service_id.chars().count() > 64
             || input.service_id.chars().any(char::is_control)
         {
             return Self::response_error(
                 "INVALID_VOICE_CLONE_QUERY",
-                "service_id must contain 1-64 printable characters",
+                "provider must be inworld or elevenlabs, and service_id must contain 1-64 printable characters",
             );
         }
         let offset = usize::try_from(input.offset.unwrap_or(0)).unwrap_or(usize::MAX);
         let limit = usize::from(input.limit.unwrap_or(30));
-        if offset > 2000 || limit == 0 || limit > 100 {
+        let maximum_offset = if provider == "inworld" { 2000 } else { 3000 };
+        if offset > maximum_offset || limit == 0 || limit > 100 {
             return Self::response_error(
                 "INVALID_VOICE_CLONE_QUERY",
-                "offset must be at most 2000 and limit must be between 1 and 100",
+                format!(
+                    "offset must be at most {maximum_offset} and limit must be between 1 and 100"
+                ),
             );
         }
         let service_id = input.service_id.trim().to_owned();
+        let provider_name = if provider == "inworld" {
+            "Inworld"
+        } else {
+            "ElevenLabs"
+        };
         let result = tokio::task::spawn_blocking(move || {
             let services =
                 QiCutServiceStore::for_current_user().map_err(|error| error.to_string())?;
-            qicut_inworld_list_voice_clones(&services, &service_id, offset, limit)
+            match provider.as_str() {
+                "inworld" => qicut_inworld_list_voice_clones(&services, &service_id, offset, limit),
+                "elevenlabs" => {
+                    qicut_elevenlabs_list_voice_clones(&services, &service_id, offset, limit)
+                }
+                _ => unreachable!("provider was validated before the worker started"),
+            }
         })
         .await;
         match result {
             Ok(Ok(result)) => Self::response_ok(result),
-            Ok(Err(message)) => Self::response_error("INWORLD_VOICE_CLONE_LIST_FAILED", message),
+            Ok(Err(message)) => Self::response_error("VOICE_CLONE_LIST_FAILED", message),
             Err(error) => Self::response_error(
-                "INWORLD_VOICE_CLONE_LIST_FAILED",
-                format!("Inworld voice clone listing worker failed: {error}"),
+                "VOICE_CLONE_LIST_FAILED",
+                format!("{provider_name} voice clone listing worker failed: {error}"),
             ),
         }
     }
 
     #[tool(
         name = "audio.voice_clone_delete",
-        description = "Permanently delete one Inworld custom voice clone from the configured account. QiCut first verifies the exact voice_id is an owned Inworld IVC clone, then calls the fixed-origin delete endpoint once. This is an external destructive action; obtain explicit user approval first. It cannot be undone and is never retried automatically.",
+        description = "Permanently delete one owned Inworld or ElevenLabs clone. Select provider=inworld (default) or provider=elevenlabs. QiCut verifies the exact voice_id belongs to the current account before sending one fixed-origin DELETE. This is an external destructive action; obtain explicit user approval first. It cannot be undone and is never retried automatically.",
         annotations(read_only_hint = false)
     )]
     async fn audio_voice_clone_delete(
         &self,
         Parameters(input): Parameters<QiCutAudioVoiceCloneDeleteInput>,
     ) -> Json<QiCutToolResponse> {
-        if input.service_id.trim().is_empty()
+        let provider = input
+            .provider
+            .as_deref()
+            .unwrap_or("inworld")
+            .trim()
+            .to_ascii_lowercase();
+        if !matches!(provider.as_str(), "inworld" | "elevenlabs")
+            || input.service_id.trim().is_empty()
             || input.service_id.chars().count() > 64
             || input.service_id.chars().any(char::is_control)
             || input.voice_id.trim().is_empty()
@@ -13525,24 +13612,40 @@ impl QiCutMcpServer {
         {
             return Self::response_error(
                 "INVALID_VOICE_CLONE_REQUEST",
-                "service_id and voice_id must contain printable text within their documented limits",
+                "provider must be inworld or elevenlabs, and service_id/voice_id must be printable text within their documented limits",
             );
         }
         let service_id = input.service_id.trim().to_owned();
         let voice_id = input.voice_id.trim().to_owned();
+        let worker_provider = provider.clone();
         let worker_voice_id = voice_id.clone();
         let result = tokio::task::spawn_blocking(move || {
             let services =
                 QiCutServiceStore::for_current_user().map_err(|error| error.to_string())?;
-            qicut_inworld_delete_voice_clone(&services, &service_id, &worker_voice_id)
+            match worker_provider.as_str() {
+                "inworld" => {
+                    qicut_inworld_delete_voice_clone(&services, &service_id, &worker_voice_id)
+                }
+                "elevenlabs" => {
+                    qicut_elevenlabs_delete_voice_clone(&services, &service_id, &worker_voice_id)
+                }
+                _ => unreachable!("provider was validated before the worker started"),
+            }
         })
         .await;
         match result {
             Ok(Ok(result)) => Self::response_ok(result),
-            Ok(Err(message)) => Self::response_error("INWORLD_VOICE_CLONE_DELETE_FAILED", message),
+            Ok(Err(message)) => Self::response_error("VOICE_CLONE_DELETE_FAILED", message),
             Err(error) => Self::response_error(
-                "INWORLD_VOICE_CLONE_DELETE_FAILED",
-                format!("Inworld voice clone deletion worker failed: {error}"),
+                "VOICE_CLONE_DELETE_FAILED",
+                format!(
+                    "{} voice clone deletion worker failed: {error}",
+                    if provider == "inworld" {
+                        "Inworld"
+                    } else {
+                        "ElevenLabs"
+                    }
+                ),
             ),
         }
     }

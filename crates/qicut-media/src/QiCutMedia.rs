@@ -24,12 +24,13 @@ pub use qicut_openfilm_filters::{
     qicut_openfilm_filter_effect, qicut_search_openfilm_filters,
 };
 
-#[path = "QiCutInworldVoiceSample.rs"]
-mod qicut_inworld_voice_sample;
-pub use qicut_inworld_voice_sample::{
-    QICUT_INWORLD_VOICE_SAMPLE_MAX_DURATION_SECONDS, QICUT_INWORLD_VOICE_SAMPLE_MAX_OUTPUT_BYTES,
-    QICUT_INWORLD_VOICE_SAMPLE_MAX_SOURCE_BYTES, QiCutInworldVoiceSampleError,
-    QiCutPreparedInworldVoiceSample, qicut_prepare_inworld_voice_sample,
+#[path = "QiCutVoiceSample.rs"]
+mod qicut_voice_sample;
+pub use qicut_voice_sample::{
+    QICUT_ELEVENLABS_VOICE_SAMPLE_MAX_DURATION_SECONDS,
+    QICUT_INWORLD_VOICE_SAMPLE_MAX_DURATION_SECONDS, QICUT_VOICE_SAMPLE_MAX_SOURCE_BYTES,
+    QiCutPreparedVoiceSample, QiCutVoiceSampleError, qicut_prepare_elevenlabs_voice_sample,
+    qicut_prepare_inworld_voice_sample,
 };
 
 const QICUT_FFPROBE_TIMEOUT: Duration = Duration::from_secs(30);

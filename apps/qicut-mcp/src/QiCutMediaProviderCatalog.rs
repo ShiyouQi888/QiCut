@@ -163,13 +163,13 @@ pub(super) fn qicut_media_provider_catalog(services: &[QiCutServiceSummary]) -> 
             "id": "elevenlabs",
             "name": "ElevenLabs speech, music, and sound effects",
             "media_kinds": ["audio"],
-            "actions": ["list_voices", "synthesize_speech", "generate_music", "generate_sound_effect"],
-            "tools": ["audio.voice_catalog", "audio.synthesize", "canvas.generate_speech", "canvas.generate_audio"],
+            "actions": ["list_voices", "list_voice_clones", "create_voice_clone", "delete_voice_clone", "synthesize_speech", "generate_music", "generate_sound_effect"],
+            "tools": ["audio.voice_catalog", "audio.voice_clone_list", "audio.voice_clone_create", "audio.voice_clone_delete", "audio.synthesize", "canvas.generate_speech", "canvas.generate_audio"],
             "configuration": {"required": true, "type": "configured_qicut_service", "https_origin": "https://api.elevenlabs.io", "matching_services": provider_service("api.elevenlabs.io")},
             "may_contact_network": true,
             "may_incur_provider_costs": true,
             "automatic_submit_retry": false,
-            "notes": "Voice discovery can query the live account catalog through audio.voice_catalog using this exact-origin service; music and sound-effect generation and TTS use separate supported models and request shapes, and connected note/style/markup fields are only accepted by the Canvas audio endpoint."
+            "notes": "Live voices and owned cloned voices are discoverable through audio.voice_catalog and audio.voice_clone_list. Clone creation uploads a registered audio sample (5-180 seconds, mono 24 kHz PCM WAV) to the exact-origin service, may require an eligible paid plan, and stores an external account voice; delete verifies ownership. Clone requests use protected xi-api-key credentials and no automatic retry."
         }),
         json!({
             "id": "inworld",
@@ -181,7 +181,7 @@ pub(super) fn qicut_media_provider_catalog(services: &[QiCutServiceSummary]) -> 
             "may_contact_network": true,
             "may_incur_provider_costs": true,
             "automatic_submit_retry": false,
-            "notes": "Live voices and owned IVC clones are discoverable through audio.voice_catalog and audio.voice_clone_list. audio.voice_clone_create uploads a registered audio sample (first 30 seconds maximum) and creates an external clone; audio.voice_clone_delete verifies clone ownership and permanently deletes it. Clone operations use protected Basic credentials, the exact Inworld origin, and no automatic retry."
+            "notes": "Live voices and owned IVC clones are discoverable through audio.voice_catalog and audio.voice_clone_list. audio.voice_clone_create uploads a registered audio sample (first 30 seconds maximum after mono 24 kHz conversion) and creates an external clone; audio.voice_clone_delete verifies clone ownership and permanently deletes it. Clone operations use protected Basic credentials, the exact Inworld origin, and no automatic retry."
         }),
         json!({
             "id": "cartesia",
