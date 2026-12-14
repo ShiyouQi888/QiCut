@@ -181,7 +181,7 @@ pub(super) fn qicut_media_provider_catalog(services: &[QiCutServiceSummary]) -> 
             "may_contact_network": true,
             "may_incur_provider_costs": true,
             "automatic_submit_retry": false,
-            "notes": "Live voices and owned cloned voices are discoverable through audio.voice_catalog and audio.voice_clone_list. Clone creation uploads a registered audio sample (5-180 seconds, mono 24 kHz PCM WAV) to the exact-origin service, may require an eligible paid plan, and stores an external account voice; delete verifies ownership. Clone requests use protected xi-api-key credentials and no automatic retry."
+            "notes": "Live voices and owned cloned voices are discoverable through audio.voice_catalog and audio.voice_clone_list. Clone creation requires consent_confirmed=true after explicit user confirmation of permission to clone and use the voice, then uploads a registered audio sample (5-180 seconds, mono 24 kHz PCM WAV) to the exact-origin service; it may require an eligible paid plan and stores an external account voice. Delete verifies ownership. Clone requests use protected xi-api-key credentials and no automatic retry."
         }),
         json!({
             "id": "inworld",
@@ -193,7 +193,7 @@ pub(super) fn qicut_media_provider_catalog(services: &[QiCutServiceSummary]) -> 
             "may_contact_network": true,
             "may_incur_provider_costs": true,
             "automatic_submit_retry": false,
-            "notes": "Live voices and owned IVC clones are discoverable through audio.voice_catalog and audio.voice_clone_list. audio.voice_clone_create uploads a registered audio sample (first 30 seconds maximum after mono 24 kHz conversion) and creates an external clone; audio.voice_clone_delete verifies clone ownership and permanently deletes it. Clone operations use protected Basic credentials, the exact Inworld origin, and no automatic retry."
+            "notes": "Live voices and owned IVC clones are discoverable through audio.voice_catalog and audio.voice_clone_list. audio.voice_clone_create requires consent_confirmed=true after explicit user confirmation of permission to clone and use the voice, then uploads a registered audio sample (first 30 seconds maximum after mono 24 kHz conversion) and creates an external clone; audio.voice_clone_delete verifies clone ownership and permanently deletes it. Clone operations use protected Basic credentials, the exact Inworld origin, and no automatic retry."
         }),
         json!({
             "id": "cartesia",

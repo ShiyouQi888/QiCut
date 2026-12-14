@@ -2407,6 +2407,8 @@ pub struct QiCutAudioVoiceCloneCreateInput {
     /// Registered project audio asset to use as a voice sample; Inworld takes the first 30 seconds and ElevenLabs up to 180 seconds.
     #[schemars(length(min = 1, max = 128))]
     pub asset_id: String,
+    /// The user explicitly confirmed they have permission to clone and use the recorded voice. Required before any sample read or upload.
+    pub consent_confirmed: bool,
     /// Display name for the new provider voice.
     #[schemars(length(min = 1, max = 64))]
     pub display_name: String,
@@ -5882,7 +5884,7 @@ impl QiCutMcpServer {
                     "fal": ["text", "first", "first_last", "references", "omni", "voice_reference", "video_to_video", "talking_picture", "lip_sync"],
                     "volcengine": ["text", "first", "first_last", "references"]
                 },
-                "speech": "audio.voice_catalog searches bundled snapshots and queries live Azure, ElevenLabs, Cartesia, and Inworld catalogs through explicit protected service IDs; audio.voice_clone_create uploads registered audio normalized to mono 24 kHz PCM WAV, using at most 30 seconds for Inworld or 180 seconds for ElevenLabs; audio.voice_clone_list reads owned Inworld IVC and ElevenLabs cloned voices; audio.voice_clone_delete verifies ownership before deletion; audio.synthesize supports Azure Speech regional voices plus protected OpenAI-compatible, Groq Orpheus, ElevenLabs, Inworld, Cartesia, Doubao, Google Gemini, and MiMo adapters. canvas.generate_speech runs speech briefs through Azure Speech regional voices, protected OpenAI-compatible TTS, or fixed-origin Groq Orpheus, ElevenLabs, and Inworld adapters; Groq, ElevenLabs, and Inworld accept only spoken prompt text and the imported audio asset is linked back to the node",
+                "speech": "audio.voice_catalog searches bundled snapshots and queries live Azure, ElevenLabs, Cartesia, and Inworld catalogs through explicit protected service IDs; audio.voice_clone_create requires consent_confirmed=true after explicit user confirmation of permission to clone and use the recorded voice, then uploads registered audio normalized to mono 24 kHz PCM WAV, using at most 30 seconds for Inworld or 180 seconds for ElevenLabs; audio.voice_clone_list reads owned Inworld IVC and ElevenLabs cloned voices; audio.voice_clone_delete verifies ownership before deletion; audio.synthesize supports Azure Speech regional voices plus protected OpenAI-compatible, Groq Orpheus, ElevenLabs, Inworld, Cartesia, Doubao, Google Gemini, and MiMo adapters. canvas.generate_speech runs speech briefs through Azure Speech regional voices, protected OpenAI-compatible TTS, or fixed-origin Groq Orpheus, ElevenLabs, and Inworld adapters; Groq, ElevenLabs, and Inworld accept only spoken prompt text and the imported audio asset is linked back to the node",
                 "music_and_sound_effects": "canvas.generate_audio runs music and sound_effect briefs through protected ElevenLabs, Doubao, or Fal services, each restricted to its exact HTTPS API origin; Fal queue jobs are durably checkpointed and resumed without another submission, and imported audio is linked back to the node"
             },
             "read_only_resources": {
@@ -13466,13 +13468,19 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "audio.voice_clone_create",
-        description = "Create one Inworld or ElevenLabs instant voice clone from a registered QiCut project audio asset. Select provider=inworld (default) or provider=elevenlabs. QiCut converts the first audio stream to mono 24 kHz, 16-bit PCM WAV, requires 5 seconds of speech, and sends at most 30 seconds to Inworld or 180 seconds to ElevenLabs. ElevenLabs additionally accepts an optional language label and requires an eligible paid account plan. This uploads personal audio and creates an external account resource; obtain user approval first. Uses protected credentials and does not retry. If the result is ambiguous, inspect audio.voice_clone_list before submitting again.",
+        description = "Create one Inworld or ElevenLabs instant voice clone from a registered QiCut project audio asset. Set consent_confirmed=true only after the user explicitly confirms they have permission to clone and use the recorded voice; QiCut rejects the request before reading or uploading the sample otherwise. Select provider=inworld (default) or provider=elevenlabs. QiCut converts the first audio stream to mono 24 kHz, 16-bit PCM WAV, requires 5 seconds of speech, and sends at most 30 seconds to Inworld or 180 seconds to ElevenLabs. ElevenLabs additionally accepts an optional language label and requires an eligible paid account plan. This uploads personal audio and creates an external account resource; obtain user approval first. Uses protected credentials and does not retry. If the result is ambiguous, inspect audio.voice_clone_list before submitting again.",
         annotations(read_only_hint = false)
     )]
     async fn audio_voice_clone_create(
         &self,
         Parameters(input): Parameters<QiCutAudioVoiceCloneCreateInput>,
     ) -> Json<QiCutToolResponse> {
+        if !input.consent_confirmed {
+            return Self::response_error(
+                "VOICE_CLONE_CONSENT_REQUIRED",
+                "Confirm that you have permission to clone and use this recorded voice before QiCut reads or uploads the sample",
+            );
+        }
         let provider = input
             .provider
             .as_deref()
