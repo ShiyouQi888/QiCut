@@ -67,6 +67,8 @@ mod qicut_groq_speech;
 mod qicut_inworld_voice_catalog;
 #[path = "QiCutInworldVoiceClones.rs"]
 mod qicut_inworld_voice_clones;
+#[path = "QiCutKeenableSearch.rs"]
+mod qicut_keenable_search;
 #[path = "QiCutLibraryPreview.rs"]
 mod qicut_library_preview;
 #[path = "QiCutLiveVoiceCatalog.rs"]
@@ -1199,6 +1201,30 @@ pub struct QiCutBraveWebSearchInput {
     /// One to 32 query phrases. QiCut sends at most three to Brave and reports the remaining phrases as ignored.
     #[schemars(length(min = 1, max = 32))]
     pub query: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutKeenableWebSearchInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+    /// Stable ID returned by service.list for Keenable at https://api.keenable.ai; a saved API key is optional.
+    #[schemars(length(min = 1, max = 64))]
+    pub service_id: String,
+    /// One to 32 query phrases; at most three are sent and the remaining phrases are reported as ignored.
+    #[schemars(length(min = 1, max = 32))]
+    pub query: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutKeenableWebExtractInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+    /// Stable ID returned by service.list for Keenable at https://api.keenable.ai; a saved API key is optional.
+    #[schemars(length(min = 1, max = 64))]
+    pub service_id: String,
+    /// One to 32 public HTTP or HTTPS pages; at most three are read and the rest are reported as ignored.
+    #[schemars(length(min = 1, max = 32))]
+    pub url: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -6175,6 +6201,8 @@ impl QiCutMcpServer {
                 "asset.relink_links",
                 "media.search_local",
                 "media.brave_web_search",
+                "media.keenable_web_search",
+                "media.keenable_web_extract",
                 "media.tavily_web_search",
                 "media.tavily_web_extract",
                 "media.search_remote",
@@ -7141,10 +7169,11 @@ impl QiCutMcpServer {
             "maximum_output_bytes": qicut_volcengine_video::QICUT_VOLCENGINE_VIDEO_OUTPUT_LIMIT
         });
         capabilities["provider_web_search"] = json!({
-            "tools": ["media.brave_web_search", "media.tavily_web_search", "media.tavily_web_extract"],
+            "tools": ["media.brave_web_search", "media.keenable_web_search", "media.keenable_web_extract", "media.tavily_web_search", "media.tavily_web_extract"],
             "providers": {
                 "brave": {"https_origin": "https://api.search.brave.com", "credential_header": "X-Subscription-Token"},
-                "tavily": {"https_origin": "https://api.tavily.com", "credential_header": "Authorization: Bearer {key}"}
+                "tavily": {"https_origin": "https://api.tavily.com", "credential_header": "Authorization: Bearer {key}"},
+                "keenable": {"https_origin": "https://api.keenable.ai", "credential_header": "X-API-Key: {key}", "keyless_public_path_suffix": "/public"}
             },
             "maximum_queries_per_call": 3,
             "maximum_hits_per_query": 8,
@@ -7152,6 +7181,8 @@ impl QiCutMcpServer {
             "maximum_extract_pages_per_call": 3,
             "maximum_extracted_page_characters": 20_000,
             "tavily_search_depths": ["basic", "advanced"],
+            "keenable_keyless_requests_per_hour_per_address": 1000,
+            "keenable_fetches_remote_pages": true,
             "may_incur_provider_costs": true,
             "automatic_retries": false,
             "brave_page_fetching": false,
@@ -7194,6 +7225,8 @@ impl QiCutMcpServer {
                 json!("media.volcengine_video_status"),
                 json!("media.volcengine_video_take"),
                 json!("media.brave_web_search"),
+                json!("media.keenable_web_search"),
+                json!("media.keenable_web_extract"),
                 json!("media.tavily_web_search"),
                 json!("media.tavily_web_extract"),
             ]);
@@ -20404,6 +20437,66 @@ impl QiCutMcpServer {
             Err(error) => Self::response_error(
                 "BRAVE_WEB_SEARCH_FAILED",
                 format!("Brave web-search worker failed: {error}"),
+            ),
+        }
+    }
+
+    #[tool(
+        name = "media.keenable_web_search",
+        description = "Search the public web through the fixed https://api.keenable.ai service without opening a browser. Configure a protected QiCut service; an API key is optional. Keyless requests use Keenable's /public endpoint (up to 1,000 requests per hour per address); keyed requests use X-API-Key and may incur account charges. Supply one to 32 query phrases; at most three are sent, with up to eight bounded results per query and remaining phrases reported as ignored. QiCut does not fetch result pages or modify project files. No automatic retries.",
+        annotations(read_only_hint = false)
+    )]
+    async fn media_keenable_web_search(
+        &self,
+        Parameters(input): Parameters<QiCutKeenableWebSearchInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let service_id = input.service_id;
+        let queries = input.query;
+        match tokio::task::spawn_blocking(move || {
+            let services =
+                QiCutServiceStore::for_current_user().map_err(|error| error.to_string())?;
+            qicut_keenable_search::qicut_keenable_search(&services, &service_id, &queries)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error("KEENABLE_WEB_SEARCH_FAILED", error),
+            Err(error) => Self::response_error(
+                "KEENABLE_WEB_SEARCH_FAILED",
+                format!("Keenable web-search worker failed: {error}"),
+            ),
+        }
+    }
+
+    #[tool(
+        name = "media.keenable_web_extract",
+        description = "Ask Keenable to extract up to three public HTTP/HTTPS pages as bounded Markdown text. QiCut sends URLs only to https://api.keenable.ai, rejects private/internal addresses and credentials, caps each page at 20,000 characters, and does not fetch pages locally or change project files. Configure a protected service with an optional API key; keyless requests use /public and keyed calls may incur account charges. Remaining URLs are reported as ignored. No automatic retries.",
+        annotations(read_only_hint = false)
+    )]
+    async fn media_keenable_web_extract(
+        &self,
+        Parameters(input): Parameters<QiCutKeenableWebExtractInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let service_id = input.service_id;
+        let urls = input.url;
+        match tokio::task::spawn_blocking(move || {
+            let services =
+                QiCutServiceStore::for_current_user().map_err(|error| error.to_string())?;
+            qicut_keenable_search::qicut_keenable_extract(&services, &service_id, &urls)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error("KEENABLE_WEB_EXTRACT_FAILED", error),
+            Err(error) => Self::response_error(
+                "KEENABLE_WEB_EXTRACT_FAILED",
+                format!("Keenable web-extract worker failed: {error}"),
             ),
         }
     }

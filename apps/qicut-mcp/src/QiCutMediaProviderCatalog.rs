@@ -76,6 +76,18 @@ pub(super) fn qicut_media_provider_catalog(services: &[QiCutServiceSummary]) -> 
             "notes": "Searches at most three queries and returns up to eight bounded results per query. The provider does not fetch result pages; agent calls require explicit desktop approval."
         }),
         json!({
+            "id": "keenable_web_search",
+            "name": "Keenable web search and page extraction",
+            "media_kinds": ["web_page"],
+            "actions": ["search", "extract"],
+            "tools": ["media.keenable_web_search", "media.keenable_web_extract"],
+            "configuration": {"required": true, "type": "configured_qicut_service", "https_origin": "https://api.keenable.ai", "credential_header": "X-API-Key: {key}", "key_optional": true, "keyless_endpoint_suffix": "/public", "matching_services": provider_service("api.keenable.ai")},
+            "may_contact_network": true,
+            "may_incur_provider_costs": services.iter().any(|service| service.has_key && qicut_service_matches_https_origin(service, "api.keenable.ai")),
+            "automatic_retries": false,
+            "notes": "Uses only Keenable's fixed-origin API, never a browser. Keyless search/extract calls the public endpoint (1,000 requests/hour/address); a protected API key uses the keyed endpoint and may be billed. Search sends at most three queries and returns up to eight excerpts each. Extract asks Keenable to fetch up to three public HTTP/HTTPS pages; each result is limited to 20,000 characters and is returned in MCP content without changing project files."
+        }),
+        json!({
             "id": "tavily_web_search",
             "name": "Tavily",
             "media_kinds": ["web_page"],

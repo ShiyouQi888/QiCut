@@ -330,17 +330,21 @@ fn qicut_tavily_search_hit(result: &Value) -> Option<QiCutTavilySearchHit> {
     })
 }
 
-fn qicut_tavily_page_url_is_valid(value: &str) -> bool {
+pub(super) fn qicut_tavily_page_url_is_valid(value: &str) -> bool {
     if value.len() > 4096 || value.chars().any(char::is_control) {
         return false;
     }
     let Ok(url) = Url::parse(value) else {
         return false;
     };
-    if !matches!(url.scheme(), "http" | "https")
-        || !url.username().is_empty()
+    let standard_port = match url.scheme() {
+        "http" => 80,
+        "https" => 443,
+        _ => return false,
+    };
+    if !url.username().is_empty()
         || url.password().is_some()
-        || url.port().is_some_and(|port| !matches!(port, 80 | 443))
+        || url.port().is_some_and(|port| port != standard_port)
     {
         return false;
     }
