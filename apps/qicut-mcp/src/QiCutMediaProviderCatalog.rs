@@ -169,7 +169,7 @@ pub(super) fn qicut_media_provider_catalog(services: &[QiCutServiceSummary]) -> 
             "may_contact_network": true,
             "may_incur_provider_costs": true,
             "automatic_submit_retry": false,
-            "notes": "Canvas music and sound-effect generation and TTS use separate supported models and request shapes; connected note/style/markup fields are only accepted by the Canvas audio endpoint."
+            "notes": "Voice discovery can query the live account catalog through audio.voice_catalog using this exact-origin service; music and sound-effect generation and TTS use separate supported models and request shapes, and connected note/style/markup fields are only accepted by the Canvas audio endpoint."
         }),
         json!({
             "id": "inworld",

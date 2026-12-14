@@ -1,3 +1,5 @@
+2026-12-14 ElevenLabs 实时音色发现：对齐 OpenFilm voices provider，新增使用固定 https://api.elevenlabs.io 与受保护 xi-api-key 的 live voice catalog；每次读取有界首批 100 条，支持服务端 search、语言/性别/标签/模型筛选，搜索无结果时无 search 回退并返回说明。未提供 service_id 时继续提供 ElevenLabs 静态快照；不支持 live featured 筛选。MCP、Provider catalog、API、架构、README 与系统提示已同步。未请求真实 ElevenLabs API。
+
 2026-12-14 Canvas Azure Speech：canvas.generate_speech 新增 Azure 区域 voice 路由，要求显式 voice 与 Azure 专用服务头；Azure WAV 经正常项目素材导入、provenance 校验及稳定 asset ID 回连，保留 brief 复核和 operation_id 恢复行为。同步 MCP tool/capability、API、架构、README 与 AI 系统提示；未发起真实 Azure 请求。
 
 2026-12-14 Azure Speech TTS：新增 audio.synthesize provider=azure 与 audio.voice_catalog provider=azure 实时区域语音目录；凭据通过受保护服务以 ocp-apim-subscription-key 发送，区域 origin 固定为 https://<region>.tts.speech.microsoft.com。SSML 字符转义、24 kHz mono WAV 响应验证、音频探测/入库与 provenance 已闭环。Azure 没有模型选择和词级时间戳。已同步 MCP provider catalog、API、架构、README、系统提示与本台账；本轮不发真实 Azure 请求。
