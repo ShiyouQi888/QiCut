@@ -146,7 +146,7 @@ pub(super) fn qicut_prepare_canvas_image_plan(
     let model = model_override
         .or_else(|| task.model_id.clone())
         .unwrap_or_default();
-    let model = model.trim().to_owned();
+    let mut model = model.trim().to_owned();
     if model.is_empty() || model.chars().count() > 256 || model.chars().any(char::is_control) {
         return Err(qicut_error(
             "INVALID_IMAGE_REQUEST",
@@ -363,12 +363,6 @@ pub(super) fn qicut_prepare_canvas_image_plan(
             (service_id.clone(), parameters)
         }
         QiCutCanvasImageProvider::OpenAi => {
-            if format != "png" {
-                return Err(qicut_error(
-                    "UNSUPPORTED_CANVAS_GENERATION_FORMAT",
-                    "OpenAI Canvas image generation currently supports PNG output only",
-                ));
-            }
             let request = super::qicut_openai_image::QiCutOpenAiImageRequest {
                 service_id: service_id.clone(),
                 model: model.clone(),
@@ -377,12 +371,16 @@ pub(super) fn qicut_prepare_canvas_image_plan(
                 size: Some(size.clone()),
                 quality: Some(quality.clone()),
                 transparent: options.transparent,
+                format: Some(format.clone()),
+                frame_count,
+                frame_duration_ms,
                 reference_image_asset_ids: reference_asset_ids.clone(),
                 mask_asset_id: mask_asset_id.clone(),
                 markup_asset_id: None,
             };
             let image_plan = super::qicut_openai_image::qicut_openai_image_plan(&request)
                 .map_err(|message| qicut_error("INVALID_IMAGE_REQUEST", message))?;
+            model = image_plan.model.clone();
             provider_notes.extend(image_plan.provider_notes.iter().cloned());
             ("OpenAI".to_owned(), image_plan.provenance_parameters)
         }

@@ -145,7 +145,7 @@ pub(super) fn qicut_media_provider_catalog(services: &[QiCutServiceSummary]) -> 
             "may_contact_network": true,
             "may_incur_provider_costs": true,
             "automatic_submit_retry": false,
-            "notes": "The offline model catalog lists four OpenFilm-aligned GPT Image 2.5/2.6 models. Synchronous PNG generation supports registered image references, one PNG mask or markup guide, eight aspect ratios, 1K/2K/4K sizing, quality, and transparency. GIF/SVG generation and durable recovery of ambiguous one-shot calls are not included."
+            "notes": "The offline model catalog lists four OpenFilm-aligned GPT Image 2.5/2.6 models and their output formats. PNG generation supports registered image references, one PNG mask or markup guide, eight aspect ratios, 1K/2K/4K sizing, quality, and transparency. GPT Image 2.6 supports bounded 2-16-frame GIF output at 20-2000 ms per frame; a 2.5 selection falls back to 2.6 Flare with a provider note, and GIF masks are unsupported. SVG generation and durable recovery of ambiguous one-shot calls are not included."
         }),
         json!({
             "id": "google_gemini_image",

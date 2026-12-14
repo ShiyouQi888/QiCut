@@ -2102,8 +2102,17 @@ pub struct QiCutOpenAiImageGenerateInput {
     /// Optional image quality: low, medium, high, xhigh, or max.
     #[schemars(length(min = 1, max = 8))]
     pub quality: Option<String>,
-    /// Generate transparent PNG output when true.
+    /// Generate a transparent PNG or GIF background when supported.
     pub transparent: Option<bool>,
+    /// Output format: png or gif; defaults to png. GIF uses a bounded OpenFilm-compatible sprite-sheet layout.
+    #[schemars(length(min = 1, max = 8))]
+    pub format: Option<String>,
+    /// GIF frame count from 2 through 16; only applies to format=gif.
+    #[schemars(range(min = 2, max = 16))]
+    pub frame_count: Option<u8>,
+    /// GIF duration for each frame from 20 through 2000 milliseconds; only applies to format=gif.
+    #[schemars(range(min = 20, max = 2000))]
+    pub frame_duration_ms: Option<u32>,
     /// Ordered registered PNG/JPEG/WebP references, up to 16.
     #[serde(default)]
     #[schemars(length(max = 16))]
@@ -7081,7 +7090,7 @@ impl QiCutMcpServer {
             "OpenRouter video generation uses an exact protected https://openrouter.ai service and an OpenFilm-aligned model snapshot; it supports model-bounded registered reference image sets, optional first/last frames, and Gemini Omni inline registered video editing (MP4/QuickTime/WebM, 48 MiB, 30 seconds). Direct Google Gemini Omni generation uses the exact protected generativelanguage.googleapis.com origin, text/registered image inputs, and fixed-origin output download. It also uploads one registered MP4/QuickTime/WebM reference clip through the Google Files API resumable flow (up to 30 seconds and 200 MiB), optionally paired with reference images; clip input preserves its aspect ratio when omitted. Inline images are capped at 64 MiB encoded per Google request; OpenRouter inline media is capped at 66 MiB and HeyGen images at 5 MB each. OpenRouter task IDs and reference asset IDs are saved in QiCut-OpenRouter-Video-Jobs.json (200 records; no credentials/signed URLs), with restart-safe polling, fixed-origin MP4 take, probe and generation provenance. Canvas OpenRouter jobs persist board/node/operation bindings and a pre-submit reservation; Canvas Fal jobs persist the same binding in QiCut-Fal-Video-Jobs.json beside their request fingerprint, task ID, prompt, and reference IDs. Canvas and standalone Google, OpenRouter, Fal, and Volcengine video submissions require explicit cost_approved_by_user consent for a new job; matching saved Fal/Volcengine operations can resume with false, and OpenRouter polling/recovery uses separate status/take tools without resubmission. Fal outputs are imported with provenance and linked by a revision-checked undoable edit after the brief and inputs are revalidated. Google generation is a synchronous one-shot and cannot be automatically retried. Fal supports four Seedance/Kling text, frame, and Seedance image-reference models through media.fal_video_*; Seedance also accepts one registered MP4/QuickTime/WebM reference clip up to 14 MiB encoded, optionally combined with reference images, through a bounded inline request. The standalone `media.fal_video_submit` workflow supports the same clip-edit and speech-driven models with registered inputs. Canvas also routes Kling O3 Edit/Reference, Luma Ray 3.2 Modify, MiniMax H3 Max Recast, OmniHuman/Kling Avatar talking-picture, and Sync-3 lip-sync through its durable Fal job path. Fal audio cloning, live account/model discovery, dedicated approval for standalone non-video generation tools, and the remaining video model families remain unsupported; downloaded video cap is 200 MiB."
         );
         capabilities["provider_image_generation"] = json!(
-            "Direct OpenAI GPT Image generation/editing supports registered PNG/JPEG/WebP references, one PNG mask or markup guide, eight aspect ratios, 1K/2K/4K sizing, quality selection, transparent PNG, bounded response validation, and provenance-aware import through the exact protected api.openai.com origin; Canvas can infer this route from GPT Image model IDs. GIF/SVG output and durable recovery of ambiguous synchronous image calls remain unavailable. Direct Google Gemini image generation supports registered image references, eight aspect ratios, model-bounded 1K/2K/4K output, structured provenance, and managed QiCut imports through the exact protected generativelanguage.googleapis.com origin; its synchronous one-shot request is not automatically retried. Volcengine Seedream 5.5 supports registered references, eight aspect ratios, 1K/2K PNG output, and transparent backgrounds through the exact protected ark.cn-beijing.volces.com origin; the bounded one-shot tool requires explicit AI-agent approval and is never retried automatically. OpenRouter image generation supports its pinned OpenFilm-aligned model snapshot, registered image references, eight ratios, model-bounded 1K/2K/4K sizing, quality/transparency rules, bounded PNG/JPEG/WebP output validation, and provenance-aware import through the exact protected openrouter.ai origin; requests are synchronous one-shots with no automatic retry. Fal FLUX.2 Pro and Max support prompt-only PNGs, eight OpenFilm aspect ratios, and 1K/2K sizing through a durable project-local queue journal, fixed queue/CDN origins, status recovery, and provenance-aware import. Existing image.generate remains the OpenAI-compatible image/editing and animation-capable GIF path. Fal references, masks/markup, live model discovery, and durable submit-resume support for synchronous image provider calls remain incomplete."
+            "Direct OpenAI GPT Image generation/editing supports registered PNG/JPEG/WebP references, one PNG mask or markup guide, eight aspect ratios, 1K/2K/4K sizing, quality selection, transparent PNG/GIF, bounded PNG/GIF response validation, and provenance-aware import through the exact protected api.openai.com origin. GPT Image 2.6 models support GIF; other selected models fall back to GPT Image 2.6 Flare with an explanatory provider note. GIF accepts 2-16 frames with 20-2000 ms per frame and enforces the OpenFilm sprite-sheet bounds; masks are not supported for GIF. Canvas can infer this route from GPT Image model IDs. SVG output and durable recovery of ambiguous synchronous image calls remain unavailable. Direct Google Gemini image generation supports registered image references, eight aspect ratios, model-bounded 1K/2K/4K output, structured provenance, and managed QiCut imports through the exact protected generativelanguage.googleapis.com origin; its synchronous one-shot request is not automatically retried. Volcengine Seedream 5.5 supports registered references, eight aspect ratios, 1K/2K PNG output, and transparent backgrounds through the exact protected ark.cn-beijing.volces.com origin; the bounded one-shot tool requires explicit AI-agent approval and is never retried automatically. OpenRouter image generation supports its pinned OpenFilm-aligned model snapshot, registered image references, eight ratios, model-bounded 1K/2K/4K sizing, quality/transparency rules, bounded PNG/JPEG/WebP output validation, and provenance-aware import through the exact protected openrouter.ai origin; requests are synchronous one-shots with no automatic retry. Fal FLUX.2 Pro and Max support prompt-only PNGs, eight OpenFilm aspect ratios, and 1K/2K sizing through a durable project-local queue journal, fixed queue/CDN origins, status recovery, and provenance-aware import. Existing image.generate remains the OpenAI-compatible image/editing and animation-capable GIF path. Fal references, masks/markup, live model discovery, and durable submit-resume support for synchronous image provider calls remain incomplete."
         );
         capabilities["provider_volcengine_video_generation"] = json!({
             "tools": ["media.volcengine_video_models", "media.volcengine_video_submit", "media.volcengine_video_jobs", "media.volcengine_video_status", "media.volcengine_video_take"],
@@ -7970,6 +7979,9 @@ impl QiCutMcpServer {
                             size: Some(plan.size.clone()),
                             quality: Some(plan.quality.clone()),
                             transparent: Some(plan.transparent),
+                            format: Some(plan.format.clone()),
+                            frame_count: plan.frame_count,
+                            frame_duration_ms: plan.frame_duration_ms,
                             reference_image_asset_ids: plan.reference_asset_ids.clone(),
                             mask_asset_id: plan.mask_asset_id.clone(),
                             markup_asset_id: None,
@@ -8180,6 +8192,10 @@ impl QiCutMcpServer {
                 "provider": plan.provider.name(),
                 "asset_id": asset_id,
                 "asset": asset,
+                "format": plan.format.clone(),
+                "frame_count": plan.frame_count,
+                "frame_duration_ms": plan.frame_duration_ms,
+                "loop_duration_seconds": plan.frame_count.zip(plan.frame_duration_ms).map(|(frames, duration)| f64::from(frames) * f64::from(duration) / 1000.0),
                 "provider_notes": plan.provider_notes,
                 "already_completed": true
             }));
@@ -8239,6 +8255,10 @@ impl QiCutMcpServer {
                 "provider": plan.provider.name(),
                 "asset_id": asset_id,
                 "asset": asset,
+                "format": plan.format.clone(),
+                "frame_count": plan.frame_count,
+                "frame_duration_ms": plan.frame_duration_ms,
+                "loop_duration_seconds": plan.frame_count.zip(plan.frame_duration_ms).map(|(frames, duration)| f64::from(frames) * f64::from(duration) / 1000.0),
                 "provider_notes": plan.provider_notes,
                 "canvas_mutation": mutation,
                 "already_completed": false
@@ -15550,7 +15570,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "media.openai_image_models",
-        description = "List the OpenFilm-aligned OpenAI GPT Image model snapshot, output ratios and resolutions, quality levels, transparency, and registered reference/mask/markup editing support. This is offline discovery; configure a protected service at exactly https://api.openai.com before generation."
+        description = "List the OpenFilm-aligned OpenAI GPT Image model snapshot, per-model PNG/GIF formats, GIF frame limits, output ratios and resolutions, quality levels, transparency, and registered reference/mask/markup editing support. This is offline discovery; configure a protected service at exactly https://api.openai.com before generation."
     )]
     fn openai_image_models(
         &self,
@@ -15567,7 +15587,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "media.openai_image_generate",
-        description = "Make one billable OpenAI GPT Image request and import a verified PNG with prompt/model/options provenance. Supports eight ratios, 1k/2k/4k sizes, transparency, up to 16 registered image references, and one registered PNG mask or markup guide. Checks project revision before the one-shot request and never retries automatically; OpenFilm GIF/SVG output formats are not included in this QiCut route."
+        description = "Make one billable OpenAI GPT Image request and import a verified PNG or GIF with prompt/model/options provenance. Supports eight ratios, 1k/2k/4k sizing, transparency, up to 16 registered image references, and one registered PNG mask or markup guide. GPT Image 2.6 supports GIF; requests using another model fall back to GPT Image 2.6 Flare with a provider note. GIF supports 2-16 frames at 20-2000 ms each and bounded sprite-sheet sizing; masks are unavailable for GIF. SVG output remains unavailable. Checks project revision before the one-shot request and never retries automatically."
     )]
     async fn openai_image_generate(
         &self,
@@ -15616,6 +15636,9 @@ impl QiCutMcpServer {
             size: input.size.clone(),
             quality: input.quality.clone(),
             transparent: input.transparent.unwrap_or(false),
+            format: input.format.clone(),
+            frame_count: input.frame_count,
+            frame_duration_ms: input.frame_duration_ms,
             reference_image_asset_ids: input.reference_image_asset_ids.clone(),
             mask_asset_id: input.mask_asset_id.clone(),
             markup_asset_id: input.markup_asset_id.clone(),
@@ -15727,6 +15750,10 @@ impl QiCutMcpServer {
             "asset": imported.asset,
             "mutation": imported.mutation,
             "media_info": imported.media_info,
+            "output_format": generated.plan.format,
+            "frame_count": generated.plan.frame_count,
+            "frame_duration_ms": generated.plan.frame_duration_ms,
+            "loop_duration_seconds": generated.plan.frame_count.zip(generated.plan.frame_duration_ms).map(|(frames, duration)| f64::from(frames) * f64::from(duration) / 1000.0),
             "provider_notes": provider_notes,
             "reported_cost_usd": reported_cost_usd,
             "project_revision_rebased": import_revision != input.expected_revision,
