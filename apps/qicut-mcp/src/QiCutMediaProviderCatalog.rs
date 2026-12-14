@@ -160,6 +160,18 @@ pub(super) fn qicut_media_provider_catalog(services: &[QiCutServiceSummary]) -> 
             "notes": "Uses the fixed whisper-1 model and /v1/audio/transcriptions endpoint, verbose_json response, and provider word timestamps. Prepared mono 16 kHz MP3 uploads are limited to 25 MiB. Optional language and prompt hints are supported; endpoint overrides and automatic retries are disabled."
         }),
         json!({
+            "id": "openai_caption_translation",
+            "name": "OpenAI subtitle translation",
+            "media_kinds": ["captions"],
+            "actions": ["translate"],
+            "tools": ["caption.translate_models", "caption.translate"],
+            "configuration": {"required": true, "type": "configured_qicut_service", "https_origin": "https://api.openai.com", "matching_services": provider_service("api.openai.com")},
+            "may_contact_network": true,
+            "may_incur_provider_costs": true,
+            "automatic_submit_retry": false,
+            "notes": "Uses one of three pinned OpenAI Responses models at fixed /v1/responses with strict JSON-schema output; translated cue IDs and inline WebVTT tags are revalidated before the new track is committed."
+        }),
+        json!({
             "id": "google_gemini_image",
             "name": "Google Gemini image generation",
             "media_kinds": ["image"],
@@ -266,6 +278,18 @@ pub(super) fn qicut_media_provider_catalog(services: &[QiCutServiceSummary]) -> 
             "may_incur_provider_costs": true,
             "automatic_submit_retry": false,
             "notes": "Uses the pinned Gemini TTS model and 30-voice snapshot; the catalog does not check account access."
+        }),
+        json!({
+            "id": "google_gemini_translation",
+            "name": "Google Gemini subtitle translation",
+            "media_kinds": ["captions"],
+            "actions": ["translate"],
+            "tools": ["caption.translate_models", "caption.translate"],
+            "configuration": {"required": true, "type": "configured_qicut_service", "https_origin": "https://generativelanguage.googleapis.com", "matching_services": provider_service("generativelanguage.googleapis.com"), "credential_header": "x-goog-api-key: {key}"},
+            "may_contact_network": true,
+            "may_incur_provider_costs": true,
+            "automatic_submit_retry": false,
+            "notes": "Uses one of three pinned Gemini models at the fixed generateContent endpoint with JSON response mode; QiCut validates cue IDs and preserves inline WebVTT tags before committing the translated track."
         }),
         json!({
             "id": "groq_speech",

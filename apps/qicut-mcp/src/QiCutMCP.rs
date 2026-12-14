@@ -27,6 +27,8 @@ mod qicut_canvas_speech_generation;
 mod qicut_canvas_video_generation;
 #[path = "QiCutCaptionTranslation.rs"]
 mod qicut_caption_translation;
+#[path = "QiCutCaptionTranslationProviders.rs"]
+mod qicut_caption_translation_providers;
 #[path = "QiCutCaptionWordTiming.rs"]
 mod qicut_caption_word_timing;
 #[path = "QiCutCartesiaVoiceCatalog.rs"]
@@ -4222,9 +4224,12 @@ pub struct QiCutCaptionTranslateInput {
     /// Optional display name; defaults to the source name with the target language appended.
     #[schemars(length(max = 80))]
     pub output_track_name: Option<String>,
-    /// Stable ID returned by service.list; configure an OpenAI-compatible chat completion service.
+    /// Stable ID returned by service.list; native OpenAI/Google routes require their matching official HTTPS origin.
     #[schemars(length(min = 1, max = 64))]
     pub service_id: String,
+    /// Translation provider: openai, google, or openai_compatible. Omission keeps the configured compatible endpoint.
+    #[schemars(length(min = 1, max = 32))]
+    pub provider: Option<String>,
     /// Translation model understood by the selected service.
     #[schemars(length(min = 1, max = 256))]
     pub model: String,
@@ -4240,6 +4245,12 @@ pub struct QiCutCaptionTranslateInput {
     /// Optional translation direction or terminology preferences; limited to 4096 characters.
     #[schemars(length(max = 4096))]
     pub instructions: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutCaptionTranslateModelsInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -6369,6 +6380,7 @@ impl QiCutMcpServer {
                 "caption.set_styles",
                 "caption.set_visual_style",
                 "caption.translate",
+                "caption.translate_models",
                 "caption.delete",
                 "caption.delete_batch",
                 "caption.import_vtt",
@@ -27666,8 +27678,25 @@ impl QiCutMcpServer {
     }
 
     #[tool(
+        name = "caption.translate_models",
+        description = "List the fixed OpenFilm-aligned OpenAI and Google Gemini caption-translation model snapshots and endpoint policies, plus the OpenAI-compatible route. This performs no network request; call service.list to select a saved protected service for the chosen provider."
+    )]
+    fn caption_translate_models(
+        &self,
+        Parameters(input): Parameters<QiCutCaptionTranslateModelsInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        Self::response_ok(json!({
+            "project_id": input.project_id,
+            "catalog": qicut_caption_translation_providers::qicut_caption_translation_models()
+        }))
+    }
+
+    #[tool(
         name = "caption.translate",
-        description = "Translate an entire captions track through a user-configured OpenAI-compatible Chat Completions endpoint. The source track remains unchanged; QiCut creates a new language track with deterministic new cue IDs while preserving source cue timing, WebVTT IDs, placement settings, inline markup/timestamp tags, and track style metadata. One provider request is made without automatic retry; at most 1000 cues and 1 MiB of source text are sent."
+        description = "Translate an entire captions track through native fixed-origin OpenAI Responses, native Google Gemini generateContent, or a configured OpenAI-compatible Chat Completions endpoint. Set provider=openai or google for their pinned model catalogs and fixed HTTPS endpoints; omission preserves the compatible endpoint route. The source track remains unchanged; QiCut creates a new language track with deterministic new cue IDs while preserving source cue timing, WebVTT IDs, placement settings, inline markup/timestamp tags, and track style metadata. One provider request is made without automatic retry; at most 1000 cues and 1 MiB of source text are sent."
     )]
     async fn caption_translate(
         &self,
@@ -27766,6 +27795,16 @@ impl QiCutMcpServer {
                 "model must contain 1-256 printable characters",
             );
         }
+        let translation_provider =
+            match qicut_caption_translation_providers::qicut_select_caption_translation_provider(
+                input.provider.as_deref(),
+                model,
+            ) {
+                Ok(provider) => provider,
+                Err(message) => {
+                    return Self::response_error("UNSUPPORTED_TRANSLATION_PROVIDER", message);
+                }
+            };
         let target_language = input.target_language.trim();
         if !qicut_language_tag_is_valid(target_language) {
             return Self::response_error(
@@ -27813,10 +27852,27 @@ impl QiCutMcpServer {
                 "output_track_name is limited to 80 printable characters",
             );
         }
-        let path = input
-            .path
-            .filter(|path| !path.trim().is_empty())
-            .unwrap_or_else(|| "/v1/chat/completions".to_owned());
+        if translation_provider
+            != qicut_caption_translation_providers::QiCutCaptionTranslationProvider::OpenAiCompatible
+            && input.path.is_some()
+        {
+            return Self::response_error(
+                "INVALID_CAPTION_TRANSLATION",
+                "native OpenAI and Google translation routes use fixed endpoints and reject path overrides",
+            );
+        }
+        let path = match translation_provider {
+            qicut_caption_translation_providers::QiCutCaptionTranslationProvider::OpenAi => {
+                "/v1/responses".to_owned()
+            }
+            qicut_caption_translation_providers::QiCutCaptionTranslationProvider::Google => {
+                format!("/v1beta/models/{model}:generateContent")
+            }
+            qicut_caption_translation_providers::QiCutCaptionTranslationProvider::OpenAiCompatible => input
+                .path
+                .filter(|path| !path.trim().is_empty())
+                .unwrap_or_else(|| "/v1/chat/completions".to_owned()),
+        };
         if path.chars().any(char::is_control) {
             return Self::response_error(
                 "INVALID_CAPTION_TRANSLATION",
@@ -27833,13 +27889,27 @@ impl QiCutMcpServer {
             );
         }
 
-        let request_body = qicut_caption_translation::qicut_translation_request(
+        let compatible_request = qicut_caption_translation::qicut_translation_request(
             model,
             source_language.as_deref().map(str::trim),
             target_language,
             instructions.as_deref(),
             &source_track.captions,
         );
+        let request_body = match translation_provider {
+            qicut_caption_translation_providers::QiCutCaptionTranslationProvider::OpenAi
+            | qicut_caption_translation_providers::QiCutCaptionTranslationProvider::Google =>
+                match qicut_caption_translation_providers::qicut_native_caption_translation_request(
+                    translation_provider,
+                    &compatible_request,
+                ) {
+                    Ok(request) => request,
+                    Err(message) => {
+                        return Self::response_error("INVALID_CAPTION_TRANSLATION", message);
+                    }
+                },
+            qicut_caption_translation_providers::QiCutCaptionTranslationProvider::OpenAiCompatible => compatible_request,
+        };
         let request_body = match serde_json::to_vec(&request_body) {
             Ok(body) if body.len() <= 4 * 1024 * 1024 => Zeroizing::new(body),
             Ok(_) => {
@@ -27870,20 +27940,69 @@ impl QiCutMcpServer {
             }
         };
         let response = tokio::task::spawn_blocking(move || {
-            services.call(
-                &request_service_id,
-                "POST",
-                &path,
-                &[],
-                Some("application/json"),
-                Some(request_body.as_slice()),
-            )
+            let result: Result<(u16, Option<String>, Vec<u8>), String> = match translation_provider {
+                qicut_caption_translation_providers::QiCutCaptionTranslationProvider::OpenAi => {
+                    qicut_openai_service::qicut_openai_validate_service(&services, &request_service_id)?;
+                    let response = services
+                        .call_fixed_origin_bounded(
+                            &request_service_id,
+                            qicut_openai_service::QICUT_OPENAI_API_ORIGIN,
+                            QiCutServiceRequest {
+                                method: "POST",
+                                path: &path,
+                                headers: &[],
+                                content_type: Some("application/json"),
+                                body: Some(request_body.as_slice()),
+                                response_completion: None,
+                            },
+                            qicut_caption_translation::QICUT_CAPTION_TRANSLATION_MAX_RESPONSE_BYTES as u64,
+                        )
+                        .map_err(|error| error.to_string())?;
+                    if !(200..300).contains(&response.status) {
+                        return Ok((response.status, response.content_type, response.body));
+                    }
+                    let answer = qicut_caption_translation_providers::qicut_openai_responses_text(&response.body)?;
+                    let body = serde_json::to_vec(&json!({"output_text": answer}))
+                        .map_err(|error| format!("OpenAI translation response could not be normalized: {error}"))?;
+                    Ok((response.status, response.content_type, body))
+                }
+                qicut_caption_translation_providers::QiCutCaptionTranslationProvider::Google => {
+                    let request: Value = serde_json::from_slice(request_body.as_slice())
+                        .map_err(|error| format!("Google translation request JSON is invalid: {error}"))?;
+                    let response = qicut_google_video::qicut_google_provider_post_json(
+                        &services,
+                        &request_service_id,
+                        &path,
+                        &request,
+                        qicut_caption_translation::QICUT_CAPTION_TRANSLATION_MAX_RESPONSE_BYTES as u64,
+                        "caption translation",
+                    )?;
+                    let answer = qicut_caption_translation_providers::qicut_google_generate_content_text(&response)?;
+                    let body = serde_json::to_vec(&json!({"output_text": answer}))
+                        .map_err(|error| format!("Google translation response could not be normalized: {error}"))?;
+                    Ok((200, Some("application/json".to_owned()), body))
+                }
+                qicut_caption_translation_providers::QiCutCaptionTranslationProvider::OpenAiCompatible => {
+                    let response = services
+                        .call(
+                            &request_service_id,
+                            "POST",
+                            &path,
+                            &[],
+                            Some("application/json"),
+                            Some(request_body.as_slice()),
+                        )
+                        .map_err(|error| error.to_string())?;
+                    Ok((response.status, response.content_type, response.body))
+                }
+            };
+            result
         })
         .await;
-        let response = match response {
+        let (response_status, response_content_type, response_body) = match response {
             Ok(Ok(response)) => response,
-            Ok(Err(error)) => {
-                return Self::response_error("TRANSLATION_REQUEST_FAILED", error.to_string());
+            Ok(Err(message)) => {
+                return Self::response_error("TRANSLATION_REQUEST_FAILED", message);
             }
             Err(error) => {
                 return Self::response_error(
@@ -27892,14 +28011,13 @@ impl QiCutMcpServer {
                 );
             }
         };
-        if !(200..300).contains(&response.status) {
+        if !(200..300).contains(&response_status) {
             return Self::response_error(
                 "TRANSLATION_REQUEST_FAILED",
-                format!("translation service returned HTTP {}", response.status),
+                format!("translation service returned HTTP {response_status}"),
             );
         }
-        if !response
-            .content_type
+        if !response_content_type
             .as_deref()
             .unwrap_or_default()
             .split(';')
@@ -27915,8 +28033,8 @@ impl QiCutMcpServer {
             );
         }
         let translations = match qicut_caption_translation::qicut_parse_translations(
-            &response.body,
-            response.status,
+            &response_body,
+            response_status,
             &source_track.captions,
         ) {
             Ok(translations) => translations,
@@ -27956,8 +28074,9 @@ impl QiCutMcpServer {
                 "translated_track_id": output_track_id,
                 "target_language": target_language,
                 "cue_count": translated_cue_count,
-                "service_id": response.service_id,
+                "service_id": service_id,
                 "model": model,
+                "provider": translation_provider.id(),
                 "mutation": mutation
             })),
             Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
