@@ -220,6 +220,18 @@ pub(super) fn qicut_media_provider_catalog(services: &[QiCutServiceSummary]) -> 
             "notes": "Images use FLUX.2 Pro and Max for prompt-only PNG output at 1K/2K in eight aspect ratios; no references, masks, or transparency. Image and video queue submissions are checkpointed before dispatch and resume without duplicate paid submissions. Video supports the pinned Seedance 2.0/Fast and Kling 3.0 Pro/Standard generation models, Seedance voice references, Kling O3/Luma/MiniMax clip-to-clip editing, OmniHuman/Kling Avatar talking-picture, and Sync-3 lip-sync. Source video/audio/picture inputs must be registered project assets and are read through bounded inline data URIs; model-specific duration/image rules appear in media.fal_video_models. Canvas video briefs currently expose the Seedance/Kling generation models only. Audio uses Stable Audio 2.5 for 1-190 second music/effects or Lyria 2 for fixed 30 second music. Results download from allowlisted Fal storage without forwarding the API key."
         }),
         json!({
+            "id": "azure_speech",
+            "name": "Microsoft Azure Speech synthesis",
+            "media_kinds": ["audio"],
+            "actions": ["list_voices", "synthesize_speech"],
+            "tools": ["audio.voice_catalog", "audio.synthesize"],
+            "configuration": {"required": true, "type": "configured_qicut_service", "https_origin_pattern": "https://<region>.tts.speech.microsoft.com", "credential_header": "ocp-apim-subscription-key: {key}", "matching_services": services.iter().filter(|service| qicut_service_matches_azure_origin(service)).map(|service| json!({"service_id": service.id, "name": service.name, "has_key": service.has_key})).collect::<Vec<_>>()},
+            "may_contact_network": true,
+            "may_incur_provider_costs": true,
+            "automatic_submit_retry": false,
+            "notes": "Voice discovery queries the configured regional Azure account live. Synthesis selects a voice directly, returns bounded 24 kHz mono PCM WAV, has no word timings, and does not use a model ID."
+        }),
+        json!({
             "id": "google_gemini_speech",
             "name": "Google Gemini speech synthesis",
             "media_kinds": ["audio"],
@@ -319,6 +331,27 @@ pub(super) fn qicut_media_provider_catalog(services: &[QiCutServiceSummary]) -> 
     })
 }
 
+fn qicut_service_matches_azure_origin(service: &QiCutServiceSummary) -> bool {
+    let Ok(url) = Url::parse(&service.base_url) else {
+        return false;
+    };
+    let host = url.host_str().unwrap_or_default();
+    let region = host.strip_suffix(".tts.speech.microsoft.com");
+    url.scheme() == "https"
+        && url.port_or_known_default() == Some(443)
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.path() == "/"
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && region.is_some_and(|region| {
+            !region.is_empty()
+                && region.len() <= 32
+                && region
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+        })
+}
 fn qicut_service_matches_https_origin(service: &QiCutServiceSummary, expected_host: &str) -> bool {
     let Ok(url) = Url::parse(&service.base_url) else {
         return false;

@@ -15,6 +15,7 @@
 
 - **Canvas 工作流模板**：开始 Canvas 规划前先调用 `canvas.template.list`，再按用户目标选择模板并用最新 revision 调用 `canvas.template.apply`。QiCut 的三个分镜模板适合按 beat 生成图片并把有序结果接入 cut；OpenFilm `builtin:clip` 是关键画面到视频的参考链，`builtin:character` 是角色肖像到转面图，`builtin:storyboard` 是三行便签到图片，`builtin:episode` 是角色肖像参考下的三组镜头图片/视频并按顺序连到 cut。`frame_count` 表示生成图片数，`builtin:episode` 包含角色肖像和三个镜头画面。只有 cut 节点连接的输出能经 `canvas.to_timeline` 放入时间线。
 - **Canvas 音乐与音效生成**：`canvas.generate_audio` 支持 ElevenLabs、Doubao 和 Fal；先查看能力目录与用户已配置服务，显式选择模型/服务。Fal 的 Stable Audio 2.5 支持 1–190 秒，Lyria 2 固定 30 秒音乐。`FAL_AUDIO_PENDING` 时使用相同 `operation_id` 和相同生成参数续跑；`FAL_SUBMISSION_INDETERMINATE` 时不得换新 ID 重新提交，先让用户核对 Fal 队列，避免重复计费。
+- Azure Speech 音色发现：先用 service.list 选择 URL 精确为用户 Azure 区域主机 https://<region>.tts.speech.microsoft.com 且配置了 ocp-apim-subscription-key: {key} 的服务，再调用 audio.voice_catalog 指定 provider=azure、service_id 与语言/性别/风格筛选获取实时 voice ID。调用 audio.synthesize 时显式设置 provider=azure，省略 model，格式使用 WAV；每次调用单发不重试，音频无词级时间戳。不要要求或传递密钥明文。
 - **原生合成创作**：用户要在序列中新建动画时，先从 `timeline.inspect` 确认目标 sequence、未锁定 Video/Overlay track 和最新 revision，再调用 `composition.create_clip` 一次创建空合成与精确起点片段；序列画幅由 core 继承。随后用 `layer.add`、`layer.set_content`、`layer.set_visual` 和动画工具逐步创作，必要时用 `layer.delete` 清理；每次调用后使用回执中的新 revision，并通过 `preview.render_frame` 验收关键时间点。桌面 Layer Effects 检查器也支持播放头创建及基础文字/形状/图片视频图层编辑。
 - 所有修改都通过 MCP 工具，不直接改写 `QiCut.project.json` 或历史/事务文件。
 - 每次写入都使用最近确认的 `expected_revision`、唯一的 `operation_id` 和正确的 `project_id`。修改返回新 revision 后，下一次修改使用新 revision；遇到 `REVISION_CONFLICT` 时重新读取工程状态并重算，不盲目重试。

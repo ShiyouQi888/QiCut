@@ -13,6 +13,8 @@ use std::{
 };
 
 use crate::qicut_guides;
+#[path = "QiCutAzureSpeech.rs"]
+mod qicut_azure_speech;
 #[path = "QiCutBraveSearch.rs"]
 mod qicut_brave_search;
 #[path = "QiCutCanvasAudioGeneration.rs"]
@@ -2257,7 +2259,7 @@ pub struct QiCutAudioSynthesizeInput {
     /// Stable ID returned by service.list; configure a protected speech provider endpoint.
     #[schemars(length(min = 1, max = 64))]
     pub service_id: String,
-    /// Provider adapter; accepts OpenAI-compatible, ElevenLabs, Inworld, Cartesia, Doubao, Google Gemini, or MiMo. Defaults from the model, then OpenAI-compatible.
+    /// Provider adapter; accepts Azure, OpenAI-compatible, ElevenLabs, Inworld, Cartesia, Doubao, Google Gemini, or MiMo. Defaults from the model, then OpenAI-compatible.
     #[schemars(length(min = 1, max = 32))]
     pub provider: Option<String>,
     /// OpenAI-compatible endpoint path; provider adapters use fixed endpoints and reject overrides.
@@ -2266,16 +2268,16 @@ pub struct QiCutAudioSynthesizeInput {
     /// Optional project asset ID. QiCut generates one when omitted.
     #[schemars(length(min = 1, max = 96))]
     pub asset_id: Option<String>,
-    /// TTS model understood by the configured endpoint; native adapters support ElevenLabs, Inworld, Cartesia, Doubao, Google Gemini, and MiMo models.
-    #[schemars(length(min = 1, max = 256))]
-    pub model: String,
-    /// Voice ID understood by the selected model.
+    /// Optional TTS model understood by the configured endpoint; Azure Speech selects a voice directly and does not use a model ID.
+    #[schemars(length(max = 256))]
+    pub model: Option<String>,
+    /// Voice ID understood by the selected provider and model.
     #[schemars(length(min = 1, max = 256))]
     pub voice: String,
     /// Text to speak; limited to 4096 characters.
     #[schemars(length(min = 1, max = 4096))]
     pub text: String,
-    /// Output format; OpenAI-compatible supports mp3/opus/aac/flac/wav, ElevenLabs/Inworld require mp3, and Cartesia/Doubao/Google Gemini/MiMo return wav.
+    /// Output format; Azure/Google Gemini/MiMo and Cartesia/Doubao return wav, ElevenLabs/Inworld require mp3, and OpenAI-compatible supports mp3/opus/aac/flac/wav.
     pub format: Option<String>,
     /// OpenAI-compatible speech speed from 0.25 through 4.0; provider adapters do not support this override.
     pub speed: Option<f64>,
@@ -2289,6 +2291,9 @@ pub struct QiCutAudioVoiceCatalogInput {
     /// Optional exact provider ID from the bundled voice catalog, such as `elevenlabs` or `google`.
     #[schemars(length(max = 64))]
     pub provider: Option<String>,
+    /// Required with provider azure; selects the configured regional Azure Speech service for live voice discovery.
+    #[schemars(length(max = 64))]
+    pub service_id: Option<String>,
     /// Optional exact TTS model ID from the selected provider's bundled catalog entry.
     #[schemars(length(max = 128))]
     pub model: Option<String>,
@@ -5750,7 +5755,7 @@ impl QiCutMcpServer {
                     "fal": ["text", "first", "first_last", "references", "omni", "voice_reference", "video_to_video", "talking_picture", "lip_sync"],
                     "volcengine": ["text", "first", "first_last", "references"]
                 },
-                "speech": "canvas.generate_speech runs a Canvas speech brief through a protected OpenAI-compatible TTS service or fixed-origin Groq Orpheus, ElevenLabs, and Inworld adapters; Groq, ElevenLabs, and Inworld accept only spoken prompt text and the imported audio asset is linked back to the node",
+                "speech": "audio.synthesize supports Azure Speech regional voices plus protected OpenAI-compatible, Groq Orpheus, ElevenLabs, Inworld, Cartesia, Doubao, Google Gemini, and MiMo adapters. canvas.generate_speech runs a Canvas speech brief through a protected OpenAI-compatible TTS service or fixed-origin Groq Orpheus, ElevenLabs, and Inworld adapters; Groq, ElevenLabs, and Inworld accept only spoken prompt text and the imported audio asset is linked back to the node",
                 "music_and_sound_effects": "canvas.generate_audio runs music and sound_effect briefs through protected ElevenLabs, Doubao, or Fal services, each restricted to its exact HTTPS API origin; Fal queue jobs are durably checkpointed and resumed without another submission, and imported audio is linked back to the node"
             },
             "read_only_resources": {
@@ -12437,7 +12442,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "audio.synthesize",
-        description = "Generate a voice-over through a configured OpenAI-compatible endpoint or fixed-origin Groq Orpheus, ElevenLabs, Inworld, Cartesia, Doubao, Google Gemini, and MiMo adapters. QiCut handles provider MP3/base64 or streamed/inline PCM, imports verified media into the project, and records prompt, provider, model, voice, and output provenance. Configure protected credentials with qicut service commands; provider requests are sent once without automatic retry."
+        description = "Generate a voice-over through a configured OpenAI-compatible endpoint or fixed-origin Azure Speech, Groq Orpheus, ElevenLabs, Inworld, Cartesia, Doubao, Google Gemini, and MiMo adapters. Azure uses live regional voices and returns WAV; QiCut imports verified media into the project and records prompt, provider, model, voice, and output provenance. Configure protected credentials with qicut service commands; provider requests are sent once without automatic retry."
     )]
     async fn audio_synthesize(
         &self,
@@ -12456,6 +12461,99 @@ impl QiCutMcpServer {
             speed,
             instructions,
         } = input;
+        let azure_speech =
+            qicut_azure_speech::qicut_select_azure_speech_provider(provider_override.as_deref());
+        if azure_speech {
+            let request = match qicut_azure_speech::qicut_prepare_azure_speech_request(
+                model.as_deref(),
+                &voice,
+                &text,
+                format.as_deref(),
+                speed,
+                instructions.as_deref(),
+                path.as_deref(),
+            ) {
+                Ok(request) => request,
+                Err(message) => return Self::response_error("INVALID_SYNTHESIS_REQUEST", message),
+            };
+            let project = match self.project_for(&project_id) {
+                Ok(project) => project,
+                Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+            };
+            if asset_id
+                .as_ref()
+                .is_some_and(|id| project.assets.iter().any(|asset| asset.id == *id))
+            {
+                return Self::response_error(
+                    "ASSET_ID_CONFLICT",
+                    format!(
+                        "asset ID {} is already registered",
+                        asset_id.unwrap_or_default()
+                    ),
+                );
+            }
+            let request_id = match qicut_speech_stream_adapters::qicut_new_uuid_v4() {
+                Ok(request_id) => request_id,
+                Err(message) => return Self::response_error("SPEECH_REQUEST_ID_FAILED", message),
+            };
+            let service_id_for_worker = service_id.clone();
+            let request_model = request.model.clone();
+            let request_voice = request.voice.clone();
+            let request_text = request.text.clone();
+            let request_id_for_worker = request_id.clone();
+            let generated = tokio::task::spawn_blocking(move || {
+                let services =
+                    QiCutServiceStore::for_current_user().map_err(|error| error.to_string())?;
+                qicut_azure_speech::qicut_azure_synthesize_speech(
+                    &services,
+                    &service_id_for_worker,
+                    &request,
+                )
+                .map_err(|error| format!("{error}; request_id={request_id_for_worker}"))
+            })
+            .await;
+            let generated = match generated {
+                Ok(Ok(generated)) => generated,
+                Ok(Err(message)) => return Self::response_error("SPEECH_PROVIDER_FAILED", message),
+                Err(error) => {
+                    return Self::response_error(
+                        "SPEECH_PROVIDER_FAILED",
+                        format!("Azure speech worker failed: {error}; request_id={request_id}"),
+                    );
+                }
+            };
+            return match qicut_speech_import::qicut_import_speech_audio(
+                self.store.clone(),
+                qicut_speech_import::QiCutSpeechAudioImportInput {
+                    project_id,
+                    base_revision: project.revision,
+                    service_id,
+                    provider_id: "azure".to_owned(),
+                    provider_name: "Microsoft Azure Speech".to_owned(),
+                    model: request_model,
+                    voice: request_voice,
+                    prompt: request_text,
+                    bytes: generated.bytes,
+                    request_id,
+                    word_timings: Vec::new(),
+                    asset_id,
+                },
+            )
+            .await
+            {
+                Ok(data) => Self::response_ok(data),
+                Err(message) => Self::response_error("SPEECH_IMPORT_FAILED", message),
+            };
+        }
+        let model = match model {
+            Some(model) => model,
+            None => {
+                return Self::response_error(
+                    "INVALID_SYNTHESIS_REQUEST",
+                    "model is required for the selected speech provider",
+                );
+            }
+        };
         let groq_speech = match qicut_groq_speech::qicut_select_groq_tts_provider(
             provider_override.as_deref(),
             model.trim(),
@@ -12925,14 +13023,15 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "audio.voice_catalog",
-        description = "Search the bundled OpenFilm voice catalog and Groq/Google Gemini/MiMo TTS snapshots by provider, TTS model, exact language, gender, tag, featured status, or text. Returns stable provider-specific voice IDs and model IDs in bounded pages. This catalog is discovery metadata only; it does not verify live account availability."
+        description = "Search the bundled OpenFilm voice catalog and Groq/Google Gemini/MiMo TTS snapshots by provider, TTS model, exact language, gender, tag, featured status, or text. With provider azure and a configured regional service_id, it queries the live Azure Speech voice catalog and returns bounded voice pages. Bundled entries are snapshots and do not verify live account availability."
     )]
-    fn audio_voice_catalog(
+    async fn audio_voice_catalog(
         &self,
         Parameters(input): Parameters<QiCutAudioVoiceCatalogInput>,
     ) -> Json<QiCutToolResponse> {
         let filters = [
             ("provider", input.provider.as_deref(), 64),
+            ("service_id", input.service_id.as_deref(), 64),
             ("model", input.model.as_deref(), 128),
             ("language", input.language.as_deref(), 64),
             ("gender", input.gender.as_deref(), 8),
@@ -12984,6 +13083,57 @@ impl QiCutMcpServer {
         let gender = normalize(input.gender);
         let tag = normalize(input.tag);
         let search = normalize(input.search);
+        let service_id = normalize(input.service_id);
+        if provider
+            .as_deref()
+            .is_some_and(|provider| provider.eq_ignore_ascii_case("azure"))
+        {
+            if model.is_some() || input.featured.is_some() {
+                return Self::response_error(
+                    "INVALID_VOICE_CATALOG_QUERY",
+                    "Azure live voice discovery does not accept model or featured filters",
+                );
+            }
+            let Some(service_id) = service_id else {
+                return Self::response_error(
+                    "INVALID_VOICE_CATALOG_QUERY",
+                    "service_id is required for live Azure voice discovery",
+                );
+            };
+            let language_for_worker = language.clone();
+            let gender_for_worker = gender.clone();
+            let tag_for_worker = tag.clone();
+            let search_for_worker = search.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                let services =
+                    QiCutServiceStore::for_current_user().map_err(|error| error.to_string())?;
+                qicut_azure_speech::qicut_azure_live_voice_catalog(
+                    &services,
+                    &service_id,
+                    language_for_worker.as_deref(),
+                    gender_for_worker.as_deref(),
+                    tag_for_worker.as_deref(),
+                    search_for_worker.as_deref(),
+                    offset,
+                    limit,
+                )
+            })
+            .await;
+            return match result {
+                Ok(Ok(result)) => Self::response_ok(result),
+                Ok(Err(message)) => Self::response_error("AZURE_VOICE_CATALOG_FAILED", message),
+                Err(error) => Self::response_error(
+                    "AZURE_VOICE_CATALOG_FAILED",
+                    format!("Azure voice discovery worker failed: {error}"),
+                ),
+            };
+        }
+        if service_id.is_some() {
+            return Self::response_error(
+                "INVALID_VOICE_CATALOG_QUERY",
+                "service_id is supported only with provider azure",
+            );
+        }
         match qicut_voice_catalog::qicut_search_voice_catalog(
             provider.as_deref(),
             model.as_deref(),
