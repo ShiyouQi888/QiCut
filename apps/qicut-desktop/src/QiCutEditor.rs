@@ -1385,6 +1385,7 @@ pub(super) struct QiCutCanvasGenerationRequest {
     pub(super) node_id: String,
     pub(super) title: String,
     pub(super) prompt: String,
+    pub(super) duration_description: Option<String>,
     pub(super) tool_name: String,
     pub(super) arguments: serde_json::Value,
 }
@@ -5608,6 +5609,21 @@ pub(super) fn qicut_prepare_canvas_generation() -> Result<QiCutCanvasGenerationR
     if let Some(model_id) = task.model_id.as_deref() {
         arguments["model"] = serde_json::json!(model_id);
     }
+    let duration_description = (task.media_kind == QiCutCanvasMediaKind::Video).then(|| {
+        task.options
+            .as_ref()
+            .and_then(|options| options.duration_us)
+            .map(|duration_us| {
+                format!(
+                    "{} seconds (saved in this brief)",
+                    (duration_us.saturating_add(500_000) / 1_000_000).clamp(1, 600)
+                )
+            })
+            .unwrap_or_else(|| {
+                "not specified (provider/model default; source-driven modes use connected media duration)"
+                    .to_owned()
+            })
+    });
     Ok(QiCutCanvasGenerationRequest {
         manifest_path,
         expected_revision: revision,
@@ -5617,6 +5633,7 @@ pub(super) fn qicut_prepare_canvas_generation() -> Result<QiCutCanvasGenerationR
             .clone()
             .unwrap_or_else(|| format!("{:?} brief", task.media_kind)),
         prompt: task.prompt.clone(),
+        duration_description,
         tool_name,
         arguments,
     })

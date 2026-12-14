@@ -183,3 +183,5 @@ OpenRouter image generation is available through `media.openrouter_image_models`
 ## Volcengine Seedance MCP adapter
 
 QiCut now exposes the direct Seedance 2.0/2.5 model catalog, protected Ark task submission, project-local restart-safe task journal, status polling, and managed MP4 import through five MCP tools. The adapter uses registered image references/frames, enforces per-model limits, prevents automatic resubmission after ambiguous acknowledgements, and never stores signed output URLs or credentials. See [QiCut-MCP-API.md](QiCut-MCP-API.md) and [QiCut-OPENFILM-PARITY.md](QiCut-OPENFILM-PARITY.md) for the exact contract and outstanding parity gaps.
+
+Canvas `canvas.generate_video` requires `cost_approved_by_user: true` before a new billable submission. QiCut returns the resolved provider, model, and duration if approval is missing; polling or recovering an existing OpenRouter/Fal task can use `false`. Standalone provider-generation tools still lack this dedicated consent field.

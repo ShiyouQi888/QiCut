@@ -824,3 +824,5 @@ Added the OpenFilm Groq provider's Whisper transcription and Orpheus speech work
 ## WebVTT static font-stretch
 
 2026-12-14 WebVTT cue CSS now maps `font-stretch` keywords and percentages from 50% through 200% into the shared ASS renderer's horizontal glyph scale, including the corresponding optional token in CSS `font` shorthand. `caption.set_visual_style` and the Win32 caption style panel expose the same 50–200% value, saved looks retain it, and MCP capability/API documentation describes it. CSS fractional percentages and condensed/expanded keywords round to a whole percent; ASS changes glyph geometry rather than selecting a matching font face or variable-font axis. Animated `font-stretch` is not modeled. Formatting, offline workspace compilation, strict Clippy, and diff checks passed; no tests or frame comparison were run.
+
+2026-12-14 Canvas 视频费用审批：`canvas.generate_video` 新增必填 `cost_approved_by_user`，Google Gemini、OpenRouter、Fal 的新计费提交均先拒绝未授权调用并返回解析后的 provider/model/duration；OpenRouter/Fal 已持久化任务可用 `false` 安全轮询与恢复，不重复提交。Win32 Canvas 只有在用户确认“Run QiCut Canvas Provider”后才传 `true`。能力清单与 API、README、架构和系统提示已同步；独立 Provider 生成工具的专用审批仍未覆盖。
