@@ -392,21 +392,26 @@ unsafe fn qicut_draw_canvas_board(
     };
     let origin_x = QICUT_CANVAS_ORIGIN_X + state.canvas_pan_x;
     let origin_y = QICUT_CANVAS_ORIGIN_Y + state.canvas_pan_y;
+    let grid_spacing = if state.canvas_snap_to_grid {
+        qicut_editor::QICUT_CANVAS_SNAP_GRID_PX as i32
+    } else {
+        32
+    };
     let grid_pen = unsafe { CreatePen(PS_SOLID, 1, QICUT_BORDER) };
     if !grid_pen.is_null() {
         unsafe {
             let previous = SelectObject(hdc, grid_pen as _);
-            let mut x = content.left + (origin_x - content.left).rem_euclid(32);
+            let mut x = content.left + (origin_x - content.left).rem_euclid(grid_spacing);
             while x < content.right {
                 let _ = MoveToEx(hdc, x, content.top, std::ptr::null_mut());
                 let _ = LineTo(hdc, x, content.bottom);
-                x += 32;
+                x += grid_spacing;
             }
-            let mut y = content.top + (origin_y - content.top).rem_euclid(32);
+            let mut y = content.top + (origin_y - content.top).rem_euclid(grid_spacing);
             while y < content.bottom {
                 let _ = MoveToEx(hdc, content.left, y, std::ptr::null_mut());
                 let _ = LineTo(hdc, content.right, y);
-                y += 32;
+                y += grid_spacing;
             }
             SelectObject(hdc, previous);
             DeleteObject(grid_pen as _);

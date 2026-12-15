@@ -246,6 +246,7 @@ pub(super) const QICUT_INSPECTOR_ANCHOR_ROW_HEIGHT: i32 = 24;
 pub(super) const QICUT_CANVAS_ORIGIN_X: i32 = 236;
 pub(super) const QICUT_CANVAS_ORIGIN_Y: i32 = 96;
 pub(super) const QICUT_CANVAS_CARD_WIDTH: i32 = 224;
+pub(super) const QICUT_CANVAS_SNAP_GRID_PX: f64 = 20.0;
 pub(super) const QICUT_CANVAS_CARD_HEIGHT: i32 = 120;
 
 pub(super) fn qicut_start_playback_control_server(hwnd: HWND) -> Result<(), String> {
@@ -850,6 +851,7 @@ pub(super) struct QiCutDesktopState {
     canvas_generation_result: Option<(String, Result<(), String>)>,
     pub(super) canvas_pan_x: i32,
     pub(super) canvas_pan_y: i32,
+    pub(super) canvas_snap_to_grid: bool,
     canvas_drag: Option<QiCutCanvasDrag>,
     composition_layer_drag: Option<QiCutCompositionLayerDrag>,
     composition_layer_transform_drag: Option<QiCutCompositionLayerTransformDrag>,
@@ -4853,6 +4855,16 @@ fn qicut_canvas_edit_position(index: usize) -> (f64, f64) {
     (24.0 + column as f64 * 252.0, 24.0 + row as f64 * 148.0)
 }
 
+fn qicut_canvas_snap_position(x_px: f64, y_px: f64, enabled: bool) -> (f64, f64) {
+    if !enabled {
+        return (x_px, y_px);
+    }
+    (
+        (x_px / QICUT_CANVAS_SNAP_GRID_PX).round() * QICUT_CANVAS_SNAP_GRID_PX,
+        (y_px / QICUT_CANVAS_SNAP_GRID_PX).round() * QICUT_CANVAS_SNAP_GRID_PX,
+    )
+}
+
 pub(super) fn qicut_create_canvas_note() -> Result<(), String> {
     let (board_id, node) = {
         let state =
@@ -4874,6 +4886,7 @@ pub(super) fn qicut_create_canvas_note() -> Result<(), String> {
             .find(|board| board.id == board_id)
             .ok_or_else(|| "The selected Canvas board no longer exists".to_owned())?;
         let (x_px, y_px) = qicut_canvas_edit_position(board.nodes.len());
+        let (x_px, y_px) = qicut_canvas_snap_position(x_px, y_px, state.canvas_snap_to_grid);
         let stamp = qicut_timestamp();
         let node = QiCutCanvasNode {
             id: format!("canvas_note_{stamp:x}"),
@@ -4931,6 +4944,7 @@ pub(super) fn qicut_create_canvas_cut() -> Result<(), String> {
             .find(|board| board.id == board_id)
             .ok_or_else(|| "The selected Canvas board no longer exists".to_owned())?;
         let (x_px, y_px) = qicut_canvas_edit_position(board.nodes.len());
+        let (x_px, y_px) = qicut_canvas_snap_position(x_px, y_px, state.canvas_snap_to_grid);
         let stamp = qicut_timestamp();
         let node = QiCutCanvasNode {
             id: format!("canvas_cut_{stamp:x}"),
@@ -4985,6 +4999,7 @@ pub(super) fn qicut_create_canvas_generation(
             .find(|board| board.id == board_id)
             .ok_or_else(|| "The selected Canvas board no longer exists".to_owned())?;
         let (x_px, y_px) = qicut_canvas_edit_position(board.nodes.len());
+        let (x_px, y_px) = qicut_canvas_snap_position(x_px, y_px, state.canvas_snap_to_grid);
         let stamp = qicut_timestamp();
         let (title, prompt) = match media_kind {
             QiCutCanvasMediaKind::Image => ("New image", "Describe the image to generate."),
@@ -5211,6 +5226,7 @@ pub(super) fn qicut_add_selected_asset_to_canvas_at(x_px: f64, y_px: f64) -> Res
             return Err("The selected media item is no longer registered".to_owned());
         }
         let stamp = qicut_timestamp();
+        let (x_px, y_px) = qicut_canvas_snap_position(x_px, y_px, state.canvas_snap_to_grid);
         let node = QiCutCanvasNode {
             id: format!("canvas_asset_{stamp:x}"),
             x_px: x_px.clamp(-1_000_000.0, 1_000_000.0),
@@ -5367,16 +5383,18 @@ pub(super) fn qicut_update_canvas_drag(screen_x: i32, screen_y: i32) {
     let Some(mut state) = qicut_lock_state() else {
         return;
     };
+    let snap_to_grid = state.canvas_snap_to_grid;
     let Some(drag) = state.canvas_drag.as_ref() else {
         return;
     };
     let (board_id, node_id) = (drag.board_id.clone(), drag.node_id.clone());
-    let delta_x = f64::from(screen_x.saturating_sub(drag.start_x));
-    let delta_y = f64::from(screen_y.saturating_sub(drag.start_y));
     let x_px = (drag.original_x + f64::from(screen_x.saturating_sub(drag.start_x)))
         .clamp(-1_000_000.0, 1_000_000.0);
     let y_px = (drag.original_y + f64::from(screen_y.saturating_sub(drag.start_y)))
         .clamp(-1_000_000.0, 1_000_000.0);
+    let (x_px, y_px) = qicut_canvas_snap_position(x_px, y_px, snap_to_grid);
+    let delta_x = x_px - drag.original_x;
+    let delta_y = y_px - drag.original_y;
     let members = drag.member_positions.clone();
     if let Some(board) = state.project.as_mut().and_then(|project| {
         project
@@ -5461,6 +5479,21 @@ pub(super) fn qicut_scroll_canvas(steps: i32, horizontal: bool) {
             state.canvas_pan_y = state.canvas_pan_y.saturating_sub(offset);
         }
     }
+}
+
+pub(super) fn qicut_toggle_canvas_grid_snap() -> Result<(), String> {
+    let mut state =
+        qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    state.canvas_snap_to_grid = !state.canvas_snap_to_grid;
+    state.status = if state.canvas_snap_to_grid {
+        format!(
+            "Canvas snap to grid enabled ({:.0} px)",
+            QICUT_CANVAS_SNAP_GRID_PX
+        )
+    } else {
+        "Canvas snap to grid disabled".to_owned()
+    };
+    Ok(())
 }
 
 pub(super) fn qicut_connect_canvas_selection() -> Result<(), String> {

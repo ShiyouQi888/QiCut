@@ -394,6 +394,7 @@ const QICUT_CONTROL_CANVAS_DELETE_BOARD: u16 = 4256;
 const QICUT_CONTROL_CANVAS_GROUP: u16 = 4257;
 const QICUT_CONTROL_CANVAS_NEW_GENERATION: u16 = 4258;
 const QICUT_CONTROL_CANVAS_TEMPLATE: u16 = 4259;
+const QICUT_CONTROL_CANVAS_GRID_SNAP: u16 = 4265;
 const QICUT_CONTROL_CANVAS_MODEL: u16 = 4263;
 const QICUT_CONTROL_CANVAS_SERVICE_PICKER: u16 = 4264;
 const QICUT_TRACK_CONTROL_BASE: u16 = 4300;
@@ -2854,6 +2855,7 @@ unsafe fn qicut_create_canvas_controls(hwnd: HWND) {
         (QICUT_CONTROL_CANVAS_LINK, "Connect"),
         (QICUT_CONTROL_CANVAS_TO_TIMELINE, "To Timeline"),
         (QICUT_CONTROL_CANVAS_TEMPLATE, "Templates"),
+        (QICUT_CONTROL_CANVAS_GRID_SNAP, "Grid: Off"),
     ] {
         unsafe {
             CreateWindowExW(
@@ -5794,16 +5796,17 @@ unsafe fn qicut_layout_canvas_controls(hwnd: HWND) {
             state.canvas_panel_open && state.project.is_some(),
             labels,
             selected_index,
+            state.canvas_snap_to_grid,
         )
     });
-    let (visible, labels, selected_index) = canvas_state.unwrap_or_default();
+    let (visible, labels, selected_index, grid_snap_enabled) = canvas_state.unwrap_or_default();
     let right = (client.right - 296).max(QICUT_CANVAS_ORIGIN_X + 300);
     let available = (right - QICUT_CANVAS_ORIGIN_X - 12).max(1);
-    let compact = available < 810;
+    let compact = available < 880;
     let widths = if compact {
-        [100, 38, 42, 42, 40, 50, 44, 44, 50, 44]
+        [100, 38, 42, 42, 40, 50, 44, 44, 50, 44, 48]
     } else {
-        [140, 64, 72, 56, 56, 74, 56, 56, 84, 76]
+        [140, 64, 72, 56, 56, 74, 56, 56, 84, 76, 68]
     };
     let controls = [
         QICUT_CONTROL_CANVAS_BOARD,
@@ -5816,6 +5819,7 @@ unsafe fn qicut_layout_canvas_controls(hwnd: HWND) {
         QICUT_CONTROL_CANVAS_LINK,
         QICUT_CONTROL_CANVAS_TO_TIMELINE,
         QICUT_CONTROL_CANVAS_TEMPLATE,
+        QICUT_CONTROL_CANVAS_GRID_SNAP,
     ];
     let combo = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_CANVAS_BOARD)) };
     unsafe {
@@ -5843,6 +5847,14 @@ unsafe fn qicut_layout_canvas_controls(hwnd: HWND) {
                 (QICUT_CONTROL_CANVAS_LINK, "Link"),
                 (QICUT_CONTROL_CANVAS_TO_TIMELINE, "Send"),
                 (QICUT_CONTROL_CANVAS_TEMPLATE, "Tpl"),
+                (
+                    QICUT_CONTROL_CANVAS_GRID_SNAP,
+                    if grid_snap_enabled {
+                        "Grid ✓"
+                    } else {
+                        "Grid ·"
+                    },
+                ),
             ] {
                 SetWindowTextW(GetDlgItem(hwnd, i32::from(id)), qicut_wide(label).as_ptr());
             }
@@ -5860,6 +5872,14 @@ unsafe fn qicut_layout_canvas_controls(hwnd: HWND) {
                 (QICUT_CONTROL_CANVAS_LINK, "Connect"),
                 (QICUT_CONTROL_CANVAS_TO_TIMELINE, "To Timeline"),
                 (QICUT_CONTROL_CANVAS_TEMPLATE, "Templates"),
+                (
+                    QICUT_CONTROL_CANVAS_GRID_SNAP,
+                    if grid_snap_enabled {
+                        "Grid: On"
+                    } else {
+                        "Grid: Off"
+                    },
+                ),
             ] {
                 SetWindowTextW(GetDlgItem(hwnd, i32::from(id)), qicut_wide(label).as_ptr());
             }
@@ -6051,6 +6071,7 @@ unsafe fn qicut_handle_command(hwnd: HWND, command: u16) {
             qicut_editor::qicut_canvas_send_selected_cut_to_timeline()
         }
         QICUT_CONTROL_CANVAS_TEMPLATE => qicut_show_canvas_template_menu(hwnd),
+        QICUT_CONTROL_CANVAS_GRID_SNAP => qicut_editor::qicut_toggle_canvas_grid_snap(),
         QICUT_CONTROL_SEQUENCE_SETTINGS_SAVE => unsafe {
             qicut_save_sequence_settings_from_controls(hwnd)
         },
@@ -6298,6 +6319,7 @@ unsafe fn qicut_handle_command(hwnd: HWND, command: u16) {
                     | QICUT_CONTROL_CANVAS_LINK
                     | QICUT_CONTROL_CANVAS_TO_TIMELINE
                     | QICUT_CONTROL_CANVAS_TEMPLATE
+                    | QICUT_CONTROL_CANVAS_GRID_SNAP
             ) {
                 unsafe {
                     qicut_layout_review_controls(hwnd);
