@@ -317,13 +317,14 @@ struct QiCutCaptionAnimationFontDeclarations {
 }
 
 #[derive(Clone, Debug)]
-struct QiCutCaptionAnimationFontShorthand {
-    font_family: String,
-    font_stretch_percent: f64,
-    italic: bool,
-    small_caps: bool,
-    font_weight: u16,
-    font_size_css: String,
+pub(super) struct QiCutCaptionAnimationFontShorthand {
+    pub(super) font_family: String,
+    pub(super) font_stretch_percent: f64,
+    pub(super) italic: bool,
+    pub(super) small_caps: bool,
+    pub(super) font_weight: u16,
+    pub(super) font_size_css: String,
+    pub(super) line_height_css: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -847,7 +848,7 @@ impl QiCutCaptionAnimationFontDeclarations {
     }
 }
 
-fn qicut_caption_animation_font_shorthand(
+pub(super) fn qicut_caption_animation_font_shorthand(
     value: &str,
 ) -> Option<QiCutCaptionAnimationFontShorthand> {
     let words = qicut_caption_animation_css_words(value)?;
@@ -944,6 +945,7 @@ fn qicut_caption_animation_font_shorthand(
         small_caps,
         font_weight,
         font_size_css: size_css,
+        line_height_css: line_height,
     })
 }
 
@@ -969,7 +971,7 @@ fn qicut_caption_animation_font_line_height(value: &str) -> bool {
         .unwrap_or(value);
     number
         .parse::<f64>()
-        .is_ok_and(|number| number.is_finite() && number > 0.0 && number <= 100_000.0)
+        .is_ok_and(|number| number.is_finite() && (0.0..=100_000.0).contains(&number))
 }
 
 fn qicut_caption_animation_css_words(value: &str) -> Option<Vec<&str>> {

@@ -1345,59 +1345,24 @@ fn qicut_strip_css_quotes(value: &str) -> &str {
 }
 
 fn qicut_apply_font_shorthand(style: &mut QiCutCaptionStyle, value: &str, base_size: u32) {
-    let Some(size_index) = value.split_ascii_whitespace().position(|part| {
-        let size = part.split('/').next().unwrap_or(part);
-        qicut_css_font_size_for_canvas(size, base_size, style.canvas_short_edge_px).is_some()
-    }) else {
+    let Some(font) = qicut_caption_animation::qicut_caption_animation_font_shorthand(value) else {
         return;
     };
-    style.font_stretch_percent = 100;
-    let parts = value.split_ascii_whitespace().collect::<Vec<_>>();
-    for part in &parts[..size_index] {
-        if let Some(percent) = qicut_caption_font_stretch_percent(part) {
-            style.font_stretch_percent = percent;
-        }
-        match *part {
-            "italic" | "oblique" => style.italic = true,
-            "bold" | "bolder" => style.bold = true,
-            numeric if numeric.parse::<u16>().is_ok_and(|weight| weight >= 600) => {
-                style.bold = true;
-            }
-            _ => {}
-        }
-    }
-    let Some(size_part) = parts.get(size_index).copied() else {
+    let Some(font_size_px) =
+        qicut_css_font_size_for_canvas(&font.font_size_css, base_size, style.canvas_short_edge_px)
+    else {
         return;
     };
-    let (size_token, inline_line_height) = size_part
-        .split_once('/')
-        .map_or((size_part, None), |(size, line_height)| {
-            (size, Some(line_height))
-        });
-    if let Some(size) =
-        qicut_css_font_size_for_canvas(size_token, base_size, style.canvas_short_edge_px)
-    {
-        style.font_size_px = size;
-    }
-    let mut family_start = size_index + 1;
-    let line_height = inline_line_height.or_else(|| {
-        if parts.get(family_start) == Some(&"/") {
-            let line_height = parts.get(family_start.saturating_add(1)).copied();
-            family_start = family_start.saturating_add(2).min(parts.len());
-            line_height
-        } else {
-            None
-        }
-    });
-    style.line_height_css = line_height
-        .filter(|line_height| qicut_css_line_height_px(line_height, style.font_size_px).is_some())
-        .map(str::to_owned);
-    let family = parts[family_start..].join(" ");
-    if !family.is_empty()
-        && let Some(family) = qicut_css_font_family(&family)
-    {
-        style.font_family = family;
-    }
+    style.font_family = font.font_family;
+    style.font_size_px = font_size_px;
+    style.font_stretch_percent = font.font_stretch_percent.round() as u8;
+    style.italic = font.italic;
+    style.small_caps = font.small_caps;
+    style.bold = font.font_weight >= 600;
+    style.line_height_css = font
+        .line_height_css
+        .filter(|line_height| !line_height.eq_ignore_ascii_case("normal"))
+        .filter(|line_height| qicut_css_line_height_px(line_height, font_size_px).is_some());
 }
 
 fn qicut_css_font_family(value: &str) -> Option<String> {
