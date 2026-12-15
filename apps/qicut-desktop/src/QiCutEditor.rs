@@ -26714,6 +26714,120 @@ pub(super) fn qicut_spawn_community_filter_apply(
     Ok(())
 }
 
+pub(super) fn qicut_spawn_community_text_style_apply(
+    hwnd: HWND,
+    text_style_id: String,
+) -> Result<(), String> {
+    let (store, project, _) = qicut_operation_context()?;
+    let (target_project_id, expected_revision, layer_id) =
+        qicut_selected_composition_text_edit_target().ok_or_else(|| {
+            "Select a native text layer inside a composition before applying a community style"
+                .to_owned()
+        })?;
+    if target_project_id != project.project_id || expected_revision != project.revision {
+        return Err(
+            "The selected text layer changed; select it again before applying a style".to_owned(),
+        );
+    }
+    let stage_dimensions = project
+        .compositions
+        .iter()
+        .find(|composition| composition.layers.iter().any(|layer| layer.id == layer_id))
+        .map(|composition| (composition.width, composition.height))
+        .ok_or_else(|| "The selected composition layer no longer exists".to_owned())?;
+    qicut_mark_busy("Verifying and applying OpenFilm community text style…")?;
+    let stamp = qicut_timestamp();
+    let hwnd_token = hwnd as usize;
+    thread::spawn(move || {
+        let result = qicut_apply_community_text_style(
+            &store,
+            expected_revision,
+            &layer_id,
+            text_style_id,
+            stage_dimensions,
+            stamp,
+        );
+        qicut_finish_operation(hwnd_token as HWND, result);
+    });
+    Ok(())
+}
+
+fn qicut_apply_community_text_style(
+    store: &QiCutProjectStore,
+    expected_revision: u64,
+    layer_id: &str,
+    text_style_id: String,
+    stage_dimensions: (u32, u32),
+    stamp: u128,
+) -> Result<QiCutUiOperationResult, String> {
+    let resolution = qicut_community::qicut_resolve_community_text_style(&text_style_id)?;
+    let project = store.snapshot().map_err(|error| error.to_string())?;
+    if project.revision != expected_revision {
+        return Err(format!(
+            "Project changed while the community text style was being verified (expected revision {expected_revision}, current revision {})",
+            project.revision
+        ));
+    }
+    let layer = project
+        .compositions
+        .iter()
+        .flat_map(|composition| &composition.layers)
+        .find(|layer| layer.id == layer_id)
+        .ok_or_else(|| "The selected composition text layer no longer exists".to_owned())?;
+    let mut content = layer.content.clone();
+    let mut visual = layer.visual.clone();
+    let apply = qicut_community::qicut_apply_community_text_style(
+        &mut content,
+        &mut visual,
+        &resolution.style.vars,
+        stage_dimensions,
+    )?;
+    if !apply.unsupported_properties.is_empty() {
+        return Err(format!(
+            "This style contains properties not supported by the native text layer: {}. Use the MCP style tool with explicit allow_partial=true to apply the supported subset.",
+            apply.unsupported_properties.join(", ")
+        ));
+    }
+    if apply.applied_properties.is_empty() {
+        return Err(
+            "The community text style has no properties supported by the native text layer"
+                .to_owned(),
+        );
+    }
+    store
+        .apply(
+            &format!("desktop_community_text_style_{stamp:x}"),
+            expected_revision,
+            QiCutEditCommand::SetLayerTextStyle {
+                layer_id: layer_id.to_owned(),
+                content,
+                visual,
+            },
+        )
+        .map_err(|error| error.to_string())?;
+    let project = store.snapshot().map_err(|error| error.to_string())?;
+    let applied = apply.applied_properties.join(", ");
+    let status = if resolution.catalog_stale {
+        format!(
+            "Applied community text properties {applied} from the last verified catalog; refresh failed: {} (one undo step)",
+            resolution
+                .refresh_error
+                .as_deref()
+                .unwrap_or("the catalog service is unavailable")
+        )
+    } else {
+        format!("Applied community text properties {applied} (one undo step)")
+    };
+    Ok(QiCutUiOperationResult {
+        status,
+        project: Some(project),
+        selected_track_id: None,
+        selected_clip_id: None,
+        playhead_us: None,
+        preview: None,
+    })
+}
+
 fn qicut_apply_community_filter(
     store: &QiCutProjectStore,
     expected_revision: u64,

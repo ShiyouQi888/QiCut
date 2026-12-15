@@ -98,6 +98,13 @@ pub struct QiCutCommunityFilterResolution {
 }
 
 #[derive(Clone, Debug)]
+pub struct QiCutCommunityTextStyleResolution {
+    pub style: QiCutCommunityTextStyleItem,
+    pub catalog_stale: bool,
+    pub refresh_error: Option<String>,
+}
+
+#[derive(Clone, Debug)]
 struct QiCutCommunityMediaRecord {
     item: QiCutCommunityMediaItem,
     extension: String,
@@ -801,16 +808,28 @@ pub fn qicut_resolve_community_filter_effect(
 
 /// Resolve one exact versioned community text style from the latest verified catalog snapshot.
 pub fn qicut_community_text_style(stable_id: &str) -> Result<QiCutCommunityTextStyleItem, String> {
+    qicut_resolve_community_text_style(stable_id).map(|resolution| resolution.style)
+}
+
+/// Resolve one exact versioned community text style and report stale-catalog fallback state.
+pub fn qicut_resolve_community_text_style(
+    stable_id: &str,
+) -> Result<QiCutCommunityTextStyleResolution, String> {
     if stable_id.is_empty() || stable_id.len() > 512 || stable_id.chars().any(char::is_control) {
         return Err("community text style ID is invalid".to_owned());
     }
-    let (catalog, _, _, _) = qicut_get_community_media_catalog(true)?;
-    catalog
+    let (catalog, catalog_stale, refresh_error, _) = qicut_get_community_media_catalog(true)?;
+    let style = catalog
         .text_styles
         .iter()
         .find(|item| item.id == stable_id)
         .cloned()
-        .ok_or_else(|| "community text style is not present in the refreshed catalog".to_owned())
+        .ok_or_else(|| "community text style is not present in the refreshed catalog".to_owned())?;
+    Ok(QiCutCommunityTextStyleResolution {
+        style,
+        catalog_stale,
+        refresh_error,
+    })
 }
 
 pub fn qicut_apply_community_text_style(

@@ -10,10 +10,10 @@ use qicut_openfilm::{
 use qicut_project::{
     QiCutEffect, QiCutFontStyle, QiCutLayerContent, QiCutLayerVisual, QiCutTextAlign,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct QiCutCommunityTextStyleItem {
     /// Exact versioned ID accepted by `layer.apply_community_text_style`.
     pub id: String,
