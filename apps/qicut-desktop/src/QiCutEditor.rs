@@ -6529,7 +6529,10 @@ pub(super) fn qicut_canvas_generation_selection_available() -> bool {
 
 pub(super) fn qicut_canvas_generation_output_menu_state() -> Option<(usize, Option<usize>)> {
     let state = qicut_lock_state()?;
-    if !state.canvas_panel_open || state.selected_canvas_node_ids.len() != 1 {
+    if !state.canvas_panel_open
+        || state.canvas_generation_active.is_some()
+        || state.selected_canvas_node_ids.len() != 1
+    {
         return None;
     }
     let project = state.project.as_ref()?;
@@ -6555,12 +6558,139 @@ pub(super) fn qicut_canvas_generation_output_menu_state() -> Option<(usize, Opti
     })
 }
 
+pub(super) fn qicut_canvas_generation_attach_asset_menu() -> Option<(String, bool)> {
+    let state = qicut_lock_state()?;
+    if !state.canvas_panel_open || state.selected_canvas_node_ids.len() != 1 {
+        return None;
+    }
+    let project = state.project.as_ref()?;
+    let board_id = state.selected_canvas_board_id.as_deref()?;
+    let node_id = state.selected_canvas_node_ids.first()?;
+    let node = project
+        .canvases
+        .iter()
+        .find(|board| board.id == board_id)?
+        .nodes
+        .iter()
+        .find(|node| node.id == *node_id)?;
+    let QiCutCanvasNodeKind::Generation { task } = &node.kind else {
+        return None;
+    };
+    let asset_id = state.selected_asset_id.as_deref()?;
+    let asset = project.assets.iter().find(|asset| asset.id == asset_id)?;
+    let asset_name = asset
+        .metadata
+        .display_name
+        .as_deref()
+        .filter(|name| !name.trim().is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            Path::new(&asset.relative_path)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| asset.id.clone());
+    let expected_kind = match task.media_kind {
+        QiCutCanvasMediaKind::Image => QiCutAssetKind::Image,
+        QiCutCanvasMediaKind::Video => QiCutAssetKind::Video,
+        QiCutCanvasMediaKind::Speech
+        | QiCutCanvasMediaKind::Music
+        | QiCutCanvasMediaKind::SoundEffect => QiCutAssetKind::Audio,
+    };
+    let can_attach = !state.busy
+        && state.canvas_generation_active.is_none()
+        && asset.kind == expected_kind
+        && !task.output_asset_ids.contains(&asset.id)
+        && task.output_asset_ids.len() < 50;
+    Some((asset_name, can_attach))
+}
+
+pub(super) fn qicut_add_selected_asset_to_canvas_generation() -> Result<(), String> {
+    let (board_id, node, revision) = {
+        let state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        if state.busy {
+            return Err("Wait for the current render or import to finish".to_owned());
+        }
+        if state.canvas_generation_active.is_some() {
+            return Err("Wait for the Canvas provider request to finish".to_owned());
+        }
+        if !state.canvas_panel_open || state.selected_canvas_node_ids.len() != 1 {
+            return Err("Select one Canvas generation node first".to_owned());
+        }
+        let asset_id = state
+            .selected_asset_id
+            .as_deref()
+            .ok_or_else(|| "Select one registered media asset first".to_owned())?;
+        let project = state
+            .project
+            .as_ref()
+            .ok_or_else(|| "Create or open a project first".to_owned())?;
+        let asset = project
+            .assets
+            .iter()
+            .find(|asset| asset.id == asset_id)
+            .ok_or_else(|| "The selected media asset is no longer registered".to_owned())?;
+        let board_id = state
+            .selected_canvas_board_id
+            .clone()
+            .ok_or_else(|| "Select a Canvas board first".to_owned())?;
+        let node_id = &state.selected_canvas_node_ids[0];
+        let mut node = project
+            .canvases
+            .iter()
+            .find(|board| board.id == board_id)
+            .and_then(|board| board.nodes.iter().find(|node| &node.id == node_id))
+            .cloned()
+            .ok_or_else(|| "The selected Canvas node no longer exists".to_owned())?;
+        let QiCutCanvasNodeKind::Generation { task } = &mut node.kind else {
+            return Err("Select one Canvas generation node first".to_owned());
+        };
+        let expected_kind = match task.media_kind {
+            QiCutCanvasMediaKind::Image => QiCutAssetKind::Image,
+            QiCutCanvasMediaKind::Video => QiCutAssetKind::Video,
+            QiCutCanvasMediaKind::Speech
+            | QiCutCanvasMediaKind::Music
+            | QiCutCanvasMediaKind::SoundEffect => QiCutAssetKind::Audio,
+        };
+        if asset.kind != expected_kind {
+            return Err(format!(
+                "This generation node accepts {expected_kind:?} results, not {:?}",
+                asset.kind
+            ));
+        }
+        if task.output_asset_ids.contains(&asset.id) {
+            return Err(
+                "This asset is already a result on the selected generation node".to_owned(),
+            );
+        }
+        if task.output_asset_ids.len() >= 50 {
+            return Err("A Canvas generation node may retain at most 50 results".to_owned());
+        }
+        task.output_asset_ids.push(asset.id.clone());
+        task.active_asset_id = Some(asset.id.clone());
+        (board_id, node, project.revision)
+    };
+    qicut_apply_command_at_revision(
+        QiCutEditCommand::EditCanvasBoard {
+            board_id,
+            edits: vec![QiCutCanvasEdit::ReplaceNode { node }],
+        },
+        "Added the selected media asset as a Canvas generation result".to_owned(),
+        revision,
+    )
+}
+
 pub(super) fn qicut_select_canvas_generation_output(index: usize) -> Result<(), String> {
     let (board_id, node, revision, output_count) = {
         let state =
             qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
         if state.busy {
             return Err("Wait for the current render or import to finish".to_owned());
+        }
+        if state.canvas_generation_active.is_some() {
+            return Err("Wait for the Canvas provider request to finish".to_owned());
         }
         if !state.canvas_panel_open || state.selected_canvas_node_ids.len() != 1 {
             return Err("Select one Canvas generation node first".to_owned());

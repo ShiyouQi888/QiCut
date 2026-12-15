@@ -3,7 +3,7 @@
 //! This crate owns versioned project data, validation, and bounded static color-transform import.
 //! It performs no project filesystem, UI, or media-frame rendering work.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -4959,11 +4959,11 @@ impl QiCutProject {
                 "A project may contain at most 100 Canvas boards.",
             );
         }
-        let available_assets = self
+        let asset_kinds = self
             .assets
             .iter()
-            .map(|asset| asset.id.as_str())
-            .collect::<BTreeSet<_>>();
+            .map(|asset| (asset.id.as_str(), asset.kind))
+            .collect::<BTreeMap<_, _>>();
         for (board_index, board) in self.canvases.iter().enumerate() {
             let board_path = format!("canvases[{board_index}]");
             claim_id(
@@ -4980,13 +4980,37 @@ impl QiCutProject {
                     &mut diagnostics,
                 );
                 for asset_id in qicut_canvas_node_asset_ids(&node.kind) {
-                    if !available_assets.contains(asset_id) {
+                    if !asset_kinds.contains_key(asset_id) {
                         push_diagnostic(
                             &mut diagnostics,
                             "missing_canvas_asset",
                             &format!("{board_path}.nodes[{node_index}]"),
                             &format!("Canvas node references unregistered QiCut asset {asset_id}."),
                         );
+                    }
+                }
+                if let QiCutCanvasNodeKind::Generation { task } = &node.kind {
+                    let expected_kind = match task.media_kind {
+                        QiCutCanvasMediaKind::Image => QiCutAssetKind::Image,
+                        QiCutCanvasMediaKind::Video => QiCutAssetKind::Video,
+                        QiCutCanvasMediaKind::Speech
+                        | QiCutCanvasMediaKind::Music
+                        | QiCutCanvasMediaKind::SoundEffect => QiCutAssetKind::Audio,
+                    };
+                    for asset_id in &task.output_asset_ids {
+                        if asset_kinds
+                            .get(asset_id.as_str())
+                            .is_some_and(|actual_kind| *actual_kind != expected_kind)
+                        {
+                            push_diagnostic(
+                                &mut diagnostics,
+                                "invalid_canvas_output_kind",
+                                &format!("{board_path}.nodes[{node_index}].output_asset_ids"),
+                                &format!(
+                                    "Generation output {asset_id} must reference a {expected_kind:?} asset."
+                                ),
+                            );
+                        }
                     }
                 }
             }

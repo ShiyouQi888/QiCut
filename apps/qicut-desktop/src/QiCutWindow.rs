@@ -235,6 +235,7 @@ const QICUT_MENU_CANVAS_CUT: u32 = 12_301;
 const QICUT_MENU_CANVAS_DUPLICATE: u32 = 12_302;
 const QICUT_MENU_CANVAS_PASTE: u32 = 12_303;
 const QICUT_MENU_CANVAS_DELETE: u32 = 12_304;
+const QICUT_MENU_CANVAS_ADD_SELECTED_ASSET: u32 = 12_305;
 const QICUT_MENU_CANVAS_OUTPUT_BASE: u32 = 12_310;
 const QICUT_MENU_CANVAS_OUTPUT_COUNT: u32 = 50;
 const QICUT_MENU_CANVAS_NOTE_RESTORE_BASE: u32 = 0x7000_0000;
@@ -9592,6 +9593,7 @@ unsafe fn qicut_handle_canvas_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
         .is_some_and(|state| !state.selected_canvas_node_ids.is_empty());
     let has_clipboard = qicut_editor::qicut_canvas_clipboard_available();
     let generation_outputs = qicut_editor::qicut_canvas_generation_output_menu_state();
+    let generation_asset = qicut_editor::qicut_canvas_generation_attach_asset_menu();
     let note_versions = qicut_editor::qicut_canvas_note_version_menu();
     let menu = unsafe { CreatePopupMenu() };
     if menu.is_null() {
@@ -9643,6 +9645,22 @@ unsafe fn qicut_handle_canvas_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
                 {
                     return Err("Windows could not list Canvas generation results".to_owned());
                 }
+            }
+        }
+        if let Some((asset_name, can_attach)) = generation_asset {
+            let label = asset_name.chars().take(48).collect::<String>();
+            let label = qicut_wide(&format!("Add selected media as result: {label}"));
+            let flags = MF_STRING | if can_attach { 0 } else { MF_GRAYED };
+            if unsafe {
+                AppendMenuW(
+                    menu,
+                    flags,
+                    QICUT_MENU_CANVAS_ADD_SELECTED_ASSET as usize,
+                    label.as_ptr(),
+                )
+            } == 0
+            {
+                return Err("Windows could not add the Canvas media-version action".to_owned());
             }
         }
         if let Some(versions) = note_versions {
@@ -9742,6 +9760,8 @@ unsafe fn qicut_handle_canvas_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
         qicut_editor::qicut_restore_canvas_note_version(index as usize)
     } else if let Some(index) = note_remove_index {
         qicut_editor::qicut_remove_canvas_note_version(index as usize)
+    } else if command == QICUT_MENU_CANVAS_ADD_SELECTED_ASSET {
+        qicut_editor::qicut_add_selected_asset_to_canvas_generation()
     } else if let Some(index) = command
         .checked_sub(QICUT_MENU_CANVAS_OUTPUT_BASE)
         .filter(|index| *index < QICUT_MENU_CANVAS_OUTPUT_COUNT)
