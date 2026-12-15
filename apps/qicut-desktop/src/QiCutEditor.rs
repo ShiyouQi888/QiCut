@@ -9016,6 +9016,8 @@ pub(super) struct QiCutTimelineClipContextState {
     pub(super) selected_clip_count: usize,
     pub(super) can_edit: bool,
     pub(super) can_split: bool,
+    pub(super) can_roll_start: bool,
+    pub(super) can_roll_end: bool,
     pub(super) can_link: bool,
     pub(super) can_unlink: bool,
     pub(super) can_change_speed: bool,
@@ -9044,8 +9046,31 @@ pub(super) fn qicut_selected_timeline_clip_context_state()
     }
     clip_ids.sort();
     clip_ids.dedup();
+    let primary_clip = sequence
+        .tracks
+        .iter()
+        .flat_map(|track| &track.clips)
+        .find(|clip| clip.id == *primary_clip_id)
+        .ok_or_else(|| format!("Selected clip {primary_clip_id} no longer exists"))?;
+    let roll_selection_is_primary_group = clip_ids.contains(primary_clip_id)
+        && (clip_ids.len() == 1
+            || primary_clip
+                .link_group_id
+                .as_ref()
+                .is_some_and(|link_group_id| {
+                    clip_ids.iter().all(|clip_id| {
+                        sequence
+                            .tracks
+                            .iter()
+                            .flat_map(|track| &track.clips)
+                            .find(|clip| clip.id == *clip_id)
+                            .is_some_and(|clip| clip.link_group_id.as_ref() == Some(link_group_id))
+                    })
+                }));
     let mut can_edit = !state.busy;
     let mut can_split = false;
+    let mut can_roll_start = false;
+    let mut can_roll_end = false;
     let mut can_change_speed = clip_ids.len() == 1 && !state.busy;
     let mut linked_clip_count = 0_usize;
     let mut linked_group_ids = HashSet::new();
@@ -9078,7 +9103,7 @@ pub(super) fn qicut_selected_timeline_clip_context_state()
             linked_clip_count += 1;
             linked_group_ids.insert(link_group_id.clone());
         }
-        if clip_ids.len() == 1 && clip.id == *primary_clip_id && can_edit && !track.locked {
+        if roll_selection_is_primary_group && clip.id == *primary_clip_id && !track.locked {
             let duration_us = clip
                 .timeline_duration_us()
                 .ok_or_else(|| format!("Clip has an invalid source range: {}", clip.id))?;
@@ -9087,8 +9112,20 @@ pub(super) fn qicut_selected_timeline_clip_context_state()
                 .checked_add(duration_us)
                 .ok_or_else(|| format!("Clip timeline range overflows: {}", clip.id))?;
             can_split = state.playhead_us > clip.start_us && state.playhead_us < end_us;
+            can_roll_start = track.clips.iter().any(|other| {
+                other.id != clip.id
+                    && other.timeline_duration_us().is_some_and(|duration| {
+                        other.start_us.checked_add(duration) == Some(clip.start_us)
+                    })
+            });
+            can_roll_end = track
+                .clips
+                .iter()
+                .any(|other| other.id != clip.id && other.start_us == end_us);
         }
     }
+    can_roll_start &= can_edit;
+    can_roll_end &= can_edit;
     let can_link = can_edit
         && clip_ids.len() > 1
         && !(linked_clip_count == clip_ids.len() && linked_group_ids.len() == 1);
@@ -9097,6 +9134,8 @@ pub(super) fn qicut_selected_timeline_clip_context_state()
         selected_clip_count: clip_ids.len(),
         can_edit,
         can_split,
+        can_roll_start,
+        can_roll_end,
         can_link,
         can_unlink,
         can_change_speed,
@@ -16914,6 +16953,126 @@ pub(super) fn qicut_ripple_trim_selected_clip_end_one_frame(direction: i8) -> Re
         } else {
             "Ripple-trimmed clip end one frame earlier".to_owned()
         },
+    )
+}
+
+pub(super) fn qicut_roll_selected_cut_one_frame(
+    selected_edge: QiCutClipTrimEdge,
+    direction: i8,
+) -> Result<(), String> {
+    if !matches!(direction, -1 | 1) {
+        return Err("roll direction must be -1 or 1".to_owned());
+    }
+    let state = qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    let sequence_id = state
+        .selected_sequence_id
+        .clone()
+        .ok_or_else(|| "Select a sequence before rolling a cut".to_owned())?;
+    let selected_clip_id = state
+        .selected_clip_id
+        .clone()
+        .ok_or_else(|| "Select a clip before rolling a cut".to_owned())?;
+    let project = state
+        .project
+        .as_ref()
+        .ok_or_else(|| "Create or open a project first".to_owned())?;
+    let sequence = project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == sequence_id)
+        .ok_or_else(|| "The selected sequence no longer exists".to_owned())?;
+    let (track, selected_clip) = sequence
+        .tracks
+        .iter()
+        .find_map(|track| {
+            track
+                .clips
+                .iter()
+                .find(|clip| clip.id == selected_clip_id)
+                .map(|clip| (track, clip))
+        })
+        .ok_or_else(|| "The selected clip no longer exists".to_owned())?;
+    if state.selected_clip_ids.len() > 1 {
+        let selected_link_group_id = selected_clip
+            .link_group_id
+            .as_ref()
+            .ok_or_else(|| "Roll one adjacent cut at a time".to_owned())?;
+        let selection_is_link_group = state.selected_clip_ids.contains(&selected_clip_id)
+            && state.selected_clip_ids.iter().all(|clip_id| {
+                sequence
+                    .tracks
+                    .iter()
+                    .flat_map(|track| &track.clips)
+                    .find(|clip| clip.id == *clip_id)
+                    .is_some_and(|clip| clip.link_group_id.as_ref() == Some(selected_link_group_id))
+            });
+        if !selection_is_link_group {
+            return Err("Roll one adjacent cut at a time".to_owned());
+        }
+    }
+    if track.locked {
+        return Err(format!("Cannot roll a cut on locked track {}", track.name));
+    }
+    let selected_duration_us = selected_clip
+        .timeline_duration_us()
+        .ok_or_else(|| "The selected clip has an invalid source range".to_owned())?;
+    let selected_end_us = selected_clip
+        .start_us
+        .checked_add(selected_duration_us)
+        .ok_or_else(|| "The selected clip timeline range overflows".to_owned())?;
+    let (left_clip_id, right_clip_id) = match selected_edge {
+        QiCutClipTrimEdge::Start => {
+            let left_clip = track
+                .clips
+                .iter()
+                .find(|clip| {
+                    clip.id != selected_clip_id
+                        && clip.timeline_duration_us().is_some_and(|duration| {
+                            clip.start_us.checked_add(duration) == Some(selected_clip.start_us)
+                        })
+                })
+                .ok_or_else(|| {
+                    "There is no adjacent clip at the selected clip's start".to_owned()
+                })?;
+            (left_clip.id.clone(), selected_clip.id.clone())
+        }
+        QiCutClipTrimEdge::End => {
+            let right_clip = track
+                .clips
+                .iter()
+                .find(|clip| clip.id != selected_clip_id && clip.start_us == selected_end_us)
+                .ok_or_else(|| "There is no adjacent clip at the selected clip's end".to_owned())?;
+            (selected_clip.id.clone(), right_clip.id.clone())
+        }
+    };
+    let numerator = u128::from(sequence.frame_rate.numerator);
+    if numerator == 0 {
+        return Err("The selected sequence has an invalid frame rate".to_owned());
+    }
+    let frame_delta_us = u64::try_from(
+        (u128::from(sequence.frame_rate.denominator) * 1_000_000 + numerator / 2) / numerator,
+    )
+    .map_err(|_| "one frame exceeds the supported roll range".to_owned())?;
+    let timeline_delta_us = i64::try_from(frame_delta_us)
+        .map_err(|_| "one frame exceeds the supported roll range".to_owned())?
+        .saturating_mul(i64::from(direction));
+    let linkage = state.timeline_linkage_enabled;
+    drop(state);
+    qicut_apply_command(
+        QiCutEditCommand::RollTimelineCut {
+            sequence_id,
+            left_clip_id,
+            right_clip_id,
+            timeline_delta_us,
+            linkage,
+        },
+        match (selected_edge, direction) {
+            (QiCutClipTrimEdge::Start, -1) | (QiCutClipTrimEdge::End, -1) => {
+                "Rolled selected cut one frame earlier"
+            }
+            _ => "Rolled selected cut one frame later",
+        }
+        .to_owned(),
     )
 }
 

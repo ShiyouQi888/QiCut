@@ -62,6 +62,8 @@ mod qicut_timeline_organization;
 mod qicut_timeline_range_edit;
 #[path = "QiCutTimelineReplace.rs"]
 mod qicut_timeline_replace;
+#[path = "QiCutTimelineRoll.rs"]
+mod qicut_timeline_roll;
 #[path = "QiCutTimelineSettle.rs"]
 mod qicut_timeline_settle;
 #[path = "QiCutTimelineTracks.rs"]
@@ -579,6 +581,14 @@ pub enum QiCutEditCommand {
         sequence_id: String,
         edge: QiCutClipTrimEdge,
         targets: Vec<QiCutClipTrimTarget>,
+        #[serde(default = "qicut_linkage_enabled_default")]
+        linkage: bool,
+    },
+    RollTimelineCut {
+        sequence_id: String,
+        left_clip_id: String,
+        right_clip_id: String,
+        timeline_delta_us: i64,
         #[serde(default = "qicut_linkage_enabled_default")]
         linkage: bool,
     },
@@ -5867,6 +5877,30 @@ fn apply_command(
                 &edited_ids,
                 linkage,
                 |project| qicut_apply_clip_trims(project, &sequence_id, edge, targets),
+            )
+        }
+        QiCutEditCommand::RollTimelineCut {
+            sequence_id,
+            left_clip_id,
+            right_clip_id,
+            timeline_delta_us,
+            linkage,
+        } => {
+            let edited_clip_ids = vec![left_clip_id.clone(), right_clip_id.clone()];
+            qicut_apply_clip_edit_with_linkage(
+                project,
+                &sequence_id,
+                &edited_clip_ids,
+                linkage,
+                |project| {
+                    qicut_timeline_roll::qicut_apply_roll_timeline_cut(
+                        project,
+                        &sequence_id,
+                        &left_clip_id,
+                        &right_clip_id,
+                        timeline_delta_us,
+                    )
+                },
             )
         }
         QiCutEditCommand::RippleTrimClipEnd {

@@ -3788,6 +3788,23 @@ pub struct QiCutTimelineRippleTrimToPlayheadInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutTimelineRollEditInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    pub sequence_id: String,
+    /// Clip immediately before the edit point.
+    pub left_clip_id: String,
+    /// Clip immediately after the edit point.
+    pub right_clip_id: String,
+    /// Signed timeline movement in microseconds. Positive moves the cut later.
+    pub timeline_delta_us: i64,
+    /// Carry eligible rides-on-footage clips and caption cues; defaults to true.
+    #[serde(default)]
+    pub linkage: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutTimelineSlipClipsInput {
     pub project_id: String,
     pub expected_revision: u64,
@@ -6811,6 +6828,7 @@ impl QiCutMcpServer {
                 "timeline.ripple_trim_end",
                 "timeline.ripple_trim_start",
                 "timeline.ripple_trim_to_playhead",
+                "timeline.roll_edit",
                 "timeline.slip_clips",
                 "clip.set_playback_rate",
                 "clip.replace_asset",
@@ -27534,6 +27552,36 @@ impl QiCutMcpServer {
             clip_id: input.clip_id,
             edge,
             playhead_us: input.playhead_us,
+            linkage: input.linkage.unwrap_or(true),
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "timeline.roll_edit",
+        description = "Roll the exact cut between two adjacent clips without changing the total timeline duration: positive timeline_delta_us moves the cut later (the left clip grows and the right clip loses source head); negative moves it earlier. Both clips must be adjacent on the same unlocked video/audio/overlay track. Link-group members on other tracks receive the matching edge changes with exact playback-rate mapping. Linkage defaults to true and carries eligible rides-on-footage clips and caption cues to preserve their host-source moments; set false to leave rider starts independent. The edit rejects source-boundary overflow, inexact rate mapping, clips shorter than 100 ms, saved-transition ownership, locked tracks, and stale revisions atomically."
+    )]
+    async fn timeline_roll_edit(
+        &self,
+        Parameters(input): Parameters<QiCutTimelineRollEditInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let command = QiCutEditCommand::RollTimelineCut {
+            sequence_id: input.sequence_id,
+            left_clip_id: input.left_clip_id,
+            right_clip_id: input.right_clip_id,
+            timeline_delta_us: input.timeline_delta_us,
             linkage: input.linkage.unwrap_or(true),
         };
         let store = self.store.clone();

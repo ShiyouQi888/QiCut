@@ -156,6 +156,10 @@ const QICUT_MENU_PASTE_AT_POINT: u32 = 0xD50E;
 const QICUT_MENU_TOGGLE_SPEED_MODE: u32 = 0xD50F;
 const QICUT_MENU_REPLACE_CLIP_ASSET: u32 = 0xD510;
 const QICUT_MENU_REMOVE_TIMELINE_TRANSITION: u32 = 0xD511;
+const QICUT_MENU_ROLL_START_EARLIER: u32 = 0xD512;
+const QICUT_MENU_ROLL_START_LATER: u32 = 0xD513;
+const QICUT_MENU_ROLL_END_EARLIER: u32 = 0xD514;
+const QICUT_MENU_ROLL_END_LATER: u32 = 0xD515;
 static QICUT_MOUSE_LEAVE_TRACKED: AtomicBool = AtomicBool::new(false);
 pub(super) const QICUT_WM_REFRESH: u32 = 0x8000 + 41;
 pub(super) const QICUT_WM_CAPTION_BATCH_SELECTION: u32 = 0x8000 + 48;
@@ -11943,6 +11947,22 @@ fn qicut_handle_timeline_clip_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
         QICUT_MENU_RIPPLE_TRIM_END,
         "Ripple trim end to playhead (W)",
         context_state.can_split,
+    ) && append_action(
+        QICUT_MENU_ROLL_START_EARLIER,
+        "Roll start cut 1 frame earlier",
+        context_state.can_roll_start,
+    ) && append_action(
+        QICUT_MENU_ROLL_START_LATER,
+        "Roll start cut 1 frame later",
+        context_state.can_roll_start,
+    ) && append_action(
+        QICUT_MENU_ROLL_END_EARLIER,
+        "Roll end cut 1 frame earlier",
+        context_state.can_roll_end,
+    ) && append_action(
+        QICUT_MENU_ROLL_END_LATER,
+        "Roll end cut 1 frame later",
+        context_state.can_roll_end,
     ) && unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) != 0 }
         && unsafe {
             let label = qicut_wide("Speed edge editing");
@@ -12041,6 +12061,19 @@ fn qicut_handle_timeline_clip_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
         QICUT_MENU_RIPPLE_TRIM_END => qicut_editor::qicut_ripple_trim_selected_clip_to_playhead(
             qicut_core::QiCutRippleTrimEdge::End,
         ),
+        QICUT_MENU_ROLL_START_EARLIER => qicut_editor::qicut_roll_selected_cut_one_frame(
+            qicut_core::QiCutClipTrimEdge::Start,
+            -1,
+        ),
+        QICUT_MENU_ROLL_START_LATER => {
+            qicut_editor::qicut_roll_selected_cut_one_frame(qicut_core::QiCutClipTrimEdge::Start, 1)
+        }
+        QICUT_MENU_ROLL_END_EARLIER => {
+            qicut_editor::qicut_roll_selected_cut_one_frame(qicut_core::QiCutClipTrimEdge::End, -1)
+        }
+        QICUT_MENU_ROLL_END_LATER => {
+            qicut_editor::qicut_roll_selected_cut_one_frame(qicut_core::QiCutClipTrimEdge::End, 1)
+        }
         QICUT_MENU_TOGGLE_SPEED_MODE => qicut_editor::qicut_toggle_selected_clip_speed_mode(),
         QICUT_MENU_REPLACE_CLIP_ASSET => {
             qicut_editor::qicut_replace_selected_clip_with_selected_asset()

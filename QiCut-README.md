@@ -186,6 +186,10 @@ The Library menu can index an explicitly selected local folder into the project,
 
 Visible video clips on video and overlay tracks show a cropped frame strip sampled across the visible source range. Sampling follows timeline zoom and horizontal scroll, including clip trim and move previews. Frames share the bounded asynchronous media-thumbnail worker/cache with the Library and Canvas, so WM_PAINT never decodes media; queued requests outside the current view are discarded, and memory and request batches stay capped. Audio and composition clips keep their waveform or solid timeline presentation.
 
+For AI-assisted cut refinement, MCP `timeline.roll_edit` moves the exact boundary between two adjacent clips on one unlocked A/V track while preserving their combined duration; linked picture/sound members and eligible riders update atomically.
+
+
+
 The selected video or composition clip also has a **Source (SR)** inspector tab. Its full-source bar highlights the used range: drag the window to slip source content without moving or resizing the timeline clip, or drag either edge to trim. Changes preview before release, snap to the sequence frame grid, reuse the revision-checked linked edit transaction, and enter normal undo history. Clips on locked tracks remain read-only.
 
 
