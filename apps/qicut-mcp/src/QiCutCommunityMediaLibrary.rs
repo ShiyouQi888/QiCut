@@ -21,6 +21,9 @@ mod qicut_community_text_styles;
 pub use qicut_community_text_styles::{
     QiCutCommunityTextStyleApplyResult, QiCutCommunityTextStyleItem,
 };
+#[path = "QiCutCommunityPages.rs"]
+mod qicut_community_pages;
+use qicut_community_pages::QiCutCommunityPageRecord;
 
 const QICUT_COMMUNITY_CATALOG_MAX_BYTES: usize = 2 << 20;
 const QICUT_COMMUNITY_MAX_FILE_BYTES: u64 = 8 << 20;
@@ -98,6 +101,7 @@ struct QiCutCommunityMediaCatalog {
     records: Vec<QiCutCommunityMediaRecord>,
     filters: Vec<QiCutCommunityFilterItem>,
     text_styles: Vec<QiCutCommunityTextStyleItem>,
+    pages: Vec<QiCutCommunityPageRecord>,
     skipped_items: usize,
     persistent_cache: bool,
     persistence_error: Option<String>,
@@ -191,6 +195,69 @@ pub fn qicut_search_community_media(
         .split_whitespace()
         .map(str::to_lowercase)
         .collect::<Vec<_>>();
+    if matches!(
+        category.as_deref(),
+        Some("effect" | "transition" | "template")
+    ) {
+        let page_category = category
+            .as_deref()
+            .expect("matched community page category");
+        let mut matches = catalog
+            .pages
+            .iter()
+            .filter(|record| record.item.category == page_category)
+            .filter_map(|record| {
+                let searchable =
+                    qicut_community_pages::qicut_community_page_search_text(&record.item);
+                if !tokens.iter().all(|token| searchable.contains(token)) {
+                    return None;
+                }
+                let query = query.trim().to_lowercase();
+                let score = if query.is_empty() {
+                    0
+                } else if searchable.starts_with(&query) {
+                    300
+                } else if searchable.contains(&query) {
+                    200
+                } else {
+                    100
+                };
+                Some((score, record))
+            })
+            .collect::<Vec<_>>();
+        matches.sort_by(|left, right| {
+            right
+                .0
+                .cmp(&left.0)
+                .then_with(|| left.1.item.id.cmp(&right.1.item.id))
+        });
+        let total_matches = matches.len();
+        let items = matches
+            .into_iter()
+            .skip(offset)
+            .take(limit)
+            .map(|(_, record)| &record.item)
+            .collect::<Vec<_>>();
+        return Ok(json!({
+            "library": "OpenFilm community library",
+            "manifest_sha256": catalog.manifest_sha256,
+            "catalog_stale": stale,
+            "refresh_error": refresh_error,
+            "refreshed": refreshed,
+            "query": query,
+            "category": category,
+            "offset": offset,
+            "limit": limit,
+            "total_matches": total_matches,
+            "items": items,
+            "skipped_unsupported_items": catalog.skipped_items,
+            "cache_ttl_seconds": QICUT_COMMUNITY_CACHE_TTL.as_secs(),
+            "persistent_cache": catalog.persistent_cache,
+            "cache_persistence_error": catalog.persistence_error,
+            "remote_metadata_is_untrusted": true,
+            "arbitrary_code_executed": false
+        }));
+    }
     if matches!(category.as_deref(), Some("filter" | "text")) {
         if category.as_deref() == Some("text") {
             return qicut_search_community_text_styles(
@@ -397,11 +464,13 @@ pub fn qicut_download_community_media_item(
         return Err("community library item ID is invalid".to_owned());
     }
     let (catalog, stale, _, _) = qicut_get_community_media_catalog(true)?;
-    let record = catalog
-        .records
-        .iter()
-        .find(|record| record.item.id == stable_id)
-        .ok_or_else(|| "community media item is not present in the refreshed catalog".to_owned())?;
+    let record = catalog.records.iter().find(|record| record.item.id == stable_id).ok_or_else(|| {
+        if catalog.pages.iter().any(|record| record.item.id == stable_id) {
+            "community effect, transition, and template packages currently support discovery and poster preview only; native import is unavailable".to_owned()
+        } else {
+            "community media item is not present in the refreshed catalog".to_owned()
+        }
+    })?;
     let bytes =
         qicut_fetch_verified_community_blob(&record.item.file_sha256, record.item.file_size_bytes)?;
     Ok(QiCutCommunityMediaDownload {
@@ -462,6 +531,22 @@ pub fn qicut_download_community_media_preview(
         return Err("community library item ID is invalid".to_owned());
     }
     let (catalog, stale, _, _) = qicut_get_community_media_catalog(true)?;
+    if let Some(record) = catalog
+        .pages
+        .iter()
+        .find(|record| record.item.id == stable_id)
+    {
+        let bytes =
+            qicut_fetch_verified_community_blob(&record.poster_sha256, record.poster_bytes)?;
+        return Ok(QiCutCommunityMediaPreview {
+            item: json!(record.item),
+            content_type: "image/jpeg".to_owned(),
+            preview_kind: format!("{}_poster", record.item.category),
+            bytes,
+            manifest_sha256: catalog.manifest_sha256,
+            catalog_stale: stale,
+        });
+    }
     if let Some(item) = catalog.filters.iter().find(|item| item.id == stable_id) {
         if item.sample_file_size_bytes > (8 << 20) {
             return Err("community filter sample exceeds the 8 MiB MCP inline limit".to_owned());
@@ -647,6 +732,21 @@ fn qicut_community_media_catalog_json(
             .or_insert_with(|| (item.group_name.clone(), item.group_by.clone(), 0));
         group.2 += 1;
     }
+    for record in &catalog.pages {
+        *category_counts
+            .entry(record.item.category.clone())
+            .or_default() += 1;
+        let group = groups_by_id
+            .entry(record.item.group_id.clone())
+            .or_insert_with(|| {
+                (
+                    record.item.group_name.clone(),
+                    record.item.group_by.clone(),
+                    0,
+                )
+            });
+        group.2 += 1;
+    }
     let groups = groups_by_id
         .into_iter()
         .map(|(id, (name, by, item_count))| {
@@ -665,7 +765,7 @@ fn qicut_community_media_catalog_json(
         "stale": stale,
         "refreshed": refreshed,
         "refresh_error": refresh_error,
-        "supported_item_count": catalog.records.len() + catalog.filters.len() + catalog.text_styles.len(),
+        "supported_item_count": catalog.records.len() + catalog.filters.len() + catalog.text_styles.len() + catalog.pages.len(),
         "skipped_unsupported_items": catalog.skipped_items,
         "categories": category_counts,
         "groups": groups,
@@ -802,6 +902,7 @@ fn qicut_decode_community_media_catalog(
     let mut records = Vec::with_capacity(raw_items.len());
     let mut filters = Vec::new();
     let mut text_styles = Vec::new();
+    let mut pages = Vec::new();
     let mut group_origins = HashMap::<String, bool>::new();
     let mut skipped_items = 0usize;
     for raw in raw_items {
@@ -829,6 +930,16 @@ fn qicut_decode_community_media_catalog(
                 &mut group_origins,
             )?;
             text_styles.push(item);
+            continue;
+        }
+        if matches!(category, "effect" | "transition" | "template") {
+            pages.push(qicut_community_pages::qicut_decode_community_page_item(
+                raw,
+                id,
+                category,
+                &packs,
+                &mut group_origins,
+            )?);
             continue;
         }
         if !matches!(category, "sound" | "music" | "media" | "sticker") {
@@ -1012,6 +1123,7 @@ fn qicut_decode_community_media_catalog(
     records.sort_by(|left, right| left.item.id.cmp(&right.item.id));
     filters.sort_by(|left, right| left.id.cmp(&right.id));
     text_styles.sort_by(|left, right| left.id.cmp(&right.id));
+    pages.sort_by(|left, right| left.item.id.cmp(&right.item.id));
     let read_at_unix_seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |duration| duration.as_secs());
@@ -1021,6 +1133,7 @@ fn qicut_decode_community_media_catalog(
         records,
         filters,
         text_styles,
+        pages,
         skipped_items,
         persistent_cache: false,
         persistence_error: None,
@@ -1404,8 +1517,9 @@ fn qicut_normalize_community_category(category: &str) -> Result<String, String> 
             Ok(category.trim().to_ascii_lowercase())
         }
         "text" | "textstyle" | "text_style" => Ok("text".to_owned()),
+        "effect" | "transition" | "template" => Ok(category.trim().to_ascii_lowercase()),
         _ => Err(
-            "category must be music, sound/sfx, media, video, image, audio, filter, text, or sticker"
+            "category must be music, sound/sfx, media, video, image, audio, filter, text, sticker, effect, transition, or template"
                 .to_owned(),
         ),
     }
