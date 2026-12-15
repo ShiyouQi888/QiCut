@@ -10,19 +10,20 @@ use qicut_preferences::QiCutCanvasMaterialStore;
 use qicut_project::{QiCutCanvasMaterial, QiCutCanvasMaterialKind, qicut_canvas_material_catalog};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
+    Graphics::Gdi::{BeginPaint, COLOR_BTNFACE, EndPaint, FillRect, HBRUSH, HDC, PAINTSTRUCT},
     System::LibraryLoader::GetModuleHandleW,
     UI::{
-        Input::KeyboardAndMouse::{EnableWindow, VK_RETURN},
+        Input::KeyboardAndMouse::{EnableWindow, VK_ESCAPE, VK_RETURN},
         WindowsAndMessaging::{
-            CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CBN_SELCHANGE, CBS_DROPDOWNLIST,
-            CBS_HASSTRINGS, CreateWindowExW, DefWindowProcW, DestroyWindow, ES_AUTOHSCROLL,
-            ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, GetClientRect, GetDlgItem, GetWindowTextW,
-            LB_ADDSTRING, LB_GETCURSEL, LB_RESETCONTENT, LB_SETCURSEL, LBN_DBLCLK, LBN_SELCHANGE,
-            LBS_HASSTRINGS, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, LoadCursorW, MoveWindow,
-            RegisterClassW, SendMessageW, SetForegroundWindow, SetWindowTextW, ShowWindow,
-            WM_CLOSE, WM_COMMAND, WM_CREATE, WM_KEYDOWN, WM_NCDESTROY, WM_SIZE, WNDCLASSW,
-            WS_BORDER, WS_CHILD, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_OVERLAPPEDWINDOW,
-            WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+            CB_ADDSTRING, CB_GETCURSEL, CB_GETLBTEXT, CB_GETLBTEXTLEN, CB_SETCURSEL, CBN_SELCHANGE,
+            CBS_DROPDOWNLIST, CBS_HASSTRINGS, CreateWindowExW, DefWindowProcW, DestroyWindow,
+            ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, GetClientRect, GetDlgItem,
+            GetWindowTextW, KillTimer, LB_ADDSTRING, LB_GETCURSEL, LB_RESETCONTENT, LB_SETCURSEL,
+            LBN_DBLCLK, LBN_SELCHANGE, LBS_HASSTRINGS, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY,
+            LoadCursorW, MoveWindow, RegisterClassW, SendMessageW, SetForegroundWindow, SetTimer,
+            SetWindowTextW, ShowWindow, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_KEYDOWN, WM_NCDESTROY,
+            WM_PAINT, WM_SIZE, WM_TIMER, WNDCLASSW, WS_BORDER, WS_CHILD, WS_EX_CLIENTEDGE,
+            WS_EX_DLGMODALFRAME, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
         },
     },
 };
@@ -32,6 +33,10 @@ use super::{qicut_editor, qicut_wide};
 const QICUT_CANVAS_MATERIAL_WINDOW_CLASS: &[u16] = &[
     81, 105, 67, 117, 67, 97, 110, 118, 97, 115, 77, 97, 116, 101, 114, 105, 97, 108, 87, 105, 110,
     100, 111, 119, 0,
+];
+const QICUT_CANVAS_MATERIAL_IMAGE_CLASS: &[u16] = &[
+    81, 105, 67, 117, 67, 97, 110, 118, 97, 115, 77, 97, 116, 101, 114, 105, 97, 108, 73, 109, 97,
+    103, 101, 0,
 ];
 const QICUT_CANVAS_MATERIAL_TYPE: u16 = 4830;
 const QICUT_CANVAS_MATERIAL_SCOPE: u16 = 4831;
@@ -43,6 +48,8 @@ const QICUT_CANVAS_MATERIAL_STATUS: u16 = 4836;
 const QICUT_CANVAS_MATERIAL_FAVORITE: u16 = 4837;
 const QICUT_CANVAS_MATERIAL_APPLY: u16 = 4838;
 const QICUT_CANVAS_MATERIAL_CLOSE: u16 = 4839;
+const QICUT_CANVAS_MATERIAL_IMAGE: u16 = 4840;
+const QICUT_CANVAS_MATERIAL_PREVIEW_TIMER: usize = 1;
 const QICUT_CANVAS_MATERIAL_CBN_SELCHANGE: u16 = CBN_SELCHANGE as u16;
 const QICUT_CANVAS_MATERIAL_LBN_SELCHANGE: u16 = LBN_SELCHANGE as u16;
 const QICUT_CANVAS_MATERIAL_LBN_DBLCLK: u16 = LBN_DBLCLK as u16;
@@ -61,6 +68,9 @@ struct QiCutCanvasMaterialDialogState {
     favorites_effects: Vec<String>,
     recent_styles: Vec<String>,
     recent_effects: Vec<String>,
+    preview_material_id: Option<String>,
+    preview_frames: Vec<qicut_editor::QiCutPreviewFrame>,
+    preview_frame_index: usize,
     status: String,
 }
 
@@ -109,6 +119,9 @@ pub(super) fn qicut_open(
             favorites_effects: preferences.1,
             recent_styles: preferences.2,
             recent_effects: preferences.3,
+            preview_material_id: None,
+            preview_frames: Vec::new(),
+            preview_frame_index: 0,
             status: initial_status,
         });
 
@@ -195,6 +208,28 @@ fn qicut_register_class() -> Result<(), String> {
             if unsafe { RegisterClassW(&window_class) } == 0 {
                 return Err("Windows could not register QiCut Canvas Material Library".to_owned());
             }
+            let preview_class = WNDCLASSW {
+                style: windows_sys::Win32::UI::WindowsAndMessaging::CS_HREDRAW
+                    | windows_sys::Win32::UI::WindowsAndMessaging::CS_VREDRAW,
+                lpfnWndProc: Some(qicut_canvas_material_image_window_proc),
+                cbClsExtra: 0,
+                cbWndExtra: 0,
+                hInstance: instance,
+                hIcon: null_mut(),
+                hCursor: unsafe {
+                    LoadCursorW(
+                        null_mut(),
+                        windows_sys::Win32::UI::WindowsAndMessaging::IDC_ARROW,
+                    )
+                },
+                hbrBackground: (windows_sys::Win32::Graphics::Gdi::COLOR_BTNFACE + 1) as usize
+                    as *mut c_void,
+                lpszMenuName: null(),
+                lpszClassName: QICUT_CANVAS_MATERIAL_IMAGE_CLASS.as_ptr(),
+            };
+            if unsafe { RegisterClassW(&preview_class) } == 0 {
+                return Err("Windows could not register QiCut Canvas material preview".to_owned());
+            }
             Ok(())
         })
         .clone()
@@ -215,6 +250,7 @@ unsafe extern "system" fn qicut_canvas_material_window_proc(
                     state.window = window as isize;
                 }
                 qicut_create_controls(window);
+                SetTimer(window, QICUT_CANVAS_MATERIAL_PREVIEW_TIMER, 180, None);
                 let status = qicut_canvas_material_context()
                     .lock()
                     .ok()
@@ -262,8 +298,16 @@ unsafe extern "system" fn qicut_canvas_material_window_proc(
                     _ => DefWindowProcW(window, message, wparam, lparam),
                 }
             }
+            WM_TIMER if wparam == QICUT_CANVAS_MATERIAL_PREVIEW_TIMER => {
+                qicut_advance_preview_frame(window);
+                0
+            }
             WM_KEYDOWN if wparam as u16 == VK_RETURN => {
                 qicut_apply_selected(window);
+                0
+            }
+            WM_KEYDOWN if wparam as u16 == VK_ESCAPE => {
+                qicut_close(window);
                 0
             }
             WM_CLOSE => {
@@ -273,6 +317,23 @@ unsafe extern "system" fn qicut_canvas_material_window_proc(
             WM_NCDESTROY => {
                 qicut_release_window(window);
                 DefWindowProcW(window, message, wparam, lparam)
+            }
+            _ => DefWindowProcW(window, message, wparam, lparam),
+        }
+    }
+}
+
+unsafe extern "system" fn qicut_canvas_material_image_window_proc(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    unsafe {
+        match message {
+            WM_PAINT => {
+                qicut_paint_material_preview(window);
+                0
             }
             _ => DefWindowProcW(window, message, wparam, lparam),
         }
@@ -375,6 +436,22 @@ unsafe fn qicut_create_controls(window: HWND) {
             null(),
         )
     };
+    let preview_image = unsafe {
+        CreateWindowExW(
+            WS_EX_CLIENTEDGE,
+            QICUT_CANVAS_MATERIAL_IMAGE_CLASS.as_ptr(),
+            qicut_wide("").as_ptr(),
+            WS_CHILD | WS_VISIBLE,
+            0,
+            0,
+            0,
+            0,
+            window,
+            QICUT_CANVAS_MATERIAL_IMAGE as usize as *mut _,
+            instance,
+            null(),
+        )
+    };
     let preview = unsafe {
         CreateWindowExW(
             WS_EX_CLIENTEDGE,
@@ -397,7 +474,12 @@ unsafe fn qicut_create_controls(window: HWND) {
             null(),
         )
     };
-    if list.is_null() || search.is_null() || preview.is_null() || group.is_null() {
+    if list.is_null()
+        || search.is_null()
+        || preview.is_null()
+        || preview_image.is_null()
+        || group.is_null()
+    {
         qicut_set_status("Windows could not create all Canvas library controls".to_owned());
     }
     let status = unsafe {
@@ -474,6 +556,10 @@ unsafe fn qicut_layout_controls(window: HWND) {
     let content_top = 58;
     let footer_top = (height - 54).max(100);
     let list_width = ((width - margin * 2 - gap) * 58 / 100).max(260);
+    let preview_left = margin + list_width + gap;
+    let preview_width = (width - margin * 2 - list_width - gap).max(160);
+    let content_height = (footer_top - content_top - 8).max(120);
+    let image_height = (content_height * 61 / 100).clamp(180, 380);
     unsafe {
         MoveWindow(
             GetDlgItem(window, i32::from(QICUT_CANVAS_MATERIAL_LIST)),
@@ -484,11 +570,19 @@ unsafe fn qicut_layout_controls(window: HWND) {
             1,
         );
         MoveWindow(
-            GetDlgItem(window, i32::from(QICUT_CANVAS_MATERIAL_PREVIEW)),
-            margin + list_width + gap,
+            GetDlgItem(window, i32::from(QICUT_CANVAS_MATERIAL_IMAGE)),
+            preview_left,
             content_top,
-            (width - margin * 2 - list_width - gap).max(160),
-            (footer_top - content_top - 8).max(120),
+            preview_width,
+            image_height,
+            1,
+        );
+        MoveWindow(
+            GetDlgItem(window, i32::from(QICUT_CANVAS_MATERIAL_PREVIEW)),
+            preview_left,
+            content_top + image_height + gap,
+            preview_width,
+            (content_height - image_height - gap).max(80),
             1,
         );
         MoveWindow(
@@ -574,7 +668,7 @@ unsafe fn qicut_refresh(window: HWND, refresh_groups: bool) {
     let group = if group_index <= 0 {
         String::new()
     } else {
-        qicut_control_text(group_control, 128)
+        qicut_combo_text(group_control, 128)
     };
     let query = qicut_control_text(
         unsafe { GetDlgItem(window, i32::from(QICUT_CANVAS_MATERIAL_SEARCH)) },
@@ -751,7 +845,43 @@ fn qicut_show_material_preview(window: HWND, catalog_index: usize) {
         "{kind}\r\n{} / {}\r\nGroup: {}\r\nID: {}\r\n\r\nPrompt words\r\n{}\r\n\r\nStyle colors\r\n{}\r\n\r\nApply writes the canonical ID to a selected compatible generation node. Without one, QiCut adds a linked prompt note.",
         material.name_en, material.name_zh, material.group, material.id, material.prompt, look
     );
-    qicut_set_preview(window, &preview);
+    let needs_preview = qicut_canvas_material_context()
+        .lock()
+        .ok()
+        .and_then(|context| {
+            context
+                .as_ref()
+                .map(|state| state.preview_material_id.as_deref() != Some(material.id))
+        })
+        .unwrap_or(true);
+    if needs_preview {
+        qicut_set_preview(window, &preview);
+        let preview_frames =
+            super::qicut_canvas_material_preview_assets::qicut_canvas_material_preview_frames(
+                material.kind,
+                material.id,
+            )
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|bytes| {
+                super::qicut_library_preview::qicut_decode_library_image(bytes).ok()
+            })
+            .collect::<Vec<_>>();
+        if let Ok(mut context) = qicut_canvas_material_context().lock()
+            && let Some(state) = context.as_mut()
+        {
+            state.preview_material_id = Some(material.id.to_owned());
+            state.preview_frames = preview_frames;
+            state.preview_frame_index = 0;
+        }
+        unsafe {
+            windows_sys::Win32::Graphics::Gdi::InvalidateRect(
+                GetDlgItem(window, i32::from(QICUT_CANVAS_MATERIAL_IMAGE)),
+                null(),
+                1,
+            );
+        }
+    }
     let favorite = qicut_is_favorite(material.kind, material.id);
     let label = if favorite {
         "Remove favorite"
@@ -866,13 +996,89 @@ fn qicut_control_text(control: HWND, limit: usize) -> String {
     String::from_utf16_lossy(&buffer[..usize::try_from(length).unwrap_or(0).min(limit)])
 }
 
+fn qicut_combo_text(control: HWND, limit: usize) -> String {
+    let selected = unsafe { SendMessageW(control, CB_GETCURSEL, 0, 0) };
+    if selected < 0 {
+        return String::new();
+    }
+    let length = unsafe { SendMessageW(control, CB_GETLBTEXTLEN, selected as WPARAM, 0) };
+    let Ok(length) = usize::try_from(length) else {
+        return String::new();
+    };
+    if length > limit {
+        return String::new();
+    }
+    let mut buffer = vec![0_u16; length + 1];
+    let copied = unsafe {
+        SendMessageW(
+            control,
+            CB_GETLBTEXT,
+            selected as WPARAM,
+            buffer.as_mut_ptr() as LPARAM,
+        )
+    };
+    if copied < 0 {
+        return String::new();
+    }
+    String::from_utf16_lossy(&buffer[..(copied as usize).min(limit)])
+}
+
 fn qicut_set_preview(window: HWND, value: &str) {
+    if let Ok(mut context) = qicut_canvas_material_context().lock()
+        && let Some(state) = context.as_mut()
+    {
+        state.preview_frames.clear();
+        state.preview_material_id = None;
+        state.preview_frame_index = 0;
+    }
     unsafe {
         SetWindowTextW(
             GetDlgItem(window, i32::from(QICUT_CANVAS_MATERIAL_PREVIEW)),
             qicut_wide(value).as_ptr(),
         );
     }
+}
+
+fn qicut_advance_preview_frame(window: HWND) {
+    let changed = if let Ok(mut context) = qicut_canvas_material_context().lock()
+        && let Some(state) = context.as_mut()
+        && state.preview_frames.len() > 1
+    {
+        state.preview_frame_index = (state.preview_frame_index + 1) % state.preview_frames.len();
+        true
+    } else {
+        false
+    };
+    if changed {
+        unsafe {
+            windows_sys::Win32::Graphics::Gdi::InvalidateRect(
+                GetDlgItem(window, i32::from(QICUT_CANVAS_MATERIAL_IMAGE)),
+                null(),
+                0,
+            );
+        }
+    }
+}
+
+unsafe fn qicut_paint_material_preview(window: HWND) {
+    let mut paint = PAINTSTRUCT::default();
+    let hdc: HDC = unsafe { BeginPaint(window, &mut paint) };
+    let mut client = RECT::default();
+    unsafe { GetClientRect(window, &mut client) };
+    unsafe { FillRect(hdc, &client, (COLOR_BTNFACE + 1) as usize as HBRUSH) };
+    if let Ok(context) = qicut_canvas_material_context().lock()
+        && let Some(state) = context.as_ref()
+        && let Some(frame) = state.preview_frames.get(state.preview_frame_index)
+    {
+        let target = RECT {
+            left: client.left + 4,
+            top: client.top + 4,
+            right: client.right - 4,
+            bottom: client.bottom - 4,
+        };
+        unsafe { super::qicut_paint::qicut_draw_frame(hdc, frame, &target) };
+    }
+    unsafe { EndPaint(window, &paint) };
 }
 
 fn qicut_set_status(value: String) {
@@ -897,6 +1103,7 @@ unsafe fn qicut_close(window: HWND) {
         .and_then(|context| context.as_ref().map(|state| state.parent as HWND));
     unsafe { DestroyWindow(window) };
     if let Some(parent) = parent {
+        unsafe { KillTimer(window, QICUT_CANVAS_MATERIAL_PREVIEW_TIMER) };
         unsafe { EnableWindow(parent, 1) };
         unsafe { SetForegroundWindow(parent) };
     }

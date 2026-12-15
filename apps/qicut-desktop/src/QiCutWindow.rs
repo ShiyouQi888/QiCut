@@ -10,6 +10,8 @@ mod qicut_audio_output;
 mod qicut_canvas_history_dialog;
 #[path = "QiCutCanvasMaterialLibraryDialog.rs"]
 mod qicut_canvas_material_library_dialog;
+#[path = "QiCutCanvasMaterialPreviewAssets.rs"]
+mod qicut_canvas_material_preview_assets;
 #[path = "QiCutCanvasViewport.rs"]
 mod qicut_canvas_viewport;
 #[path = "QiCutCaptionBrowser.rs"]

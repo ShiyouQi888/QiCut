@@ -186,7 +186,7 @@ OpenRouter image generation is available through `media.openrouter_image_models`
 
 ## Canvas prompt material library
 
-The OpenFilm-compatible Canvas catalog includes 46 prompt styles and 17 camera-move effects. MCP `canvas.material_library.list` supports bounded type, group, text search, and pagination, and returns bilingual names, canonical IDs, prompt words, and optional style-color metadata. Write a returned ID to a generation node's `task.options.style` or `task.options.effect` through `canvas.edit`; image/video generation expands supported prompt words before calling the provider. The native Canvas Library window uses the same catalog with type/group/search filters, persistent favorites and recent items, prompt preview, and an undoable apply-to-node or linked-note action.
+The OpenFilm-compatible Canvas catalog includes 46 prompt styles and 17 camera-move effects. MCP `canvas.material_library.list` supports bounded type, group, text search, and pagination, and returns bilingual names, canonical IDs, prompt words, and optional style-color metadata. Write a returned ID to a generation node's `task.options.style` or `task.options.effect` through `canvas.edit`; image/video generation expands supported prompt words before calling the provider. The native Canvas Library window uses the same catalog with type/group/search filters, persistent favorites and recent items, same-scene style previews, looping camera-move previews, prompt details, and an undoable apply-to-node or linked-note action. Preview files are embedded under QiCut names and covered by the OpenFilm MIT notice.
 
 ## Volcengine Seedance MCP adapter
 
