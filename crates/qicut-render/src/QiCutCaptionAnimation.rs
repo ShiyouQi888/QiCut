@@ -1413,7 +1413,7 @@ pub(super) fn qicut_caption_animation_for_cue(
         .iter()
         .any(|spec| spec.iteration_count == QiCutCaptionIterationCount::Infinite);
     let mut animations = Vec::with_capacity(specs.len());
-    let mut claimed_properties = 0_u32;
+    // CSS replace animations are stacked in declaration order; later effects win only while they apply.
     for spec in specs {
         if spec.name.is_none() || spec.duration_us == 0 {
             continue;
@@ -1424,7 +1424,7 @@ pub(super) fn qicut_caption_animation_for_cue(
             .and_then(|name| keyframe_styles.get(name))
             .cloned()
         else {
-            return Vec::new();
+            continue;
         };
         for frame in &mut keyframes {
             frame.font_size_px = frame
@@ -1492,27 +1492,6 @@ pub(super) fn qicut_caption_animation_for_cue(
         let animate_text_shadow = text_shadow_layer_count > 0;
         let animate_blur = keyframes.iter().any(|frame| frame.blur_px.is_some());
         let animate_transform = keyframes.iter().any(|frame| frame.transform.is_some());
-        let property_mask = u32::from(animate_italic)
-            | (u32::from(animate_text_decoration) << 1)
-            | (u32::from(animate_font_weight) << 2)
-            | (u32::from(animate_opacity) << 3)
-            | (u32::from(animate_font_size) << 4)
-            | (u32::from(animate_color) << 5)
-            | (u32::from(animate_background_color) << 6)
-            | (u32::from(animate_text_shadow) << 7)
-            | (u32::from(animate_letter_spacing) << 8)
-            | (u32::from(animate_transform) << 9)
-            | (u32::from(animate_blur) << 10)
-            | (u32::from(animate_text_transform) << 11)
-            | (u32::from(animate_small_caps) << 12)
-            | (u32::from(animate_outline_color) << 13)
-            | (u32::from(animate_outline_width) << 14)
-            | (u32::from(animate_font_family) << 15)
-            | (u32::from(animate_font_stretch) << 16);
-        if property_mask == 0 || claimed_properties & property_mask != 0 {
-            return Vec::new();
-        }
-        claimed_properties |= property_mask;
         if animate_italic {
             qicut_caption_ensure_italic_endpoint(&mut keyframes, 0.0, base_style.italic);
             qicut_caption_ensure_italic_endpoint(&mut keyframes, 1.0, base_style.italic);
@@ -1648,7 +1627,7 @@ pub(super) fn qicut_caption_animation_for_cue(
                 || frame.transform.is_some()
         });
         if keyframes.len() < 2 {
-            return Vec::new();
+            continue;
         }
         let active_duration_us = match spec.iteration_count {
             QiCutCaptionIterationCount::Finite(count_milli) => spec
