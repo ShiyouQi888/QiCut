@@ -101,6 +101,7 @@ pub use qicut_canvas_templates::{
     QICUT_CANVAS_TEMPLATE_SCHEMA_VERSION, QiCutCanvasTemplateDescriptor,
     QiCutCanvasTemplatePackage, qicut_build_canvas_template, qicut_canvas_template_catalog,
     qicut_export_canvas_template, qicut_import_canvas_template,
+    qicut_sanitize_canvas_template_package, qicut_validate_canvas_template_package,
 };
 #[path = "QiCutSvg.rs"]
 mod qicut_svg;

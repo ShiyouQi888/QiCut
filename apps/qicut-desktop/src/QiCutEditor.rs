@@ -40,8 +40,8 @@ use qicut_media::{
     qicut_openfilm_filter_effect, qicut_openfilm_library_item, qicut_search_local_media_index_page,
 };
 use qicut_preferences::{
-    QiCutCaptionLookStore, QiCutSavedCaptionLook, QiCutStillMomentStore, QiCutTimelineLinkageStore,
-    QiCutTimelineMagnetStore, QiCutTimelineSkimmingStore,
+    QiCutCanvasTemplateStore, QiCutCaptionLookStore, QiCutSavedCaptionLook, QiCutStillMomentStore,
+    QiCutTimelineLinkageStore, QiCutTimelineMagnetStore, QiCutTimelineSkimmingStore,
 };
 pub(super) use qicut_preferences::{
     QiCutVideoExportCodec, QiCutVideoExportQuality, QiCutVideoExportRange,
@@ -66,15 +66,15 @@ use qicut_project::{
     QiCutTimelineMovePreset, QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrack,
     QiCutTrackKind, QiCutTransformAnchor, QiCutValue, qicut_auto_time_caption_words,
     qicut_build_canvas_template, qicut_builtin_input_transform, qicut_builtin_output_transform,
-    qicut_caption_cue_id, qicut_caption_visual_style_for_cue,
+    qicut_canvas_template_catalog, qicut_caption_cue_id, qicut_caption_visual_style_for_cue,
     qicut_caption_visual_style_from_styles, qicut_clip_motion_preset_catalog,
-    qicut_convert_ctf_lut_to_cube, qicut_parse_subtitle_document, qicut_snap_clip_start_excluding,
-    qicut_snap_clip_start_for_duration, qicut_timeline_marker_position_us,
-    qicut_update_caption_animation_preset, qicut_update_caption_cue_placement,
-    qicut_update_caption_look_for_cue, qicut_update_caption_look_for_cues,
-    qicut_update_caption_look_styles, qicut_update_caption_visual_styles_for_cue,
-    qicut_update_caption_visual_styles_for_cues, qicut_update_caption_visual_styles_for_track,
-    qicut_update_caption_word_effect_styles,
+    qicut_convert_ctf_lut_to_cube, qicut_import_canvas_template, qicut_parse_subtitle_document,
+    qicut_snap_clip_start_excluding, qicut_snap_clip_start_for_duration,
+    qicut_timeline_marker_position_us, qicut_update_caption_animation_preset,
+    qicut_update_caption_cue_placement, qicut_update_caption_look_for_cue,
+    qicut_update_caption_look_for_cues, qicut_update_caption_look_styles,
+    qicut_update_caption_visual_styles_for_cue, qicut_update_caption_visual_styles_for_cues,
+    qicut_update_caption_visual_styles_for_track, qicut_update_caption_word_effect_styles,
 };
 use qicut_render::{
     QiCutAudioExportFormat, QiCutAudioExportOptions, QiCutAudioPcmStream,
@@ -4643,23 +4643,46 @@ pub(super) fn qicut_create_canvas_board() -> Result<(), String> {
 }
 
 pub(super) fn qicut_create_canvas_template(template_id: &str) -> Result<(), String> {
-    let board_id = {
+    let (board_id, project_id) = {
         let state =
             qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
         if state.busy {
             return Err("Wait for the current render or import to finish".to_owned());
         }
-        if state.project.is_none() {
-            return Err("Create or open a project first".to_owned());
-        }
-        format!("qicut_canvas_template_{:x}", qicut_timestamp())
+        let project = state
+            .project
+            .as_ref()
+            .ok_or_else(|| "Create or open a project first".to_owned())?;
+        (
+            format!("qicut_canvas_template_{:x}", qicut_timestamp()),
+            project.project_id.clone(),
+        )
     };
-    let board = qicut_build_canvas_template(template_id, &board_id, None)?;
+    let (board, installed_template_name) =
+        match qicut_build_canvas_template(template_id, &board_id, None) {
+            Ok(board) => (board, None),
+            Err(builtin_error) => {
+                let installed = QiCutCanvasTemplateStore::for_current_user()
+                    .and_then(|store| store.get(template_id))
+                    .map_err(|error| format!("{builtin_error}; {error}"))?;
+                (
+                    qicut_import_canvas_template(&installed.package, &board_id, None)?,
+                    Some(installed.package.name),
+                )
+            }
+        };
     let board_name = board.name.clone();
     qicut_apply_command(
         QiCutEditCommand::CreateCanvasBoard { board },
         format!("Created {board_name} template board"),
     )?;
+    if let Some(template_name) = installed_template_name {
+        let _ = QiCutCanvasTemplateStore::for_current_user().and_then(|store| {
+            store
+                .record_applied(&project_id, template_id, &template_name, &board_id)
+                .map(|_| ())
+        });
+    }
     if let Some(mut state) = qicut_lock_state() {
         state.selected_canvas_board_id = Some(board_id);
         state.selected_canvas_node_ids.clear();
@@ -4667,6 +4690,62 @@ pub(super) fn qicut_create_canvas_template(template_id: &str) -> Result<(), Stri
         state.canvas_pan_y = 0;
     }
     Ok(())
+}
+
+pub(super) fn qicut_canvas_template_menu_items() -> Result<Vec<(String, String)>, String> {
+    let mut items = qicut_canvas_template_catalog()
+        .into_iter()
+        .map(|template| {
+            (
+                template.id,
+                format!("{} · {} frames", template.name, template.frame_count),
+            )
+        })
+        .collect::<Vec<_>>();
+    let installed = QiCutCanvasTemplateStore::for_current_user()
+        .and_then(|store| store.list())
+        .map_err(|error| error.to_string())?;
+    items.extend(installed.into_iter().map(|template| {
+        (
+            template.id,
+            format!(
+                "{} · Installed · {} nodes",
+                template.package.name,
+                template.package.nodes.len()
+            ),
+        )
+    }));
+    Ok(items)
+}
+
+pub(super) fn qicut_install_canvas_template_file(path: &Path) -> Result<String, String> {
+    let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
+    let mut bytes = Vec::new();
+    file.take(qicut_project::QICUT_CANVAS_TEMPLATE_PACKAGE_MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if bytes.len() > qicut_project::QICUT_CANVAS_TEMPLATE_PACKAGE_MAX_BYTES {
+        return Err(format!(
+            "Canvas template package exceeds the {}-byte limit",
+            qicut_project::QICUT_CANVAS_TEMPLATE_PACKAGE_MAX_BYTES
+        ));
+    }
+    let package: qicut_project::QiCutCanvasTemplatePackage =
+        serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+    let (installed, added) = QiCutCanvasTemplateStore::for_current_user()
+        .and_then(|store| store.install(package))
+        .map_err(|error| error.to_string())?;
+    Ok(if added {
+        format!(
+            "Installed untrusted Canvas template '{}' ({})",
+            installed.package.name, installed.id
+        )
+    } else {
+        format!(
+            "Canvas template '{}' is already installed ({})",
+            installed.package.name, installed.id
+        )
+    })
 }
 
 pub(super) fn qicut_canvas_board_deletion_summary() -> Result<(String, usize), String> {

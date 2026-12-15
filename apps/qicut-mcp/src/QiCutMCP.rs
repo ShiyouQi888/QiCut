@@ -214,7 +214,8 @@ use qicut_openrouter_video::{
     qicut_openrouter_video_models,
 };
 use qicut_preferences::{
-    QICUT_SAVED_CAPTION_LOOK_LIMIT, QiCutCaptionLookStore, QiCutStillMomentStore,
+    QICUT_SAVED_CAPTION_LOOK_LIMIT, QiCutCanvasTemplateStore, QiCutCaptionLookStore,
+    QiCutStillMomentStore,
 };
 use qicut_project::{
     QICUT_MASK_POLYGON_VERTEX_LIMIT, QICUT_PRODUCT_MARKER, QICUT_TRANSCRIPT_PAGE_LIMIT,
@@ -520,6 +521,27 @@ pub struct QiCutCanvasTemplateImportInput {
     pub board_id: String,
     /// Optional display-name override; whitespace-only values use the package name.
     pub board_name: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutCanvasTemplateInstallInput {
+    pub project_id: String,
+    /// Bounded portable template package. Installed packages are untrusted data; they create editable Canvas nodes but do not run code or generate media.
+    pub template: QiCutCanvasTemplatePackage,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutCanvasTemplateRemoveInput {
+    pub project_id: String,
+    /// Content-addressed ID returned by canvas.template.list or canvas.template.install.
+    pub template_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutCanvasTemplateHistoryInput {
+    pub project_id: String,
+    /// Maximum events to return, from 1 through 100. Defaults to 50.
+    pub limit: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -6210,6 +6232,9 @@ impl QiCutMcpServer {
                 "canvas.template.apply",
                 "canvas.template.export",
                 "canvas.template.import",
+                "canvas.template.install",
+                "canvas.template.remove",
+                "canvas.template.history",
                 "canvas.delete",
                 "canvas.edit",
                 "canvas.generate_image",
@@ -7696,15 +7721,42 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "canvas.template.list",
-        description = "List versioned built-in QiCut storyboards and OpenFilm Canvas workflow templates. The frame count is the number of generated image frames; workflow graphs may also contain notes, video briefs, reference edges, and ordered cut nodes. This read-only operation does not change a project."
+        description = "List versioned built-in QiCut/OpenFilm Canvas workflows and the current user's content-addressed installed packages. Installed packages are untrusted data and never execute code. Use canvas.template.apply with a returned template_id. This read-only operation does not change a project."
     )]
     fn canvas_template_list(&self) -> Json<QiCutToolResponse> {
-        Self::response_ok(json!({ "templates": qicut_canvas_template_catalog() }))
+        let installed =
+            match QiCutCanvasTemplateStore::for_current_user().and_then(|store| store.list()) {
+                Ok(installed) => installed,
+                Err(error) => {
+                    return Self::response_error("TEMPLATE_LIBRARY_ERROR", error.to_string());
+                }
+            };
+        let installed_templates = installed
+            .iter()
+            .map(|template| {
+                json!({
+                    "id": template.id,
+                    "version": template.package.schema_version,
+                    "name": template.package.name,
+                    "description": template.package.description,
+                    "node_count": template.package.nodes.len(),
+                    "edge_count": template.package.edges.len(),
+                    "sha256": template.sha256,
+                    "installed_at_unix_ms": template.installed_at_unix_ms,
+                    "trusted": false,
+                })
+            })
+            .collect::<Vec<_>>();
+        Self::response_ok(json!({
+            "templates": qicut_canvas_template_catalog(),
+            "installed_templates": installed_templates,
+            "installed_template_limit": qicut_preferences::QICUT_INSTALLED_CANVAS_TEMPLATE_LIMIT,
+        }))
     }
 
     #[tool(
         name = "canvas.template.apply",
-        description = "Create a built-in Canvas workflow from canvas.template.list. Depending on the template, the editable graph contains notes, image or video generation briefs, reference edges, and ordered cut nodes. Applies the complete board in one revision-checked, undoable project transaction."
+        description = "Create a built-in or installed Canvas workflow from canvas.template.list. Depending on the template, the editable graph contains notes, image or video generation briefs, reference edges, and ordered cut nodes. Installed packages are untrusted data; applying them creates nodes only and never runs providers. The complete board is committed in one revision-checked, undoable project transaction and recorded in per-project template history."
     )]
     async fn canvas_template_apply(
         &self,
@@ -7723,13 +7775,31 @@ impl QiCutMcpServer {
             Ok(_) => {}
             Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
         }
-        let board = match qicut_build_canvas_template(
-            &input.template_id,
-            &input.board_id,
-            input.board_name.as_deref(),
-        ) {
-            Ok(board) => board,
-            Err(message) => return Self::response_error("INVALID_TEMPLATE", message),
+        let installed_template = input.template_id.starts_with("community:");
+        let board = if installed_template {
+            let installed = match QiCutCanvasTemplateStore::for_current_user()
+                .and_then(|store| store.get(&input.template_id))
+            {
+                Ok(installed) => installed,
+                Err(error) => return Self::response_error("INVALID_TEMPLATE", error.to_string()),
+            };
+            match qicut_import_canvas_template(
+                &installed.package,
+                &input.board_id,
+                input.board_name.as_deref(),
+            ) {
+                Ok(board) => board,
+                Err(message) => return Self::response_error("INVALID_TEMPLATE", message),
+            }
+        } else {
+            match qicut_build_canvas_template(
+                &input.template_id,
+                &input.board_id,
+                input.board_name.as_deref(),
+            ) {
+                Ok(board) => board,
+                Err(message) => return Self::response_error("INVALID_TEMPLATE", message),
+            }
         };
         let board_id = board.id.clone();
         let board_name = board.name.clone();
@@ -7740,12 +7810,30 @@ impl QiCutMcpServer {
         })
         .await
         {
-            Ok(Ok(result)) => Self::response_ok(json!({
-                "result": result,
-                "board_id": board_id,
-                "board_name": board_name,
-                "template_id": input.template_id,
-            })),
+            Ok(Ok(result)) => {
+                let history_recorded = if installed_template {
+                    QiCutCanvasTemplateStore::for_current_user()
+                        .and_then(|store| {
+                            store.record_applied(
+                                &input.project_id,
+                                &input.template_id,
+                                &board_name,
+                                &board_id,
+                            )
+                        })
+                        .is_ok()
+                } else {
+                    false
+                };
+                Self::response_ok(json!({
+                    "result": result,
+                    "board_id": board_id,
+                    "board_name": board_name,
+                    "template_id": input.template_id,
+                    "template_source": if installed_template { "installed_untrusted" } else { "builtin" },
+                    "history_recorded": history_recorded,
+                }))
+            }
             Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
             Err(error) => Self::response_error("INTERNAL", error.to_string()),
         }
@@ -7826,6 +7914,92 @@ impl QiCutMcpServer {
             })),
             Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
             Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "canvas.template.install",
+        description = "Install a validated portable qicut.canvas-template package in the current user's QiCut library for reuse across projects. Package IDs are SHA-256 digests of QiCut's normalized package serialization; reinstalling identical content is idempotent. Packages are explicitly marked untrusted, cannot contain project asset IDs, and do not execute code or call media providers. This changes the user template library, not the project revision."
+    )]
+    async fn canvas_template_install(
+        &self,
+        Parameters(input): Parameters<QiCutCanvasTemplateInstallInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let template_name = input.template.name.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            QiCutCanvasTemplateStore::for_current_user()?.install(input.template)
+        })
+        .await;
+        match result {
+            Ok(Ok((installed, added))) => Self::response_ok(json!({
+                "template_id": installed.id,
+                "name": installed.package.name,
+                "description": installed.package.description,
+                "sha256": installed.sha256,
+                "node_count": installed.package.nodes.len(),
+                "edge_count": installed.package.edges.len(),
+                "trusted": false,
+                "installed": added,
+                "message": if added { "Template installed" } else { "Identical template was already installed" },
+            })),
+            Ok(Err(error)) => Self::response_error("INVALID_TEMPLATE", error.to_string()),
+            Err(error) => Self::response_error(
+                "INTERNAL",
+                format!("could not install {template_name}: {error}"),
+            ),
+        }
+    }
+
+    #[tool(
+        name = "canvas.template.remove",
+        description = "Remove a content-addressed installed Canvas template from the current user's library. Existing boards made from it remain unchanged; a removal event is kept in template history. This does not change the project revision."
+    )]
+    async fn canvas_template_remove(
+        &self,
+        Parameters(input): Parameters<QiCutCanvasTemplateRemoveInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        match tokio::task::spawn_blocking(move || {
+            QiCutCanvasTemplateStore::for_current_user()?.remove(&input.template_id)
+        })
+        .await
+        {
+            Ok(Ok(removed)) => Self::response_ok(json!({
+                "template_id": removed.id,
+                "name": removed.package.name,
+                "removed": true,
+            })),
+            Ok(Err(error)) => Self::response_error("TEMPLATE_LIBRARY_ERROR", error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "canvas.template.history",
+        description = "Read recent installed-template events relevant to this project: global installs/removals and applications to this project, with board IDs. This is a read-only view of the current user's bounded QiCut template history."
+    )]
+    fn canvas_template_history(
+        &self,
+        Parameters(input): Parameters<QiCutCanvasTemplateHistoryInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let limit = input.limit.unwrap_or(50).clamp(1, 100) as usize;
+        match QiCutCanvasTemplateStore::for_current_user()
+            .and_then(|store| store.history(&input.project_id, limit))
+        {
+            Ok(events) => Self::response_ok(json!({
+                "project_id": input.project_id,
+                "events": events,
+                "limit": limit,
+            })),
+            Err(error) => Self::response_error("TEMPLATE_LIBRARY_ERROR", error.to_string()),
         }
     }
 

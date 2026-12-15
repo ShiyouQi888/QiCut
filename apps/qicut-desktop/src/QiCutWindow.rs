@@ -122,7 +122,7 @@ use qicut_project::{
     QiCutAssetKind, QiCutAudioRole, QiCutClipMotionSlot, QiCutEffect, QiCutTimelineMovePreset,
     QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrackHeightPreset,
     QiCutTrackKind, qicut_builtin_input_transform_catalog, qicut_builtin_output_transform_catalog,
-    qicut_canvas_template_catalog, qicut_clip_motion_preset_catalog,
+    qicut_clip_motion_preset_catalog,
 };
 
 const QICUT_CLASS_NAME: &[u16] = &[
@@ -226,6 +226,7 @@ const QICUT_MENU_LUT_CLEAR_CLIP_OUTPUT: u32 = 0x3800_0002;
 const QICUT_MENU_LUT_REMOVE_BASE: u32 = 0x4000_0000;
 const QICUT_MENU_SOUND_BASE: u32 = 3_000;
 const QICUT_MENU_CANVAS_TEMPLATE_BASE: u32 = 12_200;
+const QICUT_MENU_CANVAS_TEMPLATE_INSTALL: u32 = 12_290;
 const QICUT_MENU_CANVAS_GENERATION_BASE: u32 = 12_400;
 const QICUT_MENU_CANVAS_RUN_SELECTED_GENERATION: u32 = 12_405;
 const QICUT_MENU_CANVAS_PROVIDER_BASE: u32 = 12_600;
@@ -6369,6 +6370,7 @@ enum QiCutFileDialogPurpose {
     ImportMedia,
     RelinkMedia,
     ImportProjectFont,
+    ImportCanvasTemplate,
     ImportCubeLut,
     ExportCubeLut,
     ExportEdl,
@@ -6414,6 +6416,10 @@ unsafe fn qicut_choose_file(hwnd: HWND, purpose: QiCutFileDialogPurpose) -> Opti
         QiCutFileDialogPurpose::ImportProjectFont => (
             "QiCut project font (.ttf, .otf)\0*.ttf;*.otf\0All files\0*.*\0",
             "",
+        ),
+        QiCutFileDialogPurpose::ImportCanvasTemplate => (
+            "QiCut Canvas template package (.json)\0*.json\0All files\0*.*\0",
+            "json",
         ),
         QiCutFileDialogPurpose::ImportCubeLut => (
             "3D color LUT (.cube, .ctf, .clf)\0*.cube;*.ctf;*.clf\0All files\0*.*\0",
@@ -6612,9 +6618,9 @@ unsafe fn qicut_confirm_media_link_batch(
 }
 
 fn qicut_show_canvas_template_menu(hwnd: HWND) -> Result<(), String> {
-    let templates = qicut_canvas_template_catalog();
+    let templates = qicut_editor::qicut_canvas_template_menu_items()?;
     if templates.is_empty() {
-        return Err("No built-in QiCut Canvas templates are available".to_owned());
+        return Err("No QiCut Canvas templates are available".to_owned());
     }
     let menu = unsafe { CreatePopupMenu() };
     if menu.is_null() {
@@ -6623,10 +6629,7 @@ fn qicut_show_canvas_template_menu(hwnd: HWND) -> Result<(), String> {
     let mut labels = Vec::with_capacity(templates.len());
     let result = (|| {
         for (index, template) in templates.iter().enumerate() {
-            labels.push(qicut_wide(&format!(
-                "{} · {} frames",
-                template.name, template.frame_count
-            )));
+            labels.push(qicut_wide(&template.1));
             if unsafe {
                 AppendMenuW(
                     menu,
@@ -6638,6 +6641,19 @@ fn qicut_show_canvas_template_menu(hwnd: HWND) -> Result<(), String> {
             {
                 return Err("Windows could not populate the Canvas template menu".to_owned());
             }
+        }
+        labels.push(qicut_wide("Install Template Package…"));
+        if unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) } == 0
+            || unsafe {
+                AppendMenuW(
+                    menu,
+                    MF_STRING,
+                    QICUT_MENU_CANVAS_TEMPLATE_INSTALL as usize,
+                    labels.last().expect("install menu label exists").as_ptr(),
+                )
+            } == 0
+        {
+            return Err("Windows could not add the template-install command".to_owned());
         }
         let mut point = POINT::default();
         if unsafe { GetCursorPos(&mut point) } == 0 {
@@ -6660,6 +6676,18 @@ fn qicut_show_canvas_template_menu(hwnd: HWND) -> Result<(), String> {
     if command == 0 {
         return Ok(());
     }
+    if command == QICUT_MENU_CANVAS_TEMPLATE_INSTALL {
+        if let Some(path) =
+            unsafe { qicut_choose_file(hwnd, QiCutFileDialogPurpose::ImportCanvasTemplate) }
+        {
+            match qicut_editor::qicut_install_canvas_template_file(&path) {
+                Ok(status) => qicut_set_status(status),
+                Err(error) => qicut_set_status(format!("Template install failed: {error}")),
+            }
+            unsafe { InvalidateRect(hwnd, null(), 0) };
+        }
+        return Ok(());
+    }
     let index = command
         .checked_sub(QICUT_MENU_CANVAS_TEMPLATE_BASE)
         .ok_or_else(|| "Windows returned an unknown Canvas template command".to_owned())?
@@ -6667,7 +6695,7 @@ fn qicut_show_canvas_template_menu(hwnd: HWND) -> Result<(), String> {
     let template = templates
         .get(index)
         .ok_or_else(|| "Windows returned an unknown Canvas template".to_owned())?;
-    qicut_editor::qicut_create_canvas_template(&template.id)
+    qicut_editor::qicut_create_canvas_template(&template.0)
 }
 
 fn qicut_show_canvas_generation_menu(hwnd: HWND) -> Result<(), String> {

@@ -240,16 +240,6 @@ pub fn qicut_export_canvas_template(
             .parent_id
             .as_deref()
             .and_then(|parent_id| node_ids.get(parent_id).cloned());
-        portable.created_by = None;
-        if let QiCutCanvasNodeKind::Generation { task } = &mut portable.kind {
-            task.provider_id = None;
-            task.model_id = None;
-            task.output_asset_ids.clear();
-            task.active_asset_id = None;
-            if let Some(options) = task.options.as_mut() {
-                options.mask_asset_id = None;
-            }
-        }
         nodes.push(portable);
     }
     let edges = board
@@ -273,8 +263,30 @@ pub fn qicut_export_canvas_template(
         nodes,
         edges,
     };
-    qicut_validate_canvas_template_package(&package)?;
-    Ok(package)
+    qicut_sanitize_canvas_template_package(&package)
+}
+
+/// Remove project-owned identity, provider bindings, and generated asset references from a
+/// validated package before it is stored or applied in another project.
+pub fn qicut_sanitize_canvas_template_package(
+    package: &QiCutCanvasTemplatePackage,
+) -> Result<QiCutCanvasTemplatePackage, String> {
+    qicut_validate_canvas_template_package(package)?;
+    let mut sanitized = package.clone();
+    for node in &mut sanitized.nodes {
+        node.created_by = None;
+        if let QiCutCanvasNodeKind::Generation { task } = &mut node.kind {
+            task.provider_id = None;
+            task.model_id = None;
+            task.output_asset_ids.clear();
+            task.active_asset_id = None;
+            if let Some(options) = task.options.as_mut() {
+                options.mask_asset_id = None;
+            }
+        }
+    }
+    qicut_validate_canvas_template_package(&sanitized)?;
+    Ok(sanitized)
 }
 
 /// Convert a portable package into a fresh, project-local board and remap every internal ID.
@@ -283,7 +295,7 @@ pub fn qicut_import_canvas_template(
     board_id: &str,
     board_name: Option<&str>,
 ) -> Result<QiCutCanvasBoard, String> {
-    qicut_validate_canvas_template_package(package)?;
+    let package = qicut_sanitize_canvas_template_package(package)?;
     if !crate::qicut_canvas_id_is_valid(board_id) || board_id.len() > 96 {
         return Err(
             "Canvas template board IDs must be valid and no longer than 96 bytes".to_owned(),
@@ -311,16 +323,6 @@ pub fn qicut_import_canvas_template(
                 .parent_id
                 .as_deref()
                 .and_then(|parent_id| id_map.get(parent_id).cloned());
-            imported.created_by = None;
-            if let QiCutCanvasNodeKind::Generation { task } = &mut imported.kind {
-                task.provider_id = None;
-                task.model_id = None;
-                task.output_asset_ids.clear();
-                task.active_asset_id = None;
-                if let Some(options) = task.options.as_mut() {
-                    options.mask_asset_id = None;
-                }
-            }
             imported
         })
         .collect();
@@ -352,7 +354,7 @@ pub fn qicut_import_canvas_template(
     Ok(board)
 }
 
-fn qicut_validate_canvas_template_package(
+pub fn qicut_validate_canvas_template_package(
     package: &QiCutCanvasTemplatePackage,
 ) -> Result<(), String> {
     if package.format_id != QICUT_CANVAS_TEMPLATE_FORMAT_ID {

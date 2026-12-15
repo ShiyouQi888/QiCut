@@ -16,6 +16,14 @@ pub use qicut_still_moments::{
     QICUT_SAVED_STILL_MOMENT_LIMIT, QiCutSavedStillMoments, QiCutStillMomentStore,
 };
 
+#[path = "QiCutCanvasTemplateStore.rs"]
+mod qicut_canvas_template_store;
+pub use qicut_canvas_template_store::{
+    QICUT_CANVAS_TEMPLATE_HISTORY_LIMIT, QICUT_INSTALLED_CANVAS_TEMPLATE_LIMIT,
+    QiCutCanvasTemplateHistoryEvent, QiCutCanvasTemplateHistoryKind, QiCutCanvasTemplateStore,
+    QiCutInstalledCanvasTemplate,
+};
+
 #[path = "QiCutRecentFonts.rs"]
 mod qicut_recent_fonts;
 pub use qicut_recent_fonts::{QICUT_RECENT_FONT_LIMIT, QiCutRecentFontStore};
@@ -63,6 +71,10 @@ pub enum QiCutPreferencesError {
     InvalidTimelineMagnet(String),
     #[error("invalid QiCut timeline linkage preference: {0}")]
     InvalidTimelineLinkage(String),
+    #[error("invalid QiCut Canvas template library: {0}")]
+    InvalidCanvasTemplates(String),
+    #[error("installed QiCut Canvas template was not found: {0}")]
+    CanvasTemplateNotFound(String),
 }
 
 pub(crate) fn qicut_user_config_directory() -> Result<PathBuf, QiCutPreferencesError> {
