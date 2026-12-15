@@ -218,11 +218,15 @@ impl QiCutCaptionStyle {
                 "font-weight" => match value.as_str() {
                     "bold" | "bolder" => self.bold = true,
                     "normal" | "lighter" => self.bold = false,
-                    numeric if numeric.parse::<u16>().is_ok_and(|weight| weight >= 600) => {
-                        self.bold = true;
+                    numeric => {
+                        if let Some(weight) = numeric
+                            .parse::<u16>()
+                            .ok()
+                            .filter(|weight| (1..=1000).contains(weight))
+                        {
+                            self.bold = weight >= 600;
+                        }
                     }
-                    numeric if numeric.parse::<u16>().is_ok() => self.bold = false,
-                    _ => {}
                 },
                 "font" => qicut_apply_font_shorthand(self, value, base_size),
                 "text-decoration" => {

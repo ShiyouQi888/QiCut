@@ -11518,8 +11518,8 @@ pub(super) fn qicut_apply_selected_caption_visual_style(
             font_weight
                 .parse::<u16>()
                 .ok()
-                .filter(|weight| (100..=900).contains(weight) && weight % 100 == 0)
-                .ok_or_else(|| "Font weight must be a 100-step value from 100 to 900".to_owned())?,
+                .filter(|weight| (1..=1000).contains(weight))
+                .ok_or_else(|| "Font weight must be an integer from 1 to 1000".to_owned())?,
         )
     };
     let parse_optional_bool = |value: &str, label: &str| -> Result<Option<bool>, String> {

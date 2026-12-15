@@ -87,8 +87,8 @@ pub struct QiCutCaptionVisualStyle {
     #[schemars(length(max = 32))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadow_color: Option<String>,
-    /// CSS font weight in 100-point increments from 100 through 900.
-    #[schemars(range(min = 100, max = 900))]
+    /// Integer CSS font weight from 1 through 1000.
+    #[schemars(range(min = 1, max = 1000))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_weight: Option<u16>,
     /// CSS font style; preferred over the legacy `italic` compatibility field.
@@ -232,7 +232,7 @@ fn qicut_caption_visual_style_parse_block(style: &str, visual: &mut QiCutCaption
                     numeric => numeric
                         .parse::<u16>()
                         .ok()
-                        .filter(|weight| (100..=900).contains(weight) && weight % 100 == 0),
+                        .filter(|weight| (1..=1000).contains(weight)),
                 };
                 if let Some(weight) = parsed_weight {
                     visual.font_weight = Some(weight);
@@ -399,9 +399,9 @@ pub fn qicut_update_caption_visual_styles(
     let shadow_color = qicut_caption_visual_color(visual.shadow_color.as_deref(), "Shadow color")?;
     if visual
         .font_weight
-        .is_some_and(|weight| !(100..=900).contains(&weight) || weight % 100 != 0)
+        .is_some_and(|weight| !(1..=1000).contains(&weight))
     {
-        return Err("Font weight must be a 100-step value from 100 to 900".to_owned());
+        return Err("Font weight must be an integer from 1 to 1000".to_owned());
     }
     if visual.outline_width_px.is_some_and(|width| width > 16) {
         return Err("Outline width must be from 0 to 16 pixels".to_owned());
