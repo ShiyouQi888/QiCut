@@ -853,8 +853,12 @@ pub(super) struct QiCutDesktopState {
     canvas_generation_result: Option<(String, Result<(), String>)>,
     pub(super) canvas_pan_x: i32,
     pub(super) canvas_pan_y: i32,
+    pub(super) canvas_zoom_percent: Option<u16>,
+    pub(super) canvas_zoom_wheel_remainder: i32,
+    pub(super) canvas_pan_vertical_wheel_remainder: i32,
+    pub(super) canvas_pan_horizontal_wheel_remainder: i32,
     pub(super) canvas_snap_to_grid: bool,
-    canvas_drag: Option<QiCutCanvasDrag>,
+    pub(super) canvas_drag: Option<QiCutCanvasDrag>,
     composition_layer_drag: Option<QiCutCompositionLayerDrag>,
     composition_layer_transform_drag: Option<QiCutCompositionLayerTransformDrag>,
     clip_crop_drag: Option<QiCutClipCropDrag>,
@@ -1390,13 +1394,14 @@ struct QiCutLocalMediaThumbnailQueue {
     worker_running: bool,
 }
 
-struct QiCutCanvasDrag {
+pub(super) struct QiCutCanvasDrag {
     board_id: String,
     node_id: String,
     start_x: i32,
     start_y: i32,
     original_x: f64,
     original_y: f64,
+    zoom: f64,
     member_positions: Vec<(String, f64, f64)>,
 }
 
@@ -3036,6 +3041,7 @@ pub(super) fn qicut_request_media_thumbnails(hwnd: HWND) {
             && let Some(board_id) = state.selected_canvas_board_id.as_deref()
             && let Some(board) = project.canvases.iter().find(|board| board.id == board_id)
         {
+            let canvas_zoom = super::qicut_canvas_viewport::qicut_canvas_zoom_factor(&state);
             let content = RECT {
                 left: 220,
                 top: 46,
@@ -3051,22 +3057,26 @@ pub(super) fn qicut_request_media_thumbnails(hwnd: HWND) {
                 let Some(asset_id) = asset_id else {
                     continue;
                 };
-                let left = QICUT_CANVAS_ORIGIN_X
-                    .saturating_add(state.canvas_pan_x)
-                    .saturating_add(node.x_px.round() as i32);
-                let top = QICUT_CANVAS_ORIGIN_Y
-                    .saturating_add(state.canvas_pan_y)
-                    .saturating_add(node.y_px.round() as i32);
+                let left = (f64::from(QICUT_CANVAS_ORIGIN_X + state.canvas_pan_x)
+                    + node.x_px * canvas_zoom)
+                    .round() as i32;
+                let top = (f64::from(QICUT_CANVAS_ORIGIN_Y + state.canvas_pan_y)
+                    + node.y_px * canvas_zoom)
+                    .round() as i32;
                 let width = node
                     .width_px
                     .unwrap_or(f64::from(QICUT_CANVAS_CARD_WIDTH))
                     .round()
-                    .clamp(160.0, 360.0) as i32;
+                    .clamp(160.0, 360.0)
+                    * canvas_zoom;
+                let width = (width.round() as i32).max(1);
                 let height = node
                     .height_px
                     .unwrap_or(f64::from(QICUT_CANVAS_CARD_HEIGHT))
                     .round()
-                    .clamp(96.0, 240.0) as i32;
+                    .clamp(96.0, 240.0)
+                    * canvas_zoom;
+                let height = (height.round() as i32).max(1);
                 if left.saturating_add(width) <= content.left
                     || left >= content.right
                     || top.saturating_add(height) <= content.top
@@ -4652,6 +4662,7 @@ pub(super) fn qicut_create_canvas_board() -> Result<(), String> {
         state.selected_canvas_node_ids.clear();
         state.canvas_pan_x = 0;
         state.canvas_pan_y = 0;
+        state.canvas_zoom_percent = Some(100);
     }
     Ok(())
 }
@@ -4702,6 +4713,7 @@ pub(super) fn qicut_create_canvas_template(template_id: &str) -> Result<(), Stri
         state.selected_canvas_node_ids.clear();
         state.canvas_pan_x = 0;
         state.canvas_pan_y = 0;
+        state.canvas_zoom_percent = Some(100);
     }
     Ok(())
 }
@@ -4856,6 +4868,7 @@ pub(super) fn qicut_delete_selected_canvas_board() -> Result<(), String> {
         state.selected_canvas_node_ids.clear();
         state.canvas_pan_x = 0;
         state.canvas_pan_y = 0;
+        state.canvas_zoom_percent = Some(100);
     }
     Ok(())
 }
@@ -5645,25 +5658,26 @@ pub(super) fn qicut_canvas_node_at(screen_x: i32, screen_y: i32) -> Option<Strin
         .canvases
         .iter()
         .find(|board| Some(&board.id) == state.selected_canvas_board_id.as_ref())?;
+    let zoom = super::qicut_canvas_viewport::qicut_canvas_zoom_factor(&state);
+    let canvas_x = f64::from(screen_x - QICUT_CANVAS_ORIGIN_X - state.canvas_pan_x) / zoom;
+    let canvas_y = f64::from(screen_y - QICUT_CANVAS_ORIGIN_Y - state.canvas_pan_y) / zoom;
     board.nodes.iter().rev().find_map(|node| {
-        let left = QICUT_CANVAS_ORIGIN_X + state.canvas_pan_x + node.x_px.round() as i32;
-        let top = QICUT_CANVAS_ORIGIN_Y + state.canvas_pan_y + node.y_px.round() as i32;
+        let left = node.x_px;
+        let top = node.y_px;
         let is_group = matches!(&node.kind, QiCutCanvasNodeKind::Group { .. });
         let width = node
             .width_px
             .unwrap_or(f64::from(QICUT_CANVAS_CARD_WIDTH))
-            .round()
-            .clamp(160.0, if is_group { 8_000.0 } else { 360.0 }) as i32;
+            .clamp(160.0, if is_group { 8_000.0 } else { 360.0 });
         let height = node
             .height_px
             .unwrap_or(f64::from(QICUT_CANVAS_CARD_HEIGHT))
-            .round()
-            .clamp(96.0, if is_group { 8_000.0 } else { 240.0 }) as i32;
-        let group_header = screen_y >= top && screen_y < top.saturating_add(38);
-        (screen_x >= left
-            && screen_x < left.saturating_add(width)
-            && screen_y >= top
-            && screen_y < top.saturating_add(height)
+            .clamp(96.0, if is_group { 8_000.0 } else { 240.0 });
+        let group_header = canvas_y >= top && canvas_y < top + 38.0;
+        (canvas_x >= left
+            && canvas_x < left + width
+            && canvas_y >= top
+            && canvas_y < top + height
             && (!is_group || group_header))
             .then(|| node.id.clone())
     })
@@ -5712,6 +5726,7 @@ pub(super) fn qicut_begin_canvas_drag(node_id: String, screen_x: i32, screen_y: 
     }) else {
         return false;
     };
+    let zoom = super::qicut_canvas_viewport::qicut_canvas_zoom_factor(&state);
     state.canvas_drag = Some(QiCutCanvasDrag {
         board_id,
         node_id,
@@ -5719,6 +5734,7 @@ pub(super) fn qicut_begin_canvas_drag(node_id: String, screen_x: i32, screen_y: 
         start_y: screen_y,
         original_x: node.x_px,
         original_y: node.y_px,
+        zoom,
         member_positions,
     });
     true
@@ -5737,9 +5753,9 @@ pub(super) fn qicut_update_canvas_drag(screen_x: i32, screen_y: i32) {
         return;
     };
     let (board_id, node_id) = (drag.board_id.clone(), drag.node_id.clone());
-    let x_px = (drag.original_x + f64::from(screen_x.saturating_sub(drag.start_x)))
+    let x_px = (drag.original_x + f64::from(screen_x.saturating_sub(drag.start_x)) / drag.zoom)
         .clamp(-1_000_000.0, 1_000_000.0);
-    let y_px = (drag.original_y + f64::from(screen_y.saturating_sub(drag.start_y)))
+    let y_px = (drag.original_y + f64::from(screen_y.saturating_sub(drag.start_y)) / drag.zoom)
         .clamp(-1_000_000.0, 1_000_000.0);
     let (x_px, y_px) = qicut_canvas_snap_position(x_px, y_px, snap_to_grid);
     let delta_x = x_px - drag.original_x;
@@ -5815,19 +5831,6 @@ pub(super) fn qicut_finish_canvas_drag() -> Result<(), String> {
         },
         "Moved Canvas node group".to_owned(),
     )
-}
-
-pub(super) fn qicut_scroll_canvas(steps: i32, horizontal: bool) {
-    if let Some(mut state) = qicut_lock_state()
-        && state.canvas_panel_open
-    {
-        let offset = steps.saturating_mul(64);
-        if horizontal {
-            state.canvas_pan_x = state.canvas_pan_x.saturating_sub(offset);
-        } else {
-            state.canvas_pan_y = state.canvas_pan_y.saturating_sub(offset);
-        }
-    }
 }
 
 pub(super) fn qicut_toggle_canvas_grid_snap() -> Result<(), String> {

@@ -6,6 +6,8 @@ mod qicut_asset_media_info_dialog;
 mod qicut_asset_metadata_dialog;
 #[path = "QiCutAudioOutput.rs"]
 mod qicut_audio_output;
+#[path = "QiCutCanvasViewport.rs"]
+mod qicut_canvas_viewport;
 #[path = "QiCutCaptionBrowser.rs"]
 mod qicut_caption_browser;
 #[path = "QiCutColorBalanceView.rs"]
@@ -113,7 +115,7 @@ use windows_sys::Win32::{
     },
 };
 
-use qicut_editor::{QICUT_CANVAS_ORIGIN_X, QICUT_CANVAS_ORIGIN_Y, QICUT_STATE};
+use qicut_editor::{QICUT_CANVAS_ORIGIN_X, QICUT_STATE};
 use qicut_media::{
     qicut_browse_openfilm_library, qicut_list_openfilm_library_categories,
     qicut_openfilm_filter_catalog, qicut_openfilm_filter_effect,
@@ -722,10 +724,13 @@ unsafe extern "system" fn qicut_window_proc(
                 if command == QICUT_CONTROL_CANVAS_BOARD && notification == CBN_SELCHANGE as u16 {
                     let combo = GetDlgItem(hwnd, i32::from(QICUT_CONTROL_CANVAS_BOARD));
                     let index = SendMessageW(combo, CB_GETCURSEL, 0, 0);
-                    if index >= 0
-                        && let Err(error) = qicut_editor::qicut_switch_canvas_board(index as usize)
-                    {
-                        qicut_set_status(format!("Could not switch Canvas board: {error}"));
+                    if index >= 0 {
+                        match qicut_editor::qicut_switch_canvas_board(index as usize) {
+                            Ok(()) => qicut_fit_canvas_in_window(hwnd),
+                            Err(error) => {
+                                qicut_set_status(format!("Could not switch Canvas board: {error}"));
+                            }
+                        }
                     }
                     qicut_sync_review_controls(hwnd);
                     qicut_layout_canvas_controls(hwnd);
@@ -5902,6 +5907,13 @@ unsafe fn qicut_layout_canvas_controls(hwnd: HWND) {
     }
 }
 
+unsafe fn qicut_fit_canvas_in_window(hwnd: HWND) {
+    let mut client = RECT::default();
+    unsafe { GetClientRect(hwnd, &mut client) };
+    qicut_canvas_viewport::qicut_fit_canvas(client.right, client.bottom);
+    unsafe { InvalidateRect(hwnd, null(), 0) };
+}
+
 unsafe fn qicut_layout_preview_controls(hwnd: HWND) {
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
@@ -6758,7 +6770,9 @@ fn qicut_show_canvas_template_menu(hwnd: HWND) -> Result<(), String> {
     let template = templates
         .get(index)
         .ok_or_else(|| "Windows returned an unknown Canvas template".to_owned())?;
-    qicut_editor::qicut_create_canvas_template(&template.0)
+    qicut_editor::qicut_create_canvas_template(&template.0)?;
+    unsafe { qicut_fit_canvas_in_window(hwnd) };
+    Ok(())
 }
 
 fn qicut_show_canvas_generation_menu(hwnd: HWND) -> Result<(), String> {
@@ -9369,8 +9383,6 @@ unsafe fn qicut_handle_canvas_click(hwnd: HWND, lparam: LPARAM) -> bool {
         return false;
     }
     let canvas_open = state.canvas_panel_open;
-    let canvas_pan_x = state.canvas_pan_x;
-    let canvas_pan_y = state.canvas_pan_y;
     let selected_asset = state.selected_asset_id.is_some();
     drop(state);
     if !canvas_open {
@@ -9398,10 +9410,13 @@ unsafe fn qicut_handle_canvas_click(hwnd: HWND, lparam: LPARAM) -> bool {
     }
     qicut_editor::qicut_clear_canvas_selection();
     if selected_asset {
-        let x_px = f64::from(x - QICUT_CANVAS_ORIGIN_X - canvas_pan_x)
-            - f64::from(qicut_editor::QICUT_CANVAS_CARD_WIDTH) / 2.0;
-        let y_px = f64::from(y - QICUT_CANVAS_ORIGIN_Y - canvas_pan_y)
-            - f64::from(qicut_editor::QICUT_CANVAS_CARD_HEIGHT) / 2.0;
+        let Some((canvas_x, canvas_y)) =
+            qicut_canvas_viewport::qicut_canvas_screen_to_position(x, y)
+        else {
+            return true;
+        };
+        let x_px = canvas_x - f64::from(qicut_editor::QICUT_CANVAS_CARD_WIDTH) / 2.0;
+        let y_px = canvas_y - f64::from(qicut_editor::QICUT_CANVAS_CARD_HEIGHT) / 2.0;
         if let Err(error) = qicut_editor::qicut_add_selected_asset_to_canvas_at(x_px, y_px) {
             qicut_set_status(format!("Could not add media to Canvas: {error}"));
         }
@@ -9532,13 +9547,13 @@ unsafe fn qicut_handle_canvas_wheel(
     {
         return false;
     }
-    if unsafe { GetKeyState(VK_CONTROL as i32) } < 0 {
+    let wheel_delta = ((wparam >> 16) as i16) as i32;
+    if message == WM_MOUSEWHEEL && unsafe { GetKeyState(VK_CONTROL as i32) } < 0 {
+        qicut_canvas_viewport::qicut_zoom_canvas_wheel(wheel_delta, point.x, point.y);
         return true;
     }
     let horizontal = message == WM_MOUSEHWHEEL || unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
-    let wheel_delta = ((wparam >> 16) as i16) as i32;
-    let steps = qicut_timeline::qicut_wheel_steps(wheel_delta, horizontal);
-    qicut_editor::qicut_scroll_canvas(steps, horizontal);
+    qicut_canvas_viewport::qicut_scroll_canvas(wheel_delta, horizontal);
     true
 }
 
@@ -14265,6 +14280,53 @@ unsafe fn qicut_handle_key(hwnd: HWND, key: u32, key_repeat: bool) {
     let shift_down = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
     let alt_down = unsafe { GetKeyState(VK_MENU as i32) } < 0;
     let canvas_open = qicut_editor::qicut_lock_state().is_some_and(|state| state.canvas_panel_open);
+    if canvas_open
+        && !alt_down
+        && ((control_down && key == u32::from(b'0'))
+            || (!control_down && shift_down && key == u32::from(b'1')))
+    {
+        let mut client = RECT::default();
+        unsafe { GetClientRect(hwnd, &mut client) };
+        qicut_canvas_viewport::qicut_fit_canvas(client.right, client.bottom);
+        unsafe { InvalidateRect(hwnd, null(), 0) };
+        return;
+    }
+    if canvas_open && shift_down && !control_down && !alt_down && key == u32::from(b'0') {
+        let mut client = RECT::default();
+        unsafe { GetClientRect(hwnd, &mut client) };
+        let (center_x, center_y) =
+            qicut_canvas_viewport::qicut_canvas_viewport_center(client.right, client.bottom);
+        if let Err(error) = qicut_canvas_viewport::qicut_set_canvas_zoom_at(100, center_x, center_y)
+        {
+            qicut_set_status(error);
+        }
+        unsafe { InvalidateRect(hwnd, null(), 0) };
+        return;
+    }
+    if canvas_open && control_down && !alt_down {
+        let zoom_step = if key == VK_OEM_PLUS as u32 || key == 0x6b {
+            Some(10_i32)
+        } else if key == VK_OEM_MINUS as u32 || key == 0x6d {
+            Some(-10_i32)
+        } else {
+            None
+        };
+        if let Some(zoom_step) = zoom_step {
+            let mut client = RECT::default();
+            unsafe { GetClientRect(hwnd, &mut client) };
+            let (center_x, center_y) =
+                qicut_canvas_viewport::qicut_canvas_viewport_center(client.right, client.bottom);
+            let zoom = (i32::from(qicut_canvas_viewport::qicut_canvas_zoom_percent()) + zoom_step)
+                .clamp(10, 400) as u16;
+            if let Err(error) =
+                qicut_canvas_viewport::qicut_set_canvas_zoom_at(zoom, center_x, center_y)
+            {
+                qicut_set_status(error);
+            }
+            unsafe { InvalidateRect(hwnd, null(), 0) };
+            return;
+        }
+    }
     if !control_down && !alt_down && key == u32::from(b'S') {
         if !key_repeat {
             qicut_editor::qicut_toggle_timeline_skimming();

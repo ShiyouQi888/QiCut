@@ -9,8 +9,9 @@ use windows_sys::Win32::{
     Foundation::{COLORREF, RECT},
     Graphics::Gdi::{
         BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreatePen, CreateSolidBrush, DIB_RGB_COLORS,
-        DeleteObject, FillRect, IntersectClipRect, LineTo, MoveToEx, PS_SOLID, RestoreDC, SRCCOPY,
-        SaveDC, SelectObject, SetBkMode, SetTextColor, StretchDIBits, TRANSPARENT, TextOutW,
+        DeleteObject, FillRect, GM_ADVANCED, IntersectClipRect, LineTo, MoveToEx, PS_SOLID,
+        RestoreDC, SRCCOPY, SaveDC, SelectObject, SetBkMode, SetGraphicsMode, SetTextColor,
+        SetWorldTransform, StretchDIBits, TRANSPARENT, TextOutW, XFORM,
     },
 };
 
@@ -390,27 +391,67 @@ unsafe fn qicut_draw_canvas_board(
         }
         return;
     };
-    let origin_x = QICUT_CANVAS_ORIGIN_X + state.canvas_pan_x;
-    let origin_y = QICUT_CANVAS_ORIGIN_Y + state.canvas_pan_y;
-    let grid_spacing = if state.canvas_snap_to_grid {
+    let zoom_percent = state.canvas_zoom_percent.unwrap_or(100);
+    let zoom = f64::from(zoom_percent) / 100.0;
+    let origin_x = QICUT_CANVAS_ORIGIN_X;
+    let origin_y = QICUT_CANVAS_ORIGIN_Y;
+    let translate_x = f64::from(origin_x + state.canvas_pan_x) - f64::from(origin_x) * zoom;
+    let translate_y = f64::from(origin_y + state.canvas_pan_y) - f64::from(origin_y) * zoom;
+    let saved_dc = unsafe { SaveDC(hdc) };
+    if saved_dc == 0 {
+        return;
+    }
+    unsafe {
+        IntersectClipRect(
+            hdc,
+            content.left,
+            content.top,
+            content.right,
+            content.bottom,
+        );
+        if SetGraphicsMode(hdc, GM_ADVANCED) == 0 {
+            RestoreDC(hdc, saved_dc);
+            return;
+        }
+    }
+    let transform = XFORM {
+        eM11: zoom as f32,
+        eM12: 0.0,
+        eM21: 0.0,
+        eM22: zoom as f32,
+        eDx: translate_x as f32,
+        eDy: translate_y as f32,
+    };
+    if unsafe { SetWorldTransform(hdc, &transform) } == 0 {
+        unsafe { RestoreDC(hdc, saved_dc) };
+        return;
+    }
+    let mut grid_spacing = if state.canvas_snap_to_grid {
         qicut_editor::QICUT_CANVAS_SNAP_GRID_PX as i32
     } else {
         32
     };
+    while f64::from(grid_spacing) * zoom < 14.0 {
+        grid_spacing = grid_spacing.saturating_mul(2);
+    }
+    let logical_left = ((f64::from(content.left) - translate_x) / zoom).floor() as i32;
+    let logical_top = ((f64::from(content.top) - translate_y) / zoom).floor() as i32;
+    let logical_right = ((f64::from(content.right) - translate_x) / zoom).ceil() as i32;
+    let logical_bottom = ((f64::from(content.bottom) - translate_y) / zoom).ceil() as i32;
     let grid_pen = unsafe { CreatePen(PS_SOLID, 1, QICUT_BORDER) };
     if !grid_pen.is_null() {
         unsafe {
             let previous = SelectObject(hdc, grid_pen as _);
-            let mut x = content.left + (origin_x - content.left).rem_euclid(grid_spacing);
-            while x < content.right {
-                let _ = MoveToEx(hdc, x, content.top, std::ptr::null_mut());
-                let _ = LineTo(hdc, x, content.bottom);
+            let mut x = logical_left + (origin_x - logical_left).rem_euclid(grid_spacing);
+            while x < logical_right {
+                let _ = MoveToEx(hdc, x, logical_top, std::ptr::null_mut());
+                let _ = LineTo(hdc, x, logical_bottom);
                 x += grid_spacing;
             }
-            let mut y = content.top + (origin_y - content.top).rem_euclid(grid_spacing);
-            while y < content.bottom {
-                let _ = MoveToEx(hdc, content.left, y, std::ptr::null_mut());
-                let _ = LineTo(hdc, content.right, y);
+            let mut y = logical_top + (origin_y - logical_top).rem_euclid(grid_spacing);
+            while y < logical_bottom {
+                let _ = MoveToEx(hdc, logical_left, y, std::ptr::null_mut());
+                let _ = LineTo(hdc, logical_right, y);
                 y += grid_spacing;
             }
             SelectObject(hdc, previous);
@@ -428,10 +469,11 @@ unsafe fn qicut_draw_canvas_board(
                 QICUT_CANVAS_CARD_WIDTH,
                 QICUT_CANVAS_CARD_HEIGHT,
             );
-            (rect.right > content.left
-                && rect.left < content.right
-                && rect.bottom > content.top
-                && rect.top < content.bottom)
+            let screen_rect = qicut_canvas_device_rect(rect, zoom, translate_x, translate_y);
+            (screen_rect.right > content.left
+                && screen_rect.left < content.right
+                && screen_rect.bottom > content.top
+                && screen_rect.top < content.bottom)
                 .then_some((node, rect))
         })
         .collect::<Vec<_>>();
@@ -443,12 +485,7 @@ unsafe fn qicut_draw_canvas_board(
             .selected_canvas_node_ids
             .iter()
             .any(|selected_id| selected_id == &node.id);
-        let clipped = RECT {
-            left: rect.left.max(content.left),
-            top: rect.top.max(content.top),
-            right: rect.right.min(content.right),
-            bottom: rect.bottom.min(content.bottom),
-        };
+        let clipped = *rect;
         unsafe {
             qicut_fill_rect(hdc, clipped, 0x0026_2A2F);
         }
@@ -533,12 +570,7 @@ unsafe fn qicut_draw_canvas_board(
             QiCutCanvasNodeKind::Generation { .. } => 0x0043_3A4F,
             QiCutCanvasNodeKind::Cut => 0x0032_4A42,
         };
-        let clipped = RECT {
-            left: rect.left.max(content.left),
-            top: rect.top.max(content.top),
-            right: rect.right.min(content.right),
-            bottom: rect.bottom.min(content.bottom),
-        };
+        let clipped = *rect;
         unsafe {
             qicut_fill_rect(hdc, clipped, kind_color);
             qicut_fill_rect(
@@ -631,12 +663,23 @@ unsafe fn qicut_draw_canvas_board(
             );
         }
     }
+    unsafe { RestoreDC(hdc, saved_dc) };
     unsafe {
+        let zoom_label = if content.right - content.left >= 620 {
+            format!(
+                "{}%  ·  Ctrl+wheel zoom  ·  Ctrl+0/Shift+1 fit  ·  Shift+0 actual",
+                zoom_percent
+            )
+        } else if content.right - content.left >= 300 {
+            format!("{}%  ·  Ctrl+wheel zoom", zoom_percent)
+        } else {
+            format!("{}%", zoom_percent)
+        };
         qicut_draw_text(
             hdc,
             content.left + 16,
             content.bottom - 24,
-            "Drag cards · Shift-click to select/connect · Group to organize · Wheel to pan",
+            &zoom_label,
             QICUT_TEXT_MUTED,
         );
         if board.nodes.is_empty() {
@@ -655,6 +698,15 @@ unsafe fn qicut_draw_canvas_board(
                 QICUT_TEXT_MUTED,
             );
         }
+    }
+}
+
+fn qicut_canvas_device_rect(rect: RECT, zoom: f64, translate_x: f64, translate_y: f64) -> RECT {
+    RECT {
+        left: (f64::from(rect.left) * zoom + translate_x).floor() as i32,
+        top: (f64::from(rect.top) * zoom + translate_y).floor() as i32,
+        right: (f64::from(rect.right) * zoom + translate_x).ceil() as i32,
+        bottom: (f64::from(rect.bottom) * zoom + translate_y).ceil() as i32,
     }
 }
 
