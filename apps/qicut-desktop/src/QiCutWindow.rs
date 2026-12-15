@@ -1175,6 +1175,14 @@ unsafe extern "system" fn qicut_window_proc(
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
                 }
+                if qicut_editor::qicut_canvas_marquee_active() {
+                    qicut_editor::qicut_update_canvas_marquee(
+                        (lparam as i16) as i32,
+                        ((lparam >> 16) as i16) as i32,
+                    );
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
                 if qicut_editor::qicut_color_style_strength_drag_active() {
                     if let Err(error) = qicut_editor::qicut_update_color_style_strength_drag(
                         hwnd,
@@ -1471,6 +1479,9 @@ unsafe extern "system" fn qicut_window_proc(
                 if qicut_editor::qicut_cancel_canvas_node_resize() {
                     InvalidateRect(hwnd, null(), 0);
                 }
+                if qicut_editor::qicut_cancel_canvas_marquee() {
+                    InvalidateRect(hwnd, null(), 0);
+                }
                 if qicut_color_shot_scrub::qicut_capture_lost(hwnd) {
                     InvalidateRect(hwnd, null(), 0);
                 }
@@ -1598,6 +1609,23 @@ unsafe extern "system" fn qicut_window_proc(
                     if let Err(error) = result {
                         qicut_set_status(format!("Canvas node resize failed: {error}"));
                     }
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
+                if qicut_editor::qicut_canvas_marquee_active() {
+                    qicut_editor::qicut_update_canvas_marquee(
+                        (lparam as i16) as i32,
+                        ((lparam >> 16) as i16) as i32,
+                    );
+                    let place_selected_asset = qicut_editor::qicut_finish_canvas_marquee();
+                    if place_selected_asset {
+                        qicut_canvas_place_selected_asset_at(
+                            hwnd,
+                            (lparam as i16) as i32,
+                            ((lparam >> 16) as i16) as i32,
+                        );
+                    }
+                    ReleaseCapture();
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
                 }
@@ -9535,30 +9563,37 @@ unsafe fn qicut_handle_canvas_click(hwnd: HWND, lparam: LPARAM) -> bool {
         return false;
     }
     let shift_down = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
+    let additive_selection = shift_down || unsafe { GetKeyState(VK_CONTROL as i32) } < 0;
     if let Some(node_id) = qicut_editor::qicut_canvas_node_at(x, y) {
-        qicut_editor::qicut_select_canvas_node(node_id.clone(), shift_down);
-        if !shift_down && qicut_editor::qicut_begin_canvas_drag(node_id, x, y) {
+        qicut_editor::qicut_select_canvas_node(node_id.clone(), additive_selection);
+        if !additive_selection && qicut_editor::qicut_begin_canvas_drag(node_id, x, y) {
             unsafe { SetCapture(hwnd) };
         }
         return true;
     }
-    if shift_down {
-        return true;
-    }
-    qicut_editor::qicut_clear_canvas_selection();
-    if selected_asset {
-        let Some((canvas_x, canvas_y)) =
-            qicut_canvas_viewport::qicut_canvas_screen_to_position(x, y)
-        else {
-            return true;
-        };
-        let x_px = canvas_x - f64::from(qicut_editor::QICUT_CANVAS_CARD_WIDTH) / 2.0;
-        let y_px = canvas_y - f64::from(qicut_editor::QICUT_CANVAS_CARD_HEIGHT) / 2.0;
-        if let Err(error) = qicut_editor::qicut_add_selected_asset_to_canvas_at(x_px, y_px) {
-            qicut_set_status(format!("Could not add media to Canvas: {error}"));
-        }
+    if qicut_editor::qicut_begin_canvas_marquee(
+        x,
+        y,
+        additive_selection,
+        selected_asset && !additive_selection,
+    ) {
+        unsafe { SetCapture(hwnd) };
     }
     true
+}
+
+unsafe fn qicut_canvas_place_selected_asset_at(hwnd: HWND, screen_x: i32, screen_y: i32) {
+    let Some((canvas_x, canvas_y)) =
+        qicut_canvas_viewport::qicut_canvas_screen_to_position(screen_x, screen_y)
+    else {
+        return;
+    };
+    let x_px = canvas_x - f64::from(qicut_editor::QICUT_CANVAS_CARD_WIDTH) / 2.0;
+    let y_px = canvas_y - f64::from(qicut_editor::QICUT_CANVAS_CARD_HEIGHT) / 2.0;
+    if let Err(error) = qicut_editor::qicut_add_selected_asset_to_canvas_at(x_px, y_px) {
+        qicut_set_status(format!("Could not add media to Canvas: {error}"));
+    }
+    unsafe { InvalidateRect(hwnd, null(), 0) };
 }
 
 unsafe fn qicut_handle_canvas_context_click(hwnd: HWND, lparam: LPARAM) -> bool {

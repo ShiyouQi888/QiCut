@@ -874,6 +874,7 @@ pub(super) struct QiCutDesktopState {
     pub(super) canvas_pan_horizontal_wheel_remainder: i32,
     pub(super) canvas_snap_to_grid: bool,
     pub(super) canvas_drag: Option<QiCutCanvasDrag>,
+    pub(super) canvas_marquee: Option<QiCutCanvasMarquee>,
     pub(super) canvas_node_resize_drag:
         Option<super::qicut_canvas_viewport::QiCutCanvasNodeResizeDrag>,
     composition_layer_drag: Option<QiCutCompositionLayerDrag>,
@@ -1420,6 +1421,16 @@ pub(super) struct QiCutCanvasDrag {
     original_y: f64,
     zoom: f64,
     member_positions: Vec<(String, f64, f64)>,
+}
+
+pub(super) struct QiCutCanvasMarquee {
+    pub(super) start_x: i32,
+    pub(super) start_y: i32,
+    pub(super) current_x: i32,
+    pub(super) current_y: i32,
+    additive: bool,
+    place_asset_on_click: bool,
+    original_selection: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -4602,6 +4613,7 @@ pub(super) fn qicut_toggle_canvas_panel() {
         state.review_panel_open = false;
         state.sequence_settings_open = false;
         state.canvas_drag = None;
+        state.canvas_marquee = None;
         qicut_restore_canvas_node_resize_locked(&mut state);
         if state.canvas_panel_open {
             let selected_exists = state.project.as_ref().is_some_and(|project| {
@@ -4641,6 +4653,7 @@ pub(super) fn qicut_switch_canvas_board(index: usize) -> Result<(), String> {
     state.selected_canvas_board_id = Some(board_id);
     state.selected_canvas_node_ids.clear();
     state.canvas_drag = None;
+    state.canvas_marquee = None;
     qicut_restore_canvas_node_resize_locked(&mut state);
     state.status = format!("Canvas board: {board_name}");
     Ok(())
@@ -5301,12 +5314,127 @@ pub(super) fn qicut_select_canvas_node(node_id: String, extend_selection: bool) 
     }
 }
 
-pub(super) fn qicut_clear_canvas_selection() {
-    if let Some(mut state) = qicut_lock_state() {
-        state.selected_canvas_node_ids.clear();
-        state.canvas_drag = None;
-        qicut_restore_canvas_node_resize_locked(&mut state);
+pub(super) fn qicut_begin_canvas_marquee(
+    screen_x: i32,
+    screen_y: i32,
+    additive: bool,
+    place_asset_on_click: bool,
+) -> bool {
+    let Some(mut state) = qicut_lock_state() else {
+        return false;
+    };
+    if !state.canvas_panel_open
+        || state.project.is_none()
+        || state.canvas_drag.is_some()
+        || state.canvas_node_resize_drag.is_some()
+        || state.canvas_marquee.is_some()
+    {
+        return false;
     }
+    state.canvas_marquee = Some(QiCutCanvasMarquee {
+        start_x: screen_x,
+        start_y: screen_y,
+        current_x: screen_x,
+        current_y: screen_y,
+        additive,
+        place_asset_on_click,
+        original_selection: state.selected_canvas_node_ids.clone(),
+    });
+    true
+}
+
+pub(super) fn qicut_canvas_marquee_active() -> bool {
+    qicut_lock_state().is_some_and(|state| state.canvas_marquee.is_some())
+}
+
+pub(super) fn qicut_update_canvas_marquee(screen_x: i32, screen_y: i32) {
+    let Some(mut state) = qicut_lock_state() else {
+        return;
+    };
+    if let Some(marquee) = state.canvas_marquee.as_mut() {
+        marquee.current_x = screen_x;
+        marquee.current_y = screen_y;
+    }
+}
+
+pub(super) fn qicut_finish_canvas_marquee() -> bool {
+    let Some(mut state) = qicut_lock_state() else {
+        return false;
+    };
+    let Some(marquee) = state.canvas_marquee.take() else {
+        return false;
+    };
+    let is_click = marquee.start_x.abs_diff(marquee.current_x) <= 4
+        && marquee.start_y.abs_diff(marquee.current_y) <= 4;
+    if is_click && marquee.place_asset_on_click {
+        state.selected_canvas_node_ids.clear();
+        return true;
+    }
+    let Some(board) = state.project.as_ref().and_then(|project| {
+        project
+            .canvases
+            .iter()
+            .find(|board| Some(&board.id) == state.selected_canvas_board_id.as_ref())
+    }) else {
+        return false;
+    };
+
+    let zoom = super::qicut_canvas_viewport::qicut_canvas_zoom_factor(&state);
+    let to_board_x =
+        |screen_x: i32| f64::from(screen_x - QICUT_CANVAS_ORIGIN_X - state.canvas_pan_x) / zoom;
+    let to_board_y =
+        |screen_y: i32| f64::from(screen_y - QICUT_CANVAS_ORIGIN_Y - state.canvas_pan_y) / zoom;
+    let left = to_board_x(marquee.start_x).min(to_board_x(marquee.current_x));
+    let right = to_board_x(marquee.start_x).max(to_board_x(marquee.current_x));
+    let top = to_board_y(marquee.start_y).min(to_board_y(marquee.current_y));
+    let bottom = to_board_y(marquee.start_y).max(to_board_y(marquee.current_y));
+
+    let mut selected = if marquee.additive {
+        marquee.original_selection
+    } else {
+        Vec::new()
+    };
+    for node in &board.nodes {
+        let (width, height) = qicut_canvas_node_dimensions(node);
+        let node_right = node.x_px + width;
+        let node_bottom = node.y_px + height;
+        let intersects =
+            node.x_px < right && node_right > left && node.y_px < bottom && node_bottom > top;
+        if intersects && !selected.iter().any(|selected_id| selected_id == &node.id) {
+            selected.push(node.id.clone());
+        }
+    }
+
+    let selected_groups = board
+        .nodes
+        .iter()
+        .filter(|node| {
+            selected.iter().any(|selected_id| selected_id == &node.id)
+                && matches!(&node.kind, QiCutCanvasNodeKind::Group { .. })
+        })
+        .map(|node| node.id.as_str())
+        .collect::<HashSet<_>>();
+    selected.retain(|node_id| {
+        board
+            .nodes
+            .iter()
+            .find(|node| &node.id == node_id)
+            .is_some_and(|node| {
+                !node
+                    .parent_id
+                    .as_deref()
+                    .is_some_and(|parent_id| selected_groups.contains(parent_id))
+            })
+    });
+    state.selected_canvas_node_ids = selected;
+    false
+}
+
+pub(super) fn qicut_cancel_canvas_marquee() -> bool {
+    let Some(mut state) = qicut_lock_state() else {
+        return false;
+    };
+    state.canvas_marquee.take().is_some()
 }
 
 fn qicut_canvas_clipboard_from_state(

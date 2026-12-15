@@ -9,7 +9,7 @@ use windows_sys::Win32::{
     Foundation::{COLORREF, RECT},
     Graphics::Gdi::{
         BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreatePen, CreateSolidBrush, DIB_RGB_COLORS,
-        DeleteObject, FillRect, GM_ADVANCED, IntersectClipRect, LineTo, MoveToEx, PS_SOLID,
+        DeleteObject, FillRect, GM_ADVANCED, IntersectClipRect, LineTo, MoveToEx, PS_DOT, PS_SOLID,
         RestoreDC, SRCCOPY, SaveDC, SelectObject, SetBkMode, SetGraphicsMode, SetTextColor,
         SetWorldTransform, StretchDIBits, TRANSPARENT, TextOutW, XFORM,
     },
@@ -694,6 +694,38 @@ unsafe fn qicut_draw_canvas_board(
         }
     }
     unsafe { RestoreDC(hdc, saved_dc) };
+    if let Some(marquee) = state.canvas_marquee.as_ref() {
+        let left = marquee.start_x.min(marquee.current_x);
+        let top = marquee.start_y.min(marquee.current_y);
+        let right = marquee.start_x.max(marquee.current_x);
+        let bottom = marquee.start_y.max(marquee.current_y);
+        let overlay_dc = unsafe { SaveDC(hdc) };
+        if overlay_dc != 0 {
+            unsafe {
+                IntersectClipRect(
+                    hdc,
+                    content.left,
+                    content.top,
+                    content.right,
+                    content.bottom,
+                );
+            }
+            let pen = unsafe { CreatePen(PS_DOT, 1, QICUT_ACCENT) };
+            if !pen.is_null() {
+                unsafe {
+                    let previous = SelectObject(hdc, pen as _);
+                    let _ = MoveToEx(hdc, left, top, std::ptr::null_mut());
+                    let _ = LineTo(hdc, right, top);
+                    let _ = LineTo(hdc, right, bottom);
+                    let _ = LineTo(hdc, left, bottom);
+                    let _ = LineTo(hdc, left, top);
+                    SelectObject(hdc, previous);
+                    DeleteObject(pen as _);
+                }
+            }
+            unsafe { RestoreDC(hdc, overlay_dc) };
+        }
+    }
     unsafe {
         let zoom_label = if content.right - content.left >= 620 {
             format!(

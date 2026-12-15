@@ -42,3 +42,4 @@
 - Never expose API keys, environment variables, arbitrary shell execution, or unrestricted filesystem access to tools.
 - The app owns confirmation policy and audit records; MCP schemas do not grant authority by themselves.
 
+- Canvas marquee selection is transient desktop view state and must not create project revisions. Hit testing and selection geometry use the same zoom/pan transform as Canvas painting; partial node overlap selects the node, and selecting a group removes its selected child nodes from the final selection.
