@@ -113,6 +113,10 @@ mod qicut_render_jobs;
 mod qicut_speech_import;
 #[path = "QiCutSpeechStreamAdapters.rs"]
 mod qicut_speech_stream_adapters;
+#[path = "QiCutStandaloneAudio.rs"]
+mod qicut_standalone_audio;
+#[path = "QiCutStandaloneAudioJobs.rs"]
+mod qicut_standalone_audio_jobs;
 #[path = "QiCutTavilySearch.rs"]
 mod qicut_tavily_search;
 #[path = "QiCutVideoReferences.rs"]
@@ -262,6 +266,8 @@ use qicut_services::{
     QiCutServiceStore, qicut_fetch_fal_audio_file, qicut_fetch_fal_video_file,
     qicut_fetch_openfilm_library_file, qicut_fetch_volcengine_video_file,
 };
+use qicut_standalone_audio::{QiCutAudioGenerateInput, qicut_generate_standalone_audio_request};
+use qicut_standalone_audio_jobs::QiCutStandaloneAudioJobs;
 use qicut_video_references::{
     qicut_prepare_registered_audio_reference, qicut_prepare_registered_video_reference,
 };
@@ -416,6 +422,7 @@ pub struct QiCutMcpServer {
     render_jobs: QiCutRenderJobManager,
     openrouter_video_jobs: QiCutOpenRouterVideoJobs,
     fal_audio_jobs: QiCutFalAudioJobs,
+    standalone_audio_jobs: QiCutStandaloneAudioJobs,
     fal_image_jobs: QiCutFalImageJobs,
     fal_video_jobs: QiCutFalVideoJobs,
     volcengine_video_jobs: QiCutVolcengineVideoJobs,
@@ -5584,6 +5591,8 @@ impl QiCutMcpServer {
         let openrouter_video_jobs =
             QiCutOpenRouterVideoJobs::open(&project_root, &project.project_id)?;
         let fal_audio_jobs = QiCutFalAudioJobs::open(&project_root, &project.project_id)?;
+        let standalone_audio_jobs =
+            QiCutStandaloneAudioJobs::open(&project_root, &project.project_id)?;
         let fal_image_jobs = QiCutFalImageJobs::open(&project_root, &project.project_id)?;
         let fal_video_jobs = QiCutFalVideoJobs::open(&project_root, &project.project_id)?;
         let volcengine_video_jobs =
@@ -5594,6 +5603,7 @@ impl QiCutMcpServer {
             render_jobs,
             openrouter_video_jobs,
             fal_audio_jobs,
+            standalone_audio_jobs,
             fal_image_jobs,
             fal_video_jobs,
             volcengine_video_jobs,
@@ -5973,7 +5983,7 @@ impl QiCutMcpServer {
                 "image": "canvas.generate_image routes Canvas image briefs through configured OpenAI-compatible, OpenAI GPT Image, Google Gemini, Fal FLUX.2, or OpenRouter image services; provider can be explicit or inferred from GPT Image/Gemini/Fal/OpenRouter model IDs, notes extend the prompt, provider-supported image edges become references, and the imported output is linked back to the node. New billable submissions require cost_approved_by_user=true; completed outputs return without approval. Fal queue work resumes by reusing operation_id without resubmission; Fal unsupported reference/quality hints and OpenRouter model-specific size/transparency adjustments are reported in provider_notes",
                 "video": "canvas.generate_video runs a Canvas video brief through direct Google Gemini Omni, a supported OpenRouter model, Fal Seedance/Kling, or Volcengine Seedance; provider can be explicit or inferred from model ID, incoming image/video edges map to provider-supported frame/reference modes, and the imported output is linked back to the node. Volcengine Seedance accepts text and registered image modes only; audio/video references and unsupported Canvas options are rejected. A new billable submission requires cost_approved_by_user=true after explicit user consent; existing OpenRouter/Fal/Volcengine job recovery never resubmits. Fal Seedance `voice_reference` mode can combine one registered audio asset with image references and/or one bounded registered video reference. `video_to_video` accepts a registered source video and model-bounded reference images for Kling O3 Edit/Reference, Luma Ray 3.2 Modify, or MiniMax H3 Max Recast; OmniHuman/Kling Avatar `talking_picture` requires one registered image plus audio, and Sync-3 `lip_sync` requires one registered video plus audio. Speech-driven output duration follows the registered audio. OpenRouter, Fal, and Volcengine tasks persist their Canvas target and pre-submit reservation; repeating the same operation polls, imports, and resumes without a second billable submission.",
                 "video_cost_approval": {"tool": "canvas.generate_video", "required_input": "cost_approved_by_user", "new_job_requires_user_consent": true, "live_price_estimate": false, "existing_job_recovery_requires_approval": false, "standalone_video_tools": ["media.google_video_generate", "media.openrouter_video_submit", "media.fal_video_submit", "media.volcengine_video_submit"], "standalone_video_new_submission_requires_user_consent": true, "standalone_video_live_price_estimate": false, "standalone_task_recovery_requires_approval": false},
-                "standalone_nonvideo_cost_approval": {"required_input": "cost_approved_by_user", "live_price_estimate": false, "explicit_user_approval_required_for_exact_provider_model_request": true, "false_blocks_new_provider_submissions": true, "completed_canvas_output_retrieval_requires_approval": false, "canvas_tools": ["canvas.generate_image", "canvas.generate_speech", "canvas.generate_audio"], "standalone_tools": ["audio.synthesize", "image.generate", "media.openai_image_generate", "media.google_image_generate", "media.volcengine_image_generate", "media.openrouter_image_generate", "media.fal_image_submit"], "matching_fal_image_audio_jobs_resume_without_resubmission": true},
+                "standalone_nonvideo_cost_approval": {"required_input": "cost_approved_by_user", "live_price_estimate": false, "explicit_user_approval_required_for_exact_provider_model_request": true, "false_blocks_new_provider_submissions": true, "completed_asset_retrieval_requires_approval": false, "canvas_tools": ["canvas.generate_image", "canvas.generate_speech", "canvas.generate_audio"], "standalone_tools": ["audio.synthesize", "audio.generate", "image.generate", "media.openai_image_generate", "media.google_image_generate", "media.volcengine_image_generate", "media.openrouter_image_generate", "media.fal_image_submit"], "matching_fal_image_audio_jobs_resume_without_resubmission": true, "matching_standalone_audio_assets_recover_without_resubmission": true},
                 "video_input_modes_by_provider": {
                     "google_gemini": ["text", "first", "first_last", "references", "omni"],
                     "openrouter": ["text", "first", "first_last", "references", "omni"],
@@ -5981,7 +5991,7 @@ impl QiCutMcpServer {
                     "volcengine": ["text", "first", "first_last", "references"]
                 },
                 "speech": "audio.voice_catalog searches bundled snapshots and queries live Azure, ElevenLabs, Cartesia, and Inworld catalogs through explicit protected service IDs; audio.voice_clone_create requires consent_confirmed=true after explicit user confirmation of permission to clone and use the recorded voice, then uploads registered audio normalized to mono 24 kHz PCM WAV, using at most 30 seconds for Inworld or 180 seconds for ElevenLabs; audio.voice_clone_list reads owned Inworld IVC and ElevenLabs cloned voices; audio.voice_clone_delete verifies ownership before deletion; audio.synthesize supports Azure Speech regional voices plus protected OpenAI-compatible, Groq Orpheus, ElevenLabs, Inworld, Cartesia, Doubao, Google Gemini, and MiMo adapters. canvas.generate_speech runs speech briefs through Azure Speech regional voices, protected OpenAI-compatible TTS, or fixed-origin Groq Orpheus, ElevenLabs, and Inworld adapters; Groq, ElevenLabs, and Inworld accept only spoken prompt text and the imported audio asset is linked back to the node",
-                "music_and_sound_effects": "canvas.generate_audio runs music and sound_effect briefs through protected ElevenLabs, Doubao, or Fal services, each restricted to its exact HTTPS API origin; Fal queue jobs are durably checkpointed and resumed without another submission, and imported audio is linked back to the node"
+                "music_and_sound_effects": "audio.generate creates standalone music or sound-effect project assets through protected ElevenLabs and Doubao services with fixed HTTPS origins, explicit cost approval, durable no-retry reservations, bounded MP3 validation, and generation provenance; Canvas canvas.generate_audio additionally supports Fal queue jobs, which are durably checkpointed and resumed without another submission, and links imported output back to the node"
             },
             "read_only_resources": {
                 "system_prompt": "qicut://guides/system-prompt",
@@ -6300,6 +6310,7 @@ impl QiCutMcpServer {
                 "render.export_stills",
                 "audio.transcribe",
                 "audio.synthesize",
+                "audio.generate",
                 "audio.voice_catalog",
                 "audio.voice_clone_create",
                 "audio.voice_clone_list",
@@ -6521,7 +6532,7 @@ impl QiCutMcpServer {
                 "masks.custom_css_and_arbitrary_compositing",
                 "masks.css_animation",
                 "media.remote_search_additional_providers",
-                "media.music_sfx_cutout_generation",
+                "media.additional_music_sfx_providers_and_cutout_modes",
                 "media.video_generation_external_video_audio_references",
                 "media.video_generation_other_providers",
                 "plugin.sdk",
@@ -13041,6 +13052,27 @@ impl QiCutMcpServer {
                 Self::response_ok(result)
             }
             Err(message) => Self::response_error("TRANSCRIPTION_RESPONSE_INVALID", message),
+        }
+    }
+
+    #[tool(
+        name = "audio.generate",
+        description = "Generate one music track or sound effect as a registered project asset through fixed-origin ElevenLabs or Doubao services. Pass cost_approved_by_user=true only after the user approves this exact request; QiCut has no live price estimate. Reuse operation_id only to recover an existing result: an ambiguous synchronous submission is never sent twice. Fal generation remains available through canvas.generate_audio."
+    )]
+    async fn audio_generate(
+        &self,
+        Parameters(input): Parameters<QiCutAudioGenerateInput>,
+    ) -> Json<QiCutToolResponse> {
+        match qicut_generate_standalone_audio_request(
+            self.store.clone(),
+            self.standalone_audio_jobs.clone(),
+            &self.project_id,
+            input,
+        )
+        .await
+        {
+            Ok(result) => Self::response_ok(result),
+            Err((code, message)) => Self::response_error(code, message),
         }
     }
 

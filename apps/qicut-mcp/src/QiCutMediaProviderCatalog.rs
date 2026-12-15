@@ -212,12 +212,12 @@ pub(super) fn qicut_media_provider_catalog(services: &[QiCutServiceSummary]) -> 
             "name": "ElevenLabs speech, music, and sound effects",
             "media_kinds": ["audio"],
             "actions": ["list_voices", "list_voice_clones", "create_voice_clone", "delete_voice_clone", "synthesize_speech", "generate_music", "generate_sound_effect"],
-            "tools": ["audio.voice_catalog", "audio.voice_clone_list", "audio.voice_clone_create", "audio.voice_clone_delete", "audio.synthesize", "canvas.generate_speech", "canvas.generate_audio"],
+            "tools": ["audio.voice_catalog", "audio.voice_clone_list", "audio.voice_clone_create", "audio.voice_clone_delete", "audio.synthesize", "audio.generate", "canvas.generate_speech", "canvas.generate_audio"],
             "configuration": {"required": true, "type": "configured_qicut_service", "https_origin": "https://api.elevenlabs.io", "matching_services": provider_service("api.elevenlabs.io")},
             "may_contact_network": true,
             "may_incur_provider_costs": true,
             "automatic_submit_retry": false,
-            "notes": "Live voices and owned cloned voices are discoverable through audio.voice_catalog and audio.voice_clone_list. Clone creation requires consent_confirmed=true after explicit user confirmation of permission to clone and use the voice, then uploads a registered audio sample (5-180 seconds, mono 24 kHz PCM WAV) to the exact-origin service; it may require an eligible paid plan and stores an external account voice. Delete verifies ownership. Clone requests use protected xi-api-key credentials and no automatic retry."
+            "notes": "Live voices and owned cloned voices are discoverable through audio.voice_catalog and audio.voice_clone_list. Clone creation requires consent_confirmed=true after explicit user confirmation of permission to clone and use the voice, then uploads a registered audio sample (5-180 seconds, mono 24 kHz PCM WAV) to the exact-origin service; it may require an eligible paid plan and stores an external account voice. Delete verifies ownership. audio.generate creates music or sound effects with music_v2_5/music_v2/eleven_text_to_sound_v3 through a durable project reservation, exact-origin xi-api-key request, bounded MP3 validation, and provenance import; ambiguous one-shot requests are never resubmitted."
         }),
         json!({
             "id": "inworld",
@@ -248,12 +248,12 @@ pub(super) fn qicut_media_provider_catalog(services: &[QiCutServiceSummary]) -> 
             "name": "Doubao speech, music, and sound effects",
             "media_kinds": ["audio"],
             "actions": ["synthesize_speech", "generate_music", "generate_sound_effect"],
-            "tools": ["audio.synthesize", "canvas.generate_audio"],
+            "tools": ["audio.synthesize", "audio.generate", "canvas.generate_audio"],
             "configuration": {"required": true, "type": "configured_qicut_service", "https_origin": "https://openspeech.bytedance.com", "matching_services": provider_service("openspeech.bytedance.com")},
             "may_contact_network": true,
             "may_incur_provider_costs": true,
             "automatic_submit_retry": false,
-            "notes": "Speech uses seed-tts-2.0; Canvas music and sound effects use seed-audio-1.0 with a stable operation-derived request ID."
+            "notes": "Speech uses seed-tts-2.0. Standalone audio.generate and Canvas music/sound effects use seed-audio-1.0; request IDs are stable per operation, X-Api-Key stays on the exact origin, decoded MP3 output is size-limited and probed, and ambiguous synchronous requests are never resubmitted."
         }),
         json!({
             "id": "fal",

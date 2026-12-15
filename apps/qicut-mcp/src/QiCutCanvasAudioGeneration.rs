@@ -7,7 +7,7 @@ use std::{
 
 use qicut_project::{
     QiCutAsset, QiCutAssetGeneration, QiCutAssetKind, QiCutCanvasBoard, QiCutCanvasGeneration,
-    QiCutCanvasMediaKind, QiCutCanvasNodeKind,
+    QiCutCanvasGenerationOptions, QiCutCanvasMediaKind, QiCutCanvasNodeKind,
 };
 use serde_json::{Value, json};
 
@@ -254,7 +254,7 @@ pub(super) fn qicut_prepare_canvas_audio_plan(
         return Err(qicut_error(
             "UNSUPPORTED_AUDIO_MODEL",
             format!(
-                "model {model:?} is not supported for Canvas {kind_name} by the {} adapter",
+                "model {model:?} is not supported for {kind_name} by the {} adapter",
                 provider.id()
             ),
         ));
@@ -382,7 +382,7 @@ pub(super) fn qicut_prepare_canvas_audio_plan(
             return Err(qicut_error(
                 "INVALID_AUDIO_GENERATION_REQUEST",
                 format!(
-                    "Canvas {kind_name} duration must be between {minimum_seconds} and {} seconds",
+                    "{kind_name} duration must be between {minimum_seconds} and {} seconds",
                     maximum / 1_000_000
                 ),
             ));
@@ -420,7 +420,7 @@ pub(super) fn qicut_prepare_canvas_audio_plan(
         return Err(qicut_error(
             "INVALID_AUDIO_GENERATION_REQUEST",
             format!(
-                "combined prompt and Canvas context must contain at most {maximum_prompt_characters} printable characters for {}",
+                "prompt and connected note context must contain at most {maximum_prompt_characters} printable characters for {}",
                 provider.id()
             ),
         ));
@@ -515,6 +515,44 @@ pub(super) fn qicut_prepare_canvas_audio_plan(
         requested_duration_us,
         expected_generation,
     })
+}
+
+/// Prepare the same provider request used by Canvas without requiring a persisted board or node.
+pub(super) fn qicut_prepare_standalone_audio_plan(
+    media_kind: QiCutCanvasMediaKind,
+    prompt: String,
+    service_id: String,
+    provider: Option<String>,
+    model: Option<String>,
+    duration_seconds: Option<f64>,
+    request_id: String,
+) -> Result<QiCutCanvasAudioPlan, QiCutCanvasAudioGenerationError> {
+    let board = QiCutCanvasBoard::empty("qicut-standalone-audio", "QiCut standalone audio");
+    let task = QiCutCanvasGeneration {
+        media_kind,
+        prompt,
+        title: None,
+        provider_id: Some(service_id.clone()),
+        model_id: model.clone(),
+        options: Some(QiCutCanvasGenerationOptions {
+            count: Some(1),
+            ..Default::default()
+        }),
+        output_asset_ids: Vec::new(),
+        active_asset_id: None,
+    };
+    qicut_prepare_canvas_audio_plan(
+        &board,
+        "qicut-standalone-audio",
+        &task,
+        QiCutCanvasAudioPlanOverrides {
+            provider,
+            service_id: Some(service_id),
+            model,
+            duration_seconds,
+            request_id: Some(request_id),
+        },
+    )
 }
 
 pub(super) fn qicut_canvas_audio_asset_matches(
