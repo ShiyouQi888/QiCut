@@ -7038,7 +7038,6 @@ impl QiCutMcpServer {
             "not_yet_available": [
                 "canvas.ai_generation_other_media_providers",
                 "color.full_ocio_pipeline",
-                "color.node_graph_workbench",
                 "caption.full_css_visual_workbench",
                 "masks.arbitrary_css_mask_runtime_and_compositing",
                 "media.remote_search_additional_providers",
@@ -7498,6 +7497,16 @@ impl QiCutMcpServer {
                     "no_gpu_acceleration",
                     "caption_css_styles_and_region_definitions_not_modeled"
                 ]
+            },
+            "color_workbench": {
+                "available": true,
+                "surface": "native_Win32_inspector_modes",
+                "modes": ["color_adjustments", "scopes", "color_wheels", "rgb_curves", "hue_curves", "shared_grade_layers", "shots", "activity", "openfilm_styles"],
+                "grade_stack": ["input_transform", "attached_shared_grade_layers", "clip_local_grade_and_effects", "screen_style_or_lut", "output_transform"],
+                "whole_shot_actions": ["balance", "match", "copy_grade", "reset_grade", "export_lut"],
+                "mcp_tools": ["color.scopes.inspect", "clip.set_color_adjust", "clip.set_color_wheels", "clip.add_color_curve_batch", "clip.patch_color_curve_batch", "clip.apply_openfilm_filter", "clip.balance_color", "clip.match_color", "clip.copy_color_grade", "clip.reset_color_grade", "clip.export_color_lut"],
+                "workbench_model": "OpenFilm ColorDesk edits an ordered grade stack; color node graphs are not part of the referenced ColorDesk workflow",
+                "remaining_color_management_gap": "color_management.full_ocio_pipeline"
             },
             "asset_kinds": [QiCutAssetKind::Video, QiCutAssetKind::Audio, QiCutAssetKind::Image],
             "time_unit": "integer microseconds",
