@@ -6,7 +6,9 @@ use std::{
     thread,
 };
 
-use qicut_community::{QiCutCommunityMediaItem, qicut_search_community_media};
+use qicut_community::{
+    QiCutCommunityFilterItem, QiCutCommunityMediaItem, qicut_search_community_media,
+};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
     Graphics::Gdi::COLOR_BTNFACE,
@@ -45,6 +47,7 @@ const QICUT_COMMUNITY_TAKE: u16 = 4907;
 const QICUT_COMMUNITY_CLOSE: u16 = 4908;
 const QICUT_COMMUNITY_PREVIOUS_PAGE: u16 = 4909;
 const QICUT_COMMUNITY_NEXT_PAGE: u16 = 4910;
+const QICUT_COMMUNITY_APPLY_FILTER: u16 = 4911;
 const QICUT_COMMUNITY_LOAD_FINISHED: u32 = WM_APP + 96;
 const QICUT_COMMUNITY_CBN_SELCHANGE: u16 = CBN_SELCHANGE as u16;
 const QICUT_COMMUNITY_LBN_SELCHANGE: u16 = LBN_SELCHANGE as u16;
@@ -59,7 +62,7 @@ static QICUT_COMMUNITY_CONTEXT: OnceLock<Mutex<Option<QiCutCommunityDialogState>
 struct QiCutCommunityDialogState {
     parent: isize,
     window: isize,
-    entries: Vec<QiCutCommunityMediaItem>,
+    entries: Vec<QiCutCommunityDialogEntry>,
     selected_index: Option<usize>,
     offset: usize,
     total_matches: usize,
@@ -70,11 +73,17 @@ struct QiCutCommunityDialogState {
 }
 
 struct QiCutCommunitySearchResult {
-    entries: Vec<QiCutCommunityMediaItem>,
+    entries: Vec<QiCutCommunityDialogEntry>,
     offset: usize,
     total_matches: usize,
     stale: bool,
     refresh_error: Option<String>,
+}
+
+#[derive(Clone)]
+enum QiCutCommunityDialogEntry {
+    Media(QiCutCommunityMediaItem),
+    Filter(QiCutCommunityFilterItem),
 }
 
 pub(super) fn qicut_open(parent: HWND) -> Result<(), String> {
@@ -237,9 +246,20 @@ unsafe extern "system" fn qicut_community_window_proc(
                         qicut_select_current(window);
                         0
                     }
-                    (QICUT_COMMUNITY_RESULTS, QICUT_COMMUNITY_LBN_DBLCLK)
-                    | (QICUT_COMMUNITY_TAKE, 0) => {
+                    (QICUT_COMMUNITY_RESULTS, QICUT_COMMUNITY_LBN_DBLCLK) => {
+                        if qicut_selected_is_filter(window) {
+                            qicut_apply_selected_filter(window);
+                        } else {
+                            qicut_take_selected(window);
+                        }
+                        0
+                    }
+                    (QICUT_COMMUNITY_TAKE, 0) => {
                         qicut_take_selected(window);
+                        0
+                    }
+                    (QICUT_COMMUNITY_APPLY_FILTER, 0) => {
+                        qicut_apply_selected_filter(window);
                         0
                     }
                     (QICUT_COMMUNITY_CLOSE, 0) => {
@@ -254,7 +274,11 @@ unsafe extern "system" fn qicut_community_window_proc(
                 0
             }
             WM_KEYDOWN if wparam as u16 == VK_RETURN => {
-                qicut_take_selected(window);
+                if qicut_selected_is_filter(window) {
+                    qicut_apply_selected_filter(window);
+                } else {
+                    qicut_take_selected(window);
+                }
                 0
             }
             WM_KEYDOWN if wparam as u16 == VK_ESCAPE => {
@@ -301,6 +325,7 @@ unsafe fn qicut_create_controls(window: HWND) {
         "Sound effects",
         "Video, image and audio",
         "Stickers",
+        "Community filters",
     ] {
         let label = qicut_wide(label);
         unsafe { SendMessageW(category, CB_ADDSTRING, 0, label.as_ptr() as LPARAM) };
@@ -313,6 +338,7 @@ unsafe fn qicut_create_controls(window: HWND) {
         (QICUT_COMMUNITY_TAKE, "Download and Add to Timeline", 0),
         (QICUT_COMMUNITY_PREVIOUS_PAGE, "Previous 50", 0),
         (QICUT_COMMUNITY_NEXT_PAGE, "Next 50", 0),
+        (QICUT_COMMUNITY_APPLY_FILTER, "Apply Community Filter", 0),
         (QICUT_COMMUNITY_CLOSE, "Close", 0),
     ] {
         let class = if id == QICUT_COMMUNITY_SEARCH {
@@ -481,8 +507,16 @@ unsafe fn qicut_layout_controls(window: HWND) {
             GetDlgItem(window, i32::from(QICUT_COMMUNITY_STATUS)),
             margin,
             footer_top,
-            (width - margin * 2 - 468).max(100),
+            (width - margin * 2 - 686).max(100),
             30,
+            1,
+        );
+        MoveWindow(
+            GetDlgItem(window, i32::from(QICUT_COMMUNITY_APPLY_FILTER)),
+            width - margin - 674,
+            footer_top - 3,
+            198,
+            control_height,
             1,
         );
         MoveWindow(
@@ -532,6 +566,7 @@ fn qicut_start_search(window: HWND, offset: usize, refresh: bool) {
         1 => "sound",
         2 => "media",
         3 => "sticker",
+        4 => "filter",
         _ => "music",
     }
     .to_owned();
@@ -568,6 +603,10 @@ fn qicut_start_search(window: HWND, offset: usize, refresh: bool) {
             0,
         );
         EnableWindow(GetDlgItem(window, i32::from(QICUT_COMMUNITY_TAKE)), 0);
+        EnableWindow(
+            GetDlgItem(window, i32::from(QICUT_COMMUNITY_APPLY_FILTER)),
+            0,
+        );
         EnableWindow(
             GetDlgItem(window, i32::from(QICUT_COMMUNITY_PREVIOUS_PAGE)),
             0,
@@ -641,14 +680,27 @@ fn qicut_decode_search_result(
         .get("refresh_error")
         .and_then(serde_json::Value::as_str)
         .map(str::to_owned);
-    let entries = value
+    let category = value
+        .get("category")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    let items = value
         .get("items")
         .cloned()
-        .ok_or_else(|| "Community catalog response has no items".to_owned())
-        .and_then(|items| {
-            serde_json::from_value::<Vec<QiCutCommunityMediaItem>>(items)
-                .map_err(|_| "Community catalog returned invalid media metadata".to_owned())
-        })?;
+        .ok_or_else(|| "Community catalog response has no items".to_owned())?;
+    let entries = if category == "filter" {
+        serde_json::from_value::<Vec<QiCutCommunityFilterItem>>(items)
+            .map_err(|_| "Community catalog returned invalid filter metadata".to_owned())?
+            .into_iter()
+            .map(QiCutCommunityDialogEntry::Filter)
+            .collect::<Vec<_>>()
+    } else {
+        serde_json::from_value::<Vec<QiCutCommunityMediaItem>>(items)
+            .map_err(|_| "Community catalog returned invalid media metadata".to_owned())?
+            .into_iter()
+            .map(QiCutCommunityDialogEntry::Media)
+            .collect::<Vec<_>>()
+    };
     if entries.len() > QICUT_COMMUNITY_PAGE_SIZE {
         return Err("Community catalog exceeded QiCut's 50-item page limit".to_owned());
     }
@@ -823,17 +875,29 @@ fn qicut_populate_results(window: HWND) {
     let list = unsafe { GetDlgItem(window, i32::from(QICUT_COMMUNITY_RESULTS)) };
     unsafe { SendMessageW(list, LB_RESETCONTENT, 0, 0) };
     for entry in &entries {
-        let title = qicut_entry_title(entry);
-        let media = entry
-            .media_type
-            .as_deref()
-            .unwrap_or(entry.category.as_str());
-        let duration = if entry.duration_ms > 0 {
-            format!(" · {:.1}s", entry.duration_ms as f64 / 1000.0)
-        } else {
-            String::new()
+        let label = match entry {
+            QiCutCommunityDialogEntry::Media(item) => {
+                let media = item.media_type.as_deref().unwrap_or(item.category.as_str());
+                let duration = if item.duration_ms > 0 {
+                    format!(" · {:.1}s", item.duration_ms as f64 / 1000.0)
+                } else {
+                    String::new()
+                };
+                format!(
+                    "{} · {media} · {}{duration}",
+                    qicut_entry_title(entry),
+                    item.by
+                )
+            }
+            QiCutCommunityDialogEntry::Filter(item) => {
+                format!(
+                    "{} · Community filter · {}",
+                    qicut_entry_title(entry),
+                    item.by
+                )
+            }
         };
-        let label = qicut_wide(&format!("{title} · {media} · {}{duration}", entry.by));
+        let label = qicut_wide(&label);
         unsafe { SendMessageW(list, LB_ADDSTRING, 0, label.as_ptr() as LPARAM) };
     }
     if entries.is_empty() {
@@ -843,6 +907,10 @@ fn qicut_populate_results(window: HWND) {
                 qicut_wide("No items match this search. Try another category or query.").as_ptr(),
             );
             EnableWindow(GetDlgItem(window, i32::from(QICUT_COMMUNITY_TAKE)), 0);
+            EnableWindow(
+                GetDlgItem(window, i32::from(QICUT_COMMUNITY_APPLY_FILTER)),
+                0,
+            );
         }
     }
 }
@@ -878,31 +946,46 @@ fn qicut_select_current(window: HWND) {
     {
         state.selected_index = Some(index);
     }
-    let duration = if entry.duration_ms > 0 {
-        format!("{:.3} seconds", entry.duration_ms as f64 / 1000.0)
-    } else {
-        "Still image".to_owned()
+    let (details, can_take, can_apply_filter) = match &entry {
+        QiCutCommunityDialogEntry::Media(item) => {
+            let duration = if item.duration_ms > 0 {
+                format!("{:.3} seconds", item.duration_ms as f64 / 1000.0)
+            } else {
+                "Still image".to_owned()
+            };
+            let media_type = item.media_type.as_deref().unwrap_or(item.category.as_str());
+            let license = item.license.as_deref().unwrap_or("No license declared");
+            let pack_name = qicut_pack_name(&item.group_name);
+            (
+                format!(
+                    "{}\r\n\r\nType: {media_type}\r\nDuration: {duration}\r\nCreator: {}\r\nPack: {pack_name}\r\nLicense: {license}\r\n\r\n{}\r\n\r\nVerified item ID:\r\n{}\r\n\r\nThe media file is checked against the community catalog's byte count and SHA-256 before QiCut imports it.",
+                    qicut_entry_title(&entry),
+                    item.by,
+                    item.about,
+                    item.id
+                ),
+                qicut_entry_is_importable(&entry),
+                false,
+            )
+        }
+        QiCutCommunityDialogEntry::Filter(item) => {
+            let license = item.license.as_deref().unwrap_or("No license declared");
+            let grade = serde_json::to_string_pretty(&item.grade)
+                .unwrap_or_else(|_| "Filter grade metadata is unavailable".to_owned());
+            (
+                format!(
+                    "{}\r\n\r\nType: OpenFilm numeric picture filter\r\nCreator: {}\r\nPack: {}\r\nLicense: {license}\r\n\r\n{}\r\n\r\nExact versioned filter ID:\r\n{}\r\n\r\nNative grade snapshot:\r\n{grade}\r\n\r\nQiCut refreshes and validates this exact filter version before applying it to the selected clip.",
+                    qicut_entry_title(&entry),
+                    item.by,
+                    qicut_pack_name(&item.group_name),
+                    item.about,
+                    item.id
+                ),
+                false,
+                true,
+            )
+        }
     };
-    let media_type = entry
-        .media_type
-        .as_deref()
-        .unwrap_or(entry.category.as_str());
-    let license = entry.license.as_deref().unwrap_or("No license declared");
-    let pack_name = entry
-        .group_name
-        .get("zh-CN")
-        .or_else(|| entry.group_name.get("en"))
-        .or_else(|| entry.group_name.values().next())
-        .map(String::as_str)
-        .unwrap_or("Unpacked item");
-    let details = format!(
-        "{}\r\n\r\nType: {media_type}\r\nDuration: {duration}\r\nCreator: {}\r\nPack: {}\r\nLicense: {license}\r\n\r\n{}\r\n\r\nVerified item ID:\r\n{}\r\n\r\nThe media file is checked against the community catalog's byte count and SHA-256 before QiCut imports it.",
-        qicut_entry_title(&entry),
-        entry.by,
-        pack_name,
-        entry.about,
-        entry.id
-    );
     unsafe {
         SetWindowTextW(
             GetDlgItem(window, i32::from(QICUT_COMMUNITY_DETAILS)),
@@ -910,28 +993,68 @@ fn qicut_select_current(window: HWND) {
         );
         EnableWindow(
             GetDlgItem(window, i32::from(QICUT_COMMUNITY_TAKE)),
-            i32::from(qicut_entry_is_importable(&entry)),
+            i32::from(can_take),
+        );
+        EnableWindow(
+            GetDlgItem(window, i32::from(QICUT_COMMUNITY_APPLY_FILTER)),
+            i32::from(can_apply_filter),
         );
     }
 }
 
-fn qicut_entry_title(entry: &QiCutCommunityMediaItem) -> String {
-    entry
-        .name
+fn qicut_pack_name(names: &std::collections::BTreeMap<String, String>) -> &str {
+    names
         .get("zh-CN")
-        .or_else(|| entry.name.get("en"))
-        .or_else(|| entry.name.values().next())
-        .cloned()
-        .unwrap_or_else(|| entry.id.clone())
+        .or_else(|| names.get("en"))
+        .or_else(|| names.values().next())
+        .map(String::as_str)
+        .unwrap_or("Unpacked item")
 }
 
-fn qicut_entry_is_importable(entry: &QiCutCommunityMediaItem) -> bool {
-    match (entry.category.as_str(), entry.media_type.as_deref()) {
-        ("music" | "sound", _) => entry.downloadable,
-        ("media", Some("audio" | "video" | "image")) => entry.downloadable,
-        ("sticker", Some("image")) => entry.downloadable,
-        _ => false,
+fn qicut_entry_title(entry: &QiCutCommunityDialogEntry) -> String {
+    let (names, fallback) = match entry {
+        QiCutCommunityDialogEntry::Media(item) => (&item.name, &item.id),
+        QiCutCommunityDialogEntry::Filter(item) => (&item.name, &item.id),
+    };
+    names
+        .get("zh-CN")
+        .or_else(|| names.get("en"))
+        .or_else(|| names.values().next())
+        .cloned()
+        .unwrap_or_else(|| fallback.clone())
+}
+
+fn qicut_entry_is_importable(entry: &QiCutCommunityDialogEntry) -> bool {
+    match entry {
+        QiCutCommunityDialogEntry::Media(item) => {
+            match (item.category.as_str(), item.media_type.as_deref()) {
+                ("music" | "sound", _) => item.downloadable,
+                ("media", Some("audio" | "video" | "image")) => item.downloadable,
+                ("sticker", Some("image")) => item.downloadable,
+                _ => false,
+            }
+        }
+        QiCutCommunityDialogEntry::Filter(_) => false,
     }
+}
+
+fn qicut_selected_is_filter(window: HWND) -> bool {
+    qicut_community_context()
+        .lock()
+        .ok()
+        .and_then(|context| {
+            context.as_ref().and_then(|state| {
+                (state.window == window as isize)
+                    .then(|| {
+                        state
+                            .selected_index
+                            .and_then(|index| state.entries.get(index))
+                    })
+                    .flatten()
+                    .map(|entry| matches!(entry, QiCutCommunityDialogEntry::Filter(_)))
+            })
+        })
+        .unwrap_or(false)
 }
 
 fn qicut_take_selected(window: HWND) {
@@ -945,7 +1068,12 @@ fn qicut_take_selected(window: HWND) {
                 })
                 .flatten()
                 .filter(|entry| qicut_entry_is_importable(entry))
-                .map(|entry| (state.parent as HWND, entry.community_asset_id.clone()))
+                .and_then(|entry| match entry {
+                    QiCutCommunityDialogEntry::Media(item) => {
+                        Some((state.parent as HWND, item.community_asset_id.clone()))
+                    }
+                    QiCutCommunityDialogEntry::Filter(_) => None,
+                })
         })
     });
     let Some((parent, community_asset_id)) = selected else {
@@ -953,6 +1081,34 @@ fn qicut_take_selected(window: HWND) {
         return;
     };
     match qicut_editor::qicut_spawn_community_library_media(parent, community_asset_id) {
+        Ok(()) => qicut_close(window),
+        Err(error) => qicut_set_status(window, &error),
+    }
+}
+
+fn qicut_apply_selected_filter(window: HWND) {
+    let selected = qicut_community_context().lock().ok().and_then(|context| {
+        context.as_ref().and_then(|state| {
+            (state.window == window as isize)
+                .then(|| {
+                    state
+                        .selected_index
+                        .and_then(|index| state.entries.get(index))
+                })
+                .flatten()
+                .and_then(|entry| match entry {
+                    QiCutCommunityDialogEntry::Filter(item) => {
+                        Some((state.parent as HWND, item.filter_id.clone()))
+                    }
+                    QiCutCommunityDialogEntry::Media(_) => None,
+                })
+        })
+    });
+    let Some((parent, filter_id)) = selected else {
+        qicut_set_status(window, "Select a community filter first");
+        return;
+    };
+    match qicut_editor::qicut_spawn_community_filter_apply(parent, filter_id) {
         Ok(()) => qicut_close(window),
         Err(error) => qicut_set_status(window, &error),
     }

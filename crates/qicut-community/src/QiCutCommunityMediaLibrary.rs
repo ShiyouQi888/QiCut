@@ -66,7 +66,7 @@ pub struct QiCutCommunityMediaItem {
     pub downloadable: bool,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct QiCutCommunityFilterItem {
     /// Exact versioned ID accepted by `clip.apply_openfilm_filter` and `media.community_preview`.
     pub id: String,
@@ -88,6 +88,13 @@ pub struct QiCutCommunityFilterItem {
     pub grade: QiCutOpenFilmFilterGrade,
     pub sample_file_size_bytes: u64,
     pub sample_file_sha256: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct QiCutCommunityFilterResolution {
+    pub effect: qicut_project::QiCutEffect,
+    pub catalog_stale: bool,
+    pub refresh_error: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -766,17 +773,30 @@ pub fn qicut_community_filter_effect(
     stable_id: &str,
     amount: f64,
 ) -> Result<qicut_project::QiCutEffect, String> {
+    qicut_resolve_community_filter_effect(stable_id, amount).map(|resolution| resolution.effect)
+}
+
+/// Resolve a numeric community filter and report whether the last verified catalog had to be used.
+pub fn qicut_resolve_community_filter_effect(
+    stable_id: &str,
+    amount: f64,
+) -> Result<QiCutCommunityFilterResolution, String> {
     if stable_id.is_empty() || stable_id.len() > 512 || stable_id.chars().any(char::is_control) {
         return Err("community filter ID is invalid".to_owned());
     }
-    let (catalog, _, _, _) = qicut_get_community_media_catalog(true)?;
+    let (catalog, catalog_stale, refresh_error, _) = qicut_get_community_media_catalog(true)?;
     let item = catalog
         .filters
         .iter()
         .find(|item| item.id == stable_id)
         .ok_or_else(|| "community filter is not present in the refreshed catalog".to_owned())?;
-    qicut_openfilm_filter_effect_from_grade(stable_id, amount, &item.grade)
-        .map_err(|error| error.to_string())
+    let effect = qicut_openfilm_filter_effect_from_grade(stable_id, amount, &item.grade)
+        .map_err(|error| error.to_string())?;
+    Ok(QiCutCommunityFilterResolution {
+        effect,
+        catalog_stale,
+        refresh_error,
+    })
 }
 
 /// Resolve one exact versioned community text style from the latest verified catalog snapshot.

@@ -26640,6 +26640,152 @@ pub(super) fn qicut_spawn_community_library_media(
     Ok(())
 }
 
+pub(super) fn qicut_spawn_community_filter_apply(
+    hwnd: HWND,
+    filter_id: String,
+) -> Result<(), String> {
+    let (store, project, sequence_id) = qicut_operation_context()?;
+    let (selected_clip_id, selection_count) = {
+        let state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        let selected_clip_id = state.selected_clip_id.clone().or_else(|| {
+            (state.selected_clip_ids.len() == 1)
+                .then(|| state.selected_clip_ids.first().cloned())
+                .flatten()
+        });
+        (selected_clip_id, state.selected_clip_ids.len())
+    };
+    if selection_count > 1 {
+        return Err(
+            "Select exactly one video or overlay clip to apply a community filter".to_owned(),
+        );
+    }
+    let clip_id = selected_clip_id.ok_or_else(|| {
+        "Select a video or overlay clip before applying a community filter".to_owned()
+    })?;
+    let sequence = project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == sequence_id)
+        .ok_or_else(|| "The active sequence no longer exists".to_owned())?;
+    let track = sequence
+        .tracks
+        .iter()
+        .find(|track| track.clips.iter().any(|clip| clip.id == clip_id))
+        .ok_or_else(|| "The selected clip is not in the active sequence".to_owned())?;
+    if track.locked {
+        return Err(
+            "Unlock the selected clip's track before applying a community filter".to_owned(),
+        );
+    }
+    if !matches!(track.kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay) {
+        return Err("Community picture filters require a video or overlay track".to_owned());
+    }
+    let clip = track
+        .clips
+        .iter()
+        .find(|clip| clip.id == clip_id)
+        .ok_or_else(|| "The selected clip no longer exists".to_owned())?;
+    if matches!(clip.source, QiCutClipSource::Asset { ref asset_id }
+        if project.assets.iter().find(|asset| asset.id == *asset_id).is_none_or(|asset| asset.kind == QiCutAssetKind::Audio))
+    {
+        return Err("Community picture filters require a video or image asset".to_owned());
+    }
+    if clip.visual.effects.len() >= 64 {
+        return Err("The selected clip already has the maximum of 64 effects".to_owned());
+    }
+    let expected_revision = project.revision;
+    let playhead_us = qicut_current_playhead_us();
+    qicut_mark_busy("Verifying and applying OpenFilm community filter…")?;
+    let stamp = qicut_timestamp();
+    let hwnd_token = hwnd as usize;
+    thread::spawn(move || {
+        let result = qicut_apply_community_filter(
+            &store,
+            expected_revision,
+            &sequence_id,
+            &clip_id,
+            &filter_id,
+            stamp,
+            playhead_us,
+        );
+        qicut_finish_operation(hwnd_token as HWND, result);
+    });
+    Ok(())
+}
+
+fn qicut_apply_community_filter(
+    store: &QiCutProjectStore,
+    expected_revision: u64,
+    sequence_id: &str,
+    clip_id: &str,
+    filter_id: &str,
+    stamp: u128,
+    playhead_us: u64,
+) -> Result<QiCutUiOperationResult, String> {
+    let resolution = qicut_community::qicut_resolve_community_filter_effect(filter_id, 1.0)?;
+    let status = if resolution.catalog_stale {
+        format!(
+            "Applied the filter from QiCut's last verified community catalog; refresh failed: {} (one undo step)",
+            resolution
+                .refresh_error
+                .as_deref()
+                .unwrap_or("the catalog service is unavailable")
+        )
+    } else {
+        "Applied the verified OpenFilm community filter (one undo step)".to_owned()
+    };
+    let filter = resolution.effect;
+    let project = store.snapshot().map_err(|error| error.to_string())?;
+    if project.revision != expected_revision {
+        return Err(format!(
+            "Project changed while the community filter was being verified (expected revision {expected_revision}, current revision {})",
+            project.revision
+        ));
+    }
+    let sequence = project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == sequence_id)
+        .ok_or_else(|| "The active sequence no longer exists".to_owned())?;
+    let track = sequence
+        .tracks
+        .iter()
+        .find(|track| track.clips.iter().any(|clip| clip.id == clip_id))
+        .ok_or_else(|| "The selected clip is no longer in the active sequence".to_owned())?;
+    let mut effects = track
+        .clips
+        .iter()
+        .find(|clip| clip.id == clip_id)
+        .ok_or_else(|| "The selected clip no longer exists".to_owned())?
+        .visual
+        .effects
+        .clone();
+    if effects.len() >= 64 {
+        return Err("The selected clip already has the maximum of 64 effects".to_owned());
+    }
+    effects.push(filter);
+    store
+        .apply(
+            &format!("desktop_community_filter_{stamp:x}"),
+            expected_revision,
+            QiCutEditCommand::SetClipEffects {
+                clip_id: clip_id.to_owned(),
+                effects,
+            },
+        )
+        .map_err(|error| error.to_string())?;
+    let project = store.snapshot().map_err(|error| error.to_string())?;
+    Ok(QiCutUiOperationResult {
+        status,
+        project: Some(project),
+        selected_track_id: Some(track.id.clone()),
+        selected_clip_id: Some(clip_id.to_owned()),
+        playhead_us: Some(playhead_us),
+        preview: None,
+    })
+}
+
 fn qicut_take_community_library_media(
     store: &QiCutProjectStore,
     project: &QiCutProject,
