@@ -80,13 +80,11 @@ pub(super) fn qicut_prepare_canvas_openrouter_video_plan(
         || options.transparent
         || options.mask_asset_id.is_some()
         || options.voice.is_some()
-        || options.style.is_some()
-        || options.effect.is_some()
         || options.camera.is_some()
     {
         return Err(qicut_error(
             "UNSUPPORTED_CANVAS_GENERATION_OPTION",
-            "OpenRouter Canvas video does not support quality, frame-count, output-format, transparency, mask, voice, style, effect, or camera options",
+            "OpenRouter Canvas video does not support quality, frame-count, output-format, transparency, mask, voice, or camera options",
         ));
     }
     if options.count.is_some_and(|count| count != 1) {
@@ -255,7 +253,15 @@ pub(super) fn qicut_prepare_canvas_openrouter_video_plan(
             ));
         }
     };
-    let mut prompt = task.prompt.clone();
+    let style_prefix =
+        super::qicut_canvas_generation::qicut_canvas_material_prompt_prefix(&options, true, true)
+            .map_err(|message| qicut_error("UNSUPPORTED_CANVAS_GENERATION_OPTION", message))?;
+    let mut prompt = String::with_capacity(task.prompt.len() + style_prefix.len() + 2);
+    if !style_prefix.is_empty() {
+        prompt.push_str(&style_prefix);
+        prompt.push_str("\n\n");
+    }
+    prompt.push_str(&task.prompt);
     if !note_context.is_empty() {
         prompt.push_str("\n\nCanvas notes:\n");
         prompt.push_str(&note_context.join("\n"));
@@ -621,13 +627,11 @@ pub(super) fn qicut_prepare_canvas_volcengine_video_plan(
         || options.transparent
         || options.mask_asset_id.is_some()
         || options.voice.is_some()
-        || options.style.is_some()
-        || options.effect.is_some()
         || options.camera.is_some()
     {
         return Err(qicut_error(
             "UNSUPPORTED_CANVAS_GENERATION_OPTION",
-            "Volcengine Canvas video does not support quality, frame-count, output-format, transparency, masks, voice selection, style, effect, or camera options",
+            "Volcengine Canvas video does not support quality, frame-count, output-format, transparency, masks, voice selection, or camera options",
         ));
     }
     if options.count.is_some_and(|count| count != 1) {
@@ -772,7 +776,15 @@ pub(super) fn qicut_prepare_canvas_volcengine_video_plan(
             }
         };
 
-    let mut prompt = task.prompt.clone();
+    let style_prefix =
+        super::qicut_canvas_generation::qicut_canvas_material_prompt_prefix(&options, true, true)
+            .map_err(|message| qicut_error("UNSUPPORTED_CANVAS_GENERATION_OPTION", message))?;
+    let mut prompt = String::with_capacity(task.prompt.len() + style_prefix.len() + 2);
+    if !style_prefix.is_empty() {
+        prompt.push_str(&style_prefix);
+        prompt.push_str("\n\n");
+    }
+    prompt.push_str(&task.prompt);
     if !note_context.is_empty() {
         prompt.push_str("\n\nCanvas notes:\n");
         prompt.push_str(&note_context.join("\n"));
@@ -904,13 +916,11 @@ pub(super) fn qicut_prepare_canvas_video_plan(
         || options.transparent
         || options.mask_asset_id.is_some()
         || options.voice.is_some()
-        || options.style.is_some()
-        || options.effect.is_some()
         || options.camera.is_some()
     {
         return Err(qicut_error(
             "UNSUPPORTED_CANVAS_GENERATION_OPTION",
-            "Gemini Omni Canvas video does not support quality, frame-count, output-format, transparency, mask, voice, style, effect, or camera options",
+            "Gemini Omni Canvas video does not support quality, frame-count, output-format, transparency, mask, voice, or camera options",
         ));
     }
     if options.count.is_some_and(|count| count != 1) {
@@ -1092,7 +1102,15 @@ pub(super) fn qicut_prepare_canvas_video_plan(
         }
     };
 
-    let mut prompt = task.prompt.clone();
+    let style_prefix =
+        super::qicut_canvas_generation::qicut_canvas_material_prompt_prefix(&options, true, true)
+            .map_err(|message| qicut_error("UNSUPPORTED_CANVAS_GENERATION_OPTION", message))?;
+    let mut prompt = String::with_capacity(task.prompt.len() + style_prefix.len() + 2);
+    if !style_prefix.is_empty() {
+        prompt.push_str(&style_prefix);
+        prompt.push_str("\n\n");
+    }
+    prompt.push_str(&task.prompt);
     if !note_context.is_empty() {
         prompt.push_str("\n\nCanvas notes:\n");
         prompt.push_str(&note_context.join("\n"));
@@ -1220,13 +1238,11 @@ pub(super) fn qicut_prepare_canvas_fal_video_plan(
         || options.transparent
         || options.mask_asset_id.is_some()
         || options.voice.is_some()
-        || options.style.is_some()
-        || options.effect.is_some()
         || options.camera.is_some()
     {
         return Err(qicut_error(
             "UNSUPPORTED_CANVAS_GENERATION_OPTION",
-            "Fal Canvas video does not support quality, frame-count, output-format, transparency, masks, provider voice selection, style, effect, or camera options",
+            "Fal Canvas video does not support quality, frame-count, output-format, transparency, masks, provider voice selection, or camera options",
         ));
     }
     if options.count.is_some_and(|count| count != 1) {
@@ -1512,7 +1528,15 @@ pub(super) fn qicut_prepare_canvas_fal_video_plan(
         ));
     }
 
-    let mut prompt = task.prompt.clone();
+    let style_prefix =
+        super::qicut_canvas_generation::qicut_canvas_material_prompt_prefix(&options, true, true)
+            .map_err(|message| qicut_error("UNSUPPORTED_CANVAS_GENERATION_OPTION", message))?;
+    let mut prompt = String::with_capacity(task.prompt.len() + style_prefix.len() + 2);
+    if !style_prefix.is_empty() {
+        prompt.push_str(&style_prefix);
+        prompt.push_str("\n\n");
+    }
+    prompt.push_str(&task.prompt);
     if !note_context.is_empty() {
         prompt.push_str("\n\nCanvas notes:\n");
         prompt.push_str(&note_context.join("\n"));

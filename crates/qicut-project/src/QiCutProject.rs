@@ -25,6 +25,12 @@ pub use qicut_asset_media_probe::{
 #[path = "QiCutCanvas.rs"]
 mod qicut_canvas;
 pub use qicut_canvas::*;
+#[path = "QiCutCanvasMaterialLibrary.rs"]
+mod qicut_canvas_material_library;
+pub use qicut_canvas_material_library::{
+    QiCutCanvasMaterial, QiCutCanvasMaterialKind, qicut_canvas_material,
+    qicut_canvas_material_catalog,
+};
 #[path = "QiCutTimelineTransitions.rs"]
 mod qicut_timeline_transitions;
 pub use qicut_timeline_transitions::*;

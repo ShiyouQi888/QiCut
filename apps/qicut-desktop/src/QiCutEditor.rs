@@ -53,21 +53,22 @@ use qicut_project::{
     QiCutAssetGeneration, QiCutAssetKind, QiCutAssetMediaProbe, QiCutAssetMetadata,
     QiCutAssetProvenance, QiCutAudioRole, QiCutBlendMode, QiCutCanvasAuthor, QiCutCanvasBoard,
     QiCutCanvasColor, QiCutCanvasEdge, QiCutCanvasEdit, QiCutCanvasGeneration,
-    QiCutCanvasMediaKind, QiCutCanvasNode, QiCutCanvasNodeKind, QiCutCaptionAnimationEasing,
-    QiCutCaptionAnimationPreset, QiCutCaptionCue, QiCutCaptionLook, QiCutCaptionPlacementEdit,
-    QiCutCaptionVisualStyle, QiCutCaptionWordEffect, QiCutChromaKeyAlgorithm, QiCutClip,
-    QiCutClipColorGrade, QiCutClipMotionSlot, QiCutClipSource, QiCutClipVisual, QiCutColorAdjust,
-    QiCutColorAdjustField, QiCutColorCurveChannel, QiCutColorCurveKind, QiCutColorGradeLayer,
-    QiCutColorWheelPatch, QiCutColorWheels, QiCutColorWheelsPatch, QiCutCornerRadii,
-    QiCutCornerRadius, QiCutEasing, QiCutEffect, QiCutFontStyle, QiCutKeyframe,
-    QiCutLutSourceFormat, QiCutMask, QiCutMaskFade, QiCutMaskPoint, QiCutMaskShape,
-    QiCutMaskStroke, QiCutMaskStrokePosition, QiCutProject, QiCutRational, QiCutReviewAnnotation,
-    QiCutReviewRegion, QiCutReviewReply, QiCutSequence, QiCutTextAlign, QiCutTextAnimation,
-    QiCutTextTransform, QiCutTimelineMarker, QiCutTimelineMarkerAnchor, QiCutTimelineMarkerColor,
-    QiCutTimelineMovePreset, QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrack,
-    QiCutTrackKind, QiCutTransformAnchor, QiCutValue, qicut_auto_time_caption_words,
-    qicut_build_canvas_template, qicut_builtin_input_transform, qicut_builtin_output_transform,
-    qicut_canvas_template_catalog, qicut_caption_cue_id, qicut_caption_visual_style_for_cue,
+    QiCutCanvasGenerationOptions, QiCutCanvasMaterialKind, QiCutCanvasMediaKind, QiCutCanvasNode,
+    QiCutCanvasNodeKind, QiCutCaptionAnimationEasing, QiCutCaptionAnimationPreset, QiCutCaptionCue,
+    QiCutCaptionLook, QiCutCaptionPlacementEdit, QiCutCaptionVisualStyle, QiCutCaptionWordEffect,
+    QiCutChromaKeyAlgorithm, QiCutClip, QiCutClipColorGrade, QiCutClipMotionSlot, QiCutClipSource,
+    QiCutClipVisual, QiCutColorAdjust, QiCutColorAdjustField, QiCutColorCurveChannel,
+    QiCutColorCurveKind, QiCutColorGradeLayer, QiCutColorWheelPatch, QiCutColorWheels,
+    QiCutColorWheelsPatch, QiCutCornerRadii, QiCutCornerRadius, QiCutEasing, QiCutEffect,
+    QiCutFontStyle, QiCutKeyframe, QiCutLutSourceFormat, QiCutMask, QiCutMaskFade, QiCutMaskPoint,
+    QiCutMaskShape, QiCutMaskStroke, QiCutMaskStrokePosition, QiCutProject, QiCutRational,
+    QiCutReviewAnnotation, QiCutReviewRegion, QiCutReviewReply, QiCutSequence, QiCutTextAlign,
+    QiCutTextAnimation, QiCutTextTransform, QiCutTimelineMarker, QiCutTimelineMarkerAnchor,
+    QiCutTimelineMarkerColor, QiCutTimelineMovePreset, QiCutTimelineTransitionEdge,
+    QiCutTimelineTransitionKind, QiCutTrack, QiCutTrackKind, QiCutTransformAnchor, QiCutValue,
+    qicut_auto_time_caption_words, qicut_build_canvas_template, qicut_builtin_input_transform,
+    qicut_builtin_output_transform, qicut_canvas_material, qicut_canvas_template_catalog,
+    qicut_caption_cue_id, qicut_caption_visual_style_for_cue,
     qicut_caption_visual_style_from_styles, qicut_clip_motion_preset_catalog,
     qicut_convert_ctf_lut_to_cube, qicut_export_canvas_template, qicut_import_canvas_template,
     qicut_parse_subtitle_document, qicut_snap_clip_start_excluding,
@@ -4991,6 +4992,156 @@ pub(super) fn qicut_create_canvas_note() -> Result<(), String> {
         state.selected_canvas_node_ids = vec![node_id];
     }
     Ok(())
+}
+
+pub(super) fn qicut_canvas_apply_material(
+    kind: QiCutCanvasMaterialKind,
+    material_id: &str,
+) -> Result<String, String> {
+    let material = qicut_canvas_material(kind, material_id)
+        .ok_or_else(|| format!("Unknown QiCut Canvas material: {material_id}"))?;
+    let (board_id, edits, selection_id, status) = {
+        let state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        if state.busy {
+            return Err("Wait for the current render or import to finish".to_owned());
+        }
+        let project = state
+            .project
+            .as_ref()
+            .ok_or_else(|| "Create or open a project first".to_owned())?;
+        let board_id = state
+            .selected_canvas_board_id
+            .clone()
+            .ok_or_else(|| "Select a Canvas board first".to_owned())?;
+        let board = project
+            .canvases
+            .iter()
+            .find(|board| board.id == board_id)
+            .ok_or_else(|| "The selected Canvas board no longer exists".to_owned())?;
+        let selected_id = (state.selected_canvas_node_ids.len() == 1)
+            .then(|| state.selected_canvas_node_ids[0].as_str());
+        let selected_node =
+            selected_id.and_then(|id| board.nodes.iter().find(|node| node.id == id));
+
+        if let Some(node) = selected_node
+            && let QiCutCanvasNodeKind::Generation { task } = &node.kind
+        {
+            let supported = match kind {
+                QiCutCanvasMaterialKind::Style => matches!(
+                    task.media_kind,
+                    QiCutCanvasMediaKind::Image | QiCutCanvasMediaKind::Video
+                ),
+                QiCutCanvasMaterialKind::Effect => task.media_kind == QiCutCanvasMediaKind::Video,
+            };
+            if !supported {
+                return Err(match kind {
+                    QiCutCanvasMaterialKind::Style => {
+                        "Canvas prompt styles apply to image and video generation nodes".to_owned()
+                    }
+                    QiCutCanvasMaterialKind::Effect => {
+                        "Camera-move effects apply to video generation nodes".to_owned()
+                    }
+                });
+            }
+            let mut replacement = node.clone();
+            let QiCutCanvasNodeKind::Generation { task } = &mut replacement.kind else {
+                unreachable!("the selected node was checked as a generation node")
+            };
+            let options = task
+                .options
+                .get_or_insert_with(QiCutCanvasGenerationOptions::default);
+            match kind {
+                QiCutCanvasMaterialKind::Style => options.style = Some(material.id.to_owned()),
+                QiCutCanvasMaterialKind::Effect => options.effect = Some(material.id.to_owned()),
+            }
+            (
+                board_id,
+                vec![QiCutCanvasEdit::ReplaceNode { node: replacement }],
+                node.id.clone(),
+                format!("Applied {} to the generation node", material.name_en),
+            )
+        } else {
+            let stamp = qicut_timestamp();
+            let mut node_id = format!("canvas_material_{stamp:x}");
+            let mut edge_id = format!("canvas_material_link_{stamp:x}");
+            let mut suffix = 1_u32;
+            while board.nodes.iter().any(|node| node.id == node_id)
+                || board.edges.iter().any(|edge| edge.id == node_id)
+                || board.nodes.iter().any(|node| node.id == edge_id)
+                || board.edges.iter().any(|edge| edge.id == edge_id)
+            {
+                node_id = format!("canvas_material_{stamp:x}_{suffix:x}");
+                edge_id = format!("canvas_material_link_{stamp:x}_{suffix:x}");
+                suffix = suffix.saturating_add(1);
+            }
+            let (mut x_px, mut y_px) = if let Some(node) = selected_node {
+                (
+                    node.x_px,
+                    node.y_px + node.height_px.unwrap_or(140.0) + 28.0,
+                )
+            } else {
+                qicut_canvas_edit_position(board.nodes.len())
+            };
+            (x_px, y_px) = qicut_canvas_snap_position(x_px, y_px, state.canvas_snap_to_grid);
+            if !x_px.is_finite()
+                || !y_px.is_finite()
+                || x_px.abs() > 1_000_000.0
+                || y_px.abs() > 1_000_000.0
+            {
+                return Err("Canvas material note would exceed the coordinate limit".to_owned());
+            }
+            let kind_label = match kind {
+                QiCutCanvasMaterialKind::Style => "Style",
+                QiCutCanvasMaterialKind::Effect => "Camera move",
+            };
+            let node = QiCutCanvasNode {
+                id: node_id.clone(),
+                x_px,
+                y_px,
+                width_px: Some(f64::from(QICUT_CANVAS_CARD_WIDTH)),
+                height_px: Some(f64::from(QICUT_CANVAS_CARD_HEIGHT)),
+                z_index: None,
+                parent_id: None,
+                created_by: Some(QiCutCanvasAuthor {
+                    agent: "qicut-desktop".to_owned(),
+                    session: None,
+                }),
+                kind: QiCutCanvasNodeKind::Note {
+                    title: Some(format!("{kind_label} · {}", material.name_en)),
+                    text: format!("{}\n\nQiCut material ID: {}", material.prompt, material.id),
+                    color: Some(QiCutCanvasColor::Blue),
+                    versions: Vec::new(),
+                },
+            };
+            let mut edits = vec![QiCutCanvasEdit::AddNode { node }];
+            if let Some(target) = selected_node {
+                edits.push(QiCutCanvasEdit::AddEdge {
+                    edge: QiCutCanvasEdge {
+                        id: edge_id,
+                        from: node_id.clone(),
+                        to: target.id.clone(),
+                        order: None,
+                    },
+                });
+            }
+            (
+                board_id,
+                edits,
+                node_id,
+                format!("Added {} to the Canvas", material.name_en),
+            )
+        }
+    };
+    qicut_apply_command(
+        QiCutEditCommand::EditCanvasBoard { board_id, edits },
+        status.clone(),
+    )?;
+    if let Some(mut state) = qicut_lock_state() {
+        state.selected_canvas_node_ids = vec![selection_id];
+        state.status = status.clone();
+    }
+    Ok(status)
 }
 
 pub(super) fn qicut_create_canvas_cut() -> Result<(), String> {

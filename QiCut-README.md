@@ -184,6 +184,10 @@ The selected video or composition clip also has a **Source (SR)** inspector tab.
 
 OpenRouter image generation is available through `media.openrouter_image_models` and `media.openrouter_image_generate`, and through Canvas image briefs. Configure a protected service at `https://openrouter.ai` and pass its saved service ID. The offline catalog reports eight image models, ratio/size/quality/transparency support, and reference limits; only registered project images can be referenced. Requests are synchronous one-shots and are never retried automatically. Results are format-checked, imported with generation provenance, and include reported provider cost when available. Masks and markup are not supported.
 
+## Canvas prompt material library
+
+The OpenFilm-compatible Canvas catalog includes 46 prompt styles and 17 camera-move effects. MCP `canvas.material_library.list` supports bounded type, group, text search, and pagination, and returns bilingual names, canonical IDs, prompt words, and optional style-color metadata. Write a returned ID to a generation node's `task.options.style` or `task.options.effect` through `canvas.edit`; image/video generation expands supported prompt words before calling the provider. The native Canvas Library window uses the same catalog with type/group/search filters, persistent favorites and recent items, prompt preview, and an undoable apply-to-node or linked-note action.
+
 ## Volcengine Seedance MCP adapter
 
 QiCut now exposes the direct Seedance 2.0/2.5 model catalog, protected Ark task submission, project-local restart-safe task journal, status polling, and managed MP4 import through five MCP tools. The adapter uses registered image references/frames, enforces per-model limits, prevents automatic resubmission after ambiguous acknowledgements, and never stores signed output URLs or credentials. See [QiCut-MCP-API.md](QiCut-MCP-API.md) and [QiCut-OPENFILM-PARITY.md](QiCut-OPENFILM-PARITY.md) for the exact contract and outstanding parity gaps.

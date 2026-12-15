@@ -24,6 +24,13 @@ pub use qicut_canvas_template_store::{
     QiCutInstalledCanvasTemplate,
 };
 
+#[path = "QiCutCanvasMaterialStore.rs"]
+mod qicut_canvas_material_store;
+pub use qicut_canvas_material_store::{
+    QICUT_CANVAS_MATERIAL_FAVORITE_LIMIT, QICUT_CANVAS_MATERIAL_RECENT_LIMIT,
+    QiCutCanvasMaterialStore,
+};
+
 #[path = "QiCutRecentFonts.rs"]
 mod qicut_recent_fonts;
 pub use qicut_recent_fonts::{QICUT_RECENT_FONT_LIMIT, QiCutRecentFontStore};
@@ -81,6 +88,8 @@ pub enum QiCutPreferencesError {
     InvalidTimelineLinkage(String),
     #[error("invalid QiCut Canvas template library: {0}")]
     InvalidCanvasTemplates(String),
+    #[error("invalid QiCut Canvas material library: {0}")]
+    InvalidCanvasMaterials(String),
     #[error("installed QiCut Canvas template was not found: {0}")]
     CanvasTemplateNotFound(String),
 }

@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, HashSet};
 
 use qicut_project::{
-    QiCutAssetGeneration, QiCutCanvasBoard, QiCutCanvasGeneration, QiCutCanvasMediaKind,
-    QiCutCanvasNodeKind,
+    QiCutAssetGeneration, QiCutCanvasBoard, QiCutCanvasGeneration, QiCutCanvasGenerationOptions,
+    QiCutCanvasMaterialKind, QiCutCanvasMediaKind, QiCutCanvasNodeKind, qicut_canvas_material,
 };
 
 pub(super) struct QiCutCanvasImagePlan {
@@ -23,6 +23,35 @@ pub(super) struct QiCutCanvasImagePlan {
     pub(super) frame_duration_ms: Option<u32>,
     pub(super) provider_notes: Vec<String>,
     pub(super) expected_generation: QiCutAssetGeneration,
+}
+
+pub(super) fn qicut_canvas_material_prompt_prefix(
+    options: &QiCutCanvasGenerationOptions,
+    allow_style: bool,
+    allow_effect: bool,
+) -> Result<String, String> {
+    let mut words = Vec::with_capacity(2);
+    if let Some(style_id) = options.style.as_deref() {
+        if !allow_style {
+            return Err("style options are not supported for this Canvas media kind".to_owned());
+        }
+        words.push(
+            qicut_canvas_material(QiCutCanvasMaterialKind::Style, style_id)
+                .map(|style| style.prompt)
+                .unwrap_or(style_id),
+        );
+    }
+    if let Some(effect_id) = options.effect.as_deref() {
+        if !allow_effect {
+            return Err("camera-move effects are supported only for Canvas video".to_owned());
+        }
+        words.push(
+            qicut_canvas_material(QiCutCanvasMaterialKind::Effect, effect_id)
+                .map(|effect| effect.prompt)
+                .unwrap_or(effect_id),
+        );
+    }
+    Ok(words.join(", "))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,13 +150,12 @@ pub(super) fn qicut_prepare_canvas_image_plan(
     if options.duration_us.is_some()
         || options.mode.is_some()
         || options.voice.is_some()
-        || options.style.is_some()
         || options.effect.is_some()
         || options.camera.is_some()
     {
         return Err(qicut_error(
             "UNSUPPORTED_CANVAS_GENERATION_OPTION",
-            "duration, mode, voice, style, effect, and camera options are not supported by the image endpoint",
+            "duration, mode, voice, camera-move effects, and camera options are not supported by the image endpoint",
         ));
     }
     if options.count.is_some_and(|count| count > 1) {
@@ -235,7 +263,14 @@ pub(super) fn qicut_prepare_canvas_image_plan(
         ));
     }
 
-    let mut prompt = task.prompt.clone();
+    let style_prefix = qicut_canvas_material_prompt_prefix(&options, true, false)
+        .map_err(|message| qicut_error("UNSUPPORTED_CANVAS_GENERATION_OPTION", message))?;
+    let mut prompt = String::with_capacity(task.prompt.len() + style_prefix.len() + 2);
+    if !style_prefix.is_empty() {
+        prompt.push_str(&style_prefix);
+        prompt.push_str("\n\n");
+    }
+    prompt.push_str(&task.prompt);
     let mut reference_asset_ids = Vec::new();
     let mut seen_references = HashSet::new();
     let mut note_context = Vec::new();
@@ -345,7 +380,7 @@ pub(super) fn qicut_prepare_canvas_image_plan(
     }
 
     let mut provider_notes = Vec::new();
-    let (provider_name, parameters) = match provider {
+    let (provider_name, mut parameters) = match provider {
         QiCutCanvasImageProvider::OpenAiCompatible => {
             let (width, height) = super::qicut_openfilm_image_dimensions(&ratio, &size)
                 .ok_or_else(|| qicut_error("INVALID_IMAGE_REQUEST", "invalid image dimensions"))?;
@@ -530,6 +565,9 @@ pub(super) fn qicut_prepare_canvas_image_plan(
             (generation.provider, generation.parameters)
         }
     };
+    if let Some(style_id) = options.style.as_ref() {
+        parameters.insert("canvas_style_id".to_owned(), style_id.clone());
+    }
     let expected_generation = QiCutAssetGeneration {
         provider: provider_name,
         model: Some(model.clone()),

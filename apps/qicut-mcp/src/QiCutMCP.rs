@@ -223,11 +223,11 @@ use qicut_project::{
     QICUT_MASK_POLYGON_VERTEX_LIMIT, QICUT_PRODUCT_MARKER, QICUT_TRANSCRIPT_PAGE_LIMIT,
     QiCutAnimatedProperty, QiCutAnimationTrack, QiCutAsset, QiCutAssetGeneration, QiCutAssetKind,
     QiCutAssetMediaProbe, QiCutAssetMetadata, QiCutAssetProvenance, QiCutAudioRole, QiCutBlendMode,
-    QiCutCanvasBoard, QiCutCanvasEdit, QiCutCanvasGeneration, QiCutCanvasMediaKind,
-    QiCutCanvasNodeKind, QiCutCanvasTemplatePackage, QiCutCaptionAnimationEasing,
-    QiCutCaptionAnimationPreset, QiCutCaptionCue, QiCutCaptionLook, QiCutCaptionPlacementEdit,
-    QiCutCaptionVisualStyle, QiCutCaptionWordEffect, QiCutClip, QiCutClipMotionSlot,
-    QiCutClipSource, QiCutClipVisual, QiCutColorAdjust, QiCutColorAdjustField,
+    QiCutCanvasBoard, QiCutCanvasEdit, QiCutCanvasGeneration, QiCutCanvasMaterialKind,
+    QiCutCanvasMediaKind, QiCutCanvasNodeKind, QiCutCanvasTemplatePackage,
+    QiCutCaptionAnimationEasing, QiCutCaptionAnimationPreset, QiCutCaptionCue, QiCutCaptionLook,
+    QiCutCaptionPlacementEdit, QiCutCaptionVisualStyle, QiCutCaptionWordEffect, QiCutClip,
+    QiCutClipMotionSlot, QiCutClipSource, QiCutClipVisual, QiCutColorAdjust, QiCutColorAdjustField,
     QiCutColorCurveChannel, QiCutColorCurveKind, QiCutColorGradeLayer, QiCutColorWheels,
     QiCutColorWheelsPatch, QiCutComposition, QiCutCrop, QiCutCustomMaskCss, QiCutEffect,
     QiCutKeyframe, QiCutLayer, QiCutLayerAnimationPreset, QiCutLayerContent, QiCutLayerVisual,
@@ -238,9 +238,10 @@ use qicut_project::{
     QiCutTransformAnchor, QiCutWebVttDocument, qicut_animated_property_catalog,
     qicut_auto_time_caption_words, qicut_build_canvas_template, qicut_builtin_input_transform,
     qicut_builtin_input_transform_catalog, qicut_builtin_output_transform,
-    qicut_builtin_output_transform_catalog, qicut_canvas_template_catalog, qicut_caption_cue_id,
-    qicut_caption_look_catalog, qicut_clip_motion_preset_catalog, qicut_convert_ctf_lut_to_cube,
-    qicut_export_canvas_template, qicut_format_webvtt_document, qicut_import_canvas_template,
+    qicut_builtin_output_transform_catalog, qicut_canvas_material_catalog,
+    qicut_canvas_template_catalog, qicut_caption_cue_id, qicut_caption_look_catalog,
+    qicut_clip_motion_preset_catalog, qicut_convert_ctf_lut_to_cube, qicut_export_canvas_template,
+    qicut_format_webvtt_document, qicut_import_canvas_template,
     qicut_layer_animation_preset_catalog, qicut_parse_cube_lut, qicut_parse_subtitle_document,
     qicut_parse_webvtt_document, qicut_step_frame_time_us, qicut_timeline_marker_position_us,
     qicut_timeline_transition_is_current, qicut_transcript_page, qicut_transcript_selection_ranges,
@@ -504,6 +505,23 @@ pub struct QiCutCanvasHistoryListInput {
     /// Zero-based offset, bounded to 0–100000.
     pub offset: Option<usize>,
     /// Page size, 1–128. Defaults to 64.
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutCanvasMaterialLibraryListInput {
+    pub project_id: String,
+    /// Optional style/effect family filter.
+    pub kind: Option<QiCutCanvasMaterialKind>,
+    /// Optional canonical family group, such as `photo` or `drone`.
+    #[schemars(length(max = 32))]
+    pub group: Option<String>,
+    /// Case-insensitive search across IDs, names, groups, and model prompt text.
+    #[schemars(length(max = 128))]
+    pub query: Option<String>,
+    /// Zero-based offset, bounded to 0–1000.
+    pub offset: Option<usize>,
+    /// Page size, 1–63. Defaults to 63.
     pub limit: Option<usize>,
 }
 
@@ -6285,6 +6303,7 @@ impl QiCutMcpServer {
                 "desktop.selection_context",
                 "project.validate",
                 "canvas.inspect",
+                "canvas.material_library.list",
                 "canvas.history.list",
                 "canvas.history.all_projects",
                 "canvas.history.bring",
@@ -7778,6 +7797,98 @@ impl QiCutMcpServer {
             }
             Err(message) => Self::response_error("PROJECT_ACCESS_ERROR", message),
         }
+    }
+
+    #[tool(
+        name = "canvas.material_library.list",
+        description = "Search OpenFilm-compatible Canvas prompt styles (46) and camera-move effects (17). Returns canonical IDs, groups, English/Chinese names, prompt words, and style preview colors. Save a selected style ID to generation options.style or a camera-move effect ID to options.effect; canvas.generate_image/video expands the prompt words before provider submission. Read-only and project-scoped.",
+        annotations(read_only_hint = true)
+    )]
+    fn canvas_material_library_list(
+        &self,
+        Parameters(input): Parameters<QiCutCanvasMaterialLibraryListInput>,
+    ) -> Json<QiCutToolResponse> {
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        let offset = input.offset.unwrap_or(0);
+        let limit = input.limit.unwrap_or(63);
+        if offset > 1_000 || !(1..=63).contains(&limit) {
+            return Self::response_error(
+                "INVALID_PAGINATION",
+                "offset must be 0–1000 and limit must be 1–63",
+            );
+        }
+        let query = input
+            .query
+            .as_deref()
+            .unwrap_or_default()
+            .trim()
+            .to_lowercase();
+        let group = input
+            .group
+            .as_deref()
+            .unwrap_or_default()
+            .trim()
+            .to_lowercase();
+        if input.query.as_ref().is_some_and(|query| {
+            query.trim().is_empty()
+                || query.chars().count() > 128
+                || query.chars().any(char::is_control)
+        }) {
+            return Self::response_error(
+                "INVALID_QUERY",
+                "query must contain 1–128 printable characters when supplied",
+            );
+        }
+        if input.group.as_ref().is_some_and(|group| {
+            group.trim().is_empty()
+                || group.chars().count() > 32
+                || group.chars().any(char::is_control)
+        }) {
+            return Self::response_error(
+                "INVALID_GROUP",
+                "group must contain 1–32 printable characters when supplied",
+            );
+        }
+        let items = qicut_canvas_material_catalog()
+            .iter()
+            .filter(|item| input.kind.is_none_or(|kind| item.kind == kind))
+            .filter(|item| group.is_empty() || item.group.eq_ignore_ascii_case(&group))
+            .filter(|item| {
+                query.is_empty()
+                    || [item.id, item.group, item.name_en, item.name_zh, item.prompt]
+                        .into_iter()
+                        .any(|value| value.to_lowercase().contains(&query))
+            })
+            .collect::<Vec<_>>();
+        let total = items.len();
+        let page = items
+            .iter()
+            .skip(offset)
+            .take(limit)
+            .map(|item| {
+                json!({
+                    "kind": item.kind,
+                    "id": item.id,
+                    "group": item.group,
+                    "name_en": item.name_en,
+                    "name_zh": item.name_zh,
+                    "prompt": item.prompt,
+                    "look": item.look,
+                })
+            })
+            .collect::<Vec<_>>();
+        Self::response_ok(json!({
+            "project_id": project.project_id,
+            "revision": project.revision,
+            "total": total,
+            "offset": offset,
+            "limit": limit,
+            "next_offset": (offset + page.len() < total).then_some(offset + page.len()),
+            "items": page,
+        }))
     }
 
     #[tool(
