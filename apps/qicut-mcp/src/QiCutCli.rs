@@ -5,8 +5,10 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     env,
+    future::Future,
     io::{Read, Write},
     path::{Path, PathBuf},
+    pin::Pin,
     process::{Command, ExitCode},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -663,285 +665,287 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn qicut_run(cli: QiCutCli) -> anyhow::Result<ExitCode> {
-    match cli.command {
-        QiCutCliCommand::Doctor => qicut_doctor(),
-        QiCutCliCommand::Prompt => {
-            print!("{}", qicut_guides::QICUT_SYSTEM_PROMPT);
-            Ok(ExitCode::SUCCESS)
-        }
-        QiCutCliCommand::Skills => {
-            print!("{}", qicut_guides::QICUT_SKILL_INDEX);
-            Ok(ExitCode::SUCCESS)
-        }
-        QiCutCliCommand::Skill { name } => match qicut_guides::qicut_skill(&name) {
-            Some(skill) => {
-                print!("{skill}");
+fn qicut_run(cli: QiCutCli) -> Pin<Box<dyn Future<Output = anyhow::Result<ExitCode>>>> {
+    Box::pin(async move {
+        match cli.command {
+            QiCutCliCommand::Doctor => qicut_doctor(),
+            QiCutCliCommand::Prompt => {
+                print!("{}", qicut_guides::QICUT_SYSTEM_PROMPT);
                 Ok(ExitCode::SUCCESS)
             }
-            None => {
-                eprintln!("Unknown QiCut skill: {name}. Run `qicut skills` to list skills.");
-                Ok(ExitCode::from(2))
+            QiCutCliCommand::Skills => {
+                print!("{}", qicut_guides::QICUT_SKILL_INDEX);
+                Ok(ExitCode::SUCCESS)
             }
-        },
-        QiCutCliCommand::Get { command } => qicut_get(command).await,
-        QiCutCliCommand::Service { command } => qicut_service_cli(command),
-        QiCutCliCommand::Mcp { command } => qicut_mcp_cli(command).await,
-        QiCutCliCommand::Canvas { command } => qicut_canvas_cli(command),
-        QiCutCliCommand::Open { project } => qicut_open(&project),
-        QiCutCliCommand::Inspect { project } => qicut_inspect(&project),
-        QiCutCliCommand::Validate { project } => qicut_validate(&project),
-        QiCutCliCommand::PackageExport { project, package } => {
-            qicut_package_export(&project, &package)
-        }
-        QiCutCliCommand::PackageImport {
-            package,
-            destination,
-        } => qicut_package_import(&package, &destination),
-        QiCutCliCommand::AnalyzeAudio {
-            project,
-            sequence_id,
-            from_us,
-            to_us,
-        } => qicut_audio_loudness(&project, &sequence_id, from_us, to_us).await,
-        QiCutCliCommand::Preview {
-            project,
-            sequence_id,
-            time_us,
-            output_name,
-            overwrite,
-        } => qicut_preview(&project, &sequence_id, time_us, &output_name, overwrite).await,
-        QiCutCliCommand::Look {
-            project,
-            sequence_id,
-            time_us,
-            from_us,
-            to_us,
-            count,
-            output_name,
-            overwrite,
-        } => {
-            qicut_look(QiCutLookRequest {
-                manifest: &project,
-                sequence_id: sequence_id.as_deref(),
-                requested_times_us: &time_us,
+            QiCutCliCommand::Skill { name } => match qicut_guides::qicut_skill(&name) {
+                Some(skill) => {
+                    print!("{skill}");
+                    Ok(ExitCode::SUCCESS)
+                }
+                None => {
+                    eprintln!("Unknown QiCut skill: {name}. Run `qicut skills` to list skills.");
+                    Ok(ExitCode::from(2))
+                }
+            },
+            QiCutCliCommand::Get { command } => qicut_get(command).await,
+            QiCutCliCommand::Service { command } => qicut_service_cli(command),
+            QiCutCliCommand::Mcp { command } => qicut_mcp_cli(command).await,
+            QiCutCliCommand::Canvas { command } => qicut_canvas_cli(command),
+            QiCutCliCommand::Open { project } => qicut_open(&project),
+            QiCutCliCommand::Inspect { project } => qicut_inspect(&project),
+            QiCutCliCommand::Validate { project } => qicut_validate(&project),
+            QiCutCliCommand::PackageExport { project, package } => {
+                qicut_package_export(&project, &package)
+            }
+            QiCutCliCommand::PackageImport {
+                package,
+                destination,
+            } => qicut_package_import(&package, &destination),
+            QiCutCliCommand::AnalyzeAudio {
+                project,
+                sequence_id,
+                from_us,
+                to_us,
+            } => qicut_audio_loudness(&project, &sequence_id, from_us, to_us).await,
+            QiCutCliCommand::Preview {
+                project,
+                sequence_id,
+                time_us,
+                output_name,
+                overwrite,
+            } => qicut_preview(&project, &sequence_id, time_us, &output_name, overwrite).await,
+            QiCutCliCommand::Look {
+                project,
+                sequence_id,
+                time_us,
                 from_us,
                 to_us,
                 count,
-                output_name: &output_name,
+                output_name,
                 overwrite,
-            })
-            .await
-        }
-        QiCutCliCommand::Render {
-            project,
-            sequence_id,
-            output_name,
-            alpha,
-            four_k,
-            scale,
-            from_us,
-            to_us,
-            blur,
-            samples,
-            shutter,
-            loudness_lufs,
-            video_codec,
-            quality,
-            bitrate,
-            maxrate,
-            no_audio,
-            overwrite,
-        } => {
-            qicut_render(QiCutCliRenderRequest {
-                manifest: &project,
-                sequence_id: &sequence_id,
-                output_name: output_name.as_deref(),
-                overwrite,
-                options: QiCutRenderOptions {
-                    alpha,
-                    video_codec: video_codec.into(),
-                    scale,
-                    four_k,
+            } => {
+                qicut_look(QiCutLookRequest {
+                    manifest: &project,
+                    sequence_id: sequence_id.as_deref(),
+                    requested_times_us: &time_us,
                     from_us,
                     to_us,
-                    motion_blur: blur,
-                    samples,
-                    shutter,
-                    loudness_lufs,
-                    quality: quality.map(Into::into),
-                    bitrate,
-                    maxrate,
-                    include_audio: Some(!no_audio),
-                },
-            })
-            .await
-        }
-        QiCutCliCommand::ExportStill {
-            project,
-            sequence_id,
-            output_name,
-            at_us,
-            short_edge,
-            frame,
-            fill,
-            overwrite,
-        } => {
-            qicut_export_still(
-                &project,
-                &sequence_id,
-                output_name.as_deref(),
-                QiCutStillExportOptions {
-                    at_us,
-                    short_edge,
-                    frame,
-                    fill: match fill {
-                        QiCutCliFrameFill::Contain => QiCutFrameFill::Contain,
-                        QiCutCliFrameFill::Cover => QiCutFrameFill::Cover,
-                    },
-                },
+                    count,
+                    output_name: &output_name,
+                    overwrite,
+                })
+                .await
+            }
+            QiCutCliCommand::Render {
+                project,
+                sequence_id,
+                output_name,
+                alpha,
+                four_k,
+                scale,
+                from_us,
+                to_us,
+                blur,
+                samples,
+                shutter,
+                loudness_lufs,
+                video_codec,
+                quality,
+                bitrate,
+                maxrate,
+                no_audio,
                 overwrite,
-            )
-            .await
-        }
-        QiCutCliCommand::ExportStills {
-            project,
-            sequence_id,
-            output_name,
-            at_us,
-            format,
-            delivery,
-            short_edge,
-            frame,
-            fill,
-        } => {
-            qicut_export_stills(
-                &project,
-                &sequence_id,
-                &output_name,
-                QiCutStillBatchExportOptions {
-                    at_us,
-                    short_edge,
-                    frame,
-                    fill: match fill {
-                        QiCutCliFrameFill::Contain => QiCutFrameFill::Contain,
-                        QiCutCliFrameFill::Cover => QiCutFrameFill::Cover,
+            } => {
+                qicut_render(QiCutCliRenderRequest {
+                    manifest: &project,
+                    sequence_id: &sequence_id,
+                    output_name: output_name.as_deref(),
+                    overwrite,
+                    options: QiCutRenderOptions {
+                        alpha,
+                        video_codec: video_codec.into(),
+                        scale,
+                        four_k,
+                        from_us,
+                        to_us,
+                        motion_blur: blur,
+                        samples,
+                        shutter,
+                        loudness_lufs,
+                        quality: quality.map(Into::into),
+                        bitrate,
+                        maxrate,
+                        include_audio: Some(!no_audio),
                     },
-                    format: match format {
-                        QiCutCliStillFormat::Png => QiCutStillFormat::Png,
-                        QiCutCliStillFormat::Jpg => QiCutStillFormat::Jpg,
-                    },
-                    delivery: match delivery {
-                        QiCutCliStillSetDelivery::Zip => QiCutStillSetDelivery::Zip,
-                        QiCutCliStillSetDelivery::Files => QiCutStillSetDelivery::Files,
-                        QiCutCliStillSetDelivery::Pdf => QiCutStillSetDelivery::Pdf,
-                        QiCutCliStillSetDelivery::Pptx => QiCutStillSetDelivery::Pptx,
-                    },
-                },
-            )
-            .await
-        }
-        QiCutCliCommand::ExportGif {
-            project,
-            sequence_id,
-            output_name,
-            frame,
-            fill,
-            width,
-            fps,
-            from_us,
-            to_us,
-            overwrite,
-        } => {
-            qicut_export_gif(
-                &project,
-                &sequence_id,
-                output_name.as_deref(),
-                QiCutGifExportOptions {
-                    frame,
-                    fill: match fill {
-                        QiCutCliFrameFill::Contain => QiCutFrameFill::Contain,
-                        QiCutCliFrameFill::Cover => QiCutFrameFill::Cover,
-                    },
-                    width,
-                    fps,
-                    from_us,
-                    to_us,
-                },
+                })
+                .await
+            }
+            QiCutCliCommand::ExportStill {
+                project,
+                sequence_id,
+                output_name,
+                at_us,
+                short_edge,
+                frame,
+                fill,
                 overwrite,
-            )
-            .await
-        }
-        QiCutCliCommand::ExportAudio {
-            project,
-            sequence_id,
-            output_name,
-            from_us,
-            to_us,
-            loudness_lufs,
-            overwrite,
-        } => {
-            qicut_export_audio(
-                &project,
-                &sequence_id,
-                output_name.as_deref(),
+            } => {
+                qicut_export_still(
+                    &project,
+                    &sequence_id,
+                    output_name.as_deref(),
+                    QiCutStillExportOptions {
+                        at_us,
+                        short_edge,
+                        frame,
+                        fill: match fill {
+                            QiCutCliFrameFill::Contain => QiCutFrameFill::Contain,
+                            QiCutCliFrameFill::Cover => QiCutFrameFill::Cover,
+                        },
+                    },
+                    overwrite,
+                )
+                .await
+            }
+            QiCutCliCommand::ExportStills {
+                project,
+                sequence_id,
+                output_name,
+                at_us,
+                format,
+                delivery,
+                short_edge,
+                frame,
+                fill,
+            } => {
+                qicut_export_stills(
+                    &project,
+                    &sequence_id,
+                    &output_name,
+                    QiCutStillBatchExportOptions {
+                        at_us,
+                        short_edge,
+                        frame,
+                        fill: match fill {
+                            QiCutCliFrameFill::Contain => QiCutFrameFill::Contain,
+                            QiCutCliFrameFill::Cover => QiCutFrameFill::Cover,
+                        },
+                        format: match format {
+                            QiCutCliStillFormat::Png => QiCutStillFormat::Png,
+                            QiCutCliStillFormat::Jpg => QiCutStillFormat::Jpg,
+                        },
+                        delivery: match delivery {
+                            QiCutCliStillSetDelivery::Zip => QiCutStillSetDelivery::Zip,
+                            QiCutCliStillSetDelivery::Files => QiCutStillSetDelivery::Files,
+                            QiCutCliStillSetDelivery::Pdf => QiCutStillSetDelivery::Pdf,
+                            QiCutCliStillSetDelivery::Pptx => QiCutStillSetDelivery::Pptx,
+                        },
+                    },
+                )
+                .await
+            }
+            QiCutCliCommand::ExportGif {
+                project,
+                sequence_id,
+                output_name,
+                frame,
+                fill,
+                width,
+                fps,
+                from_us,
+                to_us,
+                overwrite,
+            } => {
+                qicut_export_gif(
+                    &project,
+                    &sequence_id,
+                    output_name.as_deref(),
+                    QiCutGifExportOptions {
+                        frame,
+                        fill: match fill {
+                            QiCutCliFrameFill::Contain => QiCutFrameFill::Contain,
+                            QiCutCliFrameFill::Cover => QiCutFrameFill::Cover,
+                        },
+                        width,
+                        fps,
+                        from_us,
+                        to_us,
+                    },
+                    overwrite,
+                )
+                .await
+            }
+            QiCutCliCommand::ExportAudio {
+                project,
+                sequence_id,
+                output_name,
                 from_us,
                 to_us,
                 loudness_lufs,
                 overwrite,
-            )
-            .await
-        }
-        QiCutCliCommand::ExportAudioStems {
-            project,
-            sequence_id,
-            output_base_name,
-            from_us,
-            to_us,
-            per_track,
-        } => {
-            qicut_export_audio_stems(
-                &project,
-                &sequence_id,
-                output_base_name.as_deref(),
+            } => {
+                qicut_export_audio(
+                    &project,
+                    &sequence_id,
+                    output_name.as_deref(),
+                    from_us,
+                    to_us,
+                    loudness_lufs,
+                    overwrite,
+                )
+                .await
+            }
+            QiCutCliCommand::ExportAudioStems {
+                project,
+                sequence_id,
+                output_base_name,
                 from_us,
                 to_us,
                 per_track,
-            )
-            .await
+            } => {
+                qicut_export_audio_stems(
+                    &project,
+                    &sequence_id,
+                    output_base_name.as_deref(),
+                    from_us,
+                    to_us,
+                    per_track,
+                )
+                .await
+            }
+            QiCutCliCommand::ImportOpenFilm {
+                film,
+                project,
+                project_id,
+                name,
+            } => {
+                qicut_import_openfilm(
+                    &film,
+                    project.as_deref(),
+                    project_id.as_deref(),
+                    name.as_deref(),
+                )
+                .await
+            }
+            QiCutCliCommand::ImportFcpxml {
+                project,
+                sequence_id,
+                xml,
+                clip_id_prefix,
+                asset_map,
+                track_map,
+                operation_id,
+            } => qicut_import_fcpxml(
+                &project,
+                &sequence_id,
+                &xml,
+                &clip_id_prefix,
+                &asset_map,
+                &track_map,
+                operation_id.as_deref(),
+            ),
         }
-        QiCutCliCommand::ImportOpenFilm {
-            film,
-            project,
-            project_id,
-            name,
-        } => {
-            qicut_import_openfilm(
-                &film,
-                project.as_deref(),
-                project_id.as_deref(),
-                name.as_deref(),
-            )
-            .await
-        }
-        QiCutCliCommand::ImportFcpxml {
-            project,
-            sequence_id,
-            xml,
-            clip_id_prefix,
-            asset_map,
-            track_map,
-            operation_id,
-        } => qicut_import_fcpxml(
-            &project,
-            &sequence_id,
-            &xml,
-            &clip_id_prefix,
-            &asset_map,
-            &track_map,
-            operation_id.as_deref(),
-        ),
-    }
+    })
 }
 
 fn qicut_canvas_cli(command: QiCutCanvasCliCommand) -> anyhow::Result<ExitCode> {
@@ -1599,23 +1603,31 @@ async fn qicut_mcp_local_connect(
     let (server_read, server_write) = tokio::io::split(server_io);
     let server_transport =
         rmcp::transport::async_rw::AsyncRwTransport::new(server_read, server_write);
-    let mut server = server.serve(server_transport).await?;
     let client_transport =
         rmcp::transport::async_rw::AsyncRwTransport::new(client_read, client_write);
-    let client =
-        match tokio::time::timeout(Duration::from_secs(15), ().serve(client_transport)).await {
-            Ok(Ok(client)) => client,
-            Ok(Err(error)) => {
-                let _ = server.close_with_timeout(Duration::from_secs(3)).await;
-                return Err(error.into());
-            }
-            Err(error) => {
-                let _ = server.close_with_timeout(Duration::from_secs(3)).await;
-                return Err(
-                    anyhow::Error::new(error).context("local QiCut MCP initialization timed out")
-                );
-            }
-        };
+    let (server, client) = match tokio::time::timeout(Duration::from_secs(15), async {
+        tokio::try_join!(
+            async {
+                server
+                    .serve(server_transport)
+                    .await
+                    .map_err(anyhow::Error::from)
+            },
+            async { ().serve(client_transport).await.map_err(anyhow::Error::from) }
+        )
+    })
+    .await
+    {
+        Ok(Ok(services)) => services,
+        Ok(Err(error)) => {
+            return Err(error.context("local QiCut MCP initialization failed"));
+        }
+        Err(error) => {
+            return Err(
+                anyhow::Error::new(error).context("local QiCut MCP initialization timed out")
+            );
+        }
+    };
     Ok((snapshot, client, server))
 }
 
