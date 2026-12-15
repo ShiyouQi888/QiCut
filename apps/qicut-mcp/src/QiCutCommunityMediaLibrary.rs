@@ -1,4 +1,4 @@
-//! Read-only discovery and digest-verified media imports from OpenFilm's community library.
+//! Bounded discovery and digest-verified imports from OpenFilm's community library.
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -15,6 +15,12 @@ use qicut_media::{
     qicut_openfilm_filter_grade_is_valid,
 };
 use qicut_services::{qicut_fetch_openfilm_community_blob, qicut_fetch_openfilm_community_catalog};
+
+#[path = "QiCutCommunityTextStyles.rs"]
+mod qicut_community_text_styles;
+pub use qicut_community_text_styles::{
+    QiCutCommunityTextStyleApplyResult, QiCutCommunityTextStyleItem,
+};
 
 const QICUT_COMMUNITY_CATALOG_MAX_BYTES: usize = 2 << 20;
 const QICUT_COMMUNITY_MAX_FILE_BYTES: u64 = 8 << 20;
@@ -85,6 +91,7 @@ struct QiCutCommunityMediaCatalog {
     manifest_sha256: String,
     records: Vec<QiCutCommunityMediaRecord>,
     filters: Vec<QiCutCommunityFilterItem>,
+    text_styles: Vec<QiCutCommunityTextStyleItem>,
     skipped_items: usize,
 }
 
@@ -100,6 +107,16 @@ struct QiCutCommunityPack {
 struct QiCutCommunityMediaCache {
     refreshed_at: Instant,
     catalog: QiCutCommunityMediaCatalog,
+}
+
+struct QiCutCommunitySearchPage {
+    query: String,
+    category: Option<String>,
+    offset: usize,
+    limit: usize,
+    stale: bool,
+    refresh_error: Option<String>,
+    refreshed: bool,
 }
 
 pub struct QiCutCommunityMediaDownload {
@@ -155,7 +172,22 @@ pub fn qicut_search_community_media(
         .split_whitespace()
         .map(str::to_lowercase)
         .collect::<Vec<_>>();
-    if category.as_deref() == Some("filter") {
+    if matches!(category.as_deref(), Some("filter" | "text")) {
+        if category.as_deref() == Some("text") {
+            return qicut_search_community_text_styles(
+                &catalog,
+                &tokens,
+                QiCutCommunitySearchPage {
+                    query: query.to_owned(),
+                    category,
+                    offset,
+                    limit,
+                    stale,
+                    refresh_error,
+                    refreshed,
+                },
+            );
+        }
         let mut matches = catalog
             .filters
             .iter()
@@ -261,6 +293,65 @@ pub fn qicut_search_community_media(
         "category": category,
         "offset": offset,
         "limit": limit,
+        "total_matches": total_matches,
+        "items": items,
+        "skipped_unsupported_items": catalog.skipped_items,
+        "cache_ttl_seconds": QICUT_COMMUNITY_CACHE_TTL.as_secs(),
+        "remote_metadata_is_untrusted": true,
+        "arbitrary_code_executed": false
+    }))
+}
+
+fn qicut_search_community_text_styles(
+    catalog: &QiCutCommunityMediaCatalog,
+    tokens: &[String],
+    page: QiCutCommunitySearchPage,
+) -> Result<Value, String> {
+    let mut matches = catalog
+        .text_styles
+        .iter()
+        .filter_map(|item| {
+            let searchable =
+                qicut_community_text_styles::qicut_community_text_style_search_text(item);
+            if !tokens.iter().all(|token| searchable.contains(token)) {
+                return None;
+            }
+            let query = page.query.trim().to_lowercase();
+            let score = if query.is_empty() {
+                0
+            } else if searchable.starts_with(&query) {
+                300
+            } else if searchable.contains(&query) {
+                200
+            } else {
+                100
+            };
+            Some((score, item))
+        })
+        .collect::<Vec<_>>();
+    matches.sort_by(|left, right| {
+        right
+            .0
+            .cmp(&left.0)
+            .then_with(|| left.1.id.cmp(&right.1.id))
+    });
+    let total_matches = matches.len();
+    let items = matches
+        .into_iter()
+        .skip(page.offset)
+        .take(page.limit)
+        .map(|(_, item)| item)
+        .collect::<Vec<_>>();
+    Ok(json!({
+        "library": "OpenFilm community library",
+        "manifest_sha256": catalog.manifest_sha256,
+        "catalog_stale": page.stale,
+        "refresh_error": page.refresh_error,
+        "refreshed": page.refreshed,
+        "query": page.query,
+        "category": page.category,
+        "offset": page.offset,
+        "limit": page.limit,
         "total_matches": total_matches,
         "items": items,
         "skipped_unsupported_items": catalog.skipped_items,
@@ -395,6 +486,28 @@ pub fn qicut_community_filter_effect(
         .map_err(|error| error.to_string())
 }
 
+/// Resolve one exact versioned community text style from the latest verified catalog snapshot.
+pub fn qicut_community_text_style(stable_id: &str) -> Result<QiCutCommunityTextStyleItem, String> {
+    if stable_id.is_empty() || stable_id.len() > 512 || stable_id.chars().any(char::is_control) {
+        return Err("community text style ID is invalid".to_owned());
+    }
+    let (catalog, _, _, _) = qicut_get_community_media_catalog(true)?;
+    catalog
+        .text_styles
+        .iter()
+        .find(|item| item.id == stable_id)
+        .cloned()
+        .ok_or_else(|| "community text style is not present in the refreshed catalog".to_owned())
+}
+
+pub fn qicut_apply_community_text_style(
+    content: &mut qicut_project::QiCutLayerContent,
+    vars: &BTreeMap<String, String>,
+    stage_dimensions: (u32, u32),
+) -> Result<QiCutCommunityTextStyleApplyResult, String> {
+    qicut_community_text_styles::qicut_apply_community_text_style(content, vars, stage_dimensions)
+}
+
 fn qicut_fetch_verified_community_blob(
     sha256: &str,
     expected_bytes: u64,
@@ -452,6 +565,13 @@ fn qicut_community_media_catalog_json(
             .or_insert_with(|| (item.group_name.clone(), item.group_by.clone(), 0));
         group.2 += 1;
     }
+    for item in &catalog.text_styles {
+        *category_counts.entry(item.category.clone()).or_default() += 1;
+        let group = groups_by_id
+            .entry(item.group_id.clone())
+            .or_insert_with(|| (item.group_name.clone(), item.group_by.clone(), 0));
+        group.2 += 1;
+    }
     let groups = groups_by_id
         .into_iter()
         .map(|(id, (name, by, item_count))| {
@@ -470,7 +590,7 @@ fn qicut_community_media_catalog_json(
         "stale": stale,
         "refreshed": refreshed,
         "refresh_error": refresh_error,
-        "supported_item_count": catalog.records.len() + catalog.filters.len(),
+        "supported_item_count": catalog.records.len() + catalog.filters.len() + catalog.text_styles.len(),
         "skipped_unsupported_items": catalog.skipped_items,
         "categories": category_counts,
         "groups": groups,
@@ -543,6 +663,7 @@ fn qicut_decode_community_media_catalog(
     let mut seen = HashSet::with_capacity(raw_items.len());
     let mut records = Vec::with_capacity(raw_items.len());
     let mut filters = Vec::new();
+    let mut text_styles = Vec::new();
     let mut group_origins = HashMap::<String, bool>::new();
     let mut skipped_items = 0usize;
     for raw in raw_items {
@@ -560,6 +681,16 @@ fn qicut_decode_community_media_catalog(
         if category == "filter" {
             let item = qicut_decode_community_filter_item(raw, id, &packs, &mut group_origins)?;
             filters.push(item);
+            continue;
+        }
+        if category == "text" {
+            let item = qicut_community_text_styles::qicut_decode_community_text_style_item(
+                raw,
+                id,
+                &packs,
+                &mut group_origins,
+            )?;
+            text_styles.push(item);
             continue;
         }
         if !matches!(category, "sound" | "music" | "media") {
@@ -704,6 +835,7 @@ fn qicut_decode_community_media_catalog(
     }
     records.sort_by(|left, right| left.item.id.cmp(&right.item.id));
     filters.sort_by(|left, right| left.id.cmp(&right.id));
+    text_styles.sort_by(|left, right| left.id.cmp(&right.id));
     let read_at_unix_seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |duration| duration.as_secs());
@@ -712,6 +844,7 @@ fn qicut_decode_community_media_catalog(
         manifest_sha256,
         records,
         filters,
+        text_styles,
         skipped_items,
     })
 }
@@ -1070,8 +1203,10 @@ fn qicut_normalize_community_category(category: &str) -> Result<String, String> 
         "music" => Ok("music".to_owned()),
         "media" => Ok("media".to_owned()),
         "video" | "image" | "audio" | "filter" => Ok(category.trim().to_ascii_lowercase()),
+        "text" | "textstyle" | "text_style" => Ok("text".to_owned()),
         _ => Err(
-            "category must be music, sound/sfx, media, video, image, audio, or filter".to_owned(),
+            "category must be music, sound/sfx, media, video, image, audio, filter, or text"
+                .to_owned(),
         ),
     }
 }

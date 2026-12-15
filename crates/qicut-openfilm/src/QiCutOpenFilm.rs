@@ -3632,6 +3632,41 @@ fn qicut_page_font_family(value: &str) -> String {
     }
 }
 
+/// Parse text-style values with the same CSS normalization used by static OpenFilm page import.
+pub fn qicut_openfilm_text_style_color(value: &str) -> Option<String> {
+    qicut_page_color_to_native(value)
+}
+
+/// Resolve the first declared CSS font family using OpenFilm page-import rules.
+pub fn qicut_openfilm_text_style_font_family(value: &str) -> String {
+    qicut_page_font_family(value)
+}
+
+/// Parse a supported linear or radial CSS glyph fill with OpenFilm page-import rules.
+pub fn qicut_openfilm_text_style_gradient(value: &str) -> Option<QiCutTextGradientFill> {
+    qicut_parse_page_text_gradient(value)
+}
+
+/// Parse CSS text shadows into the native QiCut representation used by OpenFilm import.
+pub fn qicut_openfilm_text_style_shadows(
+    value: &str,
+    font_size_px: f64,
+    viewport_dimensions: (u32, u32),
+    text_color: &str,
+) -> Result<Vec<qicut_project::QiCutTextShadow>, String> {
+    qicut_parse_page_text_shadow(value, font_size_px, viewport_dimensions)?
+        .into_iter()
+        .map(|mut shadow| {
+            if shadow.color.eq_ignore_ascii_case("currentcolor") {
+                shadow.color = text_color.to_owned();
+            }
+            shadow.color = qicut_page_color_to_native(&shadow.color)
+                .ok_or_else(|| "text-shadow color must be a supported CSS color".to_owned())?;
+            Ok(shadow)
+        })
+        .collect()
+}
+
 fn qicut_parse_page_layer_visual(
     element: &QiCutOpenFilmElement,
     declarations: &[(String, String)],
