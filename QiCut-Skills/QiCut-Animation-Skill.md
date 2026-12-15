@@ -15,6 +15,7 @@ OpenFilm 的 11 个内嵌动态贴纸可通过 `media.library_search` / `media.l
 - 缩放是相对于序列尺寸的比例，不是输出像素。滤镜曲线使用标量：brightness/contrast 0..4、saturation 0..3、hue ±36000 度、grayscale/invert 0..1、blur/glow 0..64 px。避免在未检查画布边界的情况下放大或旋转到超出渲染尺寸限制。
 - 锚点是相对适配框中心的 x/y 像素偏移，各轴范围为 ±65536；锚点必须与缩放或旋转变化一起预览，确认变换方向与画面边界。
 - 一个时间线片段需要同时改变多个属性时，优先用 `clip.set_keyframes_batch` 在单次事务提交 1–32 条不同属性轨道；只改单一属性时用 `clip.set_keyframes`。该操作会替换所列属性的完整关键帧列表，未列出的轨道保持不变。提交前确认目标片段、局部时间、属性值和缓动；提交后读回关键帧并用 `preview.render_frame` 在关键时间点及中间时间点检查插值。
+- 要给一组镜头同步建立动画，使用 `timeline.set_keyframes_batch`：在同一序列中最多选择 999 个不同片段，每个片段提交 1–32 条属性轨道，全部共享一次 revision 检查、撤销记录和 operation ID。每个目标只替换列出的属性轨，其他动画保留；提交前读取目标片段、序列和 revision，提交后再检查关键帧并渲染代表帧。单个片段仍优先使用 `clip.set_keyframes_batch`。
 
 ## 字幕关键帧动画
 

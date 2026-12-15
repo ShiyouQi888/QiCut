@@ -143,9 +143,10 @@ use qicut_core::{
     QiCutClipTrimEdge, QiCutClipTrimTarget, QiCutCtfLutBakeQuality, QiCutEditCommand,
     QiCutFreezeFrameMode, QiCutFreezeFrameRequest, QiCutLinkedAssetRelink, QiCutMediaAssetInfo,
     QiCutMediaImportBatchEntry, QiCutMediaImportPlacementOptions, QiCutMediaImportRequest,
-    QiCutMutationResult, QiCutProjectStore, QiCutRippleTrimEdge, QiCutTimelineClipboard,
-    QiCutTimelineKeyframeRef, QiCutTimelinePasteMode, QiCutTrackCaptionBatch, QiCutTrackClipBatch,
-    QiCutTrackTransitionBatch, QiCutUserMediaLocationStore, qicut_plan_media_import_timeline,
+    QiCutMutationResult, QiCutProjectStore, QiCutRippleTrimEdge, QiCutTimelineClipKeyframesBatch,
+    QiCutTimelineClipboard, QiCutTimelineKeyframeRef, QiCutTimelinePasteMode,
+    QiCutTrackCaptionBatch, QiCutTrackClipBatch, QiCutTrackTransitionBatch,
+    QiCutUserMediaLocationStore, qicut_plan_media_import_timeline,
     qicut_timeline_clipboard_with_captions,
 };
 use qicut_elevenlabs_voice_clones::{
@@ -3735,6 +3736,19 @@ pub struct QiCutTimelineMoveKeyframesInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutTimelineKeyframesBatchSetInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    /// Sequence containing every target clip.
+    #[schemars(length(min = 1, max = 128))]
+    pub sequence_id: String,
+    /// Replace selected property tracks on 1–999 unique clips in one atomic undoable edit.
+    #[schemars(length(min = 1, max = 999))]
+    pub targets: Vec<QiCutTimelineClipKeyframesBatch>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutClipTrimTargetInput {
     pub clip_id: String,
     /// New source in for a start-edge trim or source out for an end-edge trim.
@@ -6497,6 +6511,7 @@ impl QiCutMcpServer {
                 "clip.move",
                 "timeline.move_clips",
                 "timeline.move_keyframes",
+                "timeline.set_keyframes_batch",
                 "timeline.close_gap",
                 "timeline.close_track_gaps",
                 "timeline.close_main_gaps",
@@ -6555,6 +6570,7 @@ impl QiCutMcpServer {
                 "clip.export_color_lut",
                 "clip.set_keyframes",
                 "clip.set_keyframes_batch",
+                "timeline.set_keyframes_batch",
                 "clip.keyframe.set",
                 "clip.keyframe.remove",
                 "clip.motion_preset.catalog",
@@ -6771,6 +6787,12 @@ impl QiCutMcpServer {
                     "maximum_properties": 32,
                     "semantics": "replaces listed unique property tracks atomically and preserves omitted tracks; all keyframes are validated before the revision-checked undoable commit"
                 },
+                "timeline_keyframe_batch": {
+                    "tool": "timeline.set_keyframes_batch",
+                    "maximum_clips": 999,
+                    "maximum_properties_per_clip": 32,
+                    "semantics": "replaces the listed property tracks on each unique clip in one sequence; all targets share one revision-checked undoable transaction and omitted tracks remain unchanged"
+                },
                 "single_keyframe_edits": {
                     "available": true,
                     "timeline_clip": {
@@ -6794,7 +6816,7 @@ impl QiCutMcpServer {
                     "source_of_truth": "The property catalog and project validator share one rule table.",
                     "property_entries_include": ["serialized_property_id", "target_types", "typed_value_shape", "units", "validation_bounds", "target_requirements", "interpolation", "example_value"],
                     "targets": {
-                        "clip": {"set": ["clip.set_keyframes", "clip.set_keyframes_batch", "clip.keyframe.set"], "remove": "clip.keyframe.remove", "sample": "clip.animation.sample", "timebase": "original_clip_local_integer_microseconds"},
+                        "clip": {"set": ["clip.set_keyframes", "clip.set_keyframes_batch", "timeline.set_keyframes_batch", "clip.keyframe.set"], "remove": "clip.keyframe.remove", "sample": "clip.animation.sample", "timebase": "original_clip_local_integer_microseconds"},
                         "composition_layer": {"set": ["animation.set_keyframes", "animation.keyframe.set"], "remove": "animation.keyframe.remove", "sample": "animation.sample", "timebase": "composition_local_integer_microseconds"}
                     },
                     "easing": {"values": ["linear", "hold", "bezier"], "bezier_x": [0, 1], "bezier_y": [0, 2]}
@@ -26124,6 +26146,33 @@ impl QiCutMcpServer {
                     linkage: input.linkage.unwrap_or(true),
                 },
             }
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "timeline.set_keyframes_batch",
+        description = "Atomically replace 1–32 distinct animation property tracks on each of 1–999 timeline clips in one sequence. Each target supplies clip_id and animations; listed properties replace only those tracks, while unlisted properties and keyframes remain unchanged. All clips must exist in the requested sequence and be on unlocked tracks. Keyframe values, easing, property-specific constraints, final project validity, revision, undo history, and operation_id are checked in one transaction. Use clip.set_keyframes_batch for one clip or timeline.move_keyframes to move selected keys without replacing full tracks."
+    )]
+    async fn timeline_set_keyframes_batch(
+        &self,
+        Parameters(input): Parameters<QiCutTimelineKeyframesBatchSetInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let command = QiCutEditCommand::SetTimelineKeyframesBatch {
+            sequence_id: input.sequence_id,
+            targets: input.targets,
         };
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {

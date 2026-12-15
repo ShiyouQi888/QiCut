@@ -328,6 +328,13 @@ pub struct QiCutTimelineKeyframeRef {
     pub at_us: u64,
 }
 
+/// One clip's property-track replacements in an atomic multi-clip animation edit.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct QiCutTimelineClipKeyframesBatch {
+    pub clip_id: String,
+    pub animations: Vec<QiCutAnimationTrack>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case")]
 pub enum QiCutEditCommand {
@@ -962,6 +969,10 @@ pub enum QiCutEditCommand {
     SetClipKeyframesBatch {
         clip_id: String,
         animations: Vec<QiCutAnimationTrack>,
+    },
+    SetTimelineKeyframesBatch {
+        sequence_id: String,
+        targets: Vec<QiCutTimelineClipKeyframesBatch>,
     },
     ApplyClipMotionPreset {
         clip_id: String,
@@ -6830,6 +6841,96 @@ fn apply_command(
                 }
             }
             Err(QiCutCoreError::NotFound(clip_id))
+        }
+        QiCutEditCommand::SetTimelineKeyframesBatch {
+            sequence_id,
+            targets,
+        } => {
+            if targets.is_empty() || targets.len() > 999 {
+                return Err(QiCutCoreError::InvalidOperation(
+                    "a timeline keyframe batch must target between 1 and 999 clips".to_owned(),
+                ));
+            }
+
+            let mut seen_clips = HashSet::with_capacity(targets.len());
+            for target in &targets {
+                if !seen_clips.insert(target.clip_id.clone()) {
+                    return Err(QiCutCoreError::InvalidOperation(format!(
+                        "a timeline keyframe batch cannot target clip more than once: {}",
+                        target.clip_id
+                    )));
+                }
+                if target.animations.is_empty() || target.animations.len() > 32 {
+                    return Err(QiCutCoreError::InvalidOperation(format!(
+                        "keyframe target {} must update between 1 and 32 properties",
+                        target.clip_id
+                    )));
+                }
+                for (index, animation) in target.animations.iter().enumerate() {
+                    if target.animations[..index]
+                        .iter()
+                        .any(|previous| previous.property == animation.property)
+                    {
+                        return Err(QiCutCoreError::InvalidOperation(format!(
+                            "keyframe target {} cannot update a property more than once",
+                            target.clip_id
+                        )));
+                    }
+                }
+            }
+
+            let sequence = project
+                .sequences
+                .iter_mut()
+                .find(|sequence| sequence.id == sequence_id)
+                .ok_or_else(|| QiCutCoreError::NotFound(sequence_id.clone()))?;
+            let mut changed_ids = Vec::with_capacity(targets.len().saturating_mul(3));
+            let mut seen_changed_ids = HashSet::with_capacity(targets.len().saturating_mul(3));
+            for target in targets {
+                let mut found = false;
+                for track in &mut sequence.tracks {
+                    if let Some(clip) = track
+                        .clips
+                        .iter_mut()
+                        .find(|clip| clip.id == target.clip_id)
+                    {
+                        if track.locked {
+                            return Err(QiCutCoreError::InvalidOperation(format!(
+                                "track is locked: {}",
+                                track.id
+                            )));
+                        }
+                        let edited_properties = target
+                            .animations
+                            .iter()
+                            .map(|animation| animation.property)
+                            .collect::<Vec<_>>();
+                        qicut_forget_clip_motion_properties(clip, &edited_properties);
+                        for animation in target.animations {
+                            if let Some(existing) = clip
+                                .animations
+                                .iter_mut()
+                                .find(|existing| existing.property == animation.property)
+                            {
+                                existing.keyframes = animation.keyframes;
+                            } else {
+                                clip.animations.push(animation);
+                            }
+                        }
+                        for id in [sequence.id.clone(), track.id.clone(), clip.id.clone()] {
+                            if seen_changed_ids.insert(id.clone()) {
+                                changed_ids.push(id);
+                            }
+                        }
+                        found = true;
+                        break;
+                    }
+                }
+                if !found {
+                    return Err(QiCutCoreError::NotFound(target.clip_id));
+                }
+            }
+            Ok(changed_ids)
         }
         QiCutEditCommand::ApplyClipMotionPreset {
             clip_id,

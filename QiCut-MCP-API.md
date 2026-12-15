@@ -99,6 +99,7 @@ The native **Package…** toolbar menu provides the same package format. Desktop
 | timeline.ripple_trim_start | Trim or extend source head and ripple downstream linked groups while keeping the clip's timeline start fixed. Linkage defaults to true and remaps riders to the same host-source moment; set linkage=false to preserve rider starts. |
 | timeline.ripple_trim_to_playhead | Trim a selected clip's source-in or source-out edge to the playhead, then ripple downstream clips atomically. Linkage defaults to true and carries eligible riders with surviving main-track hosts; set linkage=false to preserve rider starts. |
 | timeline.move_keyframes | Move a Shift-selected group of clip keyframes across tracks/clips by one signed timeline delta in an atomic undoable edit. |
+| timeline.set_keyframes_batch | Replace selected property tracks on up to 999 clips in one sequence as one revision-checked undoable transaction; preserves every unlisted property track. |
 | skill.install | Install one standalone project Agent Skill by writing a validated `skills/<name>/SKILL.md`; no companion files or scripts are accepted. |
 | skill.update | Replace one standalone skill using the exact `content_sha256` from the project skill index; the prior Markdown is archived and stale updates are rejected. |
 | skill.uninstall | Move one standalone skill folder into the project-local recovery archive after checking its current `content_sha256`. |
