@@ -68,13 +68,14 @@ use qicut_project::{
     qicut_build_canvas_template, qicut_builtin_input_transform, qicut_builtin_output_transform,
     qicut_canvas_template_catalog, qicut_caption_cue_id, qicut_caption_visual_style_for_cue,
     qicut_caption_visual_style_from_styles, qicut_clip_motion_preset_catalog,
-    qicut_convert_ctf_lut_to_cube, qicut_import_canvas_template, qicut_parse_subtitle_document,
-    qicut_snap_clip_start_excluding, qicut_snap_clip_start_for_duration,
-    qicut_timeline_marker_position_us, qicut_update_caption_animation_preset,
-    qicut_update_caption_cue_placement, qicut_update_caption_look_for_cue,
-    qicut_update_caption_look_for_cues, qicut_update_caption_look_styles,
-    qicut_update_caption_visual_styles_for_cue, qicut_update_caption_visual_styles_for_cues,
-    qicut_update_caption_visual_styles_for_track, qicut_update_caption_word_effect_styles,
+    qicut_convert_ctf_lut_to_cube, qicut_export_canvas_template, qicut_import_canvas_template,
+    qicut_parse_subtitle_document, qicut_snap_clip_start_excluding,
+    qicut_snap_clip_start_for_duration, qicut_timeline_marker_position_us,
+    qicut_update_caption_animation_preset, qicut_update_caption_cue_placement,
+    qicut_update_caption_look_for_cue, qicut_update_caption_look_for_cues,
+    qicut_update_caption_look_styles, qicut_update_caption_visual_styles_for_cue,
+    qicut_update_caption_visual_styles_for_cues, qicut_update_caption_visual_styles_for_track,
+    qicut_update_caption_word_effect_styles,
 };
 use qicut_render::{
     QiCutAudioExportFormat, QiCutAudioExportOptions, QiCutAudioPcmStream,
@@ -4746,6 +4747,56 @@ pub(super) fn qicut_install_canvas_template_file(path: &Path) -> Result<String, 
             installed.package.name, installed.id
         )
     })
+}
+
+pub(super) fn qicut_export_canvas_template_file(path: &Path) -> Result<String, String> {
+    if path
+        .extension()
+        .is_none_or(|extension| !extension.eq_ignore_ascii_case("json"))
+    {
+        return Err("Choose a .json filename for the Canvas template package".to_owned());
+    }
+    let package = {
+        let state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        let project = state
+            .project
+            .as_ref()
+            .ok_or_else(|| "Create or open a project first".to_owned())?;
+        let board_id = state
+            .selected_canvas_board_id
+            .as_deref()
+            .ok_or_else(|| "Select a Canvas board first".to_owned())?;
+        let board = project
+            .canvases
+            .iter()
+            .find(|board| board.id == board_id)
+            .ok_or_else(|| "The selected Canvas board no longer exists".to_owned())?;
+        qicut_export_canvas_template(board)?
+    };
+    let encoded = serde_json::to_vec_pretty(&package).map_err(|error| error.to_string())?;
+    if encoded.len() > qicut_project::QICUT_CANVAS_TEMPLATE_PACKAGE_MAX_BYTES {
+        return Err("Canvas template package exceeds the supported size limit".to_owned());
+    }
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut temporary = tempfile::Builder::new()
+        .prefix("QiCut-Canvas-Template-")
+        .tempfile_in(parent)
+        .map_err(|error| error.to_string())?;
+    temporary
+        .write_all(&encoded)
+        .map_err(|error| error.to_string())?;
+    temporary
+        .as_file()
+        .sync_all()
+        .map_err(|error| error.to_string())?;
+    temporary
+        .persist(path)
+        .map_err(|error| error.error.to_string())?;
+    Ok(format!("Exported Canvas template to {}", path.display()))
 }
 
 pub(super) fn qicut_canvas_board_deletion_summary() -> Result<(String, usize), String> {

@@ -227,6 +227,7 @@ const QICUT_MENU_LUT_REMOVE_BASE: u32 = 0x4000_0000;
 const QICUT_MENU_SOUND_BASE: u32 = 3_000;
 const QICUT_MENU_CANVAS_TEMPLATE_BASE: u32 = 12_200;
 const QICUT_MENU_CANVAS_TEMPLATE_INSTALL: u32 = 12_290;
+const QICUT_MENU_CANVAS_TEMPLATE_EXPORT: u32 = 12_291;
 const QICUT_MENU_CANVAS_GENERATION_BASE: u32 = 12_400;
 const QICUT_MENU_CANVAS_RUN_SELECTED_GENERATION: u32 = 12_405;
 const QICUT_MENU_CANVAS_PROVIDER_BASE: u32 = 12_600;
@@ -6371,6 +6372,7 @@ enum QiCutFileDialogPurpose {
     RelinkMedia,
     ImportProjectFont,
     ImportCanvasTemplate,
+    ExportCanvasTemplate,
     ImportCubeLut,
     ExportCubeLut,
     ExportEdl,
@@ -6383,6 +6385,7 @@ unsafe fn qicut_choose_file(hwnd: HWND, purpose: QiCutFileDialogPurpose) -> Opti
         QiCutFileDialogPurpose::SaveProject
             | QiCutFileDialogPurpose::SaveProjectPackage
             | QiCutFileDialogPurpose::ExportCubeLut
+            | QiCutFileDialogPurpose::ExportCanvasTemplate
             | QiCutFileDialogPurpose::ExportEdl
             | QiCutFileDialogPurpose::ExportEdlBundle
     );
@@ -6391,6 +6394,7 @@ unsafe fn qicut_choose_file(hwnd: HWND, purpose: QiCutFileDialogPurpose) -> Opti
         let initial = qicut_wide(match purpose {
             QiCutFileDialogPurpose::SaveProjectPackage => "QiCut-Project.qicutpkg",
             QiCutFileDialogPurpose::ExportCubeLut => "QiCut-Color-Grade.cube",
+            QiCutFileDialogPurpose::ExportCanvasTemplate => "QiCut-Canvas-Template.json",
             QiCutFileDialogPurpose::ExportEdl => "QiCut-Sequence.edl",
             QiCutFileDialogPurpose::ExportEdlBundle => "QiCut-Sequence.qicut-edl.zip",
             _ => "QiCut.project.json",
@@ -6418,6 +6422,10 @@ unsafe fn qicut_choose_file(hwnd: HWND, purpose: QiCutFileDialogPurpose) -> Opti
             "",
         ),
         QiCutFileDialogPurpose::ImportCanvasTemplate => (
+            "QiCut Canvas template package (.json)\0*.json\0All files\0*.*\0",
+            "json",
+        ),
+        QiCutFileDialogPurpose::ExportCanvasTemplate => (
             "QiCut Canvas template package (.json)\0*.json\0All files\0*.*\0",
             "json",
         ),
@@ -6452,6 +6460,7 @@ unsafe fn qicut_choose_file(hwnd: HWND, purpose: QiCutFileDialogPurpose) -> Opti
                 purpose,
                 QiCutFileDialogPurpose::SaveProject
                     | QiCutFileDialogPurpose::ExportCubeLut
+                    | QiCutFileDialogPurpose::ExportCanvasTemplate
                     | QiCutFileDialogPurpose::ExportEdl
                     | QiCutFileDialogPurpose::ExportEdlBundle
             ) {
@@ -6655,6 +6664,18 @@ fn qicut_show_canvas_template_menu(hwnd: HWND) -> Result<(), String> {
         {
             return Err("Windows could not add the template-install command".to_owned());
         }
+        labels.push(qicut_wide("Export Current Board as Template…"));
+        if unsafe {
+            AppendMenuW(
+                menu,
+                MF_STRING,
+                QICUT_MENU_CANVAS_TEMPLATE_EXPORT as usize,
+                labels.last().expect("export menu label exists").as_ptr(),
+            )
+        } == 0
+        {
+            return Err("Windows could not add the template-export command".to_owned());
+        }
         let mut point = POINT::default();
         if unsafe { GetCursorPos(&mut point) } == 0 {
             return Err("Windows could not read the Canvas template menu position".to_owned());
@@ -6683,6 +6704,18 @@ fn qicut_show_canvas_template_menu(hwnd: HWND) -> Result<(), String> {
             match qicut_editor::qicut_install_canvas_template_file(&path) {
                 Ok(status) => qicut_set_status(status),
                 Err(error) => qicut_set_status(format!("Template install failed: {error}")),
+            }
+            unsafe { InvalidateRect(hwnd, null(), 0) };
+        }
+        return Ok(());
+    }
+    if command == QICUT_MENU_CANVAS_TEMPLATE_EXPORT {
+        if let Some(path) =
+            unsafe { qicut_choose_file(hwnd, QiCutFileDialogPurpose::ExportCanvasTemplate) }
+        {
+            match qicut_editor::qicut_export_canvas_template_file(&path) {
+                Ok(status) => qicut_set_status(status),
+                Err(error) => qicut_set_status(format!("Template export failed: {error}")),
             }
             unsafe { InvalidateRect(hwnd, null(), 0) };
         }
