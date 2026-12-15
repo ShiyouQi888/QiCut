@@ -6,6 +6,8 @@ mod qicut_asset_media_info_dialog;
 mod qicut_asset_metadata_dialog;
 #[path = "QiCutAudioOutput.rs"]
 mod qicut_audio_output;
+#[path = "QiCutCanvasHistoryDialog.rs"]
+mod qicut_canvas_history_dialog;
 #[path = "QiCutCanvasViewport.rs"]
 mod qicut_canvas_viewport;
 #[path = "QiCutCaptionBrowser.rs"]
@@ -414,6 +416,7 @@ const QICUT_CONTROL_CANVAS_TEMPLATE: u16 = 4259;
 const QICUT_CONTROL_CANVAS_GRID_SNAP: u16 = 4265;
 const QICUT_CONTROL_CANVAS_MODEL: u16 = 4263;
 const QICUT_CONTROL_CANVAS_SERVICE_PICKER: u16 = 4264;
+const QICUT_CONTROL_CANVAS_HISTORY: u16 = 4266;
 const QICUT_TRACK_CONTROL_BASE: u16 = 4300;
 const QICUT_TRACK_CONTROL_COUNT: u16 = 25;
 pub(super) const QICUT_MEDIA_PANEL_WIDTH: i32 = 220;
@@ -3038,6 +3041,7 @@ unsafe fn qicut_create_canvas_controls(hwnd: HWND) {
         (QICUT_CONTROL_CANVAS_TO_TIMELINE, "To Timeline"),
         (QICUT_CONTROL_CANVAS_TEMPLATE, "Templates"),
         (QICUT_CONTROL_CANVAS_GRID_SNAP, "Grid: Off"),
+        (QICUT_CONTROL_CANVAS_HISTORY, "History"),
     ] {
         unsafe {
             CreateWindowExW(
@@ -5986,9 +5990,9 @@ unsafe fn qicut_layout_canvas_controls(hwnd: HWND) {
     let available = (right - QICUT_CANVAS_ORIGIN_X - 12).max(1);
     let compact = available < 880;
     let widths = if compact {
-        [100, 38, 42, 42, 40, 50, 44, 44, 50, 44, 48]
+        [100, 34, 36, 40, 38, 46, 42, 42, 48, 36, 42, 50]
     } else {
-        [140, 64, 72, 56, 56, 74, 56, 56, 84, 76, 68]
+        [130, 56, 54, 48, 46, 70, 54, 54, 78, 68, 64, 62]
     };
     let controls = [
         QICUT_CONTROL_CANVAS_BOARD,
@@ -6002,6 +6006,7 @@ unsafe fn qicut_layout_canvas_controls(hwnd: HWND) {
         QICUT_CONTROL_CANVAS_TO_TIMELINE,
         QICUT_CONTROL_CANVAS_TEMPLATE,
         QICUT_CONTROL_CANVAS_GRID_SNAP,
+        QICUT_CONTROL_CANVAS_HISTORY,
     ];
     let combo = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_CANVAS_BOARD)) };
     unsafe {
@@ -6029,6 +6034,7 @@ unsafe fn qicut_layout_canvas_controls(hwnd: HWND) {
                 (QICUT_CONTROL_CANVAS_LINK, "Link"),
                 (QICUT_CONTROL_CANVAS_TO_TIMELINE, "Send"),
                 (QICUT_CONTROL_CANVAS_TEMPLATE, "Tpl"),
+                (QICUT_CONTROL_CANVAS_HISTORY, "Hist"),
                 (
                     QICUT_CONTROL_CANVAS_GRID_SNAP,
                     if grid_snap_enabled {
@@ -6054,6 +6060,7 @@ unsafe fn qicut_layout_canvas_controls(hwnd: HWND) {
                 (QICUT_CONTROL_CANVAS_LINK, "Connect"),
                 (QICUT_CONTROL_CANVAS_TO_TIMELINE, "To Timeline"),
                 (QICUT_CONTROL_CANVAS_TEMPLATE, "Templates"),
+                (QICUT_CONTROL_CANVAS_HISTORY, "History"),
                 (
                     QICUT_CONTROL_CANVAS_GRID_SNAP,
                     if grid_snap_enabled {
@@ -6261,6 +6268,7 @@ unsafe fn qicut_handle_command(hwnd: HWND, command: u16) {
         }
         QICUT_CONTROL_CANVAS_TEMPLATE => qicut_show_canvas_template_menu(hwnd),
         QICUT_CONTROL_CANVAS_GRID_SNAP => qicut_editor::qicut_toggle_canvas_grid_snap(),
+        QICUT_CONTROL_CANVAS_HISTORY => qicut_canvas_history_dialog::qicut_open(hwnd),
         QICUT_CONTROL_SEQUENCE_SETTINGS_SAVE => unsafe {
             qicut_save_sequence_settings_from_controls(hwnd)
         },
@@ -6509,6 +6517,7 @@ unsafe fn qicut_handle_command(hwnd: HWND, command: u16) {
                     | QICUT_CONTROL_CANVAS_TO_TIMELINE
                     | QICUT_CONTROL_CANVAS_TEMPLATE
                     | QICUT_CONTROL_CANVAS_GRID_SNAP
+                    | QICUT_CONTROL_CANVAS_HISTORY
             ) {
                 unsafe {
                     qicut_layout_review_controls(hwnd);
@@ -9970,6 +9979,9 @@ unsafe fn qicut_handle_canvas_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
                     x_px,
                     y_px,
                 ),
+                qicut_editor::QiCutCanvasMadeHistoryTarget::UploadedAsset { asset_id } => {
+                    qicut_editor::qicut_add_canvas_uploaded_asset_at(asset_id, x_px, y_px)
+                }
             })
             .unwrap_or_else(|| {
                 Err(

@@ -5291,6 +5291,131 @@ pub(super) enum QiCutCanvasMadeHistoryTarget {
         project_id: String,
         asset_id: String,
     },
+    UploadedAsset {
+        asset_id: String,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct QiCutCanvasHistoryBrowserEntry {
+    pub target: QiCutCanvasMadeHistoryTarget,
+    pub label: String,
+    pub media_kind: QiCutAssetKind,
+}
+
+pub(super) fn qicut_canvas_history_browser_entries(
+    all_projects: bool,
+    uploaded_only: bool,
+) -> Option<Vec<QiCutCanvasHistoryBrowserEntry>> {
+    let (project, manifest_path, store) = {
+        let state = qicut_lock_state()?;
+        if state.busy || !state.canvas_panel_open || state.canvas_generation_active.is_some() {
+            return None;
+        }
+        state.selected_canvas_board_id.as_ref()?;
+        (
+            state.project.as_ref()?.clone(),
+            state.manifest_path.as_ref()?.clone(),
+            state.store.clone()?,
+        )
+    };
+
+    if uploaded_only {
+        let uploads = qicut_canvas_uploaded_history_menu()?;
+        let entries = uploads
+            .into_iter()
+            .filter_map(|(asset_id, label)| {
+                let asset = project.assets.iter().find(|asset| asset.id == asset_id)?;
+                Some(QiCutCanvasHistoryBrowserEntry {
+                    target: QiCutCanvasMadeHistoryTarget::UploadedAsset { asset_id },
+                    label,
+                    media_kind: asset.kind,
+                })
+            })
+            .collect();
+        return Some(entries);
+    }
+
+    let mut entries = Vec::new();
+    for asset in project.assets.iter().rev().filter(|asset| {
+        asset.linked_source_path.is_none() && qicut_asset_is_generated_history(asset)
+    }) {
+        if store
+            .resolve_asset_path(&asset.relative_path)
+            .is_ok_and(|path| path.is_file())
+        {
+            entries.push(QiCutCanvasHistoryBrowserEntry {
+                target: QiCutCanvasMadeHistoryTarget::CurrentProject {
+                    asset_id: asset.id.clone(),
+                },
+                label: format!(
+                    "{} · {}",
+                    qicut_canvas_history_media_label(asset.kind),
+                    qicut_canvas_made_history_asset_label(asset)
+                ),
+                media_kind: asset.kind,
+            });
+        }
+    }
+    if !all_projects {
+        return Some(entries);
+    }
+
+    let Ok(recent_projects) =
+        QiCutRecentProjectStore::for_current_user().and_then(|store| store.list())
+    else {
+        return Some(entries);
+    };
+    let mut seen_project_ids = HashSet::from([project.project_id.clone()]);
+    for recent in recent_projects {
+        if qicut_same_manifest_path(&recent.manifest_path, &manifest_path) {
+            continue;
+        }
+        let Ok(source_store) = QiCutProjectStore::open(&recent.manifest_path) else {
+            continue;
+        };
+        let Ok(source_project) = source_store.snapshot() else {
+            continue;
+        };
+        if source_project.project_id != recent.project_id
+            || !seen_project_ids.insert(source_project.project_id.clone())
+        {
+            continue;
+        }
+        for asset in source_project.assets.iter().rev().filter(|asset| {
+            asset.linked_source_path.is_none() && qicut_asset_is_generated_history(asset)
+        }) {
+            if !source_store
+                .resolve_asset_path(&asset.relative_path)
+                .is_ok_and(|path| path.is_file())
+            {
+                continue;
+            }
+            entries.push(QiCutCanvasHistoryBrowserEntry {
+                target: QiCutCanvasMadeHistoryTarget::OtherProject {
+                    manifest_path: source_store.manifest_path().to_path_buf(),
+                    project_id: source_project.project_id.clone(),
+                    asset_id: asset.id.clone(),
+                },
+                label: format!(
+                    "{} · {} — {}",
+                    qicut_canvas_history_media_label(asset.kind),
+                    qicut_canvas_made_history_asset_label(asset),
+                    qicut_canvas_menu_label(&source_project.name, 64)
+                ),
+                media_kind: asset.kind,
+            });
+        }
+    }
+    Some(entries)
+}
+
+fn qicut_canvas_history_media_label(kind: QiCutAssetKind) -> &'static str {
+    match kind {
+        QiCutAssetKind::Image => "Image",
+        QiCutAssetKind::Video => "Video",
+        QiCutAssetKind::Audio => "Audio",
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -7132,6 +7257,9 @@ pub(super) fn qicut_canvas_uploaded_history_menu() -> Option<Vec<(String, String
                 return None;
             }
             let asset = project.assets.iter().find(|asset| asset.id == *asset_id)?;
+            if qicut_asset_is_generated_history(asset) {
+                return None;
+            }
             let name = title
                 .as_deref()
                 .filter(|title| !title.trim().is_empty())
@@ -7167,7 +7295,6 @@ pub(super) fn qicut_canvas_uploaded_history_menu() -> Option<Vec<(String, String
             let name: String = name.chars().take(80).collect();
             Some((asset.id.clone(), format!("{kind}: {name}")))
         })
-        .take(50)
         .collect();
     Some(entries)
 }
