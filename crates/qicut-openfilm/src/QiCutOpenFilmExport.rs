@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use qicut_project::{
     QiCutAnimatedProperty, QiCutAssetKind, QiCutClip, QiCutClipSource, QiCutCustomMaskCss,
-    QiCutEffect, QiCutLayerContent, QiCutObjectFit, QiCutProject, QiCutTrack, QiCutTrackKind,
+    QiCutEffect, QiCutObjectFit, QiCutProject, QiCutTrack, QiCutTrackKind,
     QiCutTransformProjection, QiCutWebVttDocument, qicut_format_webvtt_document,
     qicut_parse_cube_lut,
 };
@@ -433,27 +433,10 @@ pub fn qicut_export_openfilm_sequence_with_compositions_and_luts(
             ));
             continue;
         };
-        let has_paragraph_spacing = composition.layers.iter().any(|layer| {
-            matches!(
-                &layer.content,
-                QiCutLayerContent::Text {
-                    paragraph_spacing_px: Some(spacing),
-                    text_gradient_fill,
-                    ..
-                } if *spacing > 0.0 && text_gradient_fill.is_some()
-            )
-        });
-        if has_paragraph_spacing {
-            diagnostics.push(format!(
-                "Composition '{}' combines non-zero paragraph spacing with a text gradient, which is outside the editable static OpenFilm page subset; its page is omitted.",
-                composition.id
-            ));
-        } else {
-            diagnostics.push(format!(
-                "Composition '{}' is outside the editable static OpenFilm page subset or the package page-size bound; its page is omitted.",
-                composition.id
-            ));
-        }
+        diagnostics.push(format!(
+            "Composition '{}' is outside the editable static OpenFilm page subset or the package page-size bound; its page is omitted.",
+            composition.id
+        ));
     }
     for (composition_id, relative_path) in composition_paths {
         let Some(composition) = project
@@ -469,27 +452,10 @@ pub fn qicut_export_openfilm_sequence_with_compositions_and_luts(
         let Some(page) =
             qicut_openfilm_static_composition_page(project, composition, asset_paths, lut_paths)
         else {
-            let has_paragraph_spacing = composition.layers.iter().any(|layer| {
-                matches!(
-                    &layer.content,
-                    QiCutLayerContent::Text {
-                        paragraph_spacing_px: Some(spacing),
-                        text_gradient_fill,
-                        ..
-                    } if *spacing > 0.0 && text_gradient_fill.is_some()
-                )
-            });
-            if has_paragraph_spacing {
-                diagnostics.push(format!(
-                    "Composition '{}' combines non-zero paragraph spacing with a text gradient, which is outside the editable static OpenFilm page subset; its page is omitted.",
-                    composition.id
-                ));
-            } else {
-                diagnostics.push(format!(
-                    "Composition '{}' contains a nested timeline or layers outside the static editable OpenFilm page subset; its page is omitted.",
-                    composition.id
-                ));
-            }
+            diagnostics.push(format!(
+                "Composition '{}' contains a nested timeline, unsupported layers, or content outside the static editable OpenFilm page subset; its page is omitted.",
+                composition.id
+            ));
             continue;
         };
         if total_page_bytes.saturating_add(page.len()) > QICUT_OPENFILM_EXPORT_MAX_PAGE_BYTES {

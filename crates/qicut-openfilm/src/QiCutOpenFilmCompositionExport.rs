@@ -127,8 +127,6 @@ pub(super) fn qicut_openfilm_static_composition_asset_ids(
                 && text_gradient_fill
                     .as_deref()
                     .is_none_or(qicut_openfilm_page_gradient_fill_is_supported)
-                && paragraph_spacing_px
-                    .is_none_or(|spacing| spacing == 0.0 || text_gradient_fill.is_none())
                 && !(text_fill_color.is_some() && text_gradient_fill.is_some()) => {}
             QiCutLayerContent::Shape { fill, .. }
                 if qicut_openfilm_page_color_is_supported(fill) => {}
@@ -432,9 +430,7 @@ pub(super) fn qicut_openfilm_static_composition_page(
                 styles.push(format!("text-transform:{text_transform}"));
                 styles.push("white-space:pre-wrap".to_owned());
                 let paragraph_spacing = paragraph_spacing_px.unwrap_or(0.0);
-                let (paragraph_markup, paragraph_attributes) = if paragraph_spacing > 0.0
-                    && text_gradient_fill.is_none()
-                {
+                let (paragraph_markup, paragraph_attributes) = if paragraph_spacing > 0.0 {
                     let line_height = line_height_px.unwrap_or(*font_size_px * 1.2);
                     (
                         qicut_openfilm_text_paragraph_markup(text, line_height, paragraph_spacing),
