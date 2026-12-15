@@ -416,6 +416,7 @@ fn qicut_decode_community_media_catalog(
     let packs = qicut_decode_community_packs(json.get("packs"))?;
     let mut seen = HashSet::with_capacity(raw_items.len());
     let mut records = Vec::with_capacity(raw_items.len());
+    let mut group_origins = HashMap::<String, bool>::new();
     let mut skipped_items = 0usize;
     for raw in raw_items {
         let id = raw
@@ -434,7 +435,7 @@ fn qicut_decode_community_media_catalog(
             continue;
         }
         let version = qicut_required_u64(raw, "version", "community item version")?;
-        if version == 0 {
+        if version == 0 || version > 9_007_199_254_740_991 {
             return Err("community item version must be positive".to_owned());
         }
         let revision = qicut_required_sha(raw, "revision", "community item revision")?;
@@ -504,12 +505,22 @@ fn qicut_decode_community_media_catalog(
             )
         } else {
             (
-                format!("{}/{}", by.to_lowercase(), item_slug),
+                format!("{}/{}", by.to_lowercase(), id.replace('/', "-")),
                 name.clone(),
                 by.clone(),
                 None,
             )
         };
+        let is_pack_group = packs.contains_key(id);
+        match group_origins.get(&group_id) {
+            Some(true) if is_pack_group => {}
+            Some(_) => {
+                return Err("community catalog contains a duplicate pack group ID".to_owned());
+            }
+            None => {
+                group_origins.insert(group_id.clone(), is_pack_group);
+            }
+        }
         let file_manifest = files
             .get(&main_file)
             .ok_or_else(|| "community media file is missing from its manifest".to_owned())?;
@@ -584,11 +595,11 @@ fn qicut_decode_community_packs(
     let mut seen_items = HashSet::new();
     for raw in raw_packs {
         let id = qicut_required_string(raw, "id", 64, "community pack ID")?;
-        if !qicut_valid_slug(&id) || !seen_pack_ids.insert(id.clone()) {
+        if !qicut_valid_slug(&id) {
             return Err("community pack ID is invalid or duplicated".to_owned());
         }
         let version = qicut_required_u64(raw, "version", "community pack version")?;
-        if version == 0 {
+        if version == 0 || version > 9_007_199_254_740_991 {
             return Err("community pack version must be positive".to_owned());
         }
         qicut_required_sha(raw, "revision", "community pack revision")?;
@@ -596,10 +607,14 @@ fn qicut_decode_community_packs(
         if !qicut_valid_creator(&by) {
             return Err("community pack creator is invalid".to_owned());
         }
+        let pack_id = format!("{}/{}", by.to_lowercase(), id);
+        if !seen_pack_ids.insert(pack_id) {
+            return Err("community pack ID is invalid or duplicated".to_owned());
+        }
         let name = qicut_required_localized_names(raw.get("name"), "community pack name")?;
         qicut_required_string(raw, "about", 300, "community pack description")?;
         let license = match raw.get("license") {
-            None | Some(Value::Null) => None,
+            None => None,
             Some(Value::String(value))
                 if value.chars().count() <= 200 && !value.chars().any(char::is_control) =>
             {
@@ -767,10 +782,13 @@ fn qicut_required_string(
 }
 
 fn qicut_required_u64(value: &Value, field: &str, description: &str) -> Result<u64, String> {
-    value
+    let number = value
         .get(field)
-        .and_then(Value::as_u64)
-        .ok_or_else(|| format!("{description} is missing or invalid"))
+        .and_then(Value::as_f64)
+        .filter(|number| number.is_finite() && *number >= 0.0 && number.fract() == 0.0)
+        .filter(|number| *number <= u64::MAX as f64)
+        .ok_or_else(|| format!("{description} is missing or invalid"))?;
+    Ok(number as u64)
 }
 
 fn qicut_required_sha(value: &Value, field: &str, description: &str) -> Result<String, String> {
