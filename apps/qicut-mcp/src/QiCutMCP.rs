@@ -143,15 +143,14 @@ mod qicut_xmeml_import;
 use qicut_caption_word_timing::qicut_apply_caption_word_timing;
 use qicut_core::{
     QICUT_DESKTOP_CONTEXT_FILE_NAME, QiCutClipDuplicateTarget, QiCutClipMoveTarget,
-    QiCutClipTrimEdge, QiCutClipTrimTarget, QiCutCommunityTrackImport,
-    QiCutCompositionKeyframeMutation, QiCutCompositionKeyframeRef,
-    QiCutCompositionLayerKeyframesBatch, QiCutCtfLutBakeQuality, QiCutEditCommand,
-    QiCutFreezeFrameMode, QiCutFreezeFrameRequest, QiCutLinkedAssetRelink, QiCutMediaAssetInfo,
-    QiCutMediaImportBatchEntry, QiCutMediaImportPlacementOptions, QiCutMediaImportRequest,
-    QiCutMutationResult, QiCutProjectStore, QiCutRippleTrimEdge, QiCutTimelineClipKeyframesBatch,
-    QiCutTimelineClipboard, QiCutTimelineKeyframeMutation, QiCutTimelineKeyframeRef,
-    QiCutTimelinePasteMode, QiCutTrackCaptionBatch, QiCutTrackClipBatch, QiCutTrackTransitionBatch,
-    QiCutUserMediaLocationStore, qicut_plan_media_import_timeline,
+    QiCutClipTrimEdge, QiCutClipTrimTarget, QiCutCompositionKeyframeMutation,
+    QiCutCompositionKeyframeRef, QiCutCompositionLayerKeyframesBatch, QiCutCtfLutBakeQuality,
+    QiCutEditCommand, QiCutFreezeFrameMode, QiCutFreezeFrameRequest, QiCutLinkedAssetRelink,
+    QiCutMediaAssetInfo, QiCutMediaImportBatchEntry, QiCutMediaImportPlacementOptions,
+    QiCutMediaImportRequest, QiCutMutationResult, QiCutProjectStore, QiCutRippleTrimEdge,
+    QiCutTimelineClipKeyframesBatch, QiCutTimelineClipboard, QiCutTimelineKeyframeMutation,
+    QiCutTimelineKeyframeRef, QiCutTimelinePasteMode, QiCutTrackCaptionBatch, QiCutTrackClipBatch,
+    QiCutTrackTransitionBatch, QiCutUserMediaLocationStore, qicut_plan_media_import_timeline,
     qicut_timeline_clipboard_with_captions,
 };
 use qicut_elevenlabs_voice_clones::{
@@ -22205,6 +22204,7 @@ impl QiCutMcpServer {
         else {
             return Self::response_error("NOT_FOUND", "sequence_id was not found");
         };
+        let sequence_dimensions = (sequence.width, sequence.height);
         let Some(anchor_track) = sequence
             .tracks
             .iter()
@@ -22238,302 +22238,45 @@ impl QiCutMcpServer {
                 );
             }
         };
-        let wrapper = match qicut_community_media_library::qicut_build_community_template_wrapper(
-            &download,
-            (sequence.width, sequence.height),
-        ) {
-            Ok(wrapper) => wrapper,
-            Err(error) => return Self::response_error("COMMUNITY_TEMPLATE_INVALID", error),
-        };
-        let temporary_directory = match tempfile::tempdir() {
-            Ok(directory) => directory,
-            Err(error) => {
-                return Self::response_error("COMMUNITY_TEMPLATE_IMPORT_FAILED", error.to_string());
-            }
-        };
-        let files_directory = temporary_directory.path().join("files");
-        if let Err(error) = fs::create_dir_all(&files_directory) {
-            return Self::response_error("COMMUNITY_TEMPLATE_IMPORT_FAILED", error.to_string());
-        }
-        for (path, bytes) in &download.package_files {
-            let Some(file_name) = path.strip_prefix("files/") else {
-                return Self::response_error(
-                    "COMMUNITY_TEMPLATE_INVALID",
-                    "community template contained a file outside its local files directory",
-                );
-            };
-            if file_name.is_empty()
-                || file_name.contains(['/', '\\'])
-                || !file_name.bytes().all(|byte| {
-                    byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"-.".contains(&byte)
-                })
-            {
-                return Self::response_error(
-                    "COMMUNITY_TEMPLATE_INVALID",
-                    "community template contains an unsafe local file name",
-                );
-            }
-            if let Err(error) = fs::write(files_directory.join(file_name), bytes) {
-                return Self::response_error("COMMUNITY_TEMPLATE_IMPORT_FAILED", error.to_string());
-            }
-        }
-        let film_path = temporary_directory.path().join("film.html");
-        if let Err(error) = fs::write(&film_path, &wrapper.html) {
-            return Self::response_error("COMMUNITY_TEMPLATE_IMPORT_FAILED", error.to_string());
-        }
-        let template_name = download
-            .name
-            .get("en")
-            .or_else(|| download.name.get("zh-CN"))
-            .cloned()
-            .unwrap_or_else(|| download.source_id.clone());
-        let imported = match QiCutOpenFilmImporter::from_environment()
-            .import_file(
-                &film_path,
-                "qicut_community_template_import",
-                template_name.clone(),
-            )
-            .await
-        {
-            Ok(imported) => imported,
-            Err(error) => {
-                return Self::response_error("COMMUNITY_TEMPLATE_IMPORT_FAILED", error.to_string());
-            }
-        };
-        let diagnostics = imported.diagnostics;
-        let skipped_element_count = imported.skipped_element_count;
-        let imported_clip_count = imported.imported_clip_count;
-        let created_lut_files = imported.created_lut_files;
-        let created_font_files = imported.created_font_files;
-        let mut imported_project = imported.project;
-        let temporary_root = match fs::canonicalize(temporary_directory.path()) {
-            Ok(root) => root,
-            Err(error) => {
-                for path in created_lut_files.iter().chain(&created_font_files) {
-                    let _ = fs::remove_file(path);
-                }
-                return Self::response_error("COMMUNITY_TEMPLATE_IMPORT_FAILED", error.to_string());
-            }
-        };
-        let actual_track_count = imported_project
-            .sequences
-            .first()
-            .map_or(0, |sequence| sequence.tracks.len());
-        let has_import_diagnostics = skipped_element_count > 0 || !diagnostics.is_empty();
-        let counts_match = imported_clip_count == wrapper.clip_count
-            && actual_track_count == wrapper.track_count
-            && imported_project.compositions.len() == wrapper.composition_count;
-        let counts_exceed_package = imported_clip_count > wrapper.clip_count
-            || actual_track_count > wrapper.track_count
-            || imported_project.compositions.len() > wrapper.composition_count;
-        let conversion_error = if actual_track_count == 0 || imported_clip_count == 0 {
-            Some("community group produced no usable native timeline clips".to_owned())
-        } else if counts_exceed_package || (!counts_match && !has_import_diagnostics) {
-            Some("community group did not convert to its declared native clip, track, and page counts".to_owned())
-        } else if !created_lut_files.is_empty()
-            || !created_font_files.is_empty()
-            || !imported_project.fonts.is_empty()
-            || !imported_project.luts.is_empty()
-            || !imported_project.color_grade_layers.is_empty()
-        {
-            Some("community template requires font, LUT, or color-grade sidecars outside the supported package subset".to_owned())
-        } else if has_import_diagnostics && !input.allow_partial.unwrap_or(false) {
-            Some("native template conversion reported unsupported content; inspect diagnostics and retry with allow_partial=true only if the omitted content is acceptable".to_owned())
-        } else {
-            None
-        };
-        if let Some(error) = conversion_error {
-            for path in created_lut_files.iter().chain(&created_font_files) {
-                let _ = fs::remove_file(path);
-            }
-            let details = diagnostics
-                .iter()
-                .take(24)
-                .map(|diagnostic| {
-                    format!(
-                        "{} at {}: {}",
-                        diagnostic.code, diagnostic.path, diagnostic.message
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(" | ");
-            return Self::response_error(
-                "COMMUNITY_TEMPLATE_IMPORT_INCOMPLETE",
-                format!(
-                    "{error}; skipped elements: {skipped_element_count}; diagnostics: {details}"
-                ),
-            );
-        }
-        let id_scope = format!(
-            "{:x}",
-            Sha256::digest(
-                format!("{}:{}", download.community_asset_id, input.operation_id).as_bytes()
-            )
-        );
-        let id_scope = &id_scope[..32];
-        let provenance = QiCutAssetProvenance {
-            source: format!(
-                "qicut://library/openfilm/community/{}@v{}-{}",
-                download.source_id, download.version, download.revision
-            ),
-            license: download.license.clone(),
-            attribution: Some(format!("OpenFilm community contributor: {}", download.by)),
-            generation: None,
-        };
-        let mut asset_ids = HashMap::with_capacity(imported_project.assets.len());
-        let mut entries = Vec::with_capacity(imported_project.assets.len());
-        for (index, asset) in imported_project.assets.iter().enumerate() {
-            let Some(relative_name) = asset.relative_path.strip_prefix("files/") else {
-                return Self::response_error(
-                    "COMMUNITY_TEMPLATE_IMPORT_FAILED",
-                    "static importer referenced a media file outside the verified template package",
-                );
-            };
-            if relative_name.is_empty() || relative_name.contains(['/', '\\']) {
-                return Self::response_error(
-                    "COMMUNITY_TEMPLATE_IMPORT_FAILED",
-                    "static importer produced an unsafe package media path",
-                );
-            }
-            let media_path = match fs::canonicalize(temporary_root.join(&asset.relative_path)) {
-                Ok(path) if path.starts_with(&temporary_root) && path.is_file() => path,
-                _ => {
-                    return Self::response_error(
-                        "COMMUNITY_TEMPLATE_IMPORT_FAILED",
-                        "static importer media could not be resolved inside the verified package",
-                    );
-                }
-            };
-            let asset_id = format!("qicut_community_template_{id_scope}_asset_{index}");
-            asset_ids.insert(asset.id.clone(), asset_id.clone());
-            entries.push(QiCutMediaImportBatchEntry {
-                asset_id,
-                source_path: media_path.to_string_lossy().into_owned(),
-                kind: asset.kind,
-                duration_us: asset.duration_us,
-                media_dimensions: asset.media_dimensions,
-                media_probe: asset.media_probe.clone(),
-                provenance: Some(provenance.clone()),
-            });
-        }
-        let composition_ids = imported_project
-            .compositions
-            .iter()
-            .enumerate()
-            .map(|(index, composition)| {
-                (
-                    composition.id.clone(),
-                    format!("qicut_community_template_{id_scope}_composition_{index}"),
-                )
-            })
-            .collect::<HashMap<_, _>>();
-        for composition in &mut imported_project.compositions {
-            let Some(composition_id) = composition_ids.get(&composition.id) else {
-                return Self::response_error(
-                    "COMMUNITY_TEMPLATE_IMPORT_FAILED",
-                    "composition ID mapping failed",
-                );
-            };
-            composition.id.clone_from(composition_id);
-            composition.source_document_path = None;
-            composition.provenance = Some(provenance.clone());
-            for layer in &mut composition.layers {
-                match &mut layer.content {
-                    qicut_project::QiCutLayerContent::Asset { asset_id } => {
-                        let Some(mapped) = asset_ids.get(asset_id) else {
-                            return Self::response_error(
-                                "COMMUNITY_TEMPLATE_IMPORT_FAILED",
-                                "page image mapping failed",
-                            );
-                        };
-                        asset_id.clone_from(mapped);
-                    }
-                    qicut_project::QiCutLayerContent::Composition { composition_id } => {
-                        let Some(mapped) = composition_ids.get(composition_id) else {
-                            return Self::response_error(
-                                "COMMUNITY_TEMPLATE_IMPORT_FAILED",
-                                "nested page mapping failed",
-                            );
-                        };
-                        composition_id.clone_from(mapped);
-                    }
-                    _ => {}
-                }
-            }
-        }
-        let mut imported_tracks = imported_project
-            .sequences
-            .first_mut()
-            .map(|sequence| std::mem::take(&mut sequence.tracks))
-            .unwrap_or_default();
-        let mut slot_clip_ids = HashMap::new();
-        let mut slot_sample_asset_ids = HashMap::new();
-        let mut clip_counter = 0usize;
-        for (track_index, track) in imported_tracks.iter_mut().enumerate() {
-            track.id = format!("qicut_community_template_{id_scope}_track_{track_index}");
-            track.name = format!(
-                "OpenFilm Template · {template_name} · Track {}",
-                track_index + 1
-            );
-            for clip in &mut track.clips {
-                let old_clip_id = clip.id.clone();
-                let new_clip_id =
-                    format!("qicut_community_template_{id_scope}_clip_{clip_counter}");
-                clip_counter += 1;
-                if let Some(slot) = wrapper
-                    .slots
-                    .iter()
-                    .find(|slot| slot.source_clip_id == old_clip_id)
-                {
-                    slot_clip_ids.insert(slot.slot, new_clip_id.clone());
-                    if let QiCutClipSource::Asset { asset_id } = &clip.source
-                        && let Some(mapped_asset_id) = asset_ids.get(asset_id)
-                    {
-                        slot_sample_asset_ids.insert(slot.slot, mapped_asset_id.clone());
-                    }
-                }
-                clip.id = new_clip_id;
-                match &mut clip.source {
-                    QiCutClipSource::Asset { asset_id } => {
-                        let Some(mapped) = asset_ids.get(asset_id) else {
-                            return Self::response_error(
-                                "COMMUNITY_TEMPLATE_IMPORT_FAILED",
-                                "timeline image mapping failed",
-                            );
-                        };
-                        asset_id.clone_from(mapped);
-                    }
-                    QiCutClipSource::Composition { composition_id } => {
-                        let Some(mapped) = composition_ids.get(composition_id) else {
-                            return Self::response_error(
-                                "COMMUNITY_TEMPLATE_IMPORT_FAILED",
-                                "timeline page mapping failed",
-                            );
-                        };
-                        composition_id.clone_from(mapped);
-                    }
-                }
-            }
-        }
-        let store = self.store.clone();
-        let sequence_id = input.sequence_id.clone();
-        let anchor_track_id = input.anchor_track_id.clone();
-        let position_us = input.position_us;
-        let expected_revision = input.expected_revision;
         let operation_id = input.operation_id.clone();
+        let plan = match qicut_community_media_library::qicut_prepare_community_template_import(
+            &download,
+            &input.sequence_id,
+            &input.anchor_track_id,
+            input.position_us,
+            &operation_id,
+            sequence_dimensions,
+            input.allow_partial.unwrap_or(false),
+        )
+        .await
+        {
+            Ok(plan) => plan,
+            Err(error) => return Self::response_error(error.code(), error.to_string()),
+        };
+        let inserted_track_ids = plan.inserted_track_ids.clone();
+        let slots = plan
+            .wrapper
+            .slots
+            .iter()
+            .map(|slot| {
+                json!({
+                    "slot": slot.slot,
+                    "clip_id": plan.slot_clip_ids.get(&slot.slot),
+                    "sample_asset_id": plan.slot_sample_asset_ids.get(&slot.slot),
+                    "sample_file": slot.source_file
+                })
+            })
+            .collect::<Vec<_>>();
+        let declared_duration_ms = plan.wrapper.declared_duration_ms;
+        let duration_us = plan.wrapper.duration_ms.saturating_mul(1_000);
+        let composition_count = plan.wrapper.composition_count;
+        let imported_clip_count = plan.imported_clip_count;
+        let skipped_element_count = plan.skipped_element_count;
+        let diagnostics = plan.diagnostics.clone();
+        let store = self.store.clone();
+        let expected_revision = input.expected_revision;
         let import_result = tokio::task::spawn_blocking(move || {
-            store.import_media_files_with_community_tracks(
-                entries,
-                QiCutCommunityTrackImport {
-                    sequence_id,
-                    anchor_track_id,
-                    position_us,
-                    tracks: imported_tracks,
-                    compositions: imported_project.compositions,
-                },
-                expected_revision,
-                &operation_id,
-            )
+            plan.commit(&store, expected_revision, &operation_id)
         })
         .await;
         match import_result {
@@ -22548,19 +22291,14 @@ impl QiCutMcpServer {
                 "catalog_stale": download.catalog_stale,
                 "sequence_id": input.sequence_id,
                 "anchor_track_id": input.anchor_track_id,
-                "inserted_track_ids": (0..wrapper.track_count).map(|index| format!("qicut_community_template_{id_scope}_track_{index}")).collect::<Vec<_>>(),
+                "inserted_track_ids": inserted_track_ids,
                 "position_us": input.position_us,
-                "declared_duration_ms": wrapper.declared_duration_ms,
-                "duration_us": wrapper.duration_ms.saturating_mul(1_000),
+                "declared_duration_ms": declared_duration_ms,
+                "duration_us": duration_us,
                 "asset_count": assets.len(),
-                "composition_count": wrapper.composition_count,
+                "composition_count": composition_count,
                 "clip_count": imported_clip_count,
-                "slots": wrapper.slots.iter().map(|slot| json!({
-                    "slot": slot.slot,
-                    "clip_id": slot_clip_ids.get(&slot.slot),
-                    "sample_asset_id": slot_sample_asset_ids.get(&slot.slot),
-                    "sample_file": slot.source_file
-                })).collect::<Vec<_>>(),
+                "slots": slots,
                 "skipped_element_count": skipped_element_count,
                 "diagnostics": diagnostics,
                 "allow_partial": input.allow_partial.unwrap_or(false),
@@ -22572,7 +22310,6 @@ impl QiCutMcpServer {
             Err(error) => Self::response_error("INTERNAL", error.to_string()),
         }
     }
-
     #[tool(
         name = "clip.apply_community_sticker_idle",
         description = "Apply the idle loop declared by one exact versioned OpenFilm community sticker to a timeline clip that uses the matching imported sticker image. The sticker must first be imported with media.community_take and added to an unlocked video or overlay track. QiCut verifies the catalog version and asset provenance, then maps bounce/wiggle/pulse/float/spin/pop to a native persisted loop preset in one revision-checked undoable edit. pulse and float map directly; the other visual motions use the closest native preset approximation. Use clip.motion_preset.clear with slot=loop to restore the previous animation."

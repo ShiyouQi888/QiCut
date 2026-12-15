@@ -90,9 +90,12 @@ enum QiCutCommunityDialogEntry {
 }
 
 enum QiCutCommunitySelectedAction {
+    Filter(String),
     Media(String),
     TextStyle(String),
     Page(String),
+    Template(String),
+    StickerIdle(String),
 }
 
 pub(super) fn qicut_open(parent: HWND) -> Result<(), String> {
@@ -259,7 +262,7 @@ unsafe extern "system" fn qicut_community_window_proc(
                         if qicut_selected_is_page(window) {
                             qicut_apply_selected_page(window);
                         } else if qicut_selected_is_filter(window) {
-                            qicut_apply_selected_filter(window);
+                            qicut_apply_selected_filter_or_sticker_idle(window);
                         } else if qicut_selected_is_text_style(window) {
                             qicut_apply_selected_text_style(window);
                         } else {
@@ -272,7 +275,7 @@ unsafe extern "system" fn qicut_community_window_proc(
                         0
                     }
                     (QICUT_COMMUNITY_APPLY_FILTER, 0) => {
-                        qicut_apply_selected_filter(window);
+                        qicut_apply_selected_filter_or_sticker_idle(window);
                         0
                     }
                     (QICUT_COMMUNITY_CLOSE, 0) => {
@@ -290,7 +293,7 @@ unsafe extern "system" fn qicut_community_window_proc(
                 if qicut_selected_is_page(window) {
                     qicut_apply_selected_page(window);
                 } else if qicut_selected_is_filter(window) {
-                    qicut_apply_selected_filter(window);
+                    qicut_apply_selected_filter_or_sticker_idle(window);
                 } else if qicut_selected_is_text_style(window) {
                     qicut_apply_selected_text_style(window);
                 } else {
@@ -346,6 +349,7 @@ unsafe fn qicut_create_controls(window: HWND) {
         "Text styles",
         "Community effects",
         "Community transitions",
+        "Community templates",
     ] {
         let label = qicut_wide(label);
         unsafe { SendMessageW(category, CB_ADDSTRING, 0, label.as_ptr() as LPARAM) };
@@ -590,18 +594,30 @@ fn qicut_start_search(window: HWND, offset: usize, refresh: bool) {
         5 => "text",
         6 => "effect",
         7 => "transition",
+        8 => "template",
         _ => "music",
     }
     .to_owned();
     let action_label = match category.as_str() {
         "text" => "Apply Text Style",
-        "effect" | "transition" => "Apply at Playhead",
+        "effect" | "transition" | "template" => "Apply at Playhead",
+        "sticker" => "Apply Sticker Idle Animation",
+        "filter" => "Apply Community Filter",
         _ => "Download and Add to Timeline",
+    };
+    let secondary_action_label = if category == "sticker" {
+        "Apply Sticker Idle Animation"
+    } else {
+        "Apply Community Filter"
     };
     unsafe {
         SetWindowTextW(
             GetDlgItem(window, i32::from(QICUT_COMMUNITY_TAKE)),
             qicut_wide(action_label).as_ptr(),
+        );
+        SetWindowTextW(
+            GetDlgItem(window, i32::from(QICUT_COMMUNITY_APPLY_FILTER)),
+            qicut_wide(secondary_action_label).as_ptr(),
         );
     }
     let generation = {
@@ -722,7 +738,7 @@ fn qicut_decode_search_result(
         .get("items")
         .cloned()
         .ok_or_else(|| "Community catalog response has no items".to_owned())?;
-    let entries = if matches!(category, "effect" | "transition") {
+    let entries = if matches!(category, "effect" | "transition" | "template") {
         serde_json::from_value::<Vec<QiCutCommunityPageItem>>(items)
             .map_err(|_| {
                 "Community catalog returned invalid effect or transition metadata".to_owned()
@@ -1020,16 +1036,20 @@ fn qicut_select_current(window: HWND) {
             let media_type = item.media_type.as_deref().unwrap_or(item.category.as_str());
             let license = item.license.as_deref().unwrap_or("No license declared");
             let pack_name = qicut_pack_name(&item.group_name);
+            let idle_animation = item
+                .idle_animation
+                .as_deref()
+                .map_or_else(|| "None".to_owned(), str::to_owned);
             (
                 format!(
-                    "{}\r\n\r\nType: {media_type}\r\nDuration: {duration}\r\nCreator: {}\r\nPack: {pack_name}\r\nLicense: {license}\r\n\r\n{}\r\n\r\nVerified item ID:\r\n{}\r\n\r\nThe media file is checked against the community catalog's byte count and SHA-256 before QiCut imports it.",
+                    "{}\r\n\r\nType: {media_type}\r\nDuration: {duration}\r\nCreator: {}\r\nPack: {pack_name}\r\nLicense: {license}\r\nIdle motion: {idle_animation}\r\n\r\n{}\r\n\r\nVerified item ID:\r\n{}\r\n\r\nThe media file is checked against the community catalog's byte count and SHA-256 before QiCut imports it. For a sticker idle motion, select the matching imported image clip and use Apply Sticker Idle Animation.",
                     qicut_entry_title(&entry),
                     item.by,
                     item.about,
                     item.id
                 ),
                 qicut_entry_is_importable(&entry),
-                false,
+                item.category == "sticker" && item.idle_animation.is_some(),
             )
         }
         QiCutCommunityDialogEntry::Filter(item) => {
@@ -1068,11 +1088,24 @@ fn qicut_select_current(window: HWND) {
         }
         QiCutCommunityDialogEntry::Page(item) => {
             let license = item.license.as_deref().unwrap_or("No license declared");
+            let page_type = if item.category == "template" {
+                format!(
+                    "OpenFilm community template\r\nPackage files: {}\r\nDeclared picture slots: {}",
+                    item.package_file_count,
+                    item.slots.unwrap_or_default()
+                )
+            } else {
+                format!("OpenFilm community {}", item.category)
+            };
+            let action_help = if item.category == "template" {
+                "QiCut verifies the package files and converts supported static HTML, CSS and images into a native multi-track group. Apply at Playhead inserts the group above an unlocked video or overlay track. Unsupported page behavior is reported before the timeline changes."
+            } else {
+                "QiCut verifies the package files, converts supported static HTML and CSS into native composition layers, then places the result at the playhead on an unlocked overlay track. Effects begin at the playhead; transitions are centered there. Unsupported page behavior is reported before the timeline changes."
+            };
             (
                 format!(
-                    "{}\r\n\r\nType: OpenFilm community {}\r\nDuration: {:.3} seconds\r\nCreator: {}\r\nPack: {}\r\nLicense: {license}\r\n\r\n{}\r\n\r\nExact versioned page ID:\r\n{}\r\n\r\nQiCut verifies the package files, converts supported static HTML and CSS into native composition layers, then places the result at the playhead on an unlocked overlay track. Effects begin at the playhead; transitions are centered there. Unsupported page behavior is reported before the timeline changes.",
+                    "{}\r\n\r\nType: {page_type}\r\nDuration: {:.3} seconds\r\nCreator: {}\r\nPack: {}\r\nLicense: {license}\r\n\r\n{}\r\n\r\nExact versioned page ID:\r\n{}\r\n\r\n{action_help}",
                     qicut_entry_title(&entry),
-                    item.category,
                     item.duration_ms as f64 / 1000.0,
                     item.by,
                     qicut_pack_name(&item.group_name),
@@ -1221,6 +1254,10 @@ fn qicut_take_selected(window: HWND) {
                     QiCutCommunityDialogEntry::Media(_) | QiCutCommunityDialogEntry::Filter(_) => {
                         None
                     }
+                    QiCutCommunityDialogEntry::Page(item) if item.category == "template" => Some((
+                        state.parent as HWND,
+                        QiCutCommunitySelectedAction::Template(item.community_asset_id.clone()),
+                    )),
                     QiCutCommunityDialogEntry::Page(item) => Some((
                         state.parent as HWND,
                         QiCutCommunitySelectedAction::Page(item.community_asset_id.clone()),
@@ -1231,11 +1268,14 @@ fn qicut_take_selected(window: HWND) {
     let Some((parent, action)) = selected else {
         qicut_set_status(
             window,
-            "Select community media or a native text style first",
+            "Select community media, a text style, an effect, a transition, or a template first",
         );
         return;
     };
     let result = match action {
+        QiCutCommunitySelectedAction::Filter(filter_id) => {
+            qicut_editor::qicut_spawn_community_filter_apply(parent, filter_id)
+        }
         QiCutCommunitySelectedAction::Media(community_asset_id) => {
             qicut_editor::qicut_spawn_community_library_media(parent, community_asset_id)
         }
@@ -1245,6 +1285,12 @@ fn qicut_take_selected(window: HWND) {
         QiCutCommunitySelectedAction::Page(community_asset_id) => {
             qicut_editor::qicut_spawn_community_page_apply(parent, community_asset_id)
         }
+        QiCutCommunitySelectedAction::Template(community_asset_id) => {
+            qicut_editor::qicut_spawn_community_template_apply(parent, community_asset_id)
+        }
+        QiCutCommunitySelectedAction::StickerIdle(community_asset_id) => {
+            qicut_editor::qicut_spawn_community_sticker_idle_apply(parent, community_asset_id)
+        }
     };
     match result {
         Ok(()) => qicut_close(window),
@@ -1252,7 +1298,7 @@ fn qicut_take_selected(window: HWND) {
     }
 }
 
-fn qicut_apply_selected_filter(window: HWND) {
+fn qicut_apply_selected_filter_or_sticker_idle(window: HWND) {
     let selected = qicut_community_context().lock().ok().and_then(|context| {
         context.as_ref().and_then(|state| {
             (state.window == window as isize)
@@ -1263,8 +1309,19 @@ fn qicut_apply_selected_filter(window: HWND) {
                 })
                 .flatten()
                 .and_then(|entry| match entry {
-                    QiCutCommunityDialogEntry::Filter(item) => {
-                        Some((state.parent as HWND, item.filter_id.clone()))
+                    QiCutCommunityDialogEntry::Filter(item) => Some((
+                        state.parent as HWND,
+                        QiCutCommunitySelectedAction::Filter(item.filter_id.clone()),
+                    )),
+                    QiCutCommunityDialogEntry::Media(item)
+                        if item.category == "sticker" && item.idle_animation.is_some() =>
+                    {
+                        Some((
+                            state.parent as HWND,
+                            QiCutCommunitySelectedAction::StickerIdle(
+                                item.community_asset_id.clone(),
+                            ),
+                        ))
                     }
                     QiCutCommunityDialogEntry::Media(_)
                     | QiCutCommunityDialogEntry::TextStyle(_)
@@ -1272,11 +1329,23 @@ fn qicut_apply_selected_filter(window: HWND) {
                 })
         })
     });
-    let Some((parent, filter_id)) = selected else {
-        qicut_set_status(window, "Select a community filter first");
+    let Some((parent, action)) = selected else {
+        qicut_set_status(
+            window,
+            "Select a community filter or sticker with a declared idle motion",
+        );
         return;
     };
-    match qicut_editor::qicut_spawn_community_filter_apply(parent, filter_id) {
+    let result = match action {
+        QiCutCommunitySelectedAction::Filter(filter_id) => {
+            qicut_editor::qicut_spawn_community_filter_apply(parent, filter_id)
+        }
+        QiCutCommunitySelectedAction::StickerIdle(community_asset_id) => {
+            qicut_editor::qicut_spawn_community_sticker_idle_apply(parent, community_asset_id)
+        }
+        _ => Err("The selected community action is not available here".to_owned()),
+    };
+    match result {
         Ok(()) => qicut_close(window),
         Err(error) => qicut_set_status(window, &error),
     }
@@ -1324,20 +1393,30 @@ fn qicut_apply_selected_page(window: HWND) {
                 })
                 .flatten()
                 .and_then(|entry| match entry {
-                    QiCutCommunityDialogEntry::Page(item) => {
-                        Some((state.parent as HWND, item.community_asset_id.clone()))
-                    }
+                    QiCutCommunityDialogEntry::Page(item) => Some((
+                        state.parent as HWND,
+                        item.community_asset_id.clone(),
+                        item.category.clone(),
+                    )),
                     QiCutCommunityDialogEntry::Media(_)
                     | QiCutCommunityDialogEntry::Filter(_)
                     | QiCutCommunityDialogEntry::TextStyle(_) => None,
                 })
         })
     });
-    let Some((parent, community_asset_id)) = selected else {
-        qicut_set_status(window, "Select a community effect or transition first");
+    let Some((parent, community_asset_id, category)) = selected else {
+        qicut_set_status(
+            window,
+            "Select a community effect, transition, or template first",
+        );
         return;
     };
-    match qicut_editor::qicut_spawn_community_page_apply(parent, community_asset_id) {
+    let result = if category == "template" {
+        qicut_editor::qicut_spawn_community_template_apply(parent, community_asset_id)
+    } else {
+        qicut_editor::qicut_spawn_community_page_apply(parent, community_asset_id)
+    };
+    match result {
         Ok(()) => qicut_close(window),
         Err(error) => qicut_set_status(window, &error),
     }

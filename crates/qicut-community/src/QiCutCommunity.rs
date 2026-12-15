@@ -9,3 +9,8 @@ pub use qicut_community_media_library::*;
 mod qicut_community_page_import;
 
 pub use qicut_community_page_import::*;
+
+#[path = "QiCutCommunityTemplateImport.rs"]
+mod qicut_community_template_import;
+
+pub use qicut_community_template_import::*;

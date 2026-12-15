@@ -1215,6 +1215,7 @@ version = "0.1.0"
 name = "qicut-community"
 version = "0.1.0"
 dependencies = [
+ "qicut-core",
  "qicut-media",
  "qicut-openfilm",
  "qicut-project",

@@ -26774,6 +26774,146 @@ fn qicut_apply_community_page(
     })
 }
 
+pub(super) fn qicut_spawn_community_template_apply(
+    hwnd: HWND,
+    community_asset_id: String,
+) -> Result<(), String> {
+    let (store, project, sequence_id) = qicut_operation_context()?;
+    let sequence = project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == sequence_id)
+        .ok_or_else(|| "The active sequence no longer exists".to_owned())?;
+    let anchor_track_id = sequence
+        .tracks
+        .iter()
+        .find(|track| {
+            !track.locked && matches!(track.kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay)
+        })
+        .map(|track| track.id.clone())
+        .ok_or_else(|| {
+            "Add or unlock a video or overlay track before applying a community template".to_owned()
+        })?;
+    let sequence_dimensions = (sequence.width, sequence.height);
+    let expected_revision = project.revision;
+    let position_us = qicut_current_playhead_us();
+    qicut_mark_busy("Verifying and importing OpenFilm community template…")?;
+    let stamp = qicut_timestamp();
+    let hwnd_token = hwnd as usize;
+    thread::spawn(move || {
+        let result = qicut_apply_community_template(
+            &store,
+            QiCutCommunityTemplateApplyRequest {
+                expected_revision,
+                sequence_id,
+                anchor_track_id,
+                community_asset_id,
+                position_us,
+                sequence_dimensions,
+                stamp,
+            },
+        );
+        qicut_finish_operation(hwnd_token as HWND, result);
+    });
+    Ok(())
+}
+
+struct QiCutCommunityTemplateApplyRequest {
+    expected_revision: u64,
+    sequence_id: String,
+    anchor_track_id: String,
+    community_asset_id: String,
+    position_us: u64,
+    sequence_dimensions: (u32, u32),
+    stamp: u128,
+}
+
+fn qicut_apply_community_template(
+    store: &QiCutProjectStore,
+    request: QiCutCommunityTemplateApplyRequest,
+) -> Result<QiCutUiOperationResult, String> {
+    let QiCutCommunityTemplateApplyRequest {
+        expected_revision,
+        sequence_id,
+        anchor_track_id,
+        community_asset_id,
+        position_us,
+        sequence_dimensions,
+        stamp,
+    } = request;
+    let download = qicut_community::qicut_download_community_template(&community_asset_id)?;
+    let project = store.snapshot().map_err(|error| error.to_string())?;
+    if project.revision != expected_revision {
+        return Err(format!(
+            "Project changed while the community template was being verified (expected revision {expected_revision}, current revision {})",
+            project.revision
+        ));
+    }
+    let sequence = project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == sequence_id)
+        .ok_or_else(|| "The active sequence no longer exists".to_owned())?;
+    let anchor_track = sequence
+        .tracks
+        .iter()
+        .find(|track| track.id == anchor_track_id)
+        .ok_or_else(|| "The template anchor track no longer exists".to_owned())?;
+    if anchor_track.locked
+        || !matches!(
+            anchor_track.kind,
+            QiCutTrackKind::Video | QiCutTrackKind::Overlay
+        )
+    {
+        return Err("The template anchor track is locked or no longer available".to_owned());
+    }
+    if (sequence.width, sequence.height) != sequence_dimensions {
+        return Err("The active sequence dimensions changed during template import".to_owned());
+    }
+    let operation_id = format!("desktop_community_template_{stamp:x}");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .map_err(|error| error.to_string())?;
+    let plan = runtime
+        .block_on(qicut_community::qicut_prepare_community_template_import(
+            &download,
+            &sequence_id,
+            &anchor_track_id,
+            position_us,
+            &operation_id,
+            sequence_dimensions,
+            false,
+        ))
+        .map_err(|error| error.to_string())?;
+    let track_count = plan.wrapper.track_count;
+    let composition_count = plan.wrapper.composition_count;
+    let clip_count = plan.imported_clip_count;
+    let skipped_element_count = plan.skipped_element_count;
+    let slot_count = plan.wrapper.slots.len();
+    let (assets, _) = plan
+        .commit(store, expected_revision, &operation_id)
+        .map_err(|error| error.to_string())?;
+    let project = store.snapshot().map_err(|error| error.to_string())?;
+    let stale_note = if download.catalog_stale {
+        " using the last verified catalog because refresh failed"
+    } else {
+        ""
+    };
+    Ok(QiCutUiOperationResult {
+        status: format!(
+            "Applied community template{}: {track_count} tracks, {clip_count} clips, {composition_count} page compositions, {} media assets, {slot_count} picture slots, {skipped_element_count} skipped elements (one undo step)",
+            stale_note,
+            assets.len()
+        ),
+        project: Some(project),
+        selected_track_id: Some(anchor_track_id.to_owned()),
+        selected_clip_id: None,
+        playhead_us: Some(position_us),
+        preview: None,
+    })
+}
+
 pub(super) fn qicut_spawn_community_filter_apply(
     hwnd: HWND,
     filter_id: String,
@@ -26846,6 +26986,174 @@ pub(super) fn qicut_spawn_community_filter_apply(
         qicut_finish_operation(hwnd_token as HWND, result);
     });
     Ok(())
+}
+
+pub(super) fn qicut_spawn_community_sticker_idle_apply(
+    hwnd: HWND,
+    community_asset_id: String,
+) -> Result<(), String> {
+    let (store, project, sequence_id) = qicut_operation_context()?;
+    let (clip_id, selection_count) = {
+        let state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        let clip_id = state.selected_clip_id.clone().or_else(|| {
+            (state.selected_clip_ids.len() == 1)
+                .then(|| state.selected_clip_ids.first().cloned())
+                .flatten()
+        });
+        (clip_id, state.selected_clip_ids.len())
+    };
+    if selection_count > 1 {
+        return Err(
+            "Select exactly one imported sticker clip before applying its idle motion".to_owned(),
+        );
+    }
+    let clip_id = clip_id.ok_or_else(|| {
+        "Select the imported sticker image clip before applying its idle motion".to_owned()
+    })?;
+    let sequence = project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == sequence_id)
+        .ok_or_else(|| "The active sequence no longer exists".to_owned())?;
+    let track = sequence
+        .tracks
+        .iter()
+        .find(|track| track.clips.iter().any(|clip| clip.id == clip_id))
+        .ok_or_else(|| "The selected sticker clip is not in the active sequence".to_owned())?;
+    if track.locked || !matches!(track.kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay) {
+        return Err("The sticker clip must be on an unlocked video or overlay track".to_owned());
+    }
+    let clip = track
+        .clips
+        .iter()
+        .find(|clip| clip.id == clip_id)
+        .ok_or_else(|| "The selected sticker clip no longer exists".to_owned())?;
+    let QiCutClipSource::Asset { asset_id } = &clip.source else {
+        return Err(
+            "The selected sticker clip must use an imported community image asset".to_owned(),
+        );
+    };
+    if project
+        .assets
+        .iter()
+        .find(|asset| asset.id == *asset_id)
+        .is_none_or(|asset| asset.kind != QiCutAssetKind::Image)
+    {
+        return Err("The selected clip is not backed by a community sticker image".to_owned());
+    }
+    let expected_revision = project.revision;
+    let playhead_us = qicut_current_playhead_us();
+    qicut_mark_busy("Verifying and applying community sticker idle motion…")?;
+    let stamp = qicut_timestamp();
+    let hwnd_token = hwnd as usize;
+    thread::spawn(move || {
+        let result = qicut_apply_community_sticker_idle(
+            &store,
+            expected_revision,
+            &sequence_id,
+            &clip_id,
+            &community_asset_id,
+            stamp,
+            playhead_us,
+        );
+        qicut_finish_operation(hwnd_token as HWND, result);
+    });
+    Ok(())
+}
+
+fn qicut_apply_community_sticker_idle(
+    store: &QiCutProjectStore,
+    expected_revision: u64,
+    sequence_id: &str,
+    clip_id: &str,
+    community_asset_id: &str,
+    stamp: u128,
+    playhead_us: u64,
+) -> Result<QiCutUiOperationResult, String> {
+    let idle_motion = qicut_community::qicut_community_sticker_idle_motion(community_asset_id)?;
+    let project = store.snapshot().map_err(|error| error.to_string())?;
+    if project.revision != expected_revision {
+        return Err(format!(
+            "Project changed while the sticker idle motion was being verified (expected revision {expected_revision}, current revision {})",
+            project.revision
+        ));
+    }
+    let target = project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == sequence_id)
+        .and_then(|sequence| {
+            sequence
+                .tracks
+                .iter()
+                .find(|track| track.clips.iter().any(|clip| clip.id == clip_id))
+                .and_then(|track| {
+                    track
+                        .clips
+                        .iter()
+                        .find(|clip| clip.id == clip_id)
+                        .map(|clip| (clip, track))
+                })
+        })
+        .ok_or_else(|| {
+            "The selected sticker clip is no longer in the active sequence".to_owned()
+        })?;
+    let QiCutClipSource::Asset { asset_id } = &target.0.source else {
+        return Err(
+            "The selected sticker clip must use an imported community image asset".to_owned(),
+        );
+    };
+    let asset = project
+        .assets
+        .iter()
+        .find(|asset| asset.id == *asset_id)
+        .ok_or_else(|| "The sticker clip asset is no longer registered".to_owned())?;
+    if asset.kind != QiCutAssetKind::Image
+        || asset.provenance.as_ref().map(|value| value.source.as_str())
+            != Some(idle_motion.provenance_source.as_str())
+        || target.1.locked
+        || !matches!(
+            target.1.kind,
+            QiCutTrackKind::Video | QiCutTrackKind::Overlay
+        )
+    {
+        return Err(
+            "The clip must use this exact community sticker image on an unlocked video or overlay track"
+                .to_owned(),
+        );
+    }
+    store
+        .apply(
+            &format!("desktop_community_sticker_idle_{stamp:x}"),
+            expected_revision,
+            QiCutEditCommand::ApplyClipMotionPreset {
+                clip_id: clip_id.to_owned(),
+                preset_id: idle_motion.native_preset_id.clone(),
+                duration_us: None,
+            },
+        )
+        .map_err(|error| error.to_string())?;
+    let project = store.snapshot().map_err(|error| error.to_string())?;
+    Ok(QiCutUiOperationResult {
+        status: format!(
+            "Applied community sticker idle motion {}{} (one undo step)",
+            idle_motion.idle_animation,
+            if idle_motion.mapping_is_approximate {
+                format!(
+                    " with native approximation {}",
+                    idle_motion.native_preset_id
+                )
+            } else {
+                String::new()
+            }
+        ),
+        project: Some(project),
+        selected_track_id: Some(target.1.id.clone()),
+        selected_clip_id: Some(clip_id.to_owned()),
+        playhead_us: Some(playhead_us),
+        preview: None,
+    })
 }
 
 pub(super) fn qicut_spawn_community_text_style_apply(
