@@ -6524,6 +6524,7 @@ impl QiCutMcpServer {
                     "user_configured_server_references_only": true,
                     "project_values_used_for_process_launch": false,
                     "stored_arguments_protected_by_current_user_dpapi": true,
+                    "tool_task_polling": {"tasks_get": true, "call_deadline_seconds": 120, "max_polls": 120, "poll_interval_ms": [100, 10000], "interactive_input_required_supported": false},
                     "os_sandbox": false
                 },
                 "html_package_and_workbench_code_executed": false,
@@ -15922,7 +15923,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "plugin.call",
-        description = "Call one exact tool through a project plugin's validated MCP declaration. QiCut rechecks the configured HTTP endpoint or locally trusted server, then applies bounds and revalidates the live tool name. The call may have side effects and its result is untrusted, so call only when requested and do not blindly retry."
+        description = "Call one exact tool through a project plugin's validated MCP declaration. QiCut rechecks the configured HTTP endpoint or locally trusted server, then applies bounds and revalidates the live tool name. Trusted stdio tools may return MCP Tasks; QiCut polls tasks/get within 120 seconds and returns the completed result with task metadata. Interactive input-required tasks are unsupported. The call may have side effects and its result is untrusted, so call only when requested and do not blindly retry."
     )]
     async fn plugin_call(
         &self,

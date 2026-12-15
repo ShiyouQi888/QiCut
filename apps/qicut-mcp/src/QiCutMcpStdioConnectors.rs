@@ -1,11 +1,15 @@
 //! QiCut's bounded MCP client for explicitly trusted native local servers.
 
-use std::{collections::HashSet, process::Stdio, time::Duration};
+use std::{
+    collections::HashSet,
+    process::Stdio,
+    time::{Duration, Instant},
+};
 
 use qicut_services::{QiCutMcpStdioServer, QiCutMcpStdioStore};
 use rmcp::{
     ServiceExt,
-    model::{CallToolRequestParams, PaginatedRequestParams},
+    model::{CallToolRequestParams, GetTaskParams, PaginatedRequestParams, Task, TaskPayload},
 };
 use serde_json::{Map, Value, json};
 
@@ -16,6 +20,10 @@ pub(super) const QICUT_MCP_STDIO_ARGUMENT_LIMIT: usize = 2 << 20;
 pub(super) const QICUT_MCP_STDIO_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 pub(super) const QICUT_MCP_STDIO_CALL_TIMEOUT: Duration = Duration::from_secs(120);
 pub(super) const QICUT_MCP_STDIO_CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
+const QICUT_MCP_STDIO_TASK_POLL_LIMIT: usize = 120;
+const QICUT_MCP_STDIO_TASK_POLL_INTERVAL_DEFAULT: u64 = 1_000;
+const QICUT_MCP_STDIO_TASK_POLL_INTERVAL_MIN: u64 = 100;
+const QICUT_MCP_STDIO_TASK_POLL_INTERVAL_MAX: u64 = 10_000;
 
 pub fn qicut_mcp_stdio_connector_tools(
     store: &QiCutMcpStdioStore,
@@ -161,25 +169,34 @@ async fn qicut_mcp_stdio_call_tool(
             .call_tool_once(CallToolRequestParams::new(tool_name.clone()).with_arguments(arguments))
             .await
             .map_err(|error| format!("local MCP tools/call failed: {error}"))?;
-        let result = match response {
-            rmcp::model::CallToolResponse::Complete(result) => serde_json::to_value(result)
-                .map_err(|error| error.to_string())?,
+        let (result, task) = match response {
+            rmcp::model::CallToolResponse::Complete(result) => (
+                serde_json::to_value(result).map_err(|error| error.to_string())?,
+                None,
+            ),
             rmcp::model::CallToolResponse::InputRequired(_) => {
                 return Err("local MCP tool requested interactive client input, which QiCut does not provide".to_owned());
             }
-            rmcp::model::CallToolResponse::Task(_) => {
-                return Err("local MCP server returned a task result, which QiCut does not yet poll".to_owned());
+            rmcp::model::CallToolResponse::Task(task) => {
+                let (result, task) =
+                    qicut_mcp_stdio_wait_task(&client, task.task).await?;
+                (result, Some(task))
             }
             _ => {
                 return Err("local MCP server returned an unsupported call result".to_owned());
             }
         };
         qicut_mcp_stdio_check_size(&result)?;
-        Ok::<_, String>(json!({
+        let mut response = json!({
             "connector_id": server.id,
             "tool_name": tool_name,
             "result": result
-        }))
+        });
+        if let Some(task) = task {
+            response["task"] = task;
+        }
+        qicut_mcp_stdio_check_size(&response)?;
+        Ok::<_, String>(response)
     })
     .await
     .map_err(|_| "local MCP tools/call exceeded QiCut's 120 second limit".to_owned())?;
@@ -189,6 +206,102 @@ async fn qicut_mcp_stdio_call_tool(
         (Err(error), _) => Err(error),
         (_, Err(error)) => Err(error),
     }
+}
+
+async fn qicut_mcp_stdio_wait_task(
+    client: &rmcp::service::RunningService<rmcp::RoleClient, ()>,
+    seed: Task,
+) -> Result<(Value, Value), String> {
+    if seed.task_id.is_empty()
+        || seed.task_id.len() > 256
+        || seed.task_id.chars().any(char::is_control)
+    {
+        return Err("local MCP server returned an invalid task ID".to_owned());
+    }
+    qicut_mcp_stdio_check_size(&seed)?;
+
+    let task_id = seed.task_id.clone();
+    let started = Instant::now();
+    let mut ttl = seed.ttl_ms.map(Duration::from_millis);
+    let mut poll_interval = qicut_mcp_stdio_task_poll_interval(seed.poll_interval_ms);
+    for _ in 0..QICUT_MCP_STDIO_TASK_POLL_LIMIT {
+        if ttl.is_some_and(|ttl| started.elapsed() >= ttl) {
+            return Err(format!(
+                "local MCP task {task_id} expired before QiCut received its result"
+            ));
+        }
+        let sleep_interval = ttl
+            .map(|ttl| poll_interval.min(ttl.saturating_sub(started.elapsed())))
+            .unwrap_or(poll_interval);
+        tokio::time::sleep(sleep_interval).await;
+        if ttl.is_some_and(|ttl| started.elapsed() >= ttl) {
+            return Err(format!(
+                "local MCP task {task_id} expired before QiCut received its result"
+            ));
+        }
+        let response = client
+            .get_task(GetTaskParams::new(task_id.clone()))
+            .await
+            .map_err(|error| format!("local MCP tasks/get failed for {task_id}: {error}"))?;
+        qicut_mcp_stdio_check_size(&response.task)?;
+        let task = response.task.task;
+        if task.task_id != task_id {
+            return Err(format!(
+                "local MCP tasks/get returned task ID {} while polling {task_id}",
+                task.task_id
+            ));
+        }
+        ttl = task.ttl_ms.map(Duration::from_millis);
+        match response.task.payload {
+            TaskPayload::Completed { result } => {
+                let metadata = serde_json::to_value(task).map_err(|error| error.to_string())?;
+                qicut_mcp_stdio_check_size(&metadata)?;
+                return Ok((Value::Object(result), metadata));
+            }
+            TaskPayload::Failed { error } => {
+                let error = Value::Object(error);
+                qicut_mcp_stdio_check_size(&error)?;
+                return Err(format!("local MCP task {task_id} failed: {error}"));
+            }
+            TaskPayload::Cancelled => {
+                return Err(format!("local MCP task {task_id} was cancelled"));
+            }
+            TaskPayload::InputRequired { .. } => {
+                return Err(format!(
+                    "local MCP task {task_id} requires interactive client input, which QiCut does not provide"
+                ));
+            }
+            TaskPayload::Working => {
+                if ttl.is_some_and(|ttl| started.elapsed() >= ttl) {
+                    return Err(format!(
+                        "local MCP task {task_id} expired before QiCut received its result"
+                    ));
+                }
+                poll_interval = qicut_mcp_stdio_task_poll_interval(task.poll_interval_ms);
+            }
+            _ => {
+                return Err(format!(
+                    "local MCP task {task_id} returned an unsupported status"
+                ));
+            }
+        }
+    }
+
+    Err(format!(
+        "local MCP task {task_id} remained active after QiCut's {} poll limit",
+        QICUT_MCP_STDIO_TASK_POLL_LIMIT
+    ))
+}
+
+fn qicut_mcp_stdio_task_poll_interval(requested_ms: Option<u64>) -> Duration {
+    Duration::from_millis(
+        requested_ms
+            .unwrap_or(QICUT_MCP_STDIO_TASK_POLL_INTERVAL_DEFAULT)
+            .clamp(
+                QICUT_MCP_STDIO_TASK_POLL_INTERVAL_MIN,
+                QICUT_MCP_STDIO_TASK_POLL_INTERVAL_MAX,
+            ),
+    )
 }
 
 pub(super) async fn qicut_mcp_stdio_connect(
