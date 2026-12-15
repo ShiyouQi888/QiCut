@@ -13,6 +13,10 @@ Selected media clips can be moved, resized, and rotated directly in the preview 
 
 The source of truth is a portable QiCut project manifest plus referenced assets. The first manifest is named QiCut.project.json and declares schema version 1.
 
+## Sequence canvas reframe
+
+`QiCutSequenceReframe.rs` owns aspect-ratio and pixel-size changes as a project-domain operation. It resolves picture dimensions from the registered asset probe or nested composition, computes the same fitted-picture rectangle and normalized center mapping used by OpenFilm's canvas-fit workflow, then updates the sequence, clip boxes, base positions, position/anchor keyframes, and replaceable motion snapshots in one core mutation. Free cover/fill picture clips remain canvas-sized; free contain clips become bounded boxes so effects and masks follow the fitted picture. Audio assets and composition-internal layouts are untouched. `sequence.reframe` and the native Sequence Settings panel call the same `ReframeSequence` command; `sequence.update` remains a settings-only edit. The operation inherits the project store's revision checks, operation idempotency, validation, and undo/redo.
+
 ## Native Explorer media drops
 
 The desktop window accepts Windows `WM_DROPFILES` file drops and forwards decoded paths to the same asynchronous import entry point used by the media picker. `QiCutShellFileDrop.rs` owns and releases each `HDROP` handle, bounds a batch to 32 paths and each UTF-16 path to 32,767 code units, and rejects incomplete path reads before the editor sees them. A dropped SRT or WebVTT file follows the existing caption import path. Media batches share the core placement planner and import transaction with MCP: a drop inside an enabled timeline media lane maps to its visible track and time, with frame/clip/caption snapping when Snap is on; incompatible media in a mixed batch falls back to its matching editable track while preserving order and per-track sequence. Drops outside the timeline append to compatible tracks. Single and multiple media files register assets and add clips in one undo step.

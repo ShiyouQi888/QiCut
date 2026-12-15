@@ -2034,7 +2034,7 @@ unsafe fn qicut_draw_inspector(
                 return;
             };
             qicut_draw_text(hdc, left + 16, 94, "SEQUENCE SETTINGS", QICUT_TEXT);
-            if bottom < 440 || right - left < 212 {
+            if bottom < 480 || right - left < 212 {
                 qicut_draw_text(
                     hdc,
                     left + 16,
@@ -2065,7 +2065,7 @@ unsafe fn qicut_draw_inspector(
             qicut_draw_text(
                 hdc,
                 left + 16,
-                386,
+                426,
                 &format!(
                     "Current: {}×{} · {}/{} fps · {} Hz",
                     sequence.width,
@@ -2079,8 +2079,8 @@ unsafe fn qicut_draw_inspector(
             qicut_draw_text(
                 hdc,
                 left + 16,
-                410,
-                "Save creates one undoable edit.",
+                450,
+                "Resize & Fit remaps picture placement and keeps one undo step.",
                 QICUT_TEXT_MUTED,
             );
             return;

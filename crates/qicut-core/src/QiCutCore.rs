@@ -46,6 +46,8 @@ mod qicut_media_import_placement;
 mod qicut_media_links;
 #[path = "QiCutProjectPackage.rs"]
 mod qicut_project_package;
+#[path = "QiCutSequenceReframe.rs"]
+mod qicut_sequence_reframe;
 #[path = "QiCutTimelineClipboard.rs"]
 mod qicut_timeline_clipboard;
 #[path = "QiCutTimelineLinkage.rs"]
@@ -410,6 +412,12 @@ pub enum QiCutEditCommand {
         height: u32,
         frame_rate: qicut_project::QiCutRational,
         audio_sample_rate: u32,
+    },
+    /// Change one sequence's canvas and fit its picture clips into the new frame.
+    ReframeSequence {
+        sequence_id: String,
+        width: u32,
+        height: u32,
     },
     DeleteSequence {
         sequence_id: String,
@@ -4363,6 +4371,15 @@ fn apply_command(
             sequence.height = height;
             sequence.frame_rate = frame_rate;
             sequence.audio_sample_rate = audio_sample_rate;
+            Ok(vec![sequence_id])
+        }
+        QiCutEditCommand::ReframeSequence {
+            sequence_id,
+            width,
+            height,
+        } => {
+            qicut_sequence_reframe::qicut_reframe_sequence(project, &sequence_id, width, height)
+                .map_err(QiCutCoreError::InvalidOperation)?;
             Ok(vec![sequence_id])
         }
         QiCutEditCommand::DeleteSequence { sequence_id } => {

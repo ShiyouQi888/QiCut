@@ -9,6 +9,10 @@
 - stdout carries MCP messages only. Diagnostics go to stderr.
 - The server targets the current MCP specification and uses the official Rust RMCP SDK. Protocol compatibility must be exercised against supported hosts before release.
 
+## Sequence canvas reframe
+
+`sequence.reframe` changes one sequence's width and height and fits its picture clips in the same revision-checked, undoable core transaction. It uses each clip's source dimensions and current fit geometry to preserve the clip's fitted-size share and center's normalized placement. Free `contain` clips receive explicit fitted boxes so masks, crops, and rounded corners continue to follow the picture; free `cover` and `fill` clips continue to occupy the whole canvas. Position and anchor animation keyframes, including keyframes saved by replaceable clip-motion presets, are remapped with the clip. Sound clips and composition-internal layout are unchanged. Each side must be 1–16,384 px. `sequence.update` remains the settings-only operation and does not reframe content.
+
 ## Provider cost approval
 
 New billable image, speech, music, and sound-effect requests require `cost_approved_by_user: true` after the user explicitly approves the exact provider, model, and request. This field is required on standalone `image.generate`, `audio.synthesize`, `audio.generate`, `media.openai_image_generate`, `media.google_image_generate`, `media.volcengine_image_generate`, `media.openrouter_image_generate`, `media.fal_image_submit`, plus Canvas `canvas.generate_image`, `canvas.generate_speech`, and `canvas.generate_audio`. With `false`, handlers return `COST_APPROVAL_REQUIRED` before a new provider submission or durable reservation; completed Canvas outputs and matching completed standalone audio.generate assets return without approval or another submission; matching Fal image/audio jobs can resume without another submission. Video tools use the same field and retain their documented task-recovery behavior. QiCut cannot query a live price estimate, so a request to create media alone does not count as approval.

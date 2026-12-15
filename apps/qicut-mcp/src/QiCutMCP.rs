@@ -824,6 +824,16 @@ pub struct QiCutSequenceUpdateInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutSequenceReframeInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    pub sequence_id: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutSequenceDeleteInput {
     pub project_id: String,
     pub expected_revision: u64,
@@ -6662,6 +6672,7 @@ impl QiCutMcpServer {
                 "canvas.to_timeline",
                 "sequence.create",
                 "sequence.update",
+                "sequence.reframe",
                 "sequence.delete",
                 "project.import_openfilm",
                 "project.export_openfilm",
@@ -12486,6 +12497,34 @@ impl QiCutMcpServer {
             height: input.height,
             frame_rate: input.frame_rate,
             audio_sample_rate: input.audio_sample_rate,
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "sequence.reframe",
+        description = "Change a sequence canvas and fit every picture clip to the new frame as one undoable edit. Clip centers and fitted sizes keep their proportional placement; free contain clips become explicit fitted boxes, free cover/fill clips stay full-canvas, sound clips are unchanged, and position/anchor animation keyframes plus replaceable motion snapshots are remapped. Width and height must each be 1..=16384 pixels. Use sequence.update for changing settings without reframing picture geometry."
+    )]
+    async fn sequence_reframe(
+        &self,
+        Parameters(input): Parameters<QiCutSequenceReframeInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let command = QiCutEditCommand::ReframeSequence {
+            sequence_id: input.sequence_id,
+            width: input.width,
+            height: input.height,
         };
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {

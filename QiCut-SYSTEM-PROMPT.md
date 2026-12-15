@@ -13,6 +13,8 @@
 
 ## 修改规则
 
+- **更改序列画幅**：用户要把现有画面适配到新的宽高时，调用 `sequence.reframe`，读取当前工程 revision 和序列尺寸，每边限制在 1–16384 px。它会在一个可撤销核心事务中适配画面片段及位置/锚点动画；声音片段不变。只想修改名称、帧率、音频采样率或尺寸但保留现有几何时，使用 `sequence.update`。完成后重新检查时间线并用 `preview.render_frame` 查看主体画面。
+
 - **多片段动画批量设置**：同一序列要为多个镜头写入关键帧时，使用 `timeline.set_keyframes_batch`；一次可修改最多 999 个不同片段，每个片段最多提交 32 条不同属性轨。所有目标共享一个 revision-checked 可撤销事务；只替换列出的属性轨，其他动画保留。先读取目标序列、片段和 revision，成功后用回执的新 revision 继续，并用 `timeline.inspect` 与 `preview.render_frame` 检查结果。
 - **多片段关键帧局部修改**：只想跨片段插入/更新/删除具体时间点时，用 `timeline.patch_keyframes`，每次最多 2048 条 `upsert`/`remove`。Upsert 只覆盖完全相同的 clip/property/time key，其它时间和轨道保留；remove 必须匹配现存时间点。先读回目标动画，确认所有目标位于同一序列与未锁定轨道且 `(clip_id, property, at_us)` 不重复；整个 patch 共用一次 revision-checked 可撤销事务。需要重写整条属性轨时才用 `timeline.set_keyframes_batch`。
 - **合成多图层动画事务**：同一 composition 需要更新多个图层时，整轨替换调用 `animation.set_keyframes_batch`，最多 999 个 layer、每层 1–32 条属性轨，只替换列出的轨道；精确插入/更新/删除若干点调用 `animation.patch_keyframes`，最多 2048 条操作并保留所有其它时间点；平移一组已有关键帧调用 `animation.move_keyframes`，一次共同的 signed `delta_us`，所有目标需在 composition 时长内且唯一。先用 `animation.inspect` 确认 composition、layer ID、当前关键帧和 revision；一笔调用同时校验最终工程并生成一次撤销记录。提交后回读并在代表时刻用 `preview.render_frame` 验收。

@@ -402,6 +402,7 @@ const QICUT_CONTROL_SEQUENCE_FPS_DENOMINATOR: u16 = 4234;
 const QICUT_CONTROL_SEQUENCE_AUDIO_RATE: u16 = 4235;
 const QICUT_CONTROL_SEQUENCE_SETTINGS_SAVE: u16 = 4236;
 const QICUT_CONTROL_SEQUENCE_SETTINGS_CANCEL: u16 = 4237;
+const QICUT_CONTROL_SEQUENCE_SETTINGS_REFRAME: u16 = 4282;
 const QICUT_CONTROL_MEDIA_NAME: u16 = 4238;
 const QICUT_CONTROL_MEDIA_NAME_APPLY: u16 = 4239;
 const QICUT_CONTROL_REVIEW_BODY: u16 = 4240;
@@ -2666,6 +2667,10 @@ unsafe fn qicut_create_sequence_settings_controls(hwnd: HWND) {
     for (id, label) in [
         (QICUT_CONTROL_SEQUENCE_SETTINGS_SAVE, "Save Settings"),
         (QICUT_CONTROL_SEQUENCE_SETTINGS_CANCEL, "Cancel"),
+        (
+            QICUT_CONTROL_SEQUENCE_SETTINGS_REFRAME,
+            "Resize & Fit Canvas",
+        ),
     ] {
         unsafe {
             CreateWindowExW(
@@ -4180,7 +4185,7 @@ unsafe fn qicut_layout_sequence_settings_controls(hwnd: HWND) {
                     .any(|sequence| Some(&sequence.id) == state.selected_sequence_id.as_ref())
             })
     });
-    let settings = settings_open && timeline_top >= 440 && available_width >= 180;
+    let settings = settings_open && timeline_top >= 480 && available_width >= 180;
     let name = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_SEQUENCE_NAME)) };
     let width = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_SEQUENCE_WIDTH)) };
     let height = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_SEQUENCE_HEIGHT)) };
@@ -4191,6 +4196,7 @@ unsafe fn qicut_layout_sequence_settings_controls(hwnd: HWND) {
     let audio_rate = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_SEQUENCE_AUDIO_RATE)) };
     let save = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_SEQUENCE_SETTINGS_SAVE)) };
     let cancel = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_SEQUENCE_SETTINGS_CANCEL)) };
+    let reframe = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_SEQUENCE_SETTINGS_REFRAME)) };
     let field_width = ((available_width - 24) / 2).max(1);
     let visible = if settings { SW_SHOW } else { SW_HIDE };
     unsafe {
@@ -4209,6 +4215,7 @@ unsafe fn qicut_layout_sequence_settings_controls(hwnd: HWND) {
         MoveWindow(audio_rate, left + 16, 302, available_width, 24, 1);
         MoveWindow(save, left + 16, 346, 124, 28, 1);
         MoveWindow(cancel, left + 148, 346, 90, 28, 1);
+        MoveWindow(reframe, left + 16, 382, 180, 28, 1);
         for control in [
             name,
             width,
@@ -4218,6 +4225,7 @@ unsafe fn qicut_layout_sequence_settings_controls(hwnd: HWND) {
             audio_rate,
             save,
             cancel,
+            reframe,
         ] {
             ShowWindow(control, visible);
         }
@@ -5530,6 +5538,23 @@ unsafe fn qicut_save_sequence_settings_from_controls(hwnd: HWND) -> Result<(), S
     )
 }
 
+unsafe fn qicut_reframe_sequence_canvas_from_controls(hwnd: HWND) -> Result<(), String> {
+    let parse_dimension = |control_id: u16, field_name: &str| -> Result<u32, String> {
+        let value = unsafe { qicut_read_control_text(hwnd, control_id)? };
+        let dimension = value
+            .trim()
+            .parse::<u32>()
+            .map_err(|_| format!("{field_name} must be a whole number"))?;
+        if !(1..=16_384).contains(&dimension) {
+            return Err(format!("{field_name} must be between 1 and 16384"));
+        }
+        Ok(dimension)
+    };
+    let width = parse_dimension(QICUT_CONTROL_SEQUENCE_WIDTH, "Width")?;
+    let height = parse_dimension(QICUT_CONTROL_SEQUENCE_HEIGHT, "Height")?;
+    qicut_editor::qicut_reframe_selected_sequence_canvas(width, height)
+}
+
 unsafe fn qicut_sync_keyframe_controls(hwnd: HWND) {
     let property = unsafe { qicut_selected_keyframe_property(hwnd) };
     qicut_editor::qicut_set_inspector_keyframe_property(property);
@@ -6299,6 +6324,9 @@ unsafe fn qicut_handle_command(hwnd: HWND, command: u16) {
         }
         QICUT_CONTROL_SEQUENCE_SETTINGS_SAVE => unsafe {
             qicut_save_sequence_settings_from_controls(hwnd)
+        },
+        QICUT_CONTROL_SEQUENCE_SETTINGS_REFRAME => unsafe {
+            qicut_reframe_sequence_canvas_from_controls(hwnd)
         },
         QICUT_CONTROL_SEQUENCE_SETTINGS_CANCEL => {
             qicut_editor::qicut_set_sequence_settings_open(false)

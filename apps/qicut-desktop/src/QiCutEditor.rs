@@ -8612,6 +8612,25 @@ pub(super) fn qicut_update_selected_sequence_settings(
     Ok(())
 }
 
+pub(super) fn qicut_reframe_selected_sequence_canvas(
+    width: u32,
+    height: u32,
+) -> Result<(), String> {
+    let (_, _, sequence_id) = qicut_operation_context()?;
+    qicut_apply_command(
+        QiCutEditCommand::ReframeSequence {
+            sequence_id,
+            width,
+            height,
+        },
+        format!("Reframed sequence canvas to {width}×{height}"),
+    )?;
+    if let Some(mut state) = qicut_lock_state() {
+        state.sequence_settings_open = false;
+    }
+    Ok(())
+}
+
 pub(super) fn qicut_delete_selected_sequence() -> Result<(), String> {
     let (_, project, sequence_id) = qicut_operation_context()?;
     if project.sequences.len() <= 1 {
