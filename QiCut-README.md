@@ -8,6 +8,8 @@ The current code is an early foundation, not a completed OpenFilm replacement. T
 
 ## Current implementation
 
+- Internal vision groundwork: `qicut-vision::qicut_retouch_rgb_frame` applies a bounded subset of OpenFilm face settings to one RGB frame using the local Face Landmarker. It is a crate-level frame primitive; timeline preview/export, desktop controls, MCP tools, makeup, face shaping, glasses protection, and temporal processing are still outstanding.
+
 - Typed caption visuals expose ordered `shadow_layers` through MCP and the native Win32 panel, with up to eight CSS-compatible shadow layers, bounded px/em offsets and blur, and an empty array to clear the stack. Legacy single-shadow scalar fields remain supported when the array is omitted.
 
 - Sequence canvas resizing has a read-only `sequence.frame_presets` catalog for OpenFilm ratios and Original, an explicit `sequence.reframe` workflow, and native Sequence Settings controls. A single revision-checked undoable core command adapts fitted picture boxes and position/anchor animations to the new canvas; sound clips and composition-internal layouts remain intact. Unprobed free-contain media stays responsive until its source dimensions are known. `sequence.update` continues to change settings without adapting clip geometry.

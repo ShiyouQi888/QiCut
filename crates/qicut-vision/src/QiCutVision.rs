@@ -4,8 +4,13 @@
 mod qicut_video_preview;
 #[path = "QiCutVisionFaceProtection.rs"]
 mod qicut_vision_face_protection;
+#[path = "QiCutVisionFaceRetouch.rs"]
+mod qicut_vision_face_retouch;
 
 pub use qicut_video_preview::{QiCutVisionVideoFramePreview, qicut_preview_video_cutout_frame};
+pub use qicut_vision_face_retouch::{
+    QiCutVisionFaceRetouchResult, QiCutVisionFaceRetouchSettings, qicut_retouch_rgb_frame,
+};
 
 use std::{
     env, fs,
