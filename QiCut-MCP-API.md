@@ -53,6 +53,8 @@ OpenFilm `project.export_openfilm` does not serialize a timeline-backed composit
 
 ## Project plugin discovery
 
+Project plugins are enabled by default, matching QiCut's existing discovery behavior. `plugin.set_enabled` writes an empty `skills/<plugin-id>/.qicut-disabled` marker under the project lock. A disabled plugin remains visible to `plugin.list` and `plugin.inspect`, but contributes no plugin skill resources and cannot use its declared MCP connectors. Updating a disabled package preserves the marker; uninstall archives it with the package, while a fresh install starts enabled. Toggling activation never executes the plugin's workbench, HTML, JavaScript, or scripts.
+
 QiCut recognizes the OpenFilm project plugin layout under `skills/<plugin-id>/`: `openfilm.json`, optional `.mcp.json`, optional root `SKILL.md`, and optional declared nested `skills/<skill-name>/SKILL.md`. Listing and inspection reject symlinks and traversal, limit metadata to 64 KiB per file / 8 MiB total, and cap scanning at 64 plugins / 256 root entries / 256 nested skill resources (64 per plugin). `plugin.list` and `plugin.inspect` expose only allowlisted metadata.
 
 `plugin.install` accepts bounded JSON and Markdown content, writes only `openfilm.json`, root/nested `SKILL.md` files, and optional MCP references. HTTP entries must name a configured QiCut service; local stdio entries must name a user-trusted QiCut server ID. The project package stores no process command, argument, or environment value. The project folder slug is the stable plugin ID, and every manifest-declared nested skill must be present in the package. Installation stages files in the project skills directory and publishes the completed folder with one same-volume rename.
@@ -107,6 +109,7 @@ The native **Package…** toolbar menu provides the same package format. Desktop
 | skill.catalog.list / skill.catalog.read | Discover the fixed official OpenFilm skill index and read one exact pinned Markdown skill after refreshing the index and checking its manifest. |
 | skill.catalog.install / skill.catalog.update | Install or update one SHA-256-manifested community `SKILL.md` into the current project; prior versions are archived and scripts/companions are never fetched or executed. |
 | plugin.list / plugin.inspect | Read bounded OpenFilm-shaped project plugin metadata, configured HTTP matches or trusted stdio server bindings, declared skill names, and the manifest SHA-256 used for guarded updates. They do not execute plugin code. |
+| plugin.set_enabled | Enable or disable a project plugin; disabled plugins stop contributing skills and all declared MCP connector operations are rejected. |
 | plugin.install | Atomically install metadata/skills and optional references to configured HTTP services or current-user trusted stdio server IDs. Project packages do not install executables. |
 | plugin.update | Replace one installed package using the exact `manifest_sha256` from `plugin.inspect`; stale updates are rejected and the previous package is archived for recovery. |
 | plugin.uninstall | Move one project plugin out of discovery into the project-local recovery archive. |
@@ -121,7 +124,7 @@ The native **Package…** toolbar menu provides the same package format. Desktop
 | mcp.connector.call | Revalidate and call one exact remote MCP tool through its configured endpoint. |
 | mcp.connector.prompts / get_prompt | Discover prompt definitions, then retrieve one exact prompt with string-valued arguments. |
 | mcp.connector.resources / resource_templates / read_resource | Discover resources and templates, then read one exact concrete resource URI. |
-| qicut://projects/{project_id}/plugins-index and /plugins/{plugin_id} | Read the project plugin index or one validated manifest; nested plugin skill resources expose only declared `SKILL.md` files. HTML, package scripts, stdio commands, arbitrary headers, and Workbench code are never exposed or executed. |
+| qicut://projects/{project_id}/plugins-index and /plugins/{plugin_id} | Read the project plugin index or one validated manifest; enabled plugins expose only declared `SKILL.md` resources. Disabled plugins keep metadata inspectable while their skill resources are hidden. HTML, package scripts, stdio commands, arbitrary headers, and Workbench code are never exposed or executed. |
 | audio.transcribe | Transcribe one registered audio/video asset through native Google Gemini, OpenAI Whisper, a configured OpenAI-compatible service, Groq Whisper, or MiMo ASR, returning text, word/segment timing, and source-relative WebVTT. |
 | media.openai_asr_models | Discover QiCut's fixed-origin OpenAI Whisper model and request limits without contacting the provider. |
 | media.google_asr_models | Discover QiCut's fixed-origin Google Gemini transcription model and upload/request policy without contacting the provider. |

@@ -27,6 +27,7 @@ const QICUT_PROJECT_PLUGIN_TOTAL_MAX_BYTES: u64 = 8 * 1024 * 1024;
 const QICUT_PROJECT_PLUGIN_SKILL_MAX_BYTES: u64 = 512 * 1024;
 const QICUT_PROJECT_PLUGIN_SKILL_MAX_COUNT: usize = 64;
 const QICUT_PROJECT_PLUGIN_SKILL_TOTAL_MAX_COUNT: usize = 256;
+const QICUT_PROJECT_PLUGIN_DISABLED_FILE: &str = ".qicut-disabled";
 
 /// Borrowed, already bounded payload used by install and update operations.
 pub struct QiCutProjectPluginPackage<'a> {
@@ -206,6 +207,7 @@ fn qicut_write_project_plugin_package(
             "project plugin scan is truncated; resolve the existing plugin limits first".to_owned(),
         );
     }
+    let mut existing_plugin_disabled = false;
     if replace_existing {
         let Some(existing_plugin) = existing_plugins
             .plugins
@@ -222,6 +224,7 @@ fn qicut_write_project_plugin_package(
                     .to_owned(),
             );
         }
+        existing_plugin_disabled = !existing_plugin.enabled;
     }
     if !replace_existing && existing_plugins.plugins.len() >= QICUT_PROJECT_PLUGIN_MAX_COUNT {
         return Err("project has reached its 64-plugin limit".to_owned());
@@ -247,6 +250,12 @@ fn qicut_write_project_plugin_package(
     fs::create_dir(&staging).map_err(|error| error.to_string())?;
 
     let write_result = (|| {
+        if existing_plugin_disabled {
+            qicut_write_plugin_package_file(
+                &staging.join(QICUT_PROJECT_PLUGIN_DISABLED_FILE),
+                &[],
+            )?;
+        }
         qicut_write_plugin_package_file(&staging.join("openfilm.json"), manifest_json.as_bytes())?;
         if let Some(content) = root_skill {
             qicut_write_plugin_package_file(&staging.join("SKILL.md"), content.as_bytes())?;
@@ -323,6 +332,7 @@ fn qicut_write_project_plugin_package(
         "root_skill_installed": root_skill.is_some(),
         "nested_skill_count": nested_skills.len(),
         "remote_mcp_server_count": connector_names.len(),
+        "enabled": !existing_plugin_disabled,
         "runtime_supported": false,
         "arbitrary_code_executed": false
     }))
@@ -421,6 +431,7 @@ pub struct QiCutProjectPluginListing {
 #[derive(Clone, Debug, Serialize)]
 pub struct QiCutProjectPlugin {
     pub id: String,
+    pub enabled: bool,
     pub manifest_sha256: String,
     pub title: Value,
     pub summary: Value,
@@ -531,6 +542,7 @@ pub fn qicut_list_project_plugins(
         if title.is_empty() {
             continue;
         }
+        let enabled = qicut_project_plugin_enabled(&plugin_folder)?;
         total_bytes += manifest_bytes.len() as u64;
 
         let mcp_servers = if let Some(config_path) = qicut_safe_file(&plugin_folder, ".mcp.json") {
@@ -587,6 +599,7 @@ pub fn qicut_list_project_plugins(
 
         plugins.push(QiCutProjectPlugin {
             id: id.to_owned(),
+            enabled,
             manifest_sha256,
             title: Value::Object(title),
             summary: Value::Object(qicut_localized_strings(manifest.get("summary"), 300)),
@@ -646,6 +659,9 @@ pub fn qicut_read_project_plugin_skill(
     let Some(plugin) = listing.plugins.iter().find(|plugin| plugin.id == plugin_id) else {
         return Ok(None);
     };
+    if !plugin.enabled {
+        return Ok(None);
+    }
     if (skill_name == "root" && !plugin.root_skill_available)
         || (skill_name != "root" && !plugin.nested_skills.iter().any(|name| name == skill_name))
     {
@@ -685,6 +701,62 @@ pub fn qicut_read_project_plugin_skill(
         qicut_read_bounded(&path, QICUT_PROJECT_PLUGIN_SKILL_MAX_BYTES)
             .and_then(|bytes| String::from_utf8(bytes).ok()),
     )
+}
+
+/// Enable or disable one installed project plugin without running its workbench or package code.
+pub fn qicut_set_project_plugin_enabled(
+    project_root: &Path,
+    plugin_id: &str,
+    enabled: bool,
+) -> Result<Value, String> {
+    if !qicut_plugin_id_is_valid(plugin_id) {
+        return Err("plugin_id must be a lowercase slug of 1 through 32 characters".to_owned());
+    }
+    let project_root = fs::canonicalize(project_root).map_err(|error| error.to_string())?;
+    let _project_lock =
+        qicut_core::qicut_acquire_project_lock(&project_root).map_err(|error| error.to_string())?;
+    let skills_root = super::qicut_project_skills::qicut_project_skills_root(&project_root)
+        .ok_or_else(|| "project skills directory does not exist or is unsafe".to_owned())?;
+    let plugin_folder = qicut_safe_directory(&skills_root, &skills_root.join(plugin_id))
+        .ok_or_else(|| format!("project plugin '{plugin_id}' was not found or is unsafe"))?;
+    if qicut_safe_file(&plugin_folder, "openfilm.json").is_none() {
+        return Err(format!(
+            "project plugin '{plugin_id}' has no safe OpenFilm manifest"
+        ));
+    }
+    let marker = plugin_folder.join(QICUT_PROJECT_PLUGIN_DISABLED_FILE);
+    let currently_enabled = qicut_project_plugin_enabled(&plugin_folder)?;
+    if currently_enabled == enabled {
+        return Ok(json!({ "plugin_id": plugin_id, "enabled": enabled, "changed": false }));
+    }
+    if enabled {
+        fs::remove_file(&marker).map_err(|error| error.to_string())?;
+    } else {
+        let mut temporary =
+            tempfile::NamedTempFile::new_in(&plugin_folder).map_err(|error| error.to_string())?;
+        temporary
+            .as_file_mut()
+            .sync_all()
+            .map_err(|error| error.to_string())?;
+        temporary
+            .persist(&marker)
+            .map_err(|error| error.error.to_string())?;
+    }
+    Ok(json!({ "plugin_id": plugin_id, "enabled": enabled, "changed": true }))
+}
+
+fn qicut_project_plugin_enabled(plugin_folder: &Path) -> Result<bool, String> {
+    let marker = plugin_folder.join(QICUT_PROJECT_PLUGIN_DISABLED_FILE);
+    match fs::symlink_metadata(&marker) {
+        Ok(metadata)
+            if metadata.is_file() && !metadata.file_type().is_symlink() && metadata.len() == 0 =>
+        {
+            Ok(false)
+        }
+        Ok(_) => Err("project plugin enable marker is not a safe empty regular file".to_owned()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 fn qicut_safe_directory(root: &Path, requested: &Path) -> Option<PathBuf> {

@@ -89,6 +89,9 @@ pub fn qicut_list_project_skills(project_root: &Path) -> Result<QiCutProjectSkil
         if !qicut_skill_name_is_valid(folder_name) {
             continue;
         }
+        if fs::symlink_metadata(directory.join("openfilm.json")).is_ok() {
+            continue;
+        }
         let Some(skill) = qicut_load_project_skill(&skills_root, folder_name) else {
             continue;
         };
