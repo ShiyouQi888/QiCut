@@ -361,6 +361,10 @@ const QICUT_CONTROL_CAPTION_VISUAL_LINE_HEIGHT: u16 = 4442;
 const QICUT_CONTROL_CAPTION_VISUAL_LINE_HEIGHT_LABEL: u16 = 4443;
 const QICUT_CONTROL_CAPTION_VISUAL_FONT_STRETCH: u16 = 4444;
 const QICUT_CONTROL_CAPTION_VISUAL_FONT_STRETCH_LABEL: u16 = 4445;
+const QICUT_CONTROL_CAPTION_VISUAL_SMALL_CAPS: u16 = 4446;
+const QICUT_CONTROL_CAPTION_VISUAL_SMALL_CAPS_LABEL: u16 = 4447;
+const QICUT_CONTROL_CAPTION_VISUAL_TEXT_TRANSFORM: u16 = 4448;
+const QICUT_CONTROL_CAPTION_VISUAL_TEXT_TRANSFORM_LABEL: u16 = 4449;
 const QICUT_CONTROL_CAPTION_SETTINGS: u16 = 4440;
 const QICUT_CONTROL_CAPTION_BROWSER: u16 = 4450;
 const QICUT_CONTROL_CAPTION_SETTINGS_LABEL: u16 = 4441;
@@ -2830,6 +2834,8 @@ unsafe fn qicut_create_caption_controls(hwnd: HWND) {
         QICUT_CONTROL_CAPTION_VISUAL_SHADOW_COLOR,
         QICUT_CONTROL_CAPTION_VISUAL_LINE_HEIGHT,
         QICUT_CONTROL_CAPTION_VISUAL_FONT_STRETCH,
+        QICUT_CONTROL_CAPTION_VISUAL_SMALL_CAPS,
+        QICUT_CONTROL_CAPTION_VISUAL_TEXT_TRANSFORM,
     ] {
         let class = qicut_wide("EDIT");
         let value = qicut_wide("");
@@ -2895,6 +2901,11 @@ unsafe fn qicut_create_caption_controls(hwnd: HWND) {
             "Line height ×",
         ),
         (QICUT_CONTROL_CAPTION_VISUAL_FONT_STRETCH_LABEL, "Stretch %"),
+        (QICUT_CONTROL_CAPTION_VISUAL_SMALL_CAPS_LABEL, "Small caps"),
+        (
+            QICUT_CONTROL_CAPTION_VISUAL_TEXT_TRANSFORM_LABEL,
+            "Text transform",
+        ),
     ] {
         let class = qicut_wide("STATIC");
         let caption = qicut_wide(label);
@@ -4323,6 +4334,8 @@ unsafe fn qicut_layout_caption_controls(hwnd: HWND) {
         QICUT_CONTROL_CAPTION_VISUAL_SHADOW_COLOR,
         QICUT_CONTROL_CAPTION_VISUAL_LINE_HEIGHT,
         QICUT_CONTROL_CAPTION_VISUAL_FONT_STRETCH,
+        QICUT_CONTROL_CAPTION_VISUAL_SMALL_CAPS,
+        QICUT_CONTROL_CAPTION_VISUAL_TEXT_TRANSFORM,
     ]
     .map(|id| unsafe { GetDlgItem(hwnd, i32::from(id)) });
     let visual_labels = [
@@ -4344,13 +4357,15 @@ unsafe fn qicut_layout_caption_controls(hwnd: HWND) {
         QICUT_CONTROL_CAPTION_VISUAL_SHADOW_COLOR_LABEL,
         QICUT_CONTROL_CAPTION_VISUAL_LINE_HEIGHT_LABEL,
         QICUT_CONTROL_CAPTION_VISUAL_FONT_STRETCH_LABEL,
+        QICUT_CONTROL_CAPTION_VISUAL_SMALL_CAPS_LABEL,
+        QICUT_CONTROL_CAPTION_VISUAL_TEXT_TRANSFORM_LABEL,
     ]
     .map(|id| unsafe { GetDlgItem(hwnd, i32::from(id)) });
     let visual_apply = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_CAPTION_VISUAL_APPLY)) };
     let field_width = ((available_width - 38) / 2).max(1);
-    let styles_text_top = if show_visual_style_controls { 416 } else { 136 };
+    let styles_text_top = if show_visual_style_controls { 446 } else { 136 };
     let styles_height = if show_visual_style_controls {
-        (timeline_top - 508).max(80)
+        (timeline_top - 538).max(80)
     } else {
         (timeline_top - 250).max(100)
     };
@@ -4415,11 +4430,11 @@ unsafe fn qicut_layout_caption_controls(hwnd: HWND) {
         }
         MoveWindow(new_cue, left + 16, 136, 120, 28, 1);
         MoveWindow(styles_apply, left + 16, timeline_top - 74, 108, 28, 1);
-        MoveWindow(visual_apply, left + 16, 376, 108, 28, 1);
+        MoveWindow(visual_apply, left + 16, 402, 108, 28, 1);
         MoveWindow(
             style_scope,
             left + 132,
-            if show_visual_style_controls { 376 } else { 104 },
+            if show_visual_style_controls { 402 } else { 104 },
             (available_width - 116).max(1),
             28,
             1,
@@ -5429,6 +5444,8 @@ unsafe fn qicut_sync_caption_visual_controls(hwnd: HWND) {
         QICUT_CONTROL_CAPTION_VISUAL_SHADOW_COLOR,
         QICUT_CONTROL_CAPTION_VISUAL_LINE_HEIGHT,
         QICUT_CONTROL_CAPTION_VISUAL_FONT_STRETCH,
+        QICUT_CONTROL_CAPTION_VISUAL_SMALL_CAPS,
+        QICUT_CONTROL_CAPTION_VISUAL_TEXT_TRANSFORM,
     ]
     .into_iter()
     .zip(values)
@@ -5464,6 +5481,8 @@ unsafe fn qicut_save_caption_visual_from_controls(hwnd: HWND) -> Result<(), Stri
         read(QICUT_CONTROL_CAPTION_VISUAL_SHADOW_COLOR)?,
         read(QICUT_CONTROL_CAPTION_VISUAL_LINE_HEIGHT)?,
         read(QICUT_CONTROL_CAPTION_VISUAL_FONT_STRETCH)?,
+        read(QICUT_CONTROL_CAPTION_VISUAL_SMALL_CAPS)?,
+        read(QICUT_CONTROL_CAPTION_VISUAL_TEXT_TRANSFORM)?,
     ];
     let family = values[0].clone();
     qicut_editor::qicut_apply_selected_caption_visual_style(values)?;

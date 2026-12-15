@@ -11308,7 +11308,7 @@ fn qicut_caption_transcript_snapshot(
     })
 }
 
-pub(super) fn qicut_selected_caption_visual_values() -> Option<[String; 18]> {
+pub(super) fn qicut_selected_caption_visual_values() -> Option<[String; 20]> {
     let (track_id, styles, _) = qicut_selected_caption_styles()?;
     let state = qicut_lock_state()?;
     let sequence_id = state.selected_sequence_id.as_deref()?;
@@ -11402,11 +11402,23 @@ pub(super) fn qicut_selected_caption_visual_values() -> Option<[String; 18]> {
         visual
             .font_stretch_percent
             .map_or_else(String::new, |percent| percent.to_string()),
+        visual
+            .small_caps
+            .map_or_else(String::new, |small_caps| small_caps.to_string()),
+        visual.text_transform.map_or_else(String::new, |transform| {
+            match transform {
+                QiCutTextTransform::None => "none",
+                QiCutTextTransform::Capitalize => "capitalize",
+                QiCutTextTransform::Uppercase => "uppercase",
+                QiCutTextTransform::Lowercase => "lowercase",
+            }
+            .to_owned()
+        }),
     ])
 }
 
 pub(super) fn qicut_apply_selected_caption_visual_style(
-    values: [String; 18],
+    values: [String; 20],
 ) -> Result<(), String> {
     let [
         font_family,
@@ -11427,6 +11439,8 @@ pub(super) fn qicut_apply_selected_caption_visual_style(
         shadow_color,
         line_height_multiplier,
         font_stretch,
+        small_caps,
+        text_transform,
     ] = values;
     let font_family = font_family.trim();
     let font_family = (!font_family.is_empty()).then(|| font_family.to_owned());
@@ -11506,6 +11520,19 @@ pub(super) fn qicut_apply_selected_caption_visual_style(
     let italic = parse_optional_bool(&italic, "Italic")?;
     let underline = parse_optional_bool(&underline, "Underline")?;
     let strike = parse_optional_bool(&strike, "Strike")?;
+    let small_caps = parse_optional_bool(&small_caps, "Small caps")?;
+    let text_transform = match text_transform.trim().to_ascii_lowercase().as_str() {
+        "" => None,
+        "none" => Some(QiCutTextTransform::None),
+        "capitalize" => Some(QiCutTextTransform::Capitalize),
+        "uppercase" => Some(QiCutTextTransform::Uppercase),
+        "lowercase" => Some(QiCutTextTransform::Lowercase),
+        _ => {
+            return Err(
+                "Text transform must be none, capitalize, uppercase, or lowercase".to_owned(),
+            );
+        }
+    };
     let outline_width = outline_width.trim();
     let (outline_width_px, outline_width_em) = if outline_width.is_empty() {
         (None, None)
@@ -11662,6 +11689,8 @@ pub(super) fn qicut_apply_selected_caption_visual_style(
         letter_spacing_em,
         font_weight,
         italic,
+        small_caps,
+        text_transform,
         underline,
         strike,
         outline_width_px,

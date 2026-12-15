@@ -7632,7 +7632,7 @@ impl QiCutMcpServer {
         });
         capabilities["caption_visual_styles"] = json!({
             "tool": "caption.set_visual_style",
-            "available_properties": ["font-family", "font-size", "font-stretch", "line-height", "color", "background-color", "opacity", "letter-spacing", "text-shadow", "font-weight", "font-style", "text-decoration", "outline"],
+            "available_properties": ["font-family", "font-size", "font-stretch", "line-height", "color", "background-color", "opacity", "letter-spacing", "text-shadow", "font-weight", "font-style", "font-variant-caps", "text-transform", "text-decoration", "outline"],
             "ranges": {
                 "font_size_px": [6, 400],
                 "font_stretch_percent": [50, 200],
@@ -7646,6 +7646,9 @@ impl QiCutMcpServer {
                 "outline_width_px": [0, 16]
             },
             "shadow_offset_axis": "horizontal_and_vertical",
+            "typed_fields": ["small_caps", "text_transform"],
+            "small_caps_mapping": {"false": "normal", "true": "small-caps"},
+            "text_transform_values": ["none", "capitalize", "uppercase", "lowercase"],
             "scope": {"default": "all_cues_on_track", "optional_cue_id": "one_cue", "optional_caption_ids": "1_to_256_distinct_selected_cues", "cue_id_and_caption_ids_mutually_exclusive": true},
             "track_mutation": "Replaces track visual style and removes QiCut-generated cue overrides that would shadow it; authored WebVTT STYLE blocks are preserved.",
             "cue_mutation": "Replaces only the selected cue visual style through SetCaptionCueAndStyles, or selected cue styles through one SetCaptionCuesAndStyles transaction; authored WebVTT STYLE blocks are preserved.",
@@ -31841,7 +31844,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "caption.set_visual_style",
-        description = "Set typed caption font family/size, line_height_multiplier (0.5..5 times font size), text/background/outline/shadow colors, opacity_percent (0..100), letter_spacing_px (-64..64), shadow_offset_x_px and shadow_offset_y_px (-8..8 each; legacy shadow_offset_px remains accepted as X), shadow_blur_px (0..8), font weight, italic, underline, strike, and outline width for a captions track, one cue, or a selected cue batch. Omit cue_id and caption_ids to apply to all cues; provide cue_id for one cue or 1..256 distinct caption_ids for a batch (the two selection fields are mutually exclusive). Font weight is 100..900 in 100-step increments; outline width is 0..16 px. This replaces QiCut-generated visual overrides at the requested scope, preserves user-authored STYLE rules, uses one shared revision-checked undoable transaction and subtitle rendering, and reports the resulting scope. Set a property to null to clear it."
+        description = "Set typed caption font family/size, line_height_multiplier (0.5..5 times font size), text/background/outline/shadow colors, opacity_percent (0..100), letter_spacing_px (-64..64), shadow_offset_x_px and shadow_offset_y_px (-8..8 each; legacy shadow_offset_px remains accepted as X), shadow_blur_px (0..8), font weight, italic, small_caps, text_transform (none, capitalize, uppercase, lowercase), underline, strike, and outline width for a captions track, one cue, or a selected cue batch. Omit cue_id and caption_ids to apply to all cues; provide cue_id for one cue or 1..256 distinct caption_ids for a batch (the two selection fields are mutually exclusive). Font weight is 100..900 in 100-step increments; outline width is 0..16 px. Small caps maps only normal/small-caps to ASS; capitalize uses QiCut's deterministic Unicode alphanumeric word boundaries. This replaces QiCut-generated visual overrides at the requested scope, preserves user-authored STYLE rules, uses one shared revision-checked undoable transaction and subtitle rendering, and reports the resulting scope. Set a property to null to clear it."
     )]
     async fn caption_set_visual_style(
         &self,

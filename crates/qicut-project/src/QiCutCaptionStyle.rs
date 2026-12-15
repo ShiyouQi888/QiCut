@@ -9,8 +9,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    QICUT_CAPTION_LOOK_MARKER, QiCutCaptionCue, QiCutTrack, qicut_caption_scope_key,
-    qicut_caption_selector_id, qicut_is_project_id,
+    QICUT_CAPTION_LOOK_MARKER, QiCutCaptionCue, QiCutTextTransform, QiCutTrack,
+    qicut_caption_scope_key, qicut_caption_selector_id, qicut_is_project_id,
 };
 
 pub const QICUT_CAPTION_VISUAL_STYLE_MARKER: &str = "/* QiCut visual caption style */";
@@ -94,6 +94,12 @@ pub struct QiCutCaptionVisualStyle {
     /// Whether caption text is italic.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub italic: Option<bool>,
+    /// Whether supported small caps are applied to caption text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub small_caps: Option<bool>,
+    /// CSS casing transform applied to caption text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_transform: Option<QiCutTextTransform>,
     /// Whether caption text is underlined.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub underline: Option<bool>,
@@ -227,6 +233,22 @@ fn qicut_caption_visual_style_parse_block(style: &str, visual: &mut QiCutCaption
                 "normal" => visual.italic = Some(false),
                 _ => {}
             },
+            "font-variant" | "font-variant-caps" => match value {
+                "small-caps" => visual.small_caps = Some(true),
+                "normal" => visual.small_caps = Some(false),
+                _ => {}
+            },
+            "text-transform" => {
+                if let Some(transform) = match value {
+                    "none" => Some(QiCutTextTransform::None),
+                    "capitalize" => Some(QiCutTextTransform::Capitalize),
+                    "uppercase" => Some(QiCutTextTransform::Uppercase),
+                    "lowercase" => Some(QiCutTextTransform::Lowercase),
+                    _ => None,
+                } {
+                    visual.text_transform = Some(transform);
+                }
+            }
             "text-decoration" => {
                 let decorations = value.split_ascii_whitespace().collect::<Vec<_>>();
                 visual.underline = Some(decorations.contains(&"underline"));
@@ -444,6 +466,8 @@ pub fn qicut_update_caption_visual_styles(
         && visual.letter_spacing_em.is_none()
         && visual.font_weight.is_none()
         && visual.italic.is_none()
+        && visual.small_caps.is_none()
+        && visual.text_transform.is_none()
         && visual.underline.is_none()
         && visual.strike.is_none()
         && visual.outline_width_px.is_none()
@@ -499,6 +523,21 @@ pub fn qicut_update_caption_visual_styles(
             "  font-style: {};",
             if italic { "italic" } else { "normal" }
         ));
+    }
+    if let Some(small_caps) = visual.small_caps {
+        declarations.push(format!(
+            "  font-variant-caps: {};",
+            if small_caps { "small-caps" } else { "normal" }
+        ));
+    }
+    if let Some(text_transform) = visual.text_transform {
+        let value = match text_transform {
+            QiCutTextTransform::None => "none",
+            QiCutTextTransform::Capitalize => "capitalize",
+            QiCutTextTransform::Uppercase => "uppercase",
+            QiCutTextTransform::Lowercase => "lowercase",
+        };
+        declarations.push(format!("  text-transform: {value};"));
     }
     if visual.underline.is_some() || visual.strike.is_some() {
         let mut decorations = Vec::new();
