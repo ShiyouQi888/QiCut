@@ -2,10 +2,11 @@
 //!
 //! OpenFilm stores caption appearance in WebVTT `STYLE` blocks. The native renderer translates
 //! the static WebVTT CSS subset that can be represented by ASS/libass, plus bounded `::cue`
-//! opacity, font-size, letter-spacing, color, background-color, text-shadow, text-transform,
-//! font-style, text-decoration, and threshold-mapped font-weight keyframes, plus bounded static 2D
-//! scale/rotation transforms, rather than relying on a browser subtitle renderer. Explicit CSS
-//! line-height is rendered for static multiline cues whose explicit lines fit within the cue width
+//! opacity, font-family, font-size, font-stretch, letter-spacing, color, background-color,
+//! text-shadow, text-transform, font-style, text-decoration, and threshold-mapped font-weight
+//! keyframes, plus bounded static 2D scale/rotation transforms, rather than relying on a browser
+//! subtitle renderer. Explicit CSS line-height is rendered for static multiline
+//! cues whose lines fit within the cue width
 //! by placing each line as an independent ASS event; animated and boxed multiline cues retain the
 //! ASS default. Static transforms, shadows, blur, and region layouts also use default line spacing.
 //! Unsupported animated CSS declarations are intentionally ignored.
@@ -18,7 +19,7 @@ mod qicut_caption_animation;
 use qicut_caption_animation::{
     QiCutCaptionAnimation, QiCutCaptionAnimationShadowTarget,
     qicut_caption_animation_discrete_boundaries, qicut_caption_animation_for_cue,
-    qicut_caption_animation_static_transform_tags, qicut_caption_animation_tags,
+    qicut_caption_animation_static_transform, qicut_caption_animation_tags,
     qicut_caption_has_state_animation, qicut_caption_important_animation_properties,
     qicut_caption_keyframes,
 };
@@ -107,6 +108,7 @@ struct QiCutCaptionStyle {
     strike: bool,
     wrap_mode: u8,
     static_transform_tags: Option<String>,
+    static_transform_scale_x_hundredths_percent: u32,
 }
 
 impl QiCutCaptionStyle {
@@ -143,6 +145,7 @@ impl QiCutCaptionStyle {
             strike: false,
             wrap_mode: 0,
             static_transform_tags: None,
+            static_transform_scale_x_hundredths_percent: 10_000,
         }
     }
 
@@ -262,10 +265,15 @@ impl QiCutCaptionStyle {
                 },
                 "transform" if value.eq_ignore_ascii_case("none") => {
                     self.static_transform_tags = None;
+                    self.static_transform_scale_x_hundredths_percent = 10_000;
                 }
                 "transform" => {
-                    if let Some(tags) = qicut_caption_animation_static_transform_tags(value) {
+                    if let Some((tags, scale_x_percent)) =
+                        qicut_caption_animation_static_transform(value)
+                    {
                         self.static_transform_tags = Some(tags);
+                        self.static_transform_scale_x_hundredths_percent =
+                            (scale_x_percent * 100.0).round().clamp(0.0, 100_000.0) as u32;
                     }
                 }
                 _ => {}
