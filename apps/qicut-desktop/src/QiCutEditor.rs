@@ -5239,7 +5239,32 @@ pub(super) fn qicut_toggle_canvas_group() -> Result<(), String> {
 }
 
 pub(super) fn qicut_add_selected_asset_to_canvas_at(x_px: f64, y_px: f64) -> Result<(), String> {
-    let (board_id, asset_id, node) = {
+    let asset_id = {
+        let state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        state
+            .selected_asset_id
+            .clone()
+            .ok_or_else(|| "Select a media item in the left panel first".to_owned())?
+    };
+    qicut_add_canvas_asset_at(&asset_id, x_px, y_px, false)
+}
+
+pub(super) fn qicut_add_canvas_history_asset_at(
+    asset_id: &str,
+    x_px: f64,
+    y_px: f64,
+) -> Result<(), String> {
+    qicut_add_canvas_asset_at(asset_id, x_px, y_px, true)
+}
+
+fn qicut_add_canvas_asset_at(
+    asset_id: &str,
+    x_px: f64,
+    y_px: f64,
+    require_generation_provenance: bool,
+) -> Result<(), String> {
+    let (board_id, node) = {
         let state =
             qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
         if state.busy {
@@ -5253,12 +5278,19 @@ pub(super) fn qicut_add_selected_asset_to_canvas_at(x_px: f64, y_px: f64) -> Res
             .selected_canvas_board_id
             .clone()
             .ok_or_else(|| "Select a Canvas board first".to_owned())?;
-        let asset_id = state
-            .selected_asset_id
-            .clone()
-            .ok_or_else(|| "Select a media item in the left panel first".to_owned())?;
-        if !project.assets.iter().any(|asset| asset.id == asset_id) {
-            return Err("The selected media item is no longer registered".to_owned());
+        let asset = project
+            .assets
+            .iter()
+            .find(|asset| asset.id == asset_id)
+            .ok_or_else(|| "The selected media item is no longer registered".to_owned())?;
+        if require_generation_provenance
+            && asset
+                .provenance
+                .as_ref()
+                .and_then(|provenance| provenance.generation.as_ref())
+                .is_none()
+        {
+            return Err("This media asset is no longer in generated history".to_owned());
         }
         let stamp = qicut_timestamp();
         let (x_px, y_px) = qicut_canvas_snap_position(x_px, y_px, state.canvas_snap_to_grid);
@@ -5275,19 +5307,24 @@ pub(super) fn qicut_add_selected_asset_to_canvas_at(x_px: f64, y_px: f64) -> Res
                 session: None,
             }),
             kind: QiCutCanvasNodeKind::Asset {
-                asset_id: asset_id.clone(),
+                asset_id: asset_id.to_owned(),
                 title: None,
             },
         };
-        (board_id, asset_id, node)
+        (board_id, node)
     };
     let node_id = node.id.clone();
+    let status = if require_generation_provenance {
+        format!("Added generated media history asset {asset_id} to Canvas")
+    } else {
+        format!("Added media asset {asset_id} to Canvas")
+    };
     qicut_apply_command(
         QiCutEditCommand::EditCanvasBoard {
             board_id,
             edits: vec![QiCutCanvasEdit::AddNode { node }],
         },
-        format!("Added media asset {asset_id} to Canvas"),
+        status,
     )?;
     if let Some(mut state) = qicut_lock_state() {
         state.selected_canvas_node_ids = vec![node_id];
@@ -6657,7 +6694,8 @@ pub(super) fn qicut_canvas_generation_selection_available() -> bool {
 
 pub(super) fn qicut_canvas_generation_output_menu_state() -> Option<(usize, Option<usize>)> {
     let state = qicut_lock_state()?;
-    if !state.canvas_panel_open
+    if state.busy
+        || !state.canvas_panel_open
         || state.canvas_generation_active.is_some()
         || state.selected_canvas_node_ids.len() != 1
     {
@@ -6734,7 +6772,85 @@ pub(super) fn qicut_canvas_generation_attach_asset_menu() -> Option<(String, boo
     Some((asset_name, can_attach))
 }
 
+pub(super) fn qicut_canvas_made_history_menu() -> Option<Vec<(String, String)>> {
+    let state = qicut_lock_state()?;
+    if state.busy || !state.canvas_panel_open || state.canvas_generation_active.is_some() {
+        return None;
+    }
+    let project = state.project.as_ref()?;
+    state.selected_canvas_board_id.as_ref()?;
+    let entries = project
+        .assets
+        .iter()
+        .rev()
+        .filter(|asset| {
+            asset
+                .provenance
+                .as_ref()
+                .and_then(|provenance| provenance.generation.as_ref())
+                .is_some()
+        })
+        .take(50)
+        .map(|asset| {
+            let generation = asset
+                .provenance
+                .as_ref()
+                .and_then(|provenance| provenance.generation.as_ref());
+            let prompt = generation
+                .and_then(|generation| generation.prompt.as_deref())
+                .filter(|prompt| !prompt.trim().is_empty());
+            let fallback = asset
+                .metadata
+                .display_name
+                .as_deref()
+                .filter(|name| !name.trim().is_empty())
+                .map(str::to_owned)
+                .or_else(|| {
+                    Path::new(&asset.relative_path)
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .map(str::to_owned)
+                })
+                .unwrap_or_else(|| asset.id.clone());
+            let title = prompt.unwrap_or(&fallback);
+            let title = title
+                .chars()
+                .map(|character| {
+                    if character.is_control() {
+                        ' '
+                    } else {
+                        character
+                    }
+                })
+                .collect::<String>();
+            let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+            let title: String = title.chars().take(88).collect();
+            let provider = generation.map(|generation| generation.provider.as_str());
+            let label = match provider {
+                Some(provider) if !provider.trim().is_empty() => {
+                    format!("{title} — {provider}")
+                }
+                _ => title,
+            };
+            (asset.id.clone(), label)
+        })
+        .collect();
+    Some(entries)
+}
+
 pub(super) fn qicut_add_selected_asset_to_canvas_generation() -> Result<(), String> {
+    let asset_id = {
+        let state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        state
+            .selected_asset_id
+            .clone()
+            .ok_or_else(|| "Select one registered media asset first".to_owned())?
+    };
+    qicut_add_canvas_generation_asset(&asset_id)
+}
+
+fn qicut_add_canvas_generation_asset(asset_id: &str) -> Result<(), String> {
     let (board_id, node, revision) = {
         let state =
             qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
@@ -6747,10 +6863,6 @@ pub(super) fn qicut_add_selected_asset_to_canvas_generation() -> Result<(), Stri
         if !state.canvas_panel_open || state.selected_canvas_node_ids.len() != 1 {
             return Err("Select one Canvas generation node first".to_owned());
         }
-        let asset_id = state
-            .selected_asset_id
-            .as_deref()
-            .ok_or_else(|| "Select one registered media asset first".to_owned())?;
         let project = state
             .project
             .as_ref()

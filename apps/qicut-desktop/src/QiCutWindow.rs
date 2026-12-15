@@ -238,6 +238,8 @@ const QICUT_MENU_CANVAS_DELETE: u32 = 12_304;
 const QICUT_MENU_CANVAS_ADD_SELECTED_ASSET: u32 = 12_305;
 const QICUT_MENU_CANVAS_OUTPUT_BASE: u32 = 12_310;
 const QICUT_MENU_CANVAS_OUTPUT_COUNT: u32 = 50;
+const QICUT_MENU_CANVAS_HISTORY_BASE: u32 = 0x6000_0000;
+const QICUT_MENU_CANVAS_HISTORY_COUNT: usize = 50;
 const QICUT_MENU_CANVAS_NOTE_RESTORE_BASE: u32 = 0x7000_0000;
 const QICUT_MENU_CANVAS_NOTE_REMOVE_BASE: u32 = 0x7001_0000;
 const QICUT_MENU_CANVAS_NOTE_VERSION_COUNT: u32 = 50;
@@ -9613,22 +9615,36 @@ unsafe fn qicut_handle_canvas_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
     {
         return false;
     }
-    if let Some(node_id) = qicut_editor::qicut_canvas_node_at(x, y) {
+    let clicked_canvas_node = qicut_editor::qicut_canvas_node_at(x, y);
+    if let Some(node_id) = clicked_canvas_node.as_ref() {
         let already_selected = qicut_editor::qicut_lock_state().is_some_and(|state| {
             state
                 .selected_canvas_node_ids
                 .iter()
-                .any(|selected| selected == &node_id)
+                .any(|selected| selected == node_id)
         });
         if !already_selected {
-            qicut_editor::qicut_select_canvas_node(node_id, false);
+            qicut_editor::qicut_select_canvas_node(node_id.clone(), false);
         }
     }
+    let history_position =
+        qicut_canvas_viewport::qicut_canvas_screen_to_position(x, y).map(|(canvas_x, canvas_y)| {
+            let offset_x = if clicked_canvas_node.is_some() {
+                f64::from(qicut_editor::QICUT_CANVAS_CARD_WIDTH) + 32.0
+            } else {
+                0.0
+            };
+            (
+                canvas_x + offset_x - f64::from(qicut_editor::QICUT_CANVAS_CARD_WIDTH) / 2.0,
+                canvas_y - f64::from(qicut_editor::QICUT_CANVAS_CARD_HEIGHT) / 2.0,
+            )
+        });
     let has_selection = qicut_editor::qicut_lock_state()
         .is_some_and(|state| !state.selected_canvas_node_ids.is_empty());
     let has_clipboard = qicut_editor::qicut_canvas_clipboard_available();
     let generation_outputs = qicut_editor::qicut_canvas_generation_output_menu_state();
     let generation_asset = qicut_editor::qicut_canvas_generation_attach_asset_menu();
+    let made_history = qicut_editor::qicut_canvas_made_history_menu();
     let note_versions = qicut_editor::qicut_canvas_note_version_menu();
     let menu = unsafe { CreatePopupMenu() };
     if menu.is_null() {
@@ -9644,6 +9660,7 @@ unsafe fn qicut_handle_canvas_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
         (QICUT_MENU_CANVAS_DELETE, "Delete", has_selection),
     ]
     .map(|(id, label, enabled)| (id, enabled, qicut_wide(label)));
+    let mut history_labels = Vec::new();
     let menu_result = (|| {
         for (index, (id, enabled, label)) in labels.iter().enumerate() {
             if index == 4 && unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) } == 0 {
@@ -9696,6 +9713,56 @@ unsafe fn qicut_handle_canvas_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
             } == 0
             {
                 return Err("Windows could not add the Canvas media-version action".to_owned());
+            }
+        }
+        if let Some(history) = made_history.as_ref() {
+            let history_menu = unsafe { CreatePopupMenu() };
+            if history_menu.is_null() {
+                return Err("Windows could not create the Canvas made history menu".to_owned());
+            }
+            let history_heading = qicut_wide("Made history");
+            if unsafe {
+                AppendMenuW(
+                    menu,
+                    MF_POPUP | MF_STRING,
+                    history_menu as usize,
+                    history_heading.as_ptr(),
+                )
+            } == 0
+            {
+                unsafe { DestroyMenu(history_menu) };
+                return Err("Windows could not attach the Canvas made history menu".to_owned());
+            }
+            history_labels.reserve(history.len().min(QICUT_MENU_CANVAS_HISTORY_COUNT));
+            for (index, (_, label)) in history
+                .iter()
+                .take(QICUT_MENU_CANVAS_HISTORY_COUNT)
+                .enumerate()
+            {
+                history_labels.push(qicut_wide(label));
+                if unsafe {
+                    AppendMenuW(
+                        history_menu,
+                        MF_STRING,
+                        (QICUT_MENU_CANVAS_HISTORY_BASE + index as u32) as usize,
+                        history_labels
+                            .last()
+                            .expect("history label was added")
+                            .as_ptr(),
+                    )
+                } == 0
+                {
+                    return Err("Windows could not list Canvas made history".to_owned());
+                }
+            }
+            if history.is_empty() {
+                let empty_label = qicut_wide("No generated media in this project");
+                if unsafe {
+                    AppendMenuW(history_menu, MF_STRING | MF_GRAYED, 0, empty_label.as_ptr())
+                } == 0
+                {
+                    return Err("Windows could not label empty Canvas made history".to_owned());
+                }
             }
         }
         if let Some(versions) = note_versions {
@@ -9791,10 +9858,27 @@ unsafe fn qicut_handle_canvas_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
     let note_remove_index = command
         .checked_sub(QICUT_MENU_CANVAS_NOTE_REMOVE_BASE)
         .filter(|index| *index < QICUT_MENU_CANVAS_NOTE_VERSION_COUNT);
+    let history_index = command
+        .checked_sub(QICUT_MENU_CANVAS_HISTORY_BASE)
+        .filter(|index| (*index as usize) < QICUT_MENU_CANVAS_HISTORY_COUNT);
     let result = if let Some(index) = note_restore_index {
         qicut_editor::qicut_restore_canvas_note_version(index as usize)
     } else if let Some(index) = note_remove_index {
         qicut_editor::qicut_remove_canvas_note_version(index as usize)
+    } else if let Some(index) = history_index {
+        made_history
+            .as_ref()
+            .and_then(|history| history.get(index as usize))
+            .zip(history_position)
+            .map(|((asset_id, _), (x_px, y_px))| {
+                qicut_editor::qicut_add_canvas_history_asset_at(asset_id, x_px, y_px)
+            })
+            .unwrap_or_else(|| {
+                Err(
+                    "The selected Canvas history item or placement point is no longer available"
+                        .to_owned(),
+                )
+            })
     } else if command == QICUT_MENU_CANVAS_ADD_SELECTED_ASSET {
         qicut_editor::qicut_add_selected_asset_to_canvas_generation()
     } else if let Some(index) = command
