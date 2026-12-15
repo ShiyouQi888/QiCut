@@ -46,6 +46,7 @@ pub struct QiCutCommunityMediaItem {
 struct QiCutCommunityMediaRecord {
     item: QiCutCommunityMediaItem,
     extension: String,
+    video_poster: Option<QiCutCommunityBlobManifest>,
 }
 
 #[derive(Clone, Debug)]
@@ -73,6 +74,15 @@ struct QiCutCommunityMediaCache {
 pub struct QiCutCommunityMediaDownload {
     pub item: QiCutCommunityMediaItem,
     pub extension: String,
+    pub bytes: Vec<u8>,
+    pub manifest_sha256: String,
+    pub catalog_stale: bool,
+}
+
+pub struct QiCutCommunityMediaPreview {
+    pub item: QiCutCommunityMediaItem,
+    pub content_type: String,
+    pub preview_kind: String,
     pub bytes: Vec<u8>,
     pub manifest_sha256: String,
     pub catalog_stale: bool,
@@ -189,23 +199,108 @@ pub fn qicut_download_community_media_item(
         .iter()
         .find(|record| record.item.id == stable_id)
         .ok_or_else(|| "community media item is not present in the refreshed catalog".to_owned())?;
-    let response =
-        qicut_fetch_openfilm_community_blob(&record.item.file_sha256, record.item.file_size_bytes)
-            .map_err(|error| error.to_string())?;
-    if response.bytes.len() as u64 != record.item.file_size_bytes {
-        return Err("community media file size does not match its catalog manifest".to_owned());
-    }
-    let digest = qicut_sha256_hex(&response.bytes);
-    if digest != record.item.file_sha256 {
-        return Err("community media file SHA-256 does not match its catalog manifest".to_owned());
-    }
+    let bytes =
+        qicut_fetch_verified_community_blob(&record.item.file_sha256, record.item.file_size_bytes)?;
     Ok(QiCutCommunityMediaDownload {
         item: record.item.clone(),
         extension: record.extension.clone(),
-        bytes: response.bytes,
+        bytes,
         manifest_sha256: catalog.manifest_sha256,
         catalog_stale: stale,
     })
+}
+
+/// Fetch an exact catalog item preview without importing or changing the project.
+pub fn qicut_download_community_media_preview(
+    stable_id: &str,
+) -> Result<QiCutCommunityMediaPreview, String> {
+    if stable_id.is_empty() || stable_id.len() > 512 || stable_id.chars().any(char::is_control) {
+        return Err("community library item ID is invalid".to_owned());
+    }
+    let (catalog, stale, _, _) = qicut_get_community_media_catalog(true)?;
+    let record = catalog
+        .records
+        .iter()
+        .find(|record| record.item.id == stable_id)
+        .ok_or_else(|| "community media item is not present in the refreshed catalog".to_owned())?;
+    let (sha256, bytes, content_type, preview_kind) = match (
+        record.item.category.as_str(),
+        record.item.media_type.as_deref(),
+    ) {
+        ("sound" | "music", _) | ("media", Some("audio")) => {
+            if record.item.file_size_bytes > (16 << 20) {
+                return Err(
+                    "community audio preview exceeds the 16 MiB MCP inline limit".to_owned(),
+                );
+            }
+            (
+                record.item.file_sha256.as_str(),
+                record.item.file_size_bytes,
+                qicut_community_preview_content_type(&record.extension)?,
+                "audio",
+            )
+        }
+        ("media", Some("image")) => {
+            if record.item.file_size_bytes > (8 << 20) {
+                return Err("community image preview exceeds the 8 MiB MCP inline limit".to_owned());
+            }
+            (
+                record.item.file_sha256.as_str(),
+                record.item.file_size_bytes,
+                qicut_community_preview_content_type(&record.extension)?,
+                "image",
+            )
+        }
+        ("media", Some("video")) => {
+            let poster = record
+                .video_poster
+                .as_ref()
+                .ok_or_else(|| "community video has no catalog-pinned poster preview".to_owned())?;
+            (
+                poster.sha256.as_str(),
+                poster.bytes,
+                "image/jpeg".to_owned(),
+                "video_poster",
+            )
+        }
+        _ => return Err("community media preview is not supported for this item".to_owned()),
+    };
+    let bytes = qicut_fetch_verified_community_blob(sha256, bytes)?;
+    Ok(QiCutCommunityMediaPreview {
+        item: record.item.clone(),
+        content_type,
+        preview_kind: preview_kind.to_owned(),
+        bytes,
+        manifest_sha256: catalog.manifest_sha256,
+        catalog_stale: stale,
+    })
+}
+
+fn qicut_fetch_verified_community_blob(
+    sha256: &str,
+    expected_bytes: u64,
+) -> Result<Vec<u8>, String> {
+    let response = qicut_fetch_openfilm_community_blob(sha256, expected_bytes)
+        .map_err(|error| error.to_string())?;
+    if response.bytes.len() as u64 != expected_bytes {
+        return Err("community media file size does not match its catalog manifest".to_owned());
+    }
+    if qicut_sha256_hex(&response.bytes) != sha256 {
+        return Err("community media file SHA-256 does not match its catalog manifest".to_owned());
+    }
+    Ok(response.bytes)
+}
+
+fn qicut_community_preview_content_type(extension: &str) -> Result<String, String> {
+    match extension {
+        "m4a" => Ok("audio/mp4".to_owned()),
+        "mp3" => Ok("audio/mpeg".to_owned()),
+        "wav" => Ok("audio/wav".to_owned()),
+        "jpg" | "jpeg" => Ok("image/jpeg".to_owned()),
+        "png" => Ok("image/png".to_owned()),
+        "webp" => Ok("image/webp".to_owned()),
+        _ => Err("community item file type has no supported inline preview".to_owned()),
+    }
 }
 
 fn qicut_community_media_catalog_json(
@@ -426,6 +521,16 @@ fn qicut_decode_community_media_catalog(
                 QICUT_COMMUNITY_MAX_FILE_BYTES
             },
         )?;
+        let video_poster = if media_type.as_deref() == Some("video") {
+            Some(qicut_decode_community_blob(
+                files
+                    .get("poster.jpg")
+                    .ok_or_else(|| "community video poster is missing".to_owned())?,
+                QICUT_COMMUNITY_MAX_FILE_BYTES,
+            )?)
+        } else {
+            None
+        };
         let versioned_base = format!("community/v1/{id}-v{version}-{revision}");
         records.push(QiCutCommunityMediaRecord {
             item: QiCutCommunityMediaItem {
@@ -449,6 +554,7 @@ fn qicut_decode_community_media_catalog(
                 downloadable: true,
             },
             extension,
+            video_poster,
         });
     }
     records.sort_by(|left, right| left.item.id.cmp(&right.item.id));

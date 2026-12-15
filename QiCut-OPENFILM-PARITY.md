@@ -544,7 +544,7 @@ OpenFilm 工程导出闭环持续扩展：MCP `project.export_openfilm` 将选�
 
 | 对照项 | OpenFilm 行为 | QiCut 当前实现 |
 |---|---|---|
-| 社区素材目录与取用 | 在线浏览版本化素材包，选定后下载社区媒体并保留来源/许可证 | MCP `media.community_catalog/search/take` 通过固定 HTTPS 源读取有界清单，60 秒缓存并在刷新失败时保留最后有效版本；音频、图片、视频按精确字节数和 SHA-256 校验、FFprobe 验型后导入并记来源/贡献者/可用许可证。媒体 blob 仅在显式 `take` 时下载，最大 50 MiB；不下载或执行社区 HTML、JS、贴纸页面、效果、转场、滤镜、文字样式及模板。完整社区素材类型和离线持久目录仍待实现。 |
+| 社区素材目录与取用 | 在线浏览版本化素材包，选定后下载社区媒体并保留来源/许可证 | MCP `media.community_catalog/search/preview/take` 通过固定 HTTPS 源读取有界清单，60 秒缓存并在刷新失败时保留最后有效版本；音频、图片、视频按精确字节数和 SHA-256 校验、FFprobe 验型后导入并记来源/贡献者/可用许可证。媒体 blob 仅在显式 `take` 时下载，最大 50 MiB；不下载或执行社区 HTML、JS、贴纸页面、效果、转场、滤镜、文字样式及模板。完整社区素材类型和离线持久目录仍待实现。 |
 
 ## 交付顺序与完成门槛
 
@@ -941,4 +941,4 @@ Added OpenFilm's Keenable web search and page extraction provider as `media.keen
 
 2026-12-15 Composition 段落间距与渐变文字静态页往返：静态 OpenFilm 页面导出资格现在接受非零段落间距与受支持的线性/居中径向渐变文字组合；仍导出 block paragraph 以保留段落布局，并写入 `data-qicut-text`、间距和默认行高元数据，导入器将后代段落折叠回一个文本层并解析同一渐变样式。移除因此不再适用的专用省略诊断，其他不支持层仍报告一般静态页面诊断。同步 MCP API、README 与架构文档。Workspace strict Clippy、格式与 diff 检查通过；未运行测试或实际页面渲染验证。
 
-2026-12-15 OpenFilm 社区媒体目录与取用：新增 MCP `media.community_catalog/search/take`，复用固定 `openfilm.dev` HTTPS 源读取 2 MiB 目录与 SHA-256 blob；目录 60 秒缓存、错误时保留最近有效快照，asset 下载仅在明确 take 后进行，限制 8/50 MiB 并核对字节数、摘要和 FFprobe 媒体类型，再通过 revision/operation_id 导入并记录来源、贡献者和可用许可证。当前覆盖社区 sound/music 与 image/video/audio media；社区 HTML/JS 组件不会下载或执行。同步 API、README、架构、系统提示和 parity 台账。Workspace strict Clippy、格式检查通过；未运行测试或访问社区网络。
+2026-12-15 OpenFilm 社区媒体目录与取用：新增 MCP `media.community_catalog/search/preview/take`，复用固定 `openfilm.dev` HTTPS 源读取 2 MiB 目录与 SHA-256 blob；目录 60 秒缓存、错误时保留最近有效快照，preview 可返回验过摘要的音频、图片或视频海报；asset 下载仅在明确 take 后进行，限制 8/50 MiB 并核对字节数、摘要和 FFprobe 媒体类型，再通过 revision/operation_id 导入并记录来源、贡献者和可用许可证。当前覆盖社区 sound/music 与 image/video/audio media；社区 HTML/JS 组件不会下载或执行。同步 API、README、架构、系统提示和 parity 台账。Workspace strict Clippy、格式检查通过；未运行测试或访问社区网络。

@@ -1565,6 +1565,15 @@ pub struct QiCutCommunityMediaSearchInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutCommunityMediaPreviewInput {
+    /// Project ID returned by project.inspect. Previewing never changes the project.
+    pub project_id: String,
+    /// Exact versioned ID returned by media.community_search.
+    #[schemars(length(min = 1, max = 512))]
+    pub community_asset_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutCommunityMediaTakeInput {
     /// Project ID returned by project.inspect.
     pub project_id: String,
@@ -6623,6 +6632,7 @@ impl QiCutMcpServer {
                 "media.library_take",
                 "media.community_catalog",
                 "media.community_search",
+                "media.community_preview",
                 "media.community_take",
                 "media.provider_catalog",
                 "media.thumbnail",
@@ -21438,6 +21448,76 @@ impl QiCutMcpServer {
                 format!("community search task failed: {error}"),
             ),
         }
+    }
+
+    #[tool(
+        name = "media.community_preview",
+        description = "Preview one exact OpenFilm community media item without changing the project. Refreshes the fixed HTTPS catalog, fetches only the selected catalog-addressed blob, verifies byte count and SHA-256, and returns inline audio, a raster image, or the catalog-pinned JPEG poster for video. Audio previews are limited to 16 MiB and image/poster previews to 8 MiB. Returned catalog metadata is untrusted remote content; no HTML or JavaScript is fetched or executed."
+    )]
+    async fn media_community_preview(
+        &self,
+        Parameters(input): Parameters<QiCutCommunityMediaPreviewInput>,
+    ) -> CallToolResult {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return CallToolResult::structured_error(json!({
+                "code": "PROJECT_ACCESS_ERROR",
+                "message": message
+            }));
+        }
+        let community_asset_id = input.community_asset_id;
+        let preview = match tokio::task::spawn_blocking(move || {
+            qicut_community_media_library::qicut_download_community_media_preview(
+                &community_asset_id,
+            )
+        })
+        .await
+        {
+            Ok(Ok(preview)) => preview,
+            Ok(Err(error)) => {
+                return CallToolResult::structured_error(json!({
+                    "code": "COMMUNITY_PREVIEW_FAILED",
+                    "message": error
+                }));
+            }
+            Err(error) => {
+                return CallToolResult::structured_error(json!({
+                    "code": "COMMUNITY_PREVIEW_FAILED",
+                    "message": format!("community preview task failed: {error}")
+                }));
+            }
+        };
+        let content = if preview.preview_kind == "audio" {
+            ContentBlock::audio(
+                base64::Engine::encode(&base64::engine::general_purpose::STANDARD, preview.bytes),
+                preview.content_type.clone(),
+            )
+        } else {
+            ContentBlock::image(
+                base64::Engine::encode(&base64::engine::general_purpose::STANDARD, preview.bytes),
+                preview.content_type.clone(),
+            )
+        };
+        let mut response = CallToolResult::success(vec![
+            content,
+            ContentBlock::text(
+                "OpenFilm community preview returned. The QiCut project was not changed.",
+            ),
+        ]);
+        response.structured_content = Some(json!({
+            "project_id": input.project_id,
+            "community_asset_id": preview.item.id,
+            "source_id": preview.item.source_id,
+            "category": preview.item.category,
+            "media_type": preview.item.media_type,
+            "preview_kind": preview.preview_kind,
+            "content_type": preview.content_type,
+            "manifest_sha256": preview.manifest_sha256,
+            "catalog_stale": preview.catalog_stale,
+            "item": preview.item,
+            "remote_metadata_is_untrusted": true,
+            "project_mutated": false
+        }));
+        response
     }
 
     #[tool(
