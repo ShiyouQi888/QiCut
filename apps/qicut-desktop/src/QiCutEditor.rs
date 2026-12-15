@@ -87,7 +87,7 @@ use qicut_render::{
     QiCutStillSetDelivery, QiCutVideoFrame, QiCutVideoFrameStream, QiCutWaveformPoint,
     qicut_isolate_visual_clip_project, qicut_render_openfilm_animated_sticker,
 };
-use qicut_services::{QiCutServiceStore, qicut_fetch_openfilm_library_file};
+use qicut_services::{QiCutMcpStdioStore, QiCutServiceStore, qicut_fetch_openfilm_library_file};
 use tokio::{net::TcpListener, sync::Semaphore, time::timeout};
 
 use super::qicut_audio_output::{
@@ -4854,6 +4854,53 @@ pub(super) fn qicut_set_project_plugin_enabled(
         .ok_or_else(|| "project manifest has no parent directory".to_owned())?;
     qicut_project_plugins::qicut_set_project_plugin_enabled(project_root, plugin_id, enabled)
         .map(|_| ())
+}
+
+pub(super) fn qicut_install_project_plugin_directory(
+    source_directory: &Path,
+) -> Result<String, String> {
+    let manifest_path = qicut_lock_state()
+        .and_then(|state| state.manifest_path.clone())
+        .ok_or_else(|| "no QiCut project is open".to_owned())?;
+    let project_root = manifest_path
+        .parent()
+        .ok_or_else(|| "project manifest has no parent directory".to_owned())?;
+    let services = QiCutServiceStore::for_current_user()
+        .map_err(|error| error.to_string())?
+        .list()
+        .map_err(|error| error.to_string())?;
+    let local_store = QiCutMcpStdioStore::for_current_user().map_err(|error| error.to_string())?;
+    let trusted_servers = local_store
+        .list()
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .map(|server| {
+            local_store
+                .get(&server.id)
+                .map_err(|error| error.to_string())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let installed = qicut_project_plugins::qicut_install_project_plugin_from_directory(
+        project_root,
+        source_directory,
+        &services,
+        &trusted_servers,
+    )?;
+    installed
+        .get("plugin_id")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| "QiCut did not return the installed plugin ID".to_owned())
+}
+
+pub(super) fn qicut_uninstall_project_plugin(plugin_id: &str) -> Result<(), String> {
+    let manifest_path = qicut_lock_state()
+        .and_then(|state| state.manifest_path.clone())
+        .ok_or_else(|| "no QiCut project is open".to_owned())?;
+    let project_root = manifest_path
+        .parent()
+        .ok_or_else(|| "project manifest has no parent directory".to_owned())?;
+    qicut_project_plugins::qicut_uninstall_project_plugin(project_root, plugin_id).map(|_| ())
 }
 
 pub(super) fn qicut_install_canvas_template_file(path: &Path) -> Result<String, String> {

@@ -219,7 +219,9 @@ const QICUT_MENU_EXPORT_EDL_BUNDLE: u32 = 14_313;
 const QICUT_MENU_CONFIGURE_VIDEO_EXPORT: u32 = 14_311;
 const QICUT_MENU_PROJECT_PACKAGE_EXPORT: u32 = 14_500;
 const QICUT_MENU_PROJECT_PACKAGE_IMPORT: u32 = 14_501;
+const QICUT_MENU_PROJECT_PLUGIN_INSTALL: u32 = 14_502;
 const QICUT_MENU_PROJECT_PLUGIN_BASE: u32 = 14_520;
+const QICUT_MENU_PROJECT_PLUGIN_UNINSTALL_BASE: u32 = 14_600;
 const QICUT_MENU_ADD_CSS_DROP_SHADOW: u32 = 17;
 const QICUT_MENU_COLOR_BALANCE: u32 = 18;
 const QICUT_MENU_LAYER_FILTER_BASE: u32 = 30;
@@ -6782,8 +6784,16 @@ unsafe fn qicut_choose_media_files(hwnd: HWND) -> Option<Vec<PathBuf>> {
 }
 
 unsafe fn qicut_choose_local_media_directory(hwnd: HWND) -> Option<PathBuf> {
+    unsafe { qicut_choose_local_directory(hwnd, "Choose a local media folder") }
+}
+
+unsafe fn qicut_choose_project_plugin_directory(hwnd: HWND) -> Option<PathBuf> {
+    unsafe { qicut_choose_local_directory(hwnd, "Choose an OpenFilm plugin folder") }
+}
+
+unsafe fn qicut_choose_local_directory(hwnd: HWND, prompt: &str) -> Option<PathBuf> {
     let mut display_name = vec![0_u16; 32_768];
-    let title = qicut_wide("Choose a local media folder");
+    let title = qicut_wide(prompt);
     let dialog = BROWSEINFOW {
         hwndOwner: hwnd,
         pszDisplayName: display_name.as_mut_ptr(),
@@ -8480,7 +8490,13 @@ fn qicut_show_export_menu(hwnd: HWND) -> Result<(), String> {
 }
 
 fn qicut_show_project_package_menu(hwnd: HWND) -> Result<(), String> {
-    let plugins = qicut_editor::qicut_project_plugin_menu_items()?;
+    let (plugins, plugin_listing_error) = match qicut_editor::qicut_project_plugin_menu_items() {
+        Ok(plugins) => (plugins, None),
+        Err(error) => {
+            qicut_set_status(format!("Project plugin controls unavailable: {error}"));
+            (Vec::new(), Some(error))
+        }
+    };
     if plugins.len() > 64 {
         return Err("project plugin menu exceeds its 64-plugin limit".to_owned());
     }
@@ -8491,6 +8507,7 @@ fn qicut_show_project_package_menu(hwnd: HWND) -> Result<(), String> {
     let mut labels = vec![
         qicut_wide("Export portable project package…"),
         qicut_wide("Import package and open project…"),
+        qicut_wide("Install OpenFilm plugin folder…"),
     ];
     let result = (|| {
         if unsafe {
@@ -8507,6 +8524,14 @@ fn qicut_show_project_package_menu(hwnd: HWND) -> Result<(), String> {
                     MF_STRING,
                     QICUT_MENU_PROJECT_PACKAGE_IMPORT as usize,
                     labels[1].as_ptr(),
+                )
+            } == 0
+            || unsafe {
+                AppendMenuW(
+                    menu,
+                    MF_STRING,
+                    QICUT_MENU_PROJECT_PLUGIN_INSTALL as usize,
+                    labels[2].as_ptr(),
                 )
             } == 0
         {
@@ -8528,7 +8553,12 @@ fn qicut_show_project_package_menu(hwnd: HWND) -> Result<(), String> {
             return Err("Windows could not add the project plugin heading".to_owned());
         }
         if plugins.is_empty() {
-            labels.push(qicut_wide("No project plugins installed"));
+            let empty_label = if plugin_listing_error.is_some() {
+                "Plugin list unavailable; see status"
+            } else {
+                "No project plugins installed"
+            };
+            labels.push(qicut_wide(empty_label));
             if unsafe {
                 AppendMenuW(
                     menu,
@@ -8554,6 +8584,45 @@ fn qicut_show_project_package_menu(hwnd: HWND) -> Result<(), String> {
             } == 0
             {
                 return Err("Windows could not add a project plugin toggle".to_owned());
+            }
+        }
+        if !plugins.is_empty() {
+            let uninstall_menu = unsafe { CreatePopupMenu() };
+            if uninstall_menu.is_null() {
+                return Err("Windows could not create the project plugin removal menu".to_owned());
+            }
+            labels.push(qicut_wide("Uninstall Project Plugin…"));
+            if unsafe {
+                AppendMenuW(
+                    menu,
+                    MF_STRING | MF_POPUP,
+                    uninstall_menu as usize,
+                    labels
+                        .last()
+                        .expect("uninstall submenu label exists")
+                        .as_ptr(),
+                )
+            } == 0
+            {
+                unsafe { DestroyMenu(uninstall_menu) };
+                return Err("Windows could not attach the project plugin removal menu".to_owned());
+            }
+            for (index, (plugin_id, _, _)) in plugins.iter().enumerate() {
+                labels.push(qicut_wide(plugin_id));
+                if unsafe {
+                    AppendMenuW(
+                        uninstall_menu,
+                        MF_STRING,
+                        QICUT_MENU_PROJECT_PLUGIN_UNINSTALL_BASE as usize + index,
+                        labels
+                            .last()
+                            .expect("uninstall plugin label exists")
+                            .as_ptr(),
+                    )
+                } == 0
+                {
+                    return Err("Windows could not add a project plugin removal item".to_owned());
+                }
             }
         }
         let mut point = POINT::default();
@@ -8584,6 +8653,33 @@ fn qicut_show_project_package_menu(hwnd: HWND) -> Result<(), String> {
                 .map(|path| qicut_editor::qicut_spawn_project_package_import(hwnd, path))
                 .unwrap_or(Ok(()))
         }
+        QICUT_MENU_PROJECT_PLUGIN_INSTALL => {
+            if let Some(source_directory) = unsafe { qicut_choose_project_plugin_directory(hwnd) } {
+                let folder_name = source_directory
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("selected folder");
+                let prompt = qicut_wide(&format!(
+                    "Install project plugin '{folder_name}'? QiCut copies only its validated openfilm.json, root and declared nested SKILL.md files, and MCP references that match already configured QiCut services or trusted local server IDs. HTML pages, JavaScript, package files, process commands, credentials, and arbitrary companions are never copied or run."
+                ));
+                let title = qicut_wide("QiCut — Install Project Plugin");
+                if unsafe {
+                    MessageBoxW(
+                        hwnd,
+                        prompt.as_ptr(),
+                        title.as_ptr(),
+                        MB_YESNO | MB_ICONWARNING,
+                    )
+                } == IDYES
+                {
+                    let plugin_id =
+                        qicut_editor::qicut_install_project_plugin_directory(&source_directory)?;
+                    qicut_set_status(format!("Project plugin {plugin_id} installed and enabled"));
+                    unsafe { InvalidateRect(hwnd, null(), 1) };
+                }
+            }
+            Ok(())
+        }
         command
             if command >= QICUT_MENU_PROJECT_PLUGIN_BASE
                 && (command - QICUT_MENU_PROJECT_PLUGIN_BASE) < plugins.len() as u32 =>
@@ -8597,6 +8693,31 @@ fn qicut_show_project_package_menu(hwnd: HWND) -> Result<(), String> {
                 if enabled { "enabled" } else { "disabled" }
             ));
             unsafe { InvalidateRect(hwnd, null(), 1) };
+            Ok(())
+        }
+        command
+            if command >= QICUT_MENU_PROJECT_PLUGIN_UNINSTALL_BASE
+                && (command - QICUT_MENU_PROJECT_PLUGIN_UNINSTALL_BASE) < plugins.len() as u32 =>
+        {
+            let index = (command - QICUT_MENU_PROJECT_PLUGIN_UNINSTALL_BASE) as usize;
+            let plugin_id = &plugins[index].0;
+            let prompt = qicut_wide(&format!(
+                "Uninstall project plugin '{plugin_id}'? QiCut will move its folder and activation state into the project recovery archive. Plugin-provided files are not executed."
+            ));
+            let title = qicut_wide("QiCut — Uninstall Project Plugin");
+            if unsafe {
+                MessageBoxW(
+                    hwnd,
+                    prompt.as_ptr(),
+                    title.as_ptr(),
+                    MB_YESNO | MB_ICONWARNING,
+                )
+            } == IDYES
+            {
+                qicut_editor::qicut_uninstall_project_plugin(plugin_id)?;
+                qicut_set_status(format!("Project plugin {plugin_id} archived for recovery"));
+                unsafe { InvalidateRect(hwnd, null(), 1) };
+            }
             Ok(())
         }
         _ => Ok(()),

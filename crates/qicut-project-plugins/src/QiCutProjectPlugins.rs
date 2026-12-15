@@ -49,6 +49,148 @@ pub fn qicut_install_project_plugin(
     qicut_write_project_plugin_package(project_root, package, None)
 }
 
+/// Import an OpenFilm plugin folder by copying only its manifest, declared skills, and QiCut-bound MCP references.
+/// Browser pages, scripts, process commands, package files, and arbitrary companions are ignored.
+pub fn qicut_install_project_plugin_from_directory(
+    project_root: &Path,
+    source_directory: &Path,
+    services: &[QiCutServiceSummary],
+    trusted_local_servers: &[QiCutMcpStdioServer],
+) -> Result<Value, String> {
+    let source_metadata =
+        fs::symlink_metadata(source_directory).map_err(|error| error.to_string())?;
+    if !source_metadata.is_dir() || source_metadata.file_type().is_symlink() {
+        return Err("plugin source must be a real local directory, not a symlink".to_owned());
+    }
+    let source_root = fs::canonicalize(source_directory).map_err(|error| error.to_string())?;
+    let plugin_id = source_root
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| "plugin source folder must have a valid UTF-8 name".to_owned())?;
+    if !qicut_plugin_id_is_valid(plugin_id) {
+        return Err(
+            "plugin source folder name must be a lowercase slug of 1 through 32 characters"
+                .to_owned(),
+        );
+    }
+
+    let manifest_path = qicut_safe_file(&source_root, "openfilm.json")
+        .ok_or_else(|| "plugin source folder has no safe openfilm.json".to_owned())?;
+    let manifest_bytes = qicut_read_bounded(&manifest_path, QICUT_PROJECT_PLUGIN_FILE_MAX_BYTES)
+        .ok_or_else(|| "plugin manifest is unsafe or exceeds the 64 KiB limit".to_owned())?;
+    let manifest_json = String::from_utf8(manifest_bytes)
+        .map_err(|error| format!("plugin manifest is not valid UTF-8: {error}"))?;
+    let mut source_payload_bytes = manifest_json.len() as u64;
+    let manifest: Value = serde_json::from_str(&manifest_json)
+        .map_err(|error| format!("plugin manifest is invalid JSON: {error}"))?;
+
+    let root_skill = qicut_read_plugin_skill_content(&source_root)?;
+    if let Some(content) = &root_skill {
+        source_payload_bytes = source_payload_bytes.saturating_add(content.len() as u64);
+    }
+    if source_payload_bytes > QICUT_PROJECT_PLUGIN_TOTAL_MAX_BYTES {
+        return Err("plugin source package exceeds the 8 MiB total payload limit".to_owned());
+    }
+    let declared_skills = qicut_slug_array(manifest.get("skills"));
+    if declared_skills.len() > QICUT_PROJECT_PLUGIN_SKILL_MAX_COUNT {
+        return Err("plugin declares more than 64 nested skills".to_owned());
+    }
+    let mut nested_skills = Vec::with_capacity(declared_skills.len());
+    for name in declared_skills {
+        let skills_root = qicut_safe_directory(&source_root, &source_root.join("skills"))
+            .ok_or_else(|| format!("plugin nested skill directory is missing or unsafe: {name}"))?;
+        let skill_folder = qicut_safe_directory(&skills_root, &skills_root.join(&name))
+            .ok_or_else(|| format!("plugin nested skill directory is missing or unsafe: {name}"))?;
+        let content = qicut_read_plugin_skill_content(&skill_folder)?
+            .ok_or_else(|| format!("plugin nested skill {name} has no SKILL.md"))?;
+        source_payload_bytes = source_payload_bytes.saturating_add(content.len() as u64);
+        if source_payload_bytes > QICUT_PROJECT_PLUGIN_TOTAL_MAX_BYTES {
+            return Err("plugin source package exceeds the 8 MiB total payload limit".to_owned());
+        }
+        nested_skills.push((name, content));
+    }
+
+    let mut mcp_servers = Vec::new();
+    let mut local_mcp_servers = Vec::new();
+    let mcp_config_path = match fs::symlink_metadata(source_root.join(".mcp.json")) {
+        Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => Some(
+            qicut_safe_file(&source_root, ".mcp.json")
+                .ok_or_else(|| "plugin .mcp.json is not a safe file".to_owned())?,
+        ),
+        Ok(_) => return Err("plugin .mcp.json must be a regular file, not a symlink".to_owned()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.to_string()),
+    };
+    if let Some(config_path) = mcp_config_path {
+        let bytes = qicut_read_bounded(&config_path, QICUT_PROJECT_PLUGIN_FILE_MAX_BYTES)
+            .ok_or_else(|| "plugin .mcp.json is unsafe or exceeds the 64 KiB limit".to_owned())?;
+        let config: Value = serde_json::from_slice(&bytes)
+            .map_err(|error| format!("plugin .mcp.json is invalid JSON: {error}"))?;
+        let servers = config
+            .get("mcpServers")
+            .and_then(Value::as_object)
+            .ok_or_else(|| "plugin .mcp.json requires an mcpServers object".to_owned())?;
+        if servers.len() > 8 {
+            return Err("plugin .mcp.json exceeds the eight connector limit".to_owned());
+        }
+        for (name, server) in servers {
+            if !qicut_server_name_is_valid(name) {
+                return Err(format!("plugin MCP server name is invalid: {name}"));
+            }
+            match server.get("type").and_then(Value::as_str) {
+                Some("http") => {
+                    let endpoint = server
+                        .get("url")
+                        .and_then(Value::as_str)
+                        .and_then(qicut_safe_mcp_endpoint)
+                        .ok_or_else(|| {
+                            format!("plugin MCP server {name} has an invalid endpoint")
+                        })?;
+                    let service = services
+                        .iter()
+                        .find(|service| qicut_same_mcp_endpoint(&service.base_url, &endpoint))
+                        .ok_or_else(|| format!("plugin MCP server {name} must exactly match a configured QiCut service"))?;
+                    mcp_servers.push((name.clone(), service.id.clone()));
+                }
+                Some("stdio") => {
+                    let server_id = server
+                        .get("qicutServerId")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| format!("plugin MCP server {name} uses a process command; bind a user-trusted QiCut server ID instead"))?;
+                    if !trusted_local_servers
+                        .iter()
+                        .any(|trusted| trusted.id == server_id)
+                    {
+                        return Err(format!(
+                            "plugin MCP server {name} references an untrusted QiCut server ID"
+                        ));
+                    }
+                    local_mcp_servers.push((name.clone(), server_id.to_owned()));
+                }
+                _ => {
+                    return Err(format!(
+                        "plugin MCP server {name} uses an unsupported transport"
+                    ));
+                }
+            }
+        }
+    }
+
+    qicut_install_project_plugin(
+        project_root,
+        QiCutProjectPluginPackage {
+            plugin_id,
+            manifest_json: &manifest_json,
+            root_skill: root_skill.as_deref(),
+            nested_skills: &nested_skills,
+            mcp_servers: &mcp_servers,
+            local_mcp_servers: &local_mcp_servers,
+            services,
+            trusted_local_servers,
+        },
+    )
+}
+
 /// Replace an installed project plugin with a validated package and keep the prior package in the archive.
 pub fn qicut_update_project_plugin(
     project_root: &Path,
@@ -755,6 +897,25 @@ fn qicut_project_plugin_enabled(plugin_folder: &Path) -> Result<bool, String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
         Err(error) => Err(error.to_string()),
     }
+}
+
+fn qicut_read_plugin_skill_content(folder: &Path) -> Result<Option<String>, String> {
+    let requested = folder.join("SKILL.md");
+    let metadata = match fs::symlink_metadata(&requested) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Err("plugin SKILL.md must be a regular file, not a symlink".to_owned());
+    }
+    let path = qicut_safe_file(folder, "SKILL.md")
+        .ok_or_else(|| "plugin SKILL.md is not a safe file".to_owned())?;
+    let bytes = qicut_read_bounded(&path, QICUT_PROJECT_PLUGIN_SKILL_MAX_BYTES)
+        .ok_or_else(|| "plugin SKILL.md exceeds the 512 KiB limit".to_owned())?;
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|error| format!("plugin SKILL.md is not valid UTF-8: {error}"))
 }
 
 fn qicut_project_skills_root(project_root: &Path) -> Option<PathBuf> {
