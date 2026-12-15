@@ -6381,6 +6381,126 @@ pub(super) fn qicut_save_selected_canvas_content(
     )
 }
 
+pub(super) fn qicut_canvas_note_version_menu() -> Option<Vec<(usize, String)>> {
+    let state = qicut_lock_state()?;
+    if !state.canvas_panel_open || state.selected_canvas_node_ids.len() != 1 {
+        return None;
+    }
+    let project = state.project.as_ref()?;
+    let board_id = state.selected_canvas_board_id.as_deref()?;
+    let node_id = state.selected_canvas_node_ids.first()?;
+    let node = project
+        .canvases
+        .iter()
+        .find(|board| board.id == board_id)?
+        .nodes
+        .iter()
+        .find(|node| node.id == *node_id)?;
+    let QiCutCanvasNodeKind::Note { versions, .. } = &node.kind else {
+        return None;
+    };
+    if versions.is_empty() {
+        return None;
+    }
+    Some(
+        versions
+            .iter()
+            .enumerate()
+            .rev()
+            .map(|(index, text)| {
+                let preview = text
+                    .lines()
+                    .map(|line| {
+                        line.chars()
+                            .filter(|character| !"#>*_`~-".contains(*character))
+                            .collect::<String>()
+                    })
+                    .map(|line| line.trim().to_owned())
+                    .find(|line| !line.is_empty())
+                    .unwrap_or_else(|| "(empty note)".to_owned())
+                    .chars()
+                    .take(48)
+                    .collect::<String>();
+                (index, preview)
+            })
+            .collect(),
+    )
+}
+
+pub(super) fn qicut_restore_canvas_note_version(index: usize) -> Result<(), String> {
+    qicut_edit_canvas_note_version(index, true)
+}
+
+pub(super) fn qicut_remove_canvas_note_version(index: usize) -> Result<(), String> {
+    qicut_edit_canvas_note_version(index, false)
+}
+
+fn qicut_edit_canvas_note_version(index: usize, restore: bool) -> Result<(), String> {
+    let (board_id, node, revision, version_count) = {
+        let state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        if state.busy {
+            return Err("Wait for the current render or import to finish".to_owned());
+        }
+        if !state.canvas_panel_open || state.selected_canvas_node_ids.len() != 1 {
+            return Err("Select one Canvas note first".to_owned());
+        }
+        let project = state
+            .project
+            .as_ref()
+            .ok_or_else(|| "Create or open a project first".to_owned())?;
+        let board_id = state
+            .selected_canvas_board_id
+            .clone()
+            .ok_or_else(|| "Select a Canvas board first".to_owned())?;
+        let node_id = &state.selected_canvas_node_ids[0];
+        let mut node = project
+            .canvases
+            .iter()
+            .find(|board| board.id == board_id)
+            .and_then(|board| board.nodes.iter().find(|node| &node.id == node_id))
+            .cloned()
+            .ok_or_else(|| "The selected Canvas note no longer exists".to_owned())?;
+        let QiCutCanvasNodeKind::Note {
+            text: current_text,
+            versions,
+            ..
+        } = &mut node.kind
+        else {
+            return Err("Select one Canvas note first".to_owned());
+        };
+        let version_count = versions.len();
+        if index >= version_count {
+            return Err("The selected Canvas note version no longer exists".to_owned());
+        }
+        if restore {
+            let restored = versions.remove(index);
+            if !current_text.trim().is_empty() {
+                versions.push(current_text.clone());
+                if versions.len() > 50 {
+                    versions.remove(0);
+                }
+            }
+            *current_text = restored;
+        } else {
+            versions.remove(index);
+        }
+        (board_id, node, project.revision, version_count)
+    };
+    let action = if restore { "Restored" } else { "Removed" };
+    qicut_apply_command_at_revision(
+        QiCutEditCommand::EditCanvasBoard {
+            board_id,
+            edits: vec![QiCutCanvasEdit::ReplaceNode { node }],
+        },
+        format!(
+            "{action} Canvas note version {} of {version_count}",
+            index + 1
+        ),
+        revision,
+    )
+}
+
 pub(super) fn qicut_canvas_generation_selection_available() -> bool {
     qicut_lock_state().is_some_and(|state| {
         if state.busy

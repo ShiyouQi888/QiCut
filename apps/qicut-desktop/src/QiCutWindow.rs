@@ -237,6 +237,9 @@ const QICUT_MENU_CANVAS_PASTE: u32 = 12_303;
 const QICUT_MENU_CANVAS_DELETE: u32 = 12_304;
 const QICUT_MENU_CANVAS_OUTPUT_BASE: u32 = 12_310;
 const QICUT_MENU_CANVAS_OUTPUT_COUNT: u32 = 50;
+const QICUT_MENU_CANVAS_NOTE_RESTORE_BASE: u32 = 0x7000_0000;
+const QICUT_MENU_CANVAS_NOTE_REMOVE_BASE: u32 = 0x7001_0000;
+const QICUT_MENU_CANVAS_NOTE_VERSION_COUNT: u32 = 50;
 const QICUT_MENU_CANVAS_GENERATION_BASE: u32 = 12_400;
 const QICUT_MENU_CANVAS_RUN_SELECTED_GENERATION: u32 = 12_405;
 const QICUT_MENU_CANVAS_PROVIDER_BASE: u32 = 12_600;
@@ -9589,6 +9592,7 @@ unsafe fn qicut_handle_canvas_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
         .is_some_and(|state| !state.selected_canvas_node_ids.is_empty());
     let has_clipboard = qicut_editor::qicut_canvas_clipboard_available();
     let generation_outputs = qicut_editor::qicut_canvas_generation_output_menu_state();
+    let note_versions = qicut_editor::qicut_canvas_note_version_menu();
     let menu = unsafe { CreatePopupMenu() };
     if menu.is_null() {
         qicut_set_status("Windows could not create the Canvas context menu".to_owned());
@@ -9641,6 +9645,68 @@ unsafe fn qicut_handle_canvas_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
                 }
             }
         }
+        if let Some(versions) = note_versions {
+            let history_menu = unsafe { CreatePopupMenu() };
+            if history_menu.is_null() {
+                return Err("Windows could not create the Canvas note history menu".to_owned());
+            }
+            let history_heading = qicut_wide("Note history");
+            if unsafe {
+                AppendMenuW(
+                    menu,
+                    MF_POPUP | MF_STRING,
+                    history_menu as usize,
+                    history_heading.as_ptr(),
+                )
+            } == 0
+            {
+                unsafe { DestroyMenu(history_menu) };
+                return Err("Windows could not attach the Canvas note history menu".to_owned());
+            }
+            for (index, preview) in versions
+                .into_iter()
+                .take(QICUT_MENU_CANVAS_NOTE_VERSION_COUNT as usize)
+            {
+                let version_menu = unsafe { CreatePopupMenu() };
+                if version_menu.is_null() {
+                    return Err("Windows could not create a Canvas note version menu".to_owned());
+                }
+                let version_label = qicut_wide(&format!("Version {} · {preview}", index + 1));
+                if unsafe {
+                    AppendMenuW(
+                        history_menu,
+                        MF_POPUP | MF_STRING,
+                        version_menu as usize,
+                        version_label.as_ptr(),
+                    )
+                } == 0
+                {
+                    unsafe { DestroyMenu(version_menu) };
+                    return Err("Windows could not list Canvas note versions".to_owned());
+                }
+                let restore_label = qicut_wide("Restore this text");
+                let remove_label = qicut_wide("Remove this version");
+                if unsafe {
+                    AppendMenuW(
+                        version_menu,
+                        MF_STRING,
+                        (QICUT_MENU_CANVAS_NOTE_RESTORE_BASE + index as u32) as usize,
+                        restore_label.as_ptr(),
+                    )
+                } == 0
+                    || unsafe {
+                        AppendMenuW(
+                            version_menu,
+                            MF_STRING,
+                            (QICUT_MENU_CANVAS_NOTE_REMOVE_BASE + index as u32) as usize,
+                            remove_label.as_ptr(),
+                        )
+                    } == 0
+                {
+                    return Err("Windows could not populate Canvas note history actions".to_owned());
+                }
+            }
+        }
         let mut point = POINT::default();
         if unsafe { GetCursorPos(&mut point) } == 0 {
             return Err("Windows could not read the Canvas context menu position".to_owned());
@@ -9666,7 +9732,17 @@ unsafe fn qicut_handle_canvas_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
             return true;
         }
     };
-    let result = if let Some(index) = command
+    let note_restore_index = command
+        .checked_sub(QICUT_MENU_CANVAS_NOTE_RESTORE_BASE)
+        .filter(|index| *index < QICUT_MENU_CANVAS_NOTE_VERSION_COUNT);
+    let note_remove_index = command
+        .checked_sub(QICUT_MENU_CANVAS_NOTE_REMOVE_BASE)
+        .filter(|index| *index < QICUT_MENU_CANVAS_NOTE_VERSION_COUNT);
+    let result = if let Some(index) = note_restore_index {
+        qicut_editor::qicut_restore_canvas_note_version(index as usize)
+    } else if let Some(index) = note_remove_index {
+        qicut_editor::qicut_remove_canvas_note_version(index as usize)
+    } else if let Some(index) = command
         .checked_sub(QICUT_MENU_CANVAS_OUTPUT_BASE)
         .filter(|index| *index < QICUT_MENU_CANVAS_OUTPUT_COUNT)
     {

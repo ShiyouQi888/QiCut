@@ -759,6 +759,8 @@ Canvas node dimensions are project pixels. Cards accept 160–1600 px width and 
 
 Generation nodes retain up to 50 registered `output_asset_ids`; `active_asset_id` identifies which result appears on the node and flows into connected cut nodes. The native Canvas context menu lists saved results and the current selection. Agents can switch results through `canvas.edit` by replacing the generation node with `active_asset_id` set to an ID already in that node's `output_asset_ids`; project validation rejects an unrelated or unregistered output, and the edit is revision-checked and undoable.
 
+Canvas note `versions` stores prior text oldest-first, with the current text in `text`. The native note context menu can restore a prior version (the replaced non-empty text is appended to history) or remove one prior version. MCP agents can make the same revision-checked undoable `canvas.edit` `replace_node`, updating `text` and `versions` together; project validation caps the history at 50 entries and 20,000 characters per version.
+
 ```json
 {
   "project_id": "qicut-demo",

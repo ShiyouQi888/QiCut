@@ -2553,9 +2553,21 @@ unsafe fn qicut_draw_canvas_inspector(
             QICUT_TEXT_MUTED,
         );
         match selected_node.map(|node| &node.kind) {
-            Some(QiCutCanvasNodeKind::Note { .. }) => {
+            Some(QiCutCanvasNodeKind::Note { versions, .. }) => {
                 qicut_draw_text(hdc, left + 16, 132, "NOTE TEXT", QICUT_TEXT_MUTED);
                 qicut_draw_text(hdc, left + 16, 286, "TITLE", QICUT_TEXT_MUTED);
+                if !versions.is_empty() {
+                    qicut_draw_text(
+                        hdc,
+                        left + 16,
+                        390,
+                        &format!(
+                            "{} saved versions · right-click for history",
+                            versions.len()
+                        ),
+                        QICUT_ACCENT,
+                    );
+                }
                 qicut_draw_text(
                     hdc,
                     left + 16,

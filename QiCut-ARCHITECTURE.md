@@ -231,6 +231,8 @@ Canvas card and group dimensions share one project-level validation contract wit
 
 Generation nodes retain ordered output asset IDs and a separately validated active result. The native context menu can switch between registered outputs through a revision-checked node replacement; the active ID is consumed by Canvas cards and cut-to-timeline planning. MCP agents use the same `canvas.edit` operation to select an existing output, so desktop and AI edits share project validation, revision checks, and undo history.
 
+Canvas note versions persist prior note text in oldest-first order. The Win32 note history context menu restores or removes one version at a time, retaining the replaced current text on restore; both actions use the same revision-checked `ReplaceNode` transaction as MCP `canvas.edit` and remain undoable.
+
 ## Native canvas crop handles
 
 The native Crop inspector shows the selected clip's full fitted box and the resulting crop boundary in the sequence preview. Four edge handles update the matching inset in percentages of that box, including rotated and projectively transformed clips. Drag feedback updates the outline before release; release commits one revision-checked `SetClipCrop` command, so undo/redo uses the normal project history. Escape and lost mouse capture discard the pending drag. Crop remains a static visual property; the existing `clip.set_crop` MCP method stays the AI entry point and no duplicate wire command is introduced.
