@@ -74,6 +74,8 @@ const QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_INDEX: u16 = 4487;
 const QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_ADD: u16 = 4488;
 const QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_REMOVE: u16 = 4489;
 const QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_LABEL: u16 = 4490;
+const QICUT_CONTROL_COMPOSITION_PARAGRAPH_SPACING_LABEL: u16 = 4491;
+const QICUT_CONTROL_COMPOSITION_PARAGRAPH_SPACING: u16 = 4492;
 const QICUT_TEXT_SHADOW_LIMIT: usize = 8;
 
 const QICUT_MENU_LAYER_TEXT: i32 = 1;
@@ -202,6 +204,10 @@ pub(super) unsafe fn qicut_create_controls(hwnd: HWND) {
             "Gradient: angle | color@offset; ... OR radial circle/ellipse | ...",
         ),
         (QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_LABEL, "Shadow layer"),
+        (
+            QICUT_CONTROL_COMPOSITION_PARAGRAPH_SPACING_LABEL,
+            "Para gap (px)",
+        ),
     ] {
         let caption = super::qicut_wide(label);
         unsafe {
@@ -235,6 +241,7 @@ pub(super) unsafe fn qicut_create_controls(hwnd: HWND) {
         QICUT_CONTROL_COMPOSITION_TEXT_SHADOW_BLUR,
         QICUT_CONTROL_COMPOSITION_TEXT_FILL_COLOR,
         QICUT_CONTROL_COMPOSITION_TEXT_GRADIENT,
+        QICUT_CONTROL_COMPOSITION_PARAGRAPH_SPACING,
     ] {
         unsafe {
             CreateWindowExW(
@@ -471,6 +478,14 @@ pub(super) unsafe fn qicut_layout_controls(hwnd: HWND) {
     };
     let text_gradient_edit =
         unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_TEXT_GRADIENT)) };
+    let paragraph_spacing_label = unsafe {
+        GetDlgItem(
+            hwnd,
+            i32::from(QICUT_CONTROL_COMPOSITION_PARAGRAPH_SPACING_LABEL),
+        )
+    };
+    let paragraph_spacing_edit =
+        unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_COMPOSITION_PARAGRAPH_SPACING)) };
     let button_width = ((available_width - 6) / 2).max(1);
     let text_edit_height = (timeline_top - 552).max(48);
     let action_button_top = timeline_top - 28;
@@ -643,6 +658,23 @@ pub(super) unsafe fn qicut_layout_controls(hwnd: HWND) {
             18,
             1,
         );
+        let paragraph_spacing_row_top = style_top + style_row_height * 11;
+        MoveWindow(
+            paragraph_spacing_label,
+            left + 16,
+            paragraph_spacing_row_top + 1,
+            label_width,
+            18,
+            1,
+        );
+        MoveWindow(
+            paragraph_spacing_edit,
+            left + 16 + label_width,
+            paragraph_spacing_row_top,
+            style_edit_width,
+            18,
+            1,
+        );
         MoveWindow(
             apply_style_button,
             left + 16,
@@ -726,6 +758,7 @@ pub(super) unsafe fn qicut_layout_controls(hwnd: HWND) {
             text_transform_label,
             text_fill_color_label,
             text_gradient_label,
+            paragraph_spacing_label,
             family_edit,
             size_edit,
             color_edit,
@@ -744,10 +777,11 @@ pub(super) unsafe fn qicut_layout_controls(hwnd: HWND) {
             text_transform_combo,
             text_fill_color_edit,
             text_gradient_edit,
+            paragraph_spacing_edit,
         ] {
             ShowWindow(
                 control,
-                if mode_available && timeline_top >= 772 && editing_style {
+                if mode_available && timeline_top >= 790 && editing_style {
                     SW_SHOW
                 } else {
                     SW_HIDE
@@ -1041,9 +1075,9 @@ unsafe fn qicut_open_text_editor(hwnd: HWND) -> Result<(), String> {
 unsafe fn qicut_open_text_style_editor(hwnd: HWND) -> Result<(), String> {
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
-    if qicut_timeline::qicut_timeline_top(client.bottom) < 772 {
+    if qicut_timeline::qicut_timeline_top(client.bottom) < 790 {
         return Err(
-            "Increase the available editor height above the timeline to at least 772 px before editing text style"
+            "Increase the available editor height above the timeline to at least 790 px before editing text style"
                 .to_owned(),
         );
     }
@@ -1081,6 +1115,13 @@ unsafe fn qicut_open_text_style_editor(hwnd: HWND) -> Result<(), String> {
             target
                 .style
                 .letter_spacing_px
+                .map_or_else(String::new, |spacing| spacing.to_string()),
+        ),
+        (
+            QICUT_CONTROL_COMPOSITION_PARAGRAPH_SPACING,
+            target
+                .style
+                .paragraph_spacing_px
                 .map_or_else(String::new, |spacing| spacing.to_string()),
         ),
         (
@@ -1572,6 +1613,25 @@ unsafe fn qicut_read_text_style(
         }
         Some(spacing)
     };
+    let paragraph_spacing_text = unsafe {
+        qicut_read_single_line(
+            hwnd,
+            QICUT_CONTROL_COMPOSITION_PARAGRAPH_SPACING,
+            32,
+            "Paragraph spacing",
+        )
+    }?;
+    let paragraph_spacing_px = if paragraph_spacing_text.trim().is_empty() {
+        None
+    } else {
+        let spacing = paragraph_spacing_text.trim().parse::<f64>().map_err(|_| {
+            "Paragraph spacing must be empty or a pixel value from 0 to 16384".to_owned()
+        })?;
+        if !spacing.is_finite() || !(0.0..=16_384.0).contains(&spacing) {
+            return Err("Paragraph spacing must be from 0 to 16384 pixels".to_owned());
+        }
+        Some(spacing)
+    };
     let outline_width_text = unsafe {
         qicut_read_single_line(
             hwnd,
@@ -1659,6 +1719,7 @@ unsafe fn qicut_read_text_style(
         font_size_px,
         line_height_px,
         letter_spacing_px,
+        paragraph_spacing_px,
         text_outline_width_px,
         text_outline_color,
         text_shadows,

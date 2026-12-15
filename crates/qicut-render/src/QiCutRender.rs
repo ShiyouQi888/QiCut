@@ -7319,6 +7319,7 @@ fn qicut_text_layer_filter(
         font_size_px,
         line_height_px,
         letter_spacing_px,
+        paragraph_spacing_px,
         text_outline_width_px,
         text_outline_color,
         text_shadows,
@@ -7352,6 +7353,7 @@ fn qicut_text_layer_filter(
             font_size_px: *font_size_px,
             line_height_px: *line_height_px,
             letter_spacing_px: *letter_spacing_px,
+            paragraph_spacing_px: *paragraph_spacing_px,
             text_outline_width_px: text_outline_width_px.unwrap_or(0.0),
             text_outline_color: text_outline_color.as_deref().unwrap_or(color),
             text_shadows,
@@ -7420,7 +7422,10 @@ fn qicut_text_layer_filter(
             qicut_seconds(end_us)
         );
         let line_height = line_height_px.unwrap_or(*font_size_px * 1.2);
-        for (line_index, line) in segment_text.split('\n').enumerate() {
+        let lines = segment_text.split('\n').collect::<Vec<_>>();
+        let line_y_positions =
+            qicut_text_line_y_positions(&lines, line_height, paragraph_spacing_px.unwrap_or(0.0));
+        for (line_index, line) in lines.into_iter().enumerate() {
             let line = line.trim_end_matches('\r');
             if line.is_empty() {
                 continue;
@@ -7439,7 +7444,7 @@ fn qicut_text_layer_filter(
                     QiCutRenderError::Media("temporary text filename is not valid UTF-8".to_owned())
                 })?;
             let x_expression = qicut_text_alignment_x_expression(*text_align);
-            let y_expression = qicut_decimal(line_index as f64 * line_height);
+            let y_expression = qicut_decimal(line_y_positions[line_index]);
             let mut shadow_base = active_label.clone();
             if separate_shadows {
                 let mut shadow_input = shadow_base
@@ -7698,6 +7703,7 @@ struct QiCutTextAnimationRenderContext<'a> {
     font_size_px: f64,
     line_height_px: Option<f64>,
     letter_spacing_px: Option<f64>,
+    paragraph_spacing_px: Option<f64>,
     text_outline_width_px: f64,
     text_outline_color: &'a str,
     text_shadows: &'a [QiCutTextShadow],
@@ -7761,6 +7767,7 @@ fn qicut_text_split_animation_filter(
                 font_size_px: context.font_size_px,
                 line_height_px: context.line_height_px,
                 letter_spacing_px: context.letter_spacing_px,
+                paragraph_spacing_px: context.paragraph_spacing_px,
                 text_outline_width_px: context.text_outline_width_px,
                 text_outline_color: context.text_outline_color,
                 text_shadows: context.text_shadows,
@@ -7817,6 +7824,7 @@ fn qicut_text_split_animation_segment_filter(
         font_size_px,
         line_height_px,
         letter_spacing_px,
+        paragraph_spacing_px,
         text_outline_width_px,
         text_outline_color,
         text_shadows,
@@ -7870,6 +7878,7 @@ fn qicut_text_split_animation_segment_filter(
         f64::from(size.0),
         text_align,
         line_height_px,
+        paragraph_spacing_px,
     );
     let unit_start_times = animation.unit_start_times(&transformed_text, layer_id);
     let background_label = format!("qicut_text_canvas_{graph_key}_background");
@@ -8343,6 +8352,32 @@ fn qicut_text_alignment_x_expression(text_align: QiCutTextAlign) -> &'static str
     }
 }
 
+fn qicut_text_line_y_positions(
+    lines: &[&str],
+    line_height_px: f64,
+    paragraph_spacing_px: f64,
+) -> Vec<f64> {
+    let mut positions = Vec::with_capacity(lines.len());
+    let mut y_px = 0.0;
+    let mut has_content = false;
+    let mut blank_lines = 0_usize;
+    for line in lines {
+        let is_blank = line.trim().is_empty();
+        if !is_blank && blank_lines > 0 && has_content {
+            y_px += paragraph_spacing_px;
+        }
+        positions.push(y_px);
+        y_px += line_height_px;
+        if is_blank {
+            blank_lines = blank_lines.saturating_add(1);
+        } else {
+            blank_lines = 0;
+            has_content = true;
+        }
+    }
+    positions
+}
+
 fn qicut_layout_text_units(
     units: &[QiCutTextUnit],
     split: QiCutTextSplit,
@@ -8350,13 +8385,18 @@ fn qicut_layout_text_units(
     max_width_px: f64,
     text_align: QiCutTextAlign,
     line_height_override_px: Option<f64>,
+    paragraph_spacing_override_px: Option<f64>,
 ) -> Vec<QiCutTextDrawPart> {
     let max_width_px = max_width_px.max(1.0);
     let line_height_px = line_height_override_px.unwrap_or(metrics.font_size_px * 1.2);
+    let paragraph_spacing_px = paragraph_spacing_override_px.unwrap_or(0.0);
     let mut parts = Vec::new();
     let mut x_px = 0.0;
     let mut y_px = 0.0;
     let mut line_has_content = false;
+    let mut consecutive_newlines = 0_usize;
+    let mut has_text_content = false;
+    let mut paragraph_gap_pending = false;
     for unit in units {
         if let Some(animation_index) = unit.animation_index {
             let display_lines = if split == QiCutTextSplit::Line {
@@ -8365,6 +8405,14 @@ fn qicut_layout_text_units(
                 vec![unit.text.clone()]
             };
             for display_line in display_lines {
+                if !display_line.trim().is_empty() {
+                    if paragraph_gap_pending {
+                        y_px += paragraph_spacing_px;
+                        paragraph_gap_pending = false;
+                    }
+                    has_text_content = true;
+                    consecutive_newlines = 0;
+                }
                 let width_px = metrics.measure(&display_line);
                 if line_has_content {
                     x_px += metrics.letter_spacing_px;
@@ -8372,6 +8420,7 @@ fn qicut_layout_text_units(
                 if line_has_content && x_px + width_px > max_width_px {
                     x_px = 0.0;
                     y_px += line_height_px;
+                    consecutive_newlines = 0;
                 }
                 parts.push(QiCutTextDrawPart {
                     text: display_line,
@@ -8391,8 +8440,20 @@ fn qicut_layout_text_units(
                     x_px = 0.0;
                     y_px += line_height_px;
                     line_has_content = false;
+                    consecutive_newlines = consecutive_newlines.saturating_add(1);
+                    if consecutive_newlines >= 2 && has_text_content {
+                        paragraph_gap_pending = true;
+                    }
                 }
                 continue;
+            }
+            if !character.is_whitespace() {
+                if paragraph_gap_pending {
+                    y_px += paragraph_spacing_px;
+                    paragraph_gap_pending = false;
+                }
+                consecutive_newlines = 0;
+                has_text_content = true;
             }
             let character_width_px = metrics.measure(&character.to_string());
             if line_has_content {
@@ -8401,6 +8462,7 @@ fn qicut_layout_text_units(
             if line_has_content && x_px + character_width_px > max_width_px {
                 x_px = 0.0;
                 y_px += line_height_px;
+                consecutive_newlines = 0;
             }
             x_px += character_width_px;
             line_has_content = true;

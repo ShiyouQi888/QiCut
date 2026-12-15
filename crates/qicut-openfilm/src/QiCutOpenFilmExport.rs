@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use qicut_project::{
     QiCutAnimatedProperty, QiCutAssetKind, QiCutClip, QiCutClipSource, QiCutCustomMaskCss,
-    QiCutEffect, QiCutObjectFit, QiCutProject, QiCutTrack, QiCutTrackKind,
+    QiCutEffect, QiCutLayerContent, QiCutObjectFit, QiCutProject, QiCutTrack, QiCutTrackKind,
     QiCutTransformProjection, QiCutWebVttDocument, qicut_format_webvtt_document,
     qicut_parse_cube_lut,
 };
@@ -419,6 +419,41 @@ pub fn qicut_export_openfilm_sequence_with_compositions_and_luts(
     }
     let mut editable_composition_paths = BTreeMap::new();
     let mut total_page_bytes = 0_usize;
+    for composition_id in qicut_openfilm_export_composition_ids(project, sequence_id)? {
+        if composition_paths.contains_key(&composition_id) {
+            continue;
+        }
+        let Some(composition) = project
+            .compositions
+            .iter()
+            .find(|composition| composition.id == composition_id)
+        else {
+            diagnostics.push(format!(
+                "Composition '{composition_id}' is missing; its OpenFilm page is omitted."
+            ));
+            continue;
+        };
+        let has_paragraph_spacing = composition.layers.iter().any(|layer| {
+            matches!(
+                &layer.content,
+                QiCutLayerContent::Text {
+                    paragraph_spacing_px: Some(spacing),
+                    ..
+                } if *spacing > 0.0
+            )
+        });
+        if has_paragraph_spacing {
+            diagnostics.push(format!(
+                "Composition '{}' uses non-zero paragraph spacing, which cannot be represented in the editable static OpenFilm page subset; its page is omitted.",
+                composition.id
+            ));
+        } else {
+            diagnostics.push(format!(
+                "Composition '{}' is outside the editable static OpenFilm page subset or the package page-size bound; its page is omitted.",
+                composition.id
+            ));
+        }
+    }
     for (composition_id, relative_path) in composition_paths {
         let Some(composition) = project
             .compositions
@@ -433,10 +468,26 @@ pub fn qicut_export_openfilm_sequence_with_compositions_and_luts(
         let Some(page) =
             qicut_openfilm_static_composition_page(project, composition, asset_paths, lut_paths)
         else {
-            diagnostics.push(format!(
-                "Composition '{}' contains a nested timeline or layers outside the static editable OpenFilm page subset; its page is omitted.",
-                composition.id
-            ));
+            let has_paragraph_spacing = composition.layers.iter().any(|layer| {
+                matches!(
+                    &layer.content,
+                    QiCutLayerContent::Text {
+                        paragraph_spacing_px: Some(spacing),
+                        ..
+                    } if *spacing > 0.0
+                )
+            });
+            if has_paragraph_spacing {
+                diagnostics.push(format!(
+                    "Composition '{}' uses non-zero paragraph spacing, which cannot be represented in the editable static OpenFilm page subset; its page is omitted.",
+                    composition.id
+                ));
+            } else {
+                diagnostics.push(format!(
+                    "Composition '{}' contains a nested timeline or layers outside the static editable OpenFilm page subset; its page is omitted.",
+                    composition.id
+                ));
+            }
             continue;
         };
         if total_page_bytes.saturating_add(page.len()) > QICUT_OPENFILM_EXPORT_MAX_PAGE_BYTES {

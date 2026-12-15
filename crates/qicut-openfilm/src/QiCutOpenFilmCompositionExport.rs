@@ -78,6 +78,7 @@ pub(super) fn qicut_openfilm_static_composition_asset_ids(
                 font_size_px,
                 line_height_px,
                 letter_spacing_px,
+                paragraph_spacing_px,
                 text_outline_width_px,
                 text_outline_color,
                 text_shadows,
@@ -100,6 +101,9 @@ pub(super) fn qicut_openfilm_static_composition_asset_ids(
                 })
                 && letter_spacing_px.is_none_or(|spacing| {
                     spacing.is_finite() && (-64.0..=64.0).contains(&spacing)
+                })
+                && paragraph_spacing_px.is_none_or(|spacing| {
+                    spacing.is_finite() && (0.0..=16_384.0).contains(&spacing) && spacing == 0.0
                 })
                 && text_outline_width_px
                     .is_none_or(|width| width.is_finite() && (0.0..=64.0).contains(&width))
@@ -285,6 +289,7 @@ pub(super) fn qicut_openfilm_static_composition_page(
                 font_size_px,
                 line_height_px,
                 letter_spacing_px,
+                paragraph_spacing_px: _,
                 text_outline_width_px,
                 text_outline_color,
                 text_shadows,

@@ -21196,6 +21196,7 @@ pub(super) struct QiCutDesktopCompositionTextStyle {
     pub(super) font_size_px: f64,
     pub(super) line_height_px: Option<f64>,
     pub(super) letter_spacing_px: Option<f64>,
+    pub(super) paragraph_spacing_px: Option<f64>,
     pub(super) text_outline_width_px: Option<f64>,
     pub(super) text_outline_color: Option<String>,
     pub(super) text_shadows: Vec<qicut_project::QiCutTextShadow>,
@@ -21241,6 +21242,7 @@ pub(super) fn qicut_selected_composition_text_style()
         font_size_px,
         line_height_px,
         letter_spacing_px,
+        paragraph_spacing_px,
         text_outline_width_px,
         text_outline_color,
         text_shadows,
@@ -21266,6 +21268,7 @@ pub(super) fn qicut_selected_composition_text_style()
             font_size_px: *font_size_px,
             line_height_px: *line_height_px,
             letter_spacing_px: *letter_spacing_px,
+            paragraph_spacing_px: *paragraph_spacing_px,
             text_outline_width_px: *text_outline_width_px,
             text_outline_color: text_outline_color.clone(),
             text_shadows: text_shadows.clone(),
@@ -21311,6 +21314,7 @@ pub(super) fn qicut_add_selected_composition_layer(
                 font_size_px: 48.0,
                 line_height_px: None,
                 letter_spacing_px: None,
+                paragraph_spacing_px: None,
                 text_outline_width_px: None,
                 text_outline_color: None,
                 text_shadows: Vec::new(),
@@ -21473,6 +21477,7 @@ pub(super) fn qicut_set_composition_layer_text_style(
         font_size_px: current_size,
         line_height_px: current_line_height,
         letter_spacing_px: current_letter_spacing,
+        paragraph_spacing_px: current_paragraph_spacing,
         text_outline_width_px: current_outline_width,
         text_outline_color: current_outline_color,
         text_shadows: current_text_shadows,
@@ -21490,6 +21495,7 @@ pub(super) fn qicut_set_composition_layer_text_style(
         *current_size = style.font_size_px;
         *current_line_height = style.line_height_px;
         *current_letter_spacing = style.letter_spacing_px;
+        *current_paragraph_spacing = style.paragraph_spacing_px;
         *current_outline_width = style.text_outline_width_px;
         *current_outline_color = style.text_outline_color.clone();
         *current_text_shadows = style.text_shadows;

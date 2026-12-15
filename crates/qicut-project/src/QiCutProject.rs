@@ -2395,6 +2395,8 @@ where
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+// Keep the public tagged JSON/MCP shape ergonomic; boxing this variant would change that schema.
+#[allow(clippy::large_enum_variant)]
 pub enum QiCutLayerContent {
     Text {
         text: String,
@@ -2406,6 +2408,9 @@ pub enum QiCutLayerContent {
         /// CSS-resolved additional advance between adjacent glyphs.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         letter_spacing_px: Option<f64>,
+        /// Additional vertical distance between paragraphs separated by a blank line.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        paragraph_spacing_px: Option<f64>,
         /// Optional centered glyph outline rendered beneath the text fill.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         text_outline_width_px: Option<f64>,
@@ -5283,6 +5288,7 @@ fn validate_layer_content(
             font_size_px,
             line_height_px,
             letter_spacing_px,
+            paragraph_spacing_px,
             text_outline_width_px,
             text_outline_color,
             text_shadows,
@@ -5307,6 +5313,9 @@ fn validate_layer_content(
                 })
                 || letter_spacing_px.is_some_and(|spacing| {
                     !spacing.is_finite() || !(-64.0..=64.0).contains(&spacing)
+                })
+                || paragraph_spacing_px.is_some_and(|spacing| {
+                    !spacing.is_finite() || !(0.0..=16_384.0).contains(&spacing)
                 })
                 || text_outline_width_px
                     .is_some_and(|width| !width.is_finite() || !(0.0..=64.0).contains(&width))
