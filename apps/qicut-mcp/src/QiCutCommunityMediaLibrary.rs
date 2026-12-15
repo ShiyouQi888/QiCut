@@ -51,6 +51,12 @@ pub struct QiCutCommunityMediaItem {
     pub duration_ms: u64,
     pub file_size_bytes: u64,
     pub file_sha256: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width_px: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height_px: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub idle_animation: Option<String>,
     pub downloadable: bool,
 }
 
@@ -150,7 +156,7 @@ pub fn qicut_community_media_catalog(refresh: bool) -> Result<Value, String> {
     ))
 }
 
-/// Search or page through supported audio, video, and image entries from the community catalog.
+/// Search or page through supported audio, video, image, and static sticker entries from the community catalog.
 pub fn qicut_search_community_media(
     query: &str,
     category: Option<&str>,
@@ -245,7 +251,10 @@ pub fn qicut_search_community_media(
         .iter()
         .filter(|record| match category.as_deref() {
             None => true,
-            Some("video" | "image") => record.item.media_type.as_deref() == category.as_deref(),
+            Some("video" | "image") => {
+                record.item.category == "media"
+                    && record.item.media_type.as_deref() == category.as_deref()
+            }
             Some("audio") => {
                 record.item.media_type.as_deref() == Some("audio")
                     || matches!(record.item.category.as_str(), "sound" | "music")
@@ -432,7 +441,7 @@ pub fn qicut_download_community_media_preview(
                 "audio",
             )
         }
-        ("media", Some("image")) => {
+        ("media" | "sticker", Some("image")) => {
             if record.item.file_size_bytes > (8 << 20) {
                 return Err("community image preview exceeds the 8 MiB MCP inline limit".to_owned());
             }
@@ -693,7 +702,7 @@ fn qicut_decode_community_media_catalog(
             text_styles.push(item);
             continue;
         }
-        if !matches!(category, "sound" | "music" | "media") {
+        if !matches!(category, "sound" | "music" | "media" | "sticker") {
             skipped_items += 1;
             continue;
         }
@@ -713,6 +722,9 @@ fn qicut_decode_community_media_catalog(
         if duration_ms > 3_600_000 {
             return Err("community item duration exceeds one hour".to_owned());
         }
+        let mut width_px = None;
+        let mut height_px = None;
+        let mut idle_animation = None;
         let media_type = if category == "media" {
             let media = raw
                 .get("media")
@@ -723,6 +735,36 @@ fn qicut_decode_community_media_catalog(
                 return Err("community video and audio media need a positive duration".to_owned());
             }
             Some(media.to_owned())
+        } else if category == "sticker" {
+            width_px = raw
+                .get("w")
+                .and_then(Value::as_u64)
+                .filter(|value| (1..=1024).contains(value))
+                .map(|value| value as u32);
+            height_px = raw
+                .get("h")
+                .and_then(Value::as_u64)
+                .filter(|value| (1..=1024).contains(value))
+                .map(|value| value as u32);
+            if width_px.is_none() || height_px.is_none() {
+                return Err("community sticker dimensions must be between 1 and 1024".to_owned());
+            }
+            if let Some(idle) = raw.get("idle") {
+                let idle = idle
+                    .as_str()
+                    .filter(|idle| {
+                        matches!(
+                            *idle,
+                            "bounce" | "wiggle" | "pulse" | "float" | "spin" | "pop"
+                        )
+                    })
+                    .ok_or_else(|| "community sticker idle animation is invalid".to_owned())?;
+                idle_animation = Some(idle.to_owned());
+            }
+            if duration_ms == 0 {
+                return Err("community sticker duration must be positive".to_owned());
+            }
+            Some("image".to_owned())
         } else {
             if duration_ms == 0 {
                 return Err("community sound and music need a positive duration".to_owned());
@@ -736,7 +778,9 @@ fn qicut_decode_community_media_catalog(
         let base = format!("community-{category}-{item_slug}");
         let (extension, main_file) =
             qicut_select_community_media_file(category, media_type.as_deref(), &base, files)?;
-        let expected_file_count = if category == "media" && media_type.as_deref() != Some("video") {
+        let expected_file_count = if category == "sticker" {
+            3
+        } else if category == "media" && media_type.as_deref() != Some("video") {
             1
         } else {
             2
@@ -827,6 +871,9 @@ fn qicut_decode_community_media_catalog(
                 duration_ms,
                 file_size_bytes: blob.bytes,
                 file_sha256: blob.sha256,
+                width_px,
+                height_px,
+                idle_animation,
                 downloadable: true,
             },
             extension,
@@ -1095,14 +1142,24 @@ fn qicut_select_community_media_file(
         ("media", Some("image")) => ["jpg", "jpeg", "png", "webp"]
             .into_iter()
             .find(|extension| files.contains_key(&format!("{base}.{extension}"))),
+        ("sticker", Some("image")) => ["files/sticker.png", "files/sticker.webp"]
+            .into_iter()
+            .find(|file_name| files.contains_key(*file_name))
+            .map(|file_name| file_name.trim_start_matches("files/sticker.")),
         ("media", Some("audio")) => ["m4a", "mp3", "wav"]
             .into_iter()
             .find(|extension| files.contains_key(&format!("{base}.{extension}"))),
         _ => None,
     }
     .ok_or_else(|| "community item does not contain one supported media file".to_owned())?;
-    let main_file = format!("{base}.{extension}");
-    let expected_auxiliary = if (category == "media" && media_type == Some("video"))
+    let main_file = if category == "sticker" {
+        format!("files/sticker.{extension}")
+    } else {
+        format!("{base}.{extension}")
+    };
+    let expected_auxiliary = if category == "sticker" {
+        String::new()
+    } else if (category == "media" && media_type == Some("video"))
         || matches!(category, "sound" | "music")
     {
         if category == "media" {
@@ -1116,7 +1173,17 @@ fn qicut_select_community_media_file(
     if !expected_auxiliary.is_empty() && !files.contains_key(&expected_auxiliary) {
         return Err("community media item is missing its required poster or waveform".to_owned());
     }
-    if files
+    if category == "sticker" {
+        if files.len() != 3
+            || !files.contains_key("saved.json")
+            || !files.contains_key("files/sticker.html")
+        {
+            return Err(
+                "community sticker must contain saved.json, files/sticker.html, and one raster image"
+                    .to_owned(),
+            );
+        }
+    } else if files
         .keys()
         .any(|key| key != &main_file && key != &expected_auxiliary)
     {
@@ -1202,10 +1269,12 @@ fn qicut_normalize_community_category(category: &str) -> Result<String, String> 
         "sound" | "sfx" | "sound/sfx" => Ok("sound".to_owned()),
         "music" => Ok("music".to_owned()),
         "media" => Ok("media".to_owned()),
-        "video" | "image" | "audio" | "filter" => Ok(category.trim().to_ascii_lowercase()),
+        "video" | "image" | "audio" | "filter" | "sticker" => {
+            Ok(category.trim().to_ascii_lowercase())
+        }
         "text" | "textstyle" | "text_style" => Ok("text".to_owned()),
         _ => Err(
-            "category must be music, sound/sfx, media, video, image, audio, filter, or text"
+            "category must be music, sound/sfx, media, video, image, audio, filter, text, or sticker"
                 .to_owned(),
         ),
     }
