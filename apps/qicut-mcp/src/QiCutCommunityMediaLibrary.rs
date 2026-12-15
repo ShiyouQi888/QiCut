@@ -10,6 +10,10 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use qicut_media::{
+    QiCutOpenFilmFilterGrade, qicut_openfilm_filter_effect_from_grade,
+    qicut_openfilm_filter_grade_is_valid,
+};
 use qicut_services::{qicut_fetch_openfilm_community_blob, qicut_fetch_openfilm_community_catalog};
 
 const QICUT_COMMUNITY_CATALOG_MAX_BYTES: usize = 2 << 20;
@@ -23,6 +27,8 @@ const QICUT_COMMUNITY_SHA256_LENGTH: usize = 64;
 pub struct QiCutCommunityMediaItem {
     /// Exact, versioned ID that callers must pass back to `media.community_take`.
     pub id: String,
+    /// Explicit MCP argument alias for `media.community_take` and `media.community_preview`.
+    pub community_asset_id: String,
     pub source_id: String,
     pub category: String,
     pub media_type: Option<String>,
@@ -42,6 +48,30 @@ pub struct QiCutCommunityMediaItem {
     pub downloadable: bool,
 }
 
+#[derive(Clone, Debug, Serialize)]
+pub struct QiCutCommunityFilterItem {
+    /// Exact versioned ID accepted by `clip.apply_openfilm_filter` and `media.community_preview`.
+    pub id: String,
+    /// Alias matching the `filter_id` argument of `clip.apply_openfilm_filter`.
+    pub filter_id: String,
+    pub source_id: String,
+    pub category: String,
+    pub revision: String,
+    pub version: u64,
+    pub name: BTreeMap<String, String>,
+    pub about: String,
+    pub tags: Vec<String>,
+    pub by: String,
+    pub group_id: String,
+    pub group_name: BTreeMap<String, String>,
+    pub group_by: String,
+    pub license: Option<String>,
+    pub duration_ms: u64,
+    pub grade: QiCutOpenFilmFilterGrade,
+    pub sample_file_size_bytes: u64,
+    pub sample_file_sha256: String,
+}
+
 #[derive(Clone, Debug)]
 struct QiCutCommunityMediaRecord {
     item: QiCutCommunityMediaItem,
@@ -54,6 +84,7 @@ struct QiCutCommunityMediaCatalog {
     read_at_unix_seconds: u64,
     manifest_sha256: String,
     records: Vec<QiCutCommunityMediaRecord>,
+    filters: Vec<QiCutCommunityFilterItem>,
     skipped_items: usize,
 }
 
@@ -80,7 +111,7 @@ pub struct QiCutCommunityMediaDownload {
 }
 
 pub struct QiCutCommunityMediaPreview {
-    pub item: QiCutCommunityMediaItem,
+    pub item: Value,
     pub content_type: String,
     pub preview_kind: String,
     pub bytes: Vec<u8>,
@@ -124,6 +155,59 @@ pub fn qicut_search_community_media(
         .split_whitespace()
         .map(str::to_lowercase)
         .collect::<Vec<_>>();
+    if category.as_deref() == Some("filter") {
+        let mut matches = catalog
+            .filters
+            .iter()
+            .filter_map(|item| {
+                let searchable = qicut_community_filter_search_text(item);
+                if !tokens.iter().all(|token| searchable.contains(token)) {
+                    return None;
+                }
+                let trimmed_query = query.trim().to_lowercase();
+                let score = if trimmed_query.is_empty() {
+                    0
+                } else if searchable.starts_with(&trimmed_query) {
+                    300
+                } else if searchable.contains(&trimmed_query) {
+                    200
+                } else {
+                    100
+                };
+                Some((score, item))
+            })
+            .collect::<Vec<_>>();
+        matches.sort_by(|left, right| {
+            right
+                .0
+                .cmp(&left.0)
+                .then_with(|| left.1.id.cmp(&right.1.id))
+        });
+        let total_matches = matches.len();
+        let items = matches
+            .into_iter()
+            .skip(offset)
+            .take(limit)
+            .map(|(_, item)| item)
+            .collect::<Vec<_>>();
+        return Ok(json!({
+            "library": "OpenFilm community library",
+            "manifest_sha256": catalog.manifest_sha256,
+            "catalog_stale": stale,
+            "refresh_error": refresh_error,
+            "refreshed": refreshed,
+            "query": query,
+            "category": category,
+            "offset": offset,
+            "limit": limit,
+            "total_matches": total_matches,
+            "items": items,
+            "skipped_unsupported_items": catalog.skipped_items,
+            "cache_ttl_seconds": QICUT_COMMUNITY_CACHE_TTL.as_secs(),
+            "remote_metadata_is_untrusted": true,
+            "arbitrary_code_executed": false
+        }));
+    }
     let mut matches = catalog
         .records
         .iter()
@@ -218,6 +302,23 @@ pub fn qicut_download_community_media_preview(
         return Err("community library item ID is invalid".to_owned());
     }
     let (catalog, stale, _, _) = qicut_get_community_media_catalog(true)?;
+    if let Some(item) = catalog.filters.iter().find(|item| item.id == stable_id) {
+        if item.sample_file_size_bytes > (8 << 20) {
+            return Err("community filter sample exceeds the 8 MiB MCP inline limit".to_owned());
+        }
+        let bytes = qicut_fetch_verified_community_blob(
+            &item.sample_file_sha256,
+            item.sample_file_size_bytes,
+        )?;
+        return Ok(QiCutCommunityMediaPreview {
+            item: json!(item),
+            content_type: "image/jpeg".to_owned(),
+            preview_kind: "filter_sample".to_owned(),
+            bytes,
+            manifest_sha256: catalog.manifest_sha256,
+            catalog_stale: stale,
+        });
+    }
     let record = catalog
         .records
         .iter()
@@ -267,13 +368,31 @@ pub fn qicut_download_community_media_preview(
     };
     let bytes = qicut_fetch_verified_community_blob(sha256, bytes)?;
     Ok(QiCutCommunityMediaPreview {
-        item: record.item.clone(),
+        item: json!(record.item),
         content_type,
         preview_kind: preview_kind.to_owned(),
         bytes,
         manifest_sha256: catalog.manifest_sha256,
         catalog_stale: stale,
     })
+}
+
+/// Convert an exact versioned community filter into QiCut's self-contained native effect snapshot.
+pub fn qicut_community_filter_effect(
+    stable_id: &str,
+    amount: f64,
+) -> Result<qicut_project::QiCutEffect, String> {
+    if stable_id.is_empty() || stable_id.len() > 512 || stable_id.chars().any(char::is_control) {
+        return Err("community filter ID is invalid".to_owned());
+    }
+    let (catalog, _, _, _) = qicut_get_community_media_catalog(true)?;
+    let item = catalog
+        .filters
+        .iter()
+        .find(|item| item.id == stable_id)
+        .ok_or_else(|| "community filter is not present in the refreshed catalog".to_owned())?;
+    qicut_openfilm_filter_effect_from_grade(stable_id, amount, &item.grade)
+        .map_err(|error| error.to_string())
 }
 
 fn qicut_fetch_verified_community_blob(
@@ -326,6 +445,13 @@ fn qicut_community_media_catalog_json(
             });
         group.2 += 1;
     }
+    for item in &catalog.filters {
+        *category_counts.entry(item.category.clone()).or_default() += 1;
+        let group = groups_by_id
+            .entry(item.group_id.clone())
+            .or_insert_with(|| (item.group_name.clone(), item.group_by.clone(), 0));
+        group.2 += 1;
+    }
     let groups = groups_by_id
         .into_iter()
         .map(|(id, (name, by, item_count))| {
@@ -344,7 +470,7 @@ fn qicut_community_media_catalog_json(
         "stale": stale,
         "refreshed": refreshed,
         "refresh_error": refresh_error,
-        "supported_item_count": catalog.records.len(),
+        "supported_item_count": catalog.records.len() + catalog.filters.len(),
         "skipped_unsupported_items": catalog.skipped_items,
         "categories": category_counts,
         "groups": groups,
@@ -416,6 +542,7 @@ fn qicut_decode_community_media_catalog(
     let packs = qicut_decode_community_packs(json.get("packs"))?;
     let mut seen = HashSet::with_capacity(raw_items.len());
     let mut records = Vec::with_capacity(raw_items.len());
+    let mut filters = Vec::new();
     let mut group_origins = HashMap::<String, bool>::new();
     let mut skipped_items = 0usize;
     for raw in raw_items {
@@ -430,6 +557,11 @@ fn qicut_decode_community_media_catalog(
         let (category, item_slug) = id
             .split_once('/')
             .ok_or_else(|| "community item ID is malformed".to_owned())?;
+        if category == "filter" {
+            let item = qicut_decode_community_filter_item(raw, id, &packs, &mut group_origins)?;
+            filters.push(item);
+            continue;
+        }
         if !matches!(category, "sound" | "music" | "media") {
             skipped_items += 1;
             continue;
@@ -543,9 +675,11 @@ fn qicut_decode_community_media_catalog(
             None
         };
         let versioned_base = format!("community/v1/{id}-v{version}-{revision}");
+        let media_item_id = format!("{versioned_base}/{main_file}");
         records.push(QiCutCommunityMediaRecord {
             item: QiCutCommunityMediaItem {
-                id: format!("{versioned_base}/{main_file}"),
+                id: media_item_id.clone(),
+                community_asset_id: media_item_id,
                 source_id: id.to_owned(),
                 category: category.to_owned(),
                 media_type,
@@ -569,6 +703,7 @@ fn qicut_decode_community_media_catalog(
         });
     }
     records.sort_by(|left, right| left.item.id.cmp(&right.item.id));
+    filters.sort_by(|left, right| left.id.cmp(&right.id));
     let read_at_unix_seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |duration| duration.as_secs());
@@ -576,8 +711,137 @@ fn qicut_decode_community_media_catalog(
         read_at_unix_seconds,
         manifest_sha256,
         records,
+        filters,
         skipped_items,
     })
+}
+
+fn qicut_decode_community_filter_item(
+    raw: &Value,
+    source_id: &str,
+    packs: &HashMap<String, QiCutCommunityPack>,
+    group_origins: &mut HashMap<String, bool>,
+) -> Result<QiCutCommunityFilterItem, String> {
+    let version = qicut_required_u64(raw, "version", "community filter version")?;
+    if version == 0 || version > 9_007_199_254_740_991 {
+        return Err("community filter version must be positive".to_owned());
+    }
+    let revision = qicut_required_sha(raw, "revision", "community filter revision")?;
+    let by = qicut_required_string(raw, "by", 39, "community filter creator")?;
+    if !qicut_valid_creator(&by) {
+        return Err("community filter creator is invalid".to_owned());
+    }
+    let name = qicut_required_localized_names(raw.get("name"), "community filter name")?;
+    let about = qicut_required_string(raw, "about", 300, "community filter description")?;
+    let tags = qicut_decode_tags(raw.get("tags"))?;
+    let duration_ms = qicut_required_u64(raw, "durationMs", "community filter duration")?;
+    if duration_ms != 0 {
+        return Err("community filter duration must be zero".to_owned());
+    }
+    let raw_grade = raw
+        .get("grade")
+        .ok_or_else(|| "community filter grade is missing".to_owned())?;
+    qicut_validate_community_filter_grade_json(raw_grade)?;
+    let grade: QiCutOpenFilmFilterGrade = serde_json::from_value(raw_grade.clone())
+        .map_err(|_| "community filter grade is invalid".to_owned())?;
+    if !qicut_openfilm_filter_grade_is_valid(&grade) {
+        return Err("community filter grade is invalid".to_owned());
+    }
+    let files = raw
+        .get("files")
+        .and_then(Value::as_object)
+        .filter(|files| files.len() == 1)
+        .ok_or_else(|| "community filter must contain only sample.jpg".to_owned())?;
+    let sample = files
+        .get("sample.jpg")
+        .ok_or_else(|| "community filter sample is missing".to_owned())?;
+    let sample = qicut_decode_community_blob(sample, QICUT_COMMUNITY_MAX_FILE_BYTES)?;
+    let (group_id, group_name, group_by, license) = if let Some(pack) = packs.get(source_id) {
+        if !pack.by.eq_ignore_ascii_case(&by) || !pack.item_ids.iter().any(|item| item == source_id)
+        {
+            return Err(
+                "community filter pack creator or membership does not match its item".to_owned(),
+            );
+        }
+        (
+            format!("{}/{}", pack.by.to_lowercase(), pack.id),
+            pack.name.clone(),
+            pack.by.clone(),
+            pack.license.clone(),
+        )
+    } else {
+        (
+            format!("{}/{}", by.to_lowercase(), source_id.replace('/', "-")),
+            name.clone(),
+            by.clone(),
+            None,
+        )
+    };
+    let is_pack_group = packs.contains_key(source_id);
+    match group_origins.get(&group_id) {
+        Some(true) if is_pack_group => {}
+        Some(_) => return Err("community catalog contains a duplicate pack group ID".to_owned()),
+        None => {
+            group_origins.insert(group_id.clone(), is_pack_group);
+        }
+    }
+    let versioned_base = format!("community/v1/{source_id}-v{version}-{revision}");
+    Ok(QiCutCommunityFilterItem {
+        id: versioned_base.clone(),
+        filter_id: versioned_base,
+        source_id: source_id.to_owned(),
+        category: "filter".to_owned(),
+        revision,
+        version,
+        name,
+        about,
+        tags,
+        by,
+        group_id,
+        group_name,
+        group_by,
+        license,
+        duration_ms,
+        grade,
+        sample_file_size_bytes: sample.bytes,
+        sample_file_sha256: sample.sha256,
+    })
+}
+
+fn qicut_validate_community_filter_grade_json(grade: &Value) -> Result<(), String> {
+    let object = grade
+        .as_object()
+        .filter(|object| !object.is_empty())
+        .ok_or_else(|| "community filter grade is invalid".to_owned())?;
+    for (key, value) in object {
+        let (expected, minimum, maximum) = match key.as_str() {
+            "mix" => (12, -4.0, 4.0),
+            "sat" => {
+                if value
+                    .as_f64()
+                    .filter(|value| value.is_finite() && (0.0..=4.0).contains(value))
+                    .is_none()
+                {
+                    return Err("community filter saturation is invalid".to_owned());
+                }
+                continue;
+            }
+            "all" | "r" | "g" | "b" => (17, 0.0, 1.0),
+            _ => return Err("community filter grade contains an unsupported field".to_owned()),
+        };
+        let values = value
+            .as_array()
+            .filter(|values| values.len() == expected)
+            .ok_or_else(|| "community filter grade table has an invalid size".to_owned())?;
+        if values.iter().any(|value| {
+            value
+                .as_f64()
+                .is_none_or(|value| !value.is_finite() || !(minimum..=maximum).contains(&value))
+        }) {
+            return Err("community filter grade table contains an invalid value".to_owned());
+        }
+    }
+    Ok(())
 }
 
 fn qicut_decode_community_packs(
@@ -805,8 +1069,10 @@ fn qicut_normalize_community_category(category: &str) -> Result<String, String> 
         "sound" | "sfx" | "sound/sfx" => Ok("sound".to_owned()),
         "music" => Ok("music".to_owned()),
         "media" => Ok("media".to_owned()),
-        "video" | "image" | "audio" => Ok(category.trim().to_ascii_lowercase()),
-        _ => Err("category must be music, sound/sfx, media, video, image, or audio".to_owned()),
+        "video" | "image" | "audio" | "filter" => Ok(category.trim().to_ascii_lowercase()),
+        _ => Err(
+            "category must be music, sound/sfx, media, video, image, audio, or filter".to_owned(),
+        ),
     }
 }
 
@@ -827,6 +1093,24 @@ fn qicut_community_search_text(item: &QiCutCommunityMediaItem) -> String {
         .collect::<Vec<_>>();
     fields.push(item.source_id.replace(['/', '-'], " "));
     fields.join(" ").to_lowercase()
+}
+
+fn qicut_community_filter_search_text(item: &QiCutCommunityFilterItem) -> String {
+    format!(
+        "{} {} {} {} {} {} {}",
+        item.source_id,
+        item.name.values().cloned().collect::<Vec<_>>().join(" "),
+        item.about,
+        item.by,
+        item.group_id,
+        item.group_name
+            .values()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" "),
+        item.tags.join(" ")
+    )
+    .to_lowercase()
 }
 
 fn qicut_valid_item_id(id: &str) -> bool {

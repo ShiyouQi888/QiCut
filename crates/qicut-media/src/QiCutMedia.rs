@@ -22,8 +22,10 @@ use tokio::{process::Command, time::timeout};
 #[path = "QiCutOpenFilmFilters.rs"]
 mod qicut_openfilm_filters;
 pub use qicut_openfilm_filters::{
-    QiCutOpenFilmFilterError, QiCutOpenFilmFilterSearchResult, qicut_openfilm_filter_catalog,
-    qicut_openfilm_filter_effect, qicut_search_openfilm_filters,
+    QiCutOpenFilmFilterError, QiCutOpenFilmFilterGrade, QiCutOpenFilmFilterSearchResult,
+    qicut_openfilm_filter_catalog, qicut_openfilm_filter_effect,
+    qicut_openfilm_filter_effect_from_grade, qicut_openfilm_filter_grade_is_valid,
+    qicut_search_openfilm_filters,
 };
 
 #[path = "QiCutVoiceSample.rs"]

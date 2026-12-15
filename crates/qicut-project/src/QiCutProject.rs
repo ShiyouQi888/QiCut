@@ -5860,15 +5860,15 @@ pub fn qicut_effect_is_valid(effect: &QiCutEffect) -> bool {
             saturation,
             curves,
         } => {
-            filter_id.starts_with("filters/")
-                && filter_id.len() <= 128
+            (filter_id.starts_with("filters/") || filter_id.starts_with("community/v1/filter/"))
+                && filter_id.len() <= 256
                 && filter_id
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || b"/_-".contains(&byte))
                 && amount.is_finite()
                 && (0.0..=1.0).contains(amount)
                 && saturation.is_finite()
-                && (0.0..=3.0).contains(saturation)
+                && (0.0..=4.0).contains(saturation)
                 && matrix.as_ref().is_none_or(|values| {
                     values.len() == 12
                         && values

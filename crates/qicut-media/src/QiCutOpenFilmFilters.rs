@@ -28,20 +28,21 @@ struct QiCutOpenFilmFilterItem {
     tags: Vec<String>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
-struct QiCutOpenFilmFilterGrade {
-    #[serde(default)]
-    mix: Option<Vec<f64>>,
-    #[serde(default)]
-    sat: Option<f64>,
-    #[serde(default)]
-    all: Option<Vec<f64>>,
-    #[serde(default)]
-    r: Option<Vec<f64>>,
-    #[serde(default)]
-    g: Option<Vec<f64>>,
-    #[serde(default)]
-    b: Option<Vec<f64>>,
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct QiCutOpenFilmFilterGrade {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mix: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sat: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub all: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub r: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub g: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub b: Option<Vec<f64>>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -62,6 +63,7 @@ pub enum QiCutOpenFilmFilterError {
     InvalidLimit,
     InvalidQuery,
     InvalidAmount,
+    InvalidGrade,
     NotFound,
 }
 
@@ -71,6 +73,7 @@ impl std::fmt::Display for QiCutOpenFilmFilterError {
             Self::InvalidLimit => "filter result limit must be from 1 through 100",
             Self::InvalidQuery => "filter search query must contain 1-256 non-control characters",
             Self::InvalidAmount => "filter amount must be finite and from 0 through 1",
+            Self::InvalidGrade => "filter grade has unsupported values or dimensions",
             Self::NotFound => "OpenFilm filter preset was not found",
         })
     }
@@ -216,7 +219,22 @@ pub fn qicut_openfilm_filter_effect(
         .iter()
         .find(|item| item.id == id)
         .ok_or(QiCutOpenFilmFilterError::NotFound)?;
-    let matrix = item.grade.mix.as_ref().and_then(|values| {
+    qicut_openfilm_filter_effect_from_grade(id, amount, &item.grade)
+}
+
+/// Convert a validated OpenFilm community grade into the same durable effect used by built-in looks.
+pub fn qicut_openfilm_filter_effect_from_grade(
+    id: &str,
+    amount: f64,
+    grade: &QiCutOpenFilmFilterGrade,
+) -> Result<QiCutEffect, QiCutOpenFilmFilterError> {
+    if !amount.is_finite() || !(0.0..=1.0).contains(&amount) {
+        return Err(QiCutOpenFilmFilterError::InvalidAmount);
+    }
+    if !qicut_openfilm_filter_grade_is_valid(grade) {
+        return Err(QiCutOpenFilmFilterError::InvalidGrade);
+    }
+    let matrix = grade.mix.as_ref().and_then(|values| {
         (values.len() == 12).then(|| {
             values
                 .iter()
@@ -224,17 +242,15 @@ pub fn qicut_openfilm_filter_effect(
                 .collect::<Vec<_>>()
         })
     });
-    let saturation = item.grade.sat.map_or(1.0, qicut_filter_round);
-    let has_curves = item.grade.all.is_some()
-        || item.grade.r.is_some()
-        || item.grade.g.is_some()
-        || item.grade.b.is_some();
+    let saturation = grade.sat.map_or(1.0, qicut_filter_round);
+    let has_curves =
+        grade.all.is_some() || grade.r.is_some() || grade.g.is_some() || grade.b.is_some();
     let curves = has_curves.then(|| {
         let sample = |channel: Option<&Vec<f64>>| {
             (0..QICUT_OPENFILM_FILTER_SAMPLE_COUNT)
                 .map(|index| {
                     let x = index as f64 / (QICUT_OPENFILM_FILTER_SAMPLE_COUNT - 1) as f64;
-                    let remapped = qicut_filter_at(item.grade.all.as_deref(), x);
+                    let remapped = qicut_filter_at(grade.all.as_deref(), x);
                     qicut_filter_round(
                         qicut_filter_at(channel.map(Vec::as_slice), remapped).clamp(0.0, 1.0),
                     )
@@ -242,18 +258,45 @@ pub fn qicut_openfilm_filter_effect(
                 .collect()
         };
         Box::new(QiCutOpenFilmFilterCurves {
-            red: sample(item.grade.r.as_ref()),
-            green: sample(item.grade.g.as_ref()),
-            blue: sample(item.grade.b.as_ref()),
+            red: sample(grade.r.as_ref()),
+            green: sample(grade.g.as_ref()),
+            blue: sample(grade.b.as_ref()),
         })
     });
     Ok(QiCutEffect::OpenFilmFilter {
-        filter_id: item.id.clone(),
+        filter_id: id.to_owned(),
         amount,
         matrix,
         saturation,
         curves,
     })
+}
+
+/// Validate the community grade shape accepted by OpenFilm's catalog decoder.
+pub fn qicut_openfilm_filter_grade_is_valid(grade: &QiCutOpenFilmFilterGrade) -> bool {
+    let valid_table = |table: &Option<Vec<f64>>, expected: usize, minimum: f64, maximum: f64| {
+        table.as_ref().is_none_or(|values| {
+            values.len() == expected
+                && values
+                    .iter()
+                    .all(|value| value.is_finite() && (minimum..=maximum).contains(value))
+        })
+    };
+    let has_grade = grade.mix.is_some()
+        || grade.sat.is_some()
+        || grade.all.is_some()
+        || grade.r.is_some()
+        || grade.g.is_some()
+        || grade.b.is_some();
+    has_grade
+        && valid_table(&grade.mix, 12, -4.0, 4.0)
+        && grade
+            .sat
+            .is_none_or(|value| value.is_finite() && (0.0..=4.0).contains(&value))
+        && valid_table(&grade.all, 17, 0.0, 1.0)
+        && valid_table(&grade.r, 17, 0.0, 1.0)
+        && valid_table(&grade.g, 17, 0.0, 1.0)
+        && valid_table(&grade.b, 17, 0.0, 1.0)
 }
 
 fn qicut_filter_at(table: Option<&[f64]>, x: f64) -> f64 {
