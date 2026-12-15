@@ -7642,13 +7642,22 @@ impl QiCutMcpServer {
                 "shadow_offset_x_px": [-8, 8],
                 "shadow_offset_y_px": [-8, 8],
                 "shadow_blur_px": [0, 8],
+                "shadow_offset_x_em": [-2, 2],
+                "shadow_offset_y_em": [-2, 2],
+                "shadow_blur_em": [0, 2],
                 "font_weight": [1, 1000],
                 "font_weight_integer_only": true,
                 "font_weight_render_threshold": 600,
                 "outline_width_px": [0, 16]
             },
+            "shadow_layers": {
+                "maximum": 8,
+                "fields": ["offset_x_px", "offset_x_em", "offset_y_px", "offset_y_em", "blur_px", "blur_em", "color"],
+                "mutually_exclusive_with_legacy_single_shadow_fields": true,
+                "empty_array_clears": true
+            },
             "shadow_offset_axis": "horizontal_and_vertical",
-            "typed_fields": ["font_style", "small_caps", "text_transform"],
+            "typed_fields": ["font_style", "small_caps", "text_transform", "shadow_layers"],
             "font_style_values": ["normal", "italic", "oblique"],
             "font_weight_keyword_mapping": {"normal": 400, "lighter": 400, "bold": 700, "bolder": 700},
             "css_property_and_keyword_case_insensitive": true,
@@ -31852,7 +31861,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "caption.set_visual_style",
-        description = "Set typed caption font family/size, line_height_multiplier (0.5..5 times font size), text/background/outline/shadow colors, opacity_percent (0..100), letter_spacing_px (-64..64), shadow_offset_x_px and shadow_offset_y_px (-8..8 each; legacy shadow_offset_px remains accepted as X), shadow_blur_px (0..8), font weight, font_style (normal, italic, oblique), small_caps, text_transform (none, capitalize, uppercase, lowercase), underline, strike, and outline width for a captions track, one cue, or a selected cue batch. Omit cue_id and caption_ids to apply to all cues; provide cue_id for one cue or 1..256 distinct caption_ids for a batch (the two selection fields are mutually exclusive). The legacy italic boolean remains accepted; font_style takes precedence when both are supplied. Font weight accepts integer values from 1 to 1000 and renders through the ASS regular/bold threshold at 600. Outline width is 0..16 px. Small caps maps only normal/small-caps to ASS; capitalize uses QiCut's deterministic Unicode alphanumeric word boundaries. This replaces QiCut-generated visual overrides at the requested scope, preserves user-authored STYLE rules, uses one shared revision-checked undoable transaction and subtitle rendering, and reports the resulting scope. Set a property to null to clear it."
+        description = "Set typed caption font family/size, line_height_multiplier (0.5..5 times font size), text/background/outline/shadow colors, opacity_percent (0..100), letter_spacing_px (-64..64), shadow_offset_x_px and shadow_offset_y_px (-8..8 each; legacy shadow_offset_px remains accepted as X), shadow_blur_px (0..8), font weight, font_style (normal, italic, oblique), small_caps, text_transform (none, capitalize, uppercase, lowercase), underline, strike, and outline width for a captions track, one cue, or a selected cue batch. For layered shadows, provide shadow_layers as an ordered array of up to eight objects with offset_x_px or offset_x_em, offset_y_px or offset_y_em, optional blur_px or blur_em, and color; px/em are exclusive per measurement. An empty array clears text-shadow. When shadow_layers is present, omit the legacy single-shadow fields; omitting the array retains the legacy scalar interface. Omit cue_id and caption_ids to apply to all cues; provide cue_id for one cue or 1..256 distinct caption_ids for a batch (the two selection fields are mutually exclusive). The legacy italic boolean remains accepted; font_style takes precedence when both are supplied. Font weight accepts integer values from 1 to 1000 and renders through the ASS regular/bold threshold at 600. Outline width is 0..16 px. Small caps maps only normal/small-caps to ASS; capitalize uses QiCut's deterministic Unicode alphanumeric word boundaries. This replaces QiCut-generated visual overrides at the requested scope, preserves user-authored STYLE rules, uses one shared revision-checked undoable transaction and subtitle rendering, and reports the resulting scope. Set a property to null to clear it."
     )]
     async fn caption_set_visual_style(
         &self,

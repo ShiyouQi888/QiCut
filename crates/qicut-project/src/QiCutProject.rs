@@ -68,7 +68,7 @@ pub use qicut_builtin_output_transforms::{
 mod qicut_caption_style;
 pub use qicut_caption_style::{
     QICUT_CAPTION_CUE_VISUAL_STYLE_MARKER, QICUT_CAPTION_VISUAL_STYLE_MARKER,
-    QiCutCaptionVisualStyle, qicut_caption_font_stretch_percent,
+    QiCutCaptionVisualShadowLayer, QiCutCaptionVisualStyle, qicut_caption_font_stretch_percent,
     qicut_caption_visual_style_for_cue, qicut_caption_visual_style_from_styles,
     qicut_update_caption_visual_styles, qicut_update_caption_visual_styles_for_cue,
     qicut_update_caption_visual_styles_for_cues, qicut_update_caption_visual_styles_for_track,

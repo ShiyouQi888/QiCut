@@ -11308,7 +11308,7 @@ fn qicut_caption_transcript_snapshot(
     })
 }
 
-pub(super) fn qicut_selected_caption_visual_values() -> Option<[String; 20]> {
+pub(super) fn qicut_selected_caption_visual_values() -> Option<[String; 21]> {
     let (track_id, styles, _) = qicut_selected_caption_styles()?;
     let state = qicut_lock_state()?;
     let sequence_id = state.selected_sequence_id.as_deref()?;
@@ -11332,6 +11332,15 @@ pub(super) fn qicut_selected_caption_visual_values() -> Option<[String; 20]> {
         || qicut_caption_visual_style_from_styles(&styles),
         |caption_id| qicut_caption_visual_style_for_cue(&styles, caption_id),
     );
+    let shadow_layer = visual
+        .shadow_layers
+        .as_deref()
+        .and_then(|layers| layers.first());
+    let shadow_json = match visual.shadow_layers.as_deref() {
+        Some(layers) if layers.len() > 1 => serde_json::to_string(layers).ok()?,
+        Some([]) => "[]".to_owned(),
+        _ => String::new(),
+    };
     Some([
         visual.font_family.unwrap_or_default(),
         visual
@@ -11388,7 +11397,15 @@ pub(super) fn qicut_selected_caption_visual_values() -> Option<[String; 20]> {
             || {
                 visual
                     .shadow_offset_x_em
-                    .map_or_else(String::new, |offset| format!("{offset:.3}em"))
+                    .or_else(|| shadow_layer.and_then(|layer| layer.offset_x_em))
+                    .map_or_else(
+                        || {
+                            shadow_layer
+                                .and_then(|layer| layer.offset_x_px)
+                                .map_or_else(String::new, |offset| format!("{offset:.3}"))
+                        },
+                        |offset| format!("{offset:.3}em"),
+                    )
             },
             |offset| offset.to_string(),
         ),
@@ -11396,7 +11413,15 @@ pub(super) fn qicut_selected_caption_visual_values() -> Option<[String; 20]> {
             || {
                 visual
                     .shadow_offset_y_em
-                    .map_or_else(String::new, |offset| format!("{offset:.3}em"))
+                    .or_else(|| shadow_layer.and_then(|layer| layer.offset_y_em))
+                    .map_or_else(
+                        || {
+                            shadow_layer
+                                .and_then(|layer| layer.offset_y_px)
+                                .map_or_else(String::new, |offset| format!("{offset:.3}"))
+                        },
+                        |offset| format!("{offset:.3}em"),
+                    )
             },
             |offset| offset.to_string(),
         ),
@@ -11404,11 +11429,22 @@ pub(super) fn qicut_selected_caption_visual_values() -> Option<[String; 20]> {
             || {
                 visual
                     .shadow_blur_em
-                    .map_or_else(String::new, |blur| format!("{blur:.3}em"))
+                    .or_else(|| shadow_layer.and_then(|layer| layer.blur_em))
+                    .map_or_else(
+                        || {
+                            shadow_layer
+                                .and_then(|layer| layer.blur_px)
+                                .map_or_else(String::new, |blur| format!("{blur:.3}"))
+                        },
+                        |blur| format!("{blur:.3}em"),
+                    )
             },
             |blur| blur.to_string(),
         ),
-        visual.shadow_color.unwrap_or_default(),
+        visual
+            .shadow_color
+            .or_else(|| shadow_layer.map(|layer| layer.color.clone()))
+            .unwrap_or_default(),
         visual
             .line_height_multiplier
             .map_or_else(String::new, |multiplier| format!("{multiplier:.3}")),
@@ -11427,11 +11463,24 @@ pub(super) fn qicut_selected_caption_visual_values() -> Option<[String; 20]> {
             }
             .to_owned()
         }),
+        shadow_json,
     ])
 }
 
+pub(super) fn qicut_selected_caption_shadow_layer_count() -> usize {
+    let Some(values) = qicut_selected_caption_visual_values() else {
+        return 0;
+    };
+    if let Ok(layers) =
+        serde_json::from_str::<Vec<qicut_project::QiCutCaptionVisualShadowLayer>>(&values[20])
+    {
+        return layers.len();
+    }
+    usize::from(values[12..16].iter().any(|value| !value.trim().is_empty()))
+}
+
 pub(super) fn qicut_apply_selected_caption_visual_style(
-    values: [String; 20],
+    values: [String; 21],
 ) -> Result<(), String> {
     let [
         font_family,
@@ -11454,7 +11503,27 @@ pub(super) fn qicut_apply_selected_caption_visual_style(
         font_stretch,
         small_caps,
         text_transform,
+        shadow_layers_json,
     ] = values;
+    let preserved_shadow_layers_json = if shadow_layers_json.trim().is_empty() {
+        qicut_selected_caption_visual_values()
+            .and_then(|current| (!current[20].trim().is_empty()).then(|| current[20].clone()))
+    } else {
+        None
+    };
+    let shadow_layers_json = preserved_shadow_layers_json
+        .as_deref()
+        .unwrap_or(shadow_layers_json.trim());
+    let shadow_layers = if shadow_layers_json.is_empty() {
+        None
+    } else {
+        Some(
+            serde_json::from_str::<Vec<qicut_project::QiCutCaptionVisualShadowLayer>>(
+                shadow_layers_json,
+            )
+            .map_err(|error| format!("Shadow layers must be a JSON array: {error}"))?,
+        )
+    };
     let font_family = font_family.trim();
     let font_family = (!font_family.is_empty()).then(|| font_family.to_owned());
     let font_size = font_size.trim();
@@ -11696,6 +11765,27 @@ pub(super) fn qicut_apply_selected_caption_visual_style(
     } else {
         qicut_caption_style_batch_ids(&state, &sequence_id, track).map(<[String]>::to_vec)
     };
+    let (
+        shadow_offset_x_px,
+        shadow_offset_x_em,
+        shadow_offset_y_px,
+        shadow_offset_y_em,
+        shadow_blur_px,
+        shadow_blur_em,
+        shadow_color,
+    ) = if shadow_layers.is_some() {
+        (None, None, None, None, None, None, None)
+    } else {
+        (
+            shadow_offset_x_px,
+            shadow_offset_x_em,
+            shadow_offset_y_px,
+            shadow_offset_y_em,
+            shadow_blur_px,
+            shadow_blur_em,
+            shadow_color,
+        )
+    };
     let visual = QiCutCaptionVisualStyle {
         font_family,
         font_size_px: font_size,
@@ -11716,6 +11806,7 @@ pub(super) fn qicut_apply_selected_caption_visual_style(
         outline_width_px,
         outline_width_em,
         outline_color,
+        shadow_layers,
         shadow_offset_x_px,
         shadow_offset_x_em,
         shadow_offset_y_px,

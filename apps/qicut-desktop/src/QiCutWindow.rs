@@ -97,9 +97,9 @@ use windows_sys::Win32::{
             WM_MOUSELEAVE,
         },
         Input::KeyboardAndMouse::{
-            GetKeyState, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT,
-            TrackMouseEvent, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_MENU,
-            VK_OEM_MINUS, VK_OEM_PLUS, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_UP,
+            EnableWindow, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE,
+            TRACKMOUSEEVENT, TrackMouseEvent, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_LEFT,
+            VK_MENU, VK_OEM_MINUS, VK_OEM_PLUS, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_UP,
         },
         Shell::{
             BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOW, DragAcceptFiles, HDROP,
@@ -368,8 +368,11 @@ const QICUT_CONTROL_CAPTION_VISUAL_TEXT_TRANSFORM_LABEL: u16 = 4449;
 const QICUT_CONTROL_CAPTION_SETTINGS: u16 = 4440;
 const QICUT_CONTROL_CAPTION_BROWSER: u16 = 4450;
 const QICUT_CONTROL_CAPTION_SETTINGS_LABEL: u16 = 4441;
+const QICUT_CONTROL_CAPTION_VISUAL_SHADOW_LAYERS: u16 = 4452;
+const QICUT_CONTROL_CAPTION_VISUAL_SHADOW_LAYERS_LABEL: u16 = 4453;
 const QICUT_EM_SETLIMITTEXT: u32 = 0x00c5;
 const QICUT_CAPTION_STYLES_TEXT_LIMIT: usize = 65_536;
+const QICUT_CAPTION_SHADOW_LAYERS_TEXT_LIMIT: usize = 8_192;
 const QICUT_CONTROL_KEYFRAME_PROPERTY: u16 = 4210;
 const QICUT_CONTROL_KEYFRAME_VALUE: u16 = 4211;
 const QICUT_CONTROL_KEYFRAME_SET: u16 = 4212;
@@ -2856,6 +2859,32 @@ unsafe fn qicut_create_caption_controls(hwnd: HWND) {
             );
         }
     }
+    let shadow_layers = unsafe {
+        CreateWindowExW(
+            WS_EX_CLIENTEDGE,
+            text_class.as_ptr(),
+            text.as_ptr(),
+            WS_CHILD | WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL as u32,
+            0,
+            0,
+            0,
+            0,
+            hwnd,
+            QICUT_CONTROL_CAPTION_VISUAL_SHADOW_LAYERS as usize as *mut _,
+            GetModuleHandleW(null()),
+            null(),
+        )
+    };
+    if !shadow_layers.is_null() {
+        unsafe {
+            SendMessageW(
+                shadow_layers,
+                QICUT_EM_SETLIMITTEXT,
+                QICUT_CAPTION_SHADOW_LAYERS_TEXT_LIMIT,
+                0,
+            );
+        }
+    }
     unsafe { qicut_font_picker::qicut_create_font_picker(hwnd, QICUT_CONTROL_CAPTION_VISUAL_FONT) };
     for (id, label) in [
         (QICUT_CONTROL_CAPTION_SETTINGS_LABEL, "Cue placement"),
@@ -2905,6 +2934,10 @@ unsafe fn qicut_create_caption_controls(hwnd: HWND) {
         (
             QICUT_CONTROL_CAPTION_VISUAL_TEXT_TRANSFORM_LABEL,
             "Text transform",
+        ),
+        (
+            QICUT_CONTROL_CAPTION_VISUAL_SHADOW_LAYERS_LABEL,
+            "Shadow JSON ([] clears)",
         ),
     ] {
         let class = qicut_wide("STATIC");
@@ -4362,10 +4395,18 @@ unsafe fn qicut_layout_caption_controls(hwnd: HWND) {
     ]
     .map(|id| unsafe { GetDlgItem(hwnd, i32::from(id)) });
     let visual_apply = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_CAPTION_VISUAL_APPLY)) };
+    let shadow_layers =
+        unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_CAPTION_VISUAL_SHADOW_LAYERS)) };
+    let shadow_layers_label = unsafe {
+        GetDlgItem(
+            hwnd,
+            i32::from(QICUT_CONTROL_CAPTION_VISUAL_SHADOW_LAYERS_LABEL),
+        )
+    };
     let field_width = ((available_width - 38) / 2).max(1);
-    let styles_text_top = if show_visual_style_controls { 446 } else { 136 };
+    let styles_text_top = if show_visual_style_controls { 472 } else { 136 };
     let styles_height = if show_visual_style_controls {
-        (timeline_top - 538).max(80)
+        (timeline_top - 564).max(80)
     } else {
         (timeline_top - 250).max(100)
     };
@@ -4430,15 +4471,34 @@ unsafe fn qicut_layout_caption_controls(hwnd: HWND) {
         }
         MoveWindow(new_cue, left + 16, 136, 120, 28, 1);
         MoveWindow(styles_apply, left + 16, timeline_top - 74, 108, 28, 1);
-        MoveWindow(visual_apply, left + 16, 402, 108, 28, 1);
+        MoveWindow(visual_apply, left + 16, 428, 108, 28, 1);
         MoveWindow(
             style_scope,
             left + 132,
-            if show_visual_style_controls { 402 } else { 104 },
+            if show_visual_style_controls { 428 } else { 104 },
             (available_width - 116).max(1),
             28,
             1,
         );
+        MoveWindow(shadow_layers_label, left + 16, 400, 120, 22, 1);
+        MoveWindow(
+            shadow_layers,
+            left + 140,
+            396,
+            (available_width - 124).max(1),
+            24,
+            1,
+        );
+        let shadow_count = qicut_editor::qicut_selected_caption_shadow_layer_count();
+        for id in [
+            QICUT_CONTROL_CAPTION_VISUAL_SHADOW_OFFSET,
+            QICUT_CONTROL_CAPTION_VISUAL_SHADOW_OFFSET_Y,
+            QICUT_CONTROL_CAPTION_VISUAL_SHADOW_BLUR,
+            QICUT_CONTROL_CAPTION_VISUAL_SHADOW_COLOR,
+        ] {
+            let control = GetDlgItem(hwnd, i32::from(id));
+            EnableWindow(control, i32::from(shadow_count <= 1));
+        }
         MoveWindow(caption_browser, left + 16, 340, available_width, 28, 1);
         for index in 0..visual_fields.len() {
             let row_y = 136 + (index / 2) as i32 * 26;
@@ -4528,6 +4588,22 @@ unsafe fn qicut_layout_caption_controls(hwnd: HWND) {
         );
         ShowWindow(
             visual_apply,
+            if show_visual_style_controls {
+                SW_SHOW
+            } else {
+                SW_HIDE
+            },
+        );
+        ShowWindow(
+            shadow_layers_label,
+            if show_visual_style_controls {
+                SW_SHOW
+            } else {
+                SW_HIDE
+            },
+        );
+        ShowWindow(
+            shadow_layers,
             if show_visual_style_controls {
                 SW_SHOW
             } else {
@@ -5448,11 +5524,14 @@ unsafe fn qicut_sync_caption_visual_controls(hwnd: HWND) {
         QICUT_CONTROL_CAPTION_VISUAL_TEXT_TRANSFORM,
     ]
     .into_iter()
-    .zip(values)
+    .zip(values.iter())
     {
         let control = unsafe { GetDlgItem(hwnd, i32::from(id)) };
-        unsafe { SetWindowTextW(control, qicut_wide(&value).as_ptr()) };
+        unsafe { SetWindowTextW(control, qicut_wide(value).as_ptr()) };
     }
+    let shadow_layers =
+        unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_CAPTION_VISUAL_SHADOW_LAYERS)) };
+    unsafe { SetWindowTextW(shadow_layers, qicut_wide(&values[20]).as_ptr()) };
 }
 
 unsafe fn qicut_save_caption_styles_from_controls(hwnd: HWND) -> Result<(), String> {
@@ -5483,6 +5562,7 @@ unsafe fn qicut_save_caption_visual_from_controls(hwnd: HWND) -> Result<(), Stri
         read(QICUT_CONTROL_CAPTION_VISUAL_FONT_STRETCH)?,
         read(QICUT_CONTROL_CAPTION_VISUAL_SMALL_CAPS)?,
         read(QICUT_CONTROL_CAPTION_VISUAL_TEXT_TRANSFORM)?,
+        read(QICUT_CONTROL_CAPTION_VISUAL_SHADOW_LAYERS)?,
     ];
     let family = values[0].clone();
     qicut_editor::qicut_apply_selected_caption_visual_style(values)?;
