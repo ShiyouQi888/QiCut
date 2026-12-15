@@ -179,6 +179,8 @@ The Library menu can index an explicitly selected local folder into the project,
 
 Visible video clips on video and overlay tracks show a cropped frame strip sampled across the visible source range. Sampling follows timeline zoom and horizontal scroll, including clip trim and move previews. Frames share the bounded asynchronous media-thumbnail worker/cache with the Library and Canvas, so WM_PAINT never decodes media; queued requests outside the current view are discarded, and memory and request batches stay capped. Audio and composition clips keep their waveform or solid timeline presentation.
 
+The selected video or composition clip also has a **Source (SR)** inspector tab. Its full-source bar highlights the used range: drag the window to slip source content without moving or resizing the timeline clip, or drag either edge to trim. Changes preview before release, snap to the sequence frame grid, reuse the revision-checked linked edit transaction, and enter normal undo history. Clips on locked tracks remain read-only.
+
 
 OpenRouter image generation is available through `media.openrouter_image_models` and `media.openrouter_image_generate`, and through Canvas image briefs. Configure a protected service at `https://openrouter.ai` and pass its saved service ID. The offline catalog reports eight image models, ratio/size/quality/transparency support, and reference limits; only registered project images can be referenced. Requests are synchronous one-shots and are never retried automatically. Results are format-checked, imported with generation provenance, and include reported provider cost when available. Masks and markup are not supported.
 

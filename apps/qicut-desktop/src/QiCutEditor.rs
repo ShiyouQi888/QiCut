@@ -509,6 +509,7 @@ fn qicut_playback_control_error(
 pub(super) enum QiCutDesktopInspectorMode {
     #[default]
     Animation,
+    Source,
     TextAnimation,
     LayerEffects,
     Color,
@@ -524,6 +525,21 @@ pub(super) enum QiCutDesktopInspectorMode {
     Crop,
     Mask,
     Transform,
+}
+
+#[derive(Clone)]
+pub(super) struct QiCutDesktopSourceBarSnapshot {
+    pub(super) sequence_id: String,
+    pub(super) clip_id: String,
+    pub(super) source_duration_us: u64,
+    pub(super) source_in_us: u64,
+    pub(super) source_out_us: u64,
+    pub(super) timeline_start_us: u64,
+    pub(super) playback_rate: qicut_project::QiCutRational,
+    pub(super) frame_rate: qicut_project::QiCutRational,
+    pub(super) project_revision: u64,
+    pub(super) linkage: bool,
+    pub(super) track_locked: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22719,6 +22735,101 @@ pub(super) fn qicut_selected_clip_supports_visual_properties() -> bool {
                 && track.clips.iter().any(|clip| &clip.id == clip_id)
         })
     })
+}
+
+pub(super) fn qicut_selected_clip_source_bar_snapshot() -> Option<QiCutDesktopSourceBarSnapshot> {
+    let state = qicut_lock_state()?;
+    qicut_source_bar_snapshot_in_state(&state)
+}
+
+pub(super) fn qicut_source_bar_snapshot_in_state(
+    state: &QiCutDesktopState,
+) -> Option<QiCutDesktopSourceBarSnapshot> {
+    let project = state.project.as_ref()?;
+    let sequence_id = state.selected_sequence_id.as_ref()?;
+    let clip_id = state.selected_clip_id.as_ref()?;
+    let sequence = project
+        .sequences
+        .iter()
+        .find(|sequence| &sequence.id == sequence_id)?;
+    let (track, clip) = sequence.tracks.iter().find_map(|track| {
+        if !matches!(track.kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay) {
+            return None;
+        }
+        track
+            .clips
+            .iter()
+            .find(|clip| &clip.id == clip_id)
+            .map(|clip| (track, clip))
+    })?;
+    let source_duration_us = match &clip.source {
+        QiCutClipSource::Asset { asset_id } => {
+            project
+                .assets
+                .iter()
+                .find(|asset| &asset.id == asset_id && asset.kind == QiCutAssetKind::Video)?
+                .duration_us?
+        }
+        QiCutClipSource::Composition { composition_id } => {
+            project
+                .compositions
+                .iter()
+                .find(|composition| &composition.id == composition_id)?
+                .duration_us
+        }
+    };
+    if source_duration_us == 0
+        || clip.source_in_us >= clip.source_out_us
+        || clip.source_out_us > source_duration_us
+        || clip
+            .timeline_duration_us()
+            .is_none_or(|duration| duration == 0)
+        || !clip.playback_rate.is_valid_playback_rate()
+        || !sequence.frame_rate.is_valid()
+    {
+        return None;
+    }
+    Some(QiCutDesktopSourceBarSnapshot {
+        sequence_id: sequence.id.clone(),
+        clip_id: clip.id.clone(),
+        source_duration_us,
+        source_in_us: clip.source_in_us,
+        source_out_us: clip.source_out_us,
+        timeline_start_us: clip.start_us,
+        playback_rate: clip.playback_rate,
+        frame_rate: sequence.frame_rate,
+        project_revision: project.revision,
+        linkage: state.timeline_linkage_enabled,
+        track_locked: track.locked,
+    })
+}
+
+pub(super) fn qicut_apply_source_bar_range(
+    snapshot: &QiCutDesktopSourceBarSnapshot,
+    source_in_us: u64,
+    source_out_us: u64,
+    slip_timeline_delta_us: Option<i64>,
+) -> Result<(), String> {
+    let command = if let Some(timeline_delta_us) = slip_timeline_delta_us {
+        QiCutEditCommand::SlipClips {
+            sequence_id: snapshot.sequence_id.clone(),
+            clip_ids: vec![snapshot.clip_id.clone()],
+            timeline_delta_us,
+            linkage: snapshot.linkage,
+        }
+    } else {
+        QiCutEditCommand::TrimClip {
+            clip_id: snapshot.clip_id.clone(),
+            source_in_us,
+            source_out_us,
+            linkage: snapshot.linkage,
+        }
+    };
+    qicut_apply_command_at_revision(
+        command,
+        "Updated clip source range".to_owned(),
+        snapshot.project_revision,
+    )
 }
 
 fn qicut_apply_command(command: QiCutEditCommand, status: String) -> Result<(), String> {

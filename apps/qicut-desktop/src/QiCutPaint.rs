@@ -2025,6 +2025,9 @@ unsafe fn qicut_draw_inspector(
                 super::qicut_editor::QiCutDesktopInspectorMode::ColorStyles => {
                     qicut_draw_inspector_color_styles(hdc, state, left, right, bottom)
                 }
+                super::qicut_editor::QiCutDesktopInspectorMode::Source => {
+                    qicut_draw_inspector_source_bar(hdc, state, left, right)
+                }
             }
         }
     }
@@ -2208,6 +2211,7 @@ unsafe fn qicut_draw_inspector_mode_tabs(
         (QiCutDesktopInspectorMode::ColorShots, "SH"),
         (QiCutDesktopInspectorMode::ColorActivity, "CA"),
         (QiCutDesktopInspectorMode::ColorStyles, "ST"),
+        (QiCutDesktopInspectorMode::Source, "SR"),
     ]
     .into_iter()
     .enumerate()
@@ -2231,6 +2235,112 @@ unsafe fn qicut_draw_inspector_mode_tabs(
                 },
             );
         }
+    }
+}
+
+unsafe fn qicut_draw_inspector_source_bar(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    state: &QiCutDesktopState,
+    left: i32,
+    right: i32,
+) {
+    let Some(snapshot) = qicut_editor::qicut_source_bar_snapshot_in_state(state) else {
+        unsafe {
+            qicut_draw_text(hdc, left + 16, 448, "SOURCE RANGE", QICUT_TEXT);
+            qicut_draw_text(
+                hdc,
+                left + 16,
+                474,
+                "Select a video clip with a known source duration.",
+                QICUT_TEXT_MUTED,
+            );
+        }
+        return;
+    };
+    let bar_left = left + 16;
+    let bar_right = (right - 16).max(bar_left + 1);
+    let bar_width = bar_right - bar_left;
+    let (source_in_us, source_out_us) =
+        super::qicut_source_bar::qicut_preview_range(&snapshot.clip_id)
+            .unwrap_or((snapshot.source_in_us, snapshot.source_out_us));
+    let x_for = |time_us: u64| {
+        bar_left
+            + (u128::from(time_us.min(snapshot.source_duration_us)) * bar_width as u128
+                / u128::from(snapshot.source_duration_us.max(1))) as i32
+    };
+    let selection_left = x_for(source_in_us).clamp(bar_left, bar_right - 1);
+    let selection_right = x_for(source_out_us).clamp(selection_left + 1, bar_right);
+    let range_label = format!(
+        "{:.3}s — {:.3}s     Source {:.3}s",
+        source_in_us as f64 / 1_000_000.0,
+        source_out_us as f64 / 1_000_000.0,
+        snapshot.source_duration_us as f64 / 1_000_000.0
+    );
+    unsafe {
+        qicut_draw_text(hdc, left + 16, 448, "SOURCE RANGE", QICUT_TEXT);
+        qicut_draw_text(
+            hdc,
+            left + 16,
+            470,
+            if snapshot.track_locked {
+                "Track locked · source range is read-only"
+            } else {
+                "Drag window to slip · drag either edge to trim"
+            },
+            QICUT_TEXT_MUTED,
+        );
+        qicut_fill_rect(
+            hdc,
+            RECT {
+                left: bar_left,
+                top: super::qicut_source_bar::QICUT_SOURCE_BAR_TOP,
+                right: bar_right,
+                bottom: super::qicut_source_bar::QICUT_SOURCE_BAR_TOP + 22,
+            },
+            QICUT_PANEL_ALT,
+        );
+        qicut_fill_rect(
+            hdc,
+            RECT {
+                left: selection_left,
+                top: super::qicut_source_bar::QICUT_SOURCE_BAR_TOP + 2,
+                right: selection_right,
+                bottom: super::qicut_source_bar::QICUT_SOURCE_BAR_TOP + 20,
+            },
+            if snapshot.track_locked {
+                QICUT_BORDER
+            } else {
+                QICUT_ACCENT
+            },
+        );
+        qicut_fill_rect(
+            hdc,
+            RECT {
+                left: selection_left,
+                top: super::qicut_source_bar::QICUT_SOURCE_BAR_TOP,
+                right: (selection_left + 3).min(bar_right),
+                bottom: super::qicut_source_bar::QICUT_SOURCE_BAR_TOP + 22,
+            },
+            QICUT_TEXT,
+        );
+        qicut_fill_rect(
+            hdc,
+            RECT {
+                left: (selection_right - 3).max(bar_left),
+                top: super::qicut_source_bar::QICUT_SOURCE_BAR_TOP,
+                right: selection_right,
+                bottom: super::qicut_source_bar::QICUT_SOURCE_BAR_TOP + 22,
+            },
+            QICUT_TEXT,
+        );
+        qicut_draw_text(hdc, left + 16, 520, &range_label, QICUT_TEXT_MUTED);
+        qicut_draw_text(
+            hdc,
+            left + 16,
+            544,
+            "Edits snap to the sequence frame rate and are undoable.",
+            QICUT_TEXT_MUTED,
+        );
     }
 }
 

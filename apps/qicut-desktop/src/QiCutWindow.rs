@@ -34,6 +34,8 @@ mod qicut_paint;
 mod qicut_service_settings;
 #[path = "QiCutShellFileDrop.rs"]
 mod qicut_shell_file_drop;
+#[path = "QiCutSourceBar.rs"]
+mod qicut_source_bar;
 #[path = "QiCutStillMomentDialog.rs"]
 mod qicut_still_moment_dialog;
 #[path = "QiCutTimeline.rs"]
@@ -995,6 +997,11 @@ unsafe extern "system" fn qicut_window_proc(
                     qicut_sync_text_animation_controls(hwnd);
                     return 0;
                 }
+                if qicut_source_bar::qicut_begin(hwnd, lparam) {
+                    SetCapture(hwnd);
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
                 if qicut_begin_track_height_resize(hwnd, lparam) {
                     SetCapture(hwnd);
                     InvalidateRect(hwnd, null(), 0);
@@ -1109,6 +1116,10 @@ unsafe extern "system" fn qicut_window_proc(
                     InvalidateRect(hwnd, null(), 0);
                 }
                 if qicut_color_shot_scrub::qicut_update(hwnd, (lparam as i16) as i32) {
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
+                if qicut_source_bar::qicut_update(hwnd, (lparam as i16) as i32) {
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
                 }
@@ -1376,6 +1387,9 @@ unsafe extern "system" fn qicut_window_proc(
                 if qicut_color_shot_scrub::qicut_capture_lost(hwnd) {
                     InvalidateRect(hwnd, null(), 0);
                 }
+                if qicut_source_bar::qicut_capture_lost() {
+                    InvalidateRect(hwnd, null(), 0);
+                }
                 if qicut_editor::qicut_caption_timeline_drag_active() {
                     qicut_editor::qicut_cancel_caption_timeline_drag();
                     InvalidateRect(hwnd, null(), 0);
@@ -1475,6 +1489,10 @@ unsafe extern "system" fn qicut_window_proc(
             }
             WM_LBUTTONUP => {
                 if qicut_color_shot_scrub::qicut_finish(hwnd, (lparam as i16) as i32) {
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
+                if qicut_source_bar::qicut_finish(hwnd, (lparam as i16) as i32) {
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
                 }
@@ -2026,6 +2044,11 @@ unsafe extern "system" fn qicut_window_proc(
                 0
             }
             WM_KEYDOWN => {
+                if wparam as u32 == u32::from(VK_ESCAPE) && qicut_source_bar::qicut_capture_lost() {
+                    ReleaseCapture();
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
                 if wparam as u32 == u32::from(VK_ESCAPE)
                     && qicut_color_white_balance_view::qicut_cancel_white_balance_picker()
                 {
@@ -11211,7 +11234,7 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
         {
             let tab_offset = x - left - 8;
             let tab_width = qicut_editor::QICUT_INSPECTOR_MODE_TAB_WIDTH;
-            let mode = if (0..16 * tab_width).contains(&tab_offset)
+            let mode = if (0..17 * tab_width).contains(&tab_offset)
                 && tab_offset % tab_width < tab_width - 1
             {
                 match (tab_offset / tab_width) as usize {
@@ -11231,6 +11254,7 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
                     13 => Some(qicut_editor::QiCutDesktopInspectorMode::ColorShots),
                     14 => Some(qicut_editor::QiCutDesktopInspectorMode::ColorActivity),
                     15 => Some(qicut_editor::QiCutDesktopInspectorMode::ColorStyles),
+                    16 => Some(qicut_editor::QiCutDesktopInspectorMode::Source),
                     _ => None,
                 }
             } else {
@@ -11291,6 +11315,7 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
             qicut_editor::QiCutDesktopInspectorMode::ColorStyles => {
                 qicut_handle_color_styles_inspector_click(hwnd, x, y, right, client.bottom)
             }
+            qicut_editor::QiCutDesktopInspectorMode::Source => false,
             qicut_editor::QiCutDesktopInspectorMode::Effects => {
                 qicut_handle_effect_inspector_click(hwnd, x, y, right, client.bottom, false, false)
             }
