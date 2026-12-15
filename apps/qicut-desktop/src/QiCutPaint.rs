@@ -7779,28 +7779,52 @@ unsafe fn qicut_draw_track_row(
                     );
                 }
             }
-            if track.kind == QiCutTrackKind::Audio
+            if matches!(track.kind, QiCutTrackKind::Audio | QiCutTrackKind::Video)
                 && let (QiCutClipSource::Asset { asset_id }, Some(project), Some(project_path)) = (
                     &clip.source,
                     state.project.as_ref(),
                     state.manifest_path.as_ref(),
                 )
                 && let Some(asset) = project.assets.iter().find(|asset| asset.id == *asset_id)
+                && super::qicut_timeline_audio_gain::qicut_clip_has_timeline_audio(
+                    project, track, clip,
+                )
                 && let Some(points) = state.waveform_cache.get(&(
                     project_path.clone(),
                     asset.id.clone(),
                     asset.relative_path.clone(),
                 ))
             {
+                let clip_audio_top = layout.y + 5;
+                let clip_audio_bottom = layout.y + base_height_px - 5;
+                let audio_band_top = super::qicut_timeline_audio_gain::qicut_audio_gain_band_top(
+                    track.kind,
+                    clip_audio_top,
+                    clip_audio_bottom,
+                );
+                if track.kind == QiCutTrackKind::Video {
+                    qicut_fill_rect(
+                        hdc,
+                        RECT {
+                            left: clip_left,
+                            top: audio_band_top,
+                            right: clip_right,
+                            bottom: clip_audio_bottom,
+                        },
+                        QICUT_PANEL,
+                    );
+                }
+                let (source_in_us, source_out_us) =
+                    qicut_editor::qicut_timeline_preview_clip_source_range(state, clip);
                 qicut_draw_audio_waveform(
                     hdc,
                     QiCutAudioWaveformLayout {
                         left: clip_left,
                         right: clip_right,
-                        row_y: layout.y,
-                        row_height_px: base_height_px,
-                        source_in_us: clip.source_in_us,
-                        source_out_us: clip.source_out_us,
+                        row_y: audio_band_top,
+                        row_height_px: clip_audio_bottom.saturating_sub(audio_band_top),
+                        source_in_us,
+                        source_out_us,
                     },
                     points,
                 );
@@ -8637,7 +8661,7 @@ unsafe fn qicut_draw_audio_waveform(
 ) {
     let width = (layout.right - layout.left).max(0) as usize;
     let source_duration_us = layout.source_out_us.saturating_sub(layout.source_in_us);
-    if width < 4 || source_duration_us == 0 {
+    if width < 4 || layout.row_height_px < 9 || source_duration_us == 0 {
         return;
     }
     let mut columns = vec![None::<(f32, f32)>; width];
@@ -8672,13 +8696,16 @@ unsafe fn qicut_draw_audio_waveform(
             return;
         }
         let center_y = layout.row_y + layout.row_height_px / 2;
+        let peak_height = super::qicut_timeline_waveform::qicut_timeline_waveform_peak_height(
+            layout.row_height_px,
+        );
         for (index, bounds) in columns.into_iter().enumerate() {
             let Some((low, high)) = bounds else {
                 continue;
             };
-            let top = (center_y - (high * 5.0).round() as i32)
+            let top = (center_y - (high * peak_height).round() as i32)
                 .clamp(layout.row_y + 4, layout.row_y + layout.row_height_px - 4);
-            let bottom = (center_y - (low * 5.0).round() as i32)
+            let bottom = (center_y - (low * peak_height).round() as i32)
                 .clamp(layout.row_y + 4, layout.row_y + layout.row_height_px - 4);
             let x = layout.left + index as i32;
             let _ = MoveToEx(hdc, x, top.min(bottom), std::ptr::null_mut());
@@ -8695,14 +8722,11 @@ unsafe fn qicut_draw_timeline_audio_gain_line(
     clip_bounds: RECT,
     gain: f64,
 ) {
-    let clip_height = clip_bounds.bottom.saturating_sub(clip_bounds.top);
-    let area_top = if track.kind == QiCutTrackKind::Audio {
-        clip_bounds.top
-    } else {
-        clip_bounds
-            .top
-            .saturating_add(clip_height.saturating_mul(2) / 3)
-    };
+    let area_top = super::qicut_timeline_audio_gain::qicut_audio_gain_band_top(
+        track.kind,
+        clip_bounds.top,
+        clip_bounds.bottom,
+    );
     let area_height = clip_bounds.bottom.saturating_sub(area_top);
     let line_left = clip_bounds.left.saturating_add(3);
     let line_right = clip_bounds.right.saturating_sub(3);

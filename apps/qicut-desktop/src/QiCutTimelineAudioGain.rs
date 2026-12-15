@@ -65,6 +65,21 @@ pub(super) fn qicut_audio_gain_label(gain: f64) -> String {
     }
 }
 
+pub(super) fn qicut_audio_gain_band_top(
+    track_kind: QiCutTrackKind,
+    clip_top: i32,
+    clip_bottom: i32,
+) -> i32 {
+    let clip_height = clip_bottom.saturating_sub(clip_top).max(0);
+    match track_kind {
+        QiCutTrackKind::Audio => clip_top,
+        QiCutTrackKind::Video => clip_bottom
+            .saturating_sub((clip_height / 3).max(15))
+            .max(clip_top),
+        QiCutTrackKind::Overlay | QiCutTrackKind::Captions => clip_bottom,
+    }
+}
+
 pub(super) fn qicut_clip_has_timeline_audio(
     project: &QiCutProject,
     track: &QiCutTrack,

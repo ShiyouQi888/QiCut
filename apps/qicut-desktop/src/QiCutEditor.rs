@@ -3717,14 +3717,21 @@ pub(super) fn qicut_request_audio_waveforms(hwnd: HWND) {
             let Some(track) = sequence.tracks.get(row.track_index) else {
                 continue;
             };
-            if track.kind != QiCutTrackKind::Audio {
+            if !matches!(track.kind, QiCutTrackKind::Audio | QiCutTrackKind::Video) {
                 continue;
             }
             for clip in &track.clips {
+                if !super::qicut_timeline_audio_gain::qicut_clip_has_timeline_audio(
+                    &project, track, clip,
+                ) {
+                    continue;
+                }
                 let QiCutClipSource::Asset { asset_id } = &clip.source else {
                     continue;
                 };
-                if clip.source_in_us >= clip.source_out_us {
+                let (source_in_us, source_out_us) =
+                    qicut_timeline_preview_clip_source_range(&state, clip);
+                if source_in_us >= source_out_us {
                     continue;
                 }
                 let Some(asset) = project.assets.iter().find(|asset| asset.id == *asset_id) else {
@@ -3736,7 +3743,7 @@ pub(super) fn qicut_request_audio_waveforms(hwnd: HWND) {
                 jobs_by_asset
                     .entry((asset.id.clone(), asset.relative_path.clone()))
                     .or_default()
-                    .push((clip.source_in_us, clip.source_out_us));
+                    .push((source_in_us, source_out_us));
             }
         }
 

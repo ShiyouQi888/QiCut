@@ -54,6 +54,8 @@ mod qicut_timeline_audio_gain;
 mod qicut_timeline_marker_dialog;
 #[path = "QiCutTimelineSelection.rs"]
 mod qicut_timeline_selection;
+#[path = "QiCutTimelineWaveform.rs"]
+mod qicut_timeline_waveform;
 #[path = "QiCutTranscriptDialog.rs"]
 mod qicut_transcript_dialog;
 #[path = "QiCutVideoExportDialog.rs"]
@@ -10376,11 +10378,8 @@ unsafe fn qicut_begin_timeline_audio_gain_drag(hwnd: HWND, lparam: LPARAM) -> bo
     {
         return false;
     }
-    let area_top_y = if track.kind == qicut_project::QiCutTrackKind::Audio {
-        clip_top
-    } else {
-        clip_top + clip_height * 2 / 3
-    };
+    let area_top_y =
+        qicut_timeline_audio_gain::qicut_audio_gain_band_top(track.kind, clip_top, clip_bottom);
     let area_height_px = clip_bottom - area_top_y;
     if area_height_px < 8 {
         return false;
