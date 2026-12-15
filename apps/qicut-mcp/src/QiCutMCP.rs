@@ -7646,7 +7646,8 @@ impl QiCutMcpServer {
                 "outline_width_px": [0, 16]
             },
             "shadow_offset_axis": "horizontal_and_vertical",
-            "typed_fields": ["small_caps", "text_transform"],
+            "typed_fields": ["font_style", "small_caps", "text_transform"],
+            "font_style_values": ["normal", "italic", "oblique"],
             "small_caps_mapping": {"false": "normal", "true": "small-caps"},
             "text_transform_values": ["none", "capitalize", "uppercase", "lowercase"],
             "scope": {"default": "all_cues_on_track", "optional_cue_id": "one_cue", "optional_caption_ids": "1_to_256_distinct_selected_cues", "cue_id_and_caption_ids_mutually_exclusive": true},
@@ -7674,7 +7675,7 @@ impl QiCutMcpServer {
             ],
             "limit": QICUT_SAVED_CAPTION_LOOK_LIMIT,
             "saved_properties": [
-                "font_family", "font_weight", "font_stretch_percent", "italic", "text_color", "background_color",
+                "font_family", "font_weight", "font_stretch_percent", "font_style", "italic", "text_color", "background_color",
                 "outline_width_px", "outline_width_em", "outline_color",
                 "shadow_offset_x_px", "shadow_offset_x_em", "shadow_offset_y_px",
                 "shadow_offset_y_em", "shadow_blur_px", "shadow_blur_em", "shadow_color",
@@ -31614,7 +31615,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "caption.look.saved.list",
-        description = "List up to 24 per-user caption looks saved for reuse across QiCut projects. Each saved look contains typed font, color, box, spacing, outline, shadow, and italic values; caption size is not changed by applying a saved look."
+        description = "List up to 24 per-user caption looks saved for reuse across QiCut projects. Each saved look contains typed font, color, box, spacing, outline, shadow, and font_style values; legacy italic booleans remain readable. Caption size is not changed by applying a saved look."
     )]
     async fn caption_saved_look_list(&self) -> Json<QiCutToolResponse> {
         match QiCutCaptionLookStore::for_current_user().and_then(|store| store.list()) {
@@ -31628,7 +31629,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "caption.look.saved.save",
-        description = "Save a per-user caption look for reuse across QiCut projects. Provide a name up to 48 characters and a typed QiCutCaptionVisualStyle. The latest 24 looks are retained. OpenFilm look variables are mapped to QiCut's supported typed fields; font size, underline, and strike are excluded so applying the saved look does not change caption size or placement."
+        description = "Save a per-user caption look for reuse across QiCut projects. Provide a name up to 48 characters and a typed QiCutCaptionVisualStyle. The latest 24 looks are retained. OpenFilm look variables are mapped to QiCut's supported typed fields; font size, underline, and strike are excluded so applying the saved look does not change caption size or placement. font_style preserves normal, italic, or oblique; the legacy italic boolean remains accepted and is used when font_style is omitted."
     )]
     async fn caption_saved_look_save(
         &self,
@@ -31844,7 +31845,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "caption.set_visual_style",
-        description = "Set typed caption font family/size, line_height_multiplier (0.5..5 times font size), text/background/outline/shadow colors, opacity_percent (0..100), letter_spacing_px (-64..64), shadow_offset_x_px and shadow_offset_y_px (-8..8 each; legacy shadow_offset_px remains accepted as X), shadow_blur_px (0..8), font weight, italic, small_caps, text_transform (none, capitalize, uppercase, lowercase), underline, strike, and outline width for a captions track, one cue, or a selected cue batch. Omit cue_id and caption_ids to apply to all cues; provide cue_id for one cue or 1..256 distinct caption_ids for a batch (the two selection fields are mutually exclusive). Font weight is 100..900 in 100-step increments; outline width is 0..16 px. Small caps maps only normal/small-caps to ASS; capitalize uses QiCut's deterministic Unicode alphanumeric word boundaries. This replaces QiCut-generated visual overrides at the requested scope, preserves user-authored STYLE rules, uses one shared revision-checked undoable transaction and subtitle rendering, and reports the resulting scope. Set a property to null to clear it."
+        description = "Set typed caption font family/size, line_height_multiplier (0.5..5 times font size), text/background/outline/shadow colors, opacity_percent (0..100), letter_spacing_px (-64..64), shadow_offset_x_px and shadow_offset_y_px (-8..8 each; legacy shadow_offset_px remains accepted as X), shadow_blur_px (0..8), font weight, font_style (normal, italic, oblique), small_caps, text_transform (none, capitalize, uppercase, lowercase), underline, strike, and outline width for a captions track, one cue, or a selected cue batch. Omit cue_id and caption_ids to apply to all cues; provide cue_id for one cue or 1..256 distinct caption_ids for a batch (the two selection fields are mutually exclusive). The legacy italic boolean remains accepted; font_style takes precedence when both are supplied. Font weight is 100..900 in 100-step increments; outline width is 0..16 px. Small caps maps only normal/small-caps to ASS; capitalize uses QiCut's deterministic Unicode alphanumeric word boundaries. This replaces QiCut-generated visual overrides at the requested scope, preserves user-authored STYLE rules, uses one shared revision-checked undoable transaction and subtitle rendering, and reports the resulting scope. Set a property to null to clear it."
     )]
     async fn caption_set_visual_style(
         &self,

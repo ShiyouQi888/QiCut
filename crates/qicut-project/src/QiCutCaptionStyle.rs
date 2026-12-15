@@ -9,7 +9,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    QICUT_CAPTION_LOOK_MARKER, QiCutCaptionCue, QiCutTextTransform, QiCutTrack,
+    QICUT_CAPTION_LOOK_MARKER, QiCutCaptionCue, QiCutFontStyle, QiCutTextTransform, QiCutTrack,
     qicut_caption_scope_key, qicut_caption_selector_id, qicut_is_project_id,
 };
 
@@ -91,7 +91,10 @@ pub struct QiCutCaptionVisualStyle {
     #[schemars(range(min = 100, max = 900))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_weight: Option<u16>,
-    /// Whether caption text is italic.
+    /// CSS font style; preferred over the legacy `italic` compatibility field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_style: Option<QiCutFontStyle>,
+    /// Whether caption text is italic; retained for existing MCP clients.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub italic: Option<bool>,
     /// Whether supported small caps are applied to caption text.
@@ -229,8 +232,9 @@ fn qicut_caption_visual_style_parse_block(style: &str, visual: &mut QiCutCaption
                     .filter(|weight| (100..=900).contains(weight) && weight % 100 == 0);
             }
             "font-style" => match value {
-                "italic" | "oblique" => visual.italic = Some(true),
-                "normal" => visual.italic = Some(false),
+                "italic" => visual.font_style = Some(QiCutFontStyle::Italic),
+                "oblique" => visual.font_style = Some(QiCutFontStyle::Oblique),
+                "normal" => visual.font_style = Some(QiCutFontStyle::Normal),
                 _ => {}
             },
             "font-variant" | "font-variant-caps" => match value {
@@ -465,6 +469,7 @@ pub fn qicut_update_caption_visual_styles(
         && visual.letter_spacing_px.is_none()
         && visual.letter_spacing_em.is_none()
         && visual.font_weight.is_none()
+        && visual.font_style.is_none()
         && visual.italic.is_none()
         && visual.small_caps.is_none()
         && visual.text_transform.is_none()
@@ -518,11 +523,21 @@ pub fn qicut_update_caption_visual_styles(
     if let Some(font_weight) = visual.font_weight {
         declarations.push(format!("  font-weight: {font_weight};"));
     }
-    if let Some(italic) = visual.italic {
-        declarations.push(format!(
-            "  font-style: {};",
-            if italic { "italic" } else { "normal" }
-        ));
+    if let Some(font_style) = visual.font_style.or_else(|| {
+        visual.italic.map(|italic| {
+            if italic {
+                QiCutFontStyle::Italic
+            } else {
+                QiCutFontStyle::Normal
+            }
+        })
+    }) {
+        let value = match font_style {
+            QiCutFontStyle::Normal => "normal",
+            QiCutFontStyle::Italic => "italic",
+            QiCutFontStyle::Oblique => "oblique",
+        };
+        declarations.push(format!("  font-style: {value};"));
     }
     if let Some(small_caps) = visual.small_caps {
         declarations.push(format!(

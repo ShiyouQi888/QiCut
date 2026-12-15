@@ -11343,8 +11343,21 @@ pub(super) fn qicut_selected_caption_visual_values() -> Option<[String; 20]> {
             .font_weight
             .map_or_else(String::new, |weight| weight.to_string()),
         visual
-            .italic
-            .map_or_else(String::new, |italic| italic.to_string()),
+            .font_style
+            .or_else(|| {
+                visual.italic.map(|italic| {
+                    if italic {
+                        QiCutFontStyle::Italic
+                    } else {
+                        QiCutFontStyle::Normal
+                    }
+                })
+            })
+            .map_or_else(String::new, |font_style| match font_style {
+                QiCutFontStyle::Normal => "normal".to_owned(),
+                QiCutFontStyle::Italic => "italic".to_owned(),
+                QiCutFontStyle::Oblique => "oblique".to_owned(),
+            }),
         visual
             .underline
             .map_or_else(String::new, |underline| underline.to_string()),
@@ -11426,7 +11439,7 @@ pub(super) fn qicut_apply_selected_caption_visual_style(
         text_color,
         background_color,
         font_weight,
-        italic,
+        font_style,
         underline,
         strike,
         outline_width,
@@ -11517,7 +11530,13 @@ pub(super) fn qicut_apply_selected_caption_visual_style(
             _ => Err(format!("{label} must be true or false")),
         }
     };
-    let italic = parse_optional_bool(&italic, "Italic")?;
+    let font_style = match font_style.trim().to_ascii_lowercase().as_str() {
+        "" => None,
+        "normal" => Some(QiCutFontStyle::Normal),
+        "italic" => Some(QiCutFontStyle::Italic),
+        "oblique" => Some(QiCutFontStyle::Oblique),
+        _ => return Err("Font style must be normal, italic, or oblique".to_owned()),
+    };
     let underline = parse_optional_bool(&underline, "Underline")?;
     let strike = parse_optional_bool(&strike, "Strike")?;
     let small_caps = parse_optional_bool(&small_caps, "Small caps")?;
@@ -11688,7 +11707,8 @@ pub(super) fn qicut_apply_selected_caption_visual_style(
         letter_spacing_px,
         letter_spacing_em,
         font_weight,
-        italic,
+        font_style,
+        italic: None,
         small_caps,
         text_transform,
         underline,
