@@ -172,45 +172,70 @@ fn qicut_caption_visual_style_parse_block(style: &str, visual: &mut QiCutCaption
             continue;
         };
         let value = value.trim().trim_matches(['\'', '"']);
-        match property.trim() {
-            "font-family" => visual.font_family = Some(value.to_owned()),
+        let property = property.trim().to_ascii_lowercase();
+        let normalized_value = value.to_ascii_lowercase();
+        match property.as_str() {
+            "font-family" if !value.trim().is_empty() => {
+                visual.font_family = Some(value.to_owned());
+            }
             "font-size" => {
-                visual.font_size_px = value
+                if let Some(font_size_px) = normalized_value
                     .strip_suffix("px")
                     .and_then(|number| number.trim().parse::<f64>().ok())
                     .filter(|number| number.is_finite() && (6.0..=400.0).contains(number))
-                    .map(|number| number.round() as u32);
+                    .map(|number| number.round() as u32)
+                {
+                    visual.font_size_px = Some(font_size_px);
+                }
             }
             "font-stretch" => {
-                visual.font_stretch_percent = qicut_caption_font_stretch_percent(value);
+                if let Some(percent) = qicut_caption_font_stretch_percent(value) {
+                    visual.font_stretch_percent = Some(percent);
+                }
             }
             "line-height" => {
-                visual.line_height_multiplier = qicut_caption_visual_line_height_multiplier(value);
+                if let Some(multiplier) = qicut_caption_visual_line_height_multiplier(value) {
+                    visual.line_height_multiplier = multiplier;
+                }
             }
-            "color" => visual.text_color = Some(value.to_owned()),
-            "background-color" => visual.background_color = Some(value.to_owned()),
+            "color" => {
+                if let Ok(Some(color)) = qicut_caption_visual_color(Some(value), "Text color") {
+                    visual.text_color = Some(color);
+                }
+            }
+            "background-color" => {
+                if let Ok(Some(color)) = qicut_caption_visual_color(Some(value), "Background color")
+                {
+                    visual.background_color = Some(color);
+                }
+            }
             "opacity" => {
-                visual.opacity_percent = value
+                if let Some(opacity_percent) = normalized_value
                     .parse::<f64>()
                     .ok()
                     .filter(|opacity| opacity.is_finite() && (0.0..=1.0).contains(opacity))
-                    .map(|opacity| (opacity * 100.0).round() as u8);
+                    .map(|opacity| (opacity * 100.0).round() as u8)
+                {
+                    visual.opacity_percent = Some(opacity_percent);
+                }
             }
             "letter-spacing" => {
-                if value == "normal" {
+                if normalized_value == "normal" {
                     visual.letter_spacing_px = Some(0.0);
                     visual.letter_spacing_em = None;
-                } else if let Some(number) = value.strip_suffix("px") {
-                    visual.letter_spacing_px =
-                        number.trim().parse::<f64>().ok().filter(|spacing| {
-                            spacing.is_finite() && (-64.0..=64.0).contains(spacing)
-                        });
+                } else if let Some(spacing) = normalized_value
+                    .strip_suffix("px")
+                    .and_then(|number| number.trim().parse::<f64>().ok())
+                    .filter(|spacing| spacing.is_finite() && (-64.0..=64.0).contains(spacing))
+                {
+                    visual.letter_spacing_px = Some(spacing);
                     visual.letter_spacing_em = None;
-                } else if let Some(number) = value.strip_suffix("em") {
-                    visual.letter_spacing_em =
-                        number.trim().parse::<f64>().ok().filter(|spacing| {
-                            spacing.is_finite() && (-1.0..=1.0).contains(spacing)
-                        });
+                } else if let Some(spacing) = normalized_value
+                    .strip_suffix("em")
+                    .and_then(|number| number.trim().parse::<f64>().ok())
+                    .filter(|spacing| spacing.is_finite() && (-1.0..=1.0).contains(spacing))
+                {
+                    visual.letter_spacing_em = Some(spacing);
                     visual.letter_spacing_px = None;
                 }
             }
@@ -238,19 +263,19 @@ fn qicut_caption_visual_style_parse_block(style: &str, visual: &mut QiCutCaption
                     visual.font_weight = Some(weight);
                 }
             }
-            "font-style" => match value {
+            "font-style" => match normalized_value.as_str() {
                 "italic" => visual.font_style = Some(QiCutFontStyle::Italic),
                 "oblique" => visual.font_style = Some(QiCutFontStyle::Oblique),
                 "normal" => visual.font_style = Some(QiCutFontStyle::Normal),
                 _ => {}
             },
-            "font-variant" | "font-variant-caps" => match value {
+            "font-variant" | "font-variant-caps" => match normalized_value.as_str() {
                 "small-caps" => visual.small_caps = Some(true),
                 "normal" => visual.small_caps = Some(false),
                 _ => {}
             },
             "text-transform" => {
-                if let Some(transform) = match value {
+                if let Some(transform) = match normalized_value.as_str() {
                     "none" => Some(QiCutTextTransform::None),
                     "capitalize" => Some(QiCutTextTransform::Capitalize),
                     "uppercase" => Some(QiCutTextTransform::Uppercase),
@@ -261,7 +286,9 @@ fn qicut_caption_visual_style_parse_block(style: &str, visual: &mut QiCutCaption
                 }
             }
             "text-decoration" => {
-                let decorations = value.split_ascii_whitespace().collect::<Vec<_>>();
+                let decorations = normalized_value
+                    .split_ascii_whitespace()
+                    .collect::<Vec<_>>();
                 visual.underline = Some(decorations.contains(&"underline"));
                 visual.strike = Some(decorations.contains(&"line-through"));
             }
@@ -308,10 +335,10 @@ fn qicut_caption_visual_style_parse_block(style: &str, visual: &mut QiCutCaption
     }
 }
 
-fn qicut_caption_visual_line_height_multiplier(value: &str) -> Option<f64> {
+fn qicut_caption_visual_line_height_multiplier(value: &str) -> Option<Option<f64>> {
     let value = value.trim().to_ascii_lowercase();
     if value == "normal" {
-        return None;
+        return Some(None);
     }
     let multiplier = if let Some(number) = value.strip_suffix('%') {
         number.trim().parse::<f64>().ok()? / 100.0
@@ -322,7 +349,7 @@ fn qicut_caption_visual_line_height_multiplier(value: &str) -> Option<f64> {
     } else {
         value.parse::<f64>().ok()?
     };
-    (multiplier.is_finite() && (0.5..=5.0).contains(&multiplier)).then_some(multiplier)
+    (multiplier.is_finite() && (0.5..=5.0).contains(&multiplier)).then_some(Some(multiplier))
 }
 
 /// Parse CSS font-stretch into a bounded whole-percent horizontal glyph scale.
