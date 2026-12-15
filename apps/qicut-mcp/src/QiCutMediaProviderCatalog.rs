@@ -126,7 +126,7 @@ pub(super) fn qicut_media_provider_catalog(services: &[QiCutServiceSummary]) -> 
             "name": "Volcengine Seedream image generation",
             "media_kinds": ["image"],
             "actions": ["list_models", "generate"],
-            "tools": ["media.volcengine_image_models", "media.volcengine_image_generate"],
+            "tools": ["media.volcengine_image_models", "media.volcengine_image_generate", "canvas.generate_image"],
             "configuration": {"required": true, "type": "configured_qicut_service", "https_origin": "https://ark.cn-beijing.volces.com", "matching_services": provider_service("ark.cn-beijing.volces.com")},
             "may_contact_network": true,
             "may_incur_provider_costs": true,

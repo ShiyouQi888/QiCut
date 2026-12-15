@@ -32,6 +32,7 @@ pub(super) enum QiCutCanvasImageProvider {
     GoogleGemini,
     Fal,
     OpenRouter,
+    Volcengine,
 }
 
 impl QiCutCanvasImageProvider {
@@ -42,6 +43,7 @@ impl QiCutCanvasImageProvider {
             Self::GoogleGemini => "google_gemini",
             Self::Fal => "fal",
             Self::OpenRouter => "openrouter",
+            Self::Volcengine => "volcengine",
         }
     }
 }
@@ -75,8 +77,9 @@ pub(super) fn qicut_select_canvas_image_provider(
             "google_gemini" => Ok(QiCutCanvasImageProvider::GoogleGemini),
             "fal" => Ok(QiCutCanvasImageProvider::Fal),
             "openrouter" => Ok(QiCutCanvasImageProvider::OpenRouter),
+            "volcengine" => Ok(QiCutCanvasImageProvider::Volcengine),
             _ => Err(
-                "provider must be openai_compatible, openai, google_gemini, fal, or openrouter"
+                "provider must be openai_compatible, openai, google_gemini, fal, openrouter, or volcengine"
                     .to_owned(),
             ),
         };
@@ -85,6 +88,7 @@ pub(super) fn qicut_select_canvas_image_provider(
         model if model.starts_with("gpt-image-") => QiCutCanvasImageProvider::OpenAi,
         model if model.starts_with("gemini-") => QiCutCanvasImageProvider::GoogleGemini,
         model if model.starts_with("fal-ai/") => QiCutCanvasImageProvider::Fal,
+        model if model.starts_with("doubao-seedream-") => QiCutCanvasImageProvider::Volcengine,
         model
             if super::qicut_openrouter_image::qicut_openrouter_image_model_is_supported(model) =>
         {
@@ -224,6 +228,12 @@ pub(super) fn qicut_prepare_canvas_image_plan(
             "OpenRouter Canvas image generation supports PNG output only",
         ));
     }
+    if provider == QiCutCanvasImageProvider::Volcengine && format != "png" {
+        return Err(qicut_error(
+            "UNSUPPORTED_CANVAS_GENERATION_FORMAT",
+            "Volcengine Seedream Canvas generation supports PNG output only",
+        ));
+    }
 
     let mut prompt = task.prompt.clone();
     let mut reference_asset_ids = Vec::new();
@@ -308,6 +318,12 @@ pub(super) fn qicut_prepare_canvas_image_plan(
         return Err(qicut_error(
             "UNSUPPORTED_CANVAS_GENERATION_OPTION",
             "OpenRouter Canvas image generation does not support masks or markup options",
+        ));
+    }
+    if provider == QiCutCanvasImageProvider::Volcengine && mask_asset_id.is_some() {
+        return Err(qicut_error(
+            "UNSUPPORTED_CANVAS_GENERATION_OPTION",
+            "Volcengine Seedream Canvas generation supports registered reference images but not image masks",
         ));
     }
     if provider == QiCutCanvasImageProvider::OpenAiCompatible
@@ -485,6 +501,33 @@ pub(super) fn qicut_prepare_canvas_image_plan(
                 .map_err(|message| qicut_error("INVALID_IMAGE_REQUEST", message))?;
             provider_notes.extend(image_plan.provider_notes.iter().cloned());
             ("OpenRouter".to_owned(), image_plan.provenance_parameters)
+        }
+        QiCutCanvasImageProvider::Volcengine => {
+            let request = super::qicut_volcengine_image::QiCutVolcengineImageRequest {
+                service_id: service_id.clone(),
+                model: model.clone(),
+                prompt: prompt.clone(),
+                aspect_ratio: Some(ratio.clone()),
+                size: Some(size.clone()),
+                transparent: options.transparent,
+                reference_image_asset_ids: reference_asset_ids.clone(),
+            };
+            let image_plan = super::qicut_volcengine_image::qicut_volcengine_image_plan(&request)
+                .map_err(|message| qicut_error("INVALID_IMAGE_REQUEST", message))?;
+            model = image_plan.model.clone();
+            provider_notes.extend(image_plan.provider_notes.iter().cloned());
+            if options.quality.is_some() {
+                provider_notes.push(
+                    "Volcengine Seedream does not accept a quality setting; the Canvas quality hint was not sent."
+                        .to_owned(),
+                );
+            }
+            let generation =
+                super::qicut_volcengine_image::qicut_volcengine_image_generation_for_plan(
+                    &image_plan,
+                    &service_id,
+                );
+            (generation.provider, generation.parameters)
         }
     };
     let expected_generation = QiCutAssetGeneration {

@@ -567,7 +567,7 @@ pub struct QiCutCanvasGenerateImageInput {
     pub cost_approved_by_user: bool,
     pub board_id: String,
     pub node_id: String,
-    /// Adapter: openai_compatible, google_gemini, or fal. Defaults from the selected model.
+    /// Adapter: openai_compatible, openai, google_gemini, fal, openrouter, or volcengine. Defaults from the selected model.
     pub provider: Option<String>,
     /// Override the provider service stored in the generation brief.
     #[schemars(length(min = 1, max = 64))]
@@ -5982,9 +5982,9 @@ impl QiCutMcpServer {
                 "controls": "native Play/Pause and Space key; desktop.playback_control exposes play, pause, seek, playback-only audio track solo, marked timeline range set/clear, and range playback over authenticated loopback IPC while the desktop context heartbeat is fresh; solo and marked ranges never change the project or exports"
             },
             "canvas_generation": {
-                "implemented_image_providers": ["openai_compatible", "openai", "google_gemini", "fal", "openrouter"],
+                "implemented_image_providers": ["openai_compatible", "openai", "google_gemini", "fal", "openrouter", "volcengine"],
                 "remaining_image_provider_adapters": ["other OpenFilm image provider families"],
-                "image": "canvas.generate_image routes Canvas image briefs through configured OpenAI-compatible, OpenAI GPT Image, Google Gemini, Fal FLUX.2, or OpenRouter image services; provider can be explicit or inferred from GPT Image/Gemini/Fal/OpenRouter model IDs, notes extend the prompt, provider-supported image edges become references, and the imported output is linked back to the node. New billable submissions require cost_approved_by_user=true; completed outputs return without approval. Fal queue work resumes by reusing operation_id without resubmission; Fal unsupported reference/quality hints and OpenRouter model-specific size/transparency adjustments are reported in provider_notes",
+                "image": "canvas.generate_image routes Canvas image briefs through configured OpenAI-compatible, OpenAI GPT Image, Google Gemini, Fal FLUX.2, OpenRouter, or Volcengine Seedream services; provider can be explicit or inferred from GPT Image/Gemini/Fal/OpenRouter/Seedream model IDs, notes extend the prompt, provider-supported image edges become references, and the imported output is linked back to the node. New billable submissions require cost_approved_by_user=true; completed outputs return without approval. Fal queue work resumes by reusing operation_id without resubmission; Fal unsupported reference/quality hints, Seedream quality hints, and OpenRouter model-specific size/transparency adjustments are reported in provider_notes",
                 "video": "canvas.generate_video runs a Canvas video brief through direct Google Gemini Omni, a supported OpenRouter model, Fal Seedance/Kling, or Volcengine Seedance; provider can be explicit or inferred from model ID, incoming image/video edges map to provider-supported frame/reference modes, and the imported output is linked back to the node. Volcengine Seedance accepts text and registered image modes only; audio/video references and unsupported Canvas options are rejected. A new billable submission requires cost_approved_by_user=true after explicit user consent; existing OpenRouter/Fal/Volcengine job recovery never resubmits. Fal Seedance `voice_reference` mode can combine one registered audio asset with image references and/or one bounded registered video reference. `video_to_video` accepts a registered source video and model-bounded reference images for Kling O3 Edit/Reference, Luma Ray 3.2 Modify, or MiniMax H3 Max Recast; OmniHuman/Kling Avatar `talking_picture` requires one registered image plus audio, and Sync-3 `lip_sync` requires one registered video plus audio. Speech-driven output duration follows the registered audio. OpenRouter, Fal, and Volcengine tasks persist their Canvas target and pre-submit reservation; repeating the same operation polls, imports, and resumes without a second billable submission.",
                 "video_cost_approval": {"tool": "canvas.generate_video", "required_input": "cost_approved_by_user", "new_job_requires_user_consent": true, "live_price_estimate": false, "existing_job_recovery_requires_approval": false, "standalone_video_tools": ["media.google_video_generate", "media.openrouter_video_submit", "media.fal_video_submit", "media.volcengine_video_submit"], "standalone_video_new_submission_requires_user_consent": true, "standalone_video_live_price_estimate": false, "standalone_task_recovery_requires_approval": false},
                 "standalone_nonvideo_cost_approval": {"required_input": "cost_approved_by_user", "live_price_estimate": false, "explicit_user_approval_required_for_exact_provider_model_request": true, "false_blocks_new_provider_submissions": true, "completed_asset_retrieval_requires_approval": false, "canvas_tools": ["canvas.generate_image", "canvas.generate_speech", "canvas.generate_audio"], "standalone_tools": ["audio.synthesize", "audio.generate", "image.generate", "media.openai_image_generate", "media.google_image_generate", "media.volcengine_image_generate", "media.openrouter_image_generate", "media.fal_image_submit"], "matching_fal_image_audio_jobs_resume_without_resubmission": true, "matching_standalone_audio_assets_recover_without_resubmission": true},
@@ -7919,7 +7919,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "canvas.generate_image",
-        description = "A new image generation may incur provider charges. Set cost_approved_by_user=true only after the user explicitly approves this exact provider/model/request; false blocks a new submission; matching Fal jobs can be resumed without resubmission. Completed results can be returned without approval. Run a Canvas image brief through OpenAI-compatible, Google Gemini, Fal FLUX.2, or OpenRouter. Provider defaults from a Gemini/Fal/OpenRouter model ID, otherwise OpenAI-compatible. Incoming image edges become references where supported; note edges extend the prompt. The generated image is imported with provenance, linked to the node, and can flow through canvas.to_timeline. Fal queue work is resumable by repeating operation_id; OpenRouter image requests are synchronous one-shots and are not retried."
+        description = "A new image generation may incur provider charges. Set cost_approved_by_user=true only after the user explicitly approves this exact provider/model/request; false blocks a new submission; matching Fal jobs can be resumed without resubmission. Completed results can be returned without approval. Run a Canvas image brief through OpenAI-compatible, OpenAI GPT Image, Google Gemini, Fal FLUX.2, OpenRouter, or Volcengine Seedream. Provider defaults from a GPT Image, Gemini, Fal, OpenRouter, or Seedream model ID, otherwise OpenAI-compatible. Incoming image edges become references where supported; note edges extend the prompt. Seedream supports PNG, transparency, and up to ten registered image references; quality hints are reported and omitted, while masks are rejected. The generated image is imported with provenance, linked to the node, and can flow through canvas.to_timeline. Fal queue work is resumable by repeating operation_id; synchronous image providers are never retried automatically."
     )]
     async fn canvas_generate_image(
         &self,
@@ -8140,6 +8140,33 @@ impl QiCutMcpServer {
                             asset_id: asset_id.clone(),
                             expected_revision,
                             operation_id: format!("{asset_id}_import"),
+                        }))
+                        .await;
+                    if !image_response.ok {
+                        return Json(image_response);
+                    }
+                    image_response
+                        .data
+                        .as_ref()
+                        .and_then(|data| data.pointer("/asset/id"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                }
+                qicut_canvas_generation::QiCutCanvasImageProvider::Volcengine => {
+                    let Json(image_response) = self
+                        .volcengine_image_generate(Parameters(QiCutVolcengineImageGenerateInput {
+                            project_id: project_id.clone(),
+                            service_id: plan.service_id.clone(),
+                            model: plan.model.clone(),
+                            prompt: plan.prompt.clone(),
+                            aspect_ratio: Some(plan.ratio.clone()),
+                            size: Some(plan.size.clone()),
+                            transparent: Some(plan.transparent),
+                            reference_image_asset_ids: plan.reference_asset_ids.clone(),
+                            asset_id: asset_id.clone(),
+                            expected_revision,
+                            operation_id: format!("{asset_id}_import"),
+                            cost_approved_by_user,
                         }))
                         .await;
                     if !image_response.ok {
@@ -16767,7 +16794,7 @@ impl QiCutMcpServer {
                 );
             }
         };
-        let model = generated.model.clone();
+        let model = generated.plan.model.clone();
         let provenance = qicut_volcengine_image::qicut_volcengine_image_generation(
             &generated,
             &request.service_id,
@@ -16816,10 +16843,10 @@ impl QiCutMcpServer {
             "project_id": input.project_id,
             "provider": "Volcengine Seedream",
             "model": model,
-            "aspect_ratio": generated.aspect_ratio,
-            "requested_size": generated.requested_size,
-            "effective_size": generated.effective_size,
-            "provider_notes": generated.provider_notes,
+            "aspect_ratio": generated.plan.aspect_ratio,
+            "requested_size": generated.plan.requested_size,
+            "effective_size": generated.plan.effective_size,
+            "provider_notes": generated.plan.provider_notes,
             "asset": imported.asset,
             "mutation": imported.mutation,
             "media_info": imported.media_info,

@@ -30,6 +30,11 @@ pub struct QiCutVolcengineImageRequest {
 
 pub struct QiCutVolcengineImageOutput {
     pub bytes: Vec<u8>,
+    pub plan: QiCutVolcengineImagePlan,
+}
+
+#[derive(Clone, Debug)]
+pub struct QiCutVolcengineImagePlan {
     pub model: String,
     pub prompt: String,
     pub aspect_ratio: String,
@@ -125,14 +130,10 @@ pub fn qicut_volcengine_image_validate_request(
     Ok(())
 }
 
-pub fn qicut_volcengine_image_generate(
-    store: &QiCutProjectStore,
-    project: &QiCutProject,
-    services: &QiCutServiceStore,
+pub fn qicut_volcengine_image_plan(
     request: &QiCutVolcengineImageRequest,
-) -> Result<QiCutVolcengineImageOutput, String> {
+) -> Result<QiCutVolcengineImagePlan, String> {
     qicut_volcengine_image_validate_request(request)?;
-
     let aspect_ratio = request.aspect_ratio.as_deref().unwrap_or("3:2").to_owned();
     let requested_size = request.size.as_deref().unwrap_or("1k").to_ascii_lowercase();
     let effective_size = if requested_size == "1k" { "1k" } else { "2k" };
@@ -145,11 +146,32 @@ pub fn qicut_volcengine_image_generate(
     };
     let (width, height) = super::qicut_openfilm_image_dimensions(&aspect_ratio, effective_size)
         .ok_or_else(|| "Seedream output dimensions could not be calculated".to_owned())?;
+    Ok(QiCutVolcengineImagePlan {
+        model: request.model.clone(),
+        prompt: request.prompt.clone(),
+        aspect_ratio,
+        requested_size,
+        effective_size: effective_size.to_owned(),
+        provider_notes,
+        width,
+        height,
+        transparent: request.transparent,
+        reference_image_asset_ids: request.reference_image_asset_ids.clone(),
+    })
+}
 
-    let mut reference_images = Vec::with_capacity(request.reference_image_asset_ids.len());
+pub fn qicut_volcengine_image_generate(
+    store: &QiCutProjectStore,
+    project: &QiCutProject,
+    services: &QiCutServiceStore,
+    request: &QiCutVolcengineImageRequest,
+) -> Result<QiCutVolcengineImageOutput, String> {
+    let plan = qicut_volcengine_image_plan(request)?;
+
+    let mut reference_images = Vec::with_capacity(plan.reference_image_asset_ids.len());
     let mut encoded_reference_bytes = 0usize;
     let mut raw_reference_bytes = 0usize;
-    for asset_id in &request.reference_image_asset_ids {
+    for asset_id in &plan.reference_image_asset_ids {
         let remaining =
             QICUT_VOLCENGINE_IMAGE_ENCODED_REFERENCE_BUDGET.saturating_sub(encoded_reference_bytes);
         let image = qicut_volcengine_prepare_image(store, project, asset_id, remaining)?;
@@ -171,9 +193,9 @@ pub fn qicut_volcengine_image_generate(
     let mut body = json!({
         "model": request.model,
         "prompt": request.prompt,
-        "size": format!("{width}x{height}"),
+        "size": format!("{}x{}", plan.width, plan.height),
         "output_format": "png",
-        "background": if request.transparent { "transparent" } else { "opaque" },
+        "background": if plan.transparent { "transparent" } else { "opaque" },
         "response_format": "b64_json",
         "watermark": false
     });
@@ -256,19 +278,7 @@ pub fn qicut_volcengine_image_generate(
         return Err("Volcengine Seedream returned a non-PNG image".to_owned());
     }
 
-    Ok(QiCutVolcengineImageOutput {
-        bytes,
-        model: request.model.clone(),
-        prompt: request.prompt.clone(),
-        aspect_ratio,
-        requested_size,
-        effective_size: effective_size.to_owned(),
-        provider_notes,
-        width,
-        height,
-        transparent: request.transparent,
-        reference_image_asset_ids: request.reference_image_asset_ids.clone(),
-    })
+    Ok(QiCutVolcengineImageOutput { bytes, plan })
 }
 
 struct QiCutVolcengineReferenceImage {
@@ -366,17 +376,31 @@ pub fn qicut_volcengine_image_generation(
     output: &QiCutVolcengineImageOutput,
     service_id: &str,
 ) -> qicut_project::QiCutAssetGeneration {
+    qicut_volcengine_image_generation_from_plan(&output.plan, service_id)
+}
+
+pub fn qicut_volcengine_image_generation_for_plan(
+    plan: &QiCutVolcengineImagePlan,
+    service_id: &str,
+) -> qicut_project::QiCutAssetGeneration {
+    qicut_volcengine_image_generation_from_plan(plan, service_id)
+}
+
+fn qicut_volcengine_image_generation_from_plan(
+    plan: &QiCutVolcengineImagePlan,
+    service_id: &str,
+) -> qicut_project::QiCutAssetGeneration {
     let mut parameters = BTreeMap::from([
-        ("aspect_ratio".to_owned(), output.aspect_ratio.clone()),
-        ("requested_size".to_owned(), output.requested_size.clone()),
-        ("effective_size".to_owned(), output.effective_size.clone()),
+        ("aspect_ratio".to_owned(), plan.aspect_ratio.clone()),
+        ("requested_size".to_owned(), plan.requested_size.clone()),
+        ("effective_size".to_owned(), plan.effective_size.clone()),
         (
             "pixel_size".to_owned(),
-            format!("{}x{}", output.width, output.height),
+            format!("{}x{}", plan.width, plan.height),
         ),
         (
             "background".to_owned(),
-            if output.transparent {
+            if plan.transparent {
                 "transparent"
             } else {
                 "opaque"
@@ -386,22 +410,19 @@ pub fn qicut_volcengine_image_generation(
         ("watermark".to_owned(), "false".to_owned()),
         ("service_id".to_owned(), service_id.to_owned()),
     ]);
-    if !output.provider_notes.is_empty() {
-        parameters.insert(
-            "provider_notes".to_owned(),
-            output.provider_notes.join("; "),
-        );
+    if !plan.provider_notes.is_empty() {
+        parameters.insert("provider_notes".to_owned(), plan.provider_notes.join("; "));
     }
-    if !output.reference_image_asset_ids.is_empty() {
+    if !plan.reference_image_asset_ids.is_empty() {
         parameters.insert(
             "reference_image_asset_ids".to_owned(),
-            output.reference_image_asset_ids.join(","),
+            plan.reference_image_asset_ids.join(","),
         );
     }
     qicut_project::QiCutAssetGeneration {
         provider: "Volcengine Seedream".to_owned(),
-        model: Some(output.model.clone()),
-        prompt: Some(output.prompt.clone()),
+        model: Some(plan.model.clone()),
+        prompt: Some(plan.prompt.clone()),
         parameters,
     }
 }
