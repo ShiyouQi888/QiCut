@@ -7015,13 +7015,32 @@ impl QiCutMcpServer {
                 "render.resume",
                 "render.cancel"
             ],
+            "partially_available": [{
+                "feature": "masks.custom_css",
+                "openfilm_round_trip": "static clip/page declarations are retained and re-emitted",
+                "native_rendering": "supported_gradient_and_layout_subset; unsupported declarations remain retained and produce diagnostics",
+                "supported_compositing": ["add", "intersect", "subtract", "exclude"],
+                "capability_details": "mask_rendering.custom_css_layout",
+                "unsupported": ["arbitrary CSS execution", "URL-backed mask images", "custom or unknown color profiles", "unsupported gradient/layout syntax"]
+            }, {
+                "feature": "masks.css_animation",
+                "geometric_keyframe_metadata": "OpenFilm /* mask-keys pos; size; rotate; feather; radius */ annotations are imported as typed native tracks and exported as editable frame-sampled CSS keyframes",
+                "geometric_properties": ["pos", "size", "rotate", "feather", "radius"],
+                "custom_css_keyframe_properties": ["mask-image", "mask-composite", "mask-mode", "mask-size", "mask-position", "mask-repeat", "mask-origin", "mask-clip"],
+                "custom_css_webkit_aliases": ["-webkit-mask-image", "-webkit-mask-composite"],
+                "omitted_css_keyframe_fields": "merged_with_computed_static_baseline",
+                "native_preview_and_export": "shared_render_graph",
+                "continuous_custom_css_interpolation": ["compatible mask-position", "compatible numeric mask-size", "matching linear/radial/conic gradient geometry", "matching gradient stop positions and sRGB premultiplied channels"],
+                "discrete_fallback": "incompatible CSS values and layout changes switch discretely; unsupported values remain retained and produce diagnostics",
+                "limits": {"custom_css_keyframes_per_track": 32, "combined_custom_css_bytes_per_track": 262144, "requires_static_geometric_mask_for_geometric_keyframes": true},
+                "loss_diagnostics": ["shape-incompatible geometric parameters", "custom CSS animation combined with geometric mask animation", "custom CSS animation combined with fades or strokes", "unsupported CSS syntax or layer-layout changes"]
+            }],
             "not_yet_available": [
                 "canvas.ai_generation_other_media_providers",
                 "color.full_ocio_pipeline",
                 "color.node_graph_workbench",
                 "caption.full_css_visual_workbench",
-                "masks.custom_css_and_arbitrary_compositing",
-                "masks.css_animation",
+                "masks.arbitrary_css_mask_runtime_and_compositing",
                 "media.remote_search_additional_providers",
                 "media.additional_music_sfx_providers_and_cutout_modes",
                 "media.video_generation_external_video_audio_references",

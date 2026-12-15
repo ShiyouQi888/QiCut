@@ -1,6 +1,6 @@
 # QiCut MCP API
 
-**Status: OpenFilm parity program in progress.** MCP is the supported AI interface. Tool handlers call qicut-core and expose implemented operations listed by `engine.capabilities`.
+**Status: OpenFilm parity program in progress.** MCP is the supported AI interface. Tool handlers call qicut-core and expose implemented operations listed by `engine.capabilities`. The capability response separates complete operations in `available`, bounded subsets in `partially_available`, and unsupported features in `not_yet_available`; use the partial entry's limits and loss diagnostics before constructing an edit.
 
 ## Transport and project scope
 
