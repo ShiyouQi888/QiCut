@@ -142,6 +142,14 @@ pub struct QiCutCommunityMediaPreview {
     pub catalog_stale: bool,
 }
 
+#[derive(Clone, Debug)]
+pub struct QiCutCommunityStickerIdleMotion {
+    pub idle_animation: String,
+    pub native_preset_id: String,
+    pub provenance_source: String,
+    pub mapping_is_approximate: bool,
+}
+
 static QICUT_COMMUNITY_MEDIA_CACHE: OnceLock<Mutex<Option<QiCutCommunityMediaCache>>> =
     OnceLock::new();
 
@@ -391,6 +399,47 @@ pub fn qicut_download_community_media_item(
         bytes,
         manifest_sha256: catalog.manifest_sha256,
         catalog_stale: stale,
+    })
+}
+
+/// Resolve the native loop motion for one exact community sticker version.
+pub fn qicut_community_sticker_idle_motion(
+    stable_id: &str,
+) -> Result<QiCutCommunityStickerIdleMotion, String> {
+    if stable_id.is_empty() || stable_id.len() > 512 || stable_id.chars().any(char::is_control) {
+        return Err("community sticker item ID is invalid".to_owned());
+    }
+    let (catalog, _, _, _) = qicut_get_community_media_catalog(false)?;
+    let item = catalog
+        .records
+        .iter()
+        .find(|record| record.item.id == stable_id)
+        .map(|record| &record.item)
+        .filter(|item| item.category == "sticker")
+        .ok_or_else(|| {
+            "community sticker version is not present in the current catalog".to_owned()
+        })?;
+    let idle_animation = item
+        .idle_animation
+        .clone()
+        .ok_or_else(|| "community sticker does not declare an idle animation".to_owned())?;
+    let (native_preset_id, mapping_is_approximate) = match idle_animation.as_str() {
+        "bounce" => ("motions/loop-beat", true),
+        "wiggle" => ("motions/loop-shake", true),
+        "pulse" => ("motions/loop-pulse", false),
+        "float" => ("motions/loop-float", false),
+        "spin" => ("motions/loop-swing", true),
+        "pop" => ("motions/loop-pulse", true),
+        _ => return Err("community sticker idle animation is unsupported".to_owned()),
+    };
+    Ok(QiCutCommunityStickerIdleMotion {
+        idle_animation,
+        native_preset_id: native_preset_id.to_owned(),
+        provenance_source: format!(
+            "qicut://library/openfilm/community/{}@v{}-{}",
+            item.source_id, item.version, item.revision
+        ),
+        mapping_is_approximate,
     })
 }
 
