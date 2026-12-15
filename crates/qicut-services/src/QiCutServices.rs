@@ -275,6 +275,100 @@ pub fn qicut_fetch_openfilm_library_file(
     })
 }
 
+/// Read OpenFilm's fixed community-library manifest over HTTPS without redirects or credentials.
+pub fn qicut_fetch_openfilm_community_catalog()
+-> Result<QiCutOpenFilmLibraryFile, QiCutServiceError> {
+    const MAX_CATALOG_BYTES: u64 = 2 << 20;
+    let target =
+        Url::parse("https://openfilm.dev/library/community/v1/catalog.json").map_err(|error| {
+            QiCutServiceError::InvalidConfiguration(format!(
+                "fixed OpenFilm community catalog URL is invalid: {error}"
+            ))
+        })?;
+    if target.scheme() != "https" || target.host_str() != Some("openfilm.dev") {
+        return Err(QiCutServiceError::InvalidConfiguration(
+            "OpenFilm community catalog requires its fixed HTTPS origin".to_owned(),
+        ));
+    }
+    let response = qicut_send_community_request(target, MAX_CATALOG_BYTES, Duration::from_secs(8))?;
+    if response.status != 200 {
+        return Err(QiCutServiceError::Request(format!(
+            "OpenFilm community catalog returned HTTP {}",
+            response.status
+        )));
+    }
+    let content_type = response
+        .content_type
+        .unwrap_or_default()
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    if content_type != "application/json" {
+        return Err(QiCutServiceError::Request(format!(
+            "OpenFilm community catalog declared unexpected content type {content_type}"
+        )));
+    }
+    if response.body.is_empty() {
+        return Err(QiCutServiceError::Request(
+            "OpenFilm community catalog returned an empty manifest".to_owned(),
+        ));
+    }
+    Ok(QiCutOpenFilmLibraryFile {
+        content_type,
+        bytes: response.body,
+    })
+}
+
+/// Download one SHA-256-addressed OpenFilm community blob from its fixed HTTPS origin.
+/// The caller must compare the returned bytes with the catalog's exact size and digest.
+pub fn qicut_fetch_openfilm_community_blob(
+    sha256: &str,
+    response_limit: u64,
+) -> Result<QiCutOpenFilmLibraryFile, QiCutServiceError> {
+    const MAX_BLOB_BYTES: u64 = 50 << 20;
+    if sha256.len() != 64
+        || !sha256
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        || !(1..=MAX_BLOB_BYTES).contains(&response_limit)
+    {
+        return Err(QiCutServiceError::InvalidConfiguration(
+            "OpenFilm community blob digest or response limit is invalid".to_owned(),
+        ));
+    }
+    let target = Url::parse(&format!(
+        "https://openfilm.dev/library/community/v1/blobs/{sha256}"
+    ))
+    .map_err(|error| {
+        QiCutServiceError::InvalidConfiguration(format!(
+            "fixed OpenFilm community blob URL is invalid: {error}"
+        ))
+    })?;
+    if target.scheme() != "https" || target.host_str() != Some("openfilm.dev") {
+        return Err(QiCutServiceError::InvalidConfiguration(
+            "OpenFilm community blobs require the fixed HTTPS origin".to_owned(),
+        ));
+    }
+    let response = qicut_send_community_request(target, response_limit, Duration::from_secs(30))?;
+    if response.status != 200 {
+        return Err(QiCutServiceError::Request(format!(
+            "OpenFilm community blob returned HTTP {}",
+            response.status
+        )));
+    }
+    if response.body.is_empty() {
+        return Err(QiCutServiceError::Request(
+            "OpenFilm community blob returned an empty file".to_owned(),
+        ));
+    }
+    Ok(QiCutOpenFilmLibraryFile {
+        content_type: response.content_type.unwrap_or_default(),
+        bytes: response.body,
+    })
+}
+
 /// A byte file fetched from the fixed `raw.githubusercontent.com` origin without redirects or credentials.
 pub struct QiCutGithubRawFile {
     pub content_type: Option<String>,
@@ -1107,8 +1201,11 @@ fn qicut_send_service_request(
             headers,
             body,
             response_limit,
-            response_completion,
-            stream,
+            QiCutWinHttpRequestControl {
+                response_completion,
+                stream,
+                timeout: QICUT_SERVICE_TIMEOUT,
+            },
         );
         target.set_query(None);
         target.set_path("");
@@ -1131,8 +1228,48 @@ fn qicut_send_service_request(
     }
 }
 
+fn qicut_send_community_request(
+    target: Url,
+    response_limit: u64,
+    timeout: Duration,
+) -> Result<QiCutHttpResponse, QiCutServiceError> {
+    #[cfg(windows)]
+    {
+        let mut target = target;
+        let result = qicut_winhttp_request(
+            "GET",
+            &target,
+            &[],
+            Vec::new(),
+            response_limit,
+            QiCutWinHttpRequestControl {
+                response_completion: None,
+                stream: None,
+                timeout,
+            },
+        );
+        target.set_query(None);
+        target.set_path("");
+        result
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (target, response_limit, timeout);
+        Err(QiCutServiceError::Request(
+            "native QiCut service requests are currently supported on Windows only".to_owned(),
+        ))
+    }
+}
+
 #[cfg(windows)]
 struct QiCutWinHttpHandle(*mut std::ffi::c_void);
+
+#[cfg(windows)]
+struct QiCutWinHttpRequestControl<'borrow, 'callbacks> {
+    response_completion: Option<QiCutServiceResponseCompletion>,
+    stream: Option<&'borrow mut QiCutServiceResponseStream<'callbacks>>,
+    timeout: Duration,
+}
 
 #[cfg(windows)]
 impl Drop for QiCutWinHttpHandle {
@@ -1151,9 +1288,13 @@ fn qicut_winhttp_request(
     headers: &[(String, String)],
     body: Vec<u8>,
     response_limit: u64,
-    response_completion: Option<QiCutServiceResponseCompletion>,
-    mut stream: Option<&mut QiCutServiceResponseStream<'_>>,
+    control: QiCutWinHttpRequestControl<'_, '_>,
 ) -> Result<QiCutHttpResponse, QiCutServiceError> {
+    let QiCutWinHttpRequestControl {
+        response_completion,
+        mut stream,
+        timeout,
+    } = control;
     use std::{
         ffi::c_void,
         ptr::{null, null_mut},
@@ -1195,10 +1336,7 @@ fn qicut_winhttp_request(
         return Err(failed("open a network session"));
     }
     let session = QiCutWinHttpHandle(session);
-    let timeout_ms: i32 = QICUT_SERVICE_TIMEOUT
-        .as_millis()
-        .try_into()
-        .unwrap_or(i32::MAX);
+    let timeout_ms: i32 = timeout.as_millis().try_into().unwrap_or(i32::MAX);
     let stream_timeout_ms = if stream.is_some() { 1000 } else { timeout_ms };
     // SAFETY: the session is valid and the timeout values are bounded positive millisecond values.
     if unsafe {
@@ -1213,7 +1351,7 @@ fn qicut_winhttp_request(
     {
         return Err(failed("set service request timeouts"));
     }
-    let stream_deadline = Instant::now() + QICUT_SERVICE_TIMEOUT;
+    let stream_deadline = Instant::now() + timeout;
 
     let host = wide(target.host_str().ok_or_else(|| {
         QiCutServiceError::InvalidConfiguration("service URL has no host".to_owned())

@@ -150,13 +150,17 @@ MCP `render.preset.create/list/update/delete` manages up to 100 project-scoped e
 
 `QiCut-SYSTEM-PROMPT.md` and the four task guides in `QiCut-Skills/` are embedded into the CLI and MCP binary at build time. The MCP resources `qicut://guides/system-prompt`, `qicut://skills/index`, and `qicut://skills/{name}` expose the same versioned guidance without filesystem access from the AI host.
 
+## OpenFilm community media
+
+The MCP tools `media.community_catalog`, `media.community_search`, and `media.community_take` expose OpenFilm's fixed community catalog. Discovery returns versioned localized metadata and caches the last valid catalog for 60 seconds. A selected audio, image, or video file downloads only on the explicit take call; QiCut verifies the catalog's exact size and SHA-256, probes the file, and records its source, contributor, and available pack license in the project. Requests use the fixed HTTPS origin without credentials or redirects. Community HTML, JavaScript, animated stickers, effects, transitions, text styles, and templates remain unsupported by this adapter and are not executed.
+
 ## Development sequence
 
 1. Extend the legacy schema-0 project migration path as new schemas are introduced, and exercise migration/recovery/file-lock behavior in an automated test suite; durable undo/redo and cross-process transaction locking use QiCut sidecar state files.
 2. Continue media lifecycle work with complete cache management and a full bulk-asset workflow; proxy generation/status, persistent local indexing, desktop paged browsing with lazy thumbnails, and MCP probe/preview/waveform for indexed media are implemented, while import/relink and timeline waveform flows have initial implementations.
 3. Finish the remaining clip/layer animation properties, audio mixing controls, and caption styling/word-level timing on top of the shared composition-aware render plan; durable render job listing, recovery, and resume across restarts are implemented.
 4. Complete the remaining native Edit workbench, then complete Canvas and the full Color workbench backed by the same domain commands as MCP.
-5. Extend the native AI workspace with ACP/external-agent collaboration, plugin runtime and permissions, advanced vision/audio/color tools, provider connections, custom/revocation-aware community catalogs, community assets, and cross-platform release. MCP already provides the fixed official community catalog and a versioned user-wide skill library.
+5. Extend the native AI workspace with ACP/external-agent collaboration, plugin runtime and permissions, advanced vision/audio/color tools, provider connections, custom/revocation-aware community catalogs, additional community stickers/transitions/templates, and cross-platform release. MCP already provides the fixed official community catalog and a versioned user-wide skill library.
 
 See [QiCut-OPENFILM-PARITY.md](QiCut-OPENFILM-PARITY.md), QiCut-ARCHITECTURE.md, QiCut-MCP-API.md, and QiCut-ENGINEERING-STANDARDS.md.
 

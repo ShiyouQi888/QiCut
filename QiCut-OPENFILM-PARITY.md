@@ -540,6 +540,12 @@ OpenFilm 工程导出闭环持续扩展：MCP `project.export_openfilm` 将选�
 | 安装、平台发行、更新与诊断 | Windows/macOS/Linux 安装包、版本迁移、更新渠道、崩溃诊断和可重现报告 | 新增 Windows x64 便携发行脚本：从锁定依赖构建 release，打包桌面端、CLI、MCP、初始化器、固定哈希的 MODNet/ONNX Runtime、技能和许可文件，生成逐文件 SHA-256 manifest 与 ZIP checksum；可选纳入用户提供的 FFmpeg/FFprobe 及对应许可文本。提供 per-user 安装、启动与按 manifest 校验卸载脚本，卸载只移除发行包记录且保留 AppData 项目和设置。当前仅支持 Windows x64，无 MSI/自动更新、macOS/Linux 桌面发行、崩溃报告上传或签名更新。 |
 | Pexels/Pixabay 图片与视频搜索/取用 | 按关键词筛选、复核选中结果、下载照片/视频并记录许可与署名 | MCP 为 Pexels 提供按 ID 复查的 photo/video search/take；Pixabay 提供 safe-search photo/illustration/video/animation search，并在 take 时重复查询以复核所选 ID。两者只下载固定 HTTPS CDN 上受支持的 raster 图片（64 MiB）或 MP4（200 MiB），导入项目媒体并记录源页面、许可标签和作者署名。QiCut 还原生覆盖 Groq Whisper ASR/Orpheus TTS 与 Azure Speech TTS；Groq 使用固定 api.groq.com 和受保护 Bearer 凭据，Azure 使用严格区域主机与 ocp-apim-subscription-key；两种 TTS 均输出 WAV 并记录来源，Azure 音色实时发现、无模型选择且无词级时间戳；其他 Provider 搜索仍未实现；OpenRouter 文生视频任务已单独实现项目持久化与恢复轮询。 |
 
+### OpenFilm 社区媒体目录进度
+
+| 对照项 | OpenFilm 行为 | QiCut 当前实现 |
+|---|---|---|
+| 社区素材目录与取用 | 在线浏览版本化素材包，选定后下载社区媒体并保留来源/许可证 | MCP `media.community_catalog/search/take` 通过固定 HTTPS 源读取有界清单，60 秒缓存并在刷新失败时保留最后有效版本；音频、图片、视频按精确字节数和 SHA-256 校验、FFprobe 验型后导入并记来源/贡献者/可用许可证。媒体 blob 仅在显式 `take` 时下载，最大 50 MiB；不下载或执行社区 HTML、JS、贴纸页面、效果、转场、滤镜、文字样式及模板。完整社区素材类型和离线持久目录仍待实现。 |
+
 ## 交付顺序与完成门槛
 
 ### 原生播放当前状态
@@ -934,3 +940,5 @@ Added OpenFilm's Keenable web search and page extraction provider as `media.keen
 2026-12-15 CLI 用户级 Agent Skill 管理：新增 `qicut global-skills list/read/install/update/uninstall` 与 `catalog list/read/install/update`，复用 MCP 全局存储的 frontmatter/slug 校验、摘要 compare-and-swap、固定官方提交/哈希校验及恢复归档。直接运行写命令即为用户操作；MCP 审批语义不变。首次运行帮助时发现 Windows 参数解析栈溢出，CLI 入口现在线程使用显式 8 MiB 栈；`global-skills --help`、`catalog --help` 和真实只读 list 命令均启动正常。README、API、架构与 parity 台账同步。Workspace strict Clippy、格式与 diff 检查通过；未运行测试或联网请求社区目录。
 
 2026-12-15 Composition 段落间距与渐变文字静态页往返：静态 OpenFilm 页面导出资格现在接受非零段落间距与受支持的线性/居中径向渐变文字组合；仍导出 block paragraph 以保留段落布局，并写入 `data-qicut-text`、间距和默认行高元数据，导入器将后代段落折叠回一个文本层并解析同一渐变样式。移除因此不再适用的专用省略诊断，其他不支持层仍报告一般静态页面诊断。同步 MCP API、README 与架构文档。Workspace strict Clippy、格式与 diff 检查通过；未运行测试或实际页面渲染验证。
+
+2026-12-15 OpenFilm 社区媒体目录与取用：新增 MCP `media.community_catalog/search/take`，复用固定 `openfilm.dev` HTTPS 源读取 2 MiB 目录与 SHA-256 blob；目录 60 秒缓存、错误时保留最近有效快照，asset 下载仅在明确 take 后进行，限制 8/50 MiB 并核对字节数、摘要和 FFprobe 媒体类型，再通过 revision/operation_id 导入并记录来源、贡献者和可用许可证。当前覆盖社区 sound/music 与 image/video/audio media；社区 HTML/JS 组件不会下载或执行。同步 API、README、架构、系统提示和 parity 台账。Workspace strict Clippy、格式检查通过；未运行测试或访问社区网络。
