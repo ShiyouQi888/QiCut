@@ -1388,6 +1388,11 @@ fn qicut_ass_field(value: &str) -> String {
 }
 
 fn qicut_css_font_size(value: &str, base_size: u32) -> Option<u32> {
+    let value = value.trim().to_ascii_lowercase();
+    if let Some(multiplier) = qicut_css_font_size_keyword_multiplier(&value) {
+        let size = f64::from(base_size) * multiplier;
+        return (size.is_finite() && (6.0..=400.0).contains(&size)).then_some(size.round() as u32);
+    }
     let (number, multiplier) = if let Some(number) = value.strip_suffix("px") {
         (number, 1.0)
     } else if let Some(number) = value.strip_suffix("pt") {
@@ -1399,6 +1404,22 @@ fn qicut_css_font_size(value: &str, base_size: u32) -> Option<u32> {
     };
     let size = number.parse::<f64>().ok()? * multiplier;
     (size.is_finite() && (6.0..=400.0).contains(&size)).then_some(size.round() as u32)
+}
+
+pub(super) fn qicut_css_font_size_keyword_multiplier(value: &str) -> Option<f64> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "xx-small" => Some(3.0 / 5.0),
+        "x-small" => Some(3.0 / 4.0),
+        "small" => Some(8.0 / 9.0),
+        "medium" => Some(1.0),
+        "large" => Some(6.0 / 5.0),
+        "x-large" => Some(3.0 / 2.0),
+        "xx-large" => Some(2.0),
+        "xxx-large" => Some(3.0),
+        "smaller" => Some(8.0 / 9.0),
+        "larger" => Some(6.0 / 5.0),
+        _ => None,
+    }
 }
 
 pub(super) fn qicut_css_font_size_for_canvas(

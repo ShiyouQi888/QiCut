@@ -13,6 +13,7 @@ use super::{
     qicut_css_declarations as qicut_caption_style_css_declarations,
     qicut_css_font_family as qicut_caption_style_css_font_family,
     qicut_css_font_size_for_canvas as qicut_caption_style_css_font_size,
+    qicut_css_font_size_keyword_multiplier as qicut_caption_style_font_size_keyword_multiplier,
     qicut_css_identifier as qicut_caption_style_css_identifier,
     qicut_css_letter_spacing as qicut_caption_style_css_letter_spacing,
     qicut_multiply_alpha as qicut_caption_style_multiply_alpha,
@@ -930,6 +931,13 @@ pub(super) fn qicut_caption_animation_font_shorthand(
         line_height = Some(words[family_start][1..].to_owned());
         family_start = family_start.saturating_add(1);
     }
+    if words
+        .get(family_start..)?
+        .iter()
+        .any(|word| qicut_caption_animation_font_size_unit_token(word).is_some())
+    {
+        return None;
+    }
     if let Some(line_height) = line_height.as_deref()
         && !qicut_caption_animation_font_line_height(line_height)
     {
@@ -950,7 +958,14 @@ pub(super) fn qicut_caption_animation_font_shorthand(
 }
 
 fn qicut_caption_animation_font_size_token(value: &str) -> Option<()> {
-    let value = value.trim();
+    let normalized = value.trim().to_ascii_lowercase();
+    if qicut_caption_style_font_size_keyword_multiplier(&normalized).is_some() {
+        return Some(());
+    }
+    qicut_caption_animation_font_size_unit_token(&normalized)
+}
+
+fn qicut_caption_animation_font_size_unit_token(value: &str) -> Option<()> {
     let number = ["cqmin", "px", "pt", "em", "%"]
         .iter()
         .find_map(|unit| value.strip_suffix(unit))?;
