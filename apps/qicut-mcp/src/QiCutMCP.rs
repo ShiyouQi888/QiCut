@@ -21,6 +21,8 @@ mod qicut_brave_search;
 mod qicut_canvas_audio_generation;
 #[path = "QiCutCanvasGeneration.rs"]
 mod qicut_canvas_generation;
+#[path = "QiCutCanvasHistoryProjects.rs"]
+mod qicut_canvas_history_projects;
 #[path = "QiCutCanvasSpeechGeneration.rs"]
 mod qicut_canvas_speech_generation;
 #[path = "QiCutCanvasVideoGeneration.rs"]
@@ -503,6 +505,36 @@ pub struct QiCutCanvasHistoryListInput {
     pub offset: Option<usize>,
     /// Page size, 1–128. Defaults to 64.
     pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutCanvasHistoryProjectsInput {
+    pub project_id: String,
+    /// Optional registered media kind filter.
+    pub asset_kind: Option<QiCutAssetKind>,
+    /// Zero-based offset, bounded to 0–100000.
+    pub offset: Option<usize>,
+    /// Page size, 1–128. Defaults to 64.
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutCanvasHistoryBringInput {
+    pub project_id: String,
+    /// Opaque source reference returned by canvas.history.all_projects.
+    #[schemars(length(min = 1, max = 96))]
+    pub source_project_ref: String,
+    /// Generated asset ID returned by canvas.history.all_projects.
+    #[schemars(length(min = 1, max = 128))]
+    pub source_asset_id: String,
+    /// New asset ID to register in the active project.
+    #[schemars(length(min = 1, max = 128))]
+    pub destination_asset_id: String,
+    /// Current destination revision from project.inspect.
+    pub expected_revision: u64,
+    /// Stable operation ID used to make retries idempotent.
+    #[schemars(length(min = 1, max = 96))]
+    pub operation_id: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -6251,6 +6283,8 @@ impl QiCutMcpServer {
                 "project.validate",
                 "canvas.inspect",
                 "canvas.history.list",
+                "canvas.history.all_projects",
+                "canvas.history.bring",
                 "canvas.create",
                 "canvas.template.list",
                 "canvas.template.apply",
@@ -7860,6 +7894,99 @@ impl QiCutMcpServer {
             "next_offset": next_offset,
             "items": page,
         }))
+    }
+
+    #[tool(
+        name = "canvas.history.all_projects",
+        description = "Browse generated assets in the active project and up to 32 recently opened QiCut projects. Non-active projects include a stable opaque project_ref for canvas.history.bring; active-project assets are already in the destination library. Results use project-relative paths, omit linked external media, and are bounded to 600 entries. Ordering follows recent project open order, then reverse asset registration order within each project."
+    )]
+    async fn canvas_history_all_projects(
+        &self,
+        Parameters(input): Parameters<QiCutCanvasHistoryProjectsInput>,
+    ) -> Json<QiCutToolResponse> {
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        let offset = input.offset.unwrap_or(0);
+        let limit = input.limit.unwrap_or(64);
+        if offset > 100_000 || !(1..=128).contains(&limit) {
+            return Self::response_error(
+                "INVALID_PAGINATION",
+                "offset must be 0–100000 and limit must be 1–128",
+            );
+        }
+        let store = self.store.clone();
+        let asset_kind = input.asset_kind;
+        let listing = match tokio::task::spawn_blocking(move || {
+            qicut_canvas_history_projects::qicut_list_canvas_history_projects(
+                &store, &project, asset_kind,
+            )
+        })
+        .await
+        {
+            Ok(Ok(listing)) => listing,
+            Ok(Err(error)) => return Self::response_error("HISTORY_READ_ERROR", error),
+            Err(error) => return Self::response_error("INTERNAL", error.to_string()),
+        };
+        let total = listing.items.len();
+        let page = listing
+            .items
+            .into_iter()
+            .skip(offset)
+            .take(limit)
+            .collect::<Vec<_>>();
+        let next_offset = (offset + page.len() < total).then_some(offset + page.len());
+        Self::response_ok(json!({
+            "project_id": input.project_id,
+            "scope": "recent_projects",
+            "ordering": "recent_project_open_order_then_reverse_asset_registration_order",
+            "asset_kind": asset_kind,
+            "total": total,
+            "truncated": listing.truncated,
+            "offset": offset,
+            "limit": limit,
+            "next_offset": next_offset,
+            "items": page,
+        }))
+    }
+
+    #[tool(
+        name = "canvas.history.bring",
+        description = "Copy one generated asset from a recently opened QiCut project into the active project's managed media library. Use source_project_ref and source_asset_id from canvas.history.all_projects, provide a new destination_asset_id and current expected_revision, then use the returned asset_id with canvas.edit to place it on a board. Source project identity, generated provenance, managed file path, and destination revision are revalidated; generated provenance, media facts, and library metadata are retained."
+    )]
+    async fn canvas_history_bring(
+        &self,
+        Parameters(input): Parameters<QiCutCanvasHistoryBringInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            qicut_canvas_history_projects::qicut_bring_canvas_history_project_asset(
+                &store,
+                &input.project_id,
+                &input.source_project_ref,
+                &input.source_asset_id,
+                &input.destination_asset_id,
+                input.expected_revision,
+                &input.operation_id,
+            )
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(json!({
+                "asset": result.asset,
+                "revision": result.revision,
+                "mutation": result.mutation,
+            })),
+            Ok(Err(error)) if error.contains("revision conflict:") => {
+                Self::response_error("REVISION_CONFLICT", error)
+            }
+            Ok(Err(error)) => Self::response_error("HISTORY_IMPORT_ERROR", error),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
     }
 
     #[tool(
