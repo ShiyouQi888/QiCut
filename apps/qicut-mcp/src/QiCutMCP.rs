@@ -1,7 +1,7 @@
 //! QiCut MCP tools. This adapter contains no editing rules of its own.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs,
     io::{Cursor, Read, Write},
     path::{Path, PathBuf},
@@ -480,6 +480,29 @@ pub struct QiCutCanvasInspectInput {
     pub project_id: String,
     /// Omit to inspect the available board summaries.
     pub board_id: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QiCutCanvasHistoryView {
+    #[default]
+    Generated,
+    BoardUploads,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutCanvasHistoryListInput {
+    pub project_id: String,
+    /// Generated outputs are project-wide. Board uploads require the board whose asset cards to list.
+    pub board_id: Option<String>,
+    /// `generated` lists AI-created assets in newest-first order; `board_uploads` lists unique assets attached to one board.
+    pub view: Option<QiCutCanvasHistoryView>,
+    /// Optional registered media kind filter.
+    pub asset_kind: Option<QiCutAssetKind>,
+    /// Zero-based offset, bounded to 0–100000.
+    pub offset: Option<usize>,
+    /// Page size, 1–128. Defaults to 64.
+    pub limit: Option<usize>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -6227,6 +6250,7 @@ impl QiCutMcpServer {
                 "desktop.selection_context",
                 "project.validate",
                 "canvas.inspect",
+                "canvas.history.list",
                 "canvas.create",
                 "canvas.template.list",
                 "canvas.template.apply",
@@ -7717,6 +7741,125 @@ impl QiCutMcpServer {
             }
             Err(message) => Self::response_error("PROJECT_ACCESS_ERROR", message),
         }
+    }
+
+    #[tool(
+        name = "canvas.history.list",
+        description = "Browse generated outputs registered in this project or the unique media assets attached to one Canvas board. Results are read-only, bounded, and use project-relative paths; absolute external link paths are never returned. This tool stays within the selected project and does not scan other projects.",
+        annotations(read_only_hint = true)
+    )]
+    fn canvas_history_list(
+        &self,
+        Parameters(input): Parameters<QiCutCanvasHistoryListInput>,
+    ) -> Json<QiCutToolResponse> {
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        let offset = input.offset.unwrap_or(0);
+        let limit = input.limit.unwrap_or(64);
+        if offset > 100_000 || !(1..=128).contains(&limit) {
+            return Self::response_error(
+                "INVALID_PAGINATION",
+                "offset must be 0–100000 and limit must be 1–128",
+            );
+        }
+        let view = input.view.unwrap_or_default();
+        let mut items: Vec<(&QiCutAsset, Option<&str>, Option<&str>)> = Vec::new();
+        let board_id = match view {
+            QiCutCanvasHistoryView::Generated => {
+                items.extend(
+                    project
+                        .assets
+                        .iter()
+                        .rev()
+                        .filter(|asset| {
+                            asset
+                                .provenance
+                                .as_ref()
+                                .is_some_and(|provenance| provenance.generation.is_some())
+                                && input.asset_kind.is_none_or(|kind| asset.kind == kind)
+                        })
+                        .map(|asset| (asset, None, None)),
+                );
+                None
+            }
+            QiCutCanvasHistoryView::BoardUploads => {
+                let Some(board_id) = input.board_id.as_deref() else {
+                    return Self::response_error(
+                        "BOARD_ID_REQUIRED",
+                        "board_id is required when view is board_uploads",
+                    );
+                };
+                let Some(board) = project.canvases.iter().find(|board| board.id == board_id) else {
+                    return Self::response_error(
+                        "NOT_FOUND",
+                        format!("Canvas board not found: {board_id}"),
+                    );
+                };
+                let assets_by_id = project
+                    .assets
+                    .iter()
+                    .map(|asset| (asset.id.as_str(), asset))
+                    .collect::<HashMap<_, _>>();
+                let mut seen = HashSet::new();
+                for node in &board.nodes {
+                    let QiCutCanvasNodeKind::Asset { asset_id, title } = &node.kind else {
+                        continue;
+                    };
+                    if !seen.insert(asset_id.as_str()) {
+                        continue;
+                    }
+                    let Some(asset) = assets_by_id.get(asset_id.as_str()).copied() else {
+                        continue;
+                    };
+                    if input.asset_kind.is_none_or(|kind| asset.kind == kind) {
+                        items.push((asset, Some(node.id.as_str()), title.as_deref()));
+                    }
+                }
+                Some(board_id)
+            }
+        };
+        let total = items.len();
+        let page = items
+            .iter()
+            .skip(offset)
+            .take(limit)
+            .map(|(asset, board_node_id, board_node_title)| {
+                json!({
+                    "asset_id": asset.id,
+                    "relative_path": asset.relative_path,
+                    "kind": asset.kind,
+                    "duration_us": asset.duration_us,
+                    "metadata": asset.metadata,
+                    "media_dimensions": asset.media_dimensions,
+                    "provenance_source": asset.provenance.as_ref().map(|provenance| &provenance.source),
+                    "generation": asset.provenance.as_ref().and_then(|provenance| provenance.generation.as_ref()),
+                    "board_node_id": board_node_id,
+                    "board_node_title": board_node_title,
+                })
+            })
+            .collect::<Vec<_>>();
+        let next_offset = (offset + page.len() < total).then_some(offset + page.len());
+        Self::response_ok(json!({
+            "project_id": project.project_id,
+            "revision": project.revision,
+            "view": match view {
+                QiCutCanvasHistoryView::Generated => "generated",
+                QiCutCanvasHistoryView::BoardUploads => "board_uploads",
+            },
+            "ordering": match view {
+                QiCutCanvasHistoryView::Generated => "reverse_asset_registration_order",
+                QiCutCanvasHistoryView::BoardUploads => "board_node_order",
+            },
+            "board_id": board_id,
+            "asset_kind": input.asset_kind,
+            "total": total,
+            "offset": offset,
+            "limit": limit,
+            "next_offset": next_offset,
+            "items": page,
+        }))
     }
 
     #[tool(

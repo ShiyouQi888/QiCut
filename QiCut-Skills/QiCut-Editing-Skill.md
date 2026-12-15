@@ -40,12 +40,13 @@
 - 可在原生 Inspector 的 Blend 页或通过 `clip.set_blend_mode` / `layer.set_blend_mode` 设置 OpenFilm CSS 混合模式；渲染前查询 `engine.capabilities.render.supported_clip_blend_modes`。13 种逐通道模式和 4 种 HSL 非可分离模式均接入共享渲染图。
 - 写入前确认最近 revision。每次成功后使用返回的新 revision；并发冲突时重新检查工程。
 
-## Canvas 图片生成
+## Canvas 媒体历史与生成
 
-- 用 `canvas.inspect` 读取 generation brief、入边、当前输出和项目 revision；先用 `service.list` 确认用户配置的图片服务 ID。
-- 只对 `media_kind: image` 的 generation 节点调用 `canvas.generate_image`。调用可显式传 `service_id`/`model`，也可使用 brief 已保存的 provider/model；入边图片资产和已完成图片生成节点会作为引用，入边便签文本会拼入 prompt。
-- 使用新的稳定 `operation_id` 执行一次预期生成。相同 operation ID 可回收已导入但未挂回节点的结果，不会重复请求已完成的 provider 调用；brief 在服务运行期间变化时，先检查返回资产再决定是否重新生成，不要把旧输出强行连到新 brief。
-- 成功后回读 Canvas，确认 `active_asset_id` 和 revision，再将该 generation 节点接入 cut 节点并调用 `canvas.to_timeline`。视频、音频、配音和音乐 generation 节点目前不能通过此工具执行。
+- 用 `canvas.inspect` 读取 generation brief、入边、当前输出和项目 revision；用 `canvas.history.list` 读取本工程最近生成媒体的 provenance，或用 `view: "board_uploads"` 与 `board_id` 检查某个画板的素材节点。此历史接口不扫描其它工程；路径均是项目相对路径。
+- 按 generation 节点的 `media_kind` 调用 `canvas.generate_image`、`canvas.generate_video`、`canvas.generate_speech` 或 `canvas.generate_audio`。先通过 `service.list` 检查已配置服务和 provider/model 的适配边界；图片、视频、语音、音乐和音效接收的输入素材与 options 不同，遇到不支持的引用或 option 时调整 brief，不要静默丢弃它们。
+- 计费生成必须先让用户确认准确的 provider、模型、请求和费用意图，再传 `cost_approved_by_user: true`。使用新的稳定 `operation_id` 和最新 project revision；可显式传 `service_id`/`model`，也可使用 brief 已保存的 provider/model。生成前后复查 revision、brief 与输入上下文。
+- 相同 operation ID 用于恢复已导入但未挂回节点的结果或可恢复队列任务，不会重复提交已确认的工作；若 submission 状态不明确，不要换 ID 重试。brief 在 provider 运行期间变化时，保留并检查返回资产，不要把旧输出强行连到新 brief。
+- 成功后回读 Canvas，确认 `active_asset_id`、输出资产和 revision，再将所需媒体接入 cut 节点并调用 `canvas.to_timeline`。
 
 ## 完成
 
