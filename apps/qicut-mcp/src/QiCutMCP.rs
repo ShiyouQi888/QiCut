@@ -7600,6 +7600,35 @@ impl QiCutMcpServer {
             "realtime_per_playback_frame_inference": false,
             "openfilm_mode_mapping": {"0": "person_fast", "1": "portrait", "2": "subject", "4": "vit_matte", "3": "chroma_key"}
         });
+        capabilities["timeline_face_retouch"] = json!({
+            "available": true,
+            "effect": "face_retouch",
+            "edit_tools": ["clip.set_effects", "clip.effect.append", "clip.effect.replace", "clip.effect.remove"],
+            "target": "one registered video asset on a Video or Overlay track",
+            "parameter_ranges": {
+                "smooth": [0.0, 1.0], "light": [0.0, 1.0], "warm": [-1.0, 1.0],
+                "rosy": [0.0, 1.0], "detail": [0.0, 1.0], "even": [0.0, 1.0],
+                "blemish": [0.0, 1.0], "highlights": [0.0, 1.0], "texture_retention": [0.0, 1.0]
+            },
+            "frame_preview": "preview.render_frame runs local Face Landmarker on the requested source frame and preserves alpha if FaceRetouch is combined with VideoCutout.",
+            "frame_preview_cache": {
+                "scope": "process_local_lru",
+                "maximum_bytes": 100663296_u64,
+                "maximum_entries": 32,
+                "key_includes": ["canonical_source_path", "source_size_and_mtime", "source_frame_time", "output_dimensions", "all face-retouch controls"]
+            },
+            "source_range_proxy": {
+                "used_by": ["continuous_desktop_playback", "render.export", "render.export_still", "render.export_stills"],
+                "format": "QTRLE/ARGB MOV",
+                "cache_scope": "project_proxy_cache",
+                "cache_identity": ["project", "asset", "source_signature", "source_in/source_out", "all face-retouch controls"],
+                "limits": {"maximum_frames": 108000, "maximum_proxy_bytes": 1073741824_u64, "maximum_processing_minutes": 30}
+            },
+            "implemented_controls": ["smooth", "light", "warm", "rosy", "detail", "even", "blemish", "highlights", "texture_retention"],
+            "unsupported_openfilm_controls": ["semantic_quality", "protect_glasses", "dark_circles", "eye_bright", "teeth", "slim", "jaw", "chin", "eyes", "nose", "lip", "blush", "shadow", "makeup_colors"],
+            "fidelity_limit": "QiCut uses a landmark-polygon mask, eye/mouth exclusions, and local box smoothing; OpenFilm uses semantic segmentation and its WebGL compositor. Imported settings outside the implemented control set are diagnosed and are not stored.",
+            "atomicity": "Effect edits are revision-checked and undoable."
+        });
         capabilities["caption_css_animations"] = json!({
             "style_tool": "caption.set_styles",
             "preset_tool": "caption.animation.apply_preset",

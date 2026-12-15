@@ -5765,7 +5765,9 @@ unsafe fn qicut_draw_inspector_effects(
             && effects.iter().any(|effect| {
                 matches!(
                     effect,
-                    QiCutEffect::ChromaKey { .. } | QiCutEffect::VideoCutout { .. }
+                    QiCutEffect::ChromaKey { .. }
+                        | QiCutEffect::VideoCutout { .. }
+                        | QiCutEffect::FaceRetouch { .. }
                 )
             })
         {
@@ -6290,6 +6292,34 @@ fn qicut_effect_inspector_label(
                 _ => ("Edge", format!("{edge:.2}")),
             };
             format!("AI cutout · {label} {value}")
+        }
+        QiCutEffect::FaceRetouch {
+            smooth,
+            light,
+            warm,
+            rosy,
+            detail,
+            even,
+            blemish,
+            highlights,
+            texture_retention,
+        } => {
+            let (label, value) = match chroma_key_parameter {
+                super::qicut_editor::QiCutChromaKeyParameter::FaceLight => ("Light", *light),
+                super::qicut_editor::QiCutChromaKeyParameter::FaceWarm => ("Warm", *warm),
+                super::qicut_editor::QiCutChromaKeyParameter::FaceRosy => ("Rosy", *rosy),
+                super::qicut_editor::QiCutChromaKeyParameter::FaceDetail => ("Detail", *detail),
+                super::qicut_editor::QiCutChromaKeyParameter::FaceEven => ("Even", *even),
+                super::qicut_editor::QiCutChromaKeyParameter::FaceBlemish => ("Blemish", *blemish),
+                super::qicut_editor::QiCutChromaKeyParameter::FaceHighlights => {
+                    ("Highlights", *highlights)
+                }
+                super::qicut_editor::QiCutChromaKeyParameter::FaceTexture => {
+                    ("Texture", *texture_retention)
+                }
+                _ => ("Smooth", *smooth),
+            };
+            format!("AI face · {label} {value:+.2}")
         }
         QiCutEffect::RgbCurves {
             master,

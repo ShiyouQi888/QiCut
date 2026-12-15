@@ -6,10 +6,17 @@ mod qicut_video_preview;
 mod qicut_vision_face_protection;
 #[path = "QiCutVisionFaceRetouch.rs"]
 mod qicut_vision_face_retouch;
+#[path = "QiCutVisionFaceRetouchVideo.rs"]
+mod qicut_vision_face_retouch_video;
 
 pub use qicut_video_preview::{QiCutVisionVideoFramePreview, qicut_preview_video_cutout_frame};
 pub use qicut_vision_face_retouch::{
     QiCutVisionFaceRetouchResult, QiCutVisionFaceRetouchSettings, qicut_retouch_rgb_frame,
+    qicut_retouch_rgba_frame,
+};
+pub use qicut_vision_face_retouch_video::{
+    QiCutVisionFaceRetouchFramePreview, QiCutVisionFaceRetouchVideoResult,
+    qicut_preview_face_retouch_frame, qicut_retouch_video_segment,
 };
 
 use std::{

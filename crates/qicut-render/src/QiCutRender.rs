@@ -47,6 +47,8 @@ pub use qicut_custom_mask_css::{
 };
 #[path = "QiCutCutoutProxy.rs"]
 mod qicut_cutout_proxy;
+#[path = "QiCutFaceRetouchProxy.rs"]
+mod qicut_face_retouch_proxy;
 #[path = "QiCutHueCurves.rs"]
 mod qicut_hue_curves;
 #[path = "QiCutLoudness.rs"]
@@ -4056,99 +4058,19 @@ impl QiCutRenderEngine {
                     .effects
                     .iter()
                     .find(|effect| matches!(effect, QiCutEffect::VideoCutout { .. }));
-                let video_cutout_frame_preview =
-                    if let (Some(effect), QiCutVideoCutoutPlanMode::FramePreview(time_us)) =
-                        (video_cutout_effect, cutout_mode)
+                let face_retouch_effect = clip
+                    .visual
+                    .effects
+                    .iter()
+                    .find(|effect| matches!(effect, QiCutEffect::FaceRetouch { .. }));
+                let video_cutout_frame_preview = if let (
+                    Some(effect),
+                    QiCutVideoCutoutPlanMode::FramePreview(time_us),
+                ) = (video_cutout_effect, cutout_mode)
+                {
+                    if let Some(source_time_us) = qicut_clip_source_time_at_timeline(clip, time_us)
                     {
-                        if let Some(source_time_us) =
-                            qicut_clip_source_time_at_timeline(clip, time_us)
-                        {
-                            let _asset = asset.ok_or_else(|| QiCutRenderError::InvalidEffect {
-                                clip_id: clip.id.clone(),
-                                message: "AI VideoCutout requires a registered source video asset"
-                                    .to_owned(),
-                            })?;
-                            if !is_visual_track || asset_kind != QiCutAssetKind::Video {
-                                return Err(QiCutRenderError::InvalidEffect {
-                                    clip_id: clip.id.clone(),
-                                    message:
-                                        "AI VideoCutout only applies to video and overlay tracks"
-                                            .to_owned(),
-                                });
-                            }
-                            let QiCutEffect::VideoCutout {
-                                model,
-                                edge,
-                                shrink,
-                                temporal_stability,
-                            } = effect
-                            else {
-                                unreachable!("the selected clip effect is a VideoCutout")
-                            };
-                            let source_video = media.video_streams.first().ok_or_else(|| {
-                                QiCutRenderError::VideoStreamMissing(clip.id.clone())
-                            })?;
-                            let max_edge = source_video
-                                .width
-                                .zip(source_video.height)
-                                .map(|(width, height)| width.max(height).clamp(128, 1280))
-                                .unwrap_or(1280);
-                            let preview = qicut_vision::qicut_preview_video_cutout_frame(
-                                &path,
-                                source_time_us,
-                                qicut_video_cutout_preview_model(*model),
-                                qicut_vision::QiCutVisionMaskOptions {
-                                    edge: *edge as f32,
-                                    shrink: *shrink as f32,
-                                    temporal_stability: *temporal_stability as f32,
-                                    chroma_key: qicut_vision::QiCutVisionChromaKeySettings::default(
-                                    ),
-                                },
-                                max_edge,
-                            )
-                            .await
-                            .map_err(|error| {
-                                QiCutRenderError::Media(format!(
-                                    "AI video cutout frame preview failed for clip {}: {error}",
-                                    clip.id
-                                ))
-                            })?;
-                            let mut preview_file = Builder::new()
-                                .prefix("QiCut-video-cutout-frame-")
-                                .suffix(".png")
-                                .tempfile()?;
-                            PngEncoder::new(preview_file.as_file_mut())
-                            .write_image(
-                                &preview.rgba,
-                                preview.width,
-                                preview.height,
-                                ExtendedColorType::Rgba8,
-                            )
-                            .map_err(|error| {
-                                QiCutRenderError::Media(format!(
-                                    "AI video cutout frame preview could not be encoded: {error}"
-                                ))
-                            })?;
-                            preview_file.as_file().sync_all()?;
-                            let preview_path = preview_file.path().to_path_buf();
-                            let preview_media = self
-                                .media_probe
-                                .probe_file(&preview_path)
-                                .await
-                                .map_err(|error| QiCutRenderError::Media(error.to_string()))?;
-                            cutout_preview_files.push(preview_file);
-                            Some((preview_path, preview_media))
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    };
-                let video_cutout_proxy = if let Some(effect) = video_cutout_effect {
-                    if matches!(cutout_mode, QiCutVideoCutoutPlanMode::FramePreview(_)) {
-                        None
-                    } else {
-                        let asset = asset.ok_or_else(|| QiCutRenderError::InvalidEffect {
+                        let _asset = asset.ok_or_else(|| QiCutRenderError::InvalidEffect {
                             clip_id: clip.id.clone(),
                             message: "AI VideoCutout requires a registered source video asset"
                                 .to_owned(),
@@ -4160,25 +4082,261 @@ impl QiCutRenderEngine {
                                     .to_owned(),
                             });
                         }
-                        Some(
-                            qicut_cutout_proxy::qicut_resolve_video_cutout_proxy(
-                                qicut_cutout_proxy::QiCutVideoCutoutProxyRequest {
-                                    probe: &self.media_probe,
-                                    store,
-                                    project,
-                                    asset,
-                                    source_path: &path,
-                                    source_media: &media,
-                                    clip,
-                                    effect,
-                                },
-                            )
-                            .await?,
+                        let QiCutEffect::VideoCutout {
+                            model,
+                            edge,
+                            shrink,
+                            temporal_stability,
+                        } = effect
+                        else {
+                            unreachable!("the selected clip effect is a VideoCutout")
+                        };
+                        let source_video = media
+                            .video_streams
+                            .first()
+                            .ok_or_else(|| QiCutRenderError::VideoStreamMissing(clip.id.clone()))?;
+                        let max_edge = source_video
+                            .width
+                            .zip(source_video.height)
+                            .map(|(width, height)| width.max(height).clamp(128, 1280))
+                            .unwrap_or(1280);
+                        let preview = qicut_vision::qicut_preview_video_cutout_frame(
+                            &path,
+                            source_time_us,
+                            qicut_video_cutout_preview_model(*model),
+                            qicut_vision::QiCutVisionMaskOptions {
+                                edge: *edge as f32,
+                                shrink: *shrink as f32,
+                                temporal_stability: *temporal_stability as f32,
+                                chroma_key: qicut_vision::QiCutVisionChromaKeySettings::default(),
+                            },
+                            max_edge,
                         )
+                        .await
+                        .map_err(|error| {
+                            QiCutRenderError::Media(format!(
+                                "AI video cutout frame preview failed for clip {}: {error}",
+                                clip.id
+                            ))
+                        })?;
+                        let mut preview_rgba = preview.rgba;
+                        if let Some(effect) = face_retouch_effect {
+                            let settings =
+                                qicut_face_retouch_settings(effect).ok_or_else(|| {
+                                    QiCutRenderError::InvalidEffect {
+                                        clip_id: clip.id.clone(),
+                                        message: "the face-retouch effect parameters are invalid"
+                                            .to_owned(),
+                                    }
+                                })?;
+                            let retouched = qicut_vision::qicut_preview_face_retouch_frame(
+                                &path,
+                                source_time_us,
+                                settings,
+                                max_edge,
+                            )
+                            .await
+                            .map_err(|error| {
+                                QiCutRenderError::Media(format!(
+                                    "AI face-retouch frame preview failed for clip {}: {error}",
+                                    clip.id
+                                ))
+                            })?;
+                            if retouched.width != preview.width
+                                || retouched.height != preview.height
+                            {
+                                return Err(QiCutRenderError::Media(
+                                        "cutout and face-retouch previews resolved different frame dimensions"
+                                            .to_owned(),
+                                    ));
+                            }
+                            for (rgba, rgb) in preview_rgba
+                                .as_chunks_mut::<4>()
+                                .0
+                                .iter_mut()
+                                .zip(retouched.rgb.as_chunks::<3>().0.iter())
+                            {
+                                rgba[..3].copy_from_slice(rgb);
+                            }
+                        }
+                        let mut preview_file = Builder::new()
+                            .prefix("QiCut-video-cutout-frame-")
+                            .suffix(".png")
+                            .tempfile()?;
+                        PngEncoder::new(preview_file.as_file_mut())
+                            .write_image(
+                                &preview_rgba,
+                                preview.width,
+                                preview.height,
+                                ExtendedColorType::Rgba8,
+                            )
+                            .map_err(|error| {
+                                QiCutRenderError::Media(format!(
+                                    "AI video cutout frame preview could not be encoded: {error}"
+                                ))
+                            })?;
+                        preview_file.as_file().sync_all()?;
+                        let preview_path = preview_file.path().to_path_buf();
+                        let preview_media = self
+                            .media_probe
+                            .probe_file(&preview_path)
+                            .await
+                            .map_err(|error| QiCutRenderError::Media(error.to_string()))?;
+                        cutout_preview_files.push(preview_file);
+                        Some((preview_path, preview_media))
+                    } else {
+                        None
                     }
                 } else {
                     None
                 };
+                let video_cutout_frame_preview = if video_cutout_frame_preview.is_some() {
+                    video_cutout_frame_preview
+                } else if let (Some(effect), QiCutVideoCutoutPlanMode::FramePreview(time_us)) =
+                    (face_retouch_effect, cutout_mode)
+                {
+                    if let Some(source_time_us) = qicut_clip_source_time_at_timeline(clip, time_us)
+                    {
+                        let _asset = asset.ok_or_else(|| QiCutRenderError::InvalidEffect {
+                            clip_id: clip.id.clone(),
+                            message: "FaceRetouch requires a registered source video asset"
+                                .to_owned(),
+                        })?;
+                        if !is_visual_track || asset_kind != QiCutAssetKind::Video {
+                            return Err(QiCutRenderError::InvalidEffect {
+                                clip_id: clip.id.clone(),
+                                message: "FaceRetouch only applies to video and overlay tracks"
+                                    .to_owned(),
+                            });
+                        }
+                        let settings = qicut_face_retouch_settings(effect).ok_or_else(|| {
+                            QiCutRenderError::InvalidEffect {
+                                clip_id: clip.id.clone(),
+                                message: "the face-retouch effect parameters are invalid"
+                                    .to_owned(),
+                            }
+                        })?;
+                        let source_video = media
+                            .video_streams
+                            .first()
+                            .ok_or_else(|| QiCutRenderError::VideoStreamMissing(clip.id.clone()))?;
+                        let max_edge = source_video
+                            .width
+                            .zip(source_video.height)
+                            .map(|(width, height)| width.max(height).clamp(128, 1280))
+                            .unwrap_or(1280);
+                        let preview = qicut_vision::qicut_preview_face_retouch_frame(
+                            &path,
+                            source_time_us,
+                            settings,
+                            max_edge,
+                        )
+                        .await
+                        .map_err(|error| {
+                            QiCutRenderError::Media(format!(
+                                "AI face-retouch frame preview failed for clip {}: {error}",
+                                clip.id
+                            ))
+                        })?;
+                        let mut preview_file = Builder::new()
+                            .prefix("QiCut-face-retouch-frame-")
+                            .suffix(".png")
+                            .tempfile()?;
+                        PngEncoder::new(preview_file.as_file_mut())
+                            .write_image(
+                                &preview.rgb,
+                                preview.width,
+                                preview.height,
+                                ExtendedColorType::Rgb8,
+                            )
+                            .map_err(|error| {
+                                QiCutRenderError::Media(format!(
+                                    "AI face-retouch frame preview could not be encoded: {error}"
+                                ))
+                            })?;
+                        preview_file.as_file().sync_all()?;
+                        let preview_path = preview_file.path().to_path_buf();
+                        let preview_media = self
+                            .media_probe
+                            .probe_file(&preview_path)
+                            .await
+                            .map_err(|error| QiCutRenderError::Media(error.to_string()))?;
+                        cutout_preview_files.push(preview_file);
+                        Some((preview_path, preview_media))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                let video_cutout_proxy =
+                    if matches!(cutout_mode, QiCutVideoCutoutPlanMode::FramePreview(_)) {
+                        None
+                    } else if face_retouch_effect.is_some() || video_cutout_effect.is_some() {
+                        let asset = asset.ok_or_else(|| QiCutRenderError::InvalidEffect {
+                            clip_id: clip.id.clone(),
+                            message:
+                                "AI video vision effects require a registered source video asset"
+                                    .to_owned(),
+                        })?;
+                        if !is_visual_track || asset_kind != QiCutAssetKind::Video {
+                            return Err(QiCutRenderError::InvalidEffect {
+                                clip_id: clip.id.clone(),
+                                message:
+                                    "AI video vision effects only apply to video and overlay tracks"
+                                        .to_owned(),
+                            });
+                        }
+                        let face_retouch_proxy = if let Some(effect) = face_retouch_effect {
+                            Some(
+                                qicut_face_retouch_proxy::qicut_resolve_face_retouch_proxy(
+                                    qicut_face_retouch_proxy::QiCutFaceRetouchProxyRequest {
+                                        probe: &self.media_probe,
+                                        store,
+                                        project,
+                                        asset,
+                                        source_path: &path,
+                                        source_media: &media,
+                                        clip,
+                                        effect,
+                                    },
+                                )
+                                .await?,
+                            )
+                        } else {
+                            None
+                        };
+                        if let Some(effect) = video_cutout_effect {
+                            let (source_path, source_media) = face_retouch_proxy
+                                .as_ref()
+                                .map_or((&path, &media), |proxy| (&proxy.0, &proxy.1));
+                            let mut retouched_clip = clip.clone();
+                            if face_retouch_proxy.is_some() {
+                                retouched_clip.source_in_us = 0;
+                                retouched_clip.source_out_us =
+                                    clip.source_out_us.saturating_sub(clip.source_in_us);
+                            }
+                            Some(
+                                qicut_cutout_proxy::qicut_resolve_video_cutout_proxy(
+                                    qicut_cutout_proxy::QiCutVideoCutoutProxyRequest {
+                                        probe: &self.media_probe,
+                                        store,
+                                        project,
+                                        asset,
+                                        source_path,
+                                        source_media,
+                                        clip: &retouched_clip,
+                                        effect,
+                                    },
+                                )
+                                .await?,
+                            )
+                        } else {
+                            face_retouch_proxy
+                        }
+                    } else {
+                        None
+                    };
                 let hdr_input = media
                     .video_streams
                     .first()
@@ -10747,7 +10905,7 @@ fn qicut_visual_geometry(
                     )),
                     QiCutChromaKeyAlgorithm::OpenFilmRgb => None,
                 },
-                QiCutEffect::VideoCutout { .. } => None,
+                QiCutEffect::VideoCutout { .. } | QiCutEffect::FaceRetouch { .. } => None,
                 QiCutEffect::CssGlow { .. } | QiCutEffect::CssDropShadow { .. } => None,
                 QiCutEffect::RgbCurves {
                     master,
@@ -12769,4 +12927,34 @@ fn qicut_video_cutout_preview_model(
         QiCutVideoCutoutModel::Subject => qicut_vision::QiCutVisionVideoModel::Subject,
         QiCutVideoCutoutModel::VitMatte => qicut_vision::QiCutVisionVideoModel::VitMatte,
     }
+}
+
+fn qicut_face_retouch_settings(
+    effect: &QiCutEffect,
+) -> Option<qicut_vision::QiCutVisionFaceRetouchSettings> {
+    let QiCutEffect::FaceRetouch {
+        smooth,
+        light,
+        warm,
+        rosy,
+        detail,
+        even,
+        blemish,
+        highlights,
+        texture_retention,
+    } = effect
+    else {
+        return None;
+    };
+    Some(qicut_vision::QiCutVisionFaceRetouchSettings {
+        smooth: *smooth as f32,
+        light: *light as f32,
+        warm: *warm as f32,
+        rosy: *rosy as f32,
+        detail: *detail as f32,
+        even: *even as f32,
+        blemish: *blemish as f32,
+        highlights: *highlights as f32,
+        texture_retention: *texture_retention as f32,
+    })
 }

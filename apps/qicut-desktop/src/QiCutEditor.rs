@@ -726,6 +726,15 @@ pub(super) enum QiCutChromaKeyParameter {
     Shrink,
     Despill,
     TemporalStability,
+    FaceSmooth,
+    FaceLight,
+    FaceWarm,
+    FaceRosy,
+    FaceDetail,
+    FaceEven,
+    FaceBlemish,
+    FaceHighlights,
+    FaceTexture,
 }
 
 impl QiCutChromaKeyParameter {
@@ -739,6 +748,15 @@ impl QiCutChromaKeyParameter {
             Self::Shrink => "Shrink",
             Self::Despill => "Despill",
             Self::TemporalStability => "Temporal",
+            Self::FaceSmooth => "Smooth",
+            Self::FaceLight => "Light",
+            Self::FaceWarm => "Warm",
+            Self::FaceRosy => "Rosy",
+            Self::FaceDetail => "Detail",
+            Self::FaceEven => "Even",
+            Self::FaceBlemish => "Blemish",
+            Self::FaceHighlights => "Highlights",
+            Self::FaceTexture => "Texture",
         }
     }
 }
@@ -22324,6 +22342,33 @@ pub(super) fn qicut_adjust_selected_clip_effect(
                 changed
             }
         }
+        QiCutEffect::FaceRetouch {
+            smooth,
+            light,
+            warm,
+            rosy,
+            detail,
+            even,
+            blemish,
+            highlights,
+            texture_retention,
+        } => {
+            let (value, step, minimum, maximum) = match chroma_key_parameter {
+                QiCutChromaKeyParameter::FaceLight => (light, 0.05, 0.0, 1.0),
+                QiCutChromaKeyParameter::FaceWarm => (warm, 0.05, -1.0, 1.0),
+                QiCutChromaKeyParameter::FaceRosy => (rosy, 0.05, 0.0, 1.0),
+                QiCutChromaKeyParameter::FaceDetail => (detail, 0.05, 0.0, 1.0),
+                QiCutChromaKeyParameter::FaceEven => (even, 0.05, 0.0, 1.0),
+                QiCutChromaKeyParameter::FaceBlemish => (blemish, 0.05, 0.0, 1.0),
+                QiCutChromaKeyParameter::FaceHighlights => (highlights, 0.05, 0.0, 1.0),
+                QiCutChromaKeyParameter::FaceTexture => (texture_retention, 0.05, 0.0, 1.0),
+                _ => (smooth, 0.05, 0.0, 1.0),
+            };
+            let next = (*value + direction * step).clamp(minimum, maximum);
+            let changed = (next - *value).abs() >= f64::EPSILON;
+            *value = next;
+            changed
+        }
         QiCutEffect::RgbCurves {
             master,
             red,
@@ -22473,6 +22518,17 @@ pub(super) fn qicut_cycle_selected_chroma_key_parameter(index: usize) -> Result<
             QiCutChromaKeyParameter::Edge,
             QiCutChromaKeyParameter::Shrink,
             QiCutChromaKeyParameter::TemporalStability,
+        ],
+        QiCutEffect::FaceRetouch { .. } => vec![
+            QiCutChromaKeyParameter::FaceSmooth,
+            QiCutChromaKeyParameter::FaceLight,
+            QiCutChromaKeyParameter::FaceWarm,
+            QiCutChromaKeyParameter::FaceRosy,
+            QiCutChromaKeyParameter::FaceDetail,
+            QiCutChromaKeyParameter::FaceEven,
+            QiCutChromaKeyParameter::FaceBlemish,
+            QiCutChromaKeyParameter::FaceHighlights,
+            QiCutChromaKeyParameter::FaceTexture,
         ],
         _ => return Err("Selected effect has no cycleable inspector parameters".to_owned()),
     };
@@ -25453,6 +25509,7 @@ fn qicut_effect_name(effect: &QiCutEffect) -> &'static str {
         QiCutEffect::OpenFilmFilter { .. } => "OpenFilm filter",
         QiCutEffect::ChromaKey { .. } => "Chroma key",
         QiCutEffect::VideoCutout { .. } => "AI video cutout",
+        QiCutEffect::FaceRetouch { .. } => "AI face retouch",
         QiCutEffect::RgbCurves { .. } => "RGB curves",
         QiCutEffect::HueCurves { .. } => "Hue curves",
         QiCutEffect::ColorMatch { .. } => "Color match",

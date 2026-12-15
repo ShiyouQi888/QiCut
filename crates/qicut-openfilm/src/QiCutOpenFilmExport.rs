@@ -1107,6 +1107,13 @@ fn qicut_openfilm_collect_clip_losses(
                 ));
                 continue;
             }
+            if matches!(effect, QiCutEffect::FaceRetouch { .. }) {
+                diagnostics.push(format!(
+                    "Clip '{}' exports its implemented FaceRetouch controls to OpenFilm CSS; QiCut's landmark mask and frame-local smoothing differ from OpenFilm's semantic masks and WebGL shader.",
+                    clip.id
+                ));
+                continue;
+            }
             let QiCutEffect::ChromaKey {
                 algorithm,
                 edge,
@@ -1536,6 +1543,7 @@ fn qicut_openfilm_filter_chain(
     let mut lut_order_changes = false;
     let mut animated_used = [false; 9];
     let mut video_cutout_seen = false;
+    let mut face_retouch_seen = false;
     for effect in effects {
         if let QiCutEffect::ChromaKey { .. } = effect {
             if allow_video_vision && !video_cutout_seen {
@@ -1548,6 +1556,14 @@ fn qicut_openfilm_filter_chain(
         if let QiCutEffect::VideoCutout { .. } = effect {
             if allow_video_vision && !video_cutout_seen {
                 video_cutout_seen = true;
+            } else {
+                has_omitted_effects = true;
+            }
+            continue;
+        }
+        if let QiCutEffect::FaceRetouch { .. } = effect {
+            if allow_video_vision && !face_retouch_seen {
+                face_retouch_seen = true;
             } else {
                 has_omitted_effects = true;
             }
@@ -1635,6 +1651,51 @@ fn qicut_openfilm_video_cutout_css(effects: &[QiCutEffect], enabled: bool) -> Ve
     if !enabled {
         return Vec::new();
     }
+    let mut declarations = Vec::new();
+    if let Some((smooth, light, warm, rosy, detail, even, blemish, highlights, texture_retention)) =
+        effects.iter().find_map(|effect| match effect {
+            QiCutEffect::FaceRetouch {
+                smooth,
+                light,
+                warm,
+                rosy,
+                detail,
+                even,
+                blemish,
+                highlights,
+                texture_retention,
+            } => Some((
+                smooth,
+                light,
+                warm,
+                rosy,
+                detail,
+                even,
+                blemish,
+                highlights,
+                texture_retention,
+            )),
+            _ => None,
+        })
+    {
+        declarations.extend([
+            format!("--of-beauty-smooth: {}", qicut_openfilm_number(*smooth)),
+            format!("--of-beauty-light: {}", qicut_openfilm_number(*light)),
+            format!("--of-beauty-warm: {}", qicut_openfilm_number(*warm)),
+            format!("--of-beauty-rosy: {}", qicut_openfilm_number(*rosy)),
+            format!("--of-beauty-detail: {}", qicut_openfilm_number(*detail)),
+            format!("--of-beauty-even: {}", qicut_openfilm_number(*even)),
+            format!("--of-beauty-blemish: {}", qicut_openfilm_number(*blemish)),
+            format!(
+                "--of-beauty-highlights: {}",
+                qicut_openfilm_number(*highlights)
+            ),
+            format!(
+                "--of-beauty-texture: {}",
+                qicut_openfilm_number(*texture_retention)
+            ),
+        ]);
+    }
     if let Some((model, edge, shrink)) = effects.iter().find_map(|effect| match effect {
         QiCutEffect::VideoCutout {
             model,
@@ -1644,7 +1705,7 @@ fn qicut_openfilm_video_cutout_css(effects: &[QiCutEffect], enabled: bool) -> Ve
         } => Some((*model, *edge, *shrink)),
         _ => None,
     }) {
-        return vec![
+        declarations.extend([
             "--of-cutout: 1".to_owned(),
             format!(
                 "--of-cutout-mode: {}",
@@ -1652,7 +1713,8 @@ fn qicut_openfilm_video_cutout_css(effects: &[QiCutEffect], enabled: bool) -> Ve
             ),
             format!("--of-cutout-edge: {}", qicut_openfilm_number(edge)),
             format!("--of-cutout-shrink: {}", qicut_openfilm_number(shrink)),
-        ];
+        ]);
+        return declarations;
     }
     let Some((color, similarity, blend, edge, shrink, despill)) =
         effects.iter().find_map(|effect| match effect {
@@ -1668,9 +1730,9 @@ fn qicut_openfilm_video_cutout_css(effects: &[QiCutEffect], enabled: bool) -> Ve
             _ => None,
         })
     else {
-        return Vec::new();
+        return declarations;
     };
-    vec![
+    declarations.extend([
         "--of-cutout: 1".to_owned(),
         "--of-cutout-mode: 3".to_owned(),
         format!("--of-cutout-color: #{color}"),
@@ -1685,7 +1747,8 @@ fn qicut_openfilm_video_cutout_css(effects: &[QiCutEffect], enabled: bool) -> Ve
         format!("--of-cutout-edge: {}", qicut_openfilm_number(*edge)),
         format!("--of-cutout-shrink: {}", qicut_openfilm_number(*shrink)),
         format!("--of-cutout-despill: {}", qicut_openfilm_number(*despill)),
-    ]
+    ]);
+    declarations
 }
 
 fn qicut_openfilm_video_cutout_mode(model: qicut_project::QiCutVideoCutoutModel) -> u8 {

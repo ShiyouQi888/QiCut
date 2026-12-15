@@ -72,6 +72,7 @@ use qicut_openfilm_selectors::{
 
 use qicut_openfilm_vision::{
     qicut_openfilm_video_vision_property_is_known, qicut_parse_openfilm_video_cutout,
+    qicut_parse_openfilm_video_face_retouch,
 };
 use std::{
     cell::RefCell,
@@ -3977,7 +3978,9 @@ fn qicut_parse_page_layer_visual(
             viewport_dimensions,
         );
     }
-    if let Some(effect) = qicut_parse_openfilm_video_cutout(element, declarations, diagnostics) {
+    let face_retouch = qicut_parse_openfilm_video_face_retouch(element, declarations, diagnostics);
+    let video_cutout = qicut_parse_openfilm_video_cutout(element, declarations, diagnostics);
+    for effect in video_cutout.into_iter().chain(face_retouch) {
         if visual.effects.len() < 64 {
             visual.effects.insert(0, effect);
         } else {
@@ -9701,8 +9704,15 @@ fn qicut_parse_clip_visual(
             )
         })
         .unwrap_or_default();
-    let openfilm_video_cutout =
-        qicut_parse_openfilm_video_cutout(element, declarations, diagnostics);
+    let mut openfilm_video_effects = Vec::new();
+    if let Some(effect) =
+        qicut_parse_openfilm_video_face_retouch(element, declarations, diagnostics)
+    {
+        openfilm_video_effects.push(effect);
+    }
+    if let Some(effect) = qicut_parse_openfilm_video_cutout(element, declarations, diagnostics) {
+        openfilm_video_effects.push(effect);
+    }
     if let Some(lut_chain) = qicut_page_css_value(declarations, "--of-lut") {
         let native_grade = element.attrs.get("id").map(|clip_id| {
             qicut_openfilm_read_native_clip_grade(lut_import.project_root, lut_chain, clip_id)
@@ -9743,7 +9753,7 @@ fn qicut_parse_clip_visual(
                 .effects
                 .len()
                 .saturating_add(css_filter_effects.len())
-                .saturating_add(usize::from(openfilm_video_cutout.is_some())),
+                .saturating_add(openfilm_video_effects.len()),
         );
         let library_filters = qicut_openfilm_extract_trailing_library_filters(
             lut_import.project_root,
@@ -9778,7 +9788,7 @@ fn qicut_parse_clip_visual(
                             .effects
                             .len()
                             .saturating_add(css_filter_effects.len())
-                            .saturating_add(usize::from(openfilm_video_cutout.is_some()))
+                            .saturating_add(openfilm_video_effects.len())
                             .saturating_add(library_filter_count),
                     ),
                 },
@@ -9804,12 +9814,15 @@ fn qicut_parse_clip_visual(
         }
     }
     visual.effects.extend(css_filter_effects);
-    if let Some(effect) = openfilm_video_cutout {
+    if !openfilm_video_effects.is_empty() {
         let input_transform_offset = usize::from(matches!(
             visual.effects.first(),
             Some(QiCutEffect::ColorInputTransform { .. })
         ));
-        visual.effects.insert(input_transform_offset, effect);
+        visual.effects.splice(
+            input_transform_offset..input_transform_offset,
+            openfilm_video_effects,
+        );
     }
     (
         visual,

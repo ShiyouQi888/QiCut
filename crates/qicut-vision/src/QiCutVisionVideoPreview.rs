@@ -14,7 +14,7 @@ use std::{
 use qicut_media::QiCutMediaProbe;
 use tokio::{process::Command, time::timeout};
 
-const QICUT_VISION_FRAME_PREVIEW_MAX_EDGE: u32 = 1280;
+pub(super) const QICUT_VISION_FRAME_PREVIEW_MAX_EDGE: u32 = 1280;
 const QICUT_VISION_FRAME_PREVIEW_TIMEOUT: Duration = Duration::from_secs(120);
 const QICUT_VISION_FRAME_PREVIEW_MODEL_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -468,7 +468,7 @@ async fn qicut_video_preview_models(
     Ok((primary, coarse))
 }
 
-fn qicut_video_preview_frame_time(
+pub(super) fn qicut_video_preview_frame_time(
     time_us: u64,
     duration_us: u64,
     frame_rate: Option<(u32, u32)>,
@@ -496,7 +496,7 @@ fn qicut_video_preview_frame_time(
     })
 }
 
-async fn qicut_decode_preview_frame(
+pub(super) async fn qicut_decode_preview_frame(
     ffmpeg: &Path,
     source_path: &Path,
     time_us: u64,

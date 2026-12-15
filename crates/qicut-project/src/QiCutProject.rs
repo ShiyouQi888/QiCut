@@ -1704,6 +1704,19 @@ pub enum QiCutEffect {
         /// Previous-frame alpha blend, gated by RGB similarity, 0..1.
         temporal_stability: f64,
     },
+    /// Landmark-guided local face retouch for a source-range video proxy.
+    FaceRetouch {
+        smooth: f64,
+        light: f64,
+        warm: f64,
+        rosy: f64,
+        detail: f64,
+        even: f64,
+        blemish: f64,
+        highlights: f64,
+        #[serde(default = "qicut_default_face_texture_retention")]
+        texture_retention: f64,
+    },
     /// OpenFilm's four monotone RGB tone curves. Coordinates are normalized to 0..1.
     RgbCurves {
         master: Vec<[f64; 2]>,
@@ -1757,6 +1770,10 @@ impl QiCutEffect {
 
 fn qicut_default_openfilm_filter_saturation() -> f64 {
     1.0
+}
+
+fn qicut_default_face_texture_retention() -> f64 {
+    0.6
 }
 
 impl Default for QiCutClipVisual {
@@ -4283,6 +4300,21 @@ impl QiCutProject {
                             "A clip may contain at most one AI VideoCutout effect.",
                         );
                     }
+                    if clip
+                        .visual
+                        .effects
+                        .iter()
+                        .filter(|effect| matches!(effect, QiCutEffect::FaceRetouch { .. }))
+                        .count()
+                        > 1
+                    {
+                        push_diagnostic(
+                            &mut diagnostics,
+                            "multiple_face_retouch_effects",
+                            &format!("{clip_path}.visual.effects"),
+                            "A clip may contain at most one FaceRetouch effect.",
+                        );
+                    }
                     for (effect_index, effect) in clip.visual.effects.iter().enumerate() {
                         if !qicut_effect_is_valid(effect) {
                             push_diagnostic(
@@ -4309,6 +4341,25 @@ impl QiCutProject {
                                 "video_cutout_requires_video_asset",
                                 &format!("{clip_path}.visual.effects[{effect_index}]"),
                                 "AI VideoCutout only applies to video assets on video or overlay tracks.",
+                            );
+                        }
+                        if matches!(effect, QiCutEffect::FaceRetouch { .. })
+                            && (!matches!(
+                                track.kind,
+                                QiCutTrackKind::Video | QiCutTrackKind::Overlay
+                            ) || !matches!(
+                                &clip.source,
+                                QiCutClipSource::Asset { asset_id }
+                                    if self.assets.iter().any(|asset| {
+                                        asset.id == *asset_id && asset.kind == QiCutAssetKind::Video
+                                    })
+                            ))
+                        {
+                            push_diagnostic(
+                                &mut diagnostics,
+                                "face_retouch_requires_video_asset",
+                                &format!("{clip_path}.visual.effects[{effect_index}]"),
+                                "FaceRetouch only applies to registered video assets on video or overlay tracks.",
                             );
                         }
                         if let QiCutEffect::Lut3d { lut_id }
@@ -5610,8 +5661,10 @@ fn qicut_layer_visual_effect_is_valid(effect: &QiCutEffect) -> bool {
             | QiCutEffect::FilterGrayscale { .. }
             | QiCutEffect::FilterSepia { .. }
             | QiCutEffect::FilterInvert { .. }
-    ) && !matches!(effect, QiCutEffect::VideoCutout { .. })
-        && qicut_effect_is_valid(effect)
+    ) && !matches!(
+        effect,
+        QiCutEffect::VideoCutout { .. } | QiCutEffect::FaceRetouch { .. }
+    ) && qicut_effect_is_valid(effect)
 }
 
 fn qicut_mask_fade_is_valid(fade: &QiCutMaskFade) -> bool {
@@ -5960,6 +6013,32 @@ pub fn qicut_effect_is_valid(effect: &QiCutEffect) -> bool {
                 && (-1.0..=1.0).contains(shrink)
                 && temporal_stability.is_finite()
                 && (0.0..=1.0).contains(temporal_stability)
+        }
+        QiCutEffect::FaceRetouch {
+            smooth,
+            light,
+            warm,
+            rosy,
+            detail,
+            even,
+            blemish,
+            highlights,
+            texture_retention,
+        } => {
+            [
+                smooth,
+                light,
+                rosy,
+                detail,
+                even,
+                blemish,
+                highlights,
+                texture_retention,
+            ]
+            .into_iter()
+            .all(|value| value.is_finite() && (0.0..=1.0).contains(value))
+                && warm.is_finite()
+                && (-1.0..=1.0).contains(warm)
         }
         QiCutEffect::RgbCurves {
             master,

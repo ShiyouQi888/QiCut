@@ -124,6 +124,46 @@ pub fn qicut_retouch_rgb_frame(
     })
 }
 
+/// Apply frame retouch in-place to RGBA pixels while preserving the source alpha channel.
+pub fn qicut_retouch_rgba_frame(
+    rgba: &mut [u8],
+    width: u32,
+    height: u32,
+    settings: QiCutVisionFaceRetouchSettings,
+) -> Result<usize, QiCutVisionError> {
+    let pixel_count = u64::from(width)
+        .checked_mul(u64::from(height))
+        .filter(|pixels| *pixels <= QICUT_FACE_RETOUCH_PIXEL_LIMIT)
+        .ok_or_else(|| {
+            QiCutVisionError::InvalidInput(format!(
+                "face retouch is limited to {QICUT_FACE_RETOUCH_PIXEL_LIMIT} pixels per frame"
+            ))
+        })?;
+    let expected = usize::try_from(pixel_count.checked_mul(4).ok_or_else(|| {
+        QiCutVisionError::InvalidInput("face-retouch RGBA frame size overflowed".to_owned())
+    })?)
+    .map_err(|error| QiCutVisionError::InvalidInput(error.to_string()))?;
+    if width == 0 || height == 0 || rgba.len() != expected {
+        return Err(QiCutVisionError::InvalidInput(
+            "face-retouch RGBA dimensions do not match the frame".to_owned(),
+        ));
+    }
+    let mut rgb = Vec::with_capacity((pixel_count * 3) as usize);
+    for pixel in rgba.as_chunks::<4>().0 {
+        rgb.extend_from_slice(&pixel[..3]);
+    }
+    let result = qicut_retouch_rgb_frame(&rgb, width, height, settings)?;
+    for (pixel, retouched) in rgba
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(result.rgb.as_chunks::<3>().0.iter())
+    {
+        pixel[..3].copy_from_slice(retouched);
+    }
+    Ok(result.faces_detected)
+}
+
 fn qicut_validate_retouch_settings(
     settings: QiCutVisionFaceRetouchSettings,
 ) -> Result<(), QiCutVisionError> {

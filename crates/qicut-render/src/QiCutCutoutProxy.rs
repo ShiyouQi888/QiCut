@@ -18,7 +18,7 @@ use tokio::sync::Mutex;
 
 use super::{QiCutRenderError, qicut_proxy};
 
-const QICUT_CUTOUT_PROXY_SCHEMA_VERSION: u32 = 1;
+const QICUT_CUTOUT_PROXY_SCHEMA_VERSION: u32 = 2;
 const QICUT_CUTOUT_PROXY_MAX_BYTES: u64 = 1 << 30;
 
 static QICUT_CUTOUT_PROXY_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -29,6 +29,7 @@ struct QiCutVideoCutoutProxyIdentity<'a> {
     project_id: &'a str,
     asset_id: &'a str,
     source_relative_path: &'a str,
+    source_path: &'a str,
     linked_source_path: Option<&'a str>,
     source_size_bytes: u64,
     source_modified_unix_ns: u128,
@@ -87,11 +88,13 @@ pub(super) async fn qicut_resolve_video_cutout_proxy(
         .first()
         .ok_or_else(|| QiCutRenderError::VideoStreamMissing(clip.id.clone()))?;
     let source_signature = qicut_cutout_proxy_source_signature(source_path)?;
+    let source_path_identity = source_path.to_string_lossy();
     let identity = QiCutVideoCutoutProxyIdentity {
         schema_version: QICUT_CUTOUT_PROXY_SCHEMA_VERSION,
         project_id: &project.project_id,
         asset_id: &asset.id,
         source_relative_path: &asset.relative_path,
+        source_path: source_path_identity.as_ref(),
         linked_source_path: asset.linked_source_path.as_deref(),
         source_size_bytes: source_signature.0,
         source_modified_unix_ns: source_signature.1,

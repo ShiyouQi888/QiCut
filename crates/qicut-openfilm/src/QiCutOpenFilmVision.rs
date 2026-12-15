@@ -143,81 +143,6 @@ pub(super) fn qicut_parse_openfilm_video_cutout(
     .unwrap_or(1.0)
     .round() as u8;
 
-    let beauty_properties = [
-        "smooth",
-        "light",
-        "warm",
-        "rosy",
-        "detail",
-        "even",
-        "dark-circles",
-        "eye-bright",
-        "teeth",
-        "slim",
-        "jaw",
-        "chin",
-        "eyes",
-        "nose",
-        "lip",
-        "blush",
-        "shadow",
-        "blemish",
-        "highlights",
-    ];
-    let beauty_active = beauty_properties.iter().any(|name| {
-        let property = format!("--of-beauty-{name}");
-        qicut_openfilm_video_vision_number(
-            element,
-            declarations,
-            diagnostics,
-            &property,
-            0.0,
-            if matches!(*name, "warm" | "chin") {
-                -1.0
-            } else {
-                0.0
-            },
-            1.0,
-        )
-        .is_some_and(|value| value.abs() > f64::EPSILON)
-    });
-    let beauty_options = [
-        ("--of-beauty-quality", 0.0, 0.0, 1.0),
-        ("--of-beauty-texture", 0.6, 0.0, 1.0),
-        ("--of-beauty-protect-glasses", 1.0, 0.0, 1.0),
-    ];
-    let beauty_configuration_changed =
-        beauty_options
-            .iter()
-            .any(|(property, default, minimum, maximum)| {
-                qicut_openfilm_video_vision_number(
-                    element,
-                    declarations,
-                    diagnostics,
-                    property,
-                    *default,
-                    *minimum,
-                    *maximum,
-                )
-                .is_some_and(|value| (value - default).abs() > f64::EPSILON)
-            });
-    let beauty_colors = [
-        ("--of-beauty-lip-color", "#a62138"),
-        ("--of-beauty-blush-color", "#c45970"),
-        ("--of-beauty-shadow-color", "#72505b"),
-    ];
-    let beauty_color_changed = beauty_colors.iter().any(|(property, default)| {
-        qicut_page_css_value(declarations, property)
-            .is_some_and(|value| !value.trim().eq_ignore_ascii_case(default))
-    });
-    if beauty_active || beauty_configuration_changed || beauty_color_changed {
-        qicut_css_warning(
-            diagnostics,
-            element,
-            "--of-beauty-*",
-            "face retouch and makeup are not yet represented in QiCut's native renderer",
-        );
-    }
     if bypass || !cutout {
         return None;
     }
@@ -330,6 +255,139 @@ pub(super) fn qicut_parse_openfilm_video_cutout(
         edge,
         shrink,
         despill,
+    })
+}
+
+pub(super) fn qicut_parse_openfilm_video_face_retouch(
+    element: &QiCutOpenFilmElement,
+    declarations: &[(String, String)],
+    diagnostics: &mut Vec<QiCutDiagnostic>,
+) -> Option<QiCutEffect> {
+    let bypass = qicut_openfilm_video_vision_number(
+        element,
+        declarations,
+        diagnostics,
+        "--of-vision-bypass",
+        0.0,
+        0.0,
+        1.0,
+    )
+    .unwrap_or(0.0)
+        >= 0.5;
+    if element.tag != "video" || bypass {
+        return None;
+    }
+    let mut read = |name: &str, minimum: f64, default: f64| {
+        qicut_openfilm_video_vision_number(
+            element,
+            declarations,
+            diagnostics,
+            &format!("--of-beauty-{name}"),
+            default,
+            minimum,
+            1.0,
+        )
+        .unwrap_or(default)
+    };
+    let smooth = read("smooth", 0.0, 0.0);
+    let light = read("light", 0.0, 0.0);
+    let warm = read("warm", -1.0, 0.0);
+    let rosy = read("rosy", 0.0, 0.0);
+    let detail = read("detail", 0.0, 0.0);
+    let even = read("even", 0.0, 0.0);
+    let blemish = read("blemish", 0.0, 0.0);
+    let highlights = read("highlights", 0.0, 0.0);
+    let texture_retention = qicut_openfilm_video_vision_number(
+        element,
+        declarations,
+        diagnostics,
+        "--of-beauty-texture",
+        0.6,
+        0.0,
+        1.0,
+    )
+    .unwrap_or(0.6);
+    let native_subset_active = [smooth, light, warm, rosy, detail, even, blemish, highlights]
+        .into_iter()
+        .any(|value| value.abs() > f64::EPSILON);
+
+    let mut unsupported_active = false;
+    for name in [
+        "dark-circles",
+        "eye-bright",
+        "teeth",
+        "slim",
+        "jaw",
+        "chin",
+        "eyes",
+        "nose",
+        "lip",
+        "blush",
+        "shadow",
+    ] {
+        let property = format!("--of-beauty-{name}");
+        let minimum = if name == "chin" { -1.0 } else { 0.0 };
+        unsupported_active |= qicut_openfilm_video_vision_number(
+            element,
+            declarations,
+            diagnostics,
+            &property,
+            0.0,
+            minimum,
+            1.0,
+        )
+        .is_some_and(|value| value.abs() > f64::EPSILON);
+    }
+    let quality = qicut_openfilm_video_vision_number(
+        element,
+        declarations,
+        diagnostics,
+        "--of-beauty-quality",
+        0.0,
+        0.0,
+        1.0,
+    )
+    .unwrap_or(0.0);
+    let protect_glasses = qicut_openfilm_video_vision_number(
+        element,
+        declarations,
+        diagnostics,
+        "--of-beauty-protect-glasses",
+        1.0,
+        0.0,
+        1.0,
+    )
+    .unwrap_or(1.0);
+    unsupported_active |= quality > f64::EPSILON || (protect_glasses - 1.0).abs() > f64::EPSILON;
+    for (property, default) in [
+        ("--of-beauty-lip-color", "#a62138"),
+        ("--of-beauty-blush-color", "#c45970"),
+        ("--of-beauty-shadow-color", "#72505b"),
+    ] {
+        unsupported_active |= qicut_page_css_value(declarations, property)
+            .is_some_and(|value| !value.trim().eq_ignore_ascii_case(default));
+    }
+    if unsupported_active {
+        qicut_css_warning(
+            diagnostics,
+            element,
+            "--of-beauty-*",
+            "this beauty setting is retained only as a migration diagnostic; semantic quality, glasses protection, makeup, and face shaping are not implemented",
+        );
+    }
+    if !native_subset_active {
+        return None;
+    }
+    Some(QiCutEffect::FaceRetouch {
+        smooth,
+        light,
+        warm,
+        rosy,
+        detail,
+        even,
+        blemish,
+        highlights,
+        texture_retention,
     })
 }
 

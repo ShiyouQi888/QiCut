@@ -283,6 +283,7 @@ const QICUT_MENU_VISION_PREVIEW_VIDEO_PORTRAIT: u32 = 14_210;
 const QICUT_MENU_VISION_PREVIEW_VIDEO_SUBJECT: u32 = 14_211;
 const QICUT_MENU_VISION_PREVIEW_VIDEO_CHROMA: u32 = 14_212;
 const QICUT_MENU_VISION_PREVIEW_VIDEO_VITMATTE: u32 = 14_213;
+const QICUT_MENU_ADD_FACE_RETOUCH: u32 = 14_214;
 const QICUT_MENU_CAPTION_ANIMATION_BASE: u32 = 14_300;
 const QICUT_MENU_CAPTION_LOOK_BASE: u32 = 14_324;
 const QICUT_MENU_CAPTION_SAVED_LOOK_BASE: u32 = 14_344;
@@ -13496,7 +13497,11 @@ fn qicut_handle_effect_inspector_click(
             qicut_editor::qicut_toggle_color_match_parameter(effect_index)
         } else if matches!(
             effects.get(effect_index),
-            Some(QiCutEffect::ChromaKey { .. } | QiCutEffect::VideoCutout { .. })
+            Some(
+                QiCutEffect::ChromaKey { .. }
+                    | QiCutEffect::VideoCutout { .. }
+                    | QiCutEffect::FaceRetouch { .. }
+            )
         ) {
             qicut_editor::qicut_cycle_selected_chroma_key_parameter(effect_index)
         } else {
@@ -13833,6 +13838,21 @@ fn qicut_show_lut_menu(hwnd: HWND, x: i32, y: i32) -> Result<(), String> {
         } == 0
         {
             return Err("Windows could not add the AI video cutout menu item".to_owned());
+        }
+        labels.push(qicut_wide("Add AI Face Retouch"));
+        let face_retouch_label = labels
+            .last()
+            .ok_or_else(|| "AI face-retouch label was not created".to_owned())?;
+        if unsafe {
+            AppendMenuW(
+                menu,
+                MF_STRING,
+                QICUT_MENU_ADD_FACE_RETOUCH as usize,
+                face_retouch_label.as_ptr(),
+            )
+        } == 0
+        {
+            return Err("Windows could not add the AI face-retouch menu item".to_owned());
         }
         if unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) } == 0 {
             return Err("Windows could not add a color tools separator".to_owned());
@@ -14224,6 +14244,18 @@ fn qicut_show_lut_menu(hwnd: HWND, x: i32, y: i32) -> Result<(), String> {
             edge: 0.25,
             shrink: 0.0,
             temporal_stability: 0.0,
+        })?;
+    } else if command == QICUT_MENU_ADD_FACE_RETOUCH {
+        qicut_editor::qicut_add_selected_clip_effect(QiCutEffect::FaceRetouch {
+            smooth: 0.25,
+            light: 0.0,
+            warm: 0.0,
+            rosy: 0.0,
+            detail: 0.0,
+            even: 0.0,
+            blemish: 0.0,
+            highlights: 0.0,
+            texture_retention: 0.6,
         })?;
     } else if command == QICUT_MENU_COLOR_BALANCE {
         qicut_color_balance_view::qicut_request_color_balance(hwnd);
