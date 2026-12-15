@@ -100,6 +100,19 @@ pub(super) fn qicut_media_provider_catalog(services: &[QiCutServiceSummary]) -> 
             "notes": "Search supports basic and advanced depth; extract returns bounded Markdown from up to three URLs. Calls do not fetch pages locally, change project files, or follow redirects; AI agent calls require explicit desktop approval."
         }),
         json!({
+            "id": "public_web_fetch",
+            "name": "Public web page reader",
+            "media_kinds": ["web_page"],
+            "actions": ["fetch", "save_project_copy"],
+            "tools": ["media.web_fetch"],
+            "configuration": {"required": false, "type": "no_credentials"},
+            "may_contact_network": true,
+            "may_incur_provider_costs": false,
+            "automatic_retries": false,
+            "ai_agent_approval_required": true,
+            "notes": "Fetches at most three public HTTP/HTTPS pages directly, rejects private/reserved DNS targets, pins the validated public DNS answers, follows at most five revalidated redirects, and saves bounded script-free Markdown under assets/fetch."
+        }),
+        json!({
             "id": "pexels",
             "name": "Pexels",
             "media_kinds": ["image", "video"],

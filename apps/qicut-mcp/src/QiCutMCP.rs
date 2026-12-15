@@ -109,6 +109,8 @@ mod qicut_pixabay_media;
 mod qicut_project_skills;
 #[path = "QiCutProviderMediaImport.rs"]
 mod qicut_provider_media_import;
+#[path = "QiCutPublicWebFetch.rs"]
+mod qicut_public_web_fetch;
 #[path = "QiCutRemoteMedia.rs"]
 mod qicut_remote_media;
 #[path = "QiCutRenderJobs.rs"]
@@ -1382,6 +1384,15 @@ pub struct QiCutTavilyWebExtractInput {
     #[schemars(length(min = 1, max = 64))]
     pub service_id: String,
     /// One to 32 HTTP or HTTPS pages; at most three are sent and the rest are reported as ignored.
+    #[schemars(length(min = 1, max = 32))]
+    pub url: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutPublicWebFetchInput {
+    /// Project ID returned by project.inspect; fetched pages are saved below project assets/fetch.
+    pub project_id: String,
+    /// One to 32 public HTTP/HTTPS pages; at most three are fetched, and the rest are reported as ignored.
     #[schemars(length(min = 1, max = 32))]
     pub url: Vec<String>,
 }
@@ -6716,6 +6727,7 @@ impl QiCutMcpServer {
                 "media.keenable_web_extract",
                 "media.tavily_web_search",
                 "media.tavily_web_extract",
+                "media.web_fetch",
                 "media.search_remote",
                 "media.take_remote",
                 "media.index_build",
@@ -7815,7 +7827,7 @@ impl QiCutMcpServer {
             "maximum_output_bytes": qicut_volcengine_video::QICUT_VOLCENGINE_VIDEO_OUTPUT_LIMIT
         });
         capabilities["provider_web_search"] = json!({
-            "tools": ["media.brave_web_search", "media.keenable_web_search", "media.keenable_web_extract", "media.tavily_web_search", "media.tavily_web_extract"],
+            "tools": ["media.brave_web_search", "media.keenable_web_search", "media.keenable_web_extract", "media.tavily_web_search", "media.tavily_web_extract", "media.web_fetch"],
             "providers": {
                 "brave": {"https_origin": "https://api.search.brave.com", "credential_header": "X-Subscription-Token"},
                 "tavily": {"https_origin": "https://api.tavily.com", "credential_header": "Authorization: Bearer {key}"},
@@ -7833,7 +7845,18 @@ impl QiCutMcpServer {
             "automatic_retries": false,
             "brave_page_fetching": false,
             "tavily_remote_page_extraction": true,
-            "project_files_modified": false
+            "public_web_fetch": {
+                "direct_public_http_get": true,
+                "maximum_pages_per_call": 3,
+                "maximum_redirects": 5,
+                "maximum_source_bytes": 5242880,
+                "maximum_returned_characters_per_page": 20000,
+                "saved_under": "assets/fetch/",
+                "scripts_executed": false,
+                "private_or_local_addresses_allowed": false,
+                "automatic_retries": false
+            },
+            "project_files_modified": true
         });
         if let Some(available) = capabilities
             .get_mut("available")
@@ -23429,6 +23452,39 @@ impl QiCutMcpServer {
             Err(error) => Self::response_error(
                 "TAVILY_WEB_EXTRACT_FAILED",
                 format!("Tavily web-extract worker failed: {error}"),
+            ),
+        }
+    }
+
+    #[tool(
+        name = "media.web_fetch",
+        description = "Read up to three public HTTP/HTTPS pages directly, without a browser or paid provider, extract bounded text, and save stable Markdown copies below the QiCut project assets/fetch folder. QiCut rejects local/private/reserved DNS targets and addresses, credentials, and nonstandard ports; validates every redirect; pins connections to validated public DNS answers; reads at most 5 MiB per source; and skips scripts, styles, navigation, and embedded frames. The response includes each page's title, source URL without query secrets, project-relative path, and up to 20,000 text characters. The write uses the shared project lock. This may contact public websites and write project files, so AI-agent calls require explicit desktop approval. No automatic retries.",
+        annotations(read_only_hint = false)
+    )]
+    async fn media_web_fetch(
+        &self,
+        Parameters(input): Parameters<QiCutPublicWebFetchInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let Some(project_root) = self.store.manifest_path().parent().map(Path::to_path_buf) else {
+            return Self::response_error(
+                "PROJECT_PATH_ERROR",
+                "QiCut project manifest has no parent directory".to_owned(),
+            );
+        };
+        let urls = input.url;
+        match tokio::task::spawn_blocking(move || {
+            qicut_public_web_fetch::qicut_public_web_fetch(&project_root, &urls)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error("PUBLIC_WEB_FETCH_FAILED", error),
+            Err(error) => Self::response_error(
+                "PUBLIC_WEB_FETCH_FAILED",
+                format!("public web-fetch worker failed: {error}"),
             ),
         }
     }
