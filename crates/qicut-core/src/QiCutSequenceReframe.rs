@@ -28,6 +28,7 @@ struct QiCutPictureRect {
 #[derive(Clone, Copy)]
 struct QiCutPictureSource {
     dimensions: QiCutCanvasSize,
+    dimensions_known: bool,
     is_composition: bool,
 }
 
@@ -102,6 +103,7 @@ pub(crate) fn qicut_reframe_sequence(
                     }
                     QiCutPictureSource {
                         dimensions: dimensions.map(Into::into).unwrap_or(from),
+                        dimensions_known: dimensions.is_some(),
                         is_composition: false,
                     }
                 }
@@ -118,6 +120,7 @@ pub(crate) fn qicut_reframe_sequence(
                             width: f64::from(composition.width),
                             height: f64::from(composition.height),
                         },
+                        dimensions_known: true,
                         is_composition: true,
                     }
                 }
@@ -143,6 +146,10 @@ fn qicut_fit_clip_to_canvas(
     // A free cover/fill clip always occupies the canvas. Its frame changes with the
     // sequence, so writing a box would turn a responsive clip into a fixed one.
     if !has_box && !is_free_contain {
+        return Ok(());
+    }
+    // OpenFilm leaves a free contain clip responsive until its source geometry is known.
+    if is_free_contain && !source.dimensions_known {
         return Ok(());
     }
 
