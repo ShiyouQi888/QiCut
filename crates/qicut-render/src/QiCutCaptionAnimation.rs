@@ -306,6 +306,26 @@ pub(super) struct QiCutCaptionAnimationKeyframe {
     transform: Option<QiCutCaptionTransform>,
 }
 
+#[derive(Clone, Debug, Default)]
+struct QiCutCaptionAnimationFontDeclarations {
+    font_family: Option<String>,
+    font_stretch_percent: Option<f64>,
+    italic: Option<bool>,
+    small_caps: Option<bool>,
+    font_weight: Option<u16>,
+    font_size_css: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+struct QiCutCaptionAnimationFontShorthand {
+    font_family: String,
+    font_stretch_percent: f64,
+    italic: bool,
+    small_caps: bool,
+    font_weight: u16,
+    font_size_css: String,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct QiCutCaptionTextDecoration {
     underline: bool,
@@ -575,16 +595,20 @@ pub(super) fn qicut_caption_important_animation_properties(
                     properties.font_size = true;
                 }
                 "font"
-                    if value.split_ascii_whitespace().any(|part| {
-                        let size = part.split('/').next().unwrap_or(part);
+                    if qicut_caption_animation_font_shorthand(value).is_some_and(|font| {
                         qicut_caption_style_css_font_size(
-                            size,
+                            &font.font_size_css,
                             base_font_size,
                             canvas_short_edge_px,
                         )
                         .is_some()
                     }) =>
                 {
+                    properties.font_family = true;
+                    properties.font_stretch = true;
+                    properties.italic = true;
+                    properties.small_caps = true;
+                    properties.font_weight = true;
                     properties.font_size = true;
                 }
                 "letter-spacing"
@@ -776,6 +800,220 @@ fn qicut_caption_animation_background_color(value: &str) -> Option<QiCutCaptionC
     }
 }
 
+impl QiCutCaptionAnimationFontDeclarations {
+    fn apply(&mut self, property: &str, value: &str) {
+        match property {
+            "font" => {
+                let Some(font) = qicut_caption_animation_font_shorthand(value) else {
+                    return;
+                };
+                self.font_family = Some(font.font_family);
+                self.font_stretch_percent = Some(font.font_stretch_percent);
+                self.italic = Some(font.italic);
+                self.small_caps = Some(font.small_caps);
+                self.font_weight = Some(font.font_weight);
+                self.font_size_css = Some(font.font_size_css);
+            }
+            "font-family" => {
+                if let Some(family) = qicut_caption_style_css_font_family(value) {
+                    self.font_family = Some(family);
+                }
+            }
+            "font-stretch" => {
+                if let Some(percent) = qicut_caption_animation_font_stretch_percent(value) {
+                    self.font_stretch_percent = Some(percent);
+                }
+            }
+            "font-style" => {
+                if let Some(italic) = qicut_caption_animation_italic(value) {
+                    self.italic = Some(italic);
+                }
+            }
+            "font-variant" | "font-variant-caps" => {
+                if let Some(small_caps) = qicut_caption_animation_small_caps(value) {
+                    self.small_caps = Some(small_caps);
+                }
+            }
+            "font-weight" => {
+                if let Some(weight) = qicut_caption_animation_font_weight(value) {
+                    self.font_weight = Some(weight);
+                }
+            }
+            "font-size" if qicut_caption_animation_font_size_token(value).is_some() => {
+                self.font_size_css = Some(value.to_owned());
+            }
+            _ => {}
+        }
+    }
+}
+
+fn qicut_caption_animation_font_shorthand(
+    value: &str,
+) -> Option<QiCutCaptionAnimationFontShorthand> {
+    let words = qicut_caption_animation_css_words(value)?;
+    let (size_index, size_css, inline_line_height) =
+        words.iter().enumerate().find_map(|(index, word)| {
+            let (size, line_height) = word
+                .split_once('/')
+                .map_or((*word, None), |(size, line_height)| {
+                    (size, Some(line_height))
+                });
+            qicut_caption_animation_font_size_token(size)
+                .map(|_| (index, size.to_owned(), line_height.map(str::to_owned)))
+        })?;
+
+    let mut italic = false;
+    let mut italic_seen = false;
+    let mut small_caps = false;
+    let mut small_caps_seen = false;
+    let mut font_weight = 400;
+    let mut font_weight_seen = false;
+    let mut font_stretch_percent = 100.0;
+    let mut font_stretch_seen = false;
+    for word in &words[..size_index] {
+        let normalized = word.to_ascii_lowercase();
+        if normalized == "normal" {
+            continue;
+        }
+        if let Some(value) = qicut_caption_animation_italic(word) {
+            if italic_seen {
+                return None;
+            }
+            italic = value;
+            italic_seen = true;
+            continue;
+        }
+        if let Some(value) = qicut_caption_animation_small_caps(word) {
+            if small_caps_seen {
+                return None;
+            }
+            small_caps = value;
+            small_caps_seen = true;
+            continue;
+        }
+        if let Some(value) = qicut_caption_animation_font_weight(word) {
+            if font_weight_seen {
+                return None;
+            }
+            font_weight = value;
+            font_weight_seen = true;
+            continue;
+        }
+        if let Some(value) = qicut_caption_animation_font_stretch_percent(word) {
+            if font_stretch_seen {
+                return None;
+            }
+            font_stretch_percent = value;
+            font_stretch_seen = true;
+            continue;
+        }
+        return None;
+    }
+
+    let mut family_start = size_index.saturating_add(1);
+    let mut line_height = inline_line_height;
+    if words.get(family_start).is_some_and(|word| *word == "/") {
+        family_start = family_start.saturating_add(1);
+        if line_height.is_some() {
+            return None;
+        }
+        line_height = Some(words.get(family_start)?.to_string());
+        family_start = family_start.saturating_add(1);
+    } else if words
+        .get(family_start)
+        .is_some_and(|word| word.starts_with('/') && word.len() > 1)
+    {
+        if line_height.is_some() {
+            return None;
+        }
+        line_height = Some(words[family_start][1..].to_owned());
+        family_start = family_start.saturating_add(1);
+    }
+    if let Some(line_height) = line_height.as_deref()
+        && !qicut_caption_animation_font_line_height(line_height)
+    {
+        return None;
+    }
+    let family = words.get(family_start..)?.join(" ");
+    let font_family = qicut_caption_style_css_font_family(&family)?;
+
+    Some(QiCutCaptionAnimationFontShorthand {
+        font_family,
+        font_stretch_percent,
+        italic,
+        small_caps,
+        font_weight,
+        font_size_css: size_css,
+    })
+}
+
+fn qicut_caption_animation_font_size_token(value: &str) -> Option<()> {
+    let value = value.trim();
+    let number = ["cqmin", "px", "pt", "em", "%"]
+        .iter()
+        .find_map(|unit| value.strip_suffix(unit))?;
+    number
+        .parse::<f64>()
+        .ok()
+        .filter(|number| number.is_finite() && *number > 0.0 && *number <= 100_000.0)
+        .map(|_| ())
+}
+
+fn qicut_caption_animation_font_line_height(value: &str) -> bool {
+    if value.eq_ignore_ascii_case("normal") {
+        return true;
+    }
+    let number = ["px", "em", "%"]
+        .iter()
+        .find_map(|unit| value.strip_suffix(unit))
+        .unwrap_or(value);
+    number
+        .parse::<f64>()
+        .is_ok_and(|number| number.is_finite() && number > 0.0 && number <= 100_000.0)
+}
+
+fn qicut_caption_animation_css_words(value: &str) -> Option<Vec<&str>> {
+    let mut words = Vec::new();
+    let mut quote = None;
+    let mut depth = 0_u32;
+    let mut start = None;
+    let mut escaped = false;
+    for (index, character) in value.char_indices() {
+        if let Some(active_quote) = quote {
+            if escaped {
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else if character == active_quote {
+                quote = None;
+            }
+            continue;
+        }
+        if character.is_ascii_whitespace() && depth == 0 {
+            if let Some(word_start) = start.take() {
+                words.push(&value[word_start..index]);
+            }
+            continue;
+        }
+        if start.is_none() {
+            start = Some(index);
+        }
+        match character {
+            '\'' | '"' => quote = Some(character),
+            '(' => depth = depth.checked_add(1)?,
+            ')' => depth = depth.checked_sub(1)?,
+            _ => {}
+        }
+    }
+    if quote.is_some() || escaped || depth != 0 {
+        return None;
+    }
+    if let Some(word_start) = start {
+        words.push(&value[word_start..]);
+    }
+    (!words.is_empty()).then_some(words)
+}
+
 fn qicut_caption_parse_keyframe_body(body: &str) -> Vec<QiCutCaptionAnimationKeyframe> {
     let mut keyframes = Vec::<QiCutCaptionAnimationKeyframe>::new();
     let mut cursor = 0;
@@ -794,21 +1032,13 @@ fn qicut_caption_parse_keyframe_body(body: &str) -> Vec<QiCutCaptionAnimationKey
             .rev()
             .find(|(property, _)| property == "animation-timing-function")
             .and_then(|(_, value)| qicut_caption_animation_timing_function(value));
-        let font_family = declarations
-            .iter()
-            .rev()
-            .find(|(property, _)| property == "font-family")
-            .and_then(|(_, value)| qicut_caption_style_css_font_family(value));
-        let font_stretch_percent = declarations
-            .iter()
-            .rev()
-            .find(|(property, _)| property == "font-stretch")
-            .and_then(|(_, value)| qicut_caption_animation_font_stretch_percent(value));
-        let italic = declarations
-            .iter()
-            .rev()
-            .find(|(property, _)| property == "font-style")
-            .and_then(|(_, value)| qicut_caption_animation_italic(value));
+        let mut font = QiCutCaptionAnimationFontDeclarations::default();
+        for (property, value) in &declarations {
+            font.apply(property, value);
+        }
+        let font_family = font.font_family;
+        let font_stretch_percent = font.font_stretch_percent;
+        let italic = font.italic;
         let text_decoration = declarations
             .iter()
             .rev()
@@ -819,27 +1049,15 @@ fn qicut_caption_parse_keyframe_body(body: &str) -> Vec<QiCutCaptionAnimationKey
             .rev()
             .find(|(property, _)| property == "text-transform")
             .and_then(|(_, value)| qicut_caption_animation_text_transform(value));
-        let small_caps = declarations
-            .iter()
-            .rev()
-            .find(|(property, _)| matches!(property.as_str(), "font-variant" | "font-variant-caps"))
-            .and_then(|(_, value)| qicut_caption_animation_small_caps(value));
-        let font_weight = declarations
-            .iter()
-            .rev()
-            .find(|(property, _)| property == "font-weight")
-            .and_then(|(_, value)| qicut_caption_animation_font_weight(value));
+        let small_caps = font.small_caps;
+        let font_weight = font.font_weight;
         let opacity = declarations.iter().rev().find_map(|(property, value)| {
             (property == "opacity")
                 .then(|| value.parse::<f64>().ok())
                 .flatten()
                 .filter(|opacity| opacity.is_finite() && (0.0..=1.0).contains(opacity))
         });
-        let font_size_css = declarations
-            .iter()
-            .rev()
-            .find(|(property, _)| property == "font-size")
-            .map(|(_, value)| value.clone());
+        let font_size_css = font.font_size_css;
         let letter_spacing_css = declarations
             .iter()
             .rev()

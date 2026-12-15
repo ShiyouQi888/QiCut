@@ -2200,7 +2200,7 @@ fn qicut_percentage(value: &str) -> Option<f64> {
         .filter(|number| number.is_finite())
 }
 
-fn qicut_css_line_height_px(value: &str, font_size_px: u32) -> Option<u32> {
+pub(super) fn qicut_css_line_height_px(value: &str, font_size_px: u32) -> Option<u32> {
     let value = value.trim().to_ascii_lowercase();
     let font_size = f64::from(font_size_px);
     let pixels = if let Some(number) = value.strip_suffix("px") {
