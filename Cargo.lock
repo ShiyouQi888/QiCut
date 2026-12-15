@@ -1240,6 +1240,7 @@ dependencies = [
  "qicut-nle-interchange",
  "qicut-preferences",
  "qicut-project",
+ "qicut-project-plugins",
  "qicut-render",
  "qicut-services",
  "qicut-vision",
@@ -1276,6 +1277,7 @@ dependencies = [
  "qicut-openfilm",
  "qicut-preferences",
  "qicut-project",
+ "qicut-project-plugins",
  "qicut-render",
  "qicut-services",
  "qicut-vision",
@@ -1360,6 +1362,19 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "qicut-project-plugins"
+version = "0.1.0"
+dependencies = [
+ "qicut-core",
+ "qicut-services",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "url",
 ]
 
 [[package]]

@@ -101,8 +101,6 @@ mod qicut_openrouter_video;
 mod qicut_pexels_media;
 #[path = "QiCutPixabayMedia.rs"]
 mod qicut_pixabay_media;
-#[path = "QiCutProjectPlugins.rs"]
-mod qicut_project_plugins;
 #[path = "QiCutProjectSkills.rs"]
 mod qicut_project_skills;
 #[path = "QiCutProviderMediaImport.rs"]

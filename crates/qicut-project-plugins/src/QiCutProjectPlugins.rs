@@ -349,7 +349,7 @@ pub fn qicut_uninstall_project_plugin(
     let project_root = fs::canonicalize(project_root).map_err(|error| error.to_string())?;
     let _project_lock =
         qicut_core::qicut_acquire_project_lock(&project_root).map_err(|error| error.to_string())?;
-    let skills_root = super::qicut_project_skills::qicut_project_skills_root(&project_root)
+    let skills_root = qicut_project_skills_root(&project_root)
         .ok_or_else(|| "project skills directory does not exist or is unsafe".to_owned())?;
     let source = skills_root.join(plugin_id);
     let plugin_folder = qicut_safe_directory(&skills_root, &source)
@@ -483,8 +483,7 @@ pub fn qicut_list_project_plugins(
             })
         })
         .unwrap_or_default();
-    let Some(skills_root) = super::qicut_project_skills::qicut_project_skills_root(project_root)
-    else {
+    let Some(skills_root) = qicut_project_skills_root(project_root) else {
         return Ok(QiCutProjectPluginListing {
             plugins: Vec::new(),
             truncated: false,
@@ -667,8 +666,7 @@ pub fn qicut_read_project_plugin_skill(
     {
         return Ok(None);
     }
-    let Some(skills_root) = super::qicut_project_skills::qicut_project_skills_root(project_root)
-    else {
+    let Some(skills_root) = qicut_project_skills_root(project_root) else {
         return Ok(None);
     };
     let Some(plugin_folder) = qicut_safe_directory(&skills_root, &skills_root.join(plugin_id))
@@ -715,7 +713,7 @@ pub fn qicut_set_project_plugin_enabled(
     let project_root = fs::canonicalize(project_root).map_err(|error| error.to_string())?;
     let _project_lock =
         qicut_core::qicut_acquire_project_lock(&project_root).map_err(|error| error.to_string())?;
-    let skills_root = super::qicut_project_skills::qicut_project_skills_root(&project_root)
+    let skills_root = qicut_project_skills_root(&project_root)
         .ok_or_else(|| "project skills directory does not exist or is unsafe".to_owned())?;
     let plugin_folder = qicut_safe_directory(&skills_root, &skills_root.join(plugin_id))
         .ok_or_else(|| format!("project plugin '{plugin_id}' was not found or is unsafe"))?;
@@ -757,6 +755,19 @@ fn qicut_project_plugin_enabled(plugin_folder: &Path) -> Result<bool, String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
         Err(error) => Err(error.to_string()),
     }
+}
+
+fn qicut_project_skills_root(project_root: &Path) -> Option<PathBuf> {
+    let canonical_project_root = fs::canonicalize(project_root).ok()?;
+    let requested = canonical_project_root.join("skills");
+    let metadata = fs::symlink_metadata(&requested).ok()?;
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return None;
+    }
+    let canonical = fs::canonicalize(requested).ok()?;
+    canonical
+        .starts_with(canonical_project_root)
+        .then_some(canonical)
 }
 
 fn qicut_safe_directory(root: &Path, requested: &Path) -> Option<PathBuf> {

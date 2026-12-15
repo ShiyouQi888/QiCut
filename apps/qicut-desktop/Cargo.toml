@@ -24,6 +24,7 @@ qicut-media.workspace = true
 qicut-nle-interchange.workspace = true
 qicut-preferences.workspace = true
 qicut-project.workspace = true
+qicut-project-plugins.workspace = true
 qicut-render.workspace = true
 qicut-services.workspace = true
 qicut-vision.workspace = true

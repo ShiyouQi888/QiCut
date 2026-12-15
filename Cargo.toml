@@ -13,6 +13,7 @@ members = [
     "crates/qicut-openfilm",
     "crates/qicut-preferences",
     "crates/qicut-services",
+    "crates/qicut-project-plugins",
     "apps/qicut-mcp",
     "apps/qicut-desktop",
 ]
@@ -45,6 +46,7 @@ qicut-openfilm = { path = "crates/qicut-openfilm" }
 qicut-preferences = { path = "crates/qicut-preferences" }
 qicut-render = { path = "crates/qicut-render" }
 qicut-services = { path = "crates/qicut-services" }
+qicut-project-plugins = { path = "crates/qicut-project-plugins" }
 qicut-project = { path = "crates/qicut-project" }
 qicut-nle-interchange = { path = "crates/qicut-nle-interchange" }
 rmcp = { version = "3", default-features = false, features = ["client", "server", "macros", "schemars", "transport-async-rw", "transport-io"] }

@@ -87,7 +87,7 @@ use qicut_render::{
     QiCutStillSetDelivery, QiCutVideoFrame, QiCutVideoFrameStream, QiCutWaveformPoint,
     qicut_isolate_visual_clip_project, qicut_render_openfilm_animated_sticker,
 };
-use qicut_services::qicut_fetch_openfilm_library_file;
+use qicut_services::{QiCutServiceStore, qicut_fetch_openfilm_library_file};
 use tokio::{net::TcpListener, sync::Semaphore, time::timeout};
 
 use super::qicut_audio_output::{
@@ -4796,6 +4796,64 @@ pub(super) fn qicut_canvas_template_menu_items() -> Result<Vec<(String, String)>
         )
     }));
     Ok(items)
+}
+
+pub(super) fn qicut_project_plugin_menu_items() -> Result<Vec<(String, String, bool)>, String> {
+    let manifest_path = qicut_lock_state()
+        .and_then(|state| state.manifest_path.clone())
+        .ok_or_else(|| "no QiCut project is open".to_owned())?;
+    let project_root = manifest_path
+        .parent()
+        .ok_or_else(|| "project manifest has no parent directory".to_owned())?;
+    let services = QiCutServiceStore::for_current_user()
+        .map_err(|error| error.to_string())?
+        .list()
+        .map_err(|error| error.to_string())?;
+    let listing = qicut_project_plugins::qicut_list_project_plugins(project_root, &services)?;
+    if listing.truncated {
+        return Err(
+            "project plugin list is truncated; use MCP plugin.list for diagnostics".to_owned(),
+        );
+    }
+    Ok(listing
+        .plugins
+        .into_iter()
+        .map(|plugin| {
+            let title = plugin
+                .title
+                .get("en")
+                .or_else(|| plugin.title.get("zh-CN"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .unwrap_or_else(|| plugin.id.clone());
+            (
+                plugin.id,
+                format!(
+                    "{title} · {}",
+                    if plugin.enabled {
+                        "Enabled"
+                    } else {
+                        "Disabled"
+                    }
+                ),
+                plugin.enabled,
+            )
+        })
+        .collect())
+}
+
+pub(super) fn qicut_set_project_plugin_enabled(
+    plugin_id: &str,
+    enabled: bool,
+) -> Result<(), String> {
+    let manifest_path = qicut_lock_state()
+        .and_then(|state| state.manifest_path.clone())
+        .ok_or_else(|| "no QiCut project is open".to_owned())?;
+    let project_root = manifest_path
+        .parent()
+        .ok_or_else(|| "project manifest has no parent directory".to_owned())?;
+    qicut_project_plugins::qicut_set_project_plugin_enabled(project_root, plugin_id, enabled)
+        .map(|_| ())
 }
 
 pub(super) fn qicut_install_canvas_template_file(path: &Path) -> Result<String, String> {

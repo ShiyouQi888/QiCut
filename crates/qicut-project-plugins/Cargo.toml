@@ -1,0 +1,26 @@
+# QiCut native project plugin metadata and lifecycle library.
+[package]
+name = "qicut-project-plugins"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "QiCut project-local plugin discovery and activation"
+
+[package.metadata.qicut]
+product_name = "QiCut"
+
+[lib]
+path = "src/QiCutProjectPlugins.rs"
+
+[dependencies]
+qicut-core.workspace = true
+qicut-services.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+url.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"

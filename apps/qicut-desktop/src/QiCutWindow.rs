@@ -219,6 +219,7 @@ const QICUT_MENU_EXPORT_EDL_BUNDLE: u32 = 14_313;
 const QICUT_MENU_CONFIGURE_VIDEO_EXPORT: u32 = 14_311;
 const QICUT_MENU_PROJECT_PACKAGE_EXPORT: u32 = 14_500;
 const QICUT_MENU_PROJECT_PACKAGE_IMPORT: u32 = 14_501;
+const QICUT_MENU_PROJECT_PLUGIN_BASE: u32 = 14_520;
 const QICUT_MENU_ADD_CSS_DROP_SHADOW: u32 = 17;
 const QICUT_MENU_COLOR_BALANCE: u32 = 18;
 const QICUT_MENU_LAYER_FILTER_BASE: u32 = 30;
@@ -8479,11 +8480,15 @@ fn qicut_show_export_menu(hwnd: HWND) -> Result<(), String> {
 }
 
 fn qicut_show_project_package_menu(hwnd: HWND) -> Result<(), String> {
+    let plugins = qicut_editor::qicut_project_plugin_menu_items()?;
+    if plugins.len() > 64 {
+        return Err("project plugin menu exceeds its 64-plugin limit".to_owned());
+    }
     let menu = unsafe { CreatePopupMenu() };
     if menu.is_null() {
         return Err("Windows could not create the QiCut package menu".to_owned());
     }
-    let labels = [
+    let mut labels = vec![
         qicut_wide("Export portable project package…"),
         qicut_wide("Import package and open project…"),
     ];
@@ -8506,6 +8511,50 @@ fn qicut_show_project_package_menu(hwnd: HWND) -> Result<(), String> {
             } == 0
         {
             return Err("Windows could not populate the QiCut package menu".to_owned());
+        }
+        if unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) } == 0 {
+            return Err("Windows could not separate the QiCut package and plugin menus".to_owned());
+        }
+        labels.push(qicut_wide("Project Plugins"));
+        if unsafe {
+            AppendMenuW(
+                menu,
+                MF_STRING | MF_GRAYED,
+                0,
+                labels.last().expect("plugin menu heading exists").as_ptr(),
+            )
+        } == 0
+        {
+            return Err("Windows could not add the project plugin heading".to_owned());
+        }
+        if plugins.is_empty() {
+            labels.push(qicut_wide("No project plugins installed"));
+            if unsafe {
+                AppendMenuW(
+                    menu,
+                    MF_STRING | MF_GRAYED,
+                    0,
+                    labels.last().expect("empty plugin label exists").as_ptr(),
+                )
+            } == 0
+            {
+                return Err("Windows could not add the empty plugin label".to_owned());
+            }
+        }
+        for (index, (_, label, enabled)) in plugins.iter().enumerate() {
+            labels.push(qicut_wide(label));
+            let flags = MF_STRING | if *enabled { MF_CHECKED } else { 0 };
+            if unsafe {
+                AppendMenuW(
+                    menu,
+                    flags,
+                    QICUT_MENU_PROJECT_PLUGIN_BASE as usize + index,
+                    labels.last().expect("plugin menu label exists").as_ptr(),
+                )
+            } == 0
+            {
+                return Err("Windows could not add a project plugin toggle".to_owned());
+            }
         }
         let mut point = POINT::default();
         if unsafe { GetCursorPos(&mut point) } == 0 {
@@ -8534,6 +8583,21 @@ fn qicut_show_project_package_menu(hwnd: HWND) -> Result<(), String> {
             unsafe { qicut_choose_file(hwnd, QiCutFileDialogPurpose::OpenProjectPackage) }
                 .map(|path| qicut_editor::qicut_spawn_project_package_import(hwnd, path))
                 .unwrap_or(Ok(()))
+        }
+        command
+            if command >= QICUT_MENU_PROJECT_PLUGIN_BASE
+                && (command - QICUT_MENU_PROJECT_PLUGIN_BASE) < plugins.len() as u32 =>
+        {
+            let index = (command - QICUT_MENU_PROJECT_PLUGIN_BASE) as usize;
+            let (plugin_id, _, was_enabled) = &plugins[index];
+            let enabled = !was_enabled;
+            qicut_editor::qicut_set_project_plugin_enabled(plugin_id, enabled)?;
+            qicut_set_status(format!(
+                "Project plugin {plugin_id} {}",
+                if enabled { "enabled" } else { "disabled" }
+            ));
+            unsafe { InvalidateRect(hwnd, null(), 1) };
+            Ok(())
         }
         _ => Ok(()),
     }
