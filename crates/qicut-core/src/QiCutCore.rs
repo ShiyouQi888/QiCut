@@ -2736,6 +2736,27 @@ impl QiCutProjectStore {
                 actual: state.project.revision,
             });
         }
+        if let QiCutEditCommand::ReframeSequence {
+            sequence_id,
+            width,
+            height,
+        } = &command
+        {
+            let sequence = state
+                .project
+                .sequences
+                .iter()
+                .find(|sequence| sequence.id == *sequence_id)
+                .ok_or_else(|| QiCutCoreError::NotFound(sequence_id.clone()))?;
+            if sequence.width == *width && sequence.height == *height {
+                return qicut_record_noop_receipt(
+                    &self.manifest_path,
+                    &mut state,
+                    operation_id,
+                    fingerprint,
+                );
+            }
+        }
         match &command {
             QiCutEditCommand::RegisterAsset { asset } => {
                 if let Some(source) = &asset.linked_source_path {
@@ -3281,7 +3302,9 @@ fn qicut_validate_history(
             || !history.receipts.contains_key(operation_id)
             || history.receipts.get(operation_id).is_some_and(|receipt| {
                 receipt.result.operation_id != *operation_id
-                    || receipt.result.revision_before >= receipt.result.revision_after
+                    || receipt.result.revision_before > receipt.result.revision_after
+                    || (receipt.result.revision_before == receipt.result.revision_after
+                        && !receipt.result.changed_ids.is_empty())
                     || receipt.result.revision_after > project.revision
                     || receipt.fingerprint.is_empty()
             })
@@ -3292,6 +3315,55 @@ fn qicut_validate_history(
         }
     }
     Ok(())
+}
+
+/// Persist an idempotency receipt for an edit that already matches the requested state.
+/// No project revision or undo snapshot is created, but retrying the same operation ID is stable.
+fn qicut_record_noop_receipt(
+    manifest_path: &Path,
+    state: &mut QiCutStoreState,
+    operation_id: &str,
+    fingerprint: String,
+) -> Result<QiCutMutationResult, QiCutCoreError> {
+    let revision = state.project.revision;
+    let result = QiCutMutationResult {
+        operation_id: operation_id.to_owned(),
+        revision_before: revision,
+        revision_after: revision,
+        changed_ids: Vec::new(),
+    };
+    let mut receipts = state.receipts.clone();
+    let mut receipt_order = state.receipt_order.clone();
+    receipt_order.push_back(operation_id.to_owned());
+    receipts.insert(
+        operation_id.to_owned(),
+        QiCutCachedReceipt {
+            fingerprint,
+            result: result.clone(),
+        },
+    );
+    while receipt_order.len() > QICUT_RECEIPT_LIMIT {
+        if let Some(expired) = receipt_order.pop_front() {
+            receipts.remove(&expired);
+        }
+    }
+    let history = QiCutPersistentHistory {
+        schema_version: QICUT_HISTORY_SCHEMA_VERSION,
+        project_id: state.project.project_id.clone(),
+        project_revision: revision,
+        undo_stack: state.undo_stack.clone(),
+        redo_stack: state.redo_stack.clone(),
+        receipts: receipts.clone(),
+        receipt_order: receipt_order.clone(),
+    };
+    qicut_validate_history(&history, &state.project)?;
+    if qicut_read_project(manifest_path)? != state.project {
+        return Err(QiCutCoreError::ExternalProjectChange);
+    }
+    qicut_atomic_write_json(&qicut_history_path(manifest_path), &history)?;
+    state.receipts = receipts;
+    state.receipt_order = receipt_order;
+    Ok(result)
 }
 
 fn qicut_recover_pending_transaction(manifest_path: &Path) -> Result<(), QiCutCoreError> {
