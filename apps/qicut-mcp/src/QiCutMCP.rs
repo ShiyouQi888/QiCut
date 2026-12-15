@@ -36,7 +36,7 @@ mod qicut_caption_word_timing;
 #[path = "QiCutCartesiaVoiceCatalog.rs"]
 mod qicut_cartesia_voice_catalog;
 #[path = "QiCutCommunitySkills.rs"]
-mod qicut_community_skills;
+pub(crate) mod qicut_community_skills;
 #[path = "QiCutElevenLabsVoiceCatalog.rs"]
 mod qicut_elevenlabs_voice_catalog;
 #[path = "QiCutElevenLabsVoiceClones.rs"]
@@ -58,7 +58,7 @@ mod qicut_fcpxml_interchange;
 #[path = "QiCutFreezeFrame.rs"]
 mod qicut_freeze_frame;
 #[path = "QiCutGlobalSkills.rs"]
-mod qicut_global_skills;
+pub(crate) mod qicut_global_skills;
 #[path = "QiCutGoogleImage.rs"]
 mod qicut_google_image;
 #[path = "QiCutGoogleSpeech.rs"]

@@ -132,6 +132,11 @@ enum QiCutCliCommand {
     Skills,
     /// Print one built-in AI skill: editing, animation, review, color, or media-render.
     Skill { name: String },
+    /// Manage the current user's Agent Skills shared across projects.
+    GlobalSkills {
+        #[command(subcommand)]
+        command: QiCutGlobalSkillsCliCommand,
+    },
     /// Search or import media through QiCut's offline media workflow.
     Get {
         #[command(subcommand)]
@@ -516,6 +521,74 @@ enum QiCutCanvasCliCommand {
 }
 
 #[derive(Debug, Subcommand)]
+enum QiCutGlobalSkillsCliCommand {
+    /// List validated skills in the user-wide library.
+    List,
+    /// Print one user-wide skill's Markdown.
+    Read { name: String },
+    /// Install one validated Markdown file into the user-wide library.
+    Install {
+        name: String,
+        #[arg(long, value_name = "SKILL_MD")]
+        file: PathBuf,
+    },
+    /// Update one skill after comparing its current SHA-256 with the supplied value.
+    Update {
+        name: String,
+        #[arg(long)]
+        expected_sha256: String,
+        #[arg(long, value_name = "SKILL_MD")]
+        file: PathBuf,
+    },
+    /// Archive one skill after comparing its current SHA-256 with the supplied value.
+    Uninstall {
+        name: String,
+        #[arg(long)]
+        expected_sha256: String,
+    },
+    /// Discover, preview, or install pinned skills from the official OpenFilm catalog.
+    Catalog {
+        #[command(subcommand)]
+        command: QiCutGlobalSkillCatalogCliCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum QiCutGlobalSkillCatalogCliCommand {
+    /// Read the fixed official OpenFilm community index.
+    List {
+        #[arg(long)]
+        refresh: bool,
+    },
+    /// Preview one exact skill revision from the catalog.
+    Read {
+        name: String,
+        #[arg(long)]
+        repo: String,
+        #[arg(long)]
+        commit: String,
+    },
+    /// Install one exact pinned catalog revision into the user-wide library.
+    Install {
+        name: String,
+        #[arg(long)]
+        repo: String,
+        #[arg(long)]
+        commit: String,
+    },
+    /// Update a catalog skill after comparing the installed content SHA-256.
+    Update {
+        name: String,
+        #[arg(long)]
+        repo: String,
+        #[arg(long)]
+        commit: String,
+        #[arg(long)]
+        expected_sha256: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 enum QiCutServiceCliCommand {
     /// Show configured services without revealing any saved credential.
     List,
@@ -654,8 +727,28 @@ struct QiCutCliRenderRequest<'a> {
     options: QiCutRenderOptions,
 }
 
+fn main() -> ExitCode {
+    match std::thread::Builder::new()
+        .name("qicut-cli-main".to_owned())
+        .stack_size(8 * 1024 * 1024)
+        .spawn(qicut_cli_main)
+    {
+        Ok(thread) => match thread.join() {
+            Ok(code) => code,
+            Err(_) => {
+                eprintln!("QiCut CLI failed: its main thread panicked");
+                ExitCode::FAILURE
+            }
+        },
+        Err(error) => {
+            eprintln!("QiCut CLI failed to start: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 #[tokio::main]
-async fn main() -> ExitCode {
+async fn qicut_cli_main() -> ExitCode {
     match qicut_run(QiCutCli::parse()).await {
         Ok(code) => code,
         Err(error) => {
@@ -687,6 +780,7 @@ fn qicut_run(cli: QiCutCli) -> Pin<Box<dyn Future<Output = anyhow::Result<ExitCo
                     Ok(ExitCode::from(2))
                 }
             },
+            QiCutCliCommand::GlobalSkills { command } => qicut_global_skills_cli(command),
             QiCutCliCommand::Get { command } => qicut_get(command).await,
             QiCutCliCommand::Service { command } => qicut_service_cli(command),
             QiCutCliCommand::Mcp { command } => qicut_mcp_cli(command).await,
@@ -1421,6 +1515,80 @@ fn qicut_new_operation_id() -> String {
         .unwrap_or_default()
         .as_micros();
     format!("qicut-cli-{}-{timestamp}", std::process::id())
+}
+
+fn qicut_global_skills_cli(command: QiCutGlobalSkillsCliCommand) -> anyhow::Result<ExitCode> {
+    let value = match command {
+        QiCutGlobalSkillsCliCommand::List => {
+            let listing = qicut_mcp::qicut_global_skills::qicut_global_skill_list()
+                .map_err(anyhow::Error::msg)?;
+            serde_json::to_value(listing)?
+        }
+        QiCutGlobalSkillsCliCommand::Read { name } => {
+            let skill = qicut_mcp::qicut_global_skills::qicut_global_skill_read(&name)
+                .map_err(anyhow::Error::msg)?
+                .ok_or_else(|| anyhow::anyhow!("User-wide skill '{name}' was not found"))?;
+            print!("{}", skill.content);
+            return Ok(ExitCode::SUCCESS);
+        }
+        QiCutGlobalSkillsCliCommand::Install { name, file } => {
+            let content = std::fs::read_to_string(&file).with_context(|| {
+                format!("Could not read skill Markdown from {}", file.display())
+            })?;
+            qicut_mcp::qicut_global_skills::qicut_global_skill_install(&name, &content)
+                .map_err(anyhow::Error::msg)?
+        }
+        QiCutGlobalSkillsCliCommand::Update {
+            name,
+            expected_sha256,
+            file,
+        } => {
+            let content = std::fs::read_to_string(&file).with_context(|| {
+                format!("Could not read skill Markdown from {}", file.display())
+            })?;
+            qicut_mcp::qicut_global_skills::qicut_global_skill_update(
+                &name,
+                &expected_sha256,
+                &content,
+            )
+            .map_err(anyhow::Error::msg)?
+        }
+        QiCutGlobalSkillsCliCommand::Uninstall {
+            name,
+            expected_sha256,
+        } => qicut_mcp::qicut_global_skills::qicut_global_skill_uninstall(&name, &expected_sha256)
+            .map_err(anyhow::Error::msg)?,
+        QiCutGlobalSkillsCliCommand::Catalog { command } => match command {
+            QiCutGlobalSkillCatalogCliCommand::List { refresh } => {
+                qicut_mcp::qicut_community_skills::qicut_community_skill_catalog(refresh)
+                    .map_err(anyhow::Error::msg)?
+            }
+            QiCutGlobalSkillCatalogCliCommand::Read { name, repo, commit } => {
+                qicut_mcp::qicut_community_skills::qicut_community_skill_read(&name, &repo, &commit)
+                    .map_err(anyhow::Error::msg)?
+            }
+            QiCutGlobalSkillCatalogCliCommand::Install { name, repo, commit } => {
+                qicut_mcp::qicut_global_skills::qicut_global_community_skill_install(
+                    &name, &repo, &commit,
+                )
+                .map_err(anyhow::Error::msg)?
+            }
+            QiCutGlobalSkillCatalogCliCommand::Update {
+                name,
+                repo,
+                commit,
+                expected_sha256,
+            } => qicut_mcp::qicut_global_skills::qicut_global_community_skill_update(
+                &name,
+                &repo,
+                &commit,
+                &expected_sha256,
+            )
+            .map_err(anyhow::Error::msg)?,
+        },
+    };
+    println!("{}", serde_json::to_string_pretty(&value)?);
+    Ok(ExitCode::SUCCESS)
 }
 
 fn qicut_service_cli(command: QiCutServiceCliCommand) -> anyhow::Result<ExitCode> {
