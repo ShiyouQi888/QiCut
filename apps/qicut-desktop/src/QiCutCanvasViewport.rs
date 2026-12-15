@@ -1,10 +1,7 @@
 use qicut_project::{QiCutCanvasBoard, QiCutCanvasNode, QiCutCanvasNodeKind};
 use windows_sys::Win32::Foundation::RECT;
 
-use super::qicut_editor::{
-    self, QICUT_CANVAS_CARD_HEIGHT, QICUT_CANVAS_CARD_WIDTH, QICUT_CANVAS_ORIGIN_X,
-    QICUT_CANVAS_ORIGIN_Y, QiCutDesktopState,
-};
+use super::qicut_editor::{self, QICUT_CANVAS_ORIGIN_X, QICUT_CANVAS_ORIGIN_Y, QiCutDesktopState};
 
 const QICUT_CANVAS_MIN_ZOOM_PERCENT: u16 = 10;
 const QICUT_CANVAS_MAX_ZOOM_PERCENT: u16 = 400;
@@ -15,6 +12,76 @@ const QICUT_CANVAS_MINIMAP_WIDTH_PX: i32 = 188;
 const QICUT_CANVAS_MINIMAP_HEIGHT_PX: i32 = 140;
 const QICUT_CANVAS_OUTLINE_WIDTH_PX: i32 = 280;
 const QICUT_CANVAS_OUTLINE_ROW_HEIGHT_PX: i32 = 46;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum QiCutCanvasResizeAnchor {
+    TopLeft,
+    Top,
+    TopRight,
+    Right,
+    BottomRight,
+    Bottom,
+    BottomLeft,
+    Left,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct QiCutCanvasNodeResizeDrag {
+    pub(super) board_id: String,
+    pub(super) node_id: String,
+    pub(super) anchor: QiCutCanvasResizeAnchor,
+    pub(super) start_x: i32,
+    pub(super) start_y: i32,
+    pub(super) zoom: f64,
+    pub(super) original_node: QiCutCanvasNode,
+    pub(super) project_revision: u64,
+    pub(super) aspect_ratio: Option<f64>,
+}
+
+pub(super) fn qicut_canvas_resize_handle_points(
+    left: f64,
+    top: f64,
+    width: f64,
+    height: f64,
+    is_group: bool,
+) -> Vec<(QiCutCanvasResizeAnchor, f64, f64)> {
+    let right = left + width;
+    let bottom = top + height;
+    let center_x = left + width / 2.0;
+    let center_y = top + height / 2.0;
+    let mut points = vec![(QiCutCanvasResizeAnchor::BottomRight, right, bottom)];
+    if is_group {
+        points = vec![
+            (QiCutCanvasResizeAnchor::TopLeft, left, top),
+            (QiCutCanvasResizeAnchor::Top, center_x, top),
+            (QiCutCanvasResizeAnchor::TopRight, right, top),
+            (QiCutCanvasResizeAnchor::Right, right, center_y),
+            (QiCutCanvasResizeAnchor::BottomRight, right, bottom),
+            (QiCutCanvasResizeAnchor::Bottom, center_x, bottom),
+            (QiCutCanvasResizeAnchor::BottomLeft, left, bottom),
+            (QiCutCanvasResizeAnchor::Left, left, center_y),
+        ];
+    }
+    points
+}
+
+pub(super) fn qicut_canvas_resize_anchor_at(
+    bounds: (f64, f64, f64, f64),
+    is_group: bool,
+    pointer: (f64, f64),
+    tolerance: f64,
+) -> Option<QiCutCanvasResizeAnchor> {
+    let (left, top, width, height) = bounds;
+    let (pointer_x, pointer_y) = pointer;
+    let tolerance_squared = tolerance * tolerance;
+    qicut_canvas_resize_handle_points(left, top, width, height, is_group)
+        .into_iter()
+        .find_map(|(anchor, x, y)| {
+            let delta_x = pointer_x - x;
+            let delta_y = pointer_y - y;
+            (delta_x * delta_x + delta_y * delta_y <= tolerance_squared).then_some(anchor)
+        })
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum QiCutCanvasOutlineCategory {
@@ -92,8 +159,8 @@ fn qicut_set_canvas_zoom_locked(
     if !state.canvas_panel_open {
         return Err("Open the Canvas workspace before changing its zoom".to_owned());
     }
-    if state.canvas_drag.is_some() {
-        return Err("Finish moving the Canvas node before changing zoom".to_owned());
+    if state.canvas_drag.is_some() || state.canvas_node_resize_drag.is_some() {
+        return Err("Finish the Canvas node drag before changing zoom".to_owned());
     }
     let old_zoom = qicut_canvas_zoom_factor(state);
     let zoom_percent =
@@ -145,7 +212,10 @@ pub(super) fn qicut_zoom_canvas_wheel(delta: i32, anchor_x: i32, anchor_y: i32) 
     let Some(mut state) = qicut_editor::qicut_lock_state() else {
         return;
     };
-    if !state.canvas_panel_open || state.canvas_drag.is_some() {
+    if !state.canvas_panel_open
+        || state.canvas_drag.is_some()
+        || state.canvas_node_resize_drag.is_some()
+    {
         return;
     }
     let accumulated_delta = state.canvas_zoom_wheel_remainder.saturating_add(delta);
@@ -502,28 +572,7 @@ pub(super) fn qicut_handle_canvas_outline_click(
             let node_id = node.id.clone();
             let node_x = node.x_px;
             let node_y = node.y_px;
-            let node_width = node
-                .width_px
-                .unwrap_or(f64::from(QICUT_CANVAS_CARD_WIDTH))
-                .clamp(
-                    160.0,
-                    if matches!(&node.kind, QiCutCanvasNodeKind::Group { .. }) {
-                        8_000.0
-                    } else {
-                        360.0
-                    },
-                );
-            let node_height = node
-                .height_px
-                .unwrap_or(f64::from(QICUT_CANVAS_CARD_HEIGHT))
-                .clamp(
-                    96.0,
-                    if matches!(&node.kind, QiCutCanvasNodeKind::Group { .. }) {
-                        8_000.0
-                    } else {
-                        240.0
-                    },
-                );
+            let (node_width, node_height) = qicut_editor::qicut_canvas_node_dimensions(node);
             let zoom = qicut_canvas_zoom_factor(&state);
             let (center_x, center_y) = qicut_canvas_viewport_center(client_width, client_height);
             state.selected_canvas_node_ids = vec![node_id];
@@ -639,15 +688,7 @@ pub(super) fn qicut_canvas_minimap_layout(
     let mut world_right = view_world_right;
     let mut world_bottom = view_world_bottom;
     for node in &board.nodes {
-        let is_group = matches!(&node.kind, QiCutCanvasNodeKind::Group { .. });
-        let width = node
-            .width_px
-            .unwrap_or(f64::from(QICUT_CANVAS_CARD_WIDTH))
-            .clamp(160.0, if is_group { 8_000.0 } else { 360.0 });
-        let height = node
-            .height_px
-            .unwrap_or(f64::from(QICUT_CANVAS_CARD_HEIGHT))
-            .clamp(96.0, if is_group { 8_000.0 } else { 240.0 });
+        let (width, height) = qicut_editor::qicut_canvas_node_dimensions(node);
         world_left = world_left.min(node.x_px);
         world_top = world_top.min(node.y_px);
         world_right = world_right.max(node.x_px + width);
@@ -883,15 +924,7 @@ pub(super) fn qicut_fit_canvas(client_width: i32, client_height: i32) {
     let mut max_x = f64::NEG_INFINITY;
     let mut max_y = f64::NEG_INFINITY;
     for node in &board.nodes {
-        let is_group = matches!(&node.kind, QiCutCanvasNodeKind::Group { .. });
-        let width = node
-            .width_px
-            .unwrap_or(f64::from(QICUT_CANVAS_CARD_WIDTH))
-            .clamp(160.0, if is_group { 8_000.0 } else { 360.0 });
-        let height = node
-            .height_px
-            .unwrap_or(f64::from(QICUT_CANVAS_CARD_HEIGHT))
-            .clamp(96.0, if is_group { 8_000.0 } else { 240.0 });
+        let (width, height) = qicut_editor::qicut_canvas_node_dimensions(node);
         min_x = min_x.min(node.x_px);
         min_y = min_y.min(node.y_px);
         max_x = max_x.max(node.x_px + width);

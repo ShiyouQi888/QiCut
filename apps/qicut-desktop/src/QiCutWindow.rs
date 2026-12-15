@@ -901,6 +901,11 @@ unsafe extern "system" fn qicut_window_proc(
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
                 }
+                if qicut_editor::qicut_begin_canvas_node_resize(canvas_x, canvas_y) {
+                    SetCapture(hwnd);
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
                 if qicut_handle_canvas_click(hwnd, lparam) {
                     qicut_layout_canvas_controls(hwnd);
                     qicut_layout_review_controls(hwnd);
@@ -1152,6 +1157,14 @@ unsafe extern "system" fn qicut_window_proc(
                         ((lparam >> 16) as i16) as i32,
                         client.right,
                         client.bottom,
+                    );
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
+                if qicut_editor::qicut_canvas_node_resize_active() {
+                    qicut_editor::qicut_update_canvas_node_resize(
+                        (lparam as i16) as i32,
+                        ((lparam >> 16) as i16) as i32,
                     );
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
@@ -1449,6 +1462,9 @@ unsafe extern "system" fn qicut_window_proc(
                 if qicut_canvas_viewport::qicut_cancel_canvas_minimap_drag() {
                     InvalidateRect(hwnd, null(), 0);
                 }
+                if qicut_editor::qicut_cancel_canvas_node_resize() {
+                    InvalidateRect(hwnd, null(), 0);
+                }
                 if qicut_color_shot_scrub::qicut_capture_lost(hwnd) {
                     InvalidateRect(hwnd, null(), 0);
                 }
@@ -1563,6 +1579,19 @@ unsafe extern "system" fn qicut_window_proc(
                         client.bottom,
                     );
                     ReleaseCapture();
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
+                if qicut_editor::qicut_canvas_node_resize_active() {
+                    qicut_editor::qicut_update_canvas_node_resize(
+                        (lparam as i16) as i32,
+                        ((lparam >> 16) as i16) as i32,
+                    );
+                    let result = qicut_editor::qicut_finish_canvas_node_resize();
+                    ReleaseCapture();
+                    if let Err(error) = result {
+                        qicut_set_status(format!("Canvas node resize failed: {error}"));
+                    }
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
                 }
@@ -2125,6 +2154,13 @@ unsafe extern "system" fn qicut_window_proc(
                 0
             }
             WM_KEYDOWN => {
+                if wparam as u32 == u32::from(VK_ESCAPE)
+                    && qicut_editor::qicut_cancel_canvas_node_resize()
+                {
+                    ReleaseCapture();
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
                 if wparam as u32 == u32::from(b'F')
                     && GetKeyState(VK_CONTROL as i32) < 0
                     && qicut_canvas_viewport::qicut_toggle_canvas_outline()

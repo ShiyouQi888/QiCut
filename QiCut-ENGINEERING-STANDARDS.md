@@ -33,6 +33,7 @@
 - Every mutation includes project_id, expected_revision, and operation_id. Conflicting writes fail explicitly.
 - Tool results include structured status, changed IDs, new revision, warnings, and machine-readable error codes.
 - MCP exposure is capability-based. Do not advertise rendering, import, or plugin operations until the implementation exists.
+- Canvas geometry limits must match across project validation, MCP documentation, hit testing, viewport overview, and rendering. Native drag previews stay transient and commit as one revision-checked undoable operation.
 
 ## Security
 

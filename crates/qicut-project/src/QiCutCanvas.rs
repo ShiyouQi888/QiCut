@@ -97,19 +97,27 @@ impl QiCutCanvasBoard {
                     "Canvas coordinates must be finite and within +/-1000000 pixels.",
                 );
             }
-            if node
-                .width_px
-                .is_some_and(|value| !value.is_finite() || !(40.0..=8_000.0).contains(&value))
-                || node
-                    .height_px
-                    .is_some_and(|value| !value.is_finite() || !(40.0..=8_000.0).contains(&value))
-                || node.z_index.is_some_and(|value| value < 1)
+            let is_group = matches!(&node.kind, QiCutCanvasNodeKind::Group { .. });
+            let (min_width, min_height, max_width, max_height) = if is_group {
+                (160.0, 120.0, 8_000.0, 8_000.0)
+            } else {
+                (160.0, 100.0, 1_600.0, 1_200.0)
+            };
+            if node.width_px.is_some_and(|value| {
+                !value.is_finite() || !(min_width..=max_width).contains(&value)
+            }) || node.height_px.is_some_and(|value| {
+                !value.is_finite() || !(min_height..=max_height).contains(&value)
+            }) || node.z_index.is_some_and(|value| value < 1)
             {
                 qicut_canvas_diagnostic(
                     &mut diagnostics,
                     "invalid_canvas_size",
                     &path,
-                    "Canvas dimensions must be 40-8000 pixels and z-index must be positive.",
+                    if is_group {
+                        "Canvas groups must be 160-8000 pixels wide and 120-8000 pixels high; z-index must be positive."
+                    } else {
+                        "Canvas cards must be 160-1600 pixels wide and 100-1200 pixels high; z-index must be positive."
+                    },
                 );
             }
             if node.created_by.as_ref().is_some_and(|author| {

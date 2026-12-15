@@ -755,6 +755,8 @@ The CLI shares the same builder and project store: `qicut canvas templates` prin
 
 Use `canvas.inspect` without `board_id` to list board IDs/names and node/edge counts, then pass a board ID to read its full data. `canvas.edit` applies 1–2000 operations as one project revision. Operations are `add_node`, `replace_node`, `delete_node`, `add_edge`, `delete_edge`, and `rename`. Deleting a node also removes attached edges; deleting a group clears its children’s parent references. A failed validation leaves the project unchanged. All edits share the durable undo/redo and idempotency transaction path.
 
+Canvas node dimensions are project pixels. Cards accept 160–1600 px width and 100–1200 px height; group frames accept 160–8000 px width and 120–8000 px height. The native workspace shows resize handles for selected nodes, applies these same bounds while dragging, preserves a registered image/video source aspect ratio for regular media cards when its probed dimensions are known, and commits the drag as one revision-checked undoable `canvas.edit` operation. Group frames can be resized from eight edges/corners; other cards resize from the lower-right handle. A lost mouse capture or Escape cancels the preview without changing the project revision.
+
 ```json
 {
   "project_id": "qicut-demo",

@@ -16,9 +16,7 @@ use windows_sys::Win32::{
 };
 
 use super::qicut_editor;
-use super::qicut_editor::{
-    QICUT_CANVAS_CARD_HEIGHT, QICUT_CANVAS_CARD_WIDTH, QiCutDesktopState, QiCutPreviewFrame,
-};
+use super::qicut_editor::{QiCutDesktopState, QiCutPreviewFrame};
 
 const QICUT_PANEL: COLORREF = 0x001C1B1A;
 const QICUT_PANEL_ALT: COLORREF = 0x00262422;
@@ -363,10 +361,7 @@ unsafe fn qicut_draw_canvas_board(
     state: &QiCutDesktopState,
     content: &RECT,
 ) {
-    use super::qicut_editor::{
-        QICUT_CANVAS_CARD_HEIGHT, QICUT_CANVAS_CARD_WIDTH, QICUT_CANVAS_ORIGIN_X,
-        QICUT_CANVAS_ORIGIN_Y,
-    };
+    use super::qicut_editor::{QICUT_CANVAS_ORIGIN_X, QICUT_CANVAS_ORIGIN_Y};
 
     let selected = state.project.as_ref().and_then(|project| {
         project
@@ -464,13 +459,7 @@ unsafe fn qicut_draw_canvas_board(
         .nodes
         .iter()
         .filter_map(|node| {
-            let rect = qicut_canvas_node_rect(
-                node,
-                origin_x,
-                origin_y,
-                QICUT_CANVAS_CARD_WIDTH,
-                QICUT_CANVAS_CARD_HEIGHT,
-            );
+            let rect = qicut_canvas_node_rect(node, origin_x, origin_y);
             let screen_rect = qicut_canvas_device_rect(rect, zoom, translate_x, translate_y);
             (screen_rect.right > content.left
                 && screen_rect.left < content.right
@@ -665,6 +654,43 @@ unsafe fn qicut_draw_canvas_board(
                 &qicut_canvas_truncate(&detail, detail_limit),
                 QICUT_TEXT_MUTED,
             );
+        }
+    }
+    if state.selected_canvas_node_ids.len() == 1
+        && let Some((node, rect)) = visible_nodes
+            .iter()
+            .find(|(node, _)| node.id == state.selected_canvas_node_ids[0])
+    {
+        let is_group = matches!(&node.kind, QiCutCanvasNodeKind::Group { .. });
+        let handle_size = 9.0 / zoom;
+        for (_, x, y) in super::qicut_canvas_viewport::qicut_canvas_resize_handle_points(
+            f64::from(rect.left),
+            f64::from(rect.top),
+            f64::from(rect.right - rect.left),
+            f64::from(rect.bottom - rect.top),
+            is_group,
+        ) {
+            let half = handle_size / 2.0;
+            let handle = RECT {
+                left: (x - half).round() as i32,
+                top: (y - half).round() as i32,
+                right: (x + half).round() as i32,
+                bottom: (y + half).round() as i32,
+            };
+            unsafe { qicut_fill_rect(hdc, handle, QICUT_ACCENT) };
+            let pen = unsafe { CreatePen(PS_SOLID, 1, QICUT_TEXT) };
+            if !pen.is_null() {
+                unsafe {
+                    let previous = SelectObject(hdc, pen as _);
+                    let _ = MoveToEx(hdc, handle.left, handle.top, std::ptr::null_mut());
+                    let _ = LineTo(hdc, handle.right, handle.top);
+                    let _ = LineTo(hdc, handle.right, handle.bottom);
+                    let _ = LineTo(hdc, handle.left, handle.bottom);
+                    let _ = LineTo(hdc, handle.left, handle.top);
+                    SelectObject(hdc, previous);
+                    DeleteObject(pen as _);
+                }
+            }
         }
     }
     unsafe { RestoreDC(hdc, saved_dc) };
@@ -1037,15 +1063,7 @@ unsafe fn qicut_draw_canvas_minimap(
         }
     }
     for node in &board.nodes {
-        let is_group = matches!(&node.kind, QiCutCanvasNodeKind::Group { .. });
-        let width = node
-            .width_px
-            .unwrap_or(f64::from(QICUT_CANVAS_CARD_WIDTH))
-            .clamp(160.0, if is_group { 8_000.0 } else { 360.0 });
-        let height = node
-            .height_px
-            .unwrap_or(f64::from(QICUT_CANVAS_CARD_HEIGHT))
-            .clamp(96.0, if is_group { 8_000.0 } else { 240.0 });
+        let (width, height) = qicut_editor::qicut_canvas_node_dimensions(node);
         let (left, top) =
             super::qicut_canvas_viewport::qicut_canvas_minimap_point(&layout, node.x_px, node.y_px);
         let (right, bottom) = super::qicut_canvas_viewport::qicut_canvas_minimap_point(
@@ -1123,26 +1141,12 @@ fn qicut_canvas_device_rect(rect: RECT, zoom: f64, translate_x: f64, translate_y
     }
 }
 
-fn qicut_canvas_node_rect(
-    node: &QiCutCanvasNode,
-    origin_x: i32,
-    origin_y: i32,
-    default_width: i32,
-    default_height: i32,
-) -> RECT {
+fn qicut_canvas_node_rect(node: &QiCutCanvasNode, origin_x: i32, origin_y: i32) -> RECT {
     let left = origin_x.saturating_add(node.x_px.round() as i32);
     let top = origin_y.saturating_add(node.y_px.round() as i32);
-    let is_group = matches!(&node.kind, QiCutCanvasNodeKind::Group { .. });
-    let width = node
-        .width_px
-        .unwrap_or(f64::from(default_width))
-        .round()
-        .clamp(160.0, if is_group { 8_000.0 } else { 360.0 }) as i32;
-    let height = node
-        .height_px
-        .unwrap_or(f64::from(default_height))
-        .round()
-        .clamp(96.0, if is_group { 8_000.0 } else { 240.0 }) as i32;
+    let (width, height) = qicut_editor::qicut_canvas_node_dimensions(node);
+    let width = width.round() as i32;
+    let height = height.round() as i32;
     RECT {
         left,
         top,
