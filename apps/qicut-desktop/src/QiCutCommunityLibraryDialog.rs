@@ -7,8 +7,8 @@ use std::{
 };
 
 use qicut_community::{
-    QiCutCommunityFilterItem, QiCutCommunityMediaItem, QiCutCommunityTextStyleItem,
-    qicut_search_community_media,
+    QiCutCommunityFilterItem, QiCutCommunityMediaItem, QiCutCommunityPageItem,
+    QiCutCommunityTextStyleItem, qicut_search_community_media,
 };
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
@@ -86,11 +86,13 @@ enum QiCutCommunityDialogEntry {
     Media(QiCutCommunityMediaItem),
     Filter(QiCutCommunityFilterItem),
     TextStyle(QiCutCommunityTextStyleItem),
+    Page(QiCutCommunityPageItem),
 }
 
 enum QiCutCommunitySelectedAction {
     Media(String),
     TextStyle(String),
+    Page(String),
 }
 
 pub(super) fn qicut_open(parent: HWND) -> Result<(), String> {
@@ -254,7 +256,9 @@ unsafe extern "system" fn qicut_community_window_proc(
                         0
                     }
                     (QICUT_COMMUNITY_RESULTS, QICUT_COMMUNITY_LBN_DBLCLK) => {
-                        if qicut_selected_is_filter(window) {
+                        if qicut_selected_is_page(window) {
+                            qicut_apply_selected_page(window);
+                        } else if qicut_selected_is_filter(window) {
                             qicut_apply_selected_filter(window);
                         } else if qicut_selected_is_text_style(window) {
                             qicut_apply_selected_text_style(window);
@@ -283,7 +287,9 @@ unsafe extern "system" fn qicut_community_window_proc(
                 0
             }
             WM_KEYDOWN if wparam as u16 == VK_RETURN => {
-                if qicut_selected_is_filter(window) {
+                if qicut_selected_is_page(window) {
+                    qicut_apply_selected_page(window);
+                } else if qicut_selected_is_filter(window) {
                     qicut_apply_selected_filter(window);
                 } else if qicut_selected_is_text_style(window) {
                     qicut_apply_selected_text_style(window);
@@ -338,6 +344,8 @@ unsafe fn qicut_create_controls(window: HWND) {
         "Stickers",
         "Community filters",
         "Text styles",
+        "Community effects",
+        "Community transitions",
     ] {
         let label = qicut_wide(label);
         unsafe { SendMessageW(category, CB_ADDSTRING, 0, label.as_ptr() as LPARAM) };
@@ -580,13 +588,15 @@ fn qicut_start_search(window: HWND, offset: usize, refresh: bool) {
         3 => "sticker",
         4 => "filter",
         5 => "text",
+        6 => "effect",
+        7 => "transition",
         _ => "music",
     }
     .to_owned();
-    let action_label = if category == "text" {
-        "Apply Text Style"
-    } else {
-        "Download and Add to Timeline"
+    let action_label = match category.as_str() {
+        "text" => "Apply Text Style",
+        "effect" | "transition" => "Apply at Playhead",
+        _ => "Download and Add to Timeline",
     };
     unsafe {
         SetWindowTextW(
@@ -712,7 +722,15 @@ fn qicut_decode_search_result(
         .get("items")
         .cloned()
         .ok_or_else(|| "Community catalog response has no items".to_owned())?;
-    let entries = if category == "filter" {
+    let entries = if matches!(category, "effect" | "transition") {
+        serde_json::from_value::<Vec<QiCutCommunityPageItem>>(items)
+            .map_err(|_| {
+                "Community catalog returned invalid effect or transition metadata".to_owned()
+            })?
+            .into_iter()
+            .map(QiCutCommunityDialogEntry::Page)
+            .collect::<Vec<_>>()
+    } else if category == "filter" {
         serde_json::from_value::<Vec<QiCutCommunityFilterItem>>(items)
             .map_err(|_| "Community catalog returned invalid filter metadata".to_owned())?
             .into_iter()
@@ -933,6 +951,15 @@ fn qicut_populate_results(window: HWND) {
                     item.by
                 )
             }
+            QiCutCommunityDialogEntry::Page(item) => {
+                format!(
+                    "{} · Community {} · {} · {:.1}s",
+                    qicut_entry_title(entry),
+                    item.category,
+                    item.by,
+                    item.duration_ms as f64 / 1000.0
+                )
+            }
         };
         let label = qicut_wide(&label);
         unsafe { SendMessageW(list, LB_ADDSTRING, 0, label.as_ptr() as LPARAM) };
@@ -1039,6 +1066,23 @@ fn qicut_select_current(window: HWND) {
                 false,
             )
         }
+        QiCutCommunityDialogEntry::Page(item) => {
+            let license = item.license.as_deref().unwrap_or("No license declared");
+            (
+                format!(
+                    "{}\r\n\r\nType: OpenFilm community {}\r\nDuration: {:.3} seconds\r\nCreator: {}\r\nPack: {}\r\nLicense: {license}\r\n\r\n{}\r\n\r\nExact versioned page ID:\r\n{}\r\n\r\nQiCut verifies the package files, converts supported static HTML and CSS into native composition layers, then places the result at the playhead on an unlocked overlay track. Effects begin at the playhead; transitions are centered there. Unsupported page behavior is reported before the timeline changes.",
+                    qicut_entry_title(&entry),
+                    item.category,
+                    item.duration_ms as f64 / 1000.0,
+                    item.by,
+                    qicut_pack_name(&item.group_name),
+                    item.about,
+                    item.id
+                ),
+                item.native_application_supported,
+                false,
+            )
+        }
     };
     unsafe {
         SetWindowTextW(
@@ -1070,6 +1114,7 @@ fn qicut_entry_title(entry: &QiCutCommunityDialogEntry) -> String {
         QiCutCommunityDialogEntry::Media(item) => (&item.name, &item.id),
         QiCutCommunityDialogEntry::Filter(item) => (&item.name, &item.id),
         QiCutCommunityDialogEntry::TextStyle(item) => (&item.name, &item.id),
+        QiCutCommunityDialogEntry::Page(item) => (&item.name, &item.id),
     };
     names
         .get("zh-CN")
@@ -1091,7 +1136,27 @@ fn qicut_entry_is_importable(entry: &QiCutCommunityDialogEntry) -> bool {
         }
         QiCutCommunityDialogEntry::Filter(_) => false,
         QiCutCommunityDialogEntry::TextStyle(_) => false,
+        QiCutCommunityDialogEntry::Page(_) => false,
     }
+}
+
+fn qicut_selected_is_page(window: HWND) -> bool {
+    qicut_community_context()
+        .lock()
+        .ok()
+        .and_then(|context| {
+            context.as_ref().and_then(|state| {
+                (state.window == window as isize)
+                    .then(|| {
+                        state
+                            .selected_index
+                            .and_then(|index| state.entries.get(index))
+                    })
+                    .flatten()
+                    .map(|entry| matches!(entry, QiCutCommunityDialogEntry::Page(_)))
+            })
+        })
+        .unwrap_or(false)
 }
 
 fn qicut_selected_is_text_style(window: HWND) -> bool {
@@ -1156,6 +1221,10 @@ fn qicut_take_selected(window: HWND) {
                     QiCutCommunityDialogEntry::Media(_) | QiCutCommunityDialogEntry::Filter(_) => {
                         None
                     }
+                    QiCutCommunityDialogEntry::Page(item) => Some((
+                        state.parent as HWND,
+                        QiCutCommunitySelectedAction::Page(item.community_asset_id.clone()),
+                    )),
                 })
         })
     });
@@ -1172,6 +1241,9 @@ fn qicut_take_selected(window: HWND) {
         }
         QiCutCommunitySelectedAction::TextStyle(text_style_id) => {
             qicut_editor::qicut_spawn_community_text_style_apply(parent, text_style_id)
+        }
+        QiCutCommunitySelectedAction::Page(community_asset_id) => {
+            qicut_editor::qicut_spawn_community_page_apply(parent, community_asset_id)
         }
     };
     match result {
@@ -1195,7 +1267,8 @@ fn qicut_apply_selected_filter(window: HWND) {
                         Some((state.parent as HWND, item.filter_id.clone()))
                     }
                     QiCutCommunityDialogEntry::Media(_)
-                    | QiCutCommunityDialogEntry::TextStyle(_) => None,
+                    | QiCutCommunityDialogEntry::TextStyle(_)
+                    | QiCutCommunityDialogEntry::Page(_) => None,
                 })
         })
     });
@@ -1226,6 +1299,7 @@ fn qicut_apply_selected_text_style(window: HWND) {
                     QiCutCommunityDialogEntry::Media(_) | QiCutCommunityDialogEntry::Filter(_) => {
                         None
                     }
+                    QiCutCommunityDialogEntry::Page(_) => None,
                 })
         })
     });
@@ -1234,6 +1308,36 @@ fn qicut_apply_selected_text_style(window: HWND) {
         return;
     };
     match qicut_editor::qicut_spawn_community_text_style_apply(parent, text_style_id) {
+        Ok(()) => qicut_close(window),
+        Err(error) => qicut_set_status(window, &error),
+    }
+}
+
+fn qicut_apply_selected_page(window: HWND) {
+    let selected = qicut_community_context().lock().ok().and_then(|context| {
+        context.as_ref().and_then(|state| {
+            (state.window == window as isize)
+                .then(|| {
+                    state
+                        .selected_index
+                        .and_then(|index| state.entries.get(index))
+                })
+                .flatten()
+                .and_then(|entry| match entry {
+                    QiCutCommunityDialogEntry::Page(item) => {
+                        Some((state.parent as HWND, item.community_asset_id.clone()))
+                    }
+                    QiCutCommunityDialogEntry::Media(_)
+                    | QiCutCommunityDialogEntry::Filter(_)
+                    | QiCutCommunityDialogEntry::TextStyle(_) => None,
+                })
+        })
+    });
+    let Some((parent, community_asset_id)) = selected else {
+        qicut_set_status(window, "Select a community effect or transition first");
+        return;
+    };
+    match qicut_editor::qicut_spawn_community_page_apply(parent, community_asset_id) {
         Ok(()) => qicut_close(window),
         Err(error) => qicut_set_status(window, &error),
     }

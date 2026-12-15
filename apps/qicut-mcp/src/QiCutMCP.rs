@@ -22110,131 +22110,23 @@ impl QiCutMcpServer {
                 "community page clip end time exceeds the supported range",
             );
         }
-        let temporary_directory = match tempfile::tempdir() {
-            Ok(directory) => directory,
-            Err(error) => {
-                return Self::response_error("COMMUNITY_PAGE_IMPORT_FAILED", error.to_string());
-            }
-        };
-        let files_directory = temporary_directory.path().join("files");
-        if let Err(error) = fs::create_dir_all(&files_directory) {
-            return Self::response_error("COMMUNITY_PAGE_IMPORT_FAILED", error.to_string());
-        }
-        if let Err(error) = fs::write(files_directory.join("overlay.html"), &download.overlay_html)
-        {
-            return Self::response_error("COMMUNITY_PAGE_IMPORT_FAILED", error.to_string());
-        }
-        let duration_seconds = format!("{:.3}", download.duration_ms as f64 / 1_000.0);
-        let wrapper_html = format!(
-            "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=1920,height=1080\"></head><body><section><iframe src=\"files/overlay.html#t=0,{duration_seconds}\"></iframe></section></body></html>"
-        );
-        let film_path = temporary_directory.path().join("film.html");
-        if let Err(error) = fs::write(&film_path, wrapper_html) {
-            return Self::response_error("COMMUNITY_PAGE_IMPORT_FAILED", error.to_string());
-        }
-        let imported = match QiCutOpenFilmImporter::from_environment()
-            .import_file(
-                &film_path,
-                "qicut_community_page_import",
-                download
-                    .name
-                    .get("en")
-                    .cloned()
-                    .unwrap_or_else(|| download.source_id.clone()),
-            )
-            .await
+        let imported = match qicut_community_media_library::qicut_import_community_page_composition(
+            &download,
+            &input.composition_id,
+            input.allow_partial.unwrap_or(false),
+        )
+        .await
         {
             Ok(imported) => imported,
             Err(error) => {
-                return Self::response_error("COMMUNITY_PAGE_IMPORT_FAILED", error.to_string());
+                return Self::response_error(error.code(), error.to_string());
             }
         };
-        let created_lut_files = imported.created_lut_files;
-        let created_font_files = imported.created_font_files;
-        let imported_project = imported.project;
-        let diagnostics = imported.diagnostics;
-        let skipped_element_count = imported.skipped_element_count;
+        let composition = imported.composition;
         let imported_clip_count = imported.imported_clip_count;
-        let mut compositions = imported_project.compositions;
-        let import_is_partial = skipped_element_count > 0 || !diagnostics.is_empty();
-        let imported_layer_count = compositions
-            .first()
-            .map_or(0, |composition| composition.layers.len());
-        let conversion_error = if imported_clip_count != 1 || compositions.len() != 1 {
-            Some("community page did not convert to exactly one native composition".to_owned())
-        } else if compositions[0].layers.is_empty() {
-            Some("community page has no layers supported by QiCut's native renderer".to_owned())
-        } else if !created_lut_files.is_empty() || !created_font_files.is_empty() {
-            Some("community page requires managed LUT or font sidecar files outside the static package subset".to_owned())
-        } else if !imported_project.assets.is_empty()
-            || !imported_project.fonts.is_empty()
-            || !imported_project.luts.is_empty()
-            || !imported_project.color_grade_layers.is_empty()
-        {
-            Some(
-                "community page requires media, fonts, or color assets outside the static package subset"
-                    .to_owned(),
-            )
-        } else if import_is_partial && !input.allow_partial.unwrap_or(false) {
-            Some(
-                "native page conversion reported unsupported content; inspect diagnostics and retry with allow_partial=true only if the omitted content is acceptable"
-                    .to_owned(),
-            )
-        } else {
-            None
-        };
-        if let Some(error) = conversion_error {
-            for path in created_lut_files.iter().chain(&created_font_files) {
-                let _ = fs::remove_file(path);
-            }
-            let diagnostics_summary = diagnostics
-                .iter()
-                .take(24)
-                .map(|diagnostic| {
-                    format!(
-                        "{} at {}: {}",
-                        diagnostic.code, diagnostic.path, diagnostic.message
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(" | ");
-            let omitted_diagnostics = diagnostics.len().saturating_sub(24);
-            return Self::response_error(
-                "COMMUNITY_PAGE_IMPORT_INCOMPLETE",
-                format!(
-                    "{error}; skipped elements: {skipped_element_count}; diagnostics: {diagnostics_summary}{}",
-                    if omitted_diagnostics > 0 {
-                        format!(" | {omitted_diagnostics} more diagnostics omitted")
-                    } else {
-                        String::new()
-                    }
-                ),
-            );
-        }
-        let mut composition = compositions
-            .pop()
-            .expect("one native composition was verified");
-        composition.id = input.composition_id.clone();
-        composition.name = format!(
-            "OpenFilm Community {}: {}",
-            download.category,
-            download
-                .name
-                .get("en")
-                .or_else(|| download.name.get("zh-CN"))
-                .cloned()
-                .unwrap_or_else(|| download.source_id.clone())
-        );
-        composition.source_document_path = None;
-        composition.provenance = Some(QiCutAssetProvenance {
-            source: format!(
-                "qicut://library/openfilm/community/{}@v{}-{}",
-                download.source_id, download.version, download.revision
-            ),
-            license: download.license.clone(),
-            attribution: Some(format!("OpenFilm community contributor: {}", download.by)),
-            generation: None,
-        });
+        let imported_layer_count = imported.imported_layer_count;
+        let skipped_element_count = imported.skipped_element_count;
+        let diagnostics = imported.diagnostics;
         let store = self.store.clone();
         let sequence_id = input.sequence_id.clone();
         let track_id = input.track_id.clone();
@@ -22253,20 +22145,6 @@ impl QiCutMcpServer {
         .await;
         let composition_id = input.composition_id;
         let clip_id = input.clip_id;
-        let committed = matches!(&apply_result, Ok(Ok(_)))
-            || self.store.snapshot().is_ok_and(|project| {
-                project.compositions.iter().any(|composition| {
-                    composition.id == composition_id
-                        && composition.provenance.as_ref().is_some_and(|provenance| {
-                            provenance.source.contains(&download.source_id)
-                        })
-                })
-            });
-        if !committed {
-            for path in created_lut_files.iter().chain(&created_font_files) {
-                let _ = fs::remove_file(path);
-            }
-        }
         match apply_result {
             Ok(Ok(mutation)) => Self::response_ok(json!({
                 "project_id": input.project_id,

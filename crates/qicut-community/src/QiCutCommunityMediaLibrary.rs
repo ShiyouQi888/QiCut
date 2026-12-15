@@ -23,6 +23,7 @@ pub use qicut_community_text_styles::{
 };
 #[path = "QiCutCommunityPages.rs"]
 mod qicut_community_pages;
+pub use qicut_community_pages::QiCutCommunityPageItem;
 use qicut_community_pages::QiCutCommunityPageRecord;
 #[path = "QiCutCommunityTemplates.rs"]
 mod qicut_community_templates;

@@ -16,7 +16,6 @@ path = "src/QiCutCommunity.rs"
 [dependencies]
 qicut-media.workspace = true
 qicut-openfilm.workspace = true
-qicut-preferences.workspace = true
 qicut-project.workspace = true
 qicut-services.workspace = true
 serde.workspace = true

@@ -1217,7 +1217,6 @@ version = "0.1.0"
 dependencies = [
  "qicut-media",
  "qicut-openfilm",
- "qicut-preferences",
  "qicut-project",
  "qicut-services",
  "serde",

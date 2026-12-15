@@ -26640,6 +26640,140 @@ pub(super) fn qicut_spawn_community_library_media(
     Ok(())
 }
 
+pub(super) fn qicut_spawn_community_page_apply(
+    hwnd: HWND,
+    community_asset_id: String,
+) -> Result<(), String> {
+    let (store, project, sequence_id) = qicut_operation_context()?;
+    let sequence = project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == sequence_id)
+        .ok_or_else(|| "The active sequence no longer exists".to_owned())?;
+    let track_id = sequence
+        .tracks
+        .iter()
+        .find(|track| track.kind == QiCutTrackKind::Overlay && !track.locked)
+        .map(|track| track.id.clone())
+        .ok_or_else(|| {
+            "Add or unlock an overlay track before applying a community effect or transition"
+                .to_owned()
+        })?;
+    let expected_revision = project.revision;
+    let playhead_us = qicut_current_playhead_us();
+    qicut_mark_busy("Verifying and importing OpenFilm community page…")?;
+    let stamp = qicut_timestamp();
+    let hwnd_token = hwnd as usize;
+    thread::spawn(move || {
+        let result = qicut_apply_community_page(
+            &store,
+            expected_revision,
+            &sequence_id,
+            &track_id,
+            &community_asset_id,
+            playhead_us,
+            stamp,
+        );
+        qicut_finish_operation(hwnd_token as HWND, result);
+    });
+    Ok(())
+}
+
+fn qicut_apply_community_page(
+    store: &QiCutProjectStore,
+    expected_revision: u64,
+    sequence_id: &str,
+    track_id: &str,
+    community_asset_id: &str,
+    playhead_us: u64,
+    stamp: u128,
+) -> Result<QiCutUiOperationResult, String> {
+    let download = qicut_community::qicut_download_community_page(community_asset_id)?;
+    let project = store.snapshot().map_err(|error| error.to_string())?;
+    if project.revision != expected_revision {
+        return Err(format!(
+            "Project changed while the community page was being verified (expected revision {expected_revision}, current revision {})",
+            project.revision
+        ));
+    }
+    let sequence = project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == sequence_id)
+        .ok_or_else(|| "The active sequence no longer exists".to_owned())?;
+    let track = sequence
+        .tracks
+        .iter()
+        .find(|track| track.id == track_id)
+        .ok_or_else(|| "The selected overlay track no longer exists".to_owned())?;
+    if track.kind != QiCutTrackKind::Overlay || track.locked {
+        return Err("The selected overlay track is locked or no longer available".to_owned());
+    }
+    let duration_us = download
+        .duration_ms
+        .checked_mul(1_000)
+        .filter(|duration| *duration > 0)
+        .ok_or_else(|| "Community page duration exceeds the timeline range".to_owned())?;
+    let start_us = match download.category.as_str() {
+        "effect" => playhead_us,
+        "transition" => playhead_us.checked_sub(duration_us / 2).ok_or_else(|| {
+            "Move the playhead to at least half the transition duration".to_owned()
+        })?,
+        _ => return Err("The selected community item is not an effect or transition".to_owned()),
+    };
+    if start_us.checked_add(duration_us).is_none() {
+        return Err("Community page clip end time exceeds the timeline range".to_owned());
+    }
+    let composition_id = format!("qicut_community_composition_{stamp:x}");
+    let clip_id = format!("qicut_community_clip_{stamp:x}");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .map_err(|error| error.to_string())?;
+    let imported = runtime
+        .block_on(qicut_community::qicut_import_community_page_composition(
+            &download,
+            &composition_id,
+            false,
+        ))
+        .map_err(|error| error.to_string())?;
+    store
+        .apply(
+            &format!("desktop_community_page_{stamp:x}"),
+            expected_revision,
+            QiCutEditCommand::ImportCommunityPageClip {
+                sequence_id: sequence_id.to_owned(),
+                track_id: track_id.to_owned(),
+                composition: imported.composition,
+                clip_id: clip_id.clone(),
+                start_us,
+            },
+        )
+        .map_err(|error| error.to_string())?;
+    let project = store.snapshot().map_err(|error| error.to_string())?;
+    let action = if download.category == "transition" {
+        "transition centered on the playhead"
+    } else {
+        "effect placed at the playhead"
+    };
+    let stale_note = if download.catalog_stale {
+        " using the last verified catalog because refresh failed"
+    } else {
+        ""
+    };
+    Ok(QiCutUiOperationResult {
+        status: format!(
+            "Applied community {} {action}{stale_note} ({} native layers, one undo step)",
+            download.category, imported.imported_layer_count
+        ),
+        project: Some(project),
+        selected_track_id: Some(track_id.to_owned()),
+        selected_clip_id: Some(clip_id),
+        playhead_us: Some(playhead_us),
+        preview: None,
+    })
+}
+
 pub(super) fn qicut_spawn_community_filter_apply(
     hwnd: HWND,
     filter_id: String,

@@ -2,11 +2,11 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-#[derive(Clone, Debug, Serialize)]
-pub(super) struct QiCutCommunityPageItem {
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct QiCutCommunityPageItem {
     /// Exact, versioned package ID accepted by `media.community_preview` and page application.
     pub id: String,
     pub community_asset_id: String,
