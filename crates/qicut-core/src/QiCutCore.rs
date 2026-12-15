@@ -335,6 +335,22 @@ pub struct QiCutTimelineClipKeyframesBatch {
     pub animations: Vec<QiCutAnimationTrack>,
 }
 
+/// A non-destructive set or exact removal in an atomic timeline keyframe patch.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum QiCutTimelineKeyframeMutation {
+    Upsert {
+        clip_id: String,
+        property: QiCutAnimatedProperty,
+        keyframe: Box<QiCutKeyframe>,
+    },
+    Remove {
+        clip_id: String,
+        property: QiCutAnimatedProperty,
+        at_us: u64,
+    },
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case")]
 pub enum QiCutEditCommand {
@@ -973,6 +989,10 @@ pub enum QiCutEditCommand {
     SetTimelineKeyframesBatch {
         sequence_id: String,
         targets: Vec<QiCutTimelineClipKeyframesBatch>,
+    },
+    PatchTimelineKeyframes {
+        sequence_id: String,
+        edits: Vec<QiCutTimelineKeyframeMutation>,
     },
     ApplyClipMotionPreset {
         clip_id: String,
@@ -6928,6 +6948,115 @@ fn apply_command(
                 }
                 if !found {
                     return Err(QiCutCoreError::NotFound(target.clip_id));
+                }
+            }
+            Ok(changed_ids)
+        }
+        QiCutEditCommand::PatchTimelineKeyframes { sequence_id, edits } => {
+            if edits.is_empty() || edits.len() > 2048 {
+                return Err(QiCutCoreError::InvalidOperation(
+                    "a timeline keyframe patch must include between 1 and 2048 mutations"
+                        .to_owned(),
+                ));
+            }
+
+            let mut unique_targets = Vec::with_capacity(edits.len());
+            for edit in &edits {
+                let (clip_id, property, at_us) = match edit {
+                    QiCutTimelineKeyframeMutation::Upsert {
+                        clip_id,
+                        property,
+                        keyframe,
+                    } => (clip_id.as_str(), *property, keyframe.at_us),
+                    QiCutTimelineKeyframeMutation::Remove {
+                        clip_id,
+                        property,
+                        at_us,
+                    } => (clip_id.as_str(), *property, *at_us),
+                };
+                let identity = (clip_id, property, at_us);
+                if unique_targets.contains(&identity) {
+                    return Err(QiCutCoreError::InvalidOperation(format!(
+                        "a timeline keyframe patch cannot edit the same key more than once: {clip_id} at {at_us}"
+                    )));
+                }
+                unique_targets.push(identity);
+            }
+
+            let sequence = project
+                .sequences
+                .iter_mut()
+                .find(|sequence| sequence.id == sequence_id)
+                .ok_or_else(|| QiCutCoreError::NotFound(sequence_id.clone()))?;
+            let mut changed_ids = Vec::with_capacity(edits.len().saturating_mul(3));
+            let mut seen_changed_ids = HashSet::with_capacity(edits.len().saturating_mul(3));
+            for edit in edits {
+                let (clip_id, property) = match &edit {
+                    QiCutTimelineKeyframeMutation::Upsert {
+                        clip_id, property, ..
+                    }
+                    | QiCutTimelineKeyframeMutation::Remove {
+                        clip_id, property, ..
+                    } => (clip_id.clone(), *property),
+                };
+                let mut location = None;
+                for track in &mut sequence.tracks {
+                    if let Some(clip) = track.clips.iter_mut().find(|clip| clip.id == clip_id) {
+                        if track.locked {
+                            return Err(QiCutCoreError::InvalidOperation(format!(
+                                "track is locked: {}",
+                                track.id
+                            )));
+                        }
+                        qicut_forget_clip_motion_properties(clip, std::slice::from_ref(&property));
+                        match edit {
+                            QiCutTimelineKeyframeMutation::Upsert { keyframe, .. } => {
+                                if let Some(animation) = clip
+                                    .animations
+                                    .iter_mut()
+                                    .find(|animation| animation.property == property)
+                                {
+                                    qicut_upsert_keyframe_at(&mut animation.keyframes, *keyframe);
+                                } else {
+                                    clip.animations.push(QiCutAnimationTrack {
+                                        property,
+                                        keyframes: vec![*keyframe],
+                                    });
+                                }
+                            }
+                            QiCutTimelineKeyframeMutation::Remove { at_us, .. } => {
+                                let animation_index = clip
+                                    .animations
+                                    .iter()
+                                    .position(|animation| animation.property == property)
+                                    .ok_or_else(|| {
+                                        QiCutCoreError::NotFound(format!(
+                                            "keyframe track {property:?} on clip {clip_id}"
+                                        ))
+                                    })?;
+                                if !qicut_remove_keyframe_at(
+                                    &mut clip.animations[animation_index].keyframes,
+                                    at_us,
+                                ) {
+                                    return Err(QiCutCoreError::NotFound(format!(
+                                        "keyframe at {at_us} on clip {clip_id}"
+                                    )));
+                                }
+                                if clip.animations[animation_index].keyframes.is_empty() {
+                                    clip.animations.remove(animation_index);
+                                }
+                            }
+                        }
+                        location = Some((track.id.clone(), clip.id.clone()));
+                        break;
+                    }
+                }
+                let (track_id, clip_id) =
+                    location.ok_or_else(|| QiCutCoreError::NotFound(clip_id.clone()))?;
+                for id in [sequence.id.clone(), track_id, clip_id] {
+                    if seen_changed_ids.insert(id.clone()) {
+                        changed_ids.push(id);
+                    }
                 }
             }
             Ok(changed_ids)

@@ -99,6 +99,7 @@ The native **Package…** toolbar menu provides the same package format. Desktop
 | timeline.ripple_trim_start | Trim or extend source head and ripple downstream linked groups while keeping the clip's timeline start fixed. Linkage defaults to true and remaps riders to the same host-source moment; set linkage=false to preserve rider starts. |
 | timeline.ripple_trim_to_playhead | Trim a selected clip's source-in or source-out edge to the playhead, then ripple downstream clips atomically. Linkage defaults to true and carries eligible riders with surviving main-track hosts; set linkage=false to preserve rider starts. |
 | timeline.move_keyframes | Move a Shift-selected group of clip keyframes across tracks/clips by one signed timeline delta in an atomic undoable edit. |
+| timeline.patch_keyframes | Upsert or remove exact clip keyframes across a sequence while preserving every unmentioned timestamp and property track. |
 | timeline.set_keyframes_batch | Replace selected property tracks on up to 999 clips in one sequence as one revision-checked undoable transaction; preserves every unlisted property track. |
 | skill.install | Install one standalone project Agent Skill by writing a validated `skills/<name>/SKILL.md`; no companion files or scripts are accepted. |
 | skill.update | Replace one standalone skill using the exact `content_sha256` from the project skill index; the prior Markdown is archived and stale updates are rejected. |
@@ -576,6 +577,8 @@ Position, scale, and anchor keyframes use `{ "kind": "vector2", "x": ..., "y": .
 ### Moving timeline keyframe groups
 
 `timeline.move_keyframes` accepts a common signed time offset plus references to existing clip keyframes. `at_us` uses the clip's original animation clock, so the same offset produces the same absolute timeline shift even when clips have different `animation_offset_us` values. All references must belong to the requested sequence, identify existing keyframes, and fit within the visible animation range of their clips. Locked tracks, duplicate references, missing keys, or any target outside a clip's visible range reject the whole move. If a moved key lands on an unselected key in the same property track, the destination key is replaced; selected keys move together without deleting one another. The batch limit is 2048 keys.
+
+`timeline.patch_keyframes` accepts `project_id`, `expected_revision`, `operation_id`, `sequence_id`, and 1–2048 `edits`. Each edit uses the MCP input schema's `action` discriminator: `upsert` supplies `clip_id`, `property`, and a typed `QiCutKeyframe` object; `remove` supplies `clip_id`, `property`, and exact `at_us`. Upsert inserts a timestamp or replaces only the key at that exact timestamp; remove must match an existing key. Other timestamps and properties are preserved. The clip must belong to the requested sequence and its track must be unlocked. Duplicate `(clip_id, property, at_us)` identities, missing clips/keys, invalid values or an invalid final project reject the complete undoable transaction. Use `timeline.set_keyframes_batch` when intentionally replacing whole property tracks instead.
 
 ```json
 {

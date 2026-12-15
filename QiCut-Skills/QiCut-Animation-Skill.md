@@ -16,6 +16,7 @@ OpenFilm 的 11 个内嵌动态贴纸可通过 `media.library_search` / `media.l
 - 锚点是相对适配框中心的 x/y 像素偏移，各轴范围为 ±65536；锚点必须与缩放或旋转变化一起预览，确认变换方向与画面边界。
 - 一个时间线片段需要同时改变多个属性时，优先用 `clip.set_keyframes_batch` 在单次事务提交 1–32 条不同属性轨道；只改单一属性时用 `clip.set_keyframes`。该操作会替换所列属性的完整关键帧列表，未列出的轨道保持不变。提交前确认目标片段、局部时间、属性值和缓动；提交后读回关键帧并用 `preview.render_frame` 在关键时间点及中间时间点检查插值。
 - 要给一组镜头同步建立动画，使用 `timeline.set_keyframes_batch`：在同一序列中最多选择 999 个不同片段，每个片段提交 1–32 条属性轨道，全部共享一次 revision 检查、撤销记录和 operation ID。每个目标只替换列出的属性轨，其他动画保留；提交前读取目标片段、序列和 revision，提交后再检查关键帧并渲染代表帧。单个片段仍优先使用 `clip.set_keyframes_batch`。
+- 要跨多个片段只改若干指定关键帧而保留同轨其它时刻，使用 `timeline.patch_keyframes`，每次最多 2048 个 `upsert`/`remove` 操作。`upsert` 只替换同一属性、同一时间点的值，或按时间插入新点；`remove` 必须命中精确已有时间。每个目标由 `clip_id + property + at_us` 唯一标识；不要在一笔编辑中重复目标。所有目标在一个 sequence、都位于未锁定轨道，并共享同一 revision、撤销事务与 operation ID。需要重写完整属性轨时才使用 `timeline.set_keyframes_batch`。
 
 ## 字幕关键帧动画
 
