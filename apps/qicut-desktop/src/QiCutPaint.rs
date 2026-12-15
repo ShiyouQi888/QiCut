@@ -1,8 +1,8 @@
 use std::{ffi::c_void, mem::size_of, path::Path};
 
 use qicut_project::{
-    QiCutAnimatedProperty, QiCutAssetKind, QiCutCanvasNode, QiCutCanvasNodeKind, QiCutClip,
-    QiCutClipSource, QiCutEffect, QiCutProject, QiCutReviewRegion, QiCutSequence,
+    QiCutAnimatedProperty, QiCutAssetKind, QiCutCanvasBoard, QiCutCanvasNode, QiCutCanvasNodeKind,
+    QiCutClip, QiCutClipSource, QiCutEffect, QiCutProject, QiCutReviewRegion, QiCutSequence,
     QiCutTimelineMarkerColor, QiCutTrack, QiCutTrackKind, qicut_timeline_marker_position_us,
 };
 use windows_sys::Win32::{
@@ -16,7 +16,9 @@ use windows_sys::Win32::{
 };
 
 use super::qicut_editor;
-use super::qicut_editor::{QiCutDesktopState, QiCutPreviewFrame};
+use super::qicut_editor::{
+    QICUT_CANVAS_CARD_HEIGHT, QICUT_CANVAS_CARD_WIDTH, QiCutDesktopState, QiCutPreviewFrame,
+};
 
 const QICUT_PANEL: COLORREF = 0x001C1B1A;
 const QICUT_PANEL_ALT: COLORREF = 0x00262422;
@@ -525,33 +527,35 @@ unsafe fn qicut_draw_canvas_board(
             );
         }
     }
-    let edge_pen = unsafe { CreatePen(PS_SOLID, 2, QICUT_TEXT_MUTED) };
-    if !edge_pen.is_null() {
-        unsafe {
-            let previous = SelectObject(hdc, edge_pen as _);
-            for edge in &board.edges {
-                let Some((_, source_rect)) =
-                    visible_nodes.iter().find(|(node, _)| node.id == edge.from)
-                else {
-                    continue;
-                };
-                let Some((_, target_rect)) =
-                    visible_nodes.iter().find(|(node, _)| node.id == edge.to)
-                else {
-                    continue;
-                };
-                let start_x = source_rect.right;
-                let start_y = source_rect.top + (source_rect.bottom - source_rect.top) / 2;
-                let end_x = target_rect.left;
-                let end_y = target_rect.top + (target_rect.bottom - target_rect.top) / 2;
-                let middle_x = start_x + (end_x - start_x) / 2;
-                let _ = MoveToEx(hdc, start_x, start_y, std::ptr::null_mut());
-                let _ = LineTo(hdc, middle_x, start_y);
-                let _ = LineTo(hdc, middle_x, end_y);
-                let _ = LineTo(hdc, end_x, end_y);
+    if state.canvas_wires_visible.unwrap_or(true) {
+        let edge_pen = unsafe { CreatePen(PS_SOLID, 2, QICUT_TEXT_MUTED) };
+        if !edge_pen.is_null() {
+            unsafe {
+                let previous = SelectObject(hdc, edge_pen as _);
+                for edge in &board.edges {
+                    let Some((_, source_rect)) =
+                        visible_nodes.iter().find(|(node, _)| node.id == edge.from)
+                    else {
+                        continue;
+                    };
+                    let Some((_, target_rect)) =
+                        visible_nodes.iter().find(|(node, _)| node.id == edge.to)
+                    else {
+                        continue;
+                    };
+                    let start_x = source_rect.right;
+                    let start_y = source_rect.top + (source_rect.bottom - source_rect.top) / 2;
+                    let end_x = target_rect.left;
+                    let end_y = target_rect.top + (target_rect.bottom - target_rect.top) / 2;
+                    let middle_x = start_x + (end_x - start_x) / 2;
+                    let _ = MoveToEx(hdc, start_x, start_y, std::ptr::null_mut());
+                    let _ = LineTo(hdc, middle_x, start_y);
+                    let _ = LineTo(hdc, middle_x, end_y);
+                    let _ = LineTo(hdc, end_x, end_y);
+                }
+                SelectObject(hdc, previous);
+                DeleteObject(edge_pen as _);
             }
-            SelectObject(hdc, previous);
-            DeleteObject(edge_pen as _);
         }
     }
 
@@ -697,6 +701,198 @@ unsafe fn qicut_draw_canvas_board(
                 "Select a media item, then click here to add it. Create a note from the inspector.",
                 QICUT_TEXT_MUTED,
             );
+        }
+    }
+    unsafe {
+        qicut_draw_canvas_view_controls(hdc, state, content);
+        qicut_draw_canvas_minimap(hdc, state, board, content);
+    }
+}
+
+unsafe fn qicut_draw_canvas_view_controls(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    state: &QiCutDesktopState,
+    content: &RECT,
+) {
+    let Some([map_button, wires_button]) =
+        super::qicut_canvas_viewport::qicut_canvas_view_control_rects(*content)
+    else {
+        return;
+    };
+    unsafe {
+        qicut_draw_canvas_view_toggle(
+            hdc,
+            map_button,
+            if state.canvas_minimap_visible {
+                "Map ✓"
+            } else {
+                "Map"
+            },
+            state.canvas_minimap_visible,
+        );
+        let wires_visible = state.canvas_wires_visible.unwrap_or(true);
+        qicut_draw_canvas_view_toggle(
+            hdc,
+            wires_button,
+            if wires_visible { "Wire ✓" } else { "Wire ·" },
+            wires_visible,
+        );
+    }
+}
+
+unsafe fn qicut_draw_canvas_view_toggle(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    rect: RECT,
+    label: &str,
+    active: bool,
+) {
+    unsafe {
+        qicut_fill_rect(
+            hdc,
+            rect,
+            if active { 0x003A_514A } else { QICUT_PANEL_ALT },
+        )
+    };
+    let border = unsafe {
+        CreatePen(
+            PS_SOLID,
+            1,
+            if active { QICUT_ACCENT } else { QICUT_BORDER },
+        )
+    };
+    if !border.is_null() {
+        unsafe {
+            let previous = SelectObject(hdc, border as _);
+            let _ = MoveToEx(hdc, rect.left, rect.top, std::ptr::null_mut());
+            let _ = LineTo(hdc, rect.right, rect.top);
+            let _ = LineTo(hdc, rect.right, rect.bottom);
+            let _ = LineTo(hdc, rect.left, rect.bottom);
+            let _ = LineTo(hdc, rect.left, rect.top);
+            SelectObject(hdc, previous);
+            DeleteObject(border as _);
+        }
+    }
+    unsafe { qicut_draw_text(hdc, rect.left + 7, rect.top + 6, label, QICUT_TEXT) };
+}
+
+unsafe fn qicut_draw_canvas_minimap(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    state: &QiCutDesktopState,
+    board: &QiCutCanvasBoard,
+    content: &RECT,
+) {
+    let Some(layout) = state.canvas_minimap_drag.or_else(|| {
+        super::qicut_canvas_viewport::qicut_canvas_minimap_layout(
+            state,
+            content.right + 280,
+            content.bottom + 24,
+        )
+    }) else {
+        return;
+    };
+    unsafe {
+        qicut_fill_rect(hdc, layout.panel, QICUT_PANEL_ALT);
+        qicut_fill_rect(hdc, layout.map, QICUT_CANVAS);
+        qicut_draw_text(
+            hdc,
+            layout.panel.left + 8,
+            layout.panel.top + 7,
+            "OVERVIEW",
+            QICUT_TEXT_MUTED,
+        );
+    }
+    let panel_border = unsafe { CreatePen(PS_SOLID, 1, QICUT_BORDER) };
+    if !panel_border.is_null() {
+        unsafe {
+            let previous = SelectObject(hdc, panel_border as _);
+            let _ = MoveToEx(
+                hdc,
+                layout.panel.left,
+                layout.panel.top,
+                std::ptr::null_mut(),
+            );
+            let _ = LineTo(hdc, layout.panel.right, layout.panel.top);
+            let _ = LineTo(hdc, layout.panel.right, layout.panel.bottom);
+            let _ = LineTo(hdc, layout.panel.left, layout.panel.bottom);
+            let _ = LineTo(hdc, layout.panel.left, layout.panel.top);
+            SelectObject(hdc, previous);
+            DeleteObject(panel_border as _);
+        }
+    }
+    for node in &board.nodes {
+        let is_group = matches!(&node.kind, QiCutCanvasNodeKind::Group { .. });
+        let width = node
+            .width_px
+            .unwrap_or(f64::from(QICUT_CANVAS_CARD_WIDTH))
+            .clamp(160.0, if is_group { 8_000.0 } else { 360.0 });
+        let height = node
+            .height_px
+            .unwrap_or(f64::from(QICUT_CANVAS_CARD_HEIGHT))
+            .clamp(96.0, if is_group { 8_000.0 } else { 240.0 });
+        let (left, top) =
+            super::qicut_canvas_viewport::qicut_canvas_minimap_point(&layout, node.x_px, node.y_px);
+        let (right, bottom) = super::qicut_canvas_viewport::qicut_canvas_minimap_point(
+            &layout,
+            node.x_px + width,
+            node.y_px + height,
+        );
+        let rect = RECT {
+            left: left.max(layout.map.left),
+            top: top.max(layout.map.top),
+            right: right
+                .min(layout.map.right)
+                .max((left.max(layout.map.left) + 2).min(layout.map.right)),
+            bottom: bottom
+                .min(layout.map.bottom)
+                .max((top.max(layout.map.top) + 2).min(layout.map.bottom)),
+        };
+        if rect.left >= layout.map.right || rect.top >= layout.map.bottom {
+            continue;
+        }
+        let selected = state
+            .selected_canvas_node_ids
+            .iter()
+            .any(|selected_id| selected_id == &node.id);
+        let color = if selected {
+            QICUT_ACCENT
+        } else {
+            match &node.kind {
+                QiCutCanvasNodeKind::Note { .. } => 0x0050_7165,
+                QiCutCanvasNodeKind::Asset { .. } => 0x0047_5874,
+                QiCutCanvasNodeKind::Group { .. } => 0x0061_6469,
+                QiCutCanvasNodeKind::Generation { .. } => 0x006A_5B74,
+                QiCutCanvasNodeKind::Cut => 0x0048_6A5E,
+            }
+        };
+        unsafe { qicut_fill_rect(hdc, rect, color) };
+    }
+    let (view_left, view_top) = super::qicut_canvas_viewport::qicut_canvas_minimap_point(
+        &layout,
+        layout.view_world_left,
+        layout.view_world_top,
+    );
+    let (view_right, view_bottom) = super::qicut_canvas_viewport::qicut_canvas_minimap_point(
+        &layout,
+        layout.view_world_right,
+        layout.view_world_bottom,
+    );
+    let view_rect = RECT {
+        left: view_left.clamp(layout.map.left, layout.map.right - 1),
+        top: view_top.clamp(layout.map.top, layout.map.bottom - 1),
+        right: view_right.clamp(layout.map.left + 1, layout.map.right),
+        bottom: view_bottom.clamp(layout.map.top + 1, layout.map.bottom),
+    };
+    let viewport_pen = unsafe { CreatePen(PS_SOLID, 1, QICUT_WAVEFORM) };
+    if !viewport_pen.is_null() {
+        unsafe {
+            let previous = SelectObject(hdc, viewport_pen as _);
+            let _ = MoveToEx(hdc, view_rect.left, view_rect.top, std::ptr::null_mut());
+            let _ = LineTo(hdc, view_rect.right, view_rect.top);
+            let _ = LineTo(hdc, view_rect.right, view_rect.bottom);
+            let _ = LineTo(hdc, view_rect.left, view_rect.bottom);
+            let _ = LineTo(hdc, view_rect.left, view_rect.top);
+            SelectObject(hdc, previous);
+            DeleteObject(viewport_pen as _);
         }
     }
 }

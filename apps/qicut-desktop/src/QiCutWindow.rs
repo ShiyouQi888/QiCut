@@ -862,6 +862,27 @@ unsafe extern "system" fn qicut_window_proc(
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
                 }
+                let canvas_x = (lparam as i16) as i32;
+                let canvas_y = ((lparam >> 16) as i16) as i32;
+                if qicut_canvas_viewport::qicut_handle_canvas_view_control_click(
+                    canvas_x,
+                    canvas_y,
+                    scope_client.right,
+                    scope_client.bottom,
+                ) {
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
+                if qicut_canvas_viewport::qicut_begin_canvas_minimap_drag(
+                    canvas_x,
+                    canvas_y,
+                    scope_client.right,
+                    scope_client.bottom,
+                ) {
+                    SetCapture(hwnd);
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
                 if qicut_handle_canvas_click(hwnd, lparam) {
                     qicut_layout_canvas_controls(hwnd);
                     qicut_layout_review_controls(hwnd);
@@ -1107,6 +1128,16 @@ unsafe extern "system" fn qicut_window_proc(
                 qicut_track_mouse_leave(hwnd);
                 let mut client = RECT::default();
                 GetClientRect(hwnd, &mut client);
+                if qicut_canvas_viewport::qicut_canvas_minimap_drag_active() {
+                    qicut_canvas_viewport::qicut_update_canvas_minimap_drag(
+                        (lparam as i16) as i32,
+                        ((lparam >> 16) as i16) as i32,
+                        client.right,
+                        client.bottom,
+                    );
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
                 if qicut_editor::qicut_color_style_strength_drag_active() {
                     if let Err(error) = qicut_editor::qicut_update_color_style_strength_drag(
                         hwnd,
@@ -1397,6 +1428,9 @@ unsafe extern "system" fn qicut_window_proc(
                 DefWindowProcW(hwnd, message, wparam, lparam)
             }
             WM_CAPTURECHANGED => {
+                if qicut_canvas_viewport::qicut_cancel_canvas_minimap_drag() {
+                    InvalidateRect(hwnd, null(), 0);
+                }
                 if qicut_color_shot_scrub::qicut_capture_lost(hwnd) {
                     InvalidateRect(hwnd, null(), 0);
                 }
@@ -1501,6 +1535,19 @@ unsafe extern "system" fn qicut_window_proc(
                 0
             }
             WM_LBUTTONUP => {
+                if qicut_canvas_viewport::qicut_canvas_minimap_drag_active() {
+                    let mut client = RECT::default();
+                    GetClientRect(hwnd, &mut client);
+                    qicut_canvas_viewport::qicut_finish_canvas_minimap_drag(
+                        (lparam as i16) as i32,
+                        ((lparam >> 16) as i16) as i32,
+                        client.right,
+                        client.bottom,
+                    );
+                    ReleaseCapture();
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
                 if qicut_color_shot_scrub::qicut_finish(hwnd, (lparam as i16) as i32) {
                     InvalidateRect(hwnd, null(), 0);
                     return 0;

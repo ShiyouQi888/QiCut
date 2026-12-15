@@ -1,4 +1,5 @@
 use qicut_project::QiCutCanvasNodeKind;
+use windows_sys::Win32::Foundation::RECT;
 
 use super::qicut_editor::{
     self, QICUT_CANVAS_CARD_HEIGHT, QICUT_CANVAS_CARD_WIDTH, QICUT_CANVAS_ORIGIN_X,
@@ -10,6 +11,46 @@ const QICUT_CANVAS_MAX_ZOOM_PERCENT: u16 = 400;
 const QICUT_CANVAS_MAX_PAN_PX: i64 = 10_000_000;
 const QICUT_CANVAS_WHEEL_DELTA: i32 = 120;
 const QICUT_CANVAS_PAN_STEP_PX: i32 = 64;
+const QICUT_CANVAS_MINIMAP_WIDTH_PX: i32 = 188;
+const QICUT_CANVAS_MINIMAP_HEIGHT_PX: i32 = 140;
+
+#[derive(Clone, Copy)]
+pub(super) struct QiCutCanvasMinimapLayout {
+    pub(super) panel: RECT,
+    pub(super) map: RECT,
+    pub(super) world_left: f64,
+    pub(super) world_top: f64,
+    pub(super) world_right: f64,
+    pub(super) world_bottom: f64,
+    pub(super) view_world_left: f64,
+    pub(super) view_world_top: f64,
+    pub(super) view_world_right: f64,
+    pub(super) view_world_bottom: f64,
+}
+
+fn qicut_canvas_view_world_bounds(
+    state: &QiCutDesktopState,
+    client_width: i32,
+    client_height: i32,
+) -> (f64, f64, f64, f64) {
+    let view_left = 220.0;
+    let view_top = 84.0;
+    let view_right = f64::from((client_width - 280).max(400));
+    let view_bottom = f64::from((client_height - 24).max(100));
+    let zoom = qicut_canvas_zoom_factor(state);
+    let origin_x = f64::from(QICUT_CANVAS_ORIGIN_X + state.canvas_pan_x);
+    let origin_y = f64::from(QICUT_CANVAS_ORIGIN_Y + state.canvas_pan_y);
+    (
+        (view_left - origin_x) / zoom,
+        (view_top - origin_y) / zoom,
+        (view_right - origin_x) / zoom,
+        (view_bottom - origin_y) / zoom,
+    )
+}
+
+fn qicut_canvas_rect_contains(rect: RECT, x: i32, y: i32) -> bool {
+    x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom
+}
 
 pub(super) fn qicut_canvas_zoom_factor(state: &QiCutDesktopState) -> f64 {
     f64::from(
@@ -119,6 +160,294 @@ pub(super) fn qicut_canvas_viewport_center(client_width: i32, client_height: i32
     let view_right = (client_width - 280).max(400);
     let view_bottom = (client_height - 24).max(100);
     ((view_left + view_right) / 2, (view_top + view_bottom) / 2)
+}
+
+pub(super) fn qicut_canvas_view_control_rects(content: RECT) -> Option<[RECT; 2]> {
+    const MAP_BUTTON_WIDTH: i32 = 58;
+    const WIRES_BUTTON_WIDTH: i32 = 66;
+    const BUTTON_HEIGHT: i32 = 26;
+    const GAP: i32 = 6;
+    const RIGHT_MARGIN: i32 = 12;
+    let wires_right = content.right.checked_sub(RIGHT_MARGIN)?;
+    let wires_left = wires_right.checked_sub(WIRES_BUTTON_WIDTH)?;
+    let map_right = wires_left.checked_sub(GAP)?;
+    let map_left = map_right.checked_sub(MAP_BUTTON_WIDTH)?;
+    if map_left < content.left + 24 {
+        return None;
+    }
+    let top = content.bottom.checked_sub(BUTTON_HEIGHT + 9)?;
+    let bottom = top.checked_add(BUTTON_HEIGHT)?;
+    Some([
+        RECT {
+            left: map_left,
+            top,
+            right: map_right,
+            bottom,
+        },
+        RECT {
+            left: wires_left,
+            top,
+            right: wires_right,
+            bottom,
+        },
+    ])
+}
+
+pub(super) fn qicut_canvas_minimap_layout(
+    state: &QiCutDesktopState,
+    client_width: i32,
+    client_height: i32,
+) -> Option<QiCutCanvasMinimapLayout> {
+    if !state.canvas_minimap_visible {
+        return None;
+    }
+    let board = state
+        .project
+        .as_ref()?
+        .canvases
+        .iter()
+        .find(|board| Some(&board.id) == state.selected_canvas_board_id.as_ref())?;
+    let content_right = (client_width - 280).max(400);
+    let content_bottom = (client_height - 24).max(100);
+    let panel_right = content_right - 12;
+    let panel_bottom = content_bottom - 52;
+    if panel_bottom <= 102 {
+        return None;
+    }
+    let panel_top = (panel_bottom - QICUT_CANVAS_MINIMAP_HEIGHT_PX).max(54);
+    let panel_left = (panel_right - QICUT_CANVAS_MINIMAP_WIDTH_PX).max(232);
+    if panel_right - panel_left < 144 {
+        return None;
+    }
+    let panel = RECT {
+        left: panel_left,
+        top: panel_top,
+        right: panel_right,
+        bottom: panel_bottom,
+    };
+    let map = RECT {
+        left: panel.left + 8,
+        top: panel.top + 24,
+        right: panel.right - 8,
+        bottom: panel.bottom - 8,
+    };
+    if map.right - map.left < 24 || map.bottom - map.top < 24 {
+        return None;
+    }
+
+    let (view_world_left, view_world_top, view_world_right, view_world_bottom) =
+        qicut_canvas_view_world_bounds(state, client_width, client_height);
+    let mut world_left = view_world_left;
+    let mut world_top = view_world_top;
+    let mut world_right = view_world_right;
+    let mut world_bottom = view_world_bottom;
+    for node in &board.nodes {
+        let is_group = matches!(&node.kind, QiCutCanvasNodeKind::Group { .. });
+        let width = node
+            .width_px
+            .unwrap_or(f64::from(QICUT_CANVAS_CARD_WIDTH))
+            .clamp(160.0, if is_group { 8_000.0 } else { 360.0 });
+        let height = node
+            .height_px
+            .unwrap_or(f64::from(QICUT_CANVAS_CARD_HEIGHT))
+            .clamp(96.0, if is_group { 8_000.0 } else { 240.0 });
+        world_left = world_left.min(node.x_px);
+        world_top = world_top.min(node.y_px);
+        world_right = world_right.max(node.x_px + width);
+        world_bottom = world_bottom.max(node.y_px + height);
+    }
+
+    let width = (world_right - world_left).max(1.0);
+    let height = (world_bottom - world_top).max(1.0);
+    let center_x = (world_left + world_right) / 2.0;
+    let center_y = (world_top + world_bottom) / 2.0;
+    let map_aspect = f64::from(map.right - map.left) / f64::from(map.bottom - map.top);
+    let world_aspect = width / height;
+    let (width, height) = if world_aspect < map_aspect {
+        (height * map_aspect, height)
+    } else {
+        (width, width / map_aspect)
+    };
+    let padded_width = width * 1.16;
+    let padded_height = height * 1.16;
+    Some(QiCutCanvasMinimapLayout {
+        panel,
+        map,
+        world_left: center_x - padded_width / 2.0,
+        world_top: center_y - padded_height / 2.0,
+        world_right: center_x + padded_width / 2.0,
+        world_bottom: center_y + padded_height / 2.0,
+        view_world_left,
+        view_world_top,
+        view_world_right,
+        view_world_bottom,
+    })
+}
+
+pub(super) fn qicut_canvas_minimap_point(
+    layout: &QiCutCanvasMinimapLayout,
+    world_x: f64,
+    world_y: f64,
+) -> (i32, i32) {
+    let width = (layout.world_right - layout.world_left).max(f64::EPSILON);
+    let height = (layout.world_bottom - layout.world_top).max(f64::EPSILON);
+    let x = (f64::from(layout.map.left)
+        + (world_x - layout.world_left) / width * f64::from(layout.map.right - layout.map.left))
+    .round() as i32;
+    let y = (f64::from(layout.map.top)
+        + (world_y - layout.world_top) / height * f64::from(layout.map.bottom - layout.map.top))
+    .round() as i32;
+    (x, y)
+}
+
+pub(super) fn qicut_handle_canvas_view_control_click(
+    x: i32,
+    y: i32,
+    client_width: i32,
+    client_height: i32,
+) -> bool {
+    let Some(mut state) = qicut_editor::qicut_lock_state() else {
+        return false;
+    };
+    if !state.canvas_panel_open {
+        return false;
+    }
+    let content = RECT {
+        left: 220,
+        top: 46,
+        right: (client_width - 280).max(400),
+        bottom: (client_height - 24).max(100),
+    };
+    let Some([map_button, wires_button]) = qicut_canvas_view_control_rects(content) else {
+        return false;
+    };
+    if qicut_canvas_rect_contains(map_button, x, y) {
+        state.canvas_minimap_visible = !state.canvas_minimap_visible;
+        return true;
+    }
+    if qicut_canvas_rect_contains(wires_button, x, y) {
+        state.canvas_wires_visible = Some(!state.canvas_wires_visible.unwrap_or(true));
+        return true;
+    }
+    false
+}
+
+fn qicut_pan_canvas_minimap_to_locked(
+    state: &mut QiCutDesktopState,
+    layout: QiCutCanvasMinimapLayout,
+    screen_x: i32,
+    screen_y: i32,
+    client_width: i32,
+    client_height: i32,
+) {
+    let ratio_x = (screen_x - layout.map.left) as f64
+        / f64::from((layout.map.right - layout.map.left).max(1));
+    let ratio_y =
+        (screen_y - layout.map.top) as f64 / f64::from((layout.map.bottom - layout.map.top).max(1));
+    let world_x =
+        layout.world_left + ratio_x.clamp(0.0, 1.0) * (layout.world_right - layout.world_left);
+    let world_y =
+        layout.world_top + ratio_y.clamp(0.0, 1.0) * (layout.world_bottom - layout.world_top);
+    let zoom = qicut_canvas_zoom_factor(state);
+    let (view_center_x, view_center_y) = qicut_canvas_viewport_center(client_width, client_height);
+    state.canvas_pan_x =
+        (f64::from(view_center_x) - f64::from(QICUT_CANVAS_ORIGIN_X) - world_x * zoom)
+            .round()
+            .clamp(
+                -(QICUT_CANVAS_MAX_PAN_PX as f64),
+                QICUT_CANVAS_MAX_PAN_PX as f64,
+            ) as i32;
+    state.canvas_pan_y =
+        (f64::from(view_center_y) - f64::from(QICUT_CANVAS_ORIGIN_Y) - world_y * zoom)
+            .round()
+            .clamp(
+                -(QICUT_CANVAS_MAX_PAN_PX as f64),
+                QICUT_CANVAS_MAX_PAN_PX as f64,
+            ) as i32;
+}
+
+pub(super) fn qicut_begin_canvas_minimap_drag(
+    screen_x: i32,
+    screen_y: i32,
+    client_width: i32,
+    client_height: i32,
+) -> bool {
+    let Some(mut state) = qicut_editor::qicut_lock_state() else {
+        return false;
+    };
+    if !state.canvas_panel_open || !state.canvas_minimap_visible {
+        return false;
+    }
+    let Some(layout) = qicut_canvas_minimap_layout(&state, client_width, client_height) else {
+        return false;
+    };
+    if !qicut_canvas_rect_contains(layout.map, screen_x, screen_y) {
+        return false;
+    }
+    state.canvas_minimap_drag = Some(layout);
+    qicut_pan_canvas_minimap_to_locked(
+        &mut state,
+        layout,
+        screen_x,
+        screen_y,
+        client_width,
+        client_height,
+    );
+    true
+}
+
+pub(super) fn qicut_canvas_minimap_drag_active() -> bool {
+    qicut_editor::qicut_lock_state().is_some_and(|state| state.canvas_minimap_drag.is_some())
+}
+
+pub(super) fn qicut_update_canvas_minimap_drag(
+    screen_x: i32,
+    screen_y: i32,
+    client_width: i32,
+    client_height: i32,
+) {
+    let Some(mut state) = qicut_editor::qicut_lock_state() else {
+        return;
+    };
+    let Some(layout) = state.canvas_minimap_drag else {
+        return;
+    };
+    qicut_pan_canvas_minimap_to_locked(
+        &mut state,
+        layout,
+        screen_x,
+        screen_y,
+        client_width,
+        client_height,
+    );
+}
+
+pub(super) fn qicut_finish_canvas_minimap_drag(
+    screen_x: i32,
+    screen_y: i32,
+    client_width: i32,
+    client_height: i32,
+) {
+    let Some(mut state) = qicut_editor::qicut_lock_state() else {
+        return;
+    };
+    let Some(layout) = state.canvas_minimap_drag.take() else {
+        return;
+    };
+    qicut_pan_canvas_minimap_to_locked(
+        &mut state,
+        layout,
+        screen_x,
+        screen_y,
+        client_width,
+        client_height,
+    );
+}
+
+pub(super) fn qicut_cancel_canvas_minimap_drag() -> bool {
+    qicut_editor::qicut_lock_state()
+        .and_then(|mut state| state.canvas_minimap_drag.take())
+        .is_some()
 }
 
 pub(super) fn qicut_fit_canvas(client_width: i32, client_height: i32) {
