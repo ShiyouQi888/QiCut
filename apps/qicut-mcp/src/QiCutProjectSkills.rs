@@ -32,7 +32,7 @@ pub struct QiCutProjectSkillSource {
     pub content_sha256: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct QiCutProjectSkillSummary {
     pub name: String,
     pub directory: String,
@@ -42,7 +42,7 @@ pub struct QiCutProjectSkillSummary {
     pub source_content_matches: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct QiCutProjectSkillListing {
     pub skills: Vec<QiCutProjectSkillSummary>,
     pub truncated: bool,
@@ -165,12 +165,12 @@ fn qicut_install_project_skill_inner(
         .take(QICUT_PROJECT_SKILLS_MAX_ENTRIES + 1)
         .count();
     if entry_count >= QICUT_PROJECT_SKILLS_MAX_ENTRIES {
-        return Err("project skills directory is at its 256-entry limit".to_owned());
+        return Err("skills directory is at its 256-entry limit".to_owned());
     }
 
     let destination = skills_root.join(name);
     match fs::symlink_metadata(&destination) {
-        Ok(_) => return Err(format!("project skill directory '{name}' already exists")),
+        Ok(_) => return Err(format!("skill directory '{name}' already exists")),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.to_string()),
     }
@@ -248,17 +248,17 @@ fn qicut_update_project_skill_inner(
     let _project_lock =
         qicut_core::qicut_acquire_project_lock(&project_root).map_err(|error| error.to_string())?;
     let skills_root = qicut_project_skills_root(&project_root)
-        .ok_or_else(|| "project skills directory does not exist or is unsafe".to_owned())?;
+        .ok_or_else(|| "skills directory does not exist or is unsafe".to_owned())?;
     let directory = qicut_project_skill_directory_for_name(&project_root, name)?;
     let skill_folder = qicut_safe_project_skill_directory(&skills_root, &directory)?;
     qicut_reject_plugin_root_skill(&skill_folder, name)?;
     let current = qicut_load_project_skill(&skills_root, &directory)
         .filter(|skill| skill.summary.name == name)
-        .ok_or_else(|| format!("project skill '{name}' was not found or is invalid"))?;
+        .ok_or_else(|| format!("skill '{name}' was not found or is invalid"))?;
     let current_sha256 = current.summary.content_sha256;
     if current_sha256 != expected_sha256 {
         return Err(format!(
-            "project skill '{name}' changed since it was read; expected_skill_sha256 does not match"
+            "skill '{name}' changed since it was read; expected_skill_sha256 does not match"
         ));
     }
     if let Some(source_bytes) = source_json {
@@ -389,16 +389,16 @@ pub fn qicut_uninstall_project_skill(
     let _project_lock =
         qicut_core::qicut_acquire_project_lock(&project_root).map_err(|error| error.to_string())?;
     let skills_root = qicut_project_skills_root(&project_root)
-        .ok_or_else(|| "project skills directory does not exist or is unsafe".to_owned())?;
+        .ok_or_else(|| "skills directory does not exist or is unsafe".to_owned())?;
     let directory = qicut_project_skill_directory_for_name(&project_root, name)?;
     let skill_folder = qicut_safe_project_skill_directory(&skills_root, &directory)?;
     qicut_reject_plugin_root_skill(&skill_folder, name)?;
     let current = qicut_load_project_skill(&skills_root, &directory)
         .filter(|skill| skill.summary.name == name)
-        .ok_or_else(|| format!("project skill '{name}' was not found or is invalid"))?;
+        .ok_or_else(|| format!("skill '{name}' was not found or is invalid"))?;
     if current.summary.content_sha256 != expected_sha256 {
         return Err(format!(
-            "project skill '{name}' changed since it was read; expected_skill_sha256 does not match"
+            "skill '{name}' changed since it was read; expected_skill_sha256 does not match"
         ));
     }
 
@@ -507,7 +507,7 @@ fn qicut_project_skill_directory_for_name(
         .into_iter()
         .find(|skill| skill.name == name)
         .map(|skill| skill.directory)
-        .ok_or_else(|| format!("project skill '{name}' was not found or is invalid"))
+        .ok_or_else(|| format!("skill '{name}' was not found or is invalid"))
 }
 
 pub(crate) fn qicut_validate_project_skill_content(
@@ -786,7 +786,7 @@ fn qicut_create_skill_archive(
         .take(QICUT_PROJECT_SKILL_ARCHIVE_MAX_ENTRIES + 1)
         .count();
     if archive_count >= QICUT_PROJECT_SKILL_ARCHIVE_MAX_ENTRIES {
-        return Err("project skill archive is at its 256-entry limit".to_owned());
+        return Err("skill archive is at its 256-entry limit".to_owned());
     }
     let stamp = qicut_skill_timestamp()?;
     let archive = archive_root.join(format!("{name}-{operation}-{stamp}"));

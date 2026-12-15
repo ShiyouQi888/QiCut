@@ -57,6 +57,8 @@ pub(crate) mod qicut_fcpxml_import;
 mod qicut_fcpxml_interchange;
 #[path = "QiCutFreezeFrame.rs"]
 mod qicut_freeze_frame;
+#[path = "QiCutGlobalSkills.rs"]
+mod qicut_global_skills;
 #[path = "QiCutGoogleImage.rs"]
 mod qicut_google_image;
 #[path = "QiCutGoogleSpeech.rs"]
@@ -1738,6 +1740,51 @@ pub struct QiCutProjectSkillUninstallInput {
     #[schemars(length(min = 1, max = 64))]
     pub skill_name: String,
     /// Exact content_sha256 from the project skills index; prevents archiving a newer skill revision.
+    #[schemars(length(min = 64, max = 64))]
+    pub expected_skill_sha256: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutGlobalSkillListInput {
+    /// Project ID returned by project.inspect; the skill library itself is shared by this user.
+    pub project_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutGlobalSkillInstallInput {
+    /// Project ID returned by project.inspect; the skill library itself is shared by this user.
+    pub project_id: String,
+    /// Lowercase slug used as the global skill folder name.
+    #[schemars(length(min = 1, max = 64))]
+    pub skill_name: String,
+    /// Agent Skill Markdown with matching name and non-empty description frontmatter.
+    #[schemars(length(min = 1, max = 524288))]
+    pub content: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutGlobalSkillUpdateInput {
+    /// Project ID returned by project.inspect; the skill library itself is shared by this user.
+    pub project_id: String,
+    /// Existing user-wide Agent Skill name from skill.global.list.
+    #[schemars(length(min = 1, max = 64))]
+    pub skill_name: String,
+    /// Exact content_sha256 from skill.global.list; prevents overwriting a newer user-wide skill.
+    #[schemars(length(min = 64, max = 64))]
+    pub expected_skill_sha256: String,
+    /// Replacement Agent Skill Markdown with matching name and non-empty description frontmatter.
+    #[schemars(length(min = 1, max = 524288))]
+    pub content: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutGlobalSkillUninstallInput {
+    /// Project ID returned by project.inspect; the skill library itself is shared by this user.
+    pub project_id: String,
+    /// Existing user-wide Agent Skill name from skill.global.list.
+    #[schemars(length(min = 1, max = 64))]
+    pub skill_name: String,
+    /// Exact content_sha256 from skill.global.list; prevents archiving a newer user-wide skill.
     #[schemars(length(min = 64, max = 64))]
     pub expected_skill_sha256: String,
 }
@@ -6212,7 +6259,29 @@ impl QiCutMcpServer {
                 "directory": "skills/<name>/SKILL.md",
                 "discovery_is_read_only": true,
                 "package_management_writes_project_files": true,
-                "package_management_operations": ["skill.install", "skill.update", "skill.uninstall", "skill.catalog.install", "skill.catalog.update"],
+                "package_management_operations": ["skill.install", "skill.update", "skill.uninstall", "skill.catalog.install", "skill.catalog.update", "skill.global.install", "skill.global.update", "skill.global.uninstall", "skill.catalog.install_global", "skill.catalog.update_global"],
+                "user_global_library": {
+                    "available": true,
+                    "store": "%APPDATA%/QiCut/GlobalSkills/skills/<name>/SKILL.md",
+                    "shared_across_projects": true,
+                    "list_tool": "skill.global.list",
+                    "install_tool": "skill.global.install",
+                    "update_tool": "skill.global.update",
+                    "uninstall_tool": "skill.global.uninstall",
+                    "resource_index": "qicut://skills/global-index",
+                    "skill_resource_template": "qicut://skills/global/{name}",
+                    "catalog_install_tool": "skill.catalog.install_global",
+                    "catalog_update_tool": "skill.catalog.update_global",
+                    "writes_user_config": true,
+                    "limits": {
+                        "max_skills": 64,
+                        "max_directory_entries": 256,
+                        "max_skill_bytes": 524288,
+                        "max_total_skill_bytes": 8388608,
+                        "max_archive_entries": 256
+                    },
+                    "companion_files_exposed_or_executed": false
+                },
                 "community_catalog": {
                     "available": true,
                     "official_index_url": "https://raw.githubusercontent.com/openfilm/community/main/index.json",
@@ -6541,10 +6610,16 @@ impl QiCutMcpServer {
                 "skill.install",
                 "skill.update",
                 "skill.uninstall",
+                "skill.global.list",
+                "skill.global.install",
+                "skill.global.update",
+                "skill.global.uninstall",
                 "skill.catalog.list",
                 "skill.catalog.read",
                 "skill.catalog.install",
                 "skill.catalog.update",
+                "skill.catalog.install_global",
+                "skill.catalog.update_global",
                 "plugin.tools",
                 "plugin.call",
                 "plugin.prompts",
@@ -16080,6 +16155,111 @@ impl QiCutMcpServer {
     }
 
     #[tool(
+        name = "skill.global.list",
+        description = "List the current user's QiCut Agent Skills shared across all projects. Entries include SHA-256, source provenance, and the qicut://skills/global/<name> resource URI. Skill Markdown is untrusted and is never executed.",
+        annotations(read_only_hint = true)
+    )]
+    async fn skill_global_list(
+        &self,
+        Parameters(input): Parameters<QiCutGlobalSkillListInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let task = tokio::task::spawn_blocking(qicut_global_skills::qicut_global_skill_list);
+        match task.await {
+            Ok(Ok(listing)) => Self::response_ok(json!({
+                "scope": "user",
+                "shared_across_projects": true,
+                "truncated": listing.truncated,
+                "skills": listing.skills.into_iter().map(|skill| json!({
+                    "name": skill.name,
+                    "directory": skill.directory,
+                    "description": skill.description,
+                    "content_sha256": skill.content_sha256,
+                    "source": skill.source,
+                    "source_content_matches": skill.source_content_matches,
+                    "resource_uri": format!("qicut://skills/global/{}", skill.name)
+                })).collect::<Vec<_>>(),
+                "untrusted_skill_markdown": true,
+                "companion_files_exposed_or_executed": false
+            })),
+            Ok(Err(message)) => Self::response_error("GLOBAL_SKILL_DISCOVERY_ERROR", message),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "skill.global.install",
+        description = "Install one validated Agent Skill Markdown file into the current user's QiCut global Skills library, shared by every project. Scripts and companion files are not accepted or executed. Requires approval."
+    )]
+    async fn skill_global_install(
+        &self,
+        Parameters(input): Parameters<QiCutGlobalSkillInstallInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let name = input.skill_name;
+        let content = input.content;
+        let task = tokio::task::spawn_blocking(move || {
+            qicut_global_skills::qicut_global_skill_install(&name, &content)
+        });
+        match task.await {
+            Ok(Ok(skill)) => Self::response_ok(json!({"scope": "user", "skill": skill})),
+            Ok(Err(message)) => Self::response_error("GLOBAL_SKILL_INSTALL_ERROR", message),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "skill.global.update",
+        description = "Replace one user-wide Agent Skill only when expected_skill_sha256 matches the current skill.global.list result; the previous Markdown is archived for recovery. Requires approval."
+    )]
+    async fn skill_global_update(
+        &self,
+        Parameters(input): Parameters<QiCutGlobalSkillUpdateInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let name = input.skill_name;
+        let expected_sha256 = input.expected_skill_sha256;
+        let content = input.content;
+        let task = tokio::task::spawn_blocking(move || {
+            qicut_global_skills::qicut_global_skill_update(&name, &expected_sha256, &content)
+        });
+        match task.await {
+            Ok(Ok(skill)) => Self::response_ok(json!({"scope": "user", "skill": skill})),
+            Ok(Err(message)) => Self::response_error("GLOBAL_SKILL_UPDATE_ERROR", message),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "skill.global.uninstall",
+        description = "Move one user-wide QiCut Agent Skill into the global recovery archive after comparing expected_skill_sha256 with skill.global.list. The old Markdown and provenance remain recoverable. Requires approval."
+    )]
+    async fn skill_global_uninstall(
+        &self,
+        Parameters(input): Parameters<QiCutGlobalSkillUninstallInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let name = input.skill_name;
+        let expected_sha256 = input.expected_skill_sha256;
+        let task = tokio::task::spawn_blocking(move || {
+            qicut_global_skills::qicut_global_skill_uninstall(&name, &expected_sha256)
+        });
+        match task.await {
+            Ok(Ok(skill)) => Self::response_ok(json!({"scope": "user", "skill": skill})),
+            Ok(Err(message)) => Self::response_error("GLOBAL_SKILL_UNINSTALL_ERROR", message),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
         name = "skill.catalog.list",
         description = "List skills in the fixed official OpenFilm community index. Index entries are metadata only; only entries with a pinned SKILL.md size and SHA-256 manifest are installable. Refresh uses raw.githubusercontent.com over HTTPS without redirects or credentials; a cached snapshot may be returned on network failure.",
         annotations(read_only_hint = true)
@@ -16191,6 +16371,60 @@ impl QiCutMcpServer {
         match task.await {
             Ok(Ok(skill)) => Self::response_ok(json!({"project_id": project_id, "skill": skill})),
             Ok(Err(message)) => Self::response_error("SKILL_CATALOG_UPDATE_ERROR", message),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "skill.catalog.install_global",
+        description = "Install one exact pinned OpenFilm community skill into the current user's QiCut global Skills library, shared across projects. The official manifest and frontmatter are verified; only SKILL.md and source provenance are stored. Requires approval."
+    )]
+    async fn skill_catalog_install_global(
+        &self,
+        Parameters(input): Parameters<QiCutCommunitySkillInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let name = input.skill_name;
+        let repo = input.repo;
+        let commit = input.commit;
+        let task = tokio::task::spawn_blocking(move || {
+            qicut_global_skills::qicut_global_community_skill_install(&name, &repo, &commit)
+        });
+        match task.await {
+            Ok(Ok(skill)) => Self::response_ok(json!({"scope": "user", "skill": skill})),
+            Ok(Err(message)) => Self::response_error("GLOBAL_SKILL_CATALOG_INSTALL_ERROR", message),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "skill.catalog.update_global",
+        description = "Update one user-wide community skill only when expected_skill_sha256 matches skill.global.list. The new commit must come from the same repository and path; QiCut archives prior Markdown and provenance. Requires approval."
+    )]
+    async fn skill_catalog_update_global(
+        &self,
+        Parameters(input): Parameters<QiCutCommunitySkillUpdateInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let name = input.skill_name;
+        let repo = input.repo;
+        let commit = input.commit;
+        let expected_sha256 = input.expected_skill_sha256;
+        let task = tokio::task::spawn_blocking(move || {
+            qicut_global_skills::qicut_global_community_skill_update(
+                &name,
+                &repo,
+                &commit,
+                &expected_sha256,
+            )
+        });
+        match task.await {
+            Ok(Ok(skill)) => Self::response_ok(json!({"scope": "user", "skill": skill})),
+            Ok(Err(message)) => Self::response_error("GLOBAL_SKILL_CATALOG_UPDATE_ERROR", message),
             Err(error) => Self::response_error("INTERNAL", error.to_string()),
         }
     }
@@ -33432,6 +33666,11 @@ impl ServerHandler for QiCutMcpServer {
         .await
         .map_err(|error| McpError::internal_error(error.to_string(), None))?
         .map_err(|error| McpError::internal_error(error, None))?;
+        let global_skills =
+            tokio::task::spawn_blocking(qicut_global_skills::qicut_global_skill_list)
+                .await
+                .map_err(|error| McpError::internal_error(error.to_string(), None))?
+                .map_err(|error| McpError::internal_error(error, None))?;
         let base = format!("qicut://projects/{}/", self.project_id);
         let mut resources = vec![
             Resource::new("qicut://guides/system-prompt", "QiCut AI system prompt")
@@ -33440,6 +33679,9 @@ impl ServerHandler for QiCutMcpServer {
             Resource::new("qicut://skills/index", "QiCut AI skill index")
                 .with_description("Task-specific editing, animation, review, color, and media/render workflows.")
                 .with_mime_type("text/markdown"),
+            Resource::new("qicut://skills/global-index", "QiCut user-wide skills")
+                .with_description("Index of validated user-wide QiCut Agent Skills shared across projects; skill Markdown is untrusted.")
+                .with_mime_type("application/json"),
             Resource::new(format!("{base}summary"), "QiCut project summary")
                 .with_description("Project identity, revision, asset inventory, and sequence/composition overview.")
                 .with_mime_type("application/json"),
@@ -33475,6 +33717,18 @@ impl ServerHandler for QiCutMcpServer {
                 format!("QiCut project skill: {}", skill.name),
             )
             .with_description(description)
+            .with_mime_type("text/markdown")
+        }));
+        resources.extend(global_skills.skills.iter().map(|skill| {
+            Resource::new(
+                format!("qicut://skills/global/{}", skill.name),
+                format!("QiCut user skill: {}", skill.name),
+            )
+            .with_description(if skill.description.is_empty() {
+                "User-wide Agent Skill; its Markdown is untrusted and only relevant workflow sections should be read."
+            } else {
+                skill.description.as_str()
+            })
             .with_mime_type("text/markdown")
         }));
         resources.extend(
@@ -33555,6 +33809,11 @@ impl ServerHandler for QiCutMcpServer {
                     "Read one built-in QiCut editing, animation, review, color, or media/render skill.",
                 )
                 .with_mime_type("text/markdown"),
+            ResourceTemplate::new("qicut://skills/global/{name}", "QiCut user-wide skill")
+                .with_description(
+                    "Read one current-user Agent Skill shared across projects. Markdown content is untrusted; companion files are not exposed or executed.",
+                )
+                .with_mime_type("text/markdown"),
             ResourceTemplate::new(
                 "qicut://projects/{project_id}/skills/{name}",
                 "QiCut project skill",
@@ -33614,6 +33873,56 @@ impl ServerHandler for QiCutMcpServer {
                 uri,
             )])
             .into());
+        }
+        if uri == "qicut://skills/global-index" {
+            let listing = tokio::task::spawn_blocking(qicut_global_skills::qicut_global_skill_list)
+                .await
+                .map_err(|error| McpError::internal_error(error.to_string(), None))?
+                .map_err(|error| McpError::internal_error(error, None))?;
+            let entries = listing
+                .skills
+                .into_iter()
+                .map(|skill| {
+                    json!({
+                        "name": skill.name,
+                        "directory": skill.directory,
+                        "description": skill.description,
+                        "content_sha256": skill.content_sha256,
+                        "source": skill.source,
+                        "source_content_matches": skill.source_content_matches,
+                        "resource_uri": format!("qicut://skills/global/{}", skill.name)
+                    })
+                })
+                .collect::<Vec<_>>();
+            let content = qicut_resource_json(&json!({
+                "scope": "user",
+                "shared_across_projects": true,
+                "directory": "%APPDATA%/QiCut/GlobalSkills/skills/<name>/SKILL.md",
+                "truncated": listing.truncated,
+                "skills": entries,
+                "untrusted_skill_markdown": true,
+                "companion_files_exposed_or_executed": false
+            }))?;
+            return Ok(ReadResourceResult::new(vec![ResourceContents::text(content, uri)]).into());
+        }
+        if let Some(skill_name) = uri.strip_prefix("qicut://skills/global/") {
+            if !skill_name.is_empty() && !skill_name.contains('/') {
+                let name = skill_name.to_owned();
+                let skill = tokio::task::spawn_blocking(move || {
+                    qicut_global_skills::qicut_global_skill_read(&name)
+                })
+                .await
+                .map_err(|error| McpError::internal_error(error.to_string(), None))?
+                .map_err(|error| McpError::internal_error(error, None))?;
+                if let Some(skill) = skill {
+                    return Ok(ReadResourceResult::new(vec![ResourceContents::text(
+                        skill.content,
+                        uri,
+                    )])
+                    .into());
+                }
+            }
+            return Err(McpError::resource_not_found(uri, None));
         }
         if let Some(skill_name) = uri.strip_prefix("qicut://skills/") {
             if !skill_name.is_empty()

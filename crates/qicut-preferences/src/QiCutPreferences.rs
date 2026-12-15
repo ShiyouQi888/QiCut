@@ -94,7 +94,7 @@ pub enum QiCutPreferencesError {
     CanvasTemplateNotFound(String),
 }
 
-pub(crate) fn qicut_user_config_directory() -> Result<PathBuf, QiCutPreferencesError> {
+pub fn qicut_user_config_directory() -> Result<PathBuf, QiCutPreferencesError> {
     if let Some(app_data) = env::var_os("APPDATA") {
         return Ok(PathBuf::from(app_data).join("QiCut"));
     }
