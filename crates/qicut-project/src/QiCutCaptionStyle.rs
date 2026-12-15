@@ -240,7 +240,15 @@ fn qicut_caption_visual_style_parse_block(style: &str, visual: &mut QiCutCaption
                 }
             }
             "text-shadow" => {
-                if let Some(shadow) = qicut_caption_visual_shadow_from_css(value) {
+                if normalized_value == "none" {
+                    visual.shadow_offset_x_px = None;
+                    visual.shadow_offset_x_em = None;
+                    visual.shadow_offset_y_px = None;
+                    visual.shadow_offset_y_em = None;
+                    visual.shadow_blur_px = None;
+                    visual.shadow_blur_em = None;
+                    visual.shadow_color = None;
+                } else if let Some(shadow) = qicut_caption_visual_shadow_from_css(value) {
                     visual.shadow_offset_x_px = shadow.offset_x_px;
                     visual.shadow_offset_x_em = shadow.offset_x_em;
                     visual.shadow_offset_y_px = shadow.offset_y_px;
@@ -289,45 +297,59 @@ fn qicut_caption_visual_style_parse_block(style: &str, visual: &mut QiCutCaption
                 let decorations = normalized_value
                     .split_ascii_whitespace()
                     .collect::<Vec<_>>();
-                visual.underline = Some(decorations.contains(&"underline"));
-                visual.strike = Some(decorations.contains(&"line-through"));
+                let supported_decorations = decorations == ["none"]
+                    || (!decorations.is_empty()
+                        && decorations
+                            .iter()
+                            .all(|decoration| matches!(*decoration, "underline" | "line-through")));
+                if supported_decorations {
+                    visual.underline = Some(decorations.contains(&"underline"));
+                    visual.strike = Some(decorations.contains(&"line-through"));
+                }
             }
             "outline" => {
-                let value = value.trim();
-                let functional_color = value.starts_with("rgb(") || value.starts_with("rgba(");
-                let (width, color) = if functional_color {
-                    (None, value)
-                } else {
-                    qicut_split_css_token(value).map_or((None, value), |(first, remainder)| {
-                        let parsed = first
-                            .strip_suffix("px")
-                            .and_then(|number| number.parse::<f64>().ok())
-                            .filter(|width| width.is_finite() && (0.0..=16.0).contains(width))
-                            .map(|width| (width, false))
-                            .or_else(|| {
-                                first
-                                    .strip_suffix("em")
-                                    .and_then(|number| number.parse::<f64>().ok())
-                                    .filter(|width| {
-                                        width.is_finite() && (0.0..=0.4).contains(width)
-                                    })
-                                    .map(|width| (width, true))
-                            });
-                        (parsed, remainder.trim())
-                    })
-                };
-                if let Some((width, true)) = width {
-                    visual.outline_width_em = Some(width);
+                if normalized_value == "none" {
                     visual.outline_width_px = None;
-                } else if let Some((width, false)) = width {
-                    visual.outline_width_px = Some(width.round() as u8);
                     visual.outline_width_em = None;
-                }
-                if let Some(color) = qicut_caption_visual_color(Some(color), "Outline color")
-                    .ok()
-                    .flatten()
-                {
-                    visual.outline_color = Some(color);
+                    visual.outline_color = None;
+                } else {
+                    let value = value.trim();
+                    let functional_color = normalized_value.starts_with("rgb(")
+                        || normalized_value.starts_with("rgba(");
+                    let (width, color) = if functional_color {
+                        (None, value)
+                    } else {
+                        qicut_split_css_token(value).map_or((None, value), |(first, remainder)| {
+                            let parsed = first
+                                .strip_suffix("px")
+                                .and_then(|number| number.parse::<f64>().ok())
+                                .filter(|width| width.is_finite() && (0.0..=16.0).contains(width))
+                                .map(|width| (width, false))
+                                .or_else(|| {
+                                    first
+                                        .strip_suffix("em")
+                                        .and_then(|number| number.parse::<f64>().ok())
+                                        .filter(|width| {
+                                            width.is_finite() && (0.0..=0.4).contains(width)
+                                        })
+                                        .map(|width| (width, true))
+                                });
+                            (parsed, remainder.trim())
+                        })
+                    };
+                    if let Some((width, true)) = width {
+                        visual.outline_width_em = Some(width);
+                        visual.outline_width_px = None;
+                    } else if let Some((width, false)) = width {
+                        visual.outline_width_px = Some(width.round() as u8);
+                        visual.outline_width_em = None;
+                    }
+                    if let Some(color) = qicut_caption_visual_color(Some(color), "Outline color")
+                        .ok()
+                        .flatten()
+                    {
+                        visual.outline_color = Some(color);
+                    }
                 }
             }
             _ => {}

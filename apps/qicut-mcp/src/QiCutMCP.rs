@@ -7653,6 +7653,7 @@ impl QiCutMcpServer {
             "font_weight_keyword_mapping": {"normal": 400, "lighter": 400, "bold": 700, "bolder": 700},
             "css_property_and_keyword_case_insensitive": true,
             "invalid_declaration_preservation": ["font-size", "font-stretch", "line-height", "color", "background-color", "opacity", "letter-spacing", "font-weight"],
+            "explicit_clear_keywords": {"outline": ["none"], "text-shadow": ["none"], "text-decoration": ["none"]},
             "line_height_normal_mapping": "clear_typed_multiplier",
             "small_caps_mapping": {"false": "normal", "true": "small-caps"},
             "text_transform_values": ["none", "capitalize", "uppercase", "lowercase"],
