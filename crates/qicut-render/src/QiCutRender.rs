@@ -12944,6 +12944,11 @@ fn qicut_face_retouch_settings(
         dark_circles,
         eye_bright,
         teeth,
+        slim,
+        jaw,
+        chin,
+        eyes,
+        nose,
         texture_retention,
     } = effect
     else {
@@ -12961,6 +12966,11 @@ fn qicut_face_retouch_settings(
         dark_circles: *dark_circles as f32,
         eye_bright: *eye_bright as f32,
         teeth: *teeth as f32,
+        slim: *slim as f32,
+        jaw: *jaw as f32,
+        chin: *chin as f32,
+        eyes: *eyes as f32,
+        nose: *nose as f32,
         texture_retention: *texture_retention as f32,
     })
 }

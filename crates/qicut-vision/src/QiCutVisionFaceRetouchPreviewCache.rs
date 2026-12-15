@@ -22,7 +22,7 @@ pub(super) struct QiCutFaceRetouchPreviewCacheKey {
     time_us: u64,
     width: u32,
     height: u32,
-    settings_bits: [u32; 12],
+    settings_bits: [u32; 17],
 }
 
 pub(super) struct QiCutFaceRetouchPreviewCacheRequest<'a> {
@@ -79,6 +79,11 @@ pub(super) fn qicut_face_retouch_preview_cache_key(
             settings.dark_circles.to_bits(),
             settings.eye_bright.to_bits(),
             settings.teeth.to_bits(),
+            settings.slim.to_bits(),
+            settings.jaw.to_bits(),
+            settings.chin.to_bits(),
+            settings.eyes.to_bits(),
+            settings.nose.to_bits(),
             settings.texture_retention.to_bits(),
         ],
     })

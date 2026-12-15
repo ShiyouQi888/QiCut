@@ -18,6 +18,7 @@ const QICUT_FACE_MOUTH: [usize; 20] = [
 ];
 const QICUT_FACE_MOUTH_TIGHT: [usize; 12] =
     [61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291, 308];
+const QICUT_FACE_NOSE: [usize; 12] = [1, 2, 4, 5, 6, 19, 98, 168, 195, 197, 326, 327];
 const QICUT_FACE_RETOUCH_PIXEL_LIMIT: u64 = 16_777_216;
 
 /// The frame-local retouch controls currently implemented by the QiCut native vision engine.
@@ -45,6 +46,16 @@ pub struct QiCutVisionFaceRetouchSettings {
     pub eye_bright: f32,
     /// Bounded tooth whitening in 0..=1.
     pub teeth: f32,
+    /// Face-width reduction in 0..=1.
+    pub slim: f32,
+    /// Lower-jaw narrowing in 0..=1.
+    pub jaw: f32,
+    /// Chin-length adjustment in -1..=1.
+    pub chin: f32,
+    /// Eye enlargement in 0..=1.
+    pub eyes: f32,
+    /// Nose narrowing in 0..=1.
+    pub nose: f32,
     /// Amount of original skin texture to retain in 0..=1.
     pub texture_retention: f32,
 }
@@ -63,6 +74,11 @@ impl Default for QiCutVisionFaceRetouchSettings {
             dark_circles: 0.0,
             eye_bright: 0.0,
             teeth: 0.0,
+            slim: 0.0,
+            jaw: 0.0,
+            chin: 0.0,
+            eyes: 0.0,
+            nose: 0.0,
             texture_retention: 0.6,
         }
     }
@@ -121,6 +137,14 @@ pub fn qicut_retouch_rgb_frame(
         };
         let soft_radius = ((face_width * 0.012).round() as usize).clamp(1, 18);
         qicut_blur_mask(&mut mask, width, height, soft_radius);
+        let mut shape_mask = if qicut_retouch_has_shape_effects(settings) {
+            qicut_face_shape_mask(face, width, height)
+        } else {
+            None
+        };
+        if let Some(mask) = &mut shape_mask {
+            qicut_blur_mask(mask, width, height, soft_radius);
+        }
 
         let smoothing = (settings.smooth + settings.blemish * 0.7).clamp(0.0, 1.0);
         let blur_radius =
@@ -145,6 +169,7 @@ pub fn qicut_retouch_rgb_frame(
                 landmarks: face,
                 width,
                 height,
+                shape_mask: shape_mask.as_deref(),
             },
             settings,
         );
@@ -208,6 +233,10 @@ fn qicut_validate_retouch_settings(
         settings.even,
         settings.blemish,
         settings.highlights,
+        settings.slim,
+        settings.jaw,
+        settings.eyes,
+        settings.nose,
         settings.texture_retention,
     ];
     if nonnegative
@@ -215,6 +244,8 @@ fn qicut_validate_retouch_settings(
         .any(|value| !value.is_finite() || !(0.0..=1.0).contains(value))
         || !settings.warm.is_finite()
         || !(-1.0..=1.0).contains(&settings.warm)
+        || !settings.chin.is_finite()
+        || !(-1.0..=1.0).contains(&settings.chin)
     {
         return Err(QiCutVisionError::InvalidInput(
             "face-retouch values must be finite; strength and texture fields use 0..=1, warmth uses -1..=1"
@@ -236,6 +267,35 @@ fn qicut_retouch_is_neutral(settings: QiCutVisionFaceRetouchSettings) -> bool {
         && settings.dark_circles == 0.0
         && settings.eye_bright == 0.0
         && settings.teeth == 0.0
+        && settings.slim == 0.0
+        && settings.jaw == 0.0
+        && settings.chin == 0.0
+        && settings.eyes == 0.0
+        && settings.nose == 0.0
+}
+
+fn qicut_retouch_has_shape_effects(settings: QiCutVisionFaceRetouchSettings) -> bool {
+    settings.slim > 0.0
+        || settings.jaw > 0.0
+        || settings.chin != 0.0
+        || settings.eyes > 0.0
+        || settings.nose > 0.0
+}
+
+fn qicut_face_shape_mask(face: &[[f32; 2]], width: usize, height: usize) -> Option<Vec<u8>> {
+    if face.len() <= *QICUT_FACE_SAMPLE_LANDMARKS.iter().max()? {
+        return None;
+    }
+    let boundary = QICUT_FACE_SAMPLE_LANDMARKS
+        .iter()
+        .map(|index| face[*index])
+        .collect::<Vec<_>>();
+    if boundary.iter().flatten().any(|value| !value.is_finite()) {
+        return None;
+    }
+    let mut mask = vec![0_u8; width.checked_mul(height)?];
+    qicut_rasterize_face_polygon(&boundary, width, height, &mut mask, 255);
+    Some(mask)
 }
 
 fn qicut_face_skin_mask(face: &[[f32; 2]], width: usize, height: usize) -> Option<(Vec<u8>, f32)> {
@@ -449,6 +509,7 @@ struct QiCutFaceRetouchFrameContext<'a> {
     landmarks: &'a [[f32; 2]],
     width: usize,
     height: usize,
+    shape_mask: Option<&'a [u8]>,
 }
 
 fn qicut_apply_face_controls(
@@ -464,13 +525,16 @@ fn qicut_apply_face_controls(
         landmarks,
         width,
         height,
+        shape_mask,
     } = context;
     let smoothing = (settings.smooth + settings.blemish * 0.7).clamp(0.0, 1.0)
         * (1.0 - settings.texture_retention * 0.65);
     let left_eye = qicut_face_landmark_bounds(landmarks, &QICUT_FACE_EYE_LEFT, width, height);
     let right_eye = qicut_face_landmark_bounds(landmarks, &QICUT_FACE_EYE_RIGHT, width, height);
     let mouth = qicut_face_landmark_bounds(landmarks, &QICUT_FACE_MOUTH_TIGHT, width, height);
-    for (index, ((target, source), blur)) in output
+    let face = qicut_face_landmark_bounds(landmarks, &QICUT_FACE_SAMPLE_LANDMARKS, width, height);
+    let nose = qicut_face_landmark_bounds(landmarks, &QICUT_FACE_NOSE, width, height);
+    for (index, ((target, original_pixel), original_blur)) in output
         .as_chunks_mut::<3>()
         .0
         .iter_mut()
@@ -478,6 +542,43 @@ fn qicut_apply_face_controls(
         .zip(blurred.as_chunks::<3>().0.iter())
         .enumerate()
     {
+        let x = (index % width) as f32 + 0.5;
+        let y = (index / width) as f32 + 0.5;
+        let shape_alpha = shape_mask
+            .map(|shape_mask| f32::from(shape_mask[index]) / 255.0)
+            .unwrap_or(0.0);
+        let mut source_pixel = [original_pixel[0], original_pixel[1], original_pixel[2]];
+        let mut blur_pixel = [original_blur[0], original_blur[1], original_blur[2]];
+        if shape_alpha > 0.0
+            && let Some(face) = face
+        {
+            let (source_x, source_y) =
+                qicut_face_shape_source_position(x, y, face, left_eye, right_eye, nose, settings);
+            if (source_x - x).abs() > 0.001 || (source_y - y).abs() > 0.001 {
+                let morphed =
+                    qicut_sample_rgb_bilinear(original, width, height, source_x, source_y);
+                let morphed_blur =
+                    qicut_sample_rgb_bilinear(blurred, width, height, source_x, source_y);
+                for channel in 0..3 {
+                    source_pixel[channel] = (f32::from(original_pixel[channel])
+                        + (f32::from(morphed[channel]) - f32::from(original_pixel[channel]))
+                            * shape_alpha)
+                        .round()
+                        .clamp(0.0, 255.0) as u8;
+                    blur_pixel[channel] = (f32::from(original_blur[channel])
+                        + (f32::from(morphed_blur[channel]) - f32::from(original_blur[channel]))
+                            * shape_alpha)
+                        .round()
+                        .clamp(0.0, 255.0) as u8;
+                    target[channel] = (f32::from(target[channel])
+                        + (f32::from(morphed[channel]) - f32::from(target[channel])) * shape_alpha)
+                        .round()
+                        .clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+        let source = source_pixel.as_slice();
+        let blur = blur_pixel.as_slice();
         let mask_alpha = f32::from(mask[index]) / 255.0;
         if mask_alpha > 0.0 {
             let source_luma = qicut_luma(source);
@@ -521,8 +622,6 @@ fn qicut_apply_face_controls(
         if settings.dark_circles == 0.0 && settings.eye_bright == 0.0 && settings.teeth == 0.0 {
             continue;
         }
-        let x = (index % width) as f32 + 0.5;
-        let y = (index / width) as f32 + 0.5;
         let skin_alpha = f32::from(mask[index]) / 255.0;
         let mut dark_alpha = 0.0_f32;
         let mut eye_alpha = 0.0_f32;
@@ -648,6 +747,122 @@ fn qicut_ellipse_alpha(
     let dy = (y - center_y) / radius_y.max(1.0);
     let distance = (dx * dx + dy * dy).sqrt();
     ((1.08 - distance) / 0.2).clamp(0.0, 1.0)
+}
+
+fn qicut_face_shape_source_position(
+    x: f32,
+    y: f32,
+    face: QiCutFaceLandmarkBounds,
+    left_eye: Option<QiCutFaceLandmarkBounds>,
+    right_eye: Option<QiCutFaceLandmarkBounds>,
+    nose: Option<QiCutFaceLandmarkBounds>,
+    settings: QiCutVisionFaceRetouchSettings,
+) -> (f32, f32) {
+    let face_width = (face.right - face.left).max(1.0);
+    let face_height = (face.bottom - face.top).max(1.0);
+    let face_center_x = (face.left + face.right) * 0.5;
+    let mut source_x = x;
+    let mut source_y = y;
+    let slim_weight = qicut_gaussian_weight(
+        x,
+        y,
+        face_center_x,
+        face.top + face_height * 0.55,
+        face_width * 0.58,
+        face_height * 0.55,
+    );
+    source_x += (x - face_center_x) * settings.slim * slim_weight * 0.075;
+    let jaw_weight = qicut_gaussian_weight(
+        x,
+        y,
+        face_center_x,
+        face.top + face_height * 0.77,
+        face_width * 0.46,
+        face_height * 0.23,
+    );
+    source_x += (x - face_center_x) * settings.jaw * jaw_weight * 0.11;
+    let chin_weight = qicut_gaussian_weight(
+        x,
+        y,
+        face_center_x,
+        face.top + face_height * 0.9,
+        face_width * 0.3,
+        face_height * 0.14,
+    );
+    source_y -= settings.chin * face_height * chin_weight * 0.08;
+    for bounds in [left_eye, right_eye].into_iter().flatten() {
+        let eye_width = (bounds.right - bounds.left).max(1.0);
+        let eye_height = (bounds.bottom - bounds.top).max(1.0);
+        let center_x = (bounds.left + bounds.right) * 0.5;
+        let center_y = (bounds.top + bounds.bottom) * 0.5;
+        let eye_weight =
+            qicut_gaussian_weight(x, y, center_x, center_y, eye_width * 0.9, eye_height * 1.2);
+        let dilation = 1.0 + settings.eyes * eye_weight * 0.14;
+        source_x += (x - center_x) * (1.0 / dilation - 1.0);
+        source_y += (y - center_y) * (1.0 / dilation - 1.0);
+    }
+    if let Some(nose) = nose {
+        let nose_width = (nose.right - nose.left).max(1.0);
+        let nose_height = (nose.bottom - nose.top).max(1.0);
+        let center_x = (nose.left + nose.right) * 0.5;
+        let center_y = (nose.top + nose.bottom) * 0.5;
+        let nose_weight = qicut_gaussian_weight(
+            x,
+            y,
+            center_x,
+            center_y,
+            nose_width * 0.9,
+            nose_height * 1.3,
+        );
+        source_x += (x - center_x) * settings.nose * nose_weight * 0.12;
+    }
+    (source_x, source_y)
+}
+
+fn qicut_gaussian_weight(
+    x: f32,
+    y: f32,
+    center_x: f32,
+    center_y: f32,
+    radius_x: f32,
+    radius_y: f32,
+) -> f32 {
+    let dx = (x - center_x) / radius_x.max(1.0);
+    let dy = (y - center_y) / radius_y.max(1.0);
+    let distance_squared = dx * dx + dy * dy;
+    if distance_squared > 9.0 {
+        0.0
+    } else {
+        (-2.0 * distance_squared).exp()
+    }
+}
+
+fn qicut_sample_rgb_bilinear(rgb: &[u8], width: usize, height: usize, x: f32, y: f32) -> [u8; 3] {
+    let x = x.clamp(0.0, width.saturating_sub(1) as f32);
+    let y = y.clamp(0.0, height.saturating_sub(1) as f32);
+    let left = x.floor() as usize;
+    let top = y.floor() as usize;
+    let right = left.saturating_add(1).min(width - 1);
+    let bottom = top.saturating_add(1).min(height - 1);
+    let fraction_x = x - left as f32;
+    let fraction_y = y - top as f32;
+    let top_left = (top * width + left) * 3;
+    let top_right = (top * width + right) * 3;
+    let bottom_left = (bottom * width + left) * 3;
+    let bottom_right = (bottom * width + right) * 3;
+    let mut sampled = [0_u8; 3];
+    for channel in 0..3 {
+        let top_value = f32::from(rgb[top_left + channel])
+            + (f32::from(rgb[top_right + channel]) - f32::from(rgb[top_left + channel]))
+                * fraction_x;
+        let bottom_value = f32::from(rgb[bottom_left + channel])
+            + (f32::from(rgb[bottom_right + channel]) - f32::from(rgb[bottom_left + channel]))
+                * fraction_x;
+        sampled[channel] = (top_value + (bottom_value - top_value) * fraction_y)
+            .round()
+            .clamp(0.0, 255.0) as u8;
+    }
+    sampled
 }
 
 fn qicut_luma(rgb: &[u8]) -> f32 {

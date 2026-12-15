@@ -737,6 +737,11 @@ pub(super) enum QiCutChromaKeyParameter {
     FaceDarkCircles,
     FaceEyeBright,
     FaceTeeth,
+    FaceSlim,
+    FaceJaw,
+    FaceChin,
+    FaceEyes,
+    FaceNose,
     FaceTexture,
 }
 
@@ -762,6 +767,11 @@ impl QiCutChromaKeyParameter {
             Self::FaceDarkCircles => "Dark circles",
             Self::FaceEyeBright => "Eye bright",
             Self::FaceTeeth => "Teeth",
+            Self::FaceSlim => "Slim",
+            Self::FaceJaw => "Jaw",
+            Self::FaceChin => "Chin",
+            Self::FaceEyes => "Eyes",
+            Self::FaceNose => "Nose",
             Self::FaceTexture => "Texture",
         }
     }
@@ -22360,6 +22370,11 @@ pub(super) fn qicut_adjust_selected_clip_effect(
             dark_circles,
             eye_bright,
             teeth,
+            slim,
+            jaw,
+            chin,
+            eyes,
+            nose,
             texture_retention,
         } => {
             let (value, step, minimum, maximum) = match chroma_key_parameter {
@@ -22373,6 +22388,11 @@ pub(super) fn qicut_adjust_selected_clip_effect(
                 QiCutChromaKeyParameter::FaceDarkCircles => (dark_circles, 0.05, 0.0, 1.0),
                 QiCutChromaKeyParameter::FaceEyeBright => (eye_bright, 0.05, 0.0, 1.0),
                 QiCutChromaKeyParameter::FaceTeeth => (teeth, 0.05, 0.0, 1.0),
+                QiCutChromaKeyParameter::FaceSlim => (slim, 0.05, 0.0, 1.0),
+                QiCutChromaKeyParameter::FaceJaw => (jaw, 0.05, 0.0, 1.0),
+                QiCutChromaKeyParameter::FaceChin => (chin, 0.05, -1.0, 1.0),
+                QiCutChromaKeyParameter::FaceEyes => (eyes, 0.05, 0.0, 1.0),
+                QiCutChromaKeyParameter::FaceNose => (nose, 0.05, 0.0, 1.0),
                 QiCutChromaKeyParameter::FaceTexture => (texture_retention, 0.05, 0.0, 1.0),
                 _ => (smooth, 0.05, 0.0, 1.0),
             };
@@ -22543,6 +22563,11 @@ pub(super) fn qicut_cycle_selected_chroma_key_parameter(index: usize) -> Result<
             QiCutChromaKeyParameter::FaceDarkCircles,
             QiCutChromaKeyParameter::FaceEyeBright,
             QiCutChromaKeyParameter::FaceTeeth,
+            QiCutChromaKeyParameter::FaceSlim,
+            QiCutChromaKeyParameter::FaceJaw,
+            QiCutChromaKeyParameter::FaceChin,
+            QiCutChromaKeyParameter::FaceEyes,
+            QiCutChromaKeyParameter::FaceNose,
             QiCutChromaKeyParameter::FaceTexture,
         ],
         _ => return Err("Selected effect has no cycleable inspector parameters".to_owned()),

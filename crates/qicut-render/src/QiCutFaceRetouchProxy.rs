@@ -16,7 +16,7 @@ use tokio::sync::Mutex;
 
 use super::{QiCutRenderError, qicut_proxy};
 
-const QICUT_FACE_RETOUCH_PROXY_SCHEMA_VERSION: u32 = 2;
+const QICUT_FACE_RETOUCH_PROXY_SCHEMA_VERSION: u32 = 3;
 const QICUT_FACE_RETOUCH_PROXY_MAX_BYTES: u64 = 1 << 30;
 
 static QICUT_FACE_RETOUCH_PROXY_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -43,6 +43,11 @@ struct QiCutFaceRetouchProxyIdentity<'a> {
     dark_circles: f64,
     eye_bright: f64,
     teeth: f64,
+    slim: f64,
+    jaw: f64,
+    chin: f64,
+    eyes: f64,
+    nose: f64,
     texture_retention: f64,
 }
 
@@ -82,6 +87,11 @@ pub(super) async fn qicut_resolve_face_retouch_proxy(
         dark_circles,
         eye_bright,
         teeth,
+        slim,
+        jaw,
+        chin,
+        eyes,
+        nose,
         texture_retention,
     } = effect
     else {
@@ -123,6 +133,11 @@ pub(super) async fn qicut_resolve_face_retouch_proxy(
         dark_circles: *dark_circles,
         eye_bright: *eye_bright,
         teeth: *teeth,
+        slim: *slim,
+        jaw: *jaw,
+        chin: *chin,
+        eyes: *eyes,
+        nose: *nose,
         texture_retention: *texture_retention,
     };
     let identity_json = serde_json::to_vec(&identity)?;
@@ -179,6 +194,11 @@ pub(super) async fn qicut_resolve_face_retouch_proxy(
             dark_circles: *dark_circles as f32,
             eye_bright: *eye_bright as f32,
             teeth: *teeth as f32,
+            slim: *slim as f32,
+            jaw: *jaw as f32,
+            chin: *chin as f32,
+            eyes: *eyes as f32,
+            nose: *nose as f32,
             texture_retention: *texture_retention as f32,
         },
     )

@@ -300,6 +300,11 @@ pub(super) fn qicut_parse_openfilm_video_face_retouch(
     let dark_circles = read("dark-circles", 0.0, 0.0);
     let eye_bright = read("eye-bright", 0.0, 0.0);
     let teeth = read("teeth", 0.0, 0.0);
+    let slim = read("slim", 0.0, 0.0);
+    let jaw = read("jaw", 0.0, 0.0);
+    let chin = read("chin", -1.0, 0.0);
+    let eyes = read("eyes", 0.0, 0.0);
+    let nose = read("nose", 0.0, 0.0);
     let texture_retention = qicut_openfilm_video_vision_number(
         element,
         declarations,
@@ -322,14 +327,17 @@ pub(super) fn qicut_parse_openfilm_video_face_retouch(
         dark_circles,
         eye_bright,
         teeth,
+        slim,
+        jaw,
+        chin,
+        eyes,
+        nose,
     ]
     .into_iter()
     .any(|value| value.abs() > f64::EPSILON);
 
     let mut unsupported_active = false;
-    for name in [
-        "slim", "jaw", "chin", "eyes", "nose", "lip", "blush", "shadow",
-    ] {
+    for name in ["lip", "blush", "shadow"] {
         let property = format!("--of-beauty-{name}");
         let minimum = if name == "chin" { -1.0 } else { 0.0 };
         unsupported_active |= qicut_openfilm_video_vision_number(
@@ -377,7 +385,7 @@ pub(super) fn qicut_parse_openfilm_video_face_retouch(
             diagnostics,
             element,
             "--of-beauty-*",
-            "this beauty setting is retained only as a migration diagnostic; semantic quality, glasses protection, makeup, and face shaping are not implemented",
+            "this beauty setting is retained only as a migration diagnostic; semantic quality, glasses protection, and makeup are not implemented",
         );
     }
     if !native_subset_active {
@@ -395,6 +403,11 @@ pub(super) fn qicut_parse_openfilm_video_face_retouch(
         dark_circles,
         eye_bright,
         teeth,
+        slim,
+        jaw,
+        chin,
+        eyes,
+        nose,
         texture_retention,
     })
 }

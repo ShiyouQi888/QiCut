@@ -7610,6 +7610,8 @@ impl QiCutMcpServer {
                 "rosy": [0.0, 1.0], "detail": [0.0, 1.0], "even": [0.0, 1.0],
                 "blemish": [0.0, 1.0], "highlights": [0.0, 1.0],
                 "dark_circles": [0.0, 1.0], "eye_bright": [0.0, 1.0], "teeth": [0.0, 1.0],
+                "slim": [0.0, 1.0], "jaw": [0.0, 1.0], "chin": [-1.0, 1.0],
+                "eyes": [0.0, 1.0], "nose": [0.0, 1.0],
                 "texture_retention": [0.0, 1.0]
             },
             "frame_preview": "preview.render_frame runs local Face Landmarker on the requested source frame and preserves alpha if FaceRetouch is combined with VideoCutout.",
@@ -7626,9 +7628,9 @@ impl QiCutMcpServer {
                 "cache_identity": ["project", "asset", "source_signature", "source_in/source_out", "all face-retouch controls"],
                 "limits": {"maximum_frames": 108000, "maximum_proxy_bytes": 1073741824_u64, "maximum_processing_minutes": 30}
             },
-            "implemented_controls": ["smooth", "light", "warm", "rosy", "detail", "even", "blemish", "highlights", "dark_circles", "eye_bright", "teeth", "texture_retention"],
-            "unsupported_openfilm_controls": ["semantic_quality", "protect_glasses", "slim", "jaw", "chin", "eyes", "nose", "lip", "blush", "shadow", "makeup_colors"],
-            "fidelity_limit": "QiCut uses a landmark-polygon mask, eye/mouth exclusions, and local RGB processing with geometric eye/mouth regions; OpenFilm uses semantic segmentation and its WebGL compositor. Imported settings outside the implemented control set are diagnosed and are not stored.",
+            "implemented_controls": ["smooth", "light", "warm", "rosy", "detail", "even", "blemish", "highlights", "dark_circles", "eye_bright", "teeth", "slim", "jaw", "chin", "eyes", "nose", "texture_retention"],
+            "unsupported_openfilm_controls": ["semantic_quality", "protect_glasses", "lip", "blush", "shadow", "makeup_colors"],
+            "fidelity_limit": "QiCut uses a landmark-polygon mask, eye/mouth exclusions, local RGB processing, and bounded landmark-based face-shape warps; OpenFilm uses semantic segmentation and its WebGL compositor. Imported settings outside the implemented control set are diagnosed and are not stored.",
             "atomicity": "Effect edits are revision-checked and undoable."
         });
         capabilities["caption_css_animations"] = json!({

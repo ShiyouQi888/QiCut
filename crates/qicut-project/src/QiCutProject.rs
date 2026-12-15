@@ -1720,6 +1720,16 @@ pub enum QiCutEffect {
         eye_bright: f64,
         #[serde(default)]
         teeth: f64,
+        #[serde(default)]
+        slim: f64,
+        #[serde(default)]
+        jaw: f64,
+        #[serde(default)]
+        chin: f64,
+        #[serde(default)]
+        eyes: f64,
+        #[serde(default)]
+        nose: f64,
         #[serde(default = "qicut_default_face_texture_retention")]
         texture_retention: f64,
     },
@@ -6032,6 +6042,11 @@ pub fn qicut_effect_is_valid(effect: &QiCutEffect) -> bool {
             dark_circles,
             eye_bright,
             teeth,
+            slim,
+            jaw,
+            chin,
+            eyes,
+            nose,
             texture_retention,
         } => {
             [
@@ -6045,12 +6060,18 @@ pub fn qicut_effect_is_valid(effect: &QiCutEffect) -> bool {
                 dark_circles,
                 eye_bright,
                 teeth,
+                slim,
+                jaw,
+                eyes,
+                nose,
                 texture_retention,
             ]
             .into_iter()
             .all(|value| value.is_finite() && (0.0..=1.0).contains(value))
                 && warm.is_finite()
                 && (-1.0..=1.0).contains(warm)
+                && chin.is_finite()
+                && (-1.0..=1.0).contains(chin)
         }
         QiCutEffect::RgbCurves {
             master,

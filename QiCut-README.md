@@ -8,7 +8,7 @@ The current code is an early foundation, not a completed OpenFilm replacement. T
 
 ## Current implementation
 
-- Native timeline face retouch is a typed `FaceRetouch` clip effect exposed through MCP effect-stack tools and the Win32 Effects inspector. Twelve bounded controls use local MediaPipe landmarks in still-frame preview and cached source-range proxies shared by playback/export, including under-eye, eye-brightening, and teeth adjustments. OpenFilm import/export maps this subset; semantic quality, glasses protection, makeup, and face shaping are diagnosed as unsupported; temporal face tracking remains unimplemented.
+- Native timeline face retouch is a typed `FaceRetouch` clip effect exposed through MCP effect-stack tools and the Win32 Effects inspector. Seventeen bounded controls use local MediaPipe landmarks in still-frame preview and cached source-range proxies shared by playback/export, including under-eye, eye-brightening, teeth, and approximate slim/jaw/chin/eye/nose warps. OpenFilm import/export maps these controls; semantic quality, glasses protection, and makeup are diagnosed as unsupported. Shape warps are bounded landmark heuristics, not semantic face deformation; temporal face tracking remains unimplemented.
 
 - Typed caption visuals expose ordered `shadow_layers` through MCP and the native Win32 panel, with up to eight CSS-compatible shadow layers, bounded px/em offsets and blur, and an empty array to clear the stack. Legacy single-shadow scalar fields remain supported when the array is omitted.
 

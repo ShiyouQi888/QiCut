@@ -1109,7 +1109,7 @@ fn qicut_openfilm_collect_clip_losses(
             }
             if matches!(effect, QiCutEffect::FaceRetouch { .. }) {
                 diagnostics.push(format!(
-                    "Clip '{}' exports its implemented FaceRetouch controls to OpenFilm CSS; QiCut's landmark mask and frame-local smoothing differ from OpenFilm's semantic masks and WebGL shader.",
+                    "Clip '{}' exports its implemented FaceRetouch controls to OpenFilm CSS; QiCut's landmark mask, local smoothing, and approximate geometric warps differ from OpenFilm's semantic masks and WebGL shader.",
                     clip.id
                 ));
                 continue;
@@ -1664,6 +1664,11 @@ fn qicut_openfilm_video_cutout_css(effects: &[QiCutEffect], enabled: bool) -> Ve
         dark_circles,
         eye_bright,
         teeth,
+        slim,
+        jaw,
+        chin,
+        eyes,
+        nose,
         texture_retention,
     )) = effects.iter().find_map(|effect| match effect {
         QiCutEffect::FaceRetouch {
@@ -1678,6 +1683,11 @@ fn qicut_openfilm_video_cutout_css(effects: &[QiCutEffect], enabled: bool) -> Ve
             dark_circles,
             eye_bright,
             teeth,
+            slim,
+            jaw,
+            chin,
+            eyes,
+            nose,
             texture_retention,
         } => Some((
             smooth,
@@ -1691,6 +1701,11 @@ fn qicut_openfilm_video_cutout_css(effects: &[QiCutEffect], enabled: bool) -> Ve
             dark_circles,
             eye_bright,
             teeth,
+            slim,
+            jaw,
+            chin,
+            eyes,
+            nose,
             texture_retention,
         )),
         _ => None,
@@ -1712,6 +1727,11 @@ fn qicut_openfilm_video_cutout_css(effects: &[QiCutEffect], enabled: bool) -> Ve
                 qicut_openfilm_number(*eye_bright)
             ),
             format!("--of-beauty-teeth: {}", qicut_openfilm_number(*teeth)),
+            format!("--of-beauty-slim: {}", qicut_openfilm_number(*slim)),
+            format!("--of-beauty-jaw: {}", qicut_openfilm_number(*jaw)),
+            format!("--of-beauty-chin: {}", qicut_openfilm_number(*chin)),
+            format!("--of-beauty-eyes: {}", qicut_openfilm_number(*eyes)),
+            format!("--of-beauty-nose: {}", qicut_openfilm_number(*nose)),
             format!(
                 "--of-beauty-highlights: {}",
                 qicut_openfilm_number(*highlights)
