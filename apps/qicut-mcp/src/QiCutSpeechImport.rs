@@ -50,6 +50,15 @@ pub(super) async fn qicut_import_speech_audio(
             "word_timing_count".to_owned(),
             input.word_timings.len().to_string(),
         ),
+        (
+            "dialogue_turn_count".to_owned(),
+            input
+                .word_timings
+                .iter()
+                .filter(|timing| timing.speaker.is_some())
+                .count()
+                .to_string(),
+        ),
     ]);
     parameters.insert("output_channels".to_owned(), "mono".to_owned());
     let imported =

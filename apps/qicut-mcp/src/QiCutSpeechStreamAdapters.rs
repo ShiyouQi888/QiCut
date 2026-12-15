@@ -11,21 +11,27 @@ pub(super) const QICUT_DOUBAO_SPEECH_ORIGIN: &str = "https://openspeech.bytedanc
 
 const QICUT_CARTESIA_MODEL: &str = "sonic-3.6";
 const QICUT_DOUBAO_MODEL: &str = "seed-tts-2.0";
+const QICUT_DOUBAO_DIALOGUE_MODEL: &str = "seed-podcast";
+const QICUT_DOUBAO_DIALOGUE_RESOURCE: &str = "volc.service_type.10050";
 const QICUT_CARTESIA_VERSION: &str = "2026-08-14";
 const QICUT_SPEECH_SAMPLE_LIMIT: usize = (64 << 20) - 44;
 const QICUT_SPEECH_RESPONSE_LIMIT: u64 = 90 << 20;
+const QICUT_DOUBAO_DIALOGUE_TURN_LIMIT: usize = 300;
+const QICUT_DOUBAO_DIALOGUE_SCRIPT_LIMIT: usize = 10_000;
+const QICUT_DOUBAO_DIALOGUE_MAX_TURNS: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum QiCutStreamSpeechProvider {
     Cartesia,
     Doubao,
+    DoubaoDialogue,
 }
 
 impl QiCutStreamSpeechProvider {
     pub(super) fn id(self) -> &'static str {
         match self {
             Self::Cartesia => "cartesia",
-            Self::Doubao => "doubao",
+            Self::Doubao | Self::DoubaoDialogue => "doubao",
         }
     }
 
@@ -33,13 +39,14 @@ impl QiCutStreamSpeechProvider {
         match self {
             Self::Cartesia => "Cartesia",
             Self::Doubao => "Doubao",
+            Self::DoubaoDialogue => "Doubao Podcast dialogue",
         }
     }
 
     fn fixed_origin(self) -> &'static str {
         match self {
             Self::Cartesia => QICUT_CARTESIA_SPEECH_ORIGIN,
-            Self::Doubao => QICUT_DOUBAO_SPEECH_ORIGIN,
+            Self::Doubao | Self::DoubaoDialogue => QICUT_DOUBAO_SPEECH_ORIGIN,
         }
     }
 
@@ -47,6 +54,7 @@ impl QiCutStreamSpeechProvider {
         match self {
             Self::Cartesia => "/tts/sse",
             Self::Doubao => "/api/v3/tts/unidirectional",
+            Self::DoubaoDialogue => "/api/v3/podcast/sse",
         }
     }
 }
@@ -69,21 +77,24 @@ pub(super) fn qicut_select_stream_speech_provider(
                 ))
             }
         }
-        Some("doubao") => {
-            if model == Some(QICUT_DOUBAO_MODEL) {
-                Ok(Some(QiCutStreamSpeechProvider::Doubao))
-            } else {
-                Err(format!(
-                    "Doubao speech supports only the {QICUT_DOUBAO_MODEL} model"
-                ))
+        Some("doubao") => match model {
+            Some(QICUT_DOUBAO_MODEL) => Ok(Some(QiCutStreamSpeechProvider::Doubao)),
+            Some(QICUT_DOUBAO_DIALOGUE_MODEL) => {
+                Ok(Some(QiCutStreamSpeechProvider::DoubaoDialogue))
             }
-        }
+            _ => Err(format!(
+                "Doubao speech supports {QICUT_DOUBAO_MODEL} or {QICUT_DOUBAO_DIALOGUE_MODEL}"
+            )),
+        },
         Some("openai_compatible" | "openai-compatible" | "elevenlabs" | "inworld") => Ok(None),
         Some(other) => Err(format!("speech provider {other:?} is not supported")),
         None if model == Some(QICUT_CARTESIA_MODEL) => {
             Ok(Some(QiCutStreamSpeechProvider::Cartesia))
         }
         None if model == Some(QICUT_DOUBAO_MODEL) => Ok(Some(QiCutStreamSpeechProvider::Doubao)),
+        None if model == Some(QICUT_DOUBAO_DIALOGUE_MODEL) => {
+            Ok(Some(QiCutStreamSpeechProvider::DoubaoDialogue))
+        }
         None => Ok(None),
     }
 }
@@ -109,6 +120,99 @@ pub(super) struct QiCutStreamSpeechRequest {
     pub(super) request_id: String,
 }
 
+struct QiCutDoubaoDialogueTurn {
+    speaker_index: usize,
+    text: String,
+}
+
+fn qicut_parse_doubao_dialogue_voices(value: &str) -> Result<[String; 2], String> {
+    let Some((first, second)) = value.split_once('+') else {
+        return Err(
+            "seed-podcast requires two Doubao Podcast voice IDs joined with `+`".to_owned(),
+        );
+    };
+    let first = first.trim();
+    let second = second.trim();
+    if first.is_empty()
+        || second.is_empty()
+        || second.contains('+')
+        || [first, second]
+            .into_iter()
+            .any(|voice| voice.chars().count() > 256 || voice.chars().any(char::is_control))
+    {
+        return Err(
+            "seed-podcast voice must contain exactly two printable Doubao voice IDs".to_owned(),
+        );
+    }
+    Ok([first.to_owned(), second.to_owned()])
+}
+
+fn qicut_parse_doubao_dialogue_turns(script: &str) -> Result<Vec<QiCutDoubaoDialogueTurn>, String> {
+    let mut turns = Vec::new();
+    let mut total_characters = 0usize;
+    for (line_index, line) in script.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let leading_trimmed = line.trim_start();
+        let (explicit_speaker, spoken_text) = match leading_trimmed.chars().next() {
+            Some('1' | '2') => {
+                let rest = &leading_trimmed[1..];
+                let rest = rest.trim_start();
+                if let Some(rest) = rest.strip_prefix(':').or_else(|| rest.strip_prefix('：')) {
+                    let speaker_index = usize::from(leading_trimmed.starts_with('2'));
+                    (Some(speaker_index), rest.trim())
+                } else {
+                    (None, trimmed)
+                }
+            }
+            _ => (None, trimmed),
+        };
+        let spoken_text = spoken_text.trim();
+        if spoken_text.is_empty() {
+            return Err(format!(
+                "seed-podcast line {} has a speaker label but no dialogue text",
+                line_index + 1
+            ));
+        }
+        let character_count = spoken_text.chars().count();
+        if character_count > QICUT_DOUBAO_DIALOGUE_TURN_LIMIT {
+            return Err(format!(
+                "seed-podcast line {} has more than {} characters; split it into shorter turns",
+                line_index + 1,
+                QICUT_DOUBAO_DIALOGUE_TURN_LIMIT
+            ));
+        }
+        total_characters = total_characters.saturating_add(character_count);
+        if total_characters > QICUT_DOUBAO_DIALOGUE_SCRIPT_LIMIT {
+            return Err(format!(
+                "seed-podcast dialogue exceeds {} characters; make it in parts",
+                QICUT_DOUBAO_DIALOGUE_SCRIPT_LIMIT
+            ));
+        }
+        if turns.len() >= QICUT_DOUBAO_DIALOGUE_MAX_TURNS {
+            return Err(format!(
+                "seed-podcast dialogue exceeds {} turns",
+                QICUT_DOUBAO_DIALOGUE_MAX_TURNS
+            ));
+        }
+        let speaker_index = explicit_speaker.unwrap_or_else(|| {
+            turns
+                .last()
+                .map_or(0, |turn: &QiCutDoubaoDialogueTurn| 1 - turn.speaker_index)
+        });
+        turns.push(QiCutDoubaoDialogueTurn {
+            speaker_index,
+            text: spoken_text.to_owned(),
+        });
+    }
+    if turns.is_empty() {
+        return Err("seed-podcast text must contain one dialogue turn per line".to_owned());
+    }
+    Ok(turns)
+}
+
 pub(super) fn qicut_prepare_stream_speech_request(
     input: QiCutStreamSpeechRequestInput,
 ) -> Result<QiCutStreamSpeechRequest, String> {
@@ -126,6 +230,7 @@ pub(super) fn qicut_prepare_stream_speech_request(
     let expected_model = match provider {
         QiCutStreamSpeechProvider::Cartesia => QICUT_CARTESIA_MODEL,
         QiCutStreamSpeechProvider::Doubao => QICUT_DOUBAO_MODEL,
+        QiCutStreamSpeechProvider::DoubaoDialogue => QICUT_DOUBAO_DIALOGUE_MODEL,
     };
     if model != expected_model {
         return Err(format!(
@@ -134,16 +239,33 @@ pub(super) fn qicut_prepare_stream_speech_request(
         ));
     }
     let voice = voice.trim().to_owned();
-    if voice.is_empty() || voice.chars().count() > 256 || voice.chars().any(char::is_control) {
-        return Err("voice must contain 1-256 printable characters".to_owned());
+    let voice_limit = if provider == QiCutStreamSpeechProvider::DoubaoDialogue {
+        513
+    } else {
+        256
+    };
+    if voice.is_empty()
+        || voice.chars().count() > voice_limit
+        || voice.chars().any(char::is_control)
+    {
+        return Err(format!(
+            "voice must contain 1-{voice_limit} printable characters"
+        ));
     }
+    let text_limit = if provider == QiCutStreamSpeechProvider::DoubaoDialogue {
+        QICUT_DOUBAO_DIALOGUE_SCRIPT_LIMIT
+    } else {
+        4096
+    };
     if text.trim().is_empty()
-        || text.chars().count() > 4096
+        || text.chars().count() > text_limit
         || text
             .chars()
             .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
     {
-        return Err("speech text must contain 1-4096 printable characters".to_owned());
+        return Err(format!(
+            "speech text must contain 1-{text_limit} printable characters"
+        ));
     }
     if instructions.is_some_and(|value| !value.trim().is_empty()) {
         return Err(format!(
@@ -173,6 +295,16 @@ pub(super) fn qicut_prepare_stream_speech_request(
         ));
     }
 
+    let (voice, dialogue_turns) = if provider == QiCutStreamSpeechProvider::DoubaoDialogue {
+        let speakers = qicut_parse_doubao_dialogue_voices(&voice)?;
+        let turns = qicut_parse_doubao_dialogue_turns(&text)?;
+        (
+            format!("{}+{}", speakers[0], speakers[1]),
+            Some((speakers, turns)),
+        )
+    } else {
+        (voice, None)
+    };
     let request_id = qicut_new_uuid_v4()?;
     let (body, headers) = match provider {
         QiCutStreamSpeechProvider::Cartesia => {
@@ -226,6 +358,31 @@ pub(super) fn qicut_prepare_stream_speech_request(
                 ],
             )
         }
+        QiCutStreamSpeechProvider::DoubaoDialogue => {
+            let (speakers, turns) = dialogue_turns
+                .as_ref()
+                .expect("Doubao Podcast request is planned with dialogue turns");
+            (
+                json!({
+                    "action": 3,
+                    "use_head_music": false,
+                    "use_tail_music": false,
+                    "nlp_texts": turns.iter().map(|turn| json!({
+                        "speaker": speakers[turn.speaker_index],
+                        "text": turn.text
+                    })).collect::<Vec<_>>(),
+                    "audio_config": {"format": "pcm", "sample_rate": 24000}
+                }),
+                vec![
+                    ("x-api-key".to_owned(), "{key}".to_owned()),
+                    (
+                        "x-api-resource-id".to_owned(),
+                        QICUT_DOUBAO_DIALOGUE_RESOURCE.to_owned(),
+                    ),
+                    ("x-api-request-id".to_owned(), request_id.clone()),
+                ],
+            )
+        }
     };
     Ok(QiCutStreamSpeechRequest {
         provider,
@@ -249,6 +406,8 @@ pub(super) struct QiCutSpeechWordTiming {
     pub(super) token: String,
     pub(super) start: f64,
     pub(super) end: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) speaker: Option<String>,
 }
 
 pub(super) fn qicut_synthesize_stream_speech(
@@ -299,6 +458,7 @@ pub(super) fn qicut_synthesize_stream_speech(
     let parsed = match request.provider {
         QiCutStreamSpeechProvider::Cartesia => qicut_parse_cartesia_stream(stream),
         QiCutStreamSpeechProvider::Doubao => qicut_parse_doubao_stream(stream),
+        QiCutStreamSpeechProvider::DoubaoDialogue => qicut_parse_doubao_dialogue_stream(stream),
     };
     let (pcm, word_timings, sample_rate) =
         parsed.map_err(|error| format!("{error}; request_id={}", request.request_id))?;
@@ -427,12 +587,154 @@ fn qicut_parse_doubao_stream(
                         token: token.to_owned(),
                         start,
                         end,
+                        speaker: None,
                     });
                 }
             }
         }
     }
     Ok((pcm, word_timings, 24_000))
+}
+
+struct QiCutDoubaoDialogueRound {
+    speaker: String,
+    text: String,
+    start_byte: usize,
+}
+
+struct QiCutDoubaoDialogueState {
+    pcm: Vec<u8>,
+    word_timings: Vec<QiCutSpeechWordTiming>,
+    round: Option<QiCutDoubaoDialogueRound>,
+    finished: bool,
+}
+
+fn qicut_parse_doubao_dialogue_stream(
+    stream: &str,
+) -> Result<(Vec<u8>, Vec<QiCutSpeechWordTiming>, u32), String> {
+    let mut state = QiCutDoubaoDialogueState {
+        pcm: Vec::new(),
+        word_timings: Vec::new(),
+        round: None,
+        finished: false,
+    };
+    let mut event = String::new();
+    let mut data = Vec::new();
+    for line in stream.lines().map(|line| line.trim_end_matches('\r')) {
+        if line.is_empty() {
+            qicut_consume_doubao_dialogue_event(&mut state, &event, &data)?;
+            event.clear();
+            data.clear();
+        } else if line.starts_with(':') {
+            continue;
+        } else if let Some(value) = line.strip_prefix("event:") {
+            event = value.trim().to_owned();
+        } else if let Some(value) = line.strip_prefix("data:") {
+            data.push(value.strip_prefix(' ').unwrap_or(value).to_owned());
+        }
+    }
+    qicut_consume_doubao_dialogue_event(&mut state, &event, &data)?;
+    if !state.finished {
+        return Err("Doubao Podcast ended before confirming dialogue completion".to_owned());
+    }
+    if state.pcm.is_empty() {
+        return Err("Doubao Podcast completed without returning audio".to_owned());
+    }
+    Ok((state.pcm, state.word_timings, 24_000))
+}
+
+fn qicut_consume_doubao_dialogue_event(
+    state: &mut QiCutDoubaoDialogueState,
+    event: &str,
+    data: &[String],
+) -> Result<(), String> {
+    if event.is_empty() || data.is_empty() {
+        return Ok(());
+    }
+    let body_text = data.join("\n");
+    let body: Value = serde_json::from_str(&body_text)
+        .map_err(|error| format!("Doubao Podcast returned invalid {event} SSE JSON: {error}"))?;
+    let payload = body.get("payload").unwrap_or(&body);
+    match event {
+        "153" => {
+            let reason = body
+                .get("message")
+                .and_then(Value::as_str)
+                .or_else(|| payload.get("message").and_then(Value::as_str))
+                .map(str::to_owned)
+                .or_else(|| body.get("code").map(Value::to_string))
+                .unwrap_or_else(|| "provider dialogue failed".to_owned());
+            let reason = reason.chars().take(1000).collect::<String>();
+            return Err(format!("Doubao Podcast failed: {reason}"));
+        }
+        "151" => return Err("Doubao Podcast canceled the dialogue".to_owned()),
+        "360" => {
+            let speaker = payload
+                .get("speaker")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim();
+            if speaker.is_empty() {
+                state.round = None;
+                return Ok(());
+            }
+            if speaker.chars().count() > 256 || speaker.chars().any(char::is_control) {
+                return Err("Doubao Podcast returned an invalid speaker label".to_owned());
+            }
+            state.round = Some(QiCutDoubaoDialogueRound {
+                speaker: speaker.to_owned(),
+                text: payload
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned(),
+                start_byte: state.pcm.len(),
+            });
+        }
+        "361" => {
+            if let Some(encoded) = body.get("data").and_then(Value::as_str) {
+                qicut_append_pcm_base64(&mut state.pcm, encoded, "Doubao Podcast")?;
+            }
+        }
+        "362" => {
+            if payload
+                .get("is_error")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                return Err(format!(
+                    "Doubao Podcast could not speak dialogue turn {}",
+                    state.word_timings.len() + 1
+                ));
+            }
+            if let Some(round) = state.round.take()
+                && !round.text.is_empty()
+            {
+                state.word_timings.push(QiCutSpeechWordTiming {
+                    token: round.text,
+                    start: round.start_byte as f64 / 48_000.0,
+                    end: state.pcm.len() as f64 / 48_000.0,
+                    speaker: Some(round.speaker),
+                });
+            }
+        }
+        "152" => {
+            let code = body.get("code").or_else(|| payload.get("code"));
+            let success = code.is_none_or(|code| {
+                code.as_i64() == Some(20_000_000) || code.as_str() == Some("20000000")
+            });
+            if !success {
+                return Err(format!(
+                    "Doubao Podcast completed with provider code {}",
+                    code.map(Value::to_string).unwrap_or_default()
+                ));
+            }
+            state.finished = true;
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 fn qicut_collect_cartesia_word_timings(
@@ -461,6 +763,7 @@ fn qicut_collect_cartesia_word_timings(
                 token: token.to_owned(),
                 start,
                 end,
+                speaker: None,
             });
         }
     }
@@ -574,4 +877,36 @@ pub(super) fn qicut_new_uuid_v4() -> Result<String, String> {
         bytes[14],
         bytes[15]
     ))
+}
+
+pub(super) fn qicut_doubao_dialogue_voice_catalog() -> Value {
+    json!({
+        "model": {
+            "id": QICUT_DOUBAO_DIALOGUE_MODEL,
+            "name": "Doubao Podcast",
+            "dialogue": true
+        },
+        "voices": [
+            {
+                "provider": "doubao",
+                "model": QICUT_DOUBAO_DIALOGUE_MODEL,
+                "id": "zh_male_liufei_v2_saturn_bigtts+zh_male_xiaolei_v2_saturn_bigtts",
+                "name": "刘飞 & 潇磊",
+                "description": "Doubao Podcast pair · two men talking",
+                "language": "zh",
+                "gender": null,
+                "speakers": ["刘飞", "潇磊"]
+            },
+            {
+                "provider": "doubao",
+                "model": QICUT_DOUBAO_DIALOGUE_MODEL,
+                "id": "zh_female_mizaitongxue_v2_saturn_bigtts+zh_male_dayixiansheng_v2_saturn_bigtts",
+                "name": "咪仔 & 大意先生",
+                "description": "Doubao Podcast pair · a woman and a man",
+                "language": "zh",
+                "gender": null,
+                "speakers": ["咪仔", "大意先生"]
+            }
+        ]
+    })
 }

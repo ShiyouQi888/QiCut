@@ -13,25 +13,42 @@ fn qicut_catalog() -> &'static Value {
         let groq = super::qicut_groq_speech::qicut_groq_speech_voice_catalog();
         let google = super::qicut_google_speech::qicut_google_speech_voice_catalog();
         let mimo = super::qicut_mimo_speech::qicut_mimo_speech_voice_catalog();
+        let doubao_dialogue =
+            super::qicut_speech_stream_adapters::qicut_doubao_dialogue_voice_catalog();
         let object = catalog
             .as_object_mut()
             .expect("bundled QiCut voice catalog root must be an object");
-        object.insert("version".to_owned(), json!(4));
+        object.insert("version".to_owned(), json!(5));
         object.insert(
             "source".to_owned(),
-            json!("OpenFilm packages/openfilm/library/voices.json plus Groq, Google Gemini, and MiMo TTS voice snapshots from packages/openfilm/studio/server/providers/groq.mjs, google.mjs, and mimo.mjs"),
+            json!("OpenFilm packages/openfilm/library/voices.json plus Groq, Google Gemini, MiMo, and Doubao Podcast voice snapshots from packages/openfilm/studio/server/providers/groq.mjs, google.mjs, mimo.mjs, and doubao-dialogue.mjs"),
         );
-        object
+        let providers = object
             .get_mut("providers")
             .and_then(Value::as_array_mut)
-            .expect("bundled QiCut voice catalog providers must be an array")
-            .extend([groq["provider"].clone(), google["provider"].clone(), mimo["provider"].clone()]);
-        object
+            .expect("bundled QiCut voice catalog providers must be an array");
+        providers.extend([groq["provider"].clone(), google["provider"].clone(), mimo["provider"].clone()]);
+        if let Some(doubao) = providers.iter_mut().find(|provider| {
+            qicut_text(provider, "id").is_some_and(|id| id == "doubao")
+        }) {
+            doubao
+                .get_mut("models")
+                .and_then(Value::as_array_mut)
+                .expect("Doubao voice catalog models must be an array")
+                .push(doubao_dialogue["model"].clone());
+        }
+        let voices = object
             .get_mut("voices")
             .and_then(Value::as_array_mut)
-            .expect("bundled QiCut voice catalog voices must be an array")
-            .extend(
-                groq["voices"]
+            .expect("bundled QiCut voice catalog voices must be an array");
+        for voice in voices
+            .iter_mut()
+            .filter(|voice| qicut_text(voice, "provider") == Some("doubao"))
+        {
+            voice["model"] = json!("seed-tts-2.0");
+        }
+        voices.extend(
+            groq["voices"]
                     .as_array()
                     .expect("Groq TTS voices must be an array")
                     .iter()
@@ -48,7 +65,14 @@ fn qicut_catalog() -> &'static Value {
                             .iter(),
                     )
                     .cloned(),
-            );
+        );
+        voices.extend(
+            doubao_dialogue["voices"]
+                .as_array()
+                .expect("Doubao Podcast voices must be an array")
+                .iter()
+                .cloned(),
+        );
         catalog
     })
 }
@@ -197,6 +221,8 @@ pub fn qicut_search_voice_catalog(
                                 .is_some_and(|id| id.eq_ignore_ascii_case(model_id))
                         })
                     })
+                    && qicut_text(voice, "model")
+                        .is_none_or(|voice_model| voice_model.eq_ignore_ascii_case(model_id))
             })
         })
         .cloned()

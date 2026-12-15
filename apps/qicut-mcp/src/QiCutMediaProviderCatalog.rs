@@ -253,7 +253,7 @@ pub(super) fn qicut_media_provider_catalog(services: &[QiCutServiceSummary]) -> 
             "may_contact_network": true,
             "may_incur_provider_costs": true,
             "automatic_submit_retry": false,
-            "notes": "Speech uses seed-tts-2.0. Standalone audio.generate and Canvas music/sound effects use seed-audio-1.0; request IDs are stable per operation, X-Api-Key stays on the exact origin, decoded MP3 output is size-limited and probed, and ambiguous synchronous requests are never resubmitted."
+            "notes": "Speech uses seed-tts-2.0; the seed-podcast model creates two-speaker dialogue from bounded line-by-line scripts and the bundled catalog's two Doubao Podcast voice pairs. Dialogue returns WAV with per-turn speaker and timing metadata. Standalone audio.generate and Canvas music/sound effects use seed-audio-1.0; request IDs are stable per operation, X-Api-Key stays on the exact origin, decoded MP3 output is size-limited and probed, and ambiguous synchronous requests are never resubmitted."
         }),
         json!({
             "id": "fal",

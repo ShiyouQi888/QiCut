@@ -2430,11 +2430,11 @@ pub struct QiCutAudioSynthesizeInput {
     /// Optional TTS model understood by the configured endpoint; Azure Speech selects a voice directly and does not use a model ID.
     #[schemars(length(max = 256))]
     pub model: Option<String>,
-    /// Voice ID understood by the selected provider and model.
-    #[schemars(length(min = 1, max = 256))]
+    /// Voice ID, or two Doubao Podcast voice IDs joined by `+` for a seed-podcast dialogue.
+    #[schemars(length(min = 1, max = 513))]
     pub voice: String,
-    /// Text to speak; limited to 4096 characters.
-    #[schemars(length(min = 1, max = 4096))]
+    /// Text to speak; seed-podcast accepts up to 10,000 characters as one turn per line.
+    #[schemars(length(min = 1, max = 10_000))]
     pub text: String,
     /// Output format; Azure/Google Gemini/MiMo and Cartesia/Doubao return wav, ElevenLabs/Inworld require mp3, and OpenAI-compatible supports mp3/opus/aac/flac/wav.
     pub format: Option<String>,
@@ -5994,7 +5994,7 @@ impl QiCutMcpServer {
                     "fal": ["text", "first", "first_last", "references", "omni", "voice_reference", "video_to_video", "talking_picture", "lip_sync"],
                     "volcengine": ["text", "first", "first_last", "references"]
                 },
-                "speech": "audio.voice_catalog searches bundled snapshots and queries live Azure, ElevenLabs, Cartesia, and Inworld catalogs through explicit protected service IDs; audio.voice_clone_create requires consent_confirmed=true after explicit user confirmation of permission to clone and use the recorded voice, then uploads registered audio normalized to mono 24 kHz PCM WAV, using at most 30 seconds for Inworld or 180 seconds for ElevenLabs; audio.voice_clone_list reads owned Inworld IVC and ElevenLabs cloned voices; audio.voice_clone_delete verifies ownership before deletion; audio.synthesize supports Azure Speech regional voices plus protected OpenAI-compatible, Groq Orpheus, ElevenLabs, Inworld, Cartesia, Doubao, Google Gemini, and MiMo adapters. canvas.generate_speech runs speech briefs through Azure Speech regional voices, protected OpenAI-compatible TTS, or fixed-origin Groq Orpheus, ElevenLabs, and Inworld adapters; Groq, ElevenLabs, and Inworld accept only spoken prompt text and the imported audio asset is linked back to the node",
+                "speech": "audio.voice_catalog searches bundled snapshots and queries live Azure, ElevenLabs, Cartesia, and Inworld catalogs through explicit protected service IDs; audio.voice_clone_create requires consent_confirmed=true after explicit user confirmation of permission to clone and use the recorded voice, then uploads registered audio normalized to mono 24 kHz PCM WAV, using at most 30 seconds for Inworld or 180 seconds for ElevenLabs; audio.voice_clone_list reads owned Inworld IVC and ElevenLabs cloned voices; audio.voice_clone_delete verifies ownership before deletion; audio.synthesize supports Azure Speech regional voices plus protected OpenAI-compatible, Groq Orpheus, ElevenLabs, Inworld, Cartesia, Doubao TTS and seed-podcast two-speaker dialogue, Google Gemini, and MiMo adapters. canvas.generate_speech runs speech briefs through Azure Speech regional voices, protected OpenAI-compatible TTS, or fixed-origin Groq Orpheus, ElevenLabs, and Inworld adapters; Groq, ElevenLabs, and Inworld accept only spoken prompt text and the imported audio asset is linked back to the node",
                 "music_and_sound_effects": "audio.generate creates standalone music or sound-effect project assets through protected ElevenLabs, Doubao, and Fal services with fixed HTTPS origins, explicit cost approval, durable no-retry/queue recovery, bounded audio validation, and generation provenance; Canvas canvas.generate_audio supports the same providers and links imported output back to the node"
             },
             "read_only_resources": {
@@ -13265,7 +13265,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "audio.synthesize",
-        description = "Set cost_approved_by_user=true only after the user explicitly approves this exact provider/model/speech request. False returns COST_APPROVAL_REQUIRED before a provider call; QiCut has no live price estimate. Generate a voice-over through a configured OpenAI-compatible endpoint or fixed-origin Azure Speech, Groq Orpheus, ElevenLabs, Inworld, Cartesia, Doubao, Google Gemini, and MiMo adapters. Azure uses live regional voices and returns WAV; QiCut imports verified media into the project and records prompt, provider, model, voice, and output provenance. Configure protected credentials with qicut service commands; provider requests are sent once without automatic retry."
+        description = "Set cost_approved_by_user=true only after the user explicitly approves this exact provider/model/speech request. False returns COST_APPROVAL_REQUIRED before a provider call; QiCut has no live price estimate. Generate voice-over through a configured OpenAI-compatible endpoint or fixed-origin Azure Speech, Groq Orpheus, ElevenLabs, Inworld, Cartesia, Doubao TTS, Google Gemini, and MiMo adapters. Doubao seed-podcast also generates two-voice dialogue from one turn per line; choose a pair from audio.voice_catalog and optionally prefix a line with 1: or 2: to select its speaker. Azure uses live regional voices and returns WAV; QiCut imports verified media into the project and records prompt, provider, model, voice, turn timings, and output provenance. Configure protected credentials with qicut service commands; provider requests are sent once without automatic retry."
     )]
     async fn audio_synthesize(
         &self,
