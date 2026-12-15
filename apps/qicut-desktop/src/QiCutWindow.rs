@@ -235,6 +235,8 @@ const QICUT_MENU_CANVAS_CUT: u32 = 12_301;
 const QICUT_MENU_CANVAS_DUPLICATE: u32 = 12_302;
 const QICUT_MENU_CANVAS_PASTE: u32 = 12_303;
 const QICUT_MENU_CANVAS_DELETE: u32 = 12_304;
+const QICUT_MENU_CANVAS_OUTPUT_BASE: u32 = 12_310;
+const QICUT_MENU_CANVAS_OUTPUT_COUNT: u32 = 50;
 const QICUT_MENU_CANVAS_GENERATION_BASE: u32 = 12_400;
 const QICUT_MENU_CANVAS_RUN_SELECTED_GENERATION: u32 = 12_405;
 const QICUT_MENU_CANVAS_PROVIDER_BASE: u32 = 12_600;
@@ -9586,6 +9588,7 @@ unsafe fn qicut_handle_canvas_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
     let has_selection = qicut_editor::qicut_lock_state()
         .is_some_and(|state| !state.selected_canvas_node_ids.is_empty());
     let has_clipboard = qicut_editor::qicut_canvas_clipboard_available();
+    let generation_outputs = qicut_editor::qicut_canvas_generation_output_menu_state();
     let menu = unsafe { CreatePopupMenu() };
     if menu.is_null() {
         qicut_set_status("Windows could not create the Canvas context menu".to_owned());
@@ -9608,6 +9611,34 @@ unsafe fn qicut_handle_canvas_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
             let flags = MF_STRING | if *enabled { 0 } else { MF_GRAYED };
             if unsafe { AppendMenuW(menu, flags, *id as usize, label.as_ptr()) } == 0 {
                 return Err("Windows could not populate the Canvas context menu".to_owned());
+            }
+        }
+        if let Some((output_count, active_index)) = generation_outputs {
+            if unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) } == 0 {
+                return Err("Windows could not separate Canvas generation results".to_owned());
+            }
+            let heading = qicut_wide("Generation results");
+            if unsafe { AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, heading.as_ptr()) } == 0 {
+                return Err("Windows could not label Canvas generation results".to_owned());
+            }
+            for index in 0..output_count.min(QICUT_MENU_CANVAS_OUTPUT_COUNT as usize) {
+                let suffix = if active_index == Some(index) {
+                    " (active)"
+                } else {
+                    ""
+                };
+                let label = qicut_wide(&format!("Use result {}{suffix}", index + 1));
+                if unsafe {
+                    AppendMenuW(
+                        menu,
+                        MF_STRING,
+                        (QICUT_MENU_CANVAS_OUTPUT_BASE + index as u32) as usize,
+                        label.as_ptr(),
+                    )
+                } == 0
+                {
+                    return Err("Windows could not list Canvas generation results".to_owned());
+                }
             }
         }
         let mut point = POINT::default();
@@ -9635,15 +9666,22 @@ unsafe fn qicut_handle_canvas_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
             return true;
         }
     };
-    let result = match command {
-        QICUT_MENU_CANVAS_COPY => qicut_editor::qicut_copy_selected_canvas_nodes().map(|_| ()),
-        QICUT_MENU_CANVAS_CUT => qicut_editor::qicut_cut_selected_canvas_nodes().map(|_| ()),
-        QICUT_MENU_CANVAS_DUPLICATE => {
-            qicut_editor::qicut_duplicate_selected_canvas_nodes().map(|_| ())
+    let result = if let Some(index) = command
+        .checked_sub(QICUT_MENU_CANVAS_OUTPUT_BASE)
+        .filter(|index| *index < QICUT_MENU_CANVAS_OUTPUT_COUNT)
+    {
+        qicut_editor::qicut_select_canvas_generation_output(index as usize)
+    } else {
+        match command {
+            QICUT_MENU_CANVAS_COPY => qicut_editor::qicut_copy_selected_canvas_nodes().map(|_| ()),
+            QICUT_MENU_CANVAS_CUT => qicut_editor::qicut_cut_selected_canvas_nodes().map(|_| ()),
+            QICUT_MENU_CANVAS_DUPLICATE => {
+                qicut_editor::qicut_duplicate_selected_canvas_nodes().map(|_| ())
+            }
+            QICUT_MENU_CANVAS_PASTE => qicut_editor::qicut_paste_canvas_nodes().map(|_| ()),
+            QICUT_MENU_CANVAS_DELETE => qicut_editor::qicut_delete_selected_canvas_nodes(),
+            _ => Ok(()),
         }
-        QICUT_MENU_CANVAS_PASTE => qicut_editor::qicut_paste_canvas_nodes().map(|_| ()),
-        QICUT_MENU_CANVAS_DELETE => qicut_editor::qicut_delete_selected_canvas_nodes(),
-        _ => Ok(()),
     };
     if let Err(error) = result {
         qicut_set_status(format!("Canvas action failed: {error}"));

@@ -2600,6 +2600,18 @@ unsafe fn qicut_draw_canvas_inspector(
                         .unwrap_or("Waiting for a provider result"),
                     QICUT_TEXT_MUTED,
                 );
+                if task.output_asset_ids.len() > 1 {
+                    qicut_draw_text(
+                        hdc,
+                        left + 16,
+                        236,
+                        &format!(
+                            "{} saved results · right-click to choose",
+                            task.output_asset_ids.len()
+                        ),
+                        QICUT_ACCENT,
+                    );
+                }
                 qicut_draw_text(hdc, left + 16, 266, "TITLE", QICUT_TEXT_MUTED);
                 qicut_draw_text(hdc, left + 16, 314, "PROVIDER SERVICE ID", QICUT_TEXT_MUTED);
                 qicut_draw_text(hdc, left + 16, 362, "MODEL ID", QICUT_TEXT_MUTED);

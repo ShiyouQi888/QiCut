@@ -6407,6 +6407,96 @@ pub(super) fn qicut_canvas_generation_selection_available() -> bool {
     })
 }
 
+pub(super) fn qicut_canvas_generation_output_menu_state() -> Option<(usize, Option<usize>)> {
+    let state = qicut_lock_state()?;
+    if !state.canvas_panel_open || state.selected_canvas_node_ids.len() != 1 {
+        return None;
+    }
+    let project = state.project.as_ref()?;
+    let board_id = state.selected_canvas_board_id.as_deref()?;
+    let node_id = state.selected_canvas_node_ids.first()?;
+    let node = project
+        .canvases
+        .iter()
+        .find(|board| board.id == board_id)?
+        .nodes
+        .iter()
+        .find(|node| node.id == *node_id)?;
+    let QiCutCanvasNodeKind::Generation { task } = &node.kind else {
+        return None;
+    };
+    (task.output_asset_ids.len() > 1).then(|| {
+        (
+            task.output_asset_ids.len(),
+            task.active_asset_id
+                .as_ref()
+                .and_then(|active| task.output_asset_ids.iter().position(|id| id == active)),
+        )
+    })
+}
+
+pub(super) fn qicut_select_canvas_generation_output(index: usize) -> Result<(), String> {
+    let (board_id, node, revision, output_count) = {
+        let state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        if state.busy {
+            return Err("Wait for the current render or import to finish".to_owned());
+        }
+        if !state.canvas_panel_open || state.selected_canvas_node_ids.len() != 1 {
+            return Err("Select one Canvas generation node first".to_owned());
+        }
+        let project = state
+            .project
+            .as_ref()
+            .ok_or_else(|| "Create or open a project first".to_owned())?;
+        let board_id = state
+            .selected_canvas_board_id
+            .clone()
+            .ok_or_else(|| "Select a Canvas board first".to_owned())?;
+        let node_id = &state.selected_canvas_node_ids[0];
+        let mut node = project
+            .canvases
+            .iter()
+            .find(|board| board.id == board_id)
+            .and_then(|board| board.nodes.iter().find(|node| &node.id == node_id))
+            .cloned()
+            .ok_or_else(|| "The selected Canvas node no longer exists".to_owned())?;
+        let QiCutCanvasNodeKind::Generation { task } = &mut node.kind else {
+            return Err("Select a Canvas generation node first".to_owned());
+        };
+        let output_asset_id =
+            task.output_asset_ids.get(index).cloned().ok_or_else(|| {
+                "The selected Canvas generation result no longer exists".to_owned()
+            })?;
+        if !project
+            .assets
+            .iter()
+            .any(|asset| asset.id == output_asset_id)
+        {
+            return Err(
+                "The selected generation result is not a registered project asset".to_owned(),
+            );
+        }
+        if task.active_asset_id.as_deref() == Some(output_asset_id.as_str()) {
+            return Ok(());
+        }
+        let output_count = task.output_asset_ids.len();
+        task.active_asset_id = Some(output_asset_id);
+        (board_id, node, project.revision, output_count)
+    };
+    qicut_apply_command_at_revision(
+        QiCutEditCommand::EditCanvasBoard {
+            board_id,
+            edits: vec![QiCutCanvasEdit::ReplaceNode { node }],
+        },
+        format!(
+            "Selected Canvas generation result {} of {output_count}",
+            index + 1
+        ),
+        revision,
+    )
+}
+
 pub(super) fn qicut_prepare_canvas_generation() -> Result<QiCutCanvasGenerationRequest, String> {
     let state = qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
     if state.busy {
