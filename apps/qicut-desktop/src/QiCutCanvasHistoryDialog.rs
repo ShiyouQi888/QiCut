@@ -10,7 +10,10 @@ use std::{
 use qicut_project::QiCutAssetKind;
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
-    Graphics::Gdi::COLOR_BTNFACE,
+    Graphics::Gdi::{
+        BeginPaint, COLOR_BTNFACE, EndPaint, HDC, PAINTSTRUCT, SetBkMode, SetTextColor,
+        TRANSPARENT, TextOutW,
+    },
     System::LibraryLoader::GetModuleHandleW,
     UI::{
         Input::KeyboardAndMouse::EnableWindow,
@@ -21,8 +24,8 @@ use windows_sys::Win32::{
             LB_GETCURSEL, LB_RESETCONTENT, LBN_DBLCLK, LBN_SELCHANGE, LBS_NOINTEGRALHEIGHT,
             LBS_NOTIFY, LoadCursorW, MoveWindow, PostMessageW, RegisterClassW, SW_SHOW,
             SendMessageW, SetForegroundWindow, ShowWindow, WM_CLOSE, WM_COMMAND, WM_CREATE,
-            WM_NCDESTROY, WM_SIZE, WNDCLASSW, WS_CHILD, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME,
-            WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+            WM_NCDESTROY, WM_PAINT, WM_SIZE, WNDCLASSW, WS_CHILD, WS_EX_CLIENTEDGE,
+            WS_EX_DLGMODALFRAME, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
         },
     },
 };
@@ -45,9 +48,12 @@ const QICUT_CANVAS_HISTORY_CBN_SELCHANGE: u16 = CBN_SELCHANGE as u16;
 const QICUT_CANVAS_HISTORY_LBN_SELCHANGE: u16 = LBN_SELCHANGE as u16;
 const QICUT_CANVAS_HISTORY_LBN_DBLCLK: u16 = LBN_DBLCLK as u16;
 const QICUT_CANVAS_HISTORY_LOAD_FINISHED: u32 = 0x8000 + 84;
+const QICUT_CANVAS_HISTORY_PREVIEW_READY: u32 = 0x8000 + 85;
 
 static QICUT_CANVAS_HISTORY_WINDOW_CLASS: OnceLock<Result<(), String>> = OnceLock::new();
 static QICUT_CANVAS_HISTORY_CONTEXT: OnceLock<Mutex<Option<QiCutCanvasHistoryState>>> =
+    OnceLock::new();
+static QICUT_CANVAS_HISTORY_PREVIEW_QUEUE: OnceLock<Mutex<QiCutCanvasHistoryPreviewQueue>> =
     OnceLock::new();
 
 struct QiCutCanvasHistoryState {
@@ -58,6 +64,22 @@ struct QiCutCanvasHistoryState {
     load_generation: usize,
     loading: bool,
     load_error: Option<String>,
+    preview_request_generation: usize,
+    preview_loading: bool,
+    preview_error: Option<String>,
+    preview: Option<qicut_editor::QiCutPreviewFrame>,
+}
+
+#[derive(Default)]
+struct QiCutCanvasHistoryPreviewQueue {
+    pending: Option<QiCutCanvasHistoryPreviewJob>,
+    worker_running: bool,
+}
+
+struct QiCutCanvasHistoryPreviewJob {
+    window_token: usize,
+    request_generation: usize,
+    entry: QiCutCanvasHistoryBrowserEntry,
 }
 
 pub(super) fn qicut_open(parent: HWND) -> Result<(), String> {
@@ -86,6 +108,10 @@ pub(super) fn qicut_open(parent: HWND) -> Result<(), String> {
             load_generation: 0,
             loading: false,
             load_error: None,
+            preview_request_generation: 0,
+            preview_loading: false,
+            preview_error: None,
+            preview: None,
         });
 
     let instance = unsafe { GetModuleHandleW(null()) };
@@ -176,6 +202,7 @@ unsafe extern "system" fn qicut_canvas_history_window_proc(
             }
             WM_SIZE => {
                 qicut_layout_controls(window);
+                windows_sys::Win32::Graphics::Gdi::InvalidateRect(window, null(), 1);
                 0
             }
             WM_COMMAND => {
@@ -193,6 +220,7 @@ unsafe extern "system" fn qicut_canvas_history_window_proc(
                     }
                     (QICUT_CANVAS_HISTORY_LIST, QICUT_CANVAS_HISTORY_LBN_SELCHANGE) => {
                         qicut_update_status(window);
+                        qicut_request_preview(window);
                         0
                     }
                     (QICUT_CANVAS_HISTORY_LIST, QICUT_CANVAS_HISTORY_LBN_DBLCLK)
@@ -213,6 +241,14 @@ unsafe extern "system" fn qicut_canvas_history_window_proc(
             }
             QICUT_CANVAS_HISTORY_LOAD_FINISHED => {
                 qicut_render_loaded_entries(window);
+                0
+            }
+            QICUT_CANVAS_HISTORY_PREVIEW_READY => {
+                windows_sys::Win32::Graphics::Gdi::InvalidateRect(window, null(), 1);
+                0
+            }
+            WM_PAINT => {
+                qicut_paint_preview(window);
                 0
             }
             WM_NCDESTROY => {
@@ -387,15 +423,9 @@ unsafe fn qicut_layout_controls(window: HWND) {
     let add = unsafe { GetDlgItem(window, i32::from(QICUT_CANVAS_HISTORY_ADD)) };
     let close = unsafe { GetDlgItem(window, i32::from(QICUT_CANVAS_HISTORY_CLOSE)) };
     let footer_top = (height - 48).max(80);
+    let list_width = ((width - margin * 2 - 24) / 2).clamp(280, 520);
     unsafe {
-        MoveWindow(
-            list,
-            margin,
-            54,
-            (width - margin * 2).max(1),
-            (footer_top - 66).max(80),
-            1,
-        );
+        MoveWindow(list, margin, 54, list_width, (footer_top - 66).max(80), 1);
         MoveWindow(
             status,
             margin + 4,
@@ -406,6 +436,20 @@ unsafe fn qicut_layout_controls(window: HWND) {
         );
         MoveWindow(add, width - 228, footer_top + 4, 124, 30, 1);
         MoveWindow(close, width - 94, footer_top + 4, 78, 30, 1);
+    }
+}
+
+fn qicut_preview_rect(client: &RECT) -> RECT {
+    let width = (client.right - client.left).max(1);
+    let height = (client.bottom - client.top).max(1);
+    let margin = 16;
+    let list_width = ((width - margin * 2 - 24) / 2).clamp(280, 520);
+    let footer_top = (height - 48).max(80);
+    RECT {
+        left: margin + list_width + 16,
+        top: 54,
+        right: (width - margin).max(margin + list_width + 17),
+        bottom: (footer_top - 12).max(80),
     }
 }
 
@@ -438,6 +482,10 @@ unsafe fn qicut_reload_entries(window: HWND) {
         state.load_error = None;
         state.entries.clear();
         state.visible_indices.clear();
+        state.preview_request_generation = state.preview_request_generation.wrapping_add(1);
+        state.preview_loading = false;
+        state.preview_error = None;
+        state.preview = None;
         state.load_generation
     } else {
         qicut_set_status(window, "QiCut Canvas history is unavailable.");
@@ -574,9 +622,217 @@ fn qicut_render_loaded_entries(window: HWND) {
         qicut_set_status(window, "Loading history from the selected projects…");
     } else if let Some(error) = load_error {
         qicut_set_status(window, &error);
-    } else {
+    } else if visible_indices.is_empty() {
         qicut_update_status(window);
+    } else {
+        unsafe {
+            SendMessageW(
+                list,
+                windows_sys::Win32::UI::WindowsAndMessaging::LB_SETCURSEL,
+                0,
+                0,
+            )
+        };
+        qicut_update_status(window);
+        qicut_request_preview(window);
     }
+}
+
+fn qicut_request_preview(window: HWND) {
+    let list = unsafe { GetDlgItem(window, i32::from(QICUT_CANVAS_HISTORY_LIST)) };
+    let selected = unsafe { SendMessageW(list, LB_GETCURSEL, 0, 0) };
+    let setup = {
+        let Ok(mut context) = qicut_canvas_history_context().lock() else {
+            return;
+        };
+        let Some(state) = context.as_mut() else {
+            return;
+        };
+        state.preview_request_generation = state.preview_request_generation.wrapping_add(1);
+        state.preview = None;
+        state.preview_error = None;
+        state.preview_loading = false;
+        let request_generation = state.preview_request_generation;
+        let entry = (selected != LB_ERR as isize)
+            .then(|| {
+                state
+                    .visible_indices
+                    .get(selected as usize)
+                    .and_then(|index| state.entries.get(*index))
+                    .cloned()
+            })
+            .flatten();
+        if let Some(entry) = entry {
+            if entry.media_kind == QiCutAssetKind::Audio {
+                state.preview_error = Some("Audio entries do not have a still preview.".to_owned());
+                None
+            } else {
+                state.preview_loading = true;
+                Some((request_generation, entry))
+            }
+        } else {
+            None
+        }
+    };
+    unsafe {
+        windows_sys::Win32::Graphics::Gdi::InvalidateRect(window, null(), 1);
+    }
+    let Some((request_generation, entry)) = setup else {
+        if let Some(queue) = QICUT_CANVAS_HISTORY_PREVIEW_QUEUE.get()
+            && let Ok(mut queue) = queue.lock()
+            && queue
+                .pending
+                .as_ref()
+                .is_some_and(|job| job.window_token == window as usize)
+        {
+            queue.pending = None;
+        }
+        return;
+    };
+    let queue = QICUT_CANVAS_HISTORY_PREVIEW_QUEUE
+        .get_or_init(|| Mutex::new(QiCutCanvasHistoryPreviewQueue::default()));
+    let start_worker = if let Ok(mut queue) = queue.lock() {
+        queue.pending = Some(QiCutCanvasHistoryPreviewJob {
+            window_token: window as usize,
+            request_generation,
+            entry,
+        });
+        if queue.worker_running {
+            false
+        } else {
+            queue.worker_running = true;
+            true
+        }
+    } else {
+        qicut_set_preview_error(
+            window,
+            request_generation,
+            "The preview queue is unavailable",
+        );
+        return;
+    };
+    if !start_worker {
+        return;
+    }
+    let worker = thread::Builder::new()
+        .name("qicut-canvas-history-preview".to_owned())
+        .spawn(qicut_run_preview_worker);
+    if let Err(error) = worker {
+        if let Ok(mut queue) = QICUT_CANVAS_HISTORY_PREVIEW_QUEUE
+            .get_or_init(|| Mutex::new(QiCutCanvasHistoryPreviewQueue::default()))
+            .lock()
+        {
+            queue.pending = None;
+            queue.worker_running = false;
+        }
+        qicut_set_preview_error(
+            window,
+            request_generation,
+            &format!("Could not start preview rendering: {error}"),
+        );
+    }
+}
+
+fn qicut_run_preview_worker() {
+    loop {
+        let job = {
+            let Some(queue) = QICUT_CANVAS_HISTORY_PREVIEW_QUEUE.get() else {
+                return;
+            };
+            let Ok(mut queue) = queue.lock() else {
+                return;
+            };
+            let Some(job) = queue.pending.take() else {
+                queue.worker_running = false;
+                return;
+            };
+            job
+        };
+        let result = qicut_editor::qicut_canvas_history_preview(&job.entry);
+        let window = job.window_token as HWND;
+        if !window.is_null()
+            && let Ok(mut context) = qicut_canvas_history_context().lock()
+            && let Some(state) = context.as_mut().filter(|state| {
+                state.window == window as isize
+                    && state.preview_request_generation == job.request_generation
+            })
+        {
+            state.preview_loading = false;
+            match result {
+                Ok(preview) => {
+                    state.preview = Some(preview);
+                    state.preview_error = None;
+                }
+                Err(error) => {
+                    state.preview = None;
+                    state.preview_error = Some(error);
+                }
+            }
+            drop(context);
+            unsafe {
+                PostMessageW(
+                    window,
+                    QICUT_CANVAS_HISTORY_PREVIEW_READY,
+                    job.request_generation,
+                    0,
+                );
+            }
+        }
+    }
+}
+
+fn qicut_set_preview_error(window: HWND, request_generation: usize, error: &str) {
+    if let Ok(mut context) = qicut_canvas_history_context().lock()
+        && let Some(state) = context.as_mut().filter(|state| {
+            state.window == window as isize
+                && state.preview_request_generation == request_generation
+        })
+    {
+        state.preview_loading = false;
+        state.preview_error = Some(error.to_owned());
+        drop(context);
+        unsafe {
+            windows_sys::Win32::Graphics::Gdi::InvalidateRect(window, null(), 1);
+        }
+    }
+}
+
+fn qicut_paint_preview(window: HWND) {
+    let mut paint = PAINTSTRUCT::default();
+    let hdc: HDC = unsafe { BeginPaint(window, &mut paint) };
+    let mut client = RECT::default();
+    unsafe { GetClientRect(window, &mut client) };
+    let target = qicut_preview_rect(&client);
+    let state = qicut_canvas_history_context().lock();
+    if let Ok(state) = state
+        && let Some(state) = state.as_ref()
+    {
+        if let Some(preview) = state.preview.as_ref() {
+            unsafe { super::qicut_paint::qicut_draw_frame(hdc, preview, &target) };
+        } else {
+            let message = if state.preview_loading {
+                "Rendering preview…"
+            } else {
+                state
+                    .preview_error
+                    .as_deref()
+                    .unwrap_or("Select an image or video to preview.")
+            };
+            let message = qicut_wide(message);
+            unsafe {
+                SetBkMode(hdc, TRANSPARENT as i32);
+                SetTextColor(hdc, 0x00404040);
+                TextOutW(
+                    hdc,
+                    target.left + 12,
+                    target.top + 12,
+                    message.as_ptr(),
+                    message.len().saturating_sub(1) as i32,
+                );
+            }
+        }
+    }
+    unsafe { EndPaint(window, &paint) };
 }
 
 fn qicut_update_status(window: HWND) {
@@ -675,6 +931,15 @@ fn qicut_set_status(window: HWND, value: &str) {
 }
 
 unsafe fn qicut_close(window: HWND) {
+    if let Some(queue) = QICUT_CANVAS_HISTORY_PREVIEW_QUEUE.get()
+        && let Ok(mut queue) = queue.lock()
+        && queue
+            .pending
+            .as_ref()
+            .is_some_and(|job| job.window_token == window as usize)
+    {
+        queue.pending = None;
+    }
     let parent = qicut_canvas_history_context()
         .lock()
         .ok()

@@ -5301,6 +5301,69 @@ pub(super) struct QiCutCanvasHistoryBrowserEntry {
     pub target: QiCutCanvasMadeHistoryTarget,
     pub label: String,
     pub media_kind: QiCutAssetKind,
+    pub source_manifest_path: PathBuf,
+    pub source_project_id: String,
+}
+
+pub(super) fn qicut_canvas_history_preview(
+    entry: &QiCutCanvasHistoryBrowserEntry,
+) -> Result<QiCutPreviewFrame, String> {
+    if entry.media_kind == QiCutAssetKind::Audio {
+        return Err("Audio history does not have a still-image preview".to_owned());
+    }
+    let store = QiCutProjectStore::open(&entry.source_manifest_path)
+        .map_err(|error| format!("The media project is no longer available: {error}"))?;
+    let project = store
+        .snapshot()
+        .map_err(|error| format!("Could not read the media project: {error}"))?;
+    if project.project_id != entry.source_project_id {
+        return Err("The media project changed since this history view was opened".to_owned());
+    }
+    let asset_id = match &entry.target {
+        QiCutCanvasMadeHistoryTarget::CurrentProject { asset_id }
+        | QiCutCanvasMadeHistoryTarget::OtherProject { asset_id, .. }
+        | QiCutCanvasMadeHistoryTarget::UploadedAsset { asset_id } => asset_id,
+    };
+    let asset = project
+        .assets
+        .iter()
+        .find(|asset| asset.id == *asset_id)
+        .ok_or_else(|| "The history media asset is no longer registered".to_owned())?;
+    let is_generated = qicut_asset_is_generated_history(asset);
+    let is_made_entry = !matches!(
+        entry.target,
+        QiCutCanvasMadeHistoryTarget::UploadedAsset { .. }
+    );
+    if asset.kind != entry.media_kind
+        || asset.linked_source_path.is_some()
+        || is_generated != is_made_entry
+    {
+        return Err("The history media changed since this view was opened".to_owned());
+    }
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| format!("Could not start QiCut's preview renderer: {error}"))?;
+    let engine = QiCutRenderEngine::from_environment();
+    let thumbnail = runtime
+        .block_on(engine.render_asset_thumbnail(
+            &store,
+            &project,
+            asset_id,
+            0,
+            QICUT_MEDIA_THUMBNAIL_WIDTH,
+            QICUT_MEDIA_THUMBNAIL_HEIGHT,
+        ))
+        .map_err(|error| format!("Could not preview this history item: {error}"))?;
+    let file_name = Path::new(&thumbnail.cache_relative_path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| "The thumbnail cache returned an invalid path".to_owned())?;
+    let path = store
+        .resolve_thumbnail_cache_path(file_name)
+        .map_err(|error| error.to_string())?;
+    qicut_load_thumbnail_preview(&path)
 }
 
 pub(super) fn qicut_canvas_history_browser_entries(
@@ -5330,6 +5393,8 @@ pub(super) fn qicut_canvas_history_browser_entries(
                     target: QiCutCanvasMadeHistoryTarget::UploadedAsset { asset_id },
                     label,
                     media_kind: asset.kind,
+                    source_manifest_path: manifest_path.clone(),
+                    source_project_id: project.project_id.clone(),
                 })
             })
             .collect();
@@ -5354,6 +5419,8 @@ pub(super) fn qicut_canvas_history_browser_entries(
                     qicut_canvas_made_history_asset_label(asset)
                 ),
                 media_kind: asset.kind,
+                source_manifest_path: manifest_path.clone(),
+                source_project_id: project.project_id.clone(),
             });
         }
     }
@@ -5404,6 +5471,8 @@ pub(super) fn qicut_canvas_history_browser_entries(
                     qicut_canvas_menu_label(&source_project.name, 64)
                 ),
                 media_kind: asset.kind,
+                source_manifest_path: source_store.manifest_path().to_path_buf(),
+                source_project_id: source_project.project_id.clone(),
             });
         }
     }
