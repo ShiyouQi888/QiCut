@@ -141,13 +141,13 @@ use qicut_caption_word_timing::qicut_apply_caption_word_timing;
 use qicut_core::{
     QICUT_DESKTOP_CONTEXT_FILE_NAME, QiCutClipDuplicateTarget, QiCutClipMoveTarget,
     QiCutClipTrimEdge, QiCutClipTrimTarget, QiCutCompositionKeyframeMutation,
-    QiCutCompositionLayerKeyframesBatch, QiCutCtfLutBakeQuality, QiCutEditCommand,
-    QiCutFreezeFrameMode, QiCutFreezeFrameRequest, QiCutLinkedAssetRelink, QiCutMediaAssetInfo,
-    QiCutMediaImportBatchEntry, QiCutMediaImportPlacementOptions, QiCutMediaImportRequest,
-    QiCutMutationResult, QiCutProjectStore, QiCutRippleTrimEdge, QiCutTimelineClipKeyframesBatch,
-    QiCutTimelineClipboard, QiCutTimelineKeyframeMutation, QiCutTimelineKeyframeRef,
-    QiCutTimelinePasteMode, QiCutTrackCaptionBatch, QiCutTrackClipBatch, QiCutTrackTransitionBatch,
-    QiCutUserMediaLocationStore, qicut_plan_media_import_timeline,
+    QiCutCompositionKeyframeRef, QiCutCompositionLayerKeyframesBatch, QiCutCtfLutBakeQuality,
+    QiCutEditCommand, QiCutFreezeFrameMode, QiCutFreezeFrameRequest, QiCutLinkedAssetRelink,
+    QiCutMediaAssetInfo, QiCutMediaImportBatchEntry, QiCutMediaImportPlacementOptions,
+    QiCutMediaImportRequest, QiCutMutationResult, QiCutProjectStore, QiCutRippleTrimEdge,
+    QiCutTimelineClipKeyframesBatch, QiCutTimelineClipboard, QiCutTimelineKeyframeMutation,
+    QiCutTimelineKeyframeRef, QiCutTimelinePasteMode, QiCutTrackCaptionBatch, QiCutTrackClipBatch,
+    QiCutTrackTransitionBatch, QiCutUserMediaLocationStore, qicut_plan_media_import_timeline,
     qicut_timeline_clipboard_with_captions,
 };
 use qicut_elevenlabs_voice_clones::{
@@ -5408,6 +5408,27 @@ pub struct QiCutAnimationKeyframesPatchInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutCompositionKeyframeMoveTargetInput {
+    #[schemars(length(min = 1, max = 128))]
+    pub layer_id: String,
+    pub property: QiCutAnimatedProperty,
+    pub at_us: u64,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutAnimationMoveKeyframesInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    #[schemars(length(min = 1, max = 128))]
+    pub composition_id: String,
+    /// One signed composition-local time delta shared by all selected keys.
+    pub delta_us: i64,
+    #[schemars(length(min = 1, max = 2048))]
+    pub keyframes: Vec<QiCutCompositionKeyframeMoveTargetInput>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutAnimationKeyframeSetInput {
     pub project_id: String,
     pub expected_revision: u64,
@@ -6678,6 +6699,7 @@ impl QiCutMcpServer {
                 "animation.set_keyframes",
                 "animation.set_keyframes_batch",
                 "animation.patch_keyframes",
+                "animation.move_keyframes",
                 "animation.keyframe.set",
                 "animation.keyframe.remove",
                 "animation.property.catalog",
@@ -6855,6 +6877,11 @@ impl QiCutMcpServer {
                     "identity": "layer_id + property + exact composition-local integer-microsecond timestamp",
                     "semantics": "upsert inserts or replaces one key at its timestamp; remove requires an existing exact timestamp; all unmentioned timestamps and properties remain unchanged; duplicate targets reject atomically"
                 },
+                "composition_layer_keyframe_move": {
+                    "tool": "animation.move_keyframes",
+                    "maximum_keyframes": 2048,
+                    "semantics": "moves selected existing keys across layers and properties by one signed composition-local delta; destination keys not included in the selection are replaced; every source and destination must remain within composition duration"
+                },
                 "single_keyframe_edits": {
                     "available": true,
                     "timeline_clip": {
@@ -6879,7 +6906,7 @@ impl QiCutMcpServer {
                     "property_entries_include": ["serialized_property_id", "target_types", "typed_value_shape", "units", "validation_bounds", "target_requirements", "interpolation", "example_value"],
                     "targets": {
                         "clip": {"set": ["clip.set_keyframes", "clip.set_keyframes_batch", "timeline.set_keyframes_batch", "timeline.patch_keyframes", "clip.keyframe.set"], "remove": "clip.keyframe.remove", "patch": "timeline.patch_keyframes", "sample": "clip.animation.sample", "timebase": "original_clip_local_integer_microseconds"},
-                        "composition_layer": {"set": ["animation.set_keyframes", "animation.set_keyframes_batch", "animation.keyframe.set"], "remove": "animation.keyframe.remove", "patch": "animation.patch_keyframes", "sample": "animation.sample", "timebase": "composition_local_integer_microseconds"}
+                        "composition_layer": {"set": ["animation.set_keyframes", "animation.set_keyframes_batch", "animation.keyframe.set"], "remove": "animation.keyframe.remove", "patch": "animation.patch_keyframes", "move": "animation.move_keyframes", "sample": "animation.sample", "timebase": "composition_local_integer_microseconds"}
                     },
                     "easing": {"values": ["linear", "hold", "bezier"], "bezier_x": [0, 1], "bezier_y": [0, 2]}
                 },
@@ -33004,7 +33031,7 @@ impl QiCutMcpServer {
             },
             "write_tools": {
                 "clip": ["clip.set_keyframes", "clip.set_keyframes_batch", "clip.keyframe.set"],
-                "composition_layer": ["animation.set_keyframes", "animation.set_keyframes_batch", "animation.keyframe.set", "animation.patch_keyframes"]
+                "composition_layer": ["animation.set_keyframes", "animation.set_keyframes_batch", "animation.keyframe.set", "animation.patch_keyframes", "animation.move_keyframes"]
             },
             "read_tools": {
                 "clip": ["timeline.inspect", "clip.animation.sample"],
@@ -33143,6 +33170,42 @@ impl QiCutMcpServer {
         let command = QiCutEditCommand::PatchCompositionKeyframes {
             composition_id: input.composition_id,
             edits: input.edits,
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "animation.move_keyframes",
+        description = "Move 1–2048 selected existing keyframes across layers and properties in one composition by one signed delta_us. Each reference identifies layer_id, property, and original composition-local at_us. References must be unique and present; all source and destination times must stay within the composition duration. If a moved key lands on an unselected key in the same property track, the destination key is replaced. The revision-checked operation is atomic, undoable, and idempotent."
+    )]
+    async fn animation_move_keyframes(
+        &self,
+        Parameters(input): Parameters<QiCutAnimationMoveKeyframesInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let command = QiCutEditCommand::MoveCompositionKeyframes {
+            composition_id: input.composition_id,
+            keyframes: input
+                .keyframes
+                .into_iter()
+                .map(|keyframe| QiCutCompositionKeyframeRef {
+                    layer_id: keyframe.layer_id,
+                    property: keyframe.property,
+                    at_us: keyframe.at_us,
+                })
+                .collect(),
+            delta_us: input.delta_us,
         };
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {

@@ -358,6 +358,14 @@ pub enum QiCutCompositionKeyframeMutation {
     },
 }
 
+/// Reference to one existing composition-layer keyframe for a common-delta move.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct QiCutCompositionKeyframeRef {
+    pub layer_id: String,
+    pub property: QiCutAnimatedProperty,
+    pub at_us: u64,
+}
+
 /// A non-destructive set or exact removal in an atomic timeline keyframe patch.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "action", rename_all = "snake_case")]
@@ -1116,6 +1124,11 @@ pub enum QiCutEditCommand {
     PatchCompositionKeyframes {
         composition_id: String,
         edits: Vec<QiCutCompositionKeyframeMutation>,
+    },
+    MoveCompositionKeyframes {
+        composition_id: String,
+        keyframes: Vec<QiCutCompositionKeyframeRef>,
+        delta_us: i64,
     },
     SetLayerKeyframe {
         composition_id: String,
@@ -4305,6 +4318,142 @@ fn qicut_patch_composition_keyframes(
                 changed_ids.push(id);
             }
         }
+    }
+    Ok(changed_ids)
+}
+
+fn qicut_move_composition_keyframes(
+    project: &mut QiCutProject,
+    composition_id: String,
+    keyframes: Vec<QiCutCompositionKeyframeRef>,
+    delta_us: i64,
+) -> Result<Vec<String>, QiCutCoreError> {
+    if keyframes.is_empty() || keyframes.len() > 2048 {
+        return Err(QiCutCoreError::InvalidOperation(
+            "a composition keyframe move must include between 1 and 2048 keyframes".to_owned(),
+        ));
+    }
+    if delta_us == 0 {
+        return Err(QiCutCoreError::InvalidOperation(
+            "a composition keyframe move must use a nonzero time delta".to_owned(),
+        ));
+    }
+
+    let composition = project
+        .compositions
+        .iter_mut()
+        .find(|composition| composition.id == composition_id)
+        .ok_or_else(|| QiCutCoreError::NotFound(composition_id.clone()))?;
+    let mut unique_keys = Vec::with_capacity(keyframes.len());
+    let mut moved = Vec::with_capacity(keyframes.len());
+    for keyframe in &keyframes {
+        let identity = (
+            keyframe.layer_id.as_str(),
+            keyframe.property,
+            keyframe.at_us,
+        );
+        if unique_keys.contains(&identity) {
+            return Err(QiCutCoreError::InvalidOperation(
+                "a composition keyframe move cannot list one keyframe more than once".to_owned(),
+            ));
+        }
+        unique_keys.push(identity);
+
+        let layer = composition
+            .layers
+            .iter()
+            .find(|layer| layer.id == keyframe.layer_id)
+            .ok_or_else(|| QiCutCoreError::NotFound(keyframe.layer_id.clone()))?;
+        let duration_us = composition.duration_us;
+        let source_time = i128::from(keyframe.at_us);
+        let target_time = source_time.saturating_add(i128::from(delta_us));
+        if source_time > i128::from(duration_us)
+            || target_time < 0
+            || target_time > i128::from(duration_us)
+        {
+            return Err(QiCutCoreError::InvalidOperation(format!(
+                "keyframe on layer {} would move outside the composition duration",
+                layer.id
+            )));
+        }
+        let has_keyframe = layer.animations.iter().any(|animation| {
+            animation.property == keyframe.property
+                && animation
+                    .keyframes
+                    .iter()
+                    .any(|candidate| candidate.at_us == keyframe.at_us)
+        });
+        if !has_keyframe {
+            return Err(QiCutCoreError::InvalidOperation(format!(
+                "keyframe {:?} at {} was not found on layer {}",
+                keyframe.property, keyframe.at_us, layer.id
+            )));
+        }
+        moved.push((
+            keyframe.layer_id.clone(),
+            keyframe.property,
+            keyframe.at_us,
+            target_time as u64,
+        ));
+    }
+
+    let mut processed_animations = Vec::new();
+    let mut changed_ids = vec![composition.id.clone()];
+    for (layer_id, property, _, _) in &moved {
+        if !changed_ids.contains(layer_id) {
+            changed_ids.push(layer_id.clone());
+        }
+        if processed_animations
+            .iter()
+            .any(|(processed_layer, processed_property)| {
+                processed_layer == layer_id && processed_property == property
+            })
+        {
+            continue;
+        }
+        processed_animations.push((layer_id.clone(), *property));
+        let layer = composition
+            .layers
+            .iter_mut()
+            .find(|layer| layer.id == *layer_id)
+            .ok_or_else(|| QiCutCoreError::NotFound(layer_id.clone()))?;
+        let animation = layer
+            .animations
+            .iter_mut()
+            .find(|animation| animation.property == *property)
+            .ok_or_else(|| {
+                QiCutCoreError::InvalidOperation(
+                    "a selected composition keyframe track no longer exists".to_owned(),
+                )
+            })?;
+        let moved_times = moved
+            .iter()
+            .filter(|(candidate_layer, candidate_property, _, _)| {
+                candidate_layer == layer_id && candidate_property == property
+            })
+            .map(|(_, _, from_us, to_us)| (*from_us, *to_us))
+            .collect::<Vec<_>>();
+        let landed_times = moved_times
+            .iter()
+            .map(|(_, to_us)| *to_us)
+            .collect::<HashSet<_>>();
+        animation.keyframes = std::mem::take(&mut animation.keyframes)
+            .into_iter()
+            .filter_map(|mut keyframe| {
+                if let Some((_, target_at_us)) = moved_times
+                    .iter()
+                    .find(|(source_at_us, _)| *source_at_us == keyframe.at_us)
+                {
+                    keyframe.at_us = *target_at_us;
+                    Some(keyframe)
+                } else if landed_times.contains(&keyframe.at_us) {
+                    None
+                } else {
+                    Some(keyframe)
+                }
+            })
+            .collect();
+        animation.keyframes.sort_by_key(|keyframe| keyframe.at_us);
     }
     Ok(changed_ids)
 }
@@ -8946,6 +9095,11 @@ fn apply_command(
             composition_id,
             edits,
         } => qicut_patch_composition_keyframes(project, composition_id, edits),
+        QiCutEditCommand::MoveCompositionKeyframes {
+            composition_id,
+            keyframes,
+            delta_us,
+        } => qicut_move_composition_keyframes(project, composition_id, keyframes, delta_us),
         QiCutEditCommand::SetLayerKeyframe {
             composition_id,
             layer_id,
