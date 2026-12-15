@@ -1,3 +1,4 @@
+2026-12-15 OpenFilm composition 多图层动画事务：新增 animation.set_keyframes_batch（同一 composition 最多 999 层、每层 1–32 条属性轨整轨替换）和 animation.patch_keyframes（最多 2048 条精确时间 upsert/remove），省略属性轨与未指定关键帧均保持原样。core 共用 revision-checked undo 事务和完整工程校验；MCP 动画工具目录、属性发现资源、capability、API、Animation Skill 与 SYSTEM_PROMPT 同步。cargo fmt --all -- --check、core/MCP 离线编译、严格 Clippy 和 MCP CLI 工具目录/schema 发现通过；未运行测试或桌面视觉/渲染验收。
 2026-12-15 MCP 非破坏式多片段关键帧 patch：新增 timeline.patch_keyframes，允许对同一序列内多个片段执行最多 2048 条 upsert/remove，精确定位 clip/property/at_us；upsert 只插入或替换同一时间点，remove 要求目标时间存在，所有未提及关键帧与属性轨保持不变。core 校验重复目标、目标片段、锁定轨和最终工程状态，并通过同一 revision/operation ID/undo 事务提交；MCP 工具目录、能力声明、动画 Skill、SYSTEM_PROMPT 与 API 同步。离线编译、严格 Clippy 及 MCP CLI 工具目录发现验证通过；未运行测试或桌面/渲染验收。
 2026-12-15 MCP 多片段关键帧批量设置：新增 timeline.set_keyframes_batch，可在一个序列内对最多 999 个不同片段原子替换各自 1–32 条属性轨；所有片段共用 expected_revision、operation_id、撤销历史与最终工程校验，未列出的属性轨保持不变，锁定轨道或任一无效目标会拒绝整笔编辑。能力目录、动画 Skill、SYSTEM_PROMPT 与 MCP API 已同步。尚未做桌面交互或真实渲染验收。
 

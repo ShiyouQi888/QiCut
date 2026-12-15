@@ -140,7 +140,8 @@ mod qicut_xmeml_import;
 use qicut_caption_word_timing::qicut_apply_caption_word_timing;
 use qicut_core::{
     QICUT_DESKTOP_CONTEXT_FILE_NAME, QiCutClipDuplicateTarget, QiCutClipMoveTarget,
-    QiCutClipTrimEdge, QiCutClipTrimTarget, QiCutCtfLutBakeQuality, QiCutEditCommand,
+    QiCutClipTrimEdge, QiCutClipTrimTarget, QiCutCompositionKeyframeMutation,
+    QiCutCompositionLayerKeyframesBatch, QiCutCtfLutBakeQuality, QiCutEditCommand,
     QiCutFreezeFrameMode, QiCutFreezeFrameRequest, QiCutLinkedAssetRelink, QiCutMediaAssetInfo,
     QiCutMediaImportBatchEntry, QiCutMediaImportPlacementOptions, QiCutMediaImportRequest,
     QiCutMutationResult, QiCutProjectStore, QiCutRippleTrimEdge, QiCutTimelineClipKeyframesBatch,
@@ -5383,6 +5384,30 @@ pub struct QiCutKeyframesSetInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutAnimationKeyframesBatchInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    #[schemars(length(min = 1, max = 128))]
+    pub composition_id: String,
+    /// Replace 1–32 distinct property tracks on each of up to 999 unique layers.
+    #[schemars(length(min = 1, max = 999))]
+    pub targets: Vec<QiCutCompositionLayerKeyframesBatch>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutAnimationKeyframesPatchInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    #[schemars(length(min = 1, max = 128))]
+    pub composition_id: String,
+    /// Upsert or remove exact property timestamps in one atomic edit (maximum 2048).
+    #[schemars(length(min = 1, max = 2048))]
+    pub edits: Vec<QiCutCompositionKeyframeMutation>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutAnimationKeyframeSetInput {
     pub project_id: String,
     pub expected_revision: u64,
@@ -6651,6 +6676,8 @@ impl QiCutMcpServer {
                 "layer.set_blend_mode",
                 "layer.set_content",
                 "animation.set_keyframes",
+                "animation.set_keyframes_batch",
+                "animation.patch_keyframes",
                 "animation.keyframe.set",
                 "animation.keyframe.remove",
                 "animation.property.catalog",
@@ -6815,6 +6842,19 @@ impl QiCutMcpServer {
                     "identity": "clip_id + property + exact clip-local integer-microsecond timestamp",
                     "semantics": "upsert inserts or replaces one key at its timestamp; remove requires an existing exact timestamp; all unmentioned timestamps and properties remain unchanged; duplicate targets reject atomically"
                 },
+                "composition_layer_keyframe_batch": {
+                    "tool": "animation.set_keyframes_batch",
+                    "maximum_layers": 999,
+                    "maximum_properties_per_layer": 32,
+                    "semantics": "replaces listed property tracks on each unique composition layer in one revision-checked undoable transaction while preserving omitted properties"
+                },
+                "composition_layer_keyframe_patch": {
+                    "tool": "animation.patch_keyframes",
+                    "maximum_mutations": 2048,
+                    "actions": ["upsert", "remove"],
+                    "identity": "layer_id + property + exact composition-local integer-microsecond timestamp",
+                    "semantics": "upsert inserts or replaces one key at its timestamp; remove requires an existing exact timestamp; all unmentioned timestamps and properties remain unchanged; duplicate targets reject atomically"
+                },
                 "single_keyframe_edits": {
                     "available": true,
                     "timeline_clip": {
@@ -6839,7 +6879,7 @@ impl QiCutMcpServer {
                     "property_entries_include": ["serialized_property_id", "target_types", "typed_value_shape", "units", "validation_bounds", "target_requirements", "interpolation", "example_value"],
                     "targets": {
                         "clip": {"set": ["clip.set_keyframes", "clip.set_keyframes_batch", "timeline.set_keyframes_batch", "timeline.patch_keyframes", "clip.keyframe.set"], "remove": "clip.keyframe.remove", "patch": "timeline.patch_keyframes", "sample": "clip.animation.sample", "timebase": "original_clip_local_integer_microseconds"},
-                        "composition_layer": {"set": ["animation.set_keyframes", "animation.keyframe.set"], "remove": "animation.keyframe.remove", "sample": "animation.sample", "timebase": "composition_local_integer_microseconds"}
+                        "composition_layer": {"set": ["animation.set_keyframes", "animation.set_keyframes_batch", "animation.keyframe.set"], "remove": "animation.keyframe.remove", "patch": "animation.patch_keyframes", "sample": "animation.sample", "timebase": "composition_local_integer_microseconds"}
                     },
                     "easing": {"values": ["linear", "hold", "bezier"], "bezier_x": [0, 1], "bezier_y": [0, 2]}
                 },
@@ -32964,7 +33004,7 @@ impl QiCutMcpServer {
             },
             "write_tools": {
                 "clip": ["clip.set_keyframes", "clip.set_keyframes_batch", "clip.keyframe.set"],
-                "composition_layer": ["animation.set_keyframes", "animation.keyframe.set"]
+                "composition_layer": ["animation.set_keyframes", "animation.set_keyframes_batch", "animation.keyframe.set", "animation.patch_keyframes"]
             },
             "read_tools": {
                 "clip": ["timeline.inspect", "clip.animation.sample"],
@@ -33049,6 +33089,60 @@ impl QiCutMcpServer {
             layer_id: input.layer_id,
             property: input.property,
             keyframes: input.keyframes,
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "animation.set_keyframes_batch",
+        description = "Atomically replace 1–32 unique animation property tracks on each of 1–999 composition layers in one composition. Each target supplies layer_id and animations; listed properties replace their full keyframe lists, while unlisted properties remain unchanged. All targets, composition-local keyframe values and final project constraints are validated in one revision-checked undoable transaction. Use animation.patch_keyframes for exact timestamps that must preserve other keys."
+    )]
+    async fn animation_set_keyframes_batch(
+        &self,
+        Parameters(input): Parameters<QiCutAnimationKeyframesBatchInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let command = QiCutEditCommand::SetCompositionKeyframesBatch {
+            composition_id: input.composition_id,
+            targets: input.targets,
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "animation.patch_keyframes",
+        description = "Apply 1–2048 non-destructive keyframe mutations across layers in one composition. Each edit is {action: upsert, layer_id, property, keyframe} or {action: remove, layer_id, property, at_us}; upsert replaces only a key at the same composition-local timestamp or inserts it in order, while remove requires the exact timestamp to exist. Other timestamps and properties remain unchanged. Duplicate layer/property/timestamp targets, missing layers/keys, invalid values, or invalid final project state reject the whole revision-checked undoable transaction. Use animation.set_keyframes_batch only when replacing whole property tracks is intended."
+    )]
+    async fn animation_patch_keyframes(
+        &self,
+        Parameters(input): Parameters<QiCutAnimationKeyframesPatchInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let command = QiCutEditCommand::PatchCompositionKeyframes {
+            composition_id: input.composition_id,
+            edits: input.edits,
         };
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {
