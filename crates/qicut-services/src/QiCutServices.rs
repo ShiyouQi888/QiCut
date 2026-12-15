@@ -159,6 +159,12 @@ struct QiCutServiceResponseStream<'a> {
     should_cancel: &'a mut dyn FnMut() -> bool,
 }
 
+struct QiCutServiceRequestControl<'borrow, 'callbacks> {
+    response_completion: Option<QiCutServiceResponseCompletion>,
+    timeout: Duration,
+    stream: Option<&'borrow mut QiCutServiceResponseStream<'callbacks>>,
+}
+
 pub struct QiCutServiceConfigInput {
     pub id: Option<String>,
     pub name: String,
@@ -670,7 +676,18 @@ impl QiCutServiceStore {
         request: QiCutServiceRequest<'_>,
         response_limit: u64,
     ) -> Result<QiCutServiceCallResponse, QiCutServiceError> {
-        self.call_bounded_with_origin(id, request, None, response_limit)
+        self.call_bounded_with_timeout(id, request, response_limit, QICUT_SERVICE_TIMEOUT)
+    }
+
+    /// Send a bounded service request with a caller-selected transport deadline.
+    pub fn call_bounded_with_timeout(
+        &self,
+        id: &str,
+        request: QiCutServiceRequest<'_>,
+        response_limit: u64,
+        timeout: Duration,
+    ) -> Result<QiCutServiceCallResponse, QiCutServiceError> {
+        self.call_bounded_with_origin_timeout(id, request, None, response_limit, timeout)
     }
 
     /// Send a bounded service request while delivering response chunks and polling cancellation.
@@ -690,7 +707,14 @@ impl QiCutServiceStore {
             on_chunk: &mut on_chunk,
             should_cancel: &mut should_cancel,
         };
-        self.call_bounded_with_origin_stream(id, request, None, response_limit, Some(&mut stream))
+        self.call_bounded_with_origin_stream(
+            id,
+            request,
+            None,
+            response_limit,
+            QICUT_SERVICE_TIMEOUT,
+            Some(&mut stream),
+        )
     }
 
     /// Send a configured service request only when its saved base URL has the exact required HTTPS origin.
@@ -713,7 +737,31 @@ impl QiCutServiceStore {
         expected_origin: Option<&str>,
         response_limit: u64,
     ) -> Result<QiCutServiceCallResponse, QiCutServiceError> {
-        self.call_bounded_with_origin_stream(id, request, expected_origin, response_limit, None)
+        self.call_bounded_with_origin_timeout(
+            id,
+            request,
+            expected_origin,
+            response_limit,
+            QICUT_SERVICE_TIMEOUT,
+        )
+    }
+
+    fn call_bounded_with_origin_timeout(
+        &self,
+        id: &str,
+        request: QiCutServiceRequest<'_>,
+        expected_origin: Option<&str>,
+        response_limit: u64,
+        timeout: Duration,
+    ) -> Result<QiCutServiceCallResponse, QiCutServiceError> {
+        self.call_bounded_with_origin_stream(
+            id,
+            request,
+            expected_origin,
+            response_limit,
+            timeout,
+            None,
+        )
     }
 
     fn call_bounded_with_origin_stream(
@@ -722,6 +770,7 @@ impl QiCutServiceStore {
         request: QiCutServiceRequest<'_>,
         expected_origin: Option<&str>,
         response_limit: u64,
+        timeout: Duration,
         stream: Option<&mut QiCutServiceResponseStream<'_>>,
     ) -> Result<QiCutServiceCallResponse, QiCutServiceError> {
         let QiCutServiceRequest {
@@ -736,6 +785,12 @@ impl QiCutServiceStore {
             return Err(QiCutServiceError::InvalidConfiguration(format!(
                 "response limit must be between 1 and {} MiB",
                 QICUT_SERVICE_RESPONSE_LIMIT >> 20
+            )));
+        }
+        if timeout < Duration::from_millis(1) || timeout > QICUT_SERVICE_TIMEOUT {
+            return Err(QiCutServiceError::InvalidConfiguration(format!(
+                "request timeout must be between 1 ms and {} seconds",
+                QICUT_SERVICE_TIMEOUT.as_secs()
             )));
         }
         if body.is_some_and(|body| body.len() as u64 > QICUT_SERVICE_RESPONSE_LIMIT) {
@@ -842,14 +897,17 @@ impl QiCutServiceStore {
                 content_type.to_owned(),
             ));
         }
-        let mut response = qicut_send_service_request(
+        let mut response = qicut_send_service_request_with_timeout(
             method.as_str(),
             target,
             request_headers.as_slice(),
             body.unwrap_or_default().to_vec(),
             response_limit,
-            response_completion,
-            stream,
+            QiCutServiceRequestControl {
+                response_completion,
+                timeout,
+                stream,
+            },
         )?;
         if let Some(secret) = key_ref
             && let Ok(text) = std::str::from_utf8(&response.body)
@@ -1192,6 +1250,33 @@ fn qicut_send_service_request(
     response_completion: Option<QiCutServiceResponseCompletion>,
     stream: Option<&mut QiCutServiceResponseStream<'_>>,
 ) -> Result<QiCutHttpResponse, QiCutServiceError> {
+    qicut_send_service_request_with_timeout(
+        method,
+        target,
+        headers,
+        body,
+        response_limit,
+        QiCutServiceRequestControl {
+            response_completion,
+            timeout: QICUT_SERVICE_TIMEOUT,
+            stream,
+        },
+    )
+}
+
+fn qicut_send_service_request_with_timeout(
+    method: &str,
+    target: Url,
+    headers: &[(String, String)],
+    body: Vec<u8>,
+    response_limit: u64,
+    control: QiCutServiceRequestControl<'_, '_>,
+) -> Result<QiCutHttpResponse, QiCutServiceError> {
+    let QiCutServiceRequestControl {
+        response_completion,
+        timeout,
+        stream,
+    } = control;
     #[cfg(windows)]
     {
         let mut target = target;
@@ -1204,7 +1289,7 @@ fn qicut_send_service_request(
             QiCutWinHttpRequestControl {
                 response_completion,
                 stream,
-                timeout: QICUT_SERVICE_TIMEOUT,
+                timeout,
             },
         );
         target.set_query(None);
@@ -1220,6 +1305,7 @@ fn qicut_send_service_request(
             body,
             response_limit,
             response_completion,
+            timeout,
             stream,
         );
         Err(QiCutServiceError::Request(
@@ -1336,7 +1422,7 @@ fn qicut_winhttp_request(
         return Err(failed("open a network session"));
     }
     let session = QiCutWinHttpHandle(session);
-    let timeout_ms: i32 = timeout.as_millis().try_into().unwrap_or(i32::MAX);
+    let timeout_ms: i32 = timeout.as_millis().max(1).try_into().unwrap_or(i32::MAX);
     let stream_timeout_ms = if stream.is_some() { 1000 } else { timeout_ms };
     // SAFETY: the session is valid and the timeout values are bounded positive millisecond values.
     if unsafe {

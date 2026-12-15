@@ -9,7 +9,10 @@ use std::{
 use qicut_services::{QiCutMcpStdioServer, QiCutMcpStdioStore};
 use rmcp::{
     ServiceExt,
-    model::{CallToolRequestParams, GetTaskParams, PaginatedRequestParams, Task, TaskPayload},
+    model::{
+        CallToolRequestParams, ClientCapabilities, ClientConfig, GetTaskParams, Implementation,
+        PaginatedRequestParams, Task, TaskPayload,
+    },
 };
 use serde_json::{Map, Value, json};
 
@@ -209,7 +212,7 @@ async fn qicut_mcp_stdio_call_tool(
 }
 
 async fn qicut_mcp_stdio_wait_task(
-    client: &rmcp::service::RunningService<rmcp::RoleClient, ()>,
+    client: &rmcp::service::RunningService<rmcp::RoleClient, ClientConfig>,
     seed: Task,
 ) -> Result<(Value, Value), String> {
     if seed.task_id.is_empty()
@@ -308,7 +311,7 @@ pub(super) async fn qicut_mcp_stdio_connect(
     server: &QiCutMcpStdioServer,
 ) -> Result<
     (
-        rmcp::service::RunningService<rmcp::RoleClient, ()>,
+        rmcp::service::RunningService<rmcp::RoleClient, ClientConfig>,
         tokio::process::Child,
     ),
     String,
@@ -344,7 +347,11 @@ pub(super) async fn qicut_mcp_stdio_connect(
         .take()
         .ok_or_else(|| "local MCP stdout was unavailable".to_owned())?;
     let transport = rmcp::transport::async_rw::AsyncRwTransport::new(stdout, stdin);
-    tokio::time::timeout(QICUT_MCP_STDIO_CONNECT_TIMEOUT, ().serve(transport))
+    let client = ClientConfig::new(
+        ClientCapabilities::builder().enable_tasks().build(),
+        Implementation::new("QiCut", env!("CARGO_PKG_VERSION")),
+    );
+    tokio::time::timeout(QICUT_MCP_STDIO_CONNECT_TIMEOUT, client.serve(transport))
         .await
         .map_err(|_| "local MCP server initialization exceeded QiCut's 30 second limit".to_owned())?
         .map(|client| (client, child))
@@ -352,7 +359,7 @@ pub(super) async fn qicut_mcp_stdio_connect(
 }
 
 pub(super) async fn qicut_mcp_stdio_close(
-    client: &mut rmcp::service::RunningService<rmcp::RoleClient, ()>,
+    client: &mut rmcp::service::RunningService<rmcp::RoleClient, ClientConfig>,
     child: &mut tokio::process::Child,
 ) -> Result<(), String> {
     let close_result = client

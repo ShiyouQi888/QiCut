@@ -293,7 +293,7 @@ async fn qicut_mcp_stdio_read_resource(
 
 async fn qicut_mcp_stdio_finish<T: Serialize>(
     result: Result<T, String>,
-    client: &mut rmcp::service::RunningService<rmcp::RoleClient, ()>,
+    client: &mut rmcp::service::RunningService<rmcp::RoleClient, rmcp::model::ClientConfig>,
     child: &mut tokio::process::Child,
 ) -> Result<T, String> {
     let close_result = qicut_mcp_stdio_close(client, child).await;

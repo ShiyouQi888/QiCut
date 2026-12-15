@@ -1,6 +1,10 @@
 //! QiCut's bounded Streamable HTTP client for explicitly configured MCP services.
 
-use std::collections::HashSet;
+use std::{
+    collections::HashSet,
+    thread,
+    time::{Duration, Instant},
+};
 
 use qicut_services::{
     QiCutServiceCallResponse, QiCutServiceRequest, QiCutServiceResponseCompletion,
@@ -14,6 +18,11 @@ const QICUT_MCP_CONNECTOR_PAGE_LIMIT: usize = 32;
 const QICUT_MCP_CONNECTOR_RESPONSE_LIMIT: usize = 8 << 20;
 const QICUT_MCP_CONNECTOR_ARGUMENT_LIMIT: usize = 2 << 20;
 const QICUT_MCP_CONNECTOR_CURSOR_LIMIT: usize = 1024;
+const QICUT_MCP_CONNECTOR_CALL_TIMEOUT: Duration = Duration::from_secs(120);
+const QICUT_MCP_CONNECTOR_TASK_POLL_LIMIT: usize = 120;
+const QICUT_MCP_CONNECTOR_TASK_POLL_INTERVAL_DEFAULT: u64 = 1_000;
+const QICUT_MCP_CONNECTOR_TASK_POLL_INTERVAL_MIN: u64 = 100;
+const QICUT_MCP_CONNECTOR_TASK_POLL_INTERVAL_MAX: u64 = 10_000;
 
 #[derive(Clone, Debug)]
 struct QiCutMcpConnection {
@@ -22,6 +31,7 @@ struct QiCutMcpConnection {
     protocol_version: String,
     next_request_id: u64,
     response_bytes: usize,
+    deadline: Option<Instant>,
 }
 
 #[derive(Debug)]
@@ -60,7 +70,9 @@ pub fn qicut_mcp_connector_call(
     }
     qicut_mcp_connector_check_argument_size(&arguments)?;
 
-    let mut connection = qicut_mcp_connector_open(services, service_id)?;
+    let deadline = Instant::now() + QICUT_MCP_CONNECTOR_CALL_TIMEOUT;
+    let mut connection =
+        qicut_mcp_connector_open_with_deadline(services, service_id, Some(deadline))?;
     let (tools, _) = qicut_mcp_connector_list_tools(services, &mut connection)?;
     if !tools
         .iter()
@@ -77,12 +89,19 @@ pub fn qicut_mcp_connector_call(
         json!({ "name": tool_name, "arguments": arguments }),
         false,
     )?;
-    Ok(json!({
+    let (result, task) =
+        qicut_mcp_connector_wait_for_task(services, &mut connection, response.result)?;
+    let mut response = json!({
         "connector_id": service_id,
         "tool_name": tool_name,
         "protocol_version": connection.protocol_version,
-        "result": response.result
-    }))
+        "result": result
+    });
+    if let Some(task) = task {
+        response["task"] = task;
+    }
+    qicut_mcp_connector_check_size(&response)?;
+    Ok(response)
 }
 
 pub fn qicut_mcp_connector_prompts(
@@ -255,6 +274,194 @@ fn qicut_mcp_connector_check_argument_size(arguments: &Value) -> Result<(), Stri
     Ok(())
 }
 
+fn qicut_mcp_connector_wait_for_task(
+    services: &QiCutServiceStore,
+    connection: &mut QiCutMcpConnection,
+    initial_result: Value,
+) -> Result<(Value, Option<Value>), String> {
+    if initial_result.get("resultType").and_then(Value::as_str) != Some("task") {
+        return Ok((initial_result, None));
+    }
+    qicut_mcp_connector_check_size(&initial_result)?;
+
+    let task_id = qicut_mcp_connector_task_id(&initial_result)?;
+    let started = Instant::now();
+    let mut ttl = qicut_mcp_connector_task_duration(&initial_result, "ttlMs")?;
+    let mut poll_interval = qicut_mcp_connector_task_poll_interval(&initial_result)?;
+    for _ in 0..QICUT_MCP_CONNECTOR_TASK_POLL_LIMIT {
+        qicut_mcp_connector_task_check_deadlines(connection, started, ttl, &task_id)?;
+        let mut delay = poll_interval;
+        if let Some(ttl) = ttl {
+            delay = delay.min(ttl.saturating_sub(started.elapsed()));
+        }
+        if let Some(deadline) = connection.deadline {
+            delay = delay.min(deadline.saturating_duration_since(Instant::now()));
+        }
+        thread::sleep(delay);
+        qicut_mcp_connector_task_check_deadlines(connection, started, ttl, &task_id)?;
+
+        let response = qicut_mcp_connector_request(
+            services,
+            connection,
+            "tasks/get",
+            json!({ "taskId": task_id }),
+            false,
+        )?;
+        qicut_mcp_connector_check_size(&response.result)?;
+        if response.result.get("resultType").and_then(Value::as_str) != Some("complete") {
+            return Err(format!(
+                "remote MCP tasks/get returned an invalid result type for task {task_id}"
+            ));
+        }
+        let returned_task_id = qicut_mcp_connector_task_id(&response.result)?;
+        if returned_task_id != task_id {
+            return Err(format!(
+                "remote MCP tasks/get returned task ID {returned_task_id} while polling {task_id}"
+            ));
+        }
+        ttl = qicut_mcp_connector_task_duration(&response.result, "ttlMs")?;
+        match response
+            .result
+            .get("status")
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("remote MCP task {task_id} returned no status"))?
+        {
+            "completed" => {
+                let result = response
+                    .result
+                    .get("result")
+                    .filter(|result| result.is_object())
+                    .cloned()
+                    .ok_or_else(|| {
+                        format!("remote MCP task {task_id} completed without an object result")
+                    })?;
+                let metadata = qicut_mcp_connector_task_metadata(&response.result);
+                qicut_mcp_connector_check_size(&metadata)?;
+                return Ok((result, Some(metadata)));
+            }
+            "failed" => {
+                let error = response.result.get("error").cloned().unwrap_or(Value::Null);
+                if !error.is_object() {
+                    return Err(format!(
+                        "remote MCP task {task_id} failed without an error object"
+                    ));
+                }
+                return Err(format!("remote MCP task {task_id} failed: {error}"));
+            }
+            "cancelled" => {
+                return Err(format!("remote MCP task {task_id} was cancelled"));
+            }
+            "input_required" => {
+                return Err(format!(
+                    "remote MCP task {task_id} requires interactive client input, which QiCut does not provide"
+                ));
+            }
+            "working" => {
+                poll_interval = qicut_mcp_connector_task_poll_interval(&response.result)?;
+            }
+            status => {
+                return Err(format!(
+                    "remote MCP task {task_id} returned unsupported status {status}"
+                ));
+            }
+        }
+    }
+
+    Err(format!(
+        "remote MCP task {task_id} remained active after QiCut's {} poll limit",
+        QICUT_MCP_CONNECTOR_TASK_POLL_LIMIT
+    ))
+}
+
+fn qicut_mcp_connector_task_id(task: &Value) -> Result<String, String> {
+    let task_id = task
+        .get("taskId")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "remote MCP server returned a task without a string taskId".to_owned())?;
+    if task_id.is_empty() || task_id.len() > 256 || task_id.chars().any(char::is_control) {
+        return Err("remote MCP server returned an invalid taskId".to_owned());
+    }
+    Ok(task_id.to_owned())
+}
+
+fn qicut_mcp_connector_task_duration(
+    task: &Value,
+    field: &str,
+) -> Result<Option<Duration>, String> {
+    match task.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_u64()
+            .map(Duration::from_millis)
+            .map(Some)
+            .ok_or_else(|| format!("remote MCP task has invalid {field}")),
+    }
+}
+
+fn qicut_mcp_connector_task_poll_interval(task: &Value) -> Result<Duration, String> {
+    let requested_ms = match task.get("pollIntervalMs") {
+        None | Some(Value::Null) => QICUT_MCP_CONNECTOR_TASK_POLL_INTERVAL_DEFAULT,
+        Some(value) => value
+            .as_u64()
+            .ok_or_else(|| "remote MCP task has invalid pollIntervalMs".to_owned())?,
+    };
+    Ok(Duration::from_millis(requested_ms.clamp(
+        QICUT_MCP_CONNECTOR_TASK_POLL_INTERVAL_MIN,
+        QICUT_MCP_CONNECTOR_TASK_POLL_INTERVAL_MAX,
+    )))
+}
+
+fn qicut_mcp_connector_task_check_deadlines(
+    connection: &QiCutMcpConnection,
+    started: Instant,
+    ttl: Option<Duration>,
+    task_id: &str,
+) -> Result<(), String> {
+    if ttl.is_some_and(|ttl| started.elapsed() >= ttl) {
+        return Err(format!(
+            "remote MCP task {task_id} expired before QiCut received its result"
+        ));
+    }
+    if connection
+        .deadline
+        .is_some_and(|deadline| Instant::now() >= deadline)
+    {
+        return Err(format!(
+            "remote MCP connector call exceeded QiCut's {} second deadline",
+            QICUT_MCP_CONNECTOR_CALL_TIMEOUT.as_secs()
+        ));
+    }
+    Ok(())
+}
+
+fn qicut_mcp_connector_task_metadata(task: &Value) -> Value {
+    qicut_mcp_connector_pick_fields(
+        task,
+        &[
+            "taskId",
+            "status",
+            "statusMessage",
+            "createdAt",
+            "lastUpdatedAt",
+            "ttlMs",
+            "pollIntervalMs",
+        ],
+    )
+    .unwrap_or_else(|| json!({}))
+}
+
+fn qicut_mcp_connector_check_size(value: &impl serde::Serialize) -> Result<(), String> {
+    let encoded = serde_json::to_vec(value)
+        .map_err(|error| format!("could not encode remote MCP response: {error}"))?;
+    if encoded.len() > QICUT_MCP_CONNECTOR_RESPONSE_LIMIT {
+        return Err(format!(
+            "remote MCP payload exceeds {} MiB",
+            QICUT_MCP_CONNECTOR_RESPONSE_LIMIT >> 20
+        ));
+    }
+    Ok(())
+}
+
 fn qicut_mcp_connector_pick_fields(value: &Value, allowed: &[&str]) -> Option<Value> {
     let object = value.as_object()?;
     let mut selected = serde_json::Map::new();
@@ -269,6 +476,14 @@ fn qicut_mcp_connector_pick_fields(value: &Value, allowed: &[&str]) -> Option<Va
 fn qicut_mcp_connector_open(
     services: &QiCutServiceStore,
     service_id: &str,
+) -> Result<QiCutMcpConnection, String> {
+    qicut_mcp_connector_open_with_deadline(services, service_id, None)
+}
+
+fn qicut_mcp_connector_open_with_deadline(
+    services: &QiCutServiceStore,
+    service_id: &str,
+    deadline: Option<Instant>,
 ) -> Result<QiCutMcpConnection, String> {
     if !services
         .list()
@@ -286,6 +501,7 @@ fn qicut_mcp_connector_open(
         protocol_version: ProtocolVersion::LATEST_WITH_INITIALIZE.as_str().to_owned(),
         next_request_id: 1,
         response_bytes: 0,
+        deadline,
     };
     let handshake_version = ProtocolVersion::LATEST_WITH_INITIALIZE.as_str();
     let response = qicut_mcp_connector_request(
@@ -294,7 +510,7 @@ fn qicut_mcp_connector_open(
         "initialize",
         json!({
             "protocolVersion": handshake_version,
-            "capabilities": {},
+            "capabilities": {"extensions": {"io.modelcontextprotocol/tasks": {}}},
             "clientInfo": { "name": "QiCut", "version": env!("CARGO_PKG_VERSION") }
         }),
         false,
@@ -515,21 +731,36 @@ fn qicut_mcp_connector_request(
         .checked_sub(connection.response_bytes)
         .filter(|remaining| *remaining > 0)
         .ok_or_else(|| "remote MCP transaction exhausted its response-size limit".to_owned())?;
-    let response = services
-        .call_bounded(
+    let service_request = QiCutServiceRequest {
+        method: "POST",
+        path: "",
+        headers: &headers,
+        content_type: Some("application/json"),
+        body: Some(&body),
+        response_completion: request_id.map(QiCutServiceResponseCompletion::McpJsonRpcResponseId),
+    };
+    let response = if let Some(deadline) = connection.deadline {
+        let timeout = deadline.saturating_duration_since(Instant::now());
+        if timeout < Duration::from_millis(1) {
+            return Err(format!(
+                "remote MCP connector call exceeded QiCut's {} second deadline",
+                QICUT_MCP_CONNECTOR_CALL_TIMEOUT.as_secs()
+            ));
+        }
+        services.call_bounded_with_timeout(
             &connection.service_id,
-            QiCutServiceRequest {
-                method: "POST",
-                path: "",
-                headers: &headers,
-                content_type: Some("application/json"),
-                body: Some(&body),
-                response_completion: request_id
-                    .map(QiCutServiceResponseCompletion::McpJsonRpcResponseId),
-            },
+            service_request,
+            remaining_response_bytes as u64,
+            timeout,
+        )
+    } else {
+        services.call_bounded(
+            &connection.service_id,
+            service_request,
             remaining_response_bytes as u64,
         )
-        .map_err(|error| error.to_string())?;
+    }
+    .map_err(|error| error.to_string())?;
     connection.response_bytes = connection
         .response_bytes
         .checked_add(response.body.len())
