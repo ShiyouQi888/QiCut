@@ -54,6 +54,8 @@ mod qicut_timeline_magnet;
 mod qicut_timeline_magnet_move;
 #[path = "QiCutTimelineMagnetRate.rs"]
 mod qicut_timeline_magnet_rate;
+#[path = "QiCutTimelineOrganization.rs"]
+mod qicut_timeline_organization;
 #[path = "QiCutTimelineRangeEdit.rs"]
 mod qicut_timeline_range_edit;
 #[path = "QiCutTimelineReplace.rs"]
@@ -806,6 +808,11 @@ pub enum QiCutEditCommand {
         sequence_id: String,
         track_id: String,
         destination_index: usize,
+    },
+    OrganizeTracks {
+        sequence_id: String,
+        #[serde(default)]
+        protected_track_ids: Vec<String>,
     },
     SetClipState {
         clip_id: String,
@@ -7906,6 +7913,14 @@ fn apply_command(
             sequence.tracks.insert(destination_index, track);
             Ok(vec![sequence_id, track_id])
         }
+        QiCutEditCommand::OrganizeTracks {
+            sequence_id,
+            protected_track_ids,
+        } => qicut_timeline_organization::qicut_organize_tracks(
+            project,
+            &sequence_id,
+            &protected_track_ids,
+        ),
         QiCutEditCommand::SetClipState {
             clip_id,
             enabled,

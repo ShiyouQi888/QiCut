@@ -3613,6 +3613,12 @@ unsafe fn qicut_show_track_menu(hwnd: HWND, visible_row: usize) -> Result<(), St
         if unsafe { AppendMenuW(menu, delete_flags, 16, delete_label.as_ptr()) } == 0 {
             return Err("Windows could not populate the track management menu".to_owned());
         }
+        let organize_label = qicut_wide("Organize compatible tracks");
+        if unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) } == 0
+            || unsafe { AppendMenuW(menu, MF_STRING, 18, organize_label.as_ptr()) } == 0
+        {
+            return Err("Windows could not populate the track organization menu".to_owned());
+        }
         let mut point = POINT::default();
         if unsafe { GetCursorPos(&mut point) } == 0 {
             return Err("Windows could not read the track height menu position".to_owned());
@@ -3684,6 +3690,7 @@ unsafe fn qicut_show_track_menu(hwnd: HWND, visible_row: usize) -> Result<(), St
             Err("The selected track is locked or the sequence must retain another track".to_owned())
         }
         17 => qicut_editor::qicut_close_visible_track_gaps(visible_row),
+        18 => qicut_editor::qicut_organize_timeline_tracks(),
         _ => Err("Windows returned an unknown track menu command".to_owned()),
     }
 }

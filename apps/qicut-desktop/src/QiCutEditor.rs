@@ -16440,6 +16440,23 @@ pub(super) fn qicut_close_main_track_gaps() -> Result<(), String> {
     )
 }
 
+pub(super) fn qicut_organize_timeline_tracks() -> Result<(), String> {
+    let state = qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    let sequence_id = state
+        .selected_sequence_id
+        .clone()
+        .ok_or_else(|| "Select a sequence before organizing tracks".to_owned())?;
+    let protected_track_ids = state.playback_solo_track_ids.iter().cloned().collect();
+    drop(state);
+    qicut_apply_command(
+        QiCutEditCommand::OrganizeTracks {
+            sequence_id,
+            protected_track_ids,
+        },
+        "Organized compatible timeline tracks".to_owned(),
+    )
+}
+
 pub(super) fn qicut_fill_selected_clip_gaps() -> Result<(), String> {
     let state = qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
     let sequence_id = state

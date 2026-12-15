@@ -3796,6 +3796,20 @@ pub struct QiCutTimelineCloseMainGapsInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutTimelineOrganizeTracksInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    #[schemars(length(min = 1, max = 128))]
+    pub operation_id: String,
+    #[schemars(length(min = 1, max = 128))]
+    pub sequence_id: String,
+    /// Track IDs that the desktop session is using for playback solo; these rows stay in place.
+    #[serde(default)]
+    #[schemars(length(max = 2048))]
+    pub protected_track_ids: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutTimelineFillGapsInput {
     pub project_id: String,
     pub expected_revision: u64,
@@ -6486,6 +6500,7 @@ impl QiCutMcpServer {
                 "timeline.close_gap",
                 "timeline.close_track_gaps",
                 "timeline.close_main_gaps",
+                "timeline.organize_tracks",
                 "timeline.fill_gaps",
                 "timeline.detach_audio",
                 "timeline.cut_range",
@@ -26267,6 +26282,33 @@ impl QiCutMcpServer {
         let command = QiCutEditCommand::CloseMainTrackGaps {
             sequence_id: input.sequence_id,
             linkage: input.linkage.unwrap_or(true),
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.apply(&input.operation_id, input.expected_revision, command)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "timeline.organize_tracks",
+        description = "Compact adjacent, non-overlapping clip lanes on plain default-named tracks of the same type in one undoable edit. Clips keep their exact fields and timeline times. The primary video, locked, disabled, muted, collapsed, custom-height/named/role tracks, caption tracks, linked clips, saved-transition clips, clips with fade state, and clips with motion-preset snapshots stay protected. Empty source lanes are collapsed while every track ID and name is retained. Supply protected_track_ids from desktop selection context to preserve playback-solo rows; no project change is written when there is nothing to compact."
+    )]
+    async fn timeline_organize_tracks(
+        &self,
+        Parameters(input): Parameters<QiCutTimelineOrganizeTracksInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let command = QiCutEditCommand::OrganizeTracks {
+            sequence_id: input.sequence_id,
+            protected_track_ids: input.protected_track_ids.unwrap_or_default(),
         };
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {
