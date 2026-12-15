@@ -103,7 +103,7 @@ pub(super) fn qicut_openfilm_static_composition_asset_ids(
                     spacing.is_finite() && (-64.0..=64.0).contains(&spacing)
                 })
                 && paragraph_spacing_px.is_none_or(|spacing| {
-                    spacing.is_finite() && (0.0..=16_384.0).contains(&spacing) && spacing == 0.0
+                    spacing.is_finite() && (0.0..=16_384.0).contains(&spacing)
                 })
                 && text_outline_width_px
                     .is_none_or(|width| width.is_finite() && (0.0..=64.0).contains(&width))
@@ -127,6 +127,8 @@ pub(super) fn qicut_openfilm_static_composition_asset_ids(
                 && text_gradient_fill
                     .as_deref()
                     .is_none_or(qicut_openfilm_page_gradient_fill_is_supported)
+                && paragraph_spacing_px
+                    .is_none_or(|spacing| spacing == 0.0 || text_gradient_fill.is_none())
                 && !(text_fill_color.is_some() && text_gradient_fill.is_some()) => {}
             QiCutLayerContent::Shape { fill, .. }
                 if qicut_openfilm_page_color_is_supported(fill) => {}
@@ -159,11 +161,27 @@ pub(super) fn qicut_openfilm_static_composition_page_estimated_bytes(
     for layer in &composition.layers {
         let content_bytes = match &layer.content {
             QiCutLayerContent::Text {
-                text, font_family, ..
-            } => text
-                .len()
-                .saturating_mul(5)
-                .saturating_add(font_family.len().saturating_mul(2)),
+                text,
+                font_family,
+                paragraph_spacing_px,
+                ..
+            } => {
+                let paragraphs_enabled = paragraph_spacing_px.is_some_and(|spacing| spacing > 0.0);
+                let text_copies = if paragraphs_enabled { 10 } else { 5 };
+                let paragraph_markup_bytes = if paragraphs_enabled {
+                    text.bytes()
+                        .filter(|byte| *byte == b'\n')
+                        .count()
+                        .saturating_add(1)
+                        .saturating_mul(256)
+                } else {
+                    0
+                };
+                text.len()
+                    .saturating_mul(text_copies)
+                    .saturating_add(font_family.len().saturating_mul(2))
+                    .saturating_add(paragraph_markup_bytes)
+            }
             QiCutLayerContent::Shape { fill, .. } => fill.len().saturating_mul(6),
             QiCutLayerContent::Asset { .. } => 512,
             QiCutLayerContent::Composition { .. } | QiCutLayerContent::Svg { .. } => return None,
@@ -289,7 +307,7 @@ pub(super) fn qicut_openfilm_static_composition_page(
                 font_size_px,
                 line_height_px,
                 letter_spacing_px,
-                paragraph_spacing_px: _,
+                paragraph_spacing_px,
                 text_outline_width_px,
                 text_outline_color,
                 text_shadows,
@@ -313,6 +331,11 @@ pub(super) fn qicut_openfilm_static_composition_page(
                     styles.push(format!(
                         "line-height:{}px",
                         qicut_openfilm_page_number(*line_height_px)
+                    ));
+                } else if paragraph_spacing_px.is_some_and(|spacing| spacing > 0.0) {
+                    styles.push(format!(
+                        "line-height:{}px",
+                        qicut_openfilm_page_number(*font_size_px * 1.2)
                     ));
                 }
                 if let Some(letter_spacing_px) = letter_spacing_px {
@@ -408,10 +431,30 @@ pub(super) fn qicut_openfilm_static_composition_page(
                 };
                 styles.push(format!("text-transform:{text_transform}"));
                 styles.push("white-space:pre-wrap".to_owned());
+                let paragraph_spacing = paragraph_spacing_px.unwrap_or(0.0);
+                let (paragraph_markup, paragraph_attributes) = if paragraph_spacing > 0.0
+                    && text_gradient_fill.is_none()
+                {
+                    let line_height = line_height_px.unwrap_or(*font_size_px * 1.2);
+                    (
+                        qicut_openfilm_text_paragraph_markup(text, line_height, paragraph_spacing),
+                        format!(
+                            " data-qicut-text=\"{}\" data-qicut-paragraph-spacing-px=\"{}\"{}",
+                            qicut_openfilm_page_escape_attribute(text),
+                            qicut_openfilm_page_number(paragraph_spacing),
+                            if line_height_px.is_none() {
+                                " data-qicut-line-height-default=\"true\""
+                            } else {
+                                ""
+                            }
+                        ),
+                    )
+                } else {
+                    (qicut_openfilm_page_escape_text(text), String::new())
+                };
                 page.push_str(&format!(
-                    "<div id=\"qicut-layer-{index:04}\" style=\"{}\">{}</div>\n",
-                    qicut_openfilm_page_escape_attribute(&styles.join(";")),
-                    qicut_openfilm_page_escape_text(text)
+                    "<div id=\"qicut-layer-{index:04}\"{paragraph_attributes} style=\"{}\">{paragraph_markup}</div>\n",
+                    qicut_openfilm_page_escape_attribute(&styles.join(";"))
                 ));
             }
             QiCutLayerContent::Shape { shape, fill } => {
@@ -659,6 +702,8 @@ fn qicut_openfilm_page_escape_attribute(value: &str) -> String {
         .replace('"', "&quot;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
+        .replace('\r', "&#13;")
+        .replace('\n', "&#10;")
 }
 
 fn qicut_openfilm_page_escape_text(value: &str) -> String {
@@ -666,4 +711,54 @@ fn qicut_openfilm_page_escape_text(value: &str) -> String {
         .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
+}
+
+fn qicut_openfilm_text_paragraph_markup(
+    text: &str,
+    line_height_px: f64,
+    paragraph_spacing_px: f64,
+) -> String {
+    let lines = text.split('\n').collect::<Vec<_>>();
+    let mut paragraphs = Vec::<Vec<&str>>::new();
+    let mut current = Vec::<&str>::new();
+    let mut index = 0_usize;
+    while index < lines.len() {
+        current.push(lines[index]);
+        index += 1;
+        if index >= lines.len() || !current.iter().any(|line| !line.trim().is_empty()) {
+            continue;
+        }
+        let blank_start = index;
+        while index < lines.len() && lines[index].trim().is_empty() {
+            index += 1;
+        }
+        let blank_count = index - blank_start;
+        if blank_count > 0 {
+            if index < lines.len() {
+                paragraphs.push(std::mem::take(&mut current));
+                current.resize(blank_count.saturating_sub(1), "");
+            } else {
+                current.resize(current.len().saturating_add(blank_count), "");
+            }
+        }
+    }
+    if !current.is_empty() {
+        paragraphs.push(current);
+    }
+
+    let paragraph_margin_px = line_height_px + paragraph_spacing_px;
+    let last_paragraph = paragraphs.len().saturating_sub(1);
+    paragraphs
+        .into_iter()
+        .enumerate()
+        .map(|(index, paragraph)| {
+            let margin = if index == last_paragraph {
+                "0".to_owned()
+            } else {
+                format!("0 0 {}px", qicut_openfilm_page_number(paragraph_margin_px))
+            };
+            let body = qicut_openfilm_page_escape_text(&paragraph.join("\n"));
+            format!("<p style=\"all:unset;display:block;margin:{margin};font:inherit;color:inherit;letter-spacing:inherit;text-align:inherit;text-transform:inherit;text-shadow:inherit;-webkit-text-stroke:inherit;-webkit-text-fill-color:inherit;white-space:pre-wrap\">{body}</p>")
+        })
+        .collect()
 }

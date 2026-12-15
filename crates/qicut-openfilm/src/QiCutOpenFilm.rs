@@ -1443,6 +1443,7 @@ impl QiCutOpenFilmImporter {
         let mut layers = Vec::new();
         let mut layer_node_indexes = Vec::new();
         let mut child_count = vec![0_usize; page.nodes.len()];
+        let mut qicut_text_descendants = vec![false; page.nodes.len()];
         for node in &page.nodes {
             if let Some(parent) = node.parent
                 && let Some(count) = child_count.get_mut(parent)
@@ -1451,6 +1452,16 @@ impl QiCutOpenFilmImporter {
             }
         }
         for (node_index, node) in page.nodes.iter().enumerate() {
+            if node.parent.is_some_and(|parent| {
+                qicut_text_descendants[parent]
+                    || page.nodes[parent]
+                        .element
+                        .attrs
+                        .contains_key("data-qicut-text")
+            }) {
+                qicut_text_descendants[node_index] = true;
+                continue;
+            }
             if layers.len() >= QICUT_OPENFILM_MAX_PAGE_LAYERS {
                 qicut_push_diagnostic(
                     &mut page.diagnostics,
@@ -1496,9 +1507,11 @@ impl QiCutOpenFilmImporter {
             {
                 continue;
             }
+            let custom_qicut_text = element.attrs.get("data-qicut-text");
             let has_text = node
                 .replacement_text
                 .as_deref()
+                .or(custom_qicut_text.map(String::as_str))
                 .unwrap_or(node.text.as_str())
                 .trim()
                 .chars()
@@ -1512,7 +1525,7 @@ impl QiCutOpenFilmImporter {
             if !has_text && !has_background && !is_image && !is_svg {
                 continue;
             }
-            if has_text && child_count[node_index] > 0 {
+            if has_text && child_count[node_index] > 0 && custom_qicut_text.is_none() {
                 qicut_push_diagnostic(
                     &mut page.diagnostics,
                     "nested_page_text_not_imported",
@@ -1775,6 +1788,7 @@ impl QiCutOpenFilmImporter {
                 let page_text = node
                     .replacement_text
                     .as_deref()
+                    .or(custom_qicut_text.map(String::as_str))
                     .unwrap_or(node.text.as_str());
                 let mut text_value = if qicut_page_css_value(declarations, "white-space")
                     .is_some_and(|value| value.eq_ignore_ascii_case("pre-wrap"))
@@ -1828,6 +1842,23 @@ impl QiCutOpenFilmImporter {
                         "Page text exceeded QiCut's 16384-byte layer limit and was truncated.",
                     );
                 }
+                let paragraph_spacing_px = element
+                    .attrs
+                    .get("data-qicut-paragraph-spacing-px")
+                    .and_then(|raw| match raw.parse::<f64>() {
+                        Ok(spacing) if spacing.is_finite() && (0.0..=16_384.0).contains(&spacing) => {
+                            Some(spacing)
+                        }
+                        _ => {
+                            qicut_push_diagnostic(
+                                &mut page.diagnostics,
+                                "invalid_qicut_paragraph_spacing",
+                                element.line,
+                                "QiCut paragraph spacing metadata must be a finite value from 0 to 16384 pixels.",
+                            );
+                            None
+                        }
+                    });
                 if !text_value.is_empty() {
                     let color = qicut_page_inherited_css_value(
                         node_index,
@@ -1890,6 +1921,17 @@ impl QiCutOpenFilmImporter {
                             );
                             None
                         }
+                    };
+                    let line_height_px = if element
+                        .attrs
+                        .get("data-qicut-line-height-default")
+                        .is_some_and(|value| value.eq_ignore_ascii_case("true"))
+                        && line_height_px
+                            .is_some_and(|height| (height - font_size_px * 1.2).abs() <= 0.001)
+                    {
+                        None
+                    } else {
+                        line_height_px
                     };
                     let letter_spacing_px = match qicut_resolve_page_letter_spacing(
                         node_index,
@@ -2030,7 +2072,7 @@ impl QiCutOpenFilmImporter {
                                 font_size_px,
                                 line_height_px,
                                 letter_spacing_px,
-                                paragraph_spacing_px: None,
+                                paragraph_spacing_px,
                                 text_outline_width_px,
                                 text_outline_color,
                                 text_shadows,

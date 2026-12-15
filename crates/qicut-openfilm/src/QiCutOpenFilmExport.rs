@@ -438,13 +438,14 @@ pub fn qicut_export_openfilm_sequence_with_compositions_and_luts(
                 &layer.content,
                 QiCutLayerContent::Text {
                     paragraph_spacing_px: Some(spacing),
+                    text_gradient_fill,
                     ..
-                } if *spacing > 0.0
+                } if *spacing > 0.0 && text_gradient_fill.is_some()
             )
         });
         if has_paragraph_spacing {
             diagnostics.push(format!(
-                "Composition '{}' uses non-zero paragraph spacing, which cannot be represented in the editable static OpenFilm page subset; its page is omitted.",
+                "Composition '{}' combines non-zero paragraph spacing with a text gradient, which is outside the editable static OpenFilm page subset; its page is omitted.",
                 composition.id
             ));
         } else {
@@ -473,13 +474,14 @@ pub fn qicut_export_openfilm_sequence_with_compositions_and_luts(
                     &layer.content,
                     QiCutLayerContent::Text {
                         paragraph_spacing_px: Some(spacing),
+                        text_gradient_fill,
                         ..
-                    } if *spacing > 0.0
+                    } if *spacing > 0.0 && text_gradient_fill.is_some()
                 )
             });
             if has_paragraph_spacing {
                 diagnostics.push(format!(
-                    "Composition '{}' uses non-zero paragraph spacing, which cannot be represented in the editable static OpenFilm page subset; its page is omitted.",
+                    "Composition '{}' combines non-zero paragraph spacing with a text gradient, which is outside the editable static OpenFilm page subset; its page is omitted.",
                     composition.id
                 ));
             } else {
