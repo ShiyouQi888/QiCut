@@ -3667,6 +3667,43 @@ pub fn qicut_openfilm_text_style_shadows(
         .collect()
 }
 
+/// Parse OpenFilm text-style `--glow` drop-shadow chains into native glyph shadows.
+pub fn qicut_openfilm_text_style_glow(
+    value: &str,
+    font_size_px: f64,
+    viewport_dimensions: (u32, u32),
+    text_color: &str,
+) -> Result<Vec<qicut_project::QiCutEffect>, String> {
+    if value.trim().eq_ignore_ascii_case("none") {
+        return Ok(Vec::new());
+    }
+    let tokens = qicut_css_whitespace_tokens(value);
+    if tokens.is_empty() || tokens.len() > 16 {
+        return Err("text glow supports one through sixteen drop-shadow layers".to_owned());
+    }
+    let declarations = [("color".to_owned(), text_color.to_owned())];
+    tokens
+        .into_iter()
+        .map(|token| {
+            let (name, arguments) = token
+                .split_once('(')
+                .ok_or_else(|| "text glow supports only CSS drop-shadow()".to_owned())?;
+            if !name.trim().eq_ignore_ascii_case("drop-shadow") {
+                return Err("text glow supports only CSS drop-shadow()".to_owned());
+            }
+            let arguments = arguments
+                .strip_suffix(')')
+                .ok_or_else(|| "text glow drop-shadow() is not closed".to_owned())?;
+            qicut_parse_page_css_drop_shadow(
+                arguments,
+                &declarations,
+                font_size_px,
+                viewport_dimensions,
+            )
+        })
+        .collect()
+}
+
 fn qicut_parse_page_layer_visual(
     element: &QiCutOpenFilmElement,
     declarations: &[(String, String)],

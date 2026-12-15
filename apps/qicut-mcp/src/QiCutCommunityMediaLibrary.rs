@@ -511,10 +511,16 @@ pub fn qicut_community_text_style(stable_id: &str) -> Result<QiCutCommunityTextS
 
 pub fn qicut_apply_community_text_style(
     content: &mut qicut_project::QiCutLayerContent,
+    visual: &mut qicut_project::QiCutLayerVisual,
     vars: &BTreeMap<String, String>,
     stage_dimensions: (u32, u32),
 ) -> Result<QiCutCommunityTextStyleApplyResult, String> {
-    qicut_community_text_styles::qicut_apply_community_text_style(content, vars, stage_dimensions)
+    qicut_community_text_styles::qicut_apply_community_text_style(
+        content,
+        visual,
+        vars,
+        stage_dimensions,
+    )
 }
 
 fn qicut_fetch_verified_community_blob(

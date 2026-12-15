@@ -4,9 +4,12 @@ use std::collections::BTreeMap;
 
 use qicut_openfilm::{
     qicut_openfilm_text_style_color, qicut_openfilm_text_style_font_family,
-    qicut_openfilm_text_style_gradient, qicut_openfilm_text_style_shadows,
+    qicut_openfilm_text_style_glow, qicut_openfilm_text_style_gradient,
+    qicut_openfilm_text_style_shadows,
 };
-use qicut_project::{QiCutFontStyle, QiCutLayerContent, QiCutTextAlign};
+use qicut_project::{
+    QiCutEffect, QiCutFontStyle, QiCutLayerContent, QiCutLayerVisual, QiCutTextAlign,
+};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -179,6 +182,7 @@ fn qicut_contains_forbidden_css_function(value: &str) -> bool {
 
 pub fn qicut_apply_community_text_style(
     content: &mut QiCutLayerContent,
+    visual: &mut QiCutLayerVisual,
     vars: &BTreeMap<String, String>,
     stage_dimensions: (u32, u32),
 ) -> Result<QiCutCommunityTextStyleApplyResult, String> {
@@ -211,11 +215,12 @@ pub fn qicut_apply_community_text_style(
         "--stroke-color" => 4,
         "--stroke" => 5,
         "--shadow" => 6,
-        "--spacing" => 7,
-        "--weight" => 8,
-        "--italic" => 9,
-        "--align" => 10,
-        _ => 11,
+        "--glow" => 7,
+        "--spacing" => 8,
+        "--weight" => 9,
+        "--italic" => 10,
+        "--align" => 11,
+        _ => 12,
     });
     for (key, value) in ordered_vars {
         match key.as_str() {
@@ -307,6 +312,46 @@ pub fn qicut_apply_community_text_style(
                     color,
                 )
                 .map_err(|error| format!("community text style --shadow: {error}"))?;
+                applied_properties.push(key.clone());
+            }
+            "--glow" => {
+                let glow = match qicut_openfilm_text_style_glow(
+                    value,
+                    *font_size_px,
+                    stage_dimensions,
+                    color,
+                ) {
+                    Ok(glow) => glow,
+                    Err(_) => {
+                        unsupported_properties.push(key.clone());
+                        continue;
+                    }
+                };
+                let retained_effect_count = visual
+                    .effects
+                    .iter()
+                    .filter(|effect| !matches!(effect, QiCutEffect::CssDropShadow { .. }))
+                    .count();
+                if retained_effect_count + glow.len() > 64 {
+                    unsupported_properties.push(key.clone());
+                    continue;
+                }
+                let mut effects = Vec::with_capacity(retained_effect_count + glow.len());
+                let mut inserted = false;
+                for effect in &visual.effects {
+                    if matches!(effect, QiCutEffect::CssDropShadow { .. }) {
+                        if !inserted {
+                            effects.extend(glow.iter().cloned());
+                            inserted = true;
+                        }
+                    } else {
+                        effects.push(effect.clone());
+                    }
+                }
+                if !inserted {
+                    effects.extend(glow);
+                }
+                visual.effects = effects;
                 applied_properties.push(key.clone());
             }
             "--spacing" => {

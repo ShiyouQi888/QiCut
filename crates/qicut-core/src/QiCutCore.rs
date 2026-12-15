@@ -1109,6 +1109,11 @@ pub enum QiCutEditCommand {
         layer_id: String,
         content: QiCutLayerContent,
     },
+    SetLayerTextStyle {
+        layer_id: String,
+        content: QiCutLayerContent,
+        visual: QiCutLayerVisual,
+    },
     SetTextAnimation {
         layer_id: String,
         animation: Option<QiCutTextAnimation>,
@@ -8730,6 +8735,29 @@ fn apply_command(
                             .animations
                             .retain(|animation| animation.property != QiCutAnimatedProperty::Text);
                     }
+                    return Ok(vec![composition.id.clone(), layer_id]);
+                }
+            }
+            Err(QiCutCoreError::NotFound(layer_id))
+        }
+        QiCutEditCommand::SetLayerTextStyle {
+            layer_id,
+            content,
+            visual,
+        } => {
+            if !matches!(content, QiCutLayerContent::Text { .. }) {
+                return Err(QiCutCoreError::InvalidOperation(
+                    "text-style updates require native text content".to_owned(),
+                ));
+            }
+            for composition in &mut project.compositions {
+                if let Some(layer) = composition
+                    .layers
+                    .iter_mut()
+                    .find(|item| item.id == layer_id)
+                {
+                    layer.content = content;
+                    layer.visual = visual;
                     return Ok(vec![composition.id.clone(), layer_id]);
                 }
             }

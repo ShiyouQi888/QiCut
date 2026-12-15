@@ -7542,8 +7542,8 @@ impl QiCutMcpServer {
             "tool": "layer.set_content",
             "community_tool": "layer.apply_community_text_style",
             "community_catalog_search": "media.community_search with category=text",
-            "community_static_properties": ["font_family", "font_size_px", "font_weight", "color", "solid_or_gradient_fill", "outline", "text_shadows", "letter_spacing", "font_style", "text_align"],
-            "community_unsupported_variables": ["box_background_and_padding", "glow", "wrap_mode", "entrance_loop_exit_css_animation"],
+            "community_static_properties": ["font_family", "font_size_px", "font_weight", "color", "solid_or_gradient_fill", "outline", "text_shadows", "drop_shadow_glow_effects", "letter_spacing", "font_style", "text_align"],
+            "community_unsupported_variables": ["box_background_and_padding", "wrap_mode", "entrance_loop_exit_css_animation", "glow_with_non_drop_shadow_filters_or_more_than_16_functions"],
             "community_partial_application_requires_opt_in": true,
             "text_fill_color": "Optional solid CSS glyph fill. It cannot be combined with text_gradient_fill.",
             "text_gradient_fill": {
@@ -33695,7 +33695,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "layer.apply_community_text_style",
-        description = "Apply one exact versioned OpenFilm community text style to an existing native composition text layer. Search with media.community_search(category=text) first. Native text size, font, weight, color, solid/linear/radial fill, outline, CSS text shadows, letter spacing, italic style, and alignment map to QiCut's shared preview/export renderer. The existing layer bounds are preserved, so a larger font may need a follow-up layout adjustment. CSS variables for box backgrounds/padding, glow, wrapping, and CSS entrance/loop/exit animation do not map to the native text layer; if any are present the default is to reject without changing the project. Set allow_partial=true only when accepting the returned unsupported_properties list. The style is revalidated against the current fixed-origin catalog and applied in one revision-checked undoable edit."
+        description = "Apply one exact versioned OpenFilm community text style to an existing native composition text layer. Search with media.community_search(category=text) first. Native text size, font, weight, color, solid/linear/radial fill, outline, CSS text shadows, drop-shadow-only CSS glow effects, letter spacing, italic style, and alignment map to QiCut's shared preview/export renderer. Glow accepts up to 16 ordered drop-shadow() functions and uses the same native CSS filter renderer as OpenFilm page import. The existing layer bounds are preserved, so a larger font may need a follow-up layout adjustment. CSS variables for box backgrounds/padding, wrapping, and CSS entrance/loop/exit animation do not map to the native text layer. Glow chains using filters other than drop-shadow or exceeding the layer's 64-effect budget are reported as unsupported; if any unsupported variables are present the default is to reject without changing the project. Set allow_partial=true only when accepting the returned unsupported_properties list. The style is revalidated against the current fixed-origin catalog and the text values plus native layer effect stack are committed in one revision-checked undoable edit."
     )]
     async fn layer_apply_community_text_style(
         &self,
@@ -33723,10 +33723,11 @@ impl QiCutMcpServer {
                     (
                         (composition.width, composition.height),
                         layer.content.clone(),
+                        layer.visual.clone(),
                     )
                 })
         });
-        let Some((stage_dimensions, mut content)) = target else {
+        let Some((stage_dimensions, mut content, mut visual)) = target else {
             return Self::response_error("NOT_FOUND", "layer_id was not found");
         };
         if !matches!(content, QiCutLayerContent::Text { .. }) {
@@ -33752,6 +33753,7 @@ impl QiCutMcpServer {
         };
         let apply = match qicut_community_media_library::qicut_apply_community_text_style(
             &mut content,
+            &mut visual,
             &style.vars,
             stage_dimensions,
         ) {
@@ -33773,9 +33775,10 @@ impl QiCutMcpServer {
                 "style has no properties that map to the native text layer",
             );
         }
-        let command = QiCutEditCommand::SetLayerContent {
+        let command = QiCutEditCommand::SetLayerTextStyle {
             layer_id: input.layer_id,
             content,
+            visual,
         };
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {
