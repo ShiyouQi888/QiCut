@@ -99,6 +99,8 @@ struct QiCutCommunityMediaCatalog {
     filters: Vec<QiCutCommunityFilterItem>,
     text_styles: Vec<QiCutCommunityTextStyleItem>,
     skipped_items: usize,
+    persistent_cache: bool,
+    persistence_error: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -152,6 +154,9 @@ pub struct QiCutCommunityStickerIdleMotion {
 
 static QICUT_COMMUNITY_MEDIA_CACHE: OnceLock<Mutex<Option<QiCutCommunityMediaCache>>> =
     OnceLock::new();
+
+#[path = "QiCutCommunityCatalogCache.rs"]
+mod qicut_community_catalog_cache;
 
 /// Return a bounded summary of the official community media catalog.
 pub fn qicut_community_media_catalog(refresh: bool) -> Result<Value, String> {
@@ -250,6 +255,8 @@ pub fn qicut_search_community_media(
             "items": items,
             "skipped_unsupported_items": catalog.skipped_items,
             "cache_ttl_seconds": QICUT_COMMUNITY_CACHE_TTL.as_secs(),
+            "persistent_cache": catalog.persistent_cache,
+            "cache_persistence_error": catalog.persistence_error,
             "remote_metadata_is_untrusted": true,
             "arbitrary_code_executed": false
         }));
@@ -314,6 +321,8 @@ pub fn qicut_search_community_media(
         "items": items,
         "skipped_unsupported_items": catalog.skipped_items,
         "cache_ttl_seconds": QICUT_COMMUNITY_CACHE_TTL.as_secs(),
+        "persistent_cache": catalog.persistent_cache,
+        "cache_persistence_error": catalog.persistence_error,
         "remote_metadata_is_untrusted": true,
         "arbitrary_code_executed": false
     }))
@@ -373,6 +382,8 @@ fn qicut_search_community_text_styles(
         "items": items,
         "skipped_unsupported_items": catalog.skipped_items,
         "cache_ttl_seconds": QICUT_COMMUNITY_CACHE_TTL.as_secs(),
+        "persistent_cache": catalog.persistent_cache,
+        "cache_persistence_error": catalog.persistence_error,
         "remote_metadata_is_untrusted": true,
         "arbitrary_code_executed": false
     }))
@@ -659,6 +670,8 @@ fn qicut_community_media_catalog_json(
         "categories": category_counts,
         "groups": groups,
         "cache_ttl_seconds": QICUT_COMMUNITY_CACHE_TTL.as_secs(),
+        "persistent_cache": catalog.persistent_cache,
+        "cache_persistence_error": catalog.persistence_error,
         "remote_metadata_is_untrusted": true,
         "arbitrary_code_executed": false
     })
@@ -668,11 +681,52 @@ fn qicut_get_community_media_catalog(
     refresh: bool,
 ) -> Result<(QiCutCommunityMediaCatalog, bool, Option<String>, bool), String> {
     let cache = QICUT_COMMUNITY_MEDIA_CACHE.get_or_init(|| Mutex::new(None));
-    let cached = cache
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .as_ref()
-        .map(|cached| (cached.refreshed_at.elapsed(), cached.catalog.clone()));
+    let mut disk_cache_error = None;
+    let cached = {
+        let mut cache = cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if cache.is_none() {
+            match qicut_community_catalog_cache::qicut_read_community_disk_cache() {
+                Ok(Some(disk_snapshot)) => {
+                    let restored = serde_json::from_str::<Value>(&disk_snapshot.catalog_json)
+                        .map_err(|error| {
+                            format!("persistent community catalog JSON is invalid: {error}")
+                        })
+                        .and_then(|json| {
+                            qicut_decode_community_media_catalog(
+                                &json,
+                                disk_snapshot.manifest_sha256,
+                            )
+                        });
+                    match restored {
+                        Ok(mut catalog) => {
+                            let now = SystemTime::now()
+                                .duration_since(UNIX_EPOCH)
+                                .map_or(0, |duration| duration.as_secs());
+                            catalog.read_at_unix_seconds = disk_snapshot.fetched_at_unix_seconds;
+                            catalog.persistent_cache = true;
+                            let age = Duration::from_secs(
+                                now.saturating_sub(disk_snapshot.fetched_at_unix_seconds),
+                            );
+                            *cache = Some(QiCutCommunityMediaCache {
+                                refreshed_at: Instant::now()
+                                    .checked_sub(age)
+                                    .unwrap_or_else(Instant::now),
+                                catalog,
+                            });
+                        }
+                        Err(error) => disk_cache_error = Some(error),
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => disk_cache_error = Some(error),
+            }
+        }
+        cache
+            .as_ref()
+            .map(|cached| (cached.refreshed_at.elapsed(), cached.catalog.clone()))
+    };
     if !refresh
         && let Some((age, catalog)) = cached.as_ref()
         && *age < QICUT_COMMUNITY_CACHE_TTL
@@ -681,7 +735,21 @@ fn qicut_get_community_media_catalog(
     }
 
     match qicut_fetch_and_decode_community_media_catalog() {
-        Ok(catalog) => {
+        Ok((mut catalog, raw_catalog)) => {
+            match qicut_community_catalog_cache::qicut_write_community_disk_cache(
+                &raw_catalog,
+                &catalog.manifest_sha256,
+                catalog.read_at_unix_seconds,
+            ) {
+                Ok(()) => {
+                    catalog.persistent_cache = true;
+                    catalog.persistence_error = None;
+                }
+                Err(error) => {
+                    catalog.persistent_cache = false;
+                    catalog.persistence_error = Some(error);
+                }
+            }
             *cache
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) =
@@ -693,20 +761,26 @@ fn qicut_get_community_media_catalog(
         }
         Err(error) => match cached {
             Some((_, catalog)) => Ok((catalog, true, Some(error), false)),
-            None => Err(error),
+            None => Err(disk_cache_error.map_or(error.clone(), |cache_error| {
+                format!("{error}; persistent community cache could not be read: {cache_error}")
+            })),
         },
     }
 }
 
-fn qicut_fetch_and_decode_community_media_catalog() -> Result<QiCutCommunityMediaCatalog, String> {
+fn qicut_fetch_and_decode_community_media_catalog()
+-> Result<(QiCutCommunityMediaCatalog, String), String> {
     let response = qicut_fetch_openfilm_community_catalog().map_err(|error| error.to_string())?;
     if response.bytes.len() > QICUT_COMMUNITY_CATALOG_MAX_BYTES {
         return Err("community catalog exceeds its 2 MiB limit".to_owned());
     }
     let manifest_sha256 = qicut_sha256_hex(&response.bytes);
-    let json: Value = serde_json::from_slice(&response.bytes)
+    let raw_catalog = String::from_utf8(response.bytes)
+        .map_err(|error| format!("community catalog is not UTF-8: {error}"))?;
+    let json: Value = serde_json::from_str(&raw_catalog)
         .map_err(|error| format!("community catalog JSON is invalid: {error}"))?;
-    qicut_decode_community_media_catalog(&json, manifest_sha256)
+    let catalog = qicut_decode_community_media_catalog(&json, manifest_sha256)?;
+    Ok((catalog, raw_catalog))
 }
 
 fn qicut_decode_community_media_catalog(
@@ -948,6 +1022,8 @@ fn qicut_decode_community_media_catalog(
         filters,
         text_styles,
         skipped_items,
+        persistent_cache: false,
+        persistence_error: None,
     })
 }
 
