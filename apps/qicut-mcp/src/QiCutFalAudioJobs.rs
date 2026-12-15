@@ -1,4 +1,4 @@
-//! Durable Fal queue checkpoints for Canvas audio generation.
+//! Durable Fal queue checkpoints for Canvas and standalone audio generation.
 
 use std::{
     collections::BTreeMap,
@@ -19,6 +19,9 @@ const QICUT_FAL_AUDIO_JOURNAL_LIMIT_BYTES: u64 = 4 << 20;
 
 #[derive(Clone, Debug, Serialize, Deserialize, Eq, PartialEq)]
 pub(super) struct QiCutFalAudioJob {
+    /// Existing journal records default to false and retain their Canvas board/node binding.
+    #[serde(default)]
+    pub(super) standalone: bool,
     pub(super) board_id: String,
     pub(super) node_id: String,
     pub(super) operation_id: String,
@@ -133,7 +136,8 @@ impl QiCutFalAudioJobs {
             return Err("PROJECT_ACCESS_ERROR");
         }
         if let Some(existing) = state.jobs.get(&job.operation_id) {
-            if existing.board_id == job.board_id
+            if existing.standalone == job.standalone
+                && existing.board_id == job.board_id
                 && existing.node_id == job.node_id
                 && existing.asset_id == job.asset_id
                 && existing.request_fingerprint == job.request_fingerprint
@@ -329,9 +333,11 @@ fn qicut_fal_audio_job_is_valid(job: &QiCutFalAudioJob) -> bool {
         job.status_path.as_deref() == Some(status_path.as_str())
             && job.response_path.as_deref() == Some(response_path.as_str())
     });
-    valid_id(&job.board_id, 128)
-        && valid_id(&job.node_id, 128)
-        && valid_id(&job.operation_id, 128)
+    (if job.standalone {
+        job.board_id.is_empty() && job.node_id.is_empty()
+    } else {
+        valid_id(&job.board_id, 128) && valid_id(&job.node_id, 128)
+    }) && valid_id(&job.operation_id, 128)
         && valid_id(&job.asset_id, 128)
         && job.request_fingerprint.len() == 64
         && job

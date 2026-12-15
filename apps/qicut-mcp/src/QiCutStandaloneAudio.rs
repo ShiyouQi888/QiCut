@@ -51,7 +51,7 @@ pub(super) struct QiCutAudioGenerateInput {
     /// Stable service ID configured for the selected fixed-origin provider.
     #[schemars(length(min = 1, max = 64))]
     pub(super) service_id: String,
-    /// Provider adapter; accepts `elevenlabs` or `doubao`, and can be inferred from model.
+    /// Provider adapter; accepts `elevenlabs`, `doubao`, or `fal`, and can be inferred from model.
     #[schemars(length(min = 1, max = 32))]
     pub(super) provider: Option<String>,
     /// Optional provider model; defaults to the selected provider's model for this media kind.
@@ -266,7 +266,19 @@ pub(super) async fn qicut_generate_standalone_audio_request(
     }))
 }
 
-fn qicut_standalone_audio_request_id(project_id: &str, operation_id: &str) -> String {
+pub(super) fn qicut_audio_generate_selects_fal(input: &QiCutAudioGenerateInput) -> bool {
+    input
+        .provider
+        .as_deref()
+        .is_some_and(|provider| provider.trim().eq_ignore_ascii_case("fal"))
+        || (input.provider.is_none()
+            && input
+                .model
+                .as_deref()
+                .is_some_and(|model| model.trim().starts_with("fal-ai/")))
+}
+
+pub(super) fn qicut_standalone_audio_request_id(project_id: &str, operation_id: &str) -> String {
     let mut digest = Sha256::new();
     digest.update(project_id.as_bytes());
     digest.update([0]);
@@ -334,7 +346,7 @@ pub(super) async fn qicut_generate_standalone_audio(
         _ => {
             return Err((
                 "UNSUPPORTED_AUDIO_PROVIDER".to_owned(),
-                "standalone audio generation supports ElevenLabs and Doubao; use a Canvas audio brief for Fal".to_owned(),
+            "the synchronous standalone audio worker accepts ElevenLabs and Doubao; Fal uses the durable queue adapter".to_owned(),
             ));
         }
     };

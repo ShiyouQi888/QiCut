@@ -220,20 +220,20 @@ use qicut_project::{
     QICUT_MASK_POLYGON_VERTEX_LIMIT, QICUT_PRODUCT_MARKER, QICUT_TRANSCRIPT_PAGE_LIMIT,
     QiCutAnimatedProperty, QiCutAnimationTrack, QiCutAsset, QiCutAssetGeneration, QiCutAssetKind,
     QiCutAssetMediaProbe, QiCutAssetMetadata, QiCutAssetProvenance, QiCutAudioRole, QiCutBlendMode,
-    QiCutCanvasBoard, QiCutCanvasEdit, QiCutCanvasGeneration, QiCutCanvasNodeKind,
-    QiCutCanvasTemplatePackage, QiCutCaptionAnimationEasing, QiCutCaptionAnimationPreset,
-    QiCutCaptionCue, QiCutCaptionLook, QiCutCaptionPlacementEdit, QiCutCaptionVisualStyle,
-    QiCutCaptionWordEffect, QiCutClip, QiCutClipMotionSlot, QiCutClipSource, QiCutClipVisual,
-    QiCutColorAdjust, QiCutColorAdjustField, QiCutColorCurveChannel, QiCutColorCurveKind,
-    QiCutColorGradeLayer, QiCutColorWheels, QiCutColorWheelsPatch, QiCutComposition, QiCutCrop,
-    QiCutCustomMaskCss, QiCutEffect, QiCutKeyframe, QiCutLayer, QiCutLayerAnimationPreset,
-    QiCutLayerContent, QiCutLayerVisual, QiCutLut, QiCutLutSourceFormat, QiCutMask, QiCutMaskFade,
-    QiCutMaskPoint, QiCutMaskShape, QiCutMaskStroke, QiCutProject, QiCutRational,
-    QiCutReviewAnnotation, QiCutReviewReply, QiCutSequence, QiCutTextAnimation,
-    QiCutTimelineMarker, QiCutTimelineMovePreset, QiCutTimelineTransitionEdge,
-    QiCutTimelineTransitionKind, QiCutTrack, QiCutTrackKind, QiCutTransformAnchor,
-    QiCutWebVttDocument, qicut_animated_property_catalog, qicut_auto_time_caption_words,
-    qicut_build_canvas_template, qicut_builtin_input_transform,
+    QiCutCanvasBoard, QiCutCanvasEdit, QiCutCanvasGeneration, QiCutCanvasMediaKind,
+    QiCutCanvasNodeKind, QiCutCanvasTemplatePackage, QiCutCaptionAnimationEasing,
+    QiCutCaptionAnimationPreset, QiCutCaptionCue, QiCutCaptionLook, QiCutCaptionPlacementEdit,
+    QiCutCaptionVisualStyle, QiCutCaptionWordEffect, QiCutClip, QiCutClipMotionSlot,
+    QiCutClipSource, QiCutClipVisual, QiCutColorAdjust, QiCutColorAdjustField,
+    QiCutColorCurveChannel, QiCutColorCurveKind, QiCutColorGradeLayer, QiCutColorWheels,
+    QiCutColorWheelsPatch, QiCutComposition, QiCutCrop, QiCutCustomMaskCss, QiCutEffect,
+    QiCutKeyframe, QiCutLayer, QiCutLayerAnimationPreset, QiCutLayerContent, QiCutLayerVisual,
+    QiCutLut, QiCutLutSourceFormat, QiCutMask, QiCutMaskFade, QiCutMaskPoint, QiCutMaskShape,
+    QiCutMaskStroke, QiCutProject, QiCutRational, QiCutReviewAnnotation, QiCutReviewReply,
+    QiCutSequence, QiCutTextAnimation, QiCutTimelineMarker, QiCutTimelineMovePreset,
+    QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrack, QiCutTrackKind,
+    QiCutTransformAnchor, QiCutWebVttDocument, qicut_animated_property_catalog,
+    qicut_auto_time_caption_words, qicut_build_canvas_template, qicut_builtin_input_transform,
     qicut_builtin_input_transform_catalog, qicut_builtin_output_transform,
     qicut_builtin_output_transform_catalog, qicut_canvas_template_catalog, qicut_caption_cue_id,
     qicut_caption_look_catalog, qicut_clip_motion_preset_catalog, qicut_convert_ctf_lut_to_cube,
@@ -266,7 +266,11 @@ use qicut_services::{
     QiCutServiceStore, qicut_fetch_fal_audio_file, qicut_fetch_fal_video_file,
     qicut_fetch_openfilm_library_file, qicut_fetch_volcengine_video_file,
 };
-use qicut_standalone_audio::{QiCutAudioGenerateInput, qicut_generate_standalone_audio_request};
+use qicut_standalone_audio::{
+    QiCutAudioGenerateInput, QiCutStandaloneAudioKind, qicut_audio_generate_selects_fal,
+    qicut_generate_standalone_audio_request, qicut_standalone_audio_asset_matches,
+    qicut_standalone_audio_request_id,
+};
 use qicut_standalone_audio_jobs::QiCutStandaloneAudioJobs;
 use qicut_video_references::{
     qicut_prepare_registered_audio_reference, qicut_prepare_registered_video_reference,
@@ -5991,7 +5995,7 @@ impl QiCutMcpServer {
                     "volcengine": ["text", "first", "first_last", "references"]
                 },
                 "speech": "audio.voice_catalog searches bundled snapshots and queries live Azure, ElevenLabs, Cartesia, and Inworld catalogs through explicit protected service IDs; audio.voice_clone_create requires consent_confirmed=true after explicit user confirmation of permission to clone and use the recorded voice, then uploads registered audio normalized to mono 24 kHz PCM WAV, using at most 30 seconds for Inworld or 180 seconds for ElevenLabs; audio.voice_clone_list reads owned Inworld IVC and ElevenLabs cloned voices; audio.voice_clone_delete verifies ownership before deletion; audio.synthesize supports Azure Speech regional voices plus protected OpenAI-compatible, Groq Orpheus, ElevenLabs, Inworld, Cartesia, Doubao, Google Gemini, and MiMo adapters. canvas.generate_speech runs speech briefs through Azure Speech regional voices, protected OpenAI-compatible TTS, or fixed-origin Groq Orpheus, ElevenLabs, and Inworld adapters; Groq, ElevenLabs, and Inworld accept only spoken prompt text and the imported audio asset is linked back to the node",
-                "music_and_sound_effects": "audio.generate creates standalone music or sound-effect project assets through protected ElevenLabs and Doubao services with fixed HTTPS origins, explicit cost approval, durable no-retry reservations, bounded MP3 validation, and generation provenance; Canvas canvas.generate_audio additionally supports Fal queue jobs, which are durably checkpointed and resumed without another submission, and links imported output back to the node"
+                "music_and_sound_effects": "audio.generate creates standalone music or sound-effect project assets through protected ElevenLabs, Doubao, and Fal services with fixed HTTPS origins, explicit cost approval, durable no-retry/queue recovery, bounded audio validation, and generation provenance; Canvas canvas.generate_audio supports the same providers and links imported output back to the node"
             },
             "read_only_resources": {
                 "system_prompt": "qicut://guides/system-prompt",
@@ -10693,7 +10697,8 @@ impl QiCutMcpServer {
                 };
                 match self.fal_audio_jobs.get(&project_id, &operation_id) {
                     Ok(Some(job)) => {
-                        if job.board_id != board_id
+                        if job.standalone
+                            || job.board_id != board_id
                             || job.node_id != node_id
                             || job.asset_id != asset_id
                             || job.request_fingerprint != request_fingerprint
@@ -10726,8 +10731,7 @@ impl QiCutMcpServer {
                 if let Err((code, message)) = self
                     .qicut_generate_fal_audio(
                         &project_id,
-                        &board_id,
-                        &node_id,
+                        Some((board_id.as_str(), node_id.as_str())),
                         &operation_id,
                         &asset_id,
                         &plan,
@@ -11005,8 +11009,7 @@ impl QiCutMcpServer {
     async fn qicut_generate_fal_audio(
         &self,
         project_id: &str,
-        board_id: &str,
-        node_id: &str,
+        canvas_target: Option<(&str, &str)>,
         operation_id: &str,
         asset_id: &str,
         plan: &qicut_canvas_audio_generation::QiCutCanvasAudioPlan,
@@ -11015,9 +11018,14 @@ impl QiCutMcpServer {
             .map_err(|error| ("FAL_AUDIO_REQUEST_INVALID".to_owned(), error.to_string()))?;
         let request_fingerprint = format!("{:x}", Sha256::digest(&fingerprint_bytes));
         let now = qicut_unix_time_ms();
+        let (standalone, board_id, node_id) = canvas_target.map_or_else(
+            || (true, String::new(), String::new()),
+            |(board_id, node_id)| (false, board_id.to_owned(), node_id.to_owned()),
+        );
         let reservation = QiCutFalAudioJob {
-            board_id: board_id.to_owned(),
-            node_id: node_id.to_owned(),
+            standalone,
+            board_id,
+            node_id,
             operation_id: operation_id.to_owned(),
             asset_id: asset_id.to_owned(),
             request_fingerprint,
@@ -11205,8 +11213,13 @@ impl QiCutMcpServer {
                 return Err((
                     "FAL_AUDIO_PENDING".to_owned(),
                     format!(
-                        "Fal audio job {} is still running. Call canvas.generate_audio again with the same operation_id and generation parameters to resume polling without another submission.",
-                        job.request_id.as_deref().unwrap_or("unknown")
+                        "Fal audio job {} is still running. Call {} again with the same operation_id and generation parameters to resume polling without another submission.",
+                        job.request_id.as_deref().unwrap_or("unknown"),
+                        if job.standalone {
+                            "audio.generate"
+                        } else {
+                            "canvas.generate_audio"
+                        }
                     ),
                 ));
             }
@@ -11263,11 +11276,17 @@ impl QiCutMcpServer {
         let generation = plan.expected_generation.clone();
         let service_id = plan.service_id.clone();
         let asset_id = asset_id.to_owned();
-        let import_target = format!("{}\0{}\0{}", board_id, node_id, operation_id);
-        let import_operation_id = format!(
-            "canvas-fal-audio-{:x}",
-            Sha256::digest(import_target.as_bytes())
-        );
+        let (import_prefix, import_target) = match canvas_target {
+            Some((board_id, node_id)) => (
+                "canvas-fal-audio",
+                format!("{board_id}\0{node_id}\0{operation_id}"),
+            ),
+            None => (
+                "standalone-fal-audio",
+                format!("{project_id}\0{operation_id}"),
+            ),
+        };
+        let import_operation_id = format!("{import_prefix}-{:x}", Sha256::digest(import_target));
         let store = self.store.clone();
         let import = tokio::task::spawn_blocking(move || {
             store.import_media_file_with_provenance(
@@ -13057,12 +13076,15 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "audio.generate",
-        description = "Generate one music track or sound effect as a registered project asset through fixed-origin ElevenLabs or Doubao services. Pass cost_approved_by_user=true only after the user approves this exact request; QiCut has no live price estimate. Reuse operation_id only to recover an existing result: an ambiguous synchronous submission is never sent twice. Fal generation remains available through canvas.generate_audio."
+        description = "Generate one music track or sound effect as a registered project asset through fixed-origin ElevenLabs, Doubao, or Fal services. Pass cost_approved_by_user=true only after the user approves this exact request; QiCut has no live price estimate. Fal queue jobs resume by reusing operation_id without another submission; ambiguous synchronous ElevenLabs/Doubao requests are never sent twice."
     )]
     async fn audio_generate(
         &self,
         Parameters(input): Parameters<QiCutAudioGenerateInput>,
     ) -> Json<QiCutToolResponse> {
+        if qicut_audio_generate_selects_fal(&input) {
+            return self.qicut_generate_standalone_fal_audio(input).await;
+        }
         match qicut_generate_standalone_audio_request(
             self.store.clone(),
             self.standalone_audio_jobs.clone(),
@@ -13074,6 +13096,171 @@ impl QiCutMcpServer {
             Ok(result) => Self::response_ok(result),
             Err((code, message)) => Self::response_error(code, message),
         }
+    }
+
+    async fn qicut_generate_standalone_fal_audio(
+        &self,
+        input: QiCutAudioGenerateInput,
+    ) -> Json<QiCutToolResponse> {
+        let QiCutAudioGenerateInput {
+            project_id,
+            expected_revision,
+            operation_id,
+            cost_approved_by_user,
+            kind,
+            asset_id,
+            service_id,
+            provider,
+            model,
+            prompt,
+            duration_seconds,
+        } = input;
+        let (media_kind, kind_name) = match kind {
+            QiCutStandaloneAudioKind::Music => (QiCutCanvasMediaKind::Music, "music"),
+            QiCutStandaloneAudioKind::SoundEffect => {
+                (QiCutCanvasMediaKind::SoundEffect, "sound_effect")
+            }
+        };
+        let request_id = qicut_standalone_audio_request_id(&project_id, &operation_id);
+        let plan = match qicut_canvas_audio_generation::qicut_prepare_standalone_audio_plan(
+            media_kind,
+            prompt,
+            service_id,
+            provider,
+            model,
+            duration_seconds,
+            request_id,
+        ) {
+            Ok(plan) => plan,
+            Err(error) => return Self::response_error(error.code, error.message),
+        };
+        if plan.provider != qicut_canvas_audio_generation::QiCutCanvasAudioProvider::Fal {
+            return Self::response_error(
+                "INVALID_AUDIO_PROVIDER_ROUTE",
+                "standalone Fal audio dispatch requires provider=fal or a fal-ai model ID",
+            );
+        }
+        let request_fingerprint = match serde_json::to_vec(&plan.expected_generation) {
+            Ok(bytes) => format!("{:x}", Sha256::digest(bytes)),
+            Err(error) => {
+                return Self::response_error("FAL_AUDIO_REQUEST_INVALID", error.to_string());
+            }
+        };
+        let project = match self.project_for(&project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        let existing_job = match self.fal_audio_jobs.get(&project_id, &operation_id) {
+            Ok(job) => job,
+            Err(code) => return Self::response_error(code, "Fal audio job could not be read"),
+        };
+        if let Some(job) = &existing_job
+            && (!job.standalone
+                || job.asset_id != asset_id
+                || job.request_fingerprint != request_fingerprint
+                || job.service_id != plan.service_id
+                || job.model != plan.model)
+        {
+            return Self::response_error(
+                "FAL_AUDIO_OPERATION_CONFLICT",
+                "operation_id is already reserved for a different Canvas or standalone Fal audio request",
+            );
+        }
+        if let Some(asset) = project.assets.iter().find(|asset| asset.id == asset_id) {
+            if !qicut_standalone_audio_asset_matches(asset, &plan.expected_generation) {
+                return Self::response_error(
+                    "ASSET_ID_CONFLICT",
+                    format!("asset_id {asset_id} is already registered for different media"),
+                );
+            }
+            if existing_job
+                .as_ref()
+                .is_some_and(|job| job.status == "accepted")
+                && let Err(code) =
+                    self.fal_audio_jobs
+                        .complete(&project_id, &operation_id, asset_id.clone())
+            {
+                return Self::response_error(
+                    code,
+                    format!("Fal output exists but its job journal could not be completed: {code}"),
+                );
+            }
+            return Self::response_ok(json!({
+                "project_id": project_id,
+                "revision": project.revision,
+                "operation_id": operation_id,
+                "asset_id": asset_id,
+                "asset": asset,
+                "provider": plan.provider.id(),
+                "service_id": plan.service_id,
+                "model": plan.model,
+                "media_kind": kind_name,
+                "already_completed": true
+            }));
+        }
+        if existing_job
+            .as_ref()
+            .is_some_and(|job| job.status == "completed")
+        {
+            return Self::response_error(
+                "FAL_AUDIO_ASSET_MISSING",
+                "Fal marked this operation complete, but its project asset is missing; QiCut will not submit it again",
+            );
+        }
+        if existing_job.is_none() && project.revision != expected_revision {
+            return Self::response_error(
+                "REVISION_CONFLICT",
+                format!(
+                    "expected project revision {expected_revision}, current revision is {}",
+                    project.revision
+                ),
+            );
+        }
+        if existing_job.is_none() && !cost_approved_by_user {
+            return Self::qicut_provider_cost_approval_required(
+                "music or sound-effects",
+                "Fal",
+                &plan.model,
+            );
+        }
+        if let Err((code, message)) = self
+            .qicut_generate_fal_audio(&project_id, None, &operation_id, &asset_id, &plan)
+            .await
+        {
+            return Self::response_error(code, message);
+        }
+        let current_project = match self.project_for(&project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        let Some(asset) = current_project
+            .assets
+            .iter()
+            .find(|asset| asset.id == asset_id)
+        else {
+            return Self::response_error(
+                "FAL_AUDIO_ASSET_MISSING",
+                "Fal audio completed, but the generated project asset could not be found",
+            );
+        };
+        if !qicut_standalone_audio_asset_matches(asset, &plan.expected_generation) {
+            return Self::response_error(
+                "FAL_AUDIO_PROVENANCE_MISMATCH",
+                "imported Fal audio provenance does not match the requested operation",
+            );
+        }
+        Self::response_ok(json!({
+            "project_id": project_id,
+            "revision": current_project.revision,
+            "operation_id": operation_id,
+            "asset_id": asset_id,
+            "asset": asset,
+            "provider": plan.provider.id(),
+            "service_id": plan.service_id,
+            "model": plan.model,
+            "media_kind": kind_name,
+            "already_completed": false
+        }))
     }
 
     #[tool(
