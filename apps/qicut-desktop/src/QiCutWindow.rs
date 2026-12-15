@@ -228,6 +228,11 @@ const QICUT_MENU_SOUND_BASE: u32 = 3_000;
 const QICUT_MENU_CANVAS_TEMPLATE_BASE: u32 = 12_200;
 const QICUT_MENU_CANVAS_TEMPLATE_INSTALL: u32 = 12_290;
 const QICUT_MENU_CANVAS_TEMPLATE_EXPORT: u32 = 12_291;
+const QICUT_MENU_CANVAS_COPY: u32 = 12_300;
+const QICUT_MENU_CANVAS_CUT: u32 = 12_301;
+const QICUT_MENU_CANVAS_DUPLICATE: u32 = 12_302;
+const QICUT_MENU_CANVAS_PASTE: u32 = 12_303;
+const QICUT_MENU_CANVAS_DELETE: u32 = 12_304;
 const QICUT_MENU_CANVAS_GENERATION_BASE: u32 = 12_400;
 const QICUT_MENU_CANVAS_RUN_SELECTED_GENERATION: u32 = 12_405;
 const QICUT_MENU_CANVAS_PROVIDER_BASE: u32 = 12_600;
@@ -1902,6 +1907,9 @@ unsafe extern "system" fn qicut_window_proc(
             WM_RBUTTONDOWN => {
                 if qicut_editor::qicut_clear_timeline_skim_preview() {
                     InvalidateRect(hwnd, null(), 0);
+                }
+                if qicut_handle_canvas_context_click(hwnd, lparam) {
+                    return 0;
                 }
                 if qicut_handle_timeline_context_click(hwnd, lparam) {
                     return 0;
@@ -9401,6 +9409,103 @@ unsafe fn qicut_handle_canvas_click(hwnd: HWND, lparam: LPARAM) -> bool {
     true
 }
 
+unsafe fn qicut_handle_canvas_context_click(hwnd: HWND, lparam: LPARAM) -> bool {
+    let Some(state) = qicut_editor::qicut_lock_state() else {
+        return false;
+    };
+    if !state.canvas_panel_open || state.project.is_none() {
+        return false;
+    }
+    drop(state);
+    let mut client = RECT::default();
+    unsafe { GetClientRect(hwnd, &mut client) };
+    let x = (lparam as i16) as i32;
+    let y = ((lparam >> 16) as i16) as i32;
+    let canvas_right = (client.right - 296).max(QICUT_CANVAS_ORIGIN_X + 300);
+    if x < QICUT_CANVAS_ORIGIN_X - 8 || x >= canvas_right || !(88..client.bottom - 24).contains(&y)
+    {
+        return false;
+    }
+    if let Some(node_id) = qicut_editor::qicut_canvas_node_at(x, y) {
+        let already_selected = qicut_editor::qicut_lock_state().is_some_and(|state| {
+            state
+                .selected_canvas_node_ids
+                .iter()
+                .any(|selected| selected == &node_id)
+        });
+        if !already_selected {
+            qicut_editor::qicut_select_canvas_node(node_id, false);
+        }
+    }
+    let has_selection = qicut_editor::qicut_lock_state()
+        .is_some_and(|state| !state.selected_canvas_node_ids.is_empty());
+    let has_clipboard = qicut_editor::qicut_canvas_clipboard_available();
+    let menu = unsafe { CreatePopupMenu() };
+    if menu.is_null() {
+        qicut_set_status("Windows could not create the Canvas context menu".to_owned());
+        unsafe { InvalidateRect(hwnd, null(), 0) };
+        return true;
+    }
+    let labels = [
+        (QICUT_MENU_CANVAS_COPY, "Copy", has_selection),
+        (QICUT_MENU_CANVAS_CUT, "Cut", has_selection),
+        (QICUT_MENU_CANVAS_DUPLICATE, "Duplicate", has_selection),
+        (QICUT_MENU_CANVAS_PASTE, "Paste", has_clipboard),
+        (QICUT_MENU_CANVAS_DELETE, "Delete", has_selection),
+    ]
+    .map(|(id, label, enabled)| (id, enabled, qicut_wide(label)));
+    let menu_result = (|| {
+        for (index, (id, enabled, label)) in labels.iter().enumerate() {
+            if index == 4 && unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) } == 0 {
+                return Err("Windows could not separate Canvas context actions".to_owned());
+            }
+            let flags = MF_STRING | if *enabled { 0 } else { MF_GRAYED };
+            if unsafe { AppendMenuW(menu, flags, *id as usize, label.as_ptr()) } == 0 {
+                return Err("Windows could not populate the Canvas context menu".to_owned());
+            }
+        }
+        let mut point = POINT::default();
+        if unsafe { GetCursorPos(&mut point) } == 0 {
+            return Err("Windows could not read the Canvas context menu position".to_owned());
+        }
+        Ok(unsafe {
+            TrackPopupMenu(
+                menu,
+                TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                point.x,
+                point.y,
+                0,
+                hwnd,
+                null(),
+            ) as u32
+        })
+    })();
+    unsafe { DestroyMenu(menu) };
+    let command = match menu_result {
+        Ok(command) => command,
+        Err(error) => {
+            qicut_set_status(error);
+            unsafe { InvalidateRect(hwnd, null(), 0) };
+            return true;
+        }
+    };
+    let result = match command {
+        QICUT_MENU_CANVAS_COPY => qicut_editor::qicut_copy_selected_canvas_nodes().map(|_| ()),
+        QICUT_MENU_CANVAS_CUT => qicut_editor::qicut_cut_selected_canvas_nodes().map(|_| ()),
+        QICUT_MENU_CANVAS_DUPLICATE => {
+            qicut_editor::qicut_duplicate_selected_canvas_nodes().map(|_| ())
+        }
+        QICUT_MENU_CANVAS_PASTE => qicut_editor::qicut_paste_canvas_nodes().map(|_| ()),
+        QICUT_MENU_CANVAS_DELETE => qicut_editor::qicut_delete_selected_canvas_nodes(),
+        _ => Ok(()),
+    };
+    if let Err(error) = result {
+        qicut_set_status(format!("Canvas action failed: {error}"));
+    }
+    unsafe { InvalidateRect(hwnd, null(), 0) };
+    true
+}
+
 unsafe fn qicut_handle_canvas_wheel(
     hwnd: HWND,
     message: u32,
@@ -14275,13 +14380,24 @@ unsafe fn qicut_handle_key(hwnd: HWND, key: u32, key_repeat: bool) {
         return;
     }
     if control_down && key == u32::from(b'Z') {
-        if let Err(error) = qicut_editor::qicut_undo() {
+        let result = if shift_down {
+            qicut_editor::qicut_redo()
+        } else {
+            qicut_editor::qicut_undo()
+        };
+        if let Err(error) = result {
             qicut_set_status(error);
         }
         return;
     }
     if control_down && key == u32::from(b'Y') {
         if let Err(error) = qicut_editor::qicut_redo() {
+            qicut_set_status(error);
+        }
+        return;
+    }
+    if control_down && !shift_down && key == u32::from(b'A') && canvas_open {
+        if let Err(error) = qicut_editor::qicut_select_all_canvas_nodes() {
             qicut_set_status(error);
         }
         return;
@@ -14299,25 +14415,45 @@ unsafe fn qicut_handle_key(hwnd: HWND, key: u32, key_repeat: bool) {
         return;
     }
     if control_down && !shift_down && key == u32::from(b'C') {
-        if let Err(error) = qicut_editor::qicut_copy_selected_timeline_clips() {
+        let result = if canvas_open {
+            qicut_editor::qicut_copy_selected_canvas_nodes().map(|_| ())
+        } else {
+            qicut_editor::qicut_copy_selected_timeline_clips().map(|_| ())
+        };
+        if let Err(error) = result {
             qicut_set_status(error);
         }
         return;
     }
     if control_down && !shift_down && key == u32::from(b'X') {
-        if let Err(error) = qicut_editor::qicut_cut_selected_timeline_clips() {
+        let result = if canvas_open {
+            qicut_editor::qicut_cut_selected_canvas_nodes().map(|_| ())
+        } else {
+            qicut_editor::qicut_cut_selected_timeline_clips()
+        };
+        if let Err(error) = result {
             qicut_set_status(error);
         }
         return;
     }
     if control_down && !shift_down && key == u32::from(b'V') {
-        if let Err(error) = qicut_editor::qicut_paste_timeline_clips() {
+        let result = if canvas_open {
+            qicut_editor::qicut_paste_canvas_nodes().map(|_| ())
+        } else {
+            qicut_editor::qicut_paste_timeline_clips()
+        };
+        if let Err(error) = result {
             qicut_set_status(error);
         }
         return;
     }
     if control_down && key == u32::from(b'D') {
-        if let Err(error) = qicut_editor::qicut_duplicate_selected_clip() {
+        let result = if canvas_open {
+            qicut_editor::qicut_duplicate_selected_canvas_nodes().map(|_| ())
+        } else {
+            qicut_editor::qicut_duplicate_selected_clip()
+        };
+        if let Err(error) = result {
             qicut_set_status(error);
         }
         return;

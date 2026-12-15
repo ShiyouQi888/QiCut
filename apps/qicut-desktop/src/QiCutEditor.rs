@@ -247,6 +247,7 @@ pub(super) const QICUT_CANVAS_ORIGIN_X: i32 = 236;
 pub(super) const QICUT_CANVAS_ORIGIN_Y: i32 = 96;
 pub(super) const QICUT_CANVAS_CARD_WIDTH: i32 = 224;
 pub(super) const QICUT_CANVAS_SNAP_GRID_PX: f64 = 20.0;
+const QICUT_CANVAS_CLIPBOARD_MAX_BYTES: usize = 16 * 1024 * 1024;
 pub(super) const QICUT_CANVAS_CARD_HEIGHT: i32 = 120;
 
 pub(super) fn qicut_start_playback_control_server(hwnd: HWND) -> Result<(), String> {
@@ -847,6 +848,7 @@ pub(super) struct QiCutDesktopState {
     pub(super) canvas_panel_open: bool,
     pub(super) selected_canvas_board_id: Option<String>,
     pub(super) selected_canvas_node_ids: Vec<String>,
+    canvas_clipboard: Option<QiCutCanvasClipboard>,
     pub(super) canvas_generation_active: Option<String>,
     canvas_generation_result: Option<(String, Result<(), String>)>,
     pub(super) canvas_pan_x: i32,
@@ -1396,6 +1398,15 @@ struct QiCutCanvasDrag {
     original_x: f64,
     original_y: f64,
     member_positions: Vec<(String, f64, f64)>,
+}
+
+#[derive(Clone)]
+struct QiCutCanvasClipboard {
+    project_id: String,
+    source_board_id: String,
+    nodes: Vec<QiCutCanvasNode>,
+    edges: Vec<QiCutCanvasEdge>,
+    paste_count: u32,
 }
 
 pub(super) struct QiCutCanvasGenerationRequest {
@@ -5286,6 +5297,344 @@ pub(super) fn qicut_clear_canvas_selection() {
     }
 }
 
+fn qicut_canvas_clipboard_from_state(
+    state: &QiCutDesktopState,
+) -> Result<QiCutCanvasClipboard, String> {
+    if !state.canvas_panel_open {
+        return Err("Open the Canvas workspace before copying nodes".to_owned());
+    }
+    let project = state
+        .project
+        .as_ref()
+        .ok_or_else(|| "Create or open a project first".to_owned())?;
+    let board_id = state
+        .selected_canvas_board_id
+        .as_deref()
+        .ok_or_else(|| "Select a Canvas board first".to_owned())?;
+    let board = project
+        .canvases
+        .iter()
+        .find(|board| board.id == board_id)
+        .ok_or_else(|| "The selected Canvas board no longer exists".to_owned())?;
+    let mut included = state
+        .selected_canvas_node_ids
+        .iter()
+        .cloned()
+        .collect::<HashSet<_>>();
+    if included.is_empty() {
+        return Err("Select one or more Canvas nodes first".to_owned());
+    }
+    loop {
+        let previous_count = included.len();
+        for node in &board.nodes {
+            if node
+                .parent_id
+                .as_ref()
+                .is_some_and(|parent_id| included.contains(parent_id))
+            {
+                included.insert(node.id.clone());
+            }
+        }
+        if included.len() == previous_count {
+            break;
+        }
+    }
+    if included
+        .iter()
+        .any(|node_id| !board.nodes.iter().any(|node| &node.id == node_id))
+    {
+        return Err("The Canvas selection contains a node that no longer exists".to_owned());
+    }
+    let nodes = board
+        .nodes
+        .iter()
+        .filter(|node| included.contains(&node.id))
+        .cloned()
+        .collect::<Vec<_>>();
+    let edges = board
+        .edges
+        .iter()
+        .filter(|edge| included.contains(&edge.from) && included.contains(&edge.to))
+        .cloned()
+        .collect::<Vec<_>>();
+    if nodes.len() + edges.len() > 2_000 {
+        return Err("Canvas copy is too large to paste in one undoable edit".to_owned());
+    }
+    let encoded_size = serde_json::to_vec(&(&nodes, &edges))
+        .map_err(|error| format!("Could not size the Canvas clipboard: {error}"))?
+        .len();
+    if encoded_size > QICUT_CANVAS_CLIPBOARD_MAX_BYTES {
+        return Err(format!(
+            "Canvas copy exceeds the {} MiB clipboard limit",
+            QICUT_CANVAS_CLIPBOARD_MAX_BYTES / (1024 * 1024)
+        ));
+    }
+    Ok(QiCutCanvasClipboard {
+        project_id: project.project_id.clone(),
+        source_board_id: board.id.clone(),
+        nodes,
+        edges,
+        paste_count: 0,
+    })
+}
+
+pub(super) fn qicut_select_all_canvas_nodes() -> Result<usize, String> {
+    let mut state =
+        qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    if !state.canvas_panel_open {
+        return Err("Open the Canvas workspace before selecting all nodes".to_owned());
+    }
+    let project = state
+        .project
+        .as_ref()
+        .ok_or_else(|| "Create or open a project first".to_owned())?;
+    let board_id = state
+        .selected_canvas_board_id
+        .as_deref()
+        .ok_or_else(|| "Select a Canvas board first".to_owned())?;
+    let node_ids = project
+        .canvases
+        .iter()
+        .find(|board| board.id == board_id)
+        .ok_or_else(|| "The selected Canvas board no longer exists".to_owned())?
+        .nodes
+        .iter()
+        .map(|node| node.id.clone())
+        .collect::<Vec<_>>();
+    if node_ids.is_empty() {
+        return Err("This Canvas board has no nodes to select".to_owned());
+    }
+    let count = node_ids.len();
+    state.selected_canvas_node_ids = node_ids;
+    state.status = format!("Selected all {count} Canvas node(s)");
+    Ok(count)
+}
+
+pub(super) fn qicut_canvas_clipboard_available() -> bool {
+    qicut_lock_state().is_some_and(|state| state.canvas_clipboard.is_some())
+}
+
+pub(super) fn qicut_copy_selected_canvas_nodes() -> Result<usize, String> {
+    let mut state =
+        qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    let clipboard = qicut_canvas_clipboard_from_state(&state)?;
+    let count = clipboard.nodes.len();
+    state.canvas_clipboard = Some(clipboard);
+    state.status = format!("Copied {count} Canvas node(s)");
+    Ok(count)
+}
+
+pub(super) fn qicut_cut_selected_canvas_nodes() -> Result<usize, String> {
+    let count = qicut_copy_selected_canvas_nodes()?;
+    qicut_delete_selected_canvas_nodes()?;
+    Ok(count)
+}
+
+pub(super) fn qicut_duplicate_selected_canvas_nodes() -> Result<usize, String> {
+    let clipboard = {
+        let state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        qicut_canvas_clipboard_from_state(&state)?
+    };
+    let count = clipboard.nodes.len();
+    qicut_apply_canvas_clipboard(clipboard, 1, false)?;
+    Ok(count)
+}
+
+pub(super) fn qicut_paste_canvas_nodes() -> Result<usize, String> {
+    let clipboard = qicut_lock_state()
+        .ok_or_else(|| "QiCut editor state is unavailable".to_owned())?
+        .canvas_clipboard
+        .clone()
+        .ok_or_else(|| "Copy one or more Canvas nodes before pasting".to_owned())?;
+    let paste_count = clipboard
+        .paste_count
+        .checked_add(1)
+        .ok_or_else(|| "Canvas paste offset limit was reached".to_owned())?;
+    let count = clipboard.nodes.len();
+    qicut_apply_canvas_clipboard(clipboard, paste_count, true)?;
+    Ok(count)
+}
+
+fn qicut_apply_canvas_clipboard(
+    clipboard: QiCutCanvasClipboard,
+    paste_count: u32,
+    remember_paste_count: bool,
+) -> Result<(), String> {
+    let (project_id, board_id, board, snap_to_grid) = {
+        let state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        if state.busy {
+            return Err("Wait for the current render or import to finish".to_owned());
+        }
+        if !state.canvas_panel_open {
+            return Err("Open the Canvas workspace before pasting nodes".to_owned());
+        }
+        let project = state
+            .project
+            .as_ref()
+            .ok_or_else(|| "Create or open a project first".to_owned())?;
+        if project.project_id != clipboard.project_id {
+            return Err("Canvas clipboard belongs to a different project".to_owned());
+        }
+        let board_id = state
+            .selected_canvas_board_id
+            .clone()
+            .ok_or_else(|| "Select a Canvas board first".to_owned())?;
+        let board = project
+            .canvases
+            .iter()
+            .find(|board| board.id == board_id)
+            .cloned()
+            .ok_or_else(|| "The selected Canvas board no longer exists".to_owned())?;
+        if board.nodes.len().saturating_add(clipboard.nodes.len())
+            > qicut_project::QICUT_CANVAS_NODE_LIMIT
+            || board.edges.len().saturating_add(clipboard.edges.len())
+                > qicut_project::QICUT_CANVAS_EDGE_LIMIT
+            || clipboard.nodes.len().saturating_add(clipboard.edges.len()) > 2_000
+        {
+            return Err("Pasted Canvas nodes would exceed the board or edit size limit".to_owned());
+        }
+        (
+            project.project_id.clone(),
+            board_id,
+            board,
+            state.canvas_snap_to_grid,
+        )
+    };
+    if clipboard.nodes.is_empty() {
+        return Err("Canvas clipboard contains no nodes".to_owned());
+    }
+
+    let step = f64::from(paste_count) * 32.0;
+    let min_x = clipboard
+        .nodes
+        .iter()
+        .map(|node| node.x_px)
+        .fold(f64::INFINITY, f64::min);
+    let min_y = clipboard
+        .nodes
+        .iter()
+        .map(|node| node.y_px)
+        .fold(f64::INFINITY, f64::min);
+    let (snapped_x, snapped_y) =
+        qicut_canvas_snap_position(min_x + step, min_y + step, snap_to_grid);
+    let delta_x = snapped_x - min_x;
+    let delta_y = snapped_y - min_y;
+
+    let mut stamp = qicut_timestamp();
+    let id_map = loop {
+        let candidate = clipboard
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(index, node)| {
+                (
+                    node.id.clone(),
+                    format!("canvas_copy_{stamp:x}_n_{index:x}"),
+                )
+            })
+            .collect::<HashMap<_, _>>();
+        let edge_ids = (0..clipboard.edges.len())
+            .map(|index| format!("canvas_copy_{stamp:x}_e_{index:x}"))
+            .collect::<Vec<_>>();
+        let candidate_ids = candidate
+            .values()
+            .chain(edge_ids.iter())
+            .collect::<HashSet<_>>();
+        let has_collision = candidate_ids.len() != candidate.len() + edge_ids.len()
+            || candidate_ids.iter().any(|id| {
+                board
+                    .nodes
+                    .iter()
+                    .any(|node| node.id.as_str() == id.as_str())
+                    || board
+                        .edges
+                        .iter()
+                        .any(|edge| edge.id.as_str() == id.as_str())
+            });
+        if !has_collision {
+            break candidate;
+        }
+        stamp = stamp.saturating_add(1);
+    };
+
+    let z_base = board
+        .nodes
+        .iter()
+        .filter_map(|node| node.z_index)
+        .max()
+        .unwrap_or(0);
+    let mut edits = Vec::with_capacity(clipboard.nodes.len() + clipboard.edges.len());
+    let new_node_ids = clipboard
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(index, source)| {
+            let mut node = source.clone();
+            node.id = id_map[&source.id].clone();
+            node.x_px += delta_x;
+            node.y_px += delta_y;
+            node.parent_id = source.parent_id.as_ref().and_then(|parent_id| {
+                id_map.get(parent_id).cloned().or_else(|| {
+                    (clipboard.source_board_id == board_id
+                        && board.nodes.iter().any(|existing| existing.id == *parent_id))
+                    .then(|| parent_id.clone())
+                })
+            });
+            node.created_by = None;
+            if node.z_index.is_some() {
+                node.z_index = z_base
+                    .checked_add(u32::try_from(index).unwrap_or(u32::MAX))
+                    .and_then(|value| value.checked_add(1));
+                if node.z_index.is_none() {
+                    return Err("Canvas layer order limit was reached".to_owned());
+                }
+            }
+            if !node.x_px.is_finite()
+                || !node.y_px.is_finite()
+                || node.x_px.abs() > 1_000_000.0
+                || node.y_px.abs() > 1_000_000.0
+            {
+                return Err("Pasted Canvas nodes would exceed the coordinate limit".to_owned());
+            }
+            edits.push(QiCutCanvasEdit::AddNode { node: node.clone() });
+            Ok(node.id)
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    for (index, source) in clipboard.edges.iter().enumerate() {
+        let Some(from) = id_map.get(&source.from) else {
+            continue;
+        };
+        let Some(to) = id_map.get(&source.to) else {
+            continue;
+        };
+        edits.push(QiCutCanvasEdit::AddEdge {
+            edge: QiCutCanvasEdge {
+                id: format!("canvas_copy_{stamp:x}_e_{index:x}"),
+                from: from.clone(),
+                to: to.clone(),
+                order: source.order,
+            },
+        });
+    }
+    let count = new_node_ids.len();
+    qicut_apply_command(
+        QiCutEditCommand::EditCanvasBoard { board_id, edits },
+        format!("Pasted {count} Canvas node(s)"),
+    )?;
+    if let Some(mut state) = qicut_lock_state() {
+        state.selected_canvas_node_ids = new_node_ids;
+        if remember_paste_count
+            && let Some(stored) = state.canvas_clipboard.as_mut()
+            && stored.project_id == project_id
+        {
+            stored.paste_count = paste_count;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn qicut_canvas_node_at(screen_x: i32, screen_y: i32) -> Option<String> {
     let state = qicut_lock_state()?;
     if !state.canvas_panel_open {
@@ -5592,6 +5941,40 @@ pub(super) fn qicut_delete_selected_canvas_nodes() -> Result<(), String> {
         let selected = state.selected_canvas_node_ids.clone();
         if selected.is_empty() {
             return Err("Select one or more Canvas nodes first".to_owned());
+        }
+        let project = state
+            .project
+            .as_ref()
+            .ok_or_else(|| "Create or open a project first".to_owned())?;
+        let board = project
+            .canvases
+            .iter()
+            .find(|board| board.id == board_id)
+            .ok_or_else(|| "The selected Canvas board no longer exists".to_owned())?;
+        let mut included = selected.into_iter().collect::<HashSet<_>>();
+        loop {
+            let previous_count = included.len();
+            for node in &board.nodes {
+                if node
+                    .parent_id
+                    .as_ref()
+                    .is_some_and(|parent_id| included.contains(parent_id))
+                {
+                    included.insert(node.id.clone());
+                }
+            }
+            if included.len() == previous_count {
+                break;
+            }
+        }
+        let selected = board
+            .nodes
+            .iter()
+            .filter(|node| included.contains(&node.id))
+            .map(|node| node.id.clone())
+            .collect::<Vec<_>>();
+        if selected.len() != included.len() {
+            return Err("The Canvas selection contains a node that no longer exists".to_owned());
         }
         (board_id, selected)
     };
