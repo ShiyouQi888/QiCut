@@ -11413,7 +11413,9 @@ unsafe fn qicut_handle_timeline_click(hwnd: HWND, lparam: LPARAM) -> bool {
             } else {
                 7
             };
-            let drag_kind = if unsafe { GetKeyState(VK_MENU as i32) } < 0 {
+            let alt_down = unsafe { GetKeyState(VK_MENU as i32) } < 0;
+            let mut roll_pair = None;
+            let mut drag_kind = if alt_down {
                 qicut_editor::QiCutTimelineDragKind::Slip
             } else if speed_mode && clip.start_us >= view_start_us && x < clip_left + edge_width {
                 qicut_editor::QiCutTimelineDragKind::SpeedStart
@@ -11426,12 +11428,40 @@ unsafe fn qicut_handle_timeline_click(hwnd: HWND, lparam: LPARAM) -> bool {
             } else {
                 qicut_editor::QiCutTimelineDragKind::Move
             };
+            if !alt_down
+                && !speed_mode
+                && hit_right - clip_left >= edge_width * 2
+                && drag_kind == qicut_editor::QiCutTimelineDragKind::TrimStart
+                && x <= clip_left + 3
+                && let Some(previous) = track.clips.iter().find(|other| {
+                    other.id != clip.id
+                        && other.timeline_duration_us().is_some_and(|other_duration| {
+                            other.start_us.checked_add(other_duration) == Some(clip.start_us)
+                        })
+                })
+            {
+                roll_pair = Some((previous.id.clone(), clip.id.clone()));
+                drag_kind = qicut_editor::QiCutTimelineDragKind::RollCut;
+            } else if !alt_down
+                && !speed_mode
+                && hit_right - clip_left >= edge_width * 2
+                && drag_kind == qicut_editor::QiCutTimelineDragKind::TrimEnd
+                && x >= hit_right - 3
+                && let Some(next) = track
+                    .clips
+                    .iter()
+                    .find(|other| other.id != clip.id && other.start_us == clip_end)
+            {
+                roll_pair = Some((clip.id.clone(), next.id.clone()));
+                drag_kind = qicut_editor::QiCutTimelineDragKind::RollCut;
+            }
             selected = Some((
                 clip.id.clone(),
                 clip.start_us,
                 clip.playback_rate,
                 clip.source_out_us.saturating_sub(clip.source_in_us),
                 drag_kind,
+                roll_pair,
             ));
             break;
         }
@@ -11482,7 +11512,9 @@ unsafe fn qicut_handle_timeline_click(hwnd: HWND, lparam: LPARAM) -> bool {
             },
         );
     }
-    if let Some((clip_id, start_us, playback_rate, source_duration_us, drag_kind)) = selected {
+    if let Some((clip_id, start_us, playback_rate, source_duration_us, drag_kind, roll_pair)) =
+        selected
+    {
         qicut_editor::qicut_select_track(track_id, true);
         let pointer_us_at_start = if timeline_width > 0.0 {
             let progress =
@@ -11502,6 +11534,7 @@ unsafe fn qicut_handle_timeline_click(hwnd: HWND, lparam: LPARAM) -> bool {
             pointer_us_at_start,
             timeline_duration_us: view_duration_us,
             timeline_width_px: timeline_width,
+            roll_pair,
         });
     }
     if !is_caption_track {

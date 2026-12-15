@@ -1597,6 +1597,11 @@ pub(super) struct QiCutTimelineDrag {
     preview_move_starts: HashMap<String, u64>,
     pub(super) preview_move_tracks: HashMap<String, QiCutTimelineRiderTrackPreview>,
     trim_targets: Vec<QiCutTimelineTrimTarget>,
+    roll_pair: Option<(String, String)>,
+    roll_edges: HashMap<String, QiCutClipTrimEdge>,
+    roll_delta_quantum_us: u64,
+    roll_min_delta_us: i128,
+    roll_max_delta_us: i128,
     moving_clip_ids: BTreeSet<String>,
     preview_start_us: Option<u64>,
     preview_trim_delta_us: Option<i64>,
@@ -1661,6 +1666,7 @@ pub(super) struct QiCutCaptionTimelineDragStart {
 struct QiCutTimelineTrimTarget {
     clip_id: String,
     start_us: u64,
+    timeline_duration_us: u64,
     source_in_us: u64,
     source_out_us: u64,
     source_limit_us: Option<u64>,
@@ -1722,12 +1728,13 @@ struct QiCutReviewRegionDrag {
     image_height: u32,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum QiCutTimelineDragKind {
     Move,
     Slip,
     TrimStart,
     TrimEnd,
+    RollCut,
     SpeedStart,
     SpeedEnd,
 }
@@ -1743,6 +1750,7 @@ pub(super) struct QiCutTimelineDragStart {
     pub(super) pointer_us_at_start: u64,
     pub(super) timeline_duration_us: u64,
     pub(super) timeline_width_px: f64,
+    pub(super) roll_pair: Option<(String, String)>,
 }
 
 #[derive(Clone, Copy)]
@@ -13524,9 +13532,12 @@ pub(super) fn qicut_begin_clip_drag(drag_start: QiCutTimelineDragStart) -> bool 
             state.status = "The selected clip is no longer on the active sequence".to_owned();
             return true;
         };
+        let mut roll_edges = HashMap::new();
         let trim_targets = if matches!(
             drag_start.kind,
-            QiCutTimelineDragKind::TrimStart | QiCutTimelineDragKind::TrimEnd
+            QiCutTimelineDragKind::TrimStart
+                | QiCutTimelineDragKind::TrimEnd
+                | QiCutTimelineDragKind::RollCut
         ) {
             let result = (|| {
                 let project = state
@@ -13538,23 +13549,116 @@ pub(super) fn qicut_begin_clip_drag(drag_start: QiCutTimelineDragStart) -> bool 
                     .iter()
                     .find(|sequence| Some(&sequence.id) == state.selected_sequence_id.as_ref())
                     .ok_or_else(|| "The selected sequence is unavailable".to_owned())?;
-                let mut targets = Vec::with_capacity(state.selected_clip_ids.len());
-                for clip_id in &state.selected_clip_ids {
+                let mut target_edges = HashMap::new();
+                match drag_start.kind {
+                    QiCutTimelineDragKind::RollCut => {
+                        let (left_clip_id, right_clip_id) =
+                            drag_start.roll_pair.as_ref().ok_or_else(|| {
+                                "Roll drag is missing its adjacent clip pair".to_owned()
+                            })?;
+                        let find_clip = |clip_id: &str| {
+                            sequence.tracks.iter().find_map(|track| {
+                                track
+                                    .clips
+                                    .iter()
+                                    .find(|clip| clip.id == clip_id)
+                                    .map(|clip| (track, clip))
+                            })
+                        };
+                        let (left_track, left_clip) = find_clip(left_clip_id)
+                            .ok_or_else(|| "The left roll clip no longer exists".to_owned())?;
+                        let (right_track, right_clip) = find_clip(right_clip_id)
+                            .ok_or_else(|| "The right roll clip no longer exists".to_owned())?;
+                        let left_end_us = left_clip
+                            .start_us
+                            .checked_add(left_clip.timeline_duration_us().ok_or_else(|| {
+                                "The left roll clip has an invalid source range".to_owned()
+                            })?)
+                            .ok_or_else(|| "The left roll clip range overflows".to_owned())?;
+                        if left_track.id != right_track.id
+                            || left_track.id != source_track_id
+                            || left_track.locked
+                            || left_end_us != right_clip.start_us
+                            || (left_clip_id != &drag_start.clip_id
+                                && right_clip_id != &drag_start.clip_id)
+                        {
+                            return Err(
+                                "Roll requires the adjacent cut on one unlocked track".to_owned()
+                            );
+                        }
+                        if left_clip.link_group_id.is_some()
+                            && left_clip.link_group_id == right_clip.link_group_id
+                        {
+                            return Err("Roll cut clips cannot share a link group".to_owned());
+                        }
+                        for (clip, edge) in [
+                            (left_clip, QiCutClipTrimEdge::End),
+                            (right_clip, QiCutClipTrimEdge::Start),
+                        ] {
+                            let linked_ids = if state.timeline_linkage_enabled {
+                                clip.link_group_id.as_ref().map_or_else(
+                                    || vec![clip.id.clone()],
+                                    |group_id| {
+                                        sequence
+                                            .tracks
+                                            .iter()
+                                            .flat_map(|track| &track.clips)
+                                            .filter(|member| {
+                                                member.link_group_id.as_ref() == Some(group_id)
+                                            })
+                                            .map(|member| member.id.clone())
+                                            .collect()
+                                    },
+                                )
+                            } else {
+                                vec![clip.id.clone()]
+                            };
+                            for linked_id in linked_ids {
+                                if target_edges.insert(linked_id, edge).is_some() {
+                                    return Err("Roll left and right groups overlap".to_owned());
+                                }
+                            }
+                        }
+                    }
+                    QiCutTimelineDragKind::TrimStart | QiCutTimelineDragKind::TrimEnd => {
+                        let edge = if matches!(drag_start.kind, QiCutTimelineDragKind::TrimStart) {
+                            QiCutClipTrimEdge::Start
+                        } else {
+                            QiCutClipTrimEdge::End
+                        };
+                        for clip_id in &state.selected_clip_ids {
+                            target_edges.insert(clip_id.clone(), edge);
+                        }
+                    }
+                    _ => {}
+                }
+                if drag_start.kind == QiCutTimelineDragKind::RollCut {
+                    roll_edges = target_edges.clone();
+                }
+                let mut ordered_target_edges = target_edges.into_iter().collect::<Vec<_>>();
+                ordered_target_edges.sort_by(|left, right| left.0.cmp(&right.0));
+                let mut targets = Vec::with_capacity(ordered_target_edges.len());
+                for (clip_id, _) in ordered_target_edges {
                     let Some((track, clip)) = sequence.tracks.iter().find_map(|track| {
                         track
                             .clips
                             .iter()
-                            .find(|clip| &clip.id == clip_id)
+                            .find(|clip| clip.id == clip_id)
                             .map(|clip| (track, clip))
                     }) else {
-                        return Err("Selection changed; select the clips again".to_owned());
+                        return Err("A roll/trim target no longer exists".to_owned());
                     };
                     if track.locked {
-                        return Err(format!(
-                            "Cannot trim selection: track is locked ({})",
-                            track.name
-                        ));
+                        let action = if drag_start.kind == QiCutTimelineDragKind::RollCut {
+                            "roll"
+                        } else {
+                            "trim selection"
+                        };
+                        return Err(format!("Cannot {action}: track is locked ({})", track.name));
                     }
+                    let timeline_duration_us = clip
+                        .timeline_duration_us()
+                        .ok_or_else(|| format!("Clip has an invalid source range: {}", clip.id))?;
                     let source_limit_us = match &clip.source {
                         QiCutClipSource::Asset { asset_id } => project
                             .assets
@@ -13570,6 +13674,7 @@ pub(super) fn qicut_begin_clip_drag(drag_start: QiCutTimelineDragStart) -> bool 
                     targets.push(QiCutTimelineTrimTarget {
                         clip_id: clip.id.clone(),
                         start_us: clip.start_us,
+                        timeline_duration_us,
                         source_in_us: clip.source_in_us,
                         source_out_us: clip.source_out_us,
                         source_limit_us,
@@ -13588,6 +13693,24 @@ pub(super) fn qicut_begin_clip_drag(drag_start: QiCutTimelineDragStart) -> bool 
         } else {
             Vec::new()
         };
+        let roll_delta_quantum_us = if drag_start.kind == QiCutTimelineDragKind::RollCut {
+            qicut_roll_delta_quantum_us(&trim_targets)
+        } else {
+            1
+        };
+        let (roll_min_delta_us, roll_max_delta_us) =
+            if drag_start.kind == QiCutTimelineDragKind::RollCut {
+                state
+                    .project
+                    .as_ref()
+                    .zip(state.selected_sequence_id.as_deref())
+                    .map(|(project, sequence_id)| {
+                        qicut_roll_track_delta_bounds(project, sequence_id, &roll_edges)
+                    })
+                    .unwrap_or((0, 0))
+            } else {
+                (i128::MIN, i128::MAX)
+            };
         let move_targets = if matches!(
             drag_start.kind,
             QiCutTimelineDragKind::Move | QiCutTimelineDragKind::Slip
@@ -13660,6 +13783,11 @@ pub(super) fn qicut_begin_clip_drag(drag_start: QiCutTimelineDragStart) -> bool 
             preview_move_starts: HashMap::new(),
             preview_move_tracks: HashMap::new(),
             trim_targets,
+            roll_pair: drag_start.roll_pair,
+            roll_edges,
+            roll_delta_quantum_us,
+            roll_min_delta_us,
+            roll_max_delta_us,
             moving_clip_ids,
             preview_start_us: None,
             preview_trim_delta_us: None,
@@ -13756,9 +13884,17 @@ pub(super) fn qicut_update_clip_drag(cursor_x: i32) {
             state.timeline_drag.as_ref().map(|drag| {
                 let preview_trim_delta_us = matches!(
                     drag.kind,
-                    QiCutTimelineDragKind::TrimStart | QiCutTimelineDragKind::TrimEnd
+                    QiCutTimelineDragKind::TrimStart
+                        | QiCutTimelineDragKind::TrimEnd
+                        | QiCutTimelineDragKind::RollCut
                 )
-                .then(|| qicut_drag_delta(drag, cursor_x));
+                .then(|| {
+                    if drag.kind == QiCutTimelineDragKind::RollCut {
+                        qicut_roll_drag_delta(drag, cursor_x)
+                    } else {
+                        qicut_drag_delta(drag, cursor_x)
+                    }
+                });
                 let (label, delta_us) = match drag.kind {
                     QiCutTimelineDragKind::Move => (
                         if drag.move_targets.len() > 1 {
@@ -13792,6 +13928,9 @@ pub(super) fn qicut_update_clip_drag(cursor_x: i32) {
                         },
                         qicut_drag_source_delta(drag, cursor_x),
                     ),
+                    QiCutTimelineDragKind::RollCut => {
+                        ("Roll cut", qicut_roll_drag_delta(drag, cursor_x))
+                    }
                     QiCutTimelineDragKind::SpeedStart | QiCutTimelineDragKind::SpeedEnd => {
                         let Some((
                             playback_rate,
@@ -14052,18 +14191,25 @@ pub(super) fn qicut_timeline_preview_clip_range(
             qicut_timeline_preview_start(state, &clip.id)?,
             clip.timeline_duration_us()?,
         )),
-        QiCutTimelineDragKind::TrimStart | QiCutTimelineDragKind::TrimEnd => {
+        QiCutTimelineDragKind::TrimStart
+        | QiCutTimelineDragKind::TrimEnd
+        | QiCutTimelineDragKind::RollCut => {
             let target = drag
                 .trim_targets
                 .iter()
                 .find(|target| target.clip_id == clip.id)?;
             let timeline_delta_us = drag.preview_trim_delta_us?;
-            let edge = if matches!(drag.kind, QiCutTimelineDragKind::TrimStart) {
-                QiCutClipTrimEdge::Start
-            } else {
-                QiCutClipTrimEdge::End
+            let edge = match drag.kind {
+                QiCutTimelineDragKind::TrimStart => QiCutClipTrimEdge::Start,
+                QiCutTimelineDragKind::TrimEnd => QiCutClipTrimEdge::End,
+                QiCutTimelineDragKind::RollCut => *drag.roll_edges.get(&clip.id)?,
+                _ => return None,
             };
-            let source_edge_us = qicut_timeline_trim_source_edge(target, edge, timeline_delta_us);
+            let source_edge_us = if drag.kind == QiCutTimelineDragKind::RollCut {
+                qicut_roll_source_edge(target, edge, timeline_delta_us)?
+            } else {
+                qicut_timeline_trim_source_edge(target, edge, timeline_delta_us)
+            };
             let mut preview_clip = clip.clone();
             match edge {
                 QiCutClipTrimEdge::Start => preview_clip.source_in_us = source_edge_us,
@@ -14135,6 +14281,12 @@ pub(super) fn qicut_timeline_preview_clip_source_range(
     let edge = match drag.kind {
         QiCutTimelineDragKind::TrimStart => QiCutClipTrimEdge::Start,
         QiCutTimelineDragKind::TrimEnd => QiCutClipTrimEdge::End,
+        QiCutTimelineDragKind::RollCut => {
+            let Some(edge) = drag.roll_edges.get(&clip.id) else {
+                return (clip.source_in_us, clip.source_out_us);
+            };
+            *edge
+        }
         QiCutTimelineDragKind::Move
         | QiCutTimelineDragKind::Slip
         | QiCutTimelineDragKind::SpeedStart
@@ -14152,7 +14304,14 @@ pub(super) fn qicut_timeline_preview_clip_source_range(
     else {
         return (clip.source_in_us, clip.source_out_us);
     };
-    let source_edge_us = qicut_timeline_trim_source_edge(target, edge, timeline_delta_us);
+    let source_edge_us = if drag.kind == QiCutTimelineDragKind::RollCut {
+        let Some(source_edge_us) = qicut_roll_source_edge(target, edge, timeline_delta_us) else {
+            return (clip.source_in_us, clip.source_out_us);
+        };
+        source_edge_us
+    } else {
+        qicut_timeline_trim_source_edge(target, edge, timeline_delta_us)
+    };
     match edge {
         QiCutClipTrimEdge::Start => (source_edge_us, clip.source_out_us),
         QiCutClipTrimEdge::End => (clip.source_in_us, source_edge_us),
@@ -14510,6 +14669,34 @@ pub(super) fn qicut_finish_clip_drag(cursor_x: i32) -> Result<(), String> {
                 ),
             )
         }
+        QiCutTimelineDragKind::RollCut => {
+            let timeline_delta_us = qicut_roll_drag_delta(&drag, cursor_x);
+            if timeline_delta_us == 0 {
+                return Ok(());
+            }
+            let Some((left_clip_id, right_clip_id)) = drag.roll_pair else {
+                return Err("Roll drag is missing its adjacent clip pair".to_owned());
+            };
+            let (_, _, sequence_id) = qicut_operation_context()?;
+            qicut_apply_command(
+                QiCutEditCommand::RollTimelineCut {
+                    sequence_id,
+                    left_clip_id,
+                    right_clip_id,
+                    timeline_delta_us,
+                    linkage: drag.linkage_enabled,
+                },
+                format!(
+                    "Rolled cut {} by {:.3} seconds",
+                    if timeline_delta_us > 0 {
+                        "later"
+                    } else {
+                        "earlier"
+                    },
+                    timeline_delta_us.unsigned_abs() as f64 / 1_000_000.0
+                ),
+            )
+        }
         QiCutTimelineDragKind::SpeedStart | QiCutTimelineDragKind::SpeedEnd => {
             let Some(playback_rate) = drag.preview_playback_rate else {
                 return Ok(());
@@ -14568,6 +14755,213 @@ fn qicut_drag_delta(drag: &QiCutTimelineDrag, cursor_x: i32) -> i64 {
     (pixel_delta as f64 * drag.timeline_duration_us as f64 / drag.timeline_width_px)
         .round()
         .clamp(i64::MIN as f64, i64::MAX as f64) as i64
+}
+
+fn qicut_roll_delta_quantum_us(targets: &[QiCutTimelineTrimTarget]) -> u64 {
+    targets.iter().fold(1_u64, |quantum, target| {
+        let numerator = u64::from(target.playback_rate.numerator);
+        let denominator = u64::from(target.playback_rate.denominator);
+        if numerator == 0 || denominator == 0 {
+            return 0;
+        }
+        let period = denominator / qicut_roll_gcd(numerator, denominator);
+        let shared = qicut_roll_gcd(quantum, period);
+        quantum
+            .checked_div(shared)
+            .and_then(|reduced| reduced.checked_mul(period))
+            .unwrap_or(0)
+    })
+}
+
+fn qicut_roll_track_delta_bounds(
+    project: &QiCutProject,
+    sequence_id: &str,
+    roll_edges: &HashMap<String, QiCutClipTrimEdge>,
+) -> (i128, i128) {
+    let Some(sequence) = project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == sequence_id)
+    else {
+        return (0, 0);
+    };
+    let affected_ids = roll_edges
+        .keys()
+        .map(String::as_str)
+        .collect::<HashSet<_>>();
+    let mut minimum_delta_us = i128::MIN;
+    let mut maximum_delta_us = i128::MAX;
+    for (clip_id, edge) in roll_edges {
+        let Some((track, clip)) = sequence.tracks.iter().find_map(|track| {
+            track
+                .clips
+                .iter()
+                .find(|clip| clip.id == *clip_id)
+                .map(|clip| (track, clip))
+        }) else {
+            return (0, 0);
+        };
+        let Some(duration_us) = clip.timeline_duration_us() else {
+            return (0, 0);
+        };
+        let clip_start_us = i128::from(clip.start_us);
+        let clip_end_us = clip_start_us + i128::from(duration_us);
+        match edge {
+            QiCutClipTrimEdge::End => {
+                let next_start_us = track
+                    .clips
+                    .iter()
+                    .filter(|other| {
+                        !affected_ids.contains(other.id.as_str()) && other.id != clip.id
+                    })
+                    .filter_map(|other| {
+                        other
+                            .timeline_duration_us()
+                            .map(|_| i128::from(other.start_us))
+                    })
+                    .filter(|start_us| *start_us >= clip_end_us)
+                    .min();
+                if let Some(next_start_us) = next_start_us {
+                    maximum_delta_us = maximum_delta_us.min(next_start_us - clip_end_us);
+                }
+            }
+            QiCutClipTrimEdge::Start => {
+                let previous_end_us = track
+                    .clips
+                    .iter()
+                    .filter(|other| {
+                        !affected_ids.contains(other.id.as_str()) && other.id != clip.id
+                    })
+                    .filter_map(|other| {
+                        other.timeline_duration_us().and_then(|duration_us| {
+                            other.start_us.checked_add(duration_us).map(i128::from)
+                        })
+                    })
+                    .filter(|end_us| *end_us <= clip_start_us)
+                    .max();
+                if let Some(previous_end_us) = previous_end_us {
+                    minimum_delta_us = minimum_delta_us.max(previous_end_us - clip_start_us);
+                }
+            }
+        }
+    }
+    (minimum_delta_us, maximum_delta_us)
+}
+
+fn qicut_roll_gcd(mut left: u64, mut right: u64) -> u64 {
+    while right != 0 {
+        (left, right) = (right, left % right);
+    }
+    left.max(1)
+}
+
+fn qicut_roll_source_room_to_timeline_us(source_room_us: u64, rate: QiCutRational) -> i128 {
+    if rate.numerator == 0 {
+        return 0;
+    }
+    let room =
+        u128::from(source_room_us) * u128::from(rate.denominator) / u128::from(rate.numerator);
+    i128::try_from(room).unwrap_or(i128::MAX)
+}
+
+fn qicut_roll_source_edge(
+    target: &QiCutTimelineTrimTarget,
+    edge: QiCutClipTrimEdge,
+    timeline_delta_us: i64,
+) -> Option<u64> {
+    let denominator = i128::from(target.playback_rate.denominator);
+    if denominator == 0 {
+        return None;
+    }
+    let scaled_delta =
+        i128::from(timeline_delta_us).checked_mul(i128::from(target.playback_rate.numerator))?;
+    if scaled_delta % denominator != 0 {
+        return None;
+    }
+    let original_edge_us = match edge {
+        QiCutClipTrimEdge::Start => target.source_in_us,
+        QiCutClipTrimEdge::End => target.source_out_us,
+    };
+    let source_edge_us = i128::from(original_edge_us) + scaled_delta / denominator;
+    let source_edge_us = u64::try_from(source_edge_us).ok()?;
+    match edge {
+        QiCutClipTrimEdge::Start if source_edge_us < target.source_out_us => Some(source_edge_us),
+        QiCutClipTrimEdge::End
+            if source_edge_us > target.source_in_us
+                && target
+                    .source_limit_us
+                    .is_none_or(|limit| source_edge_us <= limit) =>
+        {
+            Some(source_edge_us)
+        }
+        _ => None,
+    }
+}
+
+fn qicut_roll_drag_delta(drag: &QiCutTimelineDrag, cursor_x: i32) -> i64 {
+    let Some((left_clip_id, right_clip_id)) = drag.roll_pair.as_ref() else {
+        return 0;
+    };
+    if drag.timeline_width_px <= 0.0 || drag.roll_delta_quantum_us == 0 {
+        return 0;
+    }
+    let quantum = i128::from(drag.roll_delta_quantum_us);
+    let mut minimum_delta_us = i128::MIN;
+    let mut maximum_delta_us = i128::MAX;
+    for target in &drag.trim_targets {
+        let Some(edge) = drag.roll_edges.get(&target.clip_id) else {
+            continue;
+        };
+        let is_primary_clip = target.clip_id == *left_clip_id || target.clip_id == *right_clip_id;
+        let minimum_duration_us = if is_primary_clip {
+            100_000_i128
+        } else {
+            i128::from(target.timeline_duration_us.min(100_000))
+        };
+        let duration_us = i128::from(target.timeline_duration_us);
+        match edge {
+            QiCutClipTrimEdge::End => {
+                minimum_delta_us = minimum_delta_us.max(minimum_duration_us - duration_us);
+                if let Some(source_limit_us) = target.source_limit_us {
+                    let source_room_us = source_limit_us.saturating_sub(target.source_out_us);
+                    maximum_delta_us = maximum_delta_us.min(qicut_roll_source_room_to_timeline_us(
+                        source_room_us,
+                        target.playback_rate,
+                    ));
+                }
+            }
+            QiCutClipTrimEdge::Start => {
+                maximum_delta_us = maximum_delta_us.min(duration_us - minimum_duration_us);
+                minimum_delta_us = minimum_delta_us.max(-qicut_roll_source_room_to_timeline_us(
+                    target.source_in_us,
+                    target.playback_rate,
+                ));
+            }
+        }
+    }
+    minimum_delta_us = minimum_delta_us.max(drag.roll_min_delta_us);
+    maximum_delta_us = maximum_delta_us.min(drag.roll_max_delta_us);
+    if minimum_delta_us > maximum_delta_us {
+        return 0;
+    }
+
+    let minimum_quotient = minimum_delta_us.div_euclid(quantum);
+    let minimum_steps = if minimum_delta_us.rem_euclid(quantum) == 0 {
+        minimum_quotient
+    } else {
+        minimum_quotient + 1
+    };
+    let maximum_steps = maximum_delta_us.div_euclid(quantum);
+    if minimum_steps > maximum_steps {
+        return 0;
+    }
+    let requested_delta_us = i128::from(qicut_drag_delta(drag, cursor_x));
+    let requested_steps = if requested_delta_us < 0 {
+        -((-requested_delta_us + quantum / 2) / quantum)
+    } else {
+        (requested_delta_us + quantum / 2) / quantum
+    };
+    i64::try_from(requested_steps.clamp(minimum_steps, maximum_steps) * quantum).unwrap_or(0)
 }
 
 fn qicut_drag_start_us(drag: &QiCutTimelineDrag, cursor_x: i32) -> u64 {
