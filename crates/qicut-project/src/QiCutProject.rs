@@ -1714,6 +1714,12 @@ pub enum QiCutEffect {
         even: f64,
         blemish: f64,
         highlights: f64,
+        #[serde(default)]
+        dark_circles: f64,
+        #[serde(default)]
+        eye_bright: f64,
+        #[serde(default)]
+        teeth: f64,
         #[serde(default = "qicut_default_face_texture_retention")]
         texture_retention: f64,
     },
@@ -6023,6 +6029,9 @@ pub fn qicut_effect_is_valid(effect: &QiCutEffect) -> bool {
             even,
             blemish,
             highlights,
+            dark_circles,
+            eye_bright,
+            teeth,
             texture_retention,
         } => {
             [
@@ -6033,6 +6042,9 @@ pub fn qicut_effect_is_valid(effect: &QiCutEffect) -> bool {
                 even,
                 blemish,
                 highlights,
+                dark_circles,
+                eye_bright,
+                teeth,
                 texture_retention,
             ]
             .into_iter()

@@ -14255,6 +14255,9 @@ fn qicut_show_lut_menu(hwnd: HWND, x: i32, y: i32) -> Result<(), String> {
             even: 0.0,
             blemish: 0.0,
             highlights: 0.0,
+            dark_circles: 0.0,
+            eye_bright: 0.0,
+            teeth: 0.0,
             texture_retention: 0.6,
         })?;
     } else if command == QICUT_MENU_COLOR_BALANCE {

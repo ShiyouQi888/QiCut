@@ -12941,6 +12941,9 @@ fn qicut_face_retouch_settings(
         even,
         blemish,
         highlights,
+        dark_circles,
+        eye_bright,
+        teeth,
         texture_retention,
     } = effect
     else {
@@ -12955,6 +12958,9 @@ fn qicut_face_retouch_settings(
         even: *even as f32,
         blemish: *blemish as f32,
         highlights: *highlights as f32,
+        dark_circles: *dark_circles as f32,
+        eye_bright: *eye_bright as f32,
+        teeth: *teeth as f32,
         texture_retention: *texture_retention as f32,
     })
 }

@@ -297,6 +297,9 @@ pub(super) fn qicut_parse_openfilm_video_face_retouch(
     let even = read("even", 0.0, 0.0);
     let blemish = read("blemish", 0.0, 0.0);
     let highlights = read("highlights", 0.0, 0.0);
+    let dark_circles = read("dark-circles", 0.0, 0.0);
+    let eye_bright = read("eye-bright", 0.0, 0.0);
+    let teeth = read("teeth", 0.0, 0.0);
     let texture_retention = qicut_openfilm_video_vision_number(
         element,
         declarations,
@@ -307,23 +310,25 @@ pub(super) fn qicut_parse_openfilm_video_face_retouch(
         1.0,
     )
     .unwrap_or(0.6);
-    let native_subset_active = [smooth, light, warm, rosy, detail, even, blemish, highlights]
-        .into_iter()
-        .any(|value| value.abs() > f64::EPSILON);
+    let native_subset_active = [
+        smooth,
+        light,
+        warm,
+        rosy,
+        detail,
+        even,
+        blemish,
+        highlights,
+        dark_circles,
+        eye_bright,
+        teeth,
+    ]
+    .into_iter()
+    .any(|value| value.abs() > f64::EPSILON);
 
     let mut unsupported_active = false;
     for name in [
-        "dark-circles",
-        "eye-bright",
-        "teeth",
-        "slim",
-        "jaw",
-        "chin",
-        "eyes",
-        "nose",
-        "lip",
-        "blush",
-        "shadow",
+        "slim", "jaw", "chin", "eyes", "nose", "lip", "blush", "shadow",
     ] {
         let property = format!("--of-beauty-{name}");
         let minimum = if name == "chin" { -1.0 } else { 0.0 };
@@ -387,6 +392,9 @@ pub(super) fn qicut_parse_openfilm_video_face_retouch(
         even,
         blemish,
         highlights,
+        dark_circles,
+        eye_bright,
+        teeth,
         texture_retention,
     })
 }

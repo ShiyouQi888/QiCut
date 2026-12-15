@@ -1652,32 +1652,49 @@ fn qicut_openfilm_video_cutout_css(effects: &[QiCutEffect], enabled: bool) -> Ve
         return Vec::new();
     }
     let mut declarations = Vec::new();
-    if let Some((smooth, light, warm, rosy, detail, even, blemish, highlights, texture_retention)) =
-        effects.iter().find_map(|effect| match effect {
-            QiCutEffect::FaceRetouch {
-                smooth,
-                light,
-                warm,
-                rosy,
-                detail,
-                even,
-                blemish,
-                highlights,
-                texture_retention,
-            } => Some((
-                smooth,
-                light,
-                warm,
-                rosy,
-                detail,
-                even,
-                blemish,
-                highlights,
-                texture_retention,
-            )),
-            _ => None,
-        })
-    {
+    if let Some((
+        smooth,
+        light,
+        warm,
+        rosy,
+        detail,
+        even,
+        blemish,
+        highlights,
+        dark_circles,
+        eye_bright,
+        teeth,
+        texture_retention,
+    )) = effects.iter().find_map(|effect| match effect {
+        QiCutEffect::FaceRetouch {
+            smooth,
+            light,
+            warm,
+            rosy,
+            detail,
+            even,
+            blemish,
+            highlights,
+            dark_circles,
+            eye_bright,
+            teeth,
+            texture_retention,
+        } => Some((
+            smooth,
+            light,
+            warm,
+            rosy,
+            detail,
+            even,
+            blemish,
+            highlights,
+            dark_circles,
+            eye_bright,
+            teeth,
+            texture_retention,
+        )),
+        _ => None,
+    }) {
         declarations.extend([
             format!("--of-beauty-smooth: {}", qicut_openfilm_number(*smooth)),
             format!("--of-beauty-light: {}", qicut_openfilm_number(*light)),
@@ -1686,6 +1703,15 @@ fn qicut_openfilm_video_cutout_css(effects: &[QiCutEffect], enabled: bool) -> Ve
             format!("--of-beauty-detail: {}", qicut_openfilm_number(*detail)),
             format!("--of-beauty-even: {}", qicut_openfilm_number(*even)),
             format!("--of-beauty-blemish: {}", qicut_openfilm_number(*blemish)),
+            format!(
+                "--of-beauty-dark-circles: {}",
+                qicut_openfilm_number(*dark_circles)
+            ),
+            format!(
+                "--of-beauty-eye-bright: {}",
+                qicut_openfilm_number(*eye_bright)
+            ),
+            format!("--of-beauty-teeth: {}", qicut_openfilm_number(*teeth)),
             format!(
                 "--of-beauty-highlights: {}",
                 qicut_openfilm_number(*highlights)

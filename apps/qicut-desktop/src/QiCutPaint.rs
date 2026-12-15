@@ -6302,6 +6302,9 @@ fn qicut_effect_inspector_label(
             even,
             blemish,
             highlights,
+            dark_circles,
+            eye_bright,
+            teeth,
             texture_retention,
         } => {
             let (label, value) = match chroma_key_parameter {
@@ -6314,6 +6317,13 @@ fn qicut_effect_inspector_label(
                 super::qicut_editor::QiCutChromaKeyParameter::FaceHighlights => {
                     ("Highlights", *highlights)
                 }
+                super::qicut_editor::QiCutChromaKeyParameter::FaceDarkCircles => {
+                    ("Dark circles", *dark_circles)
+                }
+                super::qicut_editor::QiCutChromaKeyParameter::FaceEyeBright => {
+                    ("Eye bright", *eye_bright)
+                }
+                super::qicut_editor::QiCutChromaKeyParameter::FaceTeeth => ("Teeth", *teeth),
                 super::qicut_editor::QiCutChromaKeyParameter::FaceTexture => {
                     ("Texture", *texture_retention)
                 }
