@@ -239,7 +239,7 @@ const QICUT_MENU_CANVAS_ADD_SELECTED_ASSET: u32 = 12_305;
 const QICUT_MENU_CANVAS_OUTPUT_BASE: u32 = 12_310;
 const QICUT_MENU_CANVAS_OUTPUT_COUNT: u32 = 50;
 const QICUT_MENU_CANVAS_HISTORY_BASE: u32 = 0x6000_0000;
-const QICUT_MENU_CANVAS_HISTORY_COUNT: usize = 50;
+const QICUT_MENU_CANVAS_HISTORY_COUNT: usize = 100;
 const QICUT_MENU_CANVAS_UPLOAD_BASE: u32 = 0x6100_0000;
 const QICUT_MENU_CANVAS_UPLOAD_COUNT: usize = 50;
 const QICUT_MENU_CANVAS_NOTE_RESTORE_BASE: u32 = 0x7000_0000;
@@ -9664,6 +9664,7 @@ unsafe fn qicut_handle_canvas_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
     ]
     .map(|(id, label, enabled)| (id, enabled, qicut_wide(label)));
     let mut history_labels = Vec::new();
+    let mut history_group_labels = Vec::new();
     let mut upload_labels = Vec::new();
     let menu_result = (|| {
         for (index, (id, enabled, label)) in labels.iter().enumerate() {
@@ -9737,30 +9738,57 @@ unsafe fn qicut_handle_canvas_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
                 unsafe { DestroyMenu(history_menu) };
                 return Err("Windows could not attach the Canvas made history menu".to_owned());
             }
-            history_labels.reserve(history.len().min(QICUT_MENU_CANVAS_HISTORY_COUNT));
-            for (index, (_, label)) in history
-                .iter()
-                .take(QICUT_MENU_CANVAS_HISTORY_COUNT)
-                .enumerate()
-            {
-                history_labels.push(qicut_wide(label));
+            history_labels.reserve(history.targets.len().min(QICUT_MENU_CANVAS_HISTORY_COUNT));
+            history_group_labels.reserve(history.groups.len());
+            for group in &history.groups {
+                let entries = group
+                    .entries
+                    .iter()
+                    .filter(|(index, _)| *index < QICUT_MENU_CANVAS_HISTORY_COUNT)
+                    .collect::<Vec<_>>();
+                if entries.is_empty() {
+                    continue;
+                }
+                let project_menu = unsafe { CreatePopupMenu() };
+                if project_menu.is_null() {
+                    return Err("Windows could not create a Canvas project history menu".to_owned());
+                }
+                history_group_labels.push(qicut_wide(&group.label));
                 if unsafe {
                     AppendMenuW(
                         history_menu,
-                        MF_STRING,
-                        (QICUT_MENU_CANVAS_HISTORY_BASE + index as u32) as usize,
-                        history_labels
+                        MF_POPUP | MF_STRING,
+                        project_menu as usize,
+                        history_group_labels
                             .last()
-                            .expect("history label was added")
+                            .expect("history project label was added")
                             .as_ptr(),
                     )
                 } == 0
                 {
-                    return Err("Windows could not list Canvas made history".to_owned());
+                    unsafe { DestroyMenu(project_menu) };
+                    return Err("Windows could not attach a Canvas project history menu".to_owned());
+                }
+                for (index, label) in entries {
+                    history_labels.push(qicut_wide(label));
+                    if unsafe {
+                        AppendMenuW(
+                            project_menu,
+                            MF_STRING,
+                            (QICUT_MENU_CANVAS_HISTORY_BASE + *index as u32) as usize,
+                            history_labels
+                                .last()
+                                .expect("history label was added")
+                                .as_ptr(),
+                        )
+                    } == 0
+                    {
+                        return Err("Windows could not list Canvas made history".to_owned());
+                    }
                 }
             }
-            if history.is_empty() {
-                let empty_label = qicut_wide("No generated media in this project");
+            if history.targets.is_empty() {
+                let empty_label = qicut_wide("No generated media in recent projects");
                 if unsafe {
                     AppendMenuW(history_menu, MF_STRING | MF_GRAYED, 0, empty_label.as_ptr())
                 } == 0
@@ -9925,10 +9953,23 @@ unsafe fn qicut_handle_canvas_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
     } else if let Some(index) = history_index {
         made_history
             .as_ref()
-            .and_then(|history| history.get(index as usize))
+            .and_then(|history| history.targets.get(index as usize))
             .zip(history_position)
-            .map(|((asset_id, _), (x_px, y_px))| {
-                qicut_editor::qicut_add_canvas_history_asset_at(asset_id, x_px, y_px)
+            .map(|(target, (x_px, y_px))| match target {
+                qicut_editor::QiCutCanvasMadeHistoryTarget::CurrentProject { asset_id } => {
+                    qicut_editor::qicut_add_canvas_history_asset_at(asset_id, x_px, y_px)
+                }
+                qicut_editor::QiCutCanvasMadeHistoryTarget::OtherProject {
+                    manifest_path,
+                    project_id,
+                    asset_id,
+                } => qicut_editor::qicut_bring_canvas_made_history_asset_at(
+                    manifest_path,
+                    project_id,
+                    asset_id,
+                    x_px,
+                    y_px,
+                ),
             })
             .unwrap_or_else(|| {
                 Err(

@@ -40,8 +40,9 @@ use qicut_media::{
     qicut_openfilm_filter_effect, qicut_openfilm_library_item, qicut_search_local_media_index_page,
 };
 use qicut_preferences::{
-    QiCutCanvasTemplateStore, QiCutCaptionLookStore, QiCutSavedCaptionLook, QiCutStillMomentStore,
-    QiCutTimelineLinkageStore, QiCutTimelineMagnetStore, QiCutTimelineSkimmingStore,
+    QiCutCanvasTemplateStore, QiCutCaptionLookStore, QiCutRecentProjectStore,
+    QiCutSavedCaptionLook, QiCutStillMomentStore, QiCutTimelineLinkageStore,
+    QiCutTimelineMagnetStore, QiCutTimelineSkimmingStore,
 };
 pub(super) use qicut_preferences::{
     QiCutVideoExportCodec, QiCutVideoExportQuality, QiCutVideoExportRange,
@@ -4368,6 +4369,13 @@ pub(super) fn qicut_open_project(path: PathBuf) -> Result<(), String> {
         return Err("Wait for the current render or import to finish".to_owned());
     }
     let next_state = qicut_open_project_state(path)?;
+    let recent_error = next_state
+        .manifest_path
+        .as_deref()
+        .zip(next_state.project.as_ref())
+        .and_then(|(manifest_path, project)| {
+            qicut_record_recent_project(manifest_path, project).err()
+        });
     let Some(mutex) = QICUT_STATE.get() else {
         return Err("QiCut editor state is not initialized".to_owned());
     };
@@ -4383,13 +4391,16 @@ pub(super) fn qicut_open_project(path: PathBuf) -> Result<(), String> {
             .map_or("QiCut project", |p| p.name.as_str())
     );
     *state = next_state;
-    state.status = status;
+    state.status = recent_error.map_or(status.clone(), |error| {
+        format!("{status}; recent project history unavailable: {error}")
+    });
     Ok(())
 }
 
 fn qicut_open_project_state(path: PathBuf) -> Result<QiCutDesktopState, String> {
     let store = QiCutProjectStore::open(&path).map_err(|error| error.to_string())?;
     let project = store.snapshot().map_err(|error| error.to_string())?;
+    let manifest_path = store.manifest_path().to_path_buf();
     let selected_sequence_id = project
         .sequences
         .first()
@@ -4403,7 +4414,7 @@ fn qicut_open_project_state(path: PathBuf) -> Result<QiCutDesktopState, String> 
     Ok(QiCutDesktopState {
         store: Some(store),
         project: Some(project),
-        manifest_path: Some(path),
+        manifest_path: Some(manifest_path),
         selected_sequence_id,
         selected_track_id,
         selected_canvas_board_id,
@@ -4430,6 +4441,8 @@ pub(super) fn qicut_create_project(path: PathBuf) -> Result<(), String> {
     let project = QiCutProject::empty(format!("qicut-{stamp:x}"), "QiCut Project");
     let store = QiCutProjectStore::create(&path, project).map_err(|error| error.to_string())?;
     let project = store.snapshot().map_err(|error| error.to_string())?;
+    let manifest_path = store.manifest_path().to_path_buf();
+    let recent_error = qicut_record_recent_project(&manifest_path, &project).err();
     let selected_sequence_id = project
         .sequences
         .first()
@@ -4450,7 +4463,7 @@ pub(super) fn qicut_create_project(path: PathBuf) -> Result<(), String> {
     *state = QiCutDesktopState {
         store: Some(store),
         project: Some(project),
-        manifest_path: Some(path),
+        manifest_path: Some(manifest_path),
         selected_sequence_id,
         selected_track_id,
         selected_canvas_board_id,
@@ -4458,10 +4471,20 @@ pub(super) fn qicut_create_project(path: PathBuf) -> Result<(), String> {
         timeline_magnet_enabled: qicut_timeline_magnet_preference(),
         timeline_linkage_enabled: qicut_timeline_linkage_preference(),
         timeline_skimming_enabled: qicut_timeline_skimming_preference(),
-        status: "Created QiCut project".to_owned(),
+        status: recent_error.map_or_else(
+            || "Created QiCut project".to_owned(),
+            |error| format!("Created QiCut project; recent project history unavailable: {error}"),
+        ),
         ..QiCutDesktopState::default()
     };
     Ok(())
+}
+
+fn qicut_record_recent_project(manifest_path: &Path, project: &QiCutProject) -> Result<(), String> {
+    QiCutRecentProjectStore::for_current_user()
+        .and_then(|store| store.record(manifest_path, &project.project_id, &project.name))
+        .map(|_| ())
+        .map_err(|error| error.to_string())
 }
 
 pub(super) fn qicut_create_sequence() -> Result<(), String> {
@@ -5256,6 +5279,148 @@ pub(super) fn qicut_add_canvas_history_asset_at(
     y_px: f64,
 ) -> Result<(), String> {
     qicut_add_canvas_asset_at(asset_id, x_px, y_px, true)
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum QiCutCanvasMadeHistoryTarget {
+    CurrentProject {
+        asset_id: String,
+    },
+    OtherProject {
+        manifest_path: PathBuf,
+        project_id: String,
+        asset_id: String,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct QiCutCanvasMadeHistoryGroup {
+    pub label: String,
+    pub entries: Vec<(usize, String)>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct QiCutCanvasMadeHistoryMenu {
+    pub groups: Vec<QiCutCanvasMadeHistoryGroup>,
+    pub targets: Vec<QiCutCanvasMadeHistoryTarget>,
+}
+
+pub(super) fn qicut_bring_canvas_made_history_asset_at(
+    source_manifest_path: &Path,
+    expected_source_project_id: &str,
+    source_asset_id: &str,
+    x_px: f64,
+    y_px: f64,
+) -> Result<(), String> {
+    let (destination_store, destination_manifest, destination_project_id, destination_project) = {
+        let state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        if state.busy {
+            return Err("Wait for the current render or import to finish".to_owned());
+        }
+        if !state.canvas_panel_open {
+            return Err("Open the Canvas panel before placing generated history".to_owned());
+        }
+        let store = state
+            .store
+            .clone()
+            .ok_or_else(|| "Create or open a project first".to_owned())?;
+        let manifest_path = state
+            .manifest_path
+            .clone()
+            .ok_or_else(|| "The active project's manifest path is unavailable".to_owned())?;
+        let project = store.snapshot().map_err(|error| error.to_string())?;
+        if state
+            .selected_canvas_board_id
+            .as_ref()
+            .is_none_or(|board_id| !project.canvases.iter().any(|board| &board.id == board_id))
+        {
+            return Err("Select a Canvas board before placing generated history".to_owned());
+        }
+        (store, manifest_path, project.project_id.clone(), project)
+    };
+
+    let source_store = QiCutProjectStore::open(source_manifest_path)
+        .map_err(|error| format!("The source project is no longer available: {error}"))?;
+    let source_project = source_store.snapshot().map_err(|error| {
+        format!("Could not read the source project's generated history: {error}")
+    })?;
+    if source_project.project_id != expected_source_project_id {
+        return Err("The source project changed since this history menu was opened".to_owned());
+    }
+    let source_asset = source_project
+        .assets
+        .iter()
+        .find(|asset| asset.id == source_asset_id)
+        .filter(|asset| asset.linked_source_path.is_none())
+        .filter(|asset| {
+            asset
+                .provenance
+                .as_ref()
+                .and_then(|provenance| provenance.generation.as_ref())
+                .is_some()
+        })
+        .cloned()
+        .ok_or_else(|| "This media asset is no longer in generated history".to_owned())?;
+    let source_path = source_store
+        .resolve_asset_path(&source_asset.relative_path)
+        .map_err(|error| format!("Could not resolve the managed generated media: {error}"))?;
+    if !source_path.is_file() {
+        return Err("The managed generated media file no longer exists".to_owned());
+    }
+
+    let imported_asset_id = format!("asset_made_history_{:x}", qicut_timestamp());
+    let (_, mutation) = destination_store
+        .import_media_file_with_provenance(
+            &source_path,
+            QiCutMediaImportRequest {
+                asset_id: imported_asset_id.clone(),
+                kind: source_asset.kind,
+                duration_us: source_asset.duration_us,
+                expected_revision: destination_project.revision,
+                operation_id: format!("made_history_import_{:x}", qicut_timestamp()),
+                provenance: source_asset.provenance.clone(),
+                media_dimensions: source_asset.media_dimensions,
+                media_probe: source_asset.media_probe.clone(),
+            },
+        )
+        .map_err(|error| format!("Could not bring generated media into this project: {error}"))?;
+
+    if source_asset.metadata != QiCutAssetMetadata::default() {
+        qicut_apply_command_for_project_at_revision(
+            &destination_manifest,
+            QiCutEditCommand::SetAssetMetadata {
+                asset_id: imported_asset_id.clone(),
+                metadata: source_asset.metadata,
+            },
+            "Preserved generated media library metadata".to_owned(),
+            mutation.revision_after,
+            "desktop_made_history_metadata",
+        )
+        .map_err(|error| {
+            format!("Generated media was imported, but its library metadata could not be copied: {error}")
+        })?;
+    } else {
+        let imported_project = destination_store.snapshot().map_err(|error| {
+            format!(
+                "Generated media was imported, but QiCut could not refresh the project: {error}"
+            )
+        })?;
+        let mut state = qicut_lock_state().ok_or_else(|| {
+            "Generated media was imported, but QiCut editor state is unavailable".to_owned()
+        })?;
+        if state.manifest_path.as_deref() != Some(destination_manifest.as_path())
+            || state
+                .project
+                .as_ref()
+                .is_none_or(|project| project.project_id != destination_project_id)
+        {
+            return Err("Generated media was imported into the previous project; reopen it to place the asset".to_owned());
+        }
+        state.project = Some(imported_project);
+    }
+
+    qicut_add_canvas_asset_at(&imported_asset_id, x_px, y_px, true)
 }
 
 pub(super) fn qicut_add_canvas_uploaded_asset_at(
@@ -6780,70 +6945,171 @@ pub(super) fn qicut_canvas_generation_attach_asset_menu() -> Option<(String, boo
     Some((asset_name, can_attach))
 }
 
-pub(super) fn qicut_canvas_made_history_menu() -> Option<Vec<(String, String)>> {
-    let state = qicut_lock_state()?;
-    if state.busy || !state.canvas_panel_open || state.canvas_generation_active.is_some() {
-        return None;
-    }
-    let project = state.project.as_ref()?;
-    state.selected_canvas_board_id.as_ref()?;
-    let entries = project
+pub(super) fn qicut_canvas_made_history_menu() -> Option<QiCutCanvasMadeHistoryMenu> {
+    const QICUT_MADE_HISTORY_PER_OTHER_PROJECT: usize = 5;
+    const QICUT_MADE_HISTORY_OTHER_PROJECT_LIMIT: usize = 10;
+
+    let (project, manifest_path) = {
+        let state = qicut_lock_state()?;
+        if state.busy || !state.canvas_panel_open || state.canvas_generation_active.is_some() {
+            return None;
+        }
+        state.selected_canvas_board_id.as_ref()?;
+        (
+            state.project.as_ref()?.clone(),
+            state.manifest_path.as_ref()?.clone(),
+        )
+    };
+
+    let mut menu = QiCutCanvasMadeHistoryMenu {
+        groups: Vec::new(),
+        targets: Vec::new(),
+    };
+    let current_entries = project
         .assets
         .iter()
         .rev()
-        .filter(|asset| {
-            asset
-                .provenance
-                .as_ref()
-                .and_then(|provenance| provenance.generation.as_ref())
-                .is_some()
-        })
+        .filter(|asset| qicut_asset_is_generated_history(asset))
         .take(50)
         .map(|asset| {
-            let generation = asset
-                .provenance
-                .as_ref()
-                .and_then(|provenance| provenance.generation.as_ref());
-            let prompt = generation
-                .and_then(|generation| generation.prompt.as_deref())
-                .filter(|prompt| !prompt.trim().is_empty());
-            let fallback = asset
-                .metadata
-                .display_name
-                .as_deref()
-                .filter(|name| !name.trim().is_empty())
-                .map(str::to_owned)
-                .or_else(|| {
-                    Path::new(&asset.relative_path)
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .map(str::to_owned)
-                })
-                .unwrap_or_else(|| asset.id.clone());
-            let title = prompt.unwrap_or(&fallback);
-            let title = title
-                .chars()
-                .map(|character| {
-                    if character.is_control() {
-                        ' '
-                    } else {
-                        character
-                    }
-                })
-                .collect::<String>();
-            let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
-            let title: String = title.chars().take(88).collect();
-            let provider = generation.map(|generation| generation.provider.as_str());
-            let label = match provider {
-                Some(provider) if !provider.trim().is_empty() => {
-                    format!("{title} — {provider}")
-                }
-                _ => title,
-            };
-            (asset.id.clone(), label)
+            let index = menu.targets.len();
+            menu.targets
+                .push(QiCutCanvasMadeHistoryTarget::CurrentProject {
+                    asset_id: asset.id.clone(),
+                });
+            (index, qicut_canvas_made_history_asset_label(asset))
         })
-        .collect();
-    Some(entries)
+        .collect::<Vec<_>>();
+    if !current_entries.is_empty() {
+        menu.groups.push(QiCutCanvasMadeHistoryGroup {
+            label: format!(
+                "This project — {}",
+                qicut_canvas_menu_label(&project.name, 96)
+            ),
+            entries: current_entries,
+        });
+    }
+
+    let Ok(recent_projects) =
+        QiCutRecentProjectStore::for_current_user().and_then(|store| store.list())
+    else {
+        return Some(menu);
+    };
+    let mut other_project_count = 0;
+    for recent in recent_projects {
+        if qicut_same_manifest_path(&recent.manifest_path, &manifest_path) {
+            continue;
+        }
+        let Ok(source_store) = QiCutProjectStore::open(&recent.manifest_path) else {
+            continue;
+        };
+        let Ok(source_project) = source_store.snapshot() else {
+            continue;
+        };
+        if source_project.project_id != recent.project_id {
+            continue;
+        }
+        let source_entries = source_project
+            .assets
+            .iter()
+            .rev()
+            .filter(|asset| {
+                asset.linked_source_path.is_none()
+                    && qicut_asset_is_generated_history(asset)
+                    && source_store
+                        .resolve_asset_path(&asset.relative_path)
+                        .is_ok_and(|path| path.is_file())
+            })
+            .take(QICUT_MADE_HISTORY_PER_OTHER_PROJECT)
+            .map(|asset| {
+                let index = menu.targets.len();
+                menu.targets
+                    .push(QiCutCanvasMadeHistoryTarget::OtherProject {
+                        manifest_path: source_store.manifest_path().to_path_buf(),
+                        project_id: source_project.project_id.clone(),
+                        asset_id: asset.id.clone(),
+                    });
+                (index, qicut_canvas_made_history_asset_label(asset))
+            })
+            .collect::<Vec<_>>();
+        if source_entries.is_empty() {
+            continue;
+        }
+        menu.groups.push(QiCutCanvasMadeHistoryGroup {
+            label: qicut_canvas_menu_label(&source_project.name, 96),
+            entries: source_entries,
+        });
+        other_project_count += 1;
+        if other_project_count == QICUT_MADE_HISTORY_OTHER_PROJECT_LIMIT {
+            break;
+        }
+    }
+    Some(menu)
+}
+
+fn qicut_asset_is_generated_history(asset: &QiCutAsset) -> bool {
+    asset
+        .provenance
+        .as_ref()
+        .and_then(|provenance| provenance.generation.as_ref())
+        .is_some()
+}
+
+fn qicut_canvas_made_history_asset_label(asset: &QiCutAsset) -> String {
+    let generation = asset
+        .provenance
+        .as_ref()
+        .and_then(|provenance| provenance.generation.as_ref());
+    let prompt = generation
+        .and_then(|generation| generation.prompt.as_deref())
+        .filter(|prompt| !prompt.trim().is_empty());
+    let fallback = asset
+        .metadata
+        .display_name
+        .as_deref()
+        .filter(|name| !name.trim().is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            Path::new(&asset.relative_path)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| asset.id.clone());
+    let title = prompt.unwrap_or(&fallback);
+    let title = qicut_canvas_menu_label(title, 88);
+    match generation.map(|generation| generation.provider.as_str()) {
+        Some(provider) if !provider.trim().is_empty() => {
+            format!("{title} — {}", qicut_canvas_menu_label(provider, 48))
+        }
+        _ => title,
+    }
+}
+
+fn qicut_canvas_menu_label(value: &str, max_chars: usize) -> String {
+    let sanitized = value
+        .chars()
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect::<String>();
+    sanitized
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(max_chars)
+        .collect()
+}
+
+fn qicut_same_manifest_path(first: &Path, second: &Path) -> bool {
+    first
+        .to_string_lossy()
+        .eq_ignore_ascii_case(&second.to_string_lossy())
 }
 
 pub(super) fn qicut_canvas_uploaded_history_menu() -> Option<Vec<(String, String)>> {

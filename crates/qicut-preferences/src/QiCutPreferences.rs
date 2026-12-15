@@ -28,6 +28,12 @@ pub use qicut_canvas_template_store::{
 mod qicut_recent_fonts;
 pub use qicut_recent_fonts::{QICUT_RECENT_FONT_LIMIT, QiCutRecentFontStore};
 
+#[path = "QiCutRecentProjects.rs"]
+mod qicut_recent_projects;
+pub use qicut_recent_projects::{
+    QICUT_RECENT_PROJECT_LIMIT, QiCutRecentProject, QiCutRecentProjectStore,
+};
+
 #[path = "QiCutTimelineSkimming.rs"]
 mod qicut_timeline_skimming;
 pub use qicut_timeline_skimming::QiCutTimelineSkimmingStore;
@@ -65,6 +71,8 @@ pub enum QiCutPreferencesError {
     InvalidVideoExportSettings(String),
     #[error("invalid recent QiCut font registry: {0}")]
     InvalidRecentFonts(String),
+    #[error("invalid recent QiCut project registry: {0}")]
+    InvalidRecentProjects(String),
     #[error("invalid QiCut timeline skimming preference: {0}")]
     InvalidTimelineSkimming(String),
     #[error("invalid QiCut timeline magnet preference: {0}")]
