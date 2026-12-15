@@ -552,6 +552,8 @@ pub struct QiCutCanvasGenerateImageInput {
     /// Stable request ID. Repeating the same request resumes or returns its existing output.
     #[schemars(length(min = 1, max = 128))]
     pub operation_id: String,
+    /// Explicit approval for a new billable image provider request; false permits only an already completed operation.
+    pub cost_approved_by_user: bool,
     pub board_id: String,
     pub node_id: String,
     /// Adapter: openai_compatible, google_gemini, or fal. Defaults from the selected model.
@@ -634,6 +636,8 @@ pub struct QiCutCanvasGenerateSpeechInput {
     /// Stable request ID. Repeating the same request resumes or returns its existing output.
     #[schemars(length(min = 1, max = 128))]
     pub operation_id: String,
+    /// Explicit approval before a new billable speech provider request.
+    pub cost_approved_by_user: bool,
     pub board_id: String,
     pub node_id: String,
     /// Provider adapter; accepts Azure, OpenAI-compatible, Groq, ElevenLabs, or Inworld. Defaults from model, then OpenAI-compatible.
@@ -660,6 +664,8 @@ pub struct QiCutCanvasGenerateAudioInput {
     /// Stable request ID. Repeating the same request resumes or returns its existing output.
     #[schemars(length(min = 1, max = 128))]
     pub operation_id: String,
+    /// Explicit approval before a new billable music or sound-effects provider request.
+    pub cost_approved_by_user: bool,
     pub board_id: String,
     pub node_id: String,
     /// Provider adapter; accepts `elevenlabs`, `doubao`, or `fal`. Defaults from model, then ElevenLabs.
@@ -1875,6 +1881,8 @@ pub struct QiCutFalImageSubmitInput {
     /// Stable unique operation ID. Reusing it with identical options never submits twice.
     #[schemars(length(min = 1, max = 128))]
     pub operation_id: String,
+    /// Explicit approval before creating a new billable Fal image job.
+    pub cost_approved_by_user: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -2175,6 +2183,8 @@ pub struct QiCutOpenAiImageGenerateInput {
     /// Unique operation ID used to make the media import idempotent.
     #[schemars(length(min = 1, max = 128))]
     pub operation_id: String,
+    /// Explicit approval before the one-shot billable image request.
+    pub cost_approved_by_user: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -2206,6 +2216,8 @@ pub struct QiCutOpenRouterImageGenerateInput {
     pub expected_revision: u64,
     #[schemars(length(min = 1, max = 128))]
     pub operation_id: String,
+    /// Explicit approval before the one-shot billable image request.
+    pub cost_approved_by_user: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -2248,6 +2260,8 @@ pub struct QiCutGoogleImageGenerateInput {
     /// Unique operation ID used to make the media import idempotent.
     #[schemars(length(min = 1, max = 128))]
     pub operation_id: String,
+    /// Explicit approval before the one-shot billable image request.
+    pub cost_approved_by_user: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -2289,6 +2303,8 @@ pub struct QiCutVolcengineImageGenerateInput {
     /// Unique operation ID used to make the media import idempotent.
     #[schemars(length(min = 1, max = 128))]
     pub operation_id: String,
+    /// Explicit approval before the one-shot billable image request.
+    pub cost_approved_by_user: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -2386,6 +2402,8 @@ pub struct QiCutAudioTranscribeInput {
 pub struct QiCutAudioSynthesizeInput {
     /// Project ID returned by project.inspect.
     pub project_id: String,
+    /// Explicit approval before sending text to a billable speech provider.
+    pub cost_approved_by_user: bool,
     /// Stable ID returned by service.list; configure a protected speech provider endpoint.
     #[schemars(length(min = 1, max = 64))]
     pub service_id: String,
@@ -2503,6 +2521,8 @@ pub struct QiCutAudioVoiceCloneDeleteInput {
 pub struct QiCutImageGenerateInput {
     /// Project ID returned by project.inspect.
     pub project_id: String,
+    /// Explicit approval before sending this one-shot image request to the configured provider.
+    pub cost_approved_by_user: bool,
     /// Stable ID returned by service.list; configure an OpenAI-compatible image endpoint.
     #[schemars(length(min = 1, max = 64))]
     pub service_id: String,
@@ -5730,6 +5750,19 @@ impl QiCutMcpServer {
         )
     }
 
+    fn qicut_provider_cost_approval_required(
+        media_kind: &str,
+        provider: &str,
+        model: &str,
+    ) -> Json<QiCutToolResponse> {
+        Self::response_error(
+            "COST_APPROVAL_REQUIRED",
+            format!(
+                "A new {provider} {media_kind} request may incur provider charges (model {model}); QiCut cannot query a live price estimate. Ask the user to approve this exact provider/model/request, then call again with cost_approved_by_user=true."
+            ),
+        )
+    }
+
     fn provider_media_import_error(
         provider: &str,
         error: qicut_provider_media_import::QiCutProviderMediaImportError,
@@ -5937,9 +5970,10 @@ impl QiCutMcpServer {
             "canvas_generation": {
                 "implemented_image_providers": ["openai_compatible", "openai", "google_gemini", "fal", "openrouter"],
                 "remaining_image_provider_adapters": ["other OpenFilm image provider families"],
-                "image": "canvas.generate_image routes Canvas image briefs through configured OpenAI-compatible, OpenAI GPT Image, Google Gemini, Fal FLUX.2, or OpenRouter image services; provider can be explicit or inferred from GPT Image/Gemini/Fal/OpenRouter model IDs, notes extend the prompt, provider-supported image edges become references, and the imported output is linked back to the node. Fal queue work resumes by reusing operation_id without resubmission; Fal unsupported reference/quality hints and OpenRouter model-specific size/transparency adjustments are reported in provider_notes",
+                "image": "canvas.generate_image routes Canvas image briefs through configured OpenAI-compatible, OpenAI GPT Image, Google Gemini, Fal FLUX.2, or OpenRouter image services; provider can be explicit or inferred from GPT Image/Gemini/Fal/OpenRouter model IDs, notes extend the prompt, provider-supported image edges become references, and the imported output is linked back to the node. New billable submissions require cost_approved_by_user=true; completed outputs return without approval. Fal queue work resumes by reusing operation_id without resubmission; Fal unsupported reference/quality hints and OpenRouter model-specific size/transparency adjustments are reported in provider_notes",
                 "video": "canvas.generate_video runs a Canvas video brief through direct Google Gemini Omni, a supported OpenRouter model, Fal Seedance/Kling, or Volcengine Seedance; provider can be explicit or inferred from model ID, incoming image/video edges map to provider-supported frame/reference modes, and the imported output is linked back to the node. Volcengine Seedance accepts text and registered image modes only; audio/video references and unsupported Canvas options are rejected. A new billable submission requires cost_approved_by_user=true after explicit user consent; existing OpenRouter/Fal/Volcengine job recovery never resubmits. Fal Seedance `voice_reference` mode can combine one registered audio asset with image references and/or one bounded registered video reference. `video_to_video` accepts a registered source video and model-bounded reference images for Kling O3 Edit/Reference, Luma Ray 3.2 Modify, or MiniMax H3 Max Recast; OmniHuman/Kling Avatar `talking_picture` requires one registered image plus audio, and Sync-3 `lip_sync` requires one registered video plus audio. Speech-driven output duration follows the registered audio. OpenRouter, Fal, and Volcengine tasks persist their Canvas target and pre-submit reservation; repeating the same operation polls, imports, and resumes without a second billable submission.",
-                "video_cost_approval": {"tool": "canvas.generate_video", "required_input": "cost_approved_by_user", "new_job_requires_user_consent": true, "live_price_estimate": false, "existing_job_recovery_requires_approval": false, "standalone_video_tools": ["media.google_video_generate", "media.openrouter_video_submit", "media.fal_video_submit", "media.volcengine_video_submit"], "standalone_video_new_submission_requires_user_consent": true, "standalone_video_live_price_estimate": false, "standalone_task_recovery_requires_approval": false, "standalone_nonvideo_provider_tools": "dedicated_cost_approval_remains_unavailable"},
+                "video_cost_approval": {"tool": "canvas.generate_video", "required_input": "cost_approved_by_user", "new_job_requires_user_consent": true, "live_price_estimate": false, "existing_job_recovery_requires_approval": false, "standalone_video_tools": ["media.google_video_generate", "media.openrouter_video_submit", "media.fal_video_submit", "media.volcengine_video_submit"], "standalone_video_new_submission_requires_user_consent": true, "standalone_video_live_price_estimate": false, "standalone_task_recovery_requires_approval": false},
+                "standalone_nonvideo_cost_approval": {"required_input": "cost_approved_by_user", "live_price_estimate": false, "explicit_user_approval_required_for_exact_provider_model_request": true, "false_blocks_new_provider_submissions": true, "completed_canvas_output_retrieval_requires_approval": false, "canvas_tools": ["canvas.generate_image", "canvas.generate_speech", "canvas.generate_audio"], "standalone_tools": ["audio.synthesize", "image.generate", "media.openai_image_generate", "media.google_image_generate", "media.volcengine_image_generate", "media.openrouter_image_generate", "media.fal_image_submit"], "matching_fal_image_audio_jobs_resume_without_resubmission": true},
                 "video_input_modes_by_provider": {
                     "google_gemini": ["text", "first", "first_last", "references", "omni"],
                     "openrouter": ["text", "first", "first_last", "references", "omni"],
@@ -6490,7 +6524,6 @@ impl QiCutMcpServer {
                 "media.music_sfx_cutout_generation",
                 "media.video_generation_external_video_audio_references",
                 "media.video_generation_other_providers",
-                "media.provider_cost_approval.for_standalone_nonvideo_generation_tools",
                 "plugin.sdk",
                 "plugin.local_manifest_runtime",
                 "openfilm.arbitrary_html_script_webgl_execution",
@@ -7145,7 +7178,7 @@ impl QiCutMcpServer {
             "transition_conflicts": "clips_owned_by_saved_transitions_are_rejected"
         });
         capabilities["provider_video_generation"] = json!(
-            "OpenRouter video generation uses an exact protected https://openrouter.ai service and an OpenFilm-aligned model snapshot; it supports model-bounded registered reference image sets, optional first/last frames, and Gemini Omni inline registered video editing (MP4/QuickTime/WebM, 48 MiB, 30 seconds). Direct Google Gemini Omni generation uses the exact protected generativelanguage.googleapis.com origin, text/registered image inputs, and fixed-origin output download. It also uploads one registered MP4/QuickTime/WebM reference clip through the Google Files API resumable flow (up to 30 seconds and 200 MiB), optionally paired with reference images; clip input preserves its aspect ratio when omitted. Inline images are capped at 64 MiB encoded per Google request; OpenRouter inline media is capped at 66 MiB and HeyGen images at 5 MB each. OpenRouter task IDs and reference asset IDs are saved in QiCut-OpenRouter-Video-Jobs.json (200 records; no credentials/signed URLs), with restart-safe polling, fixed-origin MP4 take, probe and generation provenance. Canvas OpenRouter jobs persist board/node/operation bindings and a pre-submit reservation; Canvas Fal jobs persist the same binding in QiCut-Fal-Video-Jobs.json beside their request fingerprint, task ID, prompt, and reference IDs. Canvas and standalone Google, OpenRouter, Fal, and Volcengine video submissions require explicit cost_approved_by_user consent for a new job; matching saved Fal/Volcengine operations can resume with false, and OpenRouter polling/recovery uses separate status/take tools without resubmission. Fal outputs are imported with provenance and linked by a revision-checked undoable edit after the brief and inputs are revalidated. Google generation is a synchronous one-shot and cannot be automatically retried. Fal supports four Seedance/Kling text, frame, and Seedance image-reference models through media.fal_video_*; Seedance also accepts one registered MP4/QuickTime/WebM reference clip up to 14 MiB encoded, optionally combined with reference images, through a bounded inline request. The standalone `media.fal_video_submit` workflow supports the same clip-edit and speech-driven models with registered inputs. Canvas also routes Kling O3 Edit/Reference, Luma Ray 3.2 Modify, MiniMax H3 Max Recast, OmniHuman/Kling Avatar talking-picture, and Sync-3 lip-sync through its durable Fal job path. Fal audio cloning, live account/model discovery, dedicated approval for standalone non-video generation tools, and the remaining video model families remain unsupported; downloaded video cap is 200 MiB."
+            "OpenRouter video generation uses an exact protected https://openrouter.ai service and an OpenFilm-aligned model snapshot; it supports model-bounded registered reference image sets, optional first/last frames, and Gemini Omni inline registered video editing (MP4/QuickTime/WebM, 48 MiB, 30 seconds). Direct Google Gemini Omni generation uses the exact protected generativelanguage.googleapis.com origin, text/registered image inputs, and fixed-origin output download. It also uploads one registered MP4/QuickTime/WebM reference clip through the Google Files API resumable flow (up to 30 seconds and 200 MiB), optionally paired with reference images; clip input preserves its aspect ratio when omitted. Inline images are capped at 64 MiB encoded per Google request; OpenRouter inline media is capped at 66 MiB and HeyGen images at 5 MB each. OpenRouter task IDs and reference asset IDs are saved in QiCut-OpenRouter-Video-Jobs.json (200 records; no credentials/signed URLs), with restart-safe polling, fixed-origin MP4 take, probe and generation provenance. Canvas OpenRouter jobs persist board/node/operation bindings and a pre-submit reservation; Canvas Fal jobs persist the same binding in QiCut-Fal-Video-Jobs.json beside their request fingerprint, task ID, prompt, and reference IDs. Canvas and standalone Google, OpenRouter, Fal, and Volcengine video submissions require explicit cost_approved_by_user consent for a new job; matching saved Fal/Volcengine operations can resume with false, and OpenRouter polling/recovery uses separate status/take tools without resubmission. Fal outputs are imported with provenance and linked by a revision-checked undoable edit after the brief and inputs are revalidated. Google generation is a synchronous one-shot and cannot be automatically retried. Fal supports four Seedance/Kling text, frame, and Seedance image-reference models through media.fal_video_*; Seedance also accepts one registered MP4/QuickTime/WebM reference clip up to 14 MiB encoded, optionally combined with reference images, through a bounded inline request. The standalone `media.fal_video_submit` workflow supports the same clip-edit and speech-driven models with registered inputs. Canvas also routes Kling O3 Edit/Reference, Luma Ray 3.2 Modify, MiniMax H3 Max Recast, OmniHuman/Kling Avatar talking-picture, and Sync-3 lip-sync through its durable Fal job path. Fal audio cloning, live account/model discovery, and the remaining video model families remain unsupported; downloaded video cap is 200 MiB."
         );
         capabilities["provider_image_generation"] = json!(
             "Direct OpenAI GPT Image generation/editing supports registered PNG/JPEG/WebP references, one PNG mask or markup guide, eight aspect ratios, 1K/2K/4K sizing, quality selection, transparent PNG/GIF, bounded PNG/GIF response validation, and provenance-aware import through the exact protected api.openai.com origin. GPT Image 2.6 models support GIF and prompt-only SVG; other selected models fall back to GPT Image 2.6 Flare with an explanatory provider note. GIF accepts 2-16 frames with 20-2000 ms per frame and enforces the OpenFilm sprite-sheet bounds; masks are not supported for GIF. SVG imports only the QiCut sanitized static vector subset. Canvas can infer this route from GPT Image model IDs. Durable recovery of ambiguous synchronous image calls remains unavailable. Direct Google Gemini image generation supports registered image references, eight aspect ratios, model-bounded 1K/2K/4K output, structured provenance, and managed QiCut imports through the exact protected generativelanguage.googleapis.com origin; its synchronous one-shot request is not automatically retried. Volcengine Seedream 5.5 supports registered references, eight aspect ratios, 1K/2K PNG output, and transparent backgrounds through the exact protected ark.cn-beijing.volces.com origin; the bounded one-shot tool requires explicit AI-agent approval and is never retried automatically. OpenRouter image generation supports its pinned OpenFilm-aligned model snapshot, registered image references, eight ratios, model-bounded 1K/2K/4K sizing, quality/transparency rules, bounded PNG/JPEG/WebP output validation, and provenance-aware import through the exact protected openrouter.ai origin; requests are synchronous one-shots with no automatic retry. Fal FLUX.2 Pro and Max support prompt-only PNGs, eight OpenFilm aspect ratios, and 1K/2K sizing through a durable project-local queue journal, fixed queue/CDN origins, status recovery, and provenance-aware import. Existing image.generate remains the OpenAI-compatible image/editing and animation-capable GIF path. Fal references, masks/markup, live model discovery, and durable submit-resume support for synchronous image provider calls remain incomplete."
@@ -7871,7 +7904,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "canvas.generate_image",
-        description = "Run a Canvas image brief through OpenAI-compatible, Google Gemini, Fal FLUX.2, or OpenRouter. Provider defaults from a Gemini/Fal/OpenRouter model ID, otherwise OpenAI-compatible. Incoming image edges become references where supported; note edges extend the prompt. The generated image is imported with provenance, linked to the node, and can flow through canvas.to_timeline. Fal queue work is resumable by repeating operation_id; OpenRouter image requests are synchronous one-shots and are not retried."
+        description = "A new image generation may incur provider charges. Set cost_approved_by_user=true only after the user explicitly approves this exact provider/model/request; false blocks a new submission; matching Fal jobs can be resumed without resubmission. Completed results can be returned without approval. Run a Canvas image brief through OpenAI-compatible, Google Gemini, Fal FLUX.2, or OpenRouter. Provider defaults from a Gemini/Fal/OpenRouter model ID, otherwise OpenAI-compatible. Incoming image edges become references where supported; note edges extend the prompt. The generated image is imported with provenance, linked to the node, and can flow through canvas.to_timeline. Fal queue work is resumable by repeating operation_id; OpenRouter image requests are synchronous one-shots and are not retried."
     )]
     async fn canvas_generate_image(
         &self,
@@ -7881,6 +7914,7 @@ impl QiCutMcpServer {
             project_id,
             expected_revision,
             operation_id,
+            cost_approved_by_user,
             board_id,
             node_id,
             provider,
@@ -7999,12 +8033,22 @@ impl QiCutMcpServer {
                     ),
                 );
             }
+            if !cost_approved_by_user
+                && plan.provider != qicut_canvas_generation::QiCutCanvasImageProvider::Fal
+            {
+                return Self::qicut_provider_cost_approval_required(
+                    "image",
+                    plan.provider.name(),
+                    &plan.model,
+                );
+            }
 
             let generated_asset_id = match plan.provider {
                 qicut_canvas_generation::QiCutCanvasImageProvider::OpenAiCompatible => {
                     let Json(image_response) = self
                         .image_generate(Parameters(QiCutImageGenerateInput {
                             project_id: project_id.clone(),
+                            cost_approved_by_user,
                             service_id: plan.service_id.clone(),
                             path,
                             asset_id: Some(asset_id.clone()),
@@ -8037,6 +8081,7 @@ impl QiCutMcpServer {
                     let Json(image_response) = self
                         .openai_image_generate(Parameters(QiCutOpenAiImageGenerateInput {
                             project_id: project_id.clone(),
+                            cost_approved_by_user,
                             service_id: plan.service_id.clone(),
                             model: plan.model.clone(),
                             prompt: plan.prompt.clone(),
@@ -8069,6 +8114,7 @@ impl QiCutMcpServer {
                     let Json(image_response) = self
                         .google_image_generate(Parameters(QiCutGoogleImageGenerateInput {
                             project_id: project_id.clone(),
+                            cost_approved_by_user,
                             service_id: plan.service_id.clone(),
                             model: plan.model.clone(),
                             prompt: plan.prompt.clone(),
@@ -8095,6 +8141,7 @@ impl QiCutMcpServer {
                     let Json(image_response) = self
                         .openrouter_image_generate(Parameters(QiCutOpenRouterImageGenerateInput {
                             project_id: project_id.clone(),
+                            cost_approved_by_user,
                             service_id: plan.service_id.clone(),
                             model: plan.model.clone(),
                             prompt: plan.prompt.clone(),
@@ -8123,6 +8170,7 @@ impl QiCutMcpServer {
                     let Json(submit_response) = self
                         .fal_image_submit(Parameters(QiCutFalImageSubmitInput {
                             project_id: project_id.clone(),
+                            cost_approved_by_user,
                             service_id: plan.service_id.clone(),
                             model: plan.model.clone(),
                             prompt: plan.prompt.clone(),
@@ -10020,7 +10068,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "canvas.generate_speech",
-        description = "Run a Canvas speech brief through a configured OpenAI-compatible TTS service or protected Azure Speech, Groq Orpheus, ElevenLabs, and Inworld adapters fixed to their HTTPS API origins. Azure selects a live regional voice directly and returns WAV without word timings. The node prompt is spoken; only OpenAI-compatible services accept note edges and style/markup as delivery instructions. Groq Orpheus uses model-matched English/Saudi Arabic voices, a 200-character limit, and WAV output. The imported audio is linked back to the node for canvas.to_timeline. Reusing operation_id resumes an imported-but-unlinked result or returns the existing output without another provider call."
+        description = "A new speech request may incur provider charges. Set cost_approved_by_user=true only after the user explicitly approves this exact provider/model/request; false blocks any new provider call. Completed results can be returned without approval. Run a Canvas speech brief through a configured OpenAI-compatible TTS service or protected Azure Speech, Groq Orpheus, ElevenLabs, and Inworld adapters fixed to their HTTPS API origins. Azure selects a live regional voice directly and returns WAV without word timings. The node prompt is spoken; only OpenAI-compatible services accept note edges and style/markup as delivery instructions. Groq Orpheus uses model-matched English/Saudi Arabic voices, a 200-character limit, and WAV output. The imported audio is linked back to the node for canvas.to_timeline. Reusing operation_id resumes an imported-but-unlinked result or returns the existing output without another provider call."
     )]
     async fn canvas_generate_speech(
         &self,
@@ -10030,6 +10078,7 @@ impl QiCutMcpServer {
             project_id,
             expected_revision,
             operation_id,
+            cost_approved_by_user,
             board_id,
             node_id,
             provider,
@@ -10132,6 +10181,13 @@ impl QiCutMcpServer {
                         "expected revision {expected_revision}, current revision is {}",
                         project.revision
                     ),
+                );
+            }
+            if !cost_approved_by_user {
+                return Self::qicut_provider_cost_approval_required(
+                    "speech",
+                    plan.provider.id(),
+                    &plan.model,
                 );
             }
             if plan.provider == qicut_canvas_speech_generation::QiCutCanvasSpeechProvider::Groq {
@@ -10493,7 +10549,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "canvas.generate_audio",
-        description = "Execute a Canvas music or sound_effect brief through a protected ElevenLabs, Doubao, or Fal service fixed to that provider's HTTPS API origin. Fal supports Stable Audio 2.5 text-to-audio (1–190 seconds) and Lyria 2 (fixed 30 seconds for music). Fal queue jobs are checkpointed in the project and resume only when the same operation_id and generation parameters are repeated; QiCut never automatically resubmits an indeterminate paid operation. The returned audio is downloaded from an allowlisted Fal storage origin without sending the API key, probed, imported with provenance, and linked to the node."
+        description = "A new music or sound-effects request may incur provider charges. Set cost_approved_by_user=true only after the user explicitly approves this exact provider/model/duration; false blocks a new submission; matching Fal jobs can be resumed without resubmission. Execute a Canvas music or sound_effect brief through a protected ElevenLabs, Doubao, or Fal service fixed to that provider's HTTPS API origin. Fal supports Stable Audio 2.5 text-to-audio (1–190 seconds) and Lyria 2 (fixed 30 seconds for music). Fal queue jobs are checkpointed in the project and resume only when the same operation_id and generation parameters are repeated; QiCut never automatically resubmits an indeterminate paid operation. The returned audio is downloaded from an allowlisted Fal storage origin without sending the API key, probed, imported with provenance, and linked to the node."
     )]
     async fn canvas_generate_audio(
         &self,
@@ -10503,6 +10559,7 @@ impl QiCutMcpServer {
             project_id,
             expected_revision,
             operation_id,
+            cost_approved_by_user,
             board_id,
             node_id,
             provider,
@@ -10609,6 +10666,49 @@ impl QiCutMcpServer {
                         "expected revision {expected_revision}, current revision is {}",
                         project.revision
                     ),
+                );
+            }
+            let fal_audio_recovery = if plan.provider
+                == qicut_canvas_audio_generation::QiCutCanvasAudioProvider::Fal
+            {
+                let request_fingerprint = match serde_json::to_vec(&plan.expected_generation) {
+                    Ok(bytes) => format!("{:x}", Sha256::digest(bytes)),
+                    Err(error) => {
+                        return Self::response_error(
+                            "FAL_AUDIO_REQUEST_INVALID",
+                            error.to_string(),
+                        );
+                    }
+                };
+                match self.fal_audio_jobs.get(&project_id, &operation_id) {
+                    Ok(Some(job)) => {
+                        if job.board_id != board_id
+                            || job.node_id != node_id
+                            || job.asset_id != asset_id
+                            || job.request_fingerprint != request_fingerprint
+                            || job.service_id != plan.service_id
+                            || job.model != plan.model
+                        {
+                            return Self::response_error(
+                                "CANVAS_OPERATION_CONFLICT",
+                                "operation_id is already bound to a different Fal audio request",
+                            );
+                        }
+                        true
+                    }
+                    Ok(None) => false,
+                    Err(code) => {
+                        return Self::response_error(code, "Fal audio job could not be read");
+                    }
+                }
+            } else {
+                false
+            };
+            if !cost_approved_by_user && !fal_audio_recovery {
+                return Self::qicut_provider_cost_approval_required(
+                    "music or sound-effects",
+                    plan.provider.id(),
+                    &plan.model,
                 );
             }
             if plan.provider == qicut_canvas_audio_generation::QiCutCanvasAudioProvider::Fal {
@@ -12146,7 +12246,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "media.provider_catalog",
-        description = "Read QiCut's current media provider catalog without contacting any provider. Lists the supported search, download, generation, local-media, and built-in-library workflows, their MCP tools, billable/retry behavior, and matching configured service IDs with key-presence flags only; it never returns credential values or service URLs. This covers QiCut's implemented MCP workflows, not every OpenFilm provider."
+        description = "Read QiCut's current media provider catalog without contacting any provider. Lists the supported search, download, generation, local-media, and built-in-library workflows, their MCP tools, billable/retry behavior, generation cost-approval field and covered tools, and matching configured service IDs with key-presence flags only; it never returns credential values or service URLs. This covers QiCut's implemented MCP workflows, not every OpenFilm provider."
     )]
     fn media_provider_catalog(
         &self,
@@ -12946,7 +13046,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "audio.synthesize",
-        description = "Generate a voice-over through a configured OpenAI-compatible endpoint or fixed-origin Azure Speech, Groq Orpheus, ElevenLabs, Inworld, Cartesia, Doubao, Google Gemini, and MiMo adapters. Azure uses live regional voices and returns WAV; QiCut imports verified media into the project and records prompt, provider, model, voice, and output provenance. Configure protected credentials with qicut service commands; provider requests are sent once without automatic retry."
+        description = "Set cost_approved_by_user=true only after the user explicitly approves this exact provider/model/speech request. False returns COST_APPROVAL_REQUIRED before a provider call; QiCut has no live price estimate. Generate a voice-over through a configured OpenAI-compatible endpoint or fixed-origin Azure Speech, Groq Orpheus, ElevenLabs, Inworld, Cartesia, Doubao, Google Gemini, and MiMo adapters. Azure uses live regional voices and returns WAV; QiCut imports verified media into the project and records prompt, provider, model, voice, and output provenance. Configure protected credentials with qicut service commands; provider requests are sent once without automatic retry."
     )]
     async fn audio_synthesize(
         &self,
@@ -12954,6 +13054,7 @@ impl QiCutMcpServer {
     ) -> Json<QiCutToolResponse> {
         let QiCutAudioSynthesizeInput {
             project_id,
+            cost_approved_by_user,
             service_id,
             provider: provider_override,
             path,
@@ -12980,6 +13081,13 @@ impl QiCutMcpServer {
                 Ok(request) => request,
                 Err(message) => return Self::response_error("INVALID_SYNTHESIS_REQUEST", message),
             };
+            if !cost_approved_by_user {
+                return Self::qicut_provider_cost_approval_required(
+                    "speech",
+                    "Microsoft Azure Speech",
+                    &request.model,
+                );
+            }
             let project = match self.project_for(&project_id) {
                 Ok(project) => project,
                 Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
@@ -13078,6 +13186,13 @@ impl QiCutMcpServer {
                 Ok(request) => request,
                 Err(message) => return Self::response_error("INVALID_SYNTHESIS_REQUEST", message),
             };
+            if !cost_approved_by_user {
+                return Self::qicut_provider_cost_approval_required(
+                    "speech",
+                    "Groq Orpheus",
+                    &request.model,
+                );
+            }
             let project = match self.project_for(&project_id) {
                 Ok(project) => project,
                 Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
@@ -13171,6 +13286,13 @@ impl QiCutMcpServer {
                     return Self::response_error("INVALID_SYNTHESIS_REQUEST", message);
                 }
             };
+            if !cost_approved_by_user {
+                return Self::qicut_provider_cost_approval_required(
+                    "speech",
+                    "Xiaomi MiMo",
+                    &request.model,
+                );
+            }
             let project = match self.project_for(&project_id) {
                 Ok(project) => project,
                 Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
@@ -13268,6 +13390,13 @@ impl QiCutMcpServer {
                     return Self::response_error("INVALID_SYNTHESIS_REQUEST", message);
                 }
             };
+            if !cost_approved_by_user {
+                return Self::qicut_provider_cost_approval_required(
+                    "speech",
+                    "Google Gemini TTS",
+                    &request.model,
+                );
+            }
             let project = match self.project_for(&project_id) {
                 Ok(project) => project,
                 Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
@@ -13365,6 +13494,13 @@ impl QiCutMcpServer {
                 Ok(request) => request,
                 Err(message) => return Self::response_error("INVALID_SYNTHESIS_REQUEST", message),
             };
+            if !cost_approved_by_user {
+                return Self::qicut_provider_cost_approval_required(
+                    "speech",
+                    provider.display_name(),
+                    &request.model,
+                );
+            }
             let project = match self.project_for(&project_id) {
                 Ok(project) => project,
                 Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
@@ -13452,6 +13588,13 @@ impl QiCutMcpServer {
             Ok(request) => request,
             Err(error) => return Self::response_error(error.code, error.message),
         };
+        if !cost_approved_by_user {
+            return Self::qicut_provider_cost_approval_required(
+                "speech",
+                provider.id(),
+                &request.model,
+            );
+        }
         let response_format =
             if provider == qicut_canvas_speech_generation::QiCutCanvasSpeechProvider::ElevenLabs {
                 "mp3_44100_128".to_owned()
@@ -13995,7 +14138,7 @@ impl QiCutMcpServer {
     }
     #[tool(
         name = "image.generate",
-        description = "Generate a still image through a user-configured OpenAI-compatible image endpoint. Supports OpenFilm aspect ratios and 1K/2K/4K sizing, optional transparency, registered image references plus one PNG mask or markup, and PNG/JPEG/WebP/GIF or sanitized static SVG output. QiCut accepts a direct supported media response or decodes the OpenAI JSON base64 response, validates raster signatures or QiCut static SVG markup, imports the image into managed project media, and records prompt/provider/model/options provenance."
+        description = "Set cost_approved_by_user=true only after the user explicitly approves this exact provider/model/image request. False returns COST_APPROVAL_REQUIRED before a provider call; QiCut has no live price estimate. Generate a still image through a user-configured OpenAI-compatible image endpoint. Supports OpenFilm aspect ratios and 1K/2K/4K sizing, optional transparency, registered image references plus one PNG mask or markup, and PNG/JPEG/WebP/GIF or sanitized static SVG output. QiCut accepts a direct supported media response or decodes the OpenAI JSON base64 response, validates raster signatures or QiCut static SVG markup, imports the image into managed project media, and records prompt/provider/model/options provenance."
     )]
     async fn image_generate(
         &self,
@@ -14166,6 +14309,13 @@ impl QiCutMcpServer {
                     format!("mask or markup asset `{asset_id}` must be a PNG"),
                 );
             }
+        }
+        if !input.cost_approved_by_user {
+            return Self::qicut_provider_cost_approval_required(
+                "image",
+                "configured OpenAI-compatible provider",
+                model,
+            );
         }
         let mut generation_parameters = BTreeMap::from([
             ("aspect_ratio".to_owned(), ratio.to_owned()),
@@ -15848,7 +15998,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "media.openai_image_generate",
-        description = "Make one billable OpenAI GPT Image request and import a verified PNG, GIF, or sanitized static SVG with prompt/model/options provenance. Supports eight ratios and 1k/2k/4k sizing; PNG also supports quality, transparency, up to 16 registered image references, and one registered PNG mask or markup guide. GPT Image 2.6 supports GIF and SVG; requests using another model fall back to GPT Image 2.6 Flare with a provider note. GIF supports 2-16 frames at 20-2000 ms each and bounded sprite-sheet sizing; masks are unavailable for GIF. SVG is prompt-only, rejects references/masks/markup, and keeps only QiCut validated static vector content. Checks project revision before the one-shot request and never retries automatically."
+        description = "Set cost_approved_by_user=true only after explicit user approval for this exact provider/model/image request; false returns COST_APPROVAL_REQUIRED before any provider call. Make one billable OpenAI GPT Image request and import a verified PNG, GIF, or sanitized static SVG with prompt/model/options provenance. Supports eight ratios and 1k/2k/4k sizing; PNG also supports quality, transparency, up to 16 registered image references, and one registered PNG mask or markup guide. GPT Image 2.6 supports GIF and SVG; requests using another model fall back to GPT Image 2.6 Flare with a provider note. GIF supports 2-16 frames at 20-2000 ms each and bounded sprite-sheet sizing; masks are unavailable for GIF. SVG is prompt-only, rejects references/masks/markup, and keeps only QiCut validated static vector content. Checks project revision before the one-shot request and never retries automatically."
     )]
     async fn openai_image_generate(
         &self,
@@ -15906,6 +16056,9 @@ impl QiCutMcpServer {
         };
         if let Err(message) = qicut_openai_image_plan(&request) {
             return Self::response_error("INVALID_GENERATION_REQUEST", message);
+        }
+        if !input.cost_approved_by_user {
+            return Self::qicut_provider_cost_approval_required("image", "OpenAI", &input.model);
         }
         let store = self.store.clone();
         let worker_request = request.clone();
@@ -16075,7 +16228,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "media.google_image_generate",
-        description = "Generate one billable image directly through the configured Google Gemini API, then import the verified PNG/JPEG/WebP into QiCut with structured prompt/model/options provenance. Supports text and model-bounded registered image references. Checks expected_revision before generation, uses no automatic provider retries, and rechecks revision before a non-destructive media import."
+        description = "Set cost_approved_by_user=true only after explicit user approval for this exact provider/model/image request; false returns COST_APPROVAL_REQUIRED before any provider call. Generate one billable image directly through the configured Google Gemini API, then import the verified PNG/JPEG/WebP into QiCut with structured prompt/model/options provenance. Supports text and model-bounded registered image references. Checks expected_revision before generation, uses no automatic provider retries, and rechecks revision before a non-destructive media import."
     )]
     async fn google_image_generate(
         &self,
@@ -16115,6 +16268,13 @@ impl QiCutMcpServer {
         };
         if let Err(message) = qicut_google_image::qicut_google_image_validate_request(&request) {
             return Self::response_error("INVALID_GENERATION_REQUEST", message);
+        }
+        if !input.cost_approved_by_user {
+            return Self::qicut_provider_cost_approval_required(
+                "image",
+                "Google Gemini",
+                &input.model,
+            );
         }
         let store = self.store.clone();
         let request_for_worker = request.clone();
@@ -16263,7 +16423,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "media.volcengine_image_generate",
-        description = "Make one potentially billable Volcengine Seedream 5.5 image request through the exact protected Ark origin and import the verified PNG with prompt/model/options provenance. Supports eight ratios, 1K/2K output (a 4K request is clamped to 2K), transparent backgrounds, and up to ten registered PNG/JPEG/WebP references within 8 MiB combined. Checks expected_revision, requires explicit QiCut desktop approval for AI-agent calls, and never retries automatically; after an ambiguous failure, inspect provider usage before submitting another operation.",
+        description = "Set cost_approved_by_user=true only after explicit user approval for this exact provider/model/image request; false returns COST_APPROVAL_REQUIRED before any provider call. Make one potentially billable Volcengine Seedream 5.5 image request through the exact protected Ark origin and import the verified PNG with prompt/model/options provenance. Supports eight ratios, 1K/2K output (a 4K request is clamped to 2K), transparent backgrounds, and up to ten registered PNG/JPEG/WebP references within 8 MiB combined. Checks expected_revision, requires explicit QiCut desktop approval for AI-agent calls, and never retries automatically; after an ambiguous failure, inspect provider usage before submitting another operation.",
         annotations(read_only_hint = false)
     )]
     async fn volcengine_image_generate(
@@ -16318,6 +16478,13 @@ impl QiCutMcpServer {
             qicut_volcengine_image::qicut_volcengine_image_validate_request(&request)
         {
             return Self::response_error("INVALID_GENERATION_REQUEST", message);
+        }
+        if !input.cost_approved_by_user {
+            return Self::qicut_provider_cost_approval_required(
+                "image",
+                "Volcengine",
+                &input.model,
+            );
         }
         let store = self.store.clone();
         let worker_request = request.clone();
@@ -16444,7 +16611,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "media.openrouter_image_generate",
-        description = "Make one billable image request to OpenRouter's fixed-origin image API and import the verified raster output with prompt/model/options provenance. Supports eight ratios, model-bounded PNG/JPEG/WebP references, OpenAI-family quality/transparency, and model-specific size clamping. Checks expected_revision before the one-shot request and never retries automatically."
+        description = "Set cost_approved_by_user=true only after explicit user approval for this exact provider/model/image request; false returns COST_APPROVAL_REQUIRED before any provider call. Make one billable image request to OpenRouter's fixed-origin image API and import the verified raster output with prompt/model/options provenance. Supports eight ratios, model-bounded PNG/JPEG/WebP references, OpenAI-family quality/transparency, and model-specific size clamping. Checks expected_revision before the one-shot request and never retries automatically."
     )]
     async fn openrouter_image_generate(
         &self,
@@ -16497,6 +16664,13 @@ impl QiCutMcpServer {
         };
         if let Err(message) = qicut_openrouter_image_plan(&request) {
             return Self::response_error("INVALID_GENERATION_REQUEST", message);
+        }
+        if !input.cost_approved_by_user {
+            return Self::qicut_provider_cost_approval_required(
+                "image",
+                "OpenRouter",
+                &input.model,
+            );
         }
         let store = self.store.clone();
         let worker_request = request.clone();
@@ -17475,7 +17649,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "media.fal_image_submit",
-        description = "Submit one billable Fal FLUX.2 image job. Model, ratio, and size constraints come from media.fal_image_models. QiCut writes a project-local reservation before submission, pins requests to https://queue.fal.run, and never automatically resubmits an ambiguous or repeated operation ID."
+        description = "Set cost_approved_by_user=true only after explicit user approval for this exact provider/model/image job; false returns COST_APPROVAL_REQUIRED before a new reservation or provider call. Submit one billable Fal FLUX.2 image job. Model, ratio, and size constraints come from media.fal_image_models. QiCut writes a project-local reservation before submission, pins requests to https://queue.fal.run, and never automatically resubmits an ambiguous or repeated operation ID."
     )]
     async fn fal_image_submit(
         &self,
@@ -17495,6 +17669,45 @@ impl QiCutMcpServer {
             Err(message) => return Self::response_error("INVALID_GENERATION_REQUEST", message),
         };
         let request_fingerprint = qicut_fal_image_request_fingerprint(&plan.endpoint, &plan.body);
+        let existing_job = match self
+            .fal_image_jobs
+            .get(&input.project_id, &input.operation_id)
+        {
+            Ok(job) => job,
+            Err(code) => return Self::response_error(code, "Fal image job could not be read"),
+        };
+        if let Some(job) = existing_job {
+            if job.request_fingerprint != request_fingerprint
+                || job.service_id != input.service_id
+                || job.model != input.model
+                || job.endpoint != plan.endpoint
+                || job.prompt != input.prompt
+                || job.aspect_ratio != plan.aspect_ratio
+                || job.size != plan.size
+                || job.width != plan.width
+                || job.height != plan.height
+            {
+                return Self::response_error(
+                    "OPERATION_CONFLICT",
+                    "operation_id is already bound to a different Fal image request",
+                );
+            }
+            if job.status == "submitting" {
+                return Self::response_error(
+                    "FAL_SUBMISSION_INDETERMINATE",
+                    "This operation ID was already reserved, but Fal's acknowledgement was not saved. QiCut will not resubmit it; check the Fal account queue.",
+                );
+            }
+            return Self::response_ok(json!({
+                "project_id": input.project_id,
+                "job": job,
+                "already_submitted": true,
+                "automatic_resubmission": false
+            }));
+        }
+        if !input.cost_approved_by_user {
+            return Self::qicut_provider_cost_approval_required("image", "Fal", &input.model);
+        }
         let now = qicut_unix_time_ms();
         let reservation = QiCutFalImageJob {
             operation_id: input.operation_id.clone(),

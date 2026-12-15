@@ -395,6 +395,16 @@ pub(super) fn qicut_media_provider_catalog(services: &[QiCutServiceSummary]) -> 
         "configured_service_count": services.len(),
         "credential_values_included": false,
         "network_requests_made": false,
+        "generation_cost_approval": {
+            "required_input": "cost_approved_by_user",
+            "live_price_estimate": false,
+            "exact_user_approval_required": true,
+            "false_blocks_new_submission": true,
+            "completed_canvas_output_retrieval_requires_approval": false,
+            "canvas_tools": ["canvas.generate_image", "canvas.generate_speech", "canvas.generate_audio"],
+            "standalone_tools": ["image.generate", "audio.synthesize", "media.openai_image_generate", "media.google_image_generate", "media.volcengine_image_generate", "media.openrouter_image_generate", "media.fal_image_submit"],
+            "matching_fal_image_audio_jobs_resume_without_resubmission": true
+        },
         "providers": providers,
         "limitations": [
             "This catalog describes QiCut's implemented MCP workflows; it is not the full OpenFilm provider registry.",
