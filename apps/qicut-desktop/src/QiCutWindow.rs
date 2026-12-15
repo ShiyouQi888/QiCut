@@ -6761,12 +6761,13 @@ fn qicut_run_selected_canvas_generation(hwnd: HWND) -> Result<(), String> {
         .get("model")
         .and_then(serde_json::Value::as_str)
         .unwrap_or("provider default");
-    let prompt = request
-        .prompt
-        .replace(['\r', '\n'], " ")
-        .chars()
-        .take(240)
-        .collect::<String>();
+    let prompt = request.prompt.replace(['\r', '\n'], " ");
+    let prompt_preview = prompt.chars().take(240).collect::<String>();
+    let prompt_preview = if prompt.chars().count() > 240 {
+        format!("{prompt_preview}… (truncated; review the full brief in Canvas before approval)")
+    } else {
+        prompt_preview
+    };
     let duration_line = request
         .duration_description
         .as_deref()
@@ -6774,7 +6775,7 @@ fn qicut_run_selected_canvas_generation(hwnd: HWND) -> Result<(), String> {
         .unwrap_or_default();
     let message = format!(
         "Run the {} Canvas brief through QiCut MCP?\n\nPrompt: {}\n\nService: {}\nModel: {}{}\n\nThe configured provider may charge for this request. QiCut has no live price estimate.",
-        request.title, prompt, service_id, model_id, duration_line
+        request.title, prompt_preview, service_id, model_id, duration_line
     );
     let approved = unsafe {
         MessageBoxW(
@@ -6787,9 +6788,7 @@ fn qicut_run_selected_canvas_generation(hwnd: HWND) -> Result<(), String> {
     if !approved {
         return Ok(());
     }
-    if request.tool_name == "canvas.generate_video" {
-        request.arguments["cost_approved_by_user"] = serde_json::json!(true);
-    }
+    request.arguments["cost_approved_by_user"] = serde_json::json!(true);
     qicut_editor::qicut_begin_canvas_generation(&request)?;
     unsafe { InvalidateRect(hwnd, null(), 0) };
 
