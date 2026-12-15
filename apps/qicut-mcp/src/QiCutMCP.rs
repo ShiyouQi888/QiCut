@@ -7648,6 +7648,7 @@ impl QiCutMcpServer {
             "shadow_offset_axis": "horizontal_and_vertical",
             "typed_fields": ["font_style", "small_caps", "text_transform"],
             "font_style_values": ["normal", "italic", "oblique"],
+            "font_weight_keyword_mapping": {"normal": 400, "lighter": 400, "bold": 700, "bolder": 700},
             "small_caps_mapping": {"false": "normal", "true": "small-caps"},
             "text_transform_values": ["none", "capitalize", "uppercase", "lowercase"],
             "scope": {"default": "all_cues_on_track", "optional_cue_id": "one_cue", "optional_caption_ids": "1_to_256_distinct_selected_cues", "cue_id_and_caption_ids_mutually_exclusive": true},

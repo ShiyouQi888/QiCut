@@ -226,10 +226,17 @@ fn qicut_caption_visual_style_parse_block(style: &str, visual: &mut QiCutCaption
                 }
             }
             "font-weight" => {
-                visual.font_weight = value
-                    .parse::<u16>()
-                    .ok()
-                    .filter(|weight| (100..=900).contains(weight) && weight % 100 == 0);
+                let parsed_weight = match value.trim().to_ascii_lowercase().as_str() {
+                    "normal" | "lighter" => Some(400),
+                    "bold" | "bolder" => Some(700),
+                    numeric => numeric
+                        .parse::<u16>()
+                        .ok()
+                        .filter(|weight| (100..=900).contains(weight) && weight % 100 == 0),
+                };
+                if let Some(weight) = parsed_weight {
+                    visual.font_weight = Some(weight);
+                }
             }
             "font-style" => match value {
                 "italic" => visual.font_style = Some(QiCutFontStyle::Italic),
