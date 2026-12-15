@@ -152,6 +152,7 @@ pub struct QiCutMediaImportBatchEntry {
     pub duration_us: Option<u64>,
     pub media_dimensions: Option<QiCutAssetDimensions>,
     pub media_probe: Option<QiCutAssetMediaProbe>,
+    pub provenance: Option<QiCutAssetProvenance>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -427,6 +428,14 @@ pub enum QiCutEditCommand {
         assets: Vec<QiCutAsset>,
         sequence_id: String,
         batches: Vec<QiCutTrackClipBatch>,
+    },
+    ImportAssetsAndCommunityTracks {
+        assets: Vec<QiCutAsset>,
+        sequence_id: String,
+        anchor_track_id: String,
+        position_us: u64,
+        tracks: Vec<QiCutTrack>,
+        compositions: Vec<QiCutComposition>,
     },
     ImportAssetAndFreezeFrame {
         asset: QiCutAsset,
@@ -1172,6 +1181,25 @@ pub struct QiCutTrackClipBatch {
     pub clips: Vec<QiCutClip>,
 }
 
+/// Project edits for one imported multi-track community template.
+#[derive(Clone, Debug)]
+pub struct QiCutCommunityTrackImport {
+    pub sequence_id: String,
+    pub anchor_track_id: String,
+    pub position_us: u64,
+    pub tracks: Vec<QiCutTrack>,
+    pub compositions: Vec<QiCutComposition>,
+}
+
+enum QiCutMediaImportTarget {
+    Register,
+    AddClips {
+        sequence_id: String,
+        batches: Vec<QiCutTrackClipBatch>,
+    },
+    CommunityTemplate(QiCutCommunityTrackImport),
+}
+
 /// A batch of timed captions and matching style rules to append to one caption track.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct QiCutTrackCaptionBatch {
@@ -1648,7 +1676,12 @@ impl QiCutProjectStore {
         expected_revision: u64,
         operation_id: &str,
     ) -> Result<(Vec<QiCutAsset>, QiCutMutationResult), QiCutCoreError> {
-        self.import_media_files_inner(entries, None, expected_revision, operation_id)
+        self.import_media_files_inner(
+            entries,
+            QiCutMediaImportTarget::Register,
+            expected_revision,
+            operation_id,
+        )
     }
 
     /// Import up to 32 files and append their clips in the same undoable project transaction.
@@ -1662,7 +1695,26 @@ impl QiCutProjectStore {
     ) -> Result<(Vec<QiCutAsset>, QiCutMutationResult), QiCutCoreError> {
         self.import_media_files_inner(
             entries,
-            Some((sequence_id, batches)),
+            QiCutMediaImportTarget::AddClips {
+                sequence_id,
+                batches,
+            },
+            expected_revision,
+            operation_id,
+        )
+    }
+
+    /// Import managed template images and all page, track, and composition edits in one undo step.
+    pub fn import_media_files_with_community_tracks(
+        &self,
+        entries: Vec<QiCutMediaImportBatchEntry>,
+        import: QiCutCommunityTrackImport,
+        expected_revision: u64,
+        operation_id: &str,
+    ) -> Result<(Vec<QiCutAsset>, QiCutMutationResult), QiCutCoreError> {
+        self.import_media_files_inner(
+            entries,
+            QiCutMediaImportTarget::CommunityTemplate(import),
             expected_revision,
             operation_id,
         )
@@ -1671,7 +1723,7 @@ impl QiCutProjectStore {
     fn import_media_files_inner(
         &self,
         entries: Vec<QiCutMediaImportBatchEntry>,
-        clips: Option<(String, Vec<QiCutTrackClipBatch>)>,
+        target: QiCutMediaImportTarget,
         expected_revision: u64,
         operation_id: &str,
     ) -> Result<(Vec<QiCutAsset>, QiCutMutationResult), QiCutCoreError> {
@@ -1680,7 +1732,9 @@ impl QiCutProjectStore {
                 "operation_id must contain 1-128 characters".to_owned(),
             ));
         }
-        if entries.is_empty() || entries.len() > QICUT_EDIT_ASSET_IMPORT_BATCH_LIMIT {
+        if (entries.is_empty() && !matches!(target, QiCutMediaImportTarget::CommunityTemplate(_)))
+            || entries.len() > QICUT_EDIT_ASSET_IMPORT_BATCH_LIMIT
+        {
             return Err(QiCutCoreError::InvalidOperation(format!(
                 "media import batch must contain 1-{QICUT_EDIT_ASSET_IMPORT_BATCH_LIMIT} files"
             )));
@@ -1767,22 +1821,35 @@ impl QiCutProjectStore {
                     duration_us: entry.duration_us,
                     metadata: Default::default(),
                     linked_source_path: None,
-                    provenance: None,
+                    provenance: entry.provenance,
                     media_dimensions: entry.media_dimensions,
                     media_probe: entry.media_probe,
                 });
             }
 
-            let command = clips.map_or_else(
-                || QiCutEditCommand::RegisterAssets {
+            let command = match target {
+                QiCutMediaImportTarget::Register => QiCutEditCommand::RegisterAssets {
                     assets: assets.clone(),
                 },
-                |(sequence_id, batches)| QiCutEditCommand::ImportAssetsAndAddClips {
+                QiCutMediaImportTarget::AddClips {
+                    sequence_id,
+                    batches,
+                } => QiCutEditCommand::ImportAssetsAndAddClips {
                     assets: assets.clone(),
                     sequence_id,
                     batches,
                 },
-            );
+                QiCutMediaImportTarget::CommunityTemplate(import) => {
+                    QiCutEditCommand::ImportAssetsAndCommunityTracks {
+                        assets: assets.clone(),
+                        sequence_id: import.sequence_id,
+                        anchor_track_id: import.anchor_track_id,
+                        position_us: import.position_us,
+                        tracks: import.tracks,
+                        compositions: import.compositions,
+                    }
+                }
+            };
             let mutation = self.apply(operation_id, expected_revision, command)?;
             Ok((assets, mutation))
         })();
@@ -2674,6 +2741,16 @@ impl QiCutProjectStore {
                     qicut_resolve_asset_path(&self.manifest_path, &asset.relative_path)?;
                 }
             }
+            QiCutEditCommand::ImportAssetsAndCommunityTracks { assets, .. } => {
+                if assets.len() > QICUT_EDIT_ASSET_IMPORT_BATCH_LIMIT {
+                    return Err(QiCutCoreError::InvalidOperation(format!(
+                        "community template media batch may contain at most {QICUT_EDIT_ASSET_IMPORT_BATCH_LIMIT} files"
+                    )));
+                }
+                for asset in assets {
+                    qicut_resolve_asset_path(&self.manifest_path, &asset.relative_path)?;
+                }
+            }
             QiCutEditCommand::ImportAssetAndFreezeFrame { asset, .. } => {
                 qicut_resolve_asset_path(&self.manifest_path, &asset.relative_path)?;
             }
@@ -3280,6 +3357,49 @@ fn qicut_project_contains_id(project: &QiCutProject, candidate: &str) -> bool {
                 || board.nodes.iter().any(|node| node.id == candidate)
                 || board.edges.iter().any(|edge| edge.id == candidate)
         })
+}
+
+fn qicut_project_all_ids(project: &QiCutProject) -> HashSet<String> {
+    let mut ids = HashSet::new();
+    ids.insert(project.project_id.clone());
+    ids.extend(project.assets.iter().map(|asset| asset.id.clone()));
+    ids.extend(project.luts.iter().map(|lut| lut.id.clone()));
+    ids.extend(
+        project
+            .color_grade_layers
+            .iter()
+            .map(|layer| layer.id.clone()),
+    );
+    ids.extend(project.fonts.iter().map(|font| font.id.clone()));
+    for sequence in &project.sequences {
+        ids.insert(sequence.id.clone());
+        ids.extend(sequence.markers.iter().map(|marker| marker.id.clone()));
+        for track in &sequence.tracks {
+            ids.insert(track.id.clone());
+            ids.extend(track.clips.iter().map(|clip| clip.id.clone()));
+            ids.extend(track.captions.iter().map(|cue| cue.id.clone()));
+        }
+    }
+    for composition in &project.compositions {
+        ids.insert(composition.id.clone());
+        ids.extend(composition.layers.iter().map(|layer| layer.id.clone()));
+    }
+    for annotation in &project.review_annotations {
+        ids.insert(annotation.id.clone());
+        ids.extend(annotation.replies.iter().map(|reply| reply.id.clone()));
+    }
+    ids.extend(
+        project
+            .transitions
+            .iter()
+            .map(|transition| transition.id.clone()),
+    );
+    for board in &project.canvases {
+        ids.insert(board.id.clone());
+        ids.extend(board.nodes.iter().map(|node| node.id.clone()));
+        ids.extend(board.edges.iter().map(|edge| edge.id.clone()));
+    }
+    ids
 }
 
 fn qicut_asset_reference_count(project: &QiCutProject, asset_id: &str) -> usize {
@@ -4334,6 +4454,126 @@ fn apply_command(
                     batches,
                 },
             )?);
+            Ok(changed_ids)
+        }
+        QiCutEditCommand::ImportAssetsAndCommunityTracks {
+            assets,
+            sequence_id,
+            anchor_track_id,
+            position_us,
+            mut tracks,
+            compositions,
+        } => {
+            const COMMUNITY_TRACK_LIMIT: usize = 32;
+            const COMMUNITY_COMPOSITION_LIMIT: usize = 256;
+            if tracks.is_empty() || tracks.len() > COMMUNITY_TRACK_LIMIT {
+                return Err(QiCutCoreError::InvalidOperation(
+                    "community template must add 1 to 32 video tracks".to_owned(),
+                ));
+            }
+            if compositions.len() > COMMUNITY_COMPOSITION_LIMIT {
+                return Err(QiCutCoreError::InvalidOperation(
+                    "community template may add at most 256 native compositions".to_owned(),
+                ));
+            }
+            let mut changed_ids = if assets.is_empty() {
+                Vec::new()
+            } else {
+                apply_command(project, QiCutEditCommand::RegisterAssets { assets })?
+            };
+            let mut reserved_ids = qicut_project_all_ids(project);
+            let sequence_index = project
+                .sequences
+                .iter()
+                .position(|sequence| sequence.id == sequence_id)
+                .ok_or_else(|| QiCutCoreError::NotFound(sequence_id.clone()))?;
+            let anchor_index = project.sequences[sequence_index]
+                .tracks
+                .iter()
+                .position(|track| track.id == anchor_track_id)
+                .ok_or_else(|| QiCutCoreError::NotFound(anchor_track_id.clone()))?;
+            let anchor = &project.sequences[sequence_index].tracks[anchor_index];
+            if anchor.locked
+                || !matches!(anchor.kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay)
+            {
+                return Err(QiCutCoreError::InvalidOperation(
+                    "community templates require an unlocked video or overlay anchor track"
+                        .to_owned(),
+                ));
+            }
+            for mut composition in compositions {
+                if composition.duration_us == 0
+                    || composition.timeline_sequence_id.is_some()
+                    || !composition.timeline_track_origins.is_empty()
+                    || composition.layers.is_empty()
+                    || !composition.provenance.as_ref().is_some_and(|provenance| {
+                        provenance
+                            .source
+                            .starts_with("qicut://library/openfilm/community/")
+                    })
+                    || !reserved_ids.insert(composition.id.clone())
+                {
+                    return Err(QiCutCoreError::InvalidOperation(
+                        "community template page must be a unique native composition with community provenance".to_owned(),
+                    ));
+                }
+                for (layer_index, layer) in composition.layers.iter_mut().enumerate() {
+                    let layer_id = (1..=1_000_000_u32)
+                        .map(|suffix| {
+                            format!("qicut_community_template_layer_{layer_index}_{suffix}")
+                        })
+                        .find(|candidate| reserved_ids.insert(candidate.clone()))
+                        .ok_or_else(|| {
+                            QiCutCoreError::InvalidOperation(
+                                "could not assign a unique community template layer ID".to_owned(),
+                            )
+                        })?;
+                    layer.id = layer_id;
+                    changed_ids.push(layer.id.clone());
+                }
+                changed_ids.push(composition.id.clone());
+                project.compositions.push(composition);
+            }
+            for track in &mut tracks {
+                if track.kind != QiCutTrackKind::Video
+                    || track.clips.is_empty()
+                    || !track.captions.is_empty()
+                    || !reserved_ids.insert(track.id.clone())
+                {
+                    return Err(QiCutCoreError::InvalidOperation(
+                        "community template tracks must have unique IDs and contain video clips"
+                            .to_owned(),
+                    ));
+                }
+                track.locked = false;
+                for clip in &mut track.clips {
+                    if !reserved_ids.insert(clip.id.clone()) {
+                        return Err(QiCutCoreError::InvalidOperation(
+                            "community template contains a duplicate clip ID".to_owned(),
+                        ));
+                    }
+                    clip.start_us = position_us.checked_add(clip.start_us).ok_or_else(|| {
+                        QiCutCoreError::InvalidOperation(
+                            "community template start time exceeds the supported range".to_owned(),
+                        )
+                    })?;
+                    if clip
+                        .timeline_duration_us()
+                        .is_none_or(|duration| clip.start_us.checked_add(duration).is_none())
+                    {
+                        return Err(QiCutCoreError::InvalidOperation(
+                            "community template clip end time exceeds the supported range"
+                                .to_owned(),
+                        ));
+                    }
+                    changed_ids.push(clip.id.clone());
+                }
+                changed_ids.push(track.id.clone());
+            }
+            let sequence = &mut project.sequences[sequence_index];
+            for (offset, track) in tracks.into_iter().enumerate() {
+                sequence.tracks.insert(anchor_index + offset, track);
+            }
             Ok(changed_ids)
         }
         QiCutEditCommand::ImportAssetAndFreezeFrame { asset, freeze } => {

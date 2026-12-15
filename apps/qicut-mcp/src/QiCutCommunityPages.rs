@@ -40,6 +40,8 @@ pub(super) struct QiCutCommunityPageRecord {
     pub poster_bytes: u64,
     pub saved_file: super::QiCutCommunityBlobManifest,
     pub overlay_file: Option<super::QiCutCommunityBlobManifest>,
+    /// Catalog-pinned files available to the bounded native template importer.
+    pub package_files: BTreeMap<String, super::QiCutCommunityBlobManifest>,
 }
 
 pub(super) fn qicut_decode_community_page_item(
@@ -141,6 +143,7 @@ pub(super) fn qicut_decode_community_page_item(
     let mut poster = None;
     let mut saved = None;
     let mut overlay = None;
+    let mut package_files = BTreeMap::new();
     for (file_name, file) in files {
         let manifest =
             super::qicut_decode_community_blob(file, super::QICUT_COMMUNITY_MAX_FILE_BYTES)?;
@@ -148,12 +151,13 @@ pub(super) fn qicut_decode_community_page_item(
             .checked_add(manifest.bytes)
             .ok_or_else(|| "community page package size exceeds the supported range".to_owned())?;
         if file_name == "poster.jpg" {
-            poster = Some(manifest);
+            poster = Some(manifest.clone());
         } else if file_name == "saved.json" {
-            saved = Some(manifest);
+            saved = Some(manifest.clone());
         } else if file_name == "files/overlay.html" {
-            overlay = Some(manifest);
+            overlay = Some(manifest.clone());
         }
+        package_files.insert(file_name.clone(), manifest);
     }
     let poster = poster.ok_or_else(|| "community page poster is missing".to_owned())?;
     let saved_file = saved.ok_or_else(|| "community page saved.json is missing".to_owned())?;
@@ -216,12 +220,13 @@ pub(super) fn qicut_decode_community_page_item(
             package_size_bytes,
             poster_file_size_bytes: poster.bytes,
             poster_file_sha256: poster.sha256.clone(),
-            native_application_supported: category != "template",
+            native_application_supported: true,
         },
         poster_sha256: poster.sha256,
         poster_bytes: poster.bytes,
         saved_file,
         overlay_file,
+        package_files,
     })
 }
 

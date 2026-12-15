@@ -24,6 +24,9 @@ pub use qicut_community_text_styles::{
 #[path = "QiCutCommunityPages.rs"]
 mod qicut_community_pages;
 use qicut_community_pages::QiCutCommunityPageRecord;
+#[path = "QiCutCommunityTemplates.rs"]
+mod qicut_community_templates;
+pub use qicut_community_templates::QiCutCommunityTemplateWrapper;
 
 const QICUT_COMMUNITY_CATALOG_MAX_BYTES: usize = 2 << 20;
 const QICUT_COMMUNITY_MAX_FILE_BYTES: u64 = 8 << 20;
@@ -149,7 +152,10 @@ pub struct QiCutCommunityPageDownload {
     pub by: String,
     pub license: Option<String>,
     pub duration_ms: u64,
+    pub slots: Option<u8>,
+    pub saved_json: Vec<u8>,
     pub overlay_html: Vec<u8>,
+    pub package_files: BTreeMap<String, Vec<u8>>,
     pub manifest_sha256: String,
     pub catalog_stale: bool,
 }
@@ -537,10 +543,82 @@ pub fn qicut_download_community_page(
         by: record.item.by.clone(),
         license: record.item.license.clone(),
         duration_ms: record.item.duration_ms,
+        slots: record.item.slots,
+        saved_json,
         overlay_html,
+        package_files: BTreeMap::new(),
         manifest_sha256: catalog.manifest_sha256,
         catalog_stale: stale,
     })
+}
+
+/// Fetch the saved group and catalog-pinned local template parts for one exact community template.
+pub fn qicut_download_community_template(
+    stable_id: &str,
+) -> Result<QiCutCommunityPageDownload, String> {
+    if stable_id.is_empty() || stable_id.len() > 512 || stable_id.chars().any(char::is_control) {
+        return Err("community template ID is invalid".to_owned());
+    }
+    let (catalog, stale, _, _) = qicut_get_community_media_catalog(true)?;
+    let record = catalog
+        .pages
+        .iter()
+        .find(|record| record.item.id == stable_id && record.item.category == "template")
+        .ok_or_else(|| "community template is not present in the refreshed catalog".to_owned())?;
+    let saved_json =
+        qicut_fetch_verified_community_blob(&record.saved_file.sha256, record.saved_file.bytes)?;
+    let mut package_bytes = record.saved_file.bytes;
+    let mut package_files = BTreeMap::new();
+    for (path, manifest) in &record.package_files {
+        if !path.starts_with("files/") {
+            continue;
+        }
+        package_bytes = package_bytes
+            .checked_add(manifest.bytes)
+            .filter(|total| *total <= 50 << 20)
+            .ok_or_else(|| "community template exceeds the 50 MiB import limit".to_owned())?;
+        let bytes = qicut_fetch_verified_community_blob(&manifest.sha256, manifest.bytes)?;
+        package_files.insert(path.clone(), bytes);
+    }
+    qicut_community_templates::qicut_validate_community_template_saved_json(
+        &saved_json,
+        record.item.duration_ms,
+        record.item.slots.unwrap_or_default(),
+        &package_files,
+    )?;
+    Ok(QiCutCommunityPageDownload {
+        community_asset_id: record.item.community_asset_id.clone(),
+        source_id: record.item.source_id.clone(),
+        category: record.item.category.clone(),
+        version: record.item.version,
+        revision: record.item.revision.clone(),
+        name: record.item.name.clone(),
+        by: record.item.by.clone(),
+        license: record.item.license.clone(),
+        duration_ms: record.item.duration_ms,
+        slots: record.item.slots,
+        saved_json,
+        overlay_html: Vec::new(),
+        package_files,
+        manifest_sha256: catalog.manifest_sha256,
+        catalog_stale: stale,
+    })
+}
+
+pub fn qicut_build_community_template_wrapper(
+    download: &QiCutCommunityPageDownload,
+    canvas: (u32, u32),
+) -> Result<QiCutCommunityTemplateWrapper, String> {
+    if download.category != "template" {
+        return Err("selected community item is not a template".to_owned());
+    }
+    qicut_community_templates::qicut_build_community_template_wrapper(
+        &download.saved_json,
+        download.duration_ms,
+        download.slots.unwrap_or_default(),
+        &download.package_files,
+        canvas,
+    )
 }
 
 /// Resolve the native loop motion for one exact community sticker version.

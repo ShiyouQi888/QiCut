@@ -25408,6 +25408,7 @@ fn qicut_import_media_files_into_timeline(
                     })
                 }),
             media_probe: Some((&analysis.media_info).into()),
+            provenance: None,
         });
     }
 
