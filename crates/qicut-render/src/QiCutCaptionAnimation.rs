@@ -596,9 +596,7 @@ pub(super) fn qicut_caption_important_animation_properties(
                     properties.color = true;
                 }
                 "background" | "background-color"
-                    if value.eq_ignore_ascii_case("none")
-                        || value.eq_ignore_ascii_case("transparent")
-                        || qicut_caption_style_parse_css_color(value).is_some() =>
+                    if qicut_caption_animation_background_color(value).is_some() =>
                 {
                     properties.background_color = true;
                 }
@@ -770,6 +768,14 @@ fn qicut_caption_animation_font_stretch_percent(value: &str) -> Option<f64> {
     (percent.is_finite() && (50.0..=200.0).contains(&percent)).then_some(percent)
 }
 
+fn qicut_caption_animation_background_color(value: &str) -> Option<QiCutCaptionColor> {
+    if value.eq_ignore_ascii_case("none") || value.eq_ignore_ascii_case("transparent") {
+        Some(QiCutCaptionColor::default())
+    } else {
+        qicut_caption_style_parse_css_color(value)
+    }
+}
+
 fn qicut_caption_parse_keyframe_body(body: &str) -> Vec<QiCutCaptionAnimationKeyframe> {
     let mut keyframes = Vec::<QiCutCaptionAnimationKeyframe>::new();
     let mut cursor = 0;
@@ -844,11 +850,13 @@ fn qicut_caption_parse_keyframe_body(body: &str) -> Vec<QiCutCaptionAnimationKey
             .rev()
             .find(|(property, _)| property == "color")
             .and_then(|(_, value)| qicut_caption_style_parse_css_color(value));
-        let background_color = declarations
-            .iter()
-            .rev()
-            .find(|(property, _)| property == "background-color")
-            .and_then(|(_, value)| qicut_caption_style_parse_css_color(value));
+        let background_color = declarations.iter().rev().find_map(|(property, value)| {
+            if matches!(property.as_str(), "background" | "background-color") {
+                qicut_caption_animation_background_color(value)
+            } else {
+                None
+            }
+        });
         let outline_color = declarations
             .iter()
             .rev()

@@ -3,8 +3,9 @@
 //! OpenFilm stores caption appearance in WebVTT `STYLE` blocks. The native renderer translates
 //! the static WebVTT CSS subset that can be represented by ASS/libass, plus bounded `::cue`
 //! opacity, font-family, font-size, font-stretch, letter-spacing, color, background-color,
-//! text-shadow, text-transform, font-style, text-decoration, and threshold-mapped font-weight
-//! keyframes, plus bounded static 2D scale/rotation transforms, rather than relying on a browser
+//! solid-color background shorthand, text-shadow, text-transform, font-style, text-decoration,
+//! and threshold-mapped font-weight keyframes, plus bounded static 2D scale/rotation transforms,
+//! rather than relying on a browser
 //! subtitle renderer. Explicit CSS line-height is rendered for static multiline
 //! cues whose lines fit within the cue width
 //! by placing each line as an independent ASS event; animated and boxed multiline cues retain the
