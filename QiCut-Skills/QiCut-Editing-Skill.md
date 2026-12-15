@@ -6,7 +6,7 @@
 
 ## 序列画幅
 
-要把现有序列改成竖屏、方形或自定义尺寸并适配画面时，调用 `sequence.reframe`，不要逐个 clip 写入尺寸/位置。一次事务会按源画面适配图片与合成片段，并保留归一化中心位置及位置/锚点动画；free `contain` 会获得明确画框，free `cover`/`fill` 保持铺满，声音不变。每边为 1–16,384 px。只改序列设置而保留剪辑几何时，调用 `sequence.update`。改完后检查 MCP 回执 revision 与时间线，并用 `preview.render_frame` 验证重要时刻。
+要把现有序列改成 OpenFilm 常用画幅，先调用只读 `sequence.frame_presets`，从返回的比例预设或可用 Original 中取得宽高，再用最新 revision 调用 `sequence.reframe`。自定义尺寸可直接传给 `sequence.reframe`；不要逐个 clip 写入尺寸/位置。一次事务会按源画面适配图片与合成片段，并保留归一化中心位置及位置/锚点动画；已知源尺寸的 free `contain` 会获得明确画框，未探测尺寸的源保持响应式，free `cover`/`fill` 保持铺满，声音不变。每边为 1–16,384 px。只改序列设置而保留剪辑几何时，调用 `sequence.update`。改完后检查 MCP 回执 revision 与时间线，并用 `preview.render_frame` 验证重要时刻。
 
 需要查看打开的桌面预览时，先读 `desktop.selection_context` 确认 `fresh: true`，再用 `desktop.playback_control` 的 `seek`、`play`、`pause` 控制当前序列；使用 `solo_tracks` 并提供完整的音轨 ID 集合可独听指定轨道，空集合清除独奏。要循环检查或审核一段内容，可调用 `set_range` 传入微秒单位的 `start_us` 和排他 `end_us`，再调用 `play_range`；时间会吸附到序列帧。`clear_range` 清除临时范围。导出桌面已标记的区间时，从新鲜上下文读取 `playback.marked_range` 与 `project_revision`，然后用它们填充 `render.start` 的 `from_us`/`to_us` 和 revision。桌面 `Export…` 菜单以及范围控制上的 `EXPORT` 可直接输出 MP4。独奏与范围只影响原生桌面状态和播放，不修改工程或导出参数；当前范围可从桌面上下文读取。
 

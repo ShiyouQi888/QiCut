@@ -31,6 +31,11 @@ pub use qicut_canvas_material_library::{
     QiCutCanvasMaterial, QiCutCanvasMaterialKind, qicut_canvas_material,
     qicut_canvas_material_catalog,
 };
+#[path = "QiCutSequenceFrames.rs"]
+mod qicut_sequence_frames;
+pub use qicut_sequence_frames::{
+    qicut_sequence_canvas_for_ratio, qicut_sequence_first_picture_size,
+};
 #[path = "QiCutTimelineTransitions.rs"]
 mod qicut_timeline_transitions;
 pub use qicut_timeline_transitions::*;

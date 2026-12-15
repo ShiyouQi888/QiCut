@@ -13,7 +13,7 @@
 
 ## 修改规则
 
-- **更改序列画幅**：用户要把现有画面适配到新的宽高时，调用 `sequence.reframe`，读取当前工程 revision 和序列尺寸，每边限制在 1–16384 px。它会在一个可撤销核心事务中适配画面片段及位置/锚点动画；声音片段不变。只想修改名称、帧率、音频采样率或尺寸但保留现有几何时，使用 `sequence.update`。完成后重新检查时间线并用 `preview.render_frame` 查看主体画面。
+- **更改序列画幅**：用户指定 OpenFilm 常用画幅时先调用只读 `sequence.frame_presets`，它会按当前短边解析 11 种比例并报告可用的 Original；然后把选中宽高和最新 revision 传给 `sequence.reframe`。也可对自定义尺寸直接调用 `sequence.reframe`，宽高每边限制 1–16384 px。它会在一个可撤销核心事务中适配画面片段及位置/锚点动画；声音片段不变。只想修改名称、帧率、音频采样率或尺寸但保留现有几何时，使用 `sequence.update`。完成后重新检查时间线并用 `preview.render_frame` 查看主体画面。
 
 - **多片段动画批量设置**：同一序列要为多个镜头写入关键帧时，使用 `timeline.set_keyframes_batch`；一次可修改最多 999 个不同片段，每个片段最多提交 32 条不同属性轨。所有目标共享一个 revision-checked 可撤销事务；只替换列出的属性轨，其他动画保留。先读取目标序列、片段和 revision，成功后用回执的新 revision 继续，并用 `timeline.inspect` 与 `preview.render_frame` 检查结果。
 - **多片段关键帧局部修改**：只想跨片段插入/更新/删除具体时间点时，用 `timeline.patch_keyframes`，每次最多 2048 条 `upsert`/`remove`。Upsert 只覆盖完全相同的 clip/property/time key，其它时间和轨道保留；remove 必须匹配现存时间点。先读回目标动画，确认所有目标位于同一序列与未锁定轨道且 `(clip_id, property, at_us)` 不重复；整个 patch 共用一次 revision-checked 可撤销事务。需要重写整条属性轨时才用 `timeline.set_keyframes_batch`。

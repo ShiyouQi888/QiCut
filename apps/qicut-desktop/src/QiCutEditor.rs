@@ -8612,6 +8612,38 @@ pub(super) fn qicut_update_selected_sequence_settings(
     Ok(())
 }
 
+pub(super) fn qicut_selected_sequence_frame_dimensions(
+    width_ratio: u32,
+    height_ratio: u32,
+) -> Option<(u32, u32)> {
+    let (_, project, sequence_id) = qicut_operation_context().ok()?;
+    let sequence = project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == sequence_id)?;
+    qicut_project::qicut_sequence_canvas_for_ratio(
+        sequence.width,
+        sequence.height,
+        width_ratio,
+        height_ratio,
+    )
+}
+
+pub(super) fn qicut_selected_sequence_original_dimensions() -> Option<(u32, u32)> {
+    let (_, project, sequence_id) = qicut_operation_context().ok()?;
+    let sequence = project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == sequence_id)?;
+    let original = qicut_project::qicut_sequence_first_picture_size(&project, sequence)?;
+    qicut_project::qicut_sequence_canvas_for_ratio(
+        sequence.width,
+        sequence.height,
+        original.width,
+        original.height,
+    )
+}
+
 pub(super) fn qicut_reframe_selected_sequence_canvas(
     width: u32,
     height: u32,

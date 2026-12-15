@@ -834,6 +834,12 @@ pub struct QiCutSequenceReframeInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutSequenceFramePresetsInput {
+    pub project_id: String,
+    pub sequence_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutSequenceDeleteInput {
     pub project_id: String,
     pub expected_revision: u64,
@@ -6672,6 +6678,7 @@ impl QiCutMcpServer {
                 "canvas.to_timeline",
                 "sequence.create",
                 "sequence.update",
+                "sequence.frame_presets",
                 "sequence.reframe",
                 "sequence.delete",
                 "project.import_openfilm",
@@ -12511,8 +12518,88 @@ impl QiCutMcpServer {
     }
 
     #[tool(
+        name = "sequence.frame_presets",
+        description = "List the OpenFilm canvas ratio presets resolved to even-pixel dimensions for a sequence, keeping its current short side. Also reports the Original size based on the earliest picture clip with known source dimensions. Read-only; pass a returned width and height to sequence.reframe. Custom ratios are supported by sequence.reframe using explicit dimensions. The ratio range is 1:4 through 4:1, with canvas sides capped at 8192 pixels for these presets.",
+        annotations(read_only_hint = true)
+    )]
+    fn sequence_frame_presets(
+        &self,
+        Parameters(input): Parameters<QiCutSequenceFramePresetsInput>,
+    ) -> Json<QiCutToolResponse> {
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        let Some(sequence) = project
+            .sequences
+            .iter()
+            .find(|sequence| sequence.id == input.sequence_id)
+        else {
+            return Self::response_error("NOT_FOUND", "The requested sequence was not found");
+        };
+        const PRESETS: [(&str, &str, u32, u32); 11] = [
+            ("16:9", "Landscape", 16, 9),
+            ("21:9", "Cinema", 21, 9),
+            ("4:3", "Classic", 4, 3),
+            ("2.35:1", "CinemaScope", 47, 20),
+            ("2:1", "Wide", 2, 1),
+            ("1.85:1", "Cinema", 37, 20),
+            ("9:16", "Portrait", 9, 16),
+            ("3:4", "Portrait", 3, 4),
+            ("9:19.5", "Phone", 6, 13),
+            ("1:1", "Square", 1, 1),
+            ("1:2", "Tall", 1, 2),
+        ];
+        let presets = PRESETS
+            .into_iter()
+            .filter_map(|(id, label, ratio_width, ratio_height)| {
+                let (width, height) = qicut_project::qicut_sequence_canvas_for_ratio(
+                    sequence.width,
+                    sequence.height,
+                    ratio_width,
+                    ratio_height,
+                )?;
+                Some(json!({
+                    "id": id,
+                    "label": label,
+                    "width": width,
+                    "height": height,
+                    "current": sequence.width == width && sequence.height == height
+                }))
+            })
+            .collect::<Vec<_>>();
+        let original = qicut_project::qicut_sequence_first_picture_size(&project, sequence)
+            .and_then(|size| {
+                qicut_project::qicut_sequence_canvas_for_ratio(
+                    sequence.width,
+                    sequence.height,
+                    size.width,
+                    size.height,
+                )
+            })
+            .map(|(width, height)| {
+                json!({
+                    "available": true,
+                    "width": width,
+                    "height": height,
+                    "current": sequence.width == width && sequence.height == height
+                })
+            })
+            .unwrap_or_else(|| json!({"available": false}));
+        Self::response_ok(json!({
+            "sequence_id": sequence.id,
+            "current": {"width": sequence.width, "height": sequence.height},
+            "preserves": "the current canvas short side",
+            "rounding": "nearest even pixel",
+            "maximum_preset_side": 8192,
+            "presets": presets,
+            "original": original
+        }))
+    }
+
+    #[tool(
         name = "sequence.reframe",
-        description = "Change a sequence canvas and fit every picture clip to the new frame as one undoable edit. Clip centers and fitted sizes keep their proportional placement; free contain clips become explicit fitted boxes, free cover/fill clips stay full-canvas, sound clips are unchanged, and position/anchor animation keyframes plus replaceable motion snapshots are remapped. Width and height must each be 1..=16384 pixels. Use sequence.update for changing settings without reframing picture geometry."
+        description = "Change a sequence canvas and fit every picture clip to the new frame as one undoable edit. Clip centers and fitted sizes keep their proportional placement; free contain clips with known dimensions become fitted boxes, unknown free-contain clips stay responsive, free cover/fill clips stay full-canvas, sound clips are unchanged, and position/anchor animation keyframes plus replaceable motion snapshots are remapped. Width and height must each be 1..=16384 pixels. Use sequence.frame_presets to resolve OpenFilm ratio presets, and sequence.update to change settings without reframing picture geometry."
     )]
     async fn sequence_reframe(
         &self,

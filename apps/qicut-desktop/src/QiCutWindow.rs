@@ -403,6 +403,7 @@ const QICUT_CONTROL_SEQUENCE_AUDIO_RATE: u16 = 4235;
 const QICUT_CONTROL_SEQUENCE_SETTINGS_SAVE: u16 = 4236;
 const QICUT_CONTROL_SEQUENCE_SETTINGS_CANCEL: u16 = 4237;
 const QICUT_CONTROL_SEQUENCE_SETTINGS_REFRAME: u16 = 4282;
+const QICUT_CONTROL_SEQUENCE_FRAME_PRESETS: u16 = 4283;
 const QICUT_CONTROL_MEDIA_NAME: u16 = 4238;
 const QICUT_CONTROL_MEDIA_NAME_APPLY: u16 = 4239;
 const QICUT_CONTROL_REVIEW_BODY: u16 = 4240;
@@ -2667,10 +2668,8 @@ unsafe fn qicut_create_sequence_settings_controls(hwnd: HWND) {
     for (id, label) in [
         (QICUT_CONTROL_SEQUENCE_SETTINGS_SAVE, "Save Settings"),
         (QICUT_CONTROL_SEQUENCE_SETTINGS_CANCEL, "Cancel"),
-        (
-            QICUT_CONTROL_SEQUENCE_SETTINGS_REFRAME,
-            "Resize & Fit Canvas",
-        ),
+        (QICUT_CONTROL_SEQUENCE_FRAME_PRESETS, "Frame…"),
+        (QICUT_CONTROL_SEQUENCE_SETTINGS_REFRAME, "Resize & Fit"),
     ] {
         unsafe {
             CreateWindowExW(
@@ -4185,7 +4184,7 @@ unsafe fn qicut_layout_sequence_settings_controls(hwnd: HWND) {
                     .any(|sequence| Some(&sequence.id) == state.selected_sequence_id.as_ref())
             })
     });
-    let settings = settings_open && timeline_top >= 480 && available_width >= 180;
+    let settings = settings_open && timeline_top >= 480 && available_width >= 248;
     let name = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_SEQUENCE_NAME)) };
     let width = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_SEQUENCE_WIDTH)) };
     let height = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_SEQUENCE_HEIGHT)) };
@@ -4197,6 +4196,8 @@ unsafe fn qicut_layout_sequence_settings_controls(hwnd: HWND) {
     let save = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_SEQUENCE_SETTINGS_SAVE)) };
     let cancel = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_SEQUENCE_SETTINGS_CANCEL)) };
     let reframe = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_SEQUENCE_SETTINGS_REFRAME)) };
+    let frame_presets =
+        unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_SEQUENCE_FRAME_PRESETS)) };
     let field_width = ((available_width - 24) / 2).max(1);
     let visible = if settings { SW_SHOW } else { SW_HIDE };
     unsafe {
@@ -4215,7 +4216,8 @@ unsafe fn qicut_layout_sequence_settings_controls(hwnd: HWND) {
         MoveWindow(audio_rate, left + 16, 302, available_width, 24, 1);
         MoveWindow(save, left + 16, 346, 124, 28, 1);
         MoveWindow(cancel, left + 148, 346, 90, 28, 1);
-        MoveWindow(reframe, left + 16, 382, 180, 28, 1);
+        MoveWindow(frame_presets, left + 16, 382, 100, 28, 1);
+        MoveWindow(reframe, left + 124, 382, 140, 28, 1);
         for control in [
             name,
             width,
@@ -4226,6 +4228,7 @@ unsafe fn qicut_layout_sequence_settings_controls(hwnd: HWND) {
             save,
             cancel,
             reframe,
+            frame_presets,
         ] {
             ShowWindow(control, visible);
         }
@@ -5538,6 +5541,82 @@ unsafe fn qicut_save_sequence_settings_from_controls(hwnd: HWND) -> Result<(), S
     )
 }
 
+unsafe fn qicut_show_sequence_frame_preset_menu(hwnd: HWND) -> Result<(), String> {
+    const FRAMES: [(u32, u32, &str); 11] = [
+        (16, 9, "16:9   Landscape"),
+        (21, 9, "21:9   Cinema"),
+        (4, 3, "4:3   Classic"),
+        (47, 20, "2.35:1   CinemaScope"),
+        (2, 1, "2:1"),
+        (37, 20, "1.85:1"),
+        (9, 16, "9:16   Portrait"),
+        (3, 4, "3:4"),
+        (6, 13, "9:19.5   Phone"),
+        (1, 1, "1:1   Square"),
+        (1, 2, "1:2"),
+    ];
+    let menu = unsafe { CreatePopupMenu() };
+    if menu.is_null() {
+        return Err("Windows could not create the sequence frame menu".to_owned());
+    }
+    let result = (|| {
+        for (index, (_, _, label)) in FRAMES.iter().enumerate() {
+            let label = qicut_wide(label);
+            if unsafe { AppendMenuW(menu, MF_STRING, index + 1, label.as_ptr()) } == 0 {
+                return Err("Windows could not populate the sequence frame menu".to_owned());
+            }
+        }
+        if unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) } == 0 {
+            return Err("Windows could not separate the Original frame choice".to_owned());
+        }
+        let original_available =
+            qicut_editor::qicut_selected_sequence_original_dimensions().is_some();
+        let original_label = qicut_wide("Original   First picture shape");
+        let original_flags = MF_STRING | if original_available { 0 } else { MF_GRAYED };
+        if unsafe { AppendMenuW(menu, original_flags, 12, original_label.as_ptr()) } == 0 {
+            return Err("Windows could not populate the Original frame choice".to_owned());
+        }
+        let mut point = POINT::default();
+        if unsafe { GetCursorPos(&mut point) } == 0 {
+            return Err("Windows could not read the sequence frame menu position".to_owned());
+        }
+        Ok(unsafe {
+            TrackPopupMenu(
+                menu,
+                TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                point.x,
+                point.y,
+                0,
+                hwnd,
+                null(),
+            ) as u32
+        })
+    })();
+    unsafe { DestroyMenu(menu) };
+    let choice = result?;
+    if choice == 0 {
+        return Ok(());
+    }
+    let dimensions = if choice == 12 {
+        qicut_editor::qicut_selected_sequence_original_dimensions()
+    } else {
+        FRAMES
+            .get(choice.saturating_sub(1) as usize)
+            .and_then(|(ratio_width, ratio_height, _)| {
+                qicut_editor::qicut_selected_sequence_frame_dimensions(*ratio_width, *ratio_height)
+            })
+    }
+    .ok_or_else(|| "The selected sequence frame could not be resolved".to_owned())?;
+    for (control_id, dimension) in [
+        (QICUT_CONTROL_SEQUENCE_WIDTH, dimensions.0),
+        (QICUT_CONTROL_SEQUENCE_HEIGHT, dimensions.1),
+    ] {
+        let control = unsafe { GetDlgItem(hwnd, i32::from(control_id)) };
+        unsafe { SetWindowTextW(control, qicut_wide(&dimension.to_string()).as_ptr()) };
+    }
+    Ok(())
+}
+
 unsafe fn qicut_reframe_sequence_canvas_from_controls(hwnd: HWND) -> Result<(), String> {
     let parse_dimension = |control_id: u16, field_name: &str| -> Result<u32, String> {
         let value = unsafe { qicut_read_control_text(hwnd, control_id)? };
@@ -6324,6 +6403,9 @@ unsafe fn qicut_handle_command(hwnd: HWND, command: u16) {
         }
         QICUT_CONTROL_SEQUENCE_SETTINGS_SAVE => unsafe {
             qicut_save_sequence_settings_from_controls(hwnd)
+        },
+        QICUT_CONTROL_SEQUENCE_FRAME_PRESETS => unsafe {
+            qicut_show_sequence_frame_preset_menu(hwnd)
         },
         QICUT_CONTROL_SEQUENCE_SETTINGS_REFRAME => unsafe {
             qicut_reframe_sequence_canvas_from_controls(hwnd)

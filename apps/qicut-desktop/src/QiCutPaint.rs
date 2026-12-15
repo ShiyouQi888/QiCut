@@ -2034,7 +2034,7 @@ unsafe fn qicut_draw_inspector(
                 return;
             };
             qicut_draw_text(hdc, left + 16, 94, "SEQUENCE SETTINGS", QICUT_TEXT);
-            if bottom < 480 || right - left < 212 {
+            if bottom < 480 || right - left < 280 {
                 qicut_draw_text(
                     hdc,
                     left + 16,
