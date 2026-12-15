@@ -29,6 +29,10 @@ jobs:
         with:
           components: clippy, rustfmt
 
+      - name: Check QiCut source and package naming
+        shell: pwsh
+        run: .\QiCut-Check-Source-Naming.ps1
+
       - name: Check formatting
         run: cargo fmt --all -- --check
 
