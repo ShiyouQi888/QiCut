@@ -5258,6 +5258,14 @@ pub(super) fn qicut_add_canvas_history_asset_at(
     qicut_add_canvas_asset_at(asset_id, x_px, y_px, true)
 }
 
+pub(super) fn qicut_add_canvas_uploaded_asset_at(
+    asset_id: &str,
+    x_px: f64,
+    y_px: f64,
+) -> Result<(), String> {
+    qicut_add_canvas_asset_at(asset_id, x_px, y_px, false)
+}
+
 fn qicut_add_canvas_asset_at(
     asset_id: &str,
     x_px: f64,
@@ -6834,6 +6842,66 @@ pub(super) fn qicut_canvas_made_history_menu() -> Option<Vec<(String, String)>> 
             };
             (asset.id.clone(), label)
         })
+        .collect();
+    Some(entries)
+}
+
+pub(super) fn qicut_canvas_uploaded_history_menu() -> Option<Vec<(String, String)>> {
+    let state = qicut_lock_state()?;
+    if state.busy || !state.canvas_panel_open || state.canvas_generation_active.is_some() {
+        return None;
+    }
+    let project = state.project.as_ref()?;
+    let board_id = state.selected_canvas_board_id.as_deref()?;
+    let board = project.canvases.iter().find(|board| board.id == board_id)?;
+    let mut seen_assets = HashSet::new();
+    let entries = board
+        .nodes
+        .iter()
+        .filter_map(|node| {
+            let QiCutCanvasNodeKind::Asset { asset_id, title } = &node.kind else {
+                return None;
+            };
+            if !seen_assets.insert(asset_id.as_str()) {
+                return None;
+            }
+            let asset = project.assets.iter().find(|asset| asset.id == *asset_id)?;
+            let name = title
+                .as_deref()
+                .filter(|title| !title.trim().is_empty())
+                .or(asset
+                    .metadata
+                    .display_name
+                    .as_deref()
+                    .filter(|name| !name.trim().is_empty()))
+                .map(str::to_owned)
+                .or_else(|| {
+                    Path::new(&asset.relative_path)
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .map(str::to_owned)
+                })
+                .unwrap_or_else(|| asset.id.clone());
+            let kind = match asset.kind {
+                QiCutAssetKind::Image => "Image",
+                QiCutAssetKind::Video => "Video",
+                QiCutAssetKind::Audio => "Audio",
+            };
+            let name = name
+                .chars()
+                .map(|character| {
+                    if character.is_control() {
+                        ' '
+                    } else {
+                        character
+                    }
+                })
+                .collect::<String>();
+            let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+            let name: String = name.chars().take(80).collect();
+            Some((asset.id.clone(), format!("{kind}: {name}")))
+        })
+        .take(50)
         .collect();
     Some(entries)
 }

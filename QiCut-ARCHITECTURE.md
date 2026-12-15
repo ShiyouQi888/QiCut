@@ -185,7 +185,7 @@ Animated `filter_drop_shadow` is a typed QiCut keyframe value shared by timeline
 
 ## Canvas generated media history
 
-Canvas right-click Made history lists the 50 newest registered assets with generation provenance from the active project. Selecting one creates a media node at the pointer position through a revision-checked undoable board edit. MCP `canvas.history.list` exposes the same project-scoped generated results to AI clients; cross-project browsing and media copying are not part of this native menu.
+Canvas right-click Made history lists the 50 newest registered assets with generation provenance from the active project. Uploaded history lists unique media assets attached to the current board in node order. Selecting either item creates a media node at the pointer position through an undoable board edit; generated history entries are rechecked for provenance before placement. MCP `canvas.history.list` exposes the same project-scoped generated and board-uploaded assets to AI clients; cross-project browsing and media copying are not part of these native menus.
 
 ## Color transform roles
 

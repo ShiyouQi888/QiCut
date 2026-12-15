@@ -240,6 +240,8 @@ const QICUT_MENU_CANVAS_OUTPUT_BASE: u32 = 12_310;
 const QICUT_MENU_CANVAS_OUTPUT_COUNT: u32 = 50;
 const QICUT_MENU_CANVAS_HISTORY_BASE: u32 = 0x6000_0000;
 const QICUT_MENU_CANVAS_HISTORY_COUNT: usize = 50;
+const QICUT_MENU_CANVAS_UPLOAD_BASE: u32 = 0x6100_0000;
+const QICUT_MENU_CANVAS_UPLOAD_COUNT: usize = 50;
 const QICUT_MENU_CANVAS_NOTE_RESTORE_BASE: u32 = 0x7000_0000;
 const QICUT_MENU_CANVAS_NOTE_REMOVE_BASE: u32 = 0x7001_0000;
 const QICUT_MENU_CANVAS_NOTE_VERSION_COUNT: u32 = 50;
@@ -9645,6 +9647,7 @@ unsafe fn qicut_handle_canvas_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
     let generation_outputs = qicut_editor::qicut_canvas_generation_output_menu_state();
     let generation_asset = qicut_editor::qicut_canvas_generation_attach_asset_menu();
     let made_history = qicut_editor::qicut_canvas_made_history_menu();
+    let uploaded_history = qicut_editor::qicut_canvas_uploaded_history_menu();
     let note_versions = qicut_editor::qicut_canvas_note_version_menu();
     let menu = unsafe { CreatePopupMenu() };
     if menu.is_null() {
@@ -9661,6 +9664,7 @@ unsafe fn qicut_handle_canvas_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
     ]
     .map(|(id, label, enabled)| (id, enabled, qicut_wide(label)));
     let mut history_labels = Vec::new();
+    let mut upload_labels = Vec::new();
     let menu_result = (|| {
         for (index, (id, enabled, label)) in labels.iter().enumerate() {
             if index == 4 && unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) } == 0 {
@@ -9765,6 +9769,56 @@ unsafe fn qicut_handle_canvas_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
                 }
             }
         }
+        if let Some(history) = uploaded_history.as_ref() {
+            let history_menu = unsafe { CreatePopupMenu() };
+            if history_menu.is_null() {
+                return Err("Windows could not create the Canvas uploaded history menu".to_owned());
+            }
+            let history_heading = qicut_wide("Uploaded history");
+            if unsafe {
+                AppendMenuW(
+                    menu,
+                    MF_POPUP | MF_STRING,
+                    history_menu as usize,
+                    history_heading.as_ptr(),
+                )
+            } == 0
+            {
+                unsafe { DestroyMenu(history_menu) };
+                return Err("Windows could not attach the Canvas uploaded history menu".to_owned());
+            }
+            upload_labels.reserve(history.len().min(QICUT_MENU_CANVAS_UPLOAD_COUNT));
+            for (index, (_, label)) in history
+                .iter()
+                .take(QICUT_MENU_CANVAS_UPLOAD_COUNT)
+                .enumerate()
+            {
+                upload_labels.push(qicut_wide(label));
+                if unsafe {
+                    AppendMenuW(
+                        history_menu,
+                        MF_STRING,
+                        (QICUT_MENU_CANVAS_UPLOAD_BASE + index as u32) as usize,
+                        upload_labels
+                            .last()
+                            .expect("upload label was added")
+                            .as_ptr(),
+                    )
+                } == 0
+                {
+                    return Err("Windows could not list Canvas uploaded history".to_owned());
+                }
+            }
+            if history.is_empty() {
+                let empty_label = qicut_wide("No media cards on this board");
+                if unsafe {
+                    AppendMenuW(history_menu, MF_STRING | MF_GRAYED, 0, empty_label.as_ptr())
+                } == 0
+                {
+                    return Err("Windows could not label empty Canvas uploaded history".to_owned());
+                }
+            }
+        }
         if let Some(versions) = note_versions {
             let history_menu = unsafe { CreatePopupMenu() };
             if history_menu.is_null() {
@@ -9861,6 +9915,9 @@ unsafe fn qicut_handle_canvas_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
     let history_index = command
         .checked_sub(QICUT_MENU_CANVAS_HISTORY_BASE)
         .filter(|index| (*index as usize) < QICUT_MENU_CANVAS_HISTORY_COUNT);
+    let upload_index = command
+        .checked_sub(QICUT_MENU_CANVAS_UPLOAD_BASE)
+        .filter(|index| (*index as usize) < QICUT_MENU_CANVAS_UPLOAD_COUNT);
     let result = if let Some(index) = note_restore_index {
         qicut_editor::qicut_restore_canvas_note_version(index as usize)
     } else if let Some(index) = note_remove_index {
@@ -9876,6 +9933,20 @@ unsafe fn qicut_handle_canvas_context_click(hwnd: HWND, lparam: LPARAM) -> bool 
             .unwrap_or_else(|| {
                 Err(
                     "The selected Canvas history item or placement point is no longer available"
+                        .to_owned(),
+                )
+            })
+    } else if let Some(index) = upload_index {
+        uploaded_history
+            .as_ref()
+            .and_then(|history| history.get(index as usize))
+            .zip(history_position)
+            .map(|((asset_id, _), (x_px, y_px))| {
+                qicut_editor::qicut_add_canvas_uploaded_asset_at(asset_id, x_px, y_px)
+            })
+            .unwrap_or_else(|| {
+                Err(
+                    "The selected Canvas upload or placement point is no longer available"
                         .to_owned(),
                 )
             })
