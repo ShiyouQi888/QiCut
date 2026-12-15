@@ -220,6 +220,7 @@ pub(super) fn qicut_compound_timeline_clips(
         layers: Vec::new(),
         source_document_path: None,
         timeline_sequence_id: Some(nested_sequence_id.to_owned()),
+        provenance: None,
         timeline_track_origins: track_origins,
     };
 

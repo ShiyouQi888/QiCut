@@ -2195,6 +2195,9 @@ pub struct QiCutComposition {
     /// `None` keeps legacy layer-based compositions unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeline_sequence_id: Option<String>,
+    /// Optional source and license metadata for imported native compositions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<QiCutAssetProvenance>,
     /// Original timeline lanes retained for a safe editable ungroup operation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub timeline_track_origins: Vec<QiCutCompositionTimelineTrackOrigin>,
@@ -3723,7 +3726,7 @@ impl QiCutProject {
                     || provenance.source.chars().any(char::is_control)
                     || provenance.license.as_ref().is_some_and(|license| {
                         license.trim().is_empty()
-                            || license.chars().count() > 128
+                            || license.chars().count() > 200
                             || license.chars().any(char::is_control)
                     })
                     || provenance.attribution.as_ref().is_some_and(|attribution| {
@@ -4647,6 +4650,31 @@ impl QiCutProject {
                     "invalid_composition_source_document",
                     &format!("{composition_path}.source_document_path"),
                     "A migrated source document must be a bounded safe relative HTML path.",
+                );
+            }
+            if composition.provenance.as_ref().is_some_and(|provenance| {
+                provenance.source.trim().is_empty()
+                    || provenance.source.chars().count() > 2048
+                    || provenance.source.chars().any(char::is_control)
+                    || provenance.license.as_ref().is_some_and(|license| {
+                        license.trim().is_empty()
+                            || license.chars().count() > 200
+                            || license.chars().any(char::is_control)
+                    })
+                    || provenance.attribution.as_ref().is_some_and(|attribution| {
+                        attribution.chars().count() > 512
+                            || attribution.chars().any(char::is_control)
+                    })
+                    || provenance
+                        .generation
+                        .as_ref()
+                        .is_some_and(|generation| generation.validate().is_err())
+            }) {
+                push_diagnostic(
+                    &mut diagnostics,
+                    "invalid_composition_provenance",
+                    &format!("{composition_path}.provenance"),
+                    "Composition provenance must use bounded, non-empty source and license metadata without control characters.",
                 );
             }
             if let Some(sequence_id) = composition.timeline_sequence_id.as_deref()

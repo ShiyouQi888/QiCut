@@ -2662,6 +2662,7 @@ fn qicut_transition_add_white_overlay(
         }],
         source_document_path: None,
         timeline_sequence_id: None,
+        provenance: None,
         timeline_track_origins: Vec::new(),
     };
     let overlay_clip = QiCutClip {

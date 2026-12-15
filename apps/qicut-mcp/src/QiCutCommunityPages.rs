@@ -7,7 +7,7 @@ use serde_json::Value;
 
 #[derive(Clone, Debug, Serialize)]
 pub(super) struct QiCutCommunityPageItem {
-    /// Exact, versioned package ID accepted by `media.community_preview`.
+    /// Exact, versioned package ID accepted by `media.community_preview` and page application.
     pub id: String,
     pub community_asset_id: String,
     pub source_id: String,
@@ -29,7 +29,7 @@ pub(super) struct QiCutCommunityPageItem {
     pub package_size_bytes: u64,
     pub poster_file_size_bytes: u64,
     pub poster_file_sha256: String,
-    /// Package application is deliberately reported as unavailable until native import exists.
+    /// True when QiCut has a native page-application operation for this category.
     pub native_application_supported: bool,
 }
 
@@ -38,6 +38,8 @@ pub(super) struct QiCutCommunityPageRecord {
     pub item: QiCutCommunityPageItem,
     pub poster_sha256: String,
     pub poster_bytes: u64,
+    pub saved_file: super::QiCutCommunityBlobManifest,
+    pub overlay_file: Option<super::QiCutCommunityBlobManifest>,
 }
 
 pub(super) fn qicut_decode_community_page_item(
@@ -137,6 +139,8 @@ pub(super) fn qicut_decode_community_page_item(
 
     let mut package_size_bytes = 0u64;
     let mut poster = None;
+    let mut saved = None;
+    let mut overlay = None;
     for (file_name, file) in files {
         let manifest =
             super::qicut_decode_community_blob(file, super::QICUT_COMMUNITY_MAX_FILE_BYTES)?;
@@ -145,9 +149,19 @@ pub(super) fn qicut_decode_community_page_item(
             .ok_or_else(|| "community page package size exceeds the supported range".to_owned())?;
         if file_name == "poster.jpg" {
             poster = Some(manifest);
+        } else if file_name == "saved.json" {
+            saved = Some(manifest);
+        } else if file_name == "files/overlay.html" {
+            overlay = Some(manifest);
         }
     }
     let poster = poster.ok_or_else(|| "community page poster is missing".to_owned())?;
+    let saved_file = saved.ok_or_else(|| "community page saved.json is missing".to_owned())?;
+    let overlay_file = if category == "template" {
+        None
+    } else {
+        Some(overlay.ok_or_else(|| "community page overlay.html is missing".to_owned())?)
+    };
 
     let (group_id, group_name, group_by, license) = if let Some(pack) = packs.get(source_id) {
         if !pack.by.eq_ignore_ascii_case(&by) || !pack.item_ids.iter().any(|item| item == source_id)
@@ -202,11 +216,37 @@ pub(super) fn qicut_decode_community_page_item(
             package_size_bytes,
             poster_file_size_bytes: poster.bytes,
             poster_file_sha256: poster.sha256.clone(),
-            native_application_supported: false,
+            native_application_supported: category != "template",
         },
         poster_sha256: poster.sha256,
         poster_bytes: poster.bytes,
+        saved_file,
+        overlay_file,
     })
+}
+
+pub(super) fn qicut_validate_community_page_saved_json(
+    bytes: &[u8],
+    expected_duration_ms: u64,
+) -> Result<(), String> {
+    let saved: Value = serde_json::from_slice(bytes)
+        .map_err(|_| "community page saved.json is not valid JSON".to_owned())?;
+    if saved.get("version").and_then(Value::as_u64) != Some(2)
+        || saved.get("kind").and_then(Value::as_str) != Some("clip")
+        || saved.get("durationMs").and_then(Value::as_u64) != Some(expected_duration_ms)
+        || saved
+            .get("clip")
+            .and_then(Value::as_object)
+            .and_then(|clip| clip.get("src"))
+            .and_then(Value::as_str)
+            != Some("overlay.html")
+    {
+        return Err(
+            "community effect/transition saved.json does not match the validated page schema"
+                .to_owned(),
+        );
+    }
+    Ok(())
 }
 
 pub(super) fn qicut_community_page_search_text(item: &QiCutCommunityPageItem) -> String {

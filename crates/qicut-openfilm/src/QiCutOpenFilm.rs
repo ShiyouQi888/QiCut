@@ -2189,6 +2189,7 @@ impl QiCutOpenFilmImporter {
             layers,
             source_document_path: Some(page_relative_path.clone()),
             timeline_sequence_id: None,
+            provenance: None,
             timeline_track_origins: Vec::new(),
         };
         let mut diagnostics = page.diagnostics;

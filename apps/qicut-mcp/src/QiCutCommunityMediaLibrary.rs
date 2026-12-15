@@ -139,6 +139,21 @@ pub struct QiCutCommunityMediaDownload {
     pub catalog_stale: bool,
 }
 
+pub struct QiCutCommunityPageDownload {
+    pub community_asset_id: String,
+    pub source_id: String,
+    pub category: String,
+    pub version: u64,
+    pub revision: String,
+    pub name: BTreeMap<String, String>,
+    pub by: String,
+    pub license: Option<String>,
+    pub duration_ms: u64,
+    pub overlay_html: Vec<u8>,
+    pub manifest_sha256: String,
+    pub catalog_stale: bool,
+}
+
 pub struct QiCutCommunityMediaPreview {
     pub item: Value,
     pub content_type: String,
@@ -465,8 +480,12 @@ pub fn qicut_download_community_media_item(
     }
     let (catalog, stale, _, _) = qicut_get_community_media_catalog(true)?;
     let record = catalog.records.iter().find(|record| record.item.id == stable_id).ok_or_else(|| {
-        if catalog.pages.iter().any(|record| record.item.id == stable_id) {
-            "community effect, transition, and template packages currently support discovery and poster preview only; native import is unavailable".to_owned()
+        if let Some(record) = catalog.pages.iter().find(|record| record.item.id == stable_id) {
+            if matches!(record.item.category.as_str(), "effect" | "transition") {
+                "community effect and transition packages are applied with clip.apply_community_page, not imported as media assets".to_owned()
+            } else {
+                "community templates currently support discovery and poster preview only; native group import is unavailable".to_owned()
+            }
         } else {
             "community media item is not present in the refreshed catalog".to_owned()
         }
@@ -477,6 +496,48 @@ pub fn qicut_download_community_media_item(
         item: record.item.clone(),
         extension: record.extension.clone(),
         bytes,
+        manifest_sha256: catalog.manifest_sha256,
+        catalog_stale: stale,
+    })
+}
+
+/// Fetch the catalog-pinned, static HTML bundle for one effect or transition page.
+pub fn qicut_download_community_page(
+    stable_id: &str,
+) -> Result<QiCutCommunityPageDownload, String> {
+    if stable_id.is_empty() || stable_id.len() > 512 || stable_id.chars().any(char::is_control) {
+        return Err("community page ID is invalid".to_owned());
+    }
+    let (catalog, stale, _, _) = qicut_get_community_media_catalog(true)?;
+    let record = catalog
+        .pages
+        .iter()
+        .find(|record| record.item.id == stable_id)
+        .ok_or_else(|| {
+            "community effect or transition is not present in the refreshed catalog".to_owned()
+        })?;
+    let overlay_file = record.overlay_file.as_ref().ok_or_else(|| {
+        "community templates are not yet available for native page import".to_owned()
+    })?;
+    let saved_json =
+        qicut_fetch_verified_community_blob(&record.saved_file.sha256, record.saved_file.bytes)?;
+    let overlay_html =
+        qicut_fetch_verified_community_blob(&overlay_file.sha256, overlay_file.bytes)?;
+    qicut_community_pages::qicut_validate_community_page_saved_json(
+        &saved_json,
+        record.item.duration_ms,
+    )?;
+    Ok(QiCutCommunityPageDownload {
+        community_asset_id: record.item.community_asset_id.clone(),
+        source_id: record.item.source_id.clone(),
+        category: record.item.category.clone(),
+        version: record.item.version,
+        revision: record.item.revision.clone(),
+        name: record.item.name.clone(),
+        by: record.item.by.clone(),
+        license: record.item.license.clone(),
+        duration_ms: record.item.duration_ms,
+        overlay_html,
         manifest_sha256: catalog.manifest_sha256,
         catalog_stale: stale,
     })

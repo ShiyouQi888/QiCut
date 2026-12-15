@@ -1053,6 +1053,13 @@ pub enum QiCutEditCommand {
         start_us: u64,
         duration_us: u64,
     },
+    ImportCommunityPageClip {
+        sequence_id: String,
+        track_id: String,
+        composition: QiCutComposition,
+        clip_id: String,
+        start_us: u64,
+    },
     CompoundTimelineClips {
         sequence_id: String,
         clip_ids: Vec<String>,
@@ -8471,6 +8478,7 @@ fn apply_command(
                 layers: Vec::new(),
                 source_document_path: None,
                 timeline_sequence_id: None,
+                provenance: None,
                 timeline_track_origins: Vec::new(),
             };
             let clip = QiCutClip {
@@ -8511,6 +8519,123 @@ fn apply_command(
                 .find(|track| track.id == track_id)
                 .expect("track was validated before mutation");
             track.clips.push(clip);
+            Ok(vec![sequence_id, track_id, composition_id, clip_id])
+        }
+        QiCutEditCommand::ImportCommunityPageClip {
+            sequence_id,
+            track_id,
+            mut composition,
+            clip_id,
+            start_us,
+        } => {
+            let sequence = project
+                .sequences
+                .iter()
+                .find(|sequence| sequence.id == sequence_id)
+                .cloned()
+                .ok_or_else(|| QiCutCoreError::NotFound(sequence_id.clone()))?;
+            let track = sequence
+                .tracks
+                .iter()
+                .find(|track| track.id == track_id)
+                .ok_or_else(|| QiCutCoreError::NotFound(track_id.clone()))?;
+            if track.locked {
+                return Err(QiCutCoreError::InvalidOperation(format!(
+                    "track is locked: {track_id}"
+                )));
+            }
+            if track.kind != QiCutTrackKind::Overlay {
+                return Err(QiCutCoreError::InvalidOperation(
+                    "community effect and transition pages require an overlay track".to_owned(),
+                ));
+            }
+            let has_community_provenance =
+                composition.provenance.as_ref().is_some_and(|provenance| {
+                    provenance
+                        .source
+                        .starts_with("qicut://library/openfilm/community/")
+                });
+            if composition.timeline_sequence_id.is_some()
+                || !composition.timeline_track_origins.is_empty()
+                || !has_community_provenance
+                || composition.duration_us == 0
+                || start_us.checked_add(composition.duration_us).is_none()
+            {
+                return Err(QiCutCoreError::InvalidOperation(
+                    "community page composition must be a bounded, provenance-bearing native page"
+                        .to_owned(),
+                ));
+            }
+            if composition.id == clip_id
+                || qicut_project_contains_id(project, &composition.id)
+                || qicut_project_contains_id(project, &clip_id)
+            {
+                return Err(QiCutCoreError::InvalidOperation(
+                    "community page composition or clip ID is already in use".to_owned(),
+                ));
+            }
+            let mut reserved_ids = HashSet::with_capacity(composition.layers.len() + 2);
+            reserved_ids.insert(composition.id.clone());
+            reserved_ids.insert(clip_id.clone());
+            for (layer_index, layer) in composition.layers.iter_mut().enumerate() {
+                let layer_id = (1..=1_000_000_u32)
+                    .map(|suffix| format!("qicut_community_layer_{layer_index}_{suffix}"))
+                    .find(|candidate| {
+                        !reserved_ids.contains(candidate)
+                            && !qicut_project_contains_id(project, candidate)
+                    })
+                    .ok_or_else(|| {
+                        QiCutCoreError::InvalidOperation(
+                            "could not assign a unique community composition layer ID".to_owned(),
+                        )
+                    })?;
+                reserved_ids.insert(layer_id.clone());
+                layer.id = layer_id;
+            }
+            composition.source_document_path = None;
+            let composition_id = composition.id.clone();
+            let duration_us = composition.duration_us;
+            let clip = QiCutClip {
+                id: clip_id.clone(),
+                link_group_id: None,
+                source: QiCutClipSource::Composition {
+                    composition_id: composition_id.clone(),
+                },
+                start_us,
+                source_in_us: 0,
+                source_out_us: duration_us,
+                playback_rate: QiCutRational::ONE,
+                enabled: true,
+                audio_gain: 1.0,
+                audio_pan: 0.0,
+                audio_fade_in_us: 0,
+                audio_fade_out_us: 0,
+                audio_fade_origin_duration_us: 0,
+                audio_fade_offset_us: 0,
+                visual_fade_in_us: 0,
+                visual_fade_out_us: 0,
+                visual_fade_origin_duration_us: 0,
+                visual_fade_offset_us: 0,
+                visual: QiCutClipVisual::default(),
+                animations: Vec::new(),
+                motion_presets: Vec::new(),
+                animation_offset_us: 0,
+            };
+            project.compositions.push(composition);
+            let sequence = project
+                .sequences
+                .iter_mut()
+                .find(|sequence| sequence.id == sequence_id)
+                .expect("sequence was validated before mutation");
+            let track = sequence
+                .tracks
+                .iter_mut()
+                .find(|track| track.id == track_id)
+                .expect("track was validated before mutation");
+            let insertion_index = track
+                .clips
+                .partition_point(|existing| existing.start_us <= start_us);
+            track.clips.insert(insertion_index, clip);
             Ok(vec![sequence_id, track_id, composition_id, clip_id])
         }
         QiCutEditCommand::DeleteComposition { composition_id } => {
