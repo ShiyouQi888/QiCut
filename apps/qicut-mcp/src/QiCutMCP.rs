@@ -217,7 +217,7 @@ use qicut_openrouter_video::{
 };
 use qicut_preferences::{
     QICUT_SAVED_CAPTION_LOOK_LIMIT, QiCutCanvasTemplateStore, QiCutCaptionLookStore,
-    QiCutStillMomentStore,
+    QiCutRecentProjectStore, QiCutStillMomentStore,
 };
 use qicut_project::{
     QICUT_MASK_POLYGON_VERTEX_LIMIT, QICUT_PRODUCT_MARKER, QICUT_TRANSCRIPT_PAGE_LIMIT,
@@ -5678,6 +5678,9 @@ impl QiCutMcpServer {
         let fal_video_jobs = QiCutFalVideoJobs::open(&project_root, &project.project_id)?;
         let volcengine_video_jobs =
             QiCutVolcengineVideoJobs::open(&project_root, &project.project_id)?;
+        let _ = QiCutRecentProjectStore::for_current_user().and_then(|recent_projects| {
+            recent_projects.record(store.manifest_path(), &project.project_id, &project.name)
+        });
         Ok(Self {
             store,
             project_id: project.project_id.clone(),
