@@ -1,5 +1,5 @@
 //! Bounded WebVTT cue animation parser and ASS transform compiler.
-//! Text-shadow keyframes keep at most eight compatible layers and interpolate each layer.
+//! Text-shadow and outline keyframes preserve bounded layers and interpolate through ASS tags.
 
 use std::collections::HashMap;
 
@@ -7,7 +7,10 @@ use super::{
     QiCutCaptionColor, QiCutCaptionPseudoState, QiCutCaptionRule, QiCutCaptionStyle,
     QiCutCaptionTextTransform,
     qicut_caption_css_top_level_words as qicut_caption_style_css_top_level_words,
-    qicut_caption_filter_blur_px, qicut_css_declarations as qicut_caption_style_css_declarations,
+    qicut_caption_filter_blur_px,
+    qicut_caption_parse_text_stroke as qicut_caption_style_parse_text_stroke,
+    qicut_caption_shadow_length_px as qicut_caption_style_shadow_length_px,
+    qicut_css_declarations as qicut_caption_style_css_declarations,
     qicut_css_font_size_for_canvas as qicut_caption_style_css_font_size,
     qicut_css_identifier as qicut_caption_style_css_identifier,
     qicut_css_letter_spacing as qicut_caption_style_css_letter_spacing,
@@ -292,6 +295,8 @@ pub(super) struct QiCutCaptionAnimationKeyframe {
     letter_spacing_css: Option<String>,
     color: Option<QiCutCaptionColor>,
     background_color: Option<QiCutCaptionColor>,
+    outline: Option<QiCutCaptionStroke>,
+    outline_width_css: Option<String>,
     text_shadow: Option<QiCutCaptionTextShadowList>,
     filter_css: Option<String>,
     blur_px: Option<f64>,
@@ -364,6 +369,12 @@ impl QiCutCaptionTextShadowList {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct QiCutCaptionStroke {
+    width_px: Option<f64>,
+    color: Option<QiCutCaptionColor>,
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct QiCutCaptionAnimation {
     pub(super) duration_us: u64,
@@ -385,6 +396,8 @@ pub(super) struct QiCutCaptionAnimation {
     animate_letter_spacing: bool,
     animate_color: bool,
     pub(super) animate_background_color: bool,
+    animate_outline_color: bool,
+    animate_outline_width: bool,
     pub(super) animate_text_shadow: bool,
     pub(super) text_shadow_layer_count: usize,
     animate_blur: bool,
@@ -403,6 +416,8 @@ struct QiCutCaptionAnimationValues {
     letter_spacing_px: f64,
     color: QiCutCaptionColor,
     background_color: QiCutCaptionColor,
+    outline_color: QiCutCaptionColor,
+    outline_width_px: f64,
     text_shadow: QiCutCaptionTextShadowList,
     blur_px: f64,
     transform: QiCutCaptionTransform,
@@ -420,6 +435,8 @@ pub(super) struct QiCutCaptionAnimationProperties {
     letter_spacing: bool,
     color: bool,
     background_color: bool,
+    outline_color: bool,
+    outline_width: bool,
     pub(super) text_shadow: bool,
     blur: bool,
     transform: bool,
@@ -437,6 +454,8 @@ impl QiCutCaptionAnimationProperties {
         self.letter_spacing |= animation.animate_letter_spacing;
         self.color |= animation.animate_color;
         self.background_color |= animation.animate_background_color;
+        self.outline_color |= animation.animate_outline_color;
+        self.outline_width |= animation.animate_outline_width;
         self.text_shadow |= animation.animate_text_shadow;
         self.blur |= animation.animate_blur;
         self.transform |= animation.animate_transform;
@@ -453,6 +472,8 @@ impl QiCutCaptionAnimationProperties {
             && !self.letter_spacing
             && !self.color
             && !self.background_color
+            && !self.outline_color
+            && !self.outline_width
             && !self.text_shadow
             && !self.blur
             && !self.transform
@@ -562,6 +583,23 @@ pub(super) fn qicut_caption_important_animation_properties(
                 {
                     properties.background_color = true;
                 }
+                "outline"
+                | "outline-color"
+                | "-webkit-text-stroke"
+                | "-webkit-text-stroke-color"
+                    if qicut_caption_animation_outline_color(property, value).is_some() =>
+                {
+                    properties.outline_color = true;
+                }
+                "outline"
+                | "outline-width"
+                | "-webkit-text-stroke"
+                | "-webkit-text-stroke-width"
+                    if qicut_caption_animation_outline_width(property, value, base_font_size)
+                        .is_some() =>
+                {
+                    properties.outline_width = true;
+                }
                 "text-shadow"
                     if value.eq_ignore_ascii_case("none")
                         || qicut_caption_animation_parse_text_shadow_list(value).is_some() =>
@@ -628,6 +666,72 @@ pub(super) fn qicut_caption_keyframes(
         }
     }
     animations
+}
+
+fn qicut_caption_animation_outline_color(property: &str, value: &str) -> Option<QiCutCaptionColor> {
+    match property {
+        "outline-color" | "-webkit-text-stroke-color" => qicut_caption_style_parse_css_color(value),
+        "-webkit-text-stroke" | "outline" => qicut_caption_style_css_top_level_words(value)
+            .into_iter()
+            .find_map(qicut_caption_style_parse_css_color),
+        _ => None,
+    }
+}
+
+fn qicut_caption_animation_outline_width(
+    property: &str,
+    value: &str,
+    font_size_px: u32,
+) -> Option<f64> {
+    let width_px = match property {
+        "outline-width" | "-webkit-text-stroke-width" => {
+            qicut_caption_style_shadow_length_px(value, font_size_px)?
+        }
+        "-webkit-text-stroke" => {
+            f64::from(qicut_caption_style_parse_text_stroke(value, font_size_px)?.0)
+        }
+        "outline" if value.trim().eq_ignore_ascii_case("none") => 0.0,
+        "outline" => qicut_caption_style_css_top_level_words(value)
+            .into_iter()
+            .find_map(|part| qicut_caption_style_shadow_length_px(part, font_size_px))?,
+        _ => return None,
+    };
+    (width_px.is_finite() && (0.0..=16.0).contains(&width_px)).then_some(width_px)
+}
+
+fn qicut_caption_animation_outline_width_css(property: &str, value: &str) -> Option<String> {
+    let is_length = |part: &str| {
+        let part = part.trim().to_ascii_lowercase();
+        if part == "0" {
+            return true;
+        }
+        ["px", "em", "pt"].iter().any(|suffix| {
+            part.strip_suffix(suffix)
+                .and_then(|number| number.parse::<f64>().ok())
+                .is_some_and(f64::is_finite)
+        })
+    };
+    match property {
+        "outline-width" | "-webkit-text-stroke-width" => Some(value.trim().to_owned()),
+        "outline" if value.trim().eq_ignore_ascii_case("none") => Some("0".to_owned()),
+        "-webkit-text-stroke" | "outline" => qicut_caption_style_css_top_level_words(value)
+            .into_iter()
+            .find(|part| is_length(part))
+            .map(str::to_owned),
+        _ => None,
+    }
+}
+
+fn qicut_caption_animation_merge_stroke(
+    previous: Option<QiCutCaptionStroke>,
+    next: Option<QiCutCaptionStroke>,
+) -> Option<QiCutCaptionStroke> {
+    let next = next?;
+    let previous = previous.unwrap_or_default();
+    Some(QiCutCaptionStroke {
+        width_px: next.width_px.or(previous.width_px),
+        color: next.color.or(previous.color),
+    })
 }
 
 fn qicut_caption_parse_keyframe_body(body: &str) -> Vec<QiCutCaptionAnimationKeyframe> {
@@ -699,6 +803,19 @@ fn qicut_caption_parse_keyframe_body(body: &str) -> Vec<QiCutCaptionAnimationKey
             .rev()
             .find(|(property, _)| property == "background-color")
             .and_then(|(_, value)| qicut_caption_style_parse_css_color(value));
+        let outline_color = declarations
+            .iter()
+            .rev()
+            .find_map(|(property, value)| qicut_caption_animation_outline_color(property, value));
+        let outline_width_css = declarations.iter().rev().find_map(|(property, value)| {
+            qicut_caption_animation_outline_width_css(property, value)
+        });
+        let outline = (outline_color.is_some() || outline_width_css.is_some()).then_some(
+            QiCutCaptionStroke {
+                width_px: None,
+                color: outline_color,
+            },
+        );
         let text_shadow = declarations
             .iter()
             .rev()
@@ -724,6 +841,7 @@ fn qicut_caption_parse_keyframe_body(body: &str) -> Vec<QiCutCaptionAnimationKey
             || letter_spacing_css.is_some()
             || color.is_some()
             || background_color.is_some()
+            || outline.is_some()
             || text_shadow.is_some()
             || filter_css.is_some()
             || transform.is_some()
@@ -750,6 +868,11 @@ fn qicut_caption_parse_keyframe_body(body: &str) -> Vec<QiCutCaptionAnimationKey
                         .or(existing.letter_spacing_css.take());
                     existing.color = color.or(existing.color);
                     existing.background_color = background_color.or(existing.background_color);
+                    existing.outline =
+                        qicut_caption_animation_merge_stroke(existing.outline, outline);
+                    existing.outline_width_css = outline_width_css
+                        .clone()
+                        .or(existing.outline_width_css.take());
                     existing.text_shadow = text_shadow.or(existing.text_shadow);
                     existing.filter_css = filter_css.clone().or(existing.filter_css.take());
                     existing.transform = transform.or(existing.transform);
@@ -769,6 +892,8 @@ fn qicut_caption_parse_keyframe_body(body: &str) -> Vec<QiCutCaptionAnimationKey
                         letter_spacing_css: letter_spacing_css.clone(),
                         color,
                         background_color,
+                        outline,
+                        outline_width_css: outline_width_css.clone(),
                         text_shadow,
                         filter_css: filter_css.clone(),
                         blur_px: None,
@@ -1260,6 +1385,16 @@ pub(super) fn qicut_caption_animation_for_cue(
                 .filter_css
                 .as_deref()
                 .and_then(|value| qicut_caption_filter_blur_px(value, base_style.font_size_px));
+            if let Some(outline_width_css) = frame.outline_width_css.as_deref()
+                && let Some(outline_width_px) = qicut_caption_animation_outline_width(
+                    "outline-width",
+                    outline_width_css,
+                    base_style.font_size_px,
+                )
+                && let Some(outline) = frame.outline.as_mut()
+            {
+                outline.width_px = Some(outline_width_px);
+            }
         }
         keyframes.sort_by(|left, right| left.progress.total_cmp(&right.progress));
         let text_shadow_layer_count =
@@ -1280,6 +1415,12 @@ pub(super) fn qicut_caption_animation_for_cue(
         let animate_background_color = keyframes
             .iter()
             .any(|frame| frame.background_color.is_some());
+        let animate_outline_color = keyframes
+            .iter()
+            .any(|frame| frame.outline.and_then(|outline| outline.color).is_some());
+        let animate_outline_width = keyframes
+            .iter()
+            .any(|frame| frame.outline.and_then(|outline| outline.width_px).is_some());
         let animate_text_shadow = text_shadow_layer_count > 0;
         let animate_blur = keyframes.iter().any(|frame| frame.blur_px.is_some());
         let animate_transform = keyframes.iter().any(|frame| frame.transform.is_some());
@@ -1295,7 +1436,9 @@ pub(super) fn qicut_caption_animation_for_cue(
             | (u16::from(animate_transform) << 9)
             | (u16::from(animate_blur) << 10)
             | (u16::from(animate_text_transform) << 11)
-            | (u16::from(animate_small_caps) << 12);
+            | (u16::from(animate_small_caps) << 12)
+            | (u16::from(animate_outline_color) << 13)
+            | (u16::from(animate_outline_width) << 14);
         if property_mask == 0 || claimed_properties & property_mask != 0 {
             return Vec::new();
         }
@@ -1414,6 +1557,8 @@ pub(super) fn qicut_caption_animation_for_cue(
                 || frame.letter_spacing_px.is_some()
                 || frame.color.is_some()
                 || frame.background_color.is_some()
+                || frame.outline.is_some()
+                || frame.outline_width_css.is_some()
                 || frame.text_shadow.is_some()
                 || frame.blur_px.is_some()
                 || frame.transform.is_some()
@@ -1450,6 +1595,8 @@ pub(super) fn qicut_caption_animation_for_cue(
             animate_letter_spacing,
             animate_color,
             animate_background_color,
+            animate_outline_color,
+            animate_outline_width,
             animate_text_shadow,
             text_shadow_layer_count,
             animate_blur,
@@ -1754,6 +1901,8 @@ fn qicut_caption_ensure_italic_endpoint(
             letter_spacing_css: None,
             color: None,
             background_color: None,
+            outline: None,
+            outline_width_css: None,
             text_shadow: None,
             filter_css: None,
             blur_px: None,
@@ -1788,6 +1937,8 @@ fn qicut_caption_ensure_text_decoration_endpoint(
             letter_spacing_css: None,
             color: None,
             background_color: None,
+            outline: None,
+            outline_width_css: None,
             text_shadow: None,
             filter_css: None,
             blur_px: None,
@@ -1822,6 +1973,8 @@ fn qicut_caption_ensure_text_transform_endpoint(
             letter_spacing_css: None,
             color: None,
             background_color: None,
+            outline: None,
+            outline_width_css: None,
             text_shadow: None,
             filter_css: None,
             blur_px: None,
@@ -1856,6 +2009,8 @@ fn qicut_caption_ensure_small_caps_endpoint(
             letter_spacing_css: None,
             color: None,
             background_color: None,
+            outline: None,
+            outline_width_css: None,
             text_shadow: None,
             filter_css: None,
             blur_px: None,
@@ -1890,6 +2045,8 @@ fn qicut_caption_ensure_font_weight_endpoint(
             letter_spacing_css: None,
             color: None,
             background_color: None,
+            outline: None,
+            outline_width_css: None,
             text_shadow: None,
             filter_css: None,
             blur_px: None,
@@ -1924,6 +2081,8 @@ fn qicut_caption_ensure_opacity_endpoint(
             letter_spacing_css: None,
             color: None,
             background_color: None,
+            outline: None,
+            outline_width_css: None,
             text_shadow: None,
             filter_css: None,
             blur_px: None,
@@ -1958,6 +2117,8 @@ fn qicut_caption_ensure_font_size_endpoint(
             letter_spacing_css: None,
             color: None,
             background_color: None,
+            outline: None,
+            outline_width_css: None,
             text_shadow: None,
             filter_css: None,
             blur_px: None,
@@ -1992,6 +2153,8 @@ fn qicut_caption_ensure_color_endpoint(
             letter_spacing_css: None,
             color: Some(value),
             background_color: None,
+            outline: None,
+            outline_width_css: None,
             text_shadow: None,
             filter_css: None,
             blur_px: None,
@@ -2026,6 +2189,8 @@ fn qicut_caption_ensure_background_color_endpoint(
             letter_spacing_css: None,
             color: None,
             background_color: Some(value),
+            outline: None,
+            outline_width_css: None,
             text_shadow: None,
             filter_css: None,
             blur_px: None,
@@ -2060,6 +2225,8 @@ fn qicut_caption_ensure_text_shadow_endpoint(
             letter_spacing_css: None,
             color: None,
             background_color: None,
+            outline: None,
+            outline_width_css: None,
             text_shadow: Some(value),
             filter_css: None,
             blur_px: None,
@@ -2094,6 +2261,8 @@ fn qicut_caption_ensure_blur_endpoint(
             letter_spacing_css: None,
             color: None,
             background_color: None,
+            outline: None,
+            outline_width_css: None,
             text_shadow: None,
             filter_css: None,
             blur_px: Some(value),
@@ -2128,6 +2297,8 @@ fn qicut_caption_ensure_letter_spacing_endpoint(
             letter_spacing_css: None,
             color: None,
             background_color: None,
+            outline: None,
+            outline_width_css: None,
             text_shadow: None,
             filter_css: None,
             blur_px: None,
@@ -2162,6 +2333,8 @@ fn qicut_caption_ensure_transform_endpoint(
             letter_spacing_css: None,
             color: None,
             background_color: None,
+            outline: None,
+            outline_width_css: None,
             text_shadow: None,
             filter_css: None,
             blur_px: None,
@@ -2514,6 +2687,10 @@ pub(super) fn qicut_caption_animation_tags(
             animation.animate_color &= !important_properties.color;
             animation.animate_background_color &=
                 !important_properties.background_color && !is_shadow_layer;
+            animation.animate_outline_color &=
+                !important_properties.outline_color && !is_shadow_layer;
+            animation.animate_outline_width &=
+                !important_properties.outline_width && !is_shadow_layer;
             animation.animate_text_shadow &= !important_properties.text_shadow
                 && (!split_shadow_layers
                     || shadow_layer_index
@@ -2533,6 +2710,8 @@ pub(super) fn qicut_caption_animation_tags(
                 || animation.animate_letter_spacing
                 || animation.animate_color
                 || animation.animate_background_color
+                || animation.animate_outline_color
+                || animation.animate_outline_width
                 || animation.animate_text_shadow
                 || animation.animate_blur
                 || animation.animate_transform
@@ -2926,6 +3105,8 @@ fn qicut_caption_animation_group_values_at(
         letter_spacing_px: f64::from(style.letter_spacing_hundredths_px) / 100.0,
         color: style.color,
         background_color: style.background.unwrap_or_default(),
+        outline_color: style.outline_color,
+        outline_width_px: f64::from(style.outline_px),
         text_shadow: qicut_caption_animation_shadow_list_from_style(style),
         blur_px: f64::from(style.blur_hundredths_px) / 100.0,
         transform: QiCutCaptionTransform::IDENTITY,
@@ -2974,6 +3155,12 @@ fn qicut_caption_animation_group_values_at(
         }
         if animation.animate_background_color {
             values.background_color = animated.background_color;
+        }
+        if animation.animate_outline_color {
+            values.outline_color = animated.outline_color;
+        }
+        if animation.animate_outline_width {
+            values.outline_width_px = animated.outline_width_px;
         }
         if animation.animate_text_shadow {
             values.text_shadow = animated.text_shadow;
@@ -3122,6 +3309,30 @@ fn qicut_caption_animation_values_at(
     } else {
         style.background.unwrap_or_default()
     };
+    let outline_color = if animation.animate_outline_color {
+        qicut_caption_animation_color_at(
+            animation,
+            progress,
+            base_style.outline_color,
+            reverse_easing,
+            before_timing,
+            |frame| frame.outline.and_then(|outline| outline.color),
+        )
+    } else {
+        style.outline_color
+    };
+    let outline_width_px = if animation.animate_outline_width {
+        qicut_caption_animation_number_at(
+            animation,
+            progress,
+            f64::from(base_style.outline_px),
+            reverse_easing,
+            before_timing,
+            |frame| frame.outline.and_then(|outline| outline.width_px),
+        )
+    } else {
+        f64::from(style.outline_px)
+    };
     let text_shadow = if animation.animate_text_shadow {
         qicut_caption_animation_text_shadow_at(
             animation,
@@ -3177,6 +3388,8 @@ fn qicut_caption_animation_values_at(
         letter_spacing_px,
         color,
         background_color,
+        outline_color,
+        outline_width_px,
         text_shadow,
         blur_px,
         transform,
@@ -3506,6 +3719,23 @@ fn qicut_caption_animation_value_tags(
             values.color,
             values.background_color,
             style.background.is_some() || properties.background_color,
+        ));
+    }
+    if properties.outline_width {
+        tags.push_str(&format!(
+            "\\bord{:.2}",
+            values.outline_width_px.clamp(0.0, 16.0)
+        ));
+    }
+    if properties.outline_color {
+        let opacity = (values.opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let alpha = 255_u8.saturating_sub(qicut_caption_style_multiply_alpha(
+            values.outline_color.alpha,
+            opacity,
+        ));
+        tags.push_str(&format!(
+            "\\3c{}\\3a&H{alpha:02X}&",
+            values.outline_color.ass_bgr()
         ));
     }
     if properties.text_shadow
