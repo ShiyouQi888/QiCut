@@ -857,6 +857,12 @@ pub(super) struct QiCutDesktopState {
     pub(super) canvas_minimap_visible: bool,
     pub(super) canvas_wires_visible: Option<bool>,
     pub(super) canvas_minimap_drag: Option<super::qicut_canvas_viewport::QiCutCanvasMinimapLayout>,
+    pub(super) canvas_outline_visible: bool,
+    pub(super) canvas_outline_search_focused: bool,
+    pub(super) canvas_outline_query: String,
+    pub(super) canvas_outline_filter:
+        Option<super::qicut_canvas_viewport::QiCutCanvasOutlineCategory>,
+    pub(super) canvas_outline_scroll: usize,
     pub(super) canvas_zoom_wheel_remainder: i32,
     pub(super) canvas_pan_vertical_wheel_remainder: i32,
     pub(super) canvas_pan_horizontal_wheel_remainder: i32,

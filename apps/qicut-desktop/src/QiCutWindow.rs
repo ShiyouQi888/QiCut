@@ -864,12 +864,30 @@ unsafe extern "system" fn qicut_window_proc(
                 }
                 let canvas_x = (lparam as i16) as i32;
                 let canvas_y = ((lparam >> 16) as i16) as i32;
+                let canvas_content = RECT {
+                    left: 220,
+                    top: 46,
+                    right: (scope_client.right - 280).max(400),
+                    bottom: (scope_client.bottom - 24).max(100),
+                };
+                if qicut_canvas_viewport::qicut_handle_canvas_outline_click(
+                    canvas_x,
+                    canvas_y,
+                    canvas_content,
+                    scope_client.right,
+                    scope_client.bottom,
+                ) {
+                    qicut_layout_canvas_controls(hwnd);
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
                 if qicut_canvas_viewport::qicut_handle_canvas_view_control_click(
                     canvas_x,
                     canvas_y,
                     scope_client.right,
                     scope_client.bottom,
                 ) {
+                    qicut_layout_canvas_controls(hwnd);
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
                 }
@@ -2107,6 +2125,29 @@ unsafe extern "system" fn qicut_window_proc(
                 0
             }
             WM_KEYDOWN => {
+                if wparam as u32 == u32::from(b'F')
+                    && GetKeyState(VK_CONTROL as i32) < 0
+                    && qicut_canvas_viewport::qicut_toggle_canvas_outline()
+                {
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
+                if wparam as u32 == u32::from(VK_ESCAPE)
+                    && qicut_canvas_viewport::qicut_canvas_outline_stop_search()
+                {
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
+                if qicut_canvas_viewport::qicut_canvas_outline_search_focused() {
+                    if wparam as u32 == u32::from(b'A') && GetKeyState(VK_CONTROL as i32) < 0 {
+                        qicut_canvas_viewport::qicut_canvas_outline_clear_search();
+                        InvalidateRect(hwnd, null(), 0);
+                    } else if wparam as u32 == u32::from(VK_RETURN) {
+                        qicut_canvas_viewport::qicut_canvas_outline_stop_search();
+                        InvalidateRect(hwnd, null(), 0);
+                    }
+                    return 0;
+                }
                 if wparam as u32 == u32::from(VK_ESCAPE) && qicut_source_bar::qicut_capture_lost() {
                     ReleaseCapture();
                     InvalidateRect(hwnd, null(), 0);
@@ -2293,6 +2334,13 @@ unsafe extern "system" fn qicut_window_proc(
                 qicut_sync_keyframe_controls(hwnd);
                 InvalidateRect(hwnd, null(), 0);
                 0
+            }
+            WM_CHAR => {
+                if qicut_canvas_viewport::qicut_canvas_outline_search_char(wparam as u32) {
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
+                DefWindowProcW(hwnd, message, wparam, lparam)
             }
             WM_PAINT => {
                 qicut_editor::qicut_request_media_thumbnails(hwnd);
@@ -9586,6 +9634,22 @@ unsafe fn qicut_handle_canvas_wheel(
     }
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
+    let content = RECT {
+        left: QICUT_CANVAS_ORIGIN_X,
+        top: 46,
+        right: (client.right - 280).max(400),
+        bottom: (client.bottom - 24).max(100),
+    };
+    if message == WM_MOUSEWHEEL
+        && qicut_canvas_viewport::qicut_handle_canvas_outline_wheel(
+            ((wparam >> 16) as i16) as i32,
+            point.x,
+            point.y,
+            content,
+        )
+    {
+        return true;
+    }
     let canvas_right = (client.right - 296).max(QICUT_CANVAS_ORIGIN_X + 300);
     if point.x < QICUT_CANVAS_ORIGIN_X
         || point.x >= canvas_right

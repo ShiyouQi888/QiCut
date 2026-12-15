@@ -705,6 +705,7 @@ unsafe fn qicut_draw_canvas_board(
     }
     unsafe {
         qicut_draw_canvas_view_controls(hdc, state, content);
+        qicut_draw_canvas_outline(hdc, state, board, content);
         qicut_draw_canvas_minimap(hdc, state, board, content);
     }
 }
@@ -714,12 +715,22 @@ unsafe fn qicut_draw_canvas_view_controls(
     state: &QiCutDesktopState,
     content: &RECT,
 ) {
-    let Some([map_button, wires_button]) =
+    let Some([outline_button, map_button, wires_button]) =
         super::qicut_canvas_viewport::qicut_canvas_view_control_rects(*content)
     else {
         return;
     };
     unsafe {
+        qicut_draw_canvas_view_toggle(
+            hdc,
+            outline_button,
+            if state.canvas_outline_visible {
+                "List ✓"
+            } else {
+                "List"
+            },
+            state.canvas_outline_visible,
+        );
         qicut_draw_canvas_view_toggle(
             hdc,
             map_button,
@@ -773,6 +784,212 @@ unsafe fn qicut_draw_canvas_view_toggle(
         }
     }
     unsafe { qicut_draw_text(hdc, rect.left + 7, rect.top + 6, label, QICUT_TEXT) };
+}
+
+unsafe fn qicut_draw_canvas_outline(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    state: &QiCutDesktopState,
+    board: &QiCutCanvasBoard,
+    content: &RECT,
+) {
+    let Some(layout) = super::qicut_canvas_viewport::qicut_canvas_outline_layout(state, *content)
+    else {
+        return;
+    };
+    let active_filter =
+        super::qicut_canvas_viewport::qicut_canvas_outline_effective_filter(state, board);
+    let search_text = if state.canvas_outline_query.is_empty() {
+        "Search nodes…".to_owned()
+    } else {
+        qicut_canvas_truncate(&state.canvas_outline_query, 28)
+    };
+    unsafe { qicut_fill_rect(hdc, layout.panel, QICUT_PANEL_ALT) };
+    let panel_border = unsafe { CreatePen(PS_SOLID, 1, QICUT_BORDER) };
+    if !panel_border.is_null() {
+        unsafe {
+            let previous = SelectObject(hdc, panel_border as _);
+            let _ = MoveToEx(
+                hdc,
+                layout.panel.left,
+                layout.panel.top,
+                std::ptr::null_mut(),
+            );
+            let _ = LineTo(hdc, layout.panel.right, layout.panel.top);
+            let _ = LineTo(hdc, layout.panel.right, layout.panel.bottom);
+            let _ = LineTo(hdc, layout.panel.left, layout.panel.bottom);
+            let _ = LineTo(hdc, layout.panel.left, layout.panel.top);
+            SelectObject(hdc, previous);
+            DeleteObject(panel_border as _);
+        }
+    }
+    unsafe {
+        qicut_draw_text(
+            hdc,
+            layout.panel.left + 10,
+            layout.panel.top + 9,
+            "BOARD OUTLINE",
+            QICUT_TEXT,
+        );
+        qicut_draw_text(
+            hdc,
+            layout.close_button.left + 7,
+            layout.close_button.top + 3,
+            "×",
+            QICUT_TEXT_MUTED,
+        );
+        qicut_fill_rect(hdc, layout.search, QICUT_CANVAS);
+        qicut_draw_text(
+            hdc,
+            layout.search.left + 8,
+            layout.search.top + 6,
+            &search_text,
+            if state.canvas_outline_query.is_empty() {
+                QICUT_TEXT_MUTED
+            } else {
+                QICUT_TEXT
+            },
+        );
+        if state.canvas_outline_search_focused {
+            let caret_x = layout.search.left
+                + 8
+                + (state.canvas_outline_query.chars().count().min(27) as i32 * 7);
+            qicut_fill_rect(
+                hdc,
+                RECT {
+                    left: caret_x,
+                    top: layout.search.top + 5,
+                    right: caret_x + 1,
+                    bottom: layout.search.bottom - 5,
+                },
+                QICUT_ACCENT,
+            );
+        }
+    }
+    let filter_labels = ["All", "Note", "Media", "Group", "Generate", "Cut"];
+    for (slot, rect) in layout.filters.iter().enumerate() {
+        if rect.right <= rect.left || rect.bottom <= rect.top {
+            continue;
+        }
+        let index = layout.filter_indices[slot];
+        let count = board
+            .nodes
+            .iter()
+            .filter(|node| match index {
+                0 => true,
+                1 => matches!(&node.kind, QiCutCanvasNodeKind::Note { .. }),
+                2 => matches!(&node.kind, QiCutCanvasNodeKind::Asset { .. }),
+                3 => matches!(&node.kind, QiCutCanvasNodeKind::Group { .. }),
+                4 => matches!(&node.kind, QiCutCanvasNodeKind::Generation { .. }),
+                5 => matches!(&node.kind, QiCutCanvasNodeKind::Cut),
+                _ => false,
+            })
+            .count();
+        let active = match index {
+            0 => active_filter.is_none(),
+            1 => {
+                active_filter
+                    == Some(super::qicut_canvas_viewport::QiCutCanvasOutlineCategory::Note)
+            }
+            2 => {
+                active_filter
+                    == Some(super::qicut_canvas_viewport::QiCutCanvasOutlineCategory::Media)
+            }
+            3 => {
+                active_filter
+                    == Some(super::qicut_canvas_viewport::QiCutCanvasOutlineCategory::Group)
+            }
+            4 => {
+                active_filter
+                    == Some(super::qicut_canvas_viewport::QiCutCanvasOutlineCategory::Generate)
+            }
+            5 => {
+                active_filter == Some(super::qicut_canvas_viewport::QiCutCanvasOutlineCategory::Cut)
+            }
+            _ => false,
+        };
+        unsafe {
+            qicut_fill_rect(hdc, *rect, if active { 0x003A_514A } else { QICUT_CANVAS });
+            qicut_draw_text(
+                hdc,
+                rect.left + 5,
+                rect.top + 4,
+                &format!("{} {count}", filter_labels[index]),
+                if active { QICUT_TEXT } else { QICUT_TEXT_MUTED },
+            );
+        }
+    }
+    let rows = super::qicut_canvas_viewport::qicut_canvas_outline_rows(state, board);
+    let visible_rows = ((layout.list.bottom - layout.list.top) / layout.row_height).max(1) as usize;
+    let scroll = state
+        .canvas_outline_scroll
+        .min(rows.len().saturating_sub(visible_rows));
+    for (row_index, node) in rows.iter().enumerate().skip(scroll).take(visible_rows) {
+        let row_index = row_index - scroll;
+        let top = layout.list.top + row_index as i32 * layout.row_height;
+        let row = RECT {
+            left: layout.list.left,
+            top,
+            right: layout.list.right,
+            bottom: (top + layout.row_height - 2).min(layout.list.bottom),
+        };
+        let selected = state
+            .selected_canvas_node_ids
+            .iter()
+            .any(|selected_id| selected_id == &node.id);
+        let (kind, title, detail) = qicut_canvas_node_labels(state, node);
+        let color = match &node.kind {
+            QiCutCanvasNodeKind::Note { .. } => 0x003A_514A,
+            QiCutCanvasNodeKind::Asset { .. } => 0x0030_3C53,
+            QiCutCanvasNodeKind::Group { .. } => 0x003A_3C40,
+            QiCutCanvasNodeKind::Generation { .. } => 0x0043_3A4F,
+            QiCutCanvasNodeKind::Cut => 0x0032_4A42,
+        };
+        unsafe {
+            qicut_fill_rect(hdc, row, if selected { 0x0036_4149 } else { QICUT_CANVAS });
+            qicut_fill_rect(
+                hdc,
+                RECT {
+                    left: row.left + 7,
+                    top: row.top + 8,
+                    right: row.left + 35,
+                    bottom: row.top + 36,
+                },
+                color,
+            );
+            qicut_draw_text(
+                hdc,
+                row.left + 43,
+                row.top + 6,
+                &qicut_canvas_truncate(&title, 25),
+                QICUT_TEXT,
+            );
+            qicut_draw_text(
+                hdc,
+                row.left + 43,
+                row.top + 26,
+                &qicut_canvas_truncate(&format!("{kind} · {detail}"), 31),
+                QICUT_TEXT_MUTED,
+            );
+        }
+    }
+    unsafe {
+        if rows.is_empty() {
+            qicut_draw_text(
+                hdc,
+                layout.list.left + 10,
+                layout.list.top + 12,
+                "No matching nodes",
+                QICUT_TEXT_MUTED,
+            );
+        }
+        qicut_draw_text(
+            hdc,
+            layout.panel.left + 10,
+            layout.panel.bottom - 19,
+            &format!("{} of {} nodes", rows.len(), board.nodes.len()),
+            QICUT_TEXT_MUTED,
+        );
+    }
 }
 
 unsafe fn qicut_draw_canvas_minimap(
@@ -963,7 +1180,7 @@ fn qicut_canvas_node_thumbnail_key(
         .then(|| (asset.id.clone(), asset.relative_path.clone(), 0))
 }
 
-fn qicut_canvas_node_labels(
+pub(super) fn qicut_canvas_node_labels(
     state: &QiCutDesktopState,
     node: &QiCutCanvasNode,
 ) -> (&'static str, String, String) {
