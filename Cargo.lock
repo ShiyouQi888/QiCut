@@ -1212,6 +1212,21 @@ name = "qicut-color"
 version = "0.1.0"
 
 [[package]]
+name = "qicut-community"
+version = "0.1.0"
+dependencies = [
+ "qicut-media",
+ "qicut-openfilm",
+ "qicut-preferences",
+ "qicut-project",
+ "qicut-services",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
 name = "qicut-core"
 version = "0.1.0"
 dependencies = [
@@ -1234,6 +1249,7 @@ dependencies = [
  "getrandom 0.4.3",
  "image",
  "qicut-color",
+ "qicut-community",
  "qicut-core",
  "qicut-ipc",
  "qicut-media",
@@ -1271,6 +1287,7 @@ dependencies = [
  "getrandom 0.4.3",
  "html5ever",
  "image",
+ "qicut-community",
  "qicut-core",
  "qicut-ipc",
  "qicut-media",

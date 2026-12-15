@@ -4,6 +4,7 @@ members = [
     "crates/qicut-nle-interchange",
     "crates/qicut-project",
     "crates/qicut-color",
+    "crates/qicut-community",
     "crates/qicut-core",
     "crates/qicut-ipc",
     "crates/qicut-media",
@@ -39,6 +40,7 @@ libloading = "0.8"
 http = "1.5.0"
 qicut-core = { path = "crates/qicut-core" }
 qicut-color = { path = "crates/qicut-color" }
+qicut-community = { path = "crates/qicut-community" }
 qicut-media = { path = "crates/qicut-media" }
 qicut-mediapipe-vision = { path = "crates/qicut-mediapipe-vision" }
 qicut-vision = { path = "crates/qicut-vision" }

@@ -26625,6 +26625,180 @@ pub(super) fn qicut_spawn_openfilm_library_asset(
     Ok(())
 }
 
+pub(super) fn qicut_spawn_community_library_media(
+    hwnd: HWND,
+    community_asset_id: String,
+) -> Result<(), String> {
+    let (store, project, sequence_id) = qicut_operation_context()?;
+    qicut_mark_busy("Verifying and importing OpenFilm community media…")?;
+    let hwnd_token = hwnd as usize;
+    thread::spawn(move || {
+        let result =
+            qicut_take_community_library_media(&store, &project, &sequence_id, &community_asset_id);
+        qicut_finish_operation(hwnd_token as HWND, result);
+    });
+    Ok(())
+}
+
+fn qicut_take_community_library_media(
+    store: &QiCutProjectStore,
+    project: &QiCutProject,
+    sequence_id: &str,
+    community_asset_id: &str,
+) -> Result<QiCutUiOperationResult, String> {
+    let download = qicut_community::qicut_download_community_media_item(community_asset_id)?;
+    let expected_kind = match (
+        download.item.category.as_str(),
+        download.item.media_type.as_deref(),
+    ) {
+        ("music" | "sound", _) | ("media", Some("audio")) => QiCutAssetKind::Audio,
+        ("media", Some("video")) => QiCutAssetKind::Video,
+        ("media" | "sticker", Some("image")) => QiCutAssetKind::Image,
+        _ => return Err("The selected community item is not importable media".to_owned()),
+    };
+    let extension = download.extension.to_ascii_lowercase();
+    if !matches!(
+        extension.as_str(),
+        "aac"
+            | "flac"
+            | "gif"
+            | "jpeg"
+            | "jpg"
+            | "m4a"
+            | "m4v"
+            | "mov"
+            | "mp3"
+            | "mp4"
+            | "ogg"
+            | "opus"
+            | "png"
+            | "wav"
+            | "webm"
+            | "webp"
+    ) {
+        return Err("The selected community media format is unsupported".to_owned());
+    }
+    let mut temporary = tempfile::Builder::new()
+        .prefix("QiCut-Community-Library-")
+        .suffix(&format!(".{extension}"))
+        .tempfile()
+        .map_err(|error| format!("Could not stage community media: {error}"))?;
+    temporary
+        .write_all(&download.bytes)
+        .and_then(|()| temporary.as_file().sync_all())
+        .map_err(|error| format!("Could not write community media: {error}"))?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())?;
+    let analysis = runtime
+        .block_on(qicut_analyze_media_import(
+            &QiCutMediaProbe::from_environment(),
+            temporary.path(),
+        ))
+        .map_err(|error| error.to_string())?;
+    if analysis.kind != expected_kind {
+        return Err(format!(
+            "The community catalog expected {expected_kind:?}, but the verified file probes as {:?}",
+            analysis.kind
+        ));
+    }
+    let media_dimensions = analysis
+        .media_info
+        .video_streams
+        .first()
+        .and_then(|stream| {
+            stream
+                .width
+                .zip(stream.height)
+                .map(|(width, height)| qicut_project::QiCutAssetDimensions { width, height })
+        });
+    if expected_kind == QiCutAssetKind::Image {
+        let dimensions = media_dimensions
+            .ok_or_else(|| "The community image has no readable dimensions".to_owned())?;
+        if dimensions.width > 16_384
+            || dimensions.height > 16_384
+            || u64::from(dimensions.width) * u64::from(dimensions.height) > 100_000_000
+        {
+            return Err("The community image exceeds QiCut's dimension limits".to_owned());
+        }
+    }
+
+    let stamp = qicut_timestamp();
+    let asset_id = format!("community_{stamp:x}");
+    let duration_us = if expected_kind == QiCutAssetKind::Image {
+        3_000_000
+    } else {
+        analysis
+            .duration_us
+            .or_else(|| download.item.duration_ms.checked_mul(1_000))
+            .filter(|duration| *duration > 0)
+            .ok_or_else(|| "The community media duration is unavailable".to_owned())?
+    };
+    let display_name = download
+        .item
+        .name
+        .get("zh-CN")
+        .or_else(|| download.item.name.get("en"))
+        .or_else(|| download.item.name.values().next())
+        .cloned()
+        .unwrap_or_else(|| download.item.id.clone());
+    let entries = vec![QiCutMediaImportBatchEntry {
+        asset_id,
+        source_path: temporary.path().to_string_lossy().into_owned(),
+        kind: expected_kind,
+        duration_us: Some(duration_us),
+        media_dimensions,
+        media_probe: Some((&analysis.media_info).into()),
+        provenance: Some(QiCutAssetProvenance {
+            source: format!(
+                "qicut://library/openfilm/community/{}@v{}-{}",
+                download.item.source_id, download.item.version, download.item.revision
+            ),
+            license: download.item.license.clone(),
+            attribution: Some(format!(
+                "OpenFilm community contributor: {}",
+                download.item.by
+            )),
+            generation: None,
+        }),
+    }];
+    let operation_id = format!("desktop_community_import_{stamp:x}");
+    let plan = qicut_plan_media_import_timeline(
+        project,
+        sequence_id,
+        &entries,
+        project.revision,
+        &operation_id,
+        &QiCutMediaImportPlacementOptions::default(),
+    )?;
+    let placement = plan
+        .placements
+        .first()
+        .ok_or_else(|| "No timeline placement was prepared for community media".to_owned())?;
+    let selected_track_id = placement.track_id.clone();
+    let selected_clip_id = placement.clip_id.clone();
+    let playhead_us = placement.start_us;
+    store
+        .import_media_files_with_clips(
+            entries,
+            sequence_id.to_owned(),
+            plan.batches,
+            project.revision,
+            &operation_id,
+        )
+        .map_err(|error| error.to_string())?;
+    let project = store.snapshot().map_err(|error| error.to_string())?;
+    Ok(QiCutUiOperationResult {
+        status: format!("Imported {display_name} to the timeline (one undo step)"),
+        project: Some(project),
+        selected_track_id: Some(selected_track_id),
+        selected_clip_id: Some(selected_clip_id),
+        playhead_us: Some(playhead_us),
+        preview: None,
+    })
+}
+
 pub(super) fn qicut_spawn_openfilm_library_preview(
     hwnd: HWND,
     library_asset_id: String,

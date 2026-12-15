@@ -26,6 +26,8 @@ mod qicut_color_scopes_view;
 mod qicut_color_shot_scrub;
 #[path = "QiCutColorWhiteBalanceView.rs"]
 mod qicut_color_white_balance_view;
+#[path = "QiCutCommunityLibraryDialog.rs"]
+mod qicut_community_library_dialog;
 #[path = "QiCutCompositionWorkspace.rs"]
 mod qicut_composition_workspace;
 #[path = "QiCutEditor.rs"]
@@ -296,6 +298,7 @@ const QICUT_MENU_OPENFILM_PAGE_PREVIOUS: u32 = 6_200;
 const QICUT_MENU_OPENFILM_PAGE_NEXT: u32 = 6_201;
 const QICUT_MENU_OPENFILM_PREVIEW_BASE: u32 = 7_000;
 const QICUT_MENU_OPENFILM_STOP_PREVIEW: u32 = 6_202;
+const QICUT_MENU_OPENFILM_COMMUNITY: u32 = 6_208;
 const QICUT_MENU_LOCAL_INDEX_BUILD: u32 = 6_203;
 const QICUT_MENU_LOCAL_INDEX_BROWSE: u32 = 6_204;
 const QICUT_MENU_LOCAL_INDEX_PREVIOUS: u32 = 6_205;
@@ -8947,6 +8950,24 @@ fn qicut_show_sound_library_menu(hwnd: HWND) -> Result<(), String> {
                 return Err("Windows could not add an OpenFilm library category".to_owned());
             }
         }
+        if unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) } == 0 {
+            return Err("Windows could not add the community library separator".to_owned());
+        }
+        labels.push(qicut_wide("Browse OpenFilm Community…"));
+        if unsafe {
+            AppendMenuW(
+                menu,
+                MF_STRING,
+                QICUT_MENU_OPENFILM_COMMUNITY as usize,
+                labels
+                    .last()
+                    .ok_or_else(|| "Community library label was not created".to_owned())?
+                    .as_ptr(),
+            )
+        } == 0
+        {
+            return Err("Windows could not add the community library command".to_owned());
+        }
         if qicut_editor::qicut_library_preview_active() {
             if unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) } == 0 {
                 return Err("Windows could not add the preview control separator".to_owned());
@@ -8986,6 +9007,8 @@ fn qicut_show_sound_library_menu(hwnd: HWND) -> Result<(), String> {
     } else if command == QICUT_MENU_OPENFILM_STOP_PREVIEW {
         qicut_editor::qicut_stop_library_preview();
         unsafe { InvalidateRect(hwnd, null(), 0) };
+    } else if command == QICUT_MENU_OPENFILM_COMMUNITY {
+        qicut_community_library_dialog::qicut_open(hwnd)?;
     } else if (QICUT_MENU_OPENFILM_CATEGORY_BASE..QICUT_MENU_OPENFILM_CATEGORY_BASE + 3)
         .contains(&command)
     {

@@ -1,0 +1,28 @@
+[package]
+name = "qicut-community"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "QiCut's verified OpenFilm community catalog and asset adapters"
+
+[package.metadata.qicut]
+product_name = "QiCut"
+domain_api = 1
+
+[lib]
+path = "src/QiCutCommunity.rs"
+
+[dependencies]
+qicut-media.workspace = true
+qicut-openfilm.workspace = true
+qicut-preferences.workspace = true
+qicut-project.workspace = true
+qicut-services.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"

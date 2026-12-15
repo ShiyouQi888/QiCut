@@ -29,6 +29,7 @@ clap.workspace = true
 getrandom.workspace = true
 image.workspace = true
 qicut-core.workspace = true
+qicut-community.workspace = true
 qicut-ipc = { path = "../../crates/qicut-ipc" }
 qicut-media.workspace = true
 qicut-openfilm.workspace = true

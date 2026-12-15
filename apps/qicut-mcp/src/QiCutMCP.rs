@@ -35,8 +35,7 @@ mod qicut_caption_translation_providers;
 mod qicut_caption_word_timing;
 #[path = "QiCutCartesiaVoiceCatalog.rs"]
 mod qicut_cartesia_voice_catalog;
-#[path = "QiCutCommunityMediaLibrary.rs"]
-mod qicut_community_media_library;
+use qicut_community as qicut_community_media_library;
 #[path = "QiCutCommunitySkills.rs"]
 pub(crate) mod qicut_community_skills;
 #[path = "QiCutElevenLabsVoiceCatalog.rs"]

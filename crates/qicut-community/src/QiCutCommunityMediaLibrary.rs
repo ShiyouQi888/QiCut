@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -35,7 +35,7 @@ const QICUT_COMMUNITY_CACHE_TTL: Duration = Duration::from_secs(60);
 const QICUT_COMMUNITY_LANGUAGES: [&str; 5] = ["en", "zh-CN", "ja", "ko", "es"];
 const QICUT_COMMUNITY_SHA256_LENGTH: usize = 64;
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct QiCutCommunityMediaItem {
     /// Exact, versioned ID that callers must pass back to `media.community_take`.
     pub id: String,

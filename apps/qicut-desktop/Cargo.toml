@@ -18,6 +18,7 @@ path = "src/QiCutDesktop.rs"
 [dependencies]
 base64.workspace = true
 qicut-core.workspace = true
+qicut-community.workspace = true
 qicut-color.workspace = true
 qicut-ipc = { path = "../../crates/qicut-ipc" }
 qicut-media.workspace = true
