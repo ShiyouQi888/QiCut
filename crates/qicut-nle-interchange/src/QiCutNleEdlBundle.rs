@@ -1,12 +1,15 @@
 //! Bounded multi-track CMX 3600 and WebVTT handoff bundles.
 
-use std::io::{Seek, SeekFrom, Write};
+use std::{
+    collections::BTreeSet,
+    io::{Read, Seek, SeekFrom, Write},
+};
 
 use qicut_project::{
     QiCutAudioRole, QiCutProject, QiCutTrackKind, QiCutWebVttDocument, qicut_format_webvtt_document,
 };
-use serde::Serialize;
-use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+use serde::{Deserialize, Serialize};
+use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 const QICUT_NLE_EDL_BUNDLE_MAX_TRACKS: usize = 256;
 const QICUT_NLE_EDL_BUNDLE_MAX_UNCOMPRESSED_BYTES: usize = 64 * 1024 * 1024;
@@ -14,7 +17,7 @@ const QICUT_NLE_EDL_BUNDLE_MAX_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
 const QICUT_NLE_EDL_BUNDLE_MAX_DIAGNOSTICS_PER_TRACK: usize = 32;
 const QICUT_NLE_EDL_BUNDLE_MAX_ARCHIVE_BYTES: u64 = 68 * 1024 * 1024;
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct QiCutEdlBundleTrackSummary {
     pub timeline_index: usize,
     pub track_id: String,
@@ -26,7 +29,7 @@ pub struct QiCutEdlBundleTrackSummary {
     pub audio_role_override: Option<QiCutAudioRole>,
     pub caption_language: Option<String>,
     pub caption_label: Option<String>,
-    pub format: &'static str,
+    pub format: String,
     pub file_path: String,
     pub item_count: usize,
     pub event_count: usize,
@@ -67,6 +70,125 @@ struct QiCutEdlBundleSequence<'a> {
     frame_rate: qicut_project::QiCutRational,
     audio_sample_rate: u32,
     markers: &'a [qicut_project::QiCutTimelineMarker],
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct QiCutEdlBundleSequenceInfo {
+    pub id: String,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub frame_rate: qicut_project::QiCutRational,
+    pub audio_sample_rate: u32,
+    pub markers: Vec<qicut_project::QiCutTimelineMarker>,
+}
+
+#[derive(Deserialize)]
+struct QiCutEdlBundleReadManifest {
+    format: String,
+    schema_version: u32,
+    pub project_id: String,
+    pub sequence: QiCutEdlBundleSequenceInfo,
+    pub tracks: Vec<QiCutEdlBundleTrackSummary>,
+}
+
+pub struct QiCutEdlBundleDocument {
+    pub summary: QiCutEdlBundleTrackSummary,
+    pub text: String,
+}
+
+pub struct QiCutEdlBundleContents {
+    pub project_id: String,
+    pub sequence: QiCutEdlBundleSequenceInfo,
+    pub documents: Vec<QiCutEdlBundleDocument>,
+}
+
+/// Read only the declared, canonical entries of a QiCut handoff; never extract ZIP paths.
+pub fn qicut_read_cmx3600_edl_bundle<R: Read + Seek>(
+    mut reader: R,
+) -> Result<QiCutEdlBundleContents, String> {
+    let size = reader
+        .seek(SeekFrom::End(0))
+        .map_err(|error| error.to_string())?;
+    if size > QICUT_NLE_EDL_BUNDLE_MAX_ARCHIVE_BYTES {
+        return Err("EDL bundle exceeds 68 MiB".to_owned());
+    }
+    reader
+        .seek(SeekFrom::Start(0))
+        .map_err(|error| error.to_string())?;
+    let mut archive =
+        ZipArchive::new(reader).map_err(|error| format!("Invalid EDL bundle: {error}"))?;
+    if archive.len() > QICUT_NLE_EDL_BUNDLE_MAX_TRACKS + 1 {
+        return Err("EDL bundle contains too many entries".to_owned());
+    }
+    fn read_entry<R: Read + Seek>(
+        archive: &mut ZipArchive<R>,
+        name: &str,
+        limit: usize,
+    ) -> Result<String, String> {
+        let mut entry = archive
+            .by_name(name)
+            .map_err(|error| format!("Missing EDL bundle entry {name}: {error}"))?;
+        if !entry.is_file() || entry.size() > limit as u64 {
+            return Err(format!("EDL bundle entry {name} exceeds its limit"));
+        }
+        let mut bytes = Vec::new();
+        (&mut entry)
+            .take(limit as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| error.to_string())?;
+        if bytes.len() > limit {
+            return Err(format!("EDL bundle entry {name} exceeds its limit"));
+        }
+        String::from_utf8(bytes).map_err(|error| format!("Invalid UTF-8 in {name}: {error}"))
+    }
+    let manifest = read_entry(
+        &mut archive,
+        "QiCut-EDL-BUNDLE.json",
+        QICUT_NLE_EDL_BUNDLE_MAX_MANIFEST_BYTES,
+    )?;
+    let manifest: QiCutEdlBundleReadManifest = serde_json::from_str(&manifest)
+        .map_err(|error| format!("Invalid EDL manifest: {error}"))?;
+    if manifest.format != "qicut.cmx3600_multitrack_bundle"
+        || manifest.schema_version != 1
+        || manifest.tracks.is_empty()
+        || manifest.tracks.len() > QICUT_NLE_EDL_BUNDLE_MAX_TRACKS
+        || archive.len() != manifest.tracks.len() + 1
+    {
+        return Err("Unsupported or incomplete EDL bundle".to_owned());
+    }
+    let mut ids = BTreeSet::new();
+    let mut documents = Vec::new();
+    let mut total = QICUT_NLE_EDL_BUNDLE_MAX_MANIFEST_BYTES;
+    for (index, track) in manifest.tracks.into_iter().enumerate() {
+        let captions = track.kind == QiCutTrackKind::Captions;
+        let expected = format!(
+            "tracks/track-{:03}.{}",
+            index + 1,
+            if captions { "vtt" } else { "edl" }
+        );
+        if track.timeline_index != index
+            || track.file_path != expected
+            || !ids.insert(track.track_id.clone())
+            || track.format != if captions { "webvtt" } else { "cmx3600_edl" }
+        {
+            return Err("Invalid EDL bundle track manifest".to_owned());
+        }
+        let text = read_entry(&mut archive, &expected, super::QICUT_NLE_EDL_MAX_BYTES)?;
+        total = total
+            .checked_add(text.len())
+            .filter(|size| *size <= QICUT_NLE_EDL_BUNDLE_MAX_UNCOMPRESSED_BYTES)
+            .ok_or_else(|| "EDL bundle exceeds 64 MiB".to_owned())?;
+        documents.push(QiCutEdlBundleDocument {
+            summary: track,
+            text,
+        });
+    }
+    Ok(QiCutEdlBundleContents {
+        project_id: manifest.project_id,
+        sequence: manifest.sequence,
+        documents,
+    })
 }
 
 /// Write one ordered EDL per media track and WebVTT per caption track into a single bounded ZIP.
@@ -123,7 +245,8 @@ pub fn qicut_write_cmx3600_edl_bundle<W: Write + Seek>(
                 "webvtt"
             } else {
                 "cmx3600_edl"
-            },
+            }
+            .to_owned(),
             file_path: file_path.clone(),
             item_count: if source_track.kind == QiCutTrackKind::Captions {
                 source_track.captions.len()

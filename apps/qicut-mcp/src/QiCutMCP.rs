@@ -4844,6 +4844,14 @@ pub struct QiCutEdlBundleExportInput {
     #[schemars(length(min = 14, max = 180))]
     pub output_name: String,
 }
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutEdlBundleInspectInput {
+    pub project_id: String,
+    /// Existing .qicut-edl.zip filename in the project's exports folder.
+    #[schemars(length(min = 14, max = 180))]
+    pub file_name: String,
+}
 #[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum QiCutNleXmlMediaMode {
@@ -7120,6 +7128,7 @@ impl QiCutMcpServer {
                 "caption.import_subtitles",
                 "caption.export_vtt",
                 "nle.export_edl_bundle",
+                "nle.inspect_edl_bundle",
                 "nle.export_edl",
                 "nle.import_edl",
                 "nle.import_edl_tracks",
@@ -33083,6 +33092,46 @@ impl QiCutMcpServer {
         {
             Ok(Ok(data)) => Self::response_ok(data),
             Ok(Err((code, message))) => Self::response_error(code, message),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "nle.inspect_edl_bundle",
+        description = "Inspect a QiCut multitrack EDL ZIP in the project's exports folder. Returns sequence metadata, track states and bounded EDL/WebVTT documents. Reads declared entries without extracting files.",
+        annotations(read_only_hint = true)
+    )]
+    async fn nle_inspect_edl_bundle(
+        &self,
+        Parameters(input): Parameters<QiCutEdlBundleInspectInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let name = &input.file_name;
+        if name.trim() != name
+            || !name.to_ascii_lowercase().ends_with(".qicut-edl.zip")
+            || name.chars().any(|c| {
+                c.is_control() || matches!(c, '/' | '\\' | ':' | '"' | '<' | '>' | '|' | '?' | '*')
+            })
+        {
+            return Self::response_error(
+                "INVALID_BUNDLE_NAME",
+                "Expected a plain .qicut-edl.zip filename",
+            );
+        }
+        let store = self.store.clone();
+        let relative = format!("exports/{name}");
+        let result = tokio::task::spawn_blocking(move || -> Result<_, String> {
+            let path = store.resolve_export_path(&relative).map_err(|error| error.to_string())?;
+            let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
+            let bundle = qicut_nle_interchange::qicut_read_cmx3600_edl_bundle(file)?;
+            Ok(json!({"project_id": bundle.project_id, "sequence": bundle.sequence,
+                "tracks": bundle.documents.into_iter().map(|document| json!({"summary": document.summary, "text": document.text})).collect::<Vec<_>>() }))
+        }).await;
+        match result {
+            Ok(Ok(value)) => Self::response_ok(value),
+            Ok(Err(error)) => Self::response_error("INVALID_EDL_BUNDLE", error),
             Err(error) => Self::response_error("INTERNAL", error.to_string()),
         }
     }
