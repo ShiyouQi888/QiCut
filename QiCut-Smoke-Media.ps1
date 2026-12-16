@@ -166,6 +166,8 @@ try {
     $lookResponse = Invoke-QiCutRpc 'tools/call' @{ name = 'preview.sequence_look'; arguments = @{ project_id = $project.project_id; expected_revision = $revision; sequence_id = 'small'; time_us = @(0, 500000, 900000); count = 3; output_name = 'QiCut-sequence-look.png'; overwrite = $false; verify_repeat = $true; measure_audio = $true } }
     if (-not $lookResponse.structuredContent.ok -or -not $lookResponse.structuredContent.data.repeat_check.identical) { throw "Sequence repeat check failed: $($lookResponse.structuredContent | ConvertTo-Json -Depth 10 -Compress)" }
     if ($null -eq $lookResponse.structuredContent.data.audio_measurement.measurement.integrated_lufs) { throw 'Sequence look did not measure audio loudness' }
+    $watchResponse = Invoke-QiCutRpc 'tools/call' @{ name = 'preview.sequence_watch'; arguments = @{ project_id = $project.project_id; expected_revision = $revision; sequence_id = 'small' } }
+    if (-not $watchResponse.structuredContent.ok -or $watchResponse.structuredContent.data.frames -lt 29) { throw "Sequence watch failed: $($watchResponse.structuredContent | ConvertTo-Json -Depth 10 -Compress)" }
     $look = [System.IO.File]::ReadAllBytes((Join-Path $root 'exports\QiCut-sequence-look.png'))
     if ($look.Length -lt 100 -or $look[0] -ne 137 -or $look[1] -ne 80) { throw 'Sequence look did not produce a PNG' }
     Write-Output 'QiCut media smoke check passed'

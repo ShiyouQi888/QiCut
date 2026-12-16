@@ -3450,6 +3450,11 @@ impl QiCutRenderEngine {
                 filename,
             );
         }
+        let trimmed_length = filter_graph.trim_end_matches(';').len();
+        filter_graph.truncate(trimmed_length);
+        filter_graph.push_str(&format!(
+            ";[vout]scale={width}:{height}:flags=bicubic[qicut_stream_out]"
+        ));
         let mut filter_file = NamedTempFile::new()?;
         filter_file.write_all(filter_graph.as_bytes())?;
         filter_file.as_file().sync_all()?;
@@ -3461,8 +3466,7 @@ impl QiCutRenderEngine {
             .args(&plan.input_args)
             .arg("-filter_complex_script")
             .arg(filter_file.path())
-            .args(["-map", "[vout]", "-vf"])
-            .arg(format!("scale={width}:{height}:flags=bicubic"))
+            .args(["-map", "[qicut_stream_out]"])
             .args(["-r"])
             .arg(qicut_rate(frame_rate))
             .args(["-frames:v"])

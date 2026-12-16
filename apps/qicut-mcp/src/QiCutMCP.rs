@@ -3366,6 +3366,13 @@ pub struct QiCutAssetLinksRelinkInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutSequenceWatchInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub sequence_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutSequenceLookInput {
     pub project_id: String,
     pub expected_revision: u64,
@@ -7263,6 +7270,7 @@ impl QiCutMcpServer {
                 "animation.sample",
                 "preview.render_frame",
                 "preview.sequence_look",
+                "preview.sequence_watch",
                 "color.scopes.inspect",
                 "preview.step_frame",
                 "desktop.playback_control",
@@ -27146,6 +27154,29 @@ impl QiCutMcpServer {
             })),
             Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
             Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "preview.sequence_watch",
+        description = "Scan a sequence at its native frame rate for dark and still stretches using a bounded streaming render. Maximum 600 seconds and 36000 frames. Returns time ranges and does not modify the project. Supply the current revision."
+    )]
+    async fn preview_sequence_watch(
+        &self,
+        Parameters(input): Parameters<QiCutSequenceWatchInput>,
+    ) -> Json<QiCutToolResponse> {
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        if project.revision != input.expected_revision {
+            return Self::response_error("REVISION_CONFLICT", "project revision changed");
+        }
+        match qicut_sequence_look::qicut_watch_sequence(&self.store, &project, &input.sequence_id)
+            .await
+        {
+            Ok(result) => Self::response_ok(result),
+            Err(error) => Self::response_error("SEQUENCE_WATCH_FAILED", error.to_string()),
         }
     }
 

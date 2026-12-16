@@ -235,6 +235,148 @@ fn qicut_measure_look_sample(
     )
 }
 
+/// Scan the rendered sequence at its native frame rate with bounded memory.
+pub(crate) async fn qicut_watch_sequence(
+    store: &QiCutProjectStore,
+    project: &qicut_project::QiCutProject,
+    sequence_id: &str,
+) -> anyhow::Result<serde_json::Value> {
+    let sequence = project
+        .sequences
+        .iter()
+        .find(|s| s.id == sequence_id)
+        .ok_or_else(|| anyhow::anyhow!("sequence not found"))?;
+    let duration = qicut_sequence_duration_us(sequence);
+    anyhow::ensure!(
+        duration > 0 && duration <= 600_000_000,
+        "sequence watch requires a duration of at most 600 seconds"
+    );
+    let rate = sequence.frame_rate;
+    anyhow::ensure!(
+        rate.is_valid()
+            && u128::from(duration) * u128::from(rate.numerator)
+                <= 36_000 * 1_000_000 * u128::from(rate.denominator),
+        "sequence watch is limited to 36000 frames"
+    );
+    let engine = QiCutRenderEngine::from_environment();
+    let session = engine
+        .prepare_render_session(store, project, sequence_id)
+        .await?;
+    let mut stream = engine.render_session_video_stream(&session).await?;
+    let mut detector = QiCutWatchDetector::default();
+    let mut frames = 0_u64;
+    while let Some(frame) = stream.next_frame().await? {
+        let mut luma = Vec::with_capacity(64 * 36);
+        for y in 0..36_u32 {
+            for x in 0..64_u32 {
+                let sx = (x * frame.width / 64).min(frame.width - 1);
+                let sy = (y * frame.height / 36).min(frame.height - 1);
+                let i = ((u64::from(sy) * u64::from(frame.width) + u64::from(sx)) * 4) as usize;
+                let p = &frame.bgra_pixels[i..i + 4];
+                luma.push(
+                    ((19 * u32::from(p[0]) + 183 * u32::from(p[1]) + 54 * u32::from(p[2]) + 128)
+                        / 256) as u8,
+                );
+            }
+        }
+        detector.push(frame.presentation_time_us, luma);
+        frames += 1;
+    }
+    let findings = detector.finish(duration);
+    Ok(
+        serde_json::json!({"project_revision": project.revision, "sequence_id": sequence_id,
+        "frames": frames, "duration_us": duration, "findings": findings}),
+    )
+}
+
+#[derive(Default)]
+struct QiCutWatchDetector {
+    previous: Option<Vec<u8>>,
+    before_previous: Option<Vec<u8>>,
+    previous_time: u64,
+    dark_start: Option<u64>,
+    still_start: Option<u64>,
+    still_reference: Option<Vec<u8>>,
+    findings: Vec<serde_json::Value>,
+}
+
+impl QiCutWatchDetector {
+    fn close_run(&mut self, kind: &str, start: u64, end: u64, minimum: u64) {
+        if end.saturating_sub(start) >= minimum && self.findings.len() < 1000 {
+            self.findings
+                .push(serde_json::json!({"kind": kind, "from_us": start, "to_us": end}));
+        }
+    }
+
+    fn push(&mut self, time: u64, luma: Vec<u8>) {
+        if let (Some(before), Some(middle)) = (&self.before_previous, &self.previous) {
+            let delta = |a: &[u8], b: &[u8]| {
+                a.iter()
+                    .zip(b)
+                    .map(|(&x, &y)| f64::from(x.abs_diff(y)))
+                    .sum::<f64>()
+                    / a.len().max(1) as f64
+            };
+            let left = delta(before, middle);
+            let right = delta(middle, &luma);
+            let neighbours = delta(before, &luma);
+            if left > 14.0 && right > 14.0 && neighbours < 5.0 && self.findings.len() < 1000 {
+                let mean =
+                    |p: &[u8]| p.iter().map(|&x| f64::from(x)).sum::<f64>() / p.len().max(1) as f64;
+                let kind = if mean(middle) - mean(before).max(mean(&luma)) > 18.0 {
+                    "flash"
+                } else {
+                    "jump"
+                };
+                self.findings.push(
+                    serde_json::json!({"kind": kind, "from_us": self.previous_time, "to_us": time}),
+                );
+            }
+        }
+        let dark = luma.iter().filter(|&&v| v < 24).count() * 1000 >= luma.len() * 995;
+        if dark {
+            self.dark_start.get_or_insert(time);
+        } else if let Some(start) = self.dark_start.take() {
+            self.close_run("dark", start, time, 100_000);
+        }
+        let difference = |other: &[u8]| -> f64 {
+            luma.iter()
+                .zip(other)
+                .map(|(&a, &b)| f64::from(a.abs_diff(b)))
+                .sum::<f64>()
+                / luma.len().max(1) as f64
+        };
+        let still = self.previous.as_ref().is_some_and(|p| difference(p) < 0.35)
+            && self
+                .still_reference
+                .as_ref()
+                .is_some_and(|p| difference(p) < 0.5);
+        if still {
+            self.still_start.get_or_insert(time);
+        } else {
+            if let Some(start) = self.still_start.take() {
+                self.close_run("still", start, time, 6_000_000);
+            }
+            self.still_reference = Some(luma.clone());
+        }
+        self.before_previous = self.previous.take();
+        self.previous = Some(luma);
+        self.previous_time = time;
+    }
+
+    fn finish(mut self, end: u64) -> Vec<serde_json::Value> {
+        if let Some(start) = self.dark_start.take() {
+            self.close_run("dark", start, end, 100_000);
+        }
+        if let Some(start) = self.still_start.take() {
+            self.close_run("still", start, end, 6_000_000);
+        }
+        self.findings
+            .sort_by_key(|f| f["from_us"].as_u64().unwrap_or(0));
+        self.findings
+    }
+}
+
 fn qicut_compare_look_frames(
     first: &RgbaImage,
     second: &RgbaImage,
@@ -379,6 +521,21 @@ fn qicut_draw_time_label(image: &mut RgbaImage, x: u32, y: u32, label: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn qicut_watch_finds_dark_still_and_flash_ranges() {
+        let mut watch = QiCutWatchDetector::default();
+        watch.push(0, vec![0; 16]);
+        watch.push(100_000, vec![255; 16]);
+        watch.push(200_000, vec![0; 16]);
+        for time in (300_000..=6_500_000).step_by(100_000) {
+            watch.push(time, vec![0; 16]);
+        }
+        let findings = watch.finish(6_600_000);
+        for kind in ["dark", "still", "flash"] {
+            assert!(findings.iter().any(|f| f["kind"] == kind));
+        }
+    }
 
     #[test]
     fn qicut_look_measures_black_and_sample_changes() {

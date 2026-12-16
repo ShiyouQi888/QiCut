@@ -285,6 +285,13 @@ enum QiCutCliCommand {
         #[arg(long)]
         overwrite: bool,
     },
+    /// Scan a sequence frame by frame for dark and still stretches.
+    Watch {
+        #[arg(long, default_value = "QiCut.project.json")]
+        project: PathBuf,
+        #[arg(long)]
+        sequence_id: String,
+    },
     /// Inspect a sequence as a timestamped contact sheet rendered by the project preview engine.
     Look {
         #[arg(long, default_value = "QiCut.project.json")]
@@ -1295,6 +1302,13 @@ fn qicut_run(cli: QiCutCli) -> Pin<Box<dyn Future<Output = anyhow::Result<ExitCo
                 output_name,
                 overwrite,
             } => qicut_preview(&project, &sequence_id, time_us, &output_name, overwrite).await,
+            QiCutCliCommand::Watch { project, sequence_id } => {
+                let store = QiCutProjectStore::open(&project)?;
+                let snapshot = store.snapshot()?;
+                let result = qicut_mcp::qicut_sequence_look::qicut_watch_sequence(&store, &snapshot, &sequence_id).await?;
+                println!("{}", serde_json::to_string_pretty(&result)?);
+                Ok(ExitCode::SUCCESS)
+            }
             QiCutCliCommand::Look {
                 project,
                 sequence_id,

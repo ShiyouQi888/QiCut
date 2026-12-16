@@ -1676,3 +1676,5 @@ Set `verify_repeat` (CLI `--verify-repeat`) to render the first sample twice. Th
 `sample_measurements` reports mean display-referred luma (0–255), fraction of downsampled pixels at luma 13 or below, and a `mostly_black` flag at 98%. The mean absolute luma difference compares adjacent requested samples. These measurements describe sampled frames and do not establish continuous black or freeze durations.
 
 Set `measure_audio` (CLI `--measure-audio`) to include EBU R128 integrated loudness, loudness range and true peak for the requested range or entire sequence. Silent audio may have null measurements.
+
+`preview.sequence_watch` scans a sequence at its frame rate and reports dark, still, flash and jump ranges in microseconds. Supply project_id, expected_revision and sequence_id. The scan is limited to 600 seconds and 36,000 frames. The CLI equivalent is `qicut watch --project <path> --sequence-id <id>`. Findings use downsampled luma and are intended for review.
