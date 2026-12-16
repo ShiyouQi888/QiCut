@@ -2,7 +2,7 @@
 use super::QiCutOpenFilmNode;
 use qicut_project::{QiCutAnimatedProperty, QiCutAnimationTrack};
 
-/// Convert a narrowly recognized linear opacity expression inside frame(t).
+/// Convert recognized opacity and translation expressions inside frame(t).
 /// Other JavaScript remains unexecuted and retains the import diagnostic.
 pub(super) fn qicut_apply_frame_assignments(
     script: &str,
@@ -18,10 +18,10 @@ pub(super) fn qicut_apply_frame_assignments(
     let Some(body) = frame.trim_start().strip_prefix('{') else {
         return;
     };
-    let Some((body, _)) = body.split_once('}') else {
+    let Some(body) = qicut_frame_body(body) else {
         return;
     };
-    if body.contains(['{', '}', '`', '\\']) || body.contains("//") || body.contains("/*") {
+    if body.contains("//") || body.contains("/*") || body.contains('\\') {
         return;
     }
     let mut assignments = Vec::new();
@@ -39,29 +39,65 @@ pub(super) fn qicut_apply_frame_assignments(
         let Some(rest) = rest.trim_start().strip_prefix(')') else {
             return;
         };
-        let Some(rest) = rest.trim_start().strip_prefix(".style.opacity") else {
+        let Some(rest) = rest.trim_start().strip_prefix(".style.") else {
             return;
         };
-        let Some(rest) = rest.trim_start().strip_prefix('=') else {
+        let Some((property, value)) = rest.trim_start().split_once('=') else {
             return;
         };
-        let Some(expression) = rest
-            .trim()
-            .strip_prefix("String(")
-            .and_then(|s| s.strip_suffix(')'))
-        else {
-            return;
+        let track = match property.trim() {
+            "opacity" => {
+                let Some(expression) = value
+                    .trim()
+                    .strip_prefix("String(")
+                    .and_then(|s| s.strip_suffix(')'))
+                else {
+                    return;
+                };
+                let Some(envelope) =
+                    super::qicut_openfilm_opacity::QiCutOpacityEnvelope::parse(expression)
+                else {
+                    return;
+                };
+                QiCutAnimationTrack {
+                    property: QiCutAnimatedProperty::Opacity,
+                    keyframes: envelope.keyframes(duration_us),
+                }
+            }
+            "transform" => {
+                let Some(track) =
+                    super::qicut_openfilm_motion::qicut_translation(value, duration_us)
+                else {
+                    return;
+                };
+                track
+            }
+            _ => return,
         };
-        let Some(envelope) = super::qicut_openfilm_opacity::QiCutOpacityEnvelope::parse(expression)
-        else {
-            return;
-        };
-        if duration_us == 0 || assignments.iter().any(|(previous, _)| previous == &id) {
+        if duration_us == 0
+            || assignments
+                .iter()
+                .any(|(previous, existing): &(String, QiCutAnimationTrack)| {
+                    previous == &id && existing.property == track.property
+                })
+        {
             return;
         }
-        assignments.push((id, envelope));
+        assignments.push((id, track));
     }
-    for (id, envelope) in assignments {
+    if assignments.iter().any(|(id, track)| {
+        let mut matching = nodes
+            .iter()
+            .filter(|node| node.element.attrs.get("id") == Some(id));
+        matching.next().is_none_or(|node| {
+            node.script_animations
+                .iter()
+                .any(|a| a.property == track.property)
+        }) || matching.next().is_some()
+    }) {
+        return;
+    }
+    for (id, track) in assignments {
         let mut matching = nodes
             .iter_mut()
             .filter(|node| node.element.attrs.get("id") == Some(&id));
@@ -72,16 +108,36 @@ pub(super) fn qicut_apply_frame_assignments(
             || node
                 .script_animations
                 .iter()
-                .any(|a| a.property == QiCutAnimatedProperty::Opacity)
+                .any(|a| a.property == track.property)
         {
             return;
         }
-        let keyframes = envelope.keyframes(duration_us);
-        node.script_animations.push(QiCutAnimationTrack {
-            property: QiCutAnimatedProperty::Opacity,
-            keyframes,
-        });
+
+        node.script_animations.push(track);
     }
+}
+
+fn qicut_frame_body(input: &str) -> Option<&str> {
+    let mut quote = None;
+    let mut escaped = false;
+    for (index, ch) in input.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if quote.is_some() && ch == '\\' {
+            escaped = true;
+        } else if let Some(delimiter) = quote {
+            if ch == delimiter {
+                quote = None;
+            }
+        } else if matches!(ch, '\'' | '"' | '`') {
+            quote = Some(ch);
+        } else if ch == '}' {
+            return Some(&input[..index]);
+        } else if ch == '{' {
+            return None;
+        }
+    }
+    None
 }
 
 fn qicut_string_literal(input: &str) -> Option<(String, &str)> {

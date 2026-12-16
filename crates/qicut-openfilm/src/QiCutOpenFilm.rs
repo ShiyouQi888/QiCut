@@ -30,6 +30,8 @@ mod qicut_openfilm_mask;
 mod qicut_openfilm_mask_export;
 #[path = "QiCutOpenFilmMediaQueries.rs"]
 mod qicut_openfilm_media_queries;
+#[path = "QiCutOpenFilmMotion.rs"]
+mod qicut_openfilm_motion;
 #[path = "QiCutOpenFilmOpacity.rs"]
 mod qicut_openfilm_opacity;
 #[path = "QiCutOpenFilmScriptLiterals.rs"]
@@ -1815,6 +1817,23 @@ impl QiCutOpenFilmImporter {
                 clip_visual.transform_3d.projection = QiCutTransformProjection::Orthographic;
             }
             let mut layer_animations = layer_animation_result.tracks;
+            for track in &node.script_animations {
+                if !layer_animations
+                    .iter()
+                    .any(|existing| existing.property == track.property)
+                {
+                    let mut track = track.clone();
+                    if track.property == QiCutAnimatedProperty::Position {
+                        for frame in &mut track.keyframes {
+                            if let QiCutValue::Vector2 { x, y } = &mut frame.value {
+                                *x += layer_visual.x_px;
+                                *y += layer_visual.y_px;
+                            }
+                        }
+                    }
+                    layer_animations.push(track);
+                }
+            }
             if !is_svg
                 && layer_animations
                     .iter()
@@ -2341,18 +2360,8 @@ impl QiCutOpenFilmImporter {
                                 text_align,
                                 text_transform,
                             },
-                            visual: layer_visual,
-                            animations: {
-                                for track in &node.script_animations {
-                                    if !layer_animations
-                                        .iter()
-                                        .any(|existing| existing.property == track.property)
-                                    {
-                                        layer_animations.push(track.clone());
-                                    }
-                                }
-                                layer_animations
-                            },
+                            visual: layer_visual.clone(),
+                            animations: layer_animations.clone(),
                             text_animation: replacement_animation,
                         });
                         layer_node_indexes.push((node_index, 2_u8));

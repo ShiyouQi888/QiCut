@@ -3,6 +3,108 @@ use qicut_openfilm::QiCutOpenFilmImporter;
 use qicut_project::QiCutClipSource;
 
 #[tokio::test]
+async fn qicut_converts_background_translation_to_native_keyframes() {
+    let root = tempfile::tempdir().unwrap();
+    let film = root.path().join("film.html");
+    std::fs::write(
+        &film,
+        "<section><iframe src=\"page.html#t=0,3\"></iframe></section>",
+    )
+    .unwrap();
+    std::fs::write(root.path().join("page.html"), r##"<html><head><style>
+      #card { position:absolute; left:100px; top:40px; width:300px; height:80px; background:#ff0000 }
+      </style></head><body><div id="card"></div><script>
+      window.film = {duration:3, width:640, height:360, frame(t) {
+        document.getElementById('card').style.transform = `translateY(${(1 - Math.min(1, t / 2)) * -120}px)`;
+      }};</script></body></html>"##).unwrap();
+    let result = QiCutOpenFilmImporter::from_environment()
+        .import_file(&film, "test", "Test")
+        .await
+        .unwrap();
+    let layer = result.project.compositions[0]
+        .layers
+        .iter()
+        .find(|layer| {
+            layer
+                .animations
+                .iter()
+                .any(|track| track.property == qicut_project::QiCutAnimatedProperty::Position)
+        })
+        .unwrap();
+    let track = layer
+        .animations
+        .iter()
+        .find(|track| track.property == qicut_project::QiCutAnimatedProperty::Position)
+        .unwrap();
+    assert_eq!(
+        track.sample(1_000_000),
+        Some(qicut_project::QiCutValue::Vector2 {
+            x: layer.visual.x_px,
+            y: layer.visual.y_px - 60.0
+        })
+    );
+}
+
+#[tokio::test]
+async fn qicut_converts_script_translation_relative_to_page_layout() {
+    let root = tempfile::tempdir().unwrap();
+    let film = root.path().join("film.html");
+    std::fs::write(
+        &film,
+        "<section><iframe src=\"page.html#t=0,3\"></iframe></section>",
+    )
+    .unwrap();
+    std::fs::write(root.path().join("page.html"), r##"<html><head><style>
+      #title { position:absolute; left:100px; top:40px; width:300px; height:80px; color:#fff; font-size:32px }
+      </style></head><body><div id="title">Title</div><script>
+      window.film = {duration:3, width:640, height:360, frame(t) {
+        document.getElementById('title').style.transform = `translateX(${(1 - Math.min(1, t / 2)) * -120}px)`;
+        document.getElementById('title').style.opacity = String(Math.min(1, t / 2));
+      }};
+      </script></body></html>"##).unwrap();
+    let result = QiCutOpenFilmImporter::from_environment()
+        .import_file(&film, "test", "Test")
+        .await
+        .unwrap();
+    let layer = result.project.compositions[0]
+        .layers
+        .iter()
+        .find(|layer| {
+            layer
+                .animations
+                .iter()
+                .any(|track| track.property == qicut_project::QiCutAnimatedProperty::Position)
+        })
+        .unwrap();
+    let track = layer
+        .animations
+        .iter()
+        .find(|track| track.property == qicut_project::QiCutAnimatedProperty::Position)
+        .unwrap();
+    assert_eq!(
+        track.sample(0),
+        Some(qicut_project::QiCutValue::Vector2 {
+            x: layer.visual.x_px - 120.0,
+            y: layer.visual.y_px
+        })
+    );
+    assert_eq!(
+        track.sample(1_000_000),
+        Some(qicut_project::QiCutValue::Vector2 {
+            x: layer.visual.x_px - 60.0,
+            y: layer.visual.y_px
+        })
+    );
+    assert_eq!(
+        track.sample(2_500_000),
+        Some(qicut_project::QiCutValue::Vector2 {
+            x: layer.visual.x_px,
+            y: layer.visual.y_px
+        })
+    );
+}
+
+#[tokio::test]
 async fn qicut_converts_overlapping_opacity_envelopes() {
     let root = tempfile::tempdir().unwrap();
     let film = root.path().join("film.html");
