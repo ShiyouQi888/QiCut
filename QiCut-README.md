@@ -244,3 +244,5 @@ CLI generation and transcription reuse the project MCP adapters. Examples
     qicut generate speech --project . --service-id speech --voice voice-id --text 'Hello' --approve-cost
     qicut transcribe --project . --service-id openai --asset-id interview --model whisper-1 --provider openai
 Generation requires explicit cost approval. Configure the matching service before running these commands.
+
+Music and sound effects use qicut generate audio --kind music|sound-effect. Supply --operation-id and --asset-id, and --approve-cost after approving the request. Reuse the operation ID when recovering a request.

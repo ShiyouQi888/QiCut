@@ -1034,3 +1034,5 @@ Added OpenFilm's Keenable web search and page extraction provider as `media.keen
 2026-12-16 CLI 新增 get stock-search 和 stock-take，支持 Pexels/Pixabay 图片和视频。命令复用项目 MCP 工具、受保护服务凭据与 revision 事务；Pixabay 取用需要原始查询和媒体类型。
 
 2026-12-16 CLI 增加 generate image/speech 与 transcribe，复用 MCP 的服务适配器和工程写入流程。生成命令要求 --approve-cost；实际服务调用需用户配置凭据。
+
+2026-12-16 CLI 新增 generate audio，支持音乐和音效生成，要求稳定 operation ID 与显式费用授权，复用 MCP 的恢复和去重流程。

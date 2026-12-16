@@ -564,6 +564,29 @@ enum QiCutGetCommand {
 
 #[derive(Debug, Subcommand)]
 enum QiCutGenerateCommand {
+    /// Generate music or a sound effect through a configured provider.
+    Audio {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long, value_enum)]
+        kind: QiCutStockAudioKind,
+        #[arg(long)]
+        service_id: String,
+        #[arg(long)]
+        asset_id: String,
+        #[arg(long)]
+        operation_id: String,
+        #[arg(long)]
+        prompt: String,
+        #[arg(long)]
+        provider: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        duration_seconds: Option<f64>,
+        #[arg(long)]
+        approve_cost: bool,
+    },
     /// Generate an image with a configured provider. This incurs provider charges.
     Image {
         #[arg(long)]
@@ -610,6 +633,13 @@ enum QiCutGenerateCommand {
         #[arg(long)]
         approve_cost: bool,
     },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum QiCutStockAudioKind {
+    Music,
+    SoundEffect,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -1987,6 +2017,23 @@ async fn qicut_mcp_local_tool_call(
 
 async fn qicut_generate_cli(command: QiCutGenerateCommand) -> anyhow::Result<ExitCode> {
     let (project, tool, arguments, approved) = match command {
+        QiCutGenerateCommand::Audio {
+            project,
+            kind,
+            service_id,
+            asset_id,
+            operation_id,
+            prompt,
+            provider,
+            model,
+            duration_seconds,
+            approve_cost,
+        } => (
+            project,
+            "audio.generate",
+            json!({"kind": kind, "service_id": service_id, "asset_id": asset_id, "operation_id": operation_id, "prompt": prompt, "provider": provider, "model": model, "duration_seconds": duration_seconds, "cost_approved_by_user": approve_cost}),
+            approve_cost,
+        ),
         QiCutGenerateCommand::Image {
             project,
             service_id,
@@ -2035,6 +2082,9 @@ async fn qicut_mcp_cli_direct(
 ) -> anyhow::Result<ExitCode> {
     let (snapshot, mut client, server) = qicut_mcp_local_connect(project).await?;
     arguments["project_id"] = json!(snapshot.project_id);
+    if tool == "audio.generate" {
+        arguments["expected_revision"] = json!(snapshot.revision);
+    }
     let result = qicut_mcp_local_tool_call(&mut client, tool, arguments).await;
     let output = qicut_mcp_local_close(client, server, result).await?;
     println!("{}", serde_json::to_string_pretty(&output)?);
