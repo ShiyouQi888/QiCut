@@ -252,3 +252,5 @@ Google video generation is available through qicut generate video. Supply a conf
 Import xmeml from the CLI with qicut import-xmeml --project . --sequence-id SEQUENCE --xml handoff.xml. Repeat --asset-map FILE_ID=ASSET_ID and --track-map video_track_1=TRACK_ID for each source and lane. Use --operation-id for stable retries.
 
 Export NLE handoffs from the CLI with qicut export-nle --project . --sequence-id SEQUENCE --format fcpxml --output-name handoff.fcpxml. Formats are fcpxml, xmeml, edl and edl-bundle. XML exports copy media by default; use --link to reference existing files. Single-track EDL requires --track-id.
+
+Single-track CMX import is available as qicut import-edl --project . --sequence-id SEQUENCE --track-id TRACK --edl edit.edl. Repeat --reel-map REEL=ASSET_ID when needed.

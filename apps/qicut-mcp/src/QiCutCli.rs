@@ -463,6 +463,23 @@ enum QiCutCliCommand {
         #[arg(long)]
         name: Option<String>,
     },
+    /// Import a single CMX 3600 EDL into an existing track.
+    ImportEdl {
+        #[arg(long, default_value = "QiCut.project.json")]
+        project: PathBuf,
+        #[arg(long)]
+        sequence_id: String,
+        #[arg(long)]
+        track_id: String,
+        #[arg(long)]
+        edl: PathBuf,
+        #[arg(long, default_value = "edl")]
+        clip_id_prefix: String,
+        #[arg(long = "reel-map", value_name = "REEL=ASSET_ID")]
+        reel_map: Vec<String>,
+        #[arg(long)]
+        operation_id: Option<String>,
+    },
     /// Import one mapped xmeml v4 sequence into an existing QiCut sequence.
     ImportXmeml {
         #[arg(long, default_value = "QiCut.project.json")]
@@ -1249,6 +1266,17 @@ fn qicut_run(cli: QiCutCli) -> Pin<Box<dyn Future<Output = anyhow::Result<ExitCo
                     name.as_deref(),
                 )
                 .await
+            }
+            QiCutCliCommand::ImportEdl { project, sequence_id, track_id, edl, clip_id_prefix, reel_map, operation_id } => {
+                const MAX_BYTES: u64 = 2 << 20;
+                let mut contents = String::new();
+                std::fs::File::open(edl)?.take(MAX_BYTES + 1).read_to_string(&mut contents)?;
+                anyhow::ensure!(contents.len() <= MAX_BYTES as usize, "EDL input exceeds 2 MiB");
+                qicut_mcp_cli_direct(&project, "nle.import_edl", json!({
+                    "sequence_id": sequence_id, "track_id": track_id, "edl": contents,
+                    "clip_id_prefix": clip_id_prefix, "reel_asset_map": qicut_parse_cli_id_map(&reel_map, "reel-map")?,
+                    "operation_id": operation_id.unwrap_or_else(qicut_new_operation_id)
+                })).await
             }
             QiCutCliCommand::ExportNle { project, sequence_id, format, output_name, link, track_id } => {
                 let (tool, xml) = match format {
@@ -2235,7 +2263,7 @@ async fn qicut_mcp_cli_direct(
     arguments["project_id"] = json!(snapshot.project_id);
     if matches!(
         tool,
-        "audio.generate" | "media.google_video_generate" | "nle.import_xmeml"
+        "audio.generate" | "media.google_video_generate" | "nle.import_xmeml" | "nle.import_edl"
     ) {
         arguments["expected_revision"] = json!(snapshot.revision);
     }
