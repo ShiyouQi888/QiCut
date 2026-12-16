@@ -6168,7 +6168,7 @@ unsafe fn qicut_layout_toolbar(hwnd: HWND) {
         ] {
             ShowWindow(GetDlgItem(hwnd, i32::from(id)), SW_HIDE);
         }
-        let mut tool_left = 12;
+        let mut tool_left = (client.right - 290).max(0);
         let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
         let has_project = qicut_editor::qicut_lock_state()
             .is_some_and(|state| !state.canvas_panel_open && state.project.is_some());
@@ -6180,7 +6180,14 @@ unsafe fn qicut_layout_toolbar(hwnd: HWND) {
         ] {
             let control = GetDlgItem(hwnd, i32::from(id));
             MoveWindow(control, tool_left, timeline_top + 5, width, 24, 1);
-            ShowWindow(control, if has_project { SW_SHOW } else { SW_HIDE });
+            ShowWindow(
+                control,
+                if has_project && client.right >= 1050 {
+                    SW_SHOW
+                } else {
+                    SW_HIDE
+                },
+            );
             tool_left += width + 4;
         }
         MoveWindow(

@@ -20,6 +20,8 @@ mod qicut_openfilm_css_variables;
 mod qicut_openfilm_export;
 #[path = "QiCutOpenFilmFonts.rs"]
 mod qicut_openfilm_fonts;
+#[path = "QiCutOpenFilmFrameExpression.rs"]
+mod qicut_openfilm_frame_expression;
 #[path = "QiCutOpenFilmLut.rs"]
 mod qicut_openfilm_lut;
 #[path = "QiCutOpenFilmMarkers.rs"]
@@ -1817,12 +1819,28 @@ impl QiCutOpenFilmImporter {
                 clip_visual.transform_3d.projection = QiCutTransformProjection::Orthographic;
             }
             let mut layer_animations = layer_animation_result.tracks;
-            for track in &node.script_animations {
+            for track in qicut_openfilm_motion::qicut_script_tracks(
+                &page.nodes,
+                node_index,
+                page_duration_us,
+            ) {
                 if !layer_animations
                     .iter()
                     .any(|existing| existing.property == track.property)
                 {
-                    let mut track = track.clone();
+                    let mut track = track;
+                    if track.property == QiCutAnimatedProperty::Opacity
+                        && !node
+                            .script_animations
+                            .iter()
+                            .any(|t| t.property == QiCutAnimatedProperty::Opacity)
+                    {
+                        for frame in &mut track.keyframes {
+                            if let QiCutValue::Scalar { value } = &mut frame.value {
+                                *value *= layer_visual.opacity;
+                            }
+                        }
+                    }
                     if track.property == QiCutAnimatedProperty::Position {
                         for frame in &mut track.keyframes {
                             if let QiCutValue::Vector2 { x, y } = &mut frame.value {

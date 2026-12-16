@@ -3,6 +3,113 @@ use qicut_openfilm::QiCutOpenFilmImporter;
 use qicut_project::QiCutClipSource;
 
 #[tokio::test]
+async fn qicut_samples_eased_parent_motion_and_opacity() {
+    let root = tempfile::tempdir().unwrap();
+    let film = root.path().join("film.html");
+    std::fs::write(
+        &film,
+        "<section><iframe src=\"page.html#t=0,3\"></iframe></section>",
+    )
+    .unwrap();
+    std::fs::write(root.path().join("page.html"), r##"<html><head><style>
+      #card {position:absolute;left:0;top:0;width:640px;height:360px;background:#222}
+      #label {position:absolute;left:100px;top:40px;width:300px;height:80px;color:#fff;font-size:32px}
+      </style></head><body><div id="card"><div id="label">Title</div></div><script>
+      const clamp = (x) => Math.max(0, Math.min(1, x));
+      const out3 = (x) => 1 - Math.pow(1 - clamp(x), 3);
+      window.film = {duration:3,width:640,height:360,frame(t) {
+        const k = out3(t / 2), o = 1 - clamp((t - 2.5) / 0.5);
+        const card = document.getElementById('card');
+        card.style.transform = `translateX(${(1 - k) * -120}px)`;
+        card.style.opacity = String(k * o);
+      }};</script></body></html>"##).unwrap();
+    let result = QiCutOpenFilmImporter::from_environment()
+        .import_file(&film, "test", "Test")
+        .await
+        .unwrap();
+    let layer = result.project.compositions[0]
+        .layers
+        .iter()
+        .find(|l| matches!(&l.content, qicut_project::QiCutLayerContent::Text { .. }))
+        .unwrap();
+    let position = layer
+        .animations
+        .iter()
+        .find(|t| t.property == qicut_project::QiCutAnimatedProperty::Position)
+        .unwrap();
+    assert_eq!(
+        position.sample(1_000_000),
+        Some(qicut_project::QiCutValue::Vector2 {
+            x: layer.visual.x_px - 15.0,
+            y: layer.visual.y_px
+        })
+    );
+    let opacity = layer
+        .animations
+        .iter()
+        .find(|t| t.property == qicut_project::QiCutAnimatedProperty::Opacity)
+        .unwrap();
+    assert_eq!(
+        opacity.sample(1_000_000),
+        Some(qicut_project::QiCutValue::Scalar { value: 0.875 })
+    );
+}
+
+#[tokio::test]
+async fn qicut_propagates_parent_frame_motion_to_children() {
+    let root = tempfile::tempdir().unwrap();
+    let film = root.path().join("film.html");
+    std::fs::write(
+        &film,
+        "<section><iframe src=\"page.html#t=0,3\"></iframe></section>",
+    )
+    .unwrap();
+    std::fs::write(root.path().join("page.html"), r##"<html><head><style>
+      #card {position:absolute;left:0;top:0;width:640px;height:360px;background:#222}
+      #label {position:absolute;left:100px;top:40px;width:300px;height:80px;color:#fff;font-size:32px}
+      </style></head><body><div id="card"><div id="label">Title</div></div><script>
+      window.film = {duration:3,width:640,height:360,frame(t) {
+        document.getElementById('card').style.transform = `translateX(${(1 - Math.min(1, t / 2)) * -120}px)`;
+        document.getElementById('card').style.opacity = String(Math.min(1, t / 2));
+      }};</script></body></html>"##).unwrap();
+    let result = QiCutOpenFilmImporter::from_environment()
+        .import_file(&film, "test", "Test")
+        .await
+        .unwrap();
+    let layer = result.project.compositions[0]
+        .layers
+        .iter()
+        .find(|layer| {
+            matches!(
+                &layer.content,
+                qicut_project::QiCutLayerContent::Text { .. }
+            )
+        })
+        .unwrap();
+    let position = layer
+        .animations
+        .iter()
+        .find(|t| t.property == qicut_project::QiCutAnimatedProperty::Position)
+        .unwrap();
+    assert_eq!(
+        position.sample(1_000_000),
+        Some(qicut_project::QiCutValue::Vector2 {
+            x: layer.visual.x_px - 60.0,
+            y: layer.visual.y_px
+        })
+    );
+    let opacity = layer
+        .animations
+        .iter()
+        .find(|t| t.property == qicut_project::QiCutAnimatedProperty::Opacity)
+        .unwrap();
+    assert_eq!(
+        opacity.sample(1_000_000),
+        Some(qicut_project::QiCutValue::Scalar { value: 0.5 })
+    );
+}
+
+#[tokio::test]
 async fn qicut_converts_background_translation_to_native_keyframes() {
     let root = tempfile::tempdir().unwrap();
     let film = root.path().join("film.html");

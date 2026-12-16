@@ -1,7 +1,90 @@
 //! Translate bounded OpenFilm frame motion into native position keyframes.
+use super::QiCutOpenFilmNode;
 use qicut_project::{
     QiCutAnimatedProperty, QiCutAnimationTrack, QiCutEasing, QiCutKeyframe, QiCutValue,
 };
+
+/// Compose frame assignments on a node and its ancestors in page coordinates.
+pub(super) fn qicut_script_tracks(
+    nodes: &[QiCutOpenFilmNode],
+    index: usize,
+    duration: u64,
+) -> Vec<QiCutAnimationTrack> {
+    let mut chain = Vec::new();
+    let mut current = Some(index);
+    while let Some(node) = current.and_then(|i| nodes.get(i)) {
+        chain.extend(node.script_animations.iter());
+        current = node.parent;
+    }
+    let mut result = Vec::new();
+    for property in [
+        QiCutAnimatedProperty::Position,
+        QiCutAnimatedProperty::Opacity,
+    ] {
+        let tracks: Vec<_> = chain
+            .iter()
+            .copied()
+            .filter(|t| t.property == property)
+            .collect();
+        if tracks.is_empty() {
+            continue;
+        }
+        let mut times = vec![0, duration];
+        times.extend(
+            tracks
+                .iter()
+                .flat_map(|t| t.keyframes.iter().map(|k| k.at_us.min(duration))),
+        );
+        if property == QiCutAnimatedProperty::Opacity && tracks.len() > 1 {
+            let steps = duration
+                .saturating_mul(120)
+                .div_ceil(1_000_000)
+                .clamp(1, 4096);
+            for step in 1..steps {
+                times.push((u128::from(duration) * u128::from(step) / u128::from(steps)) as u64);
+            }
+        }
+        times.sort_unstable();
+        times.dedup();
+        let keyframes = times
+            .into_iter()
+            .map(|at_us| {
+                let value = if property == QiCutAnimatedProperty::Position {
+                    let (mut x, mut y) = (0.0, 0.0);
+                    for track in &tracks {
+                        if let Some(QiCutValue::Vector2 { x: dx, y: dy }) = track.sample(at_us) {
+                            x += dx;
+                            y += dy;
+                        }
+                    }
+                    QiCutValue::Vector2 { x, y }
+                } else {
+                    let value = tracks
+                        .iter()
+                        .filter_map(|track| match track.sample(at_us) {
+                            Some(QiCutValue::Scalar { value }) => Some(value),
+                            _ => None,
+                        })
+                        .product::<f64>();
+                    QiCutValue::Scalar {
+                        value: value.clamp(0.0, 1.0),
+                    }
+                };
+                QiCutKeyframe {
+                    at_us,
+                    value,
+                    easing: QiCutEasing::Linear,
+                    bezier: None,
+                }
+            })
+            .collect();
+        result.push(QiCutAnimationTrack {
+            property,
+            keyframes,
+        });
+    }
+    result
+}
 
 pub(super) fn qicut_translation(template: &str, duration_us: u64) -> Option<QiCutAnimationTrack> {
     let template = template.trim().strip_prefix('`')?.strip_suffix('`')?;

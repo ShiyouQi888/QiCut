@@ -25,21 +25,70 @@ pub(super) fn qicut_apply_frame_assignments(
         return;
     }
     let mut assignments = Vec::new();
+    let mut declarations: Vec<(String, String)> = Vec::new();
+    let mut aliases = std::collections::HashMap::new();
+    let compact_script: String = script.chars().filter(|c| !c.is_whitespace()).collect();
     for statement in qicut_top_level_statements(body)
         .into_iter()
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        let Some(rest) = statement.strip_prefix("document.getElementById(") else {
-            return;
+        if let Some(declaration) = statement.strip_prefix("const ") {
+            for entry in qicut_statements(declaration, b',') {
+                let Some((name, expression)) = entry.split_once('=') else {
+                    return;
+                };
+                let name = name.trim();
+                let expression = expression.trim();
+                if name.is_empty()
+                    || name == "t"
+                    || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                    || declarations.iter().any(|(n, _)| n == name)
+                    || aliases.contains_key(name)
+                    || declarations.len() + aliases.len() >= 32
+                {
+                    return;
+                }
+                if let Some(argument) = expression
+                    .strip_prefix("document.getElementById(")
+                    .and_then(|s| s.strip_suffix(')'))
+                {
+                    let Some((id, rest)) = qicut_string_literal(argument.trim()) else {
+                        return;
+                    };
+                    if !rest.trim().is_empty() {
+                        return;
+                    }
+                    aliases.insert(name.to_owned(), id);
+                } else {
+                    declarations.push((name.to_owned(), expression.to_owned()));
+                }
+            }
+            continue;
+        }
+        let (id, rest) = if let Some(rest) = statement.strip_prefix("document.getElementById(") {
+            let Some((id, rest)) = qicut_string_literal(rest.trim_start()) else {
+                return;
+            };
+            let Some(rest) = rest.trim_start().strip_prefix(')') else {
+                return;
+            };
+            (id, rest)
+        } else {
+            let Some((alias, rest)) = statement.split_once(".style.") else {
+                return;
+            };
+            let Some(id) = aliases.get(alias.trim()) else {
+                return;
+            };
+            (id.clone(), rest)
         };
-        let Some((id, rest)) = qicut_string_literal(rest.trim_start()) else {
-            return;
+        let rest = if statement.starts_with("document.getElementById(") {
+            rest.trim_start().strip_prefix(".style.")
+        } else {
+            Some(rest)
         };
-        let Some(rest) = rest.trim_start().strip_prefix(')') else {
-            return;
-        };
-        let Some(rest) = rest.trim_start().strip_prefix(".style.") else {
+        let Some(rest) = rest else {
             return;
         };
         let Some((property, value)) = rest.trim_start().split_once('=') else {
@@ -54,23 +103,47 @@ pub(super) fn qicut_apply_frame_assignments(
                 else {
                     return;
                 };
-                let Some(envelope) =
+                if let Some(envelope) =
                     super::qicut_openfilm_opacity::QiCutOpacityEnvelope::parse(expression)
-                else {
-                    return;
-                };
-                QiCutAnimationTrack {
-                    property: QiCutAnimatedProperty::Opacity,
-                    keyframes: envelope.keyframes(duration_us),
+                {
+                    QiCutAnimationTrack {
+                        property: QiCutAnimatedProperty::Opacity,
+                        keyframes: envelope.keyframes(duration_us),
+                    }
+                } else {
+                    if !qicut_helpers_supported(expression, &declarations, &compact_script) {
+                        return;
+                    }
+                    let Some(track) = super::qicut_openfilm_frame_expression::qicut_sample(
+                        value,
+                        &declarations,
+                        QiCutAnimatedProperty::Opacity,
+                        duration_us,
+                    ) else {
+                        return;
+                    };
+                    track
                 }
             }
             "transform" => {
-                let Some(track) =
+                if let Some(track) =
                     super::qicut_openfilm_motion::qicut_translation(value, duration_us)
-                else {
-                    return;
-                };
-                track
+                {
+                    track
+                } else {
+                    if !qicut_helpers_supported(value, &declarations, &compact_script) {
+                        return;
+                    }
+                    let Some(track) = super::qicut_openfilm_frame_expression::qicut_sample(
+                        value,
+                        &declarations,
+                        QiCutAnimatedProperty::Position,
+                        duration_us,
+                    ) else {
+                        return;
+                    };
+                    track
+                }
             }
             _ => return,
         };
@@ -115,6 +188,21 @@ pub(super) fn qicut_apply_frame_assignments(
 
         node.script_animations.push(track);
     }
+}
+
+fn qicut_helpers_supported(
+    expression: &str,
+    declarations: &[(String, String)],
+    script: &str,
+) -> bool {
+    let expressions = std::iter::once(expression)
+        .chain(declarations.iter().map(|(_, value)| value.as_str()))
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!expressions.contains("clamp(")
+        || script.contains("constclamp=(x)=>Math.max(0,Math.min(1,x))"))
+        && (!expressions.contains("out3(")
+            || script.contains("constout3=(x)=>1-Math.pow(1-clamp(x),3)"))
 }
 
 fn qicut_frame_body(input: &str) -> Option<&str> {
@@ -209,6 +297,10 @@ pub(super) fn qicut_apply_literal_text(script: &str, nodes: &mut [QiCutOpenFilmN
 }
 
 fn qicut_top_level_statements(script: &str) -> Vec<&str> {
+    qicut_statements(script, b';')
+}
+
+fn qicut_statements(script: &str, delimiter: u8) -> Vec<&str> {
     let mut statements = Vec::new();
     let mut start = 0;
     let mut depth = 0_u32;
@@ -252,7 +344,7 @@ fn qicut_top_level_statements(script: &str) -> Vec<&str> {
             depth = depth.saturating_add(1);
         } else if matches!(c, b'}' | b')' | b']') {
             depth = depth.saturating_sub(1);
-        } else if c == b';' && depth == 0 {
+        } else if c == delimiter && depth == 0 {
             statements.push(&script[start..i]);
             start = i + 1;
         }
