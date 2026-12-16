@@ -60,6 +60,7 @@ pub(super) struct QiCutAgentService {
 pub(super) struct QiCutAgentTurn {
     pub(super) messages: Vec<Value>,
     pub(super) tool_summary: String,
+    pub(super) agent_sessions: Vec<super::qicut_agent_session_store::QiCutAgentExternalSession>,
 }
 
 #[derive(Clone, Debug)]
@@ -97,6 +98,7 @@ pub(super) struct QiCutAgentTurnRequest<'a> {
     pub(super) images: Vec<QiCutAgentImageAttachment>,
     pub(super) documents: Vec<QiCutAgentTextAttachment>,
     pub(super) mcp_process_slot: QiCutAgentMcpProcessSlot,
+    pub(super) agent_sessions: Vec<super::qicut_agent_session_store::QiCutAgentExternalSession>,
 }
 
 struct QiCutAgentChatRequest<'a> {
@@ -151,7 +153,7 @@ struct QiCutAgentMcpProcessInner {
 }
 
 impl QiCutAgentMcpProcessControl {
-    fn cancel(&self) {
+    pub(super) fn cancel(&self) {
         let terminated_by_job = {
             let job = self
                 .inner
@@ -174,7 +176,7 @@ impl QiCutAgentMcpProcessControl {
         }
     }
 
-    fn terminate_and_wait(&self) {
+    pub(super) fn terminate_and_wait(&self) {
         self.cancel();
         let mut child = self
             .inner
@@ -214,6 +216,49 @@ pub(super) fn qicut_agent_cancel_mcp_process(slot: &QiCutAgentMcpProcessSlot) {
     }
 }
 
+pub(super) fn qicut_agent_register_child_process(
+    mut child: Child,
+    process_slot: &QiCutAgentMcpProcessSlot,
+) -> Result<QiCutAgentMcpProcessControl, String> {
+    let job_handle = match qicut_agent_assign_mcp_job(&child) {
+        Ok(handle) => handle,
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
+    };
+    let control = QiCutAgentMcpProcessControl {
+        inner: Arc::new(QiCutAgentMcpProcessInner {
+            child: Mutex::new(child),
+            job_handle: Mutex::new(job_handle),
+        }),
+    };
+    let Ok(mut active) = process_slot.lock() else {
+        control.terminate_and_wait();
+        return Err("QiCut could not register the active agent process".to_owned());
+    };
+    if active.is_some() {
+        control.terminate_and_wait();
+        return Err("Another QiCut AI child process is already active".to_owned());
+    }
+    *active = Some(control.clone());
+    Ok(control)
+}
+
+pub(super) fn qicut_agent_unregister_child_process(
+    process_slot: &QiCutAgentMcpProcessSlot,
+    control: &QiCutAgentMcpProcessControl,
+) {
+    if let Ok(mut active) = process_slot.lock()
+        && active
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(&current.inner, &control.inner))
+    {
+        *active = None;
+    }
+}
+
 impl Drop for QiCutMcpProcess {
     fn drop(&mut self) {
         self.control.terminate_and_wait();
@@ -243,10 +288,14 @@ pub(super) fn qicut_agent_services() -> Result<Vec<QiCutAgentService>, String> {
         })
         .collect::<Vec<_>>();
     services.sort_by_key(|service| service.name.to_lowercase());
+    services.extend(super::qicut_agent_acp::qicut_agent_acp_services());
     Ok(services)
 }
 
 pub(super) fn qicut_agent_service_models(service_id: &str) -> Result<(Vec<String>, bool), String> {
+    if let Some(models) = super::qicut_agent_acp::qicut_agent_acp_models(service_id) {
+        return Ok((models, false));
+    }
     let store = QiCutServiceStore::for_current_user().map_err(|error| error.to_string())?;
     let QiCutServiceModelCatalog { models, truncated } = store
         .models(service_id)
@@ -279,9 +328,29 @@ where
         images,
         documents,
         mcp_process_slot,
+        agent_sessions,
     } = request;
     if should_cancel() {
         return Err("QiCut AI request was cancelled".to_owned());
+    }
+    if super::qicut_agent_acp::qicut_agent_acp_profile(service_id).is_some() {
+        return super::qicut_agent_acp::qicut_agent_acp_turn(
+            super::qicut_agent_acp::QiCutAgentAcpTurnRequest {
+                manifest_path,
+                service_id,
+                model,
+                conversation,
+                prompt,
+                images,
+                documents,
+                process_slot: mcp_process_slot,
+                agent_sessions,
+            },
+            approve_tool,
+            on_delta,
+            on_tool_activity,
+            should_cancel,
+        );
     }
     let model = qicut_agent_validate_model(model)?;
     let prompt = prompt.trim();
@@ -494,6 +563,7 @@ where
                         .collect(),
                 )),
                 tool_summary: qicut_agent_tool_summary(&used_tool_names),
+                agent_sessions,
             });
         }
 
@@ -1870,7 +1940,7 @@ fn qicut_mcp_start(
     ))
 }
 
-fn qicut_agent_assign_mcp_job(child: &Child) -> Result<isize, String> {
+pub(super) fn qicut_agent_assign_mcp_job(child: &Child) -> Result<isize, String> {
     use std::os::windows::io::AsRawHandle;
 
     use windows_sys::Win32::{

@@ -1,5 +1,7 @@
 //! QiCut's native AI workspace window and the human approval surface for MCP edits.
 
+#[path = "QiCutAgentACP.rs"]
+mod qicut_agent_acp;
 #[path = "QiCutAgentAttachments.rs"]
 mod qicut_agent_attachments;
 #[path = "QiCutAgentRuntime.rs"]
@@ -141,6 +143,7 @@ struct QiCutAgentWindowState {
     sessions: Vec<qicut_agent_session_store::QiCutAgentSession>,
     active_session_id: Option<String>,
     session_title: String,
+    agent_sessions: Vec<qicut_agent_session_store::QiCutAgentExternalSession>,
     messages: Vec<Value>,
     transcript: String,
     pending: bool,
@@ -165,6 +168,7 @@ struct QiCutAgentProjectSessions {
     sessions: Vec<qicut_agent_session_store::QiCutAgentSession>,
     active_session_id: String,
     title: String,
+    agent_sessions: Vec<qicut_agent_session_store::QiCutAgentExternalSession>,
     messages: Vec<Value>,
 }
 
@@ -285,6 +289,12 @@ unsafe extern "system" fn qicut_agent_window_proc(
                     qicut_agent_select_session(hwnd);
                     return 0;
                 }
+                if notification == QICUT_AGENT_CBN_SELCHANGE
+                    && command == QICUT_AGENT_CONTROL_SERVICE
+                {
+                    qicut_agent_service_changed(hwnd);
+                    return 0;
+                }
                 if notification == 0 && command == QICUT_AGENT_CONTROL_NEW_SESSION {
                     qicut_agent_new_session(hwnd);
                     return 0;
@@ -389,6 +399,7 @@ unsafe fn qicut_agent_initialize_window(hwnd: HWND) {
         sessions,
         active_session_id,
         session_title,
+        agent_sessions,
         messages,
         session_error,
     ) = match qicut_editor::qicut_agent_project_context() {
@@ -400,6 +411,7 @@ unsafe fn qicut_agent_initialize_window(hwnd: HWND) {
                 loaded.sessions,
                 Some(loaded.active_session_id),
                 loaded.title,
+                loaded.agent_sessions,
                 loaded.messages,
                 None,
             ),
@@ -411,6 +423,7 @@ unsafe fn qicut_agent_initialize_window(hwnd: HWND) {
                 None,
                 "New session".to_owned(),
                 Vec::new(),
+                Vec::new(),
                 Some(error),
             ),
         },
@@ -421,6 +434,7 @@ unsafe fn qicut_agent_initialize_window(hwnd: HWND) {
             Vec::new(),
             None,
             "New session".to_owned(),
+            Vec::new(),
             Vec::new(),
             Some(error),
         ),
@@ -452,6 +466,7 @@ unsafe fn qicut_agent_initialize_window(hwnd: HWND) {
         sessions,
         active_session_id,
         session_title,
+        agent_sessions,
         messages,
         transcript,
         pending: false,
@@ -487,6 +502,7 @@ unsafe fn qicut_agent_initialize_window(hwnd: HWND) {
         );
         qicut_agent_attachments::qicut_agent_enable_file_drop(hwnd);
         qicut_agent_fill_service_combo(hwnd);
+        qicut_agent_service_changed(hwnd);
         qicut_agent_fill_session_combo(hwnd);
         qicut_agent_set_pending(hwnd, false);
         qicut_agent_layout(hwnd);
@@ -520,12 +536,14 @@ fn qicut_agent_load_project_sessions(
         .find(|session| session.id == active_session_id)
         .ok_or_else(|| "The active QiCut AI session disappeared while loading".to_owned())?;
     let session_title = active.title.clone();
+    let agent_sessions = active.agent_sessions.clone();
     let messages = active.messages.clone();
     Ok(QiCutAgentProjectSessions {
         store,
         sessions: snapshot.sessions,
         active_session_id,
         title: session_title,
+        agent_sessions,
         messages,
     })
 }
@@ -708,7 +726,9 @@ unsafe fn qicut_agent_fill_service_combo(hwnd: HWND) {
     let combo = unsafe { GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_SERVICE)) };
     unsafe { SendMessageW(combo, 0x014b, 0, 0) };
     for (index, service) in services.iter().enumerate() {
-        let suffix = if service.has_key {
+        let suffix = if service.id.starts_with("qicut-acp:") {
+            "local ACP agent"
+        } else if service.has_key {
             "key ready"
         } else {
             "no key"
@@ -720,6 +740,45 @@ unsafe fn qicut_agent_fill_service_combo(hwnd: HWND) {
                 SendMessageW(combo, CB_SETCURSEL, 0, 0);
             }
         }
+    }
+}
+
+unsafe fn qicut_agent_service_changed(hwnd: HWND) {
+    let selection = unsafe {
+        SendMessageW(
+            GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_SERVICE)),
+            CB_GETCURSEL,
+            0,
+            0,
+        )
+    };
+    let is_acp = QICUT_AGENT_WINDOWS
+        .get()
+        .and_then(|windows| windows.lock().ok())
+        .and_then(|windows| {
+            windows
+                .get(&(hwnd as isize))?
+                .services
+                .get(usize::try_from(selection).ok()?)
+                .map(|service| service.id.starts_with("qicut-acp:"))
+        })
+        .unwrap_or(false);
+    let current_model = unsafe { qicut_agent_read_text(hwnd, QICUT_AGENT_CONTROL_MODEL) };
+    let model = if is_acp {
+        Some("agent default")
+    } else if current_model.trim().eq_ignore_ascii_case("agent default") {
+        Some("gpt-4o-mini")
+    } else {
+        None
+    };
+    if let Some(model) = model {
+        let model = qicut_wide(model);
+        unsafe {
+            SetWindowTextW(
+                GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_MODEL)),
+                model.as_ptr(),
+            )
+        };
     }
 }
 
@@ -748,6 +807,7 @@ unsafe fn qicut_agent_refresh_services(hwnd: HWND) {
     state.services = services;
     drop(windows);
     unsafe { qicut_agent_fill_service_combo(hwnd) };
+    unsafe { qicut_agent_service_changed(hwnd) };
     unsafe { qicut_agent_append_message(hwnd, "QiCut service list refreshed.") };
 }
 
@@ -893,7 +953,16 @@ unsafe fn qicut_agent_complete_model_discovery(hwnd: HWND) {
                 let label = qicut_wide(model);
                 unsafe { SendMessageW(combo, CB_ADDSTRING, 0, label.as_ptr() as isize) };
             }
-            let previous_model = qicut_wide(&previous_model);
+            let model = if service_id.starts_with("qicut-acp:") && previous_model.trim().is_empty()
+            {
+                models
+                    .first()
+                    .map(String::as_str)
+                    .unwrap_or("agent default")
+            } else {
+                previous_model.trim()
+            };
+            let previous_model = qicut_wide(model);
             unsafe { SetWindowTextW(combo, previous_model.as_ptr()) };
             let suffix = if truncated {
                 " The service returned more than QiCut's 500-model display limit."
@@ -1170,6 +1239,7 @@ unsafe fn qicut_agent_select_session(hwnd: HWND) {
                 .find(|session| session.id == session_id);
             if let Some(session) = session {
                 let session_title = session.title.clone();
+                let agent_sessions = session.agent_sessions.clone();
                 let messages = session.messages.clone();
                 if let Some(windows) = QICUT_AGENT_WINDOWS.get()
                     && let Ok(mut windows) = windows.lock()
@@ -1178,6 +1248,7 @@ unsafe fn qicut_agent_select_session(hwnd: HWND) {
                     state.sessions = snapshot.sessions;
                     state.active_session_id = Some(session_id);
                     state.session_title = session_title;
+                    state.agent_sessions = agent_sessions;
                     state.messages = messages;
                     state.transcript = qicut_agent_session_transcript(&state.messages);
                     qicut_agent_clear_attachment_draft(state);
@@ -1215,6 +1286,7 @@ unsafe fn qicut_agent_new_session(hwnd: HWND) {
                 state.sessions = snapshot.sessions;
                 state.active_session_id = Some(session.id);
                 state.session_title = session.title;
+                state.agent_sessions.clear();
                 state.messages.clear();
                 state.transcript =
                     "New QiCut AI session. Describe an edit or animation.\r\n\r\n".to_owned();
@@ -1293,6 +1365,7 @@ unsafe fn qicut_agent_delete_session(hwnd: HWND) {
                 .find(|session| session.id == active_id)
             {
                 let session_title = session.title.clone();
+                let agent_sessions = session.agent_sessions.clone();
                 let messages = session.messages.clone();
                 if let Some(windows) = QICUT_AGENT_WINDOWS.get()
                     && let Ok(mut windows) = windows.lock()
@@ -1301,6 +1374,7 @@ unsafe fn qicut_agent_delete_session(hwnd: HWND) {
                     state.sessions = snapshot.sessions;
                     state.active_session_id = Some(active_id);
                     state.session_title = session_title;
+                    state.agent_sessions = agent_sessions;
                     state.messages = messages;
                     state.transcript = qicut_agent_session_transcript(&state.messages);
                     qicut_agent_clear_attachment_draft(state);
@@ -1351,6 +1425,7 @@ unsafe fn qicut_agent_refresh_project_context(hwnd: HWND) -> Result<(), String> 
         state.sessions = loaded.sessions;
         state.active_session_id = Some(loaded.active_session_id);
         state.session_title = loaded.title;
+        state.agent_sessions = loaded.agent_sessions;
         state.messages = loaded.messages;
         state.transcript = qicut_agent_session_transcript(&state.messages);
         qicut_agent_clear_attachment_draft(state);
@@ -1932,12 +2007,6 @@ unsafe fn qicut_agent_send(hwnd: HWND) {
         unsafe { qicut_agent_append_message(hwnd, "Enter a request before sending.") };
         return;
     }
-    if control_model.trim().is_empty() {
-        unsafe {
-            qicut_agent_append_message(hwnd, "Enter the model ID configured for this service.")
-        };
-        return;
-    }
     let selected_service = unsafe {
         SendMessageW(
             GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_SERVICE)),
@@ -1951,6 +2020,7 @@ unsafe fn qicut_agent_send(hwnd: HWND) {
         manifest_path,
         session_store,
         session_id,
+        agent_sessions,
         messages,
         shared_result,
         approval,
@@ -1993,8 +2063,13 @@ unsafe fn qicut_agent_send(hwnd: HWND) {
             }
             let attachment_summary =
                 qicut_agent_attachment_summary(&state.attachments, &state.text_attachments);
+            let backend_status = if service.id.starts_with("qicut-acp:") {
+                "QiCut is starting the selected local ACP agent…"
+            } else {
+                "QiCut is preparing an MCP request…"
+            };
             state.transcript.push_str(&format!(
-                "You: {}{}\r\n\r\nQiCut is preparing an MCP request…\r\n\r\n",
+                "You: {}{}\r\n\r\n{backend_status}\r\n\r\n",
                 prompt.trim(),
                 attachment_summary
             ));
@@ -2003,6 +2078,7 @@ unsafe fn qicut_agent_send(hwnd: HWND) {
                 manifest_path,
                 session_store,
                 active_session_id.clone(),
+                state.agent_sessions.clone(),
                 state.messages.clone(),
                 Arc::clone(&state.shared_result),
                 Arc::clone(&state.approval),
@@ -2022,6 +2098,24 @@ unsafe fn qicut_agent_send(hwnd: HWND) {
         }
         return;
     };
+    let model = if service.id.starts_with("qicut-acp:") {
+        let requested = control_model.trim();
+        if requested.is_empty() {
+            "agent default".to_owned()
+        } else {
+            requested.to_owned()
+        }
+    } else {
+        let requested = control_model.trim();
+        if requested.is_empty() {
+            qicut_agent_set_pending(hwnd, false);
+            unsafe {
+                qicut_agent_append_message(hwnd, "Enter the model ID configured for this service.")
+            };
+            return;
+        }
+        requested.to_owned()
+    };
     if !service.has_key {
         qicut_agent_set_pending(hwnd, false);
         unsafe {
@@ -2036,7 +2130,6 @@ unsafe fn qicut_agent_send(hwnd: HWND) {
         return;
     }
 
-    let model = control_model.trim().to_owned();
     let prompt = prompt.trim().to_owned();
     let run = match qicut_agent_session_store::QiCutAgentRunRecord::new(
         &session_id,
@@ -2106,6 +2199,7 @@ unsafe fn qicut_agent_send(hwnd: HWND) {
                     images,
                     documents,
                     mcp_process_slot: Arc::clone(&mcp_process_slot),
+                    agent_sessions,
                 },
                 move |tool_name, arguments| {
                     if cancelled_for_approval.load(Ordering::Relaxed) {
@@ -2170,6 +2264,14 @@ unsafe fn qicut_agent_send(hwnd: HWND) {
                             .find(|existing| existing.call_id == event.call_id)
                         {
                             event.occurred_at_unix_ms = existing.occurred_at_unix_ms;
+                            if event.approval == "pending"
+                                && matches!(
+                                    existing.approval.as_str(),
+                                    "approved" | "denied" | "read_only" | "cancelled"
+                                )
+                            {
+                                event.approval.clone_from(&existing.approval);
+                            }
                             *existing = event;
                         } else {
                             if run.events.len() >= 32 {
@@ -2227,12 +2329,27 @@ unsafe fn qicut_agent_confirm_operation(hwnd: HWND) {
     };
     let arguments =
         serde_json::to_string_pretty(&approval.arguments).unwrap_or_else(|_| "{}".to_owned());
-    let message = qicut_wide(&format!(
-        "QiCut AI wants to call this project MCP tool:\n\n{}\n\nArguments:\n{}\n\nAllow this operation?",
-        approval.tool_name,
-        qicut_agent_truncate(&arguments, 8_000)
-    ));
-    let title = qicut_wide("Approve QiCut AI Operation");
+    let (message_text, title_text) = if approval.tool_name.starts_with("ACP permission ·") {
+        (
+            format!(
+                "The selected local ACP agent requests permission:\n\n{}\n\nRequest details:\n{}\n\nAllow this request once?",
+                approval.tool_name,
+                qicut_agent_truncate(&arguments, 8_000)
+            ),
+            "Approve Local ACP Agent Request",
+        )
+    } else {
+        (
+            format!(
+                "QiCut AI wants to call this project MCP tool:\n\n{}\n\nArguments:\n{}\n\nAllow this operation?",
+                approval.tool_name,
+                qicut_agent_truncate(&arguments, 8_000)
+            ),
+            "Approve QiCut AI Operation",
+        )
+    };
+    let message = qicut_wide(&message_text);
+    let title = qicut_wide(title_text);
     let answer = unsafe {
         MessageBoxW(
             hwnd,
@@ -2270,7 +2387,7 @@ unsafe fn qicut_agent_show_run_log(hwnd: HWND) {
         unsafe { qicut_agent_append_message(hwnd, "This QiCut AI session has no saved runs yet.") };
         return;
     }
-    let mut report = String::from("QiCut AI/MCP run history (latest 3)\n\n");
+    let mut report = String::from("QiCut AI and local agent run history (latest 3)\n\n");
     for run in runs.iter().take(3) {
         report.push_str(&format!(
             "{} · {} / {}\nPrompt: {}\n",
@@ -2287,7 +2404,7 @@ unsafe fn qicut_agent_show_run_log(hwnd: HWND) {
         }
         for event in run.events.iter().rev().take(4).rev() {
             report.push_str(&format!(
-                "  MCP {} · approval={} · status={}\n  args: {}\n  result: {}\n",
+                "  Operation {} · approval={} · status={}\n  args: {}\n  result: {}\n",
                 qicut_agent_truncate(&event.tool_name, 180),
                 event.approval,
                 event.status,
@@ -2382,6 +2499,7 @@ unsafe fn qicut_agent_complete_turn(hwnd: HWND) {
         let prompt = state.pending_prompt.take().unwrap_or_default();
         match result {
             Ok(turn) => {
+                state.agent_sessions = turn.agent_sessions.clone();
                 state.messages = turn.messages;
                 qicut_agent_clear_attachment_draft(state);
                 if state.session_title == "New session" {
@@ -2402,6 +2520,7 @@ unsafe fn qicut_agent_complete_turn(hwnd: HWND) {
                             session_id,
                             state.session_title.clone(),
                             state.messages.clone(),
+                            state.agent_sessions.clone(),
                         )
                     })
             }
@@ -2416,8 +2535,8 @@ unsafe fn qicut_agent_complete_turn(hwnd: HWND) {
         None
     };
     let session_save_error =
-        persistence.and_then(|(store, session_id, title, messages)| {
-            match store.save_session(&session_id, &title, &messages) {
+        persistence.and_then(|(store, session_id, title, messages, agent_sessions)| {
+            match store.save_session(&session_id, &title, &messages, agent_sessions) {
                 Ok(snapshot) => {
                     if let Some(windows) = QICUT_AGENT_WINDOWS.get()
                         && let Ok(mut windows) = windows.lock()
@@ -2468,13 +2587,14 @@ unsafe fn qicut_agent_clear(hwnd: HWND) {
         return;
     }
     if let (Some(store), Some(active_id)) = (store, active_id) {
-        match store.save_session(&active_id, &title, &[]) {
+        match store.save_session(&active_id, &title, &[], Vec::new()) {
             Ok(snapshot) => {
                 if let Some(windows) = QICUT_AGENT_WINDOWS.get()
                     && let Ok(mut windows) = windows.lock()
                     && let Some(state) = windows.get_mut(&(hwnd as isize))
                 {
                     state.messages.clear();
+                    state.agent_sessions.clear();
                     state.sessions = snapshot.sessions;
                     state.transcript =
                         "QiCut AI session cleared. The next request starts a new conversation.\r\n\r\n"

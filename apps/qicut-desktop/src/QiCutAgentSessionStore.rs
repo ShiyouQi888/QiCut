@@ -35,6 +35,15 @@ pub(super) struct QiCutAgentSession {
     pub(super) messages: Vec<Value>,
     #[serde(default)]
     pub(super) runs: Vec<QiCutAgentRunRecord>,
+    #[serde(default)]
+    pub(super) agent_sessions: Vec<QiCutAgentExternalSession>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct QiCutAgentExternalSession {
+    pub(super) agent_id: String,
+    pub(super) session_id: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -459,6 +468,7 @@ impl QiCutAgentSessionStore {
             updated_at_unix_ms: now,
             messages: Vec::new(),
             runs: Vec::new(),
+            agent_sessions: Vec::new(),
         };
         document.active_session_id = Some(session.id.clone());
         document.sessions.push(session.clone());
@@ -491,6 +501,7 @@ impl QiCutAgentSessionStore {
         session_id: &str,
         title: &str,
         messages: &[Value],
+        agent_sessions: Vec<QiCutAgentExternalSession>,
     ) -> Result<QiCutAgentSessionSnapshot, String> {
         let _lock = self.qicut_acquire_lock()?;
         let mut document = self.qicut_read_document()?;
@@ -504,6 +515,7 @@ impl QiCutAgentSessionStore {
         session.title = qicut_agent_clean_title(title)?;
         session.updated_at_unix_ms = qicut_agent_now_ms();
         session.messages = qicut_agent_validate_messages(messages)?;
+        session.agent_sessions = qicut_agent_validate_external_sessions(agent_sessions)?;
         document.active_session_id = Some(session_id.to_owned());
         document.sessions.sort_by(|left, right| {
             right
@@ -604,6 +616,7 @@ impl QiCutAgentSessionStore {
                 return Err("QiCut agent session metadata is invalid".to_owned());
             }
             ids.push(session.id.clone());
+            let _ = qicut_agent_validate_external_sessions(session.agent_sessions.clone())?;
             let _ = qicut_agent_validate_messages(&session.messages)?;
             if session.runs.len() > QICUT_AGENT_SESSION_MAX_RUNS {
                 return Err("QiCut agent session has too many run records".to_owned());
@@ -657,6 +670,44 @@ impl QiCutAgentSessionStore {
             .map_err(|error| format!("Could not commit QiCut agent sessions: {}", error.error))?;
         Ok(())
     }
+}
+
+fn qicut_agent_validate_external_session(
+    session: QiCutAgentExternalSession,
+) -> Result<QiCutAgentExternalSession, String> {
+    if !session.agent_id.starts_with("qicut-acp:")
+        || session.agent_id.len() > 128
+        || session.session_id.trim().is_empty()
+        || session.session_id.chars().count() > 512
+        || session
+            .session_id
+            .chars()
+            .any(|character| character.is_control())
+    {
+        return Err("QiCut external agent session metadata is invalid".to_owned());
+    }
+    Ok(session)
+}
+
+fn qicut_agent_validate_external_sessions(
+    sessions: Vec<QiCutAgentExternalSession>,
+) -> Result<Vec<QiCutAgentExternalSession>, String> {
+    if sessions.len() > 16 {
+        return Err("QiCut agent session contains too many external agent bindings".to_owned());
+    }
+    let mut agent_ids = Vec::with_capacity(sessions.len());
+    let mut validated = Vec::with_capacity(sessions.len());
+    for session in sessions {
+        let session = qicut_agent_validate_external_session(session)?;
+        if agent_ids.iter().any(|id: &String| id == &session.agent_id) {
+            return Err(
+                "QiCut agent session contains duplicate external agent bindings".to_owned(),
+            );
+        }
+        agent_ids.push(session.agent_id.clone());
+        validated.push(session);
+    }
+    Ok(validated)
 }
 
 fn qicut_agent_validate_messages(messages: &[Value]) -> Result<Vec<Value>, String> {
