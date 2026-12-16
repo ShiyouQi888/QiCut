@@ -147,6 +147,7 @@ The native **Package…** toolbar menu provides the same package format. Desktop
 | skill.global.list / skill.global.install / skill.global.update / skill.global.uninstall | Discover and manage the current user's cross-project Agent Skill library; mutations use content SHA-256 compare-and-swap and a user-level recovery archive. |
 | skill.catalog.install_global / skill.catalog.update_global | Install or update a pinned, SHA-256-verified official community skill in the user-wide library; only Markdown and provenance are stored. |
 | plugin.list / plugin.inspect | Read bounded OpenFilm-shaped project plugin metadata, configured HTTP matches or trusted stdio server bindings, declared skill names, and the manifest SHA-256 used for guarded updates. They do not execute plugin code. |
+| plugin.resolve_skills | Resolve enabled project plugin skills in dependency order, rejecting missing, disabled or cyclic dependencies. Returned text is untrusted. |
 | plugin.set_enabled | Enable or disable a project plugin; disabled plugins stop contributing skills and all declared MCP connector operations are rejected. |
 | plugin.install | Atomically install metadata/skills and optional references to configured HTTP services or current-user trusted stdio server IDs. Project packages do not install executables. |
 | plugin.update | Replace one installed package using the exact `manifest_sha256` from `plugin.inspect`; stale updates are rejected and the previous package is archived for recovery. |

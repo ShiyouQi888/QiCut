@@ -5,7 +5,7 @@
 //! MCP headers. Package writes hold the same project lock as transactional edits.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -610,6 +610,81 @@ pub struct QiCutProjectPluginMcpServer {
     pub reason: Option<&'static str>,
 }
 
+/// Resolve enabled project plugins in dependency order for an agent session.
+/// Missing, disabled and cyclic dependencies are reported before any skills are read.
+pub fn qicut_resolve_project_plugin_skills(
+    project_root: &Path,
+    requested: &[String],
+) -> Result<Vec<(String, String, String)>, String> {
+    let listing = qicut_list_project_plugins(project_root, &[])?;
+    if listing.truncated {
+        return Err(
+            "Plugin listing was truncated; dependencies cannot be resolved reliably".to_owned(),
+        );
+    }
+    let plugins = listing
+        .plugins
+        .into_iter()
+        .map(|plugin| (plugin.id.clone(), plugin))
+        .collect::<BTreeMap<_, _>>();
+    let mut ordered = Vec::new();
+    let mut visiting = BTreeSet::new();
+    let mut visited = BTreeSet::new();
+    fn visit(
+        id: &str,
+        plugins: &BTreeMap<String, QiCutProjectPlugin>,
+        visiting: &mut BTreeSet<String>,
+        visited: &mut BTreeSet<String>,
+        ordered: &mut Vec<String>,
+    ) -> Result<(), String> {
+        if visited.contains(id) {
+            return Ok(());
+        }
+        let plugin = plugins
+            .get(id)
+            .ok_or_else(|| format!("Missing required plugin: {id}"))?;
+        if !plugin.enabled {
+            return Err(format!("Required plugin is disabled: {id}"));
+        }
+        if !visiting.insert(id.to_owned()) {
+            return Err(format!("Plugin dependency cycle at {id}"));
+        }
+        for dependency in &plugin.requires {
+            visit(dependency, plugins, visiting, visited, ordered)?;
+        }
+        visiting.remove(id);
+        visited.insert(id.to_owned());
+        ordered.push(id.to_owned());
+        Ok(())
+    }
+    for id in requested {
+        visit(id, &plugins, &mut visiting, &mut visited, &mut ordered)?;
+    }
+    let mut result = Vec::new();
+    let mut total_bytes = 0usize;
+    for id in ordered {
+        let plugin = &plugins[&id];
+        let names = plugin
+            .root_skill_available
+            .then_some("root")
+            .into_iter()
+            .chain(plugin.nested_skills.iter().map(String::as_str));
+        for name in names {
+            if result.len() >= QICUT_PROJECT_PLUGIN_SKILL_TOTAL_MAX_COUNT {
+                return Err("Resolved plugin skills exceed the 256 skill limit".to_owned());
+            }
+            let content = qicut_read_listed_plugin_skill(project_root, plugin, name)
+                .ok_or_else(|| format!("Plugin skill disappeared: {id}/{name}"))?;
+            total_bytes = total_bytes.saturating_add(content.len());
+            if total_bytes > QICUT_PROJECT_PLUGIN_TOTAL_MAX_BYTES as usize {
+                return Err("Resolved plugin skills exceed the 8 MiB limit".to_owned());
+            }
+            result.push((id.clone(), name.to_owned(), content));
+        }
+    }
+    Ok(result)
+}
+
 /// Discover plugin metadata beside project-local skills without executing plugin code.
 pub fn qicut_list_project_plugins(
     project_root: &Path,
@@ -800,47 +875,40 @@ pub fn qicut_read_project_plugin_skill(
     let Some(plugin) = listing.plugins.iter().find(|plugin| plugin.id == plugin_id) else {
         return Ok(None);
     };
+    Ok(qicut_read_listed_plugin_skill(
+        project_root,
+        plugin,
+        skill_name,
+    ))
+}
+
+fn qicut_read_listed_plugin_skill(
+    project_root: &Path,
+    plugin: &QiCutProjectPlugin,
+    skill_name: &str,
+) -> Option<String> {
     if !plugin.enabled {
-        return Ok(None);
+        return None;
     }
     if (skill_name == "root" && !plugin.root_skill_available)
         || (skill_name != "root" && !plugin.nested_skills.iter().any(|name| name == skill_name))
     {
-        return Ok(None);
+        return None;
     }
-    let Some(skills_root) = qicut_project_skills_root(project_root) else {
-        return Ok(None);
-    };
-    let Some(plugin_folder) = qicut_safe_directory(&skills_root, &skills_root.join(plugin_id))
-    else {
-        return Ok(None);
-    };
+    let skills_root = qicut_project_skills_root(project_root)?;
+    let plugin_folder = qicut_safe_directory(&skills_root, &skills_root.join(&plugin.id))?;
 
     if skill_name == "root" {
-        let Some(path) = qicut_plugin_skill_file(&plugin_folder) else {
-            return Ok(None);
-        };
-        return Ok(
-            qicut_read_bounded(&path, QICUT_PROJECT_PLUGIN_SKILL_MAX_BYTES)
-                .and_then(|bytes| String::from_utf8(bytes).ok()),
-        );
+        let path = qicut_plugin_skill_file(&plugin_folder)?;
+        return qicut_read_bounded(&path, QICUT_PROJECT_PLUGIN_SKILL_MAX_BYTES)
+            .and_then(|bytes| String::from_utf8(bytes).ok());
     }
 
-    let Some(plugin_skills) = qicut_safe_directory(&plugin_folder, &plugin_folder.join("skills"))
-    else {
-        return Ok(None);
-    };
-    let Some(skill_folder) = qicut_safe_directory(&plugin_skills, &plugin_skills.join(skill_name))
-    else {
-        return Ok(None);
-    };
-    let Some(path) = qicut_plugin_skill_file(&skill_folder) else {
-        return Ok(None);
-    };
-    Ok(
-        qicut_read_bounded(&path, QICUT_PROJECT_PLUGIN_SKILL_MAX_BYTES)
-            .and_then(|bytes| String::from_utf8(bytes).ok()),
-    )
+    let plugin_skills = qicut_safe_directory(&plugin_folder, &plugin_folder.join("skills"))?;
+    let skill_folder = qicut_safe_directory(&plugin_skills, &plugin_skills.join(skill_name))?;
+    let path = qicut_plugin_skill_file(&skill_folder)?;
+    qicut_read_bounded(&path, QICUT_PROJECT_PLUGIN_SKILL_MAX_BYTES)
+        .and_then(|bytes| String::from_utf8(bytes).ok())
 }
 
 /// Enable or disable one installed project plugin without running its workbench or package code.
