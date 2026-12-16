@@ -35,6 +35,8 @@ mod qicut_caption_translation_providers;
 mod qicut_caption_word_timing;
 #[path = "QiCutCartesiaVoiceCatalog.rs"]
 mod qicut_cartesia_voice_catalog;
+#[path = "QiCutSequenceLook.rs"]
+pub(crate) mod qicut_sequence_look;
 use qicut_community as qicut_community_media_library;
 #[path = "QiCutCommunitySkills.rs"]
 pub(crate) mod qicut_community_skills;
@@ -3361,6 +3363,26 @@ pub struct QiCutAssetLinksRelinkInput {
     /// Unique operation key; retries with the same arguments return the original mutation receipt.
     #[schemars(length(min = 1, max = 128))]
     pub operation_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutSequenceLookInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub sequence_id: String,
+    /// Exact timeline samples in microseconds, up to 200 distinct samples.
+    #[serde(default)]
+    pub time_us: Vec<u64>,
+    /// Optional inclusive start. Supply together with to_us.
+    pub from_us: Option<u64>,
+    /// Optional exclusive end. Supply together with from_us.
+    pub to_us: Option<u64>,
+    /// Samples per range or whole sequence, from 1 through 200.
+    pub count: usize,
+    #[schemars(length(min = 5, max = 128))]
+    pub output_name: String,
+    #[serde(default)]
+    pub overwrite: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -7234,6 +7256,7 @@ impl QiCutMcpServer {
                 "animation.inspect",
                 "animation.sample",
                 "preview.render_frame",
+                "preview.sequence_look",
                 "color.scopes.inspect",
                 "preview.step_frame",
                 "desktop.playback_control",
@@ -27117,6 +27140,38 @@ impl QiCutMcpServer {
             })),
             Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
             Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "preview.sequence_look",
+        description = "Render a timestamped contact sheet of a sequence through the native preview engine. Supply exact times, a paired range and count, or just count for a whole-sequence overview. Saves a PNG in project exports and returns its path and sample times. Requires the current revision."
+    )]
+    async fn preview_sequence_look(
+        &self,
+        Parameters(input): Parameters<QiCutSequenceLookInput>,
+    ) -> Json<QiCutToolResponse> {
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        if project.revision != input.expected_revision {
+            return Self::response_error("REVISION_CONFLICT", "project revision changed");
+        }
+        let request = qicut_sequence_look::QiCutLookRequest {
+            manifest: self.store.manifest_path(),
+            expected_revision: Some(input.expected_revision),
+            sequence_id: Some(&input.sequence_id),
+            requested_times_us: &input.time_us,
+            from_us: input.from_us,
+            to_us: input.to_us,
+            count: input.count,
+            output_name: &input.output_name,
+            overwrite: input.overwrite,
+        };
+        match qicut_sequence_look::qicut_look(request).await {
+            Ok(result) => Self::response_ok(result),
+            Err(error) => Self::response_error("SEQUENCE_LOOK_FAILED", error.to_string()),
         }
     }
 

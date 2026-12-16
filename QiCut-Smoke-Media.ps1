@@ -163,6 +163,9 @@ try {
     if ($signals['half-multiply'][0] -gt 40 -or $signals['half-multiply'][2] -lt 100 -or $signals['half-multiply'][2] -gt 155 -or $signals['half-screen'][0] -lt 100 -or $signals['half-screen'][0] -gt 155 -or $signals['half-screen'][2] -lt 200 -or $signals['half-plus-lighter'][0] -lt 100 -or $signals['half-plus-lighter'][0] -gt 155 -or $signals['half-plus-lighter'][2] -lt 200) {
         throw "Half-opacity blend validation failed: $($signals | ConvertTo-Json -Compress)"
     }
+    Invoke-QiCutTool 'preview.sequence_look' @{ expected_revision = $revision; sequence_id = 'small'; time_us = @(0, 500000, 900000); count = 3; output_name = 'QiCut-sequence-look.png'; overwrite = $false }
+    $look = [System.IO.File]::ReadAllBytes((Join-Path $root 'exports\QiCut-sequence-look.png'))
+    if ($look.Length -lt 100 -or $look[0] -ne 137 -or $look[1] -ne 80) { throw 'Sequence look did not produce a PNG' }
     Write-Output 'QiCut media smoke check passed'
 } finally {
     if (-not $process.HasExited) { $process.Kill(); $process.WaitForExit() }
