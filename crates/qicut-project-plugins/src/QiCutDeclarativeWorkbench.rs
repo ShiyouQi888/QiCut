@@ -6,6 +6,7 @@ use qicut_project::{
     QiCutAnimatedProperty, QiCutAnimationTrack, QiCutChromaKeyAlgorithm, QiCutEasing, QiCutEffect,
     qicut_animated_property_value_is_valid, qicut_effect_is_valid,
 };
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -13,6 +14,22 @@ use serde_json::Value;
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn workbench_schema_exposes_native_effect_and_animation_shapes() {
+        let schema =
+            serde_json::to_value(schemars::schema_for!(QiCutDeclarativeWorkbench)).unwrap();
+        let serialized = serde_json::to_string(&schema).unwrap();
+        for field in [
+            "native",
+            "face_retouch",
+            "animations",
+            "keyframes",
+            "effects",
+        ] {
+            assert!(serialized.contains(field), "missing schema field {field}");
+        }
+    }
 
     #[test]
     fn version_three_validates_native_effects_and_face_channels() {
@@ -93,14 +110,14 @@ mod tests {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct QiCutDeclarativeWorkbench {
     pub version: u32,
     pub actions: Vec<QiCutWorkbenchAction>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct QiCutWorkbenchAction {
     pub id: String,
@@ -113,7 +130,7 @@ pub struct QiCutWorkbenchAction {
 }
 
 /// A deliberately typed subset of the native renderer's effects.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum QiCutWorkbenchEffect {
     /// A complete project effect, validated by the shared project validator.
