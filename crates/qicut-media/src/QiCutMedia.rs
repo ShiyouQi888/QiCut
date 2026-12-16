@@ -2111,6 +2111,7 @@ struct QiCutRawStream {
     avg_frame_rate: Option<String>,
     r_frame_rate: Option<String>,
     pix_fmt: Option<String>,
+    #[serde(default, deserialize_with = "qicut_probe_optional_u32")]
     bits_per_raw_sample: Option<u32>,
     color_primaries: Option<String>,
     color_transfer: Option<String>,
@@ -2121,6 +2122,18 @@ struct QiCutRawStream {
     channels: Option<u32>,
     channel_layout: Option<String>,
     duration: Option<String>,
+}
+
+fn qicut_probe_optional_u32<'de, D>(deserializer: D) -> Result<Option<u32>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value.and_then(|value| match value {
+        serde_json::Value::String(text) => text.parse().ok(),
+        serde_json::Value::Number(number) => number.as_u64().and_then(|n| u32::try_from(n).ok()),
+        _ => None,
+    }))
 }
 
 impl From<QiCutRawProbe> for QiCutMediaInfo {

@@ -6633,7 +6633,10 @@ impl QiCutRenderEngine {
                     .ok_or(QiCutRenderError::InvalidVideoOutput)?,
             )?;
         let output_temp_path = output_temp.into_temp_path();
-        let base_filter_graph = if pass_options.video_only {
+        let include_audio = !pass_options.video_only
+            && preview_time_us.is_none()
+            && plan.render_options.include_audio.unwrap_or(true);
+        let base_filter_graph = if !include_audio {
             plan.video_filter_graph.clone()
         } else {
             plan.filter_graph.clone()
@@ -6644,9 +6647,6 @@ impl QiCutRenderEngine {
         let (caption_files, filter_file) =
             qicut_prepare_filter_graph(&plan.caption_ass, base_filter_graph, output_parent)?;
 
-        let include_audio = !pass_options.video_only
-            && preview_time_us.is_none()
-            && plan.render_options.include_audio.unwrap_or(true);
         let mut command = Command::new(&self.ffmpeg_executable);
         command
             .args(["-hide_banner", "-loglevel", "error", "-y"])
@@ -11631,7 +11631,11 @@ fn qicut_visual_filter_graph(
     graph_id: &str,
     frame_rate: &str,
 ) -> String {
-    let mut graph = format!("{source_label}{input_chain}");
+    let mut graph = if input_chain.is_empty() {
+        format!("{source_label}null")
+    } else {
+        format!("{source_label}{input_chain}")
+    };
     let mut active_label = None;
     for (step_index, filter) in filters.iter().enumerate() {
         match filter {
@@ -11776,6 +11780,7 @@ fn qicut_visual_filter_graph(
         graph.push_str(output_chain);
         graph.push_str(&format!("[{output_label}]"));
     }
+    graph.push(';');
     graph
 }
 
