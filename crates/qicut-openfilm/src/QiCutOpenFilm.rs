@@ -5494,6 +5494,7 @@ fn qicut_parse_css_keyframes(
                         | "--fx-saturate"
                         | "--fx-hue"
                         | "--fx-grayscale"
+                        | "--fx-sepia"
                         | "--fx-invert"
                         | "filter"
                         | "rotate"
@@ -6314,6 +6315,7 @@ fn qicut_parse_css_keyframe_values(
         ("--fx-saturate", QiCutAnimatedProperty::FilterSaturation),
         ("--fx-hue", QiCutAnimatedProperty::FilterHueDeg),
         ("--fx-grayscale", QiCutAnimatedProperty::FilterGrayscale),
+        ("--fx-sepia", QiCutAnimatedProperty::FilterSepia),
         ("--fx-invert", QiCutAnimatedProperty::FilterInvert),
         ("--fx-blur", QiCutAnimatedProperty::FilterBlurPx),
         ("--fx-glow", QiCutAnimatedProperty::FilterGlowPx),
