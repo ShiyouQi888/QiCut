@@ -218,6 +218,11 @@ enum QiCutCliCommand {
         #[command(subcommand)]
         command: QiCutCliMcpCommand,
     },
+    /// Discover and install bundled native workbenches.
+    Plugin {
+        #[command(subcommand)]
+        command: QiCutPluginCliCommand,
+    },
     /// List and apply built-in, editable Canvas templates.
     Canvas {
         #[command(subcommand)]
@@ -943,6 +948,24 @@ enum QiCutStockKind {
 }
 
 #[derive(Debug, Subcommand)]
+enum QiCutPluginCliCommand {
+    /// List bundled native workbench IDs.
+    Catalog,
+    /// List installed project plugins.
+    List {
+        #[arg(long, default_value = "QiCut.project.json")]
+        project: PathBuf,
+    },
+    /// Install a bundled workbench without overwriting existing project content.
+    InstallBuiltin {
+        #[arg(long, default_value = "QiCut.project.json")]
+        project: PathBuf,
+        #[arg(long)]
+        plugin_id: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 enum QiCutCanvasCliCommand {
     /// List template IDs, versions, descriptions, and frame counts.
     Templates,
@@ -1247,6 +1270,7 @@ fn qicut_run(cli: QiCutCli) -> Pin<Box<dyn Future<Output = anyhow::Result<ExitCo
             }
             QiCutCliCommand::Service { command } => qicut_service_cli(command),
             QiCutCliCommand::Mcp { command } => qicut_mcp_cli(command).await,
+            QiCutCliCommand::Plugin { command } => qicut_plugin_cli(command),
             QiCutCliCommand::Canvas { command } => qicut_canvas_cli(command),
             QiCutCliCommand::Open { project } => qicut_open(&project),
             QiCutCliCommand::Inspect { project } => qicut_inspect(&project),
@@ -1553,6 +1577,34 @@ fn qicut_run(cli: QiCutCli) -> Pin<Box<dyn Future<Output = anyhow::Result<ExitCo
             ),
         }
     })
+}
+
+fn qicut_plugin_cli(command: QiCutPluginCliCommand) -> anyhow::Result<ExitCode> {
+    let result = match command {
+        QiCutPluginCliCommand::Catalog => {
+            json!({"workbenches": qicut_project_plugins::QICUT_BUILTIN_WORKBENCHES})
+        }
+        QiCutPluginCliCommand::List { project } => {
+            let manifest = qicut_manifest_path(&project)?;
+            let root = manifest
+                .parent()
+                .context("project manifest has no parent")?;
+            let services = QiCutServiceStore::for_current_user()?.list()?;
+            let listing = qicut_project_plugins::qicut_list_project_plugins(root, &services)
+                .map_err(anyhow::Error::msg)?;
+            json!({"plugins": listing.plugins, "truncated": listing.truncated})
+        }
+        QiCutPluginCliCommand::InstallBuiltin { project, plugin_id } => {
+            let manifest = qicut_manifest_path(&project)?;
+            let root = manifest
+                .parent()
+                .context("project manifest has no parent")?;
+            qicut_project_plugins::qicut_install_builtin_workbench(root, &plugin_id)
+                .map_err(anyhow::Error::msg)?
+        }
+    };
+    println!("{}", serde_json::to_string_pretty(&result)?);
+    Ok(ExitCode::SUCCESS)
 }
 
 fn qicut_canvas_cli(command: QiCutCanvasCliCommand) -> anyhow::Result<ExitCode> {
