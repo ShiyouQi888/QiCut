@@ -93,6 +93,20 @@ try {
         $peak = [Math]::Max($peak, [Math]::Abs([int][BitConverter]::ToInt16($samples, $i)))
     }
     if ($peak -lt 100) { throw 'Export audio is silent' }
+    Invoke-QiCutTool 'clip.set_keyframes' @{ expected_revision = 9; operation_id = 'smoke-brightness'; clip_id = 'blue-clip'; property = 'filter_brightness'; keyframes = @(@{ at_us = 200000; value = @{ kind = 'scalar'; value = 0.0 }; easing = 'linear' }, @{ at_us = 500000; value = @{ kind = 'scalar'; value = 1.0 }; easing = 'linear' }) }
+    Invoke-QiCutTool 'preview.render_frame' @{ expected_revision = 10; sequence_id = 'small'; time_us = 200000; output_name = 'QiCut-dark.png'; overwrite = $false }
+    Invoke-QiCutTool 'preview.render_frame' @{ expected_revision = 10; sequence_id = 'small'; time_us = 500000; output_name = 'QiCut-bright.png'; overwrite = $false }
+    Invoke-QiCutTool 'clip.set_mask' @{ expected_revision = 10; operation_id = 'smoke-mask'; clip_id = 'blue-clip'; mask = @{ shape = 'rect'; x_percent = 50; y_percent = 50; width_percent = 30; height_percent = 60 } }
+    Invoke-QiCutTool 'clip.set_keyframes' @{ expected_revision = 11; operation_id = 'smoke-mask-position'; clip_id = 'blue-clip'; property = 'mask_position'; keyframes = @(@{ at_us = 0; value = @{ kind = 'vector2'; x = 50; y = 50 }; easing = 'linear' }, @{ at_us = 500000; value = @{ kind = 'vector2'; x = 95; y = 50 }; easing = 'linear' }) }
+    Invoke-QiCutTool 'preview.render_frame' @{ expected_revision = 12; sequence_id = 'small'; time_us = 500000; output_name = 'QiCut-masked.png'; overwrite = $false }
+    $signals = @{}
+    foreach ($name in @('dark', 'bright', 'masked')) {
+        $raw = Join-Path $root "QiCut-$name.rgb"
+        & ffmpeg -v error -i (Join-Path $root "exports\QiCut-$name.png") -frames:v 1 -f rawvideo -pix_fmt rgb24 $raw
+        if ($LASTEXITCODE -ne 0) { throw "Cannot decode $name preview" }
+        $signals[$name] = ([System.IO.File]::ReadAllBytes($raw))[$center + 2]
+    }
+    if ($signals.dark -gt 30 -or $signals.bright -lt 200 -or $signals.masked -gt 30) { throw "Animated filter or mask validation failed: $($signals | ConvertTo-Json -Compress)" }
     Write-Output 'QiCut media smoke check passed'
 } finally {
     if (-not $process.HasExited) { $process.Kill(); $process.WaitForExit() }

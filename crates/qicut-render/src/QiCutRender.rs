@@ -11874,6 +11874,9 @@ fn qicut_mask_expressions(
     time: &str,
     corner_property: QiCutAnimatedProperty,
 ) -> QiCutMaskExpressions {
+    // Mask geometry is evaluated by geq, whose timestamp variable is T.
+    let geq_time = time.replace('t', "T");
+    let time = geq_time.as_str();
     let value =
         |property: QiCutAnimatedProperty, component: QiCutAnimationComponent, default: f64| {
             qicut_animated_filter_track(animations, property)
@@ -12201,7 +12204,8 @@ fn qicut_animated_filter_for_effect(
         _ => return None,
     };
     let track = animations.iter().find(|track| track.property == property)?;
-    let value = qicut_animation_expression(track, time, QiCutAnimationComponent::Scalar)?;
+    let geq_time = time.replace('t', "T");
+    let value = qicut_animation_expression(track, &geq_time, QiCutAnimationComponent::Scalar)?;
     Some(qicut_filter_animation(property, &value))
 }
 
@@ -12228,7 +12232,9 @@ fn qicut_animated_filter_tracks(
             {
                 return None;
             }
-            let value = qicut_animation_expression(track, time, QiCutAnimationComponent::Scalar)?;
+            let geq_time = time.replace('t', "T");
+            let value =
+                qicut_animation_expression(track, &geq_time, QiCutAnimationComponent::Scalar)?;
             Some(qicut_filter_animation(track.property, &value))
         })
         .collect()
