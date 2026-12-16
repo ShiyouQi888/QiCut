@@ -1625,4 +1625,6 @@ A submission reservation and SHA-256 request fingerprint are atomically written 
 
 Set `restore_track_states: true` to restore the source enabled, muted, locked and audio role settings in the same edit. Every mapped destination must be empty, enabled and unlocked. Sequence markers remain unchanged.
 
+Mapped tracks with zero exported events or cues are skipped and reported in `skipped_empty_tracks`; their destination settings are left unchanged. An entirely empty selection returns `EMPTY_EDL_BUNDLE`.
+
 QiCut EDL metadata now includes the clip link-group ID. Multi-track EDL import restores matching groups across tracks under a fresh project-local namespace. Single-track imports use their clip prefix as the namespace. Standard CMX editors may discard this private metadata.

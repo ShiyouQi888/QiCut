@@ -33204,6 +33204,7 @@ impl QiCutMcpServer {
         let mut tracks = Vec::new();
         let mut captions = Vec::new();
         let mut track_states = Vec::new();
+        let mut skipped_empty_tracks = Vec::new();
         for (index, mapping) in input.tracks.into_iter().enumerate() {
             let Some(document) = sources.remove(&mapping.source_track_id) else {
                 return Self::response_error(
@@ -33214,6 +33215,15 @@ impl QiCutMcpServer {
                     ),
                 );
             };
+            let empty = if document.summary.kind == qicut_project::QiCutTrackKind::Captions {
+                document.summary.item_count == 0
+            } else {
+                document.summary.event_count == 0
+            };
+            if empty {
+                skipped_empty_tracks.push(mapping.source_track_id);
+                continue;
+            }
             if !sequence.tracks.iter().any(|track| {
                 track.id == mapping.target_track_id
                     && track.kind == document.summary.kind
@@ -33258,16 +33268,31 @@ impl QiCutMcpServer {
                 });
             }
         }
-        self.nle_import_edl_tracks(Parameters(QiCutEdlTracksImportInput {
-            project_id: input.project_id,
-            expected_revision: input.expected_revision,
-            operation_id: input.operation_id,
-            sequence_id: input.sequence_id,
-            tracks,
-            caption_tracks: captions,
-            track_states,
-        }))
-        .await
+        if tracks.is_empty() && captions.is_empty() {
+            return Self::response_error(
+                "EMPTY_EDL_BUNDLE",
+                "Mapped tracks contain no exportable events or cues",
+            );
+        }
+        let result = self
+            .nle_import_edl_tracks(Parameters(QiCutEdlTracksImportInput {
+                project_id: input.project_id,
+                expected_revision: input.expected_revision,
+                operation_id: input.operation_id,
+                sequence_id: input.sequence_id,
+                tracks,
+                caption_tracks: captions,
+                track_states,
+            }))
+            .await;
+        let Json(mut response) = result;
+        if let Some(data) = response.data.as_mut().and_then(Value::as_object_mut) {
+            data.insert(
+                "skipped_empty_tracks".to_owned(),
+                json!(skipped_empty_tracks),
+            );
+        }
+        Json(response)
     }
 
     #[tool(
