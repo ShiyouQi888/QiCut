@@ -2794,6 +2794,10 @@ pub struct QiCutOpenRouterVideoSubmitInput {
     /// Registered QiCut video asset used as an inline Gemini Omni edit/continuation input.
     #[schemars(length(min = 1, max = 128))]
     pub reference_video_asset_id: Option<String>,
+    /// Additional ordered reference clips for models that support multiple videos.
+    #[serde(default)]
+    #[schemars(length(max = 9))]
+    pub additional_reference_video_asset_ids: Vec<String>,
     /// Ordered registered audio references supported by the selected model.
     #[serde(default)]
     #[schemars(length(max = 10))]
@@ -19075,7 +19079,8 @@ impl QiCutMcpServer {
                 has_first_frame: input.first_frame_asset_id.is_some(),
                 has_last_frame: input.last_frame_asset_id.is_some(),
                 reference_image_count: reference_image_asset_ids.len(),
-                has_reference_video: input.reference_video_asset_id.is_some(),
+                reference_video_count: usize::from(input.reference_video_asset_id.is_some())
+                    + input.additional_reference_video_asset_ids.len(),
                 reference_audio_count: input.reference_audio_asset_ids.len(),
             },
         ) {
@@ -19099,6 +19104,23 @@ impl QiCutMcpServer {
         let last_frame_asset_id = input.last_frame_asset_id.clone();
         let reference_image_asset_ids = input.reference_image_asset_ids.clone().unwrap_or_default();
         let reference_video_asset_id = input.reference_video_asset_id.clone();
+        let additional_reference_video_asset_ids =
+            input.additional_reference_video_asset_ids.clone();
+        if (!additional_reference_video_asset_ids.is_empty() && reference_video_asset_id.is_none())
+            || additional_reference_video_asset_ids.len() > 9
+            || additional_reference_video_asset_ids
+                .iter()
+                .chain(reference_video_asset_id.iter())
+                .collect::<HashSet<_>>()
+                .len()
+                != additional_reference_video_asset_ids.len()
+                    + usize::from(reference_video_asset_id.is_some())
+        {
+            return Self::response_error(
+                "INVALID_GENERATION_REQUEST",
+                "reference videos must be unique and include reference_video_asset_id first",
+            );
+        }
         let reference_audio_asset_ids = input.reference_audio_asset_ids.clone();
         let store = self.store.clone();
         let result = tokio::task::spawn_blocking(move || -> Result<Value, (bool, String)> {
@@ -19132,7 +19154,8 @@ impl QiCutMcpServer {
                     has_first_frame: first_frame_asset_id.is_some(),
                     has_last_frame: last_frame_asset_id.is_some(),
                     reference_image_count: reference_image_asset_ids.len(),
-                    has_reference_video: reference_video_asset_id.is_some(),
+                    reference_video_count: usize::from(reference_video_asset_id.is_some())
+                        + additional_reference_video_asset_ids.len(),
                     reference_audio_count: reference_audio_asset_ids.len(),
                 },
             )
@@ -19180,24 +19203,24 @@ impl QiCutMcpServer {
                 inline_bytes_used += data_uri.len();
                 reference_image_data_uris.push(data_uri);
             }
-            let reference_video_data_uri = reference_video_asset_id
-                .as_deref()
-                .map(|asset_id| {
-                    qicut_openrouter_prepare_reference_video(
-                        &store,
-                        &project,
-                        asset_id,
-                        &model,
-                        QICUT_OPENROUTER_INLINE_REFERENCE_BUDGET_BYTES
-                            .saturating_sub(inline_bytes_used),
-                    )
-                })
-                .transpose()
+            let mut reference_video_data_uris = Vec::new();
+            for asset_id in reference_video_asset_id
+                .iter()
+                .chain(&additional_reference_video_asset_ids)
+            {
+                let uri = qicut_openrouter_prepare_reference_video(
+                    &store,
+                    &project,
+                    asset_id,
+                    &model,
+                    QICUT_OPENROUTER_INLINE_REFERENCE_BUDGET_BYTES
+                        .saturating_sub(inline_bytes_used),
+                )
                 .map_err(|message| (true, message))?;
-            let mut reference_audio_data_uris = Vec::new();
-            if let Some(uri) = &reference_video_data_uri {
                 inline_bytes_used += uri.len();
+                reference_video_data_uris.push(uri);
             }
+            let mut reference_audio_data_uris = Vec::new();
             for asset_id in &reference_audio_asset_ids {
                 let uri = qicut_prepare_registered_audio_reference(
                     &store,
@@ -19220,7 +19243,7 @@ impl QiCutMcpServer {
                 first_frame_data_uri: first_frame_data_uri.as_deref(),
                 last_frame_data_uri: last_frame_data_uri.as_deref(),
                 reference_image_data_uris: &reference_image_data_uris,
-                reference_video_data_uri: reference_video_data_uri.as_deref(),
+                reference_video_data_uris: &reference_video_data_uris,
                 reference_audio_data_uris: &reference_audio_data_uris,
             })
             .map_err(|message| (true, message))?;
@@ -19265,6 +19288,7 @@ impl QiCutMcpServer {
             last_frame_asset_id: input.last_frame_asset_id,
             reference_image_asset_ids: input.reference_image_asset_ids.unwrap_or_default(),
             reference_video_asset_id: input.reference_video_asset_id,
+            additional_reference_video_asset_ids: input.additional_reference_video_asset_ids,
             reference_audio_asset_ids: input.reference_audio_asset_ids,
             canvas_target: None,
         });
@@ -19517,6 +19541,12 @@ impl QiCutMcpServer {
                     "inline_reference"
                 }
                 .to_owned(),
+            );
+        }
+        for (index, asset_id) in job.additional_reference_video_asset_ids.iter().enumerate() {
+            parameters.insert(
+                format!("additional_reference_video_asset_id_{}", index + 1),
+                asset_id.clone(),
             );
         }
         for (index, asset_id) in job.reference_audio_asset_ids.iter().enumerate() {

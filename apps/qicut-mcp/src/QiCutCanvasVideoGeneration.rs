@@ -54,6 +54,7 @@ pub(super) struct QiCutCanvasOpenRouterVideoPlan {
     pub(super) last_frame_asset_id: Option<String>,
     pub(super) reference_image_asset_ids: Vec<String>,
     pub(super) reference_video_asset_id: Option<String>,
+    pub(super) additional_reference_video_asset_ids: Vec<String>,
     pub(super) reference_audio_asset_ids: Vec<String>,
     pub(super) input_mode: &'static str,
 }
@@ -185,10 +186,10 @@ pub(super) fn qicut_prepare_canvas_openrouter_video_plan(
             }
         }
     }
-    if video_asset_ids.len() > 1 {
+    if video_asset_ids.len() > 10 {
         return Err(qicut_error(
             "INVALID_CANVAS_INPUT",
-            "OpenRouter Canvas video accepts at most one registered reference video clip",
+            "OpenRouter Canvas video accepts at most ten registered reference video clips",
         ));
     }
     let requested_mode = options.mode.as_deref();
@@ -356,7 +357,7 @@ pub(super) fn qicut_prepare_canvas_openrouter_video_plan(
             has_first_frame: first_frame_asset_id.is_some(),
             has_last_frame: last_frame_asset_id.is_some(),
             reference_image_count: reference_image_asset_ids.len(),
-            has_reference_video: reference_video_asset_id.is_some(),
+            reference_video_count: video_asset_ids.len(),
             reference_audio_count: reference_audio_asset_ids.len(),
         },
     )
@@ -372,6 +373,7 @@ pub(super) fn qicut_prepare_canvas_openrouter_video_plan(
         last_frame_asset_id,
         reference_image_asset_ids,
         reference_video_asset_id,
+        additional_reference_video_asset_ids: video_asset_ids.iter().skip(1).cloned().collect(),
         reference_audio_asset_ids,
         input_mode,
     })
@@ -415,6 +417,7 @@ pub(super) async fn qicut_submit_openrouter_canvas_video(
         last_frame_asset_id: plan.last_frame_asset_id.clone(),
         reference_image_asset_ids: plan.reference_image_asset_ids.clone(),
         reference_video_asset_id: plan.reference_video_asset_id.clone(),
+        additional_reference_video_asset_ids: plan.additional_reference_video_asset_ids.clone(),
         reference_audio_asset_ids: plan.reference_audio_asset_ids.clone(),
     };
     jobs.reserve_canvas_submission(&project_id, canvas_target.clone(), request)
@@ -447,7 +450,7 @@ pub(super) async fn qicut_submit_openrouter_canvas_video(
                     has_first_frame: plan.first_frame_asset_id.is_some(),
                     has_last_frame: plan.last_frame_asset_id.is_some(),
                     reference_image_count: plan.reference_image_asset_ids.len(),
-                    has_reference_video: plan.reference_video_asset_id.is_some(),
+                    reference_video_count: usize::from(plan.reference_video_asset_id.is_some()) + plan.additional_reference_video_asset_ids.len(),
                     reference_audio_count: plan.reference_audio_asset_ids.len(),
                 },
             )
@@ -498,22 +501,15 @@ pub(super) async fn qicut_submit_openrouter_canvas_video(
                 inline_bytes_used += data_uri.len();
                 reference_image_data_uris.push(data_uri);
             }
-            let reference_video_data_uri = plan
-                .reference_video_asset_id
-                .as_deref()
-                .map(|asset_id| {
-                    qicut_openrouter_prepare_reference_video(
-                        &store,
-                        &project,
-                        asset_id,
-                        &plan.model,
-                        QICUT_OPENROUTER_INLINE_REFERENCE_BUDGET_BYTES
-                            .saturating_sub(inline_bytes_used),
-                    )
-                })
-                .transpose()
-                .map_err(|message| (true, "INVALID_OPENROUTER_VIDEO_REQUEST", message))?;
-            if let Some(uri) = &reference_video_data_uri { inline_bytes_used += uri.len(); }
+            let mut reference_video_data_uris = Vec::new();
+            for asset_id in plan.reference_video_asset_id.iter().chain(&plan.additional_reference_video_asset_ids) {
+                let uri = qicut_openrouter_prepare_reference_video(
+                    &store, &project, asset_id, &plan.model,
+                    QICUT_OPENROUTER_INLINE_REFERENCE_BUDGET_BYTES.saturating_sub(inline_bytes_used),
+                ).map_err(|message| (true, "INVALID_OPENROUTER_VIDEO_REQUEST", message))?;
+                inline_bytes_used += uri.len();
+                reference_video_data_uris.push(uri);
+            }
             let mut reference_audio_data_uris = Vec::new();
             for asset_id in &plan.reference_audio_asset_ids {
                 let uri = super::qicut_video_references::qicut_prepare_registered_audio_reference(
@@ -532,7 +528,7 @@ pub(super) async fn qicut_submit_openrouter_canvas_video(
                 first_frame_data_uri: first_frame_data_uri.as_deref(),
                 last_frame_data_uri: last_frame_data_uri.as_deref(),
                 reference_image_data_uris: &reference_image_data_uris,
-                reference_video_data_uri: reference_video_data_uri.as_deref(),
+                reference_video_data_uris: &reference_video_data_uris,
                 reference_audio_data_uris: &reference_audio_data_uris,
             })
             .map_err(|message| (true, "INVALID_OPENROUTER_VIDEO_REQUEST", message))?;
@@ -599,6 +595,7 @@ pub(super) async fn qicut_submit_openrouter_canvas_video(
         last_frame_asset_id: job_plan.last_frame_asset_id,
         reference_image_asset_ids: job_plan.reference_image_asset_ids,
         reference_video_asset_id: job_plan.reference_video_asset_id,
+        additional_reference_video_asset_ids: job_plan.additional_reference_video_asset_ids,
         reference_audio_asset_ids: job_plan.reference_audio_asset_ids,
         canvas_target: Some(canvas_target),
     });
@@ -658,6 +655,19 @@ pub(super) fn qicut_canvas_openrouter_video_asset_matches(
             .reference_video_asset_id
             .as_ref()
             .is_some_and(|asset_id| parameters.get("reference_video_asset_id") != Some(asset_id))
+    {
+        return false;
+    }
+    if !plan
+        .additional_reference_video_asset_ids
+        .iter()
+        .enumerate()
+        .all(|(index, id)| {
+            parameters.get(&format!(
+                "additional_reference_video_asset_id_{}",
+                index + 1
+            )) == Some(id)
+        })
     {
         return false;
     }

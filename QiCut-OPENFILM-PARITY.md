@@ -1054,3 +1054,5 @@ Added OpenFilm's Keenable web search and page extraction provider as `media.keen
 2026-12-16 ACP 模型发现改为启动本机代理并协商临时会话，读取其声明的模型配置或旧版 models 列表，最多显示 500 项。选用模型时按实际 config ID 或 session/set_model 设置。发现过程可取消，单次请求空闲超时 45 秒。未安装或未登录代理时错误直接显示；实际代理交互仍待验收。
 2026-12-16 OpenRouter 视频新增受支持模型的音频参考，MCP、CLI 与 Canvas 共用有界本地素材校验、提交和来源记录。Seedance、Wan、Hailuo、HeyGen 支持模型限定的单个内联视频参考；音频数量按模型校验，全部媒体共用 66 MiB 编码预算。CLI video-jobs submit 可重复传入 --reference-audio 并使用 --reference-video。多视频参考与公共链接中转仍未实现，真实付费调用未验收。另修复本地 ACP 代理发送请求时错误要求 API key 的问题。
 2026-12-16 实际媒体冒烟验收发现并修复 FFprobe 字符串位深解析、视频滤镜链分隔符和无音频输出的滤镜选择。使用 FFmpeg 生成一秒视频，通过 MCP 注册素材、创建序列和轨道、添加片段、输出 PNG 预览，再经 CLI 导出 H.264 MP4；FFprobe 确认 320×180 视频流。该检查覆盖简单单片段，复杂效果及桌面视觉验收仍待进行。离线严格 Clippy 和 diff 检查通过。
+
+2026-12-16 原生渲染修复 geq 的颜色滤镜和几何蒙版动画时间变量；媒体冒烟测试验证亮度、蒙版位置、透明度、淡化像素及导出音频。OpenRouter 新增 Seedance 多视频参考，MCP、CLI 和 Canvas 共享有序素材校验、66 MiB 编码预算、任务日志和 provenance。兼容旧日志；模型目录返回 reference_video_limit。离线单元测试及 strict Clippy 通过，未发起付费请求。
