@@ -1260,12 +1260,14 @@ dependencies = [
  "qicut-render",
  "qicut-services",
  "qicut-vision",
+ "roxmltree 0.21.1",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
  "windows-sys 0.61.2",
  "zeroize",
+ "zip",
 ]
 
 [[package]]

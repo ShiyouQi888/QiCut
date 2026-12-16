@@ -15,6 +15,7 @@ use qicut_services::{
     QiCutServiceCallResponse, QiCutServiceModelCatalog, QiCutServiceRequest, QiCutServiceStore,
 };
 use serde_json::{Value, json};
+use zip::ZipArchive;
 
 const QICUT_AGENT_MAX_MODEL_CHARS: usize = 200;
 const QICUT_AGENT_MAX_PROMPT_CHARS: usize = 12_000;
@@ -1258,7 +1259,7 @@ pub(super) fn qicut_agent_prepare_text_attachment_named(
     const SUPPORTED_EXTENSIONS: &[&str] = &[
         "txt", "md", "mdx", "csv", "tsv", "json", "jsonl", "yaml", "yml", "toml", "xml", "html",
         "htm", "css", "js", "jsx", "ts", "tsx", "rs", "py", "go", "java", "cs", "cpp", "h", "sql",
-        "sh", "ps1", "bat", "log", "vtt", "srt", "svg", "ini", "cfg",
+        "sh", "ps1", "bat", "log", "vtt", "srt", "svg", "ini", "cfg", "docx",
     ];
     let extension = path
         .extension()
@@ -1276,7 +1277,7 @@ pub(super) fn qicut_agent_prepare_text_attachment_named(
         )
     {
         return Err(
-            "QiCut AI text attachments must use a supported plain-text or source-file extension"
+            "QiCut AI text attachments must use a supported text, source, or DOCX extension"
                 .to_owned(),
         );
     }
@@ -1285,21 +1286,25 @@ pub(super) fn qicut_agent_prepare_text_attachment_named(
     if !metadata.is_file() || metadata.len() == 0 {
         return Err("Select a non-empty plain-text or source file".to_owned());
     }
-    if metadata.len() > QICUT_AGENT_MAX_TEXT_DOCUMENT_BYTES as u64 {
-        return Err("Each attached text file is limited to 256 KiB".to_owned());
-    }
-    let mut file = std::fs::File::open(path)
-        .map_err(|error| format!("QiCut could not open the selected text file: {error}"))?;
-    let mut bytes = Vec::new();
-    Read::by_ref(&mut file)
-        .take(QICUT_AGENT_MAX_TEXT_DOCUMENT_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| format!("QiCut could not read the selected text file: {error}"))?;
-    if bytes.is_empty() || bytes.len() > QICUT_AGENT_MAX_TEXT_DOCUMENT_BYTES {
-        return Err("Each attached text file is limited to 256 KiB".to_owned());
-    }
-    let text = String::from_utf8(bytes)
-        .map_err(|_| "QiCut AI text attachments must contain valid UTF-8".to_owned())?;
+    let text = if extension == "docx" {
+        qicut_agent_extract_docx_text(path)?
+    } else {
+        if metadata.len() > QICUT_AGENT_MAX_TEXT_DOCUMENT_BYTES as u64 {
+            return Err("Each attached text file is limited to 256 KiB".to_owned());
+        }
+        let mut file = std::fs::File::open(path)
+            .map_err(|error| format!("QiCut could not open the selected text file: {error}"))?;
+        let mut bytes = Vec::new();
+        Read::by_ref(&mut file)
+            .take(QICUT_AGENT_MAX_TEXT_DOCUMENT_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| format!("QiCut could not read the selected text file: {error}"))?;
+        if bytes.is_empty() || bytes.len() > QICUT_AGENT_MAX_TEXT_DOCUMENT_BYTES {
+            return Err("Each attached text file is limited to 256 KiB".to_owned());
+        }
+        String::from_utf8(bytes)
+            .map_err(|_| "QiCut AI text attachments must contain valid UTF-8".to_owned())?
+    };
     if text.trim().is_empty()
         || text.chars().any(|character| {
             character == '\0'
@@ -1338,6 +1343,77 @@ pub(super) fn qicut_agent_prepare_text_attachment_named(
         text,
         source_bytes,
     })
+}
+
+fn qicut_agent_extract_docx_text(path: &Path) -> Result<String, String> {
+    const MAX_ARCHIVE_BYTES: u64 = 32 << 20;
+    const MAX_DOCUMENT_XML_BYTES: u64 = 8 << 20;
+
+    let metadata = std::fs::metadata(path)
+        .map_err(|error| format!("QiCut could not inspect the DOCX attachment: {error}"))?;
+    if metadata.len() > MAX_ARCHIVE_BYTES {
+        return Err("DOCX attachments are limited to 32 MiB".to_owned());
+    }
+    let file = std::fs::File::open(path)
+        .map_err(|error| format!("QiCut could not open the DOCX attachment: {error}"))?;
+    let mut archive = ZipArchive::new(file)
+        .map_err(|error| format!("The selected DOCX archive is invalid: {error}"))?;
+    let mut document = archive
+        .by_name("word/document.xml")
+        .map_err(|_| "The selected DOCX has no readable main document".to_owned())?;
+    if document.size() > MAX_DOCUMENT_XML_BYTES {
+        return Err("The DOCX main document XML is limited to 8 MiB".to_owned());
+    }
+    let mut xml = Vec::with_capacity(document.size() as usize);
+    Read::by_ref(&mut document)
+        .take(MAX_DOCUMENT_XML_BYTES + 1)
+        .read_to_end(&mut xml)
+        .map_err(|error| format!("QiCut could not read the DOCX main document: {error}"))?;
+    if xml.is_empty() || xml.len() as u64 > MAX_DOCUMENT_XML_BYTES {
+        return Err("The DOCX main document XML is empty or exceeds 8 MiB".to_owned());
+    }
+    let xml = std::str::from_utf8(&xml)
+        .map_err(|_| "The DOCX main document XML must contain valid UTF-8".to_owned())?;
+    let document = roxmltree::Document::parse(xml)
+        .map_err(|error| format!("The DOCX main document XML is invalid: {error}"))?;
+    let mut text = String::new();
+    for paragraph in document
+        .descendants()
+        .filter(|node| node.is_element() && node.tag_name().name() == "p")
+    {
+        for node in paragraph.descendants().filter(|node| node.is_element()) {
+            match node.tag_name().name() {
+                "t" => {
+                    if let Some(value) = node.text() {
+                        qicut_agent_append_bounded_text(&mut text, value);
+                    }
+                }
+                "tab" => qicut_agent_append_bounded_text(&mut text, "\t"),
+                "br" | "cr" => qicut_agent_append_bounded_text(&mut text, "\n"),
+                _ => {}
+            }
+        }
+        qicut_agent_append_bounded_text(&mut text, "\n");
+        if text.len() >= QICUT_AGENT_MAX_TEXT_DOCUMENT_BYTES {
+            break;
+        }
+    }
+    if text.len() > QICUT_AGENT_MAX_TEXT_DOCUMENT_BYTES {
+        text.truncate(QICUT_AGENT_MAX_TEXT_DOCUMENT_BYTES);
+    }
+    Ok(text)
+}
+
+fn qicut_agent_append_bounded_text(output: &mut String, value: &str) {
+    let remaining = QICUT_AGENT_MAX_TEXT_DOCUMENT_BYTES.saturating_sub(output.len());
+    if remaining == 0 {
+        return;
+    }
+    let mut boundary = remaining.min(value.len());
+    while !value.is_char_boundary(boundary) {
+        boundary -= 1;
+    }
+    output.push_str(&value[..boundary]);
 }
 
 pub(super) fn qicut_agent_prepare_image_attachment(
