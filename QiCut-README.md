@@ -260,3 +260,4 @@ Enabled project plugins with built-in workbench IDs canvas, screening, color or 
 AI Workspace accepts PDF text attachments and dropped-folder PDFs. PDF input is limited to 32 MiB and 200 pages; extracted text is capped at 256 KiB. Encrypted or scanned-only documents require unlocking or OCR first.
 Asynchronous video jobs use qicut video-jobs submit|list|status|take with provider fal, volcengine or openrouter. Submit requires --approve-cost. Status and take never submit a new generation. Fal and Volcengine use operation IDs; OpenRouter uses its provider task ID.
 Fal image jobs use qicut image-jobs submit|list|status|take. Submit requires a stable --operation-id and --approve-cost. Take imports the completed image with --asset-id and an optional --import-operation-id.
+Use qicut web search brave|keenable|tavily --project . --service-id SERVICE --query QUERY --approve-cost for external search. Use qicut web fetch --project . --url URL for public page retrieval.

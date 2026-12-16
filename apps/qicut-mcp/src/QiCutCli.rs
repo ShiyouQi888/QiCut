@@ -143,6 +143,11 @@ enum QiCutCliCommand {
         #[command(subcommand)]
         command: QiCutGetCommand,
     },
+    /// Search or fetch public web information using configured services.
+    Web {
+        #[command(subcommand)]
+        command: QiCutWebCommand,
+    },
     /// Generate a project image or speech through a configured provider.
     Generate {
         #[command(subcommand)]
@@ -678,6 +683,35 @@ enum QiCutGetCommand {
     },
 }
 
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum QiCutWebProvider {
+    Brave,
+    Keenable,
+    Tavily,
+}
+
+#[derive(Debug, Subcommand)]
+enum QiCutWebCommand {
+    Search {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(value_enum)]
+        provider: QiCutWebProvider,
+        #[arg(long)]
+        service_id: String,
+        #[arg(long = "query", required = true, num_args = 1..=32)]
+        queries: Vec<String>,
+        #[arg(long)]
+        approve_cost: bool,
+    },
+    Fetch {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long = "url", required = true, num_args = 1..=32)]
+        urls: Vec<String>,
+    },
+}
+
 #[derive(Debug, Subcommand)]
 enum QiCutGenerateCommand {
     /// Generate a video using the configured Google Gemini service.
@@ -1190,6 +1224,7 @@ fn qicut_run(cli: QiCutCli) -> Pin<Box<dyn Future<Output = anyhow::Result<ExitCo
             },
             QiCutCliCommand::GlobalSkills { command } => qicut_global_skills_cli(command),
             QiCutCliCommand::Get { command } => qicut_get(command).await,
+            QiCutCliCommand::Web { command } => qicut_web_cli(command).await,
             QiCutCliCommand::ImportSubtitles { project, sequence_id, track_id, file, language, label, operation_id } => {
                 const MAX_BYTES: u64 = 1 << 20;
                 let mut text = String::new();
@@ -2493,6 +2528,34 @@ async fn qicut_generate_cli(command: QiCutGenerateCommand) -> anyhow::Result<Exi
         approved,
         "generation requires --approve-cost for the specified request"
     );
+    qicut_mcp_cli_direct(&project, tool, arguments).await
+}
+
+async fn qicut_web_cli(command: QiCutWebCommand) -> anyhow::Result<ExitCode> {
+    let (project, tool, arguments) = match command {
+        QiCutWebCommand::Search {
+            project,
+            provider,
+            service_id,
+            queries,
+            approve_cost,
+        } => {
+            anyhow::ensure!(approve_cost, "external search requires --approve-cost");
+            let tool = match provider {
+                QiCutWebProvider::Brave => "media.brave_web_search",
+                QiCutWebProvider::Keenable => "media.keenable_web_search",
+                QiCutWebProvider::Tavily => "media.tavily_web_search",
+            };
+            (
+                project,
+                tool,
+                json!({"service_id": service_id, "query": queries}),
+            )
+        }
+        QiCutWebCommand::Fetch { project, urls } => {
+            (project, "media.web_fetch", json!({"url": urls}))
+        }
+    };
     qicut_mcp_cli_direct(&project, tool, arguments).await
 }
 

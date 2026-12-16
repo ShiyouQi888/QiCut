@@ -1049,3 +1049,4 @@ Added OpenFilm's Keenable web search and page extraction provider as `media.keen
 2026-12-16 CLI 新增 video-jobs submit/list/status/take，接入 Fal、Volcengine、OpenRouter 的持久任务接口。提交须明确授权费用，取回使用 revision 和幂等操作 ID。
 2026-12-16 CLI 新增 Fal image-jobs submit/list/status/take，复用项目任务日志、费用确认和幂等素材导入。
 2026-12-16 MCP desktop.playback_control 新增 open_workbench，通过认证 IPC 打开 Canvas、Review、Color、Edit 原生工作台；需要运行同版本桌面，且不修改工程。
+2026-12-16 CLI 新增 web search/fetch，复用 Brave、Keenable、Tavily 和公共网页读取 MCP 工具。外部搜索需要显式费用确认。
