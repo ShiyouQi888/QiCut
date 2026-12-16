@@ -246,3 +246,5 @@ CLI generation and transcription reuse the project MCP adapters. Examples
 Generation requires explicit cost approval. Configure the matching service before running these commands.
 
 Music and sound effects use qicut generate audio --kind music|sound-effect. Supply --operation-id and --asset-id, and --approve-cost after approving the request. Reuse the operation ID when recovering a request.
+
+Google video generation is available through qicut generate video. Supply a configured Gemini service, asset ID, operation ID, prompt, and --approve-cost. Optional frame, reference-image and reference-video IDs refer to registered project assets.

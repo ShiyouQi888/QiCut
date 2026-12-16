@@ -564,6 +564,35 @@ enum QiCutGetCommand {
 
 #[derive(Debug, Subcommand)]
 enum QiCutGenerateCommand {
+    /// Generate a video using the configured Google Gemini service.
+    Video {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        service_id: String,
+        #[arg(long)]
+        asset_id: String,
+        #[arg(long)]
+        operation_id: String,
+        #[arg(long)]
+        prompt: String,
+        #[arg(long, default_value = "720p")]
+        resolution: String,
+        #[arg(long)]
+        duration_seconds: Option<u32>,
+        #[arg(long)]
+        aspect_ratio: Option<String>,
+        #[arg(long)]
+        first_frame_asset_id: Option<String>,
+        #[arg(long)]
+        last_frame_asset_id: Option<String>,
+        #[arg(long)]
+        reference_video_asset_id: Option<String>,
+        #[arg(long = "reference-image")]
+        reference_image_asset_ids: Vec<String>,
+        #[arg(long)]
+        approve_cost: bool,
+    },
     /// Generate music or a sound effect through a configured provider.
     Audio {
         #[arg(long)]
@@ -2017,6 +2046,26 @@ async fn qicut_mcp_local_tool_call(
 
 async fn qicut_generate_cli(command: QiCutGenerateCommand) -> anyhow::Result<ExitCode> {
     let (project, tool, arguments, approved) = match command {
+        QiCutGenerateCommand::Video {
+            project,
+            service_id,
+            asset_id,
+            operation_id,
+            prompt,
+            resolution,
+            duration_seconds,
+            aspect_ratio,
+            first_frame_asset_id,
+            last_frame_asset_id,
+            reference_video_asset_id,
+            reference_image_asset_ids,
+            approve_cost,
+        } => (
+            project,
+            "media.google_video_generate",
+            json!({"service_id": service_id, "asset_id": asset_id, "operation_id": operation_id, "prompt": prompt, "resolution": resolution, "duration_seconds": duration_seconds, "aspect_ratio": aspect_ratio, "first_frame_asset_id": first_frame_asset_id, "last_frame_asset_id": last_frame_asset_id, "reference_video_asset_id": reference_video_asset_id, "reference_image_asset_ids": reference_image_asset_ids, "cost_approved_by_user": approve_cost}),
+            approve_cost,
+        ),
         QiCutGenerateCommand::Audio {
             project,
             kind,
@@ -2082,7 +2131,7 @@ async fn qicut_mcp_cli_direct(
 ) -> anyhow::Result<ExitCode> {
     let (snapshot, mut client, server) = qicut_mcp_local_connect(project).await?;
     arguments["project_id"] = json!(snapshot.project_id);
-    if tool == "audio.generate" {
+    if matches!(tool, "audio.generate" | "media.google_video_generate") {
         arguments["expected_revision"] = json!(snapshot.revision);
     }
     let result = qicut_mcp_local_tool_call(&mut client, tool, arguments).await;
