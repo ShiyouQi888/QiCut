@@ -11603,7 +11603,7 @@ fn qicut_clip_visual_fade_expression(clip: &QiCutClip) -> Result<Option<String>,
     } else {
         clip.visual_fade_origin_duration_us
     };
-    let local_time = format!("(t+{})", qicut_seconds(clip.visual_fade_offset_us));
+    let local_time = format!("(T+{})", qicut_seconds(clip.visual_fade_offset_us));
     let mut factors = Vec::with_capacity(2);
     if clip.visual_fade_in_us > 0 {
         let fade_in = qicut_seconds(clip.visual_fade_in_us);
