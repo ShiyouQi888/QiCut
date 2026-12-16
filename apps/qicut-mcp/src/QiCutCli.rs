@@ -148,6 +148,11 @@ enum QiCutCliCommand {
         #[command(subcommand)]
         command: QiCutGenerateCommand,
     },
+    /// Inspect or retrieve an existing asynchronous video generation.
+    VideoJobs {
+        #[command(subcommand)]
+        command: QiCutVideoJobsCommand,
+    },
     /// Transcribe an existing project audio or video asset.
     Transcribe {
         #[arg(long)]
@@ -770,6 +775,73 @@ enum QiCutGenerateCommand {
     },
 }
 
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum QiCutVideoJobProvider {
+    Fal,
+    Volcengine,
+    Openrouter,
+}
+
+#[derive(Debug, Subcommand)]
+enum QiCutVideoJobsCommand {
+    /// Submit a billable asynchronous video generation.
+    Submit {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(value_enum)]
+        provider: QiCutVideoJobProvider,
+        #[arg(long)]
+        service_id: String,
+        #[arg(long)]
+        model: String,
+        #[arg(long)]
+        prompt: String,
+        #[arg(long)]
+        duration_seconds: u32,
+        #[arg(long)]
+        resolution: Option<String>,
+        #[arg(long)]
+        aspect_ratio: Option<String>,
+        #[arg(long)]
+        first_frame_asset_id: Option<String>,
+        #[arg(long)]
+        last_frame_asset_id: Option<String>,
+        #[arg(long = "reference-image")]
+        reference_image_asset_ids: Vec<String>,
+        #[arg(long)]
+        operation_id: Option<String>,
+        #[arg(long)]
+        approve_cost: bool,
+    },
+    List {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(value_enum)]
+        provider: QiCutVideoJobProvider,
+    },
+    Status {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(value_enum)]
+        provider: QiCutVideoJobProvider,
+        /// QiCut operation ID, or provider task ID for OpenRouter.
+        #[arg(long)]
+        job_id: String,
+    },
+    Take {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(value_enum)]
+        provider: QiCutVideoJobProvider,
+        #[arg(long)]
+        job_id: String,
+        #[arg(long)]
+        asset_id: String,
+        #[arg(long)]
+        operation_id: Option<String>,
+    },
+}
+
 #[derive(Debug, Clone, Copy, ValueEnum, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum QiCutStockAudioKind {
@@ -1086,6 +1158,7 @@ fn qicut_run(cli: QiCutCli) -> Pin<Box<dyn Future<Output = anyhow::Result<ExitCo
                 qicut_export_subtitles_cli(&project, &sequence_id, &track_id, &output_name)
             }
             QiCutCliCommand::Generate { command } => qicut_generate_cli(command).await,
+            QiCutCliCommand::VideoJobs { command } => qicut_video_jobs_cli(command).await,
             QiCutCliCommand::Transcribe { project, service_id, asset_id, model, provider, language, prompt } => {
                 qicut_mcp_cli_direct(&project, "audio.transcribe", json!({"service_id": service_id, "asset_id": asset_id, "model": model, "provider": provider, "language": language, "prompt": prompt})).await
             }
@@ -2375,6 +2448,105 @@ async fn qicut_generate_cli(command: QiCutGenerateCommand) -> anyhow::Result<Exi
     qicut_mcp_cli_direct(&project, tool, arguments).await
 }
 
+async fn qicut_video_jobs_cli(command: QiCutVideoJobsCommand) -> anyhow::Result<ExitCode> {
+    if let QiCutVideoJobsCommand::Submit {
+        project,
+        provider,
+        service_id,
+        model,
+        prompt,
+        duration_seconds,
+        resolution,
+        aspect_ratio,
+        first_frame_asset_id,
+        last_frame_asset_id,
+        reference_image_asset_ids,
+        operation_id,
+        approve_cost,
+    } = command
+    {
+        anyhow::ensure!(approve_cost, "video submission requires --approve-cost");
+        let tool = match provider {
+            QiCutVideoJobProvider::Fal => "media.fal_video_submit",
+            QiCutVideoJobProvider::Volcengine => "media.volcengine_video_submit",
+            QiCutVideoJobProvider::Openrouter => "media.openrouter_video_submit",
+        };
+        if matches!(provider, QiCutVideoJobProvider::Openrouter) {
+            anyhow::ensure!(resolution.is_some(), "OpenRouter requires --resolution");
+            anyhow::ensure!(
+                operation_id.is_none(),
+                "OpenRouter assigns a provider task ID and does not accept --operation-id"
+            );
+        }
+        if matches!(provider, QiCutVideoJobProvider::Fal) {
+            anyhow::ensure!(
+                resolution.is_none(),
+                "Fal model resolution is selected by the provider"
+            );
+        }
+        let mut args = json!({"service_id": service_id, "model": model, "prompt": prompt, "duration_seconds": duration_seconds, "resolution": resolution, "aspect_ratio": aspect_ratio, "first_frame_asset_id": first_frame_asset_id, "last_frame_asset_id": last_frame_asset_id, "reference_image_asset_ids": reference_image_asset_ids, "cost_approved_by_user": true});
+        if !matches!(provider, QiCutVideoJobProvider::Openrouter) {
+            args["operation_id"] = json!(operation_id.unwrap_or_else(qicut_new_operation_id));
+        }
+        return qicut_mcp_cli_direct(&project, tool, args).await;
+    }
+    let (project, provider, action, job_id, asset_id, operation_id) = match command {
+        QiCutVideoJobsCommand::Submit { .. } => unreachable!(),
+        QiCutVideoJobsCommand::List { project, provider } => {
+            (project, provider, "jobs", None, None, None)
+        }
+        QiCutVideoJobsCommand::Status {
+            project,
+            provider,
+            job_id,
+        } => (project, provider, "status", Some(job_id), None, None),
+        QiCutVideoJobsCommand::Take {
+            project,
+            provider,
+            job_id,
+            asset_id,
+            operation_id,
+        } => (
+            project,
+            provider,
+            "take",
+            Some(job_id),
+            Some(asset_id),
+            operation_id,
+        ),
+    };
+    let tool = match (provider, action) {
+        (QiCutVideoJobProvider::Fal, "jobs") => "media.fal_video_jobs",
+        (QiCutVideoJobProvider::Fal, "status") => "media.fal_video_status",
+        (QiCutVideoJobProvider::Fal, _) => "media.fal_video_take",
+        (QiCutVideoJobProvider::Volcengine, "jobs") => "media.volcengine_video_jobs",
+        (QiCutVideoJobProvider::Volcengine, "status") => "media.volcengine_video_status",
+        (QiCutVideoJobProvider::Volcengine, _) => "media.volcengine_video_take",
+        (QiCutVideoJobProvider::Openrouter, "jobs") => "media.openrouter_video_jobs",
+        (QiCutVideoJobProvider::Openrouter, "status") => "media.openrouter_video_status",
+        (QiCutVideoJobProvider::Openrouter, _) => "media.openrouter_video_take",
+    };
+    let mut arguments = json!({});
+    if let Some(id) = job_id {
+        let key = if matches!(provider, QiCutVideoJobProvider::Openrouter) {
+            "task_id"
+        } else {
+            "operation_id"
+        };
+        arguments[key] = json!(id);
+    }
+    if let Some(asset_id) = asset_id {
+        arguments["asset_id"] = json!(asset_id);
+        if matches!(provider, QiCutVideoJobProvider::Openrouter) {
+            arguments["operation_id"] = json!(operation_id.unwrap_or_else(qicut_new_operation_id));
+        } else {
+            arguments["import_operation_id"] =
+                json!(operation_id.unwrap_or_else(qicut_new_operation_id));
+        }
+    }
+    qicut_mcp_cli_direct(&project, tool, arguments).await
+}
+
 async fn qicut_mcp_cli_direct(
     project: &Path,
     tool: &str,
@@ -2390,6 +2562,11 @@ async fn qicut_mcp_cli_direct(
             | "nle.import_edl"
             | "nle.import_edl_bundle"
             | "caption.import_subtitles"
+            | "media.fal_video_take"
+            | "media.volcengine_video_take"
+            | "media.openrouter_video_take"
+            | "media.fal_video_submit"
+            | "media.volcengine_video_submit"
     ) {
         arguments["expected_revision"] = json!(snapshot.revision);
     }
