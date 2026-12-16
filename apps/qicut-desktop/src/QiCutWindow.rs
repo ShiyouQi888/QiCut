@@ -8936,13 +8936,7 @@ fn qicut_show_project_package_menu(hwnd: HWND) -> Result<(), String> {
         let workbenches = plugins
             .iter()
             .enumerate()
-            .filter(|(_, plugin)| {
-                plugin.enabled
-                    && plugin
-                        .workbench
-                        .as_deref()
-                        .is_some_and(|id| matches!(id, "canvas" | "screening" | "color" | "edit"))
-            })
+            .filter(|(_, plugin)| plugin.enabled && plugin.workbench.is_some())
             .collect::<Vec<_>>();
         if !workbenches.is_empty() {
             let workspace_menu = unsafe { CreatePopupMenu() };
@@ -9082,9 +9076,8 @@ fn qicut_show_project_package_menu(hwnd: HWND) -> Result<(), String> {
             qicut_editor::qicut_open_plugin_workbench(
                 plugin
                     .workbench
-                    .as_deref()
                     .ok_or_else(|| "Plugin has no native workbench".to_owned())?,
-            )?;
+            );
             unsafe { InvalidateRect(hwnd, null(), 1) };
             Ok(())
         }

@@ -588,6 +588,9 @@ pub struct QiCutProjectPlugin {
     pub requires: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workbench: Option<String>,
+    /// Built-in native workspace corresponding to a recognized workbench ID.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_workbench: Option<QiCutNativeWorkbench>,
     pub tab: Value,
     pub mcp_servers: Vec<QiCutProjectPluginMcpServer>,
     pub root_skill_available: bool,
@@ -596,6 +599,27 @@ pub struct QiCutProjectPlugin {
     pub has_package_json: bool,
     pub runtime_supported: bool,
     pub unsupported_features: Vec<&'static str>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum QiCutNativeWorkbench {
+    Canvas,
+    Screening,
+    Color,
+    Edit,
+}
+
+impl QiCutNativeWorkbench {
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "canvas" => Some(Self::Canvas),
+            "screening" => Some(Self::Screening),
+            "color" => Some(Self::Color),
+            "edit" => Some(Self::Edit),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -833,6 +857,7 @@ pub fn qicut_list_project_plugins(
             profile: qicut_profile(&manifest),
             skills,
             requires,
+            native_workbench: workbench.as_deref().and_then(QiCutNativeWorkbench::from_id),
             workbench,
             tab: qicut_tab(manifest.get("tab")),
             mcp_servers,

@@ -6720,6 +6720,13 @@ impl QiCutMcpServer {
                     "os_sandbox": false
                 },
                 "html_package_and_workbench_code_executed": false,
+                "native_workbench_routing": {
+                    "available": true,
+                    "ids": ["canvas", "screening", "color", "edit"],
+                    "desktop_menu": "Project Plugins > Open Native Workbench",
+                    "plugin_metadata_field": "native_workbench",
+                    "third_party_code_execution": false
+                },
                 "remote_tool_discovery_and_call": ["plugin.tools", "plugin.call"],
                 "project_plugin_mcp_operations": [
                     "plugin.tools",

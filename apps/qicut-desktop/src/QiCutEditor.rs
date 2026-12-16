@@ -4869,7 +4869,7 @@ pub(super) struct QiCutPluginMenuItem {
     pub(super) id: String,
     pub(super) label: String,
     pub(super) enabled: bool,
-    pub(super) workbench: Option<String>,
+    pub(super) workbench: Option<qicut_project_plugins::QiCutNativeWorkbench>,
 }
 
 pub(super) fn qicut_project_plugin_menu_items() -> Result<Vec<QiCutPluginMenuItem>, String> {
@@ -4911,34 +4911,31 @@ pub(super) fn qicut_project_plugin_menu_items() -> Result<Vec<QiCutPluginMenuIte
                     }
                 ),
                 enabled: plugin.enabled,
-                workbench: plugin.workbench,
+                workbench: plugin.native_workbench,
             }
         })
         .collect())
 }
 
 /// Open a built-in native workspace for a recognized OpenFilm workbench ID.
-pub(super) fn qicut_open_plugin_workbench(workbench: &str) -> Result<(), String> {
+pub(super) fn qicut_open_plugin_workbench(workbench: qicut_project_plugins::QiCutNativeWorkbench) {
+    use qicut_project_plugins::QiCutNativeWorkbench;
     match workbench {
-        "canvas" => {
+        QiCutNativeWorkbench::Canvas => {
             if !qicut_lock_state().is_some_and(|state| state.canvas_panel_open) {
                 qicut_toggle_canvas_panel();
             }
         }
-        "screening" => {
+        QiCutNativeWorkbench::Screening => {
             if !qicut_lock_state().is_some_and(|state| state.review_panel_open) {
                 qicut_toggle_review_panel();
             }
         }
-        "color" => qicut_set_inspector_mode(QiCutDesktopInspectorMode::Color),
-        "edit" => qicut_set_inspector_mode(QiCutDesktopInspectorMode::Animation),
-        _ => {
-            return Err(format!(
-                "No native QiCut workspace is registered for '{workbench}'"
-            ));
+        QiCutNativeWorkbench::Color => qicut_set_inspector_mode(QiCutDesktopInspectorMode::Color),
+        QiCutNativeWorkbench::Edit => {
+            qicut_set_inspector_mode(QiCutDesktopInspectorMode::Animation)
         }
     }
-    Ok(())
 }
 
 pub(super) fn qicut_set_project_plugin_enabled(
