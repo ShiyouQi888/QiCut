@@ -188,7 +188,6 @@ const QICUT_DESKTOP_ASSET_SELECTION_LIMIT: usize = 32;
 
 pub(super) const QICUT_INSPECTOR_EFFECTS_TOP: i32 = 444;
 pub(super) const QICUT_INSPECTOR_MODE_TOP: i32 = 414;
-pub(super) const QICUT_INSPECTOR_MODE_TAB_WIDTH: i32 = 17;
 pub(super) const QICUT_INSPECTOR_PANEL_TOP: i32 = 444;
 pub(super) const QICUT_INSPECTOR_COLOR_GRADE_ACTION_TOP: i32 = 470;
 pub(super) const QICUT_INSPECTOR_COLOR_GRADE_LIST_TOP: i32 = 500;
@@ -3123,7 +3122,7 @@ pub(super) fn qicut_request_media_thumbnails(hwnd: HWND) {
                 .iter()
                 .filter(|asset| qicut_asset_matches_search(asset, &media_filter))
                 .skip(media_start)
-                .take(visible_media_rows)
+                .take(visible_media_rows * super::QICUT_MEDIA_GRID_COLUMNS)
             {
                 if matches!(asset.kind, QiCutAssetKind::Image | QiCutAssetKind::Video) {
                     let key = (asset.id.clone(), asset.relative_path.clone(), 0);
@@ -3140,7 +3139,7 @@ pub(super) fn qicut_request_media_thumbnails(hwnd: HWND) {
         {
             let canvas_zoom = super::qicut_canvas_viewport::qicut_canvas_zoom_factor(&state);
             let content = RECT {
-                left: 220,
+                left: super::QICUT_MEDIA_PANEL_WIDTH,
                 top: 46,
                 right: (client.right - qicut_inspector_panel_width(client.right)).max(400),
                 bottom: (client.bottom - 24).max(100),
@@ -3714,16 +3713,17 @@ pub(super) fn qicut_scroll_media_assets(steps: i32, visible_rows: usize) {
             .filter(|asset| qicut_asset_matches_search(asset, &filter))
             .count()
     });
+    let visible_count = visible_count.div_ceil(super::QICUT_MEDIA_GRID_COLUMNS);
+    let current_row = state.media_asset_scroll / super::QICUT_MEDIA_GRID_COLUMNS;
     if steps > 0 {
-        state.media_asset_scroll = state.media_asset_scroll.saturating_add(steps as usize);
+        state.media_asset_scroll = current_row.saturating_add(steps as usize);
     } else {
-        state.media_asset_scroll = state
-            .media_asset_scroll
-            .saturating_sub(steps.unsigned_abs() as usize);
+        state.media_asset_scroll = current_row.saturating_sub(steps.unsigned_abs() as usize);
     }
     state.media_asset_scroll = state
         .media_asset_scroll
-        .min(visible_count.saturating_sub(visible_rows));
+        .min(visible_count.saturating_sub(visible_rows))
+        .saturating_mul(super::QICUT_MEDIA_GRID_COLUMNS);
 }
 
 pub(super) fn qicut_media_wheel_steps(delta: i32) -> i32 {
@@ -13451,9 +13451,7 @@ pub(super) fn qicut_update_timeline_asset_drop(
     let timeline_top = super::qicut_timeline::qicut_timeline_top(client_bottom);
     let track_area_top = timeline_top + 54;
     let timeline_left = 390;
-    let timeline_width =
-        (client_right - qicut_inspector_panel_width(client_right) - timeline_left - 12).max(1)
-            as f64;
+    let timeline_width = (client_right - timeline_left - 12).max(1) as f64;
     let preview_and_snap = if dragged
         && (timeline_left..=timeline_left + timeline_width as i32).contains(&cursor_x)
         && (track_area_top
@@ -17261,7 +17259,7 @@ pub(super) fn qicut_update_timeline_hover_track_pointer(
 ) -> bool {
     let timeline_top = super::qicut_timeline::qicut_timeline_top(client_height);
     let track_area_top = timeline_top + 54;
-    let hover_y_offset = ((390..client_width - 292).contains(&cursor_x)
+    let hover_y_offset = ((390..client_width - 12).contains(&cursor_x)
         && cursor_y >= track_area_top)
         .then_some(cursor_y - track_area_top);
     let Some(mut state) = qicut_lock_state() else {
@@ -17296,7 +17294,7 @@ pub(super) fn qicut_update_timeline_hover_track_pointer(
             return None;
         }
         let timeline_left = 390;
-        let timeline_right = client_width - qicut_inspector_panel_width(client_width);
+        let timeline_right = client_width;
         let timeline_width = (timeline_right - timeline_left - 12).max(1) as f64;
         let sequence_duration_us =
             super::qicut_timeline::qicut_timeline_display_duration_us(sequence);
@@ -26780,8 +26778,7 @@ pub(super) fn qicut_shell_drop_timeline_target(
         .find(|sequence| &sequence.id == sequence_id)?;
     let track_area_top = super::qicut_timeline::qicut_timeline_top(client_bottom) + 54;
     let timeline_left = 390;
-    let timeline_width =
-        (client_right - qicut_inspector_panel_width(client_right) - timeline_left - 12).max(1);
+    let timeline_width = (client_right - timeline_left - 12).max(1);
     let track_area_bottom =
         track_area_top + super::qicut_timeline::qicut_timeline_track_viewport_height_px();
     if !(timeline_left..=timeline_left + timeline_width).contains(&cursor_x)

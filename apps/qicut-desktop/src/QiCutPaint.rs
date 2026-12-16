@@ -23,13 +23,13 @@ const QICUT_PANEL: COLORREF = 0x001C1B1A;
 const QICUT_PANEL_ALT: COLORREF = 0x00262422;
 const QICUT_CANVAS: COLORREF = 0x00110F0E;
 // Map the dark desktop surface/border tokens to QiCut's established charcoal palette and keep its cobalt accent.
-const QICUT_ACCENT: COLORREF = 0x003878F0;
-const QICUT_CLIP_SELECTED: COLORREF = 0x003878F0;
+const QICUT_ACCENT: COLORREF = 0x00FF706B;
+const QICUT_CLIP_SELECTED: COLORREF = 0x00FF706B;
 const QICUT_CAPTION: COLORREF = 0x003C7468;
 const QICUT_WAVEFORM: COLORREF = 0x0062CFC5;
-const QICUT_VIDEO_TRACK: COLORREF = 0x00A05D34;
-const QICUT_AUDIO_TRACK: COLORREF = 0x00707B28;
-const QICUT_OVERLAY_TRACK: COLORREF = 0x00A04C6E;
+const QICUT_VIDEO_TRACK: COLORREF = 0x007549A5;
+const QICUT_AUDIO_TRACK: COLORREF = 0x00604719;
+const QICUT_OVERLAY_TRACK: COLORREF = 0x001D79C4;
 const QICUT_CAPTION_TRACK: COLORREF = 0x003C7468;
 const QICUT_CLIP_IMAGE: COLORREF = 0x00705229;
 const QICUT_CLIP_COMPOSITION: COLORREF = 0x006B4A83;
@@ -170,7 +170,7 @@ pub(super) unsafe fn qicut_draw_workspace(
     }
     let width = client.right.max(0);
     let height = client.bottom.max(0);
-    let left_width = 220;
+    let left_width = super::QICUT_MEDIA_PANEL_WIDTH;
     let right_width = super::qicut_editor::qicut_inspector_panel_width(width);
     let toolbar_bottom = 46;
     let timeline_top = super::qicut_timeline::qicut_timeline_top(height);
@@ -190,6 +190,17 @@ pub(super) unsafe fn qicut_draw_workspace(
             },
             QICUT_PANEL,
         );
+        qicut_fill_rect(
+            hdc,
+            RECT {
+                left: 8,
+                top: 8,
+                right: 78,
+                bottom: 38,
+            },
+            QICUT_ACCENT,
+        );
+        qicut_draw_text(hdc, 20, 15, "QiCut", QICUT_TEXT);
         qicut_fill_rect(
             hdc,
             RECT {
@@ -252,14 +263,7 @@ pub(super) unsafe fn qicut_draw_workspace(
             timeline_top,
         );
         qicut_draw_inspector(hdc, state, preview_right, width, timeline_top);
-        qicut_draw_timeline(
-            hdc,
-            state,
-            timeline_left,
-            preview_right,
-            timeline_top,
-            height,
-        );
+        qicut_draw_timeline(hdc, state, timeline_left, width, timeline_top, height);
         let resize_grip_left = (width / 2 - 22).max(0);
         qicut_fill_rect(
             hdc,
@@ -296,7 +300,7 @@ unsafe fn qicut_draw_canvas_workspace(
     let width = client.right.max(0);
     let height = client.bottom.max(0);
     let right_width = 280;
-    let left_width = 220;
+    let left_width = super::QICUT_MEDIA_PANEL_WIDTH;
     let canvas_right = (width - right_width).max(left_width + 180);
     let canvas_bottom = (height - 24).max(100);
     let content = RECT {
@@ -1526,72 +1530,66 @@ unsafe fn qicut_draw_media_panel(
                 let visible_rows = ((list_bottom - super::QICUT_MEDIA_LIST_TOP).max(0)
                     / super::QICUT_MEDIA_ROW_HEIGHT) as usize;
                 let start = state.media_asset_scroll.min(assets.len());
-                for (row, asset) in assets.iter().skip(start).take(visible_rows).enumerate() {
+                let cell_width = (panel_width - 20) / super::QICUT_MEDIA_GRID_COLUMNS as i32;
+                for (index, asset) in assets
+                    .iter()
+                    .skip(start)
+                    .take(visible_rows * super::QICUT_MEDIA_GRID_COLUMNS)
+                    .enumerate()
+                {
+                    let column = index % super::QICUT_MEDIA_GRID_COLUMNS;
+                    let row = index / super::QICUT_MEDIA_GRID_COLUMNS;
+                    let x = 10 + column as i32 * cell_width;
                     let y =
                         super::QICUT_MEDIA_LIST_TOP + row as i32 * super::QICUT_MEDIA_ROW_HEIGHT;
                     let selected = state.selected_asset_ids.contains(&asset.id)
                         || state.selected_asset_id.as_ref() == Some(&asset.id);
+                    let image = RECT {
+                        left: x + 2,
+                        top: y + 2,
+                        right: x + cell_width - 5,
+                        bottom: y + 83,
+                    };
                     qicut_fill_rect(
                         hdc,
-                        RECT {
-                            left: 10,
-                            top: y - 4,
-                            right: panel_width - 10,
-                            bottom: y + 42,
-                        },
-                        if selected {
-                            QICUT_CLIP_SELECTED
-                        } else {
-                            QICUT_PANEL
-                        },
+                        image,
+                        if selected { QICUT_ACCENT } else { QICUT_PANEL },
                     );
-                    let thumbnail_key =
-                        matches!(asset.kind, QiCutAssetKind::Image | QiCutAssetKind::Video)
-                            .then(|| (asset.id.clone(), asset.relative_path.clone(), 0));
-                    let text_left = if let Some(key) = thumbnail_key.as_ref() {
-                        let thumbnail_rect = RECT {
-                            left: 14,
-                            top: y - 1,
-                            right: 56,
-                            bottom: y + 35,
-                        };
-                        qicut_fill_rect(hdc, thumbnail_rect, 0x00110F0E);
-                        if let Some(thumbnail) = state.media_thumbnail_cache.get(key) {
-                            qicut_draw_frame(hdc, thumbnail, &thumbnail_rect);
-                        }
-                        62
+                    if let Some(frame) = state.media_thumbnail_cache.get(&(
+                        asset.id.clone(),
+                        asset.relative_path.clone(),
+                        0,
+                    )) {
+                        qicut_draw_frame_cover(hdc, frame, &image);
                     } else {
-                        16
-                    };
-                    let text_capacity = ((panel_width - text_left - 16).max(32) / 7) as usize;
+                        qicut_draw_text(
+                            hdc,
+                            x + 8,
+                            y + 24,
+                            match asset.kind {
+                                QiCutAssetKind::Audio => "AUDIO",
+                                QiCutAssetKind::Video => "VIDEO",
+                                QiCutAssetKind::Image => "IMAGE",
+                            },
+                            QICUT_TEXT_MUTED,
+                        );
+                    }
+                    let name = asset
+                        .metadata
+                        .display_name
+                        .as_deref()
+                        .or_else(|| {
+                            Path::new(&asset.relative_path)
+                                .file_name()
+                                .and_then(|name| name.to_str())
+                        })
+                        .unwrap_or(&asset.relative_path);
                     qicut_draw_text(
                         hdc,
-                        text_left,
-                        y,
-                        &qicut_canvas_truncate(
-                            &format!(
-                                "{:?} · {}",
-                                asset.kind,
-                                asset.metadata.display_name.as_deref().unwrap_or_else(|| {
-                                    asset
-                                        .linked_source_path
-                                        .as_deref()
-                                        .and_then(|path| Path::new(path).file_name())
-                                        .or_else(|| Path::new(&asset.relative_path).file_name())
-                                        .and_then(|name| name.to_str())
-                                        .unwrap_or(&asset.relative_path)
-                                })
-                            ),
-                            text_capacity,
-                        ),
-                        QICUT_TEXT,
-                    );
-                    qicut_draw_text(
-                        hdc,
-                        text_left,
-                        y + 17,
-                        &qicut_canvas_truncate(&asset.relative_path, text_capacity),
-                        QICUT_TEXT_MUTED,
+                        x + 3,
+                        y + 88,
+                        &qicut_canvas_truncate(name, ((cell_width - 8) / 7).max(1) as usize),
+                        if selected { QICUT_ACCENT } else { QICUT_TEXT },
                     );
                 }
                 if assets.is_empty() {
@@ -1636,7 +1634,12 @@ unsafe fn qicut_draw_preview_panel(
             hdc,
             left + 18,
             top + 20,
-            sequence.map_or("PREVIEW", |sequence| sequence.name.as_str()),
+            sequence
+                .map_or_else(
+                    || "Program · Preview".to_owned(),
+                    |sequence| format!("Program · {}", sequence.name),
+                )
+                .as_str(),
             QICUT_TEXT,
         );
         let skim_target_us = state.timeline_skim_preview_time_us;
@@ -1688,16 +1691,12 @@ unsafe fn qicut_draw_preview_panel(
             .then(|| qicut_editor::qicut_preview_color_shot_filmstrip_bounds(client_width, bottom))
             .flatten();
         let scope_bounds = qicut_color_scope_sidecar_bounds(state, client_width, bottom);
-        let frame_rect = RECT {
-            left: left + 18,
-            top: top + 60,
-            right: scope_bounds
-                .map_or(right - 18, |bounds| bounds.left - 14)
-                .max(left + 40),
-            bottom: filmstrip_bounds
-                .map_or(bottom - 18, |(_, strip_top, _, _)| strip_top - 8)
-                .max(top + 100),
-        };
+        let frame_rect = super::qicut_workspace_layout::qicut_program_frame(
+            left,
+            scope_bounds.map_or(right, |bounds| bounds.left - 14),
+            top,
+            filmstrip_bounds.map_or(bottom, |(_, strip_top, _, _)| strip_top - 8),
+        );
         qicut_fill_rect(hdc, frame_rect, QICUT_CANVAS);
         if let Some(preview) = preview {
             qicut_draw_frame(hdc, preview, &frame_rect);
@@ -2722,50 +2721,23 @@ unsafe fn qicut_draw_inspector_mode_tabs(
     left: i32,
     _right: i32,
 ) {
-    use super::qicut_editor::{QICUT_INSPECTOR_MODE_TOP, QiCutDesktopInspectorMode};
-    let tab_width = super::qicut_editor::QICUT_INSPECTOR_MODE_TAB_WIDTH;
-
-    for (index, (mode, label)) in [
-        (QiCutDesktopInspectorMode::Animation, "AN"),
-        (QiCutDesktopInspectorMode::TextAnimation, "TX"),
-        (QiCutDesktopInspectorMode::Color, "CL"),
-        (QiCutDesktopInspectorMode::ColorScopes, "SC"),
-        (QiCutDesktopInspectorMode::ColorWheels, "WH"),
-        (QiCutDesktopInspectorMode::ColorCurves, "CV"),
-        (QiCutDesktopInspectorMode::Effects, "FX"),
-        (QiCutDesktopInspectorMode::LayerEffects, "LY"),
-        (QiCutDesktopInspectorMode::Blend, "BL"),
-        (QiCutDesktopInspectorMode::Crop, "CR"),
-        (QiCutDesktopInspectorMode::Mask, "MK"),
-        (QiCutDesktopInspectorMode::Transform, "TR"),
-        (QiCutDesktopInspectorMode::ColorGradeLayers, "GL"),
-        (QiCutDesktopInspectorMode::ColorShots, "SH"),
-        (QiCutDesktopInspectorMode::ColorActivity, "CA"),
-        (QiCutDesktopInspectorMode::ColorStyles, "ST"),
-        (QiCutDesktopInspectorMode::Source, "SR"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let button_left = left + 8 + index as i32 * tab_width;
-        let rect = RECT {
-            left: button_left,
-            top: QICUT_INSPECTOR_MODE_TOP,
-            right: button_left + tab_width - 1,
-            bottom: QICUT_INSPECTOR_MODE_TOP + 20,
-        };
-        unsafe {
-            qicut_draw_inspector_button(
-                hdc,
-                rect,
-                label,
-                if state.inspector_mode == mode {
-                    QICUT_ACCENT
-                } else {
-                    QICUT_TEXT_MUTED
-                },
-            );
-        }
+    use super::qicut_editor::QICUT_INSPECTOR_MODE_TOP;
+    let label = super::qicut_workspace_layout::QICUT_INSPECTOR_MODES
+        .iter()
+        .find(|(mode, _)| *mode == state.inspector_mode)
+        .map_or("Animation", |(_, label)| *label);
+    unsafe {
+        qicut_draw_inspector_button(
+            hdc,
+            RECT {
+                left: left + 12,
+                top: QICUT_INSPECTOR_MODE_TOP,
+                right: _right - 12,
+                bottom: QICUT_INSPECTOR_MODE_TOP + 20,
+            },
+            &format!("{label}  ▾"),
+            QICUT_ACCENT,
+        );
     }
 }
 
