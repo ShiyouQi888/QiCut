@@ -1670,3 +1670,5 @@ Supported properties cover position, scale, rotation and opacity, plus the numer
 ### Sequence look
 
 `preview.sequence_look` renders a timestamped PNG contact sheet into project exports. Supply project_id, expected_revision, sequence_id, output_name and count. Optional time_us selects exact samples. Optional from_us and to_us select a range sampled at count intervals. The combined result is limited to 200 distinct samples. The tool returns output path, dimensions and sample times. The CLI `qicut look` uses the same implementation.
+
+Set `verify_repeat` (CLI `--verify-repeat`) to render the first sample twice. The response includes `repeat_check` with the changed pixel count and maximum channel difference.

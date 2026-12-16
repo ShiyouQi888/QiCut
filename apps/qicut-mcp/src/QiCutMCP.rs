@@ -3383,6 +3383,9 @@ pub struct QiCutSequenceLookInput {
     pub output_name: String,
     #[serde(default)]
     pub overwrite: bool,
+    /// Render the first sample twice and compare its pixels.
+    #[serde(default)]
+    pub verify_repeat: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -27168,6 +27171,7 @@ impl QiCutMcpServer {
             count: input.count,
             output_name: &input.output_name,
             overwrite: input.overwrite,
+            verify_repeat: input.verify_repeat,
         };
         match qicut_sequence_look::qicut_look(request).await {
             Ok(result) => Self::response_ok(result),

@@ -15,6 +15,7 @@ pub(crate) struct QiCutLookRequest<'a> {
     pub count: usize,
     pub output_name: &'a str,
     pub overwrite: bool,
+    pub verify_repeat: bool,
 }
 
 pub(crate) async fn qicut_look(request: QiCutLookRequest<'_>) -> anyhow::Result<serde_json::Value> {
@@ -77,6 +78,7 @@ pub(crate) async fn qicut_look(request: QiCutLookRequest<'_>) -> anyhow::Result<
         .unwrap_or_default()
         .as_nanos();
     let mut temporary_frames = Vec::with_capacity(sample_times.len());
+    let mut repeat_check = None;
     let render_result: anyhow::Result<RgbaImage> = async {
         let columns = 3_u32.min(sample_times.len() as u32).max(1);
         let rows = (sample_times.len() as u32).div_ceil(columns);
@@ -104,6 +106,23 @@ pub(crate) async fn qicut_look(request: QiCutLookRequest<'_>) -> anyhow::Result<
                 )
                 .await?;
             let frame = image::open(&frame_path)?.to_rgba8();
+            if index == 0 && request.verify_repeat {
+                let repeat_name = format!(".QiCut-look-{job_stamp}-repeat.png");
+                let repeat_path = store.resolve_export_path(&format!("exports/{repeat_name}"))?;
+                temporary_frames.push(repeat_path.clone());
+                engine
+                    .render_frame(
+                        &store,
+                        &project,
+                        &sequence.id,
+                        *time_us,
+                        &format!("exports/{repeat_name}"),
+                        true,
+                    )
+                    .await?;
+                let repeated = image::open(repeat_path)?.to_rgba8();
+                repeat_check = Some(qicut_compare_look_frames(&frame, &repeated, *time_us));
+            }
             let tile = qicut_fit_look_tile(&frame, tile_width, image_height);
             let column = index as u32 % columns;
             let row = index as u32 / columns;
@@ -157,7 +176,31 @@ pub(crate) async fn qicut_look(request: QiCutLookRequest<'_>) -> anyhow::Result<
         "width": output_width,
         "height": output_height,
         "frames": sample_times.len()
+            ,"repeat_check": repeat_check
     }))
+}
+
+fn qicut_compare_look_frames(
+    first: &RgbaImage,
+    second: &RgbaImage,
+    time_us: u64,
+) -> serde_json::Value {
+    if first.dimensions() != second.dimensions() {
+        return serde_json::json!({"time_us": time_us, "identical": false, "dimensions_match": false});
+    }
+    let mut changed_pixels = 0_u64;
+    let mut max_channel_difference = 0_u8;
+    for (a, b) in first.pixels().zip(second.pixels()) {
+        if a != b {
+            changed_pixels += 1;
+            for (left, right) in a.0.iter().zip(b.0) {
+                max_channel_difference = max_channel_difference.max(left.abs_diff(right));
+            }
+        }
+    }
+    serde_json::json!({"time_us": time_us, "identical": changed_pixels == 0,
+        "dimensions_match": true, "changed_pixels": changed_pixels,
+        "max_channel_difference": max_channel_difference})
 }
 
 fn qicut_fit_look_tile(frame: &RgbaImage, width: u32, height: u32) -> RgbaImage {

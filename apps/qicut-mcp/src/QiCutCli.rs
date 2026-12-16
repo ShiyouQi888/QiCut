@@ -308,6 +308,9 @@ enum QiCutCliCommand {
         output_name: String,
         #[arg(long)]
         overwrite: bool,
+        /// Render the first sample twice and compare its pixels.
+        #[arg(long)]
+        verify_repeat: bool,
     },
     /// Export a sequence to MP4, or to alpha-capable MOV when --alpha is set.
     Render {
@@ -1298,6 +1301,7 @@ fn qicut_run(cli: QiCutCli) -> Pin<Box<dyn Future<Output = anyhow::Result<ExitCo
                 count,
                 output_name,
                 overwrite,
+                verify_repeat,
             } => {
                 qicut_mcp::qicut_sequence_look::qicut_look(qicut_mcp::qicut_sequence_look::QiCutLookRequest {
                     manifest: &project,
@@ -1309,6 +1313,7 @@ fn qicut_run(cli: QiCutCli) -> Pin<Box<dyn Future<Output = anyhow::Result<ExitCo
                     count,
                     output_name: &output_name,
                     overwrite,
+                    verify_repeat,
                 })
                 .await
                 .map(|result| {
