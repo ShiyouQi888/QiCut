@@ -28316,7 +28316,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "timeline.compound",
-        description = "Turn selected clips into one editable compound composition backed by a nested QiCut sequence. Preserves track ordering, clip source ranges, playback rates, effects, animation keyframes, linked media pairs, sequence markers, and contained review notes. Overlapping captions, transition-owned clips, locked lanes, or review ranges crossing the compound boundary are rejected without changing the project. The edit is one revision-checked undo step; supply three new project-unique IDs."
+        description = "Turn selected clips into one editable compound composition backed by a nested QiCut sequence. Preserves track ordering, clip source ranges, playback rates, effects, animation keyframes, linked media pairs, sequence markers, contained review notes, and complete saved transitions with their dedicated tracks and reversible snapshots. Clips connected by a transition are included automatically. Overlapping captions, locked lanes, transition-owned downstream ripple snapshots, or review ranges crossing the compound boundary are rejected without changing the project. The edit is one revision-checked undo step; supply three new project-unique IDs."
     )]
     async fn timeline_compound(
         &self,
@@ -28347,7 +28347,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "timeline.dissolve_compound",
-        description = "Restore the editable clips from a compound composition to the requested sequence as one undoable edit. Select either its picture or linked audio clip. Dissolve is rejected when outer effects, transitions, extra references, or nested transitions would prevent a lossless restore."
+        description = "Restore the editable clips from a compound composition to the requested sequence as one undoable edit. Select either its picture or linked audio clip. Nested transitions and their reversible snapshots are restored to the outer sequence with their track order and timeline times. Dissolve is rejected when outer effects or transitions, extra composition references, or metadata would prevent a lossless restore."
     )]
     async fn timeline_dissolve_compound(
         &self,

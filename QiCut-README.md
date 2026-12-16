@@ -8,6 +8,8 @@ The current code is an early foundation, not a completed OpenFilm replacement. T
 
 ## Current implementation
 
+- Editable compound clips now carry complete in-range saved transitions into nested sequences, including their dedicated tracks, white overlays, clip snapshots, and timeline rebasing. Nested transitions can still be inspected, resized, removed, and restored by dissolving the compound; downstream-ripple transition snapshots remain outside this conversion.
+
 - Native timeline face retouch is a typed `FaceRetouch` clip effect exposed through MCP effect-stack tools and the Win32 Effects inspector. It provides 22 bounded numeric controls, three configurable `#RRGGBB` makeup pigments, local MediaPipe landmarks, and an optional pinned 19-class BiSeNet face parser for semantic skin/eye/lip/mouth/glasses masks. The parser downloads on first quality-mode use, then remains local; byte length and SHA-256 are verified before caching. Still-frame preview and cached source-range proxies share the same processing path for playback/export. OpenFilm import/export preserves the supported controls and colors; all 22 numeric channels and three pigment colors can be keyed through the Animation inspector and MCP property catalog. Imported unregistered OpenFilm beauty variables switch at the eased midpoint, including repeated CSS animations. Landmark shape warps, Windows' 8-bit render path, and semantic-mask compositing remain approximate.
 
 - Typed caption visuals expose ordered `shadow_layers` through MCP and the native Win32 panel, with up to eight CSS-compatible shadow layers, bounded px/em offsets and blur, and an empty array to clear the stack. Legacy single-shadow scalar fields remain supported when the array is omitted.
