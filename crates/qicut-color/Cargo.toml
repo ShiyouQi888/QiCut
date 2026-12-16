@@ -13,5 +13,8 @@ domain_api = 1
 [lib]
 path = "src/QiCutColor.rs"
 
+[dev-dependencies]
+serde_json.workspace = true
+
 [lints.rust]
 unsafe_code = "forbid"

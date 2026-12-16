@@ -42,6 +42,9 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --workspace --locked -- -D warnings
 
+      - name: Compare ACES transforms against OCIO reference
+        run: cargo test --locked -p qicut-color --test QiCutAcesOracle
+
       - name: Build QiCut command-line and MCP tools
         run: cargo build --locked -p qicut-mcp
 
