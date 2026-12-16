@@ -235,6 +235,7 @@ struct QiCutOpenFilmNode {
     scale: f64,
     rotation_deg: f64,
     text_animation: Option<QiCutTextAnimation>,
+    script_animations: Vec<qicut_project::QiCutAnimationTrack>,
 }
 
 struct QiCutStaticPageSource {
@@ -1578,6 +1579,11 @@ impl QiCutOpenFilmImporter {
             &page.script_text,
             &mut page.nodes,
         );
+        qicut_openfilm_script_literals::qicut_apply_frame_assignments(
+            &page.script_text,
+            &mut page.nodes,
+            page_duration_us,
+        );
         let (fade, mut override_diagnostics) = qicut_apply_page_overrides(
             raw_overrides,
             &mut page.nodes,
@@ -2334,7 +2340,17 @@ impl QiCutOpenFilmImporter {
                                 text_transform,
                             },
                             visual: layer_visual,
-                            animations: layer_animations,
+                            animations: {
+                                for track in &node.script_animations {
+                                    if !layer_animations
+                                        .iter()
+                                        .any(|existing| existing.property == track.property)
+                                    {
+                                        layer_animations.push(track.clone());
+                                    }
+                                }
+                                layer_animations
+                            },
                             text_animation: replacement_animation,
                         });
                         layer_node_indexes.push((node_index, 2_u8));
@@ -4697,6 +4713,7 @@ impl TokenSink for QiCutOpenFilmTokenSink {
                             scale: 1.0,
                             rotation_deg: 0.0,
                             text_animation: None,
+                            script_animations: Vec::new(),
                         });
                         Some(node_index)
                     } else {
