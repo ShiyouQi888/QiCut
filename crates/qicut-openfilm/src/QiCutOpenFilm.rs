@@ -30,6 +30,8 @@ mod qicut_openfilm_mask;
 mod qicut_openfilm_mask_export;
 #[path = "QiCutOpenFilmMediaQueries.rs"]
 mod qicut_openfilm_media_queries;
+#[path = "QiCutOpenFilmScriptLiterals.rs"]
+mod qicut_openfilm_script_literals;
 #[path = "QiCutOpenFilmSelectors.rs"]
 mod qicut_openfilm_selectors;
 #[path = "QiCutOpenFilmShadow.rs"]
@@ -1572,6 +1574,10 @@ impl QiCutOpenFilmImporter {
             &format!("page_{}", page_relative_path),
             used_ids,
         );
+        qicut_openfilm_script_literals::qicut_apply_literal_text(
+            &page.script_text,
+            &mut page.nodes,
+        );
         let (fade, mut override_diagnostics) = qicut_apply_page_overrides(
             raw_overrides,
             &mut page.nodes,
@@ -1683,7 +1689,11 @@ impl QiCutOpenFilmImporter {
             if !has_text && !has_background && !is_image && !is_svg {
                 continue;
             }
-            if has_text && child_count[node_index] > 0 && custom_qicut_text.is_none() {
+            if has_text
+                && child_count[node_index] > 0
+                && custom_qicut_text.is_none()
+                && node.replacement_text.is_none()
+            {
                 qicut_push_diagnostic(
                     &mut page.diagnostics,
                     "nested_page_text_not_imported",

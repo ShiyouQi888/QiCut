@@ -1,0 +1,126 @@
+//! Recover simple literal text assignments without executing page scripts.
+use super::QiCutOpenFilmNode;
+
+fn qicut_string_literal(input: &str) -> Option<(String, &str)> {
+    let quote = input.chars().next()?;
+    if quote != '\'' && quote != '"' {
+        return None;
+    }
+    let mut value = String::new();
+    let mut escaped = false;
+    for (offset, ch) in input[1..].char_indices() {
+        if escaped {
+            value.push(match ch {
+                'n' => '\n',
+                'r' => '\r',
+                't' => '\t',
+                '\\' => '\\',
+                '\'' => '\'',
+                '"' => '"',
+                _ => return None,
+            });
+            escaped = false;
+        } else if ch == '\\' {
+            escaped = true;
+        } else if ch == quote {
+            return Some((value, &input[1 + offset + ch.len_utf8()..]));
+        } else if ch == '\n' || ch == '\r' || value.len() >= 16_384 {
+            return None;
+        } else {
+            value.push(ch);
+        }
+    }
+    None
+}
+
+pub(super) fn qicut_apply_literal_text(script: &str, nodes: &mut [QiCutOpenFilmNode]) {
+    // Only standalone direct assignments are recognized. Expressions and calls
+    // remain unconverted and the script diagnostic is retained.
+    for statement in qicut_top_level_statements(script) {
+        let Some(rest) = statement.trim().strip_prefix("document.getElementById(") else {
+            continue;
+        };
+        let Some((id, rest)) = qicut_string_literal(rest.trim_start()) else {
+            continue;
+        };
+        let Some(rest) = rest.trim_start().strip_prefix(')') else {
+            continue;
+        };
+        let Some(rest) = rest.trim_start().strip_prefix(".textContent") else {
+            continue;
+        };
+        let Some(rest) = rest.trim_start().strip_prefix('=') else {
+            continue;
+        };
+        let Some((text, rest)) = qicut_string_literal(rest.trim_start()) else {
+            continue;
+        };
+        if !rest.trim().is_empty() {
+            continue;
+        }
+        let mut matching = nodes
+            .iter_mut()
+            .filter(|n| n.element.attrs.get("id") == Some(&id));
+        if let Some(node) = matching.next()
+            && matching.next().is_none()
+        {
+            node.replacement_text = Some(text);
+        }
+    }
+}
+
+fn qicut_top_level_statements(script: &str) -> Vec<&str> {
+    let mut statements = Vec::new();
+    let mut start = 0;
+    let mut depth = 0_u32;
+    let mut quote = None;
+    let mut escaped = false;
+    let mut comment = false;
+    let mut block_comment = false;
+    let bytes = script.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let c = bytes[i];
+        let next = bytes.get(i + 1).copied();
+        if comment {
+            if c == b'\n' {
+                comment = false;
+                start = i + 1;
+            }
+        } else if block_comment {
+            if c == b'*' && next == Some(b'/') {
+                block_comment = false;
+                i += 1;
+                start = i + 1;
+            }
+        } else if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if c == b'\\' {
+                escaped = true;
+            } else if c == q {
+                quote = None;
+            }
+        } else if c == b'/' && next == Some(b'/') {
+            comment = true;
+            i += 1;
+        } else if c == b'/' && next == Some(b'*') {
+            block_comment = true;
+            i += 1;
+        } else if matches!(c, b'\'' | b'"' | b'`') {
+            quote = Some(c);
+        } else if matches!(c, b'{' | b'(' | b'[') {
+            depth = depth.saturating_add(1);
+        } else if matches!(c, b'}' | b')' | b']') {
+            depth = depth.saturating_sub(1);
+        } else if c == b';' && depth == 0 {
+            statements.push(&script[start..i]);
+            start = i + 1;
+        }
+        i += 1;
+    }
+    if depth == 0 && quote.is_none() && !comment && !block_comment {
+        statements.push(&script[start..]);
+    }
+    statements
+}

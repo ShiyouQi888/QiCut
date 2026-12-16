@@ -3,6 +3,35 @@ use qicut_openfilm::QiCutOpenFilmImporter;
 use qicut_project::QiCutClipSource;
 
 #[tokio::test]
+async fn qicut_recovers_literal_page_text_without_evaluating_expressions() {
+    let root = tempfile::tempdir().unwrap();
+    let film = root.path().join("film.html");
+    let page = root.path().join("page.html");
+    std::fs::write(
+        &film,
+        "<section><iframe src=\"page.html#t=0,3\"></iframe></section>",
+    )
+    .unwrap();
+    std::fs::write(&page, r##"<html><head><style>#title { position:absolute; left:10px; top:20px; width:400px; height:80px; color:#fff; font-size:32px }</style></head><body>
+        <div id="title"></div><script>document.getElementById('title').textContent = 'Hello QiCut';</script></body></html>"##).unwrap();
+    let result = QiCutOpenFilmImporter::from_environment()
+        .import_file(&film, "test", "Test")
+        .await
+        .unwrap();
+    assert!(
+        serde_json::to_string(&result.project.compositions)
+            .unwrap()
+            .contains("Hello QiCut")
+    );
+    assert!(
+        result
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "film_script_not_executed")
+    );
+}
+
+#[tokio::test]
 async fn qicut_keeps_an_editable_track_when_sources_are_missing() {
     let root = tempfile::tempdir().unwrap();
     let film = root.path().join("film.html");
