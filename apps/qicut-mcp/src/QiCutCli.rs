@@ -27,7 +27,8 @@ use qicut_media::{
 use qicut_openfilm::QiCutOpenFilmImporter;
 use qicut_project::{
     QiCutAssetDimensions, QiCutAssetKind, QiCutAssetProvenance, QiCutProject, QiCutSequence,
-    qicut_build_canvas_template, qicut_canvas_template_catalog,
+    QiCutTrackKind, QiCutWebVttDocument, qicut_build_canvas_template,
+    qicut_canvas_template_catalog, qicut_format_webvtt_document,
 };
 use qicut_render::{
     QiCutAudioExportOptions, QiCutAudioStemExportOptions, QiCutAudioStemGrouping, QiCutFrameFill,
@@ -163,6 +164,34 @@ enum QiCutCliCommand {
         language: Option<String>,
         #[arg(long)]
         prompt: Option<String>,
+    },
+    /// Import an SRT or WebVTT file into an existing captions track.
+    ImportSubtitles {
+        #[arg(long, default_value = "QiCut.project.json")]
+        project: PathBuf,
+        #[arg(long)]
+        sequence_id: String,
+        #[arg(long)]
+        track_id: String,
+        #[arg(long)]
+        file: PathBuf,
+        #[arg(long)]
+        language: Option<String>,
+        #[arg(long)]
+        label: Option<String>,
+        #[arg(long)]
+        operation_id: Option<String>,
+    },
+    /// Export a captions track as WebVTT under project exports.
+    ExportSubtitles {
+        #[arg(long, default_value = "QiCut.project.json")]
+        project: PathBuf,
+        #[arg(long)]
+        sequence_id: String,
+        #[arg(long)]
+        track_id: String,
+        #[arg(long)]
+        output_name: String,
     },
     /// Configure or inspect user-owned HTTP services used by the MCP service tools.
     Service {
@@ -1042,6 +1071,20 @@ fn qicut_run(cli: QiCutCli) -> Pin<Box<dyn Future<Output = anyhow::Result<ExitCo
             },
             QiCutCliCommand::GlobalSkills { command } => qicut_global_skills_cli(command),
             QiCutCliCommand::Get { command } => qicut_get(command).await,
+            QiCutCliCommand::ImportSubtitles { project, sequence_id, track_id, file, language, label, operation_id } => {
+                const MAX_BYTES: u64 = 1 << 20;
+                let mut text = String::new();
+                std::fs::File::open(file)?.take(MAX_BYTES + 1).read_to_string(&mut text)?;
+                anyhow::ensure!(text.len() <= MAX_BYTES as usize, "subtitle input exceeds 1 MiB");
+                qicut_mcp_cli_direct(&project, "caption.import_subtitles", json!({
+                    "sequence_id": sequence_id, "track_id": track_id, "text": text,
+                    "language": language, "label": label,
+                    "operation_id": operation_id.unwrap_or_else(qicut_new_operation_id)
+                })).await
+            }
+            QiCutCliCommand::ExportSubtitles { project, sequence_id, track_id, output_name } => {
+                qicut_export_subtitles_cli(&project, &sequence_id, &track_id, &output_name)
+            }
             QiCutCliCommand::Generate { command } => qicut_generate_cli(command).await,
             QiCutCliCommand::Transcribe { project, service_id, asset_id, model, provider, language, prompt } => {
                 qicut_mcp_cli_direct(&project, "audio.transcribe", json!({"service_id": service_id, "asset_id": asset_id, "model": model, "provider": provider, "language": language, "prompt": prompt})).await
@@ -2146,6 +2189,53 @@ async fn qicut_mcp_cli(command: QiCutCliMcpCommand) -> anyhow::Result<ExitCode> 
     }
 }
 
+fn qicut_export_subtitles_cli(
+    project: &Path,
+    sequence_id: &str,
+    track_id: &str,
+    output_name: &str,
+) -> anyhow::Result<ExitCode> {
+    anyhow::ensure!(
+        output_name.len() <= 180
+            && output_name.trim() == output_name
+            && output_name.to_ascii_lowercase().ends_with(".vtt")
+            && !output_name.chars().any(|c| c.is_control()
+                || matches!(c, '/' | '\\' | ':' | '"' | '<' | '>' | '|' | '?' | '*'))
+            && output_name.len() > 4,
+        "output name must be a plain .vtt filename"
+    );
+    let store = QiCutProjectStore::open(qicut_manifest_path(project)?)?;
+    let snapshot = store.snapshot()?;
+    let track = snapshot
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == sequence_id)
+        .and_then(|sequence| sequence.tracks.iter().find(|track| track.id == track_id))
+        .filter(|track| track.kind == QiCutTrackKind::Captions)
+        .context("captions track was not found")?;
+    let text = qicut_format_webvtt_document(&QiCutWebVttDocument {
+        header: track.caption_header.clone(),
+        notes: track.caption_notes.clone(),
+        regions: track.caption_regions.clone(),
+        styles: track.caption_styles.clone(),
+        cues: track.captions.clone(),
+    });
+    let output = store.resolve_export_path(&format!("exports/{output_name}"))?;
+    let parent = output.parent().context("export has no parent")?;
+    std::fs::create_dir_all(parent)?;
+    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+    temporary.write_all(text.as_bytes())?;
+    temporary.as_file().sync_all()?;
+    temporary.persist_noclobber(&output)?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(
+            &json!({"output_path": output, "cue_count": track.captions.len(), "language": track.caption_language, "label": track.caption_label})
+        )?
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
 async fn qicut_mcp_local_tool_call(
     client: &mut QiCutLocalMcpClient,
     tool: &str,
@@ -2299,6 +2389,7 @@ async fn qicut_mcp_cli_direct(
             | "nle.import_xmeml"
             | "nle.import_edl"
             | "nle.import_edl_bundle"
+            | "caption.import_subtitles"
     ) {
         arguments["expected_revision"] = json!(snapshot.revision);
     }
