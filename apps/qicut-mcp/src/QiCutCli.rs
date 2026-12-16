@@ -435,6 +435,23 @@ enum QiCutCliCommand {
         #[arg(long)]
         per_track: bool,
     },
+    /// Export an editable NLE interchange document under project exports.
+    ExportNle {
+        #[arg(long, default_value = "QiCut.project.json")]
+        project: PathBuf,
+        #[arg(long)]
+        sequence_id: String,
+        #[arg(long, value_enum)]
+        format: QiCutNleCliFormat,
+        #[arg(long)]
+        output_name: String,
+        /// Link existing media instead of copying it into the XML package.
+        #[arg(long)]
+        link: bool,
+        /// Required for single-track EDL exports only.
+        #[arg(long)]
+        track_id: Option<String>,
+    },
     /// Convert the static media timeline in an OpenFilm film.html to a QiCut project.
     ImportOpenFilm {
         #[arg(long, default_value = "film.html")]
@@ -484,6 +501,14 @@ enum QiCutCliCommand {
         #[arg(long)]
         operation_id: Option<String>,
     },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum QiCutNleCliFormat {
+    Fcpxml,
+    Xmeml,
+    Edl,
+    EdlBundle,
 }
 
 #[derive(Debug, Subcommand)]
@@ -1224,6 +1249,20 @@ fn qicut_run(cli: QiCutCli) -> Pin<Box<dyn Future<Output = anyhow::Result<ExitCo
                     name.as_deref(),
                 )
                 .await
+            }
+            QiCutCliCommand::ExportNle { project, sequence_id, format, output_name, link, track_id } => {
+                let (tool, xml) = match format {
+                    QiCutNleCliFormat::Fcpxml => ("nle.export_fcpxml", true),
+                    QiCutNleCliFormat::Xmeml => ("nle.export_xmeml", true),
+                    QiCutNleCliFormat::Edl => ("nle.export_edl", false),
+                    QiCutNleCliFormat::EdlBundle => ("nle.export_edl_bundle", false),
+                };
+                anyhow::ensure!(xml || !link, "--link applies only to XML exports");
+                anyhow::ensure!(matches!(format, QiCutNleCliFormat::Edl) == track_id.is_some(), "--track-id is required only for single-track EDL exports");
+                let mut arguments = json!({"sequence_id": sequence_id, "output_name": output_name});
+                if xml { arguments["media"] = json!(if link { "link" } else { "copy" }); }
+                if let Some(track_id) = track_id { arguments["track_id"] = json!(track_id); }
+                qicut_mcp_cli_direct(&project, tool, arguments).await
             }
             QiCutCliCommand::ImportXmeml { project, sequence_id, xml, clip_id_prefix, asset_map, track_map, operation_id } => {
                 const MAX_BYTES: u64 = 4 << 20;

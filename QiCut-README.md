@@ -250,3 +250,5 @@ Music and sound effects use qicut generate audio --kind music|sound-effect. Supp
 Google video generation is available through qicut generate video. Supply a configured Gemini service, asset ID, operation ID, prompt, and --approve-cost. Optional frame, reference-image and reference-video IDs refer to registered project assets.
 
 Import xmeml from the CLI with qicut import-xmeml --project . --sequence-id SEQUENCE --xml handoff.xml. Repeat --asset-map FILE_ID=ASSET_ID and --track-map video_track_1=TRACK_ID for each source and lane. Use --operation-id for stable retries.
+
+Export NLE handoffs from the CLI with qicut export-nle --project . --sequence-id SEQUENCE --format fcpxml --output-name handoff.fcpxml. Formats are fcpxml, xmeml, edl and edl-bundle. XML exports copy media by default; use --link to reference existing files. Single-track EDL requires --track-id.
