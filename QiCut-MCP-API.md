@@ -1667,6 +1667,8 @@ Version 2 actions may contain effects, animations, or both. Each animation uses 
 
 Supported properties cover position, scale, rotation and opacity, plus the numeric brightness, contrast, saturation, hue, grayscale, sepia, invert, blur and glow filters. Project validation checks the target clip and its duration on application.
 
+Actions also accept `gamma` with `value` (0.1–10), `glow` with `sigma_px` (0–64), `drop_shadow` with `offset_x_px`, `offset_y_px`, `sigma_px`, `color` (six RGB hex digits) and `alpha`, and `chroma_key` with `color`, `similarity`, `blend` and optional `edge`, `shrink`, `despill`. Chroma key uses the native OpenFilm RGB algorithm. All values use the project effect validator and its bounds.
+
 ### Sequence look
 
 `preview.sequence_look` renders a timestamped PNG contact sheet into project exports. Supply project_id, expected_revision, sequence_id, output_name and count. Optional time_us selects exact samples. Optional from_us and to_us select a range sampled at count intervals. The combined result is limited to 200 distinct samples. The tool returns output path, dimensions and sample times. The CLI `qicut look` uses the same implementation.

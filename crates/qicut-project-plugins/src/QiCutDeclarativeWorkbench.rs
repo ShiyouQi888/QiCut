@@ -3,8 +3,8 @@
 
 use qicut_core::{QiCutEditCommand, QiCutMutationResult, QiCutProjectStore};
 use qicut_project::{
-    QiCutAnimatedProperty, QiCutAnimationTrack, QiCutEasing, QiCutEffect,
-    qicut_animated_property_value_is_valid,
+    QiCutAnimatedProperty, QiCutAnimationTrack, QiCutChromaKeyAlgorithm, QiCutEasing, QiCutEffect,
+    qicut_animated_property_value_is_valid, qicut_effect_is_valid,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -28,6 +28,25 @@ mod tests {
         let mut invalid = manifest;
         invalid["native_workbench"]["actions"][0]["effects"][0]["amount"] = json!(2);
         assert!(QiCutDeclarativeWorkbench::qicut_parse(&invalid).is_err());
+    }
+
+    #[test]
+    fn validates_extended_effects_with_project_limits() {
+        let mut manifest = json!({"native_workbench": {"version": 2, "actions": [
+            {"id": "key", "title": "Key", "effects": [
+                {"kind": "gamma", "value": 1.2},
+                {"kind": "glow", "sigma_px": 4},
+                {"kind": "drop_shadow", "offset_x_px": 2, "offset_y_px": 3, "sigma_px": 4, "color": "000000", "alpha": 0.5},
+                {"kind": "chroma_key", "color": "00FF00", "similarity": 0.2, "blend": 0.1, "edge": 0.4}
+            ]}
+        ]}});
+        let workbench = QiCutDeclarativeWorkbench::qicut_parse(&manifest)
+            .unwrap()
+            .unwrap();
+        assert!(matches!(workbench.qicut_command("key", "clip").unwrap(),
+            QiCutEditCommand::AppendClipEffects { effects, .. } if effects.len() == 4));
+        manifest["native_workbench"]["actions"][0]["effects"][3]["color"] = json!("bad");
+        assert!(QiCutDeclarativeWorkbench::qicut_parse(&manifest).is_err());
     }
 }
 
@@ -54,20 +73,60 @@ pub struct QiCutWorkbenchAction {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum QiCutWorkbenchEffect {
-    Brightness { factor: f64 },
-    Contrast { factor: f64 },
-    Saturation { factor: f64 },
-    Grayscale { amount: f64 },
-    Sepia { amount: f64 },
-    Invert { amount: f64 },
-    Hue { degrees: f64 },
-    GaussianBlur { sigma_px: f64 },
+    Brightness {
+        factor: f64,
+    },
+    Contrast {
+        factor: f64,
+    },
+    Saturation {
+        factor: f64,
+    },
+    Grayscale {
+        amount: f64,
+    },
+    Sepia {
+        amount: f64,
+    },
+    Invert {
+        amount: f64,
+    },
+    Hue {
+        degrees: f64,
+    },
+    GaussianBlur {
+        sigma_px: f64,
+    },
+    Gamma {
+        value: f64,
+    },
+    Glow {
+        sigma_px: f64,
+    },
+    DropShadow {
+        offset_x_px: f64,
+        offset_y_px: f64,
+        sigma_px: f64,
+        color: String,
+        alpha: f64,
+    },
+    ChromaKey {
+        color: String,
+        similarity: f64,
+        blend: f64,
+        #[serde(default)]
+        edge: f64,
+        #[serde(default)]
+        shrink: f64,
+        #[serde(default)]
+        despill: f64,
+    },
 }
 
 impl QiCutWorkbenchEffect {
     fn qicut_effect(&self) -> Result<QiCutEffect, String> {
         let in_range = |v: f64, min: f64, max: f64| v.is_finite() && (min..=max).contains(&v);
-        Ok(match *self {
+        let effect = match *self {
             Self::Brightness { factor } if in_range(factor, 0.0, 4.0) => {
                 QiCutEffect::FilterBrightness { factor }
             }
@@ -92,8 +151,43 @@ impl QiCutWorkbenchEffect {
             Self::GaussianBlur { sigma_px } if in_range(sigma_px, 0.0, 64.0) => {
                 QiCutEffect::GaussianBlur { sigma_px }
             }
+            Self::Gamma { value } => QiCutEffect::Gamma { value },
+            Self::Glow { sigma_px } => QiCutEffect::CssGlow { sigma_px },
+            Self::DropShadow {
+                offset_x_px,
+                offset_y_px,
+                sigma_px,
+                ref color,
+                alpha,
+            } => QiCutEffect::CssDropShadow {
+                offset_x_px,
+                offset_y_px,
+                sigma_px,
+                color: color.clone(),
+                alpha,
+            },
+            Self::ChromaKey {
+                ref color,
+                similarity,
+                blend,
+                edge,
+                shrink,
+                despill,
+            } => QiCutEffect::ChromaKey {
+                color: color.clone(),
+                similarity,
+                blend,
+                algorithm: QiCutChromaKeyAlgorithm::OpenFilmRgb,
+                edge,
+                shrink,
+                despill,
+            },
             _ => return Err("workbench effect value is outside its supported range".to_owned()),
-        })
+        };
+        if !qicut_effect_is_valid(&effect) {
+            return Err("workbench effect is outside the project limits".to_owned());
+        }
+        Ok(effect)
     }
 }
 
