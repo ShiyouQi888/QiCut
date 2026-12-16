@@ -28316,7 +28316,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "timeline.compound",
-        description = "Turn selected clips into one editable compound composition backed by a nested QiCut sequence. Preserves track ordering, clip source ranges, playback rates, effects, animation keyframes, linked media pairs, sequence markers, contained review notes, and complete saved transitions with their dedicated tracks and reversible snapshots. Clips connected by a transition and every downstream clip captured by its ripple snapshot are included automatically. Missing snapshot clips, overlapping captions, locked lanes, or review ranges crossing the compound boundary are rejected without changing the project. The edit is one revision-checked undo step; supply three new project-unique IDs."
+        description = "Turn selected clips into one editable compound composition backed by a nested QiCut sequence. Preserves track ordering, clip source ranges, playback rates, effects, animation keyframes, linked media pairs, sequence markers, contained review notes, and complete saved transitions with their dedicated tracks and reversible snapshots. Clips connected by a transition and every downstream clip captured by its ripple snapshot are included automatically. Caption cues fully contained in the compound range move with their original track styles; cues crossing the boundary, missing snapshot clips, locked lanes, or review ranges crossing the compound boundary are rejected without changing the project. The edit is one revision-checked undo step; supply three new project-unique IDs."
     )]
     async fn timeline_compound(
         &self,

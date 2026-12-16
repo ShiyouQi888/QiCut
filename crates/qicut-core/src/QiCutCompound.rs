@@ -3,9 +3,9 @@
 use std::collections::{HashMap, HashSet};
 
 use qicut_project::{
-    QiCutClip, QiCutClipSource, QiCutComposition, QiCutCompositionTimelineTrackOrigin,
-    QiCutProject, QiCutRational, QiCutSequence, QiCutTimelineMarkerAnchor, QiCutTimelineTransition,
-    QiCutTrackKind,
+    QiCutCaptionCue, QiCutClip, QiCutClipSource, QiCutComposition,
+    QiCutCompositionTimelineTrackOrigin, QiCutProject, QiCutRational, QiCutSequence,
+    QiCutTimelineMarkerAnchor, QiCutTimelineTransition, QiCutTrackKind,
 };
 
 use super::{QiCutCoreError, qicut_project_contains_id, qicut_transition_references_clip_id};
@@ -195,17 +195,38 @@ pub(super) fn qicut_compound_timeline_clips(
             )
         })?;
 
-    if source_sequence
-        .tracks
-        .iter()
-        .filter(|track| track.kind == QiCutTrackKind::Captions)
-        .flat_map(|track| &track.captions)
-        .any(|cue| cue.start_us < end_us && cue.end_us > start_us)
-    {
-        return Err(QiCutCoreError::InvalidOperation(
-            "move or trim overlapping caption cues before compounding this range".to_owned(),
-        ));
+    let mut selected_caption_ids = HashSet::new();
+    for (track_index, track) in source_sequence.tracks.iter().enumerate() {
+        if track.kind != QiCutTrackKind::Captions {
+            continue;
+        }
+        let overlapping_cues = track
+            .captions
+            .iter()
+            .filter(|cue| cue.start_us < end_us && cue.end_us > start_us)
+            .collect::<Vec<_>>();
+        if overlapping_cues.is_empty() {
+            continue;
+        }
+        if track.locked {
+            return Err(QiCutCoreError::InvalidOperation(format!(
+                "cannot compound captions on locked track {}",
+                track.id
+            )));
+        }
+        for cue in overlapping_cues {
+            if cue.start_us < start_us || cue.end_us > end_us {
+                return Err(QiCutCoreError::InvalidOperation(format!(
+                    "caption cue {} crosses the compound boundary",
+                    cue.id
+                )));
+            }
+            selected_caption_ids.insert(cue.id.clone());
+        }
+        selected_track_indices.push(track_index);
     }
+    selected_track_indices.sort_unstable();
+    selected_track_indices.dedup();
     for annotation in project
         .review_annotations
         .iter()
@@ -245,9 +266,20 @@ pub(super) fn qicut_compound_timeline_clips(
         nested_track
             .clips
             .retain(|clip| expanded_ids.contains(&clip.id));
+        nested_track
+            .captions
+            .retain(|cue| selected_caption_ids.contains(&cue.id));
         for clip in &mut nested_track.clips {
             clip.start_us = clip.start_us.checked_sub(start_us).ok_or_else(|| {
                 QiCutCoreError::InvalidOperation("compound clip start underflow".to_owned())
+            })?;
+        }
+        for cue in &mut nested_track.captions {
+            cue.start_us = cue.start_us.checked_sub(start_us).ok_or_else(|| {
+                QiCutCoreError::InvalidOperation("compound caption start underflow".to_owned())
+            })?;
+            cue.end_us = cue.end_us.checked_sub(start_us).ok_or_else(|| {
+                QiCutCoreError::InvalidOperation("compound caption end underflow".to_owned())
             })?;
         }
         nested_track
@@ -373,9 +405,13 @@ pub(super) fn qicut_compound_timeline_clips(
     ];
     changed_ids.extend(nested_sequence.tracks.iter().map(|track| track.id.clone()));
     changed_ids.extend(expanded_ids.iter().cloned());
+    changed_ids.extend(selected_caption_ids.iter().cloned());
     changed_ids.extend(compound_transition_ids.iter().cloned());
     for track in &mut source_sequence.tracks {
         track.clips.retain(|clip| !expanded_ids.contains(&clip.id));
+        track
+            .captions
+            .retain(|cue| !selected_caption_ids.contains(&cue.id));
     }
     source_sequence.tracks[primary_track_index]
         .clips
@@ -499,6 +535,12 @@ pub(super) fn qicut_dissolve_compound_clip(
         .find(|sequence| sequence.id == nested_sequence_id)
         .cloned()
         .ok_or_else(|| QiCutCoreError::NotFound(nested_sequence_id.clone()))?;
+    let restored_caption_ids = nested_sequence
+        .tracks
+        .iter()
+        .flat_map(|track| &track.captions)
+        .map(|cue| cue.id.clone())
+        .collect::<HashSet<_>>();
     if !qicut_is_unmodified_compound_clip(&selected_clip, &composition) {
         return Err(QiCutCoreError::InvalidOperation(
             "reset the compound clip's outer trim, effects, animation, and transform before dissolving it".to_owned(),
@@ -576,6 +618,20 @@ pub(super) fn qicut_dissolve_compound_clip(
                 ))
             })?;
         }
+        for cue in &mut track.captions {
+            cue.start_us = cue.start_us.checked_add(outer_start_us).ok_or_else(|| {
+                QiCutCoreError::InvalidOperation(format!(
+                    "restoring caption {} would exceed the supported time range",
+                    cue.id
+                ))
+            })?;
+            cue.end_us = cue.end_us.checked_add(outer_start_us).ok_or_else(|| {
+                QiCutCoreError::InvalidOperation(format!(
+                    "restoring caption {} would exceed the supported time range",
+                    cue.id
+                ))
+            })?;
+        }
     }
     let mut changed_ids = vec![
         sequence_id.to_owned(),
@@ -623,12 +679,14 @@ pub(super) fn qicut_dissolve_compound_clip(
         }
     }
     changed_ids.extend(nested_sequence.tracks.iter().flat_map(|track| {
-        std::iter::once(track.id.clone()).chain(track.clips.iter().map(|clip| clip.id.clone()))
+        std::iter::once(track.id.clone())
+            .chain(track.clips.iter().map(|clip| clip.id.clone()))
+            .chain(track.captions.iter().map(|cue| cue.id.clone()))
     }));
     changed_ids.extend(restored_markers.iter().map(|marker| marker.id.clone()));
 
     let mut track_insertions = Vec::new();
-    let mut restored_clip_batches = Vec::<(String, Vec<QiCutClip>)>::new();
+    let mut restored_content_batches = Vec::<(String, Vec<QiCutClip>, Vec<QiCutCaptionCue>)>::new();
     let mut track_replacements = Vec::new();
     let mut reserved_track_ids = HashSet::new();
     let mut restored_track_ids = HashMap::with_capacity(restored_tracks.len());
@@ -670,20 +728,29 @@ pub(super) fn qicut_dissolve_compound_clip(
             let has_unselected_content = track
                 .clips
                 .iter()
-                .any(|clip| !outer_clips.iter().any(|outer| outer.id == clip.id));
+                .any(|clip| !outer_clips.iter().any(|outer| outer.id == clip.id))
+                || track
+                    .captions
+                    .iter()
+                    .any(|cue| !restored_caption_ids.contains(&cue.id));
             let mut current_track_state = track.clone();
             current_track_state.id.clone_from(&nested_track.id);
             current_track_state.clips.clear();
+            current_track_state.captions.clear();
             let mut nested_track_state = nested_track.clone();
             nested_track_state.clips.clear();
+            nested_track_state.captions.clear();
             if !has_unselected_content {
                 nested_track.id.clone_from(&source_track_id);
                 restored_track_ids.insert(nested_track_id, source_track_id.clone());
                 track_replacements.push((source_track_id, nested_track));
             } else if current_track_state == nested_track_state {
                 restored_track_ids.insert(nested_track_id, source_track_id.clone());
-                restored_clip_batches
-                    .push((source_track_id, std::mem::take(&mut nested_track.clips)));
+                restored_content_batches.push((
+                    source_track_id,
+                    std::mem::take(&mut nested_track.clips),
+                    std::mem::take(&mut nested_track.captions),
+                ));
             } else {
                 nested_track.id =
                     qicut_fresh_id(project, &mut reserved_track_ids, "QiCutDissolvedTrack")?;
@@ -732,6 +799,9 @@ pub(super) fn qicut_dissolve_compound_clip(
         track
             .clips
             .retain(|clip| !outer_clips.iter().any(|outer| outer.id == clip.id));
+        track
+            .captions
+            .retain(|cue| !restored_caption_ids.contains(&cue.id));
     }
     for (track_id, replacement) in track_replacements {
         let track = source_sequence
@@ -742,7 +812,7 @@ pub(super) fn qicut_dissolve_compound_clip(
         changed_ids.push(track_id);
         *track = replacement;
     }
-    for (track_id, clips) in restored_clip_batches {
+    for (track_id, clips, captions) in restored_content_batches {
         let track = source_sequence
             .tracks
             .iter_mut()
@@ -752,6 +822,10 @@ pub(super) fn qicut_dissolve_compound_clip(
         for clip in clips {
             changed_ids.push(clip.id.clone());
             track.clips.push(clip);
+        }
+        for cue in captions {
+            changed_ids.push(cue.id.clone());
+            track.captions.push(cue);
         }
     }
     track_insertions.sort_by_key(|(index, _, _)| *index);
@@ -779,6 +853,9 @@ pub(super) fn qicut_dissolve_compound_clip(
         track
             .clips
             .sort_by_key(|clip| (clip.start_us, clip.id.clone()));
+        track
+            .captions
+            .sort_by_key(|cue| (cue.start_us, cue.end_us, cue.id.clone()));
     }
     for transition in &mut project.transitions {
         if transition.sequence_id == nested_sequence_id {
