@@ -48,6 +48,21 @@ mod tests {
         manifest["native_workbench"]["actions"][0]["effects"][3]["color"] = json!("bad");
         assert!(QiCutDeclarativeWorkbench::qicut_parse(&manifest).is_err());
     }
+
+    #[test]
+    fn accepts_native_anchor_and_shadow_tracks() {
+        let manifest = json!({"native_workbench": {"version": 2, "actions": [
+            {"id": "move", "title": "Move", "animations": [
+                {"property": "anchor_x", "keyframes": [{"at_us": 0, "value": {"kind": "scalar", "value": 10}, "easing": "linear"}]},
+                {"property": "filter_drop_shadow", "keyframes": [{"at_us": 0, "value": {"kind": "drop_shadow", "offset_x_px": 1, "offset_y_px": 2, "sigma_px": 3, "red": 0, "green": 0, "blue": 0, "alpha": 1}, "easing": "linear"}]}
+            ]}
+        ]}});
+        assert!(
+            QiCutDeclarativeWorkbench::qicut_parse(&manifest)
+                .unwrap()
+                .is_some()
+        );
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -233,10 +248,22 @@ impl QiCutDeclarativeWorkbench {
                     animation.property,
                     QiCutAnimatedProperty::Position
                         | QiCutAnimatedProperty::Scale
+                        | QiCutAnimatedProperty::Anchor
+                        | QiCutAnimatedProperty::AnchorX
+                        | QiCutAnimatedProperty::AnchorY
                         | QiCutAnimatedProperty::RotationDeg
+                        | QiCutAnimatedProperty::DepthPx
                         | QiCutAnimatedProperty::RotationXDeg
                         | QiCutAnimatedProperty::RotationYDeg
                         | QiCutAnimatedProperty::Opacity
+                        | QiCutAnimatedProperty::MaskPosition
+                        | QiCutAnimatedProperty::MaskSize
+                        | QiCutAnimatedProperty::MaskRotationDeg
+                        | QiCutAnimatedProperty::MaskFeatherPercent
+                        | QiCutAnimatedProperty::MaskRadiusPercent
+                        | QiCutAnimatedProperty::MaskCornerRadiiPercent
+                        | QiCutAnimatedProperty::BorderRadiusPercent
+                        | QiCutAnimatedProperty::CustomMaskCss
                         | QiCutAnimatedProperty::FilterBrightness
                         | QiCutAnimatedProperty::FilterContrast
                         | QiCutAnimatedProperty::FilterSaturation
@@ -246,6 +273,7 @@ impl QiCutDeclarativeWorkbench {
                         | QiCutAnimatedProperty::FilterInvert
                         | QiCutAnimatedProperty::FilterBlurPx
                         | QiCutAnimatedProperty::FilterGlowPx
+                        | QiCutAnimatedProperty::FilterDropShadow
                 ) || action.animations[..index]
                     .iter()
                     .any(|a| a.property == animation.property)
