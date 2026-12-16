@@ -315,6 +315,88 @@ pub fn qicut_serialize_openfilm_clip_animations(
     }
 }
 
+/// Serialize an SVG composition layer's native stroke-trim track as OpenFilm CSS.
+pub(super) fn qicut_serialize_openfilm_svg_trim_animation(
+    track: &QiCutAnimationTrack,
+    layer_index: usize,
+    duration_us: u64,
+) -> QiCutOpenFilmAnimationCss {
+    if duration_us == 0 || track.keyframes.is_empty() {
+        return QiCutOpenFilmAnimationCss {
+            diagnostics: vec![
+                "SVG stroke trim needs a positive duration and keyframes.".to_owned(),
+            ],
+            ..QiCutOpenFilmAnimationCss::default()
+        };
+    }
+    let Some(points) = qicut_openfilm_animation_window(track, 0, duration_us) else {
+        return QiCutOpenFilmAnimationCss {
+            diagnostics: vec![format!(
+                "SVG layer {layer_index} stroke trim exceeds the {QICUT_OPENFILM_ANIMATION_KEYFRAME_LIMIT}-keyframe export bound or has invalid values."
+            )],
+            ..QiCutOpenFilmAnimationCss::default()
+        };
+    };
+    if points.iter().any(|point| {
+        !matches!(point.value, QiCutValue::Scalar { value } if (0.0..=100.0).contains(&value))
+    }) {
+        return QiCutOpenFilmAnimationCss {
+            diagnostics: vec![format!(
+                "SVG layer {layer_index} has a stroke-trim value outside 0–100 percent."
+            )],
+            ..QiCutOpenFilmAnimationCss::default()
+        };
+    }
+    let name = format!("qicut_layer_{layer_index:04}_trim");
+    let mut definition = format!("@keyframes {name} {{\n");
+    for point in &points {
+        let Some(declaration) = qicut_openfilm_animation_declaration(
+            QiCutAnimatedProperty::StrokeTrimPercent,
+            &point.value,
+            0.0,
+            0.0,
+            QiCutTransformProjection::Perspective,
+        ) else {
+            return QiCutOpenFilmAnimationCss {
+                diagnostics: vec![format!(
+                    "SVG layer {layer_index} stroke trim contains an unrepresentable value."
+                )],
+                ..QiCutOpenFilmAnimationCss::default()
+            };
+        };
+        let percent = point.local_time_us as f64 / duration_us as f64 * 100.0;
+        definition.push_str("  ");
+        definition.push_str(&qicut_openfilm_animation_number(percent));
+        definition.push_str("% { ");
+        definition.push_str(&declaration);
+        if point.local_time_us < duration_us {
+            definition.push_str(" animation-timing-function: ");
+            definition.push_str(&qicut_openfilm_animation_easing(point.easing, point.bezier));
+            definition.push(';');
+        }
+        definition.push_str(" }\n");
+    }
+    definition.push_str("}\n");
+    let mut diagnostics = Vec::new();
+    if points
+        .iter()
+        .any(|point| !point.local_time_us.is_multiple_of(1_000))
+    {
+        diagnostics.push(format!(
+            "SVG layer {layer_index} stroke-trim keyframes have sub-millisecond precision; OpenFilm imports animation times to milliseconds."
+        ));
+    }
+    QiCutOpenFilmAnimationCss {
+        shorthand: Some(format!(
+            "{name} {}s linear both",
+            qicut_openfilm_animation_number(duration_us as f64 / 1_000_000.0)
+        )),
+        keyframes: vec![definition],
+        diagnostics,
+        mask_animation: false,
+    }
+}
+
 fn qicut_serialize_openfilm_drop_shadow_animation(
     clip: &QiCutClip,
     tracks: &[&QiCutAnimationTrack],

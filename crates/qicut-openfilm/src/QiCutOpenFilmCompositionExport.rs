@@ -1,11 +1,17 @@
 //! Serialization of bounded static QiCut compositions to editable OpenFilm pages.
 
 use qicut_project::{
-    QiCutAssetKind, QiCutComposition, QiCutEffect, QiCutFontStyle, QiCutLayerContent, QiCutProject,
-    QiCutShape, QiCutTextAlign, QiCutTextTransform,
+    QiCutAnimatedProperty, QiCutAssetKind, QiCutComposition, QiCutEffect, QiCutFontStyle,
+    QiCutLayerContent, QiCutObjectFit, QiCutProject, QiCutShape, QiCutTextAlign,
+    QiCutTextTransform, QiCutVectorSvgTrimTemplate, qicut_validate_vector_svg,
+    qicut_vector_svg_stroke_trim_dash_length,
 };
 
+use super::qicut_openfilm_animation_export::qicut_serialize_openfilm_svg_trim_animation;
 use super::qicut_openfilm_export::{qicut_openfilm_append_custom_mask_css, qicut_openfilm_number};
+use super::qicut_openfilm_svg::{
+    qicut_openfilm_svg_page_geometry_supported, qicut_openfilm_svg_prepare_page_markup,
+};
 
 const QICUT_OPENFILM_PAGE_MAX_BYTES: usize = 8 * 1024 * 1024;
 
@@ -32,7 +38,32 @@ pub(super) fn qicut_openfilm_static_composition_asset_ids(
     let mut asset_ids = Vec::new();
     for layer in &composition.layers {
         let visual = &layer.visual;
-        if !layer.animations.is_empty()
+        let animations_supported = if layer.animations.is_empty() {
+            true
+        } else if let QiCutLayerContent::Svg { svg } = &layer.content {
+            if layer.animations.len() != 1
+                || layer.animations[0].property != QiCutAnimatedProperty::StrokeTrimPercent
+            {
+                false
+            } else if let Ok(trim) = QiCutVectorSvgTrimTemplate::new(svg) {
+                trim.all_strokes_trimmed()
+                    && trim.shared_dash_length().is_some()
+                    && trim.current_trim_percent().is_some()
+                    && {
+                        let animation = qicut_serialize_openfilm_svg_trim_animation(
+                            &layer.animations[0],
+                            0,
+                            composition.duration_us,
+                        );
+                        animation.shorthand.is_some() && animation.diagnostics.is_empty()
+                    }
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if !animations_supported
             || layer.text_animation.is_some()
             || !visual.x_px.is_finite()
             || !visual.y_px.is_finite()
@@ -137,7 +168,19 @@ pub(super) fn qicut_openfilm_static_composition_asset_ids(
                 }
                 asset_ids.push(asset_id.clone());
             }
-            QiCutLayerContent::Composition { .. } | QiCutLayerContent::Svg { .. } => return None,
+            QiCutLayerContent::Svg { svg } => {
+                qicut_validate_vector_svg(svg).ok()?;
+                if visual.fit != QiCutObjectFit::Contain
+                    || visual.object_position != Default::default()
+                    || !qicut_openfilm_svg_page_geometry_supported(svg)
+                {
+                    return None;
+                }
+                if layer.animations.is_empty() {
+                    continue;
+                }
+            }
+            QiCutLayerContent::Composition { .. } => return None,
             _ => return None,
         }
     }
@@ -182,7 +225,32 @@ pub(super) fn qicut_openfilm_static_composition_page_estimated_bytes(
             }
             QiCutLayerContent::Shape { fill, .. } => fill.len().saturating_mul(6),
             QiCutLayerContent::Asset { .. } => 512,
-            QiCutLayerContent::Composition { .. } | QiCutLayerContent::Svg { .. } => return None,
+            QiCutLayerContent::Svg { svg } => {
+                let mut bytes = qicut_openfilm_svg_prepare_page_markup(svg, 0, "")
+                    .ok()?
+                    .len();
+                if let Some(track) = layer.animations.first() {
+                    let animation = qicut_serialize_openfilm_svg_trim_animation(
+                        track,
+                        0,
+                        composition.duration_us,
+                    );
+                    if !animation.diagnostics.is_empty() {
+                        return None;
+                    }
+                    let shorthand = animation.shorthand.as_deref()?;
+                    bytes = bytes
+                        .saturating_add(shorthand.len())
+                        .saturating_add(animation.keyframes.iter().map(String::len).sum::<usize>());
+                    if let Some(dash_length) = qicut_vector_svg_stroke_trim_dash_length(svg) {
+                        bytes = bytes.saturating_add(
+                            qicut_openfilm_svg_trim_selector_css(0, dash_length).len(),
+                        );
+                    }
+                }
+                bytes
+            }
+            QiCutLayerContent::Composition { .. } => return None,
         };
         let mask_bytes = layer.visual.custom_mask_css.as_ref().map_or(0, |mask| {
             mask.image.len()
@@ -218,6 +286,7 @@ pub(super) fn qicut_openfilm_static_composition_page(
         "<!doctype html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width={}, height={}\">\n<style>html,body{{margin:0;padding:0;width:{}px;height:{}px;overflow:hidden;background:transparent}}</style>\n</head>\n<body>\n",
         composition.width, composition.height, composition.width, composition.height
     );
+    let mut animation_styles = Vec::new();
     for (index, layer) in composition.layers.iter().enumerate() {
         let visual = &layer.visual;
         let x_px = visual.x_px;
@@ -291,6 +360,25 @@ pub(super) fn qicut_openfilm_static_composition_page(
             let mut mask_declarations = Vec::new();
             qicut_openfilm_append_custom_mask_css(&mut mask_declarations, custom_mask_css);
             styles.extend(mask_declarations);
+        }
+        if let QiCutLayerContent::Svg { svg } = &layer.content
+            && let Some(track) = layer.animations.first()
+        {
+            let trim = QiCutVectorSvgTrimTemplate::new(svg).ok()?;
+            let dash_length = trim.shared_dash_length()?;
+            let trim_percent = trim.current_trim_percent()?;
+            let animation =
+                qicut_serialize_openfilm_svg_trim_animation(track, index, composition.duration_us);
+            if !animation.diagnostics.is_empty() {
+                return None;
+            }
+            styles.push(format!(
+                "--fx-trim:{}",
+                qicut_openfilm_page_number(trim_percent)
+            ));
+            styles.push(format!("animation:{}", animation.shorthand.as_deref()?));
+            animation_styles.push(qicut_openfilm_svg_trim_selector_css(index, dash_length));
+            animation_styles.extend(animation.keyframes);
         }
         if let Some(custom_mask_css) = visual.custom_mask_css.as_ref() {
             let mut mask_declarations = Vec::new();
@@ -492,14 +580,34 @@ pub(super) fn qicut_openfilm_static_composition_page(
                     qicut_openfilm_page_escape_attribute(&styles.join(";"))
                 ));
             }
-            QiCutLayerContent::Composition { .. } | QiCutLayerContent::Svg { .. } => return None,
+            QiCutLayerContent::Svg { svg } => {
+                let markup =
+                    qicut_openfilm_svg_prepare_page_markup(svg, index, &styles.join(";")).ok()?;
+                page.push_str(&markup);
+                page.push('\n');
+            }
+            QiCutLayerContent::Composition { .. } => return None,
         }
         if page.len() > QICUT_OPENFILM_PAGE_MAX_BYTES {
             return None;
         }
     }
+    if !animation_styles.is_empty() {
+        page.push_str("<style>\n");
+        for style in animation_styles {
+            page.push_str(&style);
+        }
+        page.push_str("</style>\n");
+    }
     page.push_str("</body>\n</html>\n");
     (page.len() <= QICUT_OPENFILM_PAGE_MAX_BYTES).then_some(page)
+}
+
+fn qicut_openfilm_svg_trim_selector_css(layer_index: usize, dash_length: f64) -> String {
+    let dash_length = qicut_openfilm_page_number(dash_length);
+    format!(
+        "#qicut-page-layer-{layer_index:04} path,\n#qicut-page-layer-{layer_index:04} rect,\n#qicut-page-layer-{layer_index:04} circle,\n#qicut-page-layer-{layer_index:04} ellipse,\n#qicut-page-layer-{layer_index:04} line,\n#qicut-page-layer-{layer_index:04} polyline,\n#qicut-page-layer-{layer_index:04} polygon {{ stroke-dasharray:{dash_length}px; stroke-dashoffset:calc({dash_length}px * (1 - var(--fx-trim, 100) / 100)); }}\n"
+    )
 }
 
 fn qicut_openfilm_page_color_is_supported(color: &str) -> bool {

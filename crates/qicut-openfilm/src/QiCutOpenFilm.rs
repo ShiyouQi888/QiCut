@@ -103,7 +103,7 @@ use qicut_openfilm_media_queries::qicut_expand_openfilm_media_queries;
 use qicut_openfilm_shadow::qicut_parse_css_drop_shadow_value;
 use qicut_openfilm_stylesheets::{QiCutOpenFilmStylesheetSource, qicut_load_openfilm_stylesheets};
 use qicut_openfilm_svg::{
-    qicut_openfilm_svg_add_root_attribute, qicut_serialize_openfilm_static_svg,
+    qicut_openfilm_svg_set_root_attribute, qicut_serialize_openfilm_static_svg,
 };
 use qicut_openfilm_transform::{
     QiCutOpenFilmTransform, qicut_parse_css_transform,
@@ -1673,6 +1673,10 @@ impl QiCutOpenFilmImporter {
                     }
                 };
                 for property in [
+                    "color",
+                    "fill",
+                    "fill-opacity",
+                    "fill-rule",
                     "stroke",
                     "stroke-width",
                     "stroke-linecap",
@@ -1682,7 +1686,7 @@ impl QiCutOpenFilmImporter {
                     "stroke-opacity",
                 ] {
                     if let Some(value) = qicut_page_css_value(declarations, property) {
-                        match qicut_openfilm_svg_add_root_attribute(&svg, property, value) {
+                        match qicut_openfilm_svg_set_root_attribute(&svg, property, value) {
                             Ok(updated) => svg = updated,
                             Err(message) => qicut_push_diagnostic(
                                 &mut page.diagnostics,

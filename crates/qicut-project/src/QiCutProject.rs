@@ -117,8 +117,10 @@ pub use qicut_canvas_templates::{
 #[path = "QiCutSvg.rs"]
 mod qicut_svg;
 pub use qicut_svg::{
-    QiCutVectorSvgTrimTemplate, qicut_validate_vector_svg, qicut_vector_svg_stroke_trim_percent,
-    qicut_vector_svg_supports_stroke_trim, qicut_vector_svg_with_stroke_trim,
+    QiCutVectorSvgTrimTemplate, qicut_validate_vector_svg,
+    qicut_vector_svg_stroke_trim_covers_all_strokes, qicut_vector_svg_stroke_trim_dash_length,
+    qicut_vector_svg_stroke_trim_percent, qicut_vector_svg_supports_stroke_trim,
+    qicut_vector_svg_with_stroke_trim,
 };
 #[path = "QiCutAnimationPresets.rs"]
 mod qicut_animation_presets;

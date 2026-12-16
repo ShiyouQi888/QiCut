@@ -71,4 +71,5 @@ fontdb = "0.24.0"
 read-fonts = "0.46.0"
 roxmltree = "0.21.1"
 resvg = { version = "0.50.0", default-features = false }
+usvg = { version = "0.50.0", default-features = false }
 

@@ -45,6 +45,7 @@ const QICUT_SVG_ATTRIBUTES: &[&str] = &[
     "d",
     "points",
     "transform",
+    "color",
     "fill",
     "fill-opacity",
     "fill-rule",
@@ -113,12 +114,26 @@ pub fn qicut_vector_svg_stroke_trim_percent(svg: &str) -> Option<f64> {
         .current_trim_percent()
 }
 
+/// Return a common positive dash length when every trim target shares the same geometry.
+pub fn qicut_vector_svg_stroke_trim_dash_length(svg: &str) -> Option<f64> {
+    QiCutVectorSvgTrimTemplate::new(svg)
+        .ok()?
+        .shared_dash_length()
+}
+
+/// Whether OpenFilm's whole-layer Trim CSS can target every visible stroked drawing element.
+pub fn qicut_vector_svg_stroke_trim_covers_all_strokes(svg: &str) -> bool {
+    QiCutVectorSvgTrimTemplate::new(svg).is_ok_and(|template| template.all_strokes_trimmed())
+}
+
 /// Parsed, bounded SVG trim targets reused for every frame of one native render.
 #[derive(Clone, Debug)]
 pub struct QiCutVectorSvgTrimTemplate {
     svg: String,
     targets: Vec<(usize, usize, f64)>,
     current_trim_percent: Option<f64>,
+    shared_dash_length: Option<f64>,
+    all_strokes_trimmed: bool,
 }
 
 impl QiCutVectorSvgTrimTemplate {
@@ -128,6 +143,7 @@ impl QiCutVectorSvgTrimTemplate {
             .map_err(|error| format!("SVG XML is malformed: {error}"))?;
         let mut targets = Vec::new();
         let mut current_trim_values = Vec::new();
+        let mut all_strokes_trimmed = true;
         for node in document.descendants().filter(|node| {
             matches!(
                 node.tag_name().name(),
@@ -152,6 +168,7 @@ impl QiCutVectorSvgTrimTemplate {
             let Some(dash_length) =
                 effective_attribute("stroke-dasharray").and_then(qicut_svg_dasharray_length)
             else {
+                all_strokes_trimmed = false;
                 continue;
             };
             let dash_offset = effective_attribute("stroke-dashoffset")
@@ -183,15 +200,30 @@ impl QiCutVectorSvgTrimTemplate {
                     .iter()
                     .all(|value| value.is_finite() && (value - first).abs() <= 0.001)
         });
+        let shared_dash_length = targets.first().map(|target| target.2).filter(|first| {
+            targets
+                .iter()
+                .all(|target| (target.2 - first).abs() <= 0.000_001)
+        });
         Ok(Self {
             svg: svg.to_owned(),
             targets,
             current_trim_percent,
+            shared_dash_length,
+            all_strokes_trimmed,
         })
     }
 
     pub fn current_trim_percent(&self) -> Option<f64> {
         self.current_trim_percent
+    }
+
+    pub fn shared_dash_length(&self) -> Option<f64> {
+        self.shared_dash_length
+    }
+
+    pub fn all_strokes_trimmed(&self) -> bool {
+        self.all_strokes_trimmed
     }
 
     pub fn with_trim_percent(&self, percent: f64) -> Result<String, String> {

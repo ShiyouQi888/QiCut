@@ -25,6 +25,7 @@ sha2.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+usvg.workspace = true
 
 [lints.rust]
 unsafe_code = "forbid"
