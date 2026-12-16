@@ -104,13 +104,19 @@ pub(crate) async fn qicut_look(request: QiCutLookRequest<'_>) -> anyhow::Result<
                 )
                 .await?;
             let frame = image::open(&frame_path)?.to_rgba8();
-            let tile =
-                image::imageops::resize(&frame, tile_width, image_height, FilterType::Lanczos3);
+            let tile = qicut_fit_look_tile(&frame, tile_width, image_height);
             let column = index as u32 % columns;
             let row = index as u32 / columns;
             let x = column * tile_width;
             let y = row * (image_height + label_height);
-            image::imageops::overlay(&mut contact_sheet, &tile, i64::from(x), i64::from(y));
+            let tile_x = x + (tile_width - tile.width()) / 2;
+            let tile_y = y + (image_height - tile.height()) / 2;
+            image::imageops::overlay(
+                &mut contact_sheet,
+                &tile,
+                i64::from(tile_x),
+                i64::from(tile_y),
+            );
             qicut_draw_time_label(
                 &mut contact_sheet,
                 x + 8,
@@ -152,6 +158,18 @@ pub(crate) async fn qicut_look(request: QiCutLookRequest<'_>) -> anyhow::Result<
         "height": output_height,
         "frames": sample_times.len()
     }))
+}
+
+fn qicut_fit_look_tile(frame: &RgbaImage, width: u32, height: u32) -> RgbaImage {
+    let scale = (f64::from(width) / f64::from(frame.width().max(1)))
+        .min(f64::from(height) / f64::from(frame.height().max(1)));
+    let target_width = (f64::from(frame.width()) * scale)
+        .round()
+        .clamp(1.0, f64::from(width)) as u32;
+    let target_height = (f64::from(frame.height()) * scale)
+        .round()
+        .clamp(1.0, f64::from(height)) as u32;
+    image::imageops::resize(frame, target_width, target_height, FilterType::Lanczos3)
 }
 
 fn qicut_sequence_duration_us(sequence: &QiCutSequence) -> u64 {
@@ -257,5 +275,24 @@ fn qicut_draw_time_label(image: &mut RgbaImage, x: u32, y: u32, label: &str) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn qicut_look_preserves_portrait_and_wide_aspect_ratios() {
+        let portrait = RgbaImage::from_pixel(1080, 1920, Rgba([255, 0, 0, 255]));
+        assert_eq!(
+            qicut_fit_look_tile(&portrait, 320, 180).dimensions(),
+            (101, 180)
+        );
+        let wide = RgbaImage::from_pixel(1920, 800, Rgba([0, 0, 255, 255]));
+        assert_eq!(
+            qicut_fit_look_tile(&wide, 320, 180).dimensions(),
+            (320, 133)
+        );
     }
 }
