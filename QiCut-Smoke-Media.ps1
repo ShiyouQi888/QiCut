@@ -1,0 +1,69 @@
+<# Run a local QiCut MCP-to-render smoke check with FFmpeg and FFprobe on PATH. #>
+param([string]$BinaryDirectory = (Join-Path $PSScriptRoot 'target\debug'))
+$ErrorActionPreference = 'Stop'
+$root = Join-Path ([System.IO.Path]::GetTempPath()) ('QiCut-Smoke-' + [guid]::NewGuid().ToString('N'))
+[System.IO.Directory]::CreateDirectory($root) | Out-Null
+Write-Output "QiCut smoke project: $root"
+$initializer = Join-Path $BinaryDirectory 'qicut-init.exe'
+$cli = Join-Path $BinaryDirectory 'qicut.exe'
+$mcp = Join-Path $BinaryDirectory 'qicut-mcp.exe'
+& $initializer --project-dir $root --name 'QiCut media smoke'
+if ($LASTEXITCODE -ne 0) { throw 'Project initialization failed' }
+$media = Join-Path $root 'QiCut-smoke.mp4'
+& ffmpeg -v error -f lavfi -i 'color=c=blue:s=320x180:r=30:d=1' -c:v libx264 -pix_fmt yuv420p $media
+if ($LASTEXITCODE -ne 0) { throw 'FFmpeg fixture creation failed' }
+$manifest = Join-Path $root 'QiCut.project.json'
+$project = Get-Content -LiteralPath $manifest -Raw -Encoding utf8 | ConvertFrom-Json
+$start = [System.Diagnostics.ProcessStartInfo]::new($mcp)
+$start.ArgumentList.Add('--project')
+$start.ArgumentList.Add($manifest)
+$start.UseShellExecute = $false
+$start.RedirectStandardInput = $true
+$start.RedirectStandardOutput = $true
+$start.RedirectStandardError = $true
+$start.CreateNoWindow = $true
+$process = [System.Diagnostics.Process]::Start($start)
+$stderr = $process.StandardError.ReadToEndAsync()
+$script:requestId = 0
+function Invoke-QiCutRpc($method, $parameters) {
+    $script:requestId++
+    $id = $script:requestId
+    $request = @{ jsonrpc = '2.0'; id = $id; method = $method; params = $parameters }
+    $process.StandardInput.WriteLine(($request | ConvertTo-Json -Depth 30 -Compress))
+    $process.StandardInput.Flush()
+    while ($true) {
+        $lineTask = $process.StandardOutput.ReadLineAsync()
+        if (-not $lineTask.Wait(120000)) { throw 'MCP request timed out' }
+        if ($null -eq $lineTask.Result) { throw 'MCP process exited' }
+        $response = $lineTask.Result | ConvertFrom-Json -AsHashtable
+        if ($response.id -eq $id) {
+            if ($response.error) { throw "MCP protocol error: $($response.error | ConvertTo-Json -Compress)" }
+            return $response.result
+        }
+    }
+}
+function Invoke-QiCutTool($name, $arguments) {
+    $arguments.project_id = $project.project_id
+    $result = Invoke-QiCutRpc 'tools/call' @{ name = $name; arguments = $arguments }
+    if ($result.isError -or ($result.structuredContent.ContainsKey('ok') -and -not $result.structuredContent.ok)) { throw "$name failed: $($result.structuredContent | ConvertTo-Json -Depth 10 -Compress)" }
+    Write-Output "$name succeeded"
+}
+try {
+    $null = Invoke-QiCutRpc 'initialize' @{ protocolVersion = '2024-11-05'; capabilities = @{}; clientInfo = @{ name = 'qicut-smoke'; version = '1' } }
+    $process.StandardInput.WriteLine('{"jsonrpc":"2.0","method":"notifications/initialized"}')
+    $process.StandardInput.Flush()
+    Invoke-QiCutTool 'asset.register' @{ expected_revision = 0; operation_id = 'smoke-register'; asset_id = 'blue'; relative_path = 'QiCut-smoke.mp4'; kind = 'video'; duration_us = 1000000 }
+    Invoke-QiCutTool 'sequence.create' @{ expected_revision = 1; operation_id = 'smoke-sequence'; sequence_id = 'small'; name = 'Small'; width = 320; height = 180; frame_rate = @{ numerator = 30; denominator = 1 }; audio_sample_rate = 48000 }
+    Invoke-QiCutTool 'track.create' @{ expected_revision = 2; operation_id = 'smoke-track'; sequence_id = 'small'; track_id = 'small-video'; name = 'Video'; kind = 'video' }
+    Invoke-QiCutTool 'clip.add' @{ expected_revision = 3; operation_id = 'smoke-clip'; sequence_id = 'small'; track_id = 'small-video'; clip_id = 'blue-clip'; source = @{ kind = 'asset'; asset_id = 'blue' }; start_us = 0; source_in_us = 0; source_out_us = 1000000; playback_rate = @{ numerator = 1; denominator = 1 } }
+    Invoke-QiCutTool 'preview.render_frame' @{ expected_revision = 4; sequence_id = 'small'; time_us = 500000; output_name = 'QiCut-smoke.png'; overwrite = $false }
+    if (-not (Test-Path -LiteralPath (Join-Path $root 'exports\QiCut-smoke.png'))) { throw 'Preview output missing' }
+    & $cli render --project $manifest --sequence-id small --output-name 'QiCut-smoke-render.mp4' --no-audio
+    if ($LASTEXITCODE -ne 0) { throw 'Video export failed' }
+    $probe = & ffprobe -v error -show_streams -of json (Join-Path $root 'exports\QiCut-smoke-render.mp4') | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $probe.streams[0].codec_name -ne 'h264' -or $probe.streams[0].width -ne 320 -or $probe.streams[0].height -ne 180) { throw 'Export stream validation failed' }
+    Write-Output 'QiCut media smoke check passed'
+} finally {
+    if (-not $process.HasExited) { $process.Kill(); $process.WaitForExit() }
+    $process.Dispose()
+}
