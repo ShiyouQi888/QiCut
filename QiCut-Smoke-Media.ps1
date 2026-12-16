@@ -107,6 +107,17 @@ try {
         $signals[$name] = ([System.IO.File]::ReadAllBytes($raw))[$center + 2]
     }
     if ($signals.dark -gt 30 -or $signals.bright -lt 200 -or $signals.masked -gt 30) { throw "Animated filter or mask validation failed: $($signals | ConvertTo-Json -Compress)" }
+    $pluginManifest = @{
+        title = @{ en = 'QiCut smoke looks' }
+        native_workbench = @{ version = 1; actions = @(
+            @{ id = 'warm'; title = 'Warm'; effects = @(@{ kind = 'sepia'; amount = 0.3 }) }
+        ) }
+    } | ConvertTo-Json -Depth 12 -Compress
+    Invoke-QiCutTool 'plugin.install' @{ plugin_id = 'smoke-look'; manifest_json = $pluginManifest }
+    Invoke-QiCutTool 'plugin.workbench_apply' @{ expected_revision = 12; operation_id = 'smoke-plugin-action'; plugin_id = 'smoke-look'; action_id = 'warm'; clip_id = 'blue-clip' }
+    Invoke-QiCutTool 'plugin.workbench_apply' @{ expected_revision = 12; operation_id = 'smoke-plugin-action'; plugin_id = 'smoke-look'; action_id = 'warm'; clip_id = 'blue-clip' }
+    $updated = Get-Content -LiteralPath $manifest -Raw -Encoding utf8 | ConvertFrom-Json
+    if ($updated.revision -ne 13) { throw 'Plugin action was not idempotent' }
     Write-Output 'QiCut media smoke check passed'
 } finally {
     if (-not $process.HasExited) { $process.Kill(); $process.WaitForExit() }
