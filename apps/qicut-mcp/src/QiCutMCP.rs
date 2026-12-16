@@ -7627,6 +7627,7 @@ impl QiCutMcpServer {
                 "input": "512x512 RGB, ImageNet normalization",
                 "model_url": "https://github.com/yakhyo/face-parsing/releases/download/weights/resnet18.onnx",
                 "semantic_classes": {"skin_and_nose": [1, 10], "eyes": [4, 5], "glasses": [6], "mouth": [11], "lips": [12, 13]},
+                "glasses_detection": "Aggregates class-6 pixels against the OpenFilm crop-area threshold; when detected, protect_glasses attenuates both eye-enlargement and nose-narrowing warps across that face.",
                 "bytes": 53205364_u64,
                 "sha256": "0d9bd318e46987c3bdbfacae9e2c0f461cae1c6ac6ea6d43bbe541a91727e33f",
                 "license": "MIT",
@@ -7648,7 +7649,7 @@ impl QiCutMcpServer {
                 "limits": {"maximum_frames": 108000, "maximum_proxy_bytes": 1073741824_u64, "maximum_processing_minutes": 30}
             },
             "implemented_controls": ["smooth", "light", "warm", "rosy", "detail", "even", "blemish", "highlights", "dark_circles", "eye_bright", "teeth", "slim", "jaw", "chin", "eyes", "nose", "lip", "blush", "shadow", "quality", "protect_glasses", "texture_retention", "lip_color", "blush_color", "shadow_color"],
-            "unsupported_openfilm_controls": ["face-retouch keyframe animation", "temporal face tracking"],
+            "unsupported_openfilm_controls": ["CSS keyframes targeting imported --of-beauty-* custom properties"],
             "fidelity_limit": "QiCut implements local landmark masks, optional pinned 19-class semantic segmentation, glasses-aware eye/nose warp attenuation, luminance-preserving pigments, and bounded face-shape warps. OpenFilm uses WebGL and different mask/compositing paths; pixel-exact parity is not claimed. Frame preview runs only for the requested source frame; continuous playback/export use cached source-range proxies.",
             "atomicity": "Effect edits are revision-checked and undoable."
         });

@@ -31,6 +31,8 @@ const QICUT_FACE_BLUSH_RIGHT: [usize; 3] = [280, 330, 425];
 const QICUT_FACE_SHADOW_LEFT: [usize; 9] = [33, 160, 158, 133, 107, 66, 105, 63, 70];
 const QICUT_FACE_SHADOW_RIGHT: [usize; 9] = [362, 385, 387, 263, 300, 293, 334, 296, 336];
 const QICUT_FACE_PARSER_SIDE: usize = 512;
+const QICUT_FACE_GLASSES_MIN_PIXELS: usize = 3;
+const QICUT_FACE_GLASSES_PIXEL_AREA_FACTOR: f32 = 0.004;
 const QICUT_FACE_RETOUCH_PIXEL_LIMIT: u64 = 16_777_216;
 
 /// The frame-local retouch controls currently implemented by the QiCut native vision engine.
@@ -384,6 +386,8 @@ struct QiCutFaceRetouchRegions {
     blush: Vec<u8>,
     shadow: Vec<u8>,
     glasses: Vec<u8>,
+    glasses_detected: bool,
+    glasses_pixel_threshold: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -407,6 +411,10 @@ fn qicut_face_retouch_regions(
     let top = (bounds.top + bounds.bottom) * 0.5 - size * 0.5;
     let crop = QiCutFaceRetouchCrop { left, top, size };
     let mask_size = QICUT_FACE_PARSER_SIDE * QICUT_FACE_PARSER_SIDE;
+    let analysis_crop_size = size / width as f32 * width.min(QICUT_FACE_PARSER_SIDE) as f32;
+    let glasses_pixel_threshold = (analysis_crop_size.powi(2)
+        * QICUT_FACE_GLASSES_PIXEL_AREA_FACTOR)
+        .max(QICUT_FACE_GLASSES_MIN_PIXELS as f32) as usize;
     let mut regions = QiCutFaceRetouchRegions {
         left,
         top,
@@ -418,6 +426,8 @@ fn qicut_face_retouch_regions(
         blush: vec![0; mask_size],
         shadow: vec![0; mask_size],
         glasses: vec![0; mask_size],
+        glasses_detected: false,
+        glasses_pixel_threshold,
     };
     qicut_rasterize_face_retouch_indices(
         &mut regions.skin,
@@ -537,6 +547,8 @@ fn qicut_face_retouch_apply_semantic_labels(
             labels.len()
         )));
     }
+    let glasses_pixels = labels.iter().filter(|label| **label == 6).count();
+    regions.glasses_detected = glasses_pixels > regions.glasses_pixel_threshold;
     for (index, label) in labels.iter().copied().enumerate() {
         regions.skin[index] = if matches!(label, 1 | 10) {
             regions.skin[index]
@@ -979,7 +991,7 @@ fn qicut_apply_face_controls(
             .map(|shape_mask| f32::from(shape_mask[index]) / 255.0)
             .unwrap_or(0.0);
         let glasses_alpha = face_regions
-            .map(|regions| qicut_face_region_sample(&regions.glasses, regions, x, y))
+            .map(|regions| if regions.glasses_detected { 1.0 } else { 0.0 })
             .unwrap_or(0.0);
         let mut source_pixel = [original_pixel[0], original_pixel[1], original_pixel[2]];
         let mut blur_pixel = [original_blur[0], original_blur[1], original_blur[2]];
