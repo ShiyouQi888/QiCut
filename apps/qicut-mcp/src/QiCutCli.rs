@@ -311,6 +311,9 @@ enum QiCutCliCommand {
         /// Render the first sample twice and compare its pixels.
         #[arg(long)]
         verify_repeat: bool,
+        /// Measure integrated loudness, loudness range and true peak for the selected range.
+        #[arg(long)]
+        measure_audio: bool,
     },
     /// Export a sequence to MP4, or to alpha-capable MOV when --alpha is set.
     Render {
@@ -1302,6 +1305,7 @@ fn qicut_run(cli: QiCutCli) -> Pin<Box<dyn Future<Output = anyhow::Result<ExitCo
                 output_name,
                 overwrite,
                 verify_repeat,
+                measure_audio,
             } => {
                 qicut_mcp::qicut_sequence_look::qicut_look(qicut_mcp::qicut_sequence_look::QiCutLookRequest {
                     manifest: &project,
@@ -1314,6 +1318,7 @@ fn qicut_run(cli: QiCutCli) -> Pin<Box<dyn Future<Output = anyhow::Result<ExitCo
                     output_name: &output_name,
                     overwrite,
                     verify_repeat,
+                    measure_audio,
                 })
                 .await
                 .map(|result| {

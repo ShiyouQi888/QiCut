@@ -1674,3 +1674,5 @@ Supported properties cover position, scale, rotation and opacity, plus the numer
 Set `verify_repeat` (CLI `--verify-repeat`) to render the first sample twice. The response includes `repeat_check` with the changed pixel count and maximum channel difference.
 
 `sample_measurements` reports mean display-referred luma (0–255), fraction of downsampled pixels at luma 13 or below, and a `mostly_black` flag at 98%. The mean absolute luma difference compares adjacent requested samples. These measurements describe sampled frames and do not establish continuous black or freeze durations.
+
+Set `measure_audio` (CLI `--measure-audio`) to include EBU R128 integrated loudness, loudness range and true peak for the requested range or entire sequence. Silent audio may have null measurements.

@@ -16,6 +16,7 @@ pub(crate) struct QiCutLookRequest<'a> {
     pub output_name: &'a str,
     pub overwrite: bool,
     pub verify_repeat: bool,
+    pub measure_audio: bool,
 }
 
 pub(crate) async fn qicut_look(request: QiCutLookRequest<'_>) -> anyhow::Result<serde_json::Value> {
@@ -67,6 +68,22 @@ pub(crate) async fn qicut_look(request: QiCutLookRequest<'_>) -> anyhow::Result<
         request.to_us,
         request.count,
     )?;
+    let audio_measurement = if request.measure_audio {
+        let engine = QiCutRenderEngine::from_environment();
+        Some(
+            engine
+                .analyze_sequence_loudness(
+                    &store,
+                    &project,
+                    &sequence.id,
+                    request.from_us,
+                    request.to_us,
+                )
+                .await?,
+        )
+    } else {
+        None
+    };
     let output_path = store.resolve_export_path(&format!("exports/{}", request.output_name))?;
     anyhow::ensure!(
         request.overwrite || !output_path.exists(),
@@ -183,6 +200,7 @@ pub(crate) async fn qicut_look(request: QiCutLookRequest<'_>) -> anyhow::Result<
         "height": output_height,
         "frames": sample_times.len(),
         "sample_measurements": measurements,
+        "audio_measurement": audio_measurement,
         "repeat_check": repeat_check
     }))
 }

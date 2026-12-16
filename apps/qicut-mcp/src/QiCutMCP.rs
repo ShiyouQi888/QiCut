@@ -3386,6 +3386,9 @@ pub struct QiCutSequenceLookInput {
     /// Render the first sample twice and compare its pixels.
     #[serde(default)]
     pub verify_repeat: bool,
+    /// Include EBU R128 sequence audio measurements.
+    #[serde(default)]
+    pub measure_audio: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -27172,6 +27175,7 @@ impl QiCutMcpServer {
             output_name: &input.output_name,
             overwrite: input.overwrite,
             verify_repeat: input.verify_repeat,
+            measure_audio: input.measure_audio,
         };
         match qicut_sequence_look::qicut_look(request).await {
             Ok(result) => Self::response_ok(result),
