@@ -9097,16 +9097,16 @@ fn qicut_append_blend_composite(
         return Ok(());
     }
     filter_graph.push_str(&format!(
-        "[{backdrop}]format=rgba,split=2[{id}_back_rgb_input][{id}_back_alpha_input];"
+        "[{backdrop}]format=rgba,split=2[{id}_back_final][{id}_back_input];[{id}_back_input]split=2[{id}_back_rgb_input][{id}_back_alpha_input];"
     ));
     filter_graph.push_str(&format!(
-        "[{id}_back_rgb_input]format=rgb24[{id}_back_rgb];[{id}_back_alpha_input]alphaextract,format=gray[{id}_back_alpha];"
+        "[{id}_back_rgb_input]format=gbrp[{id}_back_rgb];[{id}_back_alpha_input]alphaextract,format=gray[{id}_back_alpha];"
     ));
     filter_graph.push_str(&format!(
         "[{id}_layer]format=rgba,split=2[{id}_source_rgb_input][{id}_source_alpha_input];"
     ));
     filter_graph.push_str(&format!(
-        "[{id}_source_rgb_input]format=rgb24[{id}_source_rgb];[{id}_source_alpha_input]alphaextract,format=gray[{id}_source_alpha];"
+        "[{id}_source_rgb_input]format=gbrp,split=2[{id}_source_rgb][{id}_source_original];[{id}_source_alpha_input]alphaextract,format=gray[{id}_source_alpha];"
     ));
     if mode.is_separable() {
         let blend_expression = qicut_blend_expression(mode)?;
@@ -9122,13 +9122,13 @@ fn qicut_append_blend_composite(
         ));
     }
     filter_graph.push_str(&format!(
-        "[{id}_source_rgb][{id}_mode_rgb][{id}_back_alpha]maskedmerge=planes=7[{id}_effective_rgb];"
+        "[{id}_source_original][{id}_mode_rgb][{id}_back_alpha]maskedmerge=planes=7[{id}_effective_rgb];"
     ));
     filter_graph.push_str(&format!(
         "[{id}_effective_rgb][{id}_source_alpha]alphamerge,format=rgba[{id}_effective_rgba];"
     ));
     filter_graph.push_str(&format!(
-        "[{backdrop}][{id}_effective_rgba]overlay=x=0:y=0:eof_action=pass:shortest=0:repeatlast=0:format=auto[{output}];"
+        "[{id}_back_final][{id}_effective_rgba]overlay=x=0:y=0:eof_action=pass:shortest=0:repeatlast=0:format=auto[{output}];"
     ));
     Ok(())
 }

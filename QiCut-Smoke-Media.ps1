@@ -118,6 +118,33 @@ try {
     Invoke-QiCutTool 'plugin.workbench_apply' @{ expected_revision = 12; operation_id = 'smoke-plugin-action'; plugin_id = 'smoke-look'; action_id = 'warm'; clip_id = 'blue-clip' }
     $updated = Get-Content -LiteralPath $manifest -Raw -Encoding utf8 | ConvertFrom-Json
     if ($updated.revision -ne 13) { throw 'Plugin action was not idempotent' }
+    $redMedia = Join-Path $root 'QiCut-red.mp4'
+    & ffmpeg -v error -f lavfi -i 'color=c=red:s=320x180:r=30:d=1' -c:v libx264 -pix_fmt yuv420p $redMedia
+    if ($LASTEXITCODE -ne 0) { throw 'Red fixture creation failed' }
+    Invoke-QiCutTool 'clip.keyframe.remove' @{ expected_revision = 13; operation_id = 'smoke-remove-mask-key-1'; clip_id = 'blue-clip'; property = 'mask_position'; at_us = 0 }
+    Invoke-QiCutTool 'clip.keyframe.remove' @{ expected_revision = 14; operation_id = 'smoke-remove-mask-key-2'; clip_id = 'blue-clip'; property = 'mask_position'; at_us = 500000 }
+    Invoke-QiCutTool 'clip.set_mask' @{ expected_revision = 15; operation_id = 'smoke-clear-mask'; clip_id = 'blue-clip'; mask = $null }
+    Invoke-QiCutTool 'clip.set_effects' @{ expected_revision = 16; operation_id = 'smoke-clear-effects'; clip_id = 'blue-clip'; effects = @() }
+    Invoke-QiCutTool 'asset.register' @{ expected_revision = 17; operation_id = 'smoke-red-asset'; asset_id = 'red'; relative_path = 'QiCut-red.mp4'; kind = 'video'; duration_us = 1000000 }
+    Invoke-QiCutTool 'track.create' @{ expected_revision = 18; operation_id = 'smoke-overlay'; sequence_id = 'small'; track_id = 'overlay'; name = 'Overlay'; kind = 'overlay'; index = 0 }
+    Invoke-QiCutTool 'clip.add' @{ expected_revision = 19; operation_id = 'smoke-red-clip'; sequence_id = 'small'; track_id = 'overlay'; clip_id = 'red-clip'; source = @{ kind = 'asset'; asset_id = 'red' }; start_us = 0; source_in_us = 0; source_out_us = 1000000; playback_rate = @{ numerator = 1; denominator = 1 } }
+    $revision = 20
+    foreach ($mode in @('normal', 'multiply', 'screen', 'hue', 'saturation', 'color', 'luminosity')) {
+        Invoke-QiCutTool 'clip.set_blend_mode' @{ expected_revision = $revision; operation_id = "smoke-blend-$mode"; clip_id = 'red-clip'; blend_mode = $mode }
+        $revision++
+        Invoke-QiCutTool 'preview.render_frame' @{ expected_revision = $revision; sequence_id = 'small'; time_us = 500000; output_name = "QiCut-blend-$mode.png"; overwrite = $false }
+        $raw = Join-Path $root "QiCut-blend-$mode.rgb"
+        & ffmpeg -v error -i (Join-Path $root "exports\QiCut-blend-$mode.png") -frames:v 1 -f rawvideo -pix_fmt rgb24 $raw
+        if ($LASTEXITCODE -ne 0) { throw "Cannot decode $mode blend" }
+        $blendPixels = [System.IO.File]::ReadAllBytes($raw)
+        $signals[$mode] = @($blendPixels[$center], $blendPixels[$center + 1], $blendPixels[$center + 2])
+    }
+    if ($signals.normal[0] -lt 200 -or $signals.multiply[0] -gt 40 -or $signals.multiply[2] -gt 40 -or $signals.screen[0] -lt 200 -or $signals.screen[2] -lt 200) {
+        throw "Blend pixel validation failed: $($signals | ConvertTo-Json -Compress)"
+    }
+    if ($signals.hue[0] -lt 80 -or $signals.hue[0] -le $signals.hue[2] -or $signals.saturation[2] -lt 180 -or $signals.luminosity[2] -lt 180) {
+        throw "Nonseparable blend validation failed: $($signals | ConvertTo-Json -Compress)"
+    }
     Write-Output 'QiCut media smoke check passed'
 } finally {
     if (-not $process.HasExited) { $process.Kill(); $process.WaitForExit() }
