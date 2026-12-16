@@ -33421,7 +33421,7 @@ impl QiCutMcpServer {
     }
     #[tool(
         name = "nle.export_fcpxml",
-        description = "Export one QiCut sequence as an editable Final Cut Pro XML 1.10 project. media=copy (default, matching OpenFilm) writes the FCPXML and all referenced source media into one atomic package directory under exports; media=link writes a standalone FCPXML referencing the existing files. Native and nested compositions render to alpha-capable MOV media. Returns package/XML paths, copied media size, counts, timecode mode, and diagnostics for features FCPXML cannot preserve."
+        description = "Export one QiCut sequence as an editable Final Cut Pro XML 1.10 project. media=copy (default, matching OpenFilm) writes the FCPXML and all referenced source media into one atomic package directory under exports; media=link writes a standalone FCPXML referencing the existing files. Active caption tracks also produce separate editable SRT files, with plain text and millisecond timing. Native and nested compositions render to alpha-capable MOV media. Returns package/XML/subtitle paths, copied media size, counts, timecode mode, and diagnostics."
     )]
     async fn nle_export_fcpxml(
         &self,
@@ -33441,7 +33441,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "nle.export_xmeml",
-        description = "Export one QiCut sequence as an editable xmeml v4 timeline for Adobe Premiere Pro or DaVinci Resolve. media=copy (default) atomically packages the XML and referenced local media under project exports; media=link writes standalone XML referencing the existing files. Native and nested compositions render to alpha-capable QiCut MOV media. Supports multitrack picture/audio, overlapping clips, links, constant retiming, basic transforms, opacity and audio fades where the target format permits. Returns package/XML paths, copied media size, counts, timecode mode, and loss diagnostics."
+        description = "Export one QiCut sequence as an editable xmeml v4 timeline for Adobe Premiere Pro or DaVinci Resolve. media=copy (default) atomically packages the XML and referenced local media under project exports; media=link writes XML referencing the existing files. Active caption tracks produce separate plain-text SRT files for manual import. Native and nested compositions render to alpha-capable QiCut MOV media. Supports multitrack picture/audio, overlapping clips, links, constant retiming, basic transforms, opacity and audio fades where the target format permits. Returns package/XML/subtitle paths, copied media size, counts, timecode mode, and loss diagnostics."
     )]
     async fn nle_export_xmeml(
         &self,
@@ -33802,6 +33802,29 @@ impl QiCutMcpServer {
                         )
                     }
                 };
+            let subtitles = export_project
+                .sequences
+                .iter()
+                .find(|sequence| sequence.id == input.sequence_id)
+                .map(qicut_nle_xml_package::qicut_nle_xml_subtitles)
+                .unwrap_or_default();
+            let subtitle_paths = subtitles
+                .iter()
+                .map(|subtitle| {
+                    if copy_media {
+                        format!("{output_relative_path}/{}", subtitle.file_name)
+                    } else {
+                        format!(
+                            "exports/{}-{}",
+                            std::path::Path::new(&output_name)
+                                .file_stem()
+                                .and_then(|name| name.to_str())
+                                .unwrap_or("export"),
+                            subtitle.file_name
+                        )
+                    }
+                })
+                .collect::<Vec<_>>();
             let output_path = requested_output_path;
             let copied_media_bytes = if copy_media {
                 qicut_nle_xml_package::qicut_write_nle_xml_package(
@@ -33809,6 +33832,7 @@ impl QiCutMcpServer {
                     &output_name,
                     &document_text,
                     &package_media_sources,
+                    &subtitles,
                 )
                 .map_err(|error| {
                     let code = if error.kind() == std::io::ErrorKind::AlreadyExists {
@@ -33821,28 +33845,18 @@ impl QiCutMcpServer {
                     (code.to_owned(), error.to_string())
                 })?
             } else {
-                let mut temporary =
-                    tempfile::NamedTempFile::new_in(output_path.parent().ok_or_else(|| {
-                        (
-                            "OUTPUT_PATH_ERROR".to_owned(),
-                            "export path has no parent directory".to_owned(),
-                        )
-                    })?)
-                    .map_err(|error| ("EXPORT_WRITE_ERROR".to_owned(), error.to_string()))?;
-                temporary
-                    .write_all(document_text.as_bytes())
-                    .map_err(|error| ("EXPORT_WRITE_ERROR".to_owned(), error.to_string()))?;
-                temporary
-                    .as_file()
-                    .sync_all()
-                    .map_err(|error| ("EXPORT_WRITE_ERROR".to_owned(), error.to_string()))?;
-                temporary.persist_noclobber(&output_path).map_err(|error| {
-                    let code = if error.error.kind() == std::io::ErrorKind::AlreadyExists {
+                qicut_nle_xml_package::qicut_write_linked_nle_xml(
+                    &output_path,
+                    &document_text,
+                    &subtitles,
+                )
+                .map_err(|error| {
+                    let code = if error.kind() == std::io::ErrorKind::AlreadyExists {
                         "OUTPUT_EXISTS"
                     } else {
                         "EXPORT_WRITE_ERROR"
                     };
-                    (code.to_owned(), error.error.to_string())
+                    (code.to_owned(), error.to_string())
                 })?;
                 intermediates.retain();
                 0
@@ -33855,6 +33869,7 @@ impl QiCutMcpServer {
                 "document_relative_path": document_relative_path,
                 "xml_relative_path": document_relative_path,
                 "media_directory_relative_path": media_directory_relative_path,
+                "subtitle_relative_paths": subtitle_paths,
                 "output_path": output_path.to_string_lossy(),
                 "copied_media_bytes": copied_media_bytes,
                 "media_count": media_count,

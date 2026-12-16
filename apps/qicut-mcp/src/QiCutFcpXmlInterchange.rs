@@ -1397,7 +1397,7 @@ fn qicut_fcpxml_text(value: &str) -> String {
     escaped
 }
 
-fn qicut_fcpxml_caption_text(value: &str) -> String {
+pub(super) fn qicut_fcpxml_caption_text(value: &str) -> String {
     let mut plain = String::with_capacity(value.len());
     let mut cursor = 0;
     while cursor < value.len() {

@@ -169,7 +169,7 @@ pub(super) fn qicut_render_xmeml(
             QiCutTrackKind::Captions => {
                 if !track.captions.is_empty() {
                     diagnostics.insert(format!(
-                        "Caption track '{}' is not represented in xmeml v4; export it as WebVTT separately.",
+                        "Caption track '{}' is not represented in xmeml v4; active captions are delivered as a separate plain-text SRT.",
                         track.name
                     ));
                 }
