@@ -11280,7 +11280,7 @@ fn qicut_visual_geometry(
     let animated_opacity = opacity_track.and_then(|track| {
         qicut_animation_expression(
             track,
-            &format!("(t+{})", qicut_seconds(clip.animation_offset_us)),
+            &format!("(T+{})", qicut_seconds(clip.animation_offset_us)),
             QiCutAnimationComponent::Scalar,
         )
     });

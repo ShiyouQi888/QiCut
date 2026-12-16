@@ -62,7 +62,9 @@ try {
     Invoke-QiCutTool 'asset.register' @{ expected_revision = 4; operation_id = 'smoke-register-audio'; asset_id = 'tone'; relative_path = 'QiCut-tone.wav'; kind = 'audio'; duration_us = 1000000 }
     Invoke-QiCutTool 'track.create' @{ expected_revision = 5; operation_id = 'smoke-audio-track'; sequence_id = 'small'; track_id = 'small-audio'; name = 'Audio'; kind = 'audio' }
     Invoke-QiCutTool 'clip.add' @{ expected_revision = 6; operation_id = 'smoke-audio-clip'; sequence_id = 'small'; track_id = 'small-audio'; clip_id = 'tone-clip'; source = @{ kind = 'asset'; asset_id = 'tone' }; start_us = 0; source_in_us = 0; source_out_us = 1000000; playback_rate = @{ numerator = 1; denominator = 1 } }
-    Invoke-QiCutTool 'preview.render_frame' @{ expected_revision = 7; sequence_id = 'small'; time_us = 500000; output_name = 'QiCut-smoke.png'; overwrite = $false }
+    Invoke-QiCutTool 'clip.set_keyframes' @{ expected_revision = 7; operation_id = 'smoke-opacity'; clip_id = 'blue-clip'; property = 'opacity'; keyframes = @(@{ at_us = 0; value = @{ kind = 'scalar'; value = 0.25 }; easing = 'linear' }, @{ at_us = 500000; value = @{ kind = 'scalar'; value = 1.0 }; easing = 'linear' }) }
+    Invoke-QiCutTool 'preview.render_frame' @{ expected_revision = 8; sequence_id = 'small'; time_us = 0; output_name = 'QiCut-faded.png'; overwrite = $false }
+    Invoke-QiCutTool 'preview.render_frame' @{ expected_revision = 8; sequence_id = 'small'; time_us = 500000; output_name = 'QiCut-smoke.png'; overwrite = $false }
     if (-not (Test-Path -LiteralPath (Join-Path $root 'exports\QiCut-smoke.png'))) { throw 'Preview output missing' }
     & $cli render --project $manifest --sequence-id small --output-name 'QiCut-smoke-render.mp4'
     if ($LASTEXITCODE -ne 0) { throw 'Video export failed' }
@@ -76,6 +78,11 @@ try {
     $rgb = [System.IO.File]::ReadAllBytes($pixels)
     $center = (90 * 320 + 160) * 3
     if ($rgb.Length -ne (320 * 180 * 3) -or $rgb[$center + 2] -lt 200 -or $rgb[$center] -gt 40) { throw 'Preview color validation failed' }
+    $fadedPixels = Join-Path $root 'QiCut-faded.rgb'
+    & ffmpeg -v error -i (Join-Path $root 'exports\QiCut-faded.png') -frames:v 1 -f rawvideo -pix_fmt rgb24 $fadedPixels
+    if ($LASTEXITCODE -ne 0) { throw 'Faded preview decoding failed' }
+    $faded = [System.IO.File]::ReadAllBytes($fadedPixels)
+    if ($faded[$center + 2] -ge ($rgb[$center + 2] - 50)) { throw 'Opacity animation did not affect preview' }
     $pcm = Join-Path $root 'QiCut-mix.pcm'
     & ffmpeg -v error -i (Join-Path $root 'exports\QiCut-smoke-render.mp4') -map 0:a:0 -ac 1 -ar 48000 -f s16le $pcm
     if ($LASTEXITCODE -ne 0) { throw 'Audio decoding failed' }
