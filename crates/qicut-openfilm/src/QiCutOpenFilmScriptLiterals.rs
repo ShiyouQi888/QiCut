@@ -1,8 +1,6 @@
 //! Recover simple literal text assignments without executing page scripts.
 use super::QiCutOpenFilmNode;
-use qicut_project::{
-    QiCutAnimatedProperty, QiCutAnimationTrack, QiCutEasing, QiCutKeyframe, QiCutValue,
-};
+use qicut_project::{QiCutAnimatedProperty, QiCutAnimationTrack};
 
 /// Convert a narrowly recognized linear opacity expression inside frame(t).
 /// Other JavaScript remains unexecuted and retains the import diagnostic.
@@ -54,32 +52,16 @@ pub(super) fn qicut_apply_frame_assignments(
         else {
             return;
         };
-        let expression = expression.trim();
-        let (expression, fade_out) = if let Some(rest) = expression.strip_prefix("1 - ") {
-            (rest, true)
-        } else {
-            (expression, false)
-        };
-        let Some(divisor) = expression
-            .strip_prefix("Math.min(1,")
-            .and_then(|s| s.strip_suffix(')'))
-            .and_then(|s| s.trim().strip_prefix("t"))
-            .and_then(|s| s.trim().strip_prefix('/'))
-            .and_then(|s| s.trim().parse::<f64>().ok())
-            .filter(|n| n.is_finite() && *n > 0.0 && *n <= 60.0)
+        let Some(envelope) = super::qicut_openfilm_opacity::QiCutOpacityEnvelope::parse(expression)
         else {
             return;
         };
-        let end = (divisor * 1_000_000.0).round() as u64;
-        if end == 0
-            || duration_us == 0
-            || assignments.iter().any(|(previous, _, _)| previous == &id)
-        {
+        if duration_us == 0 || assignments.iter().any(|(previous, _)| previous == &id) {
             return;
         }
-        assignments.push((id, end, fade_out));
+        assignments.push((id, envelope));
     }
-    for (id, end, fade_out) in assignments {
+    for (id, envelope) in assignments {
         let mut matching = nodes
             .iter_mut()
             .filter(|node| node.element.attrs.get("id") == Some(&id));
@@ -94,31 +76,12 @@ pub(super) fn qicut_apply_frame_assignments(
         {
             return;
         }
-        let initial = if fade_out { 1.0 } else { 0.0 };
-        let progress = at_progress(end.min(duration_us), end);
-        let final_value = if fade_out { 1.0 - progress } else { progress };
-        let mut keyframes = vec![QiCutKeyframe {
-            at_us: 0,
-            value: QiCutValue::Scalar { value: initial },
-            easing: QiCutEasing::Linear,
-            bezier: None,
-        }];
-        let at_us = end.min(duration_us);
-        keyframes.push(QiCutKeyframe {
-            at_us,
-            value: QiCutValue::Scalar { value: final_value },
-            easing: QiCutEasing::Linear,
-            bezier: None,
-        });
+        let keyframes = envelope.keyframes(duration_us);
         node.script_animations.push(QiCutAnimationTrack {
             property: QiCutAnimatedProperty::Opacity,
             keyframes,
         });
     }
-}
-
-fn at_progress(time_us: u64, duration_us: u64) -> f64 {
-    time_us as f64 / duration_us as f64
 }
 
 fn qicut_string_literal(input: &str) -> Option<(String, &str)> {

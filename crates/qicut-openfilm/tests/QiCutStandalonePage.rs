@@ -3,6 +3,46 @@ use qicut_openfilm::QiCutOpenFilmImporter;
 use qicut_project::QiCutClipSource;
 
 #[tokio::test]
+async fn qicut_converts_overlapping_opacity_envelopes() {
+    let root = tempfile::tempdir().unwrap();
+    let film = root.path().join("film.html");
+    std::fs::write(
+        &film,
+        "<section><iframe src=\"page.html#t=0,3\"></iframe></section>",
+    )
+    .unwrap();
+    std::fs::write(root.path().join("page.html"), r##"<html><head><style>
+      #title { position:absolute; left:0; top:0; width:300px; height:80px; color:#fff; font-size:32px }
+      </style></head><body><div id="title">Title</div><script>
+      window.film = {duration:3, width:640, height:360, frame(t) {
+        document.getElementById('title').style.opacity = String(Math.min(1, t / 2) * Math.min(1, (3 - t) / 2));
+      }};
+      </script></body></html>"##).unwrap();
+    let result = QiCutOpenFilmImporter::from_environment()
+        .import_file(&film, "test", "Test")
+        .await
+        .unwrap();
+    let track = result.project.compositions[0]
+        .layers
+        .iter()
+        .flat_map(|layer| &layer.animations)
+        .find(|track| track.property == qicut_project::QiCutAnimatedProperty::Opacity)
+        .unwrap();
+    for (time, expected) in [
+        (0, 0.0),
+        (1_000_000, 0.5),
+        (1_500_000, 0.5625),
+        (2_000_000, 0.5),
+        (3_000_000, 0.0),
+    ] {
+        let Some(qicut_project::QiCutValue::Scalar { value }) = track.sample(time) else {
+            panic!("expected scalar")
+        };
+        assert!((value - expected).abs() < 0.0001, "{time}: {value}");
+    }
+}
+
+#[tokio::test]
 async fn qicut_converts_linear_frame_opacity_without_executing_script() {
     let root = tempfile::tempdir().unwrap();
     let film = root.path().join("film.html");

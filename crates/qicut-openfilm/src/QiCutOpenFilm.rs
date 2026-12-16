@@ -30,6 +30,8 @@ mod qicut_openfilm_mask;
 mod qicut_openfilm_mask_export;
 #[path = "QiCutOpenFilmMediaQueries.rs"]
 mod qicut_openfilm_media_queries;
+#[path = "QiCutOpenFilmOpacity.rs"]
+mod qicut_openfilm_opacity;
 #[path = "QiCutOpenFilmScriptLiterals.rs"]
 mod qicut_openfilm_script_literals;
 #[path = "QiCutOpenFilmSelectors.rs"]
