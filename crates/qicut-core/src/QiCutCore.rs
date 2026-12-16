@@ -166,6 +166,13 @@ pub struct QiCutMediaTimelineImport {
     pub at_us: u64,
     pub target_track_id: Option<String>,
     pub mode: QiCutTimelinePasteMode,
+    pub luts: Vec<QiCutBundledLutImport>,
+}
+
+#[derive(Clone, Debug)]
+pub struct QiCutBundledLutImport {
+    pub lut_id: String,
+    pub source_path: PathBuf,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -451,6 +458,7 @@ pub enum QiCutEditCommand {
     /// Register bundled media and paste its editable timeline snapshot in one transaction.
     ImportAssetsAndPasteTimeline {
         assets: Vec<QiCutAsset>,
+        luts: Vec<QiCutLut>,
         sequence_id: String,
         clipboard: QiCutTimelineClipboard,
         at_us: u64,
@@ -1239,6 +1247,7 @@ enum QiCutMediaImportTarget {
         at_us: u64,
         target_track_id: Option<String>,
         mode: QiCutTimelinePasteMode,
+        luts: Vec<QiCutBundledLutImport>,
     },
     CommunityTemplate(QiCutCommunityTrackImport),
 }
@@ -1763,6 +1772,7 @@ impl QiCutProjectStore {
                 at_us: timeline.at_us,
                 target_track_id: timeline.target_track_id,
                 mode: timeline.mode,
+                luts: timeline.luts,
             },
             expected_revision,
             operation_id,
@@ -1910,14 +1920,72 @@ impl QiCutProjectStore {
                     at_us,
                     target_track_id,
                     mode,
-                } => QiCutEditCommand::ImportAssetsAndPasteTimeline {
-                    assets: assets.clone(),
-                    sequence_id,
-                    clipboard,
-                    at_us,
-                    target_track_id,
-                    mode,
-                },
+                    luts,
+                } => {
+                    let mut prepared_luts = Vec::with_capacity(luts.len());
+                    if luts.len() > QICUT_EDIT_ASSET_IMPORT_BATCH_LIMIT {
+                        return Err(QiCutCoreError::InvalidOperation(
+                            "Too many bundled LUTs".to_owned(),
+                        ));
+                    }
+                    let lut_directory = media_directory.join("luts");
+                    fs::create_dir_all(&lut_directory)?;
+                    let lut_directory = fs::canonicalize(lut_directory)?;
+                    if !lut_directory.starts_with(&media_directory) {
+                        return Err(QiCutCoreError::InvalidAssetPath("media/luts".to_owned()));
+                    }
+                    let mut ids = HashSet::new();
+                    for lut in luts {
+                        qicut_validate_asset_id(&lut.lut_id)?;
+                        if !ids.insert(lut.lut_id.clone()) {
+                            return Err(QiCutCoreError::InvalidOperation(
+                                "Duplicate bundled LUT ID".to_owned(),
+                            ));
+                        }
+                        let source = qicut_canonicalize_local_media_source(&lut.source_path)?;
+                        if fs::metadata(&source)?.len() > 128 * 1024 * 1024 {
+                            return Err(QiCutCoreError::InvalidOperation(
+                                "Bundled LUT exceeds 128 MiB".to_owned(),
+                            ));
+                        }
+                        let text = fs::read_to_string(&source)?;
+                        let metadata = qicut_parse_cube_lut(&text)
+                            .map_err(QiCutCoreError::InvalidOperation)?;
+                        let destination = lut_directory.join(format!("{}.cube", lut.lut_id));
+                        let relative_path = format!("media/luts/{}.cube", lut.lut_id);
+                        if destination.exists() {
+                            if !qicut_files_equal(&source, &destination)? {
+                                return Err(QiCutCoreError::InvalidOperation(format!(
+                                    "Managed LUT already exists: {relative_path}"
+                                )));
+                            }
+                        } else {
+                            let mut temporary = NamedTempFile::new_in(&lut_directory)?;
+                            temporary.write_all(text.as_bytes())?;
+                            temporary.as_file().sync_all()?;
+                            temporary
+                                .persist_noclobber(&destination)
+                                .map_err(|error| QiCutCoreError::Io(error.error))?;
+                            created_files.push(destination);
+                        }
+                        prepared_luts.push(QiCutLut {
+                            id: lut.lut_id,
+                            title: metadata.title,
+                            source_format: Some(QiCutLutSourceFormat::Cube),
+                            relative_path,
+                            size: metadata.size,
+                        });
+                    }
+                    QiCutEditCommand::ImportAssetsAndPasteTimeline {
+                        assets: assets.clone(),
+                        luts: prepared_luts,
+                        sequence_id,
+                        clipboard,
+                        at_us,
+                        target_track_id,
+                        mode,
+                    }
+                }
                 QiCutMediaImportTarget::CommunityTemplate(import) => {
                     QiCutEditCommand::ImportAssetsAndCommunityTracks {
                         assets: assets.clone(),
@@ -2831,8 +2899,7 @@ impl QiCutProjectStore {
                 }
             }
             QiCutEditCommand::RegisterAssets { assets }
-            | QiCutEditCommand::ImportAssetsAndAddClips { assets, .. }
-            | QiCutEditCommand::ImportAssetsAndPasteTimeline { assets, .. } => {
+            | QiCutEditCommand::ImportAssetsAndAddClips { assets, .. } => {
                 if assets.is_empty() || assets.len() > QICUT_EDIT_ASSET_IMPORT_BATCH_LIMIT {
                     return Err(QiCutCoreError::InvalidOperation(format!(
                         "media import batch must contain 1-{QICUT_EDIT_ASSET_IMPORT_BATCH_LIMIT} files"
@@ -2860,6 +2927,19 @@ impl QiCutProjectStore {
             }
             QiCutEditCommand::RegisterLut { lut } => {
                 qicut_resolve_asset_path(&self.manifest_path, &lut.relative_path)?;
+            }
+            QiCutEditCommand::ImportAssetsAndPasteTimeline { assets, luts, .. } => {
+                if assets.is_empty() || assets.len() > QICUT_EDIT_ASSET_IMPORT_BATCH_LIMIT {
+                    return Err(QiCutCoreError::InvalidOperation(
+                        "Invalid bundled media count".to_owned(),
+                    ));
+                }
+                for asset in assets {
+                    qicut_resolve_asset_path(&self.manifest_path, &asset.relative_path)?;
+                }
+                for lut in luts {
+                    qicut_resolve_asset_path(&self.manifest_path, &lut.relative_path)?;
+                }
             }
             QiCutEditCommand::RelinkAsset { relative_path, .. } => {
                 qicut_resolve_asset_path(&self.manifest_path, relative_path)?;
@@ -4619,6 +4699,7 @@ fn apply_command(
         }
         QiCutEditCommand::ImportAssetsAndPasteTimeline {
             assets,
+            luts,
             sequence_id,
             clipboard,
             at_us,
@@ -4627,6 +4708,12 @@ fn apply_command(
         } => {
             let mut changed_ids =
                 apply_command(project, QiCutEditCommand::RegisterAssets { assets })?;
+            for lut in luts {
+                changed_ids.extend(apply_command(
+                    project,
+                    QiCutEditCommand::RegisterLut { lut },
+                )?);
+            }
             changed_ids.extend(
                 qicut_timeline_clipboard::qicut_apply_timeline_clipboard_paste(
                     project,

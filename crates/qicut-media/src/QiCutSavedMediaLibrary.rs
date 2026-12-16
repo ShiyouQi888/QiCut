@@ -24,6 +24,8 @@ struct QiCutSavedBundleManifest {
     version: u32,
     payload: serde_json::Value,
     assets: Vec<QiCutSavedBundleAsset>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    luts: Vec<QiCutSavedBundleAsset>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -35,6 +37,7 @@ pub struct QiCutSavedBundleAsset {
 pub struct QiCutSavedBundle {
     pub payload: serde_json::Value,
     pub assets: Vec<(String, PathBuf)>,
+    pub luts: Vec<(String, PathBuf)>,
 }
 
 #[derive(Debug, Error)]
@@ -137,7 +140,20 @@ impl QiCutSavedMediaLibrary {
         payload: serde_json::Value,
         assets: &[(String, PathBuf)],
     ) -> Result<(), QiCutSavedMediaLibraryError> {
-        if assets.is_empty() || assets.len() > QICUT_SAVED_BUNDLE_MAX_ASSETS {
+        self.save_bundle_with_luts(relative_path, payload, assets, &[])
+    }
+
+    pub fn save_bundle_with_luts(
+        &self,
+        relative_path: &str,
+        payload: serde_json::Value,
+        assets: &[(String, PathBuf)],
+        luts: &[(String, PathBuf)],
+    ) -> Result<(), QiCutSavedMediaLibraryError> {
+        if assets.is_empty()
+            || assets.len() > QICUT_SAVED_BUNDLE_MAX_ASSETS
+            || luts.len() > QICUT_SAVED_BUNDLE_MAX_ASSETS
+        {
             return Err(QiCutSavedMediaLibraryError::InvalidQuery);
         }
         let components = qicut_saved_media_components(relative_path)?;
@@ -185,10 +201,34 @@ impl QiCutSavedMediaLibrary {
                 filename,
             });
         }
+        let mut lut_records = Vec::with_capacity(luts.len());
+        let mut lut_ids = std::collections::HashSet::new();
+        for (index, (id, source)) in luts.iter().enumerate() {
+            if id.is_empty() || !lut_ids.insert(id) {
+                return Err(QiCutSavedMediaLibraryError::InvalidQuery);
+            }
+            let metadata = fs::symlink_metadata(source)?;
+            if qicut_saved_media_is_link(&metadata)
+                || !metadata.is_file()
+                || metadata.len() > 128 * 1024 * 1024
+            {
+                return Err(QiCutSavedMediaLibraryError::WrongType(id.clone()));
+            }
+            let filename = format!("lut-{index}.cube");
+            let mut input = fs::File::open(source)?;
+            let mut output = fs::File::create(temporary.path().join(&filename))?;
+            io::copy(&mut input, &mut output)?;
+            output.sync_all()?;
+            lut_records.push(QiCutSavedBundleAsset {
+                asset_id: id.clone(),
+                filename,
+            });
+        }
         let manifest = serde_json::to_vec(&QiCutSavedBundleManifest {
             version: 1,
             payload,
             assets: records,
+            luts: lut_records,
         })
         .map_err(io::Error::other)?;
         if manifest.len() as u64 > QICUT_SAVED_BUNDLE_MAX_BYTES {
@@ -230,6 +270,7 @@ impl QiCutSavedMediaLibrary {
         if manifest.version != 1
             || manifest.assets.is_empty()
             || manifest.assets.len() > QICUT_SAVED_BUNDLE_MAX_ASSETS
+            || manifest.luts.len() > QICUT_SAVED_BUNDLE_MAX_ASSETS
         {
             return Err(QiCutSavedMediaLibraryError::InvalidQuery);
         }
@@ -245,9 +286,22 @@ impl QiCutSavedMediaLibrary {
             let path = self.resolve_file(&format!("{relative_path}/{}", asset.filename))?;
             assets.push((asset.asset_id, path));
         }
+        let mut luts = Vec::with_capacity(manifest.luts.len());
+        let mut lut_ids = std::collections::HashSet::new();
+        for lut in manifest.luts {
+            if lut.asset_id.is_empty()
+                || !lut_ids.insert(lut.asset_id.clone())
+                || qicut_saved_media_components(&lut.filename)?.len() != 1
+            {
+                return Err(QiCutSavedMediaLibraryError::InvalidQuery);
+            }
+            let path = self.resolve_file(&format!("{relative_path}/{}", lut.filename))?;
+            luts.push((lut.asset_id, path));
+        }
         Ok(QiCutSavedBundle {
             payload: manifest.payload,
             assets,
+            luts,
         })
     }
 
@@ -474,6 +528,7 @@ impl QiCutSavedMediaLibrary {
         let mut expected = bundle
             .assets
             .into_iter()
+            .chain(bundle.luts)
             .map(|(_, path)| path)
             .collect::<std::collections::HashSet<_>>();
         expected.insert(directory.join(QICUT_SAVED_BUNDLE_MANIFEST));

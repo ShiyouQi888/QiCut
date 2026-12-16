@@ -16727,21 +16727,18 @@ pub(super) fn qicut_save_selected_timeline_bundle(
     let clipboard = qicut_timeline_clipboard_with_captions(&project, &sequence_id, &clip_ids, &[])
         .map_err(|error| error.to_string())?;
     let mut ids = BTreeSet::new();
+    let mut lut_ids = BTreeSet::new();
     for item in &clipboard.items {
         let QiCutClipSource::Asset { asset_id } = &item.snapshot.source else {
             return Err("Composition clips cannot be saved as media bundles yet".to_owned());
         };
-        if item.snapshot.visual.effects.iter().any(|effect| {
-            matches!(
-                effect,
-                QiCutEffect::Lut3d { .. }
-                    | QiCutEffect::ColorInputTransform { .. }
-                    | QiCutEffect::ColorOutputTransform { .. }
-            )
-        }) {
-            return Err(
-                "Clips with LUT dependencies cannot be saved as media bundles yet".to_owned(),
-            );
+        for effect in &item.snapshot.visual.effects {
+            if let QiCutEffect::Lut3d { lut_id }
+            | QiCutEffect::ColorInputTransform { lut_id }
+            | QiCutEffect::ColorOutputTransform { lut_id } = effect
+            {
+                lut_ids.insert(lut_id.clone());
+            }
         }
         ids.insert(asset_id.clone());
     }
@@ -16757,6 +16754,18 @@ pub(super) fn qicut_save_selected_timeline_bundle(
             .map_err(|error| error.to_string())?;
         assets.push((id, path));
     }
+    let mut luts = Vec::new();
+    for id in lut_ids {
+        let lut = project
+            .luts
+            .iter()
+            .find(|lut| lut.id == id)
+            .ok_or_else(|| "A selected clip references a missing LUT".to_owned())?;
+        let path = store
+            .resolve_asset_path(&lut.relative_path)
+            .map_err(|error| error.to_string())?;
+        luts.push((id, path));
+    }
     let name = format!("QiCut-Group-{:x}", qicut_timestamp());
     let relative_path = if directory.is_empty() {
         name
@@ -16770,7 +16779,7 @@ pub(super) fn qicut_save_selected_timeline_bundle(
     let hwnd_token = hwnd as usize;
     thread::spawn(move || {
         let result = library
-            .save_bundle(&relative_path, payload, &assets)
+            .save_bundle_with_luts(&relative_path, payload, &assets, &luts)
             .map(|()| QiCutUiOperationResult {
                 status: format!("Saved editable timeline bundle: {relative_path}"),
                 project: None,
@@ -16808,17 +16817,26 @@ pub(super) fn qicut_spawn_take_saved_timeline(
         .enumerate()
         .map(|(index, (id, _))| (id.clone(), format!("saved_{stamp:x}_{index:x}")))
         .collect::<BTreeMap<_, _>>();
+    let lut_mapping = bundle
+        .luts
+        .iter()
+        .enumerate()
+        .map(|(index, (id, _))| (id.clone(), format!("saved_lut_{stamp:x}_{index:x}")))
+        .collect::<BTreeMap<_, _>>();
     let mut used = BTreeSet::new();
+    let mut used_luts = BTreeSet::new();
     for item in &mut clipboard.items {
-        if item.snapshot.visual.effects.iter().any(|effect| {
-            matches!(
-                effect,
-                QiCutEffect::Lut3d { .. }
-                    | QiCutEffect::ColorInputTransform { .. }
-                    | QiCutEffect::ColorOutputTransform { .. }
-            )
-        }) {
-            return Err("The Saved bundle contains unsupported LUT dependencies".to_owned());
+        for effect in &mut item.snapshot.visual.effects {
+            if let QiCutEffect::Lut3d { lut_id }
+            | QiCutEffect::ColorInputTransform { lut_id }
+            | QiCutEffect::ColorOutputTransform { lut_id } = effect
+            {
+                used_luts.insert(lut_id.clone());
+                *lut_id = lut_mapping
+                    .get(lut_id)
+                    .cloned()
+                    .ok_or_else(|| "The Saved bundle is missing a LUT".to_owned())?;
+            }
         }
         let QiCutClipSource::Asset { asset_id } = &mut item.snapshot.source else {
             return Err("The Saved bundle contains an unsupported composition".to_owned());
@@ -16829,7 +16847,7 @@ pub(super) fn qicut_spawn_take_saved_timeline(
             .cloned()
             .ok_or_else(|| "The Saved bundle is missing an asset".to_owned())?;
     }
-    if used.len() != mapping.len() {
+    if used.len() != mapping.len() || used_luts.len() != lut_mapping.len() {
         return Err("The Saved bundle contains unused assets".to_owned());
     }
     clipboard.project_id.clear();
@@ -16842,6 +16860,19 @@ pub(super) fn qicut_spawn_take_saved_timeline(
                 .build()
                 .map_err(|error| error.to_string())?;
             let probe = QiCutMediaProbe::from_environment();
+            let luts = bundle
+                .luts
+                .into_iter()
+                .map(|(id, source_path)| {
+                    Ok(qicut_core::QiCutBundledLutImport {
+                        lut_id: lut_mapping
+                            .get(&id)
+                            .cloned()
+                            .ok_or_else(|| "Missing LUT mapping".to_owned())?,
+                        source_path,
+                    })
+                })
+                .collect::<Result<Vec<_>, String>>()?;
             let mut entries = Vec::with_capacity(bundle.assets.len());
             for (id, path) in bundle.assets {
                 let analysis = runtime
@@ -16878,6 +16909,7 @@ pub(super) fn qicut_spawn_take_saved_timeline(
                         at_us,
                         target_track_id: None,
                         mode: QiCutTimelinePasteMode::Place,
+                        luts,
                     },
                     project.revision,
                     &format!("desktop_saved_{stamp:x}"),
