@@ -449,6 +449,46 @@ enum QiCutCliCommand {
 
 #[derive(Debug, Subcommand)]
 enum QiCutGetCommand {
+    /// Search a configured Pexels or Pixabay service.
+    StockSearch {
+        #[arg(value_enum)]
+        provider: QiCutStockProvider,
+        #[arg(value_enum)]
+        kind: QiCutStockKind,
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        service_id: String,
+        #[arg(long)]
+        query: String,
+        #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u32).range(1..=40))]
+        limit: u32,
+        /// Pixabay photo/illustration/all or video film/animation/all.
+        #[arg(long)]
+        media_type: Option<String>,
+    },
+    /// Import a selected stock result into the project.
+    StockTake {
+        #[arg(value_enum)]
+        provider: QiCutStockProvider,
+        #[arg(value_enum)]
+        kind: QiCutStockKind,
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        service_id: String,
+        #[arg(long)]
+        id: u64,
+        #[arg(long)]
+        asset_id: String,
+        /// Original search phrase required for Pixabay.
+        #[arg(long)]
+        query: Option<String>,
+        #[arg(long)]
+        media_type: Option<String>,
+        #[arg(long)]
+        operation_id: Option<String>,
+    },
     /// Search a user-selected local folder without network access.
     LocalSearch {
         #[arg(long)]
@@ -498,6 +538,18 @@ enum QiCutGetCommand {
         #[arg(long)]
         operation_id: Option<String>,
     },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum QiCutStockProvider {
+    Pexels,
+    Pixabay,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum QiCutStockKind {
+    Photo,
+    Video,
 }
 
 #[derive(Debug, Subcommand)]
@@ -1232,6 +1284,91 @@ fn qicut_parse_cli_id_map(
 
 async fn qicut_get(command: QiCutGetCommand) -> anyhow::Result<ExitCode> {
     match command {
+        QiCutGetCommand::StockSearch {
+            provider,
+            kind,
+            project,
+            service_id,
+            query,
+            limit,
+            media_type,
+        } => {
+            anyhow::ensure!(
+                media_type.is_none() || matches!(provider, QiCutStockProvider::Pixabay),
+                "--media-type is only supported for Pixabay"
+            );
+            let (snapshot, mut client, server) = qicut_mcp_local_connect(&project).await?;
+            let tool = match (provider, kind) {
+                (QiCutStockProvider::Pexels, QiCutStockKind::Photo) => "media.pexels_photo_search",
+                (QiCutStockProvider::Pexels, QiCutStockKind::Video) => "media.pexels_video_search",
+                (QiCutStockProvider::Pixabay, QiCutStockKind::Photo) => {
+                    "media.pixabay_photo_search"
+                }
+                (QiCutStockProvider::Pixabay, QiCutStockKind::Video) => {
+                    "media.pixabay_video_search"
+                }
+            };
+            let mut arguments = json!({"project_id": snapshot.project_id, "service_id": service_id, "query": query, "limit": limit});
+            if let Some(value) = media_type {
+                let key = match kind {
+                    QiCutStockKind::Photo => "image_type",
+                    QiCutStockKind::Video => "video_type",
+                };
+                arguments[key] = json!(value);
+            }
+            let result = qicut_mcp_local_stock_call(&mut client, tool, arguments).await;
+            let output = qicut_mcp_local_close(client, server, result).await?;
+            println!("{}", serde_json::to_string_pretty(&output)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        QiCutGetCommand::StockTake {
+            provider,
+            kind,
+            project,
+            service_id,
+            id,
+            asset_id,
+            query,
+            media_type,
+            operation_id,
+        } => {
+            anyhow::ensure!(
+                media_type.is_none() || matches!(provider, QiCutStockProvider::Pixabay),
+                "--media-type is only supported for Pixabay"
+            );
+            anyhow::ensure!(
+                !matches!(provider, QiCutStockProvider::Pixabay)
+                    || query
+                        .as_deref()
+                        .is_some_and(|value| !value.trim().is_empty()),
+                "Pixabay requires the original --query"
+            );
+            let (snapshot, mut client, server) = qicut_mcp_local_connect(&project).await?;
+            let tool = match (provider, kind) {
+                (QiCutStockProvider::Pexels, QiCutStockKind::Photo) => "media.pexels_photo_take",
+                (QiCutStockProvider::Pexels, QiCutStockKind::Video) => "media.pexels_video_take",
+                (QiCutStockProvider::Pixabay, QiCutStockKind::Photo) => "media.pixabay_photo_take",
+                (QiCutStockProvider::Pixabay, QiCutStockKind::Video) => "media.pixabay_video_take",
+            };
+            let mut arguments = json!({"project_id": snapshot.project_id, "service_id": service_id, "asset_id": asset_id, "expected_revision": snapshot.revision, "operation_id": operation_id.unwrap_or_else(qicut_new_operation_id)});
+            let id_key = match kind {
+                QiCutStockKind::Photo => "photo_id",
+                QiCutStockKind::Video => "video_id",
+            };
+            arguments[id_key] = json!(id);
+            if matches!(provider, QiCutStockProvider::Pixabay) {
+                arguments["query"] = json!(query);
+                let key = match kind {
+                    QiCutStockKind::Photo => "image_type",
+                    QiCutStockKind::Video => "video_type",
+                };
+                arguments[key] = json!(media_type);
+            }
+            let result = qicut_mcp_local_stock_call(&mut client, tool, arguments).await;
+            let output = qicut_mcp_local_close(client, server, result).await?;
+            println!("{}", serde_json::to_string_pretty(&output)?);
+            Ok(ExitCode::SUCCESS)
+        }
         QiCutGetCommand::LocalSearch {
             root,
             query,
@@ -1745,6 +1882,31 @@ async fn qicut_mcp_cli(command: QiCutCliMcpCommand) -> anyhow::Result<ExitCode> 
         }
         QiCutCliMcpCommand::Stdio { command } => qicut_mcp_stdio_cli(command),
     }
+}
+
+async fn qicut_mcp_local_stock_call(
+    client: &mut QiCutLocalMcpClient,
+    tool: &str,
+    arguments: serde_json::Value,
+) -> anyhow::Result<serde_json::Value> {
+    let arguments = arguments
+        .as_object()
+        .cloned()
+        .context("stock arguments must be an object")?;
+    let response = tokio::time::timeout(
+        Duration::from_secs(120),
+        client.call_tool_once(
+            rmcp::model::CallToolRequestParams::new(tool.to_owned()).with_arguments(arguments),
+        ),
+    )
+    .await
+    .context("stock request timed out")??;
+    let result = match response {
+        rmcp::model::CallToolResponse::Complete(result) => serde_json::to_value(result)?,
+        _ => anyhow::bail!("stock tool returned an unsupported response"),
+    };
+    qicut_mcp_local_check_size(&result)?;
+    Ok(json!({"tool": tool, "result": result}))
 }
 
 type QiCutLocalMcpClient = rmcp::service::RunningService<rmcp::RoleClient, ()>;

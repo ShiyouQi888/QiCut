@@ -230,3 +230,10 @@ The OpenFilm-compatible Canvas catalog includes 46 prompt styles and 17 camera-m
 QiCut now exposes the direct Seedance 2.0/2.5 model catalog, protected Ark task submission, project-local restart-safe task journal, status polling, and managed MP4 import through five MCP tools. The adapter uses registered image references/frames, enforces per-model limits, prevents automatic resubmission after ambiguous acknowledgements, and never stores signed output URLs or credentials. See [QiCut-MCP-API.md](QiCut-MCP-API.md) and [QiCut-OPENFILM-PARITY.md](QiCut-OPENFILM-PARITY.md) for the exact contract and outstanding parity gaps.
 
 Canvas `canvas.generate_video` requires `cost_approved_by_user: true` before a new billable submission. QiCut returns the resolved provider, model, and duration if approval is missing; polling or recovering an existing OpenRouter/Fal/Volcengine task can use `false`. Standalone Google, OpenRouter, Fal, and Volcengine video submission tools also require cost_approved_by_user: true after explicit user consent. Matching saved Fal/Volcengine operations can resume with false; OpenRouter tasks use the separate status/take tools. Other standalone provider-generation tools still lack this dedicated consent field.
+
+Stock media CLI supports configured Pexels and Pixabay services through the same MCP tools. Examples
+
+    qicut get stock-search pexels photo --project . --service-id pexels --query forest
+    qicut get stock-take pixabay video --project . --service-id pixabay --id 123 --query forest --asset-id forest_01
+
+For Pixabay, reuse the original query and media type when taking a result. A configured service key is required. Mutations use the current project revision and accept an optional --operation-id.
