@@ -129,7 +129,7 @@ try {
     Invoke-QiCutTool 'track.create' @{ expected_revision = 18; operation_id = 'smoke-overlay'; sequence_id = 'small'; track_id = 'overlay'; name = 'Overlay'; kind = 'overlay'; index = 0 }
     Invoke-QiCutTool 'clip.add' @{ expected_revision = 19; operation_id = 'smoke-red-clip'; sequence_id = 'small'; track_id = 'overlay'; clip_id = 'red-clip'; source = @{ kind = 'asset'; asset_id = 'red' }; start_us = 0; source_in_us = 0; source_out_us = 1000000; playback_rate = @{ numerator = 1; denominator = 1 } }
     $revision = 20
-    foreach ($mode in @('normal', 'multiply', 'screen', 'hue', 'saturation', 'color', 'luminosity')) {
+    foreach ($mode in @('normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'plus-lighter', 'color-dodge', 'color-burn', 'soft-light', 'hard-light', 'difference', 'exclusion', 'hue', 'saturation', 'color', 'luminosity')) {
         Invoke-QiCutTool 'clip.set_blend_mode' @{ expected_revision = $revision; operation_id = "smoke-blend-$mode"; clip_id = 'red-clip'; blend_mode = $mode }
         $revision++
         Invoke-QiCutTool 'preview.render_frame' @{ expected_revision = $revision; sequence_id = 'small'; time_us = 500000; output_name = "QiCut-blend-$mode.png"; overwrite = $false }
@@ -144,6 +144,24 @@ try {
     }
     if ($signals.hue[0] -lt 80 -or $signals.hue[0] -le $signals.hue[2] -or $signals.saturation[2] -lt 180 -or $signals.luminosity[2] -lt 180) {
         throw "Nonseparable blend validation failed: $($signals | ConvertTo-Json -Compress)"
+    }
+    Invoke-QiCutTool 'clip.set_keyframes' @{ expected_revision = $revision; operation_id = 'smoke-red-opacity'; clip_id = 'red-clip'; property = 'opacity'; keyframes = @(@{ at_us = 0; value = @{ kind = 'scalar'; value = 0.5 }; easing = 'linear' }) }
+    $revision++
+    foreach ($mode in @('normal', 'multiply', 'screen', 'plus-lighter')) {
+        Invoke-QiCutTool 'clip.set_blend_mode' @{ expected_revision = $revision; operation_id = "smoke-half-$mode"; clip_id = 'red-clip'; blend_mode = $mode }
+        $revision++
+        Invoke-QiCutTool 'preview.render_frame' @{ expected_revision = $revision; sequence_id = 'small'; time_us = 500000; output_name = "QiCut-half-$mode.png"; overwrite = $false }
+        $raw = Join-Path $root "QiCut-half-$mode.rgb"
+        & ffmpeg -v error -i (Join-Path $root "exports\QiCut-half-$mode.png") -frames:v 1 -f rawvideo -pix_fmt rgb24 $raw
+        if ($LASTEXITCODE -ne 0) { throw "Cannot decode half-opacity $mode blend" }
+        $blendPixels = [System.IO.File]::ReadAllBytes($raw)
+        $signals["half-$mode"] = @($blendPixels[$center], $blendPixels[$center + 1], $blendPixels[$center + 2])
+    }
+    if ($signals['half-normal'][0] -lt 100 -or $signals['half-normal'][0] -gt 155 -or $signals['half-normal'][2] -lt 100 -or $signals['half-normal'][2] -gt 155) {
+        throw "Half-opacity normal blend validation failed: $($signals | ConvertTo-Json -Compress)"
+    }
+    if ($signals['half-multiply'][0] -gt 40 -or $signals['half-multiply'][2] -lt 100 -or $signals['half-multiply'][2] -gt 155 -or $signals['half-screen'][0] -lt 100 -or $signals['half-screen'][0] -gt 155 -or $signals['half-screen'][2] -lt 200 -or $signals['half-plus-lighter'][0] -lt 100 -or $signals['half-plus-lighter'][0] -gt 155 -or $signals['half-plus-lighter'][2] -lt 200) {
+        throw "Half-opacity blend validation failed: $($signals | ConvertTo-Json -Compress)"
     }
     Write-Output 'QiCut media smoke check passed'
 } finally {
