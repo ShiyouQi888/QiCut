@@ -176,6 +176,7 @@ pub struct QiCutMediaTimelineImport {
     pub compositions: Vec<QiCutComposition>,
     pub sequences: Vec<QiCutSequence>,
     pub transitions: Vec<qicut_project::QiCutTimelineTransition>,
+    pub fonts: Vec<QiCutBundledLutImport>,
 }
 
 #[derive(Clone, Debug)]
@@ -471,6 +472,7 @@ pub enum QiCutEditCommand {
         compositions: Vec<QiCutComposition>,
         sequences: Vec<QiCutSequence>,
         transitions: Vec<qicut_project::QiCutTimelineTransition>,
+        fonts: Vec<QiCutProjectFont>,
         sequence_id: String,
         clipboard: QiCutTimelineClipboard,
         at_us: u64,
@@ -1263,6 +1265,7 @@ enum QiCutMediaImportTarget {
         compositions: Vec<QiCutComposition>,
         sequences: Vec<QiCutSequence>,
         transitions: Vec<qicut_project::QiCutTimelineTransition>,
+        fonts: Vec<QiCutBundledLutImport>,
     },
     CommunityTemplate(QiCutCommunityTrackImport),
 }
@@ -1791,6 +1794,7 @@ impl QiCutProjectStore {
                 compositions: timeline.compositions,
                 sequences: timeline.sequences,
                 transitions: timeline.transitions,
+                fonts: timeline.fonts,
             },
             expected_revision,
             operation_id,
@@ -1947,6 +1951,7 @@ impl QiCutProjectStore {
                     compositions,
                     sequences,
                     transitions,
+                    fonts,
                 } => {
                     let mut prepared_luts = Vec::with_capacity(luts.len());
                     if luts.len() > QICUT_EDIT_ASSET_IMPORT_BATCH_LIMIT {
@@ -2002,12 +2007,99 @@ impl QiCutProjectStore {
                             size: metadata.size,
                         });
                     }
+                    let mut prepared_fonts = Vec::with_capacity(fonts.len());
+                    if fonts.len() > 64 {
+                        return Err(QiCutCoreError::InvalidOperation(
+                            "Too many bundled fonts".to_owned(),
+                        ));
+                    }
+                    let font_directory = media_directory.join("fonts");
+                    fs::create_dir_all(&font_directory)?;
+                    let font_directory = fs::canonicalize(font_directory)?;
+                    if !font_directory.starts_with(&media_directory) {
+                        return Err(QiCutCoreError::InvalidAssetPath("media/fonts".to_owned()));
+                    }
+                    for font in fonts {
+                        qicut_validate_asset_id(&font.lut_id)?;
+                        let source = qicut_canonicalize_local_media_source(&font.source_path)?;
+                        let extension = source
+                            .extension()
+                            .and_then(|value| value.to_str())
+                            .map(str::to_ascii_lowercase)
+                            .filter(|value| matches!(value.as_str(), "ttf" | "otf"))
+                            .ok_or_else(|| {
+                                QiCutCoreError::InvalidOperation(
+                                    "Bundled font must be TTF or OTF".to_owned(),
+                                )
+                            })?;
+                        let metadata = fs::metadata(&source)?;
+                        if metadata.len() == 0 || metadata.len() > 32 * 1024 * 1024 {
+                            return Err(QiCutCoreError::InvalidOperation(
+                                "Invalid bundled font size".to_owned(),
+                            ));
+                        }
+                        let mut database = fontdb::Database::new();
+                        database.load_font_file(&source).map_err(|error| {
+                            QiCutCoreError::InvalidOperation(format!(
+                                "Invalid bundled font: {error}"
+                            ))
+                        })?;
+                        let faces = database.faces().collect::<Vec<_>>();
+                        if faces.len() != 1 {
+                            return Err(QiCutCoreError::InvalidOperation(
+                                "Bundled font must contain one face".to_owned(),
+                            ));
+                        }
+                        let face = faces[0];
+                        let family = face
+                            .families
+                            .first()
+                            .map(|(family, _)| family.trim().to_owned())
+                            .filter(|family| !family.is_empty())
+                            .ok_or_else(|| {
+                                QiCutCoreError::InvalidOperation(
+                                    "Bundled font has no family".to_owned(),
+                                )
+                            })?;
+                        let style = match face.style {
+                            fontdb::Style::Normal => QiCutFontStyle::Normal,
+                            fontdb::Style::Italic => QiCutFontStyle::Italic,
+                            fontdb::Style::Oblique => QiCutFontStyle::Oblique,
+                        };
+                        let relative_path = format!("media/fonts/{}.{extension}", font.lut_id);
+                        let destination =
+                            font_directory.join(format!("{}.{extension}", font.lut_id));
+                        if destination.exists() {
+                            if !qicut_files_equal(&source, &destination)? {
+                                return Err(QiCutCoreError::InvalidOperation(
+                                    "Bundled font destination already exists".to_owned(),
+                                ));
+                            }
+                        } else {
+                            let mut temporary = NamedTempFile::new_in(&font_directory)?;
+                            std::io::copy(&mut fs::File::open(source)?, temporary.as_file_mut())?;
+                            temporary.as_file().sync_all()?;
+                            temporary
+                                .persist_noclobber(&destination)
+                                .map_err(|error| QiCutCoreError::Io(error.error))?;
+                            created_files.push(destination);
+                        }
+                        prepared_fonts.push(QiCutProjectFont {
+                            id: font.lut_id,
+                            relative_path,
+                            family,
+                            weight: face.weight.0.clamp(1, 1000),
+                            style,
+                            openfilm_sources: Vec::new(),
+                        });
+                    }
                     QiCutEditCommand::ImportAssetsAndPasteTimeline {
                         assets: assets.clone(),
                         luts: prepared_luts,
                         compositions,
                         sequences,
                         transitions,
+                        fonts: prepared_fonts,
                         sequence_id,
                         clipboard,
                         at_us,
@@ -2957,7 +3049,12 @@ impl QiCutProjectStore {
             QiCutEditCommand::RegisterLut { lut } => {
                 qicut_resolve_asset_path(&self.manifest_path, &lut.relative_path)?;
             }
-            QiCutEditCommand::ImportAssetsAndPasteTimeline { assets, luts, .. } => {
+            QiCutEditCommand::ImportAssetsAndPasteTimeline {
+                assets,
+                luts,
+                fonts,
+                ..
+            } => {
                 if assets.len() > QICUT_EDIT_ASSET_IMPORT_BATCH_LIMIT {
                     return Err(QiCutCoreError::InvalidOperation(
                         "Invalid bundled media count".to_owned(),
@@ -2968,6 +3065,9 @@ impl QiCutProjectStore {
                 }
                 for lut in luts {
                     qicut_resolve_asset_path(&self.manifest_path, &lut.relative_path)?;
+                }
+                for font in fonts {
+                    qicut_resolve_asset_path(&self.manifest_path, &font.relative_path)?;
                 }
             }
             QiCutEditCommand::RelinkAsset { relative_path, .. } => {
@@ -4732,6 +4832,7 @@ fn apply_command(
             compositions,
             sequences,
             transitions,
+            fonts,
             sequence_id,
             clipboard,
             at_us,
@@ -4747,6 +4848,12 @@ fn apply_command(
                 changed_ids.extend(apply_command(
                     project,
                     QiCutEditCommand::RegisterLut { lut },
+                )?);
+            }
+            for font in fonts {
+                changed_ids.extend(apply_command(
+                    project,
+                    QiCutEditCommand::RegisterProjectFont { font },
                 )?);
             }
             for sequence in sequences {

@@ -26,6 +26,8 @@ struct QiCutSavedBundleManifest {
     assets: Vec<QiCutSavedBundleAsset>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     luts: Vec<QiCutSavedBundleAsset>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    fonts: Vec<QiCutSavedBundleAsset>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -38,6 +40,7 @@ pub struct QiCutSavedBundle {
     pub payload: serde_json::Value,
     pub assets: Vec<(String, PathBuf)>,
     pub luts: Vec<(String, PathBuf)>,
+    pub fonts: Vec<(String, PathBuf)>,
 }
 
 #[derive(Debug, Error)]
@@ -140,7 +143,7 @@ impl QiCutSavedMediaLibrary {
         payload: serde_json::Value,
         assets: &[(String, PathBuf)],
     ) -> Result<(), QiCutSavedMediaLibraryError> {
-        self.save_bundle_with_luts(relative_path, payload, assets, &[])
+        self.save_bundle_with_dependencies(relative_path, payload, assets, &[], &[])
     }
 
     pub fn save_bundle_with_luts(
@@ -150,8 +153,20 @@ impl QiCutSavedMediaLibrary {
         assets: &[(String, PathBuf)],
         luts: &[(String, PathBuf)],
     ) -> Result<(), QiCutSavedMediaLibraryError> {
+        self.save_bundle_with_dependencies(relative_path, payload, assets, luts, &[])
+    }
+
+    pub fn save_bundle_with_dependencies(
+        &self,
+        relative_path: &str,
+        payload: serde_json::Value,
+        assets: &[(String, PathBuf)],
+        luts: &[(String, PathBuf)],
+        fonts: &[(String, PathBuf)],
+    ) -> Result<(), QiCutSavedMediaLibraryError> {
         if assets.len() > QICUT_SAVED_BUNDLE_MAX_ASSETS
             || luts.len() > QICUT_SAVED_BUNDLE_MAX_ASSETS
+            || fonts.len() > 64
         {
             return Err(QiCutSavedMediaLibraryError::InvalidQuery);
         }
@@ -223,11 +238,42 @@ impl QiCutSavedMediaLibrary {
                 filename,
             });
         }
+        let mut font_records = Vec::with_capacity(fonts.len());
+        let mut font_ids = std::collections::HashSet::new();
+        for (index, (id, source)) in fonts.iter().enumerate() {
+            let extension = source
+                .extension()
+                .and_then(|value| value.to_str())
+                .map(str::to_ascii_lowercase);
+            let Some(extension) = extension.filter(|value| matches!(value.as_str(), "ttf" | "otf"))
+            else {
+                return Err(QiCutSavedMediaLibraryError::WrongType(id.clone()));
+            };
+            let metadata = fs::symlink_metadata(source)?;
+            if id.is_empty()
+                || !font_ids.insert(id)
+                || qicut_saved_media_is_link(&metadata)
+                || !metadata.is_file()
+                || metadata.len() > 32 * 1024 * 1024
+            {
+                return Err(QiCutSavedMediaLibraryError::WrongType(id.clone()));
+            }
+            let filename = format!("font-{index}.{extension}");
+            let mut input = fs::File::open(source)?;
+            let mut output = fs::File::create(temporary.path().join(&filename))?;
+            io::copy(&mut input, &mut output)?;
+            output.sync_all()?;
+            font_records.push(QiCutSavedBundleAsset {
+                asset_id: id.clone(),
+                filename,
+            });
+        }
         let manifest = serde_json::to_vec(&QiCutSavedBundleManifest {
             version: 1,
             payload,
             assets: records,
             luts: lut_records,
+            fonts: font_records,
         })
         .map_err(io::Error::other)?;
         if manifest.len() as u64 > QICUT_SAVED_BUNDLE_MAX_BYTES {
@@ -269,6 +315,7 @@ impl QiCutSavedMediaLibrary {
         if manifest.version != 1
             || manifest.assets.len() > QICUT_SAVED_BUNDLE_MAX_ASSETS
             || manifest.luts.len() > QICUT_SAVED_BUNDLE_MAX_ASSETS
+            || manifest.fonts.len() > 64
         {
             return Err(QiCutSavedMediaLibraryError::InvalidQuery);
         }
@@ -296,10 +343,23 @@ impl QiCutSavedMediaLibrary {
             let path = self.resolve_file(&format!("{relative_path}/{}", lut.filename))?;
             luts.push((lut.asset_id, path));
         }
+        let mut fonts = Vec::with_capacity(manifest.fonts.len());
+        let mut font_ids = std::collections::HashSet::new();
+        for font in manifest.fonts {
+            if font.asset_id.is_empty()
+                || !font_ids.insert(font.asset_id.clone())
+                || qicut_saved_media_components(&font.filename)?.len() != 1
+            {
+                return Err(QiCutSavedMediaLibraryError::InvalidQuery);
+            }
+            let path = self.resolve_file(&format!("{relative_path}/{}", font.filename))?;
+            fonts.push((font.asset_id, path));
+        }
         Ok(QiCutSavedBundle {
             payload: manifest.payload,
             assets,
             luts,
+            fonts,
         })
     }
 
@@ -527,6 +587,7 @@ impl QiCutSavedMediaLibrary {
             .assets
             .into_iter()
             .chain(bundle.luts)
+            .chain(bundle.fonts)
             .map(|(_, path)| path)
             .collect::<std::collections::HashSet<_>>();
         expected.insert(directory.join(QICUT_SAVED_BUNDLE_MANIFEST));

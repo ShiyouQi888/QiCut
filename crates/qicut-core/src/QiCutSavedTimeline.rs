@@ -40,6 +40,7 @@ pub struct QiCutSavedTimelineDependencies {
     pub payload: QiCutSavedTimelinePayload,
     pub asset_ids: BTreeSet<String>,
     pub lut_ids: BTreeSet<String>,
+    pub font_ids: BTreeSet<String>,
 }
 
 pub struct QiCutRemappedSavedTimeline {
@@ -57,6 +58,7 @@ pub fn qicut_capture_saved_timeline(
     let clipboard = qicut_timeline_clipboard_with_captions(project, sequence_id, clip_ids, &[])?;
     let mut assets = BTreeSet::new();
     let mut luts = BTreeSet::new();
+    let mut fonts = BTreeSet::new();
     let mut pending = Vec::new();
     for item in &clipboard.items {
         qicut_collect_source(&item.snapshot.source, &mut assets, &mut pending);
@@ -119,15 +121,14 @@ pub fn qicut_capture_saved_timeline(
             }
         }
         for layer in &composition.layers {
-            if let QiCutLayerContent::Text { font_family, .. } = &layer.content
-                && project
-                    .fonts
-                    .iter()
-                    .any(|font| font.family.eq_ignore_ascii_case(font_family))
-            {
-                return Err(QiCutCoreError::InvalidOperation(
-                    "Saved compositions with project font files are not yet supported".to_owned(),
-                ));
+            if let QiCutLayerContent::Text { font_family, .. } = &layer.content {
+                fonts.extend(
+                    project
+                        .fonts
+                        .iter()
+                        .filter(|font| font.family.eq_ignore_ascii_case(font_family))
+                        .map(|font| font.id.clone()),
+                );
             }
             match &layer.content {
                 QiCutLayerContent::Asset { asset_id } => {
@@ -144,7 +145,7 @@ pub fn qicut_capture_saved_timeline(
         copy.source_document_path = None;
         compositions.push(copy);
     }
-    if assets.len() > 32 || luts.len() > 32 {
+    if assets.len() > 32 || luts.len() > 32 || fonts.len() > 64 {
         return Err(QiCutCoreError::InvalidOperation(
             "Saved bundles support at most 32 media assets and 32 LUTs".to_owned(),
         ));
@@ -158,6 +159,7 @@ pub fn qicut_capture_saved_timeline(
         },
         asset_ids: assets,
         lut_ids: luts,
+        font_ids: fonts,
     })
 }
 

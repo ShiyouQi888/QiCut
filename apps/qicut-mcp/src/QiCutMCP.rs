@@ -22655,6 +22655,20 @@ impl QiCutMcpServer {
             luts.push((id, path));
         }
         let mut assets = Vec::with_capacity(capture.asset_ids.len());
+        let mut fonts = Vec::with_capacity(capture.font_ids.len());
+        for id in capture.font_ids {
+            let Some(font) = project.fonts.iter().find(|font| font.id == id) else {
+                return Self::response_error(
+                    "FONT_NOT_FOUND",
+                    "A selected composition references a missing font.",
+                );
+            };
+            let path = match self.store.resolve_asset_path(&font.relative_path) {
+                Ok(path) => path,
+                Err(error) => return Self::response_error(error.code(), error.to_string()),
+            };
+            fonts.push((id, path));
+        }
         for asset_id in capture.asset_ids {
             let Some(asset) = project.assets.iter().find(|asset| asset.id == asset_id) else {
                 return Self::response_error(
@@ -22677,7 +22691,7 @@ impl QiCutMcpServer {
         let asset_count = assets.len();
         match tokio::task::spawn_blocking(move || {
             QiCutSavedMediaLibrary::for_current_user()?
-                .save_bundle_with_luts(&path, payload, &assets, &luts)
+                .save_bundle_with_dependencies(&path, payload, &assets, &luts, &fonts)
         })
         .await
         {
@@ -22717,6 +22731,7 @@ impl QiCutMcpServer {
             "relative_path": input.relative_path,
             "asset_ids": bundle.assets.into_iter().map(|(id, _)| id).collect::<Vec<_>>(),
             "lut_ids": bundle.luts.into_iter().map(|(id, _)| id).collect::<Vec<_>>(),
+            "font_ids": bundle.fonts.into_iter().map(|(id, _)| id).collect::<Vec<_>>(),
             "clipboard": payload.clipboard,
             "compositions": payload.compositions
         }))
@@ -22816,6 +22831,15 @@ impl QiCutMcpServer {
                 source_path: path,
             });
         }
+        let fonts = bundle
+            .fonts
+            .into_iter()
+            .enumerate()
+            .map(|(index, (_, source_path))| QiCutBundledLutImport {
+                lut_id: format!("{prefix}_font_{index:x}"),
+                source_path,
+            })
+            .collect();
         match tokio::task::spawn_blocking(move || {
             store.import_media_files_with_timeline(
                 entries,
@@ -22829,6 +22853,7 @@ impl QiCutMcpServer {
                     compositions: remapped.compositions,
                     sequences: remapped.sequences,
                     transitions: remapped.transitions,
+                    fonts,
                 },
                 input.expected_revision,
                 &input.operation_id,

@@ -16750,6 +16750,18 @@ pub(super) fn qicut_save_selected_timeline_bundle(
             .map_err(|error| error.to_string())?;
         luts.push((id, path));
     }
+    let mut fonts = Vec::new();
+    for id in capture.font_ids {
+        let font = project
+            .fonts
+            .iter()
+            .find(|font| font.id == id)
+            .ok_or_else(|| "A selected composition references a missing font".to_owned())?;
+        let path = store
+            .resolve_asset_path(&font.relative_path)
+            .map_err(|error| error.to_string())?;
+        fonts.push((id, path));
+    }
     let name = format!("QiCut-Group-{:x}", qicut_timestamp());
     let relative_path = if directory.is_empty() {
         name
@@ -16763,7 +16775,7 @@ pub(super) fn qicut_save_selected_timeline_bundle(
     let hwnd_token = hwnd as usize;
     thread::spawn(move || {
         let result = library
-            .save_bundle_with_luts(&relative_path, payload, &assets, &luts)
+            .save_bundle_with_dependencies(&relative_path, payload, &assets, &luts, &fonts)
             .map(|()| QiCutUiOperationResult {
                 status: format!("Saved editable timeline bundle: {relative_path}"),
                 project: None,
@@ -16833,6 +16845,17 @@ pub(super) fn qicut_spawn_take_saved_timeline(
                     })
                 })
                 .collect::<Result<Vec<_>, String>>()?;
+            let fonts = bundle
+                .fonts
+                .into_iter()
+                .enumerate()
+                .map(
+                    |(index, (_, source_path))| qicut_core::QiCutBundledLutImport {
+                        lut_id: format!("saved_font_{stamp:x}_{index:x}"),
+                        source_path,
+                    },
+                )
+                .collect();
             let mut entries = Vec::with_capacity(bundle.assets.len());
             for (id, path) in bundle.assets {
                 let analysis = runtime
@@ -16873,6 +16896,7 @@ pub(super) fn qicut_spawn_take_saved_timeline(
                         compositions: remapped.compositions,
                         sequences: remapped.sequences,
                         transitions: remapped.transitions,
+                        fonts,
                     },
                     project.revision,
                     &format!("desktop_saved_{stamp:x}"),
