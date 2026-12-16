@@ -1329,7 +1329,7 @@ pub(super) fn qicut_agent_prepare_text_attachment_named(
     const SUPPORTED_EXTENSIONS: &[&str] = &[
         "txt", "md", "mdx", "csv", "tsv", "json", "jsonl", "yaml", "yml", "toml", "xml", "html",
         "htm", "css", "js", "jsx", "ts", "tsx", "rs", "py", "go", "java", "cs", "cpp", "h", "sql",
-        "sh", "ps1", "bat", "log", "vtt", "srt", "svg", "ini", "cfg", "docx",
+        "sh", "ps1", "bat", "log", "vtt", "srt", "svg", "ini", "cfg", "docx", "pdf",
     ];
     let extension = path
         .extension()
@@ -1347,7 +1347,7 @@ pub(super) fn qicut_agent_prepare_text_attachment_named(
         )
     {
         return Err(
-            "QiCut AI text attachments must use a supported text, source, or DOCX extension"
+            "QiCut AI text attachments must use a supported text, source, DOCX, or PDF extension"
                 .to_owned(),
         );
     }
@@ -1358,6 +1358,8 @@ pub(super) fn qicut_agent_prepare_text_attachment_named(
     }
     let text = if extension == "docx" {
         qicut_agent_extract_docx_text(path)?
+    } else if extension == "pdf" {
+        qicut_agent_extract_pdf_text(path)?
     } else {
         if metadata.len() > QICUT_AGENT_MAX_TEXT_DOCUMENT_BYTES as u64 {
             return Err("Each attached text file is limited to 256 KiB".to_owned());
@@ -1413,6 +1415,47 @@ pub(super) fn qicut_agent_prepare_text_attachment_named(
         text,
         source_bytes,
     })
+}
+
+fn qicut_agent_extract_pdf_text(path: &Path) -> Result<String, String> {
+    const MAX_PDF_BYTES: u64 = 32 << 20;
+    const MAX_PAGES: usize = 200;
+    const MAX_PAGE_DECOMPRESSED_BYTES: usize = 8 << 20;
+    let file = std::fs::File::open(path).map_err(|error| format!("Could not open PDF: {error}"))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_PDF_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("Could not read PDF: {error}"))?;
+    if bytes.len() as u64 > MAX_PDF_BYTES || !bytes.starts_with(b"%PDF-") {
+        return Err("PDF must have a valid header and be at most 32 MiB".to_owned());
+    }
+    let document =
+        lopdf::Document::load_mem(&bytes).map_err(|error| format!("Invalid PDF: {error}"))?;
+    if document.is_encrypted() {
+        return Err("Encrypted PDFs must be unlocked before attaching".to_owned());
+    }
+    let pages = document.get_pages();
+    if pages.len() > MAX_PAGES {
+        return Err("PDF attachments are limited to 200 pages".to_owned());
+    }
+    let mut text = String::new();
+    for page in pages.keys() {
+        let page_text = document
+            .extract_text_with_limit(&[*page], MAX_PAGE_DECOMPRESSED_BYTES)
+            .map_err(|error| format!("Could not extract PDF page {page}: {error}"))?;
+        qicut_agent_append_bounded_text(&mut text, &page_text);
+        qicut_agent_append_bounded_text(&mut text, "\n");
+        if text.len() >= QICUT_AGENT_MAX_TEXT_DOCUMENT_BYTES {
+            break;
+        }
+    }
+    if text.trim().is_empty() {
+        return Err(
+            "PDF contains no extractable text; scanned pages require OCR before attaching"
+                .to_owned(),
+        );
+    }
+    Ok(text)
 }
 
 fn qicut_agent_extract_docx_text(path: &Path) -> Result<String, String> {

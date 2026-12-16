@@ -30,7 +30,7 @@ use windows_sys::Win32::{
 pub(super) unsafe fn qicut_agent_choose_files(owner: HWND) -> Option<Vec<PathBuf>> {
     let mut filename = vec![0_u16; 32_768];
     let filter = qicut_agent_wide(
-        "Images and text files\0*.png;*.jpg;*.jpeg;*.webp;*.txt;*.md;*.mdx;*.csv;*.tsv;*.json;*.jsonl;*.yaml;*.yml;*.toml;*.xml;*.html;*.htm;*.css;*.js;*.jsx;*.ts;*.tsx;*.rs;*.py;*.go;*.java;*.cs;*.cpp;*.h;*.sql;*.sh;*.ps1;*.bat;*.log;*.vtt;*.srt;*.svg;*.ini;*.cfg;*.docx\0Images\0*.png;*.jpg;*.jpeg;*.webp\0All files\0*.*\0",
+        "Images and text files\0*.png;*.jpg;*.jpeg;*.webp;*.txt;*.md;*.mdx;*.csv;*.tsv;*.json;*.jsonl;*.yaml;*.yml;*.toml;*.xml;*.html;*.htm;*.css;*.js;*.jsx;*.ts;*.tsx;*.rs;*.py;*.go;*.java;*.cs;*.cpp;*.h;*.sql;*.sh;*.ps1;*.bat;*.log;*.vtt;*.srt;*.svg;*.ini;*.cfg;*.docx;*.pdf\0Images\0*.png;*.jpg;*.jpeg;*.webp\0All files\0*.*\0",
     );
     let mut dialog = OPENFILENAMEW {
         lStructSize: size_of::<OPENFILENAMEW>() as u32,
@@ -381,6 +381,7 @@ fn qicut_agent_folder_text_file_is_supported(path: &Path, lower_name: &str) -> b
             | "ini"
             | "cfg"
             | "docx"
+            | "pdf"
     )
 }
 
