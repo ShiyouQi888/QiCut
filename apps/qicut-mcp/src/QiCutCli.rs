@@ -446,6 +446,23 @@ enum QiCutCliCommand {
         #[arg(long)]
         name: Option<String>,
     },
+    /// Import one mapped xmeml v4 sequence into an existing QiCut sequence.
+    ImportXmeml {
+        #[arg(long, default_value = "QiCut.project.json")]
+        project: PathBuf,
+        #[arg(long)]
+        sequence_id: String,
+        #[arg(long)]
+        xml: PathBuf,
+        #[arg(long, default_value = "xmeml")]
+        clip_id_prefix: String,
+        #[arg(long = "asset-map", value_name = "FILE_ID=ASSET_ID")]
+        asset_map: Vec<String>,
+        #[arg(long = "track-map", value_name = "LANE=TRACK_ID")]
+        track_map: Vec<String>,
+        #[arg(long)]
+        operation_id: Option<String>,
+    },
     /// Import one mapped FCPXML 1.10 sequence into an existing QiCut sequence.
     ImportFcpxml {
         #[arg(long, default_value = "QiCut.project.json")]
@@ -1207,6 +1224,18 @@ fn qicut_run(cli: QiCutCli) -> Pin<Box<dyn Future<Output = anyhow::Result<ExitCo
                     name.as_deref(),
                 )
                 .await
+            }
+            QiCutCliCommand::ImportXmeml { project, sequence_id, xml, clip_id_prefix, asset_map, track_map, operation_id } => {
+                const MAX_BYTES: u64 = 4 << 20;
+                let mut contents = String::new();
+                std::fs::File::open(xml)?.take(MAX_BYTES + 1).read_to_string(&mut contents)?;
+                anyhow::ensure!(contents.len() <= MAX_BYTES as usize, "xmeml input exceeds 4 MiB");
+                qicut_mcp_cli_direct(&project, "nle.import_xmeml", json!({
+                    "sequence_id": sequence_id, "xmeml": contents, "clip_id_prefix": clip_id_prefix,
+                    "asset_map": qicut_parse_cli_id_map(&asset_map, "asset-map")?,
+                    "track_map": qicut_parse_cli_id_map(&track_map, "track-map")?,
+                    "operation_id": operation_id.unwrap_or_else(qicut_new_operation_id)
+                })).await
             }
             QiCutCliCommand::ImportFcpxml {
                 project,
@@ -2131,7 +2160,10 @@ async fn qicut_mcp_cli_direct(
 ) -> anyhow::Result<ExitCode> {
     let (snapshot, mut client, server) = qicut_mcp_local_connect(project).await?;
     arguments["project_id"] = json!(snapshot.project_id);
-    if matches!(tool, "audio.generate" | "media.google_video_generate") {
+    if matches!(
+        tool,
+        "audio.generate" | "media.google_video_generate" | "nle.import_xmeml"
+    ) {
         arguments["expected_revision"] = json!(snapshot.revision);
     }
     let result = qicut_mcp_local_tool_call(&mut client, tool, arguments).await;

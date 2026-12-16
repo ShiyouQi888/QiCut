@@ -1038,3 +1038,5 @@ Added OpenFilm's Keenable web search and page extraction provider as `media.keen
 2026-12-16 CLI 新增 generate audio，支持音乐和音效生成，要求稳定 operation ID 与显式费用授权，复用 MCP 的恢复和去重流程。
 
 2026-12-16 CLI 增加 generate video，支持 Google 视频生成、首尾帧与参考素材，使用 MCP 的 revision、幂等导入和费用确认。
+
+2026-12-16 CLI 新增 import-xmeml，复用 MCP 的有界解析、素材/轨道映射与事务导入。
