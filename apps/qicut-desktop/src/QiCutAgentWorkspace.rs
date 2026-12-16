@@ -839,7 +839,7 @@ unsafe fn qicut_agent_discover_models(hwnd: HWND) {
         };
         return;
     };
-    if !service.has_key {
+    if !service.has_key && !service.id.starts_with("qicut-acp:") {
         unsafe {
             qicut_agent_append_message(
                 hwnd,
@@ -857,9 +857,15 @@ unsafe fn qicut_agent_discover_models(hwnd: HWND) {
                 return None;
             }
             state.pending_model_service_id = Some(service.id.clone());
-            Some(Arc::clone(&state.model_results))
+            state.cancelled.store(false, Ordering::Relaxed);
+            Some((
+                Arc::clone(&state.model_results),
+                state.manifest_path.clone(),
+                Arc::clone(&state.mcp_process_slot),
+                Arc::clone(&state.cancelled),
+            ))
         });
-    let Some(result_slot) = result_slot else {
+    let Some((result_slot, manifest_path, process_slot, cancelled)) = result_slot else {
         return;
     };
     unsafe {
@@ -871,7 +877,15 @@ unsafe fn qicut_agent_discover_models(hwnd: HWND) {
     }
     let window_id = hwnd as isize;
     thread::spawn(move || {
-        let result = qicut_agent_runtime::qicut_agent_service_models(&service.id);
+        let result = match manifest_path {
+            Some(manifest_path) => qicut_agent_runtime::qicut_agent_service_models(
+                &service.id,
+                &manifest_path,
+                process_slot,
+                &cancelled,
+            ),
+            None => Err("No QiCut project is open".to_owned()),
+        };
         if let Ok(mut slot) = result_slot.lock() {
             *slot = Some((service.id, result));
         }
@@ -2679,6 +2693,10 @@ fn qicut_agent_set_pending(hwnd: HWND, pending: bool) {
                     .map(|state| state.pending_model_service_id.is_some())
             })
             .unwrap_or(false);
+        EnableWindow(
+            GetDlgItem(hwnd, i32::from(QICUT_AGENT_CONTROL_CANCEL)),
+            i32::from(pending || model_discovery_pending),
+        );
         for control in [
             QICUT_AGENT_CONTROL_SERVICE,
             QICUT_AGENT_CONTROL_MODEL,

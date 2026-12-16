@@ -292,9 +292,22 @@ pub(super) fn qicut_agent_services() -> Result<Vec<QiCutAgentService>, String> {
     Ok(services)
 }
 
-pub(super) fn qicut_agent_service_models(service_id: &str) -> Result<(Vec<String>, bool), String> {
-    if let Some(models) = super::qicut_agent_acp::qicut_agent_acp_models(service_id) {
-        return Ok((models, false));
+pub(super) fn qicut_agent_service_models(
+    service_id: &str,
+    manifest_path: &Path,
+    process_slot: QiCutAgentMcpProcessSlot,
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> Result<(Vec<String>, bool), String> {
+    if let Some(models) = super::qicut_agent_acp::qicut_agent_acp_models(
+        service_id,
+        manifest_path,
+        process_slot,
+        cancelled,
+    ) {
+        return models.map(|models| (models, false));
+    }
+    if service_id.starts_with("qicut-acp:") {
+        return Err("The selected ACP agent is no longer installed".to_owned());
     }
     let store = QiCutServiceStore::for_current_user().map_err(|error| error.to_string())?;
     let QiCutServiceModelCatalog { models, truncated } = store

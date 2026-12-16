@@ -86,6 +86,7 @@ struct QiCutAgentAcpCallbacks<'a, F, D, T, C> {
     on_tool_activity: &'a mut T,
     should_cancel: &'a C,
     last_activity: Instant,
+    idle_timeout: Duration,
     sequence: u64,
     suppress_updates: bool,
     reply: String,
@@ -335,8 +336,98 @@ pub(super) fn qicut_agent_acp_profile(service_id: &str) -> Option<String> {
         .map(|profile| profile.id.to_owned())
 }
 
-pub(super) fn qicut_agent_acp_models(service_id: &str) -> Option<Vec<String>> {
-    qicut_agent_acp_profile(service_id).map(|_| vec!["agent default".to_owned()])
+pub(super) fn qicut_agent_acp_models(
+    service_id: &str,
+    manifest_path: &Path,
+    process_slot: QiCutAgentMcpProcessSlot,
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> Option<Result<Vec<String>, String>> {
+    let profile_id = qicut_agent_acp_profile(service_id)?;
+    Some((|| {
+        let profile = qicut_agent_acp_profile_by_id(&profile_id)
+            .ok_or_else(|| "The selected ACP agent is no longer available".to_owned())?;
+        let cwd = manifest_path
+            .parent()
+            .ok_or_else(|| "Project has no parent directory".to_owned())?;
+        let mut process = qicut_agent_acp_spawn(&profile, cwd, process_slot)?;
+        let mut approve = |_: &str, _: &Value| false;
+        let mut delta = |_: &str| {};
+        let mut activity = |_: QiCutAgentToolActivity| {};
+        let cancel = || cancelled.load(std::sync::atomic::Ordering::Relaxed);
+        let mut callbacks = QiCutAgentAcpCallbacks {
+            approve_tool: &mut approve,
+            on_delta: &mut delta,
+            on_tool_activity: &mut activity,
+            should_cancel: &cancel,
+            last_activity: Instant::now(),
+            idle_timeout: Duration::from_secs(45),
+            sequence: 0,
+            suppress_updates: true,
+            reply: String::new(),
+            tool_names: Vec::new(),
+        };
+        let initialized = process.qicut_exchange(json!({
+            "jsonrpc":"2.0", "id":1, "method":"initialize", "params":{
+                "protocolVersion":1, "clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},
+                "clientInfo":{"name":"qicut-desktop","version":env!("CARGO_PKG_VERSION")}
+            }
+        }), &mut callbacks)?;
+        if initialized.get("protocolVersion").and_then(Value::as_u64) != Some(1) {
+            return Err("The ACP agent did not negotiate protocol version 1".to_owned());
+        }
+        let session = process.qicut_exchange(json!({
+            "jsonrpc":"2.0", "id":2, "method":"session/new",
+            "params":{"cwd":cwd.to_str().ok_or_else(|| "Project path is not UTF-8".to_owned())?,"mcpServers":[]}
+        }), &mut callbacks)?;
+        let mut models = vec!["agent default".to_owned()];
+        for model in qicut_agent_acp_session_models(&session) {
+            if !models.contains(&model) {
+                models.push(model);
+            }
+            if models.len() >= 500 {
+                break;
+            }
+        }
+        Ok(models)
+    })())
+}
+
+fn qicut_agent_acp_session_models(session: &Value) -> Vec<String> {
+    fn collect(options: &[Value], key: &str, models: &mut Vec<String>) {
+        for option in options {
+            if models.len() >= 500 {
+                return;
+            }
+            if let Some(value) = option.get(key).and_then(Value::as_str)
+                && !value.trim().is_empty()
+                && value.len() <= 200
+                && !value.chars().any(char::is_control)
+            {
+                models.push(value.to_owned());
+            }
+            if let Some(children) = option.get("options").and_then(Value::as_array) {
+                collect(children, key, models);
+            }
+        }
+    }
+    let mut models = Vec::new();
+    if let Some(options) = session.get("configOptions").and_then(Value::as_array) {
+        for option in options {
+            if (option.get("id").and_then(Value::as_str) == Some("model")
+                || option.get("category").and_then(Value::as_str) == Some("model"))
+                && let Some(children) = option.get("options").and_then(Value::as_array)
+            {
+                collect(children, "value", &mut models);
+            }
+        }
+    }
+    if let Some(options) = session
+        .pointer("/models/availableModels")
+        .and_then(Value::as_array)
+    {
+        collect(options, "modelId", &mut models);
+    }
+    models
 }
 
 fn qicut_agent_acp_profile_by_id(id: &str) -> Option<QiCutAgentAcpProfile> {
@@ -390,6 +481,7 @@ where
         on_tool_activity: &mut on_tool_activity,
         should_cancel: &should_cancel,
         last_activity: Instant::now(),
+        idle_timeout: QICUT_AGENT_ACP_IDLE_TIMEOUT,
         sequence: 0,
         suppress_updates: false,
         reply: String::new(),
@@ -500,18 +592,17 @@ where
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-            .find(|option| option.get("id").and_then(Value::as_str) == Some("model"));
-        let supports_requested = model_option.is_some_and(|option| {
-            option.get("currentValue").and_then(Value::as_str) == Some(requested_model)
-                || option
-                    .get("options")
-                    .and_then(Value::as_array)
-                    .is_some_and(|choices| {
-                        choices.iter().any(|choice| {
-                            choice.get("value").and_then(Value::as_str) == Some(requested_model)
-                        })
-                    })
-        });
+            .find(|option| {
+                option.get("id").and_then(Value::as_str) == Some("model")
+                    || option.get("category").and_then(Value::as_str) == Some("model")
+            });
+        let supports_requested = qicut_agent_acp_session_models(&session)
+            .iter()
+            .any(|id| id == requested_model)
+            || model_option
+                .and_then(|option| option.get("currentValue"))
+                .and_then(Value::as_str)
+                == Some(requested_model);
         if !supports_requested {
             return Err(format!(
                 "The ACP agent does not advertise model ID `{requested_model}`; choose an advertised model or use `agent default`"
@@ -519,14 +610,29 @@ where
         }
         let current_model = model_option
             .and_then(|option| option.get("currentValue"))
+            .or_else(|| session.pointer("/models/currentModelId"))
             .and_then(Value::as_str);
         if current_model != Some(requested_model) {
+            let (method, params) = if let Some(config_id) = model_option
+                .and_then(|option| option.get("id"))
+                .and_then(Value::as_str)
+            {
+                (
+                    "session/set_config_option",
+                    json!({"sessionId":session_id,"configId":config_id,"value":requested_model}),
+                )
+            } else {
+                (
+                    "session/set_model",
+                    json!({"sessionId":session_id,"modelId":requested_model}),
+                )
+            };
             let _ = process.qicut_exchange(
                 json!({
                     "jsonrpc":"2.0",
                     "id":4,
-                    "method":"session/set_config_option",
-                    "params":{"sessionId":session_id,"configId":"model","value":requested_model}
+                    "method":method,
+                    "params":params
                 }),
                 &mut callbacks,
             )?;
@@ -663,9 +769,9 @@ impl QiCutAgentAcpProcess {
                 self.control.cancel();
                 return Err("QiCut external agent request was cancelled".to_owned());
             }
-            if callbacks.last_activity.elapsed() > QICUT_AGENT_ACP_IDLE_TIMEOUT {
+            if callbacks.last_activity.elapsed() > callbacks.idle_timeout {
                 self.control.cancel();
-                return Err("The ACP agent stopped responding for ten minutes".to_owned());
+                return Err("The ACP agent stopped responding within the allowed time".to_owned());
             }
             let message = match self.incoming.recv_timeout(QICUT_AGENT_ACP_POLL_INTERVAL) {
                 Ok(Ok(message)) => message,

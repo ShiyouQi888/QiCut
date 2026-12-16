@@ -1051,3 +1051,4 @@ Added OpenFilm's Keenable web search and page extraction provider as `media.keen
 2026-12-16 MCP desktop.playback_control 新增 open_workbench，通过认证 IPC 打开 Canvas、Review、Color、Edit 原生工作台；需要运行同版本桌面，且不修改工程。
 2026-12-16 CLI 新增 web search/fetch，复用 Brave、Keenable、Tavily 和公共网页读取 MCP 工具。外部搜索需要显式费用确认。
 2026-12-16 桌面项目菜单新增 Install Bundled Workbench，可安装 Canvas、Edit、Color、Screening 的 QiCut 原生工作台元数据和 Agent Skill。MCP 提供 plugin.builtin_catalog 与 plugin.install_builtin，安装沿用项目锁和禁止覆盖的插件事务。工作台仍通过现有原生检查器打开。第三方原生插件 SDK 尚未实现。离线严格 Clippy、格式化、源码命名与 diff 检查通过，未进行桌面交互验收。
+2026-12-16 ACP 模型发现改为启动本机代理并协商临时会话，读取其声明的模型配置或旧版 models 列表，最多显示 500 项。选用模型时按实际 config ID 或 session/set_model 设置。发现过程可取消，单次请求空闲超时 45 秒。未安装或未登录代理时错误直接显示；实际代理交互仍待验收。
