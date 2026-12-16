@@ -1653,3 +1653,16 @@ A project plugin may include a `native_workbench` object in its `openfilm.json`.
 ```
 
 Install the manifest using `plugin.install` or the native plugin folder import. Enabled actions appear under **Plugin Clip Actions** in the desktop package menu. Select a timeline clip first. MCP agents can use `plugin.workbench_apply` with project_id, plugin_id, action_id, clip_id, operation_id and expected_revision. Each action appends effects in order as one undoable revision-checked edit. Supported kinds are brightness and contrast (factor 0–4), saturation (factor 0–3), grayscale, sepia and invert (amount 0–1), hue (degrees -360–360), and gaussian_blur (sigma_px 0–64). A workbench supports 1–32 actions, each with 1–16 effects. The resulting clip stack must fit the 64-effect limit. Arbitrary native binaries, browser pages and package scripts remain unsupported.
+
+Version 2 actions may contain effects, animations, or both. Each animation uses the project keyframe format and replaces the named clip property track. Up to 16 distinct properties and 128 ordered keyframes per property are accepted. Effect append and animation replacement commit together. For example, an action can contain
+
+```json
+{"id":"fade-in","title":"Fade in","animations":[
+  {"property":"opacity","keyframes":[
+    {"at_us":0,"value":{"kind":"scalar","value":0},"easing":"linear"},
+    {"at_us":500000,"value":{"kind":"scalar","value":1},"easing":"linear"}
+  ]}
+]}
+```
+
+Supported properties cover position, scale, rotation and opacity, plus the numeric brightness, contrast, saturation, hue, grayscale, sepia, invert, blur and glow filters. Project validation checks the target clip and its duration on application.

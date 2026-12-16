@@ -1021,6 +1021,11 @@ pub enum QiCutEditCommand {
         clip_id: String,
         effects: Vec<QiCutEffect>,
     },
+    ApplyClipWorkbench {
+        clip_id: String,
+        effects: Vec<QiCutEffect>,
+        animations: Vec<QiCutAnimationTrack>,
+    },
     SetClipInputColorTransform {
         clip_id: String,
         lut_id: Option<String>,
@@ -6992,6 +6997,39 @@ fn apply_command(
                 }
             }
             Err(QiCutCoreError::NotFound(clip_id))
+        }
+        QiCutEditCommand::ApplyClipWorkbench {
+            clip_id,
+            effects,
+            animations,
+        } => {
+            if effects.is_empty() && animations.is_empty() {
+                return Err(QiCutCoreError::InvalidOperation(
+                    "workbench action is empty".to_owned(),
+                ));
+            }
+            let mut changed = Vec::new();
+            if !effects.is_empty() {
+                changed.extend(apply_command(
+                    project,
+                    QiCutEditCommand::AppendClipEffects {
+                        clip_id: clip_id.clone(),
+                        effects,
+                    },
+                )?);
+            }
+            if !animations.is_empty() {
+                changed.extend(apply_command(
+                    project,
+                    QiCutEditCommand::SetClipKeyframesBatch {
+                        clip_id,
+                        animations,
+                    },
+                )?);
+            }
+            changed.sort();
+            changed.dedup();
+            Ok(changed)
         }
         QiCutEditCommand::AppendClipEffects { clip_id, effects } => {
             if effects.is_empty() {

@@ -2,7 +2,10 @@
 //! Manifests contain data only. Application uses the normal project transaction.
 
 use qicut_core::{QiCutEditCommand, QiCutMutationResult, QiCutProjectStore};
-use qicut_project::QiCutEffect;
+use qicut_project::{
+    QiCutAnimatedProperty, QiCutAnimationTrack, QiCutEasing, QiCutEffect,
+    qicut_animated_property_value_is_valid,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -40,7 +43,11 @@ pub struct QiCutDeclarativeWorkbench {
 pub struct QiCutWorkbenchAction {
     pub id: String,
     pub title: String,
+    #[serde(default)]
     pub effects: Vec<QiCutWorkbenchEffect>,
+    /// Version 2 replaces the specified clip animation tracks atomically.
+    #[serde(default)]
+    pub animations: Vec<QiCutAnimationTrack>,
 }
 
 /// A deliberately typed subset of the native renderer's effects.
@@ -97,8 +104,11 @@ impl QiCutDeclarativeWorkbench {
         };
         let workbench: Self = serde_json::from_value(value.clone())
             .map_err(|e| format!("invalid native workbench: {e}"))?;
-        if workbench.version != 1 || workbench.actions.is_empty() || workbench.actions.len() > 32 {
-            return Err("native workbench requires version 1 and 1–32 actions".to_owned());
+        if !matches!(workbench.version, 1 | 2)
+            || workbench.actions.is_empty()
+            || workbench.actions.len() > 32
+        {
+            return Err("native workbench requires version 1 or 2 and 1–32 actions".to_owned());
         }
         let mut ids = std::collections::HashSet::new();
         for action in &workbench.actions {
@@ -112,8 +122,10 @@ impl QiCutDeclarativeWorkbench {
                 || action.title.trim().is_empty()
                 || action.title.len() > 120
                 || action.title.chars().any(char::is_control)
-                || action.effects.is_empty()
+                || (action.effects.is_empty() && action.animations.is_empty())
                 || action.effects.len() > 16
+                || action.animations.len() > 16
+                || (workbench.version == 1 && !action.animations.is_empty())
             {
                 return Err(
                     "native workbench action has invalid ID, title or effect count".to_owned(),
@@ -121,6 +133,53 @@ impl QiCutDeclarativeWorkbench {
             }
             for effect in &action.effects {
                 effect.qicut_effect()?;
+            }
+            for (index, animation) in action.animations.iter().enumerate() {
+                if !matches!(
+                    animation.property,
+                    QiCutAnimatedProperty::Position
+                        | QiCutAnimatedProperty::Scale
+                        | QiCutAnimatedProperty::RotationDeg
+                        | QiCutAnimatedProperty::RotationXDeg
+                        | QiCutAnimatedProperty::RotationYDeg
+                        | QiCutAnimatedProperty::Opacity
+                        | QiCutAnimatedProperty::FilterBrightness
+                        | QiCutAnimatedProperty::FilterContrast
+                        | QiCutAnimatedProperty::FilterSaturation
+                        | QiCutAnimatedProperty::FilterHueDeg
+                        | QiCutAnimatedProperty::FilterGrayscale
+                        | QiCutAnimatedProperty::FilterSepia
+                        | QiCutAnimatedProperty::FilterInvert
+                        | QiCutAnimatedProperty::FilterBlurPx
+                        | QiCutAnimatedProperty::FilterGlowPx
+                ) || action.animations[..index]
+                    .iter()
+                    .any(|a| a.property == animation.property)
+                    || animation.keyframes.is_empty()
+                    || animation.keyframes.len() > 128
+                {
+                    return Err(
+                        "invalid or duplicate workbench animation property or keyframe count"
+                            .to_owned(),
+                    );
+                }
+                for (i, keyframe) in animation.keyframes.iter().enumerate() {
+                    if (i > 0 && animation.keyframes[i - 1].at_us >= keyframe.at_us)
+                        || !qicut_animated_property_value_is_valid(
+                            animation.property,
+                            &keyframe.value,
+                        )
+                        || keyframe.bezier.is_some_and(|curve| {
+                            keyframe.easing != QiCutEasing::Bezier
+                                || !(0.0..=1.0).contains(&curve.x1)
+                                || !(0.0..=1.0).contains(&curve.x2)
+                                || !(0.0..=2.0).contains(&curve.y1)
+                                || !(0.0..=2.0).contains(&curve.y2)
+                        })
+                    {
+                        return Err("invalid workbench animation keyframe".to_owned());
+                    }
+                }
             }
         }
         Ok(Some(workbench))
@@ -141,10 +200,18 @@ impl QiCutDeclarativeWorkbench {
             .iter()
             .map(QiCutWorkbenchEffect::qicut_effect)
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(QiCutEditCommand::AppendClipEffects {
-            clip_id: clip_id.to_owned(),
-            effects,
-        })
+        if action.animations.is_empty() {
+            Ok(QiCutEditCommand::AppendClipEffects {
+                clip_id: clip_id.to_owned(),
+                effects,
+            })
+        } else {
+            Ok(QiCutEditCommand::ApplyClipWorkbench {
+                clip_id: clip_id.to_owned(),
+                effects,
+                animations: action.animations.clone(),
+            })
+        }
     }
 }
 
