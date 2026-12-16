@@ -1047,3 +1047,4 @@ Added OpenFilm's Keenable web search and page extraction provider as `media.keen
 2026-12-16 原生插件工作台入口：项目插件声明 workbench 为 canvas、screening、color、edit 时，桌面项目菜单可直接打开对应 QiCut 原生画布、审片、调色和剪辑检查器。仅显示启用的插件。任意第三方工作台代码仍不执行，原生插件 SDK 尚未完成。
 2026-12-16 AI 工作区新增 PDF 文本附件与文件夹上下文提取。使用锁定的 lopdf 0.48，限制源文件 32 MiB、200 页、每页解压内容 8 MiB、提取文本 256 KiB。加密 PDF 和无文本扫描件返回明确错误，OCR 未实现。
 2026-12-16 CLI 新增 video-jobs submit/list/status/take，接入 Fal、Volcengine、OpenRouter 的持久任务接口。提交须明确授权费用，取回使用 revision 和幂等操作 ID。
+2026-12-16 CLI 新增 Fal image-jobs submit/list/status/take，复用项目任务日志、费用确认和幂等素材导入。

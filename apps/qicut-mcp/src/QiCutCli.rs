@@ -153,6 +153,11 @@ enum QiCutCliCommand {
         #[command(subcommand)]
         command: QiCutVideoJobsCommand,
     },
+    /// Submit, inspect, or retrieve Fal image jobs.
+    ImageJobs {
+        #[command(subcommand)]
+        command: QiCutImageJobsCommand,
+    },
     /// Transcribe an existing project audio or video asset.
     Transcribe {
         #[arg(long)]
@@ -842,6 +847,48 @@ enum QiCutVideoJobsCommand {
     },
 }
 
+#[derive(Debug, Subcommand)]
+enum QiCutImageJobsCommand {
+    Submit {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        service_id: String,
+        #[arg(long)]
+        model: String,
+        #[arg(long)]
+        prompt: String,
+        #[arg(long)]
+        aspect_ratio: Option<String>,
+        #[arg(long)]
+        size: Option<String>,
+        #[arg(long)]
+        operation_id: String,
+        #[arg(long)]
+        approve_cost: bool,
+    },
+    List {
+        #[arg(long)]
+        project: PathBuf,
+    },
+    Status {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        operation_id: String,
+    },
+    Take {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        operation_id: String,
+        #[arg(long)]
+        asset_id: String,
+        #[arg(long)]
+        import_operation_id: Option<String>,
+    },
+}
+
 #[derive(Debug, Clone, Copy, ValueEnum, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum QiCutStockAudioKind {
@@ -1159,6 +1206,7 @@ fn qicut_run(cli: QiCutCli) -> Pin<Box<dyn Future<Output = anyhow::Result<ExitCo
             }
             QiCutCliCommand::Generate { command } => qicut_generate_cli(command).await,
             QiCutCliCommand::VideoJobs { command } => qicut_video_jobs_cli(command).await,
+            QiCutCliCommand::ImageJobs { command } => qicut_image_jobs_cli(command).await,
             QiCutCliCommand::Transcribe { project, service_id, asset_id, model, provider, language, prompt } => {
                 qicut_mcp_cli_direct(&project, "audio.transcribe", json!({"service_id": service_id, "asset_id": asset_id, "model": model, "provider": provider, "language": language, "prompt": prompt})).await
             }
@@ -2448,6 +2496,48 @@ async fn qicut_generate_cli(command: QiCutGenerateCommand) -> anyhow::Result<Exi
     qicut_mcp_cli_direct(&project, tool, arguments).await
 }
 
+async fn qicut_image_jobs_cli(command: QiCutImageJobsCommand) -> anyhow::Result<ExitCode> {
+    let (project, tool, arguments) = match command {
+        QiCutImageJobsCommand::Submit {
+            project,
+            service_id,
+            model,
+            prompt,
+            aspect_ratio,
+            size,
+            operation_id,
+            approve_cost,
+        } => {
+            anyhow::ensure!(approve_cost, "image submission requires --approve-cost");
+            (
+                project,
+                "media.fal_image_submit",
+                json!({"service_id": service_id, "model": model, "prompt": prompt, "aspect_ratio": aspect_ratio, "size": size, "operation_id": operation_id, "cost_approved_by_user": true}),
+            )
+        }
+        QiCutImageJobsCommand::List { project } => (project, "media.fal_image_jobs", json!({})),
+        QiCutImageJobsCommand::Status {
+            project,
+            operation_id,
+        } => (
+            project,
+            "media.fal_image_status",
+            json!({"operation_id": operation_id}),
+        ),
+        QiCutImageJobsCommand::Take {
+            project,
+            operation_id,
+            asset_id,
+            import_operation_id,
+        } => (
+            project,
+            "media.fal_image_take",
+            json!({"operation_id": operation_id, "asset_id": asset_id, "import_operation_id": import_operation_id.unwrap_or_else(qicut_new_operation_id)}),
+        ),
+    };
+    qicut_mcp_cli_direct(&project, tool, arguments).await
+}
+
 async fn qicut_video_jobs_cli(command: QiCutVideoJobsCommand) -> anyhow::Result<ExitCode> {
     if let QiCutVideoJobsCommand::Submit {
         project,
@@ -2567,6 +2657,7 @@ async fn qicut_mcp_cli_direct(
             | "media.openrouter_video_take"
             | "media.fal_video_submit"
             | "media.volcengine_video_submit"
+            | "media.fal_image_take"
     ) {
         arguments["expected_revision"] = json!(snapshot.revision);
     }
