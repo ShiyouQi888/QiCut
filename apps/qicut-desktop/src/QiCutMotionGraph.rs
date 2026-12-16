@@ -500,6 +500,7 @@ fn qicut_motion_graph_property_bounds(
             6 => Some((0.0, 1.0)),
             _ => None,
         },
+        QiCutAnimatedProperty::FaceRetouch { parameter } => Some(parameter.bounds()),
         QiCutAnimatedProperty::Text | QiCutAnimatedProperty::CustomMaskCss => None,
     }
 }

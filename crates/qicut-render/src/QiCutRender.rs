@@ -4123,14 +4123,18 @@ impl QiCutRenderEngine {
                         })?;
                         let mut preview_rgba = preview.rgba;
                         if let Some(effect) = face_retouch_effect {
-                            let settings =
-                                qicut_face_retouch_settings(effect).ok_or_else(|| {
-                                    QiCutRenderError::InvalidEffect {
-                                        clip_id: clip.id.clone(),
-                                        message: "the face-retouch effect parameters are invalid"
-                                            .to_owned(),
-                                    }
-                                })?;
+                            let settings = qicut_face_retouch_settings_at(
+                                effect,
+                                &clip.animations,
+                                qicut_clip_animation_time(clip, time_us),
+                            )
+                            .ok_or_else(|| {
+                                QiCutRenderError::InvalidEffect {
+                                    clip_id: clip.id.clone(),
+                                    message: "the face-retouch effect parameters are invalid"
+                                        .to_owned(),
+                                }
+                            })?;
                             let retouched = qicut_vision::qicut_preview_face_retouch_frame(
                                 &path,
                                 source_time_us,
@@ -4211,7 +4215,12 @@ impl QiCutRenderEngine {
                                     .to_owned(),
                             });
                         }
-                        let settings = qicut_face_retouch_settings(effect).ok_or_else(|| {
+                        let settings = qicut_face_retouch_settings_at(
+                            effect,
+                            &clip.animations,
+                            qicut_clip_animation_time(clip, time_us),
+                        )
+                        .ok_or_else(|| {
                             QiCutRenderError::InvalidEffect {
                                 clip_id: clip.id.clone(),
                                 message: "the face-retouch effect parameters are invalid"
@@ -13082,4 +13091,29 @@ fn qicut_face_retouch_settings(
         shadow_color: qicut_vision::qicut_face_retouch_color_rgb(shadow_color)?,
         texture_retention: *texture_retention as f32,
     })
+}
+
+fn qicut_clip_animation_time(clip: &QiCutClip, timeline_time_us: u64) -> u64 {
+    clip.animation_offset_us
+        .saturating_add(timeline_time_us.saturating_sub(clip.start_us))
+}
+
+fn qicut_face_retouch_settings_at(
+    effect: &QiCutEffect,
+    animations: &[QiCutAnimationTrack],
+    animation_time_us: u64,
+) -> Option<qicut_vision::QiCutVisionFaceRetouchSettings> {
+    let mut sampled_effect = effect.clone();
+    for track in animations {
+        let QiCutAnimatedProperty::FaceRetouch { parameter } = track.property else {
+            continue;
+        };
+        let Some(QiCutValue::Scalar { value }) = track.sample(animation_time_us) else {
+            continue;
+        };
+        if !parameter.set_value(&mut sampled_effect, value) {
+            return None;
+        }
+    }
+    qicut_face_retouch_settings(&sampled_effect)
 }

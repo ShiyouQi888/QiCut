@@ -9,15 +9,18 @@ use std::{
 
 use qicut_core::QiCutProjectStore;
 use qicut_media::{QiCutMediaInfo, QiCutMediaProbe, QiCutVideoStream};
-use qicut_project::{QiCutAsset, QiCutAssetKind, QiCutClip, QiCutEffect, QiCutProject};
+use qicut_project::{
+    QiCutAsset, QiCutAssetKind, QiCutClip, QiCutEffect, QiCutProject, QiCutRational,
+};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
 use super::{QiCutRenderError, qicut_proxy};
 
-const QICUT_FACE_RETOUCH_PROXY_SCHEMA_VERSION: u32 = 4;
+const QICUT_FACE_RETOUCH_PROXY_SCHEMA_VERSION: u32 = 5;
 const QICUT_FACE_RETOUCH_PROXY_MAX_BYTES: u64 = 1 << 30;
+const QICUT_FACE_RETOUCH_PROXY_MAX_FRAMES: u64 = 108_000;
 
 static QICUT_FACE_RETOUCH_PROXY_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
@@ -32,6 +35,9 @@ struct QiCutFaceRetouchProxyIdentity<'a> {
     source_modified_unix_ns: u128,
     source_in_us: u64,
     source_out_us: u64,
+    animation_offset_us: u64,
+    playback_rate: QiCutRational,
+    animations: &'a [qicut_project::QiCutAnimationTrack],
     smooth: f64,
     light: f64,
     warm: f64,
@@ -138,6 +144,9 @@ pub(super) async fn qicut_resolve_face_retouch_proxy(
         source_modified_unix_ns,
         source_in_us: clip.source_in_us,
         source_out_us: clip.source_out_us,
+        animation_offset_us: clip.animation_offset_us,
+        playback_rate: clip.playback_rate,
+        animations: &clip.animations,
         smooth: *smooth,
         light: *light,
         warm: *warm,
@@ -201,7 +210,8 @@ pub(super) async fn qicut_resolve_face_retouch_proxy(
         fs::remove_file(&cache_path)?;
     }
 
-    qicut_vision::qicut_retouch_video_segment(
+    let frame_settings = qicut_face_retouch_frame_settings(clip, effect, source_video)?;
+    qicut_vision::qicut_retouch_video_segment_animated(
         source_path,
         &cache_path,
         clip.source_in_us,
@@ -248,6 +258,7 @@ pub(super) async fn qicut_resolve_face_retouch_proxy(
             )?,
             texture_retention: *texture_retention as f32,
         },
+        frame_settings,
     )
     .await
     .map_err(|error| {
@@ -279,6 +290,95 @@ pub(super) async fn qicut_resolve_face_retouch_proxy(
         qicut_proxy::qicut_prune_proxy_cache(cache_directory, &cache_file_name);
     }
     Ok((cache_path, cache_media))
+}
+
+fn qicut_face_retouch_frame_settings(
+    clip: &QiCutClip,
+    effect: &QiCutEffect,
+    source_video: &QiCutVideoStream,
+) -> Result<Vec<qicut_vision::QiCutVisionFaceRetouchSettings>, QiCutRenderError> {
+    if !clip.animations.iter().any(|track| {
+        matches!(
+            track.property,
+            qicut_project::QiCutAnimatedProperty::FaceRetouch { .. }
+        )
+    }) {
+        return Ok(Vec::new());
+    }
+    let rate = source_video
+        .frame_rate
+        .as_ref()
+        .filter(|rate| {
+            rate.numerator > 0
+                && rate.denominator > 0
+                && f64::from(rate.numerator) / f64::from(rate.denominator) <= 60.0
+        })
+        .ok_or_else(|| QiCutRenderError::InvalidEffect {
+            clip_id: clip.id.clone(),
+            message: "animated FaceRetouch requires a finite source rate up to 60 fps".to_owned(),
+        })?;
+    let duration_us = clip
+        .source_out_us
+        .checked_sub(clip.source_in_us)
+        .filter(|duration| *duration > 0)
+        .ok_or_else(|| QiCutRenderError::InvalidEffect {
+            clip_id: clip.id.clone(),
+            message: "FaceRetouch requires a positive source range".to_owned(),
+        })?;
+    let rate_denominator = 1_000_000_u128 * u128::from(rate.denominator);
+    let frame_count =
+        (u128::from(duration_us) * u128::from(rate.numerator)).div_ceil(rate_denominator);
+    if frame_count == 0 || frame_count > u128::from(QICUT_FACE_RETOUCH_PROXY_MAX_FRAMES) {
+        return Err(QiCutRenderError::InvalidEffect {
+            clip_id: clip.id.clone(),
+            message: format!(
+                "animated FaceRetouch is limited to {QICUT_FACE_RETOUCH_PROXY_MAX_FRAMES} source frames"
+            ),
+        });
+    }
+    let frame_count = usize::try_from(frame_count).map_err(|_| {
+        QiCutRenderError::Media("FaceRetouch frame schedule exceeds addressable memory".to_owned())
+    })?;
+    let mut settings_by_frame = Vec::new();
+    settings_by_frame
+        .try_reserve_exact(frame_count)
+        .map_err(|_| {
+            QiCutRenderError::Media("FaceRetouch frame schedule could not be allocated".to_owned())
+        })?;
+    for frame_index in 0..frame_count {
+        let source_offset_us = (frame_index as u128)
+            .checked_mul(1_000_000)
+            .and_then(|value| value.checked_mul(u128::from(rate.denominator)))
+            .and_then(|value| value.checked_div(u128::from(rate.numerator)))
+            .and_then(|value| u64::try_from(value).ok())
+            .ok_or_else(|| QiCutRenderError::InvalidEffect {
+                clip_id: clip.id.clone(),
+                message: "FaceRetouch source-frame time overflowed".to_owned(),
+            })?;
+        let timeline_offset_us = u128::from(source_offset_us)
+            .checked_mul(u128::from(clip.playback_rate.denominator))
+            .and_then(|value| value.checked_div(u128::from(clip.playback_rate.numerator)))
+            .and_then(|value| u64::try_from(value).ok())
+            .ok_or_else(|| QiCutRenderError::InvalidEffect {
+                clip_id: clip.id.clone(),
+                message: "FaceRetouch timeline-frame time overflowed".to_owned(),
+            })?;
+        let animation_time_us = clip
+            .animation_offset_us
+            .checked_add(timeline_offset_us)
+            .ok_or_else(|| QiCutRenderError::InvalidEffect {
+                clip_id: clip.id.clone(),
+                message: "FaceRetouch animation time overflowed".to_owned(),
+            })?;
+        let settings =
+            super::qicut_face_retouch_settings_at(effect, &clip.animations, animation_time_us)
+                .ok_or_else(|| QiCutRenderError::InvalidEffect {
+                    clip_id: clip.id.clone(),
+                    message: "the face-retouch effect parameters are invalid".to_owned(),
+                })?;
+        settings_by_frame.push(settings);
+    }
+    Ok(settings_by_frame)
 }
 
 async fn qicut_valid_face_retouch_proxy(

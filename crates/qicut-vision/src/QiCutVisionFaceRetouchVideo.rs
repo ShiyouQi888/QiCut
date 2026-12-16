@@ -170,6 +170,27 @@ pub async fn qicut_retouch_video_segment(
     source_out_us: u64,
     settings: QiCutVisionFaceRetouchSettings,
 ) -> Result<QiCutVisionFaceRetouchVideoResult, QiCutVisionError> {
+    qicut_retouch_video_segment_animated(
+        source_path,
+        output_path,
+        source_in_us,
+        source_out_us,
+        settings,
+        Vec::new(),
+    )
+    .await
+}
+
+/// Retouch a source range with one resolved settings value per decoded output frame.
+/// An empty schedule applies `settings` to every frame.
+pub async fn qicut_retouch_video_segment_animated(
+    source_path: impl AsRef<Path>,
+    output_path: impl AsRef<Path>,
+    source_in_us: u64,
+    source_out_us: u64,
+    settings: QiCutVisionFaceRetouchSettings,
+    frame_settings: Vec<QiCutVisionFaceRetouchSettings>,
+) -> Result<QiCutVisionFaceRetouchVideoResult, QiCutVisionError> {
     if source_out_us <= source_in_us {
         return Err(QiCutVisionError::InvalidInput(
             "face-retouch source_out_us must be greater than source_in_us".to_owned(),
@@ -240,6 +261,11 @@ pub async fn qicut_retouch_video_segment(
             "timeline face retouch is limited to {QICUT_FACE_RETOUCH_VIDEO_MAX_FRAMES} output frames"
         )));
     }
+    if frame_settings.len() > QICUT_FACE_RETOUCH_VIDEO_MAX_FRAMES as usize {
+        return Err(QiCutVisionError::InvalidInput(format!(
+            "timeline face retouch is limited to {QICUT_FACE_RETOUCH_VIDEO_MAX_FRAMES} scheduled frame settings"
+        )));
+    }
 
     let ffmpeg = env::var_os("QICUT_FFMPEG")
         .map(PathBuf::from)
@@ -260,6 +286,7 @@ pub async fn qicut_retouch_video_segment(
             rate.numerator,
             rate.denominator,
             settings,
+            &frame_settings,
         ),
     )
     .await
@@ -346,6 +373,7 @@ async fn qicut_process_face_retouch_video(
     rate_numerator: u32,
     rate_denominator: u32,
     settings: QiCutVisionFaceRetouchSettings,
+    frame_settings: &[QiCutVisionFaceRetouchSettings],
 ) -> Result<QiCutFaceRetouchVideoSummary, QiCutVisionError> {
     let rate = format!("{rate_numerator}/{rate_denominator}");
     let start = format!("{:.6}", source_in_us as f64 / 1_000_000.0);
@@ -443,9 +471,15 @@ async fn qicut_process_face_retouch_video(
                 "decoded video exceeded the {max_frames}-frame face-retouch limit"
             )));
         }
+        let frame_settings = usize::try_from(frame_count - 1)
+            .ok()
+            .and_then(|index| frame_settings.get(index))
+            .or_else(|| frame_settings.last())
+            .copied()
+            .unwrap_or(settings);
         let frame_rgb = std::mem::take(&mut frame);
         let processed = tokio::task::spawn_blocking(move || {
-            qicut_retouch_rgb_frame(&frame_rgb, width, height, settings)
+            qicut_retouch_rgb_frame(&frame_rgb, width, height, frame_settings)
         })
         .await
         .map_err(|error| QiCutVisionError::Worker(error.to_string()))??;

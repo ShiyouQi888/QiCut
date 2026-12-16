@@ -60,15 +60,15 @@ use qicut_project::{
     QiCutClipVisual, QiCutColorAdjust, QiCutColorAdjustField, QiCutColorCurveChannel,
     QiCutColorCurveKind, QiCutColorGradeLayer, QiCutColorWheelPatch, QiCutColorWheels,
     QiCutColorWheelsPatch, QiCutCornerRadii, QiCutCornerRadius, QiCutEasing, QiCutEffect,
-    QiCutFontStyle, QiCutKeyframe, QiCutLutSourceFormat, QiCutMask, QiCutMaskFade, QiCutMaskPoint,
-    QiCutMaskShape, QiCutMaskStroke, QiCutMaskStrokePosition, QiCutProject, QiCutRational,
-    QiCutReviewAnnotation, QiCutReviewRegion, QiCutReviewReply, QiCutSequence, QiCutTextAlign,
-    QiCutTextAnimation, QiCutTextTransform, QiCutTimelineMarker, QiCutTimelineMarkerAnchor,
-    QiCutTimelineMarkerColor, QiCutTimelineMovePreset, QiCutTimelineTransitionEdge,
-    QiCutTimelineTransitionKind, QiCutTrack, QiCutTrackKind, QiCutTransformAnchor, QiCutValue,
-    qicut_auto_time_caption_words, qicut_build_canvas_template, qicut_builtin_input_transform,
-    qicut_builtin_output_transform, qicut_canvas_material, qicut_canvas_template_catalog,
-    qicut_caption_cue_id, qicut_caption_visual_style_for_cue,
+    QiCutFaceRetouchParameter, QiCutFontStyle, QiCutKeyframe, QiCutLutSourceFormat, QiCutMask,
+    QiCutMaskFade, QiCutMaskPoint, QiCutMaskShape, QiCutMaskStroke, QiCutMaskStrokePosition,
+    QiCutProject, QiCutRational, QiCutReviewAnnotation, QiCutReviewRegion, QiCutReviewReply,
+    QiCutSequence, QiCutTextAlign, QiCutTextAnimation, QiCutTextTransform, QiCutTimelineMarker,
+    QiCutTimelineMarkerAnchor, QiCutTimelineMarkerColor, QiCutTimelineMovePreset,
+    QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrack, QiCutTrackKind,
+    QiCutTransformAnchor, QiCutValue, qicut_auto_time_caption_words, qicut_build_canvas_template,
+    qicut_builtin_input_transform, qicut_builtin_output_transform, qicut_canvas_material,
+    qicut_canvas_template_catalog, qicut_caption_cue_id, qicut_caption_visual_style_for_cue,
     qicut_caption_visual_style_from_styles, qicut_clip_motion_preset_catalog,
     qicut_convert_ctf_lut_to_cube, qicut_export_canvas_template, qicut_import_canvas_template,
     qicut_parse_subtitle_document, qicut_snap_clip_start_excluding,
@@ -18206,6 +18206,10 @@ pub(super) fn qicut_selected_clip_animation_value(
             QiCutAnimatedProperty::CustomMaskCss => Some(QiCutValue::CustomMaskCss {
                 value: clip.visual.custom_mask_css.clone(),
             }),
+            QiCutAnimatedProperty::FaceRetouch { parameter } => {
+                qicut_clip_face_retouch_effect_value(&clip.visual.effects, parameter)
+                    .map(|value| QiCutValue::Scalar { value })
+            }
             QiCutAnimatedProperty::Text => None,
             QiCutAnimatedProperty::StrokeTrimPercent => None,
         })?;
@@ -18331,6 +18335,10 @@ pub(super) fn qicut_selected_clip_static_transform_value(
         )),
         QiCutAnimatedProperty::CustomMaskCss => {
             serde_json::to_string(&clip.visual.custom_mask_css).ok()
+        }
+        QiCutAnimatedProperty::FaceRetouch { parameter } => {
+            qicut_clip_face_retouch_effect_value(&clip.visual.effects, parameter)
+                .map(|value| format!("{value:.3}"))
         }
         QiCutAnimatedProperty::Text => None,
         QiCutAnimatedProperty::StrokeTrimPercent => None,
@@ -18502,6 +18510,10 @@ pub(super) fn qicut_set_selected_clip_static_transform(
             {
                 qicut_set_clip_filter_effect(&mut visual.effects, property, value)?;
                 format!("Set clip {property:?} filter value to {value:.3}")
+            }
+            (QiCutAnimatedProperty::FaceRetouch { parameter }, QiCutValue::Scalar { value }) => {
+                qicut_set_clip_face_retouch_effect_value(&mut visual.effects, parameter, value)?;
+                format!("Set FaceRetouch {parameter:?} to {value:.3}")
             }
             _ => return Err("The selected transform value has an incompatible type".to_owned()),
         };
@@ -19421,6 +19433,16 @@ fn qicut_parse_clip_keyframe_value(
             let value = parse_number(value_text)?;
             if !(0.0..=64.0).contains(&value) {
                 return Err("Blur filter values must be between 0 and 64 pixels".to_owned());
+            }
+            Ok(QiCutValue::Scalar { value })
+        }
+        QiCutAnimatedProperty::FaceRetouch { parameter } => {
+            let value = parse_number(value_text)?;
+            let (minimum, maximum) = parameter.bounds();
+            if !(minimum..=maximum).contains(&value) {
+                return Err(format!(
+                    "Face retouch keyframes must be between {minimum} and {maximum}"
+                ));
             }
             Ok(QiCutValue::Scalar { value })
         }
@@ -25135,7 +25157,7 @@ fn qicut_composition_layer_animation_baseline(
         QiCutAnimatedProperty::CustomMaskCss => Some(QiCutValue::CustomMaskCss {
             value: visual.custom_mask_css.clone(),
         }),
-        QiCutAnimatedProperty::Text => None,
+        QiCutAnimatedProperty::FaceRetouch { .. } | QiCutAnimatedProperty::Text => None,
     }
 }
 
@@ -25237,7 +25259,7 @@ fn qicut_composition_layer_static_transform_value(
             qicut_clip_filter_effect_value(&visual.effects, property)
         )),
         QiCutAnimatedProperty::CustomMaskCss => serde_json::to_string(&visual.custom_mask_css).ok(),
-        QiCutAnimatedProperty::Text => None,
+        QiCutAnimatedProperty::FaceRetouch { .. } | QiCutAnimatedProperty::Text => None,
     }
 }
 
@@ -25804,6 +25826,30 @@ fn qicut_clip_drop_shadow_value_at(effects: &[QiCutEffect], shadow_index: usize)
         blue: 0.0,
         alpha: 0.0,
     })
+}
+
+fn qicut_clip_face_retouch_effect_value(
+    effects: &[QiCutEffect],
+    parameter: QiCutFaceRetouchParameter,
+) -> Option<f64> {
+    effects.iter().find_map(|effect| parameter.value(effect))
+}
+
+fn qicut_set_clip_face_retouch_effect_value(
+    effects: &mut [QiCutEffect],
+    parameter: QiCutFaceRetouchParameter,
+    value: f64,
+) -> Result<(), String> {
+    let effect = effects
+        .iter_mut()
+        .find(|effect| matches!(effect, QiCutEffect::FaceRetouch { .. }))
+        .ok_or_else(|| {
+            "Add a FaceRetouch effect before editing its animated channels".to_owned()
+        })?;
+    parameter
+        .set_value(effect, value)
+        .then_some(())
+        .ok_or_else(|| "The selected effect is not FaceRetouch".to_owned())
 }
 
 fn qicut_clip_filter_effect_value(effects: &[QiCutEffect], property: QiCutAnimatedProperty) -> f64 {

@@ -3201,6 +3201,33 @@ unsafe fn qicut_create_keyframe_controls(hwnd: HWND) {
     }
     let trim_label = qicut_wide("Stroke trim (0–100%)");
     unsafe { SendMessageW(combo, CB_ADDSTRING, 0, trim_label.as_ptr() as LPARAM) };
+    for label in [
+        "Face retouch smooth (0–1)",
+        "Face retouch light (0–1)",
+        "Face retouch warmth (-1–1)",
+        "Face retouch rosy (0–1)",
+        "Face retouch detail (0–1)",
+        "Face retouch evenness (0–1)",
+        "Face retouch blemish (0–1)",
+        "Face retouch highlights (0–1)",
+        "Face retouch dark circles (0–1)",
+        "Face retouch eye brightness (0–1)",
+        "Face retouch teeth (0–1)",
+        "Face retouch slim (0–1)",
+        "Face retouch jaw (0–1)",
+        "Face retouch chin (-1–1)",
+        "Face retouch eyes (0–1)",
+        "Face retouch nose (0–1)",
+        "Face retouch lip (0–1)",
+        "Face retouch blush (0–1)",
+        "Face retouch shadow (0–1)",
+        "Face retouch quality (0–1)",
+        "Protect glasses (0–1)",
+        "Texture retention (0–1)",
+    ] {
+        let value = qicut_wide(label);
+        unsafe { SendMessageW(combo, CB_ADDSTRING, 0, value.as_ptr() as LPARAM) };
+    }
     unsafe { SendMessageW(combo, CB_SETCURSEL, 0, 0) };
 
     let easing_combo = unsafe {
@@ -5843,6 +5870,10 @@ unsafe fn qicut_selected_keyframe_property(hwnd: HWND) -> qicut_project::QiCutAn
         index @ 25..=39 => qicut_project::QiCutAnimatedProperty::FilterDropShadowAt {
             index: (index - 24) as u8,
         },
+        index @ 44..=65 => qicut_project::QiCutAnimatedProperty::FaceRetouch {
+            parameter: qicut_project::QiCutFaceRetouchParameter::ALL
+                [usize::try_from(index - 44).unwrap_or_default()],
+        },
         _ => qicut_project::QiCutAnimatedProperty::Position,
     }
 }
@@ -5879,6 +5910,12 @@ unsafe fn qicut_set_keyframe_property(hwnd: HWND, property: qicut_project::QiCut
         qicut_project::QiCutAnimatedProperty::FilterDropShadow => 23,
         qicut_project::QiCutAnimatedProperty::FilterDropShadowAt { index } => {
             24 + usize::from(index)
+        }
+        qicut_project::QiCutAnimatedProperty::FaceRetouch { parameter } => {
+            44 + qicut_project::QiCutFaceRetouchParameter::ALL
+                .into_iter()
+                .position(|candidate| candidate == parameter)
+                .unwrap_or_default()
         }
         qicut_project::QiCutAnimatedProperty::CustomMaskCss => 24,
         qicut_project::QiCutAnimatedProperty::Text => return,

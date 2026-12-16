@@ -3,7 +3,9 @@
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use super::{QiCutAnimatedProperty, QiCutValue, qicut_custom_mask_css_is_valid};
+use super::{
+    QiCutAnimatedProperty, QiCutFaceRetouchParameter, QiCutValue, qicut_custom_mask_css_is_valid,
+};
 
 #[derive(Clone, Copy, Debug, Serialize, JsonSchema, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -64,6 +66,7 @@ pub struct QiCutAnimatedPropertyDescriptor {
 
 const QICUT_BOTH_VISUAL_TARGETS: &[&str] = &["clip", "composition_layer"];
 const QICUT_LAYER_TARGET_ONLY: &[&str] = &["composition_layer"];
+const QICUT_CLIP_TARGET_ONLY: &[&str] = &["clip"];
 
 macro_rules! descriptor {
     ($property:expr, $id:literal, $targets:expr, $kind:literal, $units:literal,
@@ -86,6 +89,29 @@ macro_rules! descriptor {
 pub fn qicut_animated_property_catalog() -> &'static [QiCutAnimatedPropertyDescriptor] {
     use QiCutAnimatedProperty as Property;
     use QiCutAnimatedPropertyValueRule as Rule;
+    use QiCutFaceRetouchParameter as Face;
+
+    macro_rules! face_retouch_descriptor {
+        ($parameter:ident) => {
+            QiCutAnimatedPropertyDescriptor {
+                property: Property::FaceRetouch {
+                    parameter: Face::$parameter
+                },
+                id: Face::$parameter.catalog_id(),
+                targets: QICUT_CLIP_TARGET_ONLY,
+                value_kind: "scalar",
+                units: "normalized_control",
+                value_rule: Rule::Scalar {
+                    minimum: Some(Face::$parameter.bounds().0),
+                    maximum: Some(Face::$parameter.bounds().1),
+                },
+                value_example: r#"{"kind":"scalar","value":0}"#,
+                target_requirements: "Video or overlay clip with a FaceRetouch effect.",
+                interpolation: "OpenFilm beauty variables switch at the eased midpoint; Hold keeps the prior value until the next keyframe.",
+                property_index_range: None,
+            }
+        };
+    }
 
     static CATALOG: &[QiCutAnimatedPropertyDescriptor] = &[
         descriptor!(
@@ -450,6 +476,28 @@ pub fn qicut_animated_property_catalog() -> &'static [QiCutAnimatedPropertyDescr
             "Video or overlay clip, or any composition layer.",
             "Linear and Bezier interpolate; Hold keeps the prior value."
         ),
+        face_retouch_descriptor!(Smooth),
+        face_retouch_descriptor!(Light),
+        face_retouch_descriptor!(Warm),
+        face_retouch_descriptor!(Rosy),
+        face_retouch_descriptor!(Detail),
+        face_retouch_descriptor!(Even),
+        face_retouch_descriptor!(Blemish),
+        face_retouch_descriptor!(Highlights),
+        face_retouch_descriptor!(DarkCircles),
+        face_retouch_descriptor!(EyeBright),
+        face_retouch_descriptor!(Teeth),
+        face_retouch_descriptor!(Slim),
+        face_retouch_descriptor!(Jaw),
+        face_retouch_descriptor!(Chin),
+        face_retouch_descriptor!(Eyes),
+        face_retouch_descriptor!(Nose),
+        face_retouch_descriptor!(Lip),
+        face_retouch_descriptor!(Blush),
+        face_retouch_descriptor!(Shadow),
+        face_retouch_descriptor!(Quality),
+        face_retouch_descriptor!(ProtectGlasses),
+        face_retouch_descriptor!(TextureRetention),
         descriptor!(
             Property::FilterBlurPx,
             "filter_blur_px",

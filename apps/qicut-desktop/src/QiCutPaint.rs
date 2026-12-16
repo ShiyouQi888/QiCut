@@ -2,8 +2,9 @@ use std::{ffi::c_void, mem::size_of, path::Path};
 
 use qicut_project::{
     QiCutAnimatedProperty, QiCutAssetKind, QiCutCanvasBoard, QiCutCanvasNode, QiCutCanvasNodeKind,
-    QiCutClip, QiCutClipSource, QiCutEffect, QiCutProject, QiCutReviewRegion, QiCutSequence,
-    QiCutTimelineMarkerColor, QiCutTrack, QiCutTrackKind, qicut_timeline_marker_position_us,
+    QiCutClip, QiCutClipSource, QiCutEffect, QiCutFaceRetouchParameter, QiCutProject,
+    QiCutReviewRegion, QiCutSequence, QiCutTimelineMarkerColor, QiCutTrack, QiCutTrackKind,
+    qicut_timeline_marker_position_us,
 };
 use windows_sys::Win32::{
     Foundation::{COLORREF, RECT},
@@ -8216,6 +8217,7 @@ fn qicut_timeline_keyframe_color(property: QiCutAnimatedProperty) -> COLORREF {
         | QiCutAnimatedProperty::RotationXDeg
         | QiCutAnimatedProperty::RotationYDeg => QICUT_ACCENT,
         QiCutAnimatedProperty::Opacity | QiCutAnimatedProperty::Text => QICUT_WAVEFORM,
+        QiCutAnimatedProperty::FaceRetouch { .. } => QICUT_VIDEO_TRACK,
         QiCutAnimatedProperty::MaskPosition
         | QiCutAnimatedProperty::MaskSize
         | QiCutAnimatedProperty::MaskRotationDeg
@@ -8271,6 +8273,30 @@ fn qicut_timeline_motion_property_label(property: QiCutAnimatedProperty) -> &'st
         QiCutAnimatedProperty::FilterGlowPx => "Glow",
         QiCutAnimatedProperty::FilterDropShadow
         | QiCutAnimatedProperty::FilterDropShadowAt { .. } => "Shadow",
+        QiCutAnimatedProperty::FaceRetouch { parameter } => match parameter {
+            QiCutFaceRetouchParameter::Smooth => "Face smooth",
+            QiCutFaceRetouchParameter::Light => "Face light",
+            QiCutFaceRetouchParameter::Warm => "Face warmth",
+            QiCutFaceRetouchParameter::Rosy => "Face rosy",
+            QiCutFaceRetouchParameter::Detail => "Face detail",
+            QiCutFaceRetouchParameter::Even => "Face evenness",
+            QiCutFaceRetouchParameter::Blemish => "Face blemish",
+            QiCutFaceRetouchParameter::Highlights => "Face highlights",
+            QiCutFaceRetouchParameter::DarkCircles => "Face dark circles",
+            QiCutFaceRetouchParameter::EyeBright => "Face eye brightness",
+            QiCutFaceRetouchParameter::Teeth => "Face teeth",
+            QiCutFaceRetouchParameter::Slim => "Face slim",
+            QiCutFaceRetouchParameter::Jaw => "Face jaw",
+            QiCutFaceRetouchParameter::Chin => "Face chin",
+            QiCutFaceRetouchParameter::Eyes => "Face eyes",
+            QiCutFaceRetouchParameter::Nose => "Face nose",
+            QiCutFaceRetouchParameter::Lip => "Face lip",
+            QiCutFaceRetouchParameter::Blush => "Face blush",
+            QiCutFaceRetouchParameter::Shadow => "Face shadow",
+            QiCutFaceRetouchParameter::Quality => "Face quality",
+            QiCutFaceRetouchParameter::ProtectGlasses => "Protect glasses",
+            QiCutFaceRetouchParameter::TextureRetention => "Texture retention",
+        },
         QiCutAnimatedProperty::Text => "Text",
     }
 }

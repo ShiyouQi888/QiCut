@@ -114,13 +114,13 @@ use qicut_project::{
     QiCutAnimatedProperty, QiCutAnimationTrack, QiCutAsset, QiCutAssetDimensions, QiCutAssetKind,
     QiCutBezierCurve, QiCutBlendMode, QiCutClip, QiCutClipSource, QiCutClipVisual,
     QiCutComposition, QiCutCornerRadii, QiCutCornerRadius, QiCutCrop, QiCutCustomMaskCss,
-    QiCutDiagnostic, QiCutEasing, QiCutEffect, QiCutFontStyle, QiCutKeyframe, QiCutLayer,
-    QiCutLayerContent, QiCutLayerVisual, QiCutMask, QiCutMaskShape, QiCutObjectFit,
-    QiCutObjectPosition, QiCutProject, QiCutProjectFont, QiCutRational, QiCutShape, QiCutTextAlign,
-    QiCutTextAnimation, QiCutTextDirection, QiCutTextGradientFill, QiCutTextGradientKind,
-    QiCutTextGradientRadialShape, QiCutTextGradientStop, QiCutTextOrder, QiCutTextPreset,
-    QiCutTextSplit, QiCutTextTransform, QiCutTrack, QiCutTrackKind, QiCutTransform3d,
-    QiCutTransformProjection, QiCutValue, qicut_parse_webvtt_document,
+    QiCutDiagnostic, QiCutEasing, QiCutEffect, QiCutFaceRetouchParameter, QiCutFontStyle,
+    QiCutKeyframe, QiCutLayer, QiCutLayerContent, QiCutLayerVisual, QiCutMask, QiCutMaskShape,
+    QiCutObjectFit, QiCutObjectPosition, QiCutProject, QiCutProjectFont, QiCutRational, QiCutShape,
+    QiCutTextAlign, QiCutTextAnimation, QiCutTextDirection, QiCutTextGradientFill,
+    QiCutTextGradientKind, QiCutTextGradientRadialShape, QiCutTextGradientStop, QiCutTextOrder,
+    QiCutTextPreset, QiCutTextSplit, QiCutTextTransform, QiCutTrack, QiCutTrackKind,
+    QiCutTransform3d, QiCutTransformProjection, QiCutValue, qicut_parse_webvtt_document,
 };
 use serde_json::Value;
 use thiserror::Error;
@@ -1034,7 +1034,57 @@ impl QiCutOpenFilmImporter {
             if animation_result.orthographic_rotation {
                 visual.transform_3d.projection = QiCutTransformProjection::Orthographic;
             }
-            let animations = animation_result.tracks;
+            let mut animations = animation_result.tracks;
+            if animations
+                .iter()
+                .any(|track| matches!(track.property, QiCutAnimatedProperty::FaceRetouch { .. }))
+                && !visual
+                    .effects
+                    .iter()
+                    .any(|effect| matches!(effect, QiCutEffect::FaceRetouch { .. }))
+            {
+                if visual.effects.len() < 64 {
+                    visual.effects.insert(
+                        0,
+                        QiCutEffect::FaceRetouch {
+                            smooth: 0.0,
+                            light: 0.0,
+                            warm: 0.0,
+                            rosy: 0.0,
+                            detail: 0.0,
+                            even: 0.0,
+                            blemish: 0.0,
+                            highlights: 0.0,
+                            dark_circles: 0.0,
+                            eye_bright: 0.0,
+                            teeth: 0.0,
+                            slim: 0.0,
+                            jaw: 0.0,
+                            chin: 0.0,
+                            eyes: 0.0,
+                            nose: 0.0,
+                            lip: 0.0,
+                            blush: 0.0,
+                            shadow: 0.0,
+                            quality: 0.0,
+                            protect_glasses: 1.0,
+                            lip_color: "#A62138".to_owned(),
+                            blush_color: "#C45970".to_owned(),
+                            shadow_color: "#72505B".to_owned(),
+                            texture_retention: 0.6,
+                        },
+                    );
+                } else {
+                    qicut_css_animation_warning(
+                        &element,
+                        &mut scan.diagnostics,
+                        "the native effect stack is full and cannot hold the required FaceRetouch effect",
+                    );
+                    animations.retain(|track| {
+                        !matches!(track.property, QiCutAnimatedProperty::FaceRetouch { .. })
+                    });
+                }
+            }
             let raw_id = element.attrs.get("id").map(String::as_str).unwrap_or("");
             let clip_id = qicut_unique_id("clip", raw_id, &mut used_ids);
             if !raw_id.is_empty() {
@@ -5590,6 +5640,7 @@ fn qicut_parse_css_keyframes(
                         | "border-radius"
                         | "transform"
                 ) && !(allow_stroke_trim && property == "--fx-trim")
+                    && qicut_openfilm_face_retouch_parameter(property).is_none()
             }) {
                 qicut_push_diagnostic(
                     diagnostics,
@@ -6494,6 +6545,35 @@ fn qicut_parse_css_keyframe_values(
                     1,
                     format!(
                         "@keyframes {animation_name} has an invalid {css_property} value: {message}."
+                    ),
+                );
+            }
+        }
+    }
+    for parameter in QiCutFaceRetouchParameter::ALL {
+        let css_property = parameter.openfilm_css_property();
+        if !keyframe_declarations
+            .iter()
+            .any(|(property, _)| property == css_property)
+        {
+            continue;
+        }
+        let property = QiCutAnimatedProperty::FaceRetouch { parameter };
+        let Some(value) = declaration(css_property) else {
+            continue;
+        };
+        match value.trim().parse::<f64>() {
+            Ok(value) if qicut_openfilm_face_retouch_value_in_range(property, value) => {
+                values.push((property, false, QiCutValue::Scalar { value }));
+            }
+            _ => {
+                invalid.push(property);
+                qicut_push_diagnostic(
+                    diagnostics,
+                    "invalid_css_keyframe_value",
+                    1,
+                    format!(
+                        "@keyframes {animation_name} has an invalid {css_property} value; use a finite number within the OpenFilm control range."
                     ),
                 );
             }
@@ -8839,6 +8919,9 @@ fn qicut_css_visual_animation_baseline(
             value: visual.border_radius_percent.unwrap_or_default(),
         },
         QiCutAnimatedProperty::StrokeTrimPercent => QiCutValue::Scalar { value: 100.0 },
+        QiCutAnimatedProperty::FaceRetouch { parameter } => QiCutValue::Scalar {
+            value: qicut_openfilm_face_retouch_baseline(visual, parameter),
+        },
         QiCutAnimatedProperty::FilterBrightness => QiCutValue::Scalar {
             value: visual
                 .effects
@@ -8998,6 +9081,17 @@ fn qicut_css_visual_animation_baseline(
             value: visual.custom_mask_css.clone(),
         },
     }
+}
+
+fn qicut_openfilm_face_retouch_baseline(
+    visual: &QiCutClipVisual,
+    parameter: QiCutFaceRetouchParameter,
+) -> f64 {
+    visual
+        .effects
+        .iter()
+        .find_map(|effect| parameter.value(effect))
+        .unwrap_or_else(|| parameter.default_value())
 }
 
 fn qicut_openfilm_visual_dimensions(
@@ -9320,6 +9414,21 @@ fn qicut_css_parse_fraction(value: &str) -> Result<f64, String> {
         return Err("filter amount must be between 0 and 1 (0% and 100%)".to_owned());
     }
     Ok(amount)
+}
+
+fn qicut_openfilm_face_retouch_parameter(css_property: &str) -> Option<QiCutAnimatedProperty> {
+    QiCutFaceRetouchParameter::ALL
+        .into_iter()
+        .find(|parameter| parameter.openfilm_css_property() == css_property)
+        .map(|parameter| QiCutAnimatedProperty::FaceRetouch { parameter })
+}
+
+fn qicut_openfilm_face_retouch_value_in_range(property: QiCutAnimatedProperty, value: f64) -> bool {
+    let QiCutAnimatedProperty::FaceRetouch { parameter } = property else {
+        return false;
+    };
+    let (minimum, maximum) = parameter.bounds();
+    value.is_finite() && (minimum..=maximum).contains(&value)
 }
 
 fn qicut_parse_css_filter_animation_value(

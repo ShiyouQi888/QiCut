@@ -3041,6 +3041,13 @@ impl QiCutAnimationTrack {
         if self.property == QiCutAnimatedProperty::Opacity {
             amount = amount.clamp(0.0, 1.0);
         }
+        if matches!(self.property, QiCutAnimatedProperty::FaceRetouch { .. }) {
+            return Some(if amount < 0.5 {
+                left.value.clone()
+            } else {
+                right.value.clone()
+            });
+        }
 
         match (&left.value, &right.value) {
             (
@@ -3237,7 +3244,246 @@ pub enum QiCutAnimatedProperty {
     FilterDropShadowAt {
         index: u8,
     },
+    /// One bounded numeric OpenFilm `--of-beauty-*` channel.
+    FaceRetouch {
+        parameter: QiCutFaceRetouchParameter,
+    },
     Text,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum QiCutFaceRetouchParameter {
+    Smooth,
+    Light,
+    Warm,
+    Rosy,
+    Detail,
+    Even,
+    Blemish,
+    Highlights,
+    DarkCircles,
+    EyeBright,
+    Teeth,
+    Slim,
+    Jaw,
+    Chin,
+    Eyes,
+    Nose,
+    Lip,
+    Blush,
+    Shadow,
+    Quality,
+    ProtectGlasses,
+    TextureRetention,
+}
+
+impl QiCutFaceRetouchParameter {
+    pub const ALL: [Self; 22] = [
+        Self::Smooth,
+        Self::Light,
+        Self::Warm,
+        Self::Rosy,
+        Self::Detail,
+        Self::Even,
+        Self::Blemish,
+        Self::Highlights,
+        Self::DarkCircles,
+        Self::EyeBright,
+        Self::Teeth,
+        Self::Slim,
+        Self::Jaw,
+        Self::Chin,
+        Self::Eyes,
+        Self::Nose,
+        Self::Lip,
+        Self::Blush,
+        Self::Shadow,
+        Self::Quality,
+        Self::ProtectGlasses,
+        Self::TextureRetention,
+    ];
+
+    pub const fn bounds(self) -> (f64, f64) {
+        match self {
+            Self::Warm | Self::Chin => (-1.0, 1.0),
+            _ => (0.0, 1.0),
+        }
+    }
+
+    pub const fn default_value(self) -> f64 {
+        match self {
+            Self::ProtectGlasses => 1.0,
+            Self::TextureRetention => 0.6,
+            _ => 0.0,
+        }
+    }
+
+    pub const fn catalog_id(self) -> &'static str {
+        match self {
+            Self::Smooth => "face_retouch_smooth",
+            Self::Light => "face_retouch_light",
+            Self::Warm => "face_retouch_warm",
+            Self::Rosy => "face_retouch_rosy",
+            Self::Detail => "face_retouch_detail",
+            Self::Even => "face_retouch_even",
+            Self::Blemish => "face_retouch_blemish",
+            Self::Highlights => "face_retouch_highlights",
+            Self::DarkCircles => "face_retouch_dark_circles",
+            Self::EyeBright => "face_retouch_eye_bright",
+            Self::Teeth => "face_retouch_teeth",
+            Self::Slim => "face_retouch_slim",
+            Self::Jaw => "face_retouch_jaw",
+            Self::Chin => "face_retouch_chin",
+            Self::Eyes => "face_retouch_eyes",
+            Self::Nose => "face_retouch_nose",
+            Self::Lip => "face_retouch_lip",
+            Self::Blush => "face_retouch_blush",
+            Self::Shadow => "face_retouch_shadow",
+            Self::Quality => "face_retouch_quality",
+            Self::ProtectGlasses => "face_retouch_protect_glasses",
+            Self::TextureRetention => "face_retouch_texture_retention",
+        }
+    }
+
+    pub const fn openfilm_css_property(self) -> &'static str {
+        match self {
+            Self::Smooth => "--of-beauty-smooth",
+            Self::Light => "--of-beauty-light",
+            Self::Warm => "--of-beauty-warm",
+            Self::Rosy => "--of-beauty-rosy",
+            Self::Detail => "--of-beauty-detail",
+            Self::Even => "--of-beauty-even",
+            Self::Blemish => "--of-beauty-blemish",
+            Self::Highlights => "--of-beauty-highlights",
+            Self::DarkCircles => "--of-beauty-dark-circles",
+            Self::EyeBright => "--of-beauty-eye-bright",
+            Self::Teeth => "--of-beauty-teeth",
+            Self::Slim => "--of-beauty-slim",
+            Self::Jaw => "--of-beauty-jaw",
+            Self::Chin => "--of-beauty-chin",
+            Self::Eyes => "--of-beauty-eyes",
+            Self::Nose => "--of-beauty-nose",
+            Self::Lip => "--of-beauty-lip",
+            Self::Blush => "--of-beauty-blush",
+            Self::Shadow => "--of-beauty-shadow",
+            Self::Quality => "--of-beauty-quality",
+            Self::ProtectGlasses => "--of-beauty-protect-glasses",
+            Self::TextureRetention => "--of-beauty-texture",
+        }
+    }
+
+    pub fn value(self, effect: &QiCutEffect) -> Option<f64> {
+        let QiCutEffect::FaceRetouch {
+            smooth,
+            light,
+            warm,
+            rosy,
+            detail,
+            even,
+            blemish,
+            highlights,
+            dark_circles,
+            eye_bright,
+            teeth,
+            slim,
+            jaw,
+            chin,
+            eyes,
+            nose,
+            lip,
+            blush,
+            shadow,
+            quality,
+            protect_glasses,
+            texture_retention,
+            ..
+        } = effect
+        else {
+            return None;
+        };
+        Some(match self {
+            Self::Smooth => *smooth,
+            Self::Light => *light,
+            Self::Warm => *warm,
+            Self::Rosy => *rosy,
+            Self::Detail => *detail,
+            Self::Even => *even,
+            Self::Blemish => *blemish,
+            Self::Highlights => *highlights,
+            Self::DarkCircles => *dark_circles,
+            Self::EyeBright => *eye_bright,
+            Self::Teeth => *teeth,
+            Self::Slim => *slim,
+            Self::Jaw => *jaw,
+            Self::Chin => *chin,
+            Self::Eyes => *eyes,
+            Self::Nose => *nose,
+            Self::Lip => *lip,
+            Self::Blush => *blush,
+            Self::Shadow => *shadow,
+            Self::Quality => *quality,
+            Self::ProtectGlasses => *protect_glasses,
+            Self::TextureRetention => *texture_retention,
+        })
+    }
+
+    pub fn set_value(self, effect: &mut QiCutEffect, value: f64) -> bool {
+        let QiCutEffect::FaceRetouch {
+            smooth,
+            light,
+            warm,
+            rosy,
+            detail,
+            even,
+            blemish,
+            highlights,
+            dark_circles,
+            eye_bright,
+            teeth,
+            slim,
+            jaw,
+            chin,
+            eyes,
+            nose,
+            lip,
+            blush,
+            shadow,
+            quality,
+            protect_glasses,
+            texture_retention,
+            ..
+        } = effect
+        else {
+            return false;
+        };
+        let target = match self {
+            Self::Smooth => smooth,
+            Self::Light => light,
+            Self::Warm => warm,
+            Self::Rosy => rosy,
+            Self::Detail => detail,
+            Self::Even => even,
+            Self::Blemish => blemish,
+            Self::Highlights => highlights,
+            Self::DarkCircles => dark_circles,
+            Self::EyeBright => eye_bright,
+            Self::Teeth => teeth,
+            Self::Slim => slim,
+            Self::Jaw => jaw,
+            Self::Chin => chin,
+            Self::Eyes => eyes,
+            Self::Nose => nose,
+            Self::Lip => lip,
+            Self::Blush => blush,
+            Self::Shadow => shadow,
+            Self::Quality => quality,
+            Self::ProtectGlasses => protect_glasses,
+            Self::TextureRetention => texture_retention,
+        };
+        *target = value;
+        true
+    }
 }
 
 impl QiCutAnimatedProperty {
@@ -4623,6 +4869,10 @@ impl QiCutProject {
                             animation_end_us,
                             track.kind,
                             clip.visual.mask,
+                            clip.visual
+                                .effects
+                                .iter()
+                                .any(|effect| matches!(effect, QiCutEffect::FaceRetouch { .. })),
                             &clip_path,
                             &mut diagnostics,
                         ),
@@ -6350,6 +6600,7 @@ fn validate_clip_animations(
     animation_end_us: u64,
     track_kind: QiCutTrackKind,
     mask: Option<QiCutMask>,
+    has_face_retouch: bool,
     clip_path: &str,
     diagnostics: &mut Vec<QiCutDiagnostic>,
 ) {
@@ -6409,13 +6660,26 @@ fn validate_clip_animations(
                         | QiCutAnimatedProperty::FilterBlurPx
                         | QiCutAnimatedProperty::FilterGlowPx
                         | QiCutAnimatedProperty::FilterDropShadow
+                        | QiCutAnimatedProperty::FaceRetouch { .. }
                 ))
         {
             push_diagnostic(
                 diagnostics,
                 "unsupported_clip_animation_property",
                 &path,
-                "Video and overlay clips support transform, opacity, and CSS filter keyframes.",
+                "Video and overlay clips support transform, opacity, CSS filters, and FaceRetouch channels when a FaceRetouch effect is present.",
+            );
+        }
+        if matches!(
+            animation.property,
+            QiCutAnimatedProperty::FaceRetouch { .. }
+        ) && !has_face_retouch
+        {
+            push_diagnostic(
+                diagnostics,
+                "face_retouch_animation_without_effect",
+                &path,
+                "FaceRetouch keyframes require a FaceRetouch effect on the clip.",
             );
         }
         if qicut_is_mask_animation(animation.property) && mask.is_none() {

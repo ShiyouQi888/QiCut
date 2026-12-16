@@ -17,6 +17,7 @@ pub use qicut_vision_face_retouch::{
 pub use qicut_vision_face_retouch_video::{
     QiCutVisionFaceRetouchFramePreview, QiCutVisionFaceRetouchVideoResult,
     qicut_preview_face_retouch_frame, qicut_retouch_video_segment,
+    qicut_retouch_video_segment_animated,
 };
 
 use std::{

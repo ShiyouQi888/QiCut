@@ -1101,6 +1101,7 @@ fn qicut_openfilm_animation_property_name(property: QiCutAnimatedProperty) -> Op
         QiCutAnimatedProperty::FilterGlowPx => "filter_glow",
         QiCutAnimatedProperty::FilterDropShadow => "filter_drop_shadow",
         QiCutAnimatedProperty::FilterDropShadowAt { .. } => return None,
+        QiCutAnimatedProperty::FaceRetouch { parameter } => return Some(parameter.catalog_id()),
         QiCutAnimatedProperty::MaskPosition
         | QiCutAnimatedProperty::MaskSize
         | QiCutAnimatedProperty::MaskRotationDeg
@@ -1329,6 +1330,11 @@ fn qicut_openfilm_animation_declaration(
         QiCutAnimatedProperty::FilterInvert => format!(
             "--fx-invert: {}%;",
             qicut_openfilm_animation_number(scalar? * 100.0)
+        ),
+        QiCutAnimatedProperty::FaceRetouch { parameter } => format!(
+            "{}: {};",
+            parameter.openfilm_css_property(),
+            qicut_openfilm_animation_number(scalar?)
         ),
         QiCutAnimatedProperty::FilterBlurPx => {
             format!("--fx-blur: {}px;", qicut_openfilm_animation_number(scalar?))
