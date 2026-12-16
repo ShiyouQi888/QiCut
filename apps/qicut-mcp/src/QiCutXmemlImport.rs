@@ -789,7 +789,7 @@ fn qicut_xmeml_read_audio_levels(
     Ok((gain, fade_in, fade_out))
 }
 
-fn qicut_xmeml_infer_audio_fades(
+pub(super) fn qicut_xmeml_infer_audio_fades(
     keyframes: &BTreeMap<u64, f64>,
     gain: f64,
     duration_us: u64,

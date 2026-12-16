@@ -4,8 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use qicut_core::QiCutTrackTransitionBatch;
 use qicut_project::{
-    QiCutAsset, QiCutAssetKind, QiCutCaptionCue, QiCutClip, QiCutClipSource, QiCutClipVisual,
-    QiCutProject, QiCutRational, QiCutTimelineTransitionKind, QiCutTrack, QiCutTrackKind,
+    QiCutAnimatedProperty, QiCutAnimationTrack, QiCutAsset, QiCutAssetKind, QiCutCaptionCue,
+    QiCutClip, QiCutClipSource, QiCutClipVisual, QiCutEasing, QiCutKeyframe, QiCutProject,
+    QiCutRational, QiCutTimelineTransitionKind, QiCutTrack, QiCutTrackKind, QiCutValue,
 };
 #[derive(Debug)]
 struct QiCutXmlNode {
@@ -855,12 +856,15 @@ fn qicut_fcpxml_import_media_item(
     let id = format!("{clip_id_prefix}-{:04}", *next_clip_number);
     *next_clip_number += 1;
     let mut visual = QiCutClipVisual::default();
+    let mut animations = Vec::new();
     if asset.kind != QiCutAssetKind::Audio {
         qicut_fcpxml_apply_transform(
             item,
             &mut visual,
             resolved.source_dimensions,
             sequence_dimensions,
+            &timing,
+            &mut animations,
             diagnostics,
         )?;
     }
@@ -872,8 +876,11 @@ fn qicut_fcpxml_import_media_item(
     {
         visual.opacity = qicut_fcpxml_finite_value(amount, "adjust-blend amount")?.clamp(0.0, 1.0);
     }
-    let audio_gain = match asset.kind {
-        QiCutAssetKind::Audio => qicut_fcpxml_read_audio_gain(item, diagnostics)?,
+    if asset.kind != QiCutAssetKind::Audio {
+        qicut_fcpxml_read_opacity_keys(item, &timing, &mut animations, diagnostics)?;
+    }
+    let (audio_gain, audio_fade_in_us, audio_fade_out_us) = match asset.kind {
+        QiCutAssetKind::Audio => qicut_fcpxml_read_audio_gain(item, &timing, diagnostics)?,
         QiCutAssetKind::Video => item
             .descendants()
             .find(|child| {
@@ -881,10 +888,10 @@ fn qicut_fcpxml_import_media_item(
                     && child.tag_name().name() == "audio"
                     && child.attribute("ref") == Some(resource_id)
             })
-            .map(|audio| qicut_fcpxml_read_audio_gain(audio, diagnostics))
+            .map(|audio| qicut_fcpxml_read_audio_gain(audio, &timing, diagnostics))
             .transpose()?
-            .unwrap_or(1.0),
-        QiCutAssetKind::Image => 1.0,
+            .unwrap_or((1.0, 0, 0)),
+        QiCutAssetKind::Image => (1.0, 0, 0),
     };
     let clip = QiCutClip {
         id,
@@ -899,8 +906,8 @@ fn qicut_fcpxml_import_media_item(
         enabled: timing.enabled,
         audio_gain,
         audio_pan: 0.0,
-        audio_fade_in_us: 0,
-        audio_fade_out_us: 0,
+        audio_fade_in_us,
+        audio_fade_out_us,
         audio_fade_origin_duration_us: 0,
         audio_fade_offset_us: 0,
         visual_fade_in_us: 0,
@@ -908,7 +915,7 @@ fn qicut_fcpxml_import_media_item(
         visual_fade_origin_duration_us: 0,
         visual_fade_offset_us: 0,
         visual,
-        animations: Vec::new(),
+        animations,
         motion_presets: Vec::new(),
         animation_offset_us: 0,
     };
@@ -993,6 +1000,8 @@ fn qicut_fcpxml_apply_transform(
     visual: &mut QiCutClipVisual,
     source_dimensions: Option<(u32, u32)>,
     sequence_dimensions: (u32, u32),
+    timing: &QiCutFcpxmlTiming,
+    animations: &mut Vec<QiCutAnimationTrack>,
     diagnostics: &mut BTreeSet<String>,
 ) -> Result<(), String> {
     let Some(media_node) = qicut_fcpxml_primary_media_node(item) else {
@@ -1013,12 +1022,6 @@ fn qicut_fcpxml_apply_transform(
         return Ok(());
     }
     let transform = transforms[0];
-    if transform.children().any(|child| child.is_element()) {
-        diagnostics.insert(
-            "FCPXML animated transform was omitted; native geometry was left unchanged.".to_owned(),
-        );
-        return Ok(());
-    }
     if transform
         .attributes
         .keys()
@@ -1090,6 +1093,103 @@ fn qicut_fcpxml_apply_transform(
     visual.x_px = f64::from(sequence_dimensions.0) / 2.0 + position.0 - f64::from(width_px) / 2.0;
     visual.y_px = f64::from(sequence_dimensions.1) / 2.0 - position.1 - f64::from(height_px) / 2.0;
     visual.rotation_deg = rotation;
+    let source_end = timing
+        .source_in_us
+        .checked_add(qicut_fcpxml_multiply_by_rate(
+            timing.duration_us,
+            timing.playback_rate,
+        )?)
+        .ok_or_else(|| "FCPXML transform source range overflows".to_owned())?;
+    for parameter in transform
+        .children()
+        .filter(|child| child.tag_name().name() == "param")
+    {
+        let property = match parameter.attribute("name") {
+            Some("position") => QiCutAnimatedProperty::Position,
+            Some("scale") => QiCutAnimatedProperty::Scale,
+            Some("rotation") => QiCutAnimatedProperty::RotationDeg,
+            _ => {
+                diagnostics.insert(
+                    "FCPXML transform contains an unsupported animated parameter.".to_owned(),
+                );
+                continue;
+            }
+        };
+        let mut keys = BTreeMap::new();
+        for key in parameter
+            .descendants()
+            .filter(|child| child.tag_name().name() == "keyframe")
+        {
+            let time = qicut_fcpxml_time_attribute(key, "time")?;
+            if time < timing.source_in_us || time > source_end {
+                diagnostics.insert(
+                    "FCPXML transform keyframes outside the clip source range were omitted."
+                        .to_owned(),
+                );
+                continue;
+            }
+            if key
+                .attribute("interp")
+                .is_some_and(|interp| interp != "linear")
+            {
+                diagnostics.insert(
+                    "FCPXML transform keyframe interpolation was mapped to linear.".to_owned(),
+                );
+            }
+            let raw = qicut_xml_required_attribute(key, "value")?;
+            let value = match property {
+                QiCutAnimatedProperty::Position => {
+                    let (x, y) = qicut_fcpxml_parse_pair_attribute(
+                        Some(raw),
+                        "position keyframe",
+                        (0.0, 0.0),
+                    )?;
+                    QiCutValue::Vector2 {
+                        x: f64::from(sequence_dimensions.0) / 2.0 + x - f64::from(width_px) / 2.0,
+                        y: f64::from(sequence_dimensions.1) / 2.0 - y - f64::from(height_px) / 2.0,
+                    }
+                }
+                QiCutAnimatedProperty::Scale => {
+                    let (x, y) =
+                        qicut_fcpxml_parse_pair_attribute(Some(raw), "scale keyframe", (1.0, 1.0))?;
+                    if x <= 0.0 || y <= 0.0 {
+                        return Err("FCPXML scale keyframes must be positive".to_owned());
+                    }
+                    QiCutValue::Vector2 {
+                        x: x / scale.0,
+                        y: y / scale.1,
+                    }
+                }
+                _ => QiCutValue::Scalar {
+                    value: qicut_fcpxml_finite_value(raw, "rotation keyframe")?,
+                },
+            };
+            let at_us =
+                qicut_fcpxml_divide_by_rate(time - timing.source_in_us, timing.playback_rate)?;
+            keys.insert(at_us, value);
+            if keys.len() > 2048 {
+                return Err("FCPXML transform exceeds 2048 keyframes per property".to_owned());
+            }
+        }
+        if !keys.is_empty() {
+            if animations.iter().any(|track| track.property == property) {
+                diagnostics.insert("Duplicate FCPXML transform animation was omitted.".to_owned());
+                continue;
+            }
+            animations.push(QiCutAnimationTrack {
+                property,
+                keyframes: keys
+                    .into_iter()
+                    .map(|(at_us, value)| QiCutKeyframe {
+                        at_us,
+                        value,
+                        easing: QiCutEasing::Linear,
+                        bezier: None,
+                    })
+                    .collect(),
+            });
+        }
+    }
     Ok(())
 }
 
@@ -1495,19 +1595,31 @@ fn qicut_fcpxml_global_diagnostics(root: &QiCutXmlNode) -> BTreeSet<String> {
             | "adjust-crop" | "adjust-pan" | "adjust-balance" | "adjust-volume"
             | "adjust-blend" => {
                 if node.tag_name().name() == "adjust-transform"
-                    && node.children().all(|child| !child.is_element())
+                    && node.children().all(|child| {
+                        child.tag_name().name() == "param"
+                            && matches!(
+                                child.attribute("name"),
+                                Some("position" | "scale" | "rotation")
+                            )
+                    })
                 {
                     continue;
                 }
                 if node.tag_name().name() == "adjust-blend"
-                    && node.attribute("amount").is_some()
-                    && node.children().next().is_none()
+                    && node.children().all(|child| {
+                        child.tag_name().name() == "param"
+                            && child.attribute("name") == Some("amount")
+                    })
+                    && (node.attribute("amount").is_some() || node.children().next().is_some())
                 {
                     continue;
                 }
                 if node.tag_name().name() == "adjust-volume"
-                    && node.attribute("amount").is_some()
-                    && node.children().next().is_none()
+                    && (node.attribute("amount").is_some() || node.children().next().is_some())
+                    && node.children().all(|child| {
+                        child.tag_name().name() == "param"
+                            && child.attribute("name") == Some("amount")
+                    })
                 {
                     continue;
                 }
@@ -1522,35 +1634,159 @@ fn qicut_fcpxml_global_diagnostics(root: &QiCutXmlNode) -> BTreeSet<String> {
     diagnostics
 }
 
+fn qicut_fcpxml_read_opacity_keys(
+    item: &QiCutXmlNode,
+    timing: &QiCutFcpxmlTiming,
+    animations: &mut Vec<QiCutAnimationTrack>,
+    diagnostics: &mut BTreeSet<String>,
+) -> Result<(), String> {
+    let Some(adjustment) = item
+        .descendants()
+        .find(|node| node.tag_name().name() == "adjust-blend")
+    else {
+        return Ok(());
+    };
+    let Some(animation) = adjustment
+        .descendants()
+        .find(|node| node.tag_name().name() == "keyframeAnimation")
+    else {
+        return Ok(());
+    };
+    let source_end = timing
+        .source_in_us
+        .checked_add(qicut_fcpxml_multiply_by_rate(
+            timing.duration_us,
+            timing.playback_rate,
+        )?)
+        .ok_or_else(|| "FCPXML opacity source range overflows".to_owned())?;
+    let mut keys = BTreeMap::new();
+    for key in animation
+        .children()
+        .filter(|node| node.tag_name().name() == "keyframe")
+    {
+        let time = qicut_fcpxml_time_attribute(key, "time")?;
+        let value = qicut_fcpxml_finite_value(
+            qicut_xml_required_attribute(key, "value")?,
+            "opacity keyframe",
+        )?;
+        if !(0.0..=1.0).contains(&value) {
+            return Err("FCPXML opacity keyframes must be between 0 and 1".to_owned());
+        }
+        if time < timing.source_in_us || time > source_end {
+            diagnostics.insert(
+                "FCPXML opacity keyframes outside the clip source range were omitted.".to_owned(),
+            );
+            continue;
+        }
+        if key
+            .attribute("interp")
+            .is_some_and(|interp| interp != "linear")
+        {
+            diagnostics
+                .insert("FCPXML opacity keyframe interpolation was mapped to linear.".to_owned());
+        }
+        let at_us = qicut_fcpxml_divide_by_rate(time - timing.source_in_us, timing.playback_rate)?;
+        keys.insert(at_us, value);
+        if keys.len() > 2048 {
+            return Err("FCPXML opacity exceeds 2048 keyframes".to_owned());
+        }
+    }
+    if !keys.is_empty() {
+        animations.push(QiCutAnimationTrack {
+            property: QiCutAnimatedProperty::Opacity,
+            keyframes: keys
+                .into_iter()
+                .map(|(at_us, value)| QiCutKeyframe {
+                    at_us,
+                    value: QiCutValue::Scalar { value },
+                    easing: QiCutEasing::Linear,
+                    bezier: None,
+                })
+                .collect(),
+        });
+    }
+    Ok(())
+}
+
 fn qicut_fcpxml_read_audio_gain(
     node: &QiCutXmlNode,
+    timing: &QiCutFcpxmlTiming,
     diagnostics: &mut BTreeSet<String>,
-) -> Result<f64, String> {
+) -> Result<(f64, u64, u64), String> {
     let mut gain = 1.0;
+    let mut fade_in = 0;
+    let mut fade_out = 0;
     for adjustment in node
         .descendants()
         .filter(|child| child.is_element() && child.tag_name().name() == "adjust-volume")
     {
-        if adjustment.children().any(|child| child.is_element()) {
-            diagnostics.insert(
-                "FCPXML animated audio gain was omitted; imported clips use a static gain."
-                    .to_owned(),
-            );
-            continue;
-        }
         if let Some(amount) = adjustment.attribute("amount") {
-            let decibels = amount
-                .strip_suffix("dB")
-                .unwrap_or(amount)
-                .parse::<f64>()
-                .map_err(|_| "FCPXML audio gain amount is invalid".to_owned())?;
-            if !decibels.is_finite() || !(-120.0..=24.0).contains(&decibels) {
-                return Err("FCPXML audio gain must be between -120 dB and +24 dB".to_owned());
+            gain *= qicut_fcpxml_db_gain(amount)?;
+        }
+        let Some(animation) = adjustment
+            .descendants()
+            .find(|child| child.tag_name().name() == "keyframeAnimation")
+        else {
+            continue;
+        };
+        let source_end = timing
+            .source_in_us
+            .checked_add(qicut_fcpxml_multiply_by_rate(
+                timing.duration_us,
+                timing.playback_rate,
+            )?)
+            .ok_or_else(|| "FCPXML audio source range overflows".to_owned())?;
+        let mut keys = BTreeMap::new();
+        for key in animation
+            .children()
+            .filter(|child| child.tag_name().name() == "keyframe")
+        {
+            let time = qicut_fcpxml_time_attribute(key, "time")?;
+            if time < timing.source_in_us || time > source_end {
+                diagnostics.insert(
+                    "FCPXML audio keyframes outside the clip source range were omitted.".to_owned(),
+                );
+                continue;
             }
-            gain *= 10.0_f64.powf(decibels / 20.0);
+            let value = qicut_fcpxml_db_gain(qicut_xml_required_attribute(key, "value")?)?;
+            keys.insert(
+                qicut_fcpxml_divide_by_rate(time - timing.source_in_us, timing.playback_rate)?,
+                value,
+            );
+            if keys.len() > 2048 {
+                return Err("FCPXML audio exceeds 2048 keyframes".to_owned());
+            }
+        }
+        if let Some(maximum) = keys.values().copied().reduce(f64::max) {
+            let (incoming, outgoing, supported) =
+                super::qicut_xmeml_import::qicut_xmeml_infer_audio_fades(
+                    &keys,
+                    maximum,
+                    timing.duration_us,
+                );
+            if supported {
+                gain *= maximum;
+                fade_in = incoming;
+                fade_out = outgoing;
+            } else {
+                diagnostics.insert("FCPXML audio automation is not a linear fade envelope; only static gain was imported.".to_owned());
+            }
         }
     }
-    Ok(gain.clamp(0.0, 16.0))
+    Ok((gain.clamp(0.0, 16.0), fade_in, fade_out))
+}
+
+fn qicut_fcpxml_db_gain(amount: &str) -> Result<f64, String> {
+    let decibels =
+        qicut_fcpxml_finite_value(amount.strip_suffix("dB").unwrap_or(amount), "audio gain")?;
+    if !(-120.0..=24.0).contains(&decibels) {
+        return Err("FCPXML audio gain must be between -120 dB and +24 dB".to_owned());
+    }
+    Ok(if decibels <= -120.0 {
+        0.0
+    } else {
+        10.0_f64.powf(decibels / 20.0)
+    })
 }
 
 fn qicut_fcpxml_primary_media_node(node: &QiCutXmlNode) -> Option<&QiCutXmlNode> {
