@@ -70,6 +70,21 @@ try {
     $videoStream = $probe.streams | Where-Object codec_type -eq 'video' | Select-Object -First 1
     $audioStream = $probe.streams | Where-Object codec_type -eq 'audio' | Select-Object -First 1
     if ($LASTEXITCODE -ne 0 -or $videoStream.codec_name -ne 'h264' -or $videoStream.width -ne 320 -or $videoStream.height -ne 180 -or $audioStream.codec_name -ne 'aac') { throw 'Export stream validation failed' }
+    $pixels = Join-Path $root 'QiCut-preview.rgb'
+    & ffmpeg -v error -i (Join-Path $root 'exports\QiCut-smoke.png') -frames:v 1 -f rawvideo -pix_fmt rgb24 $pixels
+    if ($LASTEXITCODE -ne 0) { throw 'Preview pixel decoding failed' }
+    $rgb = [System.IO.File]::ReadAllBytes($pixels)
+    $center = (90 * 320 + 160) * 3
+    if ($rgb.Length -ne (320 * 180 * 3) -or $rgb[$center + 2] -lt 200 -or $rgb[$center] -gt 40) { throw 'Preview color validation failed' }
+    $pcm = Join-Path $root 'QiCut-mix.pcm'
+    & ffmpeg -v error -i (Join-Path $root 'exports\QiCut-smoke-render.mp4') -map 0:a:0 -ac 1 -ar 48000 -f s16le $pcm
+    if ($LASTEXITCODE -ne 0) { throw 'Audio decoding failed' }
+    $samples = [System.IO.File]::ReadAllBytes($pcm)
+    $peak = 0
+    for ($i = 0; $i + 1 -lt $samples.Length; $i += 2) {
+        $peak = [Math]::Max($peak, [Math]::Abs([int][BitConverter]::ToInt16($samples, $i)))
+    }
+    if ($peak -lt 100) { throw 'Export audio is silent' }
     Write-Output 'QiCut media smoke check passed'
 } finally {
     if (-not $process.HasExited) { $process.Kill(); $process.WaitForExit() }
