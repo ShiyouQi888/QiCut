@@ -169,6 +169,8 @@ pub enum QiCutOpenFilmError {
     InvalidFilmPath,
     #[error("project ID and name must not be empty")]
     InvalidProjectIdentity,
+    #[error("standalone OpenFilm page could not be imported: {0}")]
+    StandalonePage(String),
 }
 
 #[derive(Clone, Copy)]
@@ -524,6 +526,87 @@ impl QiCutOpenFilmImporter {
         let mut imported_clip_count = 0_usize;
         let mut skipped_element_count = 0_usize;
         let mut stage_camera_enabled_by_css = false;
+
+        // A standalone OpenFilm page has no timeline sections. Convert its static DOM
+        // into an editable composition and place it on the main sequence.
+        if scan.elements.is_empty()
+            && scan
+                .sections
+                .iter()
+                .all(|section| section.caption_tracks.is_empty())
+        {
+            let page_scan = qicut_scan_openfilm_html(&html, true);
+            let metadata =
+                qicut_static_page_metadata(&page_scan.script_text, page_scan.script_text_truncated);
+            let duration_us = metadata.duration_us.unwrap_or(5_000_000);
+            if metadata.duration_us.is_none() {
+                qicut_push_diagnostic(
+                    &mut scan.diagnostics,
+                    "standalone_duration_defaulted",
+                    1,
+                    "The standalone page has no literal window.film.duration; a five-second duration was used.",
+                );
+            }
+            let page = QiCutStaticPageSource {
+                relative_path: "film.html".to_owned(),
+                path: film_path.clone(),
+                scan: page_scan,
+            };
+            let (composition, (_, diagnostics)) = self
+                .qicut_build_static_page_composition(QiCutPageImportContext {
+                    root,
+                    page,
+                    page_duration_us: duration_us,
+                    clip_duration_us: duration_us,
+                    raw_overrides: None,
+                    fallback_dimensions: (sequence_width, sequence_height),
+                    line: 1,
+                    used_ids: &mut used_ids,
+                    assets: &mut assets,
+                    asset_indices: &mut asset_indices,
+                    media_infos: &mut media_infos,
+                    project_fonts: &mut project.fonts,
+                    font_budget: &mut font_budget,
+                    created_font_files: &mut created_font_files,
+                })
+                .await
+                .map_err(QiCutOpenFilmError::StandalonePage)?;
+            scan.diagnostics.extend(diagnostics);
+            let clip = QiCutClip {
+                id: qicut_unique_id("clip", "standalone", &mut used_ids),
+                source: QiCutClipSource::Composition {
+                    composition_id: composition.id.clone(),
+                },
+                start_us: 0,
+                source_in_us: 0,
+                source_out_us: duration_us,
+                playback_rate: QiCutRational::ONE,
+                enabled: true,
+                link_group_id: None,
+                audio_gain: 1.0,
+                audio_pan: 0.0,
+                audio_fade_in_us: 0,
+                audio_fade_out_us: 0,
+                audio_fade_origin_duration_us: 0,
+                audio_fade_offset_us: 0,
+                visual_fade_in_us: 0,
+                visual_fade_out_us: 0,
+                visual_fade_origin_duration_us: 0,
+                visual_fade_offset_us: 0,
+                visual: Default::default(),
+                animations: Vec::new(),
+                motion_presets: Vec::new(),
+                animation_offset_us: 0,
+            };
+            project.compositions.push(composition);
+            scan.sections.clear();
+            scan.sections.push(QiCutOpenFilmSection {
+                visual_clips: vec![clip],
+                line: 1,
+                ..Default::default()
+            });
+            imported_clip_count += 1;
+        }
 
         for element in scan.elements.clone() {
             let declarations =
