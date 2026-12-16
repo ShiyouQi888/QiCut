@@ -1,8 +1,18 @@
 //! Bounded native file attachment selection for QiCut's AI workspace.
 
-use std::{ffi::OsString, mem::size_of, os::windows::ffi::OsStringExt, path::PathBuf, slice};
+use std::{
+    ffi::OsString,
+    fs,
+    mem::size_of,
+    os::windows::{ffi::OsStringExt, fs::MetadataExt},
+    path::{Path, PathBuf},
+    slice,
+};
 
-use super::qicut_agent_runtime::QICUT_AGENT_MAX_VISUAL_INPUT_BYTES;
+use super::qicut_agent_runtime::{
+    QICUT_AGENT_MAX_TEXT_DOCUMENT_BYTES, QICUT_AGENT_MAX_VISUAL_INPUT_BYTES,
+    QiCutAgentTextAttachment, qicut_agent_prepare_text_attachment_named,
+};
 use windows_sys::Win32::{
     Foundation::HWND,
     System::{
@@ -77,6 +87,300 @@ pub(super) unsafe fn qicut_agent_take_dropped_files(drop: HDROP) -> Vec<PathBuf>
     }
     unsafe { DragFinish(drop) };
     paths
+}
+
+pub(super) fn qicut_agent_prepare_folder_context(
+    root: &Path,
+) -> Result<QiCutAgentTextAttachment, String> {
+    const QICUT_AGENT_FOLDER_MAX_ENTRIES: usize = 8_192;
+    const QICUT_AGENT_FOLDER_MAX_FILES: usize = 512;
+    const QICUT_AGENT_FOLDER_MAX_DEPTH: usize = 16;
+    const QICUT_AGENT_FOLDER_FILE_BYTES: usize = 32 << 10;
+    const QICUT_AGENT_FOLDER_CONTEXT_BYTES: usize = 256 << 10;
+
+    let metadata = fs::symlink_metadata(root)
+        .map_err(|error| format!("QiCut could not inspect the dropped folder: {error}"))?;
+    if !metadata.is_dir() || qicut_agent_is_reparse_point(&metadata) {
+        return Err("Drop a regular folder; QiCut does not follow folder links".to_owned());
+    }
+    let mut directories = vec![(root.to_path_buf(), 0_usize)];
+    let mut text_files = Vec::<(String, PathBuf)>::new();
+    let mut visited_entries = 0_usize;
+    let mut truncated = false;
+
+    while let Some((directory, depth)) = directories.pop() {
+        if depth >= QICUT_AGENT_FOLDER_MAX_DEPTH {
+            truncated = true;
+            continue;
+        }
+        let Ok(directory_entries) = fs::read_dir(&directory) else {
+            truncated = true;
+            continue;
+        };
+        let mut entries = Vec::new();
+        for entry in directory_entries {
+            visited_entries = visited_entries.saturating_add(1);
+            if visited_entries > QICUT_AGENT_FOLDER_MAX_ENTRIES {
+                truncated = true;
+                break;
+            }
+            match entry {
+                Ok(entry) => entries.push(entry),
+                Err(_) => truncated = true,
+            }
+        }
+        entries.sort_by_key(|entry| entry.file_name());
+
+        let mut discovered_directories = Vec::new();
+        for entry in entries {
+            let name = entry.file_name();
+            let name_text = name.to_string_lossy();
+            let lower_name = name_text.to_ascii_lowercase();
+            let path = entry.path();
+            let Ok(metadata) = fs::symlink_metadata(&path) else {
+                truncated = true;
+                continue;
+            };
+            if qicut_agent_is_reparse_point(&metadata) || qicut_agent_is_hidden(&metadata) {
+                truncated = true;
+                continue;
+            }
+            if metadata.is_dir() {
+                if qicut_agent_folder_directory_is_ignored(&lower_name) {
+                    truncated = true;
+                    continue;
+                }
+                discovered_directories.push((path, depth.saturating_add(1)));
+            } else if metadata.is_file() {
+                if qicut_agent_folder_text_file_is_supported(&path, &lower_name) {
+                    let relative = path
+                        .strip_prefix(root)
+                        .unwrap_or(&path)
+                        .components()
+                        .map(|component| component.as_os_str().to_string_lossy())
+                        .collect::<Vec<_>>()
+                        .join("/");
+                    text_files.push((relative, path));
+                    if text_files.len() >= QICUT_AGENT_FOLDER_MAX_FILES {
+                        truncated = true;
+                        break;
+                    }
+                } else {
+                    truncated = true;
+                }
+            } else {
+                truncated = true;
+            }
+        }
+        discovered_directories.reverse();
+        directories.extend(discovered_directories);
+        if visited_entries > QICUT_AGENT_FOLDER_MAX_ENTRIES
+            || text_files.len() >= QICUT_AGENT_FOLDER_MAX_FILES
+        {
+            break;
+        }
+    }
+
+    text_files.sort_by_key(|(relative, _)| {
+        let lower = relative.to_ascii_lowercase();
+        let file_name = lower.rsplit('/').next().unwrap_or(&lower);
+        let priority = if matches!(
+            file_name,
+            "agents.md" | "claude.md" | "readme.md" | "cargo.toml" | "package.json" | "go.mod"
+        ) {
+            0
+        } else if file_name.ends_with(".md") || file_name.ends_with(".mdx") {
+            1
+        } else {
+            2
+        };
+        (priority, relative.matches('/').count(), lower)
+    });
+
+    let folder_name = root
+        .file_name()
+        .map(|name| name.to_string_lossy())
+        .filter(|name| !name.trim().is_empty())
+        .map(|name| qicut_agent_bounded_folder_name(&name))
+        .unwrap_or_else(|| "folder".to_owned());
+    let mut context = format!("Folder context: {folder_name}\n");
+    let mut included_files = 0_usize;
+    for (relative, path) in text_files {
+        let Ok(document) = qicut_agent_prepare_text_attachment_named(&path, Some(&relative)) else {
+            truncated = true;
+            continue;
+        };
+        let mut body = document.text;
+        let mut file_truncated = false;
+        if body.len() > QICUT_AGENT_FOLDER_FILE_BYTES {
+            let mut end = QICUT_AGENT_FOLDER_FILE_BYTES;
+            while !body.is_char_boundary(end) {
+                end -= 1;
+            }
+            body.truncate(end);
+            body.push_str("\n[QiCut omitted the rest of this file at the folder-context limit.]\n");
+            file_truncated = true;
+        }
+        let section = format!("\n--- FILE: {relative} ---\n{body}");
+        if context
+            .len()
+            .saturating_add(section.len())
+            .saturating_add(128)
+            > QICUT_AGENT_FOLDER_CONTEXT_BYTES
+        {
+            truncated = true;
+            continue;
+        }
+        context.push_str(&section);
+        included_files = included_files.saturating_add(1);
+        truncated |= file_truncated;
+    }
+    if included_files == 0 {
+        return Err(
+            "The dropped folder has no supported, readable text or source files within QiCut's limits"
+                .to_owned(),
+        );
+    }
+    if truncated {
+        context.push_str("\n[QiCut omitted hidden, linked, generated, sensitive, unsupported, unreadable, oversized, or over-limit folder content.]\n");
+    }
+    if context.len() > QICUT_AGENT_MAX_TEXT_DOCUMENT_BYTES {
+        return Err("Folder context exceeds QiCut's 256 KiB per-document limit".to_owned());
+    }
+    let source_bytes = context.len();
+    let file_name = format!("folder: {folder_name}");
+    Ok(QiCutAgentTextAttachment {
+        file_name,
+        text: context,
+        source_bytes,
+    })
+}
+
+fn qicut_agent_is_reparse_point(metadata: &fs::Metadata) -> bool {
+    metadata.file_attributes() & 0x400 != 0
+}
+
+fn qicut_agent_is_hidden(metadata: &fs::Metadata) -> bool {
+    metadata.file_attributes() & (0x2 | 0x4) != 0
+}
+
+fn qicut_agent_bounded_folder_name(name: &str) -> String {
+    let mut bounded = String::new();
+    for character in name.chars().filter(|character| !character.is_control()) {
+        if bounded.len().saturating_add(character.len_utf8()) > 120 {
+            break;
+        }
+        bounded.push(character);
+    }
+    if bounded.trim().is_empty() {
+        "folder".to_owned()
+    } else {
+        bounded
+    }
+}
+
+fn qicut_agent_folder_directory_is_ignored(name: &str) -> bool {
+    matches!(
+        name,
+        ".git"
+            | ".hg"
+            | ".svn"
+            | ".next"
+            | ".nuxt"
+            | ".turbo"
+            | ".cache"
+            | ".venv"
+            | "venv"
+            | "node_modules"
+            | "target"
+            | "dist"
+            | "build"
+            | "coverage"
+            | "vendor"
+            | "out"
+    ) || name.starts_with('.')
+}
+
+fn qicut_agent_folder_text_file_is_supported(path: &Path, lower_name: &str) -> bool {
+    if matches!(
+        lower_name,
+        ".npmrc"
+            | ".pypirc"
+            | ".netrc"
+            | ".git-credentials"
+            | "credentials.json"
+            | "secrets.json"
+            | "token.json"
+            | "auth.json"
+            | "oauth.json"
+            | "service-account.json"
+    ) || lower_name.contains("credential")
+        || lower_name.contains("secret")
+        || lower_name.contains("password")
+        || lower_name.starts_with("id_rsa")
+        || lower_name.starts_with("id_ed25519")
+        || lower_name.starts_with("id_ecdsa")
+        || lower_name == ".env"
+        || lower_name.starts_with(".env.")
+        || lower_name.starts_with(".env-")
+    {
+        return false;
+    }
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if matches!(
+        extension.as_str(),
+        "pem" | "key" | "p12" | "pfx" | "keystore"
+    ) {
+        return false;
+    }
+    if lower_name.starts_with('.') {
+        return matches!(
+            lower_name,
+            ".gitignore" | ".gitattributes" | ".editorconfig"
+        );
+    }
+    matches!(
+        extension.as_str(),
+        "txt"
+            | "md"
+            | "mdx"
+            | "csv"
+            | "tsv"
+            | "json"
+            | "jsonl"
+            | "yaml"
+            | "yml"
+            | "toml"
+            | "xml"
+            | "html"
+            | "htm"
+            | "css"
+            | "js"
+            | "jsx"
+            | "ts"
+            | "tsx"
+            | "rs"
+            | "py"
+            | "go"
+            | "java"
+            | "cs"
+            | "cpp"
+            | "h"
+            | "sql"
+            | "sh"
+            | "ps1"
+            | "bat"
+            | "log"
+            | "vtt"
+            | "srt"
+            | "svg"
+            | "ini"
+            | "cfg"
+    )
 }
 
 pub(super) unsafe fn qicut_agent_read_clipboard_image(owner: HWND) -> Result<Vec<u8>, String> {

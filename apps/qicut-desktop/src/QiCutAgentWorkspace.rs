@@ -630,7 +630,7 @@ unsafe fn qicut_agent_create_controls(hwnd: HWND) {
         qicut_agent_create_control(
             hwnd,
             "STATIC",
-            "Attach images or text files; paste images or drop files. The model may quote attached text in saved replies or MCP calls.",
+            "Attach images or text files; drop a folder to add bounded text context. The model may quote attached text in saved replies or MCP calls.",
             WS_CHILD | WS_VISIBLE,
             QICUT_AGENT_CONTROL_ATTACHMENT_STATUS,
         );
@@ -1396,7 +1396,7 @@ unsafe fn qicut_agent_queue_attachment_paths(hwnd: HWND, paths: Vec<PathBuf>) {
     }
     let image_path_count = paths
         .iter()
-        .filter(|path| qicut_agent_path_is_image(path))
+        .filter(|path| !path.is_dir() && qicut_agent_path_is_image(path))
         .count();
     let document_path_count = paths.len().saturating_sub(image_path_count);
     let state = QICUT_AGENT_WINDOWS
@@ -1492,7 +1492,19 @@ unsafe fn qicut_agent_queue_attachment_paths(hwnd: HWND, paths: Vec<PathBuf>) {
             let mut images = Vec::with_capacity(image_path_count);
             let mut documents = Vec::with_capacity(document_path_count);
             for path in paths {
-                if qicut_agent_path_is_image(&path) {
+                if path.is_dir() {
+                    let document =
+                        qicut_agent_attachments::qicut_agent_prepare_folder_context(&path)?;
+                    total_document_bytes =
+                        total_document_bytes.saturating_add(document.source_bytes);
+                    if total_document_bytes > QICUT_AGENT_MAX_DRAFT_TEXT_BYTES {
+                        return Err(
+                            "Attached text files exceeded the 1 MiB per-request context limit"
+                                .to_owned(),
+                        );
+                    }
+                    documents.push(document);
+                } else if qicut_agent_path_is_image(&path) {
                     let image = qicut_agent_runtime::qicut_agent_prepare_image_attachment(&path)?;
                     total_image_bytes = total_image_bytes.saturating_add(image.encoded_bytes);
                     total_image_source_bytes =
@@ -1813,7 +1825,7 @@ unsafe fn qicut_agent_sync_attachments(hwnd: HWND) {
     let status = if attachment_pending {
         "Preparing attachment in the background…".to_owned()
     } else if all_names.is_empty() {
-        "Attach, paste, or drop images and plain-text/source files; max 20 images and 12 text files."
+        "Attach or paste images and text files, or drop a folder for bounded text context; max 20 images and 12 text files."
             .to_owned()
     } else {
         format!(

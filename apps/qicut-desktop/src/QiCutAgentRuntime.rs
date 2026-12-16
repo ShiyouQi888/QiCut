@@ -28,7 +28,7 @@ const QICUT_AGENT_MAX_TOOL_RESULT_CHARS: usize = 48_000;
 const QICUT_AGENT_MAX_API_RESPONSE_BYTES: u64 = 16 << 20;
 const QICUT_AGENT_MAX_DIRECT_IMAGES_PER_TURN: usize = 20;
 const QICUT_AGENT_MAX_TEXT_DOCUMENTS_PER_TURN: usize = 12;
-const QICUT_AGENT_MAX_TEXT_DOCUMENT_BYTES: usize = 256 << 10;
+pub(super) const QICUT_AGENT_MAX_TEXT_DOCUMENT_BYTES: usize = 256 << 10;
 const QICUT_AGENT_MAX_TEXT_CONTEXT_BYTES_PER_TURN: usize = 1 << 20;
 const QICUT_AGENT_TEMPORARY_DOCUMENT_MARKER: &str = "QICUT_TEMPORARY_DOCUMENT_TEXT_V1\n";
 const QICUT_AGENT_MAX_DIRECT_IMAGE_INPUT_BYTES_PER_TURN: usize = 64 << 20;
@@ -1248,6 +1248,13 @@ fn qicut_agent_parse_chat_response(response: QiCutServiceCallResponse) -> Result
 pub(super) fn qicut_agent_prepare_text_attachment(
     path: &Path,
 ) -> Result<QiCutAgentTextAttachment, String> {
+    qicut_agent_prepare_text_attachment_named(path, None)
+}
+
+pub(super) fn qicut_agent_prepare_text_attachment_named(
+    path: &Path,
+    display_name: Option<&str>,
+) -> Result<QiCutAgentTextAttachment, String> {
     const SUPPORTED_EXTENSIONS: &[&str] = &[
         "txt", "md", "mdx", "csv", "tsv", "json", "jsonl", "yaml", "yml", "toml", "xml", "html",
         "htm", "css", "js", "jsx", "ts", "tsx", "rs", "py", "go", "java", "cs", "cpp", "h", "sql",
@@ -1258,7 +1265,16 @@ pub(super) fn qicut_agent_prepare_text_attachment(
         .and_then(|extension| extension.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    if !SUPPORTED_EXTENSIONS.contains(&extension.as_str()) {
+    let lower_file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    if !SUPPORTED_EXTENSIONS.contains(&extension.as_str())
+        && !matches!(
+            lower_file_name.as_str(),
+            ".gitignore" | ".gitattributes" | ".editorconfig"
+        )
+    {
         return Err(
             "QiCut AI text attachments must use a supported plain-text or source-file extension"
                 .to_owned(),
@@ -1298,17 +1314,25 @@ pub(super) fn qicut_agent_prepare_text_attachment(
         );
     }
     let source_bytes = text.len();
-    let file_name = path
-        .file_name()
-        .map(|name| name.to_string_lossy())
-        .map(|name| {
-            name.chars()
-                .filter(|character| !character.is_control())
-                .take(160)
-                .collect::<String>()
-        })
-        .filter(|name| !name.trim().is_empty())
-        .unwrap_or_else(|| "attached-text".to_owned());
+    let requested_name = display_name.map(str::to_owned).or_else(|| {
+        path.file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+    });
+    let mut file_name = String::new();
+    if let Some(requested_name) = requested_name {
+        for character in requested_name
+            .chars()
+            .filter(|character| !character.is_control())
+        {
+            if file_name.len().saturating_add(character.len_utf8()) > 160 {
+                break;
+            }
+            file_name.push(character);
+        }
+    }
+    if file_name.trim().is_empty() {
+        file_name = "attached-text".to_owned();
+    }
     Ok(QiCutAgentTextAttachment {
         file_name,
         text,
