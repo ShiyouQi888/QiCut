@@ -40,6 +40,8 @@ mod qicut_library_preview;
 mod qicut_media_location_manager;
 #[path = "QiCutPaint.rs"]
 mod qicut_paint;
+#[path = "QiCutSavedMediaNameDialog.rs"]
+mod qicut_saved_media_name_dialog;
 #[path = "QiCutServiceSettings.rs"]
 mod qicut_service_settings;
 #[path = "QiCutShellFileDrop.rs"]
@@ -9280,16 +9282,23 @@ fn qicut_show_saved_media_menu(hwnd: HWND) -> Result<(), String> {
     const OPEN_FOLDER: u32 = 26_004;
     const SAVE_SELECTED: u32 = 26_005;
     const SAVE_TIMELINE: u32 = 26_006;
+    const SEARCH: u32 = 26_007;
+    const CLEAR_SEARCH: u32 = 26_008;
+    const CREATE_FOLDER: u32 = 26_009;
     const ITEM: u32 = 26_100;
     const PAGE_SIZE: usize = 40;
     let library = qicut_media::QiCutSavedMediaLibrary::for_current_user()
         .map_err(|error| error.to_string())?;
     let mut directory = String::new();
     let mut offset = 0;
+    let mut search = String::new();
     loop {
-        let page = library
-            .list(&directory, "", offset, PAGE_SIZE)
-            .map_err(|error| error.to_string())?;
+        let page = if search.is_empty() {
+            library.list(&directory, "", offset, PAGE_SIZE)
+        } else {
+            library.search(&search, offset, PAGE_SIZE)
+        }
+        .map_err(|error| error.to_string())?;
         let menu = unsafe { CreatePopupMenu() };
         if menu.is_null() {
             return Err("Windows could not create the Saved media menu".to_owned());
@@ -9303,8 +9312,20 @@ fn qicut_show_saved_media_menu(hwnd: HWND) -> Result<(), String> {
                     Ok(())
                 }
             };
-            append(MF_STRING | MF_GRAYED, 0, &format!("Saved / {directory}"))?;
-            if !directory.is_empty() {
+            append(
+                MF_STRING | MF_GRAYED,
+                0,
+                &if search.is_empty() {
+                    format!("Saved / {directory}")
+                } else {
+                    format!("Saved search: {search}")
+                },
+            )?;
+            append(MF_STRING, SEARCH as usize, "Search using media search box")?;
+            append(MF_STRING, CREATE_FOLDER as usize, "Create folder…")?;
+            if !search.is_empty() {
+                append(MF_STRING, CLEAR_SEARCH as usize, "Clear Saved search")?;
+            } else if !directory.is_empty() {
                 append(MF_STRING, ROOT as usize, "Go to root")?;
                 append(MF_STRING, PARENT as usize, "Go to parent")?;
             }
@@ -9351,6 +9372,7 @@ fn qicut_show_saved_media_menu(hwnd: HWND) -> Result<(), String> {
             0 => return Ok(()),
             ROOT => {
                 directory.clear();
+                search.clear();
                 offset = 0;
             }
             PARENT => {
@@ -9361,6 +9383,36 @@ fn qicut_show_saved_media_menu(hwnd: HWND) -> Result<(), String> {
             }
             PREVIOUS => offset = offset.saturating_sub(PAGE_SIZE),
             NEXT => offset = offset.saturating_add(PAGE_SIZE),
+            SEARCH => {
+                search = unsafe { qicut_read_control_text(hwnd, QICUT_CONTROL_MEDIA_SEARCH) }
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned();
+                offset = 0;
+            }
+            CLEAR_SEARCH => {
+                search.clear();
+                offset = 0;
+            }
+            CREATE_FOLDER => {
+                if let Some(name) = qicut_saved_media_name_dialog::qicut_prompt(
+                    hwnd,
+                    "QiCut Saved",
+                    "Folder name in the current directory:",
+                    "",
+                )? {
+                    let path = if directory.is_empty() {
+                        name
+                    } else {
+                        format!("{directory}/{name}")
+                    };
+                    library
+                        .create_folder(&path)
+                        .map_err(|error| error.to_string())?;
+                    search.clear();
+                    offset = 0;
+                }
+            }
             OPEN_FOLDER => return qicut_open_saved_media_folder(),
             SAVE_TIMELINE => {
                 return qicut_editor::qicut_save_selected_timeline_bundle(hwnd, &directory);
@@ -9391,8 +9443,72 @@ fn qicut_show_saved_media_menu(hwnd: HWND) -> Result<(), String> {
             }
             command if command >= ITEM && (command - ITEM) < page.entries.len() as u32 => {
                 let entry = &page.entries[(command - ITEM) as usize];
+                match qicut_saved_media_entry_action(hwnd, entry)? {
+                    0 => continue,
+                    2 => {
+                        if let Some(destination) = qicut_saved_media_name_dialog::qicut_prompt(
+                            hwnd,
+                            "Move QiCut Saved item",
+                            "Destination path relative to Saved:",
+                            &entry.relative_path,
+                        )? {
+                            let source = entry.relative_path.clone();
+                            let kind = entry.kind;
+                            let hwnd_token = hwnd as usize;
+                            qicut_set_status("Moving QiCut Saved item…".to_owned());
+                            std::thread::spawn(move || {
+                                let result = match kind {
+                                    qicut_media::QiCutSavedMediaEntryKind::File => {
+                                        library.move_file(&source, &destination)
+                                    }
+                                    _ => library.move_folder(&source, &destination),
+                                };
+                                qicut_set_status(match result {
+                                    Ok(item) => format!("Moved Saved item: {}", item.relative_path),
+                                    Err(error) => format!("Could not move Saved item: {error}"),
+                                });
+                                unsafe { PostMessageW(hwnd_token as HWND, QICUT_WM_REFRESH, 0, 0) };
+                            });
+                            return Ok(());
+                        }
+                        continue;
+                    }
+                    3 => {
+                        let prompt = qicut_wide(&format!(
+                            "Delete {} from QiCut Saved?",
+                            entry.relative_path
+                        ));
+                        let title = qicut_wide("QiCut Saved");
+                        if unsafe {
+                            MessageBoxW(
+                                hwnd,
+                                prompt.as_ptr(),
+                                title.as_ptr(),
+                                MB_YESNO | MB_ICONWARNING,
+                            )
+                        } == IDYES
+                        {
+                            match entry.kind {
+                                qicut_media::QiCutSavedMediaEntryKind::File => {
+                                    library.remove_file(&entry.relative_path)
+                                }
+                                qicut_media::QiCutSavedMediaEntryKind::Folder => {
+                                    library.remove_empty_folder(&entry.relative_path)
+                                }
+                                qicut_media::QiCutSavedMediaEntryKind::Bundle => {
+                                    library.remove_bundle(&entry.relative_path)
+                                }
+                            }
+                            .map_err(|error| error.to_string())?;
+                            offset = 0;
+                        }
+                        continue;
+                    }
+                    _ => {}
+                }
                 if entry.kind == qicut_media::QiCutSavedMediaEntryKind::Folder {
                     directory = entry.relative_path.clone();
+                    search.clear();
                     offset = 0;
                 } else if entry.kind == qicut_media::QiCutSavedMediaEntryKind::Bundle {
                     return qicut_editor::qicut_spawn_take_saved_timeline(
@@ -9409,6 +9525,30 @@ fn qicut_show_saved_media_menu(hwnd: HWND) -> Result<(), String> {
             _ => return Err("Windows returned an unknown Saved media command".to_owned()),
         }
     }
+}
+
+fn qicut_saved_media_entry_action(
+    hwnd: HWND,
+    entry: &qicut_media::QiCutSavedMediaEntry,
+) -> Result<u32, String> {
+    let menu = unsafe { CreatePopupMenu() };
+    if menu.is_null() {
+        return Err("Windows could not create the Saved item menu".to_owned());
+    }
+    let result = (|| {
+        for (command, label) in [(1, "Open / import"), (2, "Rename or move…"), (3, "Delete…")] {
+            let label = qicut_wide(label);
+            if unsafe { AppendMenuW(menu, MF_STRING, command, label.as_ptr()) } == 0 {
+                return Err(format!(
+                    "Windows could not create the menu for {}",
+                    entry.name
+                ));
+            }
+        }
+        qicut_track_library_menu(hwnd, menu)
+    })();
+    unsafe { DestroyMenu(menu) };
+    result
 }
 
 fn qicut_show_openfilm_group_menu(hwnd: HWND, category: &str) -> Result<(), String> {
