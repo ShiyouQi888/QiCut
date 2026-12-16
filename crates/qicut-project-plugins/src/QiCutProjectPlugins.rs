@@ -230,6 +230,7 @@ fn qicut_write_project_plugin_package(
     if qicut_localized_strings(manifest.get("title"), 300).is_empty() {
         return Err("plugin manifest requires at least one localized title".to_owned());
     }
+    qicut_plugin_requires(manifest.get("requires"))?;
 
     let declared_skills = qicut_slug_array(manifest.get("skills"));
     if nested_skills.len() > QICUT_PROJECT_PLUGIN_SKILL_MAX_COUNT {
@@ -754,6 +755,8 @@ pub fn qicut_list_project_plugins(
             continue;
         };
         let manifest_sha256 = qicut_manifest_sha256(&manifest_bytes);
+        let requires = qicut_plugin_requires(manifest.get("requires"))
+            .map_err(|error| format!("Invalid dependencies in {}: {error}", directory.display()))?;
         let title = qicut_localized_strings(manifest.get("title"), 300);
         if title.is_empty() {
             continue;
@@ -829,7 +832,7 @@ pub fn qicut_list_project_plugins(
             examples: qicut_examples(manifest.get("examples")),
             profile: qicut_profile(&manifest),
             skills,
-            requires: qicut_slug_array(manifest.get("requires")),
+            requires,
             workbench,
             tab: qicut_tab(manifest.get("tab")),
             mcp_servers,
@@ -1301,6 +1304,31 @@ fn qicut_sanitize_text(text: &str, maximum: usize) -> String {
         .chars()
         .take(maximum)
         .collect()
+}
+
+fn qicut_plugin_requires(value: Option<&Value>) -> Result<Vec<String>, String> {
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    let values = value
+        .as_array()
+        .ok_or_else(|| "requires must be an array".to_owned())?;
+    if values.len() > QICUT_PROJECT_PLUGIN_MAX_COUNT {
+        return Err("requires exceeds the 64 plugin limit".to_owned());
+    }
+    let mut seen = BTreeSet::new();
+    let mut result = Vec::new();
+    for value in values {
+        let id = value
+            .as_str()
+            .filter(|id| qicut_plugin_id_is_valid(id))
+            .ok_or_else(|| "requires contains an invalid plugin ID".to_owned())?;
+        if !seen.insert(id.to_owned()) {
+            return Err(format!("Duplicate required plugin: {id}"));
+        }
+        result.push(id.to_owned());
+    }
+    Ok(result)
 }
 
 fn qicut_slug_array(value: Option<&Value>) -> Vec<String> {
