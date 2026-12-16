@@ -15,7 +15,7 @@
 
 ## Per-user Saved media library
 
-QiCut's native **Library → Browse QiCut Saved Media** menu browses folders, searches using the media search box, creates folders, and lets you rename, move or delete items. Select an item to open it or manage it. The menu also saves a selected project asset or timeline selection and can open the folder in Windows File Explorer. Opening an editable bundle places it at the current playhead. The default location is `%USERPROFILE%\Videos\QiCut\Saved`; set `QICUT_SAVED_MEDIA_ROOT` before launching QiCut to use another root. The library is shared across projects for that user. MCP uses relative paths and never returns the library's absolute root.
+QiCut's native **Library → Browse QiCut Saved Media** menu browses folders, searches using the media search box, creates folders, and lets you rename, move or delete items. Select an item to open it or manage it. Browse media thumbnails shows supported files on the current page in the native media grid; click to preview or double-click to import. The menu also saves a selected project asset or timeline selection and can open the folder in Windows File Explorer. Opening an editable bundle places it at the current playhead. The default location is `%USERPROFILE%\Videos\QiCut\Saved`; set `QICUT_SAVED_MEDIA_ROOT` before launching QiCut to use another root. The library is shared across projects for that user. MCP uses relative paths and never returns the library's absolute root.
 
 - `media.saved.list` lists one folder with stable pagination and an optional substring query.
 - `media.saved.search` performs a recursive, bounded search (20,000 entries, depth 12) without following symbolic links.

@@ -1737,7 +1737,7 @@ fn qicut_local_media_index_entry_is_stale(
     }
 }
 
-fn qicut_local_media_kind(path: &Path) -> Option<QiCutAssetKind> {
+pub fn qicut_local_media_kind(path: &Path) -> Option<QiCutAssetKind> {
     let extension = path.extension()?.to_str()?.to_ascii_lowercase();
     match extension.as_str() {
         "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v" | "mpg" | "mpeg" | "wmv" => {

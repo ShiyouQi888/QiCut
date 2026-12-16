@@ -9285,6 +9285,7 @@ fn qicut_show_saved_media_menu(hwnd: HWND) -> Result<(), String> {
     const SEARCH: u32 = 26_007;
     const CLEAR_SEARCH: u32 = 26_008;
     const CREATE_FOLDER: u32 = 26_009;
+    const THUMBNAILS: u32 = 26_010;
     const ITEM: u32 = 26_100;
     const PAGE_SIZE: usize = 40;
     let library = qicut_media::QiCutSavedMediaLibrary::for_current_user()
@@ -9323,6 +9324,11 @@ fn qicut_show_saved_media_menu(hwnd: HWND) -> Result<(), String> {
             )?;
             append(MF_STRING, SEARCH as usize, "Search using media search box")?;
             append(MF_STRING, CREATE_FOLDER as usize, "Create folder…")?;
+            append(
+                MF_STRING,
+                THUMBNAILS as usize,
+                "Browse media thumbnails in this folder",
+            )?;
             if !search.is_empty() {
                 append(MF_STRING, CLEAR_SEARCH as usize, "Clear Saved search")?;
             } else if !directory.is_empty() {
@@ -9393,6 +9399,36 @@ fn qicut_show_saved_media_menu(hwnd: HWND) -> Result<(), String> {
             CLEAR_SEARCH => {
                 search.clear();
                 offset = 0;
+            }
+            THUMBNAILS => {
+                let items = page
+                    .entries
+                    .iter()
+                    .filter_map(|entry| {
+                        if entry.kind != qicut_media::QiCutSavedMediaEntryKind::File {
+                            return None;
+                        }
+                        let path = library.resolve_file(&entry.relative_path).ok()?;
+                        let kind = qicut_media::qicut_local_media_kind(&path)?;
+                        let relative_path = PathBuf::from(&entry.relative_path);
+                        Some(qicut_media::QiCutLocalMediaIndexSearchResult {
+                            path,
+                            relative_path,
+                            file_name: entry.name.clone(),
+                            kind,
+                            size_bytes: entry.size_bytes.unwrap_or_default(),
+                            stale: false,
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                if items.is_empty() {
+                    return Err("No supported media on this page of QiCut Saved".to_owned());
+                }
+                qicut_editor::qicut_publish_local_media_results(hwnd, items);
+                qicut_set_status(
+                    "Saved media thumbnails: click to preview, double-click to import.".to_owned(),
+                );
+                return Ok(());
             }
             CREATE_FOLDER => {
                 if let Some(name) = qicut_saved_media_name_dialog::qicut_prompt(
