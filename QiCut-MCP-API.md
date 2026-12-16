@@ -1629,3 +1629,4 @@ Mapped tracks with zero exported events or cues are skipped and reported in `ski
 
 QiCut EDL metadata now includes the clip link-group ID. Multi-track EDL import restores matching groups across tracks under a fresh project-local namespace. Single-track imports use their clip prefix as the namespace. Standard CMX editors may discard this private metadata.
 Plugin inspection and listing now include native_workbench for recognized canvas, screening, color and edit IDs. The desktop can open these built-in workspaces from Project Plugins. runtime_supported remains false for arbitrary plugin code.
+desktop.playback_control also accepts action open_workbench with workbench set to canvas, screening, color or edit. It opens the native workspace for the active project through authenticated desktop IPC schema 4. No project revision is changed.

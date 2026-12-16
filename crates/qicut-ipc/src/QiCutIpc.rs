@@ -9,7 +9,7 @@ use tokio::{
     time::timeout,
 };
 
-pub const QICUT_DESKTOP_IPC_SCHEMA_VERSION: u32 = 3;
+pub const QICUT_DESKTOP_IPC_SCHEMA_VERSION: u32 = 4;
 pub const QICUT_DESKTOP_IPC_MAX_MESSAGE_BYTES: usize = 16_384;
 pub const QICUT_DESKTOP_PLAYBACK_SOLO_TRACK_LIMIT: usize = 96;
 const QICUT_DESKTOP_IPC_TIMEOUT: Duration = Duration::from_secs(3);
@@ -31,6 +31,16 @@ pub enum QiCutPlaybackAction {
     SetRange { start_us: u64, end_us: u64 },
     ClearRange,
     PlayRange,
+    OpenWorkbench { workbench: QiCutDesktopWorkbench },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QiCutDesktopWorkbench {
+    Canvas,
+    Screening,
+    Color,
+    Edit,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

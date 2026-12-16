@@ -483,6 +483,8 @@ pub struct QiCutDesktopPlaybackControlInput {
     pub start_us: Option<u64>,
     /// Exclusive end of a marked timeline range for `set_range`; integer microseconds.
     pub end_us: Option<u64>,
+    /// Native workspace ID for open_workbench only.
+    pub workbench: Option<qicut_ipc::QiCutDesktopWorkbench>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -8398,7 +8400,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "desktop.playback_control",
-        description = "Control native playback and the temporary timeline range in the open QiCut desktop project. Use play, pause, seek, solo_tracks, set_range, clear_range, or play_range. play starts the marked range when one exists; otherwise it starts at the playhead. seek requires time_us; set_range requires start_us and exclusive end_us in integer microseconds, which are snapped to sequence frames. solo_tracks replaces the complete playback-only audio isolation set; an empty track_ids list clears solo. Range selection and solo affect only desktop playback, not the project or exports. The tool requires a fresh desktop heartbeat."
+        description = "Control native playback or open a built-in workspace in the open QiCut desktop project. Actions are play, pause, seek, solo_tracks, set_range, clear_range, play_range and open_workbench. seek requires time_us; set_range requires start_us and exclusive end_us. solo_tracks replaces track_ids. open_workbench requires workbench canvas, screening, color or edit. The tool requires a fresh desktop heartbeat and does not modify the project."
     )]
     async fn desktop_playback_control(
         &self,
@@ -8407,7 +8409,24 @@ impl QiCutMcpServer {
         let has_no_range = input.start_us.is_none() && input.end_us.is_none();
         let has_no_time = input.time_us.is_none();
         let has_no_tracks = input.track_ids.is_empty();
+        if input.action != "open_workbench" && input.workbench.is_some() {
+            return Self::response_error(
+                "INVALID_PLAYBACK_CONTROL",
+                "workbench is only accepted for open_workbench",
+            );
+        }
         let action = match input.action.as_str() {
+            "open_workbench" if has_no_time && has_no_tracks && has_no_range => {
+                match input.workbench {
+                    Some(workbench) => QiCutPlaybackAction::OpenWorkbench { workbench },
+                    None => {
+                        return Self::response_error(
+                            "INVALID_PLAYBACK_CONTROL",
+                            "open_workbench requires workbench",
+                        );
+                    }
+                }
+            }
             "play" if has_no_time && has_no_tracks && has_no_range => QiCutPlaybackAction::Play,
             "pause" if has_no_time && has_no_tracks && has_no_range => QiCutPlaybackAction::Pause,
             "seek" if has_no_tracks && has_no_range => match input.time_us {
@@ -8485,7 +8504,7 @@ impl QiCutMcpServer {
             _ => {
                 return Self::response_error(
                     "INVALID_PLAYBACK_CONTROL",
-                    "action must be play, pause, seek, solo_tracks, set_range, clear_range, or play_range; each action accepts only its documented fields",
+                    "action must be play, pause, seek, solo_tracks, set_range, clear_range, play_range, or open_workbench; each action accepts only its documented fields",
                 );
             }
         };

@@ -456,6 +456,20 @@ fn qicut_apply_desktop_playback_control(
             Err("Wait for the current render or import to finish".to_owned())
         }
         QiCutPlaybackAction::PlayRange => qicut_play_marked_timeline_range().map(|_| ()),
+        QiCutPlaybackAction::OpenWorkbench { .. } if busy => {
+            Err("Wait for the current render or import to finish".to_owned())
+        }
+        QiCutPlaybackAction::OpenWorkbench { workbench } => {
+            use qicut_ipc::QiCutDesktopWorkbench as Desktop;
+            use qicut_project_plugins::QiCutNativeWorkbench as Plugin;
+            qicut_open_plugin_workbench(match workbench {
+                Desktop::Canvas => Plugin::Canvas,
+                Desktop::Screening => Plugin::Screening,
+                Desktop::Color => Plugin::Color,
+                Desktop::Edit => Plugin::Edit,
+            });
+            Ok(())
+        }
     };
     if let Err(message) = command_result {
         return qicut_playback_control_error(request, &message);
