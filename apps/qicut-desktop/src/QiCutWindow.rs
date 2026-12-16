@@ -11755,12 +11755,12 @@ unsafe fn qicut_handle_timeline_click(hwnd: HWND, lparam: LPARAM) -> bool {
     };
     let sequence_id = sequence.id.clone();
     let frame_rate = sequence.frame_rate;
-    if (timeline_top + 28..timeline_top + 51).contains(&y) && (18..205).contains(&x) {
+    if (timeline_top + 5..timeline_top + 26).contains(&y) && (630..817).contains(&x) {
         let has_range = state
             .timeline_range
             .as_ref()
             .is_some_and(|(range_sequence_id, _)| range_sequence_id == &sequence_id);
-        if has_range && x < 74 {
+        if has_range && x < 684 {
             drop(state);
             if let Err(error) = qicut_editor::qicut_play_marked_timeline_range() {
                 qicut_set_status(format!("Could not play marked range: {error}"));
@@ -11768,7 +11768,7 @@ unsafe fn qicut_handle_timeline_click(hwnd: HWND, lparam: LPARAM) -> bool {
             unsafe { InvalidateRect(hwnd, null(), 0) };
             return false;
         }
-        if has_range && (76..140).contains(&x) {
+        if has_range && (688..752).contains(&x) {
             drop(state);
             if let Err(error) = qicut_editor::qicut_spawn_marked_range_export(hwnd) {
                 qicut_set_status(format!("Could not export marked range: {error}"));
@@ -11776,7 +11776,7 @@ unsafe fn qicut_handle_timeline_click(hwnd: HWND, lparam: LPARAM) -> bool {
             unsafe { InvalidateRect(hwnd, null(), 0) };
             return false;
         }
-        if has_range && (143..205).contains(&x) {
+        if has_range && (755..817).contains(&x) {
             drop(state);
             qicut_editor::qicut_clear_marked_timeline_range(&sequence_id);
             unsafe { InvalidateRect(hwnd, null(), 0) };

@@ -6643,47 +6643,44 @@ unsafe fn qicut_draw_timeline(
             return;
         };
         qicut_draw_text(hdc, 18, top + 10, "TIMELINE", QICUT_TEXT);
-        qicut_draw_text(hdc, 78, top + 10, "SEQUENCE", QICUT_TEXT_MUTED);
-        if state
+        let has_range = state
             .timeline_range
             .as_ref()
-            .is_some_and(|(range_sequence_id, _)| range_sequence_id == &sequence.id)
-        {
+            .is_some_and(|(range_sequence_id, _)| range_sequence_id == &sequence.id);
+        if has_range {
             qicut_fill_rect(
                 hdc,
                 RECT {
-                    left: 18,
-                    top: top + 27,
-                    right: 72,
-                    bottom: top + 49,
+                    left: 630,
+                    top: top + 5,
+                    right: 684,
+                    bottom: top + 26,
                 },
                 QICUT_PANEL_ALT,
             );
             qicut_fill_rect(
                 hdc,
                 RECT {
-                    left: 76,
-                    top: top + 27,
-                    right: 140,
-                    bottom: top + 49,
+                    left: 688,
+                    top: top + 5,
+                    right: 752,
+                    bottom: top + 26,
                 },
                 QICUT_PANEL_ALT,
             );
             qicut_fill_rect(
                 hdc,
                 RECT {
-                    left: 143,
-                    top: top + 27,
-                    right: 205,
-                    bottom: top + 49,
+                    left: 755,
+                    top: top + 5,
+                    right: 817,
+                    bottom: top + 26,
                 },
                 QICUT_PANEL_ALT,
             );
-            qicut_draw_text(hdc, 29, top + 31, "PLAY", QICUT_ACCENT);
-            qicut_draw_text(hdc, 81, top + 31, "EXPORT", QICUT_TEXT_MUTED);
-            qicut_draw_text(hdc, 151, top + 31, "CLEAR", QICUT_TEXT_MUTED);
-        } else {
-            qicut_draw_text(hdc, 18, top + 31, "SHIFT+DRAG RULER", QICUT_TEXT_MUTED);
+            qicut_draw_text(hdc, 641, top + 9, "PLAY", QICUT_ACCENT);
+            qicut_draw_text(hdc, 693, top + 9, "EXPORT", QICUT_TEXT_MUTED);
+            qicut_draw_text(hdc, 763, top + 9, "CLEAR", QICUT_TEXT_MUTED);
         }
         if let Some((_, range)) = state
             .timeline_range
@@ -6692,7 +6689,7 @@ unsafe fn qicut_draw_timeline(
         {
             qicut_draw_text(
                 hdc,
-                408,
+                830,
                 top + 10,
                 &format!(
                     "RANGE {:.1}-{:.1}s",
@@ -6702,20 +6699,21 @@ unsafe fn qicut_draw_timeline(
                 QICUT_ACCENT,
             );
         }
-        qicut_draw_text(
-            hdc,
-            640,
-            top + 10,
-            &format!(
-                "{} × {}  ·  {}/{} fps",
-                sequence.width,
-                sequence.height,
-                sequence.frame_rate.numerator,
-                sequence.frame_rate.denominator
-            ),
-            QICUT_TEXT_MUTED,
-        );
-        qicut_draw_text(hdc, 222, top + 31, "ON     MUTE    LOCK", QICUT_TEXT_MUTED);
+        if !has_range {
+            qicut_draw_text(
+                hdc,
+                640,
+                top + 10,
+                &format!(
+                    "{} × {}  ·  {}/{} fps",
+                    sequence.width,
+                    sequence.height,
+                    sequence.frame_rate.numerator,
+                    sequence.frame_rate.denominator
+                ),
+                QICUT_TEXT_MUTED,
+            );
+        }
         let duration_us = super::qicut_timeline::qicut_timeline_display_duration_us(sequence);
         let timeline_width = (right - track_left - 12).max(1) as f64;
         let (view_start_us, view_duration_us) = super::qicut_timeline::qicut_timeline_view_range(
@@ -6730,13 +6728,15 @@ unsafe fn qicut_draw_timeline(
             view_start_us as f64 / 1_000_000.0,
             view_end_us as f64 / 1_000_000.0
         );
-        qicut_draw_text(
-            hdc,
-            (right - 168).max(track_left + 180),
-            top + 10,
-            &zoom_label,
-            QICUT_ACCENT,
-        );
+        if !has_range {
+            qicut_draw_text(
+                hdc,
+                (right - 168).max(track_left + 180),
+                top + 10,
+                &zoom_label,
+                QICUT_ACCENT,
+            );
+        }
         qicut_draw_time_ruler(
             hdc,
             track_left,
