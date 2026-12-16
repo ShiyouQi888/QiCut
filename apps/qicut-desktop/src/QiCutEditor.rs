@@ -742,6 +742,11 @@ pub(super) enum QiCutChromaKeyParameter {
     FaceChin,
     FaceEyes,
     FaceNose,
+    FaceLip,
+    FaceBlush,
+    FaceShadow,
+    FaceQuality,
+    FaceProtectGlasses,
     FaceTexture,
 }
 
@@ -772,6 +777,11 @@ impl QiCutChromaKeyParameter {
             Self::FaceChin => "Chin",
             Self::FaceEyes => "Eyes",
             Self::FaceNose => "Nose",
+            Self::FaceLip => "Lip",
+            Self::FaceBlush => "Blush",
+            Self::FaceShadow => "Shadow",
+            Self::FaceQuality => "Quality",
+            Self::FaceProtectGlasses => "Glasses",
             Self::FaceTexture => "Texture",
         }
     }
@@ -22375,6 +22385,14 @@ pub(super) fn qicut_adjust_selected_clip_effect(
             chin,
             eyes,
             nose,
+            lip,
+            blush,
+            shadow,
+            quality,
+            protect_glasses,
+            lip_color: _,
+            blush_color: _,
+            shadow_color: _,
             texture_retention,
         } => {
             let (value, step, minimum, maximum) = match chroma_key_parameter {
@@ -22393,6 +22411,11 @@ pub(super) fn qicut_adjust_selected_clip_effect(
                 QiCutChromaKeyParameter::FaceChin => (chin, 0.05, -1.0, 1.0),
                 QiCutChromaKeyParameter::FaceEyes => (eyes, 0.05, 0.0, 1.0),
                 QiCutChromaKeyParameter::FaceNose => (nose, 0.05, 0.0, 1.0),
+                QiCutChromaKeyParameter::FaceLip => (lip, 0.05, 0.0, 1.0),
+                QiCutChromaKeyParameter::FaceBlush => (blush, 0.05, 0.0, 1.0),
+                QiCutChromaKeyParameter::FaceShadow => (shadow, 0.05, 0.0, 1.0),
+                QiCutChromaKeyParameter::FaceQuality => (quality, 1.0, 0.0, 1.0),
+                QiCutChromaKeyParameter::FaceProtectGlasses => (protect_glasses, 0.05, 0.0, 1.0),
                 QiCutChromaKeyParameter::FaceTexture => (texture_retention, 0.05, 0.0, 1.0),
                 _ => (smooth, 0.05, 0.0, 1.0),
             };
@@ -22568,6 +22591,11 @@ pub(super) fn qicut_cycle_selected_chroma_key_parameter(index: usize) -> Result<
             QiCutChromaKeyParameter::FaceChin,
             QiCutChromaKeyParameter::FaceEyes,
             QiCutChromaKeyParameter::FaceNose,
+            QiCutChromaKeyParameter::FaceLip,
+            QiCutChromaKeyParameter::FaceBlush,
+            QiCutChromaKeyParameter::FaceShadow,
+            QiCutChromaKeyParameter::FaceQuality,
+            QiCutChromaKeyParameter::FaceProtectGlasses,
             QiCutChromaKeyParameter::FaceTexture,
         ],
         _ => return Err("Selected effect has no cycleable inspector parameters".to_owned()),
@@ -22580,6 +22608,86 @@ pub(super) fn qicut_cycle_selected_chroma_key_parameter(index: usize) -> Result<
     state.inspector_curve_effect_index = None;
     state.inspector_curve_graph_drag = None;
     Ok(())
+}
+
+pub(super) fn qicut_selected_clip_face_retouch_colors() -> Result<[String; 3], String> {
+    let state = qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    let clip_id = state
+        .selected_clip_id
+        .as_deref()
+        .ok_or_else(|| "Select a clip with Face Retouch before editing its pigments".to_owned())?;
+    let project = state
+        .project
+        .as_ref()
+        .ok_or_else(|| "Create or open a project first".to_owned())?;
+    let effect = project
+        .sequences
+        .iter()
+        .flat_map(|sequence| &sequence.tracks)
+        .flat_map(|track| &track.clips)
+        .find(|clip| clip.id == clip_id)
+        .and_then(|clip| {
+            clip.visual
+                .effects
+                .iter()
+                .find(|effect| matches!(effect, QiCutEffect::FaceRetouch { .. }))
+        })
+        .ok_or_else(|| "Add Face Retouch to the selected clip first".to_owned())?;
+    let QiCutEffect::FaceRetouch {
+        lip_color,
+        blush_color,
+        shadow_color,
+        ..
+    } = effect
+    else {
+        return Err("The selected clip no longer has Face Retouch".to_owned());
+    };
+    Ok([lip_color.clone(), blush_color.clone(), shadow_color.clone()])
+}
+
+pub(super) fn qicut_set_selected_clip_face_retouch_colors(
+    colors: [String; 3],
+) -> Result<(), String> {
+    let (clip_id, mut effects) = {
+        let state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        let clip_id = state.selected_clip_id.clone().ok_or_else(|| {
+            "Select a clip with Face Retouch before editing its pigments".to_owned()
+        })?;
+        let project = state
+            .project
+            .as_ref()
+            .ok_or_else(|| "Create or open a project first".to_owned())?;
+        let clip = project
+            .sequences
+            .iter()
+            .flat_map(|sequence| &sequence.tracks)
+            .flat_map(|track| &track.clips)
+            .find(|clip| clip.id == clip_id)
+            .ok_or_else(|| "Selected clip no longer exists".to_owned())?;
+        (clip_id, clip.visual.effects.clone())
+    };
+    let effect = effects
+        .iter_mut()
+        .find(|effect| matches!(effect, QiCutEffect::FaceRetouch { .. }))
+        .ok_or_else(|| "Add Face Retouch to the selected clip first".to_owned())?;
+    let QiCutEffect::FaceRetouch {
+        lip_color,
+        blush_color,
+        shadow_color,
+        ..
+    } = effect
+    else {
+        return Err("The selected clip no longer has Face Retouch".to_owned());
+    };
+    [lip_color, blush_color, shadow_color]
+        .into_iter()
+        .zip(colors)
+        .for_each(|(target, color)| *target = color);
+    qicut_apply_command(
+        QiCutEditCommand::SetClipEffects { clip_id, effects },
+        "Changed face-retouch makeup colors".to_owned(),
+    )
 }
 
 pub(super) fn qicut_color_match_value(

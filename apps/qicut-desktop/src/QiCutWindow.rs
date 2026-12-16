@@ -90,9 +90,9 @@ use windows_sys::Win32::{
         Controls::{
             DRAWITEMSTRUCT,
             Dialogs::{
-                GetOpenFileNameW, GetSaveFileNameW, OFN_ALLOWMULTISELECT, OFN_EXPLORER,
-                OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST,
-                OPENFILENAMEW,
+                CC_RGBINIT, CHOOSECOLORW, ChooseColorW, GetOpenFileNameW, GetSaveFileNameW,
+                OFN_ALLOWMULTISELECT, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR,
+                OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
             },
             WM_MOUSELEAVE,
         },
@@ -284,6 +284,7 @@ const QICUT_MENU_VISION_PREVIEW_VIDEO_SUBJECT: u32 = 14_211;
 const QICUT_MENU_VISION_PREVIEW_VIDEO_CHROMA: u32 = 14_212;
 const QICUT_MENU_VISION_PREVIEW_VIDEO_VITMATTE: u32 = 14_213;
 const QICUT_MENU_ADD_FACE_RETOUCH: u32 = 14_214;
+const QICUT_MENU_FACE_RETOUCH_COLORS: u32 = 14_215;
 const QICUT_MENU_CAPTION_ANIMATION_BASE: u32 = 14_300;
 const QICUT_MENU_CAPTION_LOOK_BASE: u32 = 14_324;
 const QICUT_MENU_CAPTION_SAVED_LOOK_BASE: u32 = 14_344;
@@ -7050,6 +7051,61 @@ unsafe fn qicut_confirm_media_link_location(hwnd: HWND, path: &Path) -> bool {
             MB_YESNO | MB_ICONWARNING,
         ) == IDYES
     }
+}
+
+unsafe fn qicut_edit_face_retouch_colors(hwnd: HWND) -> Result<(), String> {
+    let mut colors = qicut_editor::qicut_selected_clip_face_retouch_colors()?;
+    let mut custom_colors = [0_u32; 16];
+    for (index, label) in ["Lip color", "Blush color", "Shadow color"]
+        .into_iter()
+        .enumerate()
+    {
+        let Some(color) = (unsafe {
+            qicut_choose_face_retouch_color(hwnd, &colors[index], label, &mut custom_colors)
+        })?
+        else {
+            return Ok(());
+        };
+        colors[index] = color;
+    }
+    qicut_editor::qicut_set_selected_clip_face_retouch_colors(colors)
+}
+
+unsafe fn qicut_choose_face_retouch_color(
+    hwnd: HWND,
+    initial_color: &str,
+    label: &str,
+    custom_colors: &mut [u32; 16],
+) -> Result<Option<String>, String> {
+    let rgb = initial_color
+        .strip_prefix('#')
+        .filter(|value| value.len() == 6)
+        .ok_or_else(|| "Face-retouch color must use #RRGGBB".to_owned())?;
+    let red = u8::from_str_radix(&rgb[0..2], 16)
+        .map_err(|_| "Face-retouch color contains invalid hexadecimal digits".to_owned())?;
+    let green = u8::from_str_radix(&rgb[2..4], 16)
+        .map_err(|_| "Face-retouch color contains invalid hexadecimal digits".to_owned())?;
+    let blue = u8::from_str_radix(&rgb[4..6], 16)
+        .map_err(|_| "Face-retouch color contains invalid hexadecimal digits".to_owned())?;
+    let mut dialog = CHOOSECOLORW {
+        lStructSize: size_of::<CHOOSECOLORW>() as u32,
+        hwndOwner: hwnd,
+        rgbResult: u32::from(red) | (u32::from(green) << 8) | (u32::from(blue) << 16),
+        lpCustColors: custom_colors.as_mut_ptr(),
+        Flags: CC_RGBINIT,
+        ..Default::default()
+    };
+    qicut_set_status(format!("Choose the {label} for Face Retouch"));
+    let selected = unsafe { ChooseColorW(&mut dialog) };
+    if selected == 0 {
+        return Ok(None);
+    }
+    Ok(Some(format!(
+        "#{:02X}{:02X}{:02X}",
+        dialog.rgbResult & 0xff,
+        (dialog.rgbResult >> 8) & 0xff,
+        (dialog.rgbResult >> 16) & 0xff
+    )))
 }
 
 unsafe fn qicut_confirm_media_link_batch(
@@ -13854,6 +13910,21 @@ fn qicut_show_lut_menu(hwnd: HWND, x: i32, y: i32) -> Result<(), String> {
         {
             return Err("Windows could not add the AI face-retouch menu item".to_owned());
         }
+        labels.push(qicut_wide("Set Face Makeup Colors..."));
+        let face_retouch_colors_label = labels
+            .last()
+            .ok_or_else(|| "Face makeup color label was not created".to_owned())?;
+        if unsafe {
+            AppendMenuW(
+                menu,
+                MF_STRING,
+                QICUT_MENU_FACE_RETOUCH_COLORS as usize,
+                face_retouch_colors_label.as_ptr(),
+            )
+        } == 0
+        {
+            return Err("Windows could not add the face makeup color menu item".to_owned());
+        }
         if unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) } == 0 {
             return Err("Windows could not add a color tools separator".to_owned());
         }
@@ -14263,8 +14334,18 @@ fn qicut_show_lut_menu(hwnd: HWND, x: i32, y: i32) -> Result<(), String> {
             chin: 0.0,
             eyes: 0.0,
             nose: 0.0,
+            lip: 0.0,
+            blush: 0.0,
+            shadow: 0.0,
+            quality: 0.0,
+            protect_glasses: 1.0,
+            lip_color: "#A62138".to_owned(),
+            blush_color: "#C45970".to_owned(),
+            shadow_color: "#72505B".to_owned(),
             texture_retention: 0.6,
         })?;
+    } else if command == QICUT_MENU_FACE_RETOUCH_COLORS {
+        unsafe { qicut_edit_face_retouch_colors(hwnd)? };
     } else if command == QICUT_MENU_COLOR_BALANCE {
         qicut_color_balance_view::qicut_request_color_balance(hwnd);
     } else if (QICUT_MENU_OPENFILM_FILTER_BASE

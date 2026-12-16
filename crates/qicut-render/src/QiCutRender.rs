@@ -12949,6 +12949,14 @@ fn qicut_face_retouch_settings(
         chin,
         eyes,
         nose,
+        lip,
+        blush,
+        shadow,
+        quality,
+        protect_glasses,
+        lip_color,
+        blush_color,
+        shadow_color,
         texture_retention,
     } = effect
     else {
@@ -12971,6 +12979,14 @@ fn qicut_face_retouch_settings(
         chin: *chin as f32,
         eyes: *eyes as f32,
         nose: *nose as f32,
+        lip: *lip as f32,
+        blush: *blush as f32,
+        shadow: *shadow as f32,
+        quality: *quality as f32,
+        protect_glasses: *protect_glasses as f32,
+        lip_color: qicut_vision::qicut_face_retouch_color_rgb(lip_color)?,
+        blush_color: qicut_vision::qicut_face_retouch_color_rgb(blush_color)?,
+        shadow_color: qicut_vision::qicut_face_retouch_color_rgb(shadow_color)?,
         texture_retention: *texture_retention as f32,
     })
 }

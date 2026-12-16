@@ -11,8 +11,8 @@ mod qicut_vision_face_retouch_video;
 
 pub use qicut_video_preview::{QiCutVisionVideoFramePreview, qicut_preview_video_cutout_frame};
 pub use qicut_vision_face_retouch::{
-    QiCutVisionFaceRetouchResult, QiCutVisionFaceRetouchSettings, qicut_retouch_rgb_frame,
-    qicut_retouch_rgba_frame,
+    QiCutVisionFaceRetouchResult, QiCutVisionFaceRetouchSettings, qicut_face_retouch_color_rgb,
+    qicut_retouch_rgb_frame, qicut_retouch_rgba_frame,
 };
 pub use qicut_vision_face_retouch_video::{
     QiCutVisionFaceRetouchFramePreview, QiCutVisionFaceRetouchVideoResult,
@@ -31,7 +31,8 @@ use std::{
 use ort::{session::Session, value::Tensor};
 use qicut_media::{QiCutMediaProbe, QiCutVideoStream};
 use qicut_services::{
-    QiCutServiceError, qicut_fetch_openfilm_library_file, qicut_fetch_openfilm_vitmatte_model,
+    QiCutServiceError, qicut_fetch_openfilm_face_parser_model, qicut_fetch_openfilm_library_file,
+    qicut_fetch_openfilm_vitmatte_model,
 };
 use sha2::{Digest, Sha256};
 use tempfile::{Builder, NamedTempFile, TempPath};
@@ -62,6 +63,10 @@ const QICUT_PERSON_SEGMENTER_MODEL_SHA256: &str =
     "490e9ea734313e0de10fa0cd9e3c6133e36ea4db2b7a49bde9ef019f72796b8e";
 const QICUT_FACE_LANDMARKER_MODEL_SHA256: &str =
     "64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff";
+const QICUT_FACE_PARSER_MODEL_FILE_NAME: &str = "QiCut-FaceParser.onnx";
+const QICUT_FACE_PARSER_MODEL_BYTES: u64 = 53_205_364;
+const QICUT_FACE_PARSER_MODEL_SHA256: &str =
+    "0d9bd318e46987c3bdbfacae9e2c0f461cae1c6ac6ea6d43bbe541a91727e33f";
 const QICUT_MODNET_INPUT_SHORT_SIDE: u32 = 512;
 const QICUT_MODNET_INPUT_LONG_SIDE_MAX: u32 = 1024;
 const QICUT_VITMATTE_INPUT_LONG_SIDE_MAX: u32 = 1024;
@@ -254,6 +259,8 @@ type QiCutVisionSessionResult = Result<Mutex<Session>, String>;
 static QICUT_BIREFNET_SESSION: OnceLock<QiCutVisionSessionResult> = OnceLock::new();
 static QICUT_MODNET_SESSION: OnceLock<QiCutVisionSessionResult> = OnceLock::new();
 static QICUT_VITMATTE_SESSION: OnceLock<QiCutVisionSessionResult> = OnceLock::new();
+static QICUT_FACE_PARSER_SESSION: OnceLock<QiCutVisionSessionResult> = OnceLock::new();
+static QICUT_FACE_PARSER_MODEL_PATH: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
 static QICUT_ONNX_RUNTIME_INITIALIZED: OnceLock<Result<(), String>> = OnceLock::new();
 
 /// Remove the background from one still image using OpenFilm's pinned BiRefNet Lite model.
@@ -964,6 +971,50 @@ pub fn qicut_ensure_vitmatte_model() -> Result<PathBuf, QiCutVisionError> {
         QICUT_VITMATTE_MODEL_BYTES as u64,
         QICUT_VITMATTE_MODEL_SHA256,
     )?;
+    Ok(model_path)
+}
+
+/// Return the locally cached OpenFilm BiSeNet face parser, downloading and verifying it once.
+pub(crate) fn qicut_ensure_face_parser_model() -> Result<PathBuf, QiCutVisionError> {
+    let model_path_lock = QICUT_FACE_PARSER_MODEL_PATH.get_or_init(|| Mutex::new(None));
+    let mut cached_path = model_path_lock.lock().map_err(|_| {
+        QiCutVisionError::ModelCache("the face-parser model lock was poisoned".to_owned())
+    })?;
+    if let Some(path) = &*cached_path {
+        return Ok(path.clone());
+    }
+
+    let directory = qicut_birefnet_model_path()?
+        .parent()
+        .ok_or_else(|| {
+            QiCutVisionError::ModelCache(
+                "the vision-model cache has no parent directory".to_owned(),
+            )
+        })?
+        .to_path_buf();
+    let model_path = directory.join(QICUT_FACE_PARSER_MODEL_FILE_NAME);
+    if !qicut_model_file_is_valid(
+        &model_path,
+        QICUT_FACE_PARSER_MODEL_BYTES,
+        QICUT_FACE_PARSER_MODEL_SHA256,
+    )? {
+        let model = qicut_fetch_openfilm_face_parser_model(QICUT_MODEL_RESPONSE_LIMIT)?;
+        if model.bytes.len() as u64 != QICUT_FACE_PARSER_MODEL_BYTES
+            || qicut_sha256(&model.bytes) != QICUT_FACE_PARSER_MODEL_SHA256
+        {
+            return Err(QiCutVisionError::ModelCache(
+                "the downloaded face parser did not match its pinned byte length and SHA-256"
+                    .to_owned(),
+            ));
+        }
+        qicut_store_pinned_model(
+            &model_path,
+            &model.bytes,
+            QICUT_FACE_PARSER_MODEL_BYTES,
+            QICUT_FACE_PARSER_MODEL_SHA256,
+        )?;
+    }
+    *cached_path = Some(model_path.clone());
     Ok(model_path)
 }
 

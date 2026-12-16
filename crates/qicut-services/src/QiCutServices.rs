@@ -44,6 +44,9 @@ pub use qicut_pixabay_media_fetch::{
 #[path = "QiCutPinnedVisionModelFetch.rs"]
 mod qicut_pinned_vision_model_fetch;
 pub use qicut_pinned_vision_model_fetch::qicut_fetch_openfilm_vitmatte_model;
+#[path = "QiCutFaceParserModelFetch.rs"]
+mod qicut_face_parser_model_fetch;
+pub use qicut_face_parser_model_fetch::qicut_fetch_openfilm_face_parser_model;
 #[path = "QiCutServiceModels.rs"]
 mod qicut_service_models;
 pub use qicut_service_models::{QiCutServiceModel, QiCutServiceModelCatalog};

@@ -1730,6 +1730,22 @@ pub enum QiCutEffect {
         eyes: f64,
         #[serde(default)]
         nose: f64,
+        #[serde(default)]
+        lip: f64,
+        #[serde(default)]
+        blush: f64,
+        #[serde(default)]
+        shadow: f64,
+        #[serde(default)]
+        quality: f64,
+        #[serde(default = "qicut_default_face_glasses_protection")]
+        protect_glasses: f64,
+        #[serde(default = "qicut_default_face_lip_color")]
+        lip_color: String,
+        #[serde(default = "qicut_default_face_blush_color")]
+        blush_color: String,
+        #[serde(default = "qicut_default_face_shadow_color")]
+        shadow_color: String,
         #[serde(default = "qicut_default_face_texture_retention")]
         texture_retention: f64,
     },
@@ -1790,6 +1806,22 @@ fn qicut_default_openfilm_filter_saturation() -> f64 {
 
 fn qicut_default_face_texture_retention() -> f64 {
     0.6
+}
+
+fn qicut_default_face_glasses_protection() -> f64 {
+    1.0
+}
+
+fn qicut_default_face_lip_color() -> String {
+    "#A62138".to_owned()
+}
+
+fn qicut_default_face_blush_color() -> String {
+    "#C45970".to_owned()
+}
+
+fn qicut_default_face_shadow_color() -> String {
+    "#72505B".to_owned()
 }
 
 impl Default for QiCutClipVisual {
@@ -5574,6 +5606,13 @@ fn qicut_color_is_valid(color: &str) -> bool {
     !color.is_empty() && color.len() <= 32 && color.bytes().all(|byte| byte.is_ascii_alphabetic())
 }
 
+fn qicut_face_retouch_color_is_valid(color: &str) -> bool {
+    let Some(hex) = color.strip_prefix('#') else {
+        return false;
+    };
+    hex.len() == 6 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 fn qicut_text_gradient_fill_is_valid(gradient: &QiCutTextGradientFill) -> bool {
     (0.0..=360.0).contains(&gradient.angle_deg)
         && gradient.angle_deg.is_finite()
@@ -6047,6 +6086,14 @@ pub fn qicut_effect_is_valid(effect: &QiCutEffect) -> bool {
             chin,
             eyes,
             nose,
+            lip,
+            blush,
+            shadow,
+            quality,
+            protect_glasses,
+            lip_color,
+            blush_color,
+            shadow_color,
             texture_retention,
         } => {
             [
@@ -6064,6 +6111,11 @@ pub fn qicut_effect_is_valid(effect: &QiCutEffect) -> bool {
                 jaw,
                 eyes,
                 nose,
+                lip,
+                blush,
+                shadow,
+                quality,
+                protect_glasses,
                 texture_retention,
             ]
             .into_iter()
@@ -6072,6 +6124,9 @@ pub fn qicut_effect_is_valid(effect: &QiCutEffect) -> bool {
                 && (-1.0..=1.0).contains(warm)
                 && chin.is_finite()
                 && (-1.0..=1.0).contains(chin)
+                && [lip_color, blush_color, shadow_color]
+                    .into_iter()
+                    .all(|color| qicut_face_retouch_color_is_valid(color))
         }
         QiCutEffect::RgbCurves {
             master,

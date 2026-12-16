@@ -6310,6 +6310,14 @@ fn qicut_effect_inspector_label(
             chin,
             eyes,
             nose,
+            lip,
+            blush,
+            shadow,
+            quality,
+            protect_glasses,
+            lip_color: _,
+            blush_color: _,
+            shadow_color: _,
             texture_retention,
         } => {
             let (label, value) = match chroma_key_parameter {
@@ -6334,6 +6342,13 @@ fn qicut_effect_inspector_label(
                 super::qicut_editor::QiCutChromaKeyParameter::FaceChin => ("Chin", *chin),
                 super::qicut_editor::QiCutChromaKeyParameter::FaceEyes => ("Eyes", *eyes),
                 super::qicut_editor::QiCutChromaKeyParameter::FaceNose => ("Nose", *nose),
+                super::qicut_editor::QiCutChromaKeyParameter::FaceLip => ("Lip", *lip),
+                super::qicut_editor::QiCutChromaKeyParameter::FaceBlush => ("Blush", *blush),
+                super::qicut_editor::QiCutChromaKeyParameter::FaceShadow => ("Shadow", *shadow),
+                super::qicut_editor::QiCutChromaKeyParameter::FaceQuality => ("Quality", *quality),
+                super::qicut_editor::QiCutChromaKeyParameter::FaceProtectGlasses => {
+                    ("Protect glasses", *protect_glasses)
+                }
                 super::qicut_editor::QiCutChromaKeyParameter::FaceTexture => {
                     ("Texture", *texture_retention)
                 }

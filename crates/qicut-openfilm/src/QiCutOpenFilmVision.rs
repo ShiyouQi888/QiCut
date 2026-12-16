@@ -305,6 +305,20 @@ pub(super) fn qicut_parse_openfilm_video_face_retouch(
     let chin = read("chin", -1.0, 0.0);
     let eyes = read("eyes", 0.0, 0.0);
     let nose = read("nose", 0.0, 0.0);
+    let lip = read("lip", 0.0, 0.0);
+    let blush = read("blush", 0.0, 0.0);
+    let shadow = read("shadow", 0.0, 0.0);
+    let quality = read("quality", 0.0, 0.0);
+    let protect_glasses = read("protect-glasses", 0.0, 1.0);
+    let lip_color = qicut_page_css_value(declarations, "--of-beauty-lip-color")
+        .and_then(qicut_parse_openfilm_hex_color)
+        .unwrap_or_else(|| "#A62138".to_owned());
+    let blush_color = qicut_page_css_value(declarations, "--of-beauty-blush-color")
+        .and_then(qicut_parse_openfilm_hex_color)
+        .unwrap_or_else(|| "#C45970".to_owned());
+    let shadow_color = qicut_page_css_value(declarations, "--of-beauty-shadow-color")
+        .and_then(qicut_parse_openfilm_hex_color)
+        .unwrap_or_else(|| "#72505B".to_owned());
     let texture_retention = qicut_openfilm_video_vision_number(
         element,
         declarations,
@@ -332,62 +346,36 @@ pub(super) fn qicut_parse_openfilm_video_face_retouch(
         chin,
         eyes,
         nose,
+        lip,
+        blush,
+        shadow,
+        quality,
     ]
     .into_iter()
     .any(|value| value.abs() > f64::EPSILON);
-
-    let mut unsupported_active = false;
-    for name in ["lip", "blush", "shadow"] {
-        let property = format!("--of-beauty-{name}");
-        let minimum = if name == "chin" { -1.0 } else { 0.0 };
-        unsupported_active |= qicut_openfilm_video_vision_number(
-            element,
-            declarations,
-            diagnostics,
-            &property,
-            0.0,
-            minimum,
-            1.0,
-        )
-        .is_some_and(|value| value.abs() > f64::EPSILON);
-    }
-    let quality = qicut_openfilm_video_vision_number(
-        element,
-        declarations,
-        diagnostics,
-        "--of-beauty-quality",
-        0.0,
-        0.0,
-        1.0,
-    )
-    .unwrap_or(0.0);
-    let protect_glasses = qicut_openfilm_video_vision_number(
-        element,
-        declarations,
-        diagnostics,
-        "--of-beauty-protect-glasses",
-        1.0,
-        0.0,
-        1.0,
-    )
-    .unwrap_or(1.0);
-    unsupported_active |= quality > f64::EPSILON || (protect_glasses - 1.0).abs() > f64::EPSILON;
-    for (property, default) in [
-        ("--of-beauty-lip-color", "#a62138"),
-        ("--of-beauty-blush-color", "#c45970"),
-        ("--of-beauty-shadow-color", "#72505b"),
-    ] {
-        unsupported_active |= qicut_page_css_value(declarations, property)
-            .is_some_and(|value| !value.trim().eq_ignore_ascii_case(default));
-    }
-    if unsupported_active {
+    let unsupported_color = [
+        ("--of-beauty-lip-color", &lip_color),
+        ("--of-beauty-blush-color", &blush_color),
+        ("--of-beauty-shadow-color", &shadow_color),
+    ]
+    .into_iter()
+    .any(|(property, parsed)| {
+        qicut_page_css_value(declarations, property)
+            .is_some_and(|value| qicut_parse_openfilm_hex_color(value).as_ref() != Some(parsed))
+    });
+    if unsupported_color {
         qicut_css_warning(
             diagnostics,
             element,
-            "--of-beauty-*",
-            "this beauty setting is retained only as a migration diagnostic; semantic quality, glasses protection, and makeup are not implemented",
+            "--of-beauty-*-color",
+            "this makeup pigment is not a supported hexadecimal color; the native OpenFilm default was used",
         );
     }
+    let native_subset_active = native_subset_active
+        || (protect_glasses - 1.0).abs() > f64::EPSILON
+        || !lip_color.eq_ignore_ascii_case("#A62138")
+        || !blush_color.eq_ignore_ascii_case("#C45970")
+        || !shadow_color.eq_ignore_ascii_case("#72505B");
     if !native_subset_active {
         return None;
     }
@@ -408,6 +396,14 @@ pub(super) fn qicut_parse_openfilm_video_face_retouch(
         chin,
         eyes,
         nose,
+        lip,
+        blush,
+        shadow,
+        quality,
+        protect_glasses,
+        lip_color,
+        blush_color,
+        shadow_color,
         texture_retention,
     })
 }

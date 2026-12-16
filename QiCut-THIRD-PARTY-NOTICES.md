@@ -251,3 +251,29 @@ Upstream source: https://huggingface.co/Xenova/modnet/tree/fa2fa546052fba4c08921
 `QiCut` downloads `Xenova/vitmatte-small-composition-1k` at immutable revision `6bc1297f6140f055a227b6d2cfe8c093281f35d2` when video cutout mode 4 is first selected. The 103,885,865-byte ONNX model is verified against SHA-256 `bf28d2e0be2c073286e88d60ad649d7123da2749a2d99133fd1098d5887e0225` before local caching. OpenFilm's pinned export manifest labels this ONNX artifact Apache-2.0, while the same OpenFilm source tree includes ViTMatte's original Hust Vision Lab MIT license. Because the local sources do not explain whether the conversion changes the weights' licensing, QiCut preserves both notices and records both claims in provenance instead of silently treating them as interchangeable. The Apache-2.0 text is at `crates/qicut-vision/QiCut-ViTMatte-LICENSE.txt`; the original MIT notice is at `crates/qicut-vision/QiCut-ViTMatte-MIT-LICENSE.txt`.
 
 Upstream source: https://huggingface.co/Xenova/vitmatte-small-composition-1k/tree/6bc1297f6140f055a227b6d2cfe8c093281f35d2
+
+## Optional OpenFilm-compatible BiSeNet face parser
+
+QiCut downloads `QiCut-FaceParser.onnx` on first use of FaceRetouch semantic quality mode from the upstream `yakhyo/face-parsing` release at `https://github.com/yakhyo/face-parsing/releases/download/weights/resnet18.onnx`. OpenFilm's pinned `vision-models.mjs` manifest identifies this artifact as MIT-licensed. QiCut verifies the exact 53,205,364-byte length and SHA-256 `0d9bd318e46987c3bdbfacae9e2c0f461cae1c6ac6ea6d43bbe541a91727e33f`, then stores it in the per-user QiCut vision cache. The model is not bundled in the QiCut repository; inference is local.
+
+The upstream project identifies the model release under the MIT License. Copyright and authorship remain with the upstream contributors.
+
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

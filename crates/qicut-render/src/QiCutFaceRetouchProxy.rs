@@ -16,7 +16,7 @@ use tokio::sync::Mutex;
 
 use super::{QiCutRenderError, qicut_proxy};
 
-const QICUT_FACE_RETOUCH_PROXY_SCHEMA_VERSION: u32 = 3;
+const QICUT_FACE_RETOUCH_PROXY_SCHEMA_VERSION: u32 = 4;
 const QICUT_FACE_RETOUCH_PROXY_MAX_BYTES: u64 = 1 << 30;
 
 static QICUT_FACE_RETOUCH_PROXY_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -48,6 +48,14 @@ struct QiCutFaceRetouchProxyIdentity<'a> {
     chin: f64,
     eyes: f64,
     nose: f64,
+    lip: f64,
+    blush: f64,
+    shadow: f64,
+    quality: f64,
+    protect_glasses: f64,
+    lip_color: &'a str,
+    blush_color: &'a str,
+    shadow_color: &'a str,
     texture_retention: f64,
 }
 
@@ -92,6 +100,14 @@ pub(super) async fn qicut_resolve_face_retouch_proxy(
         chin,
         eyes,
         nose,
+        lip,
+        blush,
+        shadow,
+        quality,
+        protect_glasses,
+        lip_color,
+        blush_color,
+        shadow_color,
         texture_retention,
     } = effect
     else {
@@ -138,6 +154,14 @@ pub(super) async fn qicut_resolve_face_retouch_proxy(
         chin: *chin,
         eyes: *eyes,
         nose: *nose,
+        lip: *lip,
+        blush: *blush,
+        shadow: *shadow,
+        quality: *quality,
+        protect_glasses: *protect_glasses,
+        lip_color,
+        blush_color,
+        shadow_color,
         texture_retention: *texture_retention,
     };
     let identity_json = serde_json::to_vec(&identity)?;
@@ -199,6 +223,29 @@ pub(super) async fn qicut_resolve_face_retouch_proxy(
             chin: *chin as f32,
             eyes: *eyes as f32,
             nose: *nose as f32,
+            lip: *lip as f32,
+            blush: *blush as f32,
+            shadow: *shadow as f32,
+            quality: *quality as f32,
+            protect_glasses: *protect_glasses as f32,
+            lip_color: qicut_vision::qicut_face_retouch_color_rgb(lip_color).ok_or_else(|| {
+                QiCutRenderError::InvalidEffect {
+                    clip_id: clip.id.clone(),
+                    message: "face-retouch lip color is invalid".to_owned(),
+                }
+            })?,
+            blush_color: qicut_vision::qicut_face_retouch_color_rgb(blush_color).ok_or_else(
+                || QiCutRenderError::InvalidEffect {
+                    clip_id: clip.id.clone(),
+                    message: "face-retouch blush color is invalid".to_owned(),
+                },
+            )?,
+            shadow_color: qicut_vision::qicut_face_retouch_color_rgb(shadow_color).ok_or_else(
+                || QiCutRenderError::InvalidEffect {
+                    clip_id: clip.id.clone(),
+                    message: "face-retouch shadow color is invalid".to_owned(),
+                },
+            )?,
             texture_retention: *texture_retention as f32,
         },
     )

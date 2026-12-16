@@ -7612,7 +7612,26 @@ impl QiCutMcpServer {
                 "dark_circles": [0.0, 1.0], "eye_bright": [0.0, 1.0], "teeth": [0.0, 1.0],
                 "slim": [0.0, 1.0], "jaw": [0.0, 1.0], "chin": [-1.0, 1.0],
                 "eyes": [0.0, 1.0], "nose": [0.0, 1.0],
+                "lip": [0.0, 1.0], "blush": [0.0, 1.0], "shadow": [0.0, 1.0],
+                "quality": [0.0, 1.0], "protect_glasses": [0.0, 1.0],
                 "texture_retention": [0.0, 1.0]
+            },
+            "makeup_colors": {
+                "lip_color": {"format": "#RRGGBB", "default": "#A62138"},
+                "blush_color": {"format": "#RRGGBB", "default": "#C45970"},
+                "shadow_color": {"format": "#RRGGBB", "default": "#72505B"}
+            },
+            "semantic_quality_model": {
+                "enabled_at_quality": 0.5,
+                "architecture": "19-class BiSeNet face parser",
+                "input": "512x512 RGB, ImageNet normalization",
+                "model_url": "https://github.com/yakhyo/face-parsing/releases/download/weights/resnet18.onnx",
+                "semantic_classes": {"skin_and_nose": [1, 10], "eyes": [4, 5], "glasses": [6], "mouth": [11], "lips": [12, 13]},
+                "bytes": 53205364_u64,
+                "sha256": "0d9bd318e46987c3bdbfacae9e2c0f461cae1c6ac6ea6d43bbe541a91727e33f",
+                "license": "MIT",
+                "download": "first use from the pinned OpenFilm-compatible GitHub release; locally cached after byte-count and SHA-256 verification",
+                "processing": "local inference; source frames are not uploaded"
             },
             "frame_preview": "preview.render_frame runs local Face Landmarker on the requested source frame and preserves alpha if FaceRetouch is combined with VideoCutout.",
             "frame_preview_cache": {
@@ -7628,9 +7647,9 @@ impl QiCutMcpServer {
                 "cache_identity": ["project", "asset", "source_signature", "source_in/source_out", "all face-retouch controls"],
                 "limits": {"maximum_frames": 108000, "maximum_proxy_bytes": 1073741824_u64, "maximum_processing_minutes": 30}
             },
-            "implemented_controls": ["smooth", "light", "warm", "rosy", "detail", "even", "blemish", "highlights", "dark_circles", "eye_bright", "teeth", "slim", "jaw", "chin", "eyes", "nose", "texture_retention"],
-            "unsupported_openfilm_controls": ["semantic_quality", "protect_glasses", "lip", "blush", "shadow", "makeup_colors"],
-            "fidelity_limit": "QiCut uses a landmark-polygon mask, eye/mouth exclusions, local RGB processing, and bounded landmark-based face-shape warps; OpenFilm uses semantic segmentation and its WebGL compositor. Imported settings outside the implemented control set are diagnosed and are not stored.",
+            "implemented_controls": ["smooth", "light", "warm", "rosy", "detail", "even", "blemish", "highlights", "dark_circles", "eye_bright", "teeth", "slim", "jaw", "chin", "eyes", "nose", "lip", "blush", "shadow", "quality", "protect_glasses", "texture_retention", "lip_color", "blush_color", "shadow_color"],
+            "unsupported_openfilm_controls": ["face-retouch keyframe animation", "temporal face tracking"],
+            "fidelity_limit": "QiCut implements local landmark masks, optional pinned 19-class semantic segmentation, glasses-aware eye/nose warp attenuation, luminance-preserving pigments, and bounded face-shape warps. OpenFilm uses WebGL and different mask/compositing paths; pixel-exact parity is not claimed. Frame preview runs only for the requested source frame; continuous playback/export use cached source-range proxies.",
             "atomicity": "Effect edits are revision-checked and undoable."
         });
         capabilities["caption_css_animations"] = json!({
