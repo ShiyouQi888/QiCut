@@ -463,6 +463,24 @@ enum QiCutCliCommand {
         #[arg(long)]
         name: Option<String>,
     },
+    /// Import mapped tracks from a QiCut EDL bundle in project exports.
+    ImportEdlBundle {
+        #[arg(long, default_value = "QiCut.project.json")]
+        project: PathBuf,
+        #[arg(long)]
+        sequence_id: String,
+        #[arg(long)]
+        file_name: String,
+        /// UTF-8 JSON array of source_track_id and target_track_id mappings.
+        #[arg(long)]
+        mappings: PathBuf,
+        #[arg(long, default_value = "edl_bundle")]
+        id_prefix: String,
+        #[arg(long)]
+        operation_id: Option<String>,
+        #[arg(long)]
+        restore_track_states: bool,
+    },
     /// Import a single CMX 3600 EDL into an existing track.
     ImportEdl {
         #[arg(long, default_value = "QiCut.project.json")]
@@ -1266,6 +1284,19 @@ fn qicut_run(cli: QiCutCli) -> Pin<Box<dyn Future<Output = anyhow::Result<ExitCo
                     name.as_deref(),
                 )
                 .await
+            }
+            QiCutCliCommand::ImportEdlBundle { project, sequence_id, file_name, mappings, id_prefix, operation_id, restore_track_states } => {
+                const MAX_BYTES: u64 = 2 << 20;
+                let mut contents = String::new();
+                std::fs::File::open(mappings)?.take(MAX_BYTES + 1).read_to_string(&mut contents)?;
+                anyhow::ensure!(contents.len() <= MAX_BYTES as usize, "mapping input exceeds 2 MiB");
+                let tracks: Vec<serde_json::Value> = serde_json::from_str(&contents)?;
+                anyhow::ensure!((1..=256).contains(&tracks.len()), "expected 1 to 256 track mappings");
+                qicut_mcp_cli_direct(&project, "nle.import_edl_bundle", json!({
+                    "sequence_id": sequence_id, "file_name": file_name, "tracks": tracks,
+                    "id_prefix": id_prefix, "restore_track_states": restore_track_states,
+                    "operation_id": operation_id.unwrap_or_else(qicut_new_operation_id)
+                })).await
             }
             QiCutCliCommand::ImportEdl { project, sequence_id, track_id, edl, clip_id_prefix, reel_map, operation_id } => {
                 const MAX_BYTES: u64 = 2 << 20;
@@ -2263,7 +2294,11 @@ async fn qicut_mcp_cli_direct(
     arguments["project_id"] = json!(snapshot.project_id);
     if matches!(
         tool,
-        "audio.generate" | "media.google_video_generate" | "nle.import_xmeml" | "nle.import_edl"
+        "audio.generate"
+            | "media.google_video_generate"
+            | "nle.import_xmeml"
+            | "nle.import_edl"
+            | "nle.import_edl_bundle"
     ) {
         arguments["expected_revision"] = json!(snapshot.revision);
     }

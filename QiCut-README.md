@@ -254,3 +254,4 @@ Import xmeml from the CLI with qicut import-xmeml --project . --sequence-id SEQU
 Export NLE handoffs from the CLI with qicut export-nle --project . --sequence-id SEQUENCE --format fcpxml --output-name handoff.fcpxml. Formats are fcpxml, xmeml, edl and edl-bundle. XML exports copy media by default; use --link to reference existing files. Single-track EDL requires --track-id.
 
 Single-track CMX import is available as qicut import-edl --project . --sequence-id SEQUENCE --track-id TRACK --edl edit.edl. Repeat --reel-map REEL=ASSET_ID when needed.
+Use qicut import-edl-bundle --project . --sequence-id SEQUENCE --file-name handoff.qicut-edl.zip --mappings tracks.json to import a bundle from project exports. The JSON array contains source_track_id and target_track_id pairs, with optional reel_asset_bindings. --restore-track-states optionally restores original track states.
