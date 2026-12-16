@@ -4945,9 +4945,21 @@ pub(super) fn qicut_open_plugin_workbench(workbench: qicut_project_plugins::QiCu
                 qicut_toggle_review_panel();
             }
         }
-        QiCutNativeWorkbench::Color => qicut_set_inspector_mode(QiCutDesktopInspectorMode::Color),
-        QiCutNativeWorkbench::Edit => {
-            qicut_set_inspector_mode(QiCutDesktopInspectorMode::Animation)
+        QiCutNativeWorkbench::Color | QiCutNativeWorkbench::Edit => {
+            if qicut_lock_state().is_some_and(|state| state.canvas_panel_open) {
+                qicut_toggle_canvas_panel();
+            }
+            if qicut_lock_state().is_some_and(|state| state.review_panel_open) {
+                qicut_toggle_review_panel();
+            }
+            if qicut_lock_state().is_some_and(|state| state.sequence_settings_open) {
+                let _ = qicut_set_sequence_settings_open(false);
+            }
+            qicut_set_inspector_mode(if workbench == QiCutNativeWorkbench::Color {
+                QiCutDesktopInspectorMode::Color
+            } else {
+                QiCutDesktopInspectorMode::Animation
+            });
         }
     }
 }
