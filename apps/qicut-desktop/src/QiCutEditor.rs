@@ -5015,6 +5015,16 @@ pub(super) fn qicut_install_project_plugin_directory(
         .ok_or_else(|| "QiCut did not return the installed plugin ID".to_owned())
 }
 
+pub(super) fn qicut_install_builtin_workbench(id: &str) -> Result<(), String> {
+    let manifest_path = qicut_lock_state()
+        .and_then(|state| state.manifest_path.clone())
+        .ok_or_else(|| "no QiCut project is open".to_owned())?;
+    let project_root = manifest_path
+        .parent()
+        .ok_or_else(|| "project manifest has no parent directory".to_owned())?;
+    qicut_project_plugins::qicut_install_builtin_workbench(project_root, id).map(|_| ())
+}
+
 pub(super) fn qicut_uninstall_project_plugin(plugin_id: &str) -> Result<(), String> {
     let manifest_path = qicut_lock_state()
         .and_then(|state| state.manifest_path.clone())

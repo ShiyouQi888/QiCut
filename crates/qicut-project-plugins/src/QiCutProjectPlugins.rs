@@ -622,6 +622,76 @@ impl QiCutNativeWorkbench {
     }
 }
 
+/// Native workbenches available for installation into a project.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct QiCutBuiltinWorkbench {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub summary: &'static str,
+    pub guidance: &'static str,
+}
+
+pub const QICUT_BUILTIN_WORKBENCHES: &[QiCutBuiltinWorkbench] = &[
+    QiCutBuiltinWorkbench {
+        id: "canvas",
+        title: "Canvas",
+        summary: "Arrange storyboards and references on the project canvas.",
+        guidance: "Inspect the canvas before adding or connecting nodes. Use canvas.inspect and the canvas tools to organize shots and references. Ask for approval before paid generation.",
+    },
+    QiCutBuiltinWorkbench {
+        id: "edit",
+        title: "Edit",
+        summary: "Edit clips and animation on the timeline.",
+        guidance: "Inspect the project and timeline before editing. Use the current revision for changes and preview the result. Preserve existing tracks unless the user requests changes.",
+    },
+    QiCutBuiltinWorkbench {
+        id: "color",
+        title: "Color",
+        summary: "Grade clips and inspect color scopes.",
+        guidance: "Inspect the clip and color scopes before grading. Use the color tools to adjust or match grades and preview the result. Preserve the existing color transforms unless requested.",
+    },
+    QiCutBuiltinWorkbench {
+        id: "screening",
+        title: "Screening",
+        summary: "Review playback and inspect the finished timeline.",
+        guidance: "Inspect the timeline and use preview.render_frame to review requested moments. Report issues with timestamps and avoid modifying the edit during review.",
+    },
+];
+
+/// Install an authored QiCut workbench package without overwriting existing project content.
+pub fn qicut_install_builtin_workbench(project_root: &Path, id: &str) -> Result<Value, String> {
+    let workbench = QICUT_BUILTIN_WORKBENCHES
+        .iter()
+        .find(|entry| entry.id == id)
+        .ok_or_else(|| format!("Unknown QiCut native workbench: {id}"))?;
+    let manifest = json!({
+        "title": {"en": workbench.title},
+        "summary": {"en": workbench.summary},
+        "details": {"en": workbench.guidance},
+        "workbench": workbench.id,
+        "category": "tool",
+        "cost": "free"
+    })
+    .to_string();
+    let skill = format!(
+        "---\nname: qicut-{}\ndescription: {}\n---\n\n# QiCut {}\n\n{}\n",
+        workbench.id, workbench.summary, workbench.title, workbench.guidance
+    );
+    qicut_install_project_plugin(
+        project_root,
+        QiCutProjectPluginPackage {
+            plugin_id: id,
+            manifest_json: &manifest,
+            root_skill: Some(&skill),
+            nested_skills: &[],
+            mcp_servers: &[],
+            local_mcp_servers: &[],
+            services: &[],
+            trusted_local_servers: &[],
+        },
+    )
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct QiCutProjectPluginMcpServer {
     pub name: String,
@@ -830,7 +900,12 @@ pub fn qicut_list_project_plugins(
             .filter(|name| qicut_plugin_id_is_valid(name))
             .map(str::to_owned);
         let mut unsupported_features = Vec::new();
-        if has_index_html || has_package_json || workbench.is_some() {
+        if has_index_html
+            || has_package_json
+            || workbench
+                .as_deref()
+                .is_some_and(|id| QiCutNativeWorkbench::from_id(id).is_none())
+        {
             unsupported_features.push("browser_workbench_runtime");
         }
         if has_package_json {

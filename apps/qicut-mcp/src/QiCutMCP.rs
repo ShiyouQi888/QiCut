@@ -7002,6 +7002,8 @@ impl QiCutMcpServer {
                 "service.models",
                 "service.call",
                 "plugin.list",
+                "plugin.builtin_catalog",
+                "plugin.install_builtin",
                 "plugin.resolve_skills",
                 "plugin.inspect",
                 "plugin.set_enabled",
@@ -16469,6 +16471,40 @@ impl QiCutMcpServer {
         match task.await {
             Ok(Ok(result)) => Self::response_ok(result),
             Ok(Err(message)) => Self::response_error("PLUGIN_MCP_ERROR", message),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "plugin.builtin_catalog",
+        description = "List QiCut's bundled native workbenches and their stable installation IDs.",
+        annotations(read_only_hint = true)
+    )]
+    fn plugin_builtin_catalog(&self) -> Json<QiCutToolResponse> {
+        Self::response_ok(json!({"workbenches": qicut_project_plugins::QICUT_BUILTIN_WORKBENCHES}))
+    }
+
+    #[tool(
+        name = "plugin.install_builtin",
+        description = "Install a bundled native QiCut workbench by ID from plugin.builtin_catalog. Existing project content is never overwritten. Requires approval."
+    )]
+    async fn plugin_install_builtin(
+        &self,
+        Parameters(input): Parameters<QiCutProjectPluginInspectInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let Some(root) = self.store.manifest_path().parent().map(Path::to_path_buf) else {
+            return Self::response_error("PROJECT_ACCESS_ERROR", "project manifest has no parent");
+        };
+        match tokio::task::spawn_blocking(move || {
+            qicut_project_plugins::qicut_install_builtin_workbench(&root, &input.plugin_id)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(message)) => Self::response_error("PLUGIN_INSTALL_ERROR", message),
             Err(error) => Self::response_error("INTERNAL", error.to_string()),
         }
     }

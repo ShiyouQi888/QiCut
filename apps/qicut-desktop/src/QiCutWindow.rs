@@ -232,6 +232,7 @@ const QICUT_MENU_PROJECT_PLUGIN_INSTALL: u32 = 14_502;
 const QICUT_MENU_PROJECT_PLUGIN_BASE: u32 = 14_520;
 const QICUT_MENU_PROJECT_PLUGIN_UNINSTALL_BASE: u32 = 14_600;
 const QICUT_MENU_PROJECT_PLUGIN_WORKBENCH_BASE: u32 = 0x6200_0000;
+const QICUT_MENU_BUILTIN_WORKBENCH_BASE: u32 = 0x6300_0000;
 const QICUT_MENU_ADD_CSS_DROP_SHADOW: u32 = 17;
 const QICUT_MENU_COLOR_BALANCE: u32 = 18;
 const QICUT_MENU_LAYER_FILTER_BASE: u32 = 30;
@@ -8885,6 +8886,41 @@ fn qicut_show_project_package_menu(hwnd: HWND) -> Result<(), String> {
         if unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) } == 0 {
             return Err("Windows could not separate the QiCut package and plugin menus".to_owned());
         }
+        let builtin_menu = unsafe { CreatePopupMenu() };
+        if builtin_menu.is_null() {
+            return Err("Windows could not create the bundled workbench menu".to_owned());
+        }
+        labels.push(qicut_wide("Install Bundled Workbench"));
+        if unsafe {
+            AppendMenuW(
+                menu,
+                MF_STRING | MF_POPUP,
+                builtin_menu as usize,
+                labels.last().expect("label exists").as_ptr(),
+            )
+        } == 0
+        {
+            unsafe { DestroyMenu(builtin_menu) };
+            return Err("Windows could not attach the bundled workbench menu".to_owned());
+        }
+        for (index, workbench) in qicut_project_plugins::QICUT_BUILTIN_WORKBENCHES
+            .iter()
+            .enumerate()
+        {
+            let installed = plugins.iter().any(|plugin| plugin.id == workbench.id);
+            labels.push(qicut_wide(workbench.title));
+            if unsafe {
+                AppendMenuW(
+                    builtin_menu,
+                    MF_STRING | if installed { MF_GRAYED } else { 0 },
+                    QICUT_MENU_BUILTIN_WORKBENCH_BASE as usize + index,
+                    labels.last().expect("label exists").as_ptr(),
+                )
+            } == 0
+            {
+                return Err("Windows could not add a bundled workbench item".to_owned());
+            }
+        }
         labels.push(qicut_wide("Project Plugins"));
         if unsafe {
             AppendMenuW(
@@ -9037,6 +9073,18 @@ fn qicut_show_project_package_menu(hwnd: HWND) -> Result<(), String> {
             unsafe { qicut_choose_file(hwnd, QiCutFileDialogPurpose::OpenProjectPackage) }
                 .map(|path| qicut_editor::qicut_spawn_project_package_import(hwnd, path))
                 .unwrap_or(Ok(()))
+        }
+        command
+            if command >= QICUT_MENU_BUILTIN_WORKBENCH_BASE
+                && command - QICUT_MENU_BUILTIN_WORKBENCH_BASE
+                    < qicut_project_plugins::QICUT_BUILTIN_WORKBENCHES.len() as u32 =>
+        {
+            let workbench = &qicut_project_plugins::QICUT_BUILTIN_WORKBENCHES
+                [(command - QICUT_MENU_BUILTIN_WORKBENCH_BASE) as usize];
+            qicut_editor::qicut_install_builtin_workbench(workbench.id)?;
+            qicut_set_status(format!("QiCut {} workbench installed", workbench.title));
+            unsafe { InvalidateRect(hwnd, null(), 1) };
+            Ok(())
         }
         QICUT_MENU_PROJECT_PLUGIN_INSTALL => {
             if let Some(source_directory) = unsafe { qicut_choose_project_plugin_directory(hwnd) } {
