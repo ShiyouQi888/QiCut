@@ -1900,6 +1900,16 @@ pub struct QiCutProjectPluginSetEnabledInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutPluginWorkbenchApplyInput {
+    pub project_id: String,
+    pub plugin_id: String,
+    pub action_id: String,
+    pub clip_id: String,
+    pub operation_id: String,
+    pub expected_revision: u64,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutProjectPluginSkillPackageInput {
     /// Lowercase slug matching a name in the plugin manifest's skills array.
     #[schemars(length(min = 1, max = 64))]
@@ -7012,6 +7022,7 @@ impl QiCutMcpServer {
                 "plugin.list",
                 "plugin.builtin_catalog",
                 "plugin.install_builtin",
+                "plugin.workbench_apply",
                 "plugin.resolve_skills",
                 "plugin.inspect",
                 "plugin.set_enabled",
@@ -16479,6 +16490,36 @@ impl QiCutMcpServer {
         match task.await {
             Ok(Ok(result)) => Self::response_ok(result),
             Ok(Err(message)) => Self::response_error("PLUGIN_MCP_ERROR", message),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "plugin.workbench_apply",
+        description = "Apply one declared native workbench action to a clip. Appends validated native effects in a revision-checked undoable transaction. Requires an enabled project plugin and approval."
+    )]
+    async fn plugin_workbench_apply(
+        &self,
+        Parameters(input): Parameters<QiCutPluginWorkbenchApplyInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            qicut_project_plugins::qicut_declarative_workbench::qicut_apply_workbench_action(
+                &store,
+                &input.plugin_id,
+                &input.action_id,
+                &input.clip_id,
+                &input.operation_id,
+                input.expected_revision,
+            )
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err(message)) => Self::response_error("PLUGIN_WORKBENCH_ERROR", message),
             Err(error) => Self::response_error("INTERNAL", error.to_string()),
         }
     }

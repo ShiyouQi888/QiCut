@@ -1056,3 +1056,5 @@ Added OpenFilm's Keenable web search and page extraction provider as `media.keen
 2026-12-16 实际媒体冒烟验收发现并修复 FFprobe 字符串位深解析、视频滤镜链分隔符和无音频输出的滤镜选择。使用 FFmpeg 生成一秒视频，通过 MCP 注册素材、创建序列和轨道、添加片段、输出 PNG 预览，再经 CLI 导出 H.264 MP4；FFprobe 确认 320×180 视频流。该检查覆盖简单单片段，复杂效果及桌面视觉验收仍待进行。离线严格 Clippy 和 diff 检查通过。
 
 2026-12-16 原生渲染修复 geq 的颜色滤镜和几何蒙版动画时间变量；媒体冒烟测试验证亮度、蒙版位置、透明度、淡化像素及导出音频。OpenRouter 新增 Seedance 多视频参考，MCP、CLI 和 Canvas 共享有序素材校验、66 MiB 编码预算、任务日志和 provenance。兼容旧日志；模型目录返回 reference_video_limit。离线单元测试及 strict Clippy 通过，未发起付费请求。
+
+2026-12-16 Declarative native plugin workbenches: project manifests can define bounded, typed clip effect actions. Desktop package menus and MCP plugin.workbench_apply share validation and an atomic append transaction. No plugin binaries or scripts are loaded. General third-party executable SDK support remains open.

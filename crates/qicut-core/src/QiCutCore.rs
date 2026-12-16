@@ -1017,6 +1017,10 @@ pub enum QiCutEditCommand {
         clip_id: String,
         effects: Vec<QiCutEffect>,
     },
+    AppendClipEffects {
+        clip_id: String,
+        effects: Vec<QiCutEffect>,
+    },
     SetClipInputColorTransform {
         clip_id: String,
         lut_id: Option<String>,
@@ -6988,6 +6992,35 @@ fn apply_command(
                 }
             }
             Err(QiCutCoreError::NotFound(clip_id))
+        }
+        QiCutEditCommand::AppendClipEffects { clip_id, effects } => {
+            if effects.is_empty() {
+                return Err(QiCutCoreError::InvalidOperation(
+                    "effect list is empty".to_owned(),
+                ));
+            }
+            let clip = project
+                .sequences
+                .iter()
+                .flat_map(|s| &s.tracks)
+                .filter(|t| matches!(t.kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay))
+                .flat_map(|t| &t.clips)
+                .find(|c| c.id == clip_id)
+                .ok_or_else(|| QiCutCoreError::NotFound(clip_id.clone()))?;
+            let mut combined = clip.visual.effects.clone();
+            if combined.len() + effects.len() > 64 {
+                return Err(QiCutCoreError::InvalidOperation(
+                    "clip effect stack exceeds 64 effects".to_owned(),
+                ));
+            }
+            combined.extend(effects);
+            apply_command(
+                project,
+                QiCutEditCommand::SetClipEffects {
+                    clip_id,
+                    effects: combined,
+                },
+            )
         }
         QiCutEditCommand::SetClipEffects { clip_id, effects } => {
             let input_transform_positions = effects

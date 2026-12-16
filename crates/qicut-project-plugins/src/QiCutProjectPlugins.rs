@@ -18,6 +18,9 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use url::Url;
 
+#[path = "QiCutDeclarativeWorkbench.rs"]
+pub mod qicut_declarative_workbench;
+
 const QICUT_PLUGIN_ID_MAX_BYTES: usize = 32;
 const QICUT_PLUGIN_SKILL_NAME_MAX_BYTES: usize = 64;
 const QICUT_PROJECT_PLUGIN_MAX_COUNT: usize = 64;
@@ -231,6 +234,7 @@ fn qicut_write_project_plugin_package(
         return Err("plugin manifest requires at least one localized title".to_owned());
     }
     qicut_plugin_requires(manifest.get("requires"))?;
+    qicut_declarative_workbench::QiCutDeclarativeWorkbench::qicut_parse(&manifest)?;
 
     let declared_skills = qicut_slug_array(manifest.get("skills"));
     if nested_skills.len() > QICUT_PROJECT_PLUGIN_SKILL_MAX_COUNT {
@@ -592,6 +596,8 @@ pub struct QiCutProjectPlugin {
     /// Built-in native workspace corresponding to a recognized workbench ID.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native_workbench: Option<QiCutNativeWorkbench>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub declarative_workbench: Option<qicut_declarative_workbench::QiCutDeclarativeWorkbench>,
     pub tab: Value,
     pub mcp_servers: Vec<QiCutProjectPluginMcpServer>,
     pub root_skill_available: bool,
@@ -900,6 +906,11 @@ pub fn qicut_list_project_plugins(
             .and_then(Value::as_str)
             .filter(|name| qicut_plugin_id_is_valid(name))
             .map(str::to_owned);
+        let declarative_workbench =
+            qicut_declarative_workbench::QiCutDeclarativeWorkbench::qicut_parse(&manifest)
+                .map_err(|error| {
+                    format!("Invalid workbench in {}: {error}", directory.display())
+                })?;
         let mut unsupported_features = Vec::new();
         if has_index_html
             || has_package_json
@@ -934,6 +945,7 @@ pub fn qicut_list_project_plugins(
             skills,
             requires,
             native_workbench: workbench.as_deref().and_then(QiCutNativeWorkbench::from_id),
+            declarative_workbench: declarative_workbench.clone(),
             workbench,
             tab: qicut_tab(manifest.get("tab")),
             mcp_servers,
@@ -941,7 +953,7 @@ pub fn qicut_list_project_plugins(
             nested_skills,
             has_index_html,
             has_package_json,
-            runtime_supported: false,
+            runtime_supported: declarative_workbench.is_some(),
             unsupported_features,
         });
     }

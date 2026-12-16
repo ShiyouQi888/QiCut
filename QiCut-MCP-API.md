@@ -1632,3 +1632,24 @@ Plugin inspection and listing now include native_workbench for recognized canvas
 desktop.playback_control also accepts action open_workbench with workbench set to canvas, screening, color or edit. It opens the native workspace for the active project through authenticated desktop IPC schema 4. No project revision is changed.
 
 `plugin.builtin_catalog` lists the bundled native workbenches. `plugin.install_builtin` accepts `project_id` and `plugin_id` and installs the corresponding project package without overwriting existing content. The CLI also supports `qicut plugin catalog`, `qicut plugin list --project <path>` and `qicut plugin install-builtin --project <path> --plugin-id <id>`.
+
+### Declarative native plugin workbenches
+
+A project plugin may include a `native_workbench` object in its `openfilm.json`. This is a data-only extension for clip effect actions. For example
+
+```json
+{
+  "title": {"en": "Warm Looks"},
+  "native_workbench": {
+    "version": 1,
+    "actions": [
+      {"id": "warm", "title": "Warm look", "effects": [
+        {"kind": "sepia", "amount": 0.3},
+        {"kind": "saturation", "factor": 1.1}
+      ]}
+    ]
+  }
+}
+```
+
+Install the manifest using `plugin.install` or the native plugin folder import. Enabled actions appear under **Plugin Clip Actions** in the desktop package menu. Select a timeline clip first. MCP agents can use `plugin.workbench_apply` with project_id, plugin_id, action_id, clip_id, operation_id and expected_revision. Each action appends effects in order as one undoable revision-checked edit. Supported kinds are brightness and contrast (factor 0–4), saturation (factor 0–3), grayscale, sepia and invert (amount 0–1), hue (degrees -360–360), and gaussian_blur (sigma_px 0–64). A workbench supports 1–32 actions, each with 1–16 effects. The resulting clip stack must fit the 64-effect limit. Arbitrary native binaries, browser pages and package scripts remain unsupported.

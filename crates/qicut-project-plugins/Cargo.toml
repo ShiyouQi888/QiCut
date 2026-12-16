@@ -15,6 +15,7 @@ path = "src/QiCutProjectPlugins.rs"
 
 [dependencies]
 qicut-core.workspace = true
+qicut-project.workspace = true
 qicut-services.workspace = true
 serde.workspace = true
 serde_json.workspace = true

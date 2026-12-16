@@ -1,0 +1,192 @@
+//! Declarative project workbenches for bounded, native clip effect presets.
+//! Manifests contain data only. Application uses the normal project transaction.
+
+use qicut_core::{QiCutEditCommand, QiCutMutationResult, QiCutProjectStore};
+use qicut_project::QiCutEffect;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn validates_actions_and_builds_native_commands() {
+        let manifest = json!({"native_workbench": {"version": 1, "actions": [
+            {"id": "warm", "title": "Warm look", "effects": [{"kind": "sepia", "amount": 0.3}]}
+        ]}});
+        let workbench = QiCutDeclarativeWorkbench::qicut_parse(&manifest)
+            .unwrap()
+            .unwrap();
+        assert!(matches!(workbench.qicut_command("warm", "clip").unwrap(),
+            QiCutEditCommand::AppendClipEffects { effects, .. } if effects.len() == 1));
+        assert!(workbench.qicut_command("missing", "clip").is_err());
+        let mut invalid = manifest;
+        invalid["native_workbench"]["actions"][0]["effects"][0]["amount"] = json!(2);
+        assert!(QiCutDeclarativeWorkbench::qicut_parse(&invalid).is_err());
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QiCutDeclarativeWorkbench {
+    pub version: u32,
+    pub actions: Vec<QiCutWorkbenchAction>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QiCutWorkbenchAction {
+    pub id: String,
+    pub title: String,
+    pub effects: Vec<QiCutWorkbenchEffect>,
+}
+
+/// A deliberately typed subset of the native renderer's effects.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum QiCutWorkbenchEffect {
+    Brightness { factor: f64 },
+    Contrast { factor: f64 },
+    Saturation { factor: f64 },
+    Grayscale { amount: f64 },
+    Sepia { amount: f64 },
+    Invert { amount: f64 },
+    Hue { degrees: f64 },
+    GaussianBlur { sigma_px: f64 },
+}
+
+impl QiCutWorkbenchEffect {
+    fn qicut_effect(&self) -> Result<QiCutEffect, String> {
+        let in_range = |v: f64, min: f64, max: f64| v.is_finite() && (min..=max).contains(&v);
+        Ok(match *self {
+            Self::Brightness { factor } if in_range(factor, 0.0, 4.0) => {
+                QiCutEffect::FilterBrightness { factor }
+            }
+            Self::Contrast { factor } if in_range(factor, 0.0, 4.0) => {
+                QiCutEffect::FilterContrast { factor }
+            }
+            Self::Saturation { factor } if in_range(factor, 0.0, 3.0) => {
+                QiCutEffect::FilterSaturation { factor }
+            }
+            Self::Grayscale { amount } if in_range(amount, 0.0, 1.0) => {
+                QiCutEffect::FilterGrayscale { amount }
+            }
+            Self::Sepia { amount } if in_range(amount, 0.0, 1.0) => {
+                QiCutEffect::FilterSepia { amount }
+            }
+            Self::Invert { amount } if in_range(amount, 0.0, 1.0) => {
+                QiCutEffect::FilterInvert { amount }
+            }
+            Self::Hue { degrees } if in_range(degrees, -360.0, 360.0) => {
+                QiCutEffect::Hue { degrees }
+            }
+            Self::GaussianBlur { sigma_px } if in_range(sigma_px, 0.0, 64.0) => {
+                QiCutEffect::GaussianBlur { sigma_px }
+            }
+            _ => return Err("workbench effect value is outside its supported range".to_owned()),
+        })
+    }
+}
+
+impl QiCutDeclarativeWorkbench {
+    pub fn qicut_parse(manifest: &Value) -> Result<Option<Self>, String> {
+        let Some(value) = manifest.get("native_workbench") else {
+            return Ok(None);
+        };
+        let workbench: Self = serde_json::from_value(value.clone())
+            .map_err(|e| format!("invalid native workbench: {e}"))?;
+        if workbench.version != 1 || workbench.actions.is_empty() || workbench.actions.len() > 32 {
+            return Err("native workbench requires version 1 and 1–32 actions".to_owned());
+        }
+        let mut ids = std::collections::HashSet::new();
+        for action in &workbench.actions {
+            if action.id.is_empty()
+                || action.id.len() > 64
+                || !action
+                    .id
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                || !ids.insert(&action.id)
+                || action.title.trim().is_empty()
+                || action.title.len() > 120
+                || action.title.chars().any(char::is_control)
+                || action.effects.is_empty()
+                || action.effects.len() > 16
+            {
+                return Err(
+                    "native workbench action has invalid ID, title or effect count".to_owned(),
+                );
+            }
+            for effect in &action.effects {
+                effect.qicut_effect()?;
+            }
+        }
+        Ok(Some(workbench))
+    }
+
+    pub fn qicut_command(
+        &self,
+        action_id: &str,
+        clip_id: &str,
+    ) -> Result<QiCutEditCommand, String> {
+        let action = self
+            .actions
+            .iter()
+            .find(|a| a.id == action_id)
+            .ok_or_else(|| "unknown workbench action".to_owned())?;
+        let effects = action
+            .effects
+            .iter()
+            .map(QiCutWorkbenchEffect::qicut_effect)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(QiCutEditCommand::AppendClipEffects {
+            clip_id: clip_id.to_owned(),
+            effects,
+        })
+    }
+}
+
+pub fn qicut_apply_workbench_action(
+    store: &QiCutProjectStore,
+    plugin_id: &str,
+    action_id: &str,
+    clip_id: &str,
+    operation_id: &str,
+    expected_revision: u64,
+) -> Result<QiCutMutationResult, String> {
+    let command = qicut_resolve_workbench_action(store, plugin_id, action_id, clip_id)?;
+    store
+        .apply(operation_id, expected_revision, command)
+        .map_err(|e| e.to_string())
+}
+
+pub fn qicut_resolve_workbench_action(
+    store: &QiCutProjectStore,
+    plugin_id: &str,
+    action_id: &str,
+    clip_id: &str,
+) -> Result<QiCutEditCommand, String> {
+    let root = store
+        .manifest_path()
+        .parent()
+        .ok_or_else(|| "project has no root".to_owned())?;
+    let plugin = super::qicut_read_project_plugin(root, plugin_id, &[])?
+        .ok_or_else(|| "plugin not found".to_owned())?;
+    if !plugin.enabled {
+        return Err("plugin is disabled".to_owned());
+    }
+    let skills = super::qicut_project_skills_root(root)
+        .ok_or_else(|| "unsafe plugin directory".to_owned())?;
+    let folder = super::qicut_safe_directory(&skills, &skills.join(plugin_id))
+        .ok_or_else(|| "unsafe plugin directory".to_owned())?;
+    let path = super::qicut_safe_file(&folder, "openfilm.json")
+        .ok_or_else(|| "plugin manifest is unsafe".to_owned())?;
+    let bytes = super::qicut_read_bounded(&path, super::QICUT_PROJECT_PLUGIN_FILE_MAX_BYTES)
+        .ok_or_else(|| "invalid plugin manifest".to_owned())?;
+    let manifest: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    let workbench = QiCutDeclarativeWorkbench::qicut_parse(&manifest)?
+        .ok_or_else(|| "plugin has no declarative workbench".to_owned())?;
+    workbench.qicut_command(action_id, clip_id)
+}

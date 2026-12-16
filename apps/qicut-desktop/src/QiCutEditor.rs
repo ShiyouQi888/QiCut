@@ -4884,6 +4884,8 @@ pub(super) struct QiCutPluginMenuItem {
     pub(super) label: String,
     pub(super) enabled: bool,
     pub(super) workbench: Option<qicut_project_plugins::QiCutNativeWorkbench>,
+    pub(super) actions:
+        Vec<qicut_project_plugins::qicut_declarative_workbench::QiCutWorkbenchAction>,
 }
 
 pub(super) fn qicut_project_plugin_menu_items() -> Result<Vec<QiCutPluginMenuItem>, String> {
@@ -4926,9 +4928,43 @@ pub(super) fn qicut_project_plugin_menu_items() -> Result<Vec<QiCutPluginMenuIte
                 ),
                 enabled: plugin.enabled,
                 workbench: plugin.native_workbench,
+                actions: plugin
+                    .declarative_workbench
+                    .map_or_else(Vec::new, |workbench| workbench.actions),
             }
         })
         .collect())
+}
+
+pub(super) fn qicut_apply_plugin_workbench_action(
+    plugin_id: &str,
+    action_id: &str,
+) -> Result<(), String> {
+    let (store, clip_id, revision) = {
+        let state = qicut_lock_state().ok_or_else(|| "editor state unavailable".to_owned())?;
+        if state.busy {
+            return Err("Wait for the current operation to finish".to_owned());
+        }
+        let store = state
+            .store
+            .clone()
+            .ok_or_else(|| "Open a project first".to_owned())?;
+        let clip_id = state
+            .selected_clip_id
+            .clone()
+            .ok_or_else(|| "Select a timeline clip first".to_owned())?;
+        let revision = store.snapshot().map_err(|e| e.to_string())?.revision;
+        (store, clip_id, revision)
+    };
+    let command =
+        qicut_project_plugins::qicut_declarative_workbench::qicut_resolve_workbench_action(
+            &store, plugin_id, action_id, &clip_id,
+        )?;
+    qicut_apply_command_at_revision(
+        command,
+        "Plugin workbench action applied".to_owned(),
+        revision,
+    )
 }
 
 /// Open a built-in native workspace for a recognized OpenFilm workbench ID.

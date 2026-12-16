@@ -232,6 +232,7 @@ const QICUT_MENU_PROJECT_PLUGIN_INSTALL: u32 = 14_502;
 const QICUT_MENU_PROJECT_PLUGIN_BASE: u32 = 14_520;
 const QICUT_MENU_PROJECT_PLUGIN_UNINSTALL_BASE: u32 = 14_600;
 const QICUT_MENU_PROJECT_PLUGIN_WORKBENCH_BASE: u32 = 0x6200_0000;
+const QICUT_MENU_PLUGIN_ACTION_BASE: u32 = 0x6400_0000;
 const QICUT_MENU_BUILTIN_WORKBENCH_BASE: u32 = 0x6300_0000;
 const QICUT_MENU_ADD_CSS_DROP_SHADOW: u32 = 17;
 const QICUT_MENU_COLOR_BALANCE: u32 = 18;
@@ -9007,6 +9008,46 @@ fn qicut_show_project_package_menu(hwnd: HWND) -> Result<(), String> {
                 }
             }
         }
+        if plugins
+            .iter()
+            .any(|plugin| plugin.enabled && !plugin.actions.is_empty())
+        {
+            let actions_menu = unsafe { CreatePopupMenu() };
+            if actions_menu.is_null() {
+                return Err("Could not create plugin actions menu".to_owned());
+            }
+            labels.push(qicut_wide("Plugin Clip Actions"));
+            if unsafe {
+                AppendMenuW(
+                    menu,
+                    MF_STRING | MF_POPUP,
+                    actions_menu as usize,
+                    labels.last().unwrap().as_ptr(),
+                )
+            } == 0
+            {
+                unsafe { DestroyMenu(actions_menu) };
+                return Err("Could not attach plugin actions menu".to_owned());
+            }
+            for (plugin_index, plugin) in plugins.iter().enumerate().filter(|(_, p)| p.enabled) {
+                for (action_index, action) in plugin.actions.iter().enumerate() {
+                    labels.push(qicut_wide(&format!("{} · {}", plugin.label, action.title)));
+                    if unsafe {
+                        AppendMenuW(
+                            actions_menu,
+                            MF_STRING,
+                            (QICUT_MENU_PLUGIN_ACTION_BASE
+                                + (plugin_index * 32 + action_index) as u32)
+                                as usize,
+                            labels.last().unwrap().as_ptr(),
+                        )
+                    } == 0
+                    {
+                        return Err("Could not add plugin action".to_owned());
+                    }
+                }
+            }
+        }
         if !plugins.is_empty() {
             let uninstall_menu = unsafe { CreatePopupMenu() };
             if uninstall_menu.is_null() {
@@ -9064,6 +9105,20 @@ fn qicut_show_project_package_menu(hwnd: HWND) -> Result<(), String> {
     })();
     unsafe { DestroyMenu(menu) };
     match result? {
+        command
+            if command >= QICUT_MENU_PLUGIN_ACTION_BASE
+                && command - QICUT_MENU_PLUGIN_ACTION_BASE < (plugins.len() * 32) as u32 =>
+        {
+            let index = (command - QICUT_MENU_PLUGIN_ACTION_BASE) as usize;
+            let plugin = &plugins[index / 32];
+            let action = plugin
+                .actions
+                .get(index % 32)
+                .ok_or_else(|| "Unknown plugin action".to_owned())?;
+            qicut_editor::qicut_apply_plugin_workbench_action(&plugin.id, &action.id)?;
+            unsafe { InvalidateRect(hwnd, null(), 1) };
+            Ok(())
+        }
         QICUT_MENU_PROJECT_PACKAGE_EXPORT => {
             unsafe { qicut_choose_file(hwnd, QiCutFileDialogPurpose::SaveProjectPackage) }
                 .map(|path| qicut_editor::qicut_spawn_project_package_export(hwnd, path))

@@ -1608,6 +1608,7 @@ name = "qicut-project-plugins"
 version = "0.1.0"
 dependencies = [
  "qicut-core",
+ "qicut-project",
  "qicut-services",
  "serde",
  "serde_json",
