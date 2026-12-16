@@ -3,6 +3,7 @@
 use std::{
     env,
     ffi::OsString,
+    fs,
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{ChildStderr, ChildStdin, ChildStdout, Command, Stdio},
@@ -89,11 +90,120 @@ struct QiCutAgentAcpCallbacks<'a, F, D, T, C> {
     tool_names: Vec<String>,
 }
 
-fn qicut_agent_acp_resolve_command(command: &str) -> Option<PathBuf> {
-    let path = env::var_os("PATH")?;
+fn qicut_agent_acp_search_directories() -> Vec<PathBuf> {
+    let mut directories = env::var_os("PATH")
+        .map(|path| env::split_paths(&path).collect::<Vec<_>>())
+        .unwrap_or_default();
+    #[cfg(target_os = "windows")]
+    {
+        let home = env::var_os("USERPROFILE").or_else(|| env::var_os("HOME"));
+        let roaming = env::var_os("APPDATA");
+        let local = env::var_os("LOCALAPPDATA");
+        if let Some(home) = home {
+            let home = PathBuf::from(home);
+            directories.extend([
+                home.join(".local").join("bin"),
+                home.join(".opencode").join("bin"),
+                home.join(".kimi-code").join("bin"),
+                home.join(".minimax-code"),
+                home.join(".minimax-code").join("bin"),
+            ]);
+        }
+        if let Some(roaming) = roaming {
+            directories.push(PathBuf::from(roaming).join("npm"));
+        }
+        if let Some(local) = local {
+            let local = PathBuf::from(local);
+            directories.extend([
+                local.join("qwen-code").join("bin"),
+                local.join("codebuddy").join("bin"),
+                local.join("agy").join("bin"),
+                local.join("cursor-agent"),
+                local.join("Microsoft").join("WinGet").join("Links"),
+                local.join("github-copilot-sdk").join("cli"),
+                local.join("github-copilot-sdk").join("runtime"),
+                local
+                    .join("Programs")
+                    .join("DeepSeek Harness")
+                    .join("resources")
+                    .join("runtime")
+                    .join("cli")
+                    .join("bin"),
+            ]);
+        }
+    }
+    let mut seen = Vec::<String>::new();
+    directories.retain(|directory| {
+        let Some(directory) = directory.to_str() else {
+            return false;
+        };
+        let key = directory.to_ascii_lowercase();
+        if seen.contains(&key) {
+            false
+        } else {
+            seen.push(key);
+            true
+        }
+    });
+    directories
+}
+
+fn qicut_agent_acp_resolve_command(commands: &[&str]) -> Option<PathBuf> {
     let extensions = [".exe", ".cmd", ".bat"];
-    for directory in env::split_paths(&path) {
-        for extension in extensions {
+    let directories = qicut_agent_acp_search_directories();
+    for command in commands {
+        for directory in &directories {
+            for extension in extensions {
+                let candidate = directory.join(format!("{command}{extension}"));
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn qicut_agent_acp_resolve_cursor_agent() -> Option<PathBuf> {
+    for directory in qicut_agent_acp_search_directories() {
+        if !directory.components().any(|component| {
+            component
+                .as_os_str()
+                .to_string_lossy()
+                .eq_ignore_ascii_case("cursor-agent")
+        }) {
+            continue;
+        }
+        for extension in [".exe", ".cmd", ".bat"] {
+            let candidate = directory.join(format!("cursor-agent{extension}"));
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    let directory = PathBuf::from(env::var_os("LOCALAPPDATA")?).join("cursor-agent");
+    [".exe", ".cmd", ".bat"]
+        .into_iter()
+        .map(|extension| directory.join(format!("agent{extension}")))
+        .find(|candidate| candidate.is_file())
+}
+
+fn qicut_agent_acp_resolve_versioned_command(root: &Path, command: &str) -> Option<PathBuf> {
+    let mut directories = fs::read_dir(root)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .map(|entry| entry.path())
+        .collect::<Vec<_>>();
+    directories.sort_by_key(|directory| {
+        fs::metadata(directory)
+            .and_then(|metadata| metadata.modified())
+            .ok()
+    });
+    directories.reverse();
+    directories.push(root.to_owned());
+    for directory in directories {
+        for extension in [".exe", ".cmd", ".bat"] {
             let candidate = directory.join(format!("{command}{extension}"));
             if candidate.is_file() {
                 return Some(candidate);
@@ -104,33 +214,87 @@ fn qicut_agent_acp_resolve_command(command: &str) -> Option<PathBuf> {
 }
 
 fn qicut_agent_acp_detect_profiles() -> Vec<QiCutAgentAcpProfile> {
-    [
-        ("opencode", "OpenCode", "opencode", &["acp"][..]),
+    let candidates = [
         (
-            "qwen",
-            "Qwen Code",
-            "qwen",
-            &["--acp", "--approval-mode", "yolo"][..],
+            "copilot",
+            "GitHub Copilot",
+            &["copilot"][..],
+            &["--acp", "--allow-all"][..],
         ),
-        ("kimi", "Kimi Code", "kimi", &["acp"][..]),
-        ("minimax", "MiniMax Code", "minimax", &["acp"][..]),
+        (
+            "cursor",
+            "Cursor",
+            &["cursor-agent"][..],
+            &["--force", "acp"][..],
+        ),
+        ("opencode", "OpenCode", &["opencode"][..], &["acp"][..]),
         (
             "codebuddy",
             "CodeBuddy",
-            "codebuddy",
+            &["codebuddy", "cbc"][..],
             &["--acp", "--permission-mode", "bypassPermissions"][..],
         ),
-    ]
-    .into_iter()
-    .filter_map(|(id, name, command, arguments)| {
-        qicut_agent_acp_resolve_command(command).map(|command| QiCutAgentAcpProfile {
-            id,
-            name,
-            command,
-            arguments,
+        (
+            "qwen",
+            "Qwen Code",
+            &["qwen"][..],
+            &["--acp", "--approval-mode", "yolo"][..],
+        ),
+        ("kimi", "Kimi Code", &["kimi"][..], &["acp"][..]),
+        ("minimax", "MiniMax Code", &["mcode"][..], &["acp"][..]),
+        (
+            "deepseek",
+            "DeepSeek Harness",
+            &["dsh"][..],
+            &["--profile", "acp"][..],
+        ),
+        (
+            "antigravity",
+            "Google Antigravity",
+            &["agy"][..],
+            &["acp"][..],
+        ),
+    ];
+    let mut profiles = candidates
+        .into_iter()
+        .filter_map(|(id, name, commands, arguments)| {
+            let command = if id == "cursor" {
+                qicut_agent_acp_resolve_cursor_agent()
+            } else {
+                qicut_agent_acp_resolve_command(commands)
+            }?;
+            Some(QiCutAgentAcpProfile {
+                id,
+                name,
+                command,
+                arguments,
+            })
         })
-    })
-    .collect()
+        .collect::<Vec<_>>();
+    #[cfg(target_os = "windows")]
+    if let Some(local) = env::var_os("LOCALAPPDATA") {
+        let local = PathBuf::from(local);
+        if !profiles.iter().any(|profile| profile.id == "copilot")
+            && let Some(command) = qicut_agent_acp_resolve_versioned_command(
+                &local.join("github-copilot-sdk").join("cli"),
+                "copilot",
+            )
+            .or_else(|| {
+                qicut_agent_acp_resolve_versioned_command(
+                    &local.join("github-copilot-sdk").join("runtime"),
+                    "copilot",
+                )
+            })
+        {
+            profiles.push(QiCutAgentAcpProfile {
+                id: "copilot",
+                name: "GitHub Copilot",
+                command,
+                arguments: &["--acp", "--allow-all"],
+            });
+        }
+    }
+    profiles
 }
 
 pub(super) fn qicut_agent_acp_services() -> Vec<QiCutAgentService> {
@@ -861,6 +1025,16 @@ fn qicut_agent_acp_spawn(
         if let Some(value) = env::var_os(variable) {
             command.env(variable, value);
         }
+    }
+    if profile.id == "deepseek"
+        && let Some(api_key) = env::var_os("DEEPSEEK_API_KEY")
+    {
+        command.env("DEEPSEEK_API_KEY", api_key);
+    }
+    if profile.id == "codebuddy" {
+        let internet_environment = env::var_os("CODEBUDDY_INTERNET_ENVIRONMENT")
+            .unwrap_or_else(|| OsString::from("internal"));
+        command.env("CODEBUDDY_INTERNET_ENVIRONMENT", internet_environment);
     }
     #[cfg(target_os = "windows")]
     {
