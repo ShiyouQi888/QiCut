@@ -9286,6 +9286,7 @@ fn qicut_show_saved_media_menu(hwnd: HWND) -> Result<(), String> {
     const CLEAR_SEARCH: u32 = 26_008;
     const CREATE_FOLDER: u32 = 26_009;
     const THUMBNAILS: u32 = 26_010;
+    const SAVE_PAGE: u32 = 26_011;
     const ITEM: u32 = 26_100;
     const PAGE_SIZE: usize = 40;
     let library = qicut_media::QiCutSavedMediaLibrary::for_current_user()
@@ -9349,6 +9350,11 @@ fn qicut_show_saved_media_menu(hwnd: HWND) -> Result<(), String> {
                 MF_STRING,
                 SAVE_TIMELINE as usize,
                 "Save selected timeline clips here",
+            )?;
+            append(
+                MF_STRING,
+                SAVE_PAGE as usize,
+                "Save selected composition as page here",
             )?;
             if unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) } == 0 {
                 return Err("Windows could not add the Saved media separator".to_owned());
@@ -9450,6 +9456,7 @@ fn qicut_show_saved_media_menu(hwnd: HWND) -> Result<(), String> {
                 }
             }
             OPEN_FOLDER => return qicut_open_saved_media_folder(),
+            SAVE_PAGE => return qicut_editor::qicut_save_selected_page_bundle(hwnd, &directory),
             SAVE_TIMELINE => {
                 return qicut_editor::qicut_save_selected_timeline_bundle(hwnd, &directory);
             }

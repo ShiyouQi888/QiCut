@@ -56,6 +56,66 @@ pub fn qicut_capture_saved_timeline(
     clip_ids: &[String],
 ) -> Result<QiCutSavedTimelineDependencies, QiCutCoreError> {
     let clipboard = qicut_timeline_clipboard_with_captions(project, sequence_id, clip_ids, &[])?;
+    qicut_capture_saved_clipboard(project, clipboard)
+}
+
+/// Save a composition as a reusable page, represented by a single editable clip.
+pub fn qicut_capture_saved_page(
+    project: &QiCutProject,
+    composition_id: &str,
+) -> Result<QiCutSavedTimelineDependencies, QiCutCoreError> {
+    let composition = project
+        .compositions
+        .iter()
+        .find(|item| item.id == composition_id)
+        .ok_or_else(|| QiCutCoreError::NotFound(composition_id.to_owned()))?;
+    let clip = QiCutClip {
+        id: format!("page_{composition_id}"),
+        link_group_id: None,
+        source: QiCutClipSource::Composition {
+            composition_id: composition_id.to_owned(),
+        },
+        start_us: 0,
+        source_in_us: 0,
+        source_out_us: composition.duration_us,
+        playback_rate: qicut_project::QiCutRational::ONE,
+        enabled: true,
+        audio_gain: 1.0,
+        audio_pan: 0.0,
+        audio_fade_in_us: 0,
+        audio_fade_out_us: 0,
+        audio_fade_origin_duration_us: 0,
+        audio_fade_offset_us: 0,
+        visual_fade_in_us: 0,
+        visual_fade_out_us: 0,
+        visual_fade_origin_duration_us: 0,
+        visual_fade_offset_us: 0,
+        visual: Default::default(),
+        animations: Vec::new(),
+        motion_presets: Vec::new(),
+        animation_offset_us: 0,
+    };
+    let clipboard = QiCutTimelineClipboard {
+        project_id: project.project_id.clone(),
+        sequence_id: String::new(),
+        captions: Vec::new(),
+        items: vec![super::QiCutTimelineClipboardItem {
+            clip_id: clip.id.clone(),
+            track_id: String::new(),
+            track_kind: Some(qicut_project::QiCutTrackKind::Video),
+            track_name: None,
+            track_ordinal: None,
+            start_us: 0,
+            snapshot: clip,
+        }],
+    };
+    qicut_capture_saved_clipboard(project, clipboard)
+}
+
+fn qicut_capture_saved_clipboard(
+    project: &QiCutProject,
+    clipboard: QiCutTimelineClipboard,
+) -> Result<QiCutSavedTimelineDependencies, QiCutCoreError> {
     let mut assets = BTreeSet::new();
     let mut luts = BTreeSet::new();
     let mut fonts = BTreeSet::new();

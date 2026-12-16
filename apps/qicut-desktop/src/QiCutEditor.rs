@@ -16703,6 +16703,89 @@ pub(super) fn qicut_copy_selected_timeline_clips() -> Result<usize, String> {
     Ok(count)
 }
 
+pub(super) fn qicut_save_selected_page_bundle(hwnd: HWND, directory: &str) -> Result<(), String> {
+    let (store, project, sequence_id) = qicut_operation_context()?;
+    let clip_id = qicut_lock_state()
+        .and_then(|state| state.selected_clip_id.clone())
+        .ok_or_else(|| "Select a composition clip first".to_owned())?;
+    let composition_id = project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == sequence_id)
+        .and_then(|sequence| {
+            sequence
+                .tracks
+                .iter()
+                .flat_map(|track| &track.clips)
+                .find(|clip| clip.id == clip_id)
+        })
+        .and_then(|clip| match &clip.source {
+            QiCutClipSource::Composition { composition_id } => Some(composition_id),
+            _ => None,
+        })
+        .ok_or_else(|| "The selected clip is not a composition".to_owned())?;
+    let capture = qicut_core::qicut_capture_saved_page(&project, composition_id)
+        .map_err(|error| error.to_string())?;
+    let resolve = |path: &str| {
+        store
+            .resolve_asset_path(path)
+            .map_err(|error| error.to_string())
+    };
+    let mut assets = Vec::new();
+    for id in capture.asset_ids {
+        let asset = project
+            .assets
+            .iter()
+            .find(|item| item.id == id)
+            .ok_or_else(|| format!("Missing asset {id}"))?;
+        assets.push((id, resolve(&asset.relative_path)?));
+    }
+    let mut luts = Vec::new();
+    for id in capture.lut_ids {
+        let lut = project
+            .luts
+            .iter()
+            .find(|item| item.id == id)
+            .ok_or_else(|| format!("Missing LUT {id}"))?;
+        luts.push((id, resolve(&lut.relative_path)?));
+    }
+    let mut fonts = Vec::new();
+    for id in capture.font_ids {
+        let font = project
+            .fonts
+            .iter()
+            .find(|item| item.id == id)
+            .ok_or_else(|| format!("Missing font {id}"))?;
+        fonts.push((id, resolve(&font.relative_path)?));
+    }
+    let payload = serde_json::to_value(capture.payload).map_err(|error| error.to_string())?;
+    let name = format!("QiCut-Page-{:x}", qicut_timestamp());
+    let path = if directory.is_empty() {
+        name
+    } else {
+        format!("{directory}/{name}")
+    };
+    let library = qicut_media::QiCutSavedMediaLibrary::for_current_user()
+        .map_err(|error| error.to_string())?;
+    qicut_mark_busy("Saving composition page…")?;
+    let hwnd_token = hwnd as usize;
+    thread::spawn(move || {
+        let result = library
+            .save_bundle_with_dependencies(&path, payload, &assets, &luts, &fonts)
+            .map(|()| QiCutUiOperationResult {
+                status: format!("Saved composition page: {path}"),
+                project: None,
+                selected_track_id: None,
+                selected_clip_id: None,
+                playhead_us: None,
+                preview: None,
+            })
+            .map_err(|error| error.to_string());
+        qicut_finish_operation(hwnd_token as HWND, result);
+    });
+    Ok(())
+}
+
 pub(super) fn qicut_save_selected_timeline_bundle(
     hwnd: HWND,
     directory: &str,

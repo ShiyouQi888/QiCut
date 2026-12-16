@@ -24,6 +24,7 @@ QiCut's native **Library → Browse QiCut Saved Media** menu browses folders, se
 - `media.saved.import` probes a selected Saved file and copies it into the current project's managed media under revision checking.
 
 - `timeline.saved.save` stores selected editable media clips, source files, and referenced LUTs in an independent bundle. `timeline.saved.inspect` returns source asset, LUT and font IDs and clip snapshots. `timeline.saved.take` maps them through `asset_id_map` and `lut_id_map` to new project IDs and imports and places the group in one undoable transaction.
+- `page.saved.save` stores a native composition by ID as a reusable page with its dependencies. Inspect and place it with `timeline.saved.inspect` and `timeline.saved.take`. The desktop Saved menu can also save the selected composition clip as a page.
 
 All paths reject absolute paths, drive prefixes, `..`, control characters, and symbolic-link traversal. File copies stream through temporary storage. Bundles support up to 32 distinct media assets and 32 LUTs and preserve clip settings, keyframes, spacing, lane metadata, and links within the selection. Nested compositions, their editable sequences and current transition snapshots are included. Project TTF/OTF font faces used by composition text are copied and registered automatically. Page bundles and an in-app thumbnail browser remain unimplemented.
 
@@ -221,6 +222,7 @@ The native **Package…** toolbar menu provides the same package format. Desktop
 | media.saved.create_folder / media.saved.move_file / media.saved.remove | Organize Saved files and folders without overwriting existing items; folder removal requires emptiness. |
 | media.saved.save_asset / media.saved.import | Copy a registered project asset into the per-user library or revision-check and import a Saved file into the current project. |
 | timeline.saved.save / timeline.saved.inspect / timeline.saved.take | Save, inspect, and place editable media bundles with their dependencies and a single undoable project edit. |
+| page.saved.save | Save a composition and its dependencies as a reusable page. |
 | media.index_build / media.index_search | Build or search a persistent project-local catalog for one explicitly selected directory. Search does not walk the directory again and flags missing or changed files as stale. |
 | media.index_probe | Probe one exact fresh `relative_path` from the project's media index and return FFprobe format, duration, bitrate, video dimensions/frame rates, and audio codec/sample/channel metadata without importing or changing the project. |
 | media.index_preview | Preview one exact `relative_path` returned by `media.index_search` without importing it: bounded PNG frame for image/video or a mono 16 kHz PCM WAV excerpt for audio (maximum 30 seconds). Rejects stale or unsafe index entries and never accepts an arbitrary absolute media path. |

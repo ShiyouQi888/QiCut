@@ -50,7 +50,7 @@ mod qicut_project_package;
 mod qicut_saved_timeline;
 pub use qicut_saved_timeline::{
     QiCutRemappedSavedTimeline, QiCutSavedTimelineDependencies, QiCutSavedTimelinePayload,
-    qicut_capture_saved_timeline, qicut_remap_saved_timeline,
+    qicut_capture_saved_page, qicut_capture_saved_timeline, qicut_remap_saved_timeline,
 };
 #[path = "QiCutSequenceReframe.rs"]
 mod qicut_sequence_reframe;

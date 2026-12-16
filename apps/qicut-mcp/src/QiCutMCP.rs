@@ -1351,10 +1351,19 @@ pub struct QiCutSavedMediaImportInput {
 pub struct QiCutSavedTimelineSaveInput {
     pub project_id: String,
     pub sequence_id: String,
-    /// Selected media clip IDs; composition clips and external LUT dependencies are currently rejected.
+    /// Selected editable clip IDs, including composition clips.
     #[schemars(length(min = 1, max = 999))]
     pub clip_ids: Vec<String>,
     /// New library-relative bundle folder path. Its parent must exist.
+    #[schemars(length(min = 1, max = 32768))]
+    pub relative_path: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutSavedPageSaveInput {
+    pub project_id: String,
+    pub composition_id: String,
+    /// New library-relative bundle path; its parent must exist.
     #[schemars(length(min = 1, max = 32768))]
     pub relative_path: String,
 }
@@ -7016,6 +7025,7 @@ impl QiCutMcpServer {
                 "timeline.clipboard.get",
                 "timeline.clipboard.paste",
                 "timeline.saved.save",
+                "page.saved.save",
                 "timeline.saved.inspect",
                 "timeline.saved.take",
                 "timeline.duplicate_clips",
@@ -22624,8 +22634,79 @@ impl QiCutMcpServer {
     }
 
     #[tool(
+        name = "page.saved.save",
+        description = "Save a native composition as a reusable self-contained personal Saved page. Includes nested compositions, media, LUTs and project fonts. Use timeline.saved.inspect and timeline.saved.take to inspect or place the page. No project mutation."
+    )]
+    async fn page_saved_save(
+        &self,
+        Parameters(input): Parameters<QiCutSavedPageSaveInput>,
+    ) -> Json<QiCutToolResponse> {
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        let capture = match qicut_core::qicut_capture_saved_page(&project, &input.composition_id) {
+            Ok(capture) => capture,
+            Err(error) => return Self::response_error(error.code(), error.to_string()),
+        };
+        let resolve = |path: &str| {
+            self.store
+                .resolve_asset_path(path)
+                .map_err(|error| error.to_string())
+        };
+        let dependencies = (|| -> Result<_, String> {
+            let mut assets = Vec::new();
+            for id in capture.asset_ids {
+                let asset = project
+                    .assets
+                    .iter()
+                    .find(|item| item.id == id)
+                    .ok_or_else(|| format!("Missing asset {id}"))?;
+                assets.push((id, resolve(&asset.relative_path)?));
+            }
+            let mut luts = Vec::new();
+            for id in capture.lut_ids {
+                let lut = project
+                    .luts
+                    .iter()
+                    .find(|item| item.id == id)
+                    .ok_or_else(|| format!("Missing LUT {id}"))?;
+                luts.push((id, resolve(&lut.relative_path)?));
+            }
+            let mut fonts = Vec::new();
+            for id in capture.font_ids {
+                let font = project
+                    .fonts
+                    .iter()
+                    .find(|item| item.id == id)
+                    .ok_or_else(|| format!("Missing font {id}"))?;
+                fonts.push((id, resolve(&font.relative_path)?));
+            }
+            let payload =
+                serde_json::to_value(capture.payload).map_err(|error| error.to_string())?;
+            Ok((payload, assets, luts, fonts))
+        })();
+        let (payload, assets, luts, fonts) = match dependencies {
+            Ok(value) => value,
+            Err(error) => return Self::response_error("INVALID_PAGE_DEPENDENCY", error),
+        };
+        let path = input.relative_path;
+        let response_path = path.clone();
+        match tokio::task::spawn_blocking(move || {
+            QiCutSavedMediaLibrary::for_current_user()?
+                .save_bundle_with_dependencies(&path, payload, &assets, &luts, &fonts)
+        })
+        .await
+        {
+            Ok(Ok(())) => Self::response_ok(json!({"relative_path": response_path})),
+            Ok(Err(error)) => Self::response_error("SAVED_BUNDLE_SAVE_FAILED", error.to_string()),
+            Err(error) => Self::response_error("SAVED_BUNDLE_SAVE_FAILED", error.to_string()),
+        }
+    }
+
+    #[tool(
         name = "timeline.saved.save",
-        description = "Save selected editable clips as a self-contained personal Saved bundle. Preserves clip settings, keyframes, relative timing, lane metadata, links, compositions and nested timeline transitions. Copies up to 32 media assets and 32 LUTs. Project font dependencies are currently rejected. No project mutation."
+        description = "Save selected editable clips as a self-contained personal Saved bundle. Preserves clip settings, keyframes, relative timing, lane metadata, links, compositions and nested timeline transitions. Copies up to 32 media assets, 32 LUTs and 64 project fonts. No project mutation."
     )]
     async fn timeline_saved_save(
         &self,
