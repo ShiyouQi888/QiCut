@@ -16724,26 +16724,10 @@ pub(super) fn qicut_save_selected_timeline_bundle(
             state.selected_clip_ids.clone()
         }
     };
-    let clipboard = qicut_timeline_clipboard_with_captions(&project, &sequence_id, &clip_ids, &[])
+    let capture = qicut_core::qicut_capture_saved_timeline(&project, &sequence_id, &clip_ids)
         .map_err(|error| error.to_string())?;
-    let mut ids = BTreeSet::new();
-    let mut lut_ids = BTreeSet::new();
-    for item in &clipboard.items {
-        let QiCutClipSource::Asset { asset_id } = &item.snapshot.source else {
-            return Err("Composition clips cannot be saved as media bundles yet".to_owned());
-        };
-        for effect in &item.snapshot.visual.effects {
-            if let QiCutEffect::Lut3d { lut_id }
-            | QiCutEffect::ColorInputTransform { lut_id }
-            | QiCutEffect::ColorOutputTransform { lut_id } = effect
-            {
-                lut_ids.insert(lut_id.clone());
-            }
-        }
-        ids.insert(asset_id.clone());
-    }
     let mut assets = Vec::new();
-    for id in ids {
+    for id in capture.asset_ids {
         let asset = project
             .assets
             .iter()
@@ -16755,7 +16739,7 @@ pub(super) fn qicut_save_selected_timeline_bundle(
         assets.push((id, path));
     }
     let mut luts = Vec::new();
-    for id in lut_ids {
+    for id in capture.lut_ids {
         let lut = project
             .luts
             .iter()
@@ -16772,7 +16756,7 @@ pub(super) fn qicut_save_selected_timeline_bundle(
     } else {
         format!("{directory}/{name}")
     };
-    let payload = serde_json::to_value(clipboard).map_err(|error| error.to_string())?;
+    let payload = serde_json::to_value(capture.payload).map_err(|error| error.to_string())?;
     let library = qicut_media::QiCutSavedMediaLibrary::for_current_user()
         .map_err(|error| error.to_string())?;
     qicut_mark_busy("Saving editable timeline bundle…")?;
@@ -16805,11 +16789,8 @@ pub(super) fn qicut_spawn_take_saved_timeline(
     let bundle = library
         .load_bundle(relative_path)
         .map_err(|error| error.to_string())?;
-    let mut clipboard: QiCutTimelineClipboard =
-        serde_json::from_value(bundle.payload).map_err(|error| error.to_string())?;
-    if !clipboard.captions.is_empty() || clipboard.items.is_empty() {
-        return Err("The Saved bundle does not contain media clips".to_owned());
-    }
+    let payload = qicut_core::QiCutSavedTimelinePayload::from_value(bundle.payload)
+        .map_err(|error| error.to_string())?;
     let stamp = qicut_timestamp();
     let mapping = bundle
         .assets
@@ -16823,34 +16804,13 @@ pub(super) fn qicut_spawn_take_saved_timeline(
         .enumerate()
         .map(|(index, (id, _))| (id.clone(), format!("saved_lut_{stamp:x}_{index:x}")))
         .collect::<BTreeMap<_, _>>();
-    let mut used = BTreeSet::new();
-    let mut used_luts = BTreeSet::new();
-    for item in &mut clipboard.items {
-        for effect in &mut item.snapshot.visual.effects {
-            if let QiCutEffect::Lut3d { lut_id }
-            | QiCutEffect::ColorInputTransform { lut_id }
-            | QiCutEffect::ColorOutputTransform { lut_id } = effect
-            {
-                used_luts.insert(lut_id.clone());
-                *lut_id = lut_mapping
-                    .get(lut_id)
-                    .cloned()
-                    .ok_or_else(|| "The Saved bundle is missing a LUT".to_owned())?;
-            }
-        }
-        let QiCutClipSource::Asset { asset_id } = &mut item.snapshot.source else {
-            return Err("The Saved bundle contains an unsupported composition".to_owned());
-        };
-        used.insert(asset_id.clone());
-        *asset_id = mapping
-            .get(asset_id)
-            .cloned()
-            .ok_or_else(|| "The Saved bundle is missing an asset".to_owned())?;
-    }
-    if used.len() != mapping.len() || used_luts.len() != lut_mapping.len() {
-        return Err("The Saved bundle contains unused assets".to_owned());
-    }
-    clipboard.project_id.clear();
+    let remapped = qicut_core::qicut_remap_saved_timeline(
+        payload,
+        &mapping,
+        &lut_mapping,
+        &format!("saved_{stamp:x}"),
+    )
+    .map_err(|error| error.to_string())?;
     qicut_mark_busy("Taking editable Saved bundle…")?;
     let hwnd_token = hwnd as usize;
     thread::spawn(move || {
@@ -16905,11 +16865,14 @@ pub(super) fn qicut_spawn_take_saved_timeline(
                     entries,
                     qicut_core::QiCutMediaTimelineImport {
                         sequence_id,
-                        clipboard,
+                        clipboard: remapped.clipboard,
                         at_us,
                         target_track_id: None,
                         mode: QiCutTimelinePasteMode::Place,
                         luts,
+                        compositions: remapped.compositions,
+                        sequences: remapped.sequences,
+                        transitions: remapped.transitions,
                     },
                     project.revision,
                     &format!("desktop_saved_{stamp:x}"),

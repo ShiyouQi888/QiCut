@@ -148,11 +148,11 @@ use qicut_core::{
     QiCutEditCommand, QiCutFreezeFrameMode, QiCutFreezeFrameRequest, QiCutLinkedAssetRelink,
     QiCutMediaAssetInfo, QiCutMediaImportBatchEntry, QiCutMediaImportPlacementOptions,
     QiCutMediaImportRequest, QiCutMediaTimelineImport, QiCutMutationResult, QiCutProjectStore,
-    QiCutRippleTrimEdge, QiCutTimelineClipKeyframesBatch, QiCutTimelineClipboard,
-    QiCutTimelineKeyframeMutation, QiCutTimelineKeyframeRef, QiCutTimelinePasteMode,
-    QiCutTrackCaptionBatch, QiCutTrackClipBatch, QiCutTrackTransitionBatch,
-    QiCutUserMediaLocationStore, qicut_plan_media_import_timeline,
-    qicut_timeline_clipboard_with_captions,
+    QiCutRippleTrimEdge, QiCutSavedTimelinePayload, QiCutTimelineClipKeyframesBatch,
+    QiCutTimelineClipboard, QiCutTimelineKeyframeMutation, QiCutTimelineKeyframeRef,
+    QiCutTimelinePasteMode, QiCutTrackCaptionBatch, QiCutTrackClipBatch, QiCutTrackTransitionBatch,
+    QiCutUserMediaLocationStore, qicut_capture_saved_timeline, qicut_plan_media_import_timeline,
+    qicut_remap_saved_timeline, qicut_timeline_clipboard_with_captions,
 };
 use qicut_elevenlabs_voice_clones::{
     qicut_elevenlabs_create_voice_clone, qicut_elevenlabs_delete_voice_clone,
@@ -22625,7 +22625,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "timeline.saved.save",
-        description = "Save selected editable media clips as a self-contained personal Saved bundle. Preserves clip settings, keyframes, relative timing, lane metadata and links. Copies up to 32 distinct media assets and 32 LUTs. Composition sources are rejected. No project mutation."
+        description = "Save selected editable clips as a self-contained personal Saved bundle. Preserves clip settings, keyframes, relative timing, lane metadata, links, compositions and nested timeline transitions. Copies up to 32 media assets and 32 LUTs. Project font dependencies are currently rejected. No project mutation."
     )]
     async fn timeline_saved_save(
         &self,
@@ -22635,42 +22635,13 @@ impl QiCutMcpServer {
             Ok(project) => project,
             Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
         };
-        let clipboard = match qicut_timeline_clipboard_with_captions(
-            &project,
-            &input.sequence_id,
-            &input.clip_ids,
-            &[],
-        ) {
-            Ok(clipboard) => clipboard,
-            Err(error) => return Self::response_error(error.code(), error.to_string()),
-        };
-        let mut asset_ids = BTreeSet::new();
-        let mut lut_ids = BTreeSet::new();
-        for item in &clipboard.items {
-            let QiCutClipSource::Asset { asset_id } = &item.snapshot.source else {
-                return Self::response_error(
-                    "UNSUPPORTED_BUNDLE",
-                    "Composition clips cannot yet be saved in a media bundle.",
-                );
+        let capture =
+            match qicut_capture_saved_timeline(&project, &input.sequence_id, &input.clip_ids) {
+                Ok(capture) => capture,
+                Err(error) => return Self::response_error(error.code(), error.to_string()),
             };
-            for effect in &item.snapshot.visual.effects {
-                if let QiCutEffect::Lut3d { lut_id }
-                | QiCutEffect::ColorInputTransform { lut_id }
-                | QiCutEffect::ColorOutputTransform { lut_id } = effect
-                {
-                    lut_ids.insert(lut_id.clone());
-                }
-            }
-            asset_ids.insert(asset_id.clone());
-        }
-        if asset_ids.len() > 32 || lut_ids.len() > 32 {
-            return Self::response_error(
-                "UNSUPPORTED_BUNDLE",
-                "A Saved bundle supports at most 32 distinct assets.",
-            );
-        }
-        let mut luts = Vec::with_capacity(lut_ids.len());
-        for id in lut_ids {
+        let mut luts = Vec::with_capacity(capture.lut_ids.len());
+        for id in capture.lut_ids {
             let Some(lut) = project.luts.iter().find(|lut| lut.id == id) else {
                 return Self::response_error(
                     "LUT_NOT_FOUND",
@@ -22683,8 +22654,8 @@ impl QiCutMcpServer {
             };
             luts.push((id, path));
         }
-        let mut assets = Vec::with_capacity(asset_ids.len());
-        for asset_id in asset_ids {
+        let mut assets = Vec::with_capacity(capture.asset_ids.len());
+        for asset_id in capture.asset_ids {
             let Some(asset) = project.assets.iter().find(|asset| asset.id == asset_id) else {
                 return Self::response_error(
                     "ASSET_NOT_FOUND",
@@ -22697,7 +22668,7 @@ impl QiCutMcpServer {
             };
             assets.push((asset_id, path));
         }
-        let payload = match serde_json::to_value(clipboard) {
+        let payload = match serde_json::to_value(capture.payload) {
             Ok(payload) => payload,
             Err(error) => return Self::response_error("SERIALIZATION_ERROR", error.to_string()),
         };
@@ -22738,21 +22709,22 @@ impl QiCutMcpServer {
                 return Self::response_error("SAVED_BUNDLE_INSPECT_FAILED", error.to_string());
             }
         };
-        let clipboard: QiCutTimelineClipboard = match serde_json::from_value(bundle.payload) {
-            Ok(clipboard) => clipboard,
+        let payload = match QiCutSavedTimelinePayload::from_value(bundle.payload) {
+            Ok(payload) => payload,
             Err(error) => return Self::response_error("INVALID_SAVED_BUNDLE", error.to_string()),
         };
         Self::response_ok(json!({
             "relative_path": input.relative_path,
             "asset_ids": bundle.assets.into_iter().map(|(id, _)| id).collect::<Vec<_>>(),
             "lut_ids": bundle.luts.into_iter().map(|(id, _)| id).collect::<Vec<_>>(),
-            "clipboard": clipboard
+            "clipboard": payload.clipboard,
+            "compositions": payload.compositions
         }))
     }
 
     #[tool(
         name = "timeline.saved.take",
-        description = "Copy a Saved editable media bundle into this project and place its clips at at_us in one revision checked undoable transaction. Supply asset_id_map and lut_id_map for all bundled dependencies with unique new destination IDs. Composition dependencies are rejected."
+        description = "Copy a Saved editable bundle into this project and place its clips at at_us in one revision checked undoable transaction. Supply asset_id_map and lut_id_map for all bundled dependencies with unique new destination IDs. Nested compositions, sequences and transitions receive fresh IDs."
     )]
     async fn timeline_saved_take(
         &self,
@@ -22773,13 +22745,11 @@ impl QiCutMcpServer {
                 return Self::response_error("SAVED_BUNDLE_TAKE_FAILED", error.to_string());
             }
         };
-        let mut clipboard: QiCutTimelineClipboard = match serde_json::from_value(bundle.payload) {
-            Ok(clipboard) => clipboard,
+        let payload = match QiCutSavedTimelinePayload::from_value(bundle.payload) {
+            Ok(payload) => payload,
             Err(error) => return Self::response_error("INVALID_SAVED_BUNDLE", error.to_string()),
         };
-        if !clipboard.captions.is_empty()
-            || clipboard.items.is_empty()
-            || input.asset_id_map.len() != bundle.assets.len()
+        if input.asset_id_map.len() != bundle.assets.len()
             || input.lut_id_map.len() != bundle.luts.len()
         {
             return Self::response_error(
@@ -22787,47 +22757,22 @@ impl QiCutMcpServer {
                 "Bundle clips and asset mapping must be complete.",
             );
         }
-        let mut used = BTreeSet::new();
-        let mut used_luts = BTreeSet::new();
-        for item in &mut clipboard.items {
-            for effect in &mut item.snapshot.visual.effects {
-                if let QiCutEffect::Lut3d { lut_id }
-                | QiCutEffect::ColorInputTransform { lut_id }
-                | QiCutEffect::ColorOutputTransform { lut_id } = effect
-                {
-                    let Some(destination) = input.lut_id_map.get(lut_id) else {
-                        return Self::response_error(
-                            "INVALID_LUT_MAP",
-                            "Missing a bundled LUT mapping.",
-                        );
-                    };
-                    used_luts.insert(lut_id.clone());
-                    *lut_id = destination.clone();
-                }
-            }
-            let QiCutClipSource::Asset { asset_id } = &mut item.snapshot.source else {
-                return Self::response_error(
-                    "INVALID_SAVED_BUNDLE",
-                    "Saved clip must reference bundled media.",
-                );
-            };
-            let Some(destination) = input.asset_id_map.get(asset_id) else {
-                return Self::response_error(
-                    "INVALID_ASSET_MAP",
-                    "Missing a bundled asset ID mapping.",
-                );
-            };
-            used.insert(asset_id.clone());
-            *asset_id = destination.clone();
-        }
-        if used.len() != bundle.assets.len() || used_luts.len() != bundle.luts.len() {
-            return Self::response_error(
-                "INVALID_ASSET_MAP",
-                "Bundle contains missing or unused assets.",
-            );
-        }
-        // Force snapshot paste even when the source project is still open.
-        clipboard.project_id = String::new();
+        let prefix = format!(
+            "saved_{:x}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        );
+        let remapped = match qicut_remap_saved_timeline(
+            payload,
+            &input.asset_id_map,
+            &input.lut_id_map,
+            &prefix,
+        ) {
+            Ok(result) => result,
+            Err(error) => return Self::response_error(error.code(), error.to_string()),
+        };
         let mut entries = Vec::with_capacity(bundle.assets.len());
         let probe = QiCutMediaProbe::from_environment();
         for (source_id, path) in bundle.assets {
@@ -22876,11 +22821,14 @@ impl QiCutMcpServer {
                 entries,
                 QiCutMediaTimelineImport {
                     sequence_id: input.sequence_id,
-                    clipboard,
+                    clipboard: remapped.clipboard,
                     at_us: input.at_us,
                     target_track_id: input.target_track_id,
                     mode: input.mode,
                     luts,
+                    compositions: remapped.compositions,
+                    sequences: remapped.sequences,
+                    transitions: remapped.transitions,
                 },
                 input.expected_revision,
                 &input.operation_id,

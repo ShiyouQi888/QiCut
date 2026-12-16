@@ -46,6 +46,12 @@ mod qicut_media_import_placement;
 mod qicut_media_links;
 #[path = "QiCutProjectPackage.rs"]
 mod qicut_project_package;
+#[path = "QiCutSavedTimeline.rs"]
+mod qicut_saved_timeline;
+pub use qicut_saved_timeline::{
+    QiCutRemappedSavedTimeline, QiCutSavedTimelineDependencies, QiCutSavedTimelinePayload,
+    qicut_capture_saved_timeline, qicut_remap_saved_timeline,
+};
 #[path = "QiCutSequenceReframe.rs"]
 mod qicut_sequence_reframe;
 #[path = "QiCutTimelineClipboard.rs"]
@@ -167,6 +173,9 @@ pub struct QiCutMediaTimelineImport {
     pub target_track_id: Option<String>,
     pub mode: QiCutTimelinePasteMode,
     pub luts: Vec<QiCutBundledLutImport>,
+    pub compositions: Vec<QiCutComposition>,
+    pub sequences: Vec<QiCutSequence>,
+    pub transitions: Vec<qicut_project::QiCutTimelineTransition>,
 }
 
 #[derive(Clone, Debug)]
@@ -459,6 +468,9 @@ pub enum QiCutEditCommand {
     ImportAssetsAndPasteTimeline {
         assets: Vec<QiCutAsset>,
         luts: Vec<QiCutLut>,
+        compositions: Vec<QiCutComposition>,
+        sequences: Vec<QiCutSequence>,
+        transitions: Vec<qicut_project::QiCutTimelineTransition>,
         sequence_id: String,
         clipboard: QiCutTimelineClipboard,
         at_us: u64,
@@ -1248,6 +1260,9 @@ enum QiCutMediaImportTarget {
         target_track_id: Option<String>,
         mode: QiCutTimelinePasteMode,
         luts: Vec<QiCutBundledLutImport>,
+        compositions: Vec<QiCutComposition>,
+        sequences: Vec<QiCutSequence>,
+        transitions: Vec<qicut_project::QiCutTimelineTransition>,
     },
     CommunityTemplate(QiCutCommunityTrackImport),
 }
@@ -1773,6 +1788,9 @@ impl QiCutProjectStore {
                 target_track_id: timeline.target_track_id,
                 mode: timeline.mode,
                 luts: timeline.luts,
+                compositions: timeline.compositions,
+                sequences: timeline.sequences,
+                transitions: timeline.transitions,
             },
             expected_revision,
             operation_id,
@@ -1807,7 +1825,12 @@ impl QiCutProjectStore {
                 "operation_id must contain 1-128 characters".to_owned(),
             ));
         }
-        if (entries.is_empty() && !matches!(target, QiCutMediaImportTarget::CommunityTemplate(_)))
+        if (entries.is_empty()
+            && !matches!(
+                target,
+                QiCutMediaImportTarget::CommunityTemplate(_)
+                    | QiCutMediaImportTarget::PasteTimeline { .. }
+            ))
             || entries.len() > QICUT_EDIT_ASSET_IMPORT_BATCH_LIMIT
         {
             return Err(QiCutCoreError::InvalidOperation(format!(
@@ -1921,6 +1944,9 @@ impl QiCutProjectStore {
                     target_track_id,
                     mode,
                     luts,
+                    compositions,
+                    sequences,
+                    transitions,
                 } => {
                     let mut prepared_luts = Vec::with_capacity(luts.len());
                     if luts.len() > QICUT_EDIT_ASSET_IMPORT_BATCH_LIMIT {
@@ -1979,6 +2005,9 @@ impl QiCutProjectStore {
                     QiCutEditCommand::ImportAssetsAndPasteTimeline {
                         assets: assets.clone(),
                         luts: prepared_luts,
+                        compositions,
+                        sequences,
+                        transitions,
                         sequence_id,
                         clipboard,
                         at_us,
@@ -2929,7 +2958,7 @@ impl QiCutProjectStore {
                 qicut_resolve_asset_path(&self.manifest_path, &lut.relative_path)?;
             }
             QiCutEditCommand::ImportAssetsAndPasteTimeline { assets, luts, .. } => {
-                if assets.is_empty() || assets.len() > QICUT_EDIT_ASSET_IMPORT_BATCH_LIMIT {
+                if assets.len() > QICUT_EDIT_ASSET_IMPORT_BATCH_LIMIT {
                     return Err(QiCutCoreError::InvalidOperation(
                         "Invalid bundled media count".to_owned(),
                     ));
@@ -4700,20 +4729,39 @@ fn apply_command(
         QiCutEditCommand::ImportAssetsAndPasteTimeline {
             assets,
             luts,
+            compositions,
+            sequences,
+            transitions,
             sequence_id,
             clipboard,
             at_us,
             target_track_id,
             mode,
         } => {
-            let mut changed_ids =
-                apply_command(project, QiCutEditCommand::RegisterAssets { assets })?;
+            let mut changed_ids = if assets.is_empty() {
+                Vec::new()
+            } else {
+                apply_command(project, QiCutEditCommand::RegisterAssets { assets })?
+            };
             for lut in luts {
                 changed_ids.extend(apply_command(
                     project,
                     QiCutEditCommand::RegisterLut { lut },
                 )?);
             }
+            for sequence in sequences {
+                changed_ids.extend(apply_command(
+                    project,
+                    QiCutEditCommand::CreateSequence { sequence },
+                )?);
+            }
+            for composition in compositions {
+                changed_ids.extend(apply_command(
+                    project,
+                    QiCutEditCommand::CreateComposition { composition },
+                )?);
+            }
+            project.transitions.extend(transitions);
             changed_ids.extend(
                 qicut_timeline_clipboard::qicut_apply_timeline_clipboard_paste(
                     project,

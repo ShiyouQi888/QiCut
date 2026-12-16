@@ -150,8 +150,7 @@ impl QiCutSavedMediaLibrary {
         assets: &[(String, PathBuf)],
         luts: &[(String, PathBuf)],
     ) -> Result<(), QiCutSavedMediaLibraryError> {
-        if assets.is_empty()
-            || assets.len() > QICUT_SAVED_BUNDLE_MAX_ASSETS
+        if assets.len() > QICUT_SAVED_BUNDLE_MAX_ASSETS
             || luts.len() > QICUT_SAVED_BUNDLE_MAX_ASSETS
         {
             return Err(QiCutSavedMediaLibraryError::InvalidQuery);
@@ -268,7 +267,6 @@ impl QiCutSavedMediaLibrary {
         let manifest: QiCutSavedBundleManifest =
             serde_json::from_slice(&bytes).map_err(io::Error::other)?;
         if manifest.version != 1
-            || manifest.assets.is_empty()
             || manifest.assets.len() > QICUT_SAVED_BUNDLE_MAX_ASSETS
             || manifest.luts.len() > QICUT_SAVED_BUNDLE_MAX_ASSETS
         {

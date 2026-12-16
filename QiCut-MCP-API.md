@@ -25,7 +25,7 @@ QiCut's native **Library → Browse QiCut Saved Media** menu browses folders, im
 
 - `timeline.saved.save` stores selected editable media clips, source files, and referenced LUTs in an independent bundle. `timeline.saved.inspect` returns source asset and LUT IDs and clip snapshots. `timeline.saved.take` maps them through `asset_id_map` and `lut_id_map` to new project IDs and imports and places the group in one undoable transaction.
 
-All paths reject absolute paths, drive prefixes, `..`, control characters, and symbolic-link traversal. File copies stream through temporary storage. Bundles support up to 32 distinct media assets and 32 LUTs and preserve clip settings, keyframes, spacing, lane metadata, and links within the selection. Composition dependencies, page bundles, and an in-app thumbnail browser remain unimplemented.
+All paths reject absolute paths, drive prefixes, `..`, control characters, and symbolic-link traversal. File copies stream through temporary storage. Bundles support up to 32 distinct media assets and 32 LUTs and preserve clip settings, keyframes, spacing, lane metadata, and links within the selection. Nested compositions, their editable sequences and current transition snapshots are included. Project font dependencies, page bundles and an in-app thumbnail browser remain unimplemented.
 
 ## Provider cost approval
 
