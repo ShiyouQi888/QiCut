@@ -13105,14 +13105,24 @@ fn qicut_face_retouch_settings_at(
 ) -> Option<qicut_vision::QiCutVisionFaceRetouchSettings> {
     let mut sampled_effect = effect.clone();
     for track in animations {
-        let QiCutAnimatedProperty::FaceRetouch { parameter } = track.property else {
-            continue;
-        };
-        let Some(QiCutValue::Scalar { value }) = track.sample(animation_time_us) else {
-            continue;
-        };
-        if !parameter.set_value(&mut sampled_effect, value) {
-            return None;
+        match track.property {
+            QiCutAnimatedProperty::FaceRetouch { parameter } => {
+                let Some(QiCutValue::Scalar { value }) = track.sample(animation_time_us) else {
+                    continue;
+                };
+                if !parameter.set_value(&mut sampled_effect, value) {
+                    return None;
+                }
+            }
+            QiCutAnimatedProperty::FaceRetouchColor { pigment } => {
+                let Some(QiCutValue::Color { value }) = track.sample(animation_time_us) else {
+                    continue;
+                };
+                if !pigment.set_value(&mut sampled_effect, &value) {
+                    return None;
+                }
+            }
+            _ => continue,
         }
     }
     qicut_face_retouch_settings(&sampled_effect)

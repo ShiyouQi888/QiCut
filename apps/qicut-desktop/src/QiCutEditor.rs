@@ -60,15 +60,16 @@ use qicut_project::{
     QiCutClipVisual, QiCutColorAdjust, QiCutColorAdjustField, QiCutColorCurveChannel,
     QiCutColorCurveKind, QiCutColorGradeLayer, QiCutColorWheelPatch, QiCutColorWheels,
     QiCutColorWheelsPatch, QiCutCornerRadii, QiCutCornerRadius, QiCutEasing, QiCutEffect,
-    QiCutFaceRetouchParameter, QiCutFontStyle, QiCutKeyframe, QiCutLutSourceFormat, QiCutMask,
-    QiCutMaskFade, QiCutMaskPoint, QiCutMaskShape, QiCutMaskStroke, QiCutMaskStrokePosition,
-    QiCutProject, QiCutRational, QiCutReviewAnnotation, QiCutReviewRegion, QiCutReviewReply,
-    QiCutSequence, QiCutTextAlign, QiCutTextAnimation, QiCutTextTransform, QiCutTimelineMarker,
-    QiCutTimelineMarkerAnchor, QiCutTimelineMarkerColor, QiCutTimelineMovePreset,
-    QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrack, QiCutTrackKind,
-    QiCutTransformAnchor, QiCutValue, qicut_auto_time_caption_words, qicut_build_canvas_template,
-    qicut_builtin_input_transform, qicut_builtin_output_transform, qicut_canvas_material,
-    qicut_canvas_template_catalog, qicut_caption_cue_id, qicut_caption_visual_style_for_cue,
+    QiCutFaceRetouchParameter, QiCutFaceRetouchPigment, QiCutFontStyle, QiCutKeyframe,
+    QiCutLutSourceFormat, QiCutMask, QiCutMaskFade, QiCutMaskPoint, QiCutMaskShape,
+    QiCutMaskStroke, QiCutMaskStrokePosition, QiCutProject, QiCutRational, QiCutReviewAnnotation,
+    QiCutReviewRegion, QiCutReviewReply, QiCutSequence, QiCutTextAlign, QiCutTextAnimation,
+    QiCutTextTransform, QiCutTimelineMarker, QiCutTimelineMarkerAnchor, QiCutTimelineMarkerColor,
+    QiCutTimelineMovePreset, QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrack,
+    QiCutTrackKind, QiCutTransformAnchor, QiCutValue, qicut_animated_property_value_is_valid,
+    qicut_auto_time_caption_words, qicut_build_canvas_template, qicut_builtin_input_transform,
+    qicut_builtin_output_transform, qicut_canvas_material, qicut_canvas_template_catalog,
+    qicut_caption_cue_id, qicut_caption_visual_style_for_cue,
     qicut_caption_visual_style_from_styles, qicut_clip_motion_preset_catalog,
     qicut_convert_ctf_lut_to_cube, qicut_export_canvas_template, qicut_import_canvas_template,
     qicut_parse_subtitle_document, qicut_snap_clip_start_excluding,
@@ -18210,6 +18211,10 @@ pub(super) fn qicut_selected_clip_animation_value(
                 qicut_clip_face_retouch_effect_value(&clip.visual.effects, parameter)
                     .map(|value| QiCutValue::Scalar { value })
             }
+            QiCutAnimatedProperty::FaceRetouchColor { pigment } => {
+                qicut_clip_face_retouch_color_effect_value(&clip.visual.effects, pigment)
+                    .map(|value| QiCutValue::Color { value })
+            }
             QiCutAnimatedProperty::Text => None,
             QiCutAnimatedProperty::StrokeTrimPercent => None,
         })?;
@@ -18234,6 +18239,7 @@ fn qicut_format_animation_value(value: QiCutValue) -> Option<String> {
             "{offset_x_px:.3}, {offset_y_px:.3}, {sigma_px:.3}, {red:.3}, {green:.3}, {blue:.3}, {alpha:.3}"
         )),
         QiCutValue::Text { .. } => None,
+        QiCutValue::Color { value } => Some(value),
     }
 }
 
@@ -18340,6 +18346,9 @@ pub(super) fn qicut_selected_clip_static_transform_value(
             qicut_clip_face_retouch_effect_value(&clip.visual.effects, parameter)
                 .map(|value| format!("{value:.3}"))
         }
+        QiCutAnimatedProperty::FaceRetouchColor { pigment } => {
+            qicut_clip_face_retouch_color_effect_value(&clip.visual.effects, pigment)
+        }
         QiCutAnimatedProperty::Text => None,
         QiCutAnimatedProperty::StrokeTrimPercent => None,
     }
@@ -18365,158 +18374,163 @@ pub(super) fn qicut_set_selected_clip_static_transform(
     }
     let value = qicut_parse_clip_keyframe_value(property, value_text)?;
     let mut visual = clip.visual.clone();
-    let status =
-        match (property, value) {
-            (QiCutAnimatedProperty::Position, QiCutValue::Vector2 { x, y }) => {
-                visual.x_px = x;
-                visual.y_px = y;
-                format!("Set clip position to {x:.3}, {y:.3}px")
+    let status = match (property, value) {
+        (QiCutAnimatedProperty::Position, QiCutValue::Vector2 { x, y }) => {
+            visual.x_px = x;
+            visual.y_px = y;
+            format!("Set clip position to {x:.3}, {y:.3}px")
+        }
+        (QiCutAnimatedProperty::Anchor, QiCutValue::Vector2 { x, y }) => {
+            visual.anchor.x_offset_px = x;
+            visual.anchor.y_offset_px = y;
+            format!("Set clip transform anchor to {x:.3}, {y:.3}px")
+        }
+        (QiCutAnimatedProperty::AnchorX, QiCutValue::Scalar { value }) => {
+            visual.anchor.x_offset_px = value;
+            format!("Set clip transform anchor X to {value:.3}px")
+        }
+        (QiCutAnimatedProperty::AnchorY, QiCutValue::Scalar { value }) => {
+            visual.anchor.y_offset_px = value;
+            format!("Set clip transform anchor Y to {value:.3}px")
+        }
+        (QiCutAnimatedProperty::Scale, QiCutValue::Vector2 { x, y }) => {
+            let width = (f64::from(sequence_width) * x).round();
+            let height = (f64::from(sequence_height) * y).round();
+            if !(1.0..=16_384.0).contains(&width) || !(1.0..=16_384.0).contains(&height) {
+                return Err("Static clip dimensions must be between 1 and 16384 pixels".to_owned());
             }
-            (QiCutAnimatedProperty::Anchor, QiCutValue::Vector2 { x, y }) => {
-                visual.anchor.x_offset_px = x;
-                visual.anchor.y_offset_px = y;
-                format!("Set clip transform anchor to {x:.3}, {y:.3}px")
-            }
-            (QiCutAnimatedProperty::AnchorX, QiCutValue::Scalar { value }) => {
-                visual.anchor.x_offset_px = value;
-                format!("Set clip transform anchor X to {value:.3}px")
-            }
-            (QiCutAnimatedProperty::AnchorY, QiCutValue::Scalar { value }) => {
-                visual.anchor.y_offset_px = value;
-                format!("Set clip transform anchor Y to {value:.3}px")
-            }
-            (QiCutAnimatedProperty::Scale, QiCutValue::Vector2 { x, y }) => {
-                let width = (f64::from(sequence_width) * x).round();
-                let height = (f64::from(sequence_height) * y).round();
-                if !(1.0..=16_384.0).contains(&width) || !(1.0..=16_384.0).contains(&height) {
-                    return Err(
-                        "Static clip dimensions must be between 1 and 16384 pixels".to_owned()
-                    );
-                }
-                visual.width_px = Some(width as u32);
-                visual.height_px = Some(height as u32);
-                format!("Set clip size to {} × {}px", width as u32, height as u32)
-            }
-            (QiCutAnimatedProperty::RotationDeg, QiCutValue::Scalar { value }) => {
-                visual.rotation_deg = value;
-                format!("Set clip rotation to {value:.3}°")
-            }
-            (QiCutAnimatedProperty::DepthPx, QiCutValue::Scalar { value }) => {
-                visual.transform_3d.translate_z_px = value;
-                format!("Set clip depth to {value:.3}px")
-            }
-            (QiCutAnimatedProperty::RotationXDeg, QiCutValue::Scalar { value }) => {
-                visual.transform_3d.rotate_x_deg = value;
-                format!("Set clip X rotation to {value:.3}°")
-            }
-            (QiCutAnimatedProperty::RotationYDeg, QiCutValue::Scalar { value }) => {
-                visual.transform_3d.rotate_y_deg = value;
-                format!("Set clip Y rotation to {value:.3}°")
-            }
-            (QiCutAnimatedProperty::Opacity, QiCutValue::Scalar { value }) => {
-                visual.opacity = value;
-                format!("Set clip opacity to {:.1}%", value * 100.0)
-            }
-            (QiCutAnimatedProperty::MaskPosition, QiCutValue::Vector2 { x, y }) => {
-                let mask = visual.mask.as_mut().ok_or_else(|| {
-                    "Add a geometric mask before editing mask keyframes".to_owned()
-                })?;
-                mask.x_percent = x;
-                mask.y_percent = y;
-                format!("Set mask position to {x:.3}, {y:.3}%")
-            }
-            (QiCutAnimatedProperty::MaskSize, QiCutValue::Vector2 { x, y }) => {
-                let mask = visual.mask.as_mut().ok_or_else(|| {
-                    "Add a geometric mask before editing mask keyframes".to_owned()
-                })?;
-                mask.width_percent = x;
-                mask.height_percent = y;
-                format!("Set mask size to {x:.3}, {y:.3}%")
-            }
-            (QiCutAnimatedProperty::MaskRotationDeg, QiCutValue::Scalar { value }) => {
-                let mask = visual.mask.as_mut().ok_or_else(|| {
-                    "Add a geometric mask before editing mask keyframes".to_owned()
-                })?;
-                mask.rotation_deg = value;
-                format!("Set mask rotation to {value:.3}°")
-            }
-            (QiCutAnimatedProperty::MaskFeatherPercent, QiCutValue::Scalar { value }) => {
-                let mask = visual.mask.as_mut().ok_or_else(|| {
-                    "Add a geometric mask before editing mask keyframes".to_owned()
-                })?;
-                mask.feather_percent = value;
-                format!("Set mask feather to {value:.3}%")
-            }
-            (QiCutAnimatedProperty::MaskRadiusPercent, QiCutValue::Scalar { value }) => {
-                let mask = visual.mask.as_mut().ok_or_else(|| {
-                    "Add a geometric mask before editing mask keyframes".to_owned()
-                })?;
-                mask.radius_percent = value;
-                mask.corner_radii_percent = None;
-                format!("Set mask radius to {value:.3}%")
-            }
-            (QiCutAnimatedProperty::MaskCornerRadiiPercent, QiCutValue::CornerRadii { value }) => {
-                let mask = visual.mask.as_mut().ok_or_else(|| {
-                    "Add a geometric mask before editing mask corner radii".to_owned()
-                })?;
-                mask.shape = QiCutMaskShape::Rect;
-                mask.radius_percent = 0.0;
-                mask.corner_radii_percent = qicut_corner_radii_has_radius(value).then_some(value);
-                format!(
-                    "Set mask corner radii to {}",
-                    qicut_format_corner_radii(value)
-                )
-            }
-            (QiCutAnimatedProperty::BorderRadiusPercent, QiCutValue::CornerRadii { value }) => {
-                visual.border_radius_percent =
-                    qicut_corner_radii_has_radius(value).then_some(value);
-                format!(
-                    "Set CSS border radius to {}",
-                    qicut_format_corner_radii(value)
-                )
-            }
-            (QiCutAnimatedProperty::CustomMaskCss, QiCutValue::CustomMaskCss { value }) => {
-                visual.custom_mask_css = value;
-                "Set custom CSS mask".to_owned()
-            }
-            (
+            visual.width_px = Some(width as u32);
+            visual.height_px = Some(height as u32);
+            format!("Set clip size to {} × {}px", width as u32, height as u32)
+        }
+        (QiCutAnimatedProperty::RotationDeg, QiCutValue::Scalar { value }) => {
+            visual.rotation_deg = value;
+            format!("Set clip rotation to {value:.3}°")
+        }
+        (QiCutAnimatedProperty::DepthPx, QiCutValue::Scalar { value }) => {
+            visual.transform_3d.translate_z_px = value;
+            format!("Set clip depth to {value:.3}px")
+        }
+        (QiCutAnimatedProperty::RotationXDeg, QiCutValue::Scalar { value }) => {
+            visual.transform_3d.rotate_x_deg = value;
+            format!("Set clip X rotation to {value:.3}°")
+        }
+        (QiCutAnimatedProperty::RotationYDeg, QiCutValue::Scalar { value }) => {
+            visual.transform_3d.rotate_y_deg = value;
+            format!("Set clip Y rotation to {value:.3}°")
+        }
+        (QiCutAnimatedProperty::Opacity, QiCutValue::Scalar { value }) => {
+            visual.opacity = value;
+            format!("Set clip opacity to {:.1}%", value * 100.0)
+        }
+        (QiCutAnimatedProperty::MaskPosition, QiCutValue::Vector2 { x, y }) => {
+            let mask = visual
+                .mask
+                .as_mut()
+                .ok_or_else(|| "Add a geometric mask before editing mask keyframes".to_owned())?;
+            mask.x_percent = x;
+            mask.y_percent = y;
+            format!("Set mask position to {x:.3}, {y:.3}%")
+        }
+        (QiCutAnimatedProperty::MaskSize, QiCutValue::Vector2 { x, y }) => {
+            let mask = visual
+                .mask
+                .as_mut()
+                .ok_or_else(|| "Add a geometric mask before editing mask keyframes".to_owned())?;
+            mask.width_percent = x;
+            mask.height_percent = y;
+            format!("Set mask size to {x:.3}, {y:.3}%")
+        }
+        (QiCutAnimatedProperty::MaskRotationDeg, QiCutValue::Scalar { value }) => {
+            let mask = visual
+                .mask
+                .as_mut()
+                .ok_or_else(|| "Add a geometric mask before editing mask keyframes".to_owned())?;
+            mask.rotation_deg = value;
+            format!("Set mask rotation to {value:.3}°")
+        }
+        (QiCutAnimatedProperty::MaskFeatherPercent, QiCutValue::Scalar { value }) => {
+            let mask = visual
+                .mask
+                .as_mut()
+                .ok_or_else(|| "Add a geometric mask before editing mask keyframes".to_owned())?;
+            mask.feather_percent = value;
+            format!("Set mask feather to {value:.3}%")
+        }
+        (QiCutAnimatedProperty::MaskRadiusPercent, QiCutValue::Scalar { value }) => {
+            let mask = visual
+                .mask
+                .as_mut()
+                .ok_or_else(|| "Add a geometric mask before editing mask keyframes".to_owned())?;
+            mask.radius_percent = value;
+            mask.corner_radii_percent = None;
+            format!("Set mask radius to {value:.3}%")
+        }
+        (QiCutAnimatedProperty::MaskCornerRadiiPercent, QiCutValue::CornerRadii { value }) => {
+            let mask = visual.mask.as_mut().ok_or_else(|| {
+                "Add a geometric mask before editing mask corner radii".to_owned()
+            })?;
+            mask.shape = QiCutMaskShape::Rect;
+            mask.radius_percent = 0.0;
+            mask.corner_radii_percent = qicut_corner_radii_has_radius(value).then_some(value);
+            format!(
+                "Set mask corner radii to {}",
+                qicut_format_corner_radii(value)
+            )
+        }
+        (QiCutAnimatedProperty::BorderRadiusPercent, QiCutValue::CornerRadii { value }) => {
+            visual.border_radius_percent = qicut_corner_radii_has_radius(value).then_some(value);
+            format!(
+                "Set CSS border radius to {}",
+                qicut_format_corner_radii(value)
+            )
+        }
+        (QiCutAnimatedProperty::CustomMaskCss, QiCutValue::CustomMaskCss { value }) => {
+            visual.custom_mask_css = value;
+            "Set custom CSS mask".to_owned()
+        }
+        (
+            property,
+            value @ QiCutValue::DropShadow {
+                offset_x_px,
+                offset_y_px,
+                ..
+            },
+        ) if property.is_drop_shadow() => {
+            qicut_set_clip_drop_shadow_effect_at(
+                &mut visual.effects,
+                property.drop_shadow_index().unwrap_or_default(),
+                value,
+            )?;
+            format!("Set clip drop shadow at ({offset_x_px:.3}, {offset_y_px:.3}) px")
+        }
+        (property, QiCutValue::Scalar { value })
+            if matches!(
                 property,
-                value @ QiCutValue::DropShadow {
-                    offset_x_px,
-                    offset_y_px,
-                    ..
-                },
-            ) if property.is_drop_shadow() => {
-                qicut_set_clip_drop_shadow_effect_at(
-                    &mut visual.effects,
-                    property.drop_shadow_index().unwrap_or_default(),
-                    value,
-                )?;
-                format!("Set clip drop shadow at ({offset_x_px:.3}, {offset_y_px:.3}) px")
-            }
-            (property, QiCutValue::Scalar { value })
-                if matches!(
-                    property,
-                    QiCutAnimatedProperty::FilterBrightness
-                        | QiCutAnimatedProperty::FilterContrast
-                        | QiCutAnimatedProperty::FilterSaturation
-                        | QiCutAnimatedProperty::FilterHueDeg
-                        | QiCutAnimatedProperty::FilterGrayscale
-                        | QiCutAnimatedProperty::FilterSepia
-                        | QiCutAnimatedProperty::FilterInvert
-                        | QiCutAnimatedProperty::FilterBlurPx
-                        | QiCutAnimatedProperty::FilterGlowPx
-                ) =>
-            {
-                qicut_set_clip_filter_effect(&mut visual.effects, property, value)?;
-                format!("Set clip {property:?} filter value to {value:.3}")
-            }
-            (QiCutAnimatedProperty::FaceRetouch { parameter }, QiCutValue::Scalar { value }) => {
-                qicut_set_clip_face_retouch_effect_value(&mut visual.effects, parameter, value)?;
-                format!("Set FaceRetouch {parameter:?} to {value:.3}")
-            }
-            _ => return Err("The selected transform value has an incompatible type".to_owned()),
-        };
+                QiCutAnimatedProperty::FilterBrightness
+                    | QiCutAnimatedProperty::FilterContrast
+                    | QiCutAnimatedProperty::FilterSaturation
+                    | QiCutAnimatedProperty::FilterHueDeg
+                    | QiCutAnimatedProperty::FilterGrayscale
+                    | QiCutAnimatedProperty::FilterSepia
+                    | QiCutAnimatedProperty::FilterInvert
+                    | QiCutAnimatedProperty::FilterBlurPx
+                    | QiCutAnimatedProperty::FilterGlowPx
+            ) =>
+        {
+            qicut_set_clip_filter_effect(&mut visual.effects, property, value)?;
+            format!("Set clip {property:?} filter value to {value:.3}")
+        }
+        (QiCutAnimatedProperty::FaceRetouch { parameter }, QiCutValue::Scalar { value }) => {
+            qicut_set_clip_face_retouch_effect_value(&mut visual.effects, parameter, value)?;
+            format!("Set FaceRetouch {parameter:?} to {value:.3}")
+        }
+        (QiCutAnimatedProperty::FaceRetouchColor { pigment }, QiCutValue::Color { value }) => {
+            qicut_set_clip_face_retouch_color_effect_value(&mut visual.effects, pigment, &value)?;
+            format!("Set FaceRetouch {pigment:?} color to {value}")
+        }
+        _ => return Err("The selected transform value has an incompatible type".to_owned()),
+    };
     if visual == clip.visual {
         return Ok(());
     }
@@ -19445,6 +19459,15 @@ fn qicut_parse_clip_keyframe_value(
                 ));
             }
             Ok(QiCutValue::Scalar { value })
+        }
+        QiCutAnimatedProperty::FaceRetouchColor { .. } => {
+            let value = QiCutValue::Color {
+                value: value_text.trim().to_owned(),
+            };
+            if !qicut_animated_property_value_is_valid(property, &value) {
+                return Err("Face retouch pigment keyframes require a #RRGGBB color".to_owned());
+            }
+            Ok(value)
         }
         QiCutAnimatedProperty::FilterDropShadow
         | QiCutAnimatedProperty::FilterDropShadowAt { .. } => {
@@ -25157,7 +25180,9 @@ fn qicut_composition_layer_animation_baseline(
         QiCutAnimatedProperty::CustomMaskCss => Some(QiCutValue::CustomMaskCss {
             value: visual.custom_mask_css.clone(),
         }),
-        QiCutAnimatedProperty::FaceRetouch { .. } | QiCutAnimatedProperty::Text => None,
+        QiCutAnimatedProperty::FaceRetouch { .. }
+        | QiCutAnimatedProperty::FaceRetouchColor { .. }
+        | QiCutAnimatedProperty::Text => None,
     }
 }
 
@@ -25259,7 +25284,9 @@ fn qicut_composition_layer_static_transform_value(
             qicut_clip_filter_effect_value(&visual.effects, property)
         )),
         QiCutAnimatedProperty::CustomMaskCss => serde_json::to_string(&visual.custom_mask_css).ok(),
-        QiCutAnimatedProperty::FaceRetouch { .. } | QiCutAnimatedProperty::Text => None,
+        QiCutAnimatedProperty::FaceRetouch { .. }
+        | QiCutAnimatedProperty::FaceRetouchColor { .. }
+        | QiCutAnimatedProperty::Text => None,
     }
 }
 
@@ -25833,6 +25860,32 @@ fn qicut_clip_face_retouch_effect_value(
     parameter: QiCutFaceRetouchParameter,
 ) -> Option<f64> {
     effects.iter().find_map(|effect| parameter.value(effect))
+}
+
+fn qicut_clip_face_retouch_color_effect_value(
+    effects: &[QiCutEffect],
+    pigment: QiCutFaceRetouchPigment,
+) -> Option<String> {
+    effects
+        .iter()
+        .find_map(|effect| pigment.value(effect).map(str::to_owned))
+}
+
+fn qicut_set_clip_face_retouch_color_effect_value(
+    effects: &mut [QiCutEffect],
+    pigment: QiCutFaceRetouchPigment,
+    value: &str,
+) -> Result<(), String> {
+    let effect = effects
+        .iter_mut()
+        .find(|effect| matches!(effect, QiCutEffect::FaceRetouch { .. }))
+        .ok_or_else(|| {
+            "Add a FaceRetouch effect before editing its animated pigments".to_owned()
+        })?;
+    pigment
+        .set_value(effect, value)
+        .then_some(())
+        .ok_or_else(|| "Face retouch pigment keyframes require a #RRGGBB color".to_owned())
 }
 
 fn qicut_set_clip_face_retouch_effect_value(

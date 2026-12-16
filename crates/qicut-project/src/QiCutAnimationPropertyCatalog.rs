@@ -4,7 +4,8 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use super::{
-    QiCutAnimatedProperty, QiCutFaceRetouchParameter, QiCutValue, qicut_custom_mask_css_is_valid,
+    QiCutAnimatedProperty, QiCutFaceRetouchParameter, QiCutFaceRetouchPigment, QiCutValue,
+    qicut_custom_mask_css_is_valid, qicut_face_retouch_color_is_valid,
 };
 
 #[derive(Clone, Copy, Debug, Serialize, JsonSchema, PartialEq)]
@@ -40,6 +41,7 @@ pub enum QiCutAnimatedPropertyValueRule {
         maximum_utf8_bytes: usize,
         nul_allowed: bool,
     },
+    HexColor,
     CustomMaskCss {
         maximum_keyframes: usize,
         maximum_combined_css_bytes: usize,
@@ -108,6 +110,24 @@ pub fn qicut_animated_property_catalog() -> &'static [QiCutAnimatedPropertyDescr
                 value_example: r#"{"kind":"scalar","value":0}"#,
                 target_requirements: "Video or overlay clip with a FaceRetouch effect.",
                 interpolation: "OpenFilm beauty variables switch at the eased midpoint; Hold keeps the prior value until the next keyframe.",
+                property_index_range: None,
+            }
+        };
+    }
+    macro_rules! face_retouch_color_descriptor {
+        ($pigment:ident) => {
+            QiCutAnimatedPropertyDescriptor {
+                property: Property::FaceRetouchColor {
+                    pigment: QiCutFaceRetouchPigment::$pigment,
+                },
+                id: QiCutFaceRetouchPigment::$pigment.catalog_id(),
+                targets: QICUT_CLIP_TARGET_ONLY,
+                value_kind: "color",
+                units: "srgb_hex_24_bit",
+                value_rule: Rule::HexColor,
+                value_example: r##"{"kind":"color","value":"#A62138"}"##,
+                target_requirements: "Video or overlay clip with a FaceRetouch effect.",
+                interpolation: "OpenFilm custom colors switch at the eased midpoint; Hold keeps the prior color until the next keyframe.",
                 property_index_range: None,
             }
         };
@@ -581,6 +601,9 @@ pub fn qicut_animated_property_catalog() -> &'static [QiCutAnimatedPropertyDescr
             "Composition text layer only.",
             "Linear, Bezier, and Hold use the eased midpoint to switch discrete text values."
         ),
+        face_retouch_color_descriptor!(Lip),
+        face_retouch_color_descriptor!(Blush),
+        face_retouch_color_descriptor!(Shadow),
     ];
     CATALOG
 }
@@ -674,6 +697,7 @@ pub fn qicut_animated_property_value_is_valid(
             },
             QiCutValue::Text { value },
         ) => value.len() <= maximum_utf8_bytes && (nul_allowed || !value.contains('\0')),
+        (Rule::HexColor, QiCutValue::Color { value }) => qicut_face_retouch_color_is_valid(value),
         (Rule::CustomMaskCss { .. }, QiCutValue::CustomMaskCss { value }) => {
             value.as_ref().is_none_or(qicut_custom_mask_css_is_valid)
         }

@@ -114,13 +114,14 @@ use qicut_project::{
     QiCutAnimatedProperty, QiCutAnimationTrack, QiCutAsset, QiCutAssetDimensions, QiCutAssetKind,
     QiCutBezierCurve, QiCutBlendMode, QiCutClip, QiCutClipSource, QiCutClipVisual,
     QiCutComposition, QiCutCornerRadii, QiCutCornerRadius, QiCutCrop, QiCutCustomMaskCss,
-    QiCutDiagnostic, QiCutEasing, QiCutEffect, QiCutFaceRetouchParameter, QiCutFontStyle,
-    QiCutKeyframe, QiCutLayer, QiCutLayerContent, QiCutLayerVisual, QiCutMask, QiCutMaskShape,
-    QiCutObjectFit, QiCutObjectPosition, QiCutProject, QiCutProjectFont, QiCutRational, QiCutShape,
-    QiCutTextAlign, QiCutTextAnimation, QiCutTextDirection, QiCutTextGradientFill,
-    QiCutTextGradientKind, QiCutTextGradientRadialShape, QiCutTextGradientStop, QiCutTextOrder,
-    QiCutTextPreset, QiCutTextSplit, QiCutTextTransform, QiCutTrack, QiCutTrackKind,
-    QiCutTransform3d, QiCutTransformProjection, QiCutValue, qicut_parse_webvtt_document,
+    QiCutDiagnostic, QiCutEasing, QiCutEffect, QiCutFaceRetouchParameter, QiCutFaceRetouchPigment,
+    QiCutFontStyle, QiCutKeyframe, QiCutLayer, QiCutLayerContent, QiCutLayerVisual, QiCutMask,
+    QiCutMaskShape, QiCutObjectFit, QiCutObjectPosition, QiCutProject, QiCutProjectFont,
+    QiCutRational, QiCutShape, QiCutTextAlign, QiCutTextAnimation, QiCutTextDirection,
+    QiCutTextGradientFill, QiCutTextGradientKind, QiCutTextGradientRadialShape,
+    QiCutTextGradientStop, QiCutTextOrder, QiCutTextPreset, QiCutTextSplit, QiCutTextTransform,
+    QiCutTrack, QiCutTrackKind, QiCutTransform3d, QiCutTransformProjection, QiCutValue,
+    qicut_animated_property_value_is_valid, qicut_parse_webvtt_document,
 };
 use serde_json::Value;
 use thiserror::Error;
@@ -1035,13 +1036,16 @@ impl QiCutOpenFilmImporter {
                 visual.transform_3d.projection = QiCutTransformProjection::Orthographic;
             }
             let mut animations = animation_result.tracks;
-            if animations
+            if animations.iter().any(|track| {
+                matches!(
+                    track.property,
+                    QiCutAnimatedProperty::FaceRetouch { .. }
+                        | QiCutAnimatedProperty::FaceRetouchColor { .. }
+                )
+            }) && !visual
+                .effects
                 .iter()
-                .any(|track| matches!(track.property, QiCutAnimatedProperty::FaceRetouch { .. }))
-                && !visual
-                    .effects
-                    .iter()
-                    .any(|effect| matches!(effect, QiCutEffect::FaceRetouch { .. }))
+                .any(|effect| matches!(effect, QiCutEffect::FaceRetouch { .. }))
             {
                 if visual.effects.len() < 64 {
                     visual.effects.insert(
@@ -1081,7 +1085,11 @@ impl QiCutOpenFilmImporter {
                         "the native effect stack is full and cannot hold the required FaceRetouch effect",
                     );
                     animations.retain(|track| {
-                        !matches!(track.property, QiCutAnimatedProperty::FaceRetouch { .. })
+                        !matches!(
+                            track.property,
+                            QiCutAnimatedProperty::FaceRetouch { .. }
+                                | QiCutAnimatedProperty::FaceRetouchColor { .. }
+                        )
                     });
                 }
             }
@@ -5641,6 +5649,7 @@ fn qicut_parse_css_keyframes(
                         | "transform"
                 ) && !(allow_stroke_trim && property == "--fx-trim")
                     && qicut_openfilm_face_retouch_parameter(property).is_none()
+                    && qicut_openfilm_face_retouch_pigment(property).is_none()
             }) {
                 qicut_push_diagnostic(
                     diagnostics,
@@ -6577,6 +6586,35 @@ fn qicut_parse_css_keyframe_values(
                     ),
                 );
             }
+        }
+    }
+    for pigment in QiCutFaceRetouchPigment::ALL {
+        let css_property = pigment.openfilm_css_property();
+        if !keyframe_declarations
+            .iter()
+            .any(|(property, _)| property == css_property)
+        {
+            continue;
+        }
+        let property = QiCutAnimatedProperty::FaceRetouchColor { pigment };
+        let Some(value) = declaration(css_property).map(str::trim) else {
+            continue;
+        };
+        let animated_value = QiCutValue::Color {
+            value: value.to_owned(),
+        };
+        if qicut_animated_property_value_is_valid(property, &animated_value) {
+            values.push((property, false, animated_value));
+        } else {
+            invalid.push(property);
+            qicut_push_diagnostic(
+                diagnostics,
+                "invalid_css_keyframe_value",
+                1,
+                format!(
+                    "@keyframes {animation_name} has an invalid {css_property} value; use a #RRGGBB color."
+                ),
+            );
         }
     }
     if let Some(filter_value) = declaration("filter") {
@@ -7583,8 +7621,12 @@ fn qicut_parse_css_visual_animation_from_declarations(
                 timing,
             });
         }
-        let converted =
-            qicut_expand_css_animation_keyframes(&resolved_frames, &expansion, &baseline);
+        let converted = qicut_expand_css_animation_keyframes(
+            css_track.property,
+            &resolved_frames,
+            &expansion,
+            &baseline,
+        );
         match converted {
             Some(converted) if !converted.is_empty() => {
                 let converted = if paused {
@@ -7843,9 +7885,12 @@ fn qicut_parse_css_visual_animation_from_declarations(
                 timing: frame.timing.unwrap_or(timing),
             })
             .collect::<Vec<_>>();
-        let Some(mut converted) =
-            qicut_expand_css_animation_keyframes(&resolved_frames, &expansion, &baseline)
-        else {
+        let Some(mut converted) = qicut_expand_css_animation_keyframes(
+            css_track.property,
+            &resolved_frames,
+            &expansion,
+            &baseline,
+        ) else {
             qicut_css_animation_warning(
                 element,
                 diagnostics,
@@ -7965,6 +8010,7 @@ fn qicut_parse_css_visual_animation_from_declarations(
 }
 
 fn qicut_expand_css_animation_keyframes(
+    property: QiCutAnimatedProperty,
     frames: &[QiCutCssResolvedAnimationKeyframe],
     expansion: &QiCutCssAnimationExpansion<'_>,
     baseline: &QiCutValue,
@@ -8124,7 +8170,12 @@ fn qicut_expand_css_animation_keyframes(
                     qicut_push_css_animation_keyframe(
                         &mut expanded,
                         event_at_us,
-                        qicut_interpolate_css_animation_value(&frame.value, &next.value, ratio)?,
+                        qicut_interpolate_css_animation_value(
+                            property,
+                            &frame.value,
+                            &next.value,
+                            ratio,
+                        )?,
                         easing,
                         bezier,
                         clip_duration_us,
@@ -8144,6 +8195,7 @@ fn qicut_expand_css_animation_keyframes(
     }
     if final_iteration_progress > 0.0 {
         qicut_expand_css_partial_animation_iteration(
+            property,
             frames,
             expansion,
             complete_iterations,
@@ -8291,6 +8343,7 @@ fn qicut_expand_css_zero_iteration_keyframes(
 }
 
 fn qicut_expand_css_partial_animation_iteration(
+    property: QiCutAnimatedProperty,
     frames: &[QiCutCssResolvedAnimationKeyframe],
     expansion: &QiCutCssAnimationExpansion<'_>,
     iteration_index: usize,
@@ -8360,6 +8413,7 @@ fn qicut_expand_css_partial_animation_iteration(
             expanded,
             start_at_us,
             qicut_interpolate_css_animation_value(
+                property,
                 &start.value,
                 &directed_frames.get(1)?.value,
                 ratio,
@@ -8469,15 +8523,24 @@ fn qicut_expand_css_partial_animation_iteration(
                 qicut_push_css_animation_keyframe(
                     expanded,
                     event_at_us,
-                    qicut_interpolate_css_animation_value(&frame.value, &next.value, ratio)?,
+                    qicut_interpolate_css_animation_value(
+                        property,
+                        &frame.value,
+                        &next.value,
+                        ratio,
+                    )?,
                     QiCutEasing::Hold,
                     None,
                     clip_duration_us,
                 )?;
             }
             let terminal_ratio = qicut_css_step_easing_value(steps, segment_progress);
-            let terminal_value =
-                qicut_interpolate_css_animation_value(&frame.value, &next.value, terminal_ratio)?;
+            let terminal_value = qicut_interpolate_css_animation_value(
+                property,
+                &frame.value,
+                &next.value,
+                terminal_ratio,
+            )?;
             let last_at_us = expanded
                 .last()
                 .map_or(frame_at_us, |keyframe| keyframe.at_us);
@@ -8497,8 +8560,12 @@ fn qicut_expand_css_partial_animation_iteration(
             }
         } else {
             let terminal_ratio = qicut_css_animation_timing_value(frame.timing, segment_progress);
-            let terminal_value =
-                qicut_interpolate_css_animation_value(&frame.value, &next.value, terminal_ratio)?;
+            let terminal_value = qicut_interpolate_css_animation_value(
+                property,
+                &frame.value,
+                &next.value,
+                terminal_ratio,
+            )?;
             let (easing, bezier) = qicut_css_animation_truncated_timing(
                 frame.timing,
                 segment_progress,
@@ -8668,12 +8735,23 @@ fn qicut_push_css_animation_keyframe(
 }
 
 fn qicut_interpolate_css_animation_value(
+    property: QiCutAnimatedProperty,
     start: &QiCutValue,
     end: &QiCutValue,
     progress: f64,
 ) -> Option<QiCutValue> {
     if !progress.is_finite() || !(0.0..=1.0).contains(&progress) {
         return None;
+    }
+    if matches!(
+        property,
+        QiCutAnimatedProperty::FaceRetouch { .. } | QiCutAnimatedProperty::FaceRetouchColor { .. }
+    ) {
+        return Some(if progress < 0.5 {
+            start.clone()
+        } else {
+            end.clone()
+        });
     }
     let interpolate = |start: f64, end: f64| start + (end - start) * progress;
     match (start, end) {
@@ -8922,6 +9000,9 @@ fn qicut_css_visual_animation_baseline(
         QiCutAnimatedProperty::FaceRetouch { parameter } => QiCutValue::Scalar {
             value: qicut_openfilm_face_retouch_baseline(visual, parameter),
         },
+        QiCutAnimatedProperty::FaceRetouchColor { pigment } => QiCutValue::Color {
+            value: qicut_openfilm_face_retouch_color_baseline(visual, pigment),
+        },
         QiCutAnimatedProperty::FilterBrightness => QiCutValue::Scalar {
             value: visual
                 .effects
@@ -9092,6 +9173,17 @@ fn qicut_openfilm_face_retouch_baseline(
         .iter()
         .find_map(|effect| parameter.value(effect))
         .unwrap_or_else(|| parameter.default_value())
+}
+
+fn qicut_openfilm_face_retouch_color_baseline(
+    visual: &QiCutClipVisual,
+    pigment: QiCutFaceRetouchPigment,
+) -> String {
+    visual
+        .effects
+        .iter()
+        .find_map(|effect| pigment.value(effect).map(str::to_owned))
+        .unwrap_or_else(|| pigment.default_value().to_owned())
 }
 
 fn qicut_openfilm_visual_dimensions(
@@ -9421,6 +9513,13 @@ fn qicut_openfilm_face_retouch_parameter(css_property: &str) -> Option<QiCutAnim
         .into_iter()
         .find(|parameter| parameter.openfilm_css_property() == css_property)
         .map(|parameter| QiCutAnimatedProperty::FaceRetouch { parameter })
+}
+
+fn qicut_openfilm_face_retouch_pigment(css_property: &str) -> Option<QiCutAnimatedProperty> {
+    QiCutFaceRetouchPigment::ALL
+        .into_iter()
+        .find(|pigment| pigment.openfilm_css_property() == css_property)
+        .map(|pigment| QiCutAnimatedProperty::FaceRetouchColor { pigment })
 }
 
 fn qicut_openfilm_face_retouch_value_in_range(property: QiCutAnimatedProperty, value: f64) -> bool {

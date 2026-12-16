@@ -301,6 +301,7 @@ fn qicut_face_retouch_frame_settings(
         matches!(
             track.property,
             qicut_project::QiCutAnimatedProperty::FaceRetouch { .. }
+                | qicut_project::QiCutAnimatedProperty::FaceRetouchColor { .. }
         )
     }) {
         return Ok(Vec::new());

@@ -8217,7 +8217,8 @@ fn qicut_timeline_keyframe_color(property: QiCutAnimatedProperty) -> COLORREF {
         | QiCutAnimatedProperty::RotationXDeg
         | QiCutAnimatedProperty::RotationYDeg => QICUT_ACCENT,
         QiCutAnimatedProperty::Opacity | QiCutAnimatedProperty::Text => QICUT_WAVEFORM,
-        QiCutAnimatedProperty::FaceRetouch { .. } => QICUT_VIDEO_TRACK,
+        QiCutAnimatedProperty::FaceRetouch { .. }
+        | QiCutAnimatedProperty::FaceRetouchColor { .. } => QICUT_VIDEO_TRACK,
         QiCutAnimatedProperty::MaskPosition
         | QiCutAnimatedProperty::MaskSize
         | QiCutAnimatedProperty::MaskRotationDeg
@@ -8296,6 +8297,11 @@ fn qicut_timeline_motion_property_label(property: QiCutAnimatedProperty) -> &'st
             QiCutFaceRetouchParameter::Quality => "Face quality",
             QiCutFaceRetouchParameter::ProtectGlasses => "Protect glasses",
             QiCutFaceRetouchParameter::TextureRetention => "Texture retention",
+        },
+        QiCutAnimatedProperty::FaceRetouchColor { pigment } => match pigment {
+            qicut_project::QiCutFaceRetouchPigment::Lip => "Face lip pigment",
+            qicut_project::QiCutFaceRetouchPigment::Blush => "Face blush pigment",
+            qicut_project::QiCutFaceRetouchPigment::Shadow => "Face shadow pigment",
         },
         QiCutAnimatedProperty::Text => "Text",
     }

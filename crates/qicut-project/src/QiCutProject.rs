@@ -132,7 +132,7 @@ pub use qicut_animation_presets::{
 mod qicut_animation_property_catalog;
 pub use qicut_animation_property_catalog::{
     QiCutAnimatedPropertyDescriptor, QiCutAnimatedPropertyValueRule,
-    qicut_animated_property_catalog,
+    qicut_animated_property_catalog, qicut_animated_property_value_is_valid,
 };
 #[path = "QiCutClipMotionPresets.rs"]
 mod qicut_clip_motion_presets;
@@ -3041,7 +3041,11 @@ impl QiCutAnimationTrack {
         if self.property == QiCutAnimatedProperty::Opacity {
             amount = amount.clamp(0.0, 1.0);
         }
-        if matches!(self.property, QiCutAnimatedProperty::FaceRetouch { .. }) {
+        if matches!(
+            self.property,
+            QiCutAnimatedProperty::FaceRetouch { .. }
+                | QiCutAnimatedProperty::FaceRetouchColor { .. }
+        ) {
             return Some(if amount < 0.5 {
                 left.value.clone()
             } else {
@@ -3247,6 +3251,10 @@ pub enum QiCutAnimatedProperty {
     /// One bounded numeric OpenFilm `--of-beauty-*` channel.
     FaceRetouch {
         parameter: QiCutFaceRetouchParameter,
+    },
+    /// One unregistered OpenFilm makeup pigment custom property.
+    FaceRetouchColor {
+        pigment: QiCutFaceRetouchPigment,
     },
     Text,
 }
@@ -3486,6 +3494,82 @@ impl QiCutFaceRetouchParameter {
     }
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum QiCutFaceRetouchPigment {
+    Lip,
+    Blush,
+    Shadow,
+}
+
+impl QiCutFaceRetouchPigment {
+    pub const ALL: [Self; 3] = [Self::Lip, Self::Blush, Self::Shadow];
+
+    pub const fn catalog_id(self) -> &'static str {
+        match self {
+            Self::Lip => "face_retouch_lip_color",
+            Self::Blush => "face_retouch_blush_color",
+            Self::Shadow => "face_retouch_shadow_color",
+        }
+    }
+
+    pub const fn openfilm_css_property(self) -> &'static str {
+        match self {
+            Self::Lip => "--of-beauty-lip-color",
+            Self::Blush => "--of-beauty-blush-color",
+            Self::Shadow => "--of-beauty-shadow-color",
+        }
+    }
+
+    pub const fn default_value(self) -> &'static str {
+        match self {
+            Self::Lip => "#A62138",
+            Self::Blush => "#C45970",
+            Self::Shadow => "#72505B",
+        }
+    }
+
+    pub fn value(self, effect: &QiCutEffect) -> Option<&str> {
+        let QiCutEffect::FaceRetouch {
+            lip_color,
+            blush_color,
+            shadow_color,
+            ..
+        } = effect
+        else {
+            return None;
+        };
+        Some(match self {
+            Self::Lip => lip_color,
+            Self::Blush => blush_color,
+            Self::Shadow => shadow_color,
+        })
+    }
+
+    pub fn set_value(self, effect: &mut QiCutEffect, value: &str) -> bool {
+        if !qicut_face_retouch_color_is_valid(value) {
+            return false;
+        }
+        let QiCutEffect::FaceRetouch {
+            lip_color,
+            blush_color,
+            shadow_color,
+            ..
+        } = effect
+        else {
+            return false;
+        };
+        let target = match self {
+            Self::Lip => lip_color,
+            Self::Blush => blush_color,
+            Self::Shadow => shadow_color,
+        };
+        target.clear();
+        target.push_str(value);
+        true
+    }
+}
+
 impl QiCutAnimatedProperty {
     /// Return the CSS drop-shadow ordinal when this property addresses one.
     pub const fn drop_shadow_index(self) -> Option<usize> {
@@ -3596,6 +3680,9 @@ pub enum QiCutValue {
         alpha: f64,
     },
     Text {
+        value: String,
+    },
+    Color {
         value: String,
     },
     CustomMaskCss {
@@ -6661,6 +6748,7 @@ fn validate_clip_animations(
                         | QiCutAnimatedProperty::FilterGlowPx
                         | QiCutAnimatedProperty::FilterDropShadow
                         | QiCutAnimatedProperty::FaceRetouch { .. }
+                        | QiCutAnimatedProperty::FaceRetouchColor { .. }
                 ))
         {
             push_diagnostic(
@@ -6673,6 +6761,7 @@ fn validate_clip_animations(
         if matches!(
             animation.property,
             QiCutAnimatedProperty::FaceRetouch { .. }
+                | QiCutAnimatedProperty::FaceRetouchColor { .. }
         ) && !has_face_retouch
         {
             push_diagnostic(

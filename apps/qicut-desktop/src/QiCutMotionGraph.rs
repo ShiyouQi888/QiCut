@@ -101,6 +101,13 @@ impl QiCutMotionGraphCurveView {
         handle_index: usize,
         view: &QiCutMotionGraphView,
     ) -> Option<(i32, i32)> {
+        if matches!(
+            self.property,
+            QiCutAnimatedProperty::FaceRetouch { .. }
+                | QiCutAnimatedProperty::FaceRetouchColor { .. }
+        ) {
+            return None;
+        }
         let start = self.track.keyframes.get(segment_index)?;
         let end = self.track.keyframes.get(segment_index + 1)?;
         let controls = qicut_motion_graph_bezier(start)?;
@@ -221,8 +228,23 @@ fn qicut_motion_value_component(value: &QiCutValue, component: usize) -> Option<
         (QiCutValue::DropShadow { green, .. }, 4) => Some(*green),
         (QiCutValue::DropShadow { blue, .. }, 5) => Some(*blue),
         (QiCutValue::DropShadow { alpha, .. }, 6) => Some(*alpha),
+        (QiCutValue::Color { value }, 0..=2) => {
+            qicut_motion_graph_color_channels(value).map(|channels| channels[component])
+        }
         _ => None,
     }
+}
+
+fn qicut_motion_graph_color_channels(value: &str) -> Option<[f64; 3]> {
+    let hex = value.strip_prefix('#')?;
+    if hex.len() != 6 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some([
+        u8::from_str_radix(&hex[0..2], 16).ok()? as f64,
+        u8::from_str_radix(&hex[2..4], 16).ok()? as f64,
+        u8::from_str_radix(&hex[4..6], 16).ok()? as f64,
+    ])
 }
 
 fn qicut_motion_graph_component_count(value: &QiCutValue) -> usize {
@@ -231,6 +253,7 @@ fn qicut_motion_graph_component_count(value: &QiCutValue) -> usize {
         QiCutValue::Vector2 { .. } => 2,
         QiCutValue::CornerRadii { .. } => 8,
         QiCutValue::DropShadow { .. } => 7,
+        QiCutValue::Color { .. } => 3,
         QiCutValue::Text { .. } | QiCutValue::CustomMaskCss { .. } => 0,
     }
 }
@@ -243,6 +266,7 @@ fn qicut_motion_graph_value_kind(value: &QiCutValue) -> u8 {
         QiCutValue::DropShadow { .. } => 4,
         QiCutValue::Text { .. } => 5,
         QiCutValue::CustomMaskCss { .. } => 6,
+        QiCutValue::Color { .. } => 7,
     }
 }
 
@@ -280,6 +304,19 @@ fn qicut_set_motion_value_component(value: &mut QiCutValue, component: usize, ne
             6 => *alpha = next,
             _ => return false,
         },
+        QiCutValue::Color { value } => {
+            let Some(mut channels) = qicut_motion_graph_color_channels(value) else {
+                return false;
+            };
+            if component > 2 {
+                return false;
+            }
+            channels[component] = next.round().clamp(0.0, 255.0);
+            *value = format!(
+                "#{:02X}{:02X}{:02X}",
+                channels[0] as u8, channels[1] as u8, channels[2] as u8
+            );
+        }
         _ => return false,
     }
     true
@@ -445,7 +482,7 @@ fn qicut_motion_graph_values_are_supported(keyframes: &[QiCutKeyframe]) -> bool 
     };
     let value_kind = qicut_motion_graph_value_kind(&first.value);
     let component_count = qicut_motion_graph_component_count(&first.value);
-    if !(1..=4).contains(&value_kind) || component_count == 0 {
+    if !(1..=7).contains(&value_kind) || component_count == 0 {
         return false;
     }
     keyframes.iter().all(|keyframe| {
@@ -501,6 +538,7 @@ fn qicut_motion_graph_property_bounds(
             _ => None,
         },
         QiCutAnimatedProperty::FaceRetouch { parameter } => Some(parameter.bounds()),
+        QiCutAnimatedProperty::FaceRetouchColor { .. } => Some((0.0, 255.0)),
         QiCutAnimatedProperty::Text | QiCutAnimatedProperty::CustomMaskCss => None,
     }
 }

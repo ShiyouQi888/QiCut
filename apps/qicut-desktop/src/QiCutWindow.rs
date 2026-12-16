@@ -3228,6 +3228,14 @@ unsafe fn qicut_create_keyframe_controls(hwnd: HWND) {
         let value = qicut_wide(label);
         unsafe { SendMessageW(combo, CB_ADDSTRING, 0, value.as_ptr() as LPARAM) };
     }
+    for label in [
+        "Face lip pigment (#RRGGBB)",
+        "Face blush pigment (#RRGGBB)",
+        "Face shadow pigment (#RRGGBB)",
+    ] {
+        let value = qicut_wide(label);
+        unsafe { SendMessageW(combo, CB_ADDSTRING, 0, value.as_ptr() as LPARAM) };
+    }
     unsafe { SendMessageW(combo, CB_SETCURSEL, 0, 0) };
 
     let easing_combo = unsafe {
@@ -5874,6 +5882,10 @@ unsafe fn qicut_selected_keyframe_property(hwnd: HWND) -> qicut_project::QiCutAn
             parameter: qicut_project::QiCutFaceRetouchParameter::ALL
                 [usize::try_from(index - 44).unwrap_or_default()],
         },
+        index @ 66..=68 => qicut_project::QiCutAnimatedProperty::FaceRetouchColor {
+            pigment: qicut_project::QiCutFaceRetouchPigment::ALL
+                [usize::try_from(index - 66).unwrap_or_default()],
+        },
         _ => qicut_project::QiCutAnimatedProperty::Position,
     }
 }
@@ -5915,6 +5927,12 @@ unsafe fn qicut_set_keyframe_property(hwnd: HWND, property: qicut_project::QiCut
             44 + qicut_project::QiCutFaceRetouchParameter::ALL
                 .into_iter()
                 .position(|candidate| candidate == parameter)
+                .unwrap_or_default()
+        }
+        qicut_project::QiCutAnimatedProperty::FaceRetouchColor { pigment } => {
+            66 + qicut_project::QiCutFaceRetouchPigment::ALL
+                .into_iter()
+                .position(|candidate| candidate == pigment)
                 .unwrap_or_default()
         }
         qicut_project::QiCutAnimatedProperty::CustomMaskCss => 24,

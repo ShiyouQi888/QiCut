@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use qicut_project::{
     QiCutAnimatedProperty, QiCutAnimationTrack, QiCutClip, QiCutCustomMaskCss, QiCutEasing,
     QiCutEffect, QiCutMask, QiCutMaskShape, QiCutRational, QiCutTransformProjection, QiCutValue,
+    qicut_animated_property_value_is_valid,
 };
 
 use super::qicut_openfilm_mask_export::{
@@ -1102,6 +1103,7 @@ fn qicut_openfilm_animation_property_name(property: QiCutAnimatedProperty) -> Op
         QiCutAnimatedProperty::FilterDropShadow => "filter_drop_shadow",
         QiCutAnimatedProperty::FilterDropShadowAt { .. } => return None,
         QiCutAnimatedProperty::FaceRetouch { parameter } => return Some(parameter.catalog_id()),
+        QiCutAnimatedProperty::FaceRetouchColor { pigment } => return Some(pigment.catalog_id()),
         QiCutAnimatedProperty::MaskPosition
         | QiCutAnimatedProperty::MaskSize
         | QiCutAnimatedProperty::MaskRotationDeg
@@ -1213,6 +1215,7 @@ fn qicut_openfilm_animation_declaration(
         ]
         .into_iter()
         .all(f64::is_finite),
+        QiCutValue::Color { .. } => qicut_animated_property_value_is_valid(property, value),
         QiCutValue::Text { .. } => false,
         QiCutValue::CustomMaskCss { value } => value
             .as_ref()
@@ -1336,6 +1339,12 @@ fn qicut_openfilm_animation_declaration(
             parameter.openfilm_css_property(),
             qicut_openfilm_animation_number(scalar?)
         ),
+        QiCutAnimatedProperty::FaceRetouchColor { pigment } => {
+            let QiCutValue::Color { value } = value else {
+                return None;
+            };
+            format!("{}: {};", pigment.openfilm_css_property(), value)
+        }
         QiCutAnimatedProperty::FilterBlurPx => {
             format!("--fx-blur: {}px;", qicut_openfilm_animation_number(scalar?))
         }

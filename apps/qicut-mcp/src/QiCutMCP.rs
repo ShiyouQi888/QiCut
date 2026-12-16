@@ -7645,11 +7645,19 @@ impl QiCutMcpServer {
                 "used_by": ["continuous_desktop_playback", "render.export", "render.export_still", "render.export_stills"],
                 "format": "QTRLE/ARGB MOV",
                 "cache_scope": "project_proxy_cache",
-                "cache_identity": ["project", "asset", "source_signature", "source_in/source_out", "all face-retouch controls"],
+                "cache_identity": ["project", "asset", "source_signature", "source_in/source_out", "all face-retouch controls and keyframes"],
                 "limits": {"maximum_frames": 108000, "maximum_proxy_bytes": 1073741824_u64, "maximum_processing_minutes": 30}
             },
             "implemented_controls": ["smooth", "light", "warm", "rosy", "detail", "even", "blemish", "highlights", "dark_circles", "eye_bright", "teeth", "slim", "jaw", "chin", "eyes", "nose", "lip", "blush", "shadow", "quality", "protect_glasses", "texture_retention", "lip_color", "blush_color", "shadow_color"],
-            "unsupported_openfilm_controls": ["CSS keyframes targeting imported --of-beauty-* custom properties"],
+            "keyframe_animation": {
+                "numeric_channels": 22,
+                "pigment_channels": ["lip_color", "blush_color", "shadow_color"],
+                "property_catalog": "animation.property.catalog",
+                "keyframe_tools": ["clip.set_keyframes", "timeline.patch_keyframes"],
+                "openfilm_import_export": true,
+                "unregistered_custom_property_interpolation": "switch at eased 50% midpoint; Hold keeps the prior value until the next keyframe"
+            },
+            "unsupported_openfilm_controls": [],
             "fidelity_limit": "QiCut implements local landmark masks, optional pinned 19-class semantic segmentation, glasses-aware eye/nose warp attenuation, luminance-preserving pigments, and bounded face-shape warps. OpenFilm uses WebGL and different mask/compositing paths; pixel-exact parity is not claimed. Frame preview runs only for the requested source frame; continuous playback/export use cached source-range proxies.",
             "atomicity": "Effect edits are revision-checked and undoable."
         });
