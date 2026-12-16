@@ -476,6 +476,7 @@ fn qicut_write_project_plugin_package(
         "nested_skill_count": nested_skills.len(),
         "remote_mcp_server_count": connector_names.len(),
         "enabled": !existing_plugin_disabled,
+        "native_workbench": manifest.get("workbench").and_then(Value::as_str).and_then(QiCutNativeWorkbench::from_id),
         "runtime_supported": false,
         "arbitrary_code_executed": false
     }))
