@@ -44,6 +44,8 @@ pub(super) struct QiCutAgentSession {
 pub(super) struct QiCutAgentExternalSession {
     pub(super) agent_id: String,
     pub(super) session_id: String,
+    #[serde(default)]
+    pub(super) prompt_revision: u32,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
