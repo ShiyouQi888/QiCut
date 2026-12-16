@@ -16791,13 +16791,13 @@ pub(super) fn qicut_save_selected_timeline_bundle(
     directory: &str,
 ) -> Result<(), String> {
     let (store, project, sequence_id) = qicut_operation_context()?;
-    let clip_ids = {
+    let (clip_ids, caption_ids) = {
         let state =
             qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
         if state.busy {
             return Err("Wait for the current media operation to finish".to_owned());
         }
-        if state.selected_clip_ids.is_empty() {
+        let clips = if state.selected_clip_ids.is_empty() {
             state
                 .selected_clip_id
                 .clone()
@@ -16805,10 +16805,21 @@ pub(super) fn qicut_save_selected_timeline_bundle(
                 .collect::<Vec<_>>()
         } else {
             state.selected_clip_ids.clone()
-        }
+        };
+        let captions = state
+            .selected_caption_id
+            .clone()
+            .into_iter()
+            .collect::<Vec<_>>();
+        (clips, captions)
     };
-    let capture = qicut_core::qicut_capture_saved_timeline(&project, &sequence_id, &clip_ids)
-        .map_err(|error| error.to_string())?;
+    let capture = qicut_core::qicut_capture_saved_timeline_with_captions(
+        &project,
+        &sequence_id,
+        &clip_ids,
+        &caption_ids,
+    )
+    .map_err(|error| error.to_string())?;
     let mut assets = Vec::new();
     for id in capture.asset_ids {
         let asset = project

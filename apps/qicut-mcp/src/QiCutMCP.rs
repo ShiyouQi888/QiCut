@@ -151,8 +151,8 @@ use qicut_core::{
     QiCutRippleTrimEdge, QiCutSavedTimelinePayload, QiCutTimelineClipKeyframesBatch,
     QiCutTimelineClipboard, QiCutTimelineKeyframeMutation, QiCutTimelineKeyframeRef,
     QiCutTimelinePasteMode, QiCutTrackCaptionBatch, QiCutTrackClipBatch, QiCutTrackTransitionBatch,
-    QiCutUserMediaLocationStore, qicut_capture_saved_timeline, qicut_plan_media_import_timeline,
-    qicut_remap_saved_timeline, qicut_timeline_clipboard_with_captions,
+    QiCutUserMediaLocationStore, qicut_plan_media_import_timeline, qicut_remap_saved_timeline,
+    qicut_timeline_clipboard_with_captions,
 };
 use qicut_elevenlabs_voice_clones::{
     qicut_elevenlabs_create_voice_clone, qicut_elevenlabs_delete_voice_clone,
@@ -1352,8 +1352,13 @@ pub struct QiCutSavedTimelineSaveInput {
     pub project_id: String,
     pub sequence_id: String,
     /// Selected editable clip IDs, including composition clips.
-    #[schemars(length(min = 1, max = 999))]
+    #[serde(default)]
+    #[schemars(length(max = 999))]
     pub clip_ids: Vec<String>,
+    /// Optional caption cue IDs; at least one clip or cue is required.
+    #[serde(default)]
+    #[schemars(length(max = 999))]
+    pub caption_ids: Vec<String>,
     /// New library-relative bundle folder path. Its parent must exist.
     #[schemars(length(min = 1, max = 32768))]
     pub relative_path: String,
@@ -22745,11 +22750,15 @@ impl QiCutMcpServer {
             Ok(project) => project,
             Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
         };
-        let capture =
-            match qicut_capture_saved_timeline(&project, &input.sequence_id, &input.clip_ids) {
-                Ok(capture) => capture,
-                Err(error) => return Self::response_error(error.code(), error.to_string()),
-            };
+        let capture = match qicut_core::qicut_capture_saved_timeline_with_captions(
+            &project,
+            &input.sequence_id,
+            &input.clip_ids,
+            &input.caption_ids,
+        ) {
+            Ok(capture) => capture,
+            Err(error) => return Self::response_error(error.code(), error.to_string()),
+        };
         let mut luts = Vec::with_capacity(capture.lut_ids.len());
         for id in capture.lut_ids {
             let Some(lut) = project.luts.iter().find(|lut| lut.id == id) else {

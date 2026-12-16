@@ -55,7 +55,17 @@ pub fn qicut_capture_saved_timeline(
     sequence_id: &str,
     clip_ids: &[String],
 ) -> Result<QiCutSavedTimelineDependencies, QiCutCoreError> {
-    let clipboard = qicut_timeline_clipboard_with_captions(project, sequence_id, clip_ids, &[])?;
+    qicut_capture_saved_timeline_with_captions(project, sequence_id, clip_ids, &[])
+}
+
+pub fn qicut_capture_saved_timeline_with_captions(
+    project: &QiCutProject,
+    sequence_id: &str,
+    clip_ids: &[String],
+    caption_ids: &[String],
+) -> Result<QiCutSavedTimelineDependencies, QiCutCoreError> {
+    let clipboard =
+        qicut_timeline_clipboard_with_captions(project, sequence_id, clip_ids, caption_ids)?;
     qicut_capture_saved_clipboard(project, clipboard)
 }
 
@@ -283,8 +293,7 @@ pub fn qicut_remap_saved_timeline(
     luts: &BTreeMap<String, String>,
     prefix: &str,
 ) -> Result<QiCutRemappedSavedTimeline, QiCutCoreError> {
-    if payload.clipboard.items.is_empty()
-        || !payload.clipboard.captions.is_empty()
+    if (payload.clipboard.items.is_empty() && payload.clipboard.captions.is_empty())
         || payload.compositions.len() > 256
     {
         return Err(QiCutCoreError::InvalidOperation(

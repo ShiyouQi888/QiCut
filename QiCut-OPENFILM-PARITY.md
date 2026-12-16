@@ -1026,3 +1026,5 @@ Added OpenFilm's Keenable web search and page extraction provider as `media.keen
 2026-12-16 Saved pages: native compositions can now be saved independently from a selected timeline clip or via page.saved.save. The page uses the editable bundle format with nested compositions, media, LUTs and project fonts; timeline.saved.inspect and timeline.saved.take inspect and place it. Original outer clip adjustments are intentionally excluded from a page.
 
 2026-12-16 Plugin dependency resolution: plugin.resolve_skills returns enabled project plugin skills in dependency order, deduplicates dependencies and rejects missing, disabled or cyclic plugins. Resolution is bounded to 256 skills and 8 MiB. The AI prompt directs agents to use it; ACP prompt revision is incremented. Native plugin workbench execution and a general SDK remain open.
+
+2026-12-16 Saved timeline bundles now include selected caption cues and their track styles, alone or alongside media clips. MCP accepts caption_ids; the desktop saves the selected cue. Paste uses the existing revision checked undoable clipboard transaction.
