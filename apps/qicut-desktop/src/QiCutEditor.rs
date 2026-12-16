@@ -4865,7 +4865,14 @@ pub(super) fn qicut_canvas_template_menu_items() -> Result<Vec<(String, String)>
     Ok(items)
 }
 
-pub(super) fn qicut_project_plugin_menu_items() -> Result<Vec<(String, String, bool)>, String> {
+pub(super) struct QiCutPluginMenuItem {
+    pub(super) id: String,
+    pub(super) label: String,
+    pub(super) enabled: bool,
+    pub(super) workbench: Option<String>,
+}
+
+pub(super) fn qicut_project_plugin_menu_items() -> Result<Vec<QiCutPluginMenuItem>, String> {
     let manifest_path = qicut_lock_state()
         .and_then(|state| state.manifest_path.clone())
         .ok_or_else(|| "no QiCut project is open".to_owned())?;
@@ -4893,9 +4900,9 @@ pub(super) fn qicut_project_plugin_menu_items() -> Result<Vec<(String, String, b
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_owned)
                 .unwrap_or_else(|| plugin.id.clone());
-            (
-                plugin.id,
-                format!(
+            QiCutPluginMenuItem {
+                id: plugin.id,
+                label: format!(
                     "{title} · {}",
                     if plugin.enabled {
                         "Enabled"
@@ -4903,10 +4910,35 @@ pub(super) fn qicut_project_plugin_menu_items() -> Result<Vec<(String, String, b
                         "Disabled"
                     }
                 ),
-                plugin.enabled,
-            )
+                enabled: plugin.enabled,
+                workbench: plugin.workbench,
+            }
         })
         .collect())
+}
+
+/// Open a built-in native workspace for a recognized OpenFilm workbench ID.
+pub(super) fn qicut_open_plugin_workbench(workbench: &str) -> Result<(), String> {
+    match workbench {
+        "canvas" => {
+            if !qicut_lock_state().is_some_and(|state| state.canvas_panel_open) {
+                qicut_toggle_canvas_panel();
+            }
+        }
+        "screening" => {
+            if !qicut_lock_state().is_some_and(|state| state.review_panel_open) {
+                qicut_toggle_review_panel();
+            }
+        }
+        "color" => qicut_set_inspector_mode(QiCutDesktopInspectorMode::Color),
+        "edit" => qicut_set_inspector_mode(QiCutDesktopInspectorMode::Animation),
+        _ => {
+            return Err(format!(
+                "No native QiCut workspace is registered for '{workbench}'"
+            ));
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn qicut_set_project_plugin_enabled(

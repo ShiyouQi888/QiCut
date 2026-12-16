@@ -231,6 +231,7 @@ const QICUT_MENU_PROJECT_PACKAGE_IMPORT: u32 = 14_501;
 const QICUT_MENU_PROJECT_PLUGIN_INSTALL: u32 = 14_502;
 const QICUT_MENU_PROJECT_PLUGIN_BASE: u32 = 14_520;
 const QICUT_MENU_PROJECT_PLUGIN_UNINSTALL_BASE: u32 = 14_600;
+const QICUT_MENU_PROJECT_PLUGIN_WORKBENCH_BASE: u32 = 0x6200_0000;
 const QICUT_MENU_ADD_CSS_DROP_SHADOW: u32 = 17;
 const QICUT_MENU_COLOR_BALANCE: u32 = 18;
 const QICUT_MENU_LAYER_FILTER_BASE: u32 = 30;
@@ -8915,7 +8916,9 @@ fn qicut_show_project_package_menu(hwnd: HWND) -> Result<(), String> {
                 return Err("Windows could not add the empty plugin label".to_owned());
             }
         }
-        for (index, (_, label, enabled)) in plugins.iter().enumerate() {
+        for (index, plugin) in plugins.iter().enumerate() {
+            let label = &plugin.label;
+            let enabled = &plugin.enabled;
             labels.push(qicut_wide(label));
             let flags = MF_STRING | if *enabled { MF_CHECKED } else { 0 };
             if unsafe {
@@ -8928,6 +8931,50 @@ fn qicut_show_project_package_menu(hwnd: HWND) -> Result<(), String> {
             } == 0
             {
                 return Err("Windows could not add a project plugin toggle".to_owned());
+            }
+        }
+        let workbenches = plugins
+            .iter()
+            .enumerate()
+            .filter(|(_, plugin)| {
+                plugin.enabled
+                    && plugin
+                        .workbench
+                        .as_deref()
+                        .is_some_and(|id| matches!(id, "canvas" | "screening" | "color" | "edit"))
+            })
+            .collect::<Vec<_>>();
+        if !workbenches.is_empty() {
+            let workspace_menu = unsafe { CreatePopupMenu() };
+            if workspace_menu.is_null() {
+                return Err("Windows could not create the native workbench menu".to_owned());
+            }
+            labels.push(qicut_wide("Open Native Workbench"));
+            if unsafe {
+                AppendMenuW(
+                    menu,
+                    MF_STRING | MF_POPUP,
+                    workspace_menu as usize,
+                    labels.last().expect("workbench label exists").as_ptr(),
+                )
+            } == 0
+            {
+                unsafe { DestroyMenu(workspace_menu) };
+                return Err("Windows could not attach the native workbench menu".to_owned());
+            }
+            for (index, plugin) in workbenches {
+                labels.push(qicut_wide(&plugin.label));
+                if unsafe {
+                    AppendMenuW(
+                        workspace_menu,
+                        MF_STRING,
+                        QICUT_MENU_PROJECT_PLUGIN_WORKBENCH_BASE as usize + index,
+                        labels.last().expect("workbench item exists").as_ptr(),
+                    )
+                } == 0
+                {
+                    return Err("Windows could not add a native workbench item".to_owned());
+                }
             }
         }
         if !plugins.is_empty() {
@@ -8951,8 +8998,8 @@ fn qicut_show_project_package_menu(hwnd: HWND) -> Result<(), String> {
                 unsafe { DestroyMenu(uninstall_menu) };
                 return Err("Windows could not attach the project plugin removal menu".to_owned());
             }
-            for (index, (plugin_id, _, _)) in plugins.iter().enumerate() {
-                labels.push(qicut_wide(plugin_id));
+            for (index, plugin) in plugins.iter().enumerate() {
+                labels.push(qicut_wide(&plugin.id));
                 if unsafe {
                     AppendMenuW(
                         uninstall_menu,
@@ -9025,12 +9072,29 @@ fn qicut_show_project_package_menu(hwnd: HWND) -> Result<(), String> {
             Ok(())
         }
         command
+            if command >= QICUT_MENU_PROJECT_PLUGIN_WORKBENCH_BASE
+                && command - QICUT_MENU_PROJECT_PLUGIN_WORKBENCH_BASE < plugins.len() as u32 =>
+        {
+            let plugin = &plugins[(command - QICUT_MENU_PROJECT_PLUGIN_WORKBENCH_BASE) as usize];
+            if !plugin.enabled {
+                return Err("Project plugin is disabled".to_owned());
+            }
+            qicut_editor::qicut_open_plugin_workbench(
+                plugin
+                    .workbench
+                    .as_deref()
+                    .ok_or_else(|| "Plugin has no native workbench".to_owned())?,
+            )?;
+            unsafe { InvalidateRect(hwnd, null(), 1) };
+            Ok(())
+        }
+        command
             if command >= QICUT_MENU_PROJECT_PLUGIN_BASE
                 && (command - QICUT_MENU_PROJECT_PLUGIN_BASE) < plugins.len() as u32 =>
         {
             let index = (command - QICUT_MENU_PROJECT_PLUGIN_BASE) as usize;
-            let (plugin_id, _, was_enabled) = &plugins[index];
-            let enabled = !was_enabled;
+            let plugin_id = &plugins[index].id;
+            let enabled = !plugins[index].enabled;
             qicut_editor::qicut_set_project_plugin_enabled(plugin_id, enabled)?;
             qicut_set_status(format!(
                 "Project plugin {plugin_id} {}",
@@ -9044,7 +9108,7 @@ fn qicut_show_project_package_menu(hwnd: HWND) -> Result<(), String> {
                 && (command - QICUT_MENU_PROJECT_PLUGIN_UNINSTALL_BASE) < plugins.len() as u32 =>
         {
             let index = (command - QICUT_MENU_PROJECT_PLUGIN_UNINSTALL_BASE) as usize;
-            let plugin_id = &plugins[index].0;
+            let plugin_id = &plugins[index].id;
             let prompt = qicut_wide(&format!(
                 "Uninstall project plugin '{plugin_id}'? QiCut will move its folder and activation state into the project recovery archive. Plugin-provided files are not executed."
             ));

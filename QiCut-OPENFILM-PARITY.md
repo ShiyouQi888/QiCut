@@ -1044,3 +1044,4 @@ Added OpenFilm's Keenable web search and page extraction provider as `media.keen
 2026-12-16 CLI 新增 export-nle，支持 FCPXML、xmeml、单轨 EDL 和多轨 EDL bundle；复用 MCP 导出与媒体包装。
 2026-12-16 CLI 新增 import-edl-bundle，读取显式轨道映射 JSON 并调用 MCP 原子导入，支持恢复轨道状态。
 2026-12-16 CLI 新增 import-subtitles 和 export-subtitles，支持 SRT/WebVTT 导入及 WebVTT 无覆盖导出。
+2026-12-16 原生插件工作台入口：项目插件声明 workbench 为 canvas、screening、color、edit 时，桌面项目菜单可直接打开对应 QiCut 原生画布、审片、调色和剪辑检查器。仅显示启用的插件。任意第三方工作台代码仍不执行，原生插件 SDK 尚未完成。
