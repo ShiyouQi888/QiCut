@@ -363,6 +363,18 @@ fn qicut_reframe_keyframes(
     to: QiCutCanvasSize,
 ) {
     for keyframe in keyframes {
+        if let QiCutValue::Scalar { value } = &mut keyframe.value {
+            match property {
+                QiCutAnimatedProperty::AnchorX => {
+                    *value = old_anchor_x + (*value - old_anchor_x) * scale_x;
+                }
+                QiCutAnimatedProperty::AnchorY => {
+                    *value = old_anchor_y + (*value - old_anchor_y) * scale_y;
+                }
+                _ => {}
+            }
+            continue;
+        }
         let QiCutValue::Vector2 { x, y } = &mut keyframe.value else {
             continue;
         };

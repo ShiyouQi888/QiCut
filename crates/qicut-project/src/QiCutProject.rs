@@ -3199,6 +3199,8 @@ pub enum QiCutAnimatedProperty {
     Position,
     Scale,
     Anchor,
+    AnchorX,
+    AnchorY,
     RotationDeg,
     DepthPx,
     RotationXDeg,
@@ -6362,6 +6364,8 @@ fn validate_clip_animations(
                     QiCutAnimatedProperty::Position
                         | QiCutAnimatedProperty::Scale
                         | QiCutAnimatedProperty::Anchor
+                        | QiCutAnimatedProperty::AnchorX
+                        | QiCutAnimatedProperty::AnchorY
                         | QiCutAnimatedProperty::RotationDeg
                         | QiCutAnimatedProperty::DepthPx
                         | QiCutAnimatedProperty::RotationXDeg

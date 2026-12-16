@@ -3195,6 +3195,10 @@ unsafe fn qicut_create_keyframe_controls(hwnd: HWND) {
     unsafe {
         SendMessageW(combo, CB_ADDSTRING, 0, sepia_label.as_ptr() as LPARAM);
     }
+    for label in ["Anchor X offset (px)", "Anchor Y offset (px)"] {
+        let value = qicut_wide(label);
+        unsafe { SendMessageW(combo, CB_ADDSTRING, 0, value.as_ptr() as LPARAM) };
+    }
     unsafe { SendMessageW(combo, CB_SETCURSEL, 0, 0) };
 
     let easing_combo = unsafe {
@@ -5820,6 +5824,8 @@ unsafe fn qicut_selected_keyframe_property(hwnd: HWND) -> qicut_project::QiCutAn
         12 => qicut_project::QiCutAnimatedProperty::FilterGrayscale,
         13 => qicut_project::QiCutAnimatedProperty::FilterInvert,
         40 => qicut_project::QiCutAnimatedProperty::FilterSepia,
+        41 => qicut_project::QiCutAnimatedProperty::AnchorX,
+        42 => qicut_project::QiCutAnimatedProperty::AnchorY,
         14 => qicut_project::QiCutAnimatedProperty::FilterGlowPx,
         15 => qicut_project::QiCutAnimatedProperty::FilterBlurPx,
         16 => qicut_project::QiCutAnimatedProperty::MaskPosition,
@@ -5843,6 +5849,8 @@ unsafe fn qicut_set_keyframe_property(hwnd: HWND, property: qicut_project::QiCut
         qicut_project::QiCutAnimatedProperty::Position => 0,
         qicut_project::QiCutAnimatedProperty::Scale => 1,
         qicut_project::QiCutAnimatedProperty::Anchor => 2,
+        qicut_project::QiCutAnimatedProperty::AnchorX => 41,
+        qicut_project::QiCutAnimatedProperty::AnchorY => 42,
         qicut_project::QiCutAnimatedProperty::RotationDeg => 3,
         qicut_project::QiCutAnimatedProperty::DepthPx => 4,
         qicut_project::QiCutAnimatedProperty::RotationXDeg => 5,

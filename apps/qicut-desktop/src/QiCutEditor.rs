@@ -18088,6 +18088,12 @@ pub(super) fn qicut_selected_clip_animation_value(
                 x: clip.visual.anchor.x_offset_px,
                 y: clip.visual.anchor.y_offset_px,
             }),
+            QiCutAnimatedProperty::AnchorX => Some(QiCutValue::Scalar {
+                value: clip.visual.anchor.x_offset_px,
+            }),
+            QiCutAnimatedProperty::AnchorY => Some(QiCutValue::Scalar {
+                value: clip.visual.anchor.y_offset_px,
+            }),
             QiCutAnimatedProperty::RotationDeg => Some(QiCutValue::Scalar {
                 value: clip.visual.rotation_deg,
             }),
@@ -18250,6 +18256,8 @@ pub(super) fn qicut_selected_clip_static_transform_value(
             "{:.3}, {:.3}",
             clip.visual.anchor.x_offset_px, clip.visual.anchor.y_offset_px
         )),
+        QiCutAnimatedProperty::AnchorX => Some(format!("{:.3}", clip.visual.anchor.x_offset_px)),
+        QiCutAnimatedProperty::AnchorY => Some(format!("{:.3}", clip.visual.anchor.y_offset_px)),
         QiCutAnimatedProperty::RotationDeg => Some(format!("{:.3}", clip.visual.rotation_deg)),
         QiCutAnimatedProperty::DepthPx => {
             Some(format!("{:.3}", clip.visual.transform_3d.translate_z_px))
@@ -18358,6 +18366,14 @@ pub(super) fn qicut_set_selected_clip_static_transform(
                 visual.anchor.x_offset_px = x;
                 visual.anchor.y_offset_px = y;
                 format!("Set clip transform anchor to {x:.3}, {y:.3}px")
+            }
+            (QiCutAnimatedProperty::AnchorX, QiCutValue::Scalar { value }) => {
+                visual.anchor.x_offset_px = value;
+                format!("Set clip transform anchor X to {value:.3}px")
+            }
+            (QiCutAnimatedProperty::AnchorY, QiCutValue::Scalar { value }) => {
+                visual.anchor.y_offset_px = value;
+                format!("Set clip transform anchor Y to {value:.3}px")
             }
             (QiCutAnimatedProperty::Scale, QiCutValue::Vector2 { x, y }) => {
                 let width = (f64::from(sequence_width) * x).round();
@@ -19254,6 +19270,13 @@ fn qicut_parse_clip_keyframe_value(
                 return Err("Scale keyframes must be between 0.01 and 32".to_owned());
             }
             Ok(QiCutValue::Vector2 { x, y })
+        }
+        QiCutAnimatedProperty::AnchorX | QiCutAnimatedProperty::AnchorY => {
+            let value = parse_number(value_text)?;
+            if value.abs() > 65_536.0 {
+                return Err("Anchor keyframes must be within ±65536 px".to_owned());
+            }
+            Ok(QiCutValue::Scalar { value })
         }
         QiCutAnimatedProperty::RotationDeg => {
             let value = parse_number(value_text)?;
@@ -25024,6 +25047,12 @@ fn qicut_composition_layer_animation_baseline(
             x: visual.anchor.x_offset_px,
             y: visual.anchor.y_offset_px,
         }),
+        QiCutAnimatedProperty::AnchorX => Some(QiCutValue::Scalar {
+            value: visual.anchor.x_offset_px,
+        }),
+        QiCutAnimatedProperty::AnchorY => Some(QiCutValue::Scalar {
+            value: visual.anchor.y_offset_px,
+        }),
         QiCutAnimatedProperty::RotationDeg => Some(QiCutValue::Scalar {
             value: visual.rotation_deg,
         }),
@@ -25111,6 +25140,8 @@ fn qicut_composition_layer_static_transform_value(
             "{:.3}, {:.3}",
             visual.anchor.x_offset_px, visual.anchor.y_offset_px
         )),
+        QiCutAnimatedProperty::AnchorX => Some(format!("{:.3}", visual.anchor.x_offset_px)),
+        QiCutAnimatedProperty::AnchorY => Some(format!("{:.3}", visual.anchor.y_offset_px)),
         QiCutAnimatedProperty::RotationDeg => Some(format!("{:.3}", visual.rotation_deg)),
         QiCutAnimatedProperty::DepthPx => {
             Some(format!("{:.3}", visual.transform_3d.translate_z_px))
@@ -25272,6 +25303,14 @@ fn qicut_set_selected_composition_layer_static_transform(
             visual.anchor.x_offset_px = x;
             visual.anchor.y_offset_px = y;
             format!("Set composition layer anchor to {x:.3}, {y:.3}px")
+        }
+        (QiCutAnimatedProperty::AnchorX, QiCutValue::Scalar { value }) => {
+            visual.anchor.x_offset_px = value;
+            format!("Set composition layer anchor X to {value:.3}px")
+        }
+        (QiCutAnimatedProperty::AnchorY, QiCutValue::Scalar { value }) => {
+            visual.anchor.y_offset_px = value;
+            format!("Set composition layer anchor Y to {value:.3}px")
         }
         (QiCutAnimatedProperty::RotationDeg, QiCutValue::Scalar { value }) => {
             visual.rotation_deg = value;

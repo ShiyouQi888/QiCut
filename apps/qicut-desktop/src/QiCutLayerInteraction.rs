@@ -437,11 +437,13 @@ fn qicut_composition_layer_viewport(
         clip.visual.y_px,
     );
     let (scale_x, scale_y) = sample_vector(QiCutAnimatedProperty::Scale, 1.0, 1.0);
-    let (anchor_x, anchor_y) = sample_vector(
+    let (vector_anchor_x, vector_anchor_y) = sample_vector(
         QiCutAnimatedProperty::Anchor,
         clip.visual.anchor.x_offset_px,
         clip.visual.anchor.y_offset_px,
     );
+    let anchor_x = sample_scalar(QiCutAnimatedProperty::AnchorX, vector_anchor_x);
+    let anchor_y = sample_scalar(QiCutAnimatedProperty::AnchorY, vector_anchor_y);
     let rotation_deg = sample_scalar(QiCutAnimatedProperty::RotationDeg, clip.visual.rotation_deg);
     if ![
         position_x,
@@ -763,11 +765,13 @@ fn qicut_composition_layer_screen_geometry_with_override(
     );
     let (scale_x, scale_y) =
         scale_override.unwrap_or_else(|| sample_vector(QiCutAnimatedProperty::Scale, 1.0, 1.0));
-    let (anchor_x, anchor_y) = sample_vector(
+    let (vector_anchor_x, vector_anchor_y) = sample_vector(
         QiCutAnimatedProperty::Anchor,
         layer.visual.anchor.x_offset_px,
         layer.visual.anchor.y_offset_px,
     );
+    let anchor_x = sample_scalar(QiCutAnimatedProperty::AnchorX, vector_anchor_x);
+    let anchor_y = sample_scalar(QiCutAnimatedProperty::AnchorY, vector_anchor_y);
     let rotation_deg = rotation_override.unwrap_or_else(|| {
         sample_scalar(
             QiCutAnimatedProperty::RotationDeg,
@@ -950,11 +954,13 @@ fn qicut_selected_clip_interaction(state: &QiCutDesktopState) -> Option<QiCutCli
         clip.visual.y_px,
     );
     let (scale_x, scale_y) = sample_vector(QiCutAnimatedProperty::Scale, 1.0, 1.0);
-    let (anchor_x, anchor_y) = sample_vector(
+    let (vector_anchor_x, vector_anchor_y) = sample_vector(
         QiCutAnimatedProperty::Anchor,
         clip.visual.anchor.x_offset_px,
         clip.visual.anchor.y_offset_px,
     );
+    let anchor_x = sample_scalar(QiCutAnimatedProperty::AnchorX, vector_anchor_x);
+    let anchor_y = sample_scalar(QiCutAnimatedProperty::AnchorY, vector_anchor_y);
     let rotation_deg = sample_scalar(QiCutAnimatedProperty::RotationDeg, clip.visual.rotation_deg);
     let depth_px = sample_scalar(
         QiCutAnimatedProperty::DepthPx,

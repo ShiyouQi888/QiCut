@@ -125,6 +125,34 @@ pub fn qicut_animated_property_catalog() -> &'static [QiCutAnimatedPropertyDescr
             "Linear and Bezier interpolate both axes; Hold keeps the prior value."
         ),
         descriptor!(
+            Property::AnchorX,
+            "anchor_x",
+            QICUT_BOTH_VISUAL_TARGETS,
+            "scalar",
+            "pixels_from_fitted_box_center",
+            Rule::Scalar {
+                minimum: Some(-65_536.0),
+                maximum: Some(65_536.0)
+            },
+            r#"{"kind":"scalar","value":0}"#,
+            "Video or overlay clip, or any composition layer; overrides only the X component of the vector anchor track.",
+            "Linear and Bezier interpolate; Hold keeps the prior value."
+        ),
+        descriptor!(
+            Property::AnchorY,
+            "anchor_y",
+            QICUT_BOTH_VISUAL_TARGETS,
+            "scalar",
+            "pixels_from_fitted_box_center",
+            Rule::Scalar {
+                minimum: Some(-65_536.0),
+                maximum: Some(65_536.0)
+            },
+            r#"{"kind":"scalar","value":0}"#,
+            "Video or overlay clip, or any composition layer; overrides only the Y component of the vector anchor track.",
+            "Linear and Bezier interpolate; Hold keeps the prior value."
+        ),
+        descriptor!(
             Property::RotationDeg,
             "rotation_deg",
             QICUT_BOTH_VISUAL_TARGETS,

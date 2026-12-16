@@ -5465,8 +5465,9 @@ fn qicut_parse_css_keyframes(
             );
         }
         for (selectors, declaration_text) in qicut_css_blocks(&body_without_mask_metadata) {
+            let keyframe_declarations = qicut_parse_css_declarations(declaration_text);
             let mut declarations = root_custom_properties.to_vec();
-            declarations.extend(qicut_parse_css_declarations(declaration_text));
+            declarations.extend(keyframe_declarations.iter().cloned());
             qicut_resolve_css_custom_properties(&mut declarations);
             for (property, _) in declarations.iter().filter(|(property, _)| {
                 !matches!(
@@ -5520,11 +5521,14 @@ fn qicut_parse_css_keyframes(
             }
             let parsed_values = qicut_parse_css_keyframe_values(
                 &declarations,
-                name,
-                (stage_width, stage_height),
-                contains_3d_axis_rotation,
-                incompatible_3d_transform_keyframes,
-                &filter_properties,
+                &keyframe_declarations,
+                QiCutCssKeyframeParseOptions {
+                    animation_name: name,
+                    stage_dimensions: (stage_width, stage_height),
+                    include_3d_transform_channels: contains_3d_axis_rotation,
+                    incompatible_3d_transform_keyframes,
+                    filter_properties: &filter_properties,
+                },
                 diagnostics,
             );
             let timing_value = declarations
@@ -5697,6 +5701,14 @@ struct QiCutParsedCssKeyframeValues {
     deferred_transform_declarations: Option<Arc<[(String, String)]>>,
 }
 
+struct QiCutCssKeyframeParseOptions<'a> {
+    animation_name: &'a str,
+    stage_dimensions: (u32, u32),
+    include_3d_transform_channels: bool,
+    incompatible_3d_transform_keyframes: bool,
+    filter_properties: &'a [QiCutAnimatedProperty],
+}
+
 fn qicut_css_filter_keyframe_property(
     name: &str,
     drop_shadow_index: usize,
@@ -5846,13 +5858,17 @@ fn qicut_parse_css_filter_keyframe_values(
 
 fn qicut_parse_css_keyframe_values(
     declarations: &[(String, String)],
-    animation_name: &str,
-    stage_dimensions: (u32, u32),
-    include_3d_transform_channels: bool,
-    incompatible_3d_transform_keyframes: bool,
-    filter_properties: &[QiCutAnimatedProperty],
+    keyframe_declarations: &[(String, String)],
+    options: QiCutCssKeyframeParseOptions<'_>,
     diagnostics: &mut Vec<QiCutDiagnostic>,
 ) -> QiCutParsedCssKeyframeValues {
+    let QiCutCssKeyframeParseOptions {
+        animation_name,
+        stage_dimensions,
+        include_3d_transform_channels,
+        incompatible_3d_transform_keyframes,
+        filter_properties,
+    } = options;
     let declaration = |property: &str| {
         declarations
             .iter()
@@ -5865,8 +5881,16 @@ fn qicut_parse_css_keyframe_values(
     let mut translate_percent_axes = 0_u8;
     let mut deferred_transform_declarations = None;
     let animated_property = QiCutAnimatedProperty::Anchor;
-    let first = declaration("--fx-ax");
-    let second = declaration("--fx-ay");
+    let first = keyframe_declarations
+        .iter()
+        .any(|(property, _)| property == "--fx-ax")
+        .then(|| declaration("--fx-ax"))
+        .flatten();
+    let second = keyframe_declarations
+        .iter()
+        .any(|(property, _)| property == "--fx-ay")
+        .then(|| declaration("--fx-ay"))
+        .flatten();
     match (first, second) {
         (None, None) => {}
         (Some(first), Some(second)) => {
@@ -5888,16 +5912,39 @@ fn qicut_parse_css_keyframe_values(
                 }
             }
         }
-        _ => {
-            invalid.push(animated_property);
-            qicut_push_diagnostic(
-                diagnostics,
-                "incomplete_css_keyframe_vector",
-                1,
-                format!(
-                    "@keyframes {animation_name} must specify both CSS components for {animated_property:?}."
-                ),
-            );
+        (Some(value), None) | (None, Some(value)) => {
+            let property = if first.is_some() {
+                QiCutAnimatedProperty::AnchorX
+            } else {
+                QiCutAnimatedProperty::AnchorY
+            };
+            match qicut_parse_css_length(value) {
+                Ok(value) if value.abs() <= 65_536.0 => {
+                    values.push((property, false, QiCutValue::Scalar { value }));
+                }
+                Ok(_) => {
+                    invalid.push(property);
+                    qicut_push_diagnostic(
+                        diagnostics,
+                        "invalid_css_keyframe_value",
+                        1,
+                        format!(
+                            "@keyframes {animation_name} {property:?} exceeds QiCut's anchor bound."
+                        ),
+                    );
+                }
+                Err(message) => {
+                    invalid.push(property);
+                    qicut_push_diagnostic(
+                        diagnostics,
+                        "invalid_css_keyframe_value",
+                        1,
+                        format!(
+                            "@keyframes {animation_name} has an invalid {property:?} value: {message}."
+                        ),
+                    );
+                }
+            }
         }
     }
     if declaration("transform").is_none()
@@ -7239,10 +7286,14 @@ fn qicut_parse_css_visual_animation_from_declarations(
         qicut_page_css_value(declarations, property)
             .is_some_and(|value| !value.trim().eq_ignore_ascii_case("none"))
     });
-    let has_anchor_animation = definition
-        .tracks
-        .iter()
-        .any(|track| track.property == QiCutAnimatedProperty::Anchor);
+    let has_anchor_animation = definition.tracks.iter().any(|track| {
+        matches!(
+            track.property,
+            QiCutAnimatedProperty::Anchor
+                | QiCutAnimatedProperty::AnchorX
+                | QiCutAnimatedProperty::AnchorY
+        )
+    });
     let has_3d_transform_keyframes = definition.tracks.iter().any(|track| {
         matches!(
             track.property,
@@ -8613,6 +8664,12 @@ fn qicut_css_visual_animation_baseline(
         QiCutAnimatedProperty::Anchor => QiCutValue::Vector2 {
             x: visual.anchor.x_offset_px,
             y: visual.anchor.y_offset_px,
+        },
+        QiCutAnimatedProperty::AnchorX => QiCutValue::Scalar {
+            value: visual.anchor.x_offset_px,
+        },
+        QiCutAnimatedProperty::AnchorY => QiCutValue::Scalar {
+            value: visual.anchor.y_offset_px,
         },
         QiCutAnimatedProperty::RotationDeg => QiCutValue::Scalar {
             value: visual.rotation_deg,

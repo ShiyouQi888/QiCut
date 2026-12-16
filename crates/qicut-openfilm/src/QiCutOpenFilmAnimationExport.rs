@@ -998,6 +998,8 @@ fn qicut_openfilm_animation_property_name(property: QiCutAnimatedProperty) -> Op
         QiCutAnimatedProperty::Position => "position",
         QiCutAnimatedProperty::Scale => "scale",
         QiCutAnimatedProperty::Anchor => "anchor",
+        QiCutAnimatedProperty::AnchorX => "anchor_x",
+        QiCutAnimatedProperty::AnchorY => "anchor_y",
         QiCutAnimatedProperty::RotationDeg => "rotation",
         QiCutAnimatedProperty::DepthPx => "depth",
         QiCutAnimatedProperty::RotationXDeg => "rotation_x",
@@ -1167,6 +1169,12 @@ fn qicut_openfilm_animation_declaration(
                 qicut_openfilm_animation_number(x),
                 qicut_openfilm_animation_number(y)
             )
+        }
+        QiCutAnimatedProperty::AnchorX => {
+            format!("--fx-ax: {}px;", qicut_openfilm_animation_number(scalar?))
+        }
+        QiCutAnimatedProperty::AnchorY => {
+            format!("--fx-ay: {}px;", qicut_openfilm_animation_number(scalar?))
         }
         QiCutAnimatedProperty::RotationDeg => {
             format!("rotate: {}deg;", qicut_openfilm_animation_number(scalar?))

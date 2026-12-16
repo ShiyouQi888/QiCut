@@ -5670,6 +5670,8 @@ fn qicut_motion_graph_curve_color(property: QiCutAnimatedProperty, component: us
             }
         }
         QiCutAnimatedProperty::RotationDeg
+        | QiCutAnimatedProperty::AnchorX
+        | QiCutAnimatedProperty::AnchorY
         | QiCutAnimatedProperty::RotationXDeg
         | QiCutAnimatedProperty::RotationYDeg
         | QiCutAnimatedProperty::MaskRotationDeg
@@ -8207,6 +8209,8 @@ fn qicut_timeline_keyframe_color(property: QiCutAnimatedProperty) -> COLORREF {
         QiCutAnimatedProperty::Position
         | QiCutAnimatedProperty::Scale
         | QiCutAnimatedProperty::Anchor
+        | QiCutAnimatedProperty::AnchorX
+        | QiCutAnimatedProperty::AnchorY
         | QiCutAnimatedProperty::RotationDeg
         | QiCutAnimatedProperty::DepthPx
         | QiCutAnimatedProperty::RotationXDeg
@@ -8239,6 +8243,8 @@ fn qicut_timeline_motion_property_label(property: QiCutAnimatedProperty) -> &'st
         QiCutAnimatedProperty::Position => "Position",
         QiCutAnimatedProperty::Scale => "Scale",
         QiCutAnimatedProperty::Anchor => "Anchor",
+        QiCutAnimatedProperty::AnchorX => "Anchor X",
+        QiCutAnimatedProperty::AnchorY => "Anchor Y",
         QiCutAnimatedProperty::RotationDeg => "Rotation",
         QiCutAnimatedProperty::DepthPx => "Depth",
         QiCutAnimatedProperty::RotationXDeg => "Rotate X",

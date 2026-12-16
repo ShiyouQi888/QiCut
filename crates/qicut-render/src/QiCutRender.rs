@@ -11325,6 +11325,12 @@ fn qicut_perspective_filter(
     let anchor_track = animations
         .iter()
         .find(|track| track.property == QiCutAnimatedProperty::Anchor);
+    let anchor_x_track = animations.iter().find(|track| {
+        track.property == QiCutAnimatedProperty::AnchorX && !track.keyframes.is_empty()
+    });
+    let anchor_y_track = animations.iter().find(|track| {
+        track.property == QiCutAnimatedProperty::AnchorY && !track.keyframes.is_empty()
+    });
     let position_x = position_track
         .and_then(|track| {
             qicut_animation_expression(track, position_time, QiCutAnimationComponent::X)
@@ -11335,14 +11341,24 @@ fn qicut_perspective_filter(
             qicut_animation_expression(track, position_time, QiCutAnimationComponent::Y)
         })
         .unwrap_or_else(|| qicut_decimal(visual_y_px));
-    let anchor_x = anchor_track
+    let anchor_x = anchor_x_track
         .and_then(|track| {
-            qicut_animation_expression(track, transform_time, QiCutAnimationComponent::X)
+            qicut_animation_expression(track, transform_time, QiCutAnimationComponent::Scalar)
+        })
+        .or_else(|| {
+            anchor_track.and_then(|track| {
+                qicut_animation_expression(track, transform_time, QiCutAnimationComponent::X)
+            })
         })
         .unwrap_or_else(|| qicut_decimal(anchor.x_offset_px));
-    let anchor_y = anchor_track
+    let anchor_y = anchor_y_track
         .and_then(|track| {
-            qicut_animation_expression(track, transform_time, QiCutAnimationComponent::Y)
+            qicut_animation_expression(track, transform_time, QiCutAnimationComponent::Scalar)
+        })
+        .or_else(|| {
+            anchor_track.and_then(|track| {
+                qicut_animation_expression(track, transform_time, QiCutAnimationComponent::Y)
+            })
         })
         .unwrap_or_else(|| qicut_decimal(anchor.y_offset_px));
     let pivot_x = format!(
@@ -11358,10 +11374,14 @@ fn qicut_perspective_filter(
         qicut_vector_track_bounds(position_track, QiCutAnimationComponent::X, visual_x_px);
     let position_y_bounds =
         qicut_vector_track_bounds(position_track, QiCutAnimationComponent::Y, visual_y_px);
-    let anchor_x_bounds =
-        qicut_vector_track_bounds(anchor_track, QiCutAnimationComponent::X, anchor.x_offset_px);
-    let anchor_y_bounds =
-        qicut_vector_track_bounds(anchor_track, QiCutAnimationComponent::Y, anchor.y_offset_px);
+    let anchor_x_bounds = anchor_x_track.map_or_else(
+        || qicut_vector_track_bounds(anchor_track, QiCutAnimationComponent::X, anchor.x_offset_px),
+        |track| qicut_scalar_track_bounds(Some(track), anchor.x_offset_px),
+    );
+    let anchor_y_bounds = anchor_y_track.map_or_else(
+        || qicut_vector_track_bounds(anchor_track, QiCutAnimationComponent::Y, anchor.y_offset_px),
+        |track| qicut_scalar_track_bounds(Some(track), anchor.y_offset_px),
+    );
     let pivot_x_bounds = (
         position_x_bounds.0 + f64::from(width) / 2.0 + anchor_x_bounds.0,
         position_x_bounds.1 + f64::from(width) / 2.0 + anchor_x_bounds.1,
@@ -11496,6 +11516,22 @@ fn qicut_vector_track_bounds(
             }))
         });
     bounds.unwrap_or((default, default))
+}
+
+fn qicut_scalar_track_bounds(track: Option<&QiCutAnimationTrack>, default: f64) -> (f64, f64) {
+    track
+        .into_iter()
+        .flat_map(|track| &track.keyframes)
+        .filter_map(|frame| match &frame.value {
+            QiCutValue::Scalar { value } => Some(*value),
+            _ => None,
+        })
+        .fold(None, |bounds: Option<(f64, f64)>, value| {
+            Some(bounds.map_or((value, value), |(minimum, maximum)| {
+                (minimum.min(value), maximum.max(value))
+            }))
+        })
+        .unwrap_or((default, default))
 }
 
 fn qicut_scalar_track_abs_max(track: &QiCutAnimationTrack) -> f64 {
@@ -12444,6 +12480,12 @@ fn qicut_anchor_offset_expressions(
     let anchor_track = animations.iter().find(|track| {
         track.property == QiCutAnimatedProperty::Anchor && !track.keyframes.is_empty()
     });
+    let anchor_x_track = animations.iter().find(|track| {
+        track.property == QiCutAnimatedProperty::AnchorX && !track.keyframes.is_empty()
+    });
+    let anchor_y_track = animations.iter().find(|track| {
+        track.property == QiCutAnimatedProperty::AnchorY && !track.keyframes.is_empty()
+    });
     let scale_track = animations.iter().find(|track| {
         track.property == QiCutAnimatedProperty::Scale && !track.keyframes.is_empty()
     });
@@ -12456,13 +12498,28 @@ fn qicut_anchor_offset_expressions(
     {
         return None;
     }
-    let anchor_x = anchor_track
-        .and_then(|track| qicut_animation_expression(track, time, QiCutAnimationComponent::X))
+    let anchor_x = anchor_x_track
+        .and_then(|track| qicut_animation_expression(track, time, QiCutAnimationComponent::Scalar))
+        .or_else(|| {
+            anchor_track.and_then(|track| {
+                qicut_animation_expression(track, time, QiCutAnimationComponent::X)
+            })
+        })
         .unwrap_or_else(|| qicut_decimal(anchor.x_offset_px));
-    let anchor_y = anchor_track
-        .and_then(|track| qicut_animation_expression(track, time, QiCutAnimationComponent::Y))
+    let anchor_y = anchor_y_track
+        .and_then(|track| qicut_animation_expression(track, time, QiCutAnimationComponent::Scalar))
+        .or_else(|| {
+            anchor_track.and_then(|track| {
+                qicut_animation_expression(track, time, QiCutAnimationComponent::Y)
+            })
+        })
         .unwrap_or_else(|| qicut_decimal(anchor.y_offset_px));
-    if anchor_track.is_none() && anchor.x_offset_px == 0.0 && anchor.y_offset_px == 0.0 {
+    if anchor_track.is_none()
+        && anchor_x_track.is_none()
+        && anchor_y_track.is_none()
+        && anchor.x_offset_px == 0.0
+        && anchor.y_offset_px == 0.0
+    {
         return None;
     }
     let scale_x = scale_track
