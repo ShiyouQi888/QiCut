@@ -3,6 +3,35 @@ use qicut_openfilm::QiCutOpenFilmImporter;
 use qicut_project::QiCutClipSource;
 
 #[tokio::test]
+async fn qicut_keeps_an_editable_track_when_sources_are_missing() {
+    let root = tempfile::tempdir().unwrap();
+    let film = root.path().join("film.html");
+    std::fs::write(
+        &film,
+        "<html><body><section><video src=\"missing.mp4#t=0,2\"></video></section></body></html>",
+    )
+    .unwrap();
+    let result = QiCutOpenFilmImporter::from_environment()
+        .import_file(&film, "test", "Test")
+        .await
+        .unwrap();
+    assert_eq!(result.imported_clip_count, 0);
+    assert_eq!(result.project.sequences[0].tracks.len(), 1);
+    assert!(
+        result
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "no_native_media_clips")
+    );
+    assert!(
+        result
+            .diagnostics
+            .iter()
+            .any(|d| d.code.contains("source") || d.code.contains("media"))
+    );
+}
+
+#[tokio::test]
 async fn qicut_imports_standalone_page_without_executing_scripts() {
     let root = tempfile::tempdir().unwrap();
     let film = root.path().join("film.html");

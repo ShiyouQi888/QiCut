@@ -495,15 +495,21 @@ impl QiCutOpenFilmImporter {
         let mut created_font_files = QiCutOpenFilmFontFiles::default();
         let mut font_budget = QiCutOpenFilmFontBudget::default();
         let mut project = QiCutProject::empty(project_id, project_name);
-        let (sequence_id, sequence_width, sequence_height) = {
+        let (sequence_id, sequence_width, sequence_height, empty_video_track) = {
             let sequence = project
                 .sequences
                 .first_mut()
                 .expect("QiCutProject::empty always creates a main sequence");
             sequence.width = scan.width.unwrap_or(1920);
             sequence.height = scan.height.unwrap_or(1080);
+            let empty_video_track = sequence.tracks[0].clone();
             sequence.tracks.clear();
-            (sequence.id.clone(), sequence.width, sequence.height)
+            (
+                sequence.id.clone(),
+                sequence.width,
+                sequence.height,
+                empty_video_track,
+            )
         };
 
         let mut assets = Vec::<QiCutAsset>::new();
@@ -1420,6 +1426,8 @@ impl QiCutOpenFilmImporter {
                 1,
                 "No supported media clips or WebVTT caption tracks were imported.",
             );
+            // Keep the project valid and editable even when every source is missing.
+            sequence.tracks.push(empty_video_track);
         }
         let stage_camera_enabled = stage_camera_enabled_by_css
             || sequence
