@@ -6130,22 +6130,17 @@ unsafe fn qicut_confirm_delete_canvas_board(hwnd: HWND) -> Result<(), String> {
 
 unsafe fn qicut_layout_toolbar(hwnd: HWND) {
     let buttons = [
-        (QICUT_BUTTON_NEW, 66),
-        (QICUT_BUTTON_OPEN, 66),
-        (QICUT_BUTTON_IMPORT, 94),
-        (QICUT_BUTTON_EXPORT, 82),
-        (QICUT_BUTTON_PREVIEW, 112),
-        (QICUT_BUTTON_AI_WORKSPACE, 104),
-        (QICUT_BUTTON_LIBRARY, 76),
-        (QICUT_BUTTON_CANVAS, 76),
-        (QICUT_BUTTON_REVIEW, 76),
+        (QICUT_BUTTON_NEW, 56),
+        (QICUT_BUTTON_OPEN, 56),
+        (QICUT_BUTTON_IMPORT, 78),
+        (QICUT_BUTTON_AI_WORKSPACE, 96),
     ];
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
     let mut left = 86;
     for (id, width) in buttons {
         let control = unsafe { GetDlgItem(hwnd, i32::from(id)) };
-        let visible = left + width + 92 <= client.right;
+        let visible = left + width + 176 <= client.right;
         unsafe {
             ShowWindow(control, if visible { SW_SHOW } else { SW_HIDE });
             if visible {
@@ -6157,11 +6152,50 @@ unsafe fn qicut_layout_toolbar(hwnd: HWND) {
         }
     }
     unsafe {
+        for id in [
+            QICUT_BUTTON_PREVIEW,
+            QICUT_BUTTON_LIBRARY,
+            QICUT_BUTTON_CANVAS,
+            QICUT_BUTTON_REVIEW,
+            QICUT_BUTTON_PROJECT_PACKAGE,
+            QICUT_BUTTON_ADD_VIDEO_TRACK,
+            QICUT_BUTTON_ADD_AUDIO_TRACK,
+            QICUT_BUTTON_ADD_OVERLAY_TRACK,
+            QICUT_BUTTON_DELETE_TRACK,
+            QICUT_BUTTON_MOVE_TRACK_UP,
+            QICUT_BUTTON_MOVE_TRACK_DOWN,
+            QICUT_BUTTON_ADD_CAPTIONS_TRACK,
+        ] {
+            ShowWindow(GetDlgItem(hwnd, i32::from(id)), SW_HIDE);
+        }
+        let mut tool_left = 12;
+        let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
+        let has_project = qicut_editor::qicut_lock_state()
+            .is_some_and(|state| !state.canvas_panel_open && state.project.is_some());
+        for (id, width) in [
+            (QICUT_BUTTON_SPLIT, 48),
+            (QICUT_BUTTON_DELETE, 54),
+            (QICUT_BUTTON_TRANSITIONS, 86),
+            (QICUT_BUTTON_LINKS, 76),
+        ] {
+            let control = GetDlgItem(hwnd, i32::from(id));
+            MoveWindow(control, tool_left, timeline_top + 5, width, 24, 1);
+            ShowWindow(control, if has_project { SW_SHOW } else { SW_HIDE });
+            tool_left += width + 4;
+        }
         MoveWindow(
             GetDlgItem(hwnd, i32::from(QICUT_BUTTON_MORE_COMMANDS)),
             left,
             8,
             76,
+            30,
+            1,
+        );
+        MoveWindow(
+            GetDlgItem(hwnd, i32::from(QICUT_BUTTON_EXPORT)),
+            (client.right - 94).max(left + 84),
+            8,
+            84,
             30,
             1,
         );
@@ -11221,6 +11255,7 @@ unsafe fn qicut_begin_timeline_panel_resize(hwnd: HWND, lparam: LPARAM) -> bool 
 
 unsafe fn qicut_layout_timeline_dependent_controls(hwnd: HWND) {
     unsafe {
+        qicut_layout_toolbar(hwnd);
         qicut_layout_preview_controls(hwnd);
         qicut_layout_media_controls(hwnd);
         qicut_layout_sequence_controls(hwnd);
@@ -13084,6 +13119,26 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
     }
     let visual_properties = qicut_editor::qicut_selected_clip_supports_visual_properties();
     if visual_properties {
+        if (54..82).contains(&y)
+            && let Some((_, (_, mode))) = qicut_workspace_layout::QICUT_INSPECTOR_TABS
+                .iter()
+                .enumerate()
+                .find(|(index, _)| {
+                    let rect =
+                        qicut_workspace_layout::qicut_inspector_tab_bounds(left, right, *index);
+                    (rect.left..rect.right).contains(&x)
+                })
+        {
+            qicut_editor::qicut_set_inspector_mode(*mode);
+            unsafe {
+                qicut_layout_keyframe_controls(hwnd);
+                qicut_sync_text_animation_controls(hwnd);
+                qicut_layout_text_animation_controls(hwnd);
+                InvalidateRect(hwnd, null(), 0);
+            }
+            qicut_color_scopes_view::qicut_request_color_scopes(hwnd);
+            return true;
+        }
         if (qicut_editor::QICUT_INSPECTOR_MODE_TOP..qicut_editor::QICUT_INSPECTOR_MODE_TOP + 20)
             .contains(&y)
         {

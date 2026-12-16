@@ -37,6 +37,7 @@ const QICUT_CLIP_DISABLED: COLORREF = 0x003B3936;
 const QICUT_TEXT: COLORREF = 0x00E6E1DC;
 const QICUT_TEXT_MUTED: COLORREF = 0x00958F89;
 const QICUT_BORDER: COLORREF = 0x00383430;
+const QICUT_PANEL_EDGE: COLORREF = 0x003B3530;
 const QICUT_COLOR_SCOPE_SIDECAR_WIDTH: i32 = 232;
 
 struct QiCutMaskInspectorView<'a> {
@@ -201,6 +202,12 @@ pub(super) unsafe fn qicut_draw_workspace(
             QICUT_ACCENT,
         );
         qicut_draw_text(hdc, 20, 15, "QiCut", QICUT_TEXT);
+        if let Some(project) = state.project.as_ref()
+            && width >= 1150
+        {
+            let title = qicut_canvas_truncate(&project.name, 42);
+            qicut_draw_text(hdc, (width / 2 - 90).max(680), 15, &title, QICUT_TEXT);
+        }
         qicut_fill_rect(
             hdc,
             RECT {
@@ -241,6 +248,28 @@ pub(super) unsafe fn qicut_draw_workspace(
             },
             QICUT_PANEL,
         );
+        for panel in [
+            RECT {
+                left: 4,
+                top: toolbar_bottom + 4,
+                right: left_width - 4,
+                bottom: timeline_top - 4,
+            },
+            RECT {
+                left: left_width + 4,
+                top: toolbar_bottom + 4,
+                right: preview_right - 4,
+                bottom: timeline_top - 4,
+            },
+            RECT {
+                left: preview_right + 4,
+                top: toolbar_bottom + 4,
+                right: width - 4,
+                bottom: timeline_top - 4,
+            },
+        ] {
+            qicut_draw_panel_border(hdc, panel);
+        }
         qicut_fill_rect(
             hdc,
             RECT {
@@ -1574,6 +1603,23 @@ unsafe fn qicut_draw_media_panel(
                             QICUT_TEXT_MUTED,
                         );
                     }
+                    if let Some(duration) = asset.duration_us {
+                        let seconds = duration / 1_000_000;
+                        let badge = RECT {
+                            left: (image.right - 42).max(image.left),
+                            top: image.bottom - 19,
+                            right: image.right,
+                            bottom: image.bottom,
+                        };
+                        qicut_fill_rect(hdc, badge, QICUT_CANVAS);
+                        qicut_draw_text(
+                            hdc,
+                            badge.left + 3,
+                            badge.top + 2,
+                            &format!("{}:{:02}", seconds / 60, seconds % 60),
+                            QICUT_TEXT,
+                        );
+                    }
                     let name = asset
                         .metadata
                         .display_name
@@ -1686,7 +1732,33 @@ unsafe fn qicut_draw_preview_panel(
             }
             (None, _) => format!("PLAYHEAD · {} us", state.playhead_us),
         };
-        qicut_draw_text(hdc, left + 18, top + 42, &preview_label, QICUT_TEXT_MUTED);
+        if let Some(sequence) = sequence
+            && right - left > 420
+        {
+            qicut_draw_text(
+                hdc,
+                right - 155,
+                top + 20,
+                &format!(
+                    "{}×{} · {:.2} fps",
+                    sequence.width,
+                    sequence.height,
+                    f64::from(sequence.frame_rate.numerator)
+                        / f64::from(sequence.frame_rate.denominator.max(1))
+                ),
+                QICUT_TEXT_MUTED,
+            );
+        }
+        if skim_target_us.is_some() || style_hover_active {
+            qicut_draw_text(hdc, left + 18, top + 42, &preview_label, QICUT_TEXT_MUTED);
+        }
+        let timecode = super::qicut_workspace_layout::qicut_timecode(
+            state.playhead_us,
+            sequence
+                .map(|s| (s.frame_rate.numerator, s.frame_rate.denominator))
+                .unwrap_or((24, 1)),
+        );
+        qicut_draw_text(hdc, left + 18, bottom - 34, &timecode, QICUT_ACCENT);
         let filmstrip_bounds = qicut_editor::qicut_color_desk_mode(state.inspector_mode)
             .then(|| qicut_editor::qicut_preview_color_shot_filmstrip_bounds(client_width, bottom))
             .flatten();
@@ -1999,7 +2071,35 @@ unsafe fn qicut_draw_inspector(
             },
             QICUT_BORDER,
         );
-        qicut_draw_text(hdc, left + 16, 60, "INSPECTOR", QICUT_TEXT);
+        if !state.canvas_panel_open && !state.sequence_settings_open && !state.review_panel_open {
+            for (index, (label, mode)) in super::qicut_workspace_layout::QICUT_INSPECTOR_TABS
+                .iter()
+                .enumerate()
+            {
+                let rect =
+                    super::qicut_workspace_layout::qicut_inspector_tab_bounds(left, right, index);
+                let active = state.inspector_mode == *mode;
+                qicut_draw_text(
+                    hdc,
+                    rect.left + 3,
+                    rect.top + 5,
+                    label,
+                    if active { QICUT_TEXT } else { QICUT_TEXT_MUTED },
+                );
+                if active {
+                    qicut_fill_rect(
+                        hdc,
+                        RECT {
+                            top: rect.bottom - 2,
+                            ..rect
+                        },
+                        QICUT_ACCENT,
+                    );
+                }
+            }
+        } else {
+            qicut_draw_text(hdc, left + 16, 60, "Inspector", QICUT_TEXT);
+        }
         let Some(project) = state.project.as_ref() else {
             qicut_draw_text(
                 hdc,
@@ -6614,7 +6714,13 @@ unsafe fn qicut_draw_timeline(
             );
             return;
         };
-        qicut_draw_text(hdc, 18, top + 10, "TIMELINE", QICUT_TEXT);
+        qicut_draw_text(
+            hdc,
+            (right / 2 - 70).max(330),
+            top + 10,
+            &qicut_canvas_truncate(&sequence.name, 20),
+            QICUT_TEXT,
+        );
         let has_range = state
             .timeline_range
             .as_ref()
@@ -6674,7 +6780,7 @@ unsafe fn qicut_draw_timeline(
         if !has_range {
             qicut_draw_text(
                 hdc,
-                640,
+                (right / 2 + 80).max(420),
                 top + 10,
                 &format!(
                     "{} × {}  ·  {}/{} fps",
@@ -9306,6 +9412,32 @@ unsafe fn qicut_draw_mask_overlay_points(
     }
     if saved_dc != 0 {
         let _ = unsafe { RestoreDC(hdc, saved_dc) };
+    }
+}
+
+unsafe fn qicut_draw_panel_border(hdc: windows_sys::Win32::Graphics::Gdi::HDC, rect: RECT) {
+    if rect.right <= rect.left + 2 || rect.bottom <= rect.top + 2 {
+        return;
+    }
+    for edge in [
+        RECT {
+            bottom: rect.top + 1,
+            ..rect
+        },
+        RECT {
+            top: rect.bottom - 1,
+            ..rect
+        },
+        RECT {
+            right: rect.left + 1,
+            ..rect
+        },
+        RECT {
+            left: rect.right - 1,
+            ..rect
+        },
+    ] {
+        unsafe { qicut_fill_rect(hdc, edge, QICUT_PANEL_EDGE) };
     }
 }
 

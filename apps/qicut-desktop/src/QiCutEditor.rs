@@ -532,7 +532,6 @@ fn qicut_playback_control_error(
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum QiCutDesktopInspectorMode {
-    #[default]
     Animation,
     Source,
     TextAnimation,
@@ -549,6 +548,7 @@ pub(super) enum QiCutDesktopInspectorMode {
     Blend,
     Crop,
     Mask,
+    #[default]
     Transform,
 }
 
