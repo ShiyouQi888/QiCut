@@ -3386,6 +3386,23 @@ impl QiCutRenderEngine {
         &self,
         session: &QiCutRenderSession,
     ) -> Result<QiCutVideoFrameStream, QiCutRenderError> {
+        self.qicut_video_stream_at_size(session, None).await
+    }
+
+    /// Stream a small analysis raster through the same compositing graph as playback.
+    pub async fn render_session_analysis_stream(
+        &self,
+        session: &QiCutRenderSession,
+    ) -> Result<QiCutVideoFrameStream, QiCutRenderError> {
+        self.qicut_video_stream_at_size(session, Some((96, 54)))
+            .await
+    }
+
+    async fn qicut_video_stream_at_size(
+        &self,
+        session: &QiCutRenderSession,
+        analysis_size: Option<(u32, u32)>,
+    ) -> Result<QiCutVideoFrameStream, QiCutRenderError> {
         let plan = &session.plan;
         if !plan.sequence.frame_rate.is_valid() || plan.duration_us == 0 {
             return Err(QiCutRenderError::InvalidRenderRange);
@@ -3402,7 +3419,14 @@ impl QiCutRenderEngine {
         }
 
         let longest_dimension = plan.output_width.max(plan.output_height);
-        let (width, height) = if longest_dimension > QICUT_PLAYBACK_MAX_FRAME_DIMENSION {
+        let (width, height) = if let Some((max_width, max_height)) = analysis_size {
+            let scale = (f64::from(max_width) / f64::from(plan.output_width))
+                .min(f64::from(max_height) / f64::from(plan.output_height));
+            (
+                (f64::from(plan.output_width) * scale).round().max(1.0) as u32,
+                (f64::from(plan.output_height) * scale).round().max(1.0) as u32,
+            )
+        } else if longest_dimension > QICUT_PLAYBACK_MAX_FRAME_DIMENSION {
             let width = (u64::from(plan.output_width)
                 * u64::from(QICUT_PLAYBACK_MAX_FRAME_DIMENSION)
                 / u64::from(longest_dimension))

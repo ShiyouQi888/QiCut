@@ -262,7 +262,7 @@ pub(crate) async fn qicut_watch_sequence(
     let session = engine
         .prepare_render_session(store, project, sequence_id)
         .await?;
-    let mut stream = engine.render_session_video_stream(&session).await?;
+    let mut stream = engine.render_session_analysis_stream(&session).await?;
     let mut detector = QiCutWatchDetector::default();
     let mut frames = 0_u64;
     while let Some(frame) = stream.next_frame().await? {

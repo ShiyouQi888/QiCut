@@ -541,6 +541,9 @@ impl QiCutOpenFilmImporter {
                 .iter()
                 .all(|section| section.caption_tracks.is_empty())
         {
+            // The timeline scan treats page DOM selectors as unbound. The page
+            // importer below provides the authoritative diagnostics for this path.
+            scan.diagnostics.clear();
             let page_scan = qicut_scan_openfilm_html(&html, true);
             let metadata =
                 qicut_static_page_metadata(&page_scan.script_text, page_scan.script_text_truncated);
