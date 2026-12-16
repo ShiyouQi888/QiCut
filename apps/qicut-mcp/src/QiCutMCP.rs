@@ -4852,6 +4852,32 @@ pub struct QiCutEdlBundleInspectInput {
     #[schemars(length(min = 14, max = 180))]
     pub file_name: String,
 }
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutEdlBundleTrackMapping {
+    /// Original track ID from nle.inspect_edl_bundle.
+    pub source_track_id: String,
+    /// Existing enabled and unlocked destination track ID.
+    pub target_track_id: String,
+    /// Optional reel bindings when media IDs differ in this project.
+    #[serde(default)]
+    pub reel_asset_bindings: Vec<QiCutEdlReelAssetBindingInput>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutEdlBundleImportInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    pub sequence_id: String,
+    pub file_name: String,
+    /// Unique prefix for generated clip and caption IDs (at most 110 characters).
+    #[schemars(length(min = 1, max = 110))]
+    pub id_prefix: String,
+    /// Map each source track to a distinct existing destination track.
+    #[schemars(length(min = 1, max = 256))]
+    pub tracks: Vec<QiCutEdlBundleTrackMapping>,
+}
 #[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum QiCutNleXmlMediaMode {
@@ -7129,6 +7155,7 @@ impl QiCutMcpServer {
                 "caption.export_vtt",
                 "nle.export_edl_bundle",
                 "nle.inspect_edl_bundle",
+                "nle.import_edl_bundle",
                 "nle.export_edl",
                 "nle.import_edl",
                 "nle.import_edl_tracks",
@@ -33094,6 +33121,137 @@ impl QiCutMcpServer {
             Ok(Err((code, message))) => Self::response_error(code, message),
             Err(error) => Self::response_error("INTERNAL", error.to_string()),
         }
+    }
+
+    #[tool(
+        name = "nle.import_edl_bundle",
+        description = "Import mapped tracks from a QiCut EDL ZIP in project exports into existing enabled, unlocked tracks. Requires explicit source/target mappings and optional reel bindings. Uses the same atomic revision checked transaction as nle.import_edl_tracks. Original track settings and markers are reported for review; existing destination settings are retained."
+    )]
+    async fn nle_import_edl_bundle(
+        &self,
+        Parameters(input): Parameters<QiCutEdlBundleImportInput>,
+    ) -> Json<QiCutToolResponse> {
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        let name = &input.file_name;
+        if name.trim() != name
+            || !name.to_ascii_lowercase().ends_with(".qicut-edl.zip")
+            || name.chars().any(|c| {
+                c.is_control() || matches!(c, '/' | '\\' | ':' | '"' | '<' | '>' | '|' | '?' | '*')
+            })
+        {
+            return Self::response_error(
+                "INVALID_BUNDLE_NAME",
+                "Expected a plain .qicut-edl.zip filename",
+            );
+        }
+        if input.id_prefix.is_empty()
+            || input.id_prefix.len() > 110
+            || !input.id_prefix.as_bytes()[0].is_ascii_alphanumeric()
+            || !input
+                .id_prefix
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        {
+            return Self::response_error(
+                "INVALID_ID_PREFIX",
+                "Expected 1–110 ASCII letters, digits, dots, underscores or hyphens, starting with a letter or digit",
+            );
+        }
+        let store = self.store.clone();
+        let relative = format!("exports/{name}");
+        let bundle = match tokio::task::spawn_blocking(move || -> Result<_, String> {
+            let path = store
+                .resolve_export_path(&relative)
+                .map_err(|error| error.to_string())?;
+            let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
+            qicut_nle_interchange::qicut_read_cmx3600_edl_bundle(file)
+        })
+        .await
+        {
+            Ok(Ok(bundle)) => bundle,
+            Ok(Err(error)) => return Self::response_error("INVALID_EDL_BUNDLE", error),
+            Err(error) => return Self::response_error("INTERNAL", error.to_string()),
+        };
+        let Some(sequence) = project
+            .sequences
+            .iter()
+            .find(|sequence| sequence.id == input.sequence_id)
+        else {
+            return Self::response_error(
+                "SEQUENCE_NOT_FOUND",
+                "Destination sequence was not found",
+            );
+        };
+        if sequence.frame_rate != bundle.sequence.frame_rate {
+            return Self::response_error(
+                "FRAME_RATE_MISMATCH",
+                "Bundle and destination sequence frame rates must match",
+            );
+        }
+        let mut sources = bundle
+            .documents
+            .into_iter()
+            .map(|doc| (doc.summary.track_id.clone(), doc))
+            .collect::<BTreeMap<_, _>>();
+        let mut tracks = Vec::new();
+        let mut captions = Vec::new();
+        for (index, mapping) in input.tracks.into_iter().enumerate() {
+            let Some(document) = sources.remove(&mapping.source_track_id) else {
+                return Self::response_error(
+                    "INVALID_TRACK_MAPPING",
+                    format!(
+                        "Missing or repeated source track {}",
+                        mapping.source_track_id
+                    ),
+                );
+            };
+            if !sequence.tracks.iter().any(|track| {
+                track.id == mapping.target_track_id
+                    && track.kind == document.summary.kind
+                    && track.enabled
+                    && !track.locked
+            }) {
+                return Self::response_error(
+                    "INVALID_TRACK_MAPPING",
+                    "Destination track must have the source kind and be enabled and unlocked",
+                );
+            }
+            let prefix = format!("{}-{}", input.id_prefix, index + 1);
+            if document.summary.kind == qicut_project::QiCutTrackKind::Captions {
+                if !mapping.reel_asset_bindings.is_empty() {
+                    return Self::response_error(
+                        "INVALID_TRACK_MAPPING",
+                        "Caption tracks cannot have reel bindings",
+                    );
+                }
+                captions.push(QiCutEdlCaptionTrackImportDocumentInput {
+                    track_id: mapping.target_track_id,
+                    cue_id_prefix: prefix,
+                    webvtt: document.text,
+                    language: document.summary.caption_language,
+                    label: document.summary.caption_label,
+                });
+            } else {
+                tracks.push(QiCutEdlTrackImportDocumentInput {
+                    track_id: mapping.target_track_id,
+                    clip_id_prefix: prefix,
+                    edl: document.text,
+                    reel_asset_bindings: mapping.reel_asset_bindings,
+                });
+            }
+        }
+        self.nle_import_edl_tracks(Parameters(QiCutEdlTracksImportInput {
+            project_id: input.project_id,
+            expected_revision: input.expected_revision,
+            operation_id: input.operation_id,
+            sequence_id: input.sequence_id,
+            tracks,
+            caption_tracks: captions,
+        }))
+        .await
     }
 
     #[tool(

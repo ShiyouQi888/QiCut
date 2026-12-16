@@ -1621,4 +1621,6 @@ A submission reservation and SHA-256 request fingerprint are atomically written 
 
 `nle.inspect_edl_bundle` reads a `.qicut-edl.zip` in project exports and returns sequence metadata, track states and the declared EDL/WebVTT documents. It validates bounded archive entries without extracting them. Use `nle.import_edl_tracks` with the returned documents and explicit asset mappings to place content in existing tracks; track settings can be reviewed separately.
 
+`nle.import_edl_bundle` imports selected source tracks directly using explicit destination track mappings and optional reel bindings. The destination sequence must match the bundle frame rate and have compatible enabled, unlocked tracks. The operation uses one revision checked edit; destination track settings and sequence markers are retained.
+
 QiCut EDL metadata now includes the clip link-group ID. Multi-track EDL import restores matching groups across tracks under a fresh project-local namespace. Single-track imports use their clip prefix as the namespace. Standard CMX editors may discard this private metadata.
