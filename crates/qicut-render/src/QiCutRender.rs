@@ -1313,6 +1313,43 @@ enum QiCutVideoCutoutPlanMode {
     FramePreview(u64),
 }
 
+impl QiCutVideoCutoutPlanMode {
+    /// A single-frame plan only needs sources covering the requested timeline instant.
+    fn qicut_needs_clip(self, start_us: u64, end_us: u64, options: &QiCutRenderOptions) -> bool {
+        match self {
+            Self::CachedSourceRange => {
+                end_us > options.from_us.unwrap_or(0)
+                    && start_us < options.to_us.unwrap_or(u64::MAX)
+            }
+            Self::FramePreview(time_us) => (start_us..end_us).contains(&time_us),
+        }
+    }
+}
+
+#[cfg(test)]
+mod qicut_frame_plan_tests {
+    use super::QiCutVideoCutoutPlanMode;
+
+    #[test]
+    fn frame_preview_uses_half_open_clip_intervals() {
+        let preview = QiCutVideoCutoutPlanMode::FramePreview(10);
+        let options = Default::default();
+        assert!(!preview.qicut_needs_clip(0, 10, &options));
+        assert!(preview.qicut_needs_clip(10, 20, &options));
+        assert!(!preview.qicut_needs_clip(11, 20, &options));
+        assert!(!preview.qicut_needs_clip(10, 10, &options));
+        let range = super::QiCutRenderOptions {
+            from_us: Some(10),
+            to_us: Some(20),
+            ..options
+        };
+        let export = QiCutVideoCutoutPlanMode::CachedSourceRange;
+        assert!(!export.qicut_needs_clip(0, 10, &range));
+        assert!(export.qicut_needs_clip(9, 11, &range));
+        assert!(!export.qicut_needs_clip(20, 25, &range));
+    }
+}
+
 struct QiCutRenderVideoLayer {
     clip_index: usize,
     filter: String,
@@ -2581,7 +2618,7 @@ impl QiCutRenderEngine {
         overwrite: bool,
     ) -> Result<QiCutRenderResult, QiCutRenderError> {
         let plan = self
-            .qicut_build_plan(
+            .qicut_build_plan_with_cutout_mode(
                 store,
                 project,
                 sequence_id,
@@ -2590,6 +2627,7 @@ impl QiCutRenderEngine {
                     ..QiCutRenderOptions::default()
                 },
                 false,
+                QiCutVideoCutoutPlanMode::FramePreview(time_us),
             )
             .await?;
         let session = QiCutRenderSession {
@@ -3943,7 +3981,12 @@ impl QiCutRenderEngine {
                 if track.kind == QiCutTrackKind::Audio && track.muted {
                     continue;
                 }
-                if let QiCutClipSource::Composition { composition_id } = &clip.source {
+                let clip_end = clip
+                    .start_us
+                    .saturating_add(clip.timeline_duration_us().unwrap_or(0));
+                if cutout_mode.qicut_needs_clip(clip.start_us, clip_end, &options)
+                    && let QiCutClipSource::Composition { composition_id } = &clip.source
+                {
                     composition_roots.push(composition_id.clone());
                 }
             }
@@ -4001,6 +4044,7 @@ impl QiCutRenderEngine {
                 if !clip.enabled
                     || !track.enabled
                     || (track.kind == QiCutTrackKind::Audio && track.muted)
+                    || !cutout_mode.qicut_needs_clip(clip.start_us, clip_end, &options)
                 {
                     continue;
                 }
@@ -4426,7 +4470,12 @@ impl QiCutRenderEngine {
                 });
             }
         }
-        if duration_us == 0 || (schedule.is_empty() && caption_ass.is_empty()) {
+        if duration_us == 0
+            || (schedule.is_empty()
+                && caption_ass.is_empty()
+                && matches!(cutout_mode, QiCutVideoCutoutPlanMode::CachedSourceRange)
+                && options.from_us.is_none())
+        {
             return Err(QiCutRenderError::EmptySequence);
         }
         let (render_start_us, render_duration_us) =

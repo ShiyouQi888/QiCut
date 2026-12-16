@@ -2,6 +2,7 @@
 param(
     [string]$FixtureDirectory = (Join-Path (Split-Path $PSScriptRoot -Parent) 'openfilm-main\apps\desktop\bench\fixture'),
     [string]$BinaryDirectory = (Join-Path $PSScriptRoot 'target\debug'),
+    [switch]$Preview,
     [switch]$Render
 )
 $ErrorActionPreference = 'Stop'
@@ -30,11 +31,13 @@ $clips = @($project.sequences | ForEach-Object { $_.tracks } | ForEach-Object { 
 if ($clips.Count -lt 8) { throw 'Imported benchmark is missing timeline clips' }
 & $cli validate --project $manifest | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Imported project validation failed' }
-if ($Render) {
+if ($Preview -or $Render) {
     $sequenceId = $project.sequences[0].id
-    & $cli preview --project $manifest --sequence-id $sequenceId --time-us 1000000 --output-name 'QiCut-import-preview.png' | Out-Null
+    & $cli preview --project $manifest --sequence-id $sequenceId --time-us 7000000 --output-name 'QiCut-import-preview.png' | Out-Null
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $root 'exports\QiCut-import-preview.png'))) { throw 'Imported project preview failed' }
-    & $cli render --project $manifest --sequence-id $sequenceId --from-us 0 --to-us 1000000 --scale 0.166667 --output-name 'QiCut-import-render.mp4' | Out-Null
+}
+if ($Render) {
+    & $cli render --project $manifest --sequence-id $sequenceId --from-us 6000000 --to-us 7000000 --scale 0.166667 --output-name 'QiCut-import-render.mp4' | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Imported project render failed' }
     $probe = & ffprobe -v error -show_streams -of json (Join-Path $root 'exports\QiCut-import-render.mp4') | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or -not ($probe.streams | Where-Object codec_type -eq 'video')) { throw 'Imported render has no video stream' }
