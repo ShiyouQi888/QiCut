@@ -10,6 +10,8 @@ OpenFilm 的 11 个内嵌动态贴纸可通过 `media.library_search` / `media.l
 
 - OpenFilm 锚点 X/Y 是两条独立动画通道；用 `anchor_x`、`anchor_y` 标量属性分别保留各自的时间和缓动。旧工程或需要同步两轴时仍可用 `anchor` vector2。两者同时存在时，轴向轨覆盖对应 vector 分量。先调用 `animation.property.catalog` 获取当前值形状与边界。
 
+- OpenFilm 静态页面中的 SVG 描边 Trim 会迁移为 SVG 合成图层的 `stroke_trim_percent` 标量轨，范围 0–100。只有存在非 `none` 描边且有效 `stroke-dasharray` 恰为一个正长度的静态内联 SVG 才支持；该轨以合成图层本地时间逐输出帧采样，并进入共享预览/导出。可用 `animation.property.catalog` 查询该属性，再用常规 `animation.set_keyframes` / `animation.patch_keyframes` 编辑；完整 SVG 内部动画及 OpenFilm 可编辑 SVG 页面导出仍不属于此能力。
+
 - Windows 桌面可从 `Transitions → Clip Motion - In/Out/Loop` 使用与 MCP 相同的 27 个 OpenFilm 片段动画预设。先选中单个 Video 或 Overlay 片段；重新应用会替换所选槽位并保留覆盖区间外的关键帧，`Clear … Motion` 会按原快照恢复该槽位。该操作进入同一可撤销工程事务。
 - 时间以整数微秒传递，并遵循工具 schema 的局部时间语义；切分后先读取目标片段，再按其动画偏移编辑。
 - 原生 Animation 检查器的 Auto Key 开关仅在当前桌面会话生效。开启时，静态属性 Apply 会按缓动选择框的值在播放头写入或替换关键帧；关闭时仅更新无关键帧属性的静态基线。MCP 动画调用仍显式提交关键帧。

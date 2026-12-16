@@ -102,7 +102,9 @@ use qicut_openfilm_mask::qicut_parse_openfilm_mask_css;
 use qicut_openfilm_media_queries::qicut_expand_openfilm_media_queries;
 use qicut_openfilm_shadow::qicut_parse_css_drop_shadow_value;
 use qicut_openfilm_stylesheets::{QiCutOpenFilmStylesheetSource, qicut_load_openfilm_stylesheets};
-use qicut_openfilm_svg::qicut_serialize_openfilm_static_svg;
+use qicut_openfilm_svg::{
+    qicut_openfilm_svg_add_root_attribute, qicut_serialize_openfilm_static_svg,
+};
 use qicut_openfilm_transform::{
     QiCutOpenFilmTransform, qicut_parse_css_transform,
     qicut_parse_css_transform_with_reference_dimensions,
@@ -479,6 +481,7 @@ impl QiCutOpenFilmImporter {
                 scan.width.unwrap_or(1920),
                 scan.height.unwrap_or(1080),
                 &css_root_custom_properties,
+                false,
                 &mut scan.diagnostics,
             )
         });
@@ -544,6 +547,7 @@ impl QiCutOpenFilmImporter {
                             scan.width.unwrap_or(1920),
                             scan.height.unwrap_or(1080),
                             &variable_scope,
+                            false,
                             &mut scan.diagnostics,
                         );
                         css_keyframes_by_variable_scope.insert(variable_scope.clone(), keyframes);
@@ -1439,6 +1443,7 @@ impl QiCutOpenFilmImporter {
             page_width,
             page_height,
             &page_root_custom_properties,
+            true,
             &mut page.diagnostics,
         );
         let mut layers = Vec::new();
@@ -1639,9 +1644,23 @@ impl QiCutOpenFilmImporter {
                 layer_visual.transform_3d.projection = QiCutTransformProjection::Orthographic;
                 clip_visual.transform_3d.projection = QiCutTransformProjection::Orthographic;
             }
-            let layer_animations = layer_animation_result.tracks;
+            let mut layer_animations = layer_animation_result.tracks;
+            if !is_svg
+                && layer_animations
+                    .iter()
+                    .any(|track| track.property == QiCutAnimatedProperty::StrokeTrimPercent)
+            {
+                layer_animations
+                    .retain(|track| track.property != QiCutAnimatedProperty::StrokeTrimPercent);
+                qicut_push_diagnostic(
+                    &mut page.diagnostics,
+                    "page_stroke_trim_requires_svg",
+                    element.line,
+                    "OpenFilm Trim keyframes apply only to SVG path layers and were omitted here.",
+                );
+            }
             if is_svg {
-                let svg = match qicut_serialize_openfilm_static_svg(&page.nodes, node_index) {
+                let mut svg = match qicut_serialize_openfilm_static_svg(&page.nodes, node_index) {
                     Ok(svg) => svg,
                     Err(message) => {
                         qicut_push_diagnostic(
@@ -1653,6 +1672,63 @@ impl QiCutOpenFilmImporter {
                         continue;
                     }
                 };
+                for property in [
+                    "stroke",
+                    "stroke-width",
+                    "stroke-linecap",
+                    "stroke-linejoin",
+                    "stroke-miterlimit",
+                    "stroke-dasharray",
+                    "stroke-opacity",
+                ] {
+                    if let Some(value) = qicut_page_css_value(declarations, property) {
+                        match qicut_openfilm_svg_add_root_attribute(&svg, property, value) {
+                            Ok(updated) => svg = updated,
+                            Err(message) => qicut_push_diagnostic(
+                                &mut page.diagnostics,
+                                "page_svg_stroke_style_not_imported",
+                                element.line,
+                                format!("SVG {property} style was not imported: {message}."),
+                            ),
+                        }
+                    }
+                }
+                let trim_tracks = layer_animations
+                    .iter()
+                    .any(|track| track.property == QiCutAnimatedProperty::StrokeTrimPercent);
+                let trim_declaration = qicut_page_css_value(declarations, "--fx-trim");
+                let trim_value = trim_declaration
+                    .and_then(|value| value.trim().parse::<f64>().ok())
+                    .filter(|value| value.is_finite() && (0.0..=100.0).contains(value));
+                if trim_declaration.is_some() && trim_value.is_none() {
+                    qicut_push_diagnostic(
+                        &mut page.diagnostics,
+                        "page_svg_stroke_trim_value_not_imported",
+                        element.line,
+                        "OpenFilm SVG --fx-trim must be a finite number from 0 to 100; the static value was omitted.",
+                    );
+                }
+                if let Some(trim_value) = trim_value {
+                    match qicut_project::qicut_vector_svg_with_stroke_trim(&svg, trim_value) {
+                        Ok(updated) => svg = updated,
+                        Err(message) => qicut_push_diagnostic(
+                            &mut page.diagnostics,
+                            "page_svg_stroke_trim_not_imported",
+                            element.line,
+                            format!("SVG stroke trim was not imported: {message}."),
+                        ),
+                    }
+                }
+                if trim_tracks && !qicut_project::qicut_vector_svg_supports_stroke_trim(&svg) {
+                    layer_animations
+                        .retain(|track| track.property != QiCutAnimatedProperty::StrokeTrimPercent);
+                    qicut_push_diagnostic(
+                        &mut page.diagnostics,
+                        "page_svg_stroke_trim_animation_not_imported",
+                        element.line,
+                        "This SVG has no single-length dashed stroke that supports OpenFilm Trim animation.",
+                    );
+                }
                 if has_background {
                     let fill = qicut_page_css_value(declarations, "background-color")
                         .or_else(|| qicut_page_css_value(declarations, "background"))
@@ -1671,7 +1747,13 @@ impl QiCutOpenFilmImporter {
                                 fill,
                             },
                             visual: layer_visual.clone(),
-                            animations: layer_animations.clone(),
+                            animations: layer_animations
+                                .iter()
+                                .filter(|track| {
+                                    track.property != QiCutAnimatedProperty::StrokeTrimPercent
+                                })
+                                .cloned()
+                                .collect(),
                             text_animation: None,
                         });
                         layer_node_indexes.push((node_index, 0_u8));
@@ -5354,6 +5436,7 @@ fn qicut_parse_css_keyframes(
     stage_width: u32,
     stage_height: u32,
     root_custom_properties: &[(String, String)],
+    allow_stroke_trim: bool,
     diagnostics: &mut Vec<QiCutDiagnostic>,
 ) -> Vec<QiCutCssKeyframes> {
     let mut parsed_keyframes = Vec::new();
@@ -5502,7 +5585,7 @@ fn qicut_parse_css_keyframes(
                         | "opacity"
                         | "border-radius"
                         | "transform"
-                )
+                ) && !(allow_stroke_trim && property == "--fx-trim")
             }) {
                 qicut_push_diagnostic(
                     diagnostics,
@@ -5528,6 +5611,7 @@ fn qicut_parse_css_keyframes(
                     include_3d_transform_channels: contains_3d_axis_rotation,
                     incompatible_3d_transform_keyframes,
                     filter_properties: &filter_properties,
+                    allow_stroke_trim,
                 },
                 diagnostics,
             );
@@ -5707,6 +5791,7 @@ struct QiCutCssKeyframeParseOptions<'a> {
     include_3d_transform_channels: bool,
     incompatible_3d_transform_keyframes: bool,
     filter_properties: &'a [QiCutAnimatedProperty],
+    allow_stroke_trim: bool,
 }
 
 fn qicut_css_filter_keyframe_property(
@@ -5868,6 +5953,7 @@ fn qicut_parse_css_keyframe_values(
         include_3d_transform_channels,
         incompatible_3d_transform_keyframes,
         filter_properties,
+        allow_stroke_trim,
     } = options;
     let declaration = |property: &str| {
         declarations
@@ -5944,6 +6030,30 @@ fn qicut_parse_css_keyframe_values(
                         ),
                     );
                 }
+            }
+        }
+    }
+    if allow_stroke_trim
+        && keyframe_declarations
+            .iter()
+            .any(|(property, _)| property == "--fx-trim")
+        && let Some(value) = declaration("--fx-trim")
+    {
+        let property = QiCutAnimatedProperty::StrokeTrimPercent;
+        match value.trim().parse::<f64>() {
+            Ok(value) if value.is_finite() && (0.0..=100.0).contains(&value) => {
+                values.push((property, false, QiCutValue::Scalar { value }));
+            }
+            _ => {
+                invalid.push(property);
+                qicut_push_diagnostic(
+                    diagnostics,
+                    "invalid_css_keyframe_value",
+                    1,
+                    format!(
+                        "@keyframes {animation_name} has an invalid --fx-trim value; use a number from 0 through 100."
+                    ),
+                );
             }
         }
     }
@@ -8724,6 +8834,7 @@ fn qicut_css_visual_animation_baseline(
         QiCutAnimatedProperty::BorderRadiusPercent => QiCutValue::CornerRadii {
             value: visual.border_radius_percent.unwrap_or_default(),
         },
+        QiCutAnimatedProperty::StrokeTrimPercent => QiCutValue::Scalar { value: 100.0 },
         QiCutAnimatedProperty::FilterBrightness => QiCutValue::Scalar {
             value: visual
                 .effects

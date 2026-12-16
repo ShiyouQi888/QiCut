@@ -95,6 +95,236 @@ pub fn qicut_validate_vector_svg(svg: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether a static SVG contains a stroked drawing element with one measurable dash length.
+/// OpenFilm's trim effect uses that length as the complete path circumference.
+pub fn qicut_vector_svg_supports_stroke_trim(svg: &str) -> bool {
+    QiCutVectorSvgTrimTemplate::new(svg).is_ok()
+}
+
+/// Rewrite stroked SVG drawing elements to the dash offset for an OpenFilm trim percentage.
+pub fn qicut_vector_svg_with_stroke_trim(svg: &str, percent: f64) -> Result<String, String> {
+    QiCutVectorSvgTrimTemplate::new(svg)?.with_trim_percent(percent)
+}
+
+/// Read the shared trim percentage when all eligible SVG elements use the same value.
+pub fn qicut_vector_svg_stroke_trim_percent(svg: &str) -> Option<f64> {
+    QiCutVectorSvgTrimTemplate::new(svg)
+        .ok()?
+        .current_trim_percent()
+}
+
+/// Parsed, bounded SVG trim targets reused for every frame of one native render.
+#[derive(Clone, Debug)]
+pub struct QiCutVectorSvgTrimTemplate {
+    svg: String,
+    targets: Vec<(usize, usize, f64)>,
+    current_trim_percent: Option<f64>,
+}
+
+impl QiCutVectorSvgTrimTemplate {
+    pub fn new(svg: &str) -> Result<Self, String> {
+        qicut_validate_vector_svg(svg)?;
+        let document = roxmltree::Document::parse(svg)
+            .map_err(|error| format!("SVG XML is malformed: {error}"))?;
+        let mut targets = Vec::new();
+        let mut current_trim_values = Vec::new();
+        for node in document.descendants().filter(|node| {
+            matches!(
+                node.tag_name().name(),
+                "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon"
+            )
+        }) {
+            if node
+                .ancestors()
+                .any(|ancestor| matches!(ancestor.tag_name().name(), "defs" | "clipPath"))
+            {
+                continue;
+            }
+            let effective_attribute = |name: &str| {
+                node.ancestors()
+                    .find_map(|ancestor| ancestor.attribute(name))
+            };
+            if !effective_attribute("stroke")
+                .is_some_and(|value| !value.trim().eq_ignore_ascii_case("none"))
+            {
+                continue;
+            }
+            let Some(dash_length) =
+                effective_attribute("stroke-dasharray").and_then(qicut_svg_dasharray_length)
+            else {
+                continue;
+            };
+            let dash_offset = effective_attribute("stroke-dashoffset")
+                .map(qicut_svg_dash_offset)
+                .unwrap_or(Some(0.0));
+            if let Some(dash_offset) = dash_offset {
+                let percent = 100.0 * (1.0 - dash_offset / dash_length);
+                if percent.is_finite() && (0.0..=100.0).contains(&percent) {
+                    current_trim_values.push(percent);
+                } else {
+                    current_trim_values.push(f64::NAN);
+                }
+            } else {
+                current_trim_values.push(f64::NAN);
+            }
+            let start = node.range().start;
+            let end = qicut_svg_start_tag_end(svg, start)
+                .ok_or_else(|| "SVG element start tag is malformed".to_owned())?;
+            targets.push((start, end, dash_length));
+        }
+        if targets.is_empty() {
+            return Err(
+                "SVG has no stroked drawing element with one positive dash length".to_owned(),
+            );
+        }
+        let current_trim_percent = current_trim_values.first().copied().filter(|first| {
+            first.is_finite()
+                && current_trim_values
+                    .iter()
+                    .all(|value| value.is_finite() && (value - first).abs() <= 0.001)
+        });
+        Ok(Self {
+            svg: svg.to_owned(),
+            targets,
+            current_trim_percent,
+        })
+    }
+
+    pub fn current_trim_percent(&self) -> Option<f64> {
+        self.current_trim_percent
+    }
+
+    pub fn with_trim_percent(&self, percent: f64) -> Result<String, String> {
+        if !percent.is_finite() || !(0.0..=100.0).contains(&percent) {
+            return Err("SVG stroke trim must be between 0 and 100 percent".to_owned());
+        }
+        let mut replacements = Vec::with_capacity(self.targets.len());
+        for (start, end, dash_length) in &self.targets {
+            let offset = dash_length * (1.0 - percent / 100.0);
+            let replacement = qicut_svg_rewrite_dash_offset(&self.svg[*start..*end], offset)?;
+            replacements.push((*start, *end, replacement));
+        }
+        replacements.sort_unstable_by_key(|(start, _, _)| std::cmp::Reverse(*start));
+        let mut output = self.svg.clone();
+        for (start, end, replacement) in replacements {
+            output.replace_range(start..end, &replacement);
+        }
+        Ok(output)
+    }
+}
+
+fn qicut_svg_start_tag_end(svg: &str, start: usize) -> Option<usize> {
+    let mut quote = None;
+    for (offset, character) in svg.get(start..)?.char_indices() {
+        match (quote, character) {
+            (Some(active), character) if active == character => quote = None,
+            (None, '\'' | '"') => quote = Some(character),
+            (None, '>') => return Some(start + offset + 1),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn qicut_svg_dasharray_length(value: &str) -> Option<f64> {
+    let mut components = value
+        .split(|character: char| character.is_ascii_whitespace() || character == ',')
+        .filter(|component| !component.is_empty());
+    let length = components.next()?;
+    if components.next().is_some() || length.eq_ignore_ascii_case("none") {
+        return None;
+    }
+    length
+        .strip_suffix("px")
+        .unwrap_or(length)
+        .parse::<f64>()
+        .ok()
+        .filter(|length| length.is_finite() && *length > 0.0)
+}
+
+fn qicut_svg_dash_offset(value: &str) -> Option<f64> {
+    let value = value.trim().strip_suffix("px").unwrap_or(value.trim());
+    value
+        .parse::<f64>()
+        .ok()
+        .filter(|offset| offset.is_finite())
+}
+
+fn qicut_svg_rewrite_dash_offset(start_tag: &str, offset: f64) -> Result<String, String> {
+    let bytes = start_tag.as_bytes();
+    let Some(open_end) = bytes
+        .iter()
+        .position(|byte| byte.is_ascii_whitespace() || *byte == b'>' || *byte == b'/')
+    else {
+        return Err("SVG element start tag is malformed".to_owned());
+    };
+    let mut output = String::with_capacity(start_tag.len() + 48);
+    output.push_str(&start_tag[..open_end]);
+    let mut cursor = open_end;
+    let mut replaced = false;
+    while cursor < bytes.len() {
+        let whitespace_start = cursor;
+        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        if cursor >= bytes.len() || matches!(bytes[cursor], b'>' | b'/') {
+            output.push_str(&start_tag[whitespace_start..]);
+            break;
+        }
+        let attribute_start = cursor;
+        while cursor < bytes.len()
+            && !bytes[cursor].is_ascii_whitespace()
+            && !matches!(bytes[cursor], b'=' | b'>' | b'/')
+        {
+            cursor += 1;
+        }
+        let attribute_name = &start_tag[attribute_start..cursor];
+        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        if cursor >= bytes.len() || bytes[cursor] != b'=' {
+            return Err("SVG attributes must have a value".to_owned());
+        }
+        cursor += 1;
+        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        if cursor >= bytes.len() || !matches!(bytes[cursor], b'\'' | b'"') {
+            return Err("SVG attributes must use quoted values".to_owned());
+        }
+        let quote = bytes[cursor];
+        cursor += 1;
+        while cursor < bytes.len() && bytes[cursor] != quote {
+            cursor += 1;
+        }
+        if cursor >= bytes.len() {
+            return Err("SVG attribute quote is not closed".to_owned());
+        }
+        cursor += 1;
+        if attribute_name == "stroke-dashoffset" {
+            output.push(' ');
+            output.push_str("stroke-dashoffset=\"");
+            output.push_str(&format!("{offset:.6}px\""));
+            replaced = true;
+        } else {
+            output.push_str(&start_tag[whitespace_start..cursor]);
+        }
+    }
+    if !replaced {
+        if let Some(close) = output.rfind('>') {
+            let insert_at = if close > 0 && output.as_bytes()[close - 1] == b'/' {
+                close - 1
+            } else {
+                close
+            };
+            output.insert_str(insert_at, &format!(" stroke-dashoffset=\"{offset:.6}px\""));
+        } else {
+            return Err("SVG element start tag is malformed".to_owned());
+        }
+    }
+    Ok(output)
+}
+
 fn qicut_validate_svg_node<'a, 'input>(
     node: roxmltree::Node<'a, 'input>,
     depth: usize,

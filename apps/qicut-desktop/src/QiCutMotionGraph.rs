@@ -467,6 +467,7 @@ fn qicut_motion_graph_property_bounds(
         QiCutAnimatedProperty::AnchorX | QiCutAnimatedProperty::AnchorY => {
             Some((-65_536.0, 65_536.0))
         }
+        QiCutAnimatedProperty::StrokeTrimPercent => Some((0.0, 100.0)),
         QiCutAnimatedProperty::RotationDeg => Some((f64::MIN, f64::MAX)),
         QiCutAnimatedProperty::DepthPx => Some((-65_536.0, 65_536.0)),
         QiCutAnimatedProperty::RotationXDeg | QiCutAnimatedProperty::RotationYDeg => {

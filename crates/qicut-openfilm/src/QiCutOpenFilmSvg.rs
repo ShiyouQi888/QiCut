@@ -31,6 +31,59 @@ pub(super) fn qicut_serialize_openfilm_static_svg(
     Ok(output)
 }
 
+pub(super) fn qicut_openfilm_svg_add_root_attribute(
+    svg: &str,
+    name: &str,
+    value: &str,
+) -> Result<String, String> {
+    if !matches!(
+        name,
+        "stroke"
+            | "stroke-width"
+            | "stroke-linecap"
+            | "stroke-linejoin"
+            | "stroke-miterlimit"
+            | "stroke-dasharray"
+            | "stroke-opacity"
+    ) {
+        return Err("Only bounded SVG stroke presentation attributes can be inherited".to_owned());
+    }
+    let document = roxmltree::Document::parse(svg)
+        .map_err(|error| format!("SVG XML is malformed: {error}"))?;
+    let root = document.root_element();
+    if root.attribute(name).is_some() {
+        return Ok(svg.to_owned());
+    }
+    let start = root.range().start;
+    let end = qicut_openfilm_svg_start_tag_end(svg, start)
+        .ok_or_else(|| "SVG root start tag is malformed".to_owned())?;
+    let mut output = svg.to_owned();
+    let close = if output.as_bytes()[end - 2] == b'/' {
+        end - 2
+    } else {
+        end - 1
+    };
+    let mut attribute = format!(" {name}=\"");
+    qicut_escape_xml_attribute(value, &mut attribute);
+    attribute.push('"');
+    output.insert_str(close, &attribute);
+    qicut_validate_vector_svg(&output)?;
+    Ok(output)
+}
+
+fn qicut_openfilm_svg_start_tag_end(svg: &str, start: usize) -> Option<usize> {
+    let mut quote = None;
+    for (offset, character) in svg.get(start..)?.char_indices() {
+        match (quote, character) {
+            (Some(active), character) if active == character => quote = None,
+            (None, '\'' | '"') => quote = Some(character),
+            (None, '>') => return Some(start + offset + 1),
+            _ => {}
+        }
+    }
+    None
+}
+
 fn qicut_write_svg_node(
     nodes: &[QiCutOpenFilmNode],
     children: &[Vec<usize>],

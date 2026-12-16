@@ -325,6 +325,20 @@ pub fn qicut_animated_property_catalog() -> &'static [QiCutAnimatedPropertyDescr
             "Linear and Bezier interpolate each corner component; Hold keeps the prior value."
         ),
         descriptor!(
+            Property::StrokeTrimPercent,
+            "stroke_trim_percent",
+            QICUT_LAYER_TARGET_ONLY,
+            "scalar",
+            "percent_0_to_100",
+            Rule::Scalar {
+                minimum: Some(0.0),
+                maximum: Some(100.0)
+            },
+            r#"{"kind":"scalar","value":100}"#,
+            "Static SVG composition layer with a stroked path and a single positive stroke-dasharray length.",
+            "Linear, Bezier, and Hold are sampled at the render frame rate and update stroke-dashoffset."
+        ),
+        descriptor!(
             Property::CustomMaskCss,
             "custom_mask_css",
             QICUT_BOTH_VISUAL_TARGETS,

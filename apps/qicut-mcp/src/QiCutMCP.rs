@@ -7465,7 +7465,7 @@ impl QiCutMcpServer {
                 },
                 "preserved_caption_settings": ["line", "position", "size", "align", "vertical", "region"],
                 "supported_composition_layers": ["text", "rectangle", "ellipse", "line", "image", "video", "nested_composition", "static_svg"],
-                "animated_composition_properties": ["position", "scale", "anchor", "anchor_x", "anchor_y", "rotation_deg", "depth_px", "rotation_x_deg", "rotation_y_deg", "opacity", "filter_brightness", "filter_contrast", "filter_saturation", "filter_hue_deg", "filter_grayscale", "filter_sepia", "filter_invert", "filter_blur_px", "filter_glow_px", "filter_drop_shadow", "filter_drop_shadow_at", "text"],
+                "animated_composition_properties": ["position", "scale", "anchor", "anchor_x", "anchor_y", "rotation_deg", "depth_px", "rotation_x_deg", "rotation_y_deg", "opacity", "stroke_trim_percent", "filter_brightness", "filter_contrast", "filter_saturation", "filter_hue_deg", "filter_grayscale", "filter_sepia", "filter_invert", "filter_blur_px", "filter_glow_px", "filter_drop_shadow", "filter_drop_shadow_at", "text"],
                 "layer_animation_presets": {
                     "available": true,
                     "catalog_tool": "animation.preset.catalog",

@@ -116,7 +116,10 @@ pub use qicut_canvas_templates::{
 };
 #[path = "QiCutSvg.rs"]
 mod qicut_svg;
-pub use qicut_svg::qicut_validate_vector_svg;
+pub use qicut_svg::{
+    QiCutVectorSvgTrimTemplate, qicut_validate_vector_svg, qicut_vector_svg_stroke_trim_percent,
+    qicut_vector_svg_supports_stroke_trim, qicut_vector_svg_with_stroke_trim,
+};
 #[path = "QiCutAnimationPresets.rs"]
 mod qicut_animation_presets;
 pub use qicut_animation_presets::{
@@ -3213,6 +3216,7 @@ pub enum QiCutAnimatedProperty {
     MaskRadiusPercent,
     MaskCornerRadiiPercent,
     BorderRadiusPercent,
+    StrokeTrimPercent,
     CustomMaskCss,
     FilterBrightness,
     FilterContrast,
@@ -4844,6 +4848,20 @@ impl QiCutProject {
                             "text_animation_on_non_text_layer",
                             &animation_path,
                             "The text property can only be animated on a text layer.",
+                        );
+                    }
+                    if animation.property == QiCutAnimatedProperty::StrokeTrimPercent
+                        && !matches!(
+                            &layer.content,
+                            QiCutLayerContent::Svg { svg }
+                                if qicut_vector_svg_supports_stroke_trim(svg)
+                        )
+                    {
+                        push_diagnostic(
+                            &mut diagnostics,
+                            "stroke_trim_animation_on_non_svg_layer",
+                            &animation_path,
+                            "Stroke trim keyframes require a static SVG layer with stroked paths.",
                         );
                     }
                     if qicut_is_mask_animation(animation.property) && layer.visual.mask.is_none() {

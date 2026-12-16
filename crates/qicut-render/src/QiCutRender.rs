@@ -135,12 +135,14 @@ pub use qicut_proxy::{QiCutProxyError, QiCutProxyResult};
 use qicut_proxy::{
     qicut_generate_asset_proxy, qicut_inspect_asset_proxy, qicut_resolve_preview_proxy,
 };
-use qicut_svg::{qicut_render_static_svg_file_png, qicut_render_static_svg_png};
+use qicut_svg::{
+    qicut_render_static_svg_file_png, qicut_render_static_svg_png, qicut_render_svg_trim_animation,
+};
 use qicut_text_gradient::{QiCutTextGradientFilter, qicut_append_text_gradient_fill};
 use read_fonts::{FontRef, TableProvider};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tempfile::{Builder, NamedTempFile, TempDir};
+use tempfile::{Builder, NamedTempFile, TempDir, TempPath};
 use thiserror::Error;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, BufReader},
@@ -5325,6 +5327,7 @@ impl QiCutRenderEngine {
         let mut filter_graph = base_filter;
         let mut previous = "qicut_comp_base".to_owned();
         let mut text_files = Vec::<NamedTempFile>::new();
+        let mut rendered_svg_layers = Vec::<TempPath>::new();
         let mut next_input_index = usize::from(timeline_rendered_path.is_some());
         let animated_filter_stage_count = composition
             .layers
@@ -5504,19 +5507,52 @@ impl QiCutRenderEngine {
                     ),
                 ),
                 QiCutLayerContent::Svg { svg } => {
-                    let path = workspace.join(format!("QiCut-static-svg-layer-{index:04}.png"));
-                    let (width, height) =
-                        qicut_render_static_svg_png(svg, &path).map_err(QiCutRenderError::Media)?;
+                    let trim_track = layer.animations.iter().find(|track| {
+                        track.property == QiCutAnimatedProperty::StrokeTrimPercent
+                            && !track.keyframes.is_empty()
+                    });
+                    let (path, width, height) = if let Some(track) = trim_track {
+                        let rendered = Builder::new()
+                            .prefix(&format!("QiCut-svg-trim-{index:04}-"))
+                            .suffix(".mov")
+                            .tempfile_in(workspace)?
+                            .into_temp_path();
+                        let (width, height) = timeout(
+                            self.timeout,
+                            qicut_render_svg_trim_animation(
+                                svg,
+                                track,
+                                composition.duration_us,
+                                frame_rate,
+                                &self.ffmpeg_executable,
+                                &rendered,
+                            ),
+                        )
+                        .await
+                        .map_err(|_| QiCutRenderError::Timeout {
+                            timeout_ms: self.timeout.as_millis().try_into().unwrap_or(u64::MAX),
+                        })?
+                        .map_err(QiCutRenderError::Media)?;
+                        let path = rendered.to_path_buf();
+                        rendered_svg_layers.push(rendered);
+                        (path, width, height)
+                    } else {
+                        let path = workspace.join(format!("QiCut-static-svg-layer-{index:04}.png"));
+                        let (width, height) = qicut_render_static_svg_png(svg, &path)
+                            .map_err(QiCutRenderError::Media)?;
+                        (path, width, height)
+                    };
                     let input_index = next_input_index;
                     next_input_index += 1;
-                    input_args.extend([
-                        OsString::from("-loop"),
-                        OsString::from("1"),
-                        OsString::from("-framerate"),
-                        OsString::from(&rate),
-                        OsString::from("-i"),
-                        path.as_os_str().to_owned(),
-                    ]);
+                    if trim_track.is_none() {
+                        input_args.extend([
+                            OsString::from("-loop"),
+                            OsString::from("1"),
+                            OsString::from("-framerate"),
+                            OsString::from(&rate),
+                        ]);
+                    }
+                    input_args.extend([OsString::from("-i"), path.as_os_str().to_owned()]);
                     let (width_px, height_px) = qicut_layer_dimensions(
                         &layer.visual,
                         composition.width,
@@ -5534,7 +5570,7 @@ impl QiCutRenderEngine {
                         width_px,
                         height_px,
                         format!(
-                            "[{input_index}:v]trim=duration={duration},setpts=PTS-STARTPTS,fps={rate},{fit},setsar=1,format=rgba[qicut_layer_source_{index}]"
+                            "[{input_index}:v:0]trim=duration={duration},setpts=PTS-STARTPTS,fps={rate},{fit},setsar=1,format=rgba[qicut_layer_source_{index}]"
                         ),
                     )
                 }

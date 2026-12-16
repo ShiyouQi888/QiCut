@@ -18207,6 +18207,7 @@ pub(super) fn qicut_selected_clip_animation_value(
                 value: clip.visual.custom_mask_css.clone(),
             }),
             QiCutAnimatedProperty::Text => None,
+            QiCutAnimatedProperty::StrokeTrimPercent => None,
         })?;
     qicut_format_animation_value(value)
 }
@@ -18332,6 +18333,7 @@ pub(super) fn qicut_selected_clip_static_transform_value(
             serde_json::to_string(&clip.visual.custom_mask_css).ok()
         }
         QiCutAnimatedProperty::Text => None,
+        QiCutAnimatedProperty::StrokeTrimPercent => None,
     }
 }
 
@@ -19275,6 +19277,13 @@ fn qicut_parse_clip_keyframe_value(
             let value = parse_number(value_text)?;
             if value.abs() > 65_536.0 {
                 return Err("Anchor keyframes must be within ±65536 px".to_owned());
+            }
+            Ok(QiCutValue::Scalar { value })
+        }
+        QiCutAnimatedProperty::StrokeTrimPercent => {
+            let value = parse_number(value_text)?;
+            if !(0.0..=100.0).contains(&value) {
+                return Err("Stroke trim keyframes must be between 0 and 100 percent".to_owned());
             }
             Ok(QiCutValue::Scalar { value })
         }
@@ -25097,6 +25106,14 @@ fn qicut_composition_layer_animation_baseline(
         QiCutAnimatedProperty::BorderRadiusPercent => Some(QiCutValue::CornerRadii {
             value: visual.border_radius_percent.unwrap_or_default(),
         }),
+        QiCutAnimatedProperty::StrokeTrimPercent => {
+            let qicut_project::QiCutLayerContent::Svg { svg } = &layer.content else {
+                return None;
+            };
+            Some(QiCutValue::Scalar {
+                value: qicut_project::qicut_vector_svg_stroke_trim_percent(svg)?,
+            })
+        }
         QiCutAnimatedProperty::FilterBrightness
         | QiCutAnimatedProperty::FilterContrast
         | QiCutAnimatedProperty::FilterSaturation
@@ -25142,6 +25159,15 @@ fn qicut_composition_layer_static_transform_value(
         )),
         QiCutAnimatedProperty::AnchorX => Some(format!("{:.3}", visual.anchor.x_offset_px)),
         QiCutAnimatedProperty::AnchorY => Some(format!("{:.3}", visual.anchor.y_offset_px)),
+        QiCutAnimatedProperty::StrokeTrimPercent => {
+            let qicut_project::QiCutLayerContent::Svg { svg } = &layer.content else {
+                return None;
+            };
+            Some(format!(
+                "{:.3}",
+                qicut_project::qicut_vector_svg_stroke_trim_percent(svg)?
+            ))
+        }
         QiCutAnimatedProperty::RotationDeg => Some(format!("{:.3}", visual.rotation_deg)),
         QiCutAnimatedProperty::DepthPx => {
             Some(format!("{:.3}", visual.transform_3d.translate_z_px))
@@ -25267,8 +25293,10 @@ fn qicut_set_selected_composition_layer_static_transform(
     property: QiCutAnimatedProperty,
     value_text: &str,
 ) -> Result<(), String> {
-    let (_, layer, width, height, _) = qicut_selected_composition_layer_animation_context()?;
+    let (composition_id, layer, width, height, _) =
+        qicut_selected_composition_layer_animation_context()?;
     let layer_id = layer.id.clone();
+    let composition_id = composition_id.clone();
     let mut visual = layer.visual.clone();
     if layer
         .animations
@@ -25280,6 +25308,21 @@ fn qicut_set_selected_composition_layer_static_transform(
         ));
     }
     let value = qicut_parse_clip_keyframe_value(property, value_text)?;
+    if property == QiCutAnimatedProperty::StrokeTrimPercent {
+        let (qicut_project::QiCutLayerContent::Svg { svg }, QiCutValue::Scalar { value }) =
+            (&layer.content, value)
+        else {
+            return Err("Stroke trim requires an SVG layer with a stroked path".to_owned());
+        };
+        let svg = qicut_project::qicut_vector_svg_with_stroke_trim(svg, value)?;
+        return qicut_apply_command(
+            QiCutEditCommand::SetLayerContent {
+                layer_id,
+                content: qicut_project::QiCutLayerContent::Svg { svg },
+            },
+            format!("Set SVG stroke trim to {value:.3}% in composition {composition_id}"),
+        );
+    }
     let status = match (property, value) {
         (QiCutAnimatedProperty::Position, QiCutValue::Vector2 { x, y }) => {
             visual.x_px = x;

@@ -8222,7 +8222,8 @@ fn qicut_timeline_keyframe_color(property: QiCutAnimatedProperty) -> COLORREF {
         | QiCutAnimatedProperty::MaskFeatherPercent
         | QiCutAnimatedProperty::MaskRadiusPercent
         | QiCutAnimatedProperty::MaskCornerRadiiPercent
-        | QiCutAnimatedProperty::BorderRadiusPercent => QICUT_OVERLAY_TRACK,
+        | QiCutAnimatedProperty::BorderRadiusPercent
+        | QiCutAnimatedProperty::StrokeTrimPercent => QICUT_OVERLAY_TRACK,
         QiCutAnimatedProperty::FilterBrightness
         | QiCutAnimatedProperty::FilterContrast
         | QiCutAnimatedProperty::FilterSaturation
@@ -8245,6 +8246,7 @@ fn qicut_timeline_motion_property_label(property: QiCutAnimatedProperty) -> &'st
         QiCutAnimatedProperty::Anchor => "Anchor",
         QiCutAnimatedProperty::AnchorX => "Anchor X",
         QiCutAnimatedProperty::AnchorY => "Anchor Y",
+        QiCutAnimatedProperty::StrokeTrimPercent => "Stroke trim",
         QiCutAnimatedProperty::RotationDeg => "Rotation",
         QiCutAnimatedProperty::DepthPx => "Depth",
         QiCutAnimatedProperty::RotationXDeg => "Rotate X",
