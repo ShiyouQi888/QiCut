@@ -1623,4 +1623,6 @@ A submission reservation and SHA-256 request fingerprint are atomically written 
 
 `nle.import_edl_bundle` imports selected source tracks directly using explicit destination track mappings and optional reel bindings. The destination sequence must match the bundle frame rate and have compatible enabled, unlocked tracks. The operation uses one revision checked edit; destination track settings and sequence markers are retained.
 
+Set `restore_track_states: true` to restore the source enabled, muted, locked and audio role settings in the same edit. Every mapped destination must be empty, enabled and unlocked. Sequence markers remain unchanged.
+
 QiCut EDL metadata now includes the clip link-group ID. Multi-track EDL import restores matching groups across tracks under a fresh project-local namespace. Single-track imports use their clip prefix as the namespace. Standard CMX editors may discard this private metadata.

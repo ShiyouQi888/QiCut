@@ -4877,6 +4877,9 @@ pub struct QiCutEdlBundleImportInput {
     /// Map each source track to a distinct existing destination track.
     #[schemars(length(min = 1, max = 256))]
     pub tracks: Vec<QiCutEdlBundleTrackMapping>,
+    /// Restore source enabled/mute/lock and audio role on empty destination tracks.
+    #[serde(default)]
+    pub restore_track_states: bool,
 }
 #[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -5041,6 +5044,8 @@ pub struct QiCutEdlTracksImportInput {
     #[schemars(length(max = 256))]
     #[serde(default)]
     pub caption_tracks: Vec<QiCutEdlCaptionTrackImportDocumentInput>,
+    #[serde(default)]
+    pub track_states: Vec<qicut_core::QiCutImportedTrackState>,
 }
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutFcpxmlImportInput {
@@ -33198,6 +33203,7 @@ impl QiCutMcpServer {
             .collect::<BTreeMap<_, _>>();
         let mut tracks = Vec::new();
         let mut captions = Vec::new();
+        let mut track_states = Vec::new();
         for (index, mapping) in input.tracks.into_iter().enumerate() {
             let Some(document) = sources.remove(&mapping.source_track_id) else {
                 return Self::response_error(
@@ -33220,6 +33226,15 @@ impl QiCutMcpServer {
                 );
             }
             let prefix = format!("{}-{}", input.id_prefix, index + 1);
+            if input.restore_track_states {
+                track_states.push(qicut_core::QiCutImportedTrackState {
+                    track_id: mapping.target_track_id.clone(),
+                    enabled: document.summary.enabled,
+                    muted: document.summary.muted,
+                    locked: document.summary.locked,
+                    audio_role_override: document.summary.audio_role_override,
+                });
+            }
             if document.summary.kind == qicut_project::QiCutTrackKind::Captions {
                 if !mapping.reel_asset_bindings.is_empty() {
                     return Self::response_error(
@@ -33250,6 +33265,7 @@ impl QiCutMcpServer {
             sequence_id: input.sequence_id,
             tracks,
             caption_tracks: captions,
+            track_states,
         }))
         .await
     }
@@ -34827,14 +34843,8 @@ impl QiCutMcpServer {
                         "Combined EDL events and caption cues are limited to 999".to_owned(),
                     )
                 })?;
-            let command = QiCutEditCommand::AddTimelineContentToTracks {
-                sequence_id: input.sequence_id,
-                clip_batches: clip_batches
-                    .into_iter()
-                    .map(|(track_id, clips)| QiCutTrackClipBatch { track_id, clips })
-                    .collect(),
-                caption_batches,
-                transition_batches: transitions
+            let clip_batches = clip_batches.into_iter().map(|(track_id, clips)| QiCutTrackClipBatch { track_id, clips }).collect();
+            let transition_batches = transitions
                     .into_iter()
                     .map(|transition| QiCutTrackTransitionBatch {
                         transition_id: transition.transition_id,
@@ -34843,7 +34853,11 @@ impl QiCutMcpServer {
                         second_clip_id: transition.second_clip_id,
                         duration_us: transition.duration_us,
                     })
-                    .collect(),
+                    .collect();
+            let command = if input.track_states.is_empty() {
+                QiCutEditCommand::AddTimelineContentToTracks { sequence_id: input.sequence_id, clip_batches, caption_batches, transition_batches }
+            } else {
+                QiCutEditCommand::AddTimelineContentWithTrackStates { sequence_id: input.sequence_id, clip_batches, caption_batches, transition_batches, track_states: input.track_states }
             };
             let mutation = store
                 .apply(&input.operation_id, input.expected_revision, command)

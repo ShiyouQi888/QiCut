@@ -578,6 +578,14 @@ pub enum QiCutEditCommand {
         #[serde(default)]
         transition_batches: Vec<QiCutTrackTransitionBatch>,
     },
+    /// Import content into empty tracks and restore their state in the same transaction.
+    AddTimelineContentWithTrackStates {
+        sequence_id: String,
+        clip_batches: Vec<QiCutTrackClipBatch>,
+        caption_batches: Vec<QiCutTrackCaptionBatch>,
+        transition_batches: Vec<QiCutTrackTransitionBatch>,
+        track_states: Vec<QiCutImportedTrackState>,
+    },
     AddClip {
         sequence_id: String,
         track_id: String,
@@ -1231,6 +1239,15 @@ pub enum QiCutEditCommand {
         start_us: u64,
         end_us: u64,
     },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct QiCutImportedTrackState {
+    pub track_id: String,
+    pub enabled: bool,
+    pub muted: bool,
+    pub locked: bool,
+    pub audio_role_override: Option<qicut_project::QiCutAudioRole>,
 }
 
 /// A collection of media clips to append to one track in an atomic multi-track edit.
@@ -5690,6 +5707,73 @@ fn apply_command(
                 track.clips.extend(batch.clips.iter().cloned());
             }
             Ok(changed_ids)
+        }
+        QiCutEditCommand::AddTimelineContentWithTrackStates {
+            sequence_id,
+            clip_batches,
+            caption_batches,
+            transition_batches,
+            track_states,
+        } => {
+            let sequence = project
+                .sequences
+                .iter()
+                .find(|sequence| sequence.id == sequence_id)
+                .ok_or_else(|| QiCutCoreError::NotFound(sequence_id.clone()))?;
+            let targets = clip_batches
+                .iter()
+                .map(|batch| batch.track_id.as_str())
+                .chain(caption_batches.iter().map(|batch| batch.track_id.as_str()))
+                .collect::<HashSet<_>>();
+            let mut seen = HashSet::new();
+            for state in &track_states {
+                let track = sequence
+                    .tracks
+                    .iter()
+                    .find(|track| track.id == state.track_id)
+                    .ok_or_else(|| QiCutCoreError::NotFound(state.track_id.clone()))?;
+                if !targets.contains(state.track_id.as_str())
+                    || !seen.insert(state.track_id.as_str())
+                    || !track.clips.is_empty()
+                    || !track.captions.is_empty()
+                    || track.locked
+                    || !track.enabled
+                    || (track.kind == QiCutTrackKind::Captions
+                        && state.audio_role_override.is_some())
+                {
+                    return Err(QiCutCoreError::InvalidOperation(format!(
+                        "Track state restore requires a unique empty enabled unlocked target: {}",
+                        state.track_id
+                    )));
+                }
+            }
+            let mut changed = apply_command(
+                project,
+                QiCutEditCommand::AddTimelineContentToTracks {
+                    sequence_id: sequence_id.clone(),
+                    clip_batches,
+                    caption_batches,
+                    transition_batches,
+                },
+            )?;
+            let sequence = project
+                .sequences
+                .iter_mut()
+                .find(|sequence| sequence.id == sequence_id)
+                .expect("validated sequence");
+            for state in track_states {
+                let track = sequence
+                    .tracks
+                    .iter_mut()
+                    .find(|track| track.id == state.track_id)
+                    .expect("validated track");
+                track.enabled = state.enabled;
+                track.muted = state.muted;
+                track.locked = state.locked;
+                track.audio_role_override = state.audio_role_override;
+                changed.push(track.id.clone());
+            }
+            Ok(changed)
         }
         QiCutEditCommand::AddTimelineContentToTracks {
             sequence_id,
