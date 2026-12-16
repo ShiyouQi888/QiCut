@@ -541,7 +541,7 @@ fn qicut_xmeml_write_clip(
             ));
         }
     } else {
-        qicut_xmeml_write_motion(output, clip, file, sequence, diagnostics, indent + 2);
+        qicut_xmeml_write_motion(output, clip, file, sequence, diagnostics, indent + 2)?;
         qicut_xmeml_write_opacity(output, clip, file.source_rate, indent + 2)?;
         if clip.visual.crop != Default::default()
             || clip.visual.mask.is_some()
@@ -560,7 +560,15 @@ fn qicut_xmeml_write_clip(
             || *clip.visual.color_wheels != Default::default()
             || !clip.visual.effects.is_empty()
             || !clip.visual.color_grade_layer_ids.is_empty()
-            || !clip.animations.is_empty()
+            || clip.animations.iter().any(|track| {
+                !matches!(
+                    track.property,
+                    qicut_project::QiCutAnimatedProperty::Position
+                        | qicut_project::QiCutAnimatedProperty::Scale
+                        | qicut_project::QiCutAnimatedProperty::RotationDeg
+                        | qicut_project::QiCutAnimatedProperty::Opacity
+                )
+            })
         {
             diagnostics.insert(format!(
                 "Video clip '{}' has grading, effects, shared layers, or animation that xmeml v4 does not preserve.",
@@ -687,7 +695,7 @@ fn qicut_xmeml_write_motion(
     sequence: &QiCutSequence,
     diagnostics: &mut BTreeSet<String>,
     indent: usize,
-) {
+) -> Result<(), String> {
     let visual = &clip.visual;
     let (box_width, box_height) = match (visual.width_px, visual.height_px) {
         (Some(width), Some(height)) => (f64::from(width), f64::from(height)),
@@ -732,7 +740,16 @@ fn qicut_xmeml_write_motion(
             clip.id
         ));
     }
-    if (scale - 1.0).abs() > 1e-6
+    let has_motion_keys = clip.animations.iter().any(|track| {
+        matches!(
+            track.property,
+            qicut_project::QiCutAnimatedProperty::Position
+                | qicut_project::QiCutAnimatedProperty::Scale
+                | qicut_project::QiCutAnimatedProperty::RotationDeg
+        )
+    });
+    if has_motion_keys
+        || (scale - 1.0).abs() > 1e-6
         || (center_x - f64::from(sequence.width) / 2.0).abs() > 1e-6
         || (center_y - f64::from(sequence.height) / 2.0).abs() > 1e-6
         || visual.rotation_deg.abs() > 1e-6
@@ -758,6 +775,19 @@ fn qicut_xmeml_write_motion(
                 " ".repeat(indent + 6),
                 qicut_xmeml_number(scale * 100.0)
             ),
+        ]);
+        qicut_xmeml_write_motion_keys(
+            output,
+            clip,
+            file.source_rate,
+            qicut_project::QiCutAnimatedProperty::Scale,
+            scale,
+            box_width,
+            box_height,
+            indent + 6,
+            diagnostics,
+        )?;
+        output.extend([
             format!("{pad4}</parameter>"),
             format!("{pad4}<parameter>"),
             format!(
@@ -777,6 +807,19 @@ fn qicut_xmeml_write_motion(
                 qicut_xmeml_number(center_y)
             ),
             format!("{}</value>", " ".repeat(indent + 6)),
+        ]);
+        qicut_xmeml_write_motion_keys(
+            output,
+            clip,
+            file.source_rate,
+            qicut_project::QiCutAnimatedProperty::Position,
+            scale,
+            box_width,
+            box_height,
+            indent + 6,
+            diagnostics,
+        )?;
+        output.extend([
             format!("{pad4}</parameter>"),
             format!("{pad4}<parameter>"),
             format!(
@@ -789,11 +832,130 @@ fn qicut_xmeml_write_motion(
                 " ".repeat(indent + 6),
                 qicut_xmeml_number(visual.rotation_deg)
             ),
+        ]);
+        qicut_xmeml_write_motion_keys(
+            output,
+            clip,
+            file.source_rate,
+            qicut_project::QiCutAnimatedProperty::RotationDeg,
+            scale,
+            box_width,
+            box_height,
+            indent + 6,
+            diagnostics,
+        )?;
+        output.extend([
             format!("{pad4}</parameter>"),
             format!("{pad2}</effect>"),
             format!("{pad}</filter>"),
         ]);
     }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn qicut_xmeml_write_motion_keys(
+    output: &mut Vec<String>,
+    clip: &QiCutClip,
+    source_rate: QiCutRational,
+    property: qicut_project::QiCutAnimatedProperty,
+    scale: f64,
+    width: f64,
+    height: f64,
+    indent: usize,
+    diagnostics: &mut BTreeSet<String>,
+) -> Result<(), String> {
+    use qicut_project::{QiCutAnimatedProperty as Property, QiCutEasing, QiCutValue};
+    let Some(track) = clip
+        .animations
+        .iter()
+        .find(|track| track.property == property)
+    else {
+        return Ok(());
+    };
+    let duration = clip
+        .timeline_duration_us()
+        .ok_or_else(|| format!("Invalid duration for {}", clip.id))?;
+    let offset = clip.animation_offset_us;
+    let end = offset.saturating_add(duration);
+    let mut times = BTreeSet::from([offset, end]);
+    for key in &track.keyframes {
+        if (offset..=end).contains(&key.at_us) {
+            times.insert(key.at_us);
+        }
+    }
+    for pair in track.keyframes.windows(2) {
+        let (left, right) = (&pair[0], &pair[1]);
+        if right.at_us <= offset || left.at_us >= end {
+            continue;
+        }
+        if left.easing == QiCutEasing::Bezier {
+            for step in 1..32u64 {
+                let time = left.at_us.saturating_add(
+                    ((u128::from(right.at_us - left.at_us) * u128::from(step)) / 32) as u64,
+                );
+                if (offset..=end).contains(&time) {
+                    times.insert(time);
+                }
+            }
+            diagnostics.insert(format!(
+                "Clip '{}' motion Bezier curves are sampled into xmeml linear keys.",
+                clip.id
+            ));
+        } else if left.easing == QiCutEasing::Hold && right.at_us > offset {
+            let frame_us = (1_000_000u64 * u64::from(source_rate.denominator)
+                / u64::from(source_rate.numerator))
+            .max(1);
+            let time = right.at_us.saturating_sub(frame_us);
+            if (offset..=end).contains(&time) {
+                times.insert(time);
+            }
+            diagnostics.insert(format!(
+                "Clip '{}' hold motion is approximated at source frame boundaries.",
+                clip.id
+            ));
+        }
+    }
+    let pad = " ".repeat(indent);
+    let inner = " ".repeat(indent + 2);
+    let mut frames = BTreeMap::new();
+    for time in times {
+        let Some(value) = track.sample(time) else {
+            continue;
+        };
+        let source_time = qicut_xmeml_source_time_at(clip, time.saturating_sub(offset))?;
+        let frame = qicut_xmeml_frame(source_time, source_rate)?;
+        let text = match (property, value) {
+            (Property::Scale, QiCutValue::Vector2 { x, y }) => {
+                if (x - y).abs() > 1e-6 {
+                    diagnostics.insert(format!("Clip '{}' nonuniform animated scale is approximated by uniform xmeml scale.", clip.id));
+                }
+                format!(
+                    "{inner}<value>{}</value>",
+                    qicut_xmeml_number(scale * (x + y) * 50.0)
+                )
+            }
+            (Property::Position, QiCutValue::Vector2 { x, y }) => format!(
+                "{inner}<value><horiz>{}</horiz><vert>{}</vert></value>",
+                qicut_xmeml_number(x + width / 2.0),
+                qicut_xmeml_number(y + height / 2.0)
+            ),
+            (Property::RotationDeg, QiCutValue::Scalar { value }) => {
+                format!("{inner}<value>{}</value>", qicut_xmeml_number(value))
+            }
+            _ => continue,
+        };
+        frames.insert(frame, text);
+    }
+    for (frame, value) in frames {
+        output.extend([
+            format!("{pad}<keyframe>"),
+            format!("{inner}<when>{frame}</when>"),
+            value,
+            format!("{pad}</keyframe>"),
+        ]);
+    }
+    Ok(())
 }
 
 fn qicut_xmeml_write_opacity(
@@ -805,13 +967,57 @@ fn qicut_xmeml_write_opacity(
     let duration = clip
         .timeline_duration_us()
         .ok_or_else(|| format!("Clip '{}' has an invalid visual fade range", clip.id))?;
-    let fade_offsets = qicut_xmeml_fade_sample_offsets(
+    let mut fade_offsets = qicut_xmeml_fade_sample_offsets(
         duration,
         clip.visual_fade_origin_duration_us,
         clip.visual_fade_offset_us,
         clip.visual_fade_in_us,
         clip.visual_fade_out_us,
     );
+    let opacity_track = clip
+        .animations
+        .iter()
+        .find(|track| track.property == qicut_project::QiCutAnimatedProperty::Opacity);
+    if let Some(track) = opacity_track {
+        fade_offsets.extend([0, duration]);
+        for key in &track.keyframes {
+            if let Some(local) = key
+                .at_us
+                .checked_sub(clip.animation_offset_us)
+                .filter(|time| *time <= duration)
+            {
+                fade_offsets.push(local);
+            }
+        }
+        for pair in track.keyframes.windows(2) {
+            if pair[0].easing == qicut_project::QiCutEasing::Bezier {
+                for step in 1..32u64 {
+                    let time = pair[0].at_us.saturating_add(
+                        ((u128::from(pair[1].at_us - pair[0].at_us) * u128::from(step)) / 32)
+                            as u64,
+                    );
+                    if let Some(local) = time
+                        .checked_sub(clip.animation_offset_us)
+                        .filter(|time| *time <= duration)
+                    {
+                        fade_offsets.push(local);
+                    }
+                }
+            } else if pair[0].easing == qicut_project::QiCutEasing::Hold {
+                let frame_us = (1_000_000u64 * u64::from(source_rate.denominator)
+                    / u64::from(source_rate.numerator))
+                .max(1);
+                if let Some(local) = pair[1]
+                    .at_us
+                    .saturating_sub(frame_us)
+                    .checked_sub(clip.animation_offset_us)
+                    .filter(|time| *time <= duration)
+                {
+                    fade_offsets.push(local);
+                }
+            }
+        }
+    }
     let mut keys = BTreeMap::new();
     for timeline_offset in fade_offsets {
         let origin_offset = clip.visual_fade_offset_us.saturating_add(timeline_offset);
@@ -824,7 +1030,16 @@ fn qicut_xmeml_write_opacity(
         );
         let source_time = qicut_xmeml_source_time_at(clip, timeline_offset)?;
         let source_frame = qicut_xmeml_frame(source_time, source_rate)?;
-        keys.insert(source_frame, 100.0 * clip.visual.opacity * envelope);
+        let opacity = opacity_track
+            .and_then(|track| {
+                track.sample(clip.animation_offset_us.saturating_add(timeline_offset))
+            })
+            .and_then(|value| match value {
+                qicut_project::QiCutValue::Scalar { value } => Some(value),
+                _ => None,
+            })
+            .unwrap_or(clip.visual.opacity);
+        keys.insert(source_frame, 100.0 * opacity * envelope);
     }
     if clip.visual.opacity < 1.0 || !keys.is_empty() {
         let pad = " ".repeat(indent);

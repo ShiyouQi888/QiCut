@@ -383,7 +383,13 @@ fn qicut_xmeml_import_clip(
             asset,
             &file,
             context.sequence,
+            source_rate,
+            source_in_us,
+            source_out_us,
+            playback_rate,
+            timeline_duration_us,
             &mut visual,
+            &mut animations,
             diagnostics,
         )?;
         qicut_xmeml_read_opacity(
@@ -449,12 +455,19 @@ fn qicut_xmeml_import_clip(
     }))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn qicut_xmeml_read_motion(
     clip_item: Node<'_, '_>,
     asset: &QiCutAsset,
     file: &QiCutXmemlFileInfo,
     sequence: &qicut_project::QiCutSequence,
+    source_rate: QiCutRational,
+    source_in_us: u64,
+    source_out_us: u64,
+    playback_rate: QiCutRational,
+    duration_us: u64,
     visual: &mut QiCutClipVisual,
+    animations: &mut Vec<qicut_project::QiCutAnimationTrack>,
     diagnostics: &mut BTreeSet<String>,
 ) -> Result<(), String> {
     let Some(effect) = qicut_xmeml_effects(clip_item)
@@ -537,14 +550,80 @@ fn qicut_xmeml_read_motion(
                 .to_owned(),
         );
     }
-    if parameters.iter().any(|parameter| {
-        parameter
+    for (id, property) in [
+        ("scale", QiCutAnimatedProperty::Scale),
+        ("center", QiCutAnimatedProperty::Position),
+        ("rotation", QiCutAnimatedProperty::RotationDeg),
+    ] {
+        let Some(parameter) = qicut_xmeml_parameter(&parameters, id) else {
+            continue;
+        };
+        let mut keys = BTreeMap::new();
+        for key in parameter
             .children()
-            .any(|child| child.is_element() && child.tag_name().name() == "keyframe")
-    }) {
-        diagnostics.insert(
-            "Animated xmeml Basic Motion was reduced to its static parameter values.".to_owned(),
-        );
+            .filter(|node| node.is_element() && node.tag_name().name() == "keyframe")
+        {
+            let frame = qicut_xmeml_required_u64(key, "when")?;
+            let source_time = qicut_xmeml_frames_to_us(frame, source_rate)?;
+            if source_time < source_in_us || source_time > source_out_us {
+                continue;
+            }
+            let at_us = qicut_xmeml_divide_by_rate(source_time - source_in_us, playback_rate)?;
+            if at_us > duration_us {
+                continue;
+            }
+            let value = match id {
+                "scale" => {
+                    let value =
+                        qicut_xmeml_required_number(key, "value", "scale keyframe")? / 100.0;
+                    if !(0.01..=10.0).contains(&value) {
+                        return Err("xmeml scale keyframe must be between 1% and 1000%".to_owned());
+                    }
+                    QiCutValue::Vector2 {
+                        x: value / scale,
+                        y: value / scale,
+                    }
+                }
+                "center" => {
+                    let x = qicut_xmeml_parameter_value(key, "horiz")
+                        .ok_or_else(|| "xmeml center keyframe requires horiz".to_owned())?;
+                    let y = qicut_xmeml_parameter_value(key, "vert")
+                        .ok_or_else(|| "xmeml center keyframe requires vert".to_owned())?;
+                    QiCutValue::Vector2 {
+                        x: qicut_xmeml_number(&x, "center horizontal")? - f64::from(width_px) / 2.0,
+                        y: qicut_xmeml_number(&y, "center vertical")? - f64::from(height_px) / 2.0,
+                    }
+                }
+                _ => QiCutValue::Scalar {
+                    value: qicut_xmeml_required_number(key, "value", "rotation keyframe")?,
+                },
+            };
+            keys.insert(at_us, value);
+            if keys.len() > 2048 {
+                return Err("xmeml motion exceeds 2048 keyframes per property".to_owned());
+            }
+            if qicut_xmeml_child(key, "interpolation").is_some()
+                || qicut_xmeml_child(key, "bezierinhandle").is_some()
+                || qicut_xmeml_child(key, "bezierouthandle").is_some()
+            {
+                diagnostics
+                    .insert("xmeml motion keyframe interpolation is mapped to linear.".to_owned());
+            }
+        }
+        if !keys.is_empty() {
+            animations.push(qicut_project::QiCutAnimationTrack {
+                property,
+                keyframes: keys
+                    .into_iter()
+                    .map(|(at_us, value)| QiCutKeyframe {
+                        at_us,
+                        value,
+                        easing: QiCutEasing::Linear,
+                        bezier: None,
+                    })
+                    .collect(),
+            });
+        }
     }
     Ok(())
 }
