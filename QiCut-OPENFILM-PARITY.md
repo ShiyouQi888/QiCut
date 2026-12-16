@@ -1032,3 +1032,5 @@ Added OpenFilm's Keenable web search and page extraction provider as `media.keen
 2026-12-16 FCPXML 导出支持位置、缩放、旋转、透明度关键帧和画面淡化；Bezier 采样为线性关键帧，Hold 在跳变前近似，单属性最多 2048 个样本。实际目标编辑器往返尚未验收。
 
 2026-12-16 CLI 新增 get stock-search 和 stock-take，支持 Pexels/Pixabay 图片和视频。命令复用项目 MCP 工具、受保护服务凭据与 revision 事务；Pixabay 取用需要原始查询和媒体类型。
+
+2026-12-16 CLI 增加 generate image/speech 与 transcribe，复用 MCP 的服务适配器和工程写入流程。生成命令要求 --approve-cost；实际服务调用需用户配置凭据。

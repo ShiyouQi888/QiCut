@@ -237,3 +237,10 @@ Stock media CLI supports configured Pexels and Pixabay services through the same
     qicut get stock-take pixabay video --project . --service-id pixabay --id 123 --query forest --asset-id forest_01
 
 For Pixabay, reuse the original query and media type when taking a result. A configured service key is required. Mutations use the current project revision and accept an optional --operation-id.
+
+CLI generation and transcription reuse the project MCP adapters. Examples
+
+    qicut generate image --project . --service-id openai --model gpt-image-1 --prompt 'Mountain sunrise' --approve-cost
+    qicut generate speech --project . --service-id speech --voice voice-id --text 'Hello' --approve-cost
+    qicut transcribe --project . --service-id openai --asset-id interview --model whisper-1 --provider openai
+Generation requires explicit cost approval. Configure the matching service before running these commands.

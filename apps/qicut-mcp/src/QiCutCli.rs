@@ -142,6 +142,28 @@ enum QiCutCliCommand {
         #[command(subcommand)]
         command: QiCutGetCommand,
     },
+    /// Generate a project image or speech through a configured provider.
+    Generate {
+        #[command(subcommand)]
+        command: QiCutGenerateCommand,
+    },
+    /// Transcribe an existing project audio or video asset.
+    Transcribe {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        service_id: String,
+        #[arg(long)]
+        asset_id: String,
+        #[arg(long)]
+        model: String,
+        #[arg(long)]
+        provider: Option<String>,
+        #[arg(long)]
+        language: Option<String>,
+        #[arg(long)]
+        prompt: Option<String>,
+    },
     /// Configure or inspect user-owned HTTP services used by the MCP service tools.
     Service {
         #[command(subcommand)]
@@ -540,6 +562,56 @@ enum QiCutGetCommand {
     },
 }
 
+#[derive(Debug, Subcommand)]
+enum QiCutGenerateCommand {
+    /// Generate an image with a configured provider. This incurs provider charges.
+    Image {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        service_id: String,
+        #[arg(long)]
+        model: String,
+        #[arg(long)]
+        prompt: String,
+        #[arg(long)]
+        asset_id: Option<String>,
+        #[arg(long)]
+        ratio: Option<String>,
+        #[arg(long)]
+        size: Option<String>,
+        #[arg(long)]
+        format: Option<String>,
+        #[arg(long)]
+        transparent: bool,
+        /// Explicitly approve this billable request.
+        #[arg(long)]
+        approve_cost: bool,
+    },
+    /// Synthesize speech through a configured provider. This incurs provider charges.
+    Speech {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        service_id: String,
+        #[arg(long)]
+        voice: String,
+        #[arg(long)]
+        text: String,
+        #[arg(long)]
+        provider: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        asset_id: Option<String>,
+        #[arg(long)]
+        format: Option<String>,
+        /// Explicitly approve this billable request.
+        #[arg(long)]
+        approve_cost: bool,
+    },
+}
+
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum QiCutStockProvider {
     Pexels,
@@ -834,6 +906,10 @@ fn qicut_run(cli: QiCutCli) -> Pin<Box<dyn Future<Output = anyhow::Result<ExitCo
             },
             QiCutCliCommand::GlobalSkills { command } => qicut_global_skills_cli(command),
             QiCutCliCommand::Get { command } => qicut_get(command).await,
+            QiCutCliCommand::Generate { command } => qicut_generate_cli(command).await,
+            QiCutCliCommand::Transcribe { project, service_id, asset_id, model, provider, language, prompt } => {
+                qicut_mcp_cli_direct(&project, "audio.transcribe", json!({"service_id": service_id, "asset_id": asset_id, "model": model, "provider": provider, "language": language, "prompt": prompt})).await
+            }
             QiCutCliCommand::Service { command } => qicut_service_cli(command),
             QiCutCliCommand::Mcp { command } => qicut_mcp_cli(command).await,
             QiCutCliCommand::Canvas { command } => qicut_canvas_cli(command),
@@ -1316,7 +1392,7 @@ async fn qicut_get(command: QiCutGetCommand) -> anyhow::Result<ExitCode> {
                 };
                 arguments[key] = json!(value);
             }
-            let result = qicut_mcp_local_stock_call(&mut client, tool, arguments).await;
+            let result = qicut_mcp_local_tool_call(&mut client, tool, arguments).await;
             let output = qicut_mcp_local_close(client, server, result).await?;
             println!("{}", serde_json::to_string_pretty(&output)?);
             Ok(ExitCode::SUCCESS)
@@ -1364,7 +1440,7 @@ async fn qicut_get(command: QiCutGetCommand) -> anyhow::Result<ExitCode> {
                 };
                 arguments[key] = json!(media_type);
             }
-            let result = qicut_mcp_local_stock_call(&mut client, tool, arguments).await;
+            let result = qicut_mcp_local_tool_call(&mut client, tool, arguments).await;
             let output = qicut_mcp_local_close(client, server, result).await?;
             println!("{}", serde_json::to_string_pretty(&output)?);
             Ok(ExitCode::SUCCESS)
@@ -1884,7 +1960,7 @@ async fn qicut_mcp_cli(command: QiCutCliMcpCommand) -> anyhow::Result<ExitCode> 
     }
 }
 
-async fn qicut_mcp_local_stock_call(
+async fn qicut_mcp_local_tool_call(
     client: &mut QiCutLocalMcpClient,
     tool: &str,
     arguments: serde_json::Value,
@@ -1892,21 +1968,77 @@ async fn qicut_mcp_local_stock_call(
     let arguments = arguments
         .as_object()
         .cloned()
-        .context("stock arguments must be an object")?;
+        .context("tool arguments must be an object")?;
     let response = tokio::time::timeout(
-        Duration::from_secs(120),
+        Duration::from_secs(600),
         client.call_tool_once(
             rmcp::model::CallToolRequestParams::new(tool.to_owned()).with_arguments(arguments),
         ),
     )
     .await
-    .context("stock request timed out")??;
+    .context("tool request timed out")??;
     let result = match response {
         rmcp::model::CallToolResponse::Complete(result) => serde_json::to_value(result)?,
-        _ => anyhow::bail!("stock tool returned an unsupported response"),
+        _ => anyhow::bail!("tool returned an unsupported response"),
     };
     qicut_mcp_local_check_size(&result)?;
     Ok(json!({"tool": tool, "result": result}))
+}
+
+async fn qicut_generate_cli(command: QiCutGenerateCommand) -> anyhow::Result<ExitCode> {
+    let (project, tool, arguments, approved) = match command {
+        QiCutGenerateCommand::Image {
+            project,
+            service_id,
+            model,
+            prompt,
+            asset_id,
+            ratio,
+            size,
+            format,
+            transparent,
+            approve_cost,
+        } => (
+            project,
+            "image.generate",
+            json!({"service_id": service_id, "model": model, "prompt": prompt, "asset_id": asset_id, "ratio": ratio, "size": size, "format": format, "transparent": transparent, "cost_approved_by_user": approve_cost}),
+            approve_cost,
+        ),
+        QiCutGenerateCommand::Speech {
+            project,
+            service_id,
+            voice,
+            text,
+            provider,
+            model,
+            asset_id,
+            format,
+            approve_cost,
+        } => (
+            project,
+            "audio.synthesize",
+            json!({"service_id": service_id, "voice": voice, "text": text, "provider": provider, "model": model, "asset_id": asset_id, "format": format, "cost_approved_by_user": approve_cost}),
+            approve_cost,
+        ),
+    };
+    anyhow::ensure!(
+        approved,
+        "generation requires --approve-cost for the specified request"
+    );
+    qicut_mcp_cli_direct(&project, tool, arguments).await
+}
+
+async fn qicut_mcp_cli_direct(
+    project: &Path,
+    tool: &str,
+    mut arguments: serde_json::Value,
+) -> anyhow::Result<ExitCode> {
+    let (snapshot, mut client, server) = qicut_mcp_local_connect(project).await?;
+    arguments["project_id"] = json!(snapshot.project_id);
+    let result = qicut_mcp_local_tool_call(&mut client, tool, arguments).await;
+    let output = qicut_mcp_local_close(client, server, result).await?;
+    println!("{}", serde_json::to_string_pretty(&output)?);
+    Ok(ExitCode::SUCCESS)
 }
 
 type QiCutLocalMcpClient = rmcp::service::RunningService<rmcp::RoleClient, ()>;
