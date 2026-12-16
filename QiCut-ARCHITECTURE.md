@@ -148,7 +148,7 @@ Timeline gap operations are first-class `qicut-core` commands: exact-gap closure
 
 ## Compound clips and nested transitions
 
-`CompoundTimelineClips` closes over link groups and saved transitions connected to the requested clips. A transition moves only when its participating clips and dedicated tracks are copied into the nested sequence; its snapshots are rebased to local time and its track references are remapped. Dissolve maps those track references to the restored outer rows and rebases the snapshots back to the current compound start, so transitions created or edited inside the nested sequence remain editable after restoration. Transition records with downstream-ripple snapshots are rejected because their reversible state extends outside the compound range. The whole operation remains one revision-checked, undoable project transaction.
+`CompoundTimelineClips` closes over link groups and saved transitions connected to the requested clips. It includes each transition's downstream clips and lanes captured by ripple snapshots, keeping the reversible state inside the nested sequence. Transition snapshots are rebased to local time and their track references are remapped; dissolve maps those references to restored outer rows and rebases the snapshots back to the current compound start. Transitions created or edited inside the nested sequence, including ripple transitions, remain editable after restoration. Missing snapshot clips are rejected atomically. The whole operation remains one revision-checked, undoable project transaction.
 
 ## Domain model
 

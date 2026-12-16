@@ -89,25 +89,19 @@ pub(super) fn qicut_compound_timeline_clips(
             break;
         }
         for transition in attached_transitions {
-            if transition
-                .split
-                .as_ref()
-                .is_some_and(|split| !split.ripple_clips.is_empty())
-            {
-                return Err(QiCutCoreError::InvalidOperation(format!(
-                    "transition {} owns downstream ripple snapshots, which compound clips cannot preserve yet",
-                    transition.id
-                )));
-            }
             compound_transition_ids.insert(transition.id.clone());
             for clip_id in qicut_transition_clip_ids(&transition) {
-                if source_sequence
+                if !source_sequence
                     .tracks
                     .iter()
                     .any(|track| track.clips.iter().any(|clip| clip.id == clip_id))
                 {
-                    expanded_ids.insert(clip_id);
+                    return Err(QiCutCoreError::InvalidOperation(format!(
+                        "transition {} snapshot refers to missing clip {}",
+                        transition.id, clip_id
+                    )));
                 }
+                expanded_ids.insert(clip_id);
             }
             transition_track_ids.extend(qicut_transition_track_ids(&transition));
         }
