@@ -94,6 +94,26 @@ pub fn qicut_import_cmx3600_edl(
     edl: &str,
     reel_asset_map: &BTreeMap<String, String>,
 ) -> Result<QiCutEdlImport, String> {
+    qicut_import_cmx3600_edl_in_namespace(
+        project,
+        sequence_id,
+        track_id,
+        clip_id_prefix,
+        edl,
+        reel_asset_map,
+        clip_id_prefix,
+    )
+}
+
+fn qicut_import_cmx3600_edl_in_namespace(
+    project: &QiCutProject,
+    sequence_id: &str,
+    track_id: &str,
+    clip_id_prefix: &str,
+    edl: &str,
+    reel_asset_map: &BTreeMap<String, String>,
+    link_namespace: &str,
+) -> Result<QiCutEdlImport, String> {
     if edl.is_empty() || edl.len() > QICUT_NLE_EDL_MAX_BYTES {
         return Err(format!(
             "EDL text must contain 1-{} bytes",
@@ -664,6 +684,10 @@ pub fn qicut_import_cmx3600_edl(
                             event.number
                         ));
                     } else {
+                        if let Some(group) = metadata.link_group_id() {
+                            imported_clip.link_group_id =
+                                Some(qicut_edl_link_group(project, link_namespace, group));
+                        }
                         let exact_playback_rate =
                             metadata.restore_non_timing_state(&mut imported_clip);
                         if exact_playback_rate.is_valid_playback_rate() {
@@ -776,6 +800,29 @@ pub fn qicut_import_cmx3600_edl(
         drop_frame: timecode_mode == QiCutEdlTimecodeMode::DropFrame,
         reel_asset_bindings: reel_asset_bindings.into_iter().collect(),
     })
+}
+
+fn qicut_edl_link_group(project: &QiCutProject, namespace: &str, group: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(namespace.as_bytes());
+    hash.update([0]);
+    hash.update(group.as_bytes());
+    let digest = format!("{:x}", hash.finalize());
+    let base = format!("qicut-edl-link-{}", &digest[..32]);
+    let mut candidate = base.clone();
+    let mut suffix = 0_u64;
+    while project
+        .sequences
+        .iter()
+        .flat_map(|sequence| &sequence.tracks)
+        .flat_map(|track| &track.clips)
+        .any(|clip| clip.link_group_id.as_deref() == Some(candidate.as_str()))
+    {
+        suffix += 1;
+        candidate = format!("{base}-{suffix}");
+    }
+    candidate
 }
 
 fn qicut_edl_clip_id_prefix_is_valid(prefix: &str) -> bool {

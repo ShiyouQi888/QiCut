@@ -21,6 +21,8 @@ pub(super) struct QiCutNleEdlClipMetadata {
     source_out_frames: u64,
     record_duration_frames: u64,
     playback_rate: QiCutRational,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    link_group_id: Option<String>,
     audio_gain: f64,
     audio_pan: f64,
     audio_fade_in_us: u64,
@@ -56,6 +58,7 @@ impl QiCutNleEdlClipMetadata {
             source_out_frames,
             record_duration_frames,
             playback_rate: clip.playback_rate,
+            link_group_id: clip.link_group_id.clone(),
             audio_gain: clip.audio_gain,
             audio_pan: clip.audio_pan,
             audio_fade_in_us: clip.audio_fade_in_us,
@@ -104,6 +107,9 @@ impl QiCutNleEdlClipMetadata {
             || metadata.frame_rate_denominator == 0
             || metadata.source_out_frames <= metadata.source_in_frames
             || metadata.record_duration_frames == 0
+            || metadata.link_group_id.as_ref().is_some_and(|id| {
+                id.trim().is_empty() || id.chars().count() > 128 || id.chars().any(char::is_control)
+            })
         {
             return Err("QiCut EDL clip metadata has invalid version or event identity".to_owned());
         }
@@ -168,5 +174,9 @@ impl QiCutNleEdlClipMetadata {
         clip.motion_presets.clone_from(&self.motion_presets);
         clip.animation_offset_us = self.animation_offset_us;
         self.playback_rate
+    }
+
+    pub(super) fn link_group_id(&self) -> Option<&str> {
+        self.link_group_id.as_deref()
     }
 }

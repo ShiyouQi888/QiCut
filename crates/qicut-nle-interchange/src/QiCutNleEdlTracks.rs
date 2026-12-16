@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use qicut_project::QiCutClip;
 
-use super::{QiCutEdlTransition, qicut_import_cmx3600_edl};
+use super::{QiCutEdlTransition, qicut_import_cmx3600_edl_in_namespace};
 
 const QICUT_NLE_EDL_TRACKS_MAX_TRACKS: usize = 256;
 const QICUT_NLE_EDL_TRACKS_MAX_TEXT_BYTES_PER_TRACK: usize = 256 * 1024;
@@ -90,6 +90,7 @@ pub fn qicut_import_cmx3600_edl_tracks(
     let mut event_count = 0_usize;
     let mut transition_count = 0_usize;
     let mut imported_tracks = Vec::with_capacity(tracks.len());
+    let namespace = format!("edl-tracks:{}", tracks[0].clip_id_prefix);
 
     for source in tracks {
         if !target_track_ids.insert(source.track_id) {
@@ -121,13 +122,14 @@ pub fn qicut_import_cmx3600_edl_tracks(
                 )
             })?;
 
-        let imported = qicut_import_cmx3600_edl(
+        let imported = qicut_import_cmx3600_edl_in_namespace(
             project,
             sequence_id,
             source.track_id,
             source.clip_id_prefix,
             source.edl,
             source.reel_asset_map,
+            &namespace,
         )?;
         event_count = event_count
             .checked_add(imported.clips.len())
