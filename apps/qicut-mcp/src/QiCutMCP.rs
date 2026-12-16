@@ -16533,7 +16533,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "plugin.workbench_apply",
-        description = "Apply one declared native workbench action to a clip. Appends validated native effects in a revision-checked undoable transaction. Requires an enabled project plugin and approval."
+        description = "Apply one declared native workbench action to a clip. Appends validated effects and replaces specified animation tracks in a revision-checked undoable transaction. Version 3 supports native project effects and face retouch channels. Requires an enabled project plugin and approval."
     )]
     async fn plugin_workbench_apply(
         &self,

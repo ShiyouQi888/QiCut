@@ -26,7 +26,7 @@ fn qicut_workbench_is_undoable_and_idempotent() {
     let store =
         QiCutProjectStore::create(directory.path().join("QiCut.project.json"), project).unwrap();
     let manifest = json!({"title": {"en": "Looks"}, "native_workbench": {
-        "version": 2, "actions": [{"id": "warm", "title": "Warm", "effects": [{"kind": "sepia", "amount": 0.3}],
+        "version": 3, "actions": [{"id": "warm", "title": "Warm", "effects": [{"kind": "native", "effect": {"kind": "filter_sepia", "amount": 0.3}}],
         "animations": [{"property": "opacity", "keyframes": [
             {"at_us": 0, "value": {"kind": "scalar", "value": 0.0}, "easing": "linear"},
             {"at_us": 500000, "value": {"kind": "scalar", "value": 1.0}, "easing": "linear"}

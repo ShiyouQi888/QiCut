@@ -15,6 +15,34 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn version_three_validates_native_effects_and_face_channels() {
+        let manifest = json!({"native_workbench": {"version": 3, "actions": [{
+            "id": "retouch", "title": "Retouch",
+            "effects": [{"kind": "native", "effect": {
+                "kind": "face_retouch", "smooth": 0.2, "light": 0.0, "warm": 0.0,
+                "rosy": 0.0, "detail": 0.0, "even": 0.0, "blemish": 0.0,
+                "highlights": 0.0, "texture_retention": 0.6
+            }}],
+            "animations": [{"property": {"face_retouch": {"parameter": "smooth"}},
+                "keyframes": [{"at_us": 0, "value": {"kind": "scalar", "value": 0.2}, "easing": "linear"}]}]
+        }]}});
+        let workbench = QiCutDeclarativeWorkbench::qicut_parse(&manifest)
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(workbench.qicut_command("retouch", "clip").unwrap(),
+            QiCutEditCommand::ApplyClipWorkbench { effects, animations, .. }
+            if matches!(effects.as_slice(), [QiCutEffect::FaceRetouch { .. }]) && animations.len() == 1)
+        );
+        let mut invalid = manifest.clone();
+        invalid["native_workbench"]["actions"][0]["effects"][0]["effect"]["smooth"] = json!(2.0);
+        assert!(QiCutDeclarativeWorkbench::qicut_parse(&invalid).is_err());
+        let mut old = manifest;
+        old["native_workbench"]["version"] = json!(2);
+        assert!(QiCutDeclarativeWorkbench::qicut_parse(&old).is_err());
+    }
+
+    #[test]
     fn validates_actions_and_builds_native_commands() {
         let manifest = json!({"native_workbench": {"version": 1, "actions": [
             {"id": "warm", "title": "Warm look", "effects": [{"kind": "sepia", "amount": 0.3}]}
@@ -88,6 +116,10 @@ pub struct QiCutWorkbenchAction {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum QiCutWorkbenchEffect {
+    /// A complete project effect, validated by the shared project validator.
+    Native {
+        effect: QiCutEffect,
+    },
     Brightness {
         factor: f64,
     },
@@ -142,6 +174,7 @@ impl QiCutWorkbenchEffect {
     fn qicut_effect(&self) -> Result<QiCutEffect, String> {
         let in_range = |v: f64, min: f64, max: f64| v.is_finite() && (min..=max).contains(&v);
         let effect = match *self {
+            Self::Native { ref effect } => effect.clone(),
             Self::Brightness { factor } if in_range(factor, 0.0, 4.0) => {
                 QiCutEffect::FilterBrightness { factor }
             }
@@ -213,11 +246,11 @@ impl QiCutDeclarativeWorkbench {
         };
         let workbench: Self = serde_json::from_value(value.clone())
             .map_err(|e| format!("invalid native workbench: {e}"))?;
-        if !matches!(workbench.version, 1 | 2)
+        if !matches!(workbench.version, 1..=3)
             || workbench.actions.is_empty()
             || workbench.actions.len() > 32
         {
-            return Err("native workbench requires version 1 or 2 and 1–32 actions".to_owned());
+            return Err("native workbench requires version 1, 2 or 3 and 1–32 actions".to_owned());
         }
         let mut ids = std::collections::HashSet::new();
         for action in &workbench.actions {
@@ -241,10 +274,13 @@ impl QiCutDeclarativeWorkbench {
                 );
             }
             for effect in &action.effects {
+                if workbench.version < 3 && matches!(effect, QiCutWorkbenchEffect::Native { .. }) {
+                    return Err("native project effects require workbench version 3".to_owned());
+                }
                 effect.qicut_effect()?;
             }
             for (index, animation) in action.animations.iter().enumerate() {
-                if !matches!(
+                let supported = matches!(
                     animation.property,
                     QiCutAnimatedProperty::Position
                         | QiCutAnimatedProperty::Scale
@@ -274,9 +310,17 @@ impl QiCutDeclarativeWorkbench {
                         | QiCutAnimatedProperty::FilterBlurPx
                         | QiCutAnimatedProperty::FilterGlowPx
                         | QiCutAnimatedProperty::FilterDropShadow
-                ) || action.animations[..index]
-                    .iter()
-                    .any(|a| a.property == animation.property)
+                ) || (workbench.version >= 3
+                    && (animation.property.is_drop_shadow()
+                        || matches!(
+                            animation.property,
+                            QiCutAnimatedProperty::FaceRetouch { .. }
+                                | QiCutAnimatedProperty::FaceRetouchColor { .. }
+                        )));
+                if !supported
+                    || action.animations[..index]
+                        .iter()
+                        .any(|a| a.property == animation.property)
                     || animation.keyframes.is_empty()
                     || animation.keyframes.len() > 128
                 {

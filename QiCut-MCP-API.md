@@ -1669,6 +1669,8 @@ Supported properties cover position, scale, anchor and its axes, depth, rotation
 
 Actions also accept `gamma` with `value` (0.1–10), `glow` with `sigma_px` (0–64), `drop_shadow` with `offset_x_px`, `offset_y_px`, `sigma_px`, `color` (six RGB hex digits) and `alpha`, and `chroma_key` with `color`, `similarity`, `blend` and optional `edge`, `shrink`, `despill`. Chroma key uses the native OpenFilm RGB algorithm. All values use the project effect validator and its bounds.
 
+Version 3 also accepts complete project effects through `{"kind":"native","effect":{"kind":"filter_sepia","amount":0.3}}`. The nested object follows the `QiCutEffect` project schema and uses its validator. Version 3 supports FaceRetouch scalar and pigment animation channels and indexed drop-shadow tracks. Project validation still checks clip type, required effects, mask compatibility, referenced LUTs and keyframe times when applying the action. External model availability and asset-specific requirements remain applicable to native effects.
+
 ### Sequence look
 
 `preview.sequence_look` renders a timestamped PNG contact sheet into project exports. Supply project_id, expected_revision, sequence_id, output_name and count. Optional time_us selects exact samples. Optional from_us and to_us select a range sampled at count intervals. The combined result is limited to 200 distinct samples. The tool returns output path, dimensions and sample times. The CLI `qicut look` uses the same implementation.
