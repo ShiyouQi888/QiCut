@@ -75,6 +75,7 @@ const QICUT_STILL_STRIP_POLL_TIMER: usize = 5;
 const QICUT_STILL_CURSOR_PREVIEW_TIMER: usize = 6;
 const QICUT_STILL_MAX_MOMENTS: usize = 500;
 const QICUT_STILL_STRIP_MAX_CELLS: usize = 12;
+const QICUT_STILL_STRIP_BATCH_SIZE: usize = 3;
 const QICUT_STILL_STRIP_CELL_STEPS_US: [u64; 14] = [
     100_000,
     200_000,
@@ -1103,6 +1104,17 @@ fn qicut_schedule_strip_thumbnails(window: HWND, delay_ms: u32) {
     }
 }
 
+fn qicut_prioritize_strip_times(mut times: Vec<u64>, cursor_us: u64, dragging: bool) -> Vec<u64> {
+    times.sort_by_key(|time| (time.abs_diff(cursor_us), *time));
+    // Keep a scrub responsive while the pointer is moving. Fill the rest in small batches.
+    times.truncate(if dragging {
+        1
+    } else {
+        QICUT_STILL_STRIP_BATCH_SIZE
+    });
+    times
+}
+
 fn qicut_start_strip_thumbnail_worker(window: HWND) {
     let mut client = RECT::default();
     unsafe { GetClientRect(window, &mut client) };
@@ -1125,6 +1137,14 @@ fn qicut_start_strip_thumbnail_worker(window: HWND) {
                     .any(|(cached, _)| cached == time_us)
             })
             .collect::<Vec<_>>();
+        let missing = qicut_prioritize_strip_times(
+            missing,
+            state.strip_cursor_us,
+            matches!(
+                state.strip_drag.map(|drag| drag.mode),
+                Some(QiCutStillStripDragMode::Cursor)
+            ),
+        );
         (!missing.is_empty() && state.strip_receiver.is_none() && state.preview_receiver.is_none())
             .then_some((
                 state.project_id.clone(),
@@ -1462,7 +1482,10 @@ fn qicut_end_strip_drag(window: HWND) -> bool {
                 .unwrap_or(from_us);
             qicut_move_selected_candidate(window, from_us, to_us);
         }
-        QiCutStillStripDragMode::Cursor => qicut_schedule_cursor_preview(window),
+        QiCutStillStripDragMode::Cursor => {
+            qicut_schedule_cursor_preview(window);
+            qicut_schedule_strip_thumbnails(window, 200);
+        }
         QiCutStillStripDragMode::Pan => qicut_schedule_strip_thumbnails(window, 80),
         QiCutStillStripDragMode::Zoom => qicut_schedule_strip_thumbnails(window, 80),
     }
@@ -1507,7 +1530,7 @@ fn qicut_set_cursor(window: HWND, requested_us: u64, preview: bool) {
         {
             state.cursor_preview_pending = true;
         }
-        if view_changed {
+        if view_changed || preview {
             qicut_schedule_strip_thumbnails(window, 120);
         }
         unsafe { InvalidateRect(window, null(), 1) };
@@ -2436,4 +2459,23 @@ fn qicut_format_moment(time_us: u64) -> String {
 
 fn qicut_wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(test)]
+mod strip_priority_tests {
+    use super::qicut_prioritize_strip_times;
+
+    #[test]
+    fn nearby_frames_are_rendered_first_in_bounded_batches() {
+        let times = vec![0, 10, 20, 30, 40];
+        assert_eq!(
+            qicut_prioritize_strip_times(times.clone(), 27, false),
+            vec![30, 20, 40]
+        );
+        assert_eq!(qicut_prioritize_strip_times(times, 27, true), vec![30]);
+        assert_eq!(
+            qicut_prioritize_strip_times(vec![20, 10], 15, false),
+            vec![10, 20]
+        );
+    }
 }
