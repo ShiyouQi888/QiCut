@@ -562,6 +562,7 @@ where
         Ok(session) => session,
         Err(error)
             if previous_session.is_none()
+                || resume_method.is_none()
                 || error.starts_with("ACP session/resume:")
                 || error.starts_with("ACP session/load:") =>
         {

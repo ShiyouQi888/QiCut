@@ -304,7 +304,10 @@ pub(super) fn qicut_agent_service_models(
         process_slot,
         cancelled,
     ) {
-        return models.map(|models| (models, false));
+        return models.map(|models| {
+            let truncated = models.len() >= 500;
+            (models, truncated)
+        });
     }
     if service_id.starts_with("qicut-acp:") {
         return Err("The selected ACP agent is no longer installed".to_owned());
