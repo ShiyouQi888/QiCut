@@ -79,6 +79,8 @@ pub(crate) async fn qicut_look(request: QiCutLookRequest<'_>) -> anyhow::Result<
         .as_nanos();
     let mut temporary_frames = Vec::with_capacity(sample_times.len());
     let mut repeat_check = None;
+    let mut measurements = Vec::with_capacity(sample_times.len());
+    let mut previous_luma: Option<Vec<u8>> = None;
     let render_result: anyhow::Result<RgbaImage> = async {
         let columns = 3_u32.min(sample_times.len() as u32).max(1);
         let rows = (sample_times.len() as u32).div_ceil(columns);
@@ -106,6 +108,10 @@ pub(crate) async fn qicut_look(request: QiCutLookRequest<'_>) -> anyhow::Result<
                 )
                 .await?;
             let frame = image::open(&frame_path)?.to_rgba8();
+            let (measurement, luma) =
+                qicut_measure_look_sample(&frame, *time_us, previous_luma.as_deref());
+            measurements.push(measurement);
+            previous_luma = Some(luma);
             if index == 0 && request.verify_repeat {
                 let repeat_name = format!(".QiCut-look-{job_stamp}-repeat.png");
                 let repeat_path = store.resolve_export_path(&format!("exports/{repeat_name}"))?;
@@ -175,9 +181,40 @@ pub(crate) async fn qicut_look(request: QiCutLookRequest<'_>) -> anyhow::Result<
         "output": output_path,
         "width": output_width,
         "height": output_height,
-        "frames": sample_times.len()
-            ,"repeat_check": repeat_check
+        "frames": sample_times.len(),
+        "sample_measurements": measurements,
+        "repeat_check": repeat_check
     }))
+}
+
+fn qicut_measure_look_sample(
+    frame: &RgbaImage,
+    time_us: u64,
+    previous: Option<&[u8]>,
+) -> (serde_json::Value, Vec<u8>) {
+    let small = image::imageops::resize(frame, 64, 36, FilterType::Triangle);
+    let luma: Vec<u8> = small
+        .pixels()
+        .map(|p| {
+            let [r, g, b, _] = p.0;
+            ((54 * u32::from(r) + 183 * u32::from(g) + 19 * u32::from(b) + 128) / 256) as u8
+        })
+        .collect();
+    let mean = luma.iter().map(|&v| f64::from(v)).sum::<f64>() / luma.len() as f64;
+    let black_fraction = luma.iter().filter(|&&v| v <= 13).count() as f64 / luma.len() as f64;
+    let difference = previous.filter(|p| p.len() == luma.len()).map(|p| {
+        p.iter()
+            .zip(&luma)
+            .map(|(&a, &b)| f64::from(a.abs_diff(b)))
+            .sum::<f64>()
+            / luma.len() as f64
+    });
+    (
+        serde_json::json!({"time_us": time_us, "mean_luma": mean,
+        "black_fraction": black_fraction, "mostly_black": black_fraction >= 0.98,
+        "mean_absolute_luma_difference": difference}),
+        luma,
+    )
 }
 
 fn qicut_compare_look_frames(
@@ -324,6 +361,17 @@ fn qicut_draw_time_label(image: &mut RgbaImage, x: u32, y: u32, label: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn qicut_look_measures_black_and_sample_changes() {
+        let black = RgbaImage::from_pixel(64, 36, Rgba([0, 0, 0, 255]));
+        let white = RgbaImage::from_pixel(64, 36, Rgba([255, 255, 255, 255]));
+        let (first, luma) = qicut_measure_look_sample(&black, 0, None);
+        let (second, _) = qicut_measure_look_sample(&white, 1, Some(&luma));
+        assert_eq!(first["mostly_black"], true);
+        assert_eq!(second["mostly_black"], false);
+        assert_eq!(second["mean_absolute_luma_difference"], 255.0);
+    }
 
     #[test]
     fn qicut_look_preserves_portrait_and_wide_aspect_ratios() {
