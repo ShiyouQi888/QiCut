@@ -3431,6 +3431,20 @@ pub(super) fn qicut_selected_asset_display_name() -> Option<String> {
     }))
 }
 
+pub(super) fn qicut_selected_single_media_asset_id() -> Result<String, String> {
+    let state = qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    if state.busy {
+        return Err("Wait for the current media operation to finish".to_owned());
+    }
+    if state.selected_asset_ids.len() > 1 {
+        return Err("Select one project asset to save".to_owned());
+    }
+    state
+        .selected_asset_id
+        .clone()
+        .ok_or_else(|| "Select a project asset to save".to_owned())
+}
+
 pub(super) struct QiCutAssetMetadataSnapshot {
     pub(super) manifest_path: PathBuf,
     pub(super) project_id: String,
@@ -16687,6 +16701,200 @@ pub(super) fn qicut_copy_selected_timeline_clips() -> Result<usize, String> {
     state.timeline_clipboard = Some(clipboard);
     state.status = format!("Copied {count} timeline item(s)");
     Ok(count)
+}
+
+pub(super) fn qicut_save_selected_timeline_bundle(
+    hwnd: HWND,
+    directory: &str,
+) -> Result<(), String> {
+    let (store, project, sequence_id) = qicut_operation_context()?;
+    let clip_ids = {
+        let state =
+            qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+        if state.busy {
+            return Err("Wait for the current media operation to finish".to_owned());
+        }
+        if state.selected_clip_ids.is_empty() {
+            state
+                .selected_clip_id
+                .clone()
+                .into_iter()
+                .collect::<Vec<_>>()
+        } else {
+            state.selected_clip_ids.clone()
+        }
+    };
+    let clipboard = qicut_timeline_clipboard_with_captions(&project, &sequence_id, &clip_ids, &[])
+        .map_err(|error| error.to_string())?;
+    let mut ids = BTreeSet::new();
+    for item in &clipboard.items {
+        let QiCutClipSource::Asset { asset_id } = &item.snapshot.source else {
+            return Err("Composition clips cannot be saved as media bundles yet".to_owned());
+        };
+        if item.snapshot.visual.effects.iter().any(|effect| {
+            matches!(
+                effect,
+                QiCutEffect::Lut3d { .. }
+                    | QiCutEffect::ColorInputTransform { .. }
+                    | QiCutEffect::ColorOutputTransform { .. }
+            )
+        }) {
+            return Err(
+                "Clips with LUT dependencies cannot be saved as media bundles yet".to_owned(),
+            );
+        }
+        ids.insert(asset_id.clone());
+    }
+    let mut assets = Vec::new();
+    for id in ids {
+        let asset = project
+            .assets
+            .iter()
+            .find(|asset| asset.id == id)
+            .ok_or_else(|| "A selected clip references missing media".to_owned())?;
+        let path = store
+            .resolve_asset_path(&asset.relative_path)
+            .map_err(|error| error.to_string())?;
+        assets.push((id, path));
+    }
+    let name = format!("QiCut-Group-{:x}", qicut_timestamp());
+    let relative_path = if directory.is_empty() {
+        name
+    } else {
+        format!("{directory}/{name}")
+    };
+    let payload = serde_json::to_value(clipboard).map_err(|error| error.to_string())?;
+    let library = qicut_media::QiCutSavedMediaLibrary::for_current_user()
+        .map_err(|error| error.to_string())?;
+    qicut_mark_busy("Saving editable timeline bundle…")?;
+    let hwnd_token = hwnd as usize;
+    thread::spawn(move || {
+        let result = library
+            .save_bundle(&relative_path, payload, &assets)
+            .map(|()| QiCutUiOperationResult {
+                status: format!("Saved editable timeline bundle: {relative_path}"),
+                project: None,
+                selected_track_id: None,
+                selected_clip_id: None,
+                playhead_us: None,
+                preview: None,
+            })
+            .map_err(|error| error.to_string());
+        qicut_finish_operation(hwnd_token as HWND, result);
+    });
+    Ok(())
+}
+
+pub(super) fn qicut_spawn_take_saved_timeline(
+    hwnd: HWND,
+    relative_path: &str,
+) -> Result<(), String> {
+    let (store, project, sequence_id) = qicut_operation_context()?;
+    let at_us = qicut_current_playhead_us();
+    let library = qicut_media::QiCutSavedMediaLibrary::for_current_user()
+        .map_err(|error| error.to_string())?;
+    let bundle = library
+        .load_bundle(relative_path)
+        .map_err(|error| error.to_string())?;
+    let mut clipboard: QiCutTimelineClipboard =
+        serde_json::from_value(bundle.payload).map_err(|error| error.to_string())?;
+    if !clipboard.captions.is_empty() || clipboard.items.is_empty() {
+        return Err("The Saved bundle does not contain media clips".to_owned());
+    }
+    let stamp = qicut_timestamp();
+    let mapping = bundle
+        .assets
+        .iter()
+        .enumerate()
+        .map(|(index, (id, _))| (id.clone(), format!("saved_{stamp:x}_{index:x}")))
+        .collect::<BTreeMap<_, _>>();
+    let mut used = BTreeSet::new();
+    for item in &mut clipboard.items {
+        if item.snapshot.visual.effects.iter().any(|effect| {
+            matches!(
+                effect,
+                QiCutEffect::Lut3d { .. }
+                    | QiCutEffect::ColorInputTransform { .. }
+                    | QiCutEffect::ColorOutputTransform { .. }
+            )
+        }) {
+            return Err("The Saved bundle contains unsupported LUT dependencies".to_owned());
+        }
+        let QiCutClipSource::Asset { asset_id } = &mut item.snapshot.source else {
+            return Err("The Saved bundle contains an unsupported composition".to_owned());
+        };
+        used.insert(asset_id.clone());
+        *asset_id = mapping
+            .get(asset_id)
+            .cloned()
+            .ok_or_else(|| "The Saved bundle is missing an asset".to_owned())?;
+    }
+    if used.len() != mapping.len() {
+        return Err("The Saved bundle contains unused assets".to_owned());
+    }
+    clipboard.project_id.clear();
+    qicut_mark_busy("Taking editable Saved bundle…")?;
+    let hwnd_token = hwnd as usize;
+    thread::spawn(move || {
+        let result = (|| {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|error| error.to_string())?;
+            let probe = QiCutMediaProbe::from_environment();
+            let mut entries = Vec::with_capacity(bundle.assets.len());
+            for (id, path) in bundle.assets {
+                let analysis = runtime
+                    .block_on(qicut_analyze_media_import(&probe, &path))
+                    .map_err(|error| error.to_string())?;
+                let dimensions = analysis
+                    .media_info
+                    .video_streams
+                    .first()
+                    .and_then(|stream| {
+                        stream.width.zip(stream.height).map(|(width, height)| {
+                            qicut_project::QiCutAssetDimensions { width, height }
+                        })
+                    });
+                entries.push(QiCutMediaImportBatchEntry {
+                    asset_id: mapping
+                        .get(&id)
+                        .cloned()
+                        .ok_or_else(|| "Missing asset mapping".to_owned())?,
+                    source_path: path.to_string_lossy().into_owned(),
+                    kind: analysis.kind,
+                    duration_us: analysis.duration_us,
+                    media_dimensions: dimensions,
+                    media_probe: Some((&analysis.media_info).into()),
+                    provenance: None,
+                });
+            }
+            store
+                .import_media_files_with_timeline(
+                    entries,
+                    qicut_core::QiCutMediaTimelineImport {
+                        sequence_id,
+                        clipboard,
+                        at_us,
+                        target_track_id: None,
+                        mode: QiCutTimelinePasteMode::Place,
+                    },
+                    project.revision,
+                    &format!("desktop_saved_{stamp:x}"),
+                )
+                .map_err(|error| error.to_string())?;
+            Ok(QiCutUiOperationResult {
+                status: "Imported editable Saved bundle (one undo step)".to_owned(),
+                project: Some(store.snapshot().map_err(|error| error.to_string())?),
+                selected_track_id: None,
+                selected_clip_id: None,
+                playhead_us: Some(at_us),
+                preview: None,
+            })
+        })();
+        qicut_finish_operation(hwnd_token as HWND, result);
+    });
+    Ok(())
 }
 
 pub(super) fn qicut_cut_selected_timeline_clips() -> Result<(), String> {

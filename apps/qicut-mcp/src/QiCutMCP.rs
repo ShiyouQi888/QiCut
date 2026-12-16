@@ -147,10 +147,11 @@ use qicut_core::{
     QiCutCompositionKeyframeRef, QiCutCompositionLayerKeyframesBatch, QiCutCtfLutBakeQuality,
     QiCutEditCommand, QiCutFreezeFrameMode, QiCutFreezeFrameRequest, QiCutLinkedAssetRelink,
     QiCutMediaAssetInfo, QiCutMediaImportBatchEntry, QiCutMediaImportPlacementOptions,
-    QiCutMediaImportRequest, QiCutMutationResult, QiCutProjectStore, QiCutRippleTrimEdge,
-    QiCutTimelineClipKeyframesBatch, QiCutTimelineClipboard, QiCutTimelineKeyframeMutation,
-    QiCutTimelineKeyframeRef, QiCutTimelinePasteMode, QiCutTrackCaptionBatch, QiCutTrackClipBatch,
-    QiCutTrackTransitionBatch, QiCutUserMediaLocationStore, qicut_plan_media_import_timeline,
+    QiCutMediaImportRequest, QiCutMediaTimelineImport, QiCutMutationResult, QiCutProjectStore,
+    QiCutRippleTrimEdge, QiCutTimelineClipKeyframesBatch, QiCutTimelineClipboard,
+    QiCutTimelineKeyframeMutation, QiCutTimelineKeyframeRef, QiCutTimelinePasteMode,
+    QiCutTrackCaptionBatch, QiCutTrackClipBatch, QiCutTrackTransitionBatch,
+    QiCutUserMediaLocationStore, qicut_plan_media_import_timeline,
     qicut_timeline_clipboard_with_captions,
 };
 use qicut_elevenlabs_voice_clones::{
@@ -185,13 +186,14 @@ use qicut_ipc::{
     qicut_send_playback_control,
 };
 use qicut_media::{
-    QICUT_LOCAL_MEDIA_INDEX_FILENAME, QiCutMediaProbe, qicut_analyze_media_import,
-    qicut_browse_openfilm_library, qicut_build_local_media_index, qicut_builtin_sound,
-    qicut_find_local_media_index_entry, qicut_list_openfilm_library_categories,
-    qicut_openfilm_filter_effect, qicut_openfilm_library_item,
-    qicut_prepare_elevenlabs_voice_sample, qicut_prepare_inworld_voice_sample,
-    qicut_prepare_speech_upload, qicut_probe_local_media_index_entry, qicut_search_builtin_sounds,
-    qicut_search_local_media, qicut_search_local_media_index_page, qicut_search_openfilm_filters,
+    QICUT_LOCAL_MEDIA_INDEX_FILENAME, QiCutMediaProbe, QiCutSavedMediaLibrary,
+    qicut_analyze_media_import, qicut_browse_openfilm_library, qicut_build_local_media_index,
+    qicut_builtin_sound, qicut_find_local_media_index_entry,
+    qicut_list_openfilm_library_categories, qicut_openfilm_filter_effect,
+    qicut_openfilm_library_item, qicut_prepare_elevenlabs_voice_sample,
+    qicut_prepare_inworld_voice_sample, qicut_prepare_speech_upload,
+    qicut_probe_local_media_index_entry, qicut_search_builtin_sounds, qicut_search_local_media,
+    qicut_search_local_media_index_page, qicut_search_openfilm_filters,
     qicut_search_openfilm_library,
 };
 use qicut_openai_image::{
@@ -1254,6 +1256,131 @@ pub struct QiCutLocalMediaSearchInput {
     pub kind: Option<QiCutAssetKind>,
     /// Maximum result count from 1 through 100; defaults to 25.
     pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutSavedMediaListInput {
+    /// Project ID returned by project.inspect; the personal library is scoped to the local QiCut user.
+    pub project_id: String,
+    /// Library-relative folder path using `/`; omit or use an empty string for the library root.
+    #[schemars(length(max = 32768))]
+    pub directory: Option<String>,
+    /// Optional case-insensitive substring filter.
+    #[schemars(length(max = 256))]
+    pub query: Option<String>,
+    /// Stable result offset; defaults to 0.
+    pub offset: Option<usize>,
+    /// Number of entries from 1 through 100; defaults to 50.
+    #[schemars(range(min = 1, max = 100))]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutSavedMediaSearchInput {
+    pub project_id: String,
+    /// Case-insensitive substring matched against library-relative paths.
+    #[schemars(length(max = 256))]
+    pub query: String,
+    pub offset: Option<usize>,
+    #[schemars(range(min = 1, max = 100))]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutSavedMediaCreateFolderInput {
+    pub project_id: String,
+    /// New library-relative folder path using `/`; parent folders must already exist.
+    #[schemars(length(min = 1, max = 32768))]
+    pub relative_path: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutSavedMediaSaveAssetInput {
+    pub project_id: String,
+    /// Registered QiCut project asset to copy into the personal library.
+    #[schemars(length(min = 1, max = 128))]
+    pub asset_id: String,
+    /// Destination library-relative path including the desired filename; parent folder must exist.
+    #[schemars(length(min = 1, max = 32768))]
+    pub relative_path: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutSavedMediaMoveInput {
+    pub project_id: String,
+    /// Existing library-relative file path.
+    #[schemars(length(min = 1, max = 32768))]
+    pub source_relative_path: String,
+    /// Destination library-relative file path; existing items are never replaced.
+    #[schemars(length(min = 1, max = 32768))]
+    pub destination_relative_path: String,
+    /// Move a folder or editable bundle instead of a file.
+    #[serde(default)]
+    pub folder: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutSavedMediaRemoveInput {
+    pub project_id: String,
+    /// Existing library-relative file or folder path.
+    #[schemars(length(min = 1, max = 32768))]
+    pub relative_path: String,
+    /// Set true to remove an empty folder; non-empty folders are rejected.
+    pub folder: Option<bool>,
+    /// Set true to remove a recognized editable bundle and its declared files.
+    pub bundle: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutSavedMediaImportInput {
+    pub project_id: String,
+    /// Current QiCut project revision returned by project.inspect.
+    pub expected_revision: u64,
+    /// New stable QiCut project asset ID.
+    #[schemars(length(min = 1, max = 128))]
+    pub asset_id: String,
+    /// Existing library-relative file path returned by media.saved.list/search.
+    #[schemars(length(min = 1, max = 32768))]
+    pub relative_path: String,
+    /// Unique operation key; retries with the same arguments return the original mutation receipt.
+    #[schemars(length(min = 1, max = 128))]
+    pub operation_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutSavedTimelineSaveInput {
+    pub project_id: String,
+    pub sequence_id: String,
+    /// Selected media clip IDs; composition clips and external LUT dependencies are currently rejected.
+    #[schemars(length(min = 1, max = 999))]
+    pub clip_ids: Vec<String>,
+    /// New library-relative bundle folder path. Its parent must exist.
+    #[schemars(length(min = 1, max = 32768))]
+    pub relative_path: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutSavedTimelineTakeInput {
+    pub project_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    pub sequence_id: String,
+    /// Saved bundle folder path.
+    pub relative_path: String,
+    /// Map each source asset ID in the bundle to a unique new destination project asset ID.
+    pub asset_id_map: BTreeMap<String, String>,
+    pub at_us: u64,
+    pub target_track_id: Option<String>,
+    #[serde(default)]
+    pub mode: QiCutTimelinePasteMode,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutSavedTimelineInspectInput {
+    pub project_id: String,
+    /// Saved editable bundle folder returned by media.saved.list or media.saved.search.
+    #[schemars(length(min = 1, max = 32768))]
+    pub relative_path: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -6720,6 +6847,13 @@ impl QiCutMcpServer {
                 "asset.relink_link",
                 "asset.relink_links",
                 "media.search_local",
+                "media.saved.list",
+                "media.saved.search",
+                "media.saved.create_folder",
+                "media.saved.save_asset",
+                "media.saved.move_file",
+                "media.saved.remove",
+                "media.saved.import",
                 "media.brave_web_search",
                 "media.keenable_web_search",
                 "media.keenable_web_extract",
@@ -6878,6 +7012,9 @@ impl QiCutMcpServer {
                 "timeline.ripple_delete_clips",
                 "timeline.clipboard.get",
                 "timeline.clipboard.paste",
+                "timeline.saved.save",
+                "timeline.saved.inspect",
+                "timeline.saved.take",
                 "timeline.duplicate_clips",
                 "clip.split",
                 "clip.delete",
@@ -22481,6 +22618,542 @@ impl QiCutMcpServer {
             "clear_tool": "clip.motion_preset.clear",
             "clear_scope": "restores the prior loop animation keyframes in the replaced interval"
         }))
+    }
+
+    #[tool(
+        name = "timeline.saved.save",
+        description = "Save selected editable media clips as a self-contained personal Saved bundle. Preserves clip visual/audio settings, keyframes, relative timing, lane metadata and links within the selection. Copies each distinct project asset into the bundle; supports up to 32 assets. Composition sources and LUT effects are rejected because their dependencies are not bundled. No project mutation."
+    )]
+    async fn timeline_saved_save(
+        &self,
+        Parameters(input): Parameters<QiCutSavedTimelineSaveInput>,
+    ) -> Json<QiCutToolResponse> {
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        let clipboard = match qicut_timeline_clipboard_with_captions(
+            &project,
+            &input.sequence_id,
+            &input.clip_ids,
+            &[],
+        ) {
+            Ok(clipboard) => clipboard,
+            Err(error) => return Self::response_error(error.code(), error.to_string()),
+        };
+        let mut asset_ids = BTreeSet::new();
+        for item in &clipboard.items {
+            let QiCutClipSource::Asset { asset_id } = &item.snapshot.source else {
+                return Self::response_error(
+                    "UNSUPPORTED_BUNDLE",
+                    "Composition clips cannot yet be saved in a media bundle.",
+                );
+            };
+            if item.snapshot.visual.effects.iter().any(|effect| {
+                matches!(
+                    effect,
+                    QiCutEffect::Lut3d { .. }
+                        | QiCutEffect::ColorInputTransform { .. }
+                        | QiCutEffect::ColorOutputTransform { .. }
+                )
+            }) {
+                return Self::response_error(
+                    "UNSUPPORTED_BUNDLE",
+                    "Clips with LUT dependencies cannot yet be saved in a media bundle.",
+                );
+            }
+            asset_ids.insert(asset_id.clone());
+        }
+        if asset_ids.len() > 32 {
+            return Self::response_error(
+                "UNSUPPORTED_BUNDLE",
+                "A Saved bundle supports at most 32 distinct assets.",
+            );
+        }
+        let mut assets = Vec::with_capacity(asset_ids.len());
+        for asset_id in asset_ids {
+            let Some(asset) = project.assets.iter().find(|asset| asset.id == asset_id) else {
+                return Self::response_error(
+                    "ASSET_NOT_FOUND",
+                    "A selected clip references missing media.",
+                );
+            };
+            let path = match self.store.resolve_asset_path(&asset.relative_path) {
+                Ok(path) => path,
+                Err(error) => return Self::response_error(error.code(), error.to_string()),
+            };
+            assets.push((asset_id, path));
+        }
+        let payload = match serde_json::to_value(clipboard) {
+            Ok(payload) => payload,
+            Err(error) => return Self::response_error("SERIALIZATION_ERROR", error.to_string()),
+        };
+        let path = input.relative_path;
+        let response_path = path.clone();
+        let asset_count = assets.len();
+        match tokio::task::spawn_blocking(move || {
+            QiCutSavedMediaLibrary::for_current_user()?.save_bundle(&path, payload, &assets)
+        })
+        .await
+        {
+            Ok(Ok(())) => Self::response_ok(
+                json!({ "relative_path": response_path, "asset_count": asset_count }),
+            ),
+            Ok(Err(error)) => Self::response_error("SAVED_BUNDLE_SAVE_FAILED", error.to_string()),
+            Err(error) => Self::response_error("SAVED_BUNDLE_SAVE_FAILED", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "timeline.saved.inspect",
+        description = "Inspect a QiCut Saved editable timeline bundle without modifying a project. Returns source asset IDs needed for timeline.saved.take and clip timing, lane and animation snapshots. Bundled filesystem paths are never exposed.",
+        annotations(read_only_hint = true)
+    )]
+    async fn timeline_saved_inspect(
+        &self,
+        Parameters(input): Parameters<QiCutSavedTimelineInspectInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let bundle = match QiCutSavedMediaLibrary::for_current_user()
+            .and_then(|library| library.load_bundle(&input.relative_path))
+        {
+            Ok(bundle) => bundle,
+            Err(error) => {
+                return Self::response_error("SAVED_BUNDLE_INSPECT_FAILED", error.to_string());
+            }
+        };
+        let clipboard: QiCutTimelineClipboard = match serde_json::from_value(bundle.payload) {
+            Ok(clipboard) => clipboard,
+            Err(error) => return Self::response_error("INVALID_SAVED_BUNDLE", error.to_string()),
+        };
+        Self::response_ok(json!({
+            "relative_path": input.relative_path,
+            "asset_ids": bundle.assets.into_iter().map(|(id, _)| id).collect::<Vec<_>>(),
+            "clipboard": clipboard
+        }))
+    }
+
+    #[tool(
+        name = "timeline.saved.take",
+        description = "Copy a Saved editable media bundle into this project and place its clips at at_us in one revision checked undoable transaction. Supply an asset_id_map for every original bundled asset, with unique new destination IDs. Preserves relative timing, lane metadata, internal links and keyframes. Supports media clips without LUTs; composition dependencies are rejected."
+    )]
+    async fn timeline_saved_take(
+        &self,
+        Parameters(input): Parameters<QiCutSavedTimelineTakeInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let library = match QiCutSavedMediaLibrary::for_current_user() {
+            Ok(library) => library,
+            Err(error) => {
+                return Self::response_error("SAVED_BUNDLE_TAKE_FAILED", error.to_string());
+            }
+        };
+        let bundle = match library.load_bundle(&input.relative_path) {
+            Ok(bundle) => bundle,
+            Err(error) => {
+                return Self::response_error("SAVED_BUNDLE_TAKE_FAILED", error.to_string());
+            }
+        };
+        let mut clipboard: QiCutTimelineClipboard = match serde_json::from_value(bundle.payload) {
+            Ok(clipboard) => clipboard,
+            Err(error) => return Self::response_error("INVALID_SAVED_BUNDLE", error.to_string()),
+        };
+        if !clipboard.captions.is_empty()
+            || clipboard.items.is_empty()
+            || input.asset_id_map.len() != bundle.assets.len()
+        {
+            return Self::response_error(
+                "INVALID_SAVED_BUNDLE",
+                "Bundle clips and asset mapping must be complete.",
+            );
+        }
+        let mut used = BTreeSet::new();
+        for item in &mut clipboard.items {
+            if item.snapshot.visual.effects.iter().any(|effect| {
+                matches!(
+                    effect,
+                    QiCutEffect::Lut3d { .. }
+                        | QiCutEffect::ColorInputTransform { .. }
+                        | QiCutEffect::ColorOutputTransform { .. }
+                )
+            }) {
+                return Self::response_error(
+                    "INVALID_SAVED_BUNDLE",
+                    "Saved clip contains an unsupported LUT dependency.",
+                );
+            }
+            let QiCutClipSource::Asset { asset_id } = &mut item.snapshot.source else {
+                return Self::response_error(
+                    "INVALID_SAVED_BUNDLE",
+                    "Saved clip must reference bundled media.",
+                );
+            };
+            let Some(destination) = input.asset_id_map.get(asset_id) else {
+                return Self::response_error(
+                    "INVALID_ASSET_MAP",
+                    "Missing a bundled asset ID mapping.",
+                );
+            };
+            used.insert(asset_id.clone());
+            *asset_id = destination.clone();
+        }
+        if used.len() != bundle.assets.len() {
+            return Self::response_error(
+                "INVALID_ASSET_MAP",
+                "Bundle contains missing or unused assets.",
+            );
+        }
+        // Force snapshot paste even when the source project is still open.
+        clipboard.project_id = String::new();
+        let mut entries = Vec::with_capacity(bundle.assets.len());
+        let probe = QiCutMediaProbe::from_environment();
+        for (source_id, path) in bundle.assets {
+            let Some(asset_id) = input.asset_id_map.get(&source_id).cloned() else {
+                return Self::response_error(
+                    "INVALID_ASSET_MAP",
+                    "Missing a bundled asset ID mapping.",
+                );
+            };
+            let analysis = match qicut_analyze_media_import(&probe, &path).await {
+                Ok(analysis) => analysis,
+                Err(error) => return Self::response_error("MEDIA_PROBE_FAILED", error.to_string()),
+            };
+            let dimensions = analysis
+                .media_info
+                .video_streams
+                .first()
+                .and_then(|stream| {
+                    stream.width.zip(stream.height).map(|(width, height)| {
+                        qicut_project::QiCutAssetDimensions { width, height }
+                    })
+                });
+            entries.push(QiCutMediaImportBatchEntry {
+                asset_id,
+                source_path: path.to_string_lossy().into_owned(),
+                kind: analysis.kind,
+                duration_us: analysis.duration_us,
+                media_dimensions: dimensions,
+                media_probe: Some((&analysis.media_info).into()),
+                provenance: None,
+            });
+        }
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.import_media_files_with_timeline(
+                entries,
+                QiCutMediaTimelineImport {
+                    sequence_id: input.sequence_id,
+                    clipboard,
+                    at_us: input.at_us,
+                    target_track_id: input.target_track_id,
+                    mode: input.mode,
+                },
+                input.expected_revision,
+                &input.operation_id,
+            )
+        })
+        .await
+        {
+            Ok(Ok((assets, mutation))) => {
+                Self::response_ok(json!({ "assets": assets, "mutation": mutation }))
+            }
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "media.saved.list",
+        description = "List one folder in QiCut's persistent per-user Saved media library. Paths are library-relative with `/` separators. This only reads local Saved contents, caps each page at 100 entries, and does not expose absolute filesystem paths. Use media.saved.search for a bounded recursive search.",
+        annotations(read_only_hint = true)
+    )]
+    async fn media_saved_list(
+        &self,
+        Parameters(input): Parameters<QiCutSavedMediaListInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let directory = input.directory.unwrap_or_default();
+        let query = input.query.unwrap_or_default();
+        let offset = input.offset.unwrap_or(0);
+        let limit = input.limit.unwrap_or(50);
+        match tokio::task::spawn_blocking(move || {
+            QiCutSavedMediaLibrary::for_current_user()?.list(&directory, &query, offset, limit)
+        })
+        .await
+        {
+            Ok(Ok(page)) => Self::response_ok(json!(page)),
+            Ok(Err(error)) => Self::response_error("SAVED_MEDIA_LIST_FAILED", error.to_string()),
+            Err(error) => Self::response_error(
+                "SAVED_MEDIA_LIST_FAILED",
+                format!("Saved media listing task failed: {error}"),
+            ),
+        }
+    }
+
+    #[tool(
+        name = "media.saved.search",
+        description = "Search the QiCut per-user Saved media library recursively. Traversal does not follow symbolic links and is capped at 20,000 entries and depth 12; results are paginated in stable path order. Returned paths are relative to the Saved library and can be passed directly to media.saved.import.",
+        annotations(read_only_hint = true)
+    )]
+    async fn media_saved_search(
+        &self,
+        Parameters(input): Parameters<QiCutSavedMediaSearchInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let query = input.query;
+        let offset = input.offset.unwrap_or(0);
+        let limit = input.limit.unwrap_or(50);
+        match tokio::task::spawn_blocking(move || {
+            QiCutSavedMediaLibrary::for_current_user()?.search(&query, offset, limit)
+        })
+        .await
+        {
+            Ok(Ok(page)) => Self::response_ok(json!(page)),
+            Ok(Err(error)) => Self::response_error("SAVED_MEDIA_SEARCH_FAILED", error.to_string()),
+            Err(error) => Self::response_error(
+                "SAVED_MEDIA_SEARCH_FAILED",
+                format!("Saved media search task failed: {error}"),
+            ),
+        }
+    }
+
+    #[tool(
+        name = "media.saved.create_folder",
+        description = "Create one folder in QiCut's per-user Saved media library. The parent folder must already exist. Paths are relative, symlinks and traversal components are rejected, and existing entries are never replaced."
+    )]
+    async fn media_saved_create_folder(
+        &self,
+        Parameters(input): Parameters<QiCutSavedMediaCreateFolderInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let relative_path = input.relative_path;
+        match tokio::task::spawn_blocking(move || {
+            QiCutSavedMediaLibrary::for_current_user()?.create_folder(&relative_path)
+        })
+        .await
+        {
+            Ok(Ok(entry)) => Self::response_ok(json!({ "entry": entry })),
+            Ok(Err(error)) => Self::response_error("SAVED_MEDIA_CREATE_FAILED", error.to_string()),
+            Err(error) => Self::response_error(
+                "SAVED_MEDIA_CREATE_FAILED",
+                format!("Saved media folder task failed: {error}"),
+            ),
+        }
+    }
+
+    #[tool(
+        name = "media.saved.save_asset",
+        description = "Copy one registered asset from the selected QiCut project into the user's persistent Saved media library. The source must already be a project asset; no arbitrary source path is accepted. Supply a unique library-relative destination including filename. Files are streamed and never overwrite existing Saved items."
+    )]
+    async fn media_saved_save_asset(
+        &self,
+        Parameters(input): Parameters<QiCutSavedMediaSaveAssetInput>,
+    ) -> Json<QiCutToolResponse> {
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        let Some(asset) = project
+            .assets
+            .iter()
+            .find(|asset| asset.id == input.asset_id)
+        else {
+            return Self::response_error(
+                "ASSET_NOT_FOUND",
+                "The requested project asset does not exist.",
+            );
+        };
+        let source_path = match self.store.resolve_asset_path(&asset.relative_path) {
+            Ok(path) => path,
+            Err(error) => return Self::response_error(error.code(), error.to_string()),
+        };
+        let relative_path = input.relative_path;
+        let asset_id = input.asset_id;
+        match tokio::task::spawn_blocking(move || {
+            let entry = QiCutSavedMediaLibrary::for_current_user()?
+                .add_file(&source_path, &relative_path)?;
+            Ok::<_, qicut_media::QiCutSavedMediaLibraryError>(entry)
+        })
+        .await
+        {
+            Ok(Ok(entry)) => Self::response_ok(json!({
+                "asset_id": asset_id,
+                "entry": entry,
+                "saved_copy_is_independent": true
+            })),
+            Ok(Err(error)) => Self::response_error("SAVED_MEDIA_SAVE_FAILED", error.to_string()),
+            Err(error) => Self::response_error(
+                "SAVED_MEDIA_SAVE_FAILED",
+                format!("Saved asset copy task failed: {error}"),
+            ),
+        }
+    }
+
+    #[tool(
+        name = "media.saved.move_file",
+        description = "Move or rename one file, folder, or editable bundle within QiCut's per-user Saved library. Set folder=true for folders or bundles. Both paths are library-relative, the destination parent must exist, and an existing destination is rejected."
+    )]
+    async fn media_saved_move_file(
+        &self,
+        Parameters(input): Parameters<QiCutSavedMediaMoveInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let source_relative_path = input.source_relative_path;
+        let destination_relative_path = input.destination_relative_path;
+        let folder = input.folder;
+        match tokio::task::spawn_blocking(move || {
+            let library = QiCutSavedMediaLibrary::for_current_user()?;
+            if folder {
+                library.move_folder(&source_relative_path, &destination_relative_path)
+            } else {
+                library.move_file(&source_relative_path, &destination_relative_path)
+            }
+        })
+        .await
+        {
+            Ok(Ok(entry)) => Self::response_ok(json!({ "entry": entry })),
+            Ok(Err(error)) => Self::response_error("SAVED_MEDIA_MOVE_FAILED", error.to_string()),
+            Err(error) => Self::response_error(
+                "SAVED_MEDIA_MOVE_FAILED",
+                format!("Saved media move task failed: {error}"),
+            ),
+        }
+    }
+
+    #[tool(
+        name = "media.saved.remove",
+        description = "Remove one file, empty folder, or recognized editable bundle from QiCut's per-user Saved library. Set folder=true for an empty folder or bundle=true for a bundle. Bundle deletion rejects unexpected files; symlinks and paths outside the library are rejected."
+    )]
+    async fn media_saved_remove(
+        &self,
+        Parameters(input): Parameters<QiCutSavedMediaRemoveInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let relative_path = input.relative_path;
+        let response_path = relative_path.clone();
+        let folder = input.folder.unwrap_or(false);
+        let bundle = input.bundle.unwrap_or(false);
+        if folder && bundle {
+            return Self::response_error("INVALID_OPERATION", "Choose folder or bundle, not both.");
+        }
+        match tokio::task::spawn_blocking(move || {
+            let library = QiCutSavedMediaLibrary::for_current_user()?;
+            if bundle {
+                library.remove_bundle(&relative_path)?;
+            } else if folder {
+                library.remove_empty_folder(&relative_path)?;
+            } else {
+                library.remove_file(&relative_path)?;
+            }
+            Ok::<_, qicut_media::QiCutSavedMediaLibraryError>(())
+        })
+        .await
+        {
+            Ok(Ok(())) => Self::response_ok(json!({
+                "removed": response_path,
+                "folder": folder,
+                "bundle": bundle
+            })),
+            Ok(Err(error)) => Self::response_error("SAVED_MEDIA_REMOVE_FAILED", error.to_string()),
+            Err(error) => Self::response_error(
+                "SAVED_MEDIA_REMOVE_FAILED",
+                format!("Saved media removal task failed: {error}"),
+            ),
+        }
+    }
+
+    #[tool(
+        name = "media.saved.import",
+        description = "Probe and copy one file from the per-user Saved media library into the authorized QiCut project's managed media folder, then register it as an asset. Provide an exact relative_path returned by media.saved.list/search. This is a revision-checked project mutation; network media and arbitrary filesystem paths are not accepted."
+    )]
+    async fn media_saved_import(
+        &self,
+        Parameters(input): Parameters<QiCutSavedMediaImportInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        if input.operation_id.is_empty() || input.operation_id.len() > 128 {
+            return Self::response_error(
+                "INVALID_OPERATION",
+                "operation_id must contain 1-128 characters",
+            );
+        }
+        let library = match QiCutSavedMediaLibrary::for_current_user() {
+            Ok(library) => library,
+            Err(error) => {
+                return Self::response_error("SAVED_MEDIA_IMPORT_FAILED", error.to_string());
+            }
+        };
+        let source_path = match library.resolve_file(&input.relative_path) {
+            Ok(path) => path,
+            Err(error) => {
+                return Self::response_error("SAVED_MEDIA_IMPORT_FAILED", error.to_string());
+            }
+        };
+        let analysis =
+            match qicut_analyze_media_import(&QiCutMediaProbe::from_environment(), &source_path)
+                .await
+            {
+                Ok(analysis) => analysis,
+                Err(qicut_media::QiCutMediaImportAnalysisError::Probe(error)) => {
+                    return Self::response_error("MEDIA_PROBE_FAILED", error.to_string());
+                }
+                Err(qicut_media::QiCutMediaImportAnalysisError::UnsupportedMedia) => {
+                    return Self::response_error(
+                        "UNSUPPORTED_MEDIA",
+                        "FFprobe did not find a supported audio or video stream.",
+                    );
+                }
+            };
+        let media_dimensions = analysis
+            .media_info
+            .video_streams
+            .first()
+            .and_then(|stream| {
+                stream
+                    .width
+                    .zip(stream.height)
+                    .map(|(width, height)| qicut_project::QiCutAssetDimensions { width, height })
+            });
+        let request = QiCutMediaImportRequest {
+            media_dimensions,
+            media_probe: Some((&analysis.media_info).into()),
+            asset_id: input.asset_id,
+            kind: analysis.kind,
+            duration_us: analysis.duration_us,
+            expected_revision: input.expected_revision,
+            operation_id: input.operation_id,
+            provenance: None,
+        };
+        let store = self.store.clone();
+        match tokio::task::spawn_blocking(move || {
+            store.import_media_file_with_provenance(source_path, request)
+        })
+        .await
+        {
+            Ok(Ok((asset, mutation))) => Self::response_ok(json!({
+                "asset": asset,
+                "mutation": mutation,
+                "media_info": analysis.media_info
+            })),
+            Ok(Err(error)) => Self::response_error(error.code(), error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
     }
 
     #[tool(

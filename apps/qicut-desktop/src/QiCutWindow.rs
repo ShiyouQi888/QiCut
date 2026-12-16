@@ -70,6 +70,7 @@ use std::{
     mem::size_of,
     os::windows::ffi::OsStringExt,
     path::{Path, PathBuf},
+    process::Command,
     ptr::{null, null_mut},
     sync::{
         Mutex,
@@ -306,6 +307,7 @@ const QICUT_MENU_LOCAL_INDEX_BROWSE: u32 = 6_204;
 const QICUT_MENU_LOCAL_INDEX_PREVIOUS: u32 = 6_205;
 const QICUT_MENU_LOCAL_INDEX_NEXT: u32 = 6_206;
 const QICUT_MENU_LOCAL_INDEX_HIDE_GRID: u32 = 6_207;
+const QICUT_MENU_OPEN_SAVED_MEDIA: u32 = 6_209;
 const QICUT_MENU_LOCAL_INDEX_PREVIEW_BASE: u32 = 8_000;
 const QICUT_MENU_LOCAL_INDEX_ITEM_BASE: u32 = 9_000;
 const QICUT_LOCAL_INDEX_PAGE_SIZE: usize = 30;
@@ -9191,6 +9193,21 @@ fn qicut_show_sound_library_menu(hwnd: HWND) -> Result<(), String> {
         {
             return Err("Windows could not add the community library command".to_owned());
         }
+        labels.push(qicut_wide("Browse QiCut Saved Media…"));
+        if unsafe {
+            AppendMenuW(
+                menu,
+                MF_STRING,
+                QICUT_MENU_OPEN_SAVED_MEDIA as usize,
+                labels
+                    .last()
+                    .ok_or_else(|| "Saved media label was not created".to_owned())?
+                    .as_ptr(),
+            )
+        } == 0
+        {
+            return Err("Windows could not add the Saved media command".to_owned());
+        }
         if qicut_editor::qicut_library_preview_active() {
             if unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) } == 0 {
                 return Err("Windows could not add the preview control separator".to_owned());
@@ -9232,6 +9249,8 @@ fn qicut_show_sound_library_menu(hwnd: HWND) -> Result<(), String> {
         unsafe { InvalidateRect(hwnd, null(), 0) };
     } else if command == QICUT_MENU_OPENFILM_COMMUNITY {
         qicut_community_library_dialog::qicut_open(hwnd)?;
+    } else if command == QICUT_MENU_OPEN_SAVED_MEDIA {
+        qicut_show_saved_media_menu(hwnd)?;
     } else if (QICUT_MENU_OPENFILM_CATEGORY_BASE..QICUT_MENU_OPENFILM_CATEGORY_BASE + 3)
         .contains(&command)
     {
@@ -9241,6 +9260,155 @@ fn qicut_show_sound_library_menu(hwnd: HWND) -> Result<(), String> {
         qicut_show_openfilm_group_menu(hwnd, category)?;
     }
     Ok(())
+}
+
+fn qicut_open_saved_media_folder() -> Result<(), String> {
+    let library = qicut_media::QiCutSavedMediaLibrary::for_current_user()
+        .map_err(|error| error.to_string())?;
+    Command::new("explorer.exe")
+        .arg(library.root())
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("Windows could not open the QiCut Saved media folder: {error}"))
+}
+
+fn qicut_show_saved_media_menu(hwnd: HWND) -> Result<(), String> {
+    const ROOT: u32 = 26_000;
+    const PARENT: u32 = 26_001;
+    const PREVIOUS: u32 = 26_002;
+    const NEXT: u32 = 26_003;
+    const OPEN_FOLDER: u32 = 26_004;
+    const SAVE_SELECTED: u32 = 26_005;
+    const SAVE_TIMELINE: u32 = 26_006;
+    const ITEM: u32 = 26_100;
+    const PAGE_SIZE: usize = 40;
+    let library = qicut_media::QiCutSavedMediaLibrary::for_current_user()
+        .map_err(|error| error.to_string())?;
+    let mut directory = String::new();
+    let mut offset = 0;
+    loop {
+        let page = library
+            .list(&directory, "", offset, PAGE_SIZE)
+            .map_err(|error| error.to_string())?;
+        let menu = unsafe { CreatePopupMenu() };
+        if menu.is_null() {
+            return Err("Windows could not create the Saved media menu".to_owned());
+        }
+        let result = (|| {
+            let append = |flags, command: usize, label: &str| {
+                let label = qicut_wide(label);
+                if unsafe { AppendMenuW(menu, flags, command, label.as_ptr()) } == 0 {
+                    Err("Windows could not populate the Saved media menu".to_owned())
+                } else {
+                    Ok(())
+                }
+            };
+            append(MF_STRING | MF_GRAYED, 0, &format!("Saved / {directory}"))?;
+            if !directory.is_empty() {
+                append(MF_STRING, ROOT as usize, "Go to root")?;
+                append(MF_STRING, PARENT as usize, "Go to parent")?;
+            }
+            append(
+                MF_STRING,
+                OPEN_FOLDER as usize,
+                "Open folder in File Explorer…",
+            )?;
+            append(
+                MF_STRING,
+                SAVE_SELECTED as usize,
+                "Save selected project asset here",
+            )?;
+            append(
+                MF_STRING,
+                SAVE_TIMELINE as usize,
+                "Save selected timeline clips here",
+            )?;
+            if unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) } == 0 {
+                return Err("Windows could not add the Saved media separator".to_owned());
+            }
+            for (index, entry) in page.entries.iter().enumerate() {
+                let prefix = match entry.kind {
+                    qicut_media::QiCutSavedMediaEntryKind::Folder => "[Folder] ",
+                    qicut_media::QiCutSavedMediaEntryKind::Bundle => "[Editable bundle] ",
+                    qicut_media::QiCutSavedMediaEntryKind::File => "",
+                };
+                append(
+                    MF_STRING,
+                    ITEM as usize + index,
+                    &format!("{prefix}{}", entry.name),
+                )?;
+            }
+            if offset > 0 {
+                append(MF_STRING, PREVIOUS as usize, "Previous page")?;
+            }
+            if offset.saturating_add(PAGE_SIZE) < page.total_matches {
+                append(MF_STRING, NEXT as usize, "Next page")?;
+            }
+            qicut_track_library_menu(hwnd, menu)
+        })();
+        unsafe { DestroyMenu(menu) };
+        match result? {
+            0 => return Ok(()),
+            ROOT => {
+                directory.clear();
+                offset = 0;
+            }
+            PARENT => {
+                directory = directory
+                    .rsplit_once('/')
+                    .map_or_else(String::new, |(parent, _)| parent.to_owned());
+                offset = 0;
+            }
+            PREVIOUS => offset = offset.saturating_sub(PAGE_SIZE),
+            NEXT => offset = offset.saturating_add(PAGE_SIZE),
+            OPEN_FOLDER => return qicut_open_saved_media_folder(),
+            SAVE_TIMELINE => {
+                return qicut_editor::qicut_save_selected_timeline_bundle(hwnd, &directory);
+            }
+            SAVE_SELECTED => {
+                let asset_id = qicut_editor::qicut_selected_single_media_asset_id()?;
+                let source = qicut_editor::qicut_resolve_asset_media_info_path(&asset_id)?;
+                let name = source
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .ok_or_else(|| "The selected asset has no valid filename".to_owned())?;
+                let destination = if directory.is_empty() {
+                    name.to_owned()
+                } else {
+                    format!("{directory}/{name}")
+                };
+                let hwnd_token = hwnd as usize;
+                qicut_set_status("Saving asset to QiCut Saved media…".to_owned());
+                std::thread::spawn(move || {
+                    let result = library.add_file(&source, &destination);
+                    qicut_set_status(match result {
+                        Ok(entry) => format!("Saved media: {}", entry.relative_path),
+                        Err(error) => format!("Could not save media: {error}"),
+                    });
+                    unsafe { PostMessageW(hwnd_token as HWND, QICUT_WM_REFRESH, 0, 0) };
+                });
+                return Ok(());
+            }
+            command if command >= ITEM && (command - ITEM) < page.entries.len() as u32 => {
+                let entry = &page.entries[(command - ITEM) as usize];
+                if entry.kind == qicut_media::QiCutSavedMediaEntryKind::Folder {
+                    directory = entry.relative_path.clone();
+                    offset = 0;
+                } else if entry.kind == qicut_media::QiCutSavedMediaEntryKind::Bundle {
+                    return qicut_editor::qicut_spawn_take_saved_timeline(
+                        hwnd,
+                        &entry.relative_path,
+                    );
+                } else {
+                    let path = library
+                        .resolve_file(&entry.relative_path)
+                        .map_err(|error| error.to_string())?;
+                    return qicut_editor::qicut_spawn_import(hwnd, path);
+                }
+            }
+            _ => return Err("Windows returned an unknown Saved media command".to_owned()),
+        }
+    }
 }
 
 fn qicut_show_openfilm_group_menu(hwnd: HWND, category: &str) -> Result<(), String> {

@@ -37,6 +37,13 @@ pub use qicut_voice_sample::{
     qicut_prepare_inworld_voice_sample,
 };
 
+#[path = "QiCutSavedMediaLibrary.rs"]
+mod qicut_saved_media_library;
+pub use qicut_saved_media_library::{
+    QiCutSavedMediaEntry, QiCutSavedMediaEntryKind, QiCutSavedMediaLibrary,
+    QiCutSavedMediaLibraryError, QiCutSavedMediaPage,
+};
+
 const QICUT_FFPROBE_TIMEOUT: Duration = Duration::from_secs(30);
 const QICUT_SPEECH_PREPARATION_TIMEOUT: Duration = Duration::from_secs(600);
 const QICUT_LOCAL_CATALOG_MAX_ENTRIES: usize = 20_000;

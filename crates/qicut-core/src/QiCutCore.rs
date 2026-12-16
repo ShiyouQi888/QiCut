@@ -159,6 +159,15 @@ pub struct QiCutMediaImportBatchEntry {
     pub provenance: Option<QiCutAssetProvenance>,
 }
 
+#[derive(Clone, Debug)]
+pub struct QiCutMediaTimelineImport {
+    pub sequence_id: String,
+    pub clipboard: QiCutTimelineClipboard,
+    pub at_us: u64,
+    pub target_track_id: Option<String>,
+    pub mode: QiCutTimelinePasteMode,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QiCutMediaAssetInfo {
     pub kind: QiCutAssetKind,
@@ -438,6 +447,15 @@ pub enum QiCutEditCommand {
         assets: Vec<QiCutAsset>,
         sequence_id: String,
         batches: Vec<QiCutTrackClipBatch>,
+    },
+    /// Register bundled media and paste its editable timeline snapshot in one transaction.
+    ImportAssetsAndPasteTimeline {
+        assets: Vec<QiCutAsset>,
+        sequence_id: String,
+        clipboard: QiCutTimelineClipboard,
+        at_us: u64,
+        target_track_id: Option<String>,
+        mode: QiCutTimelinePasteMode,
     },
     ImportAssetsAndCommunityTracks {
         assets: Vec<QiCutAsset>,
@@ -1215,6 +1233,13 @@ enum QiCutMediaImportTarget {
         sequence_id: String,
         batches: Vec<QiCutTrackClipBatch>,
     },
+    PasteTimeline {
+        sequence_id: String,
+        clipboard: QiCutTimelineClipboard,
+        at_us: u64,
+        target_track_id: Option<String>,
+        mode: QiCutTimelinePasteMode,
+    },
     CommunityTemplate(QiCutCommunityTrackImport),
 }
 
@@ -1722,6 +1747,28 @@ impl QiCutProjectStore {
         )
     }
 
+    /// Import bundled files and paste their remapped timeline snapshot in one undoable edit.
+    pub fn import_media_files_with_timeline(
+        &self,
+        entries: Vec<QiCutMediaImportBatchEntry>,
+        timeline: QiCutMediaTimelineImport,
+        expected_revision: u64,
+        operation_id: &str,
+    ) -> Result<(Vec<QiCutAsset>, QiCutMutationResult), QiCutCoreError> {
+        self.import_media_files_inner(
+            entries,
+            QiCutMediaImportTarget::PasteTimeline {
+                sequence_id: timeline.sequence_id,
+                clipboard: timeline.clipboard,
+                at_us: timeline.at_us,
+                target_track_id: timeline.target_track_id,
+                mode: timeline.mode,
+            },
+            expected_revision,
+            operation_id,
+        )
+    }
+
     /// Import managed template images and all page, track, and composition edits in one undo step.
     pub fn import_media_files_with_community_tracks(
         &self,
@@ -1856,6 +1903,20 @@ impl QiCutProjectStore {
                     assets: assets.clone(),
                     sequence_id,
                     batches,
+                },
+                QiCutMediaImportTarget::PasteTimeline {
+                    sequence_id,
+                    clipboard,
+                    at_us,
+                    target_track_id,
+                    mode,
+                } => QiCutEditCommand::ImportAssetsAndPasteTimeline {
+                    assets: assets.clone(),
+                    sequence_id,
+                    clipboard,
+                    at_us,
+                    target_track_id,
+                    mode,
                 },
                 QiCutMediaImportTarget::CommunityTemplate(import) => {
                     QiCutEditCommand::ImportAssetsAndCommunityTracks {
@@ -2770,7 +2831,8 @@ impl QiCutProjectStore {
                 }
             }
             QiCutEditCommand::RegisterAssets { assets }
-            | QiCutEditCommand::ImportAssetsAndAddClips { assets, .. } => {
+            | QiCutEditCommand::ImportAssetsAndAddClips { assets, .. }
+            | QiCutEditCommand::ImportAssetsAndPasteTimeline { assets, .. } => {
                 if assets.is_empty() || assets.len() > QICUT_EDIT_ASSET_IMPORT_BATCH_LIMIT {
                     return Err(QiCutCoreError::InvalidOperation(format!(
                         "media import batch must contain 1-{QICUT_EDIT_ASSET_IMPORT_BATCH_LIMIT} files"
@@ -4553,6 +4615,28 @@ fn apply_command(
                     batches,
                 },
             )?);
+            Ok(changed_ids)
+        }
+        QiCutEditCommand::ImportAssetsAndPasteTimeline {
+            assets,
+            sequence_id,
+            clipboard,
+            at_us,
+            target_track_id,
+            mode,
+        } => {
+            let mut changed_ids =
+                apply_command(project, QiCutEditCommand::RegisterAssets { assets })?;
+            changed_ids.extend(
+                qicut_timeline_clipboard::qicut_apply_timeline_clipboard_paste(
+                    project,
+                    sequence_id,
+                    clipboard,
+                    at_us,
+                    target_track_id,
+                    mode,
+                )?,
+            );
             Ok(changed_ids)
         }
         QiCutEditCommand::ImportAssetsAndCommunityTracks {
