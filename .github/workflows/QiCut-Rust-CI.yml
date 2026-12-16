@@ -48,6 +48,9 @@ jobs:
       - name: Test native plugin transactions
         run: cargo test --locked -p qicut-project-plugins
 
+      - name: Test persistent timeline transactions
+        run: cargo test --locked -p qicut-core --test QiCutTimelineTransactions
+
       - name: Build QiCut command-line and MCP tools
         run: cargo build --locked -p qicut-mcp
 
