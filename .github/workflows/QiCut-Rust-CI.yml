@@ -45,6 +45,9 @@ jobs:
       - name: Compare ACES transforms against OCIO reference
         run: cargo test --locked -p qicut-color --test QiCutAcesOracle
 
+      - name: Test native plugin transactions
+        run: cargo test --locked -p qicut-project-plugins
+
       - name: Build QiCut command-line and MCP tools
         run: cargo build --locked -p qicut-mcp
 
