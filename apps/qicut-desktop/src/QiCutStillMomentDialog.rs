@@ -132,6 +132,7 @@ struct QiCutStillStripDrag {
 enum QiCutStillStripDragMode {
     Cursor,
     Pan,
+    Zoom,
     MoveSelected(u64),
 }
 
@@ -655,6 +656,16 @@ fn qicut_still_strip_rect(client: &RECT) -> RECT {
     }
 }
 
+fn qicut_still_strip_zoom_rect(strip: &RECT) -> RECT {
+    let left = strip.left + 66;
+    RECT {
+        left,
+        top: strip.top + 2,
+        right: (strip.right - 96).max(left + 1),
+        bottom: strip.top + 19,
+    }
+}
+
 fn qicut_paint_preview(window: HWND) {
     let mut paint = PAINTSTRUCT::default();
     let hdc: HDC = unsafe { BeginPaint(window, &mut paint) };
@@ -707,6 +718,7 @@ fn qicut_paint_strip(hdc: HDC, window: HWND, client: &RECT) {
     let Some(state) = state.as_ref() else {
         return;
     };
+    qicut_paint_strip_zoom(hdc, &target, state.duration_us, state.strip_zoom);
     if state.duration_us == 0 {
         let message = qicut_wide("The selected sequence is empty.");
         unsafe {
@@ -868,6 +880,61 @@ fn qicut_paint_strip(hdc: HDC, window: HWND, client: &RECT) {
             caption.as_ptr(),
             caption.len().saturating_sub(1) as i32,
         );
+    }
+}
+
+fn qicut_paint_strip_zoom(hdc: HDC, strip: &RECT, duration_us: u64, zoom: f64) {
+    let slider = qicut_still_strip_zoom_rect(strip);
+    let label = qicut_wide("Zoom");
+    let value = qicut_wide(&format!("{:.0}%", zoom.max(1.0) * 100.0));
+    let label_y = slider.top + 3;
+    unsafe {
+        TextOutW(
+            hdc,
+            strip.left + 8,
+            label_y,
+            label.as_ptr(),
+            label.len().saturating_sub(1) as i32,
+        );
+        TextOutW(
+            hdc,
+            slider.right + 10,
+            label_y,
+            value.as_ptr(),
+            value.len().saturating_sub(1) as i32,
+        );
+    }
+    if slider.right <= slider.left {
+        return;
+    }
+    let maximum_zoom = (duration_us as f64 / 1_000_000.0).max(1.0);
+    let fraction = if maximum_zoom <= 1.0 {
+        0.0
+    } else {
+        (zoom.max(1.0).ln() / maximum_zoom.ln()).clamp(0.0, 1.0)
+    };
+    let x =
+        (f64::from(slider.left) + fraction * f64::from(slider.right - slider.left)).round() as i32;
+    let center_y = (slider.top + slider.bottom) / 2;
+    let rail = unsafe { CreatePen(PS_SOLID, 1, qicut_strip_rgb(108, 116, 126)) };
+    if !rail.is_null() {
+        let previous = unsafe { SelectObject(hdc, rail as _) };
+        unsafe {
+            MoveToEx(hdc, slider.left, center_y, null_mut());
+            LineTo(hdc, slider.right, center_y);
+            SelectObject(hdc, previous);
+            DeleteObject(rail as _);
+        }
+    }
+    let thumb = unsafe { CreatePen(PS_SOLID, 3, qicut_strip_rgb(93, 180, 255)) };
+    if !thumb.is_null() {
+        let previous = unsafe { SelectObject(hdc, thumb as _) };
+        unsafe {
+            MoveToEx(hdc, x, center_y - 5, null_mut());
+            LineTo(hdc, x, center_y + 6);
+            SelectObject(hdc, previous);
+            DeleteObject(thumb as _);
+        }
     }
 }
 
@@ -1149,6 +1216,28 @@ fn qicut_begin_strip_drag(window: HWND, x: i32, y: i32) -> bool {
     if x < strip.left || x > strip.right || y < strip.top || y > strip.bottom {
         return false;
     }
+    let zoom_slider = qicut_still_strip_zoom_rect(&strip);
+    if x >= zoom_slider.left
+        && x <= zoom_slider.right
+        && y >= zoom_slider.top
+        && y <= zoom_slider.bottom
+    {
+        if let Ok(mut context) = qicut_still_moment_context().lock()
+            && let Some(state) = context.as_mut()
+        {
+            state.strip_drag = Some(QiCutStillStripDrag {
+                start_x: x,
+                start_us: state.strip_zoom,
+                mode: QiCutStillStripDragMode::Zoom,
+            });
+        }
+        unsafe {
+            SetFocus(window);
+            SetCapture(window);
+        }
+        qicut_set_strip_zoom_from_x(window, x);
+        return true;
+    }
     let Some(time_us) = qicut_strip_time_at(window, x) else {
         return true;
     };
@@ -1242,6 +1331,7 @@ fn qicut_update_strip_drag(window: HWND, x: i32) -> bool {
                 qicut_set_cursor(window, time_us, true);
             }
         }
+        QiCutStillStripDragMode::Zoom => qicut_set_strip_zoom_from_x(window, x),
     }
     true
 }
@@ -1266,6 +1356,7 @@ fn qicut_end_strip_drag(window: HWND) -> bool {
         }
         QiCutStillStripDragMode::Cursor => qicut_schedule_cursor_preview(window),
         QiCutStillStripDragMode::Pan => qicut_schedule_strip_thumbnails(window, 80),
+        QiCutStillStripDragMode::Zoom => qicut_schedule_strip_thumbnails(window, 80),
     }
     true
 }
@@ -1325,6 +1416,32 @@ fn qicut_schedule_cursor_preview(window: HWND) {
 }
 
 fn qicut_zoom_strip(window: HWND, factor: f64, anchor: f64) {
+    let requested_zoom = qicut_still_moment_context()
+        .lock()
+        .ok()
+        .and_then(|state| state.as_ref().map(|state| state.strip_zoom * factor));
+    if let Some(requested_zoom) = requested_zoom {
+        qicut_set_strip_zoom(window, requested_zoom, anchor);
+    }
+}
+
+fn qicut_set_strip_zoom_from_x(window: HWND, x: i32) {
+    let mut client = RECT::default();
+    unsafe { GetClientRect(window, &mut client) };
+    let slider = qicut_still_strip_zoom_rect(&qicut_still_strip_rect(&client));
+    let fraction =
+        f64::from(x.saturating_sub(slider.left)) / f64::from((slider.right - slider.left).max(1));
+    let maximum_zoom = qicut_still_moment_context()
+        .lock()
+        .ok()
+        .and_then(|state| state.as_ref().map(|state| state.duration_us))
+        .map(|duration_us| (duration_us as f64 / 1_000_000.0).max(1.0));
+    if let Some(maximum_zoom) = maximum_zoom {
+        qicut_set_strip_zoom(window, maximum_zoom.powf(fraction.clamp(0.0, 1.0)), 0.5);
+    }
+}
+
+fn qicut_set_strip_zoom(window: HWND, requested_zoom: f64, anchor: f64) {
     let changed = qicut_still_moment_context()
         .lock()
         .ok()
@@ -1335,8 +1452,7 @@ fn qicut_zoom_strip(window: HWND, factor: f64, anchor: f64) {
             }
             let old_span = state.duration_us as f64 / state.strip_zoom.max(1.0);
             let pivot = state.strip_start_us + anchor.clamp(0.0, 1.0) * old_span;
-            let zoom = (state.strip_zoom * factor)
-                .clamp(1.0, (state.duration_us as f64 / 1_000_000.0).max(1.0));
+            let zoom = requested_zoom.clamp(1.0, (state.duration_us as f64 / 1_000_000.0).max(1.0));
             let span = state.duration_us as f64 / zoom;
             let start = (pivot - anchor.clamp(0.0, 1.0) * span)
                 .clamp(0.0, (state.duration_us as f64 - span).max(0.0));
