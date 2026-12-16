@@ -822,14 +822,18 @@ fn qicut_fcpxml_clip_lines(
             sequence,
             clip,
             resource,
+            source_in_us,
+            timeline_duration_us,
+            local_clip_offset_us,
             diagnostics,
-        ));
-        if clip.visual.opacity < 1.0 {
-            lines.push(format!(
-                "                  <adjust-blend amount=\"{}\"/>",
-                qicut_fcpxml_decimal(clip.visual.opacity)
-            ));
-        }
+        )?);
+        lines.extend(qicut_fcpxml_opacity_adjustment(
+            clip,
+            source_in_us,
+            timeline_duration_us,
+            local_clip_offset_us,
+            diagnostics,
+        )?);
         if resource.media.audio_channels.is_some() {
             lines.push(format!(
                 "                  <audio ref=\"{}\" name=\"{} audio\" lane=\"-1\" offset=\"{}\" start=\"{}\" duration=\"{}\" enabled=\"{}\" role=\"dialogue.QiCut Footage\">",
@@ -895,12 +899,16 @@ fn qicut_fcpxml_clip_lines(
     Ok(lines)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn qicut_fcpxml_visual_adjustments(
     sequence: &QiCutSequence,
     clip: &QiCutClip,
     resource: &QiCutFcpxmlMediaResource<'_>,
+    source_in_us: u64,
+    timeline_duration_us: u64,
+    local_clip_offset_us: u64,
     diagnostics: &mut BTreeSet<String>,
-) -> Vec<String> {
+) -> Result<Vec<String>, String> {
     let visual = &clip.visual;
     let (box_width, box_height) = match (visual.width_px, visual.height_px) {
         (Some(width), Some(height)) => (f64::from(width), f64::from(height)),
@@ -940,7 +948,77 @@ fn qicut_fcpxml_visual_adjustments(
     let position_x = visual.x_px + box_width / 2.0 - f64::from(sequence.width) / 2.0;
     let position_y = f64::from(sequence.height) / 2.0 - (visual.y_px + box_height / 2.0);
     let mut lines = Vec::new();
-    if position_x.abs() > 1e-9
+    let mut parameters = Vec::new();
+    for (property, name) in [
+        (qicut_project::QiCutAnimatedProperty::Position, "position"),
+        (qicut_project::QiCutAnimatedProperty::Scale, "scale"),
+        (
+            qicut_project::QiCutAnimatedProperty::RotationDeg,
+            "rotation",
+        ),
+    ] {
+        let Some(track) = clip
+            .animations
+            .iter()
+            .find(|track| track.property == property)
+        else {
+            continue;
+        };
+        let times = qicut_fcpxml_animation_times(
+            track,
+            clip.animation_offset_us
+                .saturating_add(local_clip_offset_us),
+            timeline_duration_us,
+            diagnostics,
+            &clip.id,
+        );
+        let mut keys = Vec::new();
+        for local in times {
+            let Some(value) = track.sample(
+                clip.animation_offset_us
+                    .saturating_add(local_clip_offset_us)
+                    .saturating_add(local),
+            ) else {
+                continue;
+            };
+            let value = match (property, value) {
+                (
+                    qicut_project::QiCutAnimatedProperty::Position,
+                    qicut_project::QiCutValue::Vector2 { x, y },
+                ) => format!(
+                    "{} {}",
+                    qicut_fcpxml_decimal(x + box_width / 2.0 - f64::from(sequence.width) / 2.0),
+                    qicut_fcpxml_decimal(f64::from(sequence.height) / 2.0 - y - box_height / 2.0)
+                ),
+                (
+                    qicut_project::QiCutAnimatedProperty::Scale,
+                    qicut_project::QiCutValue::Vector2 { x, y },
+                ) => format!(
+                    "{} {}",
+                    qicut_fcpxml_decimal(scale_x * x),
+                    qicut_fcpxml_decimal(scale_y * y)
+                ),
+                (
+                    qicut_project::QiCutAnimatedProperty::RotationDeg,
+                    qicut_project::QiCutValue::Scalar { value },
+                ) => qicut_fcpxml_decimal(value),
+                _ => continue,
+            };
+            let source = source_in_us
+                .checked_add(qicut_fcpxml_multiply_by_rate(local, clip.playback_rate)?)
+                .ok_or_else(|| "FCPXML animation source time overflows".to_owned())?;
+            keys.push(format!(
+                "                    <keyframe time=\"{}\" value=\"{value}\" interp=\"linear\"/>",
+                qicut_fcpxml_time(source)
+            ));
+        }
+        if !keys.is_empty() {
+            parameters.push(format!("                  <param name=\"{name}\"><keyframeAnimation>\n{}\n                  </keyframeAnimation></param>", keys.join("\n")));
+        }
+    }
+    if !parameters.is_empty() {
+        lines.push(format!("                  <adjust-transform position=\"{} {}\" scale=\"{} {}\" rotation=\"{}\">\n{}\n                  </adjust-transform>", qicut_fcpxml_decimal(position_x), qicut_fcpxml_decimal(position_y), qicut_fcpxml_decimal(scale_x), qicut_fcpxml_decimal(scale_y), qicut_fcpxml_decimal(visual.rotation_deg), parameters.join("\n")));
+    } else if position_x.abs() > 1e-9
         || position_y.abs() > 1e-9
         || (scale_x - 1.0).abs() > 1e-9
         || (scale_y - 1.0).abs() > 1e-9
@@ -981,13 +1059,180 @@ fn qicut_fcpxml_visual_adjustments(
             qicut_fcpxml_comment(&clip.id)
         ));
     }
-    if !clip.animations.is_empty() || clip.visual_fade_in_us > 0 || clip.visual_fade_out_us > 0 {
+    if clip.animations.iter().any(|track| {
+        !matches!(
+            track.property,
+            qicut_project::QiCutAnimatedProperty::Position
+                | qicut_project::QiCutAnimatedProperty::Scale
+                | qicut_project::QiCutAnimatedProperty::RotationDeg
+                | qicut_project::QiCutAnimatedProperty::Opacity
+        )
+    }) {
         diagnostics.insert(format!(
             "Clip '{}' has animation or picture fades that FCPXML export does not preserve.",
             qicut_fcpxml_comment(&clip.id)
         ));
     }
-    lines
+    Ok(lines)
+}
+
+fn qicut_fcpxml_animation_times(
+    track: &qicut_project::QiCutAnimationTrack,
+    offset: u64,
+    duration: u64,
+    diagnostics: &mut BTreeSet<String>,
+    clip_id: &str,
+) -> BTreeSet<u64> {
+    let end = offset.saturating_add(duration);
+    let mut times = BTreeSet::from([0, duration]);
+    for key in &track.keyframes {
+        if let Some(local) = key
+            .at_us
+            .checked_sub(offset)
+            .filter(|local| *local <= duration)
+        {
+            times.insert(local);
+        }
+    }
+    for pair in track.keyframes.windows(2) {
+        let (left, right) = (&pair[0], &pair[1]);
+        if right.at_us <= offset || left.at_us >= end {
+            continue;
+        }
+        if left.easing == qicut_project::QiCutEasing::Bezier {
+            for step in 1..32u64 {
+                let time = left.at_us.saturating_add(
+                    (u128::from(right.at_us - left.at_us) * u128::from(step) / 32) as u64,
+                );
+                if let Some(local) = time.checked_sub(offset).filter(|local| *local <= duration) {
+                    times.insert(local);
+                }
+            }
+            diagnostics.insert(format!(
+                "Clip '{clip_id}' Bezier curves are sampled into linear FCPXML keys."
+            ));
+        } else if left.easing == qicut_project::QiCutEasing::Hold {
+            let time = right.at_us.saturating_sub(1);
+            if let Some(local) = time.checked_sub(offset).filter(|local| *local <= duration) {
+                times.insert(local);
+            }
+            diagnostics.insert(format!(
+                "Clip '{clip_id}' hold curves are approximated by linear FCPXML keys."
+            ));
+        }
+    }
+    if times.len() > 2_048 {
+        let ordered = times.into_iter().collect::<Vec<_>>();
+        let mut reduced = BTreeSet::new();
+        for index in 0..2_048 {
+            reduced.insert(ordered[index * (ordered.len() - 1) / 2_047]);
+        }
+        diagnostics.insert(format!(
+            "Clip '{clip_id}' FCPXML animation was reduced to 2048 samples."
+        ));
+        return reduced;
+    }
+    times
+}
+
+fn qicut_fcpxml_opacity_adjustment(
+    clip: &QiCutClip,
+    source_in_us: u64,
+    duration: u64,
+    local_offset: u64,
+    diagnostics: &mut BTreeSet<String>,
+) -> Result<Vec<String>, String> {
+    let track = clip
+        .animations
+        .iter()
+        .find(|track| track.property == qicut_project::QiCutAnimatedProperty::Opacity);
+    let mut times = track.map_or_else(
+        || BTreeSet::from([0, duration]),
+        |track| {
+            qicut_fcpxml_animation_times(
+                track,
+                clip.animation_offset_us.saturating_add(local_offset),
+                duration,
+                diagnostics,
+                &clip.id,
+            )
+        },
+    );
+    if clip.visual_fade_in_us > 0 || clip.visual_fade_out_us > 0 {
+        let origin = if clip.visual_fade_origin_duration_us == 0 {
+            clip.timeline_duration_us()
+                .ok_or_else(|| "Invalid clip duration".to_owned())?
+        } else {
+            clip.visual_fade_origin_duration_us
+        };
+        let start = clip.visual_fade_offset_us.saturating_add(local_offset);
+        for boundary in [
+            clip.visual_fade_in_us,
+            origin.saturating_sub(clip.visual_fade_out_us),
+        ] {
+            if let Some(local) = boundary
+                .checked_sub(start)
+                .filter(|local| *local <= duration)
+            {
+                times.insert(local);
+            }
+        }
+    }
+    if track.is_none() && clip.visual_fade_in_us == 0 && clip.visual_fade_out_us == 0 {
+        return Ok(if clip.visual.opacity < 1.0 {
+            vec![format!(
+                "                  <adjust-blend amount=\"{}\"/>",
+                qicut_fcpxml_decimal(clip.visual.opacity)
+            )]
+        } else {
+            Vec::new()
+        });
+    }
+    let origin = if clip.visual_fade_origin_duration_us == 0 {
+        clip.timeline_duration_us()
+            .ok_or_else(|| "Invalid clip duration".to_owned())?
+    } else {
+        clip.visual_fade_origin_duration_us
+    };
+    let mut lines = vec![
+        "                  <adjust-blend><param name=\"amount\"><keyframeAnimation>".to_owned(),
+    ];
+    for local in times {
+        let mut opacity = track
+            .and_then(|track| {
+                track.sample(
+                    clip.animation_offset_us
+                        .saturating_add(local_offset)
+                        .saturating_add(local),
+                )
+            })
+            .and_then(|value| match value {
+                qicut_project::QiCutValue::Scalar { value } => Some(value),
+                _ => None,
+            })
+            .unwrap_or(clip.visual.opacity);
+        let elapsed = clip
+            .visual_fade_offset_us
+            .saturating_add(local_offset)
+            .saturating_add(local);
+        if clip.visual_fade_in_us > 0 {
+            opacity *= (elapsed as f64 / clip.visual_fade_in_us as f64).clamp(0.0, 1.0);
+        }
+        if clip.visual_fade_out_us > 0 {
+            opacity *= (origin.saturating_sub(elapsed) as f64 / clip.visual_fade_out_us as f64)
+                .clamp(0.0, 1.0);
+        }
+        let source = source_in_us
+            .checked_add(qicut_fcpxml_multiply_by_rate(local, clip.playback_rate)?)
+            .ok_or_else(|| "FCPXML opacity source time overflows".to_owned())?;
+        lines.push(format!(
+            "                    <keyframe time=\"{}\" value=\"{}\" interp=\"linear\"/>",
+            qicut_fcpxml_time(source),
+            qicut_fcpxml_decimal(opacity.clamp(0.0, 1.0))
+        ));
+    }
+    lines.push("                  </keyframeAnimation></param></adjust-blend>".to_owned());
+    Ok(lines)
 }
 
 fn qicut_fcpxml_audio_adjustments(

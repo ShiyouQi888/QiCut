@@ -1028,3 +1028,5 @@ Added OpenFilm's Keenable web search and page extraction provider as `media.keen
 2026-12-16 Plugin dependency resolution: plugin.resolve_skills returns enabled project plugin skills in dependency order, deduplicates dependencies and rejects missing, disabled or cyclic plugins. Resolution is bounded to 256 skills and 8 MiB. The AI prompt directs agents to use it; ACP prompt revision is incremented. Native plugin workbench execution and a general SDK remain open.
 
 2026-12-16 Saved timeline bundles now include selected caption cues and their track styles, alone or alongside media clips. MCP accepts caption_ids; the desktop saves the selected cue. Paste uses the existing revision checked undoable clipboard transaction.
+
+2026-12-16 FCPXML 导出支持位置、缩放、旋转、透明度关键帧和画面淡化；Bezier 采样为线性关键帧，Hold 在跳变前近似，单属性最多 2048 个样本。实际目标编辑器往返尚未验收。
