@@ -2057,7 +2057,7 @@ async fn qicut_mcp_cli(command: QiCutCliMcpCommand) -> anyhow::Result<ExitCode> 
                     .context("local QiCut MCP tools/call failed")?;
                 let value = match response {
                     rmcp::model::CallToolResponse::Complete(result) => {
-                        serde_json::to_value(result)?
+                        qicut_cli_mcp_result(serde_json::to_value(result)?)?
                     }
                     rmcp::model::CallToolResponse::InputRequired(_) => {
                         anyhow::bail!("QiCut MCP tool requested interactive client input")
@@ -2105,11 +2105,45 @@ async fn qicut_mcp_local_tool_call(
     .await
     .context("tool request timed out")??;
     let result = match response {
-        rmcp::model::CallToolResponse::Complete(result) => serde_json::to_value(result)?,
+        rmcp::model::CallToolResponse::Complete(result) => {
+            qicut_cli_mcp_result(serde_json::to_value(result)?)?
+        }
         _ => anyhow::bail!("tool returned an unsupported response"),
     };
     qicut_mcp_local_check_size(&result)?;
     Ok(json!({"tool": tool, "result": result}))
+}
+
+/// MCP transport success can still carry a failed QiCut operation.
+fn qicut_cli_mcp_result(result: serde_json::Value) -> anyhow::Result<serde_json::Value> {
+    let payload = result.get("structuredContent").cloned().or_else(|| {
+        result
+            .get("content")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .find_map(|block| {
+                block
+                    .get("text")
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+            })
+    });
+    if let Some(payload) = payload
+        && payload.get("ok").and_then(serde_json::Value::as_bool) == Some(false)
+    {
+        let error = &payload["error"];
+        anyhow::bail!(
+            "{}: {}",
+            error["code"].as_str().unwrap_or("QICUT_ERROR"),
+            error["message"].as_str().unwrap_or("operation failed")
+        );
+    }
+    anyhow::ensure!(
+        result.get("isError").and_then(serde_json::Value::as_bool) != Some(true),
+        "MCP tool failed: {result}"
+    );
+    Ok(result)
 }
 
 async fn qicut_generate_cli(command: QiCutGenerateCommand) -> anyhow::Result<ExitCode> {
