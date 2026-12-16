@@ -12,6 +12,9 @@ if ($LASTEXITCODE -ne 0) { throw 'Project initialization failed' }
 $media = Join-Path $root 'QiCut-smoke.mp4'
 & ffmpeg -v error -f lavfi -i 'color=c=blue:s=320x180:r=30:d=1' -c:v libx264 -pix_fmt yuv420p $media
 if ($LASTEXITCODE -ne 0) { throw 'FFmpeg fixture creation failed' }
+$audio = Join-Path $root 'QiCut-tone.wav'
+& ffmpeg -v error -f lavfi -i 'sine=frequency=440:sample_rate=48000:duration=1' -c:a pcm_s16le $audio
+if ($LASTEXITCODE -ne 0) { throw 'FFmpeg audio fixture creation failed' }
 $manifest = Join-Path $root 'QiCut.project.json'
 $project = Get-Content -LiteralPath $manifest -Raw -Encoding utf8 | ConvertFrom-Json
 $start = [System.Diagnostics.ProcessStartInfo]::new($mcp)
@@ -56,12 +59,17 @@ try {
     Invoke-QiCutTool 'sequence.create' @{ expected_revision = 1; operation_id = 'smoke-sequence'; sequence_id = 'small'; name = 'Small'; width = 320; height = 180; frame_rate = @{ numerator = 30; denominator = 1 }; audio_sample_rate = 48000 }
     Invoke-QiCutTool 'track.create' @{ expected_revision = 2; operation_id = 'smoke-track'; sequence_id = 'small'; track_id = 'small-video'; name = 'Video'; kind = 'video' }
     Invoke-QiCutTool 'clip.add' @{ expected_revision = 3; operation_id = 'smoke-clip'; sequence_id = 'small'; track_id = 'small-video'; clip_id = 'blue-clip'; source = @{ kind = 'asset'; asset_id = 'blue' }; start_us = 0; source_in_us = 0; source_out_us = 1000000; playback_rate = @{ numerator = 1; denominator = 1 } }
-    Invoke-QiCutTool 'preview.render_frame' @{ expected_revision = 4; sequence_id = 'small'; time_us = 500000; output_name = 'QiCut-smoke.png'; overwrite = $false }
+    Invoke-QiCutTool 'asset.register' @{ expected_revision = 4; operation_id = 'smoke-register-audio'; asset_id = 'tone'; relative_path = 'QiCut-tone.wav'; kind = 'audio'; duration_us = 1000000 }
+    Invoke-QiCutTool 'track.create' @{ expected_revision = 5; operation_id = 'smoke-audio-track'; sequence_id = 'small'; track_id = 'small-audio'; name = 'Audio'; kind = 'audio' }
+    Invoke-QiCutTool 'clip.add' @{ expected_revision = 6; operation_id = 'smoke-audio-clip'; sequence_id = 'small'; track_id = 'small-audio'; clip_id = 'tone-clip'; source = @{ kind = 'asset'; asset_id = 'tone' }; start_us = 0; source_in_us = 0; source_out_us = 1000000; playback_rate = @{ numerator = 1; denominator = 1 } }
+    Invoke-QiCutTool 'preview.render_frame' @{ expected_revision = 7; sequence_id = 'small'; time_us = 500000; output_name = 'QiCut-smoke.png'; overwrite = $false }
     if (-not (Test-Path -LiteralPath (Join-Path $root 'exports\QiCut-smoke.png'))) { throw 'Preview output missing' }
-    & $cli render --project $manifest --sequence-id small --output-name 'QiCut-smoke-render.mp4' --no-audio
+    & $cli render --project $manifest --sequence-id small --output-name 'QiCut-smoke-render.mp4'
     if ($LASTEXITCODE -ne 0) { throw 'Video export failed' }
     $probe = & ffprobe -v error -show_streams -of json (Join-Path $root 'exports\QiCut-smoke-render.mp4') | ConvertFrom-Json
-    if ($LASTEXITCODE -ne 0 -or $probe.streams[0].codec_name -ne 'h264' -or $probe.streams[0].width -ne 320 -or $probe.streams[0].height -ne 180) { throw 'Export stream validation failed' }
+    $videoStream = $probe.streams | Where-Object codec_type -eq 'video' | Select-Object -First 1
+    $audioStream = $probe.streams | Where-Object codec_type -eq 'audio' | Select-Object -First 1
+    if ($LASTEXITCODE -ne 0 -or $videoStream.codec_name -ne 'h264' -or $videoStream.width -ne 320 -or $videoStream.height -ne 180 -or $audioStream.codec_name -ne 'aac') { throw 'Export stream validation failed' }
     Write-Output 'QiCut media smoke check passed'
 } finally {
     if (-not $process.HasExited) { $process.Kill(); $process.WaitForExit() }
