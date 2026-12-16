@@ -2130,7 +2130,7 @@ unsafe fn qicut_agent_send(hwnd: HWND) {
         }
         requested.to_owned()
     };
-    if !service.has_key {
+    if !service.has_key && !service.id.starts_with("qicut-acp:") {
         qicut_agent_set_pending(hwnd, false);
         unsafe {
             qicut_agent_append_message(

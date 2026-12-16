@@ -1052,3 +1052,4 @@ Added OpenFilm's Keenable web search and page extraction provider as `media.keen
 2026-12-16 CLI 新增 web search/fetch，复用 Brave、Keenable、Tavily 和公共网页读取 MCP 工具。外部搜索需要显式费用确认。
 2026-12-16 桌面项目菜单新增 Install Bundled Workbench，可安装 Canvas、Edit、Color、Screening 的 QiCut 原生工作台元数据和 Agent Skill。MCP 提供 plugin.builtin_catalog 与 plugin.install_builtin，安装沿用项目锁和禁止覆盖的插件事务。工作台仍通过现有原生检查器打开。第三方原生插件 SDK 尚未实现。离线严格 Clippy、格式化、源码命名与 diff 检查通过，未进行桌面交互验收。
 2026-12-16 ACP 模型发现改为启动本机代理并协商临时会话，读取其声明的模型配置或旧版 models 列表，最多显示 500 项。选用模型时按实际 config ID 或 session/set_model 设置。发现过程可取消，单次请求空闲超时 45 秒。未安装或未登录代理时错误直接显示；实际代理交互仍待验收。
+2026-12-16 OpenRouter 视频新增受支持模型的音频参考，MCP、CLI 与 Canvas 共用有界本地素材校验、提交和来源记录。Seedance、Wan、Hailuo、HeyGen 支持模型限定的单个内联视频参考；音频数量按模型校验，全部媒体共用 66 MiB 编码预算。CLI video-jobs submit 可重复传入 --reference-audio 并使用 --reference-video。多视频参考与公共链接中转仍未实现，真实付费调用未验收。另修复本地 ACP 代理发送请求时错误要求 API key 的问题。

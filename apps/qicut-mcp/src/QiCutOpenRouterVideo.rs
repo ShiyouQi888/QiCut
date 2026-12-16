@@ -45,6 +45,8 @@ pub struct QiCutOpenRouterVideoModel {
     pub reference_image_limit: u8,
     pub reference_video_input_supported: bool,
     pub reference_audio_input_supported: bool,
+    pub reference_audio_limit: usize,
+    pub reference_audio_requires_visual: bool,
     pub reference_clip_max_duration_seconds: Option<u32>,
 }
 
@@ -65,6 +67,8 @@ pub struct QiCutOpenRouterVideoJob {
     pub reference_image_asset_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference_video_asset_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reference_audio_asset_ids: Vec<String>,
     pub status: String,
     pub created_at_unix_ms: u128,
     pub updated_at_unix_ms: u128,
@@ -102,6 +106,8 @@ pub struct QiCutOpenRouterVideoCanvasRequest {
     pub last_frame_asset_id: Option<String>,
     pub reference_image_asset_ids: Vec<String>,
     pub reference_video_asset_id: Option<String>,
+    #[serde(default)]
+    pub reference_audio_asset_ids: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -123,6 +129,7 @@ pub struct QiCutOpenRouterVideoJobSummary {
     pub last_frame_asset_id: Option<String>,
     pub reference_image_asset_ids: Vec<String>,
     pub reference_video_asset_id: Option<String>,
+    pub reference_audio_asset_ids: Vec<String>,
     pub status: String,
     pub created_at_unix_ms: u128,
     pub updated_at_unix_ms: u128,
@@ -146,6 +153,7 @@ pub struct QiCutOpenRouterVideoNewJob {
     pub last_frame_asset_id: Option<String>,
     pub reference_image_asset_ids: Vec<String>,
     pub reference_video_asset_id: Option<String>,
+    pub reference_audio_asset_ids: Vec<String>,
     pub canvas_target: Option<QiCutOpenRouterVideoCanvasTarget>,
 }
 
@@ -155,6 +163,7 @@ pub struct QiCutOpenRouterVideoInputProfile {
     pub has_last_frame: bool,
     pub reference_image_count: usize,
     pub has_reference_video: bool,
+    pub reference_audio_count: usize,
 }
 
 pub struct QiCutOpenRouterVideoBodyInput<'a> {
@@ -167,6 +176,7 @@ pub struct QiCutOpenRouterVideoBodyInput<'a> {
     pub last_frame_data_uri: Option<&'a str>,
     pub reference_image_data_uris: &'a [String],
     pub reference_video_data_uri: Option<&'a str>,
+    pub reference_audio_data_uris: &'a [String],
 }
 
 impl From<&QiCutOpenRouterVideoJob> for QiCutOpenRouterVideoJobSummary {
@@ -182,6 +192,7 @@ impl From<&QiCutOpenRouterVideoJob> for QiCutOpenRouterVideoJobSummary {
             last_frame_asset_id: job.last_frame_asset_id.clone(),
             reference_image_asset_ids: job.reference_image_asset_ids.clone(),
             reference_video_asset_id: job.reference_video_asset_id.clone(),
+            reference_audio_asset_ids: job.reference_audio_asset_ids.clone(),
             status: job.status.clone(),
             created_at_unix_ms: job.created_at_unix_ms,
             updated_at_unix_ms: job.updated_at_unix_ms,
@@ -615,7 +626,9 @@ pub fn qicut_openrouter_video_models() -> Vec<QiCutOpenRouterVideoModel> {
             first_frame_required: qicut_openrouter_frame_rules(model.id).2,
             reference_image_limit: model.reference_image_limit,
             reference_video_input_supported: model.reference_clip_max_duration_seconds.is_some(),
-            reference_audio_input_supported: false,
+            reference_audio_input_supported: qicut_openrouter_audio_rules(model.id).0 > 0,
+            reference_audio_limit: qicut_openrouter_audio_rules(model.id).0,
+            reference_audio_requires_visual: qicut_openrouter_audio_rules(model.id).1,
             reference_clip_max_duration_seconds: model.reference_clip_max_duration_seconds,
         })
         .collect()
@@ -666,7 +679,7 @@ const QICUT_OPENROUTER_VIDEO_MODELS: &[QiCutOpenRouterVideoModelSpec] = &[
         resolutions: QICUT_OPENROUTER_RES_480_720,
         audio_behavior: "request_generated_audio",
         reference_image_limit: 9,
-        reference_clip_max_duration_seconds: None,
+        reference_clip_max_duration_seconds: Some(15),
     },
     QiCutOpenRouterVideoModelSpec {
         id: "bytedance/seedance-2.0-mini",
@@ -678,7 +691,7 @@ const QICUT_OPENROUTER_VIDEO_MODELS: &[QiCutOpenRouterVideoModelSpec] = &[
         resolutions: QICUT_OPENROUTER_RES_480_720,
         audio_behavior: "request_generated_audio",
         reference_image_limit: 9,
-        reference_clip_max_duration_seconds: None,
+        reference_clip_max_duration_seconds: Some(15),
     },
     QiCutOpenRouterVideoModelSpec {
         id: "bytedance/seedance-2.0",
@@ -690,7 +703,7 @@ const QICUT_OPENROUTER_VIDEO_MODELS: &[QiCutOpenRouterVideoModelSpec] = &[
         resolutions: QICUT_OPENROUTER_RES_SEEDANCE,
         audio_behavior: "request_generated_audio",
         reference_image_limit: 9,
-        reference_clip_max_duration_seconds: None,
+        reference_clip_max_duration_seconds: Some(15),
     },
     QiCutOpenRouterVideoModelSpec {
         id: "bytedance/seedance-2.5",
@@ -702,7 +715,7 @@ const QICUT_OPENROUTER_VIDEO_MODELS: &[QiCutOpenRouterVideoModelSpec] = &[
         resolutions: QICUT_OPENROUTER_RES_480_720,
         audio_behavior: "request_generated_audio",
         reference_image_limit: 30,
-        reference_clip_max_duration_seconds: None,
+        reference_clip_max_duration_seconds: Some(15),
     },
     QiCutOpenRouterVideoModelSpec {
         id: "alibaba/wan-3.0",
@@ -714,7 +727,7 @@ const QICUT_OPENROUTER_VIDEO_MODELS: &[QiCutOpenRouterVideoModelSpec] = &[
         resolutions: QICUT_OPENROUTER_RES_WAN,
         audio_behavior: "request_generated_audio",
         reference_image_limit: 10,
-        reference_clip_max_duration_seconds: None,
+        reference_clip_max_duration_seconds: Some(15),
     },
     QiCutOpenRouterVideoModelSpec {
         id: "alibaba/wan-3.0-prime",
@@ -726,7 +739,7 @@ const QICUT_OPENROUTER_VIDEO_MODELS: &[QiCutOpenRouterVideoModelSpec] = &[
         resolutions: QICUT_OPENROUTER_RES_WAN,
         audio_behavior: "request_generated_audio",
         reference_image_limit: 10,
-        reference_clip_max_duration_seconds: None,
+        reference_clip_max_duration_seconds: Some(15),
     },
     QiCutOpenRouterVideoModelSpec {
         id: "minimax/hailuo-3",
@@ -738,7 +751,7 @@ const QICUT_OPENROUTER_VIDEO_MODELS: &[QiCutOpenRouterVideoModelSpec] = &[
         resolutions: QICUT_OPENROUTER_RES_HAILUO,
         audio_behavior: "request_generated_audio",
         reference_image_limit: 9,
-        reference_clip_max_duration_seconds: None,
+        reference_clip_max_duration_seconds: Some(15),
     },
     QiCutOpenRouterVideoModelSpec {
         id: "minimax/hailuo-3-max",
@@ -762,7 +775,7 @@ const QICUT_OPENROUTER_VIDEO_MODELS: &[QiCutOpenRouterVideoModelSpec] = &[
         resolutions: QICUT_OPENROUTER_RES_HEYGEN,
         audio_behavior: "provider_default",
         reference_image_limit: 9,
-        reference_clip_max_duration_seconds: None,
+        reference_clip_max_duration_seconds: Some(15),
     },
     QiCutOpenRouterVideoModelSpec {
         id: "kwaivgi/kling-v3.0-std",
@@ -834,6 +847,18 @@ fn qicut_openrouter_frame_rules(model_id: &str) -> (bool, bool, bool) {
     }
 }
 
+fn qicut_openrouter_audio_rules(model_id: &str) -> (usize, bool) {
+    match model_id {
+        "bytedance/seedance-2.0"
+        | "bytedance/seedance-2.0-fast"
+        | "bytedance/seedance-2.0-mini" => (3, true),
+        "bytedance/seedance-2.5" => (10, false),
+        "alibaba/wan-3.0" | "alibaba/wan-3.0-prime" => (5, false),
+        "minimax/hailuo-3" | "heygen/heygen-video-1" => (3, true),
+        _ => (0, false),
+    }
+}
+
 fn qicut_openrouter_validate_video_options(
     model_id: &str,
     prompt: &str,
@@ -857,6 +882,30 @@ fn qicut_openrouter_validate_video_options(
         return Err("prompt must contain 1-8192 printable characters".to_owned());
     }
     let (first_supported, last_supported, first_required) = qicut_openrouter_frame_rules(model_id);
+    let (audio_limit, audio_needs_visual) = qicut_openrouter_audio_rules(model_id);
+    if input.reference_audio_count > audio_limit {
+        return Err(format!(
+            "{} accepts at most {audio_limit} audio references",
+            spec.name
+        ));
+    }
+    if input.reference_audio_count > 0
+        && audio_needs_visual
+        && !input.has_first_frame
+        && input.reference_image_count == 0
+        && !input.has_reference_video
+    {
+        return Err(format!(
+            "{} requires an image or video alongside audio references",
+            spec.name
+        ));
+    }
+    if input.reference_audio_count > 0 && (input.has_first_frame || input.has_last_frame) {
+        return Err(
+            "Use reference images instead of frame inputs when supplying audio references"
+                .to_owned(),
+        );
+    }
     if first_required && !input.has_first_frame {
         return Err(format!("{} requires a first-frame image asset", spec.name));
     }
@@ -883,7 +932,7 @@ fn qicut_openrouter_validate_video_options(
     if input.has_reference_video {
         if spec.reference_clip_max_duration_seconds.is_none() {
             return Err(format!(
-                "{} does not accept inline reference clips; Gemini Omni supports registered video input",
+                "{} does not accept inline reference clips",
                 spec.name
             ));
         }
@@ -893,13 +942,16 @@ fn qicut_openrouter_validate_video_options(
                     .to_owned(),
             );
         }
-        if aspect_ratio.is_some() {
+        if aspect_ratio.is_some() && model_id == "google/gemini-omni-1.2-flash" {
             return Err(
                 "Gemini Omni preserves a reference clip's shape; omit aspect_ratio when reference_video_asset_id is set"
                     .to_owned(),
             );
         }
-    } else if aspect_ratio.is_none() {
+    }
+    if aspect_ratio.is_none()
+        && !(input.has_reference_video && model_id == "google/gemini-omni-1.2-flash")
+    {
         return Err("aspect_ratio is required when no reference clip is supplied".to_owned());
     }
     if !(spec.min_duration..=spec.max_duration).contains(&duration_seconds)
@@ -987,6 +1039,7 @@ pub fn qicut_openrouter_build_video_body(
         has_last_frame: input.last_frame_data_uri.is_some(),
         reference_image_count: input.reference_image_data_uris.len(),
         has_reference_video: input.reference_video_data_uri.is_some(),
+        reference_audio_count: input.reference_audio_data_uris.len(),
     };
     let spec = qicut_openrouter_validate_video_options(
         input.model_id,
@@ -1027,12 +1080,20 @@ pub fn qicut_openrouter_build_video_body(
             "reference video must use an inline MP4, QuickTime, or WebM data URI".to_owned(),
         );
     }
+    if input
+        .reference_audio_data_uris
+        .iter()
+        .any(|uri| !uri.starts_with("data:audio/"))
+    {
+        return Err("audio references must use inline audio data URIs".to_owned());
+    }
     let encoded_reference_bytes = input
         .first_frame_data_uri
         .into_iter()
         .chain(input.last_frame_data_uri)
         .chain(input.reference_image_data_uris.iter().map(String::as_str))
         .chain(input.reference_video_data_uri)
+        .chain(input.reference_audio_data_uris.iter().map(String::as_str))
         .map(str::len)
         .sum::<usize>();
     if encoded_reference_bytes > QICUT_OPENROUTER_INLINE_REFERENCE_BUDGET_BYTES {
@@ -1073,13 +1134,17 @@ pub fn qicut_openrouter_build_video_body(
     }
     let mut references = Vec::with_capacity(
         input.reference_image_data_uris.len()
-            + usize::from(input.reference_video_data_uri.is_some()),
+            + usize::from(input.reference_video_data_uri.is_some())
+            + input.reference_audio_data_uris.len(),
     );
     if let Some(data_uri) = input.reference_video_data_uri {
         references.push(json!({ "type": "video_url", "video_url": { "url": data_uri } }));
     }
     for data_uri in input.reference_image_data_uris {
         references.push(json!({ "type": "image_url", "image_url": { "url": data_uri } }));
+    }
+    for data_uri in input.reference_audio_data_uris {
+        references.push(json!({ "type": "audio_url", "audio_url": { "url": data_uri } }));
     }
     if !references.is_empty() {
         body["input_references"] = Value::Array(references);
@@ -1434,6 +1499,7 @@ pub fn qicut_openrouter_new_job(input: QiCutOpenRouterVideoNewJob) -> QiCutOpenR
         last_frame_asset_id: input.last_frame_asset_id,
         reference_image_asset_ids: input.reference_image_asset_ids,
         reference_video_asset_id: input.reference_video_asset_id,
+        reference_audio_asset_ids: input.reference_audio_asset_ids,
         status: "queued".to_owned(),
         created_at_unix_ms: now,
         updated_at_unix_ms: now,
@@ -1507,6 +1573,7 @@ fn qicut_openrouter_job_is_valid(job: &QiCutOpenRouterVideoJob) -> bool {
                 has_last_frame: job.last_frame_asset_id.is_some(),
                 reference_image_count: job.reference_image_asset_ids.len(),
                 has_reference_video: job.reference_video_asset_id.is_some(),
+                reference_audio_count: job.reference_audio_asset_ids.len(),
             },
         )
         .is_ok()
@@ -1538,6 +1605,7 @@ fn qicut_openrouter_job_is_valid(job: &QiCutOpenRouterVideoJob) -> bool {
             .as_ref()
             .is_none_or(|id| !id.is_empty() && id.len() <= 128 && !id.chars().any(char::is_control))
         && qicut_openrouter_reference_ids_are_valid(&job.reference_image_asset_ids)
+        && qicut_openrouter_reference_ids_are_valid(&job.reference_audio_asset_ids)
         && job
             .reference_video_asset_id
             .as_ref()
@@ -1595,6 +1663,7 @@ fn qicut_openrouter_canvas_request_is_valid(request: &QiCutOpenRouterVideoCanvas
                 has_last_frame: request.last_frame_asset_id.is_some(),
                 reference_image_count: request.reference_image_asset_ids.len(),
                 has_reference_video: request.reference_video_asset_id.is_some(),
+                reference_audio_count: request.reference_audio_asset_ids.len(),
             },
         )
         .is_ok()
@@ -1607,6 +1676,7 @@ fn qicut_openrouter_canvas_request_is_valid(request: &QiCutOpenRouterVideoCanvas
             .as_ref()
             .is_none_or(|id| qicut_openrouter_asset_id_is_valid(id))
         && qicut_openrouter_reference_ids_are_valid(&request.reference_image_asset_ids)
+        && qicut_openrouter_reference_ids_are_valid(&request.reference_audio_asset_ids)
         && request
             .reference_video_asset_id
             .as_ref()
@@ -1627,6 +1697,7 @@ fn qicut_openrouter_canvas_request_from_job(
         last_frame_asset_id: job.last_frame_asset_id.clone(),
         reference_image_asset_ids: job.reference_image_asset_ids.clone(),
         reference_video_asset_id: job.reference_video_asset_id.clone(),
+        reference_audio_asset_ids: job.reference_audio_asset_ids.clone(),
     }
 }
 

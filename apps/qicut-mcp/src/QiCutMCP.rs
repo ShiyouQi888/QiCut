@@ -2794,6 +2794,10 @@ pub struct QiCutOpenRouterVideoSubmitInput {
     /// Registered QiCut video asset used as an inline Gemini Omni edit/continuation input.
     #[schemars(length(min = 1, max = 128))]
     pub reference_video_asset_id: Option<String>,
+    /// Ordered registered audio references supported by the selected model.
+    #[serde(default)]
+    #[schemars(length(max = 10))]
+    pub reference_audio_asset_ids: Vec<String>,
     /// Explicit user approval before a new provider task is submitted.
     pub cost_approved_by_user: bool,
 }
@@ -19038,7 +19042,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "media.openrouter_video_submit",
-        description = "Submit one billable OpenRouter video generation using a protected configured service key. Set cost_approved_by_user=true only after the person explicitly approves the displayed model, duration, resolution, and possible provider charge; false returns COST_APPROVAL_REQUIRED before submission. Use model-supported first/last frame images or an ordered set of registered reference image asset IDs; do not combine those image modes. Gemini Omni also accepts one registered inline reference video for editing/continuation; omit aspect_ratio for that mode so the source shape is preserved. QiCut stores all reference asset IDs in its project journal and never retries submission automatically. Audio references and URL-only reference clips that need a public relay remain unsupported."
+        description = "Submit one billable OpenRouter video generation using a protected configured service key. Set cost_approved_by_user=true only after explicit approval. Use first/last frames or ordered reference images, plus model-supported inline video and audio references. Supply reference images instead of frames when using audio. Gemini Omni preserves source shape and requires no aspect_ratio when editing a reference video. QiCut stores reference IDs in the project journal and never automatically retries submission. One inline video is supported; public URL relay is unavailable."
     )]
     async fn openrouter_video_submit(
         &self,
@@ -19072,6 +19076,7 @@ impl QiCutMcpServer {
                 has_last_frame: input.last_frame_asset_id.is_some(),
                 reference_image_count: reference_image_asset_ids.len(),
                 has_reference_video: input.reference_video_asset_id.is_some(),
+                reference_audio_count: input.reference_audio_asset_ids.len(),
             },
         ) {
             return Self::response_error("INVALID_GENERATION_REQUEST", message);
@@ -19094,8 +19099,17 @@ impl QiCutMcpServer {
         let last_frame_asset_id = input.last_frame_asset_id.clone();
         let reference_image_asset_ids = input.reference_image_asset_ids.clone().unwrap_or_default();
         let reference_video_asset_id = input.reference_video_asset_id.clone();
+        let reference_audio_asset_ids = input.reference_audio_asset_ids.clone();
         let store = self.store.clone();
         let result = tokio::task::spawn_blocking(move || -> Result<Value, (bool, String)> {
+            if reference_audio_asset_ids
+                .iter()
+                .collect::<HashSet<_>>()
+                .len()
+                != reference_audio_asset_ids.len()
+            {
+                return Err((true, "reference audio asset IDs must be unique".to_owned()));
+            }
             if reference_image_asset_ids.len() > 30
                 || reference_image_asset_ids
                     .iter()
@@ -19119,6 +19133,7 @@ impl QiCutMcpServer {
                     has_last_frame: last_frame_asset_id.is_some(),
                     reference_image_count: reference_image_asset_ids.len(),
                     has_reference_video: reference_video_asset_id.is_some(),
+                    reference_audio_count: reference_audio_asset_ids.len(),
                 },
             )
             .map_err(|message| (true, message))?;
@@ -19179,6 +19194,23 @@ impl QiCutMcpServer {
                 })
                 .transpose()
                 .map_err(|message| (true, message))?;
+            let mut reference_audio_data_uris = Vec::new();
+            if let Some(uri) = &reference_video_data_uri {
+                inline_bytes_used += uri.len();
+            }
+            for asset_id in &reference_audio_asset_ids {
+                let uri = qicut_prepare_registered_audio_reference(
+                    &store,
+                    &project,
+                    asset_id,
+                    24 << 20,
+                    QICUT_OPENROUTER_INLINE_REFERENCE_BUDGET_BYTES
+                        .saturating_sub(inline_bytes_used),
+                )
+                .map_err(|message| (true, message))?;
+                inline_bytes_used += uri.len();
+                reference_audio_data_uris.push(uri);
+            }
             let body = qicut_openrouter_build_video_body(QiCutOpenRouterVideoBodyInput {
                 model_id: &model,
                 prompt: &prompt,
@@ -19189,6 +19221,7 @@ impl QiCutMcpServer {
                 last_frame_data_uri: last_frame_data_uri.as_deref(),
                 reference_image_data_uris: &reference_image_data_uris,
                 reference_video_data_uri: reference_video_data_uri.as_deref(),
+                reference_audio_data_uris: &reference_audio_data_uris,
             })
             .map_err(|message| (true, message))?;
             let services = QiCutServiceStore::for_current_user()
@@ -19232,6 +19265,7 @@ impl QiCutMcpServer {
             last_frame_asset_id: input.last_frame_asset_id,
             reference_image_asset_ids: input.reference_image_asset_ids.unwrap_or_default(),
             reference_video_asset_id: input.reference_video_asset_id,
+            reference_audio_asset_ids: input.reference_audio_asset_ids,
             canvas_target: None,
         });
         qicut_openrouter_apply_status(&mut job, &response);
@@ -19477,7 +19511,18 @@ impl QiCutMcpServer {
             parameters.insert("reference_video_asset_id".to_owned(), asset_id.clone());
             parameters.insert(
                 "video_input_mode".to_owned(),
-                "gemini_inline_edit".to_owned(),
+                if job.model == "google/gemini-omni-1.2-flash" {
+                    "gemini_inline_edit"
+                } else {
+                    "inline_reference"
+                }
+                .to_owned(),
+            );
+        }
+        for (index, asset_id) in job.reference_audio_asset_ids.iter().enumerate() {
+            parameters.insert(
+                format!("reference_audio_asset_id_{}", index + 1),
+                asset_id.clone(),
             );
         }
         if let Some(cost) = job.reported_cost_usd {

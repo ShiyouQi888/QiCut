@@ -852,6 +852,12 @@ enum QiCutVideoJobsCommand {
         last_frame_asset_id: Option<String>,
         #[arg(long = "reference-image")]
         reference_image_asset_ids: Vec<String>,
+        /// Registered reference video for OpenRouter.
+        #[arg(long = "reference-video")]
+        reference_video_asset_id: Option<String>,
+        /// Registered reference audio for supported OpenRouter models.
+        #[arg(long = "reference-audio")]
+        reference_audio_asset_ids: Vec<String>,
         #[arg(long)]
         operation_id: Option<String>,
         #[arg(long)]
@@ -2666,6 +2672,8 @@ async fn qicut_video_jobs_cli(command: QiCutVideoJobsCommand) -> anyhow::Result<
         first_frame_asset_id,
         last_frame_asset_id,
         reference_image_asset_ids,
+        reference_video_asset_id,
+        reference_audio_asset_ids,
         operation_id,
         approve_cost,
     } = command
@@ -2689,7 +2697,16 @@ async fn qicut_video_jobs_cli(command: QiCutVideoJobsCommand) -> anyhow::Result<
                 "Fal model resolution is selected by the provider"
             );
         }
+        anyhow::ensure!(
+            matches!(provider, QiCutVideoJobProvider::Openrouter)
+                || (reference_video_asset_id.is_none() && reference_audio_asset_ids.is_empty()),
+            "these reference options require OpenRouter"
+        );
         let mut args = json!({"service_id": service_id, "model": model, "prompt": prompt, "duration_seconds": duration_seconds, "resolution": resolution, "aspect_ratio": aspect_ratio, "first_frame_asset_id": first_frame_asset_id, "last_frame_asset_id": last_frame_asset_id, "reference_image_asset_ids": reference_image_asset_ids, "cost_approved_by_user": true});
+        if matches!(provider, QiCutVideoJobProvider::Openrouter) {
+            args["reference_video_asset_id"] = json!(reference_video_asset_id);
+            args["reference_audio_asset_ids"] = json!(reference_audio_asset_ids);
+        }
         if !matches!(provider, QiCutVideoJobProvider::Openrouter) {
             args["operation_id"] = json!(operation_id.unwrap_or_else(qicut_new_operation_id));
         }
