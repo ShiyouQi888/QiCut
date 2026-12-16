@@ -2,6 +2,7 @@
 
 use std::{
     ffi::c_void,
+    mem::size_of,
     ptr::{null, null_mut},
     sync::{
         Mutex, OnceLock,
@@ -22,23 +23,28 @@ use windows_sys::Win32::{
         FrameRect, HDC, InvalidateRect, LineTo, MoveToEx, PAINTSTRUCT, PS_SOLID, ScreenToClient,
         SelectObject, SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
     },
-    System::LibraryLoader::GetModuleHandleW,
+    System::{LibraryLoader::GetModuleHandleW, SystemServices::GC_ZOOM},
     UI::{
         Input::KeyboardAndMouse::{
             EnableWindow, GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_CONTROL, VK_END,
             VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT,
         },
+        Input::Touch::{
+            CloseGestureInfoHandle, GESTURECONFIG, GESTUREINFO, GID_ZOOM, GetGestureInfo,
+            SetGestureConfig,
+        },
         WindowsAndMessaging::{
             CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CBN_SELCHANGE, CBS_DROPDOWNLIST,
             CBS_HASSTRINGS, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW,
-            DestroyWindow, GetClientRect, GetDlgItem, IDC_ARROW, KillTimer, LB_ADDSTRING, LB_ERR,
-            LB_GETSELCOUNT, LB_GETSELITEMS, LB_RESETCONTENT, LB_SETSEL, LBN_SELCHANGE,
-            LBS_EXTENDEDSEL, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, LoadCursorW, MoveWindow,
-            PostMessageW, RegisterClassW, SW_SHOW, SendMessageW, SetForegroundWindow, SetTimer,
-            SetWindowTextW, ShowWindow, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_KEYDOWN,
-            WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-            WM_NCDESTROY, WM_PAINT, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD, WS_EX_CLIENTEDGE,
-            WS_EX_DLGMODALFRAME, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+            DestroyWindow, GF_BEGIN, GF_END, GetClientRect, GetDlgItem, IDC_ARROW, KillTimer,
+            LB_ADDSTRING, LB_ERR, LB_GETSELCOUNT, LB_GETSELITEMS, LB_RESETCONTENT, LB_SETSEL,
+            LBN_SELCHANGE, LBS_EXTENDEDSEL, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, LoadCursorW,
+            MoveWindow, PostMessageW, RegisterClassW, SW_SHOW, SendMessageW, SetForegroundWindow,
+            SetTimer, SetWindowTextW, ShowWindow, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_GESTURE,
+            WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+            WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD,
+            WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
+            WS_VSCROLL,
         },
     },
 };
@@ -119,6 +125,14 @@ struct QiCutStillMomentDialogState {
     strip_render_generation: Option<u64>,
     strip_frames: Vec<(u64, qicut_editor::QiCutPreviewFrame)>,
     strip_receiver: Option<QiCutStillStripReceiver>,
+    gesture_zoom: Option<QiCutStillGestureZoom>,
+}
+
+#[derive(Clone, Copy)]
+struct QiCutStillGestureZoom {
+    initial_distance: u64,
+    initial_zoom: f64,
+    anchor: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -190,6 +204,7 @@ pub(super) fn qicut_open(parent: HWND) -> Result<(), String> {
             strip_render_generation: None,
             strip_frames: Vec::new(),
             strip_receiver: None,
+            gesture_zoom: None,
         });
 
     let instance = unsafe { GetModuleHandleW(null()) };
@@ -272,6 +287,7 @@ unsafe extern "system" fn qicut_still_moment_window_proc(
         match message {
             WM_CREATE => {
                 qicut_create_controls(window);
+                qicut_enable_zoom_gesture(window);
                 qicut_render_candidates(window, true);
                 qicut_schedule_strip_thumbnails(window, 80);
                 qicut_preview_cursor(window);
@@ -380,6 +396,13 @@ unsafe extern "system" fn qicut_still_moment_window_proc(
             }
             WM_MOUSEWHEEL => {
                 if qicut_handle_strip_wheel(window, wparam, lparam) {
+                    0
+                } else {
+                    DefWindowProcW(window, message, wparam, lparam)
+                }
+            }
+            WM_GESTURE => {
+                if qicut_handle_native_gesture(window, lparam) {
                     0
                 } else {
                     DefWindowProcW(window, message, wparam, lparam)
@@ -556,6 +579,91 @@ unsafe fn qicut_create_controls(window: HWND) {
         qicut_layout_controls(window);
         qicut_update_interval_enabled(window);
     }
+}
+
+fn qicut_enable_zoom_gesture(window: HWND) {
+    let gesture = GESTURECONFIG {
+        dwID: GID_ZOOM,
+        dwWant: GC_ZOOM,
+        dwBlock: 0,
+    };
+    unsafe {
+        SetGestureConfig(window, 0, 1, &gesture, size_of::<GESTURECONFIG>() as u32);
+    }
+}
+
+fn qicut_handle_native_gesture(window: HWND, lparam: LPARAM) -> bool {
+    let gesture_handle = lparam as windows_sys::Win32::UI::Input::Touch::HGESTUREINFO;
+    if gesture_handle.is_null() {
+        return false;
+    }
+    let mut gesture = GESTUREINFO {
+        cbSize: size_of::<GESTUREINFO>() as u32,
+        ..GESTUREINFO::default()
+    };
+    let available = unsafe { GetGestureInfo(gesture_handle, &mut gesture) } != 0;
+    unsafe { CloseGestureInfoHandle(gesture_handle) };
+    if !available || gesture.dwID != GID_ZOOM {
+        return true;
+    }
+    if gesture.dwFlags & GF_BEGIN != 0 {
+        if gesture.ullArguments == 0 {
+            return true;
+        }
+        let mut point = POINT {
+            x: i32::from(gesture.ptsLocation.x),
+            y: i32::from(gesture.ptsLocation.y),
+        };
+        if unsafe { ScreenToClient(window, &mut point) } == 0 {
+            return true;
+        }
+        let mut client = RECT::default();
+        unsafe { GetClientRect(window, &mut client) };
+        let strip = qicut_still_strip_rect(&client);
+        if point.y < strip.top || point.y > strip.bottom {
+            if let Ok(mut context) = qicut_still_moment_context().lock()
+                && let Some(state) = context.as_mut()
+            {
+                state.gesture_zoom = None;
+            }
+            return true;
+        }
+        let Some(anchor) = qicut_strip_fraction_at(window, point.x) else {
+            return true;
+        };
+        if let Ok(mut context) = qicut_still_moment_context().lock()
+            && let Some(state) = context.as_mut()
+        {
+            state.gesture_zoom = Some(QiCutStillGestureZoom {
+                initial_distance: gesture.ullArguments,
+                initial_zoom: state.strip_zoom,
+                anchor,
+            });
+        }
+        return true;
+    }
+    if gesture.dwFlags & GF_END != 0 {
+        if let Ok(mut context) = qicut_still_moment_context().lock()
+            && let Some(state) = context.as_mut()
+        {
+            state.gesture_zoom = None;
+        }
+        qicut_schedule_strip_thumbnails(window, 80);
+        return true;
+    }
+    let gesture_zoom = qicut_still_moment_context()
+        .lock()
+        .ok()
+        .and_then(|context| context.as_ref().and_then(|state| state.gesture_zoom));
+    if let Some(gesture_zoom) = gesture_zoom
+        && gesture_zoom.initial_distance != 0
+        && gesture.ullArguments != 0
+    {
+        let zoom = gesture_zoom.initial_zoom * gesture.ullArguments as f64
+            / gesture_zoom.initial_distance as f64;
+        qicut_set_strip_zoom(window, zoom, gesture_zoom.anchor);
+    }
+    true
 }
 
 unsafe fn qicut_layout_controls(window: HWND) {
