@@ -45,6 +45,8 @@ mod qicut_custom_mask_css;
 pub use qicut_custom_mask_css::{
     QICUT_CSS_MASK_MAX_EXPRESSION_BYTES, QICUT_CSS_MASK_MAX_LAYERS, QICUT_CSS_MASK_MAX_STOPS,
 };
+#[path = "QiCutCompositionCache.rs"]
+mod qicut_composition_cache;
 #[path = "QiCutCutoutProxy.rs"]
 mod qicut_cutout_proxy;
 #[path = "QiCutFaceRetouchProxy.rs"]
@@ -4024,7 +4026,13 @@ impl QiCutRenderEngine {
             (None, HashMap::new())
         } else {
             let (directory, paths) = self
-                .qicut_prepare_compositions(store, project, &composition_roots, sampling_frame_rate)
+                .qicut_prepare_compositions(
+                    store,
+                    project,
+                    &composition_roots,
+                    sampling_frame_rate,
+                    matches!(cutout_mode, QiCutVideoCutoutPlanMode::FramePreview(_)),
+                )
                 .await?;
             (Some(directory), paths)
         };
@@ -5338,6 +5346,7 @@ impl QiCutRenderEngine {
         project: &QiCutProject,
         roots: &[String],
         frame_rate: QiCutRational,
+        preview: bool,
     ) -> Result<(TempDir, HashMap<String, PathBuf>), QiCutRenderError> {
         let order = qicut_composition_order(project, roots)?;
         let directory = Builder::new().prefix("QiCut-compositions-").tempdir()?;
@@ -5351,8 +5360,32 @@ impl QiCutRenderEngine {
             let output = directory
                 .path()
                 .join(format!("QiCut-composition-{index:04}.mov"));
-            self.qicut_render_composition(store, project, composition, frame_rate, &paths, &output)
+            let key = if preview {
+                qicut_composition_cache::key(
+                    composition,
+                    frame_rate,
+                    &self.ffmpeg_executable,
+                    project,
+                )
+            } else {
+                None
+            };
+            if let Some(bytes) = key.and_then(qicut_composition_cache::get) {
+                std::fs::write(&output, bytes.as_ref())?;
+            } else {
+                self.qicut_render_composition(
+                    store,
+                    project,
+                    composition,
+                    frame_rate,
+                    &paths,
+                    &output,
+                )
                 .await?;
+                if let Some(key) = key {
+                    qicut_composition_cache::remember(key, &output);
+                }
+            }
             paths.insert(composition_id.clone(), output);
         }
         Ok((directory, paths))
