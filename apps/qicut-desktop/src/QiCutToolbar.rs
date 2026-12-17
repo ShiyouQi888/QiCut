@@ -1,17 +1,18 @@
 //! Native owner-drawn toolbar controls using the workspace charcoal palette.
 
 use windows_sys::Win32::{
-    Foundation::RECT,
     Graphics::Gdi::{
-        CreateSolidBrush, DeleteObject, FillRect, SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
+        CreateFontIndirectW, CreatePen, CreateSolidBrush, DeleteObject, FillRect, LOGFONTW,
+        PS_SOLID, RoundRect, SelectObject, SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
     },
     UI::Controls::{DRAWITEMSTRUCT, ODS_DISABLED, ODS_SELECTED},
 };
 
 pub(super) fn qicut_draw_item(id: u16, item: *const DRAWITEMSTRUCT) -> bool {
-    if !(4101..=4114).contains(&id)
+    if !(4101..=4118).contains(&id)
         && !(4119..=4126).contains(&id)
         && id != super::QICUT_BUTTON_MORE_COMMANDS
+        && !(super::QICUT_MENU_BUTTON_BASE..super::QICUT_MENU_BUTTON_BASE + 7).contains(&id)
         || item.is_null()
     {
         return false;
@@ -22,18 +23,54 @@ pub(super) fn qicut_draw_item(id: u16, item: *const DRAWITEMSTRUCT) -> bool {
     let pressed = item.itemState & ODS_SELECTED != 0;
     let accent = id == super::QICUT_BUTTON_EXPORT || id == super::QICUT_BUTTON_PLAY_PAUSE;
     let background = if pressed {
-        0x00A28AFF
+        0x00E39981
     } else if accent {
-        0x00FF706B
+        0x00FF7B70
+    } else if (super::QICUT_MENU_BUTTON_BASE..super::QICUT_MENU_BUTTON_BASE + 7).contains(&id) {
+        0x0017191B
     } else {
-        0x00282624
+        0x0023262A
     };
     unsafe {
+        let surface = CreateSolidBrush(0x0017191B);
+        if !surface.is_null() {
+            FillRect(item.hDC, &rect, surface);
+            DeleteObject(surface.cast());
+        }
         let brush = CreateSolidBrush(background);
+        let pen = CreatePen(PS_SOLID, 1, if accent { background } else { 0x0036312E });
+        if !brush.is_null() && !pen.is_null() {
+            let previous_brush = SelectObject(item.hDC, brush.cast());
+            let previous_pen = SelectObject(item.hDC, pen.cast());
+            RoundRect(
+                item.hDC,
+                rect.left,
+                rect.top,
+                rect.right,
+                rect.bottom,
+                10,
+                10,
+            );
+            SelectObject(item.hDC, previous_pen);
+            SelectObject(item.hDC, previous_brush);
+        }
         if !brush.is_null() {
-            FillRect(item.hDC, &rect, brush);
             DeleteObject(brush.cast());
         }
+        if !pen.is_null() {
+            DeleteObject(pen.cast());
+        }
+        let mut font = LOGFONTW {
+            lfHeight: -15,
+            ..LOGFONTW::default()
+        };
+        font.lfFaceName[..8].copy_from_slice(&[83, 101, 103, 111, 101, 32, 85, 73]);
+        let font = CreateFontIndirectW(&font);
+        let old_font = if font.is_null() {
+            std::ptr::null_mut()
+        } else {
+            SelectObject(item.hDC, font.cast())
+        };
         let length =
             windows_sys::Win32::UI::WindowsAndMessaging::GetWindowTextLengthW(item.hwndItem);
         let mut label = vec![0u16; length.max(0) as usize + 1];
@@ -66,18 +103,9 @@ pub(super) fn qicut_draw_item(id: u16, item: *const DRAWITEMSTRUCT) -> bool {
             label.as_ptr(),
             count,
         );
-        if accent {
-            let line = RECT {
-                left: rect.left,
-                top: rect.bottom - 2,
-                right: rect.right,
-                bottom: rect.bottom,
-            };
-            let brush = CreateSolidBrush(0x00FF8F79);
-            if !brush.is_null() {
-                FillRect(item.hDC, &line, brush);
-                DeleteObject(brush.cast());
-            }
+        if !font.is_null() {
+            SelectObject(item.hDC, old_font);
+            DeleteObject(font.cast());
         }
     }
     true

@@ -3,6 +3,58 @@ use qicut_openfilm::QiCutOpenFilmImporter;
 use qicut_project::QiCutClipSource;
 
 #[tokio::test]
+async fn qicut_follows_curved_svg_with_parent_motion() {
+    let root = tempfile::tempdir().unwrap();
+    let film = root.path().join("film.html");
+    std::fs::write(
+        &film,
+        "<section><iframe src=\"page.html#t=0,2\"></iframe></section>",
+    )
+    .unwrap();
+    std::fs::write(
+        root.path().join("page.html"),
+        r##"<html><head><style>
+      #card {position:absolute;left:0;top:0;width:400px;height:200px}
+      svg {position:absolute;left:0;top:0;width:200px;height:100px}
+      </style></head><body><div id="card"><svg viewBox="10 20 100 50" width="200" height="100">
+      <path id="route" d="M10 20 Q60 70 110 20" fill="none" stroke="white"/>
+      <circle id="dot" r="3" fill="red"/></svg></div>
+      <script>
+      const route = document.getElementById('route'), dot = document.getElementById('dot');
+      const len = route.getTotalLength();
+      window.film = {duration:2,width:640,height:360,frame(t) {
+        const p = t / 2;
+        const card = document.getElementById('card');
+        card.style.transform = `translateX(${(1 - Math.min(1, t / 2)) * 20}px)`;
+        route.style.strokeDashoffset = String(len * (1 - p));
+        const at = route.getPointAtLength(len * p);
+        dot.setAttribute('cx', at.x); dot.setAttribute('cy', at.y);
+      }};
+      </script></body></html>"##,
+    )
+    .unwrap();
+    let result = QiCutOpenFilmImporter::from_environment()
+        .import_file(&film, "test", "Test")
+        .await
+        .unwrap();
+    let dot = result.project.compositions[0]
+        .layers
+        .iter()
+        .find(|layer| layer.name == "dot")
+        .unwrap();
+    let position = dot
+        .animations
+        .iter()
+        .find(|track| track.property == qicut_project::QiCutAnimatedProperty::Position)
+        .unwrap();
+    let Some(qicut_project::QiCutValue::Vector2 { x, y }) = position.sample(1_000_000) else {
+        panic!("missing position")
+    };
+    assert!((x - (dot.visual.x_px + 10.0)).abs() < 0.1);
+    assert!((y - dot.visual.y_px).abs() < 0.1);
+}
+
+#[tokio::test]
 async fn qicut_imports_svg_path_length_trim() {
     let root = tempfile::tempdir().unwrap();
     let film = root.path().join("film.html");
@@ -42,6 +94,29 @@ async fn qicut_imports_svg_path_length_trim() {
     assert_eq!(
         track.sample(1_000_000),
         Some(qicut_project::QiCutValue::Scalar { value: 87.5 })
+    );
+    let dot = result.project.compositions[0]
+        .layers
+        .iter()
+        .find(|layer| layer.name == "dot")
+        .unwrap();
+    let position = dot
+        .animations
+        .iter()
+        .find(|track| track.property == qicut_project::QiCutAnimatedProperty::Position)
+        .unwrap();
+    assert_eq!(
+        position.sample(1_000_000),
+        Some(qicut_project::QiCutValue::Vector2 {
+            x: dot.visual.x_px - 12.5,
+            y: dot.visual.y_px - 50.0,
+        })
+    );
+    assert!(
+        !result
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "page_svg_point_motion_not_imported")
     );
 }
 

@@ -114,6 +114,7 @@ use qicut_openfilm_shadow::qicut_parse_css_drop_shadow_value;
 use qicut_openfilm_stylesheets::{QiCutOpenFilmStylesheetSource, qicut_load_openfilm_stylesheets};
 use qicut_openfilm_svg::{
     qicut_openfilm_svg_set_root_attribute, qicut_serialize_openfilm_static_svg,
+    qicut_split_svg_circle,
 };
 use qicut_openfilm_transform::{
     QiCutOpenFilmTransform, qicut_parse_css_transform,
@@ -244,6 +245,7 @@ struct QiCutOpenFilmNode {
     rotation_deg: f64,
     text_animation: Option<QiCutTextAnimation>,
     script_animations: Vec<qicut_project::QiCutAnimationTrack>,
+    svg_point_motion: Option<qicut_project::QiCutAnimationTrack>,
 }
 
 struct QiCutStaticPageSource {
@@ -1592,7 +1594,12 @@ impl QiCutOpenFilmImporter {
             &mut page.nodes,
             page_duration_us,
         );
-        if page.script_text.contains(".getPointAtLength(") {
+        if page.script_text.contains(".getPointAtLength(")
+            && !page
+                .nodes
+                .iter()
+                .any(|node| node.svg_point_motion.is_some())
+        {
             qicut_push_diagnostic(
                 &mut page.diagnostics,
                 "page_svg_point_motion_not_imported",
@@ -1912,7 +1919,30 @@ impl QiCutOpenFilmImporter {
                 );
             }
             if is_svg {
-                let mut svg = match qicut_serialize_openfilm_static_svg(&page.nodes, node_index) {
+                let circles: Vec<_> = page
+                    .nodes
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, n)| n.parent == Some(node_index) && n.svg_point_motion.is_some())
+                    .map(|(index, _)| index)
+                    .collect();
+                let split = if circles.len() == 1 {
+                    qicut_split_svg_circle(&page.nodes, node_index, circles[0]).ok()
+                } else {
+                    None
+                };
+                if !circles.is_empty() && split.is_none() {
+                    qicut_push_diagnostic(
+                        &mut page.diagnostics,
+                        "page_svg_point_motion_not_imported",
+                        element.line,
+                        "Animated SVG circles require a supported viewBox and a single direct child.",
+                    );
+                }
+                let mut svg = match split.as_ref().map(|split| split.base.clone()).map_or_else(
+                    || qicut_serialize_openfilm_static_svg(&page.nodes, node_index),
+                    Ok,
+                ) {
                     Ok(svg) => svg,
                     Err(message) => {
                         qicut_push_diagnostic(
@@ -2024,6 +2054,65 @@ impl QiCutOpenFilmImporter {
                     }
                 }
                 let id = qicut_unique_id("layer", &format!("page_{node_index}_svg"), used_ids);
+                let dot_layer = split.and_then(|split| {
+                    let circle = &page.nodes[circles[0]];
+                    let mut motion = circle.svg_point_motion.clone()?;
+                    let scale = (f64::from(layer_visual.width_px.unwrap_or(page_width))
+                        / split.view_width)
+                        .min(
+                            f64::from(layer_visual.height_px.unwrap_or(page_height))
+                                / split.view_height,
+                        );
+                    let coordinate = |name: &str| {
+                        circle
+                            .element
+                            .attrs
+                            .get(name)
+                            .and_then(|v| v.parse::<f64>().ok())
+                            .unwrap_or(0.0)
+                    };
+                    let parent = layer_animations
+                        .iter()
+                        .find(|t| t.property == QiCutAnimatedProperty::Position);
+                    for frame in &mut motion.keyframes {
+                        let QiCutValue::Vector2 { x, y } = &mut frame.value else {
+                            return None;
+                        };
+                        let base = parent.and_then(|t| t.sample(frame.at_us));
+                        let (bx, by) = match base {
+                            Some(QiCutValue::Vector2 { x, y }) => (x, y),
+                            _ => (layer_visual.x_px, layer_visual.y_px),
+                        };
+                        *x = bx + (*x + coordinate("cx") - split.center_x) * scale;
+                        *y = by + (*y + coordinate("cy") - split.center_y) * scale;
+                    }
+                    let mut animations: Vec<_> = layer_animations
+                        .iter()
+                        .filter(|t| {
+                            t.property != QiCutAnimatedProperty::Position
+                                && t.property != QiCutAnimatedProperty::StrokeTrimPercent
+                        })
+                        .cloned()
+                        .collect();
+                    animations.push(motion);
+                    Some(QiCutLayer {
+                        id: qicut_unique_id(
+                            "layer",
+                            &format!("page_{}_svg_circle", node_index),
+                            used_ids,
+                        ),
+                        name: circle
+                            .element
+                            .attrs
+                            .get("id")
+                            .cloned()
+                            .unwrap_or_else(|| "SVG circle".to_owned()),
+                        content: QiCutLayerContent::Svg { svg: split.circle },
+                        visual: layer_visual.clone(),
+                        animations,
+                        text_animation: None,
+                    })
+                });
                 layers.push(QiCutLayer {
                     id,
                     name: element
@@ -2037,6 +2126,10 @@ impl QiCutOpenFilmImporter {
                     text_animation: None,
                 });
                 layer_node_indexes.push((node_index, 2_u8));
+                if let Some(dot_layer) = dot_layer {
+                    layers.push(dot_layer);
+                    layer_node_indexes.push((node_index, 3_u8));
+                }
                 continue;
             }
             let content = if is_image {
@@ -4789,6 +4882,7 @@ impl TokenSink for QiCutOpenFilmTokenSink {
                             rotation_deg: 0.0,
                             text_animation: None,
                             script_animations: Vec::new(),
+                            svg_point_motion: None,
                         });
                         Some(node_index)
                     } else {

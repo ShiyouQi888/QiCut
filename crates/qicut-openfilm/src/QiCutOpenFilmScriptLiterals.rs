@@ -1,6 +1,6 @@
 //! Recover simple literal text assignments without executing page scripts.
 use super::QiCutOpenFilmNode;
-use qicut_project::{QiCutAnimatedProperty, QiCutAnimationTrack};
+use qicut_project::{QiCutAnimatedProperty, QiCutAnimationTrack, QiCutValue};
 
 /// Convert recognized opacity and translation expressions inside frame(t).
 /// Other JavaScript remains unexecuted and retains the import diagnostic.
@@ -26,7 +26,9 @@ pub(super) fn qicut_apply_frame_assignments(
     }
     let mut assignments = Vec::new();
     let mut declarations: Vec<(String, String)> = Vec::new();
-    let mut points = std::collections::HashSet::new();
+    let mut points = std::collections::HashMap::<String, (String, String)>::new();
+    let mut point_axes =
+        std::collections::HashMap::<String, (Option<String>, Option<String>)>::new();
     let mut aliases: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     let mut lengths = std::collections::HashMap::new();
     let prelude = script
@@ -104,34 +106,53 @@ pub(super) fn qicut_apply_frame_assignments(
                         return;
                     }
                     aliases.insert(name.to_owned(), id);
-                } else if let Some((path, _)) = expression.split_once(".getPointAtLength(")
+                } else if let Some((path, argument)) = expression.split_once(".getPointAtLength(")
                     && aliases.contains_key(path.trim())
                     && expression.ends_with(')')
                 {
-                    // Point coordinates require separate SVG geometry animation.
-                    points.insert(name.to_owned());
+                    let Some((length, progress)) = argument.trim_end_matches(')').split_once('*')
+                    else {
+                        return;
+                    };
+                    let Some((path_id, _)) = lengths.get(length.trim()) else {
+                        return;
+                    };
+                    if aliases.get(path.trim()) != Some(path_id) {
+                        return;
+                    }
+                    points.insert(
+                        name.to_owned(),
+                        (path_id.clone(), progress.trim().to_owned()),
+                    );
                 } else {
                     declarations.push((name.to_owned(), expression.to_owned()));
                 }
             }
             continue;
         }
-        if let Some((target, args)) = statement.split_once(".setAttribute(")
-            && aliases.contains_key(target.trim())
-            && args.strip_suffix(')').is_some_and(|args| {
-                let Some((attribute, value)) = args.split_once(',') else {
-                    return false;
-                };
-                let Some((attribute, rest)) = qicut_string_literal(attribute.trim()) else {
-                    return false;
-                };
-                rest.trim().is_empty()
-                    && matches!(attribute.as_str(), "cx" | "cy")
-                    && value.trim().rsplit_once('.').is_some_and(|(point, axis)| {
-                        points.contains(point) && matches!(axis, "x" | "y")
-                    })
-            })
-        {
+        if let Some((target, args)) = statement.split_once(".setAttribute(") {
+            let Some(id) = aliases.get(target.trim()) else {
+                return;
+            };
+            let Some((attribute, value)) = args.strip_suffix(')').and_then(|s| s.split_once(','))
+            else {
+                return;
+            };
+            let Some((attribute, rest)) = qicut_string_literal(attribute.trim()) else {
+                return;
+            };
+            let Some((point, axis)) = value.trim().rsplit_once('.') else {
+                return;
+            };
+            if !rest.trim().is_empty() || !points.contains_key(point) {
+                return;
+            }
+            let entry = point_axes.entry(id.clone()).or_default();
+            match (attribute.as_str(), axis) {
+                ("cx", "x") if entry.0.is_none() => entry.0 = Some(point.to_owned()),
+                ("cy", "y") if entry.1.is_none() => entry.1 = Some(point.to_owned()),
+                _ => return,
+            }
             continue;
         }
         let (id, rest) = if let Some(rest) = statement.strip_prefix("document.getElementById(") {
@@ -285,6 +306,85 @@ pub(super) fn qicut_apply_frame_assignments(
         }
         assignments.push((id, track));
     }
+    let mut motion = Vec::new();
+    for (id, (x, y)) in point_axes {
+        let (Some(x), Some(y)) = (x, y) else {
+            return;
+        };
+        if x != y {
+            return;
+        }
+        let Some((path, progress)) = points.get(&x) else {
+            return;
+        };
+        let Some(path_node) = nodes
+            .iter()
+            .find(|node| node.element.attrs.get("id") == Some(path))
+        else {
+            return;
+        };
+        let Some(geometry) = super::qicut_openfilm_svg_motion::qicut_path_geometry(nodes, path)
+        else {
+            return;
+        };
+        if !qicut_helpers_supported(progress, &declarations, &compact_script) {
+            return;
+        }
+        let Some(progress) = super::qicut_openfilm_frame_expression::qicut_sample(
+            &format!("String({progress})"),
+            &declarations,
+            QiCutAnimatedProperty::Opacity,
+            duration_us,
+        ) else {
+            return;
+        };
+        let mut found = nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| n.element.attrs.get("id") == Some(&id));
+        let Some((index, node)) = found.next() else {
+            return;
+        };
+        if found.next().is_some()
+            || node.element.tag != "circle"
+            || node.svg_point_motion.is_some()
+            || node.element.attrs.contains_key("transform")
+            || path_node.parent != node.parent
+            || path_node.element.attrs.contains_key("transform")
+            || node
+                .parent
+                .and_then(|p| nodes.get(p))
+                .is_none_or(|p| p.element.tag != "svg" || p.element.attrs.contains_key("transform"))
+        {
+            return;
+        }
+        let coordinate = |name: &str| {
+            node.element.attrs.get(name).map_or(Some(0.0), |v| {
+                v.parse::<f64>().ok().filter(|n| n.is_finite())
+            })
+        };
+        let (Some(cx), Some(cy)) = (coordinate("cx"), coordinate("cy")) else {
+            return;
+        };
+        let mut track = QiCutAnimationTrack {
+            property: QiCutAnimatedProperty::Position,
+            keyframes: Vec::new(),
+        };
+        for mut key in progress.keyframes {
+            let QiCutValue::Scalar { value } = key.value else {
+                return;
+            };
+            let Some((px, py)) = geometry.point_at(value * geometry.length) else {
+                return;
+            };
+            key.value = QiCutValue::Vector2 {
+                x: px - cx,
+                y: py - cy,
+            };
+            track.keyframes.push(key);
+        }
+        motion.push((index, track));
+    }
     if assignments.iter().any(|(id, track)| {
         let mut matching = nodes
             .iter()
@@ -325,6 +425,9 @@ pub(super) fn qicut_apply_frame_assignments(
                 .insert("stroke-dashoffset".to_owned(), format!("{length:.6}"));
         }
         node.script_animations.push(track);
+    }
+    for (index, track) in motion {
+        nodes[index].svg_point_motion = Some(track);
     }
 }
 

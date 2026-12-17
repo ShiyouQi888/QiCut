@@ -202,6 +202,11 @@ const QICUT_BUTTON_LINKS: u16 = 4124;
 const QICUT_BUTTON_AI_WORKSPACE: u16 = 4125;
 const QICUT_BUTTON_PROJECT_PACKAGE: u16 = 4126;
 const QICUT_BUTTON_MORE_COMMANDS: u16 = 4129;
+const QICUT_MENU_BUTTON_BASE: u16 = 4130;
+const QICUT_MENU_BUTTON_LABELS: [&str; 7] =
+    ["File", "Edit", "Clip", "Sequence", "View", "Window", "Help"];
+const QICUT_BUTTON_UNDO: u16 = 4140;
+const QICUT_BUTTON_REDO: u16 = 4141;
 const QICUT_MENU_LUT_IMPORT: u32 = 1;
 const QICUT_MENU_LUT_EXPORT: u32 = 19;
 const QICUT_MENU_ADD_CSS_GLOW: u32 = 2;
@@ -2762,6 +2767,24 @@ unsafe fn qicut_create_toolbar(hwnd: HWND) {
                 30,
                 hwnd,
                 id as usize as *mut _,
+                GetModuleHandleW(null()),
+                null(),
+            );
+        }
+    }
+    for (index, label) in QICUT_MENU_BUTTON_LABELS.iter().enumerate() {
+        unsafe {
+            CreateWindowExW(
+                0,
+                qicut_wide("BUTTON").as_ptr(),
+                qicut_wide(label).as_ptr(),
+                WS_CHILD | WS_VISIBLE | 11,
+                0,
+                0,
+                0,
+                0,
+                hwnd,
+                (usize::from(QICUT_MENU_BUTTON_BASE) + index) as *mut _,
                 GetModuleHandleW(null()),
                 null(),
             );
@@ -6141,28 +6164,39 @@ unsafe fn qicut_confirm_delete_canvas_board(hwnd: HWND) -> Result<(), String> {
 }
 
 unsafe fn qicut_layout_toolbar(hwnd: HWND) {
-    let buttons = [
-        (QICUT_BUTTON_NEW, 56),
-        (QICUT_BUTTON_OPEN, 56),
-        (QICUT_BUTTON_AI_WORKSPACE, 96),
-    ];
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
     let mut left = 86;
-    for (id, width) in buttons {
-        let control = unsafe { GetDlgItem(hwnd, i32::from(id)) };
-        let visible = left + width + 176 <= client.right;
-        unsafe {
-            ShowWindow(control, if visible { SW_SHOW } else { SW_HIDE });
-            if visible {
-                MoveWindow(control, left, 8, width, 30, 1);
-            }
+    unsafe {
+        for id in [QICUT_BUTTON_NEW, QICUT_BUTTON_OPEN] {
+            ShowWindow(GetDlgItem(hwnd, i32::from(id)), SW_HIDE);
         }
-        if visible {
-            left += width + 8;
+        for (index, label) in QICUT_MENU_BUTTON_LABELS.iter().enumerate() {
+            let width = (label.len() as i32 * 8 + 14).max(46);
+            let control = GetDlgItem(hwnd, i32::from(QICUT_MENU_BUTTON_BASE) + index as i32);
+            MoveWindow(control, left, 8, width, 30, 1);
+            ShowWindow(
+                control,
+                if left + width + 200 < client.right {
+                    SW_SHOW
+                } else {
+                    SW_HIDE
+                },
+            );
+            left += width + 3;
         }
     }
     unsafe {
+        let ai = GetDlgItem(hwnd, i32::from(QICUT_BUTTON_AI_WORKSPACE));
+        MoveWindow(ai, (client.right - 200).max(left + 4), 8, 96, 30, 1);
+        ShowWindow(
+            ai,
+            if client.right > left + 300 {
+                SW_SHOW
+            } else {
+                SW_HIDE
+            },
+        );
         let has_project =
             qicut_editor::qicut_lock_state().is_some_and(|state| state.project.is_some());
         let import = GetDlgItem(hwnd, i32::from(QICUT_BUTTON_IMPORT));
@@ -6193,7 +6227,7 @@ unsafe fn qicut_layout_toolbar(hwnd: HWND) {
         ] {
             ShowWindow(GetDlgItem(hwnd, i32::from(id)), SW_HIDE);
         }
-        let mut tool_left = (client.right - 290).max(0);
+        let mut tool_left = 12;
         let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
         let has_project = qicut_editor::qicut_lock_state()
             .is_some_and(|state| !state.canvas_panel_open && state.project.is_some());
@@ -6202,12 +6236,13 @@ unsafe fn qicut_layout_toolbar(hwnd: HWND) {
             (QICUT_BUTTON_DELETE, 54),
             (QICUT_BUTTON_TRANSITIONS, 86),
             (QICUT_BUTTON_LINKS, 76),
+            (QICUT_BUTTON_TOGGLE_SNAP, 56),
         ] {
             let control = GetDlgItem(hwnd, i32::from(id));
             MoveWindow(control, tool_left, timeline_top + 5, width, 24, 1);
             ShowWindow(
                 control,
-                if has_project && client.right >= 1050 {
+                if has_project && client.right >= 800 {
                     SW_SHOW
                 } else {
                     SW_HIDE
@@ -6217,15 +6252,19 @@ unsafe fn qicut_layout_toolbar(hwnd: HWND) {
         }
         MoveWindow(
             GetDlgItem(hwnd, i32::from(QICUT_BUTTON_MORE_COMMANDS)),
-            left,
+            8,
             8,
             76,
             30,
             1,
         );
+        ShowWindow(
+            GetDlgItem(hwnd, i32::from(QICUT_BUTTON_MORE_COMMANDS)),
+            SW_HIDE,
+        );
         MoveWindow(
             GetDlgItem(hwnd, i32::from(QICUT_BUTTON_EXPORT)),
-            (client.right - 94).max(left + 84),
+            (client.right - 94).max(90),
             8,
             84,
             30,
@@ -6288,6 +6327,87 @@ fn qicut_show_toolbar_commands(hwnd: HWND) -> Result<(), String> {
     }
     if choice != 0 {
         unsafe { qicut_handle_command(hwnd, choice as u16) };
+    }
+    Ok(())
+}
+
+fn qicut_show_workspace_menu(hwnd: HWND, index: usize) -> Result<(), String> {
+    let entries: &[(u16, &str)] = match index {
+        0 => &[
+            (QICUT_BUTTON_NEW, "New project"),
+            (QICUT_BUTTON_OPEN, "Open project"),
+            (QICUT_BUTTON_IMPORT, "Import media"),
+            (QICUT_BUTTON_PROJECT_PACKAGE, "Project package"),
+            (QICUT_BUTTON_EXPORT, "Export"),
+        ],
+        1 => &[
+            (QICUT_BUTTON_UNDO, "Undo"),
+            (QICUT_BUTTON_REDO, "Redo"),
+            (QICUT_BUTTON_SPLIT, "Split clip"),
+            (QICUT_BUTTON_DELETE, "Delete clip"),
+        ],
+        2 => &[
+            (QICUT_BUTTON_SPLIT, "Split clip"),
+            (QICUT_BUTTON_DELETE, "Delete clip"),
+            (QICUT_BUTTON_TRANSITIONS, "Transitions and motion"),
+            (QICUT_BUTTON_LINKS, "Clip tools"),
+        ],
+        3 => &[
+            (QICUT_BUTTON_ADD_SEQUENCE, "New sequence"),
+            (QICUT_BUTTON_SEQUENCE_SETTINGS, "Sequence settings"),
+            (QICUT_BUTTON_ADD_VIDEO_TRACK, "Add video track"),
+            (QICUT_BUTTON_ADD_AUDIO_TRACK, "Add audio track"),
+            (QICUT_BUTTON_ADD_OVERLAY_TRACK, "Add overlay track"),
+        ],
+        4 => &[
+            (QICUT_BUTTON_PREVIEW, "Preview frame"),
+            (QICUT_BUTTON_TOGGLE_SNAP, "Toggle snapping"),
+            (QICUT_BUTTON_TOGGLE_MAGNET, "Toggle magnetic timeline"),
+        ],
+        5 => &[
+            (QICUT_BUTTON_CANVAS, "Canvas"),
+            (QICUT_BUTTON_REVIEW, "Review"),
+            (QICUT_BUTTON_AI_WORKSPACE, "AI workspace"),
+            (QICUT_BUTTON_LIBRARY, "Sound library"),
+        ],
+        _ => return qicut_show_toolbar_commands(hwnd),
+    };
+    let menu = unsafe { CreatePopupMenu() };
+    if menu.is_null() {
+        return Err("Windows could not create the workspace menu".to_owned());
+    }
+    for (id, label) in entries {
+        unsafe {
+            AppendMenuW(
+                menu,
+                MF_STRING,
+                usize::from(*id),
+                qicut_wide(label).as_ptr(),
+            );
+        }
+    }
+    let mut point = POINT::default();
+    unsafe {
+        GetCursorPos(&mut point);
+    }
+    let choice = unsafe {
+        TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON,
+            point.x,
+            point.y,
+            0,
+            hwnd,
+            null(),
+        )
+    };
+    unsafe {
+        DestroyMenu(menu);
+    }
+    if choice != 0 {
+        unsafe {
+            qicut_handle_command(hwnd, choice as u16);
+        }
     }
     Ok(())
 }
@@ -6530,6 +6650,11 @@ fn qicut_step_preview_frame(hwnd: HWND, direction: i8) -> Result<(), String> {
 
 unsafe fn qicut_handle_command(hwnd: HWND, command: u16) {
     let result = match command {
+        id if (QICUT_MENU_BUTTON_BASE..QICUT_MENU_BUTTON_BASE + 7).contains(&id) => {
+            qicut_show_workspace_menu(hwnd, usize::from(id - QICUT_MENU_BUTTON_BASE))
+        }
+        QICUT_BUTTON_UNDO => qicut_editor::qicut_undo(),
+        QICUT_BUTTON_REDO => qicut_editor::qicut_redo(),
         QICUT_BUTTON_MORE_COMMANDS => qicut_show_toolbar_commands(hwnd),
         QICUT_BUTTON_NEW => unsafe { qicut_choose_file(hwnd, QiCutFileDialogPurpose::SaveProject) }
             .map(qicut_editor::qicut_create_project)
@@ -13282,6 +13407,26 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
             Property::Shadows,
         ];
         let row = ((y - 128) / 24) as usize;
+        let start = left + 100;
+        let end = (right - 74).max(start + 8);
+        if (start - 6..end + 6).contains(&x)
+            && let Some(property) = properties.get(row)
+        {
+            let fraction = f64::from(x.clamp(start, end) - start) / f64::from(end - start);
+            let limit = if matches!(property, Property::Exposure) {
+                4.0
+            } else {
+                100.0
+            };
+            if let Err(error) = qicut_editor::qicut_set_selected_clip_color(
+                *property,
+                (fraction * 2.0 - 1.0) * limit,
+            ) {
+                qicut_set_status(format!("Color edit failed: {error}"));
+            }
+            unsafe { InvalidateRect(hwnd, null(), 0) };
+            return true;
+        }
         let direction = if (right - 56..right - 34).contains(&x) {
             -1
         } else if (right - 30..right - 8).contains(&x) {
@@ -13416,6 +13561,34 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
     let mode = qicut_editor::qicut_lock_state()
         .map(|state| state.inspector_mode)
         .unwrap_or_default();
+    if mode == qicut_editor::QiCutDesktopInspectorMode::Transform && visual_properties {
+        let slider = if (234..=255).contains(&y) {
+            Some(true)
+        } else if (258..=279).contains(&y) {
+            Some(false)
+        } else {
+            None
+        };
+        if let Some(rotation) = slider {
+            let start = left + 100;
+            let end = (right - 74).max(start + 8);
+            if (start - 6..end + 6).contains(&x) {
+                let fraction = f64::from(x.clamp(start, end) - start) / f64::from(end - start);
+                let value = if rotation {
+                    fraction * 360.0 - 180.0
+                } else {
+                    fraction
+                };
+                if let Err(error) =
+                    qicut_editor::qicut_set_selected_transform_slider(rotation, value)
+                {
+                    qicut_set_status(format!("Transform edit failed: {error}"));
+                }
+                unsafe { InvalidateRect(hwnd, null(), 0) };
+                return true;
+            }
+        }
+    }
     let property = if mode == qicut_editor::QiCutDesktopInspectorMode::Audio {
         match y {
             162..=179 => Some(qicut_editor::QiCutDesktopClipProperty::AudioGain),

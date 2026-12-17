@@ -8,6 +8,87 @@ use qicut_project::qicut_validate_vector_svg;
 const QICUT_OPENFILM_SVG_MAX_BYTES: usize = 1_048_576;
 const QICUT_OPENFILM_SVG_PAGE_MAX_BYTES: usize = 8 * 1_048_576;
 
+pub(super) struct QiCutSplitSvg {
+    pub(super) base: String,
+    pub(super) circle: String,
+    pub(super) view_width: f64,
+    pub(super) view_height: f64,
+    pub(super) center_x: f64,
+    pub(super) center_y: f64,
+}
+
+/// Separate a directly animated circle from its SVG while preserving the viewport.
+pub(super) fn qicut_split_svg_circle(
+    nodes: &[QiCutOpenFilmNode],
+    root: usize,
+    circle: usize,
+) -> Result<QiCutSplitSvg, String> {
+    if nodes
+        .get(circle)
+        .is_none_or(|n| n.parent != Some(root) || n.element.tag != "circle")
+    {
+        return Err("Animated circle must be a direct SVG child".to_owned());
+    }
+    let view_box = nodes[root]
+        .element
+        .attrs
+        .get("viewbox")
+        .ok_or_else(|| "Animated SVG requires a viewBox".to_owned())?
+        .split(|c: char| c.is_ascii_whitespace() || c == ',')
+        .filter(|v| !v.is_empty())
+        .map(str::parse::<f64>)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| "Invalid SVG viewBox".to_owned())?;
+    let [left, top, width, height] = view_box.as_slice() else {
+        return Err("Invalid SVG viewBox".to_owned());
+    };
+    if !width.is_finite() || !height.is_finite() || *width <= 0.0 || *height <= 0.0 {
+        return Err("Invalid SVG viewBox dimensions".to_owned());
+    }
+    if nodes[root]
+        .element
+        .attrs
+        .get("preserveaspectratio")
+        .is_some_and(|v| !matches!(v.trim(), "xMidYMid" | "xMidYMid meet"))
+    {
+        return Err("Animated SVG requires the default aspect ratio".to_owned());
+    }
+    if nodes
+        .iter()
+        .skip(circle + 1)
+        .any(|node| node.parent == Some(root))
+    {
+        return Err(
+            "Animated circle must be the final SVG child to preserve paint order".to_owned(),
+        );
+    }
+    let mut base = nodes.to_vec();
+    base[circle].parent = None;
+    let mut dot = nodes.to_vec();
+    let center = (*left + *width / 2.0, *top + *height / 2.0);
+    dot[circle]
+        .element
+        .attrs
+        .insert("cx".to_owned(), center.0.to_string());
+    dot[circle]
+        .element
+        .attrs
+        .insert("cy".to_owned(), center.1.to_string());
+    for (index, node) in dot.iter_mut().enumerate() {
+        if node.parent == Some(root) && index != circle {
+            node.parent = None;
+        }
+    }
+    Ok(QiCutSplitSvg {
+        base: qicut_serialize_openfilm_static_svg(&base, root)?,
+        circle: qicut_serialize_openfilm_static_svg(&dot, root)?,
+        view_width: *width,
+        view_height: *height,
+        center_x: center.0,
+        center_y: center.1,
+    })
+}
+
 pub(super) fn qicut_serialize_openfilm_static_svg(
     nodes: &[QiCutOpenFilmNode],
     root_index: usize,

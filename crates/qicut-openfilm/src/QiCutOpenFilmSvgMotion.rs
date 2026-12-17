@@ -4,6 +4,58 @@ use tiny_skia_path::PathSegment;
 
 type Point = (f64, f64);
 
+/// A bounded polyline in SVG user coordinates, with cumulative arc lengths.
+pub(super) struct QiCutSvgPath {
+    segments: Vec<(Point, Point, f64, f64)>,
+    pub(super) length: f64,
+}
+
+impl QiCutSvgPath {
+    fn line(&mut self, a: Point, b: Point) -> Option<()> {
+        let length = distance(a, b);
+        if !length.is_finite() || self.segments.len() >= 65_536 {
+            return None;
+        }
+        if length > 0.0 {
+            let start = self.length;
+            self.length += length;
+            self.segments.push((a, b, start, self.length));
+        }
+        (self.length <= 1_000_000.0).then_some(())
+    }
+
+    fn cubic(&mut self, a: Point, b: Point, c: Point, d: Point, depth: u32) -> Option<()> {
+        let chord = distance(a, d);
+        let polygon = distance(a, b) + distance(b, c) + distance(c, d);
+        if !polygon.is_finite() {
+            return None;
+        }
+        if depth >= 12 || polygon - chord < 0.0001 {
+            return self.line(a, d);
+        }
+        let (ab, bc, cd) = (midpoint(a, b), midpoint(b, c), midpoint(c, d));
+        let (abc, bcd) = (midpoint(ab, bc), midpoint(bc, cd));
+        let mid = midpoint(abc, bcd);
+        self.cubic(a, ab, abc, mid, depth + 1)?;
+        self.cubic(mid, bcd, cd, d, depth + 1)
+    }
+
+    pub(super) fn point_at(&self, distance: f64) -> Option<Point> {
+        if !distance.is_finite() {
+            return None;
+        }
+        let distance = distance.clamp(0.0, self.length);
+        let index = self
+            .segments
+            .partition_point(|segment| segment.3 < distance);
+        let &(a, b, start, end) = self
+            .segments
+            .get(index.min(self.segments.len().checked_sub(1)?))?;
+        let t = (distance - start) / (end - start);
+        Some((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t))
+    }
+}
+
 fn distance(a: Point, b: Point) -> f64 {
     (a.0 - b.0).hypot(a.1 - b.1)
 }
@@ -11,19 +63,11 @@ fn midpoint(a: Point, b: Point) -> Point {
     ((a.0 + b.0) * 0.5, (a.1 + b.1) * 0.5)
 }
 
-fn cubic_length(a: Point, b: Point, c: Point, d: Point, depth: u32) -> f64 {
-    let chord = distance(a, d);
-    let polygon = distance(a, b) + distance(b, c) + distance(c, d);
-    if depth >= 16 || polygon - chord < 0.0001 {
-        return (polygon + chord) * 0.5;
-    }
-    let (ab, bc, cd) = (midpoint(a, b), midpoint(b, c), midpoint(c, d));
-    let (abc, bcd) = (midpoint(ab, bc), midpoint(bc, cd));
-    let mid = midpoint(abc, bcd);
-    cubic_length(a, ab, abc, mid, depth + 1) + cubic_length(mid, bcd, cd, d, depth + 1)
+pub(super) fn qicut_path_length(nodes: &[QiCutOpenFilmNode], id: &str) -> Option<f64> {
+    Some(qicut_path_geometry(nodes, id)?.length)
 }
 
-pub(super) fn qicut_path_length(nodes: &[QiCutOpenFilmNode], id: &str) -> Option<f64> {
+pub(super) fn qicut_path_geometry(nodes: &[QiCutOpenFilmNode], id: &str) -> Option<QiCutSvgPath> {
     let mut found = nodes
         .iter()
         .filter(|n| n.element.attrs.get("id").is_some_and(|v| v == id));
@@ -42,9 +86,15 @@ pub(super) fn qicut_path_length(nodes: &[QiCutOpenFilmNode], id: &str) -> Option
     let usvg::Node::Path(path) = tree.root().children().first()? else {
         return None;
     };
-    let mut length = 0.0;
+    let mut geometry = QiCutSvgPath {
+        segments: Vec::new(),
+        length: 0.0,
+    };
     let (mut current, mut start) = ((0.0, 0.0), (0.0, 0.0));
-    for segment in path.data().segments().take(65_537) {
+    for (index, segment) in path.data().segments().enumerate() {
+        if index >= 65_536 {
+            return None;
+        }
         match segment {
             PathSegment::MoveTo(p) => {
                 current = (f64::from(p.x), f64::from(p.y));
@@ -52,7 +102,7 @@ pub(super) fn qicut_path_length(nodes: &[QiCutOpenFilmNode], id: &str) -> Option
             }
             PathSegment::LineTo(p) => {
                 let end = (f64::from(p.x), f64::from(p.y));
-                length += distance(current, end);
+                geometry.line(current, end)?;
                 current = end;
             }
             PathSegment::QuadTo(p, q) => {
@@ -66,25 +116,25 @@ pub(super) fn qicut_path_length(nodes: &[QiCutOpenFilmNode], id: &str) -> Option
                     end.0 + (control.0 - end.0) * 2.0 / 3.0,
                     end.1 + (control.1 - end.1) * 2.0 / 3.0,
                 );
-                length += cubic_length(current, b, c, end, 0);
+                geometry.cubic(current, b, c, end, 0)?;
                 current = end;
             }
             PathSegment::CubicTo(p, q, r) => {
                 let end = (f64::from(r.x), f64::from(r.y));
-                length += cubic_length(
+                geometry.cubic(
                     current,
                     (f64::from(p.x), f64::from(p.y)),
                     (f64::from(q.x), f64::from(q.y)),
                     end,
                     0,
-                );
+                )?;
                 current = end;
             }
             PathSegment::Close => {
-                length += distance(current, start);
+                geometry.line(current, start)?;
                 current = start;
             }
         }
     }
-    (length.is_finite() && length > 0.0 && length <= 1_000_000.0).then_some(length)
+    (geometry.length > 0.0).then_some(geometry)
 }

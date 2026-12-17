@@ -18219,6 +18219,67 @@ pub(super) fn qicut_nudge_selected_clip(dx_px: f64, dy_px: f64) -> Result<(), St
     )
 }
 
+/// Set a transform slider value, preserving the shape of existing animation tracks.
+pub(super) fn qicut_set_selected_transform_slider(
+    rotation: bool,
+    value: f64,
+) -> Result<(), String> {
+    let (clip, _, _, kind) = qicut_selected_clip_context()?;
+    if !matches!(kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay) || !value.is_finite() {
+        return Err("Select a visual clip to edit its transform".to_owned());
+    }
+    let property = if rotation {
+        QiCutAnimatedProperty::RotationDeg
+    } else {
+        QiCutAnimatedProperty::Opacity
+    };
+    let bounded = if rotation {
+        value.clamp(-180.0, 180.0)
+    } else {
+        value.clamp(0.0, 1.0)
+    };
+    if let Some(track) = clip
+        .animations
+        .iter()
+        .find(|track| track.property == property && !track.keyframes.is_empty())
+    {
+        let mut keyframes = track.keyframes.clone();
+        let QiCutValue::Scalar { value: first } = keyframes[0].value else {
+            return Err("Transform animation has an incompatible value type".to_owned());
+        };
+        for keyframe in &mut keyframes {
+            let QiCutValue::Scalar { value } = &mut keyframe.value else {
+                return Err("Transform animation has an incompatible value type".to_owned());
+            };
+            *value = (*value + bounded - first).clamp(
+                if rotation { -36_000.0 } else { 0.0 },
+                if rotation { 36_000.0 } else { 1.0 },
+            );
+        }
+        return qicut_apply_command(
+            QiCutEditCommand::SetClipKeyframes {
+                clip_id: clip.id,
+                property,
+                keyframes,
+            },
+            "Adjusted transform animation".to_owned(),
+        );
+    }
+    let mut visual = clip.visual;
+    if rotation {
+        visual.rotation_deg = bounded;
+    } else {
+        visual.opacity = bounded;
+    }
+    qicut_apply_command(
+        QiCutEditCommand::SetClipVisual {
+            clip_id: clip.id,
+            visual,
+        },
+        "Adjusted clip transform".to_owned(),
+    )
+}
+
 pub(super) fn qicut_adjust_selected_clip_property(
     property: QiCutDesktopClipProperty,
     direction: i32,
@@ -22409,7 +22470,25 @@ pub(super) fn qicut_adjust_selected_clip_color(
     property: QiCutDesktopColorProperty,
     direction: i32,
 ) -> Result<(), String> {
-    if direction == 0 {
+    qicut_edit_selected_clip_color(property, Some(direction), None)
+}
+
+pub(super) fn qicut_set_selected_clip_color(
+    property: QiCutDesktopColorProperty,
+    value: f64,
+) -> Result<(), String> {
+    if !value.is_finite() {
+        return Err("Color value must be finite".to_owned());
+    }
+    qicut_edit_selected_clip_color(property, None, Some(value))
+}
+
+fn qicut_edit_selected_clip_color(
+    property: QiCutDesktopColorProperty,
+    direction: Option<i32>,
+    value: Option<f64>,
+) -> Result<(), String> {
+    if direction == Some(0) {
         return Ok(());
     }
     let (clip, _, _, track_kind) = qicut_selected_clip_context()?;
@@ -22436,7 +22515,9 @@ pub(super) fn qicut_adjust_selected_clip_color(
             (color_adjust.saturation, -100.0, 100.0, 1.0, "saturation")
         }
     };
-    let next = ((current + f64::from(direction.signum()) * step) / step).round() * step;
+    let next = value.unwrap_or_else(|| {
+        ((current + f64::from(direction.unwrap_or(0).signum()) * step) / step).round() * step
+    });
     let next = next.clamp(minimum, maximum);
     if (next - current).abs() < f64::EPSILON {
         return Ok(());

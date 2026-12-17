@@ -53,9 +53,11 @@ pub(super) const QICUT_LIBRARY_TABS: [&str; 5] =
 
 pub(super) fn qicut_library_tab_bounds(right: i32, index: usize) -> RECT {
     let width = (right - 16).max(0);
+    let boundaries = [0, 64, 130, 224, 280, 344];
+    let index = index.min(4);
     RECT {
-        left: 8 + width * index as i32 / 5,
-        right: 8 + width * (index as i32 + 1) / 5,
+        left: 8 + width * boundaries[index] / 344,
+        right: 8 + width * boundaries[index + 1] / 344,
         top: 54,
         bottom: 82,
     }

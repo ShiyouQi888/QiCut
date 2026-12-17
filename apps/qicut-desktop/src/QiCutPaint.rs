@@ -9,21 +9,22 @@ use qicut_project::{
 use windows_sys::Win32::{
     Foundation::{COLORREF, RECT},
     Graphics::Gdi::{
-        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreatePen, CreateSolidBrush, DIB_RGB_COLORS,
-        DeleteObject, FillRect, GM_ADVANCED, IntersectClipRect, LineTo, MoveToEx, PS_DOT, PS_SOLID,
-        RestoreDC, SRCCOPY, SaveDC, SelectObject, SetBkMode, SetGraphicsMode, SetTextColor,
-        SetWorldTransform, StretchDIBits, TRANSPARENT, TextOutW, XFORM,
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateFontIndirectW, CreatePen, CreateSolidBrush,
+        DIB_RGB_COLORS, DeleteObject, FillRect, GM_ADVANCED, GetStockObject, IntersectClipRect,
+        LOGFONTW, LineTo, MoveToEx, NULL_BRUSH, PS_DOT, PS_SOLID, RestoreDC, RoundRect, SRCCOPY,
+        SaveDC, SelectObject, SetBkMode, SetGraphicsMode, SetTextColor, SetWorldTransform,
+        StretchDIBits, TRANSPARENT, TextOutW, XFORM,
     },
 };
 
 use super::qicut_editor;
 use super::qicut_editor::{QiCutDesktopState, QiCutPreviewFrame};
 
-const QICUT_PANEL: COLORREF = 0x001C1B1A;
-const QICUT_PANEL_ALT: COLORREF = 0x00262422;
-const QICUT_CANVAS: COLORREF = 0x00110F0E;
-// Map the dark desktop surface/border tokens to QiCut's established charcoal palette and keep its cobalt accent.
-const QICUT_ACCENT: COLORREF = 0x00FF7C6E;
+// Win32 COLORREF stores the red channel in the low byte.
+const QICUT_PANEL: COLORREF = 0x0017191B;
+const QICUT_PANEL_ALT: COLORREF = 0x001B1D20;
+const QICUT_CANVAS: COLORREF = 0x000C0D0E;
+const QICUT_ACCENT: COLORREF = 0x00FF7B70;
 const QICUT_CLIP_SELECTED: COLORREF = QICUT_ACCENT;
 const QICUT_CAPTION: COLORREF = 0x003C7468;
 const QICUT_WAVEFORM: COLORREF = 0x0062CFC5;
@@ -34,10 +35,10 @@ const QICUT_CAPTION_TRACK: COLORREF = 0x003C7468;
 const QICUT_CLIP_IMAGE: COLORREF = 0x00705229;
 const QICUT_CLIP_COMPOSITION: COLORREF = 0x006B4A83;
 const QICUT_CLIP_DISABLED: COLORREF = 0x003B3936;
-const QICUT_TEXT: COLORREF = 0x00E6E1DC;
-const QICUT_TEXT_MUTED: COLORREF = 0x00958F89;
-const QICUT_BORDER: COLORREF = 0x00383430;
-const QICUT_PANEL_EDGE: COLORREF = 0x003B3530;
+const QICUT_TEXT: COLORREF = 0x00EBE8E6;
+const QICUT_TEXT_MUTED: COLORREF = 0x009A928C;
+const QICUT_BORDER: COLORREF = 0x0036312E;
+const QICUT_PANEL_EDGE: COLORREF = 0x0038322E;
 const QICUT_COLOR_SCOPE_SIDECAR_WIDTH: i32 = 232;
 
 struct QiCutMaskInspectorView<'a> {
@@ -165,6 +166,32 @@ pub(super) unsafe fn qicut_draw_workspace(
     client: &RECT,
     state: &QiCutDesktopState,
 ) {
+    let mut font = LOGFONTW {
+        lfHeight: -15,
+        lfWeight: 400,
+        ..LOGFONTW::default()
+    };
+    font.lfFaceName[..8].copy_from_slice(&[83, 101, 103, 111, 101, 32, 85, 73]);
+    let font = unsafe { CreateFontIndirectW(&font) };
+    let previous = if font.is_null() {
+        std::ptr::null_mut()
+    } else {
+        unsafe { SelectObject(hdc, font.cast()) }
+    };
+    unsafe { qicut_draw_workspace_contents(hdc, client, state) };
+    if !font.is_null() {
+        unsafe {
+            SelectObject(hdc, previous);
+            DeleteObject(font.cast());
+        }
+    }
+}
+
+unsafe fn qicut_draw_workspace_contents(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    client: &RECT,
+    state: &QiCutDesktopState,
+) {
     if state.canvas_panel_open {
         unsafe { qicut_draw_canvas_workspace(hdc, client, state) };
         return;
@@ -191,22 +218,28 @@ pub(super) unsafe fn qicut_draw_workspace(
             },
             QICUT_PANEL,
         );
-        qicut_fill_rect(
-            hdc,
-            RECT {
-                left: 8,
-                top: 8,
-                right: 78,
-                bottom: 38,
-            },
-            QICUT_ACCENT,
-        );
-        qicut_draw_text(hdc, 20, 15, "QiCut", QICUT_TEXT);
+        let logo_brush = CreateSolidBrush(QICUT_ACCENT);
+        let logo_pen = CreatePen(PS_SOLID, 1, QICUT_ACCENT);
+        if !logo_brush.is_null() && !logo_pen.is_null() {
+            let old_brush = SelectObject(hdc, logo_brush.cast());
+            let old_pen = SelectObject(hdc, logo_pen.cast());
+            RoundRect(hdc, 8, 8, 38, 38, 12, 12);
+            SelectObject(hdc, old_pen);
+            SelectObject(hdc, old_brush);
+        }
+        if !logo_brush.is_null() {
+            DeleteObject(logo_brush.cast());
+        }
+        if !logo_pen.is_null() {
+            DeleteObject(logo_pen.cast());
+        }
+        qicut_draw_text(hdc, 17, 14, "▶", QICUT_TEXT);
+        qicut_draw_text(hdc, 43, 15, "QiCut", QICUT_TEXT);
         if let Some(project) = state.project.as_ref()
             && width >= 1150
         {
             let title = qicut_canvas_truncate(&project.name, 42);
-            qicut_draw_text(hdc, (width / 2 - 90).max(680), 15, &title, QICUT_TEXT);
+            qicut_draw_text(hdc, (width / 2 - 60).max(680), 15, &title, QICUT_TEXT);
         }
         qicut_fill_rect(
             hdc,
@@ -1805,6 +1838,23 @@ unsafe fn qicut_draw_preview_panel(
                 .unwrap_or((24, 1)),
         );
         qicut_draw_text(hdc, left + 18, bottom - 34, &timecode, QICUT_ACCENT);
+        if let Some(sequence) = sequence {
+            let duration = super::qicut_timeline::qicut_sequence_duration_us(sequence);
+            let total = super::qicut_workspace_layout::qicut_timecode(
+                duration,
+                (
+                    sequence.frame_rate.numerator,
+                    sequence.frame_rate.denominator,
+                ),
+            );
+            qicut_draw_text(
+                hdc,
+                left + 112,
+                bottom - 34,
+                &format!("/ {total}"),
+                QICUT_TEXT_MUTED,
+            );
+        }
         let filmstrip_bounds = qicut_editor::qicut_color_desk_mode(state.inspector_mode)
             .then(|| qicut_editor::qicut_preview_color_shot_filmstrip_bounds(client_width, bottom))
             .flatten();
@@ -2398,24 +2448,26 @@ unsafe fn qicut_draw_inspector(
             qicut_draw_text(hdc, left + 16, 98, "Color correction", QICUT_TEXT);
             let color = qicut_editor::qicut_inspector_shared_color_grade_layer(state)
                 .map_or(&clip.visual.color_adjust, |layer| &layer.grade.color_adjust);
-            for (index, (label, value)) in [
-                ("Exposure", color.exposure),
-                ("Contrast", color.contrast),
-                ("Saturation", color.saturation),
-                ("Temperature", color.temperature),
-                ("Tint", color.tint),
-                ("Highlights", color.highlights),
-                ("Shadows", color.shadows),
+            for (index, (label, value, limit)) in [
+                ("Exposure", color.exposure, 4.0),
+                ("Contrast", color.contrast, 100.0),
+                ("Saturation", color.saturation, 100.0),
+                ("Temperature", color.temperature, 100.0),
+                ("Tint", color.tint, 100.0),
+                ("Highlights", color.highlights, 100.0),
+                ("Shadows", color.shadows, 100.0),
             ]
             .into_iter()
             .enumerate()
             {
-                qicut_draw_inspector_step_row(
+                qicut_draw_inspector_slider(
                     hdc,
-                    left,
-                    right,
+                    (left, right),
                     132 + index as i32 * 24,
-                    &format!("{label}: {value:+.2}"),
+                    label,
+                    value,
+                    (-limit, limit),
+                    &format!("{value:+.2}"),
                 );
             }
             qicut_draw_inspector_mode_tabs(hdc, state, left, right);
@@ -2436,11 +2488,27 @@ unsafe fn qicut_draw_inspector(
                         clip.visual.height_px.unwrap_or(sequence.height)
                     ),
                 ),
-                (238, format!("Rotation: {:.1}°", clip.visual.rotation_deg)),
-                (262, format!("Opacity: {:.0}%", clip.visual.opacity * 100.0)),
             ] {
                 qicut_draw_inspector_step_row(hdc, left, right, y, &label);
             }
+            qicut_draw_inspector_slider(
+                hdc,
+                (left, right),
+                238,
+                "Rotation",
+                clip.visual.rotation_deg,
+                (-180.0, 180.0),
+                &format!("{:.1}°", clip.visual.rotation_deg),
+            );
+            qicut_draw_inspector_slider(
+                hdc,
+                (left, right),
+                262,
+                "Opacity",
+                clip.visual.opacity,
+                (0.0, 1.0),
+                &format!("{:.0}%", clip.visual.opacity * 100.0),
+            );
             qicut_draw_text(hdc, left + 16, 306, "Animation", QICUT_TEXT);
             qicut_draw_text(
                 hdc,
@@ -6719,6 +6787,62 @@ fn qicut_effect_inspector_label(
     }
 }
 
+unsafe fn qicut_draw_inspector_slider(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    (left, right): (i32, i32),
+    y: i32,
+    label: &str,
+    value: f64,
+    range: (f64, f64),
+    display: &str,
+) {
+    let start = left + 100;
+    let end = (right - 74).max(start + 8);
+    let fraction = ((value - range.0) / (range.1 - range.0)).clamp(0.0, 1.0);
+    let knob = start + ((end - start) as f64 * fraction).round() as i32;
+    unsafe {
+        qicut_draw_text(hdc, left + 16, y, label, QICUT_TEXT_MUTED);
+        qicut_fill_rect(
+            hdc,
+            RECT {
+                left: start,
+                top: y + 7,
+                right: end,
+                bottom: y + 11,
+            },
+            QICUT_BORDER,
+        );
+        qicut_fill_rect(
+            hdc,
+            RECT {
+                left: start,
+                top: y + 7,
+                right: knob,
+                bottom: y + 11,
+            },
+            QICUT_ACCENT,
+        );
+        let brush = CreateSolidBrush(QICUT_TEXT);
+        if !brush.is_null() {
+            let previous = SelectObject(hdc, brush.cast());
+            RoundRect(hdc, knob - 5, y + 4, knob + 6, y + 15, 11, 11);
+            SelectObject(hdc, previous);
+            DeleteObject(brush.cast());
+        }
+        qicut_fill_rect(
+            hdc,
+            RECT {
+                left: right - 66,
+                top: y - 3,
+                right: right - 10,
+                bottom: y + 18,
+            },
+            QICUT_CANVAS,
+        );
+        qicut_draw_text(hdc, right - 62, y, display, QICUT_TEXT);
+    }
+}
+
 unsafe fn qicut_draw_inspector_step_row(
     hdc: windows_sys::Win32::Graphics::Gdi::HDC,
     left: i32,
@@ -7429,7 +7553,7 @@ unsafe fn qicut_draw_timeline(
                     right: range_right,
                     bottom: top + 48,
                 },
-                QICUT_ACCENT,
+                0x00614EFF,
             );
             for edge_x in [range_left, range_right - 2] {
                 qicut_fill_rect(
@@ -7566,7 +7690,17 @@ unsafe fn qicut_draw_timeline(
                     right: playhead_x + 2,
                     bottom: bottom - 25,
                 },
-                QICUT_ACCENT,
+                0x00614EFF,
+            );
+            qicut_fill_rect(
+                hdc,
+                RECT {
+                    left: playhead_x - 5,
+                    top: top + 46,
+                    right: playhead_x + 7,
+                    bottom: top + 50,
+                },
+                0x00614EFF,
             );
         }
         if state.timeline_track_scroll > 0 {
@@ -9607,25 +9741,17 @@ unsafe fn qicut_draw_panel_border(hdc: windows_sys::Win32::Graphics::Gdi::HDC, r
     if rect.right <= rect.left + 2 || rect.bottom <= rect.top + 2 {
         return;
     }
-    for edge in [
-        RECT {
-            bottom: rect.top + 1,
-            ..rect
-        },
-        RECT {
-            top: rect.bottom - 1,
-            ..rect
-        },
-        RECT {
-            right: rect.left + 1,
-            ..rect
-        },
-        RECT {
-            left: rect.right - 1,
-            ..rect
-        },
-    ] {
-        unsafe { qicut_fill_rect(hdc, edge, QICUT_PANEL_EDGE) };
+    let pen = unsafe { CreatePen(PS_SOLID, 1, QICUT_PANEL_EDGE) };
+    if pen.is_null() {
+        return;
+    }
+    unsafe {
+        let old_pen = SelectObject(hdc, pen.cast());
+        let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+        RoundRect(hdc, rect.left, rect.top, rect.right, rect.bottom, 12, 12);
+        SelectObject(hdc, old_brush);
+        SelectObject(hdc, old_pen);
+        DeleteObject(pen.cast());
     }
 }
 
