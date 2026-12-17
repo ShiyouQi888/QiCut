@@ -854,6 +854,9 @@ async fn qicut_particle_page_round_trips_through_openfilm() {
             blur_sigma_px: 0.0,
             drift_x_px_per_cycle: 0.0,
             streak: None,
+            wander: None,
+            pulse: None,
+            glow: None,
         }],
     };
     assert!(
@@ -1004,4 +1007,58 @@ async fn qicut_imports_scattered_rain_streaks() {
     assert_eq!(p.streak.as_ref().unwrap().rotation_deg, 12.0);
     assert!(p.drift_x_px_per_cycle < 0.0);
     assert_ne!(field.position(p, 0.0), field.position(p, 0.1));
+}
+
+#[tokio::test]
+async fn qicut_imports_wandering_fireflies() {
+    let root = tempfile::tempdir().unwrap();
+    let film = root.path().join("film.html");
+    std::fs::write(
+        &film,
+        "<section><iframe src=\"flies.html#t=0,6\"></iframe></section>",
+    )
+    .unwrap();
+    std::fs::write(root.path().join("flies.html"), r##"<html><head>
+    <meta name="viewport" content="width=320,height=180"><style>:root{--color:#c8ff5a;--amount:1;--speed:2}</style>
+    </head><body><canvas></canvas><script>
+    const hash=(n)=>{const x=Math.sin(n*127.1+311.7)*43758.5453;return x-Math.floor(x)};
+    const N=8;
+    const flies=Array.from({length:N},(_,i)=>{
+      const r=(k)=>hash(i*13.37+k);
+      return {x:r(2),y:0.25+Math.pow(r(3),0.7)*0.7,
+      fx:[0.11+r(5)*0.12,0.23+r(6)*0.2,0.5+r(7)*0.4],
+      fy:[0.09+r(8)*0.1,0.27+r(9)*0.2,0.6+r(10)*0.4],
+      px:[r(11),r(12),r(13)].map((v)=>v*6.283),
+      py:[r(14),r(15),r(16)].map((v)=>v*6.283)};
+    });
+    const pulse=(p)=>(p<0.12?Math.sin((p/0.12)*Math.PI/2):p<0.55?Math.pow(Math.cos(((p-0.12)/0.43)*Math.PI/2),2):0);
+    window.film={frame(t){
+    const reach=0.06+f.depth*0.08;
+    Math.sin(tt*f.fx[0]+f.px[0]); Math.sin(tt*f.fy[2]+f.py[2]);
+    pulse((tt*f.rate+f.beat)%1); ctx.globalCompositeOperation='lighter';
+    ctx.drawImage(img,x,y); r.addColorStop(0.18,`rgba(${c},0.85)`);
+    r.addColorStop(0.45,`rgba(${c},0.22)`);
+    }};
+    </script></body></html>"##).unwrap();
+    let result = QiCutOpenFilmImporter::from_environment()
+        .import_file(&film, "test", "Test")
+        .await
+        .unwrap();
+    let field = result.project.compositions[0]
+        .layers
+        .iter()
+        .find_map(|l| match &l.content {
+            qicut_project::QiCutLayerContent::Particles { field } => Some(field),
+            _ => None,
+        })
+        .expect("firefly field");
+    assert_eq!(field.particles.len(), 8);
+    let p = &field.particles[0];
+    assert_eq!(p.wander.as_ref().unwrap().x.len(), 3);
+    assert!(p.glow.as_ref().unwrap().additive);
+    assert_ne!(field.position(p, 0.0), field.position(p, 0.5));
+    assert_ne!(
+        p.pulse.as_ref().unwrap().sample(0.0),
+        p.pulse.as_ref().unwrap().sample(0.5)
+    );
 }

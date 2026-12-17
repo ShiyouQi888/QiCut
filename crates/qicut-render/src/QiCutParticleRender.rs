@@ -77,13 +77,57 @@ pub(super) async fn qicut_render_particles(
         let time = index as f64 * f64::from(rate.denominator) / f64::from(rate.numerator);
         for particle in &field.particles {
             let (x, y) = field.position(particle, time);
-            let alpha = particle.opacity * field.opacity_at(time, duration_us as f64 / 1_000_000.0);
+            let alpha = particle.opacity
+                * field.opacity_at(time, duration_us as f64 / 1_000_000.0)
+                * particle.pulse.as_ref().map_or(1.0, |p| p.sample(time));
             if alpha <= 0.0 {
                 continue;
             }
             let mut paint = Paint::default();
             let radius = particle.radius_px as f32;
             let sigma = particle.blur_sigma_px as f32;
+            if let Some(glow) = &particle.glow {
+                let hex = &glow.color[1..];
+                let component =
+                    |offset| u8::from_str_radix(&hex[offset..offset + 2], 16).unwrap_or(0);
+                let color = |a| {
+                    resvg::tiny_skia::Color::from_rgba8(component(0), component(2), component(4), a)
+                };
+                let stops = [(0.0, 1.0), (0.18, 0.85), (0.45, 0.22), (1.0, 0.0)]
+                    .into_iter()
+                    .map(|(at, a)| {
+                        resvg::tiny_skia::GradientStop::new(
+                            at,
+                            color((alpha * a * 255.0).round() as u8),
+                        )
+                    })
+                    .collect();
+                let extent = glow.radius_px as f32;
+                let Some(shader) = resvg::tiny_skia::RadialGradient::new(
+                    (x as f32, y as f32).into(),
+                    0.0,
+                    (x as f32, y as f32).into(),
+                    extent,
+                    stops,
+                    resvg::tiny_skia::SpreadMode::Pad,
+                    Transform::identity(),
+                ) else {
+                    continue;
+                };
+                if glow.additive {
+                    paint.blend_mode = resvg::tiny_skia::BlendMode::Plus;
+                }
+                paint.shader = shader;
+                if let Some(rect) = resvg::tiny_skia::Rect::from_xywh(
+                    x as f32 - extent,
+                    y as f32 - extent,
+                    extent * 2.0,
+                    extent * 2.0,
+                ) {
+                    pixmap.fill_rect(rect, &paint, Transform::identity(), None);
+                }
+                continue;
+            }
             if let Some(streak) = &particle.streak {
                 let w = streak.width_px as f32;
                 let h = streak.height_px as f32;
@@ -258,6 +302,9 @@ mod tests {
                 blur_sigma_px: 0.0,
                 drift_x_px_per_cycle: 0.0,
                 streak: None,
+                wander: None,
+                pulse: None,
+                glow: None,
             }],
         };
         qicut_render_particles(

@@ -607,8 +607,13 @@ const ramp=(v,s)=>s>0?Math.max(0,Math.min(1,v/s)):1;
 const alpha=ramp(t,f.fade_in_seconds)*ramp((f.fade_end_seconds??{})-t,f.fade_out_seconds);
 for(const p of f.particles) {{ const q=((p.y+t*p.fall_per_second)%1+1)%1; let x=p.x*f.width+Math.sin(t*f.sway_frequency+p.phase)*p.sway_px+q*(p.drift_x_px_per_cycle||0);
 if(f.wrap_x) x=((x%f.width)+f.width)%f.width;
-const y=f.vertical_range_px?f.vertical_range_px[0]+q*f.vertical_range_px[1]:q*(f.height+2*f.vertical_padding_px)-f.vertical_padding_px;
-c.globalAlpha=p.opacity*alpha; c.filter=p.blur_sigma_px>0?"blur("+p.blur_sigma_px+"px)":"none"; if(p.streak) {{ c.save(); c.translate(x,y); c.rotate(p.streak.rotation_deg*Math.PI/180); const g=c.createLinearGradient(0,-p.streak.height_px/2,0,p.streak.height_px/2); g.addColorStop(0,"transparent"); g.addColorStop(1,f.color); c.fillStyle=g; c.fillRect(-p.streak.width_px/2,-p.streak.height_px/2,p.streak.width_px,p.streak.height_px); c.restore(); }} else {{ c.beginPath(); c.arc(x,y,p.radius_px,0,Math.PI*2); c.fill(); }} }}
+const baseY=f.vertical_range_px?f.vertical_range_px[0]+q*f.vertical_range_px[1]:q*(f.height+2*f.vertical_padding_px)-f.vertical_padding_px;
+const wave=ws=>(ws||[]).reduce((a,w)=>a+w.amplitude_px*Math.sin(t*w.frequency+w.phase),0);
+const y=baseY+wave(p.wander?.y); x+=wave(p.wander?.x);
+let pulse=1; if(p.pulse) {{ const z=p.pulse, v=((t*z.frequency+z.phase)%1+1)%1; const k=v<z.rise?Math.sin(v/z.rise*Math.PI/2):v<z.end?Math.pow(Math.cos((v-z.rise)/(z.end-z.rise)*Math.PI/2),2):0; pulse=z.floor+(1-z.floor)*k; }}
+c.globalAlpha=p.opacity*alpha*pulse; c.filter=p.blur_sigma_px>0?"blur("+p.blur_sigma_px+"px)":"none";
+if(p.glow) {{ const g=c.createRadialGradient(x,y,0,x,y,p.glow.radius_px); g.addColorStop(0,p.glow.color); g.addColorStop(0.18,p.glow.color+"d9"); g.addColorStop(0.45,p.glow.color+"38"); g.addColorStop(1,p.glow.color+"00"); c.save(); c.globalCompositeOperation=p.glow.additive?"lighter":"source-over"; c.fillStyle=g; c.fillRect(x-p.glow.radius_px,y-p.glow.radius_px,2*p.glow.radius_px,2*p.glow.radius_px); c.restore(); }}
+else if(p.streak) {{ c.save(); c.translate(x,y); c.rotate(p.streak.rotation_deg*Math.PI/180); const g=c.createLinearGradient(0,-p.streak.height_px/2,0,p.streak.height_px/2); g.addColorStop(0,"transparent"); g.addColorStop(1,f.color); c.fillStyle=g; c.fillRect(-p.streak.width_px/2,-p.streak.height_px/2,p.streak.width_px,p.streak.height_px); c.restore(); }} else {{ c.fillStyle=f.color; c.beginPath(); c.arc(x,y,p.radius_px,0,Math.PI*2); c.fill(); }} }}
 c.globalAlpha=1; c.filter="none"; }} }};</script>
 "#, composition.duration_us as f64 / 1_000_000.0, field.width, field.height, composition.duration_us as f64 / 1_000_000.0));
             }

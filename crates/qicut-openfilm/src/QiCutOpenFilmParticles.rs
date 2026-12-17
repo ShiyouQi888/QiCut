@@ -1,5 +1,8 @@
 //! Recognize OpenFilm's deterministic DOM snow field without executing JavaScript.
-use qicut_project::{QiCutParticle, QiCutParticleField};
+use qicut_project::{
+    QiCutParticle, QiCutParticleField, QiCutParticleGlow, QiCutParticlePulse, QiCutParticleWander,
+    QiCutParticleWave,
+};
 
 fn number_after(source: &str, marker: &str, end: char) -> Option<f64> {
     let value = source
@@ -33,6 +36,9 @@ pub(super) fn qicut_parse_snow_field(
         return None;
     }
     let s: String = script.chars().filter(|c| !c.is_whitespace()).collect();
+    if let Some(field) = qicut_firefly_particles(&s, width, height, properties) {
+        return Some(field);
+    }
     if let Some(field) = qicut_rain_particles(&s, css, width, height) {
         return Some(field);
     }
@@ -136,6 +142,9 @@ pub(super) fn qicut_parse_snow_field(
             blur_sigma_px: ((size_base + near * near * size_factor - 7.0) / 2.0).max(0.0),
             drift_x_px_per_cycle: 0.0,
             streak: None,
+            wander: None,
+            pulse: None,
+            glow: None,
         });
     }
     let field = QiCutParticleField {
@@ -240,6 +249,9 @@ fn qicut_canvas_particles(s: &str, width: u32, height: u32) -> Option<QiCutParti
             blur_sigma_px: 0.0,
             drift_x_px_per_cycle: 0.0,
             streak: None,
+            wander: None,
+            pulse: None,
+            glow: None,
         });
     }
     let field = QiCutParticleField {
@@ -385,6 +397,9 @@ fn qicut_rain_particles(s: &str, css: &str, width: u32, height: u32) -> Option<Q
                 height_px: streak_height,
                 rotation_deg: rotation,
             }),
+            wander: None,
+            pulse: None,
+            glow: None,
         });
     }
     let field = QiCutParticleField {
@@ -394,6 +409,166 @@ fn qicut_rain_particles(s: &str, css: &str, width: u32, height: u32) -> Option<Q
         sway_frequency: 0.0,
         vertical_padding_px: 0.0,
         vertical_range_px: Some((top + streak_height / 2.0, travel_y)),
+        wrap_x: false,
+        fade_in_seconds: 0.0,
+        fade_out_seconds: 0.0,
+        fade_end_seconds: None,
+        particles,
+    };
+    field.validate().ok()?;
+    Some(field)
+}
+
+// Convert the library's three-wave firefly motion and pulsing radial sprites.
+#[allow(clippy::approx_constant)] // Match the reference script's literal phase scale.
+fn qicut_firefly_particles(
+    s: &str,
+    width: u32,
+    height: u32,
+    properties: &[(String, String)],
+) -> Option<QiCutParticleField> {
+    for marker in [
+        "Math.sin(n*127.1+311.7)*43758.5453",
+        "hash(i*13.37+k)",
+        "constflies=Array.from({length:N},(_,i)=>",
+        "y:0.25+Math.pow(r(3),0.7)*0.7",
+        "fx:[0.11+r(5)*0.12,0.23+r(6)*0.2,0.5+r(7)*0.4]",
+        "fy:[0.09+r(8)*0.1,0.27+r(9)*0.2,0.6+r(10)*0.4]",
+        "px:[r(11),r(12),r(13)].map((v)=>v*6.283)",
+        "py:[r(14),r(15),r(16)].map((v)=>v*6.283)",
+        "0.06+f.depth*0.08",
+        "Math.sin(tt*f.fx[0]+f.px[0])",
+        "Math.sin(tt*f.fy[2]+f.py[2])",
+        "pulse((tt*f.rate+f.beat)%1)",
+        "ctx.globalCompositeOperation='lighter'",
+        "ctx.drawImage(img,",
+        "r.addColorStop(0.18,`rgba(${c},0.85)`)",
+        "r.addColorStop(0.45,`rgba(${c},0.22)`)",
+        "p<0.12?Math.sin((p/0.12)*Math.PI/2):p<0.55?Math.pow(Math.cos(((p-0.12)/0.43)*Math.PI/2),2):0",
+    ] {
+        if !s.contains(marker) {
+            return None;
+        }
+    }
+    let count = number_after(s, "constN=", ';')?;
+    if count.fract() != 0.0 || !(0.0..=4096.0).contains(&count) {
+        return None;
+    }
+    let prop = |name: &str| {
+        properties
+            .iter()
+            .rev()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.trim())
+    };
+    let color = prop("--color").unwrap_or("#c8ff5a");
+    let hex = color.strip_prefix('#')?;
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let rgb = [0, 2, 4].map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap_or(0) as f64);
+    let amount = prop("--amount")
+        .unwrap_or("1")
+        .parse::<f64>()
+        .ok()?
+        .clamp(0.0, 1.0);
+    let speed = prop("--speed").unwrap_or("1").parse::<f64>().ok()?;
+    if !speed.is_finite() {
+        return None;
+    }
+    let hash = |n: f64| {
+        let x = (n * 127.1 + 311.7).sin() * 43758.5453;
+        x - x.floor()
+    };
+    let unit = f64::from(width.min(height)) / 100.0;
+    let mut particles = Vec::new();
+    for i in 0..count as usize {
+        let r = |k: f64| hash(i as f64 * 13.37 + k);
+        if r(4.0) > amount {
+            continue;
+        }
+        let depth = r(1.0);
+        let reach = 0.06 + depth * 0.08;
+        let wave = |amplitude_px, frequency, phase| QiCutParticleWave {
+            amplitude_px,
+            frequency: frequency * speed,
+            phase,
+        };
+        let x = vec![
+            wave(
+                reach * f64::from(width),
+                0.11 + r(5.0) * 0.12,
+                r(11.0) * 6.283_f64,
+            ),
+            wave(
+                reach * 0.5 * f64::from(width),
+                0.23 + r(6.0) * 0.2,
+                r(12.0) * 6.283_f64,
+            ),
+            wave(
+                reach * 0.2 * f64::from(width),
+                0.5 + r(7.0) * 0.4,
+                r(13.0) * 6.283_f64,
+            ),
+        ];
+        let y = vec![
+            wave(
+                reach * 0.7 * f64::from(height),
+                0.09 + r(8.0) * 0.1,
+                r(14.0) * 6.283_f64,
+            ),
+            wave(
+                reach * 0.7 * 0.5 * f64::from(height),
+                0.27 + r(9.0) * 0.2,
+                r(15.0) * 6.283_f64,
+            ),
+            wave(
+                reach * 0.7 * 0.25 * f64::from(height),
+                0.6 + r(10.0) * 0.4,
+                r(16.0) * 6.283_f64,
+            ),
+        ];
+        let hue = r(19.0) - 0.5;
+        let color = format!(
+            "#{:02x}{:02x}{:02x}",
+            (rgb[0] + hue * 60.0).round().clamp(0.0, 255.0) as u8,
+            (rgb[1] + hue * 10.0).round().clamp(0.0, 255.0) as u8,
+            (rgb[2] - hue * 20.0).round().clamp(0.0, 255.0) as u8
+        );
+        let core = (0.4 + depth * depth * 1.6) * unit;
+        particles.push(QiCutParticle {
+            x: r(2.0),
+            y: 0.25 + r(3.0).powf(0.7) * 0.7,
+            radius_px: core.max(0.1),
+            fall_per_second: 0.0,
+            sway_px: 0.0,
+            phase: 0.0,
+            opacity: 1.0,
+            blur_sigma_px: 0.0,
+            drift_x_px_per_cycle: 0.0,
+            streak: None,
+            wander: Some(QiCutParticleWander { x, y }),
+            pulse: Some(QiCutParticlePulse {
+                frequency: (0.25 + r(17.0) * 0.35) * speed,
+                phase: r(18.0),
+                floor: 0.08,
+                rise: 0.12,
+                end: 0.55,
+            }),
+            glow: Some(QiCutParticleGlow {
+                radius_px: core * 9.0,
+                color,
+                additive: true,
+            }),
+        });
+    }
+    let field = QiCutParticleField {
+        width,
+        height,
+        color: color.into(),
+        sway_frequency: 0.0,
+        vertical_padding_px: 0.0,
+        vertical_range_px: None,
         wrap_x: false,
         fade_in_seconds: 0.0,
         fade_out_seconds: 0.0,
