@@ -2093,18 +2093,13 @@ struct QiCutPlaybackJob {
     sender: SyncSender<Result<QiCutPlaybackFrame, String>>,
 }
 
-pub(super) fn qicut_initial_state(
-    manifest_path: Option<PathBuf>,
-) -> Result<QiCutDesktopState, String> {
-    let Some(path) = manifest_path else {
-        return Ok(QiCutDesktopState {
-            timeline_magnet_enabled: qicut_timeline_magnet_preference(),
-            timeline_linkage_enabled: qicut_timeline_linkage_preference(),
-            status: "Create a project or open a QiCut.project.json file.".to_owned(),
-            ..QiCutDesktopState::default()
-        });
-    };
-    qicut_open_project_state(path)
+pub(super) fn qicut_initial_state() -> QiCutDesktopState {
+    QiCutDesktopState {
+        timeline_magnet_enabled: qicut_timeline_magnet_preference(),
+        timeline_linkage_enabled: qicut_timeline_linkage_preference(),
+        status: "Create a project or open a QiCut.project.json file.".to_owned(),
+        ..QiCutDesktopState::default()
+    }
 }
 
 pub(super) fn qicut_lock_state() -> Option<MutexGuard<'static, QiCutDesktopState>> {
@@ -4515,11 +4510,74 @@ fn qicut_run_local_media_thumbnail_worker(hwnd_token: usize) {
     }
 }
 
+type QiCutOpenResult = Result<QiCutDesktopState, String>;
+
+thread_local! {
+    static QICUT_OPEN_RESULT: std::cell::RefCell<Option<Receiver<QiCutOpenResult>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Only the window thread installs a loaded project. Keep the old state on failure.
 pub(super) fn qicut_open_project(path: PathBuf) -> Result<(), String> {
-    if qicut_lock_state().is_some_and(|state| state.busy) {
-        return Err("Wait for the current render or import to finish".to_owned());
+    qicut_mark_busy("Opening project and checking edit history…")?;
+    let (sender, receiver) = sync_channel(1);
+    if let Err(error) = thread::Builder::new()
+        .name("QiCut project open".into())
+        .spawn(move || {
+            let _ = sender.send(qicut_open_project_state(path));
+        })
+    {
+        if let Some(mut state) = qicut_lock_state() {
+            state.busy = false;
+        }
+        return Err(error.to_string());
     }
-    let next_state = qicut_open_project_state(path)?;
+    QICUT_OPEN_RESULT.set(Some(receiver));
+    Ok(())
+}
+
+pub(super) fn qicut_poll_open_project() -> Option<Result<(), String>> {
+    let result = QICUT_OPEN_RESULT.with_borrow_mut(|pending| {
+        let result = match pending.as_ref()?.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => Err("Project loader stopped unexpectedly".into()),
+        };
+        *pending = None;
+        Some(result)
+    })?;
+    if let Some(mut state) = qicut_lock_state() {
+        state.busy = false;
+    }
+    Some(result.and_then(qicut_install_project))
+}
+
+#[test]
+fn qicut_failed_async_open_preserves_selection_and_releases_busy_state() {
+    let mut state = qicut_initial_state();
+    state.selected_sequence_id = Some("existing".into());
+    assert!(QICUT_STATE.set(std::sync::Mutex::new(state)).is_ok());
+    let missing = std::env::temp_dir()
+        .join(format!("QiCut-missing-{}", std::process::id()))
+        .join("QiCut.project.json");
+    qicut_open_project(missing.clone()).unwrap();
+    assert!(qicut_open_project(missing).is_err());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        if let Some(result) = qicut_poll_open_project() {
+            assert!(result.is_err());
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline);
+        thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(qicut_poll_open_project().is_none());
+    let state = qicut_lock_state().unwrap();
+    assert!(!state.busy);
+    assert_eq!(state.selected_sequence_id.as_deref(), Some("existing"));
+}
+
+fn qicut_install_project(next_state: QiCutDesktopState) -> Result<(), String> {
     let recent_error = next_state
         .manifest_path
         .as_deref()

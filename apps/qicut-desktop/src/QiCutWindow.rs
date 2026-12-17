@@ -497,7 +497,7 @@ static QICUT_LIBRARY_PREVIEW_SEEKING: AtomicBool = AtomicBool::new(false);
 static QICUT_CAPTION_STYLE_EDITOR_OPEN: AtomicBool = AtomicBool::new(false);
 
 pub(super) fn qicut_run(manifest_path: Option<PathBuf>) -> Result<(), String> {
-    let state = qicut_editor::qicut_initial_state(manifest_path)?;
+    let state = qicut_editor::qicut_initial_state();
     QICUT_STATE
         .set(Mutex::new(state))
         .map_err(|_| "QiCut editor state was already initialized".to_owned())?;
@@ -542,6 +542,9 @@ pub(super) fn qicut_run(manifest_path: Option<PathBuf>) -> Result<(), String> {
             return Err("QiCut could not create its native editor window".to_owned());
         }
         ShowWindow(window, SW_SHOWMAXIMIZED);
+        if let Some(path) = manifest_path {
+            qicut_editor::qicut_open_project(path)?;
+        }
         UpdateWindow(window);
 
         let mut message = MSG::default();
@@ -639,12 +642,6 @@ unsafe extern "system" fn qicut_window_proc(
                 qicut_layout_keyframe_controls(hwnd);
                 qicut_layout_text_animation_controls(hwnd);
                 qicut_sync_text_animation_controls(hwnd);
-                let has_sequence = qicut_editor::qicut_lock_state().is_some_and(|state| {
-                    state.project.is_some() && state.selected_sequence_id.is_some()
-                });
-                if has_sequence && let Err(error) = qicut_editor::qicut_spawn_preview(hwnd) {
-                    qicut_set_status(format!("Preview unavailable: {error}"));
-                }
                 0
             }
             WM_DROPFILES => {
@@ -698,6 +695,27 @@ unsafe extern "system" fn qicut_window_proc(
                 0
             }
             WM_TIMER if wparam == QICUT_PLAYBACK_TIMER => {
+                if let Some(result) = qicut_editor::qicut_poll_open_project() {
+                    match result {
+                        Ok(()) => {
+                            qicut_layout_toolbar(hwnd);
+                            qicut_sync_canvas_button(hwnd);
+                            qicut_sync_review_button(hwnd);
+                            qicut_sync_playback_button(hwnd);
+                            qicut_sync_text_animation_controls(hwnd);
+                            qicut_layout_text_animation_controls(hwnd);
+                            if qicut_editor::qicut_lock_state()
+                                .is_some_and(|s| s.selected_sequence_id.is_some())
+                                && let Err(error) = qicut_editor::qicut_spawn_preview(hwnd)
+                            {
+                                qicut_set_status(format!("Preview unavailable: {error}"));
+                            }
+                        }
+                        Err(error) => qicut_set_status(format!("Could not open project: {error}")),
+                    }
+                    PostMessageW(hwnd, QICUT_WM_REFRESH, 0, 0);
+                    return 0;
+                }
                 let external_project_changed = qicut_editor::qicut_poll_external_project();
                 qicut_editor::qicut_publish_desktop_context();
                 let was_playing = qicut_editor::qicut_playback_active();
@@ -6746,15 +6764,7 @@ unsafe fn qicut_handle_command(hwnd: HWND, command: u16) {
             .unwrap_or(Ok(())),
         QICUT_BUTTON_OPEN => {
             unsafe { qicut_choose_file(hwnd, QiCutFileDialogPurpose::OpenProject) }
-                .map(|path| {
-                    qicut_editor::qicut_open_project(path)?;
-                    let has_sequence = qicut_editor::qicut_lock_state()
-                        .is_some_and(|state| state.selected_sequence_id.is_some());
-                    if has_sequence && let Err(error) = qicut_editor::qicut_spawn_preview(hwnd) {
-                        qicut_set_status(format!("Preview unavailable: {error}"));
-                    }
-                    Ok(())
-                })
+                .map(qicut_editor::qicut_open_project)
                 .unwrap_or(Ok(()))
         }
         QICUT_BUTTON_PROJECT_PACKAGE => qicut_show_project_package_menu(hwnd),
