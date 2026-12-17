@@ -8340,6 +8340,11 @@ unsafe fn qicut_draw_track_row(
                 }
                 let (source_in_us, source_out_us) =
                     qicut_editor::qicut_timeline_preview_clip_source_range(state, clip);
+                let (source_in_us, source_out_us) = super::qicut_timeline_waveform::visible_source(
+                    source_in_us..source_out_us,
+                    clip_duration,
+                    (visible_clip_start - clip_start_us)..(visible_clip_end - clip_start_us),
+                );
                 qicut_draw_audio_waveform(
                     hdc,
                     QiCutAudioWaveformLayout {
@@ -9225,26 +9230,11 @@ unsafe fn qicut_draw_audio_waveform(
     if width < 4 || layout.row_height_px < 9 || source_duration_us == 0 {
         return;
     }
-    let mut columns = vec![None::<(f32, f32)>; width];
-    for point in points {
-        if point.end_us <= layout.source_in_us || point.start_us >= layout.source_out_us {
-            continue;
-        }
-        if !point.min_amplitude.is_finite() || !point.max_amplitude.is_finite() {
-            continue;
-        }
-        let midpoint_us = point.start_us.saturating_add(point.end_us) / 2;
-        let relative_us = midpoint_us
-            .saturating_sub(layout.source_in_us)
-            .min(source_duration_us);
-        let column = ((relative_us as f64 / source_duration_us as f64) * width as f64) as usize;
-        let column = column.min(width - 1);
-        let low = point.min_amplitude.clamp(-1.0, 1.0);
-        let high = point.max_amplitude.clamp(-1.0, 1.0);
-        let bounds = columns[column].get_or_insert((low, high));
-        bounds.0 = bounds.0.min(low);
-        bounds.1 = bounds.1.max(high);
-    }
+    let columns = super::qicut_timeline_waveform::peak_columns(
+        points,
+        layout.source_in_us..layout.source_out_us,
+        width,
+    );
 
     unsafe {
         let pen = CreatePen(PS_SOLID, 1, QICUT_WAVEFORM);
