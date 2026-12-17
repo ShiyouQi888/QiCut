@@ -9,7 +9,7 @@ use std::{
 
 use tempfile::TempDir;
 use thiserror::Error;
-use tokio::{process::Command, time::timeout};
+use tokio::time::timeout;
 
 pub const QICUT_VOICE_SAMPLE_MIN_DURATION_SECONDS: u32 = 5;
 pub const QICUT_INWORLD_VOICE_SAMPLE_MAX_DURATION_SECONDS: u32 = 30;
@@ -117,7 +117,7 @@ async fn qicut_prepare_voice_sample(
     let executable = env::var_os("QICUT_FFMPEG")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("ffmpeg"));
-    let mut command = Command::new(executable);
+    let mut command = crate::qicut_media_command(executable);
     command
         .args([
             "-nostdin",

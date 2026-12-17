@@ -2,7 +2,7 @@
 use qicut_project::{QiCutParticleField, QiCutRational};
 use resvg::tiny_skia::{Color, Paint, PathBuilder, Pixmap, Transform};
 use std::{path::Path, process::Stdio};
-use tokio::{io::AsyncWriteExt, process::Command};
+use tokio::io::AsyncWriteExt;
 
 pub(super) async fn qicut_render_particles(
     field: &QiCutParticleField,
@@ -34,7 +34,7 @@ pub(super) async fn qicut_render_particles(
         return Err("Particle color must be six hexadecimal digits.".into());
     }
     let rgb = [channel(0)?, channel(2)?, channel(4)?];
-    let mut child = Command::new(ffmpeg)
+    let mut child = qicut_media::qicut_media_command(ffmpeg)
         .args([
             "-hide_banner",
             "-loglevel",

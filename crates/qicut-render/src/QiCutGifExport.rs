@@ -6,7 +6,7 @@ use qicut_core::QiCutProjectStore;
 use qicut_project::QiCutProject;
 use serde::{Deserialize, Serialize};
 use tempfile::Builder;
-use tokio::{process::Command, time::timeout};
+use tokio::time::timeout;
 
 use super::{
     QiCutFrameFill, QiCutRenderEngine, QiCutRenderError, QiCutRenderOptions,
@@ -122,7 +122,7 @@ impl QiCutRenderEngine {
         let (caption_files, filter_file) =
             qicut_prepare_filter_graph(&plan.caption_ass, graph, output_parent)?;
 
-        let mut command = Command::new(&self.ffmpeg_executable);
+        let mut command = qicut_media::qicut_media_command(&self.ffmpeg_executable);
         command
             .args(["-hide_banner", "-loglevel", "error", "-y"])
             .args(&plan.input_args)

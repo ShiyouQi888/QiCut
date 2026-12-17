@@ -6,7 +6,7 @@ use qicut_core::QiCutProjectStore;
 use qicut_project::QiCutProject;
 use serde::{Deserialize, Serialize};
 use tempfile::{Builder, TempPath};
-use tokio::{process::Command, time::timeout};
+use tokio::time::timeout;
 
 use super::{
     QICUT_LOUDNESS_SAMPLE_RATE, QiCutAssetKind, QiCutAudioExportFormat, QiCutAudioExportOptions,
@@ -503,7 +503,7 @@ impl QiCutRenderEngine {
             .suffix(&format!(".{extension}"))
             .tempfile_in(output_parent)?;
         let output_temp_path = output_temp.into_temp_path();
-        let mut command = Command::new(&self.ffmpeg_executable);
+        let mut command = qicut_media::qicut_media_command(&self.ffmpeg_executable);
         command
             .args([
                 "-hide_banner",

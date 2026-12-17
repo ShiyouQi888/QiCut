@@ -4,7 +4,7 @@ use std::{
     env, fs,
     io::{Read, Write},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Child, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -564,7 +564,7 @@ fn qicut_run_audio_preview_source(
             "{:.6}",
             duration_us.saturating_sub(start_position_us) as f64 / 1_000_000.0
         );
-        let mut child = Command::new(&ffmpeg)
+        let mut child = qicut_media::qicut_media_worker(&ffmpeg)
             .args([
                 "-hide_banner",
                 "-loglevel",

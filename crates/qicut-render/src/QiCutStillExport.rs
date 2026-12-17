@@ -14,7 +14,7 @@ use qicut_project::{
 };
 use serde::{Deserialize, Serialize};
 use tempfile::{Builder, TempPath};
-use tokio::{process::Command, time::timeout};
+use tokio::time::timeout;
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 use super::{
@@ -440,7 +440,7 @@ impl QiCutRenderEngine {
         )
         .await?;
 
-        let mut command = Command::new(&self.ffmpeg_executable);
+        let mut command = qicut_media::qicut_media_command(&self.ffmpeg_executable);
         command
             .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
             .arg(&frame_source_path)

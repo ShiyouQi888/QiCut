@@ -15,7 +15,7 @@ use qicut_project::{QiCutAsset, QiCutAssetKind, QiCutProject};
 use serde::Serialize;
 use tempfile::Builder;
 use thiserror::Error;
-use tokio::{process::Command, sync::Semaphore, time::timeout};
+use tokio::{sync::Semaphore, time::timeout};
 
 use super::QiCutRenderError;
 
@@ -242,7 +242,7 @@ pub async fn qicut_generate_asset_proxy(
         "scale={output_width}:{output_height}:flags=lanczos,setsar=1,format={}",
         if source.alpha { "yuva420p" } else { "yuv420p" }
     );
-    let mut command = Command::new(ffmpeg_executable);
+    let mut command = qicut_media::qicut_media_command(ffmpeg_executable);
     command
         .args([
             "-nostdin",

@@ -10,7 +10,6 @@ use qicut_project::{
 use tempfile::Builder;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    process::Command,
     time::timeout,
 };
 
@@ -74,7 +73,7 @@ impl QiCutRenderEngine {
         } else {
             format!("format=gbrap,{},format=rgb24", filters.join(","))
         };
-        let mut command = Command::new(&self.ffmpeg_executable);
+        let mut command = qicut_media::qicut_media_command(&self.ffmpeg_executable);
         command
             .args(["-hide_banner", "-loglevel", "error", "-threads", "1"])
             .args(["-f", "rawvideo", "-pixel_format", "rgb24", "-video_size"])

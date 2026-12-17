@@ -148,7 +148,7 @@ use tempfile::{Builder, NamedTempFile, TempDir, TempPath};
 use thiserror::Error;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, BufReader},
-    process::{Child, ChildStdout, Command},
+    process::{Child, ChildStdout},
     sync::Semaphore,
     task::JoinHandle,
     time::timeout,
@@ -1722,7 +1722,7 @@ impl QiCutRenderEngine {
         let scale_filter = format!(
             "scale=w='min({max_width},iw)':h='min({max_height},ih)':force_original_aspect_ratio=decrease"
         );
-        let mut command = Command::new(&self.ffmpeg_executable);
+        let mut command = qicut_media::qicut_media_command(&self.ffmpeg_executable);
         command
             .args([
                 "-hide_banner",
@@ -1900,7 +1900,7 @@ impl QiCutRenderEngine {
         let scale_filter = format!(
             "scale=w='min({max_width},iw)':h='min({max_height},ih)':force_original_aspect_ratio=decrease"
         );
-        let mut command = Command::new(&self.ffmpeg_executable);
+        let mut command = qicut_media::qicut_media_command(&self.ffmpeg_executable);
         command
             .args([
                 "-hide_banner",
@@ -2019,7 +2019,7 @@ impl QiCutRenderEngine {
             .prefix("QiCut-Audio-Preview-")
             .suffix(".wav")
             .tempfile()?;
-        let mut command = Command::new(&self.ffmpeg_executable);
+        let mut command = qicut_media::qicut_media_command(&self.ffmpeg_executable);
         command
             .args([
                 "-hide_banner",
@@ -2173,7 +2173,7 @@ impl QiCutRenderEngine {
             ));
         }
 
-        let mut command = Command::new(&self.ffmpeg_executable);
+        let mut command = qicut_media::qicut_media_command(&self.ffmpeg_executable);
         command
             .args([
                 "-hide_banner",
@@ -2382,7 +2382,7 @@ impl QiCutRenderEngine {
         if expected_pcm_bytes > QICUT_WAVEFORM_MAX_PCM_BYTES {
             return Err(QiCutRenderError::WaveformTooLarge);
         }
-        let mut command = Command::new(&self.ffmpeg_executable);
+        let mut command = qicut_media::qicut_media_command(&self.ffmpeg_executable);
         command
             .args([
                 "-hide_banner",
@@ -2484,12 +2484,39 @@ impl QiCutRenderEngine {
         output_relative_path: &str,
         overwrite: bool,
     ) -> Result<QiCutRenderResult, QiCutRenderError> {
+        self.render_frame_with_scale(
+            store,
+            project,
+            sequence_id,
+            time_us,
+            output_relative_path,
+            overwrite,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    /// Render a preview at an explicit output scale while retaining project coordinates.
+    pub async fn render_frame_with_scale(
+        &self,
+        store: &QiCutProjectStore,
+        project: &QiCutProject,
+        sequence_id: &str,
+        time_us: u64,
+        output_relative_path: &str,
+        overwrite: bool,
+        scale: Option<f64>,
+    ) -> Result<QiCutRenderResult, QiCutRenderError> {
         let plan = self
             .qicut_build_plan_with_cutout_mode(
                 store,
                 project,
                 sequence_id,
-                QiCutRenderOptions::default(),
+                QiCutRenderOptions {
+                    scale,
+                    ..QiCutRenderOptions::default()
+                },
                 true,
                 QiCutVideoCutoutPlanMode::FramePreview(time_us),
             )
@@ -3375,7 +3402,7 @@ impl QiCutRenderEngine {
         filter_file.write_all(audio_graph.as_bytes())?;
         filter_file.as_file().sync_all()?;
 
-        let mut command = Command::new(&self.ffmpeg_executable);
+        let mut command = qicut_media::qicut_media_command(&self.ffmpeg_executable);
         command
             .args(["-hide_banner", "-loglevel", "error", "-nostats"])
             .args(&session.plan.input_args)
@@ -3524,7 +3551,7 @@ impl QiCutRenderEngine {
         filter_file.as_file().sync_all()?;
 
         let frame_count_text = frame_count.to_string();
-        let mut command = Command::new(&self.ffmpeg_executable);
+        let mut command = qicut_media::qicut_media_command(&self.ffmpeg_executable);
         command
             .args(["-hide_banner", "-loglevel", "error", "-nostats"])
             .args(&plan.input_args)
@@ -5761,7 +5788,7 @@ impl QiCutRenderEngine {
         let mut filter_file = NamedTempFile::new_in(workspace)?;
         filter_file.write_all(filter_graph.as_bytes())?;
         filter_file.as_file().sync_all()?;
-        let mut command = Command::new(&self.ffmpeg_executable);
+        let mut command = qicut_media::qicut_media_command(&self.ffmpeg_executable);
         command
             .args(["-hide_banner", "-loglevel", "error", "-y"])
             .args(&input_args)
@@ -5826,7 +5853,7 @@ impl QiCutRenderEngine {
         output: &Path,
     ) -> Result<(), QiCutRenderError> {
         let duration = qicut_seconds(duration_us);
-        let mut command = Command::new(&self.ffmpeg_executable);
+        let mut command = qicut_media::qicut_media_command(&self.ffmpeg_executable);
         command
             .args([
                 "-hide_banner",
@@ -5889,7 +5916,7 @@ impl QiCutRenderEngine {
             .prefix("QiCut-loudness-mix-")
             .suffix(".f32le")
             .tempfile()?;
-        let mut command = Command::new(&self.ffmpeg_executable);
+        let mut command = qicut_media::qicut_media_command(&self.ffmpeg_executable);
         command
             .args(["-hide_banner", "-loglevel", "error", "-y"])
             .args(&plan.input_args)
@@ -5920,7 +5947,7 @@ impl QiCutRenderEngine {
         &self,
         path: &Path,
     ) -> Result<QiCutLoudnessMeasurement, QiCutRenderError> {
-        let mut command = Command::new(&self.ffmpeg_executable);
+        let mut command = qicut_media::qicut_media_command(&self.ffmpeg_executable);
         command
             .args([
                 "-hide_banner",
@@ -5954,7 +5981,7 @@ impl QiCutRenderEngine {
         &self,
         path: &Path,
     ) -> Result<QiCutLoudnessMeasurement, QiCutRenderError> {
-        let mut command = Command::new(&self.ffmpeg_executable);
+        let mut command = qicut_media::qicut_media_command(&self.ffmpeg_executable);
         command
             .args(["-hide_banner", "-loglevel", "info", "-nostats", "-i"])
             .arg(path)
@@ -6012,7 +6039,7 @@ impl QiCutRenderEngine {
             plan.video_filter_graph.clone(),
             frame_directory.path(),
         )?;
-        let mut command = Command::new(&self.ffmpeg_executable);
+        let mut command = qicut_media::qicut_media_command(&self.ffmpeg_executable);
         command
             .args(["-hide_banner", "-loglevel", "error", "-y"])
             .args(&plan.input_args)
@@ -6573,7 +6600,7 @@ impl QiCutRenderEngine {
                     .ok_or(QiCutRenderError::InvalidVideoOutput)?,
             )?
             .into_temp_path();
-        let mut command = Command::new(&self.ffmpeg_executable);
+        let mut command = qicut_media::qicut_media_command(&self.ffmpeg_executable);
         command
             .args([
                 "-hide_banner",
@@ -6634,7 +6661,7 @@ impl QiCutRenderEngine {
                     .ok_or(QiCutRenderError::InvalidVideoOutput)?,
             )?;
         let output_temp_path = output_temp.into_temp_path();
-        let mut command = Command::new(&self.ffmpeg_executable);
+        let mut command = qicut_media::qicut_media_command(&self.ffmpeg_executable);
         command
             .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
             .arg(video_path)
@@ -6773,7 +6800,7 @@ impl QiCutRenderEngine {
         let (caption_files, filter_file) =
             qicut_prepare_filter_graph(&plan.caption_ass, base_filter_graph, output_parent)?;
 
-        let mut command = Command::new(&self.ffmpeg_executable);
+        let mut command = qicut_media::qicut_media_command(&self.ffmpeg_executable);
         command
             .args(["-hide_banner", "-loglevel", "error", "-y"])
             .args(&plan.input_args)

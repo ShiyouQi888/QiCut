@@ -8,7 +8,7 @@ use qicut_project::{
     qicut_validate_vector_svg,
 };
 use resvg::{tiny_skia, usvg};
-use tokio::{io::AsyncWriteExt, process::Command, task::yield_now};
+use tokio::{io::AsyncWriteExt, task::yield_now};
 
 const QICUT_SVG_MAX_DIMENSION: u32 = 16_384;
 const QICUT_SVG_MAX_PIXELS: u64 = 100_000_000;
@@ -118,7 +118,7 @@ pub(super) async fn qicut_render_svg_trim_animation(
         return Err("animated SVG exceeds QiCut's 64 GiB raw-frame work bound".to_owned());
     }
     let frame_rate_text = format!("{}/{}", frame_rate.numerator, frame_rate.denominator);
-    let mut child = Command::new(ffmpeg_executable)
+    let mut child = qicut_media::qicut_media_command(ffmpeg_executable)
         .args([
             "-hide_banner",
             "-loglevel",

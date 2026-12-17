@@ -4,14 +4,14 @@ use super::qicut_editor::QiCutDesktopInspectorMode;
 use windows_sys::Win32::Foundation::{COLORREF, RECT};
 
 // Win32 COLORREF stores RGB bytes in reverse hexadecimal order.
-pub(super) const QICUT_ACCENT: COLORREF = 0x00FF_7070;
+pub(super) const QICUT_ACCENT: COLORREF = 0x00FF_7C6B;
 pub(super) const QICUT_ACCENT_PRESSED: COLORREF = 0x00E6_5959;
-pub(super) const QICUT_PANEL: COLORREF = 0x0014_1719;
-pub(super) const QICUT_PANEL_ALT: COLORREF = 0x001B_1D20;
-pub(super) const QICUT_CANVAS: COLORREF = 0x000C_0D0E;
-pub(super) const QICUT_BORDER: COLORREF = 0x0034_3230;
+pub(super) const QICUT_PANEL: COLORREF = 0x0010_0E0D;
+pub(super) const QICUT_PANEL_ALT: COLORREF = 0x001B_1716;
+pub(super) const QICUT_CANVAS: COLORREF = 0x000B_0909;
+pub(super) const QICUT_BORDER: COLORREF = 0x0032_2C29;
 pub(super) const QICUT_TEXT: COLORREF = 0x00EB_E8E6;
-pub(super) const QICUT_TEXT_MUTED: COLORREF = 0x009A_928C;
+pub(super) const QICUT_TEXT_MUTED: COLORREF = 0x009C_908B;
 
 /// Format a timeline timestamp using the sequence's rational frame rate.
 pub(super) fn qicut_timecode(time_us: u64, rate: (u32, u32)) -> String {

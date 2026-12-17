@@ -5,7 +5,7 @@ use qicut_project::{
 };
 use std::{
     collections::{HashMap, HashSet},
-    sync::atomic::{AtomicI32, Ordering},
+    sync::atomic::{AtomicBool, AtomicI32, Ordering},
 };
 use windows_sys::Win32::Foundation::RECT;
 
@@ -24,12 +24,22 @@ const QICUT_TIMELINE_PANEL_HEIGHT_DEFAULT_PX: i32 = 340;
 const QICUT_EMPTY_TIMELINE_VIEW_DURATION_US: u64 = 30_000_000;
 static QICUT_TIMELINE_PANEL_HEIGHT_PX: AtomicI32 =
     AtomicI32::new(QICUT_TIMELINE_PANEL_HEIGHT_DEFAULT_PX);
+static QICUT_TIMELINE_HEIGHT_CUSTOM: AtomicBool = AtomicBool::new(false);
+
+/// Keep the initial workspace proportions while retaining a user's splitter adjustment.
+pub(super) fn qicut_resize_timeline_for_window(client_height: i32) {
+    if !QICUT_TIMELINE_HEIGHT_CUSTOM.load(Ordering::Relaxed) {
+        let height = (client_height * 38 / 100).clamp(150, 720);
+        QICUT_TIMELINE_PANEL_HEIGHT_PX.store(height, Ordering::Relaxed);
+    }
+}
 
 pub(super) fn qicut_timeline_panel_height_px() -> i32 {
     QICUT_TIMELINE_PANEL_HEIGHT_PX.load(Ordering::Relaxed)
 }
 
 pub(super) fn qicut_set_timeline_panel_height_px(height_px: i32) {
+    QICUT_TIMELINE_HEIGHT_CUSTOM.store(true, Ordering::Relaxed);
     QICUT_TIMELINE_PANEL_HEIGHT_PX.store(height_px.max(150), Ordering::Relaxed);
 }
 
@@ -345,6 +355,9 @@ pub(super) fn qicut_motion_lane_expansion_for_state(
     state: &super::qicut_editor::QiCutDesktopState,
     sequence: &QiCutSequence,
 ) -> Option<(String, usize)> {
+    if state.inspector_mode != super::qicut_editor::QiCutDesktopInspectorMode::Animation {
+        return None;
+    }
     let clip_id = state.selected_clip_id.as_deref()?;
     let (track, clip) = sequence.tracks.iter().find_map(|track| {
         track
@@ -371,6 +384,9 @@ pub(super) fn qicut_motion_lane_rows_for_state(
     sequence: &QiCutSequence,
     track_id: &str,
 ) -> Vec<QiCutTimelineMotionLaneRow> {
+    if state.inspector_mode != super::qicut_editor::QiCutDesktopInspectorMode::Animation {
+        return Vec::new();
+    }
     let Some(clip_id) = state.selected_clip_id.as_deref() else {
         return Vec::new();
     };

@@ -3123,7 +3123,7 @@ pub(super) fn qicut_request_media_thumbnails(hwnd: HWND) {
         let media_list_bottom = media_panel_bottom - super::QICUT_MEDIA_BOTTOM_RESERVE;
         if !state.local_media_grid_active {
             let visible_media_rows = ((media_list_bottom - super::QICUT_MEDIA_LIST_TOP).max(0)
-                / super::QICUT_MEDIA_ROW_HEIGHT) as usize;
+                / super::qicut_media_row_height()) as usize;
             let media_start = state.media_asset_scroll.min(project.assets.len());
             let media_filter = state.media_search.trim().to_lowercase();
             for asset in project
@@ -3148,7 +3148,7 @@ pub(super) fn qicut_request_media_thumbnails(hwnd: HWND) {
         {
             let canvas_zoom = super::qicut_canvas_viewport::qicut_canvas_zoom_factor(&state);
             let content = RECT {
-                left: super::QICUT_MEDIA_PANEL_WIDTH,
+                left: super::qicut_media_panel_width(),
                 top: 46,
                 right: (client.right - qicut_inspector_panel_width(client.right)).max(400),
                 bottom: (client.bottom - 24).max(100),
@@ -20921,7 +20921,7 @@ pub(super) fn qicut_inspector_panel_width(client_width: i32) -> i32 {
     let preferred_width = if QICUT_WIDE_COLOR_STYLES_PANEL_ACTIVE.load(Ordering::Relaxed) {
         (client_width / 3).clamp(400, 540)
     } else {
-        310
+        (client_width * 22 / 100).clamp(280, 600)
     };
     preferred_width.min(client_width.saturating_sub(390).max(0))
 }
@@ -24750,6 +24750,12 @@ pub(super) fn qicut_selected_composition_has_text_layers() -> bool {
     let Some(state) = qicut_lock_state() else {
         return false;
     };
+    qicut_selected_composition_has_text_layers_in_state(&state)
+}
+
+pub(super) fn qicut_selected_composition_has_text_layers_in_state(
+    state: &QiCutDesktopState,
+) -> bool {
     let (Some(project), Some(clip_id)) =
         (state.project.as_ref(), state.selected_clip_id.as_deref())
     else {
@@ -30276,15 +30282,29 @@ fn qicut_render_preview_frame(
         .enable_all()
         .build()
         .map_err(|error| error.to_string())?;
+    // Keep interactive frames bounded while preserving the sequence coordinate system.
+    let scale = project
+        .sequences
+        .iter()
+        .find(|sequence| sequence.id == sequence_id)
+        .map(|sequence| {
+            (1280.0 / f64::from(sequence.width))
+                .min(720.0 / f64::from(sequence.height))
+                .clamp(0.1, 1.0)
+        })
+        .filter(|scale| *scale < 1.0);
     let result = runtime
-        .block_on(QiCutRenderEngine::from_environment().render_frame(
-            store,
-            project,
-            sequence_id,
-            time_us,
-            output_relative_path,
-            true,
-        ))
+        .block_on(
+            QiCutRenderEngine::from_environment().render_frame_with_scale(
+                store,
+                project,
+                sequence_id,
+                time_us,
+                output_relative_path,
+                true,
+                scale,
+            ),
+        )
         .map_err(|error| error.to_string())?;
     let path = store
         .resolve_export_path(&result.output_relative_path)

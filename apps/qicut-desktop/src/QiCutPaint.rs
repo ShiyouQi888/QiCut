@@ -27,8 +27,8 @@ use super::qicut_workspace_layout::{
 const QICUT_CLIP_SELECTED: COLORREF = QICUT_ACCENT;
 const QICUT_CAPTION: COLORREF = 0x003C7468;
 const QICUT_WAVEFORM: COLORREF = 0x0062CFC5;
-const QICUT_VIDEO_TRACK: COLORREF = 0x007549A5;
-const QICUT_AUDIO_TRACK: COLORREF = 0x00604719;
+const QICUT_VIDEO_TRACK: COLORREF = 0x008D493B;
+const QICUT_AUDIO_TRACK: COLORREF = 0x005B711C;
 const QICUT_OVERLAY_TRACK: COLORREF = 0x001D79C4;
 const QICUT_CAPTION_TRACK: COLORREF = 0x003C7468;
 const QICUT_CLIP_IMAGE: COLORREF = 0x00705229;
@@ -195,7 +195,7 @@ unsafe fn qicut_draw_workspace_contents(
     }
     let width = client.right.max(0);
     let height = client.bottom.max(0);
-    let left_width = super::QICUT_MEDIA_PANEL_WIDTH;
+    let left_width = super::qicut_media_panel_width();
     let right_width = super::qicut_editor::qicut_inspector_panel_width(width);
     let toolbar_bottom = 46;
     let timeline_top = super::qicut_timeline::qicut_timeline_top(height);
@@ -359,7 +359,7 @@ unsafe fn qicut_draw_canvas_workspace(
     let width = client.right.max(0);
     let height = client.bottom.max(0);
     let right_width = 280;
-    let left_width = super::QICUT_MEDIA_PANEL_WIDTH;
+    let left_width = super::qicut_media_panel_width();
     let canvas_right = (width - right_width).max(left_width + 180);
     let canvas_bottom = (height - 24).max(100);
     let content = RECT {
@@ -1449,8 +1449,7 @@ unsafe fn qicut_draw_media_panel(
                         QICUT_ACCENT,
                     );
                 }
-                let controls_visible = state.library_preview_has_transport
-                    && super::qicut_editor::qicut_library_preview_active();
+                let controls_visible = state.library_preview_has_transport;
                 let title_reserve = if controls_visible { 160 } else { 132 };
                 let title_capacity = ((panel_width - title_reserve).max(28) / 7) as usize;
                 qicut_draw_text(
@@ -1638,7 +1637,7 @@ unsafe fn qicut_draw_media_panel(
                 }
             } else {
                 let visible_rows = ((list_bottom - super::QICUT_MEDIA_LIST_TOP).max(0)
-                    / super::QICUT_MEDIA_ROW_HEIGHT) as usize;
+                    / super::qicut_media_row_height()) as usize;
                 let start = state.media_asset_scroll.min(assets.len());
                 let cell_width = (panel_width - 20) / super::QICUT_MEDIA_GRID_COLUMNS as i32;
                 for (index, asset) in assets
@@ -1651,14 +1650,14 @@ unsafe fn qicut_draw_media_panel(
                     let row = index / super::QICUT_MEDIA_GRID_COLUMNS;
                     let x = 10 + column as i32 * cell_width;
                     let y =
-                        super::QICUT_MEDIA_LIST_TOP + row as i32 * super::QICUT_MEDIA_ROW_HEIGHT;
+                        super::QICUT_MEDIA_LIST_TOP + row as i32 * super::qicut_media_row_height();
                     let selected = state.selected_asset_ids.contains(&asset.id)
                         || state.selected_asset_id.as_ref() == Some(&asset.id);
                     let image = RECT {
                         left: x + 2,
                         top: y + 2,
                         right: x + cell_width - 5,
-                        bottom: y + 99,
+                        bottom: y + 2 + super::qicut_media_image_height(panel_width),
                     };
                     qicut_fill_rect(
                         hdc,
@@ -1714,7 +1713,7 @@ unsafe fn qicut_draw_media_panel(
                     qicut_draw_text(
                         hdc,
                         x + 3,
-                        y + 104,
+                        image.bottom + 5,
                         &qicut_canvas_truncate(name, ((cell_width - 8) / 7).max(1) as usize),
                         if selected { QICUT_ACCENT } else { QICUT_TEXT },
                     );
@@ -2774,7 +2773,7 @@ unsafe fn qicut_draw_inspector(
                         "Start · Stagger · Duration (seconds)",
                         QICUT_TEXT_MUTED,
                     );
-                    if !qicut_editor::qicut_selected_composition_has_text_layers() {
+                    if !qicut_editor::qicut_selected_composition_has_text_layers_in_state(state) {
                         qicut_draw_text(
                             hdc,
                             left + 16,
@@ -8091,18 +8090,15 @@ unsafe fn qicut_draw_track_row(
                 QICUT_CLIP_DISABLED
             },
         );
+        let badge = track_badge.unwrap_or(kind_label);
         qicut_draw_text(
             hdc,
-            if kind_label == "CC" { 22 } else { 27 },
+            if badge.len() > 2 { 19 } else { 22 },
             track_center_y,
-            kind_label,
+            badge,
             QICUT_TEXT,
         );
-        let track_label = track_badge.map_or_else(
-            || track.name.clone(),
-            |badge| format!("{badge} · {}", track.name),
-        );
-        let track_label = qicut_timeline_elide_label(&track_label, ((120 - 56) / 8) as usize);
+        let track_label = qicut_timeline_elide_label(&track.name, 9);
         qicut_draw_text(
             hdc,
             52,

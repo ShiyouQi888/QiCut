@@ -1,10 +1,6 @@
 //! Native, deterministic rasterization for OpenFilm's animated SVG sticker pages.
 
-use std::{
-    io::Write,
-    path::PathBuf,
-    process::{Command, Stdio},
-};
+use std::{io::Write, path::PathBuf, process::Stdio};
 
 use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
 use resvg::{tiny_skia, usvg};
@@ -111,7 +107,7 @@ pub fn qicut_render_openfilm_animated_sticker(
     let ffmpeg = std::env::var_os("QICUT_FFMPEG")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("ffmpeg"));
-    let mut child = Command::new(ffmpeg)
+    let mut child = qicut_media::qicut_media_worker(ffmpeg)
         .args([
             "-hide_banner",
             "-loglevel",

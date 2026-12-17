@@ -10,10 +10,13 @@ use windows_sys::Win32::{
 
 pub(super) fn qicut_draw_item(id: u16, item: *const DRAWITEMSTRUCT) -> bool {
     if !(4101..=4118).contains(&id)
-        && !(4119..=4126).contains(&id)
+        && !(4119..=4128).contains(&id)
         && id != super::QICUT_CONTROL_PREVIEW_PREV_FRAME
         && id != super::QICUT_CONTROL_PREVIEW_NEXT_FRAME
         && id != super::QICUT_BUTTON_MORE_COMMANDS
+        && !(super::QICUT_TRACK_CONTROL_BASE
+            ..super::QICUT_TRACK_CONTROL_BASE + super::QICUT_TRACK_CONTROL_COUNT)
+            .contains(&id)
         && !(super::QICUT_MENU_BUTTON_BASE..super::QICUT_MENU_BUTTON_BASE + 7).contains(&id)
         || item.is_null()
     {
@@ -31,7 +34,7 @@ pub(super) fn qicut_draw_item(id: u16, item: *const DRAWITEMSTRUCT) -> bool {
     } else if (super::QICUT_MENU_BUTTON_BASE..super::QICUT_MENU_BUTTON_BASE + 7).contains(&id) {
         super::qicut_workspace_layout::QICUT_PANEL
     } else {
-        0x0023262A
+        0x0024201F
     };
     unsafe {
         let surface = CreateSolidBrush(super::qicut_workspace_layout::QICUT_PANEL);
@@ -52,14 +55,19 @@ pub(super) fn qicut_draw_item(id: u16, item: *const DRAWITEMSTRUCT) -> bool {
         if !brush.is_null() && !pen.is_null() {
             let previous_brush = SelectObject(item.hDC, brush.cast());
             let previous_pen = SelectObject(item.hDC, pen.cast());
+            let diameter = if id == super::QICUT_BUTTON_PLAY_PAUSE {
+                40
+            } else {
+                10
+            };
             RoundRect(
                 item.hDC,
                 rect.left,
                 rect.top,
                 rect.right,
                 rect.bottom,
-                10,
-                10,
+                diameter,
+                diameter,
             );
             SelectObject(item.hDC, previous_pen);
             SelectObject(item.hDC, previous_brush);

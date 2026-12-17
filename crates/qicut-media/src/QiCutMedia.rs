@@ -1906,7 +1906,7 @@ pub async fn qicut_prepare_speech_upload(
     let executable = env::var_os("QICUT_FFMPEG")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("ffmpeg"));
-    let mut command = Command::new(executable);
+    let mut command = qicut_media_command(executable);
     command
         .args([
             "-nostdin",
@@ -2010,7 +2010,7 @@ impl QiCutMediaProbe {
         {
             return qicut_probe_svg_media(media_path);
         }
-        let mut command = Command::new(&self.executable);
+        let mut command = qicut_media_command(&self.executable);
         command
             .args([
                 "-v",
@@ -2271,4 +2271,21 @@ fn qicut_seconds_to_microseconds(value: &str) -> Option<u64> {
     }
 
     whole_seconds.checked_mul(1_000_000)?.checked_add(micros)
+}
+
+/// Media workers communicate through pipes and must never steal focus from the editor.
+pub fn qicut_media_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    qicut_media_worker(program).into()
+}
+
+pub fn qicut_media_worker(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    let mut worker = std::process::Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        worker.creation_flags(CREATE_NO_WINDOW);
+    }
+    worker.stdin(std::process::Stdio::null());
+    worker
 }
