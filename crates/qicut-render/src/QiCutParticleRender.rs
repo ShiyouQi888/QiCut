@@ -77,28 +77,71 @@ pub(super) async fn qicut_render_particles(
         let time = index as f64 * f64::from(rate.denominator) / f64::from(rate.numerator);
         for particle in &field.particles {
             let (x, y) = field.position(particle, time);
-            let Some(circle) =
-                PathBuilder::from_circle(x as f32, y as f32, particle.radius_px as f32)
-            else {
+            let alpha = particle.opacity * field.opacity_at(time, duration_us as f64 / 1_000_000.0);
+            if alpha <= 0.0 {
                 continue;
-            };
+            }
             let mut paint = Paint::default();
-            paint.set_color_rgba8(
-                rgb[0],
-                rgb[1],
-                rgb[2],
-                (particle.opacity
-                    * field.opacity_at(time, duration_us as f64 / 1_000_000.0)
-                    * 255.0)
-                    .round() as u8,
-            );
-            pixmap.fill_path(
-                &circle,
-                &paint,
-                resvg::tiny_skia::FillRule::Winding,
-                Transform::identity(),
-                None,
-            );
+            let radius = particle.radius_px as f32;
+            let sigma = particle.blur_sigma_px as f32;
+            if sigma > 0.01 {
+                // Gaussian blur of a disk, sampled along its radial profile.
+                let extent = radius + 4.0 * sigma;
+                let stops = (0..=32)
+                    .map(|i| {
+                        let offset = i as f32 / 32.0;
+                        let distance = offset * extent;
+                        let z = (distance - radius) / (sigma * std::f32::consts::SQRT_2);
+                        let erf = qicut_erf(z);
+                        let coverage = ((1.0 - erf) * 0.5).clamp(0.0, 1.0)
+                            * (1.0
+                                - (-f64::from(radius * radius) / (2.0 * f64::from(sigma * sigma)))
+                                    .exp()) as f32;
+                        resvg::tiny_skia::GradientStop::new(
+                            offset,
+                            resvg::tiny_skia::Color::from_rgba8(
+                                rgb[0],
+                                rgb[1],
+                                rgb[2],
+                                (alpha * f64::from(coverage) * 255.0).round() as u8,
+                            ),
+                        )
+                    })
+                    .collect();
+                let Some(shader) = resvg::tiny_skia::RadialGradient::new(
+                    (x as f32, y as f32).into(),
+                    0.0,
+                    (x as f32, y as f32).into(),
+                    extent,
+                    stops,
+                    resvg::tiny_skia::SpreadMode::Pad,
+                    Transform::identity(),
+                ) else {
+                    continue;
+                };
+                paint.shader = shader;
+                let Some(rect) = resvg::tiny_skia::Rect::from_xywh(
+                    x as f32 - extent,
+                    y as f32 - extent,
+                    extent * 2.0,
+                    extent * 2.0,
+                ) else {
+                    continue;
+                };
+                pixmap.fill_rect(rect, &paint, Transform::identity(), None);
+            } else {
+                let Some(circle) = PathBuilder::from_circle(x as f32, y as f32, radius) else {
+                    continue;
+                };
+                paint.set_color_rgba8(rgb[0], rgb[1], rgb[2], (alpha * 255.0).round() as u8);
+                pixmap.fill_path(
+                    &circle,
+                    &paint,
+                    resvg::tiny_skia::FillRule::Winding,
+                    Transform::identity(),
+                    None,
+                );
+            }
         }
         // tiny-skia stores premultiplied channels, whereas rawvideo expects straight RGBA.
         let mut rgba = pixmap.data().to_vec();
@@ -130,6 +173,17 @@ pub(super) async fn qicut_render_particles(
         ));
     }
     Ok((field.width, field.height))
+}
+
+fn qicut_erf(x: f32) -> f32 {
+    let sign = x.signum();
+    let x = x.abs();
+    let t = 1.0 / (1.0 + 0.3275911 * x);
+    let y = 1.0
+        - (((((1.0614054 * t - 1.4531521) * t) + 1.4214138) * t - 0.28449672) * t + 0.2548296)
+            * t
+            * (-x * x).exp();
+    sign * y
 }
 
 #[cfg(test)]
@@ -166,6 +220,7 @@ mod tests {
                 sway_px: 2.0,
                 phase: 0.0,
                 opacity: 0.5,
+                blur_sigma_px: 0.0,
             }],
         };
         qicut_render_particles(

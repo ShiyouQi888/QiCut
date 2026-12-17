@@ -129,10 +129,8 @@ pub(super) fn qicut_parse_snow_field(
             sway_px: sway_base + hash(i + 0.5) * sway_factor,
             phase: hash(i + 0.1) * (6283.0 / 1000.0),
             opacity: (alpha_base + near * alpha_factor).clamp(0.0, 1.0),
+            blur_sigma_px: ((size_base + near * near * size_factor - 7.0) / 2.0).max(0.0),
         });
-    }
-    if particles.is_empty() {
-        return None;
     }
     let field = QiCutParticleField {
         width,
@@ -232,6 +230,7 @@ fn qicut_canvas_particles(s: &str, width: u32, height: u32) -> Option<QiCutParti
             phase: random() * phase_scale,
             sway_px: amplitude,
             opacity: alpha,
+            blur_sigma_px: 0.0,
         });
     }
     let field = QiCutParticleField {

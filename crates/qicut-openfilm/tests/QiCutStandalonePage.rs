@@ -850,6 +850,7 @@ async fn qicut_particle_page_round_trips_through_openfilm() {
             sway_px: 10.0,
             phase: 0.2,
             opacity: 0.9,
+            blur_sigma_px: 0.0,
         }],
     };
     assert!(
@@ -911,4 +912,54 @@ async fn qicut_particle_page_round_trips_through_openfilm() {
         })
         .unwrap();
     assert_eq!(recovered, &field);
+}
+
+#[tokio::test]
+async fn qicut_imports_dom_snow_with_blur_and_overrides() {
+    let root = tempfile::tempdir().unwrap();
+    let film = root.path().join("film.html");
+    std::fs::write(
+        &film,
+        "<section><iframe src=\"snow.html#t=0,6\"></iframe></section>",
+    )
+    .unwrap();
+    std::fs::write(root.path().join("snow.html"), r##"<html><head>
+    <meta name="viewport" content="width=320,height=180">
+    <style>:root {--color:#abcdef;--amount:1;--speed:2}</style></head><body><script>
+    const N = 140;
+    const hash = (n) => { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
+    const flakes = Array.from({ length: N }, (_, i) => {
+      const el = document.createElement('i');
+      const near = hash(i + 0.3);
+      const size = 2 + near * near * 9;
+      el.style.width = el.style.height = `${size}px`;
+      el.style.opacity = String(0.45 + near * 0.55);
+      return { el, x: hash(i + 0.7), y: hash(i + 0.9), fall: 0.06 + near * 0.12, sway: 8 + hash(i + 0.5) * 22, phase: hash(i + 0.1) * 6.283, size, order: hash(i + 0.2) };
+    });
+    window.film = {duration:6,frame(t) {
+      for (const f of flakes) {
+        if (f.order > amount) { f.el.style.display = 'none'; continue; }
+        const y = ((f.y + t * f.fall * speed) % 1) * (h + 40) - 20;
+        const x = f.x * w + Math.sin(t * 1.3 + f.phase) * f.sway;
+        f.el.style.transform = `translate(${x}px,${y}px)`;
+      }
+    }};
+    </script></body></html>"##).unwrap();
+    let result = QiCutOpenFilmImporter::from_environment()
+        .import_file(&film, "test", "Test")
+        .await
+        .unwrap();
+    let field = result.project.compositions[0]
+        .layers
+        .iter()
+        .find_map(|l| match &l.content {
+            qicut_project::QiCutLayerContent::Particles { field } => Some(field),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(field.color, "#abcdef");
+    assert_eq!(field.particles.len(), 140);
+    assert!(field.particles.iter().any(|p| p.blur_sigma_px > 0.0));
+    assert!(field.particles.iter().all(|p| p.fall_per_second >= 0.12));
+    field.validate().unwrap();
 }

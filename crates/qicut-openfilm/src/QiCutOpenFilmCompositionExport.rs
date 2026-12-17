@@ -608,8 +608,8 @@ const alpha=ramp(t,f.fade_in_seconds)*ramp((f.fade_end_seconds??{})-t,f.fade_out
 for(const p of f.particles) {{ let x=p.x*f.width+Math.sin(t*f.sway_frequency+p.phase)*p.sway_px;
 if(f.wrap_x) x=((x%f.width)+f.width)%f.width;
 const y=(((p.y+t*p.fall_per_second)%1+1)%1)*(f.height+2*f.vertical_padding_px)-f.vertical_padding_px;
-c.globalAlpha=p.opacity*alpha; c.beginPath(); c.arc(x,y,p.radius_px,0,Math.PI*2); c.fill(); }}
-c.globalAlpha=1; }} }};</script>`n"#, composition.duration_us as f64 / 1_000_000.0, field.width, field.height, composition.duration_us as f64 / 1_000_000.0));
+c.globalAlpha=p.opacity*alpha; c.filter=p.blur_sigma_px>0?"blur("+p.blur_sigma_px+"px)":"none"; c.beginPath(); c.arc(x,y,p.radius_px,0,Math.PI*2); c.fill(); }}
+c.globalAlpha=1; c.filter="none"; }} }};</script>`n"#, composition.duration_us as f64 / 1_000_000.0, field.width, field.height, composition.duration_us as f64 / 1_000_000.0));
             }
             QiCutLayerContent::Svg { svg } => {
                 let markup =

@@ -12,6 +12,8 @@ pub struct QiCutParticle {
     pub sway_px: f64,
     pub phase: f64,
     pub opacity: f64,
+    #[serde(default)]
+    pub blur_sigma_px: f64,
 }
 
 /// A field uses source-pixel radii and sway, and normalized vertical travel.
@@ -41,7 +43,6 @@ impl QiCutParticleField {
             || self.height > 16384
             || u64::from(self.width) * u64::from(self.height) > 16_777_216
             || self.particles.len() > 4096
-            || self.particles.is_empty()
             || !self
                 .color
                 .strip_prefix('#')
@@ -71,6 +72,7 @@ impl QiCutParticleField {
                 p.sway_px,
                 p.phase,
                 p.opacity,
+                p.blur_sigma_px,
             ]
             .iter()
             .all(|v| v.is_finite())
@@ -80,6 +82,7 @@ impl QiCutParticleField {
                 || p.fall_per_second.abs() > 100.0
                 || p.sway_px.abs() > 4096.0
                 || !(0.0..=1.0).contains(&p.opacity)
+                || !(0.0..=64.0).contains(&p.blur_sigma_px)
             {
                 return Err("Invalid particle parameters.".into());
             }
