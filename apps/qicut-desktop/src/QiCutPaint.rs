@@ -1394,6 +1394,14 @@ unsafe fn qicut_draw_media_panel(
             );
             return;
         }
+        let search = RECT {
+            left: 8,
+            top: 94,
+            right: panel_width - 98,
+            bottom: 126,
+        };
+        qicut_fill_rect(hdc, search, QICUT_CANVAS);
+        qicut_draw_panel_border(hdc, search);
         if let Some(project) = state.project.as_ref() {
             let filter = state.media_search.trim().to_lowercase();
             let assets: Vec<_> = project

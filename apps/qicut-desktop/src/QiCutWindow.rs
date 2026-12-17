@@ -3588,10 +3588,10 @@ unsafe fn qicut_create_media_controls(hwnd: HWND) {
     let empty = qicut_wide("");
     unsafe {
         CreateWindowExW(
-            WS_EX_CLIENTEDGE,
+            0,
             edit_class.as_ptr(),
             empty.as_ptr(),
-            WS_CHILD | WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL as u32,
+            WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL as u32,
             0,
             0,
             0,
@@ -4079,7 +4079,7 @@ unsafe fn qicut_layout_media_controls(hwnd: HWND) {
             })
             .as_ptr(),
         );
-        MoveWindow(search, 8, 94, (controls_width - 90).max(1), 28, 1);
+        MoveWindow(search, 16, 100, (controls_width - 106).max(1), 20, 1);
         MoveWindow(stop_preview, 8 + controls_width - 44, 184, 40, 24, 1);
         MoveWindow(pause_preview, 8 + controls_width - 92, 184, 44, 24, 1);
         SetWindowTextW(
