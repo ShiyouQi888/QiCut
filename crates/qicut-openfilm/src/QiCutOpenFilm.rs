@@ -2639,6 +2639,7 @@ impl QiCutOpenFilmImporter {
                 page_width,
                 page_height,
                 &page_root_custom_properties,
+                &css_text,
             )
         {
             layers.push(QiCutLayer {

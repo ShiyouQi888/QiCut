@@ -838,6 +838,7 @@ async fn qicut_particle_page_round_trips_through_openfilm() {
         color: "#abcdef".into(),
         sway_frequency: 1.3,
         vertical_padding_px: 0.0,
+        vertical_range_px: None,
         wrap_x: true,
         fade_in_seconds: 0.5,
         fade_out_seconds: 0.5,
@@ -851,6 +852,8 @@ async fn qicut_particle_page_round_trips_through_openfilm() {
             phase: 0.2,
             opacity: 0.9,
             blur_sigma_px: 0.0,
+            drift_x_px_per_cycle: 0.0,
+            streak: None,
         }],
     };
     assert!(
@@ -962,4 +965,43 @@ async fn qicut_imports_dom_snow_with_blur_and_overrides() {
     assert!(field.particles.iter().any(|p| p.blur_sigma_px > 0.0));
     assert!(field.particles.iter().all(|p| p.fall_per_second >= 0.12));
     field.validate().unwrap();
+}
+
+#[tokio::test]
+async fn qicut_imports_scattered_rain_streaks() {
+    let root = tempfile::tempdir().unwrap();
+    let film = root.path().join("film.html");
+    std::fs::write(
+        &film,
+        "<section><iframe src=\"rain.html#t=0,4\"></iframe></section>",
+    )
+    .unwrap();
+    std::fs::write(root.path().join("rain.html"), r##"<html><head>
+    <meta name="viewport" content="width=320,height=180"><style>
+    i {position:fixed;top:-20vh;width:1.5px;height:14vh;background:linear-gradient(transparent,rgba(210,225,255,0.75));transform:rotate(12deg);animation:r linear infinite}
+    @keyframes r {to {transform:translate(-22vh,125vh) rotate(12deg)}}
+    </style></head><body><script>
+    const hash = (n) => { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
+    function scatter(n, make) { for(let i=0;i<n;i++){const el=document.createElement('i');make(el,(k)=>hash(i*7.31+k));document.body.append(el);} }
+    scatter(12, (el,r)=>{el.style.left=`${r(1)*120}%`;el.style.animationDuration=`${0.45+r(2)*0.3}s`;el.style.animationDelay=`${-r(3)*2}s`;el.style.opacity=String(0.3+r(4)*0.7);});
+    window.film = {frame() {}};
+    </script></body></html>"##).unwrap();
+    let result = QiCutOpenFilmImporter::from_environment()
+        .import_file(&film, "test", "Test")
+        .await
+        .unwrap();
+    let field = result.project.compositions[0]
+        .layers
+        .iter()
+        .find_map(|l| match &l.content {
+            qicut_project::QiCutLayerContent::Particles { field } => Some(field),
+            _ => None,
+        })
+        .expect("rain field");
+    assert_eq!(field.particles.len(), 12);
+    assert_eq!(field.color, "#d2e1ff");
+    let p = &field.particles[0];
+    assert_eq!(p.streak.as_ref().unwrap().rotation_deg, 12.0);
+    assert!(p.drift_x_px_per_cycle < 0.0);
+    assert_ne!(field.position(p, 0.0), field.position(p, 0.1));
 }

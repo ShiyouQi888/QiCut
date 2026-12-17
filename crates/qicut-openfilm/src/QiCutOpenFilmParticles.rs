@@ -17,6 +17,7 @@ pub(super) fn qicut_parse_snow_field(
     width: u32,
     height: u32,
     properties: &[(String, String)],
+    css: &str,
 ) -> Option<QiCutParticleField> {
     // QiCut's own OpenFilm export embeds a validated data-only field.
     if let Some(rest) = script
@@ -32,6 +33,9 @@ pub(super) fn qicut_parse_snow_field(
         return None;
     }
     let s: String = script.chars().filter(|c| !c.is_whitespace()).collect();
+    if let Some(field) = qicut_rain_particles(&s, css, width, height) {
+        return Some(field);
+    }
     if let Some(field) = qicut_canvas_particles(&s, width, height) {
         return Some(field);
     }
@@ -130,6 +134,8 @@ pub(super) fn qicut_parse_snow_field(
             phase: hash(i + 0.1) * (6283.0 / 1000.0),
             opacity: (alpha_base + near * alpha_factor).clamp(0.0, 1.0),
             blur_sigma_px: ((size_base + near * near * size_factor - 7.0) / 2.0).max(0.0),
+            drift_x_px_per_cycle: 0.0,
+            streak: None,
         });
     }
     let field = QiCutParticleField {
@@ -138,6 +144,7 @@ pub(super) fn qicut_parse_snow_field(
         color,
         sway_frequency: 1.3,
         vertical_padding_px: 20.0,
+        vertical_range_px: None,
         wrap_x: false,
         fade_in_seconds: 0.0,
         fade_out_seconds: 0.0,
@@ -231,6 +238,8 @@ fn qicut_canvas_particles(s: &str, width: u32, height: u32) -> Option<QiCutParti
             sway_px: amplitude,
             opacity: alpha,
             blur_sigma_px: 0.0,
+            drift_x_px_per_cycle: 0.0,
+            streak: None,
         });
     }
     let field = QiCutParticleField {
@@ -239,10 +248,156 @@ fn qicut_canvas_particles(s: &str, width: u32, height: u32) -> Option<QiCutParti
         color: "#ffffff".into(),
         sway_frequency: frequency,
         vertical_padding_px: 0.0,
+        vertical_range_px: None,
         wrap_x: true,
         fade_in_seconds: fade_in,
         fade_out_seconds: fade_out,
         fade_end_seconds: Some(duration),
+        particles,
+    };
+    field.validate().ok()?;
+    Some(field)
+}
+
+// CSS scatter animation with independently phased, tapered falling streaks.
+fn qicut_rain_particles(s: &str, css: &str, width: u32, height: u32) -> Option<QiCutParticleField> {
+    let css: String = css.chars().filter(|c| !c.is_whitespace()).collect();
+    let rule = css.split_once("i{")?.1.split_once('}')?.0;
+    let keyframes = css.split_once("@keyframesr{")?.1;
+    let vh = |source: &str, marker: &str| -> Option<f64> {
+        source
+            .split_once(marker)?
+            .1
+            .split_once("vh")?
+            .0
+            .parse::<f64>()
+            .ok()
+    };
+    let h = f64::from(height);
+    let top = vh(rule, "top:")? * h / 100.0;
+    let streak_height = vh(rule, "height:")? * h / 100.0;
+    let travel_x = vh(keyframes, "translate(")? * h / 100.0;
+    let travel_y = vh(keyframes, "vh,")? * h / 100.0;
+    let streak_width = rule
+        .split_once("width:")?
+        .1
+        .split_once("px")?
+        .0
+        .parse::<f64>()
+        .ok()?;
+    let rotation = rule
+        .split_once("rotate(")?
+        .1
+        .split_once("deg")?
+        .0
+        .parse::<f64>()
+        .ok()?;
+    let rgb = rule
+        .split_once("rgba(")?
+        .1
+        .split_once(')')?
+        .0
+        .split(',')
+        .map(str::parse::<f64>)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    if rgb.len() != 4
+        || !rgb.iter().all(|v| v.is_finite())
+        || rgb[3] < 0.0
+        || rgb[3] > 1.0
+        || !rgb[..3].iter().all(|v| (0.0..=255.0).contains(v))
+        || !keyframes.contains(&format!("rotate({rotation}deg)"))
+    {
+        return None;
+    }
+    let color = format!(
+        "#{:02x}{:02x}{:02x}",
+        rgb[0] as u8, rgb[1] as u8, rgb[2] as u8
+    );
+    for pattern in [
+        "Math.sin(n*127.1+311.7)*43758.5453",
+        "hash(i*7.31+k)",
+        "document.createElement('i')",
+        "el.style.left=`${r(1)*120}%`",
+        "el.style.animationDuration=",
+        "el.style.animationDelay=",
+    ] {
+        if !s.contains(pattern) {
+            return None;
+        }
+    }
+
+    let count = s
+        .rsplit_once("scatter(")?
+        .1
+        .split_once(',')?
+        .0
+        .parse::<f64>()
+        .ok()?;
+    if count.fract() != 0.0 || !(0.0..=4096.0).contains(&count) {
+        return None;
+    }
+    let (duration_base, duration_scale) = s
+        .split_once("el.style.animationDuration=`${")?
+        .1
+        .split_once("}s`")?
+        .0
+        .split_once("+r(2)*")?;
+    let delay_scale = s
+        .split_once("el.style.animationDelay=`${-r(3)*")?
+        .1
+        .split_once("}s`")?
+        .0
+        .parse::<f64>()
+        .ok()?;
+    let (alpha_base, alpha_scale) = s
+        .split_once("el.style.opacity=String(")?
+        .1
+        .split_once("+r(4)*")?;
+    let alpha_scale = alpha_scale.split_once(')')?.0;
+    let duration_base: f64 = duration_base.parse().ok()?;
+    let duration_scale: f64 = duration_scale.parse().ok()?;
+    let alpha_base: f64 = alpha_base.parse().ok()?;
+    let alpha_scale: f64 = alpha_scale.parse().ok()?;
+    let hash = |n: f64| {
+        let x = (n * 127.1 + 311.7).sin() * 43758.5453;
+        x - x.floor()
+    };
+    let mut particles = Vec::with_capacity(count as usize);
+    for i in 0..count as usize {
+        let r = |k: f64| hash(i as f64 * 7.31 + k);
+        let duration = duration_base + r(2.0) * duration_scale;
+        if duration <= 0.0 {
+            return None;
+        }
+        particles.push(QiCutParticle {
+            x: r(1.0) * 1.2,
+            y: (r(3.0) * delay_scale / duration).rem_euclid(1.0),
+            radius_px: 0.75,
+            fall_per_second: 1.0 / duration,
+            sway_px: 0.0,
+            phase: 0.0,
+            opacity: ((alpha_base + r(4.0) * alpha_scale) * rgb[3]).clamp(0.0, 1.0),
+            blur_sigma_px: 0.0,
+            drift_x_px_per_cycle: travel_x,
+            streak: Some(qicut_project::QiCutParticleStreak {
+                width_px: streak_width,
+                height_px: streak_height,
+                rotation_deg: rotation,
+            }),
+        });
+    }
+    let field = QiCutParticleField {
+        width,
+        height,
+        color,
+        sway_frequency: 0.0,
+        vertical_padding_px: 0.0,
+        vertical_range_px: Some((top + streak_height / 2.0, travel_y)),
+        wrap_x: false,
+        fade_in_seconds: 0.0,
+        fade_out_seconds: 0.0,
+        fade_end_seconds: None,
         particles,
     };
     field.validate().ok()?;

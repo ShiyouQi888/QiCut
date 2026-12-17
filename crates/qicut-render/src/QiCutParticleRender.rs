@@ -84,6 +84,40 @@ pub(super) async fn qicut_render_particles(
             let mut paint = Paint::default();
             let radius = particle.radius_px as f32;
             let sigma = particle.blur_sigma_px as f32;
+            if let Some(streak) = &particle.streak {
+                let w = streak.width_px as f32;
+                let h = streak.height_px as f32;
+                let x = x as f32;
+                let y = y as f32;
+                let color = |a| resvg::tiny_skia::Color::from_rgba8(rgb[0], rgb[1], rgb[2], a);
+                let Some(shader) = resvg::tiny_skia::LinearGradient::new(
+                    (x, y - h / 2.0).into(),
+                    (x, y + h / 2.0).into(),
+                    vec![
+                        resvg::tiny_skia::GradientStop::new(0.0, color(0)),
+                        resvg::tiny_skia::GradientStop::new(
+                            1.0,
+                            color((alpha * 255.0).round() as u8),
+                        ),
+                    ],
+                    resvg::tiny_skia::SpreadMode::Pad,
+                    Transform::identity(),
+                ) else {
+                    continue;
+                };
+                paint.shader = shader;
+                let Some(rect) = resvg::tiny_skia::Rect::from_xywh(x - w / 2.0, y - h / 2.0, w, h)
+                else {
+                    continue;
+                };
+                pixmap.fill_rect(
+                    rect,
+                    &paint,
+                    Transform::from_rotate_at(streak.rotation_deg as f32, x, y),
+                    None,
+                );
+                continue;
+            }
             if sigma > 0.01 {
                 // Gaussian blur of a disk, sampled along its radial profile.
                 let extent = radius + 4.0 * sigma;
@@ -208,6 +242,7 @@ mod tests {
             color: "#ffffff".into(),
             sway_frequency: 1.3,
             vertical_padding_px: 0.0,
+            vertical_range_px: None,
             wrap_x: true,
             fade_in_seconds: 0.0,
             fade_out_seconds: 0.0,
@@ -221,6 +256,8 @@ mod tests {
                 phase: 0.0,
                 opacity: 0.5,
                 blur_sigma_px: 0.0,
+                drift_x_px_per_cycle: 0.0,
+                streak: None,
             }],
         };
         qicut_render_particles(
@@ -254,6 +291,43 @@ mod tests {
         assert_ne!(
             &decoded.stdout[..64 * 48 * 4],
             &decoded.stdout[64 * 48 * 4..64 * 48 * 4 * 2]
+        );
+        let mut rain = field.clone();
+        rain.vertical_range_px = Some((-4.0, 60.0));
+        rain.particles[0].streak = Some(qicut_project::QiCutParticleStreak {
+            width_px: 2.0,
+            height_px: 12.0,
+            rotation_deg: 12.0,
+        });
+        rain.particles[0].drift_x_px_per_cycle = -8.0;
+        let output = dir.path().join("rain.mov");
+        qicut_render_particles(
+            &rain,
+            1_000_000,
+            QiCutRational {
+                numerator: 4,
+                denominator: 1,
+            },
+            Path::new("ffmpeg"),
+            &output,
+        )
+        .await
+        .unwrap();
+        let decoded = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(output)
+            .args(["-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"])
+            .output()
+            .unwrap();
+        assert!(decoded.status.success());
+        assert!(decoded.stdout.as_chunks::<4>().0.iter().any(|p| p[3] > 0));
+        assert!(
+            decoded
+                .stdout
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|p| p[3] > 0 && p[3] < 100)
         );
     }
 }

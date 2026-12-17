@@ -14,6 +14,18 @@ pub struct QiCutParticle {
     pub opacity: f64,
     #[serde(default)]
     pub blur_sigma_px: f64,
+    #[serde(default)]
+    pub drift_x_px_per_cycle: f64,
+    #[serde(default)]
+    pub streak: Option<QiCutParticleStreak>,
+}
+
+/// A tapered, rotated streak painted along the particle's local vertical axis.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
+pub struct QiCutParticleStreak {
+    pub width_px: f64,
+    pub height_px: f64,
+    pub rotation_deg: f64,
 }
 
 /// A field uses source-pixel radii and sway, and normalized vertical travel.
@@ -24,6 +36,8 @@ pub struct QiCutParticleField {
     pub color: String,
     pub sway_frequency: f64,
     pub vertical_padding_px: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vertical_range_px: Option<(f64, f64)>,
     #[serde(default)]
     pub wrap_x: bool,
     #[serde(default)]
@@ -42,6 +56,12 @@ impl QiCutParticleField {
             || self.width > 16384
             || self.height > 16384
             || u64::from(self.width) * u64::from(self.height) > 16_777_216
+            || self.vertical_range_px.is_some_and(|(start, span)| {
+                !start.is_finite()
+                    || start.abs() > 65536.0
+                    || !span.is_finite()
+                    || !(1.0..=65536.0).contains(&span)
+            })
             || self.particles.len() > 4096
             || !self
                 .color
@@ -73,10 +93,20 @@ impl QiCutParticleField {
                 p.phase,
                 p.opacity,
                 p.blur_sigma_px,
+                p.drift_x_px_per_cycle,
             ]
             .iter()
             .all(|v| v.is_finite())
-                || !(0.0..=1.0).contains(&p.x)
+                || !(0.0..=4.0).contains(&p.x)
+                || p.drift_x_px_per_cycle.abs() > 65536.0
+                || p.streak.as_ref().is_some_and(|s| {
+                    !s.width_px.is_finite()
+                        || !(0.1..=256.0).contains(&s.width_px)
+                        || !s.height_px.is_finite()
+                        || !(0.1..=4096.0).contains(&s.height_px)
+                        || !s.rotation_deg.is_finite()
+                        || s.rotation_deg.abs() > 360.0
+                })
                 || !(0.0..=1.0).contains(&p.y)
                 || !(0.1..=256.0).contains(&p.radius_px)
                 || p.fall_per_second.abs() > 100.0
@@ -108,15 +138,20 @@ impl QiCutParticleField {
     pub fn position(&self, p: &QiCutParticle, time_seconds: f64) -> (f64, f64) {
         let y = (p.y + time_seconds * p.fall_per_second).rem_euclid(1.0);
         let x = p.x * f64::from(self.width)
-            + (time_seconds * self.sway_frequency + p.phase).sin() * p.sway_px;
+            + (time_seconds * self.sway_frequency + p.phase).sin() * p.sway_px
+            + y * p.drift_x_px_per_cycle;
         (
             if self.wrap_x {
                 x.rem_euclid(f64::from(self.width))
             } else {
                 x
             },
-            y * (f64::from(self.height) + 2.0 * self.vertical_padding_px)
-                - self.vertical_padding_px,
+            if let Some((start, span)) = self.vertical_range_px {
+                start + y * span
+            } else {
+                y * (f64::from(self.height) + 2.0 * self.vertical_padding_px)
+                    - self.vertical_padding_px
+            },
         )
     }
 }
