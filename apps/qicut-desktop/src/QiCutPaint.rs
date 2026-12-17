@@ -9857,13 +9857,49 @@ unsafe fn qicut_draw_welcome_monitor(hdc: windows_sys::Win32::Graphics::Gdi::HDC
                 DeleteObject(pen.cast());
             }
         }
-        qicut_draw_text(
-            hdc,
-            image.left + width / 2 - 24,
-            image.top + height / 4,
-            "QiCut",
-            QICUT_TEXT,
-        );
+        for (caption, size, weight, y) in [
+            (
+                "SUMMER ROAD TRIP",
+                (height / 10).clamp(16, 72),
+                700,
+                height / 6,
+            ),
+            (
+                "Chapter 03 — Golden hour",
+                (height / 25).clamp(10, 30),
+                400,
+                height * 33 / 100,
+            ),
+        ] {
+            let mut description = LOGFONTW {
+                lfHeight: -size,
+                lfWeight: weight,
+                ..LOGFONTW::default()
+            };
+            description.lfFaceName[..8].copy_from_slice(&[83, 101, 103, 111, 101, 32, 85, 73]);
+            let font = CreateFontIndirectW(&description);
+            if font.is_null() {
+                continue;
+            }
+            let previous = SelectObject(hdc, font.cast());
+            let wide = caption.encode_utf16().collect::<Vec<_>>();
+            let mut extent = windows_sys::Win32::Foundation::SIZE::default();
+            windows_sys::Win32::Graphics::Gdi::GetTextExtentPoint32W(
+                hdc,
+                wide.as_ptr(),
+                wide.len() as i32,
+                &mut extent,
+            );
+            qicut_draw_text(
+                hdc,
+                image.left + (width - extent.cx) / 2,
+                image.top + y,
+                caption,
+                0x00FF_FFFF,
+            );
+            SelectObject(hdc, previous);
+            DeleteObject(font.cast());
+        }
     }
 }
 unsafe fn qicut_draw_panel_border(hdc: windows_sys::Win32::Graphics::Gdi::HDC, rect: RECT) {
