@@ -29,7 +29,11 @@ static QICUT_TIMELINE_HEIGHT_CUSTOM: AtomicBool = AtomicBool::new(false);
 /// Keep the initial workspace proportions while retaining a user's splitter adjustment.
 pub(super) fn qicut_resize_timeline_for_window(client_height: i32) {
     if !QICUT_TIMELINE_HEIGHT_CUSTOM.load(Ordering::Relaxed) {
-        let height = (client_height * 38 / 100).clamp(150, 720);
+        // Five expanded tracks, including the taller first video row, plus controls.
+        // Limit the minimum to 45% on smaller windows so the preview stays usable.
+        let five_track_height = 68 + 4 * 52 + 86;
+        let minimum = five_track_height.min(client_height * 45 / 100);
+        let height = (client_height * 38 / 100).max(minimum).clamp(150, 720);
         QICUT_TIMELINE_PANEL_HEIGHT_PX.store(height, Ordering::Relaxed);
     }
 }
