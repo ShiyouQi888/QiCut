@@ -11,6 +11,8 @@ use windows_sys::Win32::{
 pub(super) fn qicut_draw_item(id: u16, item: *const DRAWITEMSTRUCT) -> bool {
     if !(4101..=4118).contains(&id)
         && !(4119..=4126).contains(&id)
+        && id != super::QICUT_CONTROL_PREVIEW_PREV_FRAME
+        && id != super::QICUT_CONTROL_PREVIEW_NEXT_FRAME
         && id != super::QICUT_BUTTON_MORE_COMMANDS
         && !(super::QICUT_MENU_BUTTON_BASE..super::QICUT_MENU_BUTTON_BASE + 7).contains(&id)
         || item.is_null()
@@ -82,11 +84,24 @@ pub(super) fn qicut_draw_item(id: u16, item: *const DRAWITEMSTRUCT) -> bool {
         let length =
             windows_sys::Win32::UI::WindowsAndMessaging::GetWindowTextLengthW(item.hwndItem);
         let mut label = vec![0u16; length.max(0) as usize + 1];
-        let count = windows_sys::Win32::UI::WindowsAndMessaging::GetWindowTextW(
+        let mut count = windows_sys::Win32::UI::WindowsAndMessaging::GetWindowTextW(
             item.hwndItem,
             label.as_mut_ptr(),
             label.len() as i32,
         );
+        let icon = match id {
+            super::QICUT_CONTROL_PREVIEW_PREV_FRAME => Some("◀"),
+            super::QICUT_CONTROL_PREVIEW_NEXT_FRAME => Some("▶"),
+            super::QICUT_BUTTON_PLAY_PAUSE => {
+                let label_text = String::from_utf16_lossy(&label[..count.max(0) as usize]);
+                Some(if label_text == "Pause" { "Ⅱ" } else { "▶" })
+            }
+            _ => None,
+        };
+        if let Some(icon) = icon {
+            label = icon.encode_utf16().collect();
+            count = label.len() as i32;
+        }
         SetBkMode(item.hDC, TRANSPARENT as i32);
         SetTextColor(
             item.hDC,

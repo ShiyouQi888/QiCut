@@ -89,8 +89,8 @@ use qicut_project::qicut_timeline_marker_position_us;
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::Gdi::{
-        BeginPaint, ClientToScreen, EndPaint, HDC, InvalidateRect, PAINTSTRUCT, ScreenToClient,
-        UpdateWindow,
+        BeginPaint, ClientToScreen, DC_BRUSH, EndPaint, GetStockObject, HDC, InvalidateRect,
+        PAINTSTRUCT, ScreenToClient, SetBkColor, SetDCBrushColor, SetTextColor, UpdateWindow,
     },
     System::{Com::CoTaskMemFree, LibraryLoader::GetModuleHandleW},
     UI::{
@@ -123,11 +123,11 @@ use windows_sys::Win32::{
             MF_STRING, MSG, MessageBoxW, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW,
             SW_HIDE, SW_SHOW, SW_SHOWMAXIMIZED, SendMessageW, SetTimer, SetWindowTextW, ShowWindow,
             TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_CAPTURECHANGED,
-            WM_CHAR, WM_COMMAND, WM_CREATE, WM_DESTROY, WM_DRAWITEM, WM_DROPFILES, WM_KEYDOWN,
-            WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
-            WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSW,
-            WS_BORDER, WS_CHILD, WS_EX_CLIENTEDGE, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
-            WS_VSCROLL,
+            WM_CHAR, WM_COMMAND, WM_CREATE, WM_CTLCOLOREDIT, WM_DESTROY, WM_DRAWITEM, WM_DROPFILES,
+            WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL,
+            WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN, WM_SIZE, WM_SYSKEYDOWN,
+            WM_TIMER, WNDCLASSW, WS_BORDER, WS_CHILD, WS_EX_CLIENTEDGE, WS_OVERLAPPEDWINDOW,
+            WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
         },
     },
 };
@@ -846,6 +846,13 @@ unsafe extern "system" fn qicut_window_proc(
                     SetFocus(hwnd);
                 }
                 0
+            }
+            WM_CTLCOLOREDIT => {
+                let dc = wparam as HDC;
+                SetTextColor(dc, qicut_workspace_layout::QICUT_TEXT);
+                SetBkColor(dc, qicut_workspace_layout::QICUT_CANVAS);
+                SetDCBrushColor(dc, qicut_workspace_layout::QICUT_CANVAS);
+                GetStockObject(DC_BRUSH) as LRESULT
             }
             WM_DRAWITEM => {
                 if qicut_toolbar::qicut_draw_item(wparam as u16, lparam as *const DRAWITEMSTRUCT)
@@ -2659,7 +2666,7 @@ unsafe fn qicut_create_preview_controls(hwnd: HWND) {
                 0,
                 button_class.as_ptr(),
                 qicut_wide(label).as_ptr(),
-                WS_CHILD | WS_TABSTOP,
+                WS_CHILD | WS_TABSTOP | 11,
                 0,
                 0,
                 0,
