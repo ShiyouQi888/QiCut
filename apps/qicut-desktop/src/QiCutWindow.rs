@@ -560,6 +560,42 @@ pub(super) fn qicut_run(manifest_path: Option<PathBuf>) -> Result<(), String> {
     Ok(())
 }
 
+static QICUT_ZOOM_DRAG: AtomicBool = AtomicBool::new(false);
+
+fn qicut_zoom_bar_input(hwnd: HWND, point: LPARAM, dragging: bool) -> bool {
+    let mut client = RECT::default();
+    unsafe { GetClientRect(hwnd, &mut client) };
+    let top = qicut_timeline::qicut_timeline_top(client.bottom);
+    let Some(bar) = qicut_workspace_layout::QiCutZoomBar::new(client.right, top) else {
+        return dragging;
+    };
+    let x = i32::from(point as i16);
+    let y = i32::from((point >> 16) as i16);
+    if !dragging && !(bar.top..bar.top + 22).contains(&y) {
+        return false;
+    }
+    let Some(current) = qicut_editor::qicut_lock_state()
+        .filter(|s| !s.canvas_panel_open && s.selected_sequence_id.is_some())
+        .map(|s| s.timeline_zoom.max(1.0))
+    else {
+        return dragging;
+    };
+    match x - bar.left {
+        _ if dragging => qicut_timeline::qicut_adjust_timeline_zoom_factor(bar.zoom(x) / current),
+        0..24 => qicut_timeline::qicut_adjust_timeline_zoom_factor(1.0 / 1.6),
+        24..144 => {
+            unsafe { SetCapture(hwnd) };
+            QICUT_ZOOM_DRAG.store(true, Ordering::Relaxed);
+            qicut_timeline::qicut_adjust_timeline_zoom_factor(bar.zoom(x) / current);
+        }
+        144..168 => qicut_timeline::qicut_adjust_timeline_zoom_factor(1.6),
+        172..204 => qicut_timeline::qicut_fit_timeline(),
+        _ => return false,
+    }
+    unsafe { InvalidateRect(hwnd, null(), 0) };
+    true
+}
+
 unsafe extern "system" fn qicut_window_proc(
     hwnd: HWND,
     message: u32,
@@ -662,7 +698,7 @@ unsafe extern "system" fn qicut_window_proc(
                 0
             }
             WM_TIMER if wparam == QICUT_PLAYBACK_TIMER => {
-                let external_project_changed = qicut_editor::qicut_sync_external_project();
+                let external_project_changed = qicut_editor::qicut_poll_external_project();
                 qicut_editor::qicut_publish_desktop_context();
                 let was_playing = qicut_editor::qicut_playback_active();
                 let changed = qicut_editor::qicut_playback_tick();
@@ -896,6 +932,9 @@ unsafe extern "system" fn qicut_window_proc(
                 }
             }
             WM_LBUTTONDOWN => {
+                if qicut_zoom_bar_input(hwnd, lparam, false) {
+                    return 0;
+                }
                 if qicut_editor::qicut_clear_timeline_skim_preview() {
                     InvalidateRect(hwnd, null(), 0);
                 }
@@ -1249,6 +1288,10 @@ unsafe extern "system" fn qicut_window_proc(
                 0
             }
             WM_MOUSEMOVE => {
+                if QICUT_ZOOM_DRAG.load(Ordering::Relaxed) {
+                    qicut_zoom_bar_input(hwnd, lparam, true);
+                    return 0;
+                }
                 qicut_track_mouse_leave(hwnd);
                 let mut client = RECT::default();
                 GetClientRect(hwnd, &mut client);
@@ -1568,6 +1611,7 @@ unsafe extern "system" fn qicut_window_proc(
                 DefWindowProcW(hwnd, message, wparam, lparam)
             }
             WM_CAPTURECHANGED => {
+                QICUT_ZOOM_DRAG.store(false, Ordering::Relaxed);
                 if qicut_canvas_viewport::qicut_cancel_canvas_minimap_drag() {
                     InvalidateRect(hwnd, null(), 0);
                 }
@@ -1681,6 +1725,11 @@ unsafe extern "system" fn qicut_window_proc(
                 0
             }
             WM_LBUTTONUP => {
+                if QICUT_ZOOM_DRAG.swap(false, Ordering::Relaxed) {
+                    qicut_zoom_bar_input(hwnd, lparam, true);
+                    ReleaseCapture();
+                    return 0;
+                }
                 if qicut_canvas_viewport::qicut_canvas_minimap_drag_active() {
                     let mut client = RECT::default();
                     GetClientRect(hwnd, &mut client);

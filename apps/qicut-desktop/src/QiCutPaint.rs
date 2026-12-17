@@ -7143,7 +7143,40 @@ unsafe fn qicut_draw_timeline(
             view_start_us as f64 / 1_000_000.0,
             view_end_us as f64 / 1_000_000.0
         );
-        if !has_range {
+        if let Some(bar) = super::qicut_workspace_layout::QiCutZoomBar::new(right, top) {
+            for (offset, width, label) in [(0, 24, "−"), (144, 24, "+"), (172, 32, "Fit")] {
+                qicut_draw_inspector_button(hdc, bar.button(offset, width), label, QICUT_TEXT);
+            }
+            let knob = bar.knob(state.timeline_zoom);
+            let rail = RECT {
+                left: bar.left + 34,
+                right: bar.left + 134,
+                top: bar.top + 9,
+                bottom: bar.top + 13,
+            };
+            qicut_fill_rect(hdc, rail, QICUT_BORDER);
+            qicut_fill_rect(
+                hdc,
+                RECT {
+                    right: knob,
+                    ..rail
+                },
+                QICUT_ACCENT,
+            );
+            qicut_fill_rect(
+                hdc,
+                RECT {
+                    left: knob - 3,
+                    right: knob + 4,
+                    top: bar.top + 5,
+                    bottom: bar.top + 17,
+                },
+                QICUT_TEXT,
+            );
+            if right >= 1520 && !has_range {
+                qicut_draw_text(hdc, bar.left - 166, top + 8, &zoom_label, QICUT_TEXT_MUTED);
+            }
+        } else if !has_range {
             qicut_draw_text(
                 hdc,
                 (right - 168).max(track_left + 180),

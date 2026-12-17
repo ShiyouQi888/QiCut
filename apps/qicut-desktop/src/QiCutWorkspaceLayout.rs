@@ -124,6 +124,49 @@ pub(super) fn qicut_title_safe_bounds(image: RECT) -> RECT {
     }
 }
 
+/// Coordinates shared by the time ruler toolbar and mouse capture.
+pub(super) struct QiCutZoomBar {
+    pub left: i32,
+    pub top: i32,
+}
+
+impl QiCutZoomBar {
+    pub fn new(width: i32, top: i32) -> Option<Self> {
+        (width >= 1280).then_some(Self {
+            left: width - 212,
+            top: top + 5,
+        })
+    }
+
+    pub fn button(&self, offset: i32, width: i32) -> RECT {
+        RECT {
+            left: self.left + offset,
+            top: self.top,
+            right: self.left + offset + width,
+            bottom: self.top + 22,
+        }
+    }
+
+    pub fn knob(&self, zoom: f64) -> i32 {
+        self.left + 34 + (zoom.clamp(1.0, 32.0).log2() * 20.0).round() as i32
+    }
+
+    pub fn zoom(&self, x: i32) -> f64 {
+        (f64::from((x - self.left - 34).clamp(0, 100)) / 20.0).exp2()
+    }
+}
+
+#[test]
+fn qicut_zoom_bar_round_trip_and_capture_limits() {
+    assert!(QiCutZoomBar::new(1024, 600).is_none());
+    let bar = QiCutZoomBar::new(1440, 600).unwrap();
+    for zoom in [1., 2., 4., 8., 16., 32.] {
+        assert_eq!(bar.zoom(bar.knob(zoom)), zoom);
+    }
+    assert_eq!(bar.zoom(-20), 1.);
+    assert_eq!(bar.zoom(1500), 32.);
+}
+
 #[cfg(test)]
 mod tests {
     use super::{

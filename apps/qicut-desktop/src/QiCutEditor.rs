@@ -1072,6 +1072,8 @@ pub(super) struct QiCutDesktopState {
     pub(super) status: String,
     pub(super) busy: bool,
     last_external_sync_ms: u128,
+    external_sync_pending: Option<Receiver<QiCutProject>>,
+    external_sync_stamp: Option<(std::time::SystemTime, u64)>,
     last_context_json: Option<String>,
     last_context_write_ms: u128,
 }
@@ -2125,31 +2127,82 @@ pub(super) fn qicut_agent_project_context() -> Result<(PathBuf, String), String>
     Ok((manifest_path, project_id))
 }
 
-pub(super) fn qicut_sync_external_project() -> bool {
-    let now_ms = qicut_unix_time_ms();
-    let store = {
-        let Some(mut state) = qicut_lock_state() else {
-            return false;
-        };
-        if now_ms.saturating_sub(state.last_external_sync_ms) < 250 {
-            return false;
+/// Poll without waiting for another process to release the project lock.
+pub(super) fn qicut_poll_external_project() -> bool {
+    let Some(mut state) = qicut_lock_state() else {
+        return false;
+    };
+    if let Some(receiver) = &state.external_sync_pending {
+        match receiver.try_recv() {
+            Ok(project) => {
+                state.external_sync_pending = None;
+                return qicut_accept_external_project(state, project);
+            }
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => {
+                state.external_sync_pending = None;
+                state.external_sync_stamp = None;
+            }
         }
-        state.last_external_sync_ms = now_ms;
-        let Some(store) = state.store.clone() else {
-            return false;
-        };
-        store
+    }
+    let now = qicut_unix_time_ms();
+    if now.saturating_sub(state.last_external_sync_ms) < 250 {
+        return false;
+    }
+    state.last_external_sync_ms = now;
+    let Some(store) = state.store.clone() else {
+        return false;
+    };
+    let path = store.manifest_path();
+    let stamp = std::fs::metadata(path)
+        .ok()
+        .and_then(|m| Some((m.modified().ok()?, m.len())));
+    if stamp.is_some()
+        && stamp == state.external_sync_stamp
+        && !path.with_file_name("QiCut-Transaction.json").exists()
+    {
+        return false;
+    }
+    let (sender, receiver) = sync_channel(1);
+    if thread::Builder::new()
+        .name("QiCut project sync".into())
+        .spawn(move || {
+            if let Ok(project) = store.snapshot() {
+                let _ = sender.send(project);
+            }
+        })
+        .is_ok()
+    {
+        state.external_sync_stamp = stamp;
+        state.external_sync_pending = Some(receiver);
+    }
+    false
+}
+
+pub(super) fn qicut_sync_external_project() -> bool {
+    let Some(store) = qicut_lock_state().and_then(|state| state.store.clone()) else {
+        return false;
     };
     let Ok(project) = store.snapshot() else {
         return false;
     };
-    let Some(mut state) = qicut_lock_state() else {
+    let Some(state) = qicut_lock_state() else {
         return false;
     };
+    if state.manifest_path.as_deref() != Some(store.manifest_path()) {
+        return false;
+    }
+    qicut_accept_external_project(state, project)
+}
+
+fn qicut_accept_external_project(
+    mut state: MutexGuard<'static, QiCutDesktopState>,
+    project: QiCutProject,
+) -> bool {
     if state
         .project
         .as_ref()
-        .is_some_and(|current| current.revision == project.revision)
+        .is_some_and(|current| current.revision >= project.revision)
     {
         return false;
     }
