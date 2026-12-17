@@ -814,9 +814,9 @@ impl QiCutTrack {
             self.timeline_height_px.unwrap_or(match self.kind {
                 QiCutTrackKind::Video if track_index == 0 => 68,
                 QiCutTrackKind::Video => 52,
-                QiCutTrackKind::Audio => 42,
-                QiCutTrackKind::Overlay => 28,
-                QiCutTrackKind::Captions => 36,
+                QiCutTrackKind::Audio => 52,
+                QiCutTrackKind::Overlay => 52,
+                QiCutTrackKind::Captions => 52,
             })
         }
     }
@@ -827,13 +827,13 @@ impl QiCutTrack {
             (QiCutTrackKind::Video, QiCutTrackHeightPreset::Medium) => 52,
             (QiCutTrackKind::Video, QiCutTrackHeightPreset::Large) => 96,
             (QiCutTrackKind::Audio, QiCutTrackHeightPreset::Small) => 30,
-            (QiCutTrackKind::Audio, QiCutTrackHeightPreset::Medium) => 42,
+            (QiCutTrackKind::Audio, QiCutTrackHeightPreset::Medium) => 52,
             (QiCutTrackKind::Audio, QiCutTrackHeightPreset::Large) => 80,
             (QiCutTrackKind::Overlay, QiCutTrackHeightPreset::Small) => 28,
             (QiCutTrackKind::Overlay, QiCutTrackHeightPreset::Medium) => 52,
             (QiCutTrackKind::Overlay, QiCutTrackHeightPreset::Large) => 96,
             (QiCutTrackKind::Captions, QiCutTrackHeightPreset::Small) => 30,
-            (QiCutTrackKind::Captions, QiCutTrackHeightPreset::Medium) => 42,
+            (QiCutTrackKind::Captions, QiCutTrackHeightPreset::Medium) => 52,
             (QiCutTrackKind::Captions, QiCutTrackHeightPreset::Large) => 80,
         };
         if self.kind == QiCutTrackKind::Video && track_index == 0 {
