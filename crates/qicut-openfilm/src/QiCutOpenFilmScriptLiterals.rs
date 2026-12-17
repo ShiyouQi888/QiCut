@@ -26,7 +26,51 @@ pub(super) fn qicut_apply_frame_assignments(
     }
     let mut assignments = Vec::new();
     let mut declarations: Vec<(String, String)> = Vec::new();
-    let mut aliases = std::collections::HashMap::new();
+    let mut points = std::collections::HashSet::new();
+    let mut aliases: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut lengths = std::collections::HashMap::new();
+    let prelude = script
+        .split_once("window.film")
+        .map_or("", |(before, _)| before);
+    for (prefix, _) in prelude.match_indices("document.getElementById(") {
+        let before = &prelude[..prefix];
+        let Some((name, _)) = before
+            .trim_end()
+            .strip_suffix('=')
+            .map(|s| (s.trim_end(), ()))
+        else {
+            continue;
+        };
+        let name = name
+            .rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .next()
+            .unwrap_or("");
+        let Some((id, _)) =
+            qicut_string_literal(prelude[prefix + "document.getElementById(".len()..].trim_start())
+        else {
+            continue;
+        };
+        if !name.is_empty() && aliases.len() < 32 {
+            aliases.insert(name.to_owned(), id);
+        }
+    }
+    for (offset, _) in prelude.match_indices(".getTotalLength()") {
+        let before = &prelude[..offset];
+        let Some((name, target)) = before.rsplit_once('=') else {
+            continue;
+        };
+        let name = name
+            .trim()
+            .rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .next()
+            .unwrap_or("");
+        let target = target.trim();
+        if let Some(id) = aliases.get(target)
+            && let Some(length) = super::qicut_openfilm_svg_motion::qicut_path_length(nodes, id)
+        {
+            lengths.insert(name.to_owned(), (id.clone(), length));
+        }
+    }
     let compact_script: String = script.chars().filter(|c| !c.is_whitespace()).collect();
     for statement in qicut_top_level_statements(body)
         .into_iter()
@@ -60,10 +104,34 @@ pub(super) fn qicut_apply_frame_assignments(
                         return;
                     }
                     aliases.insert(name.to_owned(), id);
+                } else if let Some((path, _)) = expression.split_once(".getPointAtLength(")
+                    && aliases.contains_key(path.trim())
+                    && expression.ends_with(')')
+                {
+                    // Point coordinates require separate SVG geometry animation.
+                    points.insert(name.to_owned());
                 } else {
                     declarations.push((name.to_owned(), expression.to_owned()));
                 }
             }
+            continue;
+        }
+        if let Some((target, args)) = statement.split_once(".setAttribute(")
+            && aliases.contains_key(target.trim())
+            && args.strip_suffix(')').is_some_and(|args| {
+                let Some((attribute, value)) = args.split_once(',') else {
+                    return false;
+                };
+                let Some((attribute, rest)) = qicut_string_literal(attribute.trim()) else {
+                    return false;
+                };
+                rest.trim().is_empty()
+                    && matches!(attribute.as_str(), "cx" | "cy")
+                    && value.trim().rsplit_once('.').is_some_and(|(point, axis)| {
+                        points.contains(point) && matches!(axis, "x" | "y")
+                    })
+            })
+        {
             continue;
         }
         let (id, rest) = if let Some(rest) = statement.strip_prefix("document.getElementById(") {
@@ -74,6 +142,11 @@ pub(super) fn qicut_apply_frame_assignments(
                 return;
             };
             (id, rest)
+        } else if let Some((alias, rest)) = statement.split_once(".textContent") {
+            let Some(id) = aliases.get(alias.trim()) else {
+                return;
+            };
+            (id.clone(), rest)
         } else {
             let Some((alias, rest)) = statement.split_once(".style.") else {
                 return;
@@ -84,17 +157,71 @@ pub(super) fn qicut_apply_frame_assignments(
             (id.clone(), rest)
         };
         let rest = if statement.starts_with("document.getElementById(") {
-            rest.trim_start().strip_prefix(".style.")
+            rest.trim_start().strip_prefix(".style.").or_else(|| {
+                rest.trim_start().strip_prefix(".textContent").map(|r| {
+                    if r.trim_start().starts_with('=') {
+                        r
+                    } else {
+                        "invalid"
+                    }
+                })
+            })
         } else {
             Some(rest)
         };
         let Some(rest) = rest else {
             return;
         };
-        let Some((property, value)) = rest.trim_start().split_once('=') else {
+        let text_value = rest.trim_start().strip_prefix('=').map(str::trim);
+        let (property, value) = if let Some(value) = text_value {
+            ("textContent", value)
+        } else if let Some(parts) = rest.trim_start().split_once('=') {
+            parts
+        } else {
             return;
         };
         let track = match property.trim() {
+            "textContent" => {
+                if !qicut_helpers_supported(value, &declarations, &compact_script) {
+                    return;
+                }
+                let Some(track) = super::qicut_openfilm_frame_expression::qicut_text_counter(
+                    value,
+                    &declarations,
+                    duration_us,
+                ) else {
+                    return;
+                };
+                track
+            }
+            "strokeDashoffset" => {
+                let Some(expression) = value
+                    .trim()
+                    .strip_prefix("String(")
+                    .and_then(|s| s.strip_suffix(')'))
+                else {
+                    return;
+                };
+                let Some((length_name, _)) = expression.split_once(" * ") else {
+                    return;
+                };
+                let Some((target, _)) = lengths.get(length_name.trim()) else {
+                    return;
+                };
+                if target != &id
+                    || !qicut_helpers_supported(expression, &declarations, &compact_script)
+                {
+                    return;
+                }
+                let Some(track) = super::qicut_openfilm_frame_expression::qicut_stroke_trim(
+                    value,
+                    &declarations,
+                    duration_us,
+                ) else {
+                    return;
+                };
+                track
+            }
             "opacity" => {
                 let Some(expression) = value
                     .trim()
@@ -186,6 +313,17 @@ pub(super) fn qicut_apply_frame_assignments(
             return;
         }
 
+        if track.property == QiCutAnimatedProperty::StrokeTrimPercent
+            && let Some((_, length)) = lengths.values().find(|(target, _)| target == &id)
+        {
+            node.element.attrs.insert(
+                "stroke-dasharray".to_owned(),
+                format!("{length:.6} {length:.6}"),
+            );
+            node.element
+                .attrs
+                .insert("stroke-dashoffset".to_owned(), format!("{length:.6}"));
+        }
         node.script_animations.push(track);
     }
 }

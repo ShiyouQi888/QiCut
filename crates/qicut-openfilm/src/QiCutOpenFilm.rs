@@ -46,6 +46,8 @@ mod qicut_openfilm_shadow;
 mod qicut_openfilm_stylesheets;
 #[path = "QiCutOpenFilmSvg.rs"]
 mod qicut_openfilm_svg;
+#[path = "QiCutOpenFilmSvgMotion.rs"]
+mod qicut_openfilm_svg_motion;
 #[path = "QiCutOpenFilmTransform.rs"]
 mod qicut_openfilm_transform;
 #[path = "QiCutOpenFilmVision.rs"]
@@ -1590,6 +1592,14 @@ impl QiCutOpenFilmImporter {
             &mut page.nodes,
             page_duration_us,
         );
+        if page.script_text.contains(".getPointAtLength(") {
+            qicut_push_diagnostic(
+                &mut page.diagnostics,
+                "page_svg_point_motion_not_imported",
+                line,
+                "SVG point-following motion requires separate geometry animation and was not imported. Stroke trim may still be available.",
+            );
+        }
         let (fade, mut override_diagnostics) = qicut_apply_page_overrides(
             raw_overrides,
             &mut page.nodes,
@@ -1819,11 +1829,46 @@ impl QiCutOpenFilmImporter {
                 clip_visual.transform_3d.projection = QiCutTransformProjection::Orthographic;
             }
             let mut layer_animations = layer_animation_result.tracks;
-            for track in qicut_openfilm_motion::qicut_script_tracks(
+            let mut script_tracks = qicut_openfilm_motion::qicut_script_tracks(
                 &page.nodes,
                 node_index,
                 page_duration_us,
-            ) {
+            );
+            if has_text && !is_svg && !is_image {
+                script_tracks.extend(
+                    node.script_animations
+                        .iter()
+                        .filter(|t| t.property == QiCutAnimatedProperty::Text)
+                        .cloned(),
+                );
+            }
+            if is_svg {
+                let mut trim = None;
+                let mut ambiguous = false;
+                for candidate in &page.nodes {
+                    let mut ancestor = candidate.parent;
+                    while let Some(parent) = ancestor {
+                        if parent == node_index {
+                            for track in candidate
+                                .script_animations
+                                .iter()
+                                .filter(|t| t.property == QiCutAnimatedProperty::StrokeTrimPercent)
+                            {
+                                if trim.is_some() {
+                                    ambiguous = true;
+                                }
+                                trim = Some(track.clone());
+                            }
+                            break;
+                        }
+                        ancestor = page.nodes[parent].parent;
+                    }
+                }
+                if !ambiguous && let Some(track) = trim {
+                    script_tracks.push(track);
+                }
+            }
+            for track in script_tracks {
                 if !layer_animations
                     .iter()
                     .any(|existing| existing.property == track.property)
@@ -1962,6 +2007,7 @@ impl QiCutOpenFilmImporter {
                                 .iter()
                                 .filter(|track| {
                                     track.property != QiCutAnimatedProperty::StrokeTrimPercent
+                                        && track.property != QiCutAnimatedProperty::Text
                                 })
                                 .cloned()
                                 .collect(),

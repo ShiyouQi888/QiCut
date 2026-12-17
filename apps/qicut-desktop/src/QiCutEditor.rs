@@ -532,6 +532,8 @@ fn qicut_playback_control_error(
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum QiCutDesktopInspectorMode {
+    Audio,
+    Speed,
     Animation,
     Source,
     TextAnimation,
@@ -953,6 +955,7 @@ pub(super) struct QiCutDesktopState {
     pub(super) media_selection_anchor_asset_id: Option<String>,
     pub(super) sequence_settings_open: bool,
     pub(super) media_search: String,
+    pub(super) library_tab: usize,
     pub(super) media_asset_scroll: usize,
     pub(super) media_wheel_remainder: i32,
     pub(super) local_media_grid_items: Vec<QiCutLocalMediaIndexSearchResult>,
@@ -1071,6 +1074,12 @@ pub(super) struct QiCutDesktopState {
     last_external_sync_ms: u128,
     last_context_json: Option<String>,
     last_context_write_ms: u128,
+}
+
+pub(super) fn qicut_set_library_tab(tab: usize) {
+    if let Some(mut state) = qicut_lock_state() {
+        state.library_tab = tab.min(4);
+    }
 }
 
 fn qicut_record_project_color_activity(
@@ -20826,7 +20835,7 @@ pub(super) fn qicut_inspector_panel_width(client_width: i32) -> i32 {
     let preferred_width = if QICUT_WIDE_COLOR_STYLES_PANEL_ACTIVE.load(Ordering::Relaxed) {
         (client_width / 3).clamp(400, 540)
     } else {
-        280
+        310
     };
     preferred_width.min(client_width.saturating_sub(390).max(0))
 }
@@ -24705,6 +24714,14 @@ pub(super) fn qicut_can_create_composition_clip() -> bool {
 }
 
 pub(super) fn qicut_create_composition_clip_at_playhead() -> Result<(), String> {
+    qicut_create_composition_at_playhead(false)
+}
+
+pub(super) fn qicut_create_title_composition_at_playhead() -> Result<(), String> {
+    qicut_create_composition_at_playhead(true)
+}
+
+fn qicut_create_composition_at_playhead(prefer_overlay: bool) -> Result<(), String> {
     let token = qicut_desktop_ipc_token()?;
     let (store, sequence_id, track_id, start_us, width, height, frame_rate) = {
         let state =
@@ -24722,27 +24739,40 @@ pub(super) fn qicut_create_composition_clip_at_playhead() -> Result<(), String> 
             .iter()
             .find(|sequence| sequence.id == sequence_id)
             .ok_or_else(|| "Selected sequence no longer exists".to_owned())?;
-        let track = state
-            .selected_track_id
-            .as_deref()
-            .and_then(|track_id| {
-                sequence.tracks.iter().find(|track| {
-                    track.id == track_id
-                        && !track.locked
-                        && matches!(track.kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay)
-                })
-            })
-            .or_else(|| {
-                sequence
-                    .tracks
-                    .iter()
-                    .find(|track| !track.locked && track.kind == QiCutTrackKind::Video)
-            })
-            .or_else(|| {
+        let track = prefer_overlay
+            .then(|| {
                 sequence
                     .tracks
                     .iter()
                     .find(|track| !track.locked && track.kind == QiCutTrackKind::Overlay)
+            })
+            .flatten()
+            .or_else(|| {
+                state
+                    .selected_track_id
+                    .as_deref()
+                    .and_then(|track_id| {
+                        sequence.tracks.iter().find(|track| {
+                            track.id == track_id
+                                && !track.locked
+                                && matches!(
+                                    track.kind,
+                                    QiCutTrackKind::Video | QiCutTrackKind::Overlay
+                                )
+                        })
+                    })
+                    .or_else(|| {
+                        sequence
+                            .tracks
+                            .iter()
+                            .find(|track| !track.locked && track.kind == QiCutTrackKind::Video)
+                    })
+                    .or_else(|| {
+                        sequence
+                            .tracks
+                            .iter()
+                            .find(|track| !track.locked && track.kind == QiCutTrackKind::Overlay)
+                    })
             })
             .ok_or_else(|| {
                 "Add an unlocked video or overlay track before creating a composition".to_owned()

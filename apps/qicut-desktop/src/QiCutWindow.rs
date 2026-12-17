@@ -459,7 +459,8 @@ const QICUT_CONTROL_CANVAS_HISTORY: u16 = 4266;
 const QICUT_CONTROL_CANVAS_MATERIAL_LIBRARY: u16 = 4267;
 const QICUT_TRACK_CONTROL_BASE: u16 = 4300;
 const QICUT_TRACK_CONTROL_COUNT: u16 = 25;
-pub(super) const QICUT_MEDIA_PANEL_WIDTH: i32 = 300;
+pub(super) const QICUT_MEDIA_PANEL_WIDTH: i32 = 360;
+pub(super) const QICUT_TIMELINE_CONTENT_LEFT: i32 = 390;
 pub(super) const QICUT_MEDIA_LIST_TOP: i32 = 230;
 pub(super) const QICUT_MEDIA_ROW_HEIGHT: i32 = 110;
 pub(super) const QICUT_MEDIA_GRID_COLUMNS: usize = 2;
@@ -907,6 +908,9 @@ unsafe extern "system" fn qicut_window_proc(
                     qicut_editor::qicut_update_library_preview_seek(position_us);
                     SetCapture(hwnd);
                     InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
+                if qicut_handle_library_tabs(hwnd, lparam) {
                     return 0;
                 }
                 if qicut_handle_media_click(hwnd, lparam) {
@@ -3907,8 +3911,8 @@ unsafe fn qicut_layout_media_controls(hwnd: HWND) {
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
     let controls_width = (client.right.min(QICUT_MEDIA_PANEL_WIDTH) - 16).max(1);
-    let (has_project, selected_asset_count) =
-        qicut_editor::qicut_lock_state().map_or((false, 0), |state| {
+    let (has_project, selected_asset_count, library_tab) =
+        qicut_editor::qicut_lock_state().map_or((false, 0, 0), |state| {
             (
                 state.project.is_some(),
                 if state.selected_asset_ids.is_empty() {
@@ -3916,6 +3920,7 @@ unsafe fn qicut_layout_media_controls(hwnd: HWND) {
                 } else {
                     state.selected_asset_ids.len()
                 },
+                state.library_tab,
             )
         });
     let search = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_MEDIA_SEARCH)) };
@@ -3942,7 +3947,7 @@ unsafe fn qicut_layout_media_controls(hwnd: HWND) {
             })
             .as_ptr(),
         );
-        MoveWindow(search, 8, 146, controls_width, 24, 1);
+        MoveWindow(search, 8, 94, (controls_width - 90).max(1), 28, 1);
         MoveWindow(stop_preview, 8 + controls_width - 44, 184, 40, 24, 1);
         MoveWindow(pause_preview, 8 + controls_width - 92, 184, 44, 24, 1);
         SetWindowTextW(
@@ -3970,7 +3975,14 @@ unsafe fn qicut_layout_media_controls(hwnd: HWND) {
                 SW_HIDE
             },
         );
-        ShowWindow(search, if has_project { SW_SHOW } else { SW_HIDE });
+        ShowWindow(
+            search,
+            if has_project && library_tab == 0 {
+                SW_SHOW
+            } else {
+                SW_HIDE
+            },
+        );
         for control in [
             media_name,
             media_name_apply,
@@ -6132,7 +6144,6 @@ unsafe fn qicut_layout_toolbar(hwnd: HWND) {
     let buttons = [
         (QICUT_BUTTON_NEW, 56),
         (QICUT_BUTTON_OPEN, 56),
-        (QICUT_BUTTON_IMPORT, 78),
         (QICUT_BUTTON_AI_WORKSPACE, 96),
     ];
     let mut client = RECT::default();
@@ -6152,6 +6163,20 @@ unsafe fn qicut_layout_toolbar(hwnd: HWND) {
         }
     }
     unsafe {
+        let has_project =
+            qicut_editor::qicut_lock_state().is_some_and(|state| state.project.is_some());
+        let import = GetDlgItem(hwnd, i32::from(QICUT_BUTTON_IMPORT));
+        MoveWindow(import, QICUT_MEDIA_PANEL_WIDTH - 90, 94, 82, 28, 1);
+        let media_tab = qicut_editor::qicut_lock_state()
+            .is_some_and(|state| state.library_tab == 0 && !state.canvas_panel_open);
+        ShowWindow(
+            import,
+            if has_project && media_tab {
+                SW_SHOW
+            } else {
+                SW_HIDE
+            },
+        );
         for id in [
             QICUT_BUTTON_PREVIEW,
             QICUT_BUTTON_LIBRARY,
@@ -10564,7 +10589,105 @@ unsafe fn qicut_handle_media_context_click(hwnd: HWND, lparam: LPARAM) -> bool {
     true
 }
 
+unsafe fn qicut_handle_library_tabs(hwnd: HWND, lparam: LPARAM) -> bool {
+    if qicut_editor::qicut_lock_state().is_some_and(|state| state.canvas_panel_open) {
+        return false;
+    }
+    let x = (lparam as i16) as i32;
+    let y = ((lparam >> 16) as i16) as i32;
+    let index = (0..qicut_workspace_layout::QICUT_LIBRARY_TABS.len()).find(|index| {
+        let rect =
+            qicut_workspace_layout::qicut_library_tab_bounds(QICUT_MEDIA_PANEL_WIDTH, *index);
+        (rect.left..rect.right).contains(&x) && (rect.top..rect.bottom).contains(&y)
+    });
+    if let Some(index) = index {
+        qicut_editor::qicut_set_library_tab(index);
+        unsafe {
+            qicut_layout_media_controls(hwnd);
+            InvalidateRect(hwnd, null(), 0);
+        }
+        return true;
+    }
+    let tab = qicut_editor::qicut_lock_state().map_or(0, |state| state.library_tab);
+    if tab == 0 || !(12..QICUT_MEDIA_PANEL_WIDTH - 12).contains(&x) || !(132..164).contains(&y) {
+        return false;
+    }
+    let index = tab;
+    let result = match index {
+        1 => qicut_show_library_effects(hwnd),
+        2 => qicut_show_transition_menu(hwnd),
+        3 => qicut_editor::qicut_create_title_composition_at_playhead()
+            .and_then(|()| {
+                qicut_editor::qicut_add_selected_composition_layer(
+                    qicut_editor::QiCutDesktopCompositionLayerKind::Text,
+                )
+            })
+            .and_then(|()| unsafe { qicut_composition_workspace::qicut_open_text_editor(hwnd) }),
+        4 => qicut_show_sound_library_menu(hwnd),
+        _ => unreachable!(),
+    };
+    if let Err(error) = result {
+        qicut_set_status(format!("Library action failed: {error}"));
+    }
+    unsafe {
+        qicut_layout_timeline_dependent_controls(hwnd);
+        InvalidateRect(hwnd, null(), 0);
+    }
+    true
+}
+
+fn qicut_show_library_effects(hwnd: HWND) -> Result<(), String> {
+    let filters = qicut_media::qicut_openfilm_filter_catalog();
+    let menu = unsafe { CreatePopupMenu() };
+    if menu.is_null() {
+        return Err("Windows could not create the effects menu".to_owned());
+    }
+    for (index, filter) in filters.iter().enumerate() {
+        let label = filter
+            .names
+            .get("en")
+            .or_else(|| filter.names.values().next())
+            .unwrap_or(&filter.id);
+        unsafe {
+            AppendMenuW(menu, MF_STRING, index + 1, qicut_wide(label).as_ptr());
+        }
+    }
+    let mut point = POINT::default();
+    unsafe {
+        GetCursorPos(&mut point);
+    }
+    let selection = unsafe {
+        TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON,
+            point.x,
+            point.y,
+            0,
+            hwnd,
+            null(),
+        )
+    };
+    unsafe {
+        DestroyMenu(menu);
+    }
+    if let Some(filter) = selection
+        .checked_sub(1)
+        .and_then(|index| filters.get(index as usize))
+    {
+        let effect = qicut_media::qicut_openfilm_filter_effect(&filter.id, 1.0)
+            .map_err(|error| error.to_string())?;
+        qicut_editor::qicut_add_selected_clip_effect(effect)?;
+        qicut_editor::qicut_set_inspector_mode(qicut_editor::QiCutDesktopInspectorMode::Effects);
+    }
+    Ok(())
+}
+
 unsafe fn qicut_handle_media_click(hwnd: HWND, lparam: LPARAM) -> bool {
+    if qicut_editor::qicut_lock_state()
+        .is_some_and(|state| state.library_tab != 0 && !state.canvas_panel_open)
+    {
+        return false;
+    }
     let x = (lparam as i16) as i32;
     let y = ((lparam >> 16) as i16) as i32;
     let mut client = RECT::default();
@@ -13125,27 +13248,58 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
         return false;
     }
     let visual_properties = qicut_editor::qicut_selected_clip_supports_visual_properties();
-    if visual_properties {
-        if (54..82).contains(&y)
-            && let Some((_, (_, mode))) = qicut_workspace_layout::QICUT_INSPECTOR_TABS
-                .iter()
-                .enumerate()
-                .find(|(index, _)| {
-                    let rect =
-                        qicut_workspace_layout::qicut_inspector_tab_bounds(left, right, *index);
-                    (rect.left..rect.right).contains(&x)
-                })
-        {
-            qicut_editor::qicut_set_inspector_mode(*mode);
-            unsafe {
-                qicut_layout_keyframe_controls(hwnd);
-                qicut_sync_text_animation_controls(hwnd);
-                qicut_layout_text_animation_controls(hwnd);
-                InvalidateRect(hwnd, null(), 0);
-            }
-            qicut_color_scopes_view::qicut_request_color_scopes(hwnd);
-            return true;
+    if (54..82).contains(&y)
+        && let Some((_, (_, mode))) = qicut_workspace_layout::QICUT_INSPECTOR_TABS
+            .iter()
+            .enumerate()
+            .find(|(index, _)| {
+                let rect = qicut_workspace_layout::qicut_inspector_tab_bounds(left, right, *index);
+                (rect.left..rect.right).contains(&x)
+            })
+    {
+        qicut_editor::qicut_set_inspector_mode(*mode);
+        unsafe {
+            qicut_layout_keyframe_controls(hwnd);
+            qicut_sync_text_animation_controls(hwnd);
+            qicut_layout_text_animation_controls(hwnd);
+            InvalidateRect(hwnd, null(), 0);
         }
+        qicut_color_scopes_view::qicut_request_color_scopes(hwnd);
+        return true;
+    }
+    if qicut_editor::qicut_lock_state()
+        .is_some_and(|state| state.inspector_mode == qicut_editor::QiCutDesktopInspectorMode::Color)
+        && (128..300).contains(&y)
+    {
+        use qicut_editor::QiCutDesktopColorProperty as Property;
+        let properties = [
+            Property::Exposure,
+            Property::Contrast,
+            Property::Saturation,
+            Property::Temperature,
+            Property::Tint,
+            Property::Highlights,
+            Property::Shadows,
+        ];
+        let row = ((y - 128) / 24) as usize;
+        let direction = if (right - 56..right - 34).contains(&x) {
+            -1
+        } else if (right - 30..right - 8).contains(&x) {
+            1
+        } else {
+            return true;
+        };
+        if let Some(property) = properties.get(row)
+            && let Err(error) = qicut_editor::qicut_adjust_selected_clip_color(*property, direction)
+        {
+            qicut_set_status(format!("Color adjustment failed: {error}"));
+        }
+        unsafe {
+            InvalidateRect(hwnd, null(), 0);
+        }
+        return true;
+    }
+    if visual_properties {
         if (qicut_editor::QICUT_INSPECTOR_MODE_TOP..qicut_editor::QICUT_INSPECTOR_MODE_TOP + 20)
             .contains(&y)
         {
@@ -13204,6 +13358,8 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
             .map(|state| state.inspector_mode)
             .unwrap_or_default();
         let handled = match mode {
+            qicut_editor::QiCutDesktopInspectorMode::Audio
+            | qicut_editor::QiCutDesktopInspectorMode::Speed => false,
             qicut_editor::QiCutDesktopInspectorMode::Animation => {
                 qicut_handle_keyframe_bezier_graph_click(hwnd, x, y, right, timeline_top)
             }
@@ -13257,7 +13413,31 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
             return true;
         }
     }
-    let property = if visual_properties {
+    let mode = qicut_editor::qicut_lock_state()
+        .map(|state| state.inspector_mode)
+        .unwrap_or_default();
+    let property = if mode == qicut_editor::QiCutDesktopInspectorMode::Audio {
+        match y {
+            162..=179 => Some(qicut_editor::QiCutDesktopClipProperty::AudioGain),
+            186..=203 => Some(qicut_editor::QiCutDesktopClipProperty::AudioPan),
+            210..=227 => Some(qicut_editor::QiCutDesktopClipProperty::FadeIn),
+            234..=251 => Some(qicut_editor::QiCutDesktopClipProperty::FadeOut),
+            _ => None,
+        }
+    } else if mode == qicut_editor::QiCutDesktopInspectorMode::Speed {
+        (162..=179)
+            .contains(&y)
+            .then_some(qicut_editor::QiCutDesktopClipProperty::PlaybackRate)
+    } else if mode == qicut_editor::QiCutDesktopInspectorMode::Transform && visual_properties {
+        match y {
+            162..=179 => Some(qicut_editor::QiCutDesktopClipProperty::PositionX),
+            186..=203 => Some(qicut_editor::QiCutDesktopClipProperty::PositionY),
+            210..=227 => Some(qicut_editor::QiCutDesktopClipProperty::Size),
+            234..=251 => Some(qicut_editor::QiCutDesktopClipProperty::Rotation),
+            258..=275 => Some(qicut_editor::QiCutDesktopClipProperty::Opacity),
+            _ => None,
+        }
+    } else if visual_properties {
         match y {
             166..=183 => Some(qicut_editor::QiCutDesktopClipProperty::PlaybackRate),
             198..=215 => Some(qicut_editor::QiCutDesktopClipProperty::PositionX),

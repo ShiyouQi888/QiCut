@@ -3,6 +3,95 @@ use qicut_openfilm::QiCutOpenFilmImporter;
 use qicut_project::QiCutClipSource;
 
 #[tokio::test]
+async fn qicut_imports_svg_path_length_trim() {
+    let root = tempfile::tempdir().unwrap();
+    let film = root.path().join("film.html");
+    std::fs::write(
+        &film,
+        "<section><iframe src=\"page.html#t=0,2\"></iframe></section>",
+    )
+    .unwrap();
+    std::fs::write(root.path().join("page.html"), r##"<html><head><style>
+      svg {position:absolute;left:0;top:0;width:200px;height:100px}
+      </style></head><body><svg width="200" height="100" viewBox="0 0 200 100"><path id="route" d="M 0 0 L 100 0" fill="none" stroke="#fff" stroke-width="4"/><circle id="dot" r="3" fill="red"/></svg><script>
+      const route = document.getElementById('route');
+      const len = route.getTotalLength();
+      const dot = document.getElementById('dot');
+      const clamp = (x) => Math.max(0, Math.min(1, x));
+      const out3 = (x) => 1 - Math.pow(1 - clamp(x), 3);
+      window.film = {duration:2,width:640,height:360,frame(t) {
+        const p = out3(t / 2);
+        route.style.strokeDashoffset = String(len * (1 - p));
+        const at = route.getPointAtLength(len * p);
+        dot.setAttribute('cx', at.x); dot.setAttribute('cy', at.y);
+      }};</script></body></html>"##).unwrap();
+    let result = QiCutOpenFilmImporter::from_environment()
+        .import_file(&film, "test", "Test")
+        .await
+        .unwrap();
+    let layer = result.project.compositions[0]
+        .layers
+        .iter()
+        .find(|l| matches!(&l.content, qicut_project::QiCutLayerContent::Svg { .. }))
+        .unwrap();
+    let track = layer
+        .animations
+        .iter()
+        .find(|t| t.property == qicut_project::QiCutAnimatedProperty::StrokeTrimPercent)
+        .unwrap();
+    assert_eq!(
+        track.sample(1_000_000),
+        Some(qicut_project::QiCutValue::Scalar { value: 87.5 })
+    );
+}
+
+#[tokio::test]
+async fn qicut_converts_numeric_counter_to_editable_text_keys() {
+    let root = tempfile::tempdir().unwrap();
+    let film = root.path().join("film.html");
+    std::fs::write(
+        &film,
+        "<section><iframe src=\"page.html#t=0,2\"></iframe></section>",
+    )
+    .unwrap();
+    std::fs::write(
+        root.path().join("page.html"),
+        r##"<html><head><style>
+      #km {position:absolute;left:0;top:0;width:300px;height:80px;color:#fff;font-size:32px}
+      </style></head><body><div id="km">0.0</div><script>
+      const clamp = (x) => Math.max(0, Math.min(1, x));
+      const out3 = (x) => 1 - Math.pow(1 - clamp(x), 3);
+      window.film = {duration:2,width:640,height:360,frame(t) {
+        const p = out3(t / 2);
+        document.getElementById('km').textContent = (100 * p).toFixed(1);
+      }};</script></body></html>"##,
+    )
+    .unwrap();
+    let result = QiCutOpenFilmImporter::from_environment()
+        .import_file(&film, "test", "Test")
+        .await
+        .unwrap();
+    let layer = result.project.compositions[0]
+        .layers
+        .iter()
+        .find(|l| matches!(&l.content, qicut_project::QiCutLayerContent::Text { .. }))
+        .unwrap();
+    let track = layer
+        .animations
+        .iter()
+        .find(|t| t.property == qicut_project::QiCutAnimatedProperty::Text)
+        .unwrap();
+    for (time, text) in [(0, "0.0"), (1_000_000, "87.5"), (2_000_000, "100.0")] {
+        assert_eq!(
+            track.sample(time),
+            Some(qicut_project::QiCutValue::Text {
+                value: text.to_owned()
+            })
+        );
+    }
+}
+
+#[tokio::test]
 async fn qicut_samples_eased_parent_motion_and_opacity() {
     let root = tempfile::tempdir().unwrap();
     let film = root.path().join("film.html");

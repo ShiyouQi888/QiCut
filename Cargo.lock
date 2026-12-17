@@ -1579,6 +1579,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "thiserror",
+ "tiny-skia-path",
  "tokio",
  "usvg",
 ]

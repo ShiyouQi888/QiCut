@@ -1,0 +1,90 @@
+//! Resolve bounded SVG path lengths for native stroke animation.
+use super::QiCutOpenFilmNode;
+use tiny_skia_path::PathSegment;
+
+type Point = (f64, f64);
+
+fn distance(a: Point, b: Point) -> f64 {
+    (a.0 - b.0).hypot(a.1 - b.1)
+}
+fn midpoint(a: Point, b: Point) -> Point {
+    ((a.0 + b.0) * 0.5, (a.1 + b.1) * 0.5)
+}
+
+fn cubic_length(a: Point, b: Point, c: Point, d: Point, depth: u32) -> f64 {
+    let chord = distance(a, d);
+    let polygon = distance(a, b) + distance(b, c) + distance(c, d);
+    if depth >= 16 || polygon - chord < 0.0001 {
+        return (polygon + chord) * 0.5;
+    }
+    let (ab, bc, cd) = (midpoint(a, b), midpoint(b, c), midpoint(c, d));
+    let (abc, bcd) = (midpoint(ab, bc), midpoint(bc, cd));
+    let mid = midpoint(abc, bcd);
+    cubic_length(a, ab, abc, mid, depth + 1) + cubic_length(mid, bcd, cd, d, depth + 1)
+}
+
+pub(super) fn qicut_path_length(nodes: &[QiCutOpenFilmNode], id: &str) -> Option<f64> {
+    let mut found = nodes
+        .iter()
+        .filter(|n| n.element.attrs.get("id").is_some_and(|v| v == id));
+    let node = found.next()?;
+    if found.next().is_some() || node.element.tag != "path" {
+        return None;
+    }
+    let data = node.element.attrs.get("d")?;
+    if data.len() > 65_536 || data.contains(['\'', '"', '<', '>', '&']) {
+        return None;
+    }
+    let svg = format!(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100'><path fill='none' stroke='black' d=\"{data}\"/></svg>"
+    );
+    let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).ok()?;
+    let usvg::Node::Path(path) = tree.root().children().first()? else {
+        return None;
+    };
+    let mut length = 0.0;
+    let (mut current, mut start) = ((0.0, 0.0), (0.0, 0.0));
+    for segment in path.data().segments().take(65_537) {
+        match segment {
+            PathSegment::MoveTo(p) => {
+                current = (f64::from(p.x), f64::from(p.y));
+                start = current;
+            }
+            PathSegment::LineTo(p) => {
+                let end = (f64::from(p.x), f64::from(p.y));
+                length += distance(current, end);
+                current = end;
+            }
+            PathSegment::QuadTo(p, q) => {
+                let control = (f64::from(p.x), f64::from(p.y));
+                let end = (f64::from(q.x), f64::from(q.y));
+                let b = (
+                    current.0 + (control.0 - current.0) * 2.0 / 3.0,
+                    current.1 + (control.1 - current.1) * 2.0 / 3.0,
+                );
+                let c = (
+                    end.0 + (control.0 - end.0) * 2.0 / 3.0,
+                    end.1 + (control.1 - end.1) * 2.0 / 3.0,
+                );
+                length += cubic_length(current, b, c, end, 0);
+                current = end;
+            }
+            PathSegment::CubicTo(p, q, r) => {
+                let end = (f64::from(r.x), f64::from(r.y));
+                length += cubic_length(
+                    current,
+                    (f64::from(p.x), f64::from(p.y)),
+                    (f64::from(q.x), f64::from(q.y)),
+                    end,
+                    0,
+                );
+                current = end;
+            }
+            PathSegment::Close => {
+                length += distance(current, start);
+                current = start;
+            }
+        }
+    }
+    (length.is_finite() && length > 0.0 && length <= 1_000_000.0).then_some(length)
+}

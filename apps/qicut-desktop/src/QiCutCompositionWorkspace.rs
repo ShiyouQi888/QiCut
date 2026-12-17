@@ -1054,7 +1054,7 @@ pub(super) unsafe fn qicut_handle_notification(
     true
 }
 
-unsafe fn qicut_open_text_editor(hwnd: HWND) -> Result<(), String> {
+pub(super) unsafe fn qicut_open_text_editor(hwnd: HWND) -> Result<(), String> {
     let target = qicut_editor::qicut_selected_composition_text_edit_target()
         .ok_or_else(|| "Select a text layer before editing its content".to_owned())?;
     let text = qicut_editor::qicut_selected_composition_layer_text()

@@ -191,3 +191,81 @@ pub(super) fn qicut_sample(
         keyframes,
     })
 }
+
+/// Convert a bounded numeric `toFixed` display into discrete text keyframes.
+pub(super) fn qicut_text_counter(
+    expression: &str,
+    declarations: &[(String, String)],
+    duration: u64,
+) -> Option<QiCutAnimationTrack> {
+    let (expression, precision) = expression.trim().rsplit_once(".toFixed(")?;
+    let expression = expression.trim().strip_prefix('(')?.strip_suffix(')')?;
+    let precision: usize = precision.strip_suffix(')')?.trim().parse().ok()?;
+    if precision > 4 || duration == 0 || duration > 60_000_000 {
+        return None;
+    }
+    let steps = duration
+        .saturating_mul(60)
+        .div_ceil(1_000_000)
+        .clamp(1, 500);
+    let mut keyframes: Vec<QiCutKeyframe> = Vec::new();
+    for step in 0..=steps {
+        let at_us = (u128::from(duration) * u128::from(step) / u128::from(steps)) as u64;
+        let mut variables = HashMap::from([("t".to_owned(), at_us as f64 / 1_000_000.0)]);
+        for (name, expr) in declarations {
+            variables.insert(name.clone(), qicut_evaluate(expr, &variables)?);
+        }
+        let value = qicut_evaluate(expression, &variables)?;
+        if value.abs() > 1_000_000_000.0 {
+            return None;
+        }
+        let text = format!("{value:.precision$}");
+        let value = QiCutValue::Text { value: text };
+        if keyframes.last().is_some_and(|frame| frame.value == value) {
+            continue;
+        }
+        keyframes.push(QiCutKeyframe {
+            at_us,
+            value,
+            easing: QiCutEasing::Hold,
+            bezier: None,
+        });
+    }
+    Some(QiCutAnimationTrack {
+        property: QiCutAnimatedProperty::Text,
+        keyframes,
+    })
+}
+
+/// Convert a path-length-relative dash offset into a native trim percentage.
+pub(super) fn qicut_stroke_trim(
+    expression: &str,
+    declarations: &[(String, String)],
+    duration: u64,
+) -> Option<QiCutAnimationTrack> {
+    let expression = expression
+        .trim()
+        .strip_prefix("String(")?
+        .strip_suffix(')')?;
+    let (_, remainder) = expression.split_once(" * ")?;
+    let progress = remainder.trim().strip_prefix("(1 - ")?.strip_suffix(')')?;
+    let sampled = qicut_sample(
+        &format!("String({progress})"),
+        declarations,
+        QiCutAnimatedProperty::Opacity,
+        duration,
+    )?;
+    Some(QiCutAnimationTrack {
+        property: QiCutAnimatedProperty::StrokeTrimPercent,
+        keyframes: sampled
+            .keyframes
+            .into_iter()
+            .map(|mut frame| {
+                if let QiCutValue::Scalar { value } = &mut frame.value {
+                    *value *= 100.0;
+                }
+                frame
+            })
+            .collect(),
+    })
+}

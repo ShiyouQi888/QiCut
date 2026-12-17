@@ -263,7 +263,11 @@ fn qicut_svg_dasharray_length(value: &str) -> Option<f64> {
         .split(|character: char| character.is_ascii_whitespace() || character == ',')
         .filter(|component| !component.is_empty());
     let length = components.next()?;
-    if components.next().is_some() || length.eq_ignore_ascii_case("none") {
+    let second = components.next();
+    if components.next().is_some()
+        || second.is_some_and(|other| other != length)
+        || length.eq_ignore_ascii_case("none")
+    {
         return None;
     }
     length
@@ -451,4 +455,17 @@ fn qicut_collect_svg_local_references(
         return Err("SVG URL references must use lowercase url(#id) syntax".to_owned());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::qicut_svg_dasharray_length;
+
+    #[test]
+    fn qicut_accepts_equal_dash_and_gap_lengths() {
+        assert_eq!(qicut_svg_dasharray_length("100 100"), Some(100.0));
+        assert_eq!(qicut_svg_dasharray_length("100"), Some(100.0));
+        assert_eq!(qicut_svg_dasharray_length("100 50"), None);
+        assert_eq!(qicut_svg_dasharray_length("100 100 100"), None);
+    }
 }

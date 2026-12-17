@@ -43,16 +43,30 @@ pub(super) const QICUT_INSPECTOR_MODES: &[(QiCutDesktopInspectorMode, &str)] = &
 
 pub(super) const QICUT_INSPECTOR_TABS: &[(&str, QiCutDesktopInspectorMode)] = &[
     ("Video", QiCutDesktopInspectorMode::Transform),
+    ("Audio", QiCutDesktopInspectorMode::Audio),
     ("Color", QiCutDesktopInspectorMode::Color),
-    ("Motion", QiCutDesktopInspectorMode::Animation),
-    ("Effects", QiCutDesktopInspectorMode::Effects),
+    ("Speed", QiCutDesktopInspectorMode::Speed),
 ];
 
+pub(super) const QICUT_LIBRARY_TABS: [&str; 5] =
+    ["Media", "Effects", "Transitions", "Titles", "Audio"];
+
+pub(super) fn qicut_library_tab_bounds(right: i32, index: usize) -> RECT {
+    let width = (right - 16).max(0);
+    RECT {
+        left: 8 + width * index as i32 / 5,
+        right: 8 + width * (index as i32 + 1) / 5,
+        top: 54,
+        bottom: 82,
+    }
+}
+
 pub(super) fn qicut_inspector_tab_bounds(left: i32, right: i32, index: usize) -> RECT {
+    let count = QICUT_INSPECTOR_TABS.len() as i32;
     let width = (right - left - 24).max(0);
     RECT {
-        left: left + 12 + width * index as i32 / 4,
-        right: left + 12 + width * (index as i32 + 1) / 4,
+        left: left + 12 + width * index as i32 / count,
+        right: left + 12 + width * (index as i32 + 1) / count,
         top: 54,
         bottom: 82,
     }
@@ -67,9 +81,81 @@ pub(super) fn qicut_program_frame(left: i32, right: i32, top: i32, bottom: i32) 
     }
 }
 
+/// Match the letterboxed image bounds used by the native frame painter.
+pub(super) fn qicut_program_image_bounds(target: RECT, width: u32, height: u32) -> Option<RECT> {
+    if width == 0 || height == 0 || target.right <= target.left || target.bottom <= target.top {
+        return None;
+    }
+    let tw = target.right - target.left;
+    let th = target.bottom - target.top;
+    let scale = (f64::from(tw) / f64::from(width)).min(f64::from(th) / f64::from(height));
+    let w = (f64::from(width) * scale).round() as i32;
+    let h = (f64::from(height) * scale).round() as i32;
+    let left = target.left + (tw - w) / 2;
+    let top = target.top + (th - h) / 2;
+    Some(RECT {
+        left,
+        top,
+        right: left + w,
+        bottom: top + h,
+    })
+}
+
+pub(super) fn qicut_title_safe_bounds(image: RECT) -> RECT {
+    let dx = (image.right - image.left) / 20;
+    let dy = (image.bottom - image.top) / 20;
+    RECT {
+        left: image.left + dx,
+        top: image.top + dy,
+        right: image.right - dx,
+        bottom: image.bottom - dy,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::qicut_timecode;
+    use super::{
+        qicut_inspector_tab_bounds, qicut_library_tab_bounds, qicut_program_image_bounds,
+        qicut_timecode, qicut_title_safe_bounds,
+    };
+    use windows_sys::Win32::Foundation::RECT;
+
+    #[test]
+    fn tabs_share_the_available_width() {
+        assert_eq!(qicut_library_tab_bounds(360, 4).right, 352);
+        assert_eq!(qicut_inspector_tab_bounds(900, 1210, 3).right, 1198);
+        for index in 0..4 {
+            assert_eq!(
+                qicut_library_tab_bounds(360, index).right,
+                qicut_library_tab_bounds(360, index + 1).left
+            );
+        }
+    }
+
+    #[test]
+    fn safe_guide_tracks_letterboxed_image() {
+        let image = qicut_program_image_bounds(
+            RECT {
+                left: 0,
+                top: 0,
+                right: 400,
+                bottom: 400,
+            },
+            1920,
+            1080,
+        )
+        .unwrap();
+        assert_eq!(
+            (image.left, image.top, image.right, image.bottom),
+            (0, 87, 400, 312)
+        );
+        let safe = qicut_title_safe_bounds(image);
+        assert_eq!(
+            (safe.left, safe.top, safe.right, safe.bottom),
+            (20, 98, 380, 301)
+        );
+        assert!(qicut_program_image_bounds(image, 0, 1080).is_none());
+    }
 
     #[test]
     fn formats_sequence_timecode() {
