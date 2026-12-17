@@ -41,6 +41,20 @@ if ($svg.Count -lt 1 -or -not ($svg[0].animations | Where-Object property -eq 's
 if (-not ($project.assets | Where-Object relative_path -eq 'assets/strip.jpg')) {
     throw 'Page-relative lower-third image is missing'
 }
+$title = @($project.compositions | Where-Object name -eq 'scenes/title.html')
+$glyphs = @($title[0].layers | Where-Object { $_.name -like 'line · *' })
+if ($title.Count -ne 1 -or $glyphs.Count -lt 10) { throw 'Staggered title glyphs are missing' }
+foreach ($glyph in $glyphs) {
+    foreach ($property in @('position', 'rotation_deg', 'scale', 'opacity')) {
+        if (-not ($glyph.animations | Where-Object property -eq $property)) {
+            throw "Staggered title glyph is missing $property"
+        }
+    }
+}
+$subtitle = @($title[0].layers | Where-Object { $_.name -like 'sub · *' })
+if ($subtitle.Count -lt 5 -or -not ($subtitle[0].animations | Where-Object property -eq 'position')) {
+    throw 'Animated title subtitle spacing is missing'
+}
 & $cli validate --project $manifest | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Imported project validation failed' }
 if ($Preview -or $Render) {

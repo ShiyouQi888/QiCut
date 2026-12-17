@@ -1574,6 +1574,7 @@ dependencies = [
  "html5ever",
  "qicut-media",
  "qicut-project",
+ "read-fonts",
  "roxmltree 0.21.1",
  "serde_json",
  "sha2 0.10.9",

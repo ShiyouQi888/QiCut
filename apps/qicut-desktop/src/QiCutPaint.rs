@@ -24,7 +24,7 @@ use super::qicut_editor::{QiCutDesktopState, QiCutPreviewFrame};
 const QICUT_PANEL: COLORREF = 0x0017191B;
 const QICUT_PANEL_ALT: COLORREF = 0x001B1D20;
 const QICUT_CANVAS: COLORREF = 0x000C0D0E;
-const QICUT_ACCENT: COLORREF = 0x00FF7B70;
+const QICUT_ACCENT: COLORREF = 0x00FF8071;
 const QICUT_CLIP_SELECTED: COLORREF = QICUT_ACCENT;
 const QICUT_CAPTION: COLORREF = 0x003C7468;
 const QICUT_WAVEFORM: COLORREF = 0x0062CFC5;
@@ -1405,12 +1405,17 @@ unsafe fn qicut_draw_media_panel(
                 .filter(|asset| super::qicut_editor::qicut_asset_matches_search(asset, &filter))
                 .collect();
             let filtered_count = assets.len();
-            qicut_draw_text(hdc, 16, 178, &project.name, QICUT_ACCENT);
+            qicut_draw_text(hdc, 16, 178, "Project bin", QICUT_TEXT);
             qicut_draw_text(
                 hdc,
                 16,
                 198,
-                &format!("{} / {} assets", filtered_count, project.assets.len()),
+                &format!(
+                    "{} / {} items · {}",
+                    filtered_count,
+                    project.assets.len(),
+                    project.name
+                ),
                 QICUT_TEXT_MUTED,
             );
             if let Some(title) = state.library_preview_title.as_deref() {
@@ -1656,7 +1661,7 @@ unsafe fn qicut_draw_media_panel(
                         left: x + 2,
                         top: y + 2,
                         right: x + cell_width - 5,
-                        bottom: y + 83,
+                        bottom: y + 99,
                     };
                     qicut_fill_rect(
                         hdc,
@@ -1712,7 +1717,7 @@ unsafe fn qicut_draw_media_panel(
                     qicut_draw_text(
                         hdc,
                         x + 3,
-                        y + 88,
+                        y + 104,
                         &qicut_canvas_truncate(name, ((cell_width - 8) / 7).max(1) as usize),
                         if selected { QICUT_ACCENT } else { QICUT_TEXT },
                     );
@@ -8075,7 +8080,7 @@ unsafe fn qicut_draw_track_row(
             || track.name.clone(),
             |badge| format!("{badge} · {}", track.name),
         );
-        let track_label = qicut_timeline_elide_label(&track_label, ((200 - 54) / 8) as usize);
+        let track_label = qicut_timeline_elide_label(&track_label, ((120 - 56) / 8) as usize);
         qicut_draw_text(
             hdc,
             52,

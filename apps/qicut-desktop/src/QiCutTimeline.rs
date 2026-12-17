@@ -561,7 +561,7 @@ pub(super) fn qicut_timeline_thumbnail_candidates(
         .map(|asset| (asset.id.as_str(), asset))
         .collect::<HashMap<_, _>>();
 
-    let timeline_left = 390;
+    let timeline_left = super::QICUT_TIMELINE_CONTENT_LEFT;
     let timeline_width = (client.right - timeline_left - 12).max(1) as f64;
     let display_duration_us = qicut_timeline_display_duration_us(sequence);
     let (view_start_us, view_duration_us) = qicut_timeline_view_range(

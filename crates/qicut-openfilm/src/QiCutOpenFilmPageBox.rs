@@ -125,7 +125,9 @@ pub(super) fn qicut_page_resolve_box(
         let a = qicut_page_css_value(style, start).and_then(|v| qicut_parse_css_length(v).ok())?;
         let b = qicut_page_css_value(style, end).and_then(|v| qicut_parse_css_length(v).ok())?;
         let size = f64::from(total) - a - b;
-        (1.0..=16_384.0).contains(&size).then_some(size.round() as u32)
+        (1.0..=16_384.0)
+            .contains(&size)
+            .then_some(size.round() as u32)
     };
     let width = dimension(
         "width",

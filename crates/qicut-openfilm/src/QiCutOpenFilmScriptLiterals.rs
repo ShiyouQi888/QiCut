@@ -469,7 +469,7 @@ fn qicut_frame_body(input: &str) -> Option<&str> {
     None
 }
 
-fn qicut_string_literal(input: &str) -> Option<(String, &str)> {
+pub(super) fn qicut_string_literal(input: &str) -> Option<(String, &str)> {
     let quote = input.chars().next()?;
     if quote != '\'' && quote != '"' {
         return None;
@@ -541,7 +541,7 @@ fn qicut_top_level_statements(script: &str) -> Vec<&str> {
     qicut_statements(script, b';')
 }
 
-fn qicut_statements(script: &str, delimiter: u8) -> Vec<&str> {
+pub(super) fn qicut_statements(script: &str, delimiter: u8) -> Vec<&str> {
     let mut statements = Vec::new();
     let mut start = 0;
     let mut depth = 0_u32;

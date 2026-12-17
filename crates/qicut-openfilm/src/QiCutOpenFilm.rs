@@ -16,6 +16,8 @@ mod qicut_openfilm_composition_export;
 mod qicut_openfilm_css_layout;
 #[path = "QiCutOpenFilmPageBox.rs"]
 mod qicut_openfilm_page_box;
+#[path = "QiCutOpenFilmStaggeredText.rs"]
+mod qicut_openfilm_staggered_text;
 use qicut_openfilm_page_box::{qicut_page_containing_dimensions, qicut_page_resolve_box};
 #[path = "QiCutOpenFilmCssVariables.rs"]
 mod qicut_openfilm_css_variables;
@@ -1592,6 +1594,15 @@ impl QiCutOpenFilmImporter {
             &page.script_text,
             &mut page.nodes,
         );
+        let staggered_text = qicut_openfilm_staggered_text::qicut_parse_staggered_text(
+            &page.script_text,
+            &mut page.nodes,
+            page_duration_us,
+        );
+        let spaced_text = qicut_openfilm_staggered_text::qicut_parse_spaced_text(
+            &page.script_text,
+            page_duration_us,
+        );
         qicut_openfilm_script_literals::qicut_apply_frame_assignments(
             &page.script_text,
             &mut page.nodes,
@@ -2619,6 +2630,18 @@ impl QiCutOpenFilmImporter {
             .into_iter()
             .map(|(layer, _)| layer)
             .collect::<Vec<_>>();
+        let layers = qicut_openfilm_staggered_text::qicut_expand_staggered_text(
+            layers,
+            staggered_text.as_ref(),
+            page_duration_us,
+            used_ids,
+        );
+        let layers = qicut_openfilm_staggered_text::qicut_expand_spaced_text(
+            layers,
+            spaced_text.as_ref(),
+            page_duration_us,
+            used_ids,
+        );
         if layers.is_empty() {
             qicut_push_diagnostic(
                 &mut page.diagnostics,

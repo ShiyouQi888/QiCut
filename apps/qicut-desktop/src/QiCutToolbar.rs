@@ -25,7 +25,7 @@ pub(super) fn qicut_draw_item(id: u16, item: *const DRAWITEMSTRUCT) -> bool {
     let background = if pressed {
         0x00E39981
     } else if accent {
-        0x00FF7B70
+        0x00FF8071
     } else if (super::QICUT_MENU_BUTTON_BASE..super::QICUT_MENU_BUTTON_BASE + 7).contains(&id) {
         0x0017191B
     } else {

@@ -3,6 +3,123 @@ use qicut_openfilm::QiCutOpenFilmImporter;
 use qicut_project::QiCutClipSource;
 
 #[tokio::test]
+async fn qicut_converts_animated_letter_spacing_and_fade() {
+    let root = tempfile::tempdir().unwrap();
+    let film = root.path().join("film.html");
+    std::fs::write(
+        &film,
+        "<section><iframe src=\"page.html#t=0,2\"></iframe></section>",
+    )
+    .unwrap();
+    std::fs::write(
+        root.path().join("page.html"),
+        r##"<html><head><style>
+      #sub {position:absolute;left:0;right:0;top:60px;text-align:center;font:500 20px/1 monospace}
+      </style></head><body><div id="sub">ABC</div><script>
+      const clamp = (x) => Math.max(0, Math.min(1, x));
+      const out3 = (x) => 1 - Math.pow(1 - clamp(x), 3);
+      window.film = {duration:2,width:640,height:360,frame(t) {
+        const sub = document.getElementById('sub');
+        sub.style.opacity = String(out3(t / 0.6));
+        sub.style.letterSpacing = `${0.1 + 0.2 * t}em`;
+      }};
+      </script></body></html>"##,
+    )
+    .unwrap();
+    let result = QiCutOpenFilmImporter::from_environment()
+        .import_file(&film, "test", "Test")
+        .await
+        .unwrap();
+    let layers = &result.project.compositions[0].layers;
+    assert_eq!(layers.len(), 3);
+    let position = |i: usize, t| {
+        layers[i]
+            .animations
+            .iter()
+            .find(|a| a.property == qicut_project::QiCutAnimatedProperty::Position)
+            .unwrap()
+            .sample(t)
+            .unwrap()
+    };
+    let (
+        qicut_project::QiCutValue::Vector2 { x: first, .. },
+        qicut_project::QiCutValue::Vector2 { x: last, .. },
+    ) = (position(0, 0), position(0, 1_000_000))
+    else {
+        panic!("position");
+    };
+    assert!(last < first);
+    let alpha = layers[0]
+        .animations
+        .iter()
+        .find(|a| a.property == qicut_project::QiCutAnimatedProperty::Opacity)
+        .unwrap();
+    assert_eq!(
+        alpha.sample(0),
+        Some(qicut_project::QiCutValue::Scalar { value: 0.0 })
+    );
+}
+
+#[tokio::test]
+async fn qicut_converts_staggered_character_transforms() {
+    let root = tempfile::tempdir().unwrap();
+    let film = root.path().join("film.html");
+    std::fs::write(
+        &film,
+        "<section><iframe src=\"page.html#t=0,2\"></iframe></section>",
+    )
+    .unwrap();
+    std::fs::write(root.path().join("page.html"), r##"<html><head><style>
+      #line {position:absolute;left:0;right:0;top:40px;text-align:center;font:800 40px/1 sans-serif;letter-spacing:-.03em}
+      #line span {display:inline-block}
+      </style></head><body><div id="line"></div><script>
+      const TEXT = 'AB C';
+      const line = document.getElementById('line');
+      line.innerHTML = [...TEXT].map((c) => `<span>${c === ' ' ? '&nbsp;' : c}</span>`).join('');
+      const letters = [...line.children];
+      const clamp = (x) => Math.max(0, Math.min(1, x));
+      const out3 = (x) => 1 - Math.pow(1 - clamp(x), 3);
+      window.film = {duration:2,width:640,height:360,frame(t) {
+        letters.forEach((s, i) => {
+          const k = out3((t - 0.2 - i * 0.05) / 0.6), o = 1 - clamp((t - 1.4) / 0.5);
+          s.style.transform = `translateY(${(1 - k) * 80}px) rotate(${(1 - k) * -12}deg) scale(${0.8 + 0.2 * k})`;
+          s.style.opacity = String(k * o);
+        });
+      }};
+      </script></body></html>"##).unwrap();
+    let result = QiCutOpenFilmImporter::from_environment()
+        .import_file(&film, "test", "Test")
+        .await
+        .unwrap();
+    let layers = &result.project.compositions[0].layers;
+    assert_eq!(layers.len(), 3);
+    for layer in layers {
+        assert_eq!(layer.animations.len(), 4);
+        assert!(layer.visual.x_px > 0.0);
+        assert_eq!(
+            layer.animations[0].property,
+            qicut_project::QiCutAnimatedProperty::Position
+        );
+    }
+    let opacity = |index: usize| {
+        layers[index]
+            .animations
+            .iter()
+            .find(|a| a.property == qicut_project::QiCutAnimatedProperty::Opacity)
+            .unwrap()
+            .sample(300_000)
+    };
+    let (
+        Some(qicut_project::QiCutValue::Scalar { value: a }),
+        Some(qicut_project::QiCutValue::Scalar { value: b }),
+    ) = (opacity(0), opacity(1))
+    else {
+        panic!("missing opacity");
+    };
+    assert!(a > b);
+}
+
+#[tokio::test]
 async fn qicut_resolves_intrinsic_svg_and_positioned_text() {
     let root = tempfile::tempdir().unwrap();
     let film = root.path().join("film.html");
