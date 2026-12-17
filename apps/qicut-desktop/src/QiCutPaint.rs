@@ -1847,7 +1847,7 @@ unsafe fn qicut_draw_preview_panel(
                 .unwrap_or((24, 1)),
         );
         qicut_draw_text(hdc, left + 18, bottom - 34, &timecode, QICUT_ACCENT);
-        if let Some(sequence) = sequence {
+        if let Some(sequence) = sequence.filter(|_| right - left >= 380) {
             let duration = super::qicut_timeline::qicut_sequence_duration_us(sequence);
             let total = super::qicut_workspace_layout::qicut_timecode(
                 duration,

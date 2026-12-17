@@ -6675,7 +6675,10 @@ unsafe fn qicut_layout_preview_controls(hwnd: HWND) {
     let next = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_PREVIEW_NEXT_FRAME)) };
     let play = unsafe { GetDlgItem(hwnd, i32::from(QICUT_BUTTON_PLAY_PAUSE)) };
     let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
-    let center = (qicut_media_panel_width() + preview_right) / 2;
+    let left = qicut_media_panel_width();
+    let center = ((left + preview_right) / 2)
+        .max(left + 290)
+        .min(preview_right - 80);
     unsafe {
         MoveWindow(prev, center - 68, timeline_top - 39, 32, 30, 1);
         MoveWindow(play, center - 20, timeline_top - 44, 40, 40, 1);
