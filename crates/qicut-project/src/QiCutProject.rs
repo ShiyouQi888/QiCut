@@ -22,6 +22,10 @@ pub use qicut_asset_media_probe::{
     QiCutAssetVideoStream,
 };
 
+#[path = "QiCutParticles.rs"]
+mod qicut_particles;
+pub use qicut_particles::*;
+
 #[path = "QiCutCanvas.rs"]
 mod qicut_canvas;
 pub use qicut_canvas::*;
@@ -2539,6 +2543,10 @@ pub enum QiCutLayerContent {
     },
     Composition {
         composition_id: String,
+    },
+    /// Deterministic, editable procedural particle field.
+    Particles {
+        field: QiCutParticleField,
     },
     /// Sanitized static SVG markup rasterized by the shared render engine.
     Svg {
@@ -5941,6 +5949,16 @@ fn validate_layer_content(
                     "invalid_layer_color",
                     &format!("{path}.content.fill"),
                     "Shape fill must be a standard color name or a 3/4/6/8 digit hexadecimal color.",
+                );
+            }
+        }
+        QiCutLayerContent::Particles { field } => {
+            if let Err(message) = field.validate() {
+                push_diagnostic(
+                    diagnostics,
+                    "invalid_particle_field",
+                    &format!("{path}.content.field"),
+                    &message,
                 );
             }
         }

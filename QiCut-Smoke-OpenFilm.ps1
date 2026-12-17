@@ -55,6 +55,11 @@ $subtitle = @($title[0].layers | Where-Object { $_.name -like 'sub · *' })
 if ($subtitle.Count -lt 5 -or -not ($subtitle[0].animations | Where-Object property -eq 'position')) {
     throw 'Animated title subtitle spacing is missing'
 }
+$sparks = @($project.compositions | Where-Object name -eq 'scenes/sparks.html')
+$particles = @($sparks[0].layers | Where-Object { $_.content.kind -eq 'particles' })
+if ($sparks.Count -ne 1 -or $particles.Count -ne 1 -or $particles[0].content.field.particles.Count -ne 2000) {
+    throw 'Canvas particle field is missing'
+}
 & $cli validate --project $manifest | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Imported project validation failed' }
 if ($Preview -or $Render) {

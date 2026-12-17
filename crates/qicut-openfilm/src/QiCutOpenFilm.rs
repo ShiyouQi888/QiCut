@@ -16,6 +16,8 @@ mod qicut_openfilm_composition_export;
 mod qicut_openfilm_css_layout;
 #[path = "QiCutOpenFilmPageBox.rs"]
 mod qicut_openfilm_page_box;
+#[path = "QiCutOpenFilmParticles.rs"]
+mod qicut_openfilm_particles;
 #[path = "QiCutOpenFilmStaggeredText.rs"]
 mod qicut_openfilm_staggered_text;
 use qicut_openfilm_page_box::{qicut_page_containing_dimensions, qicut_page_resolve_box};
@@ -2630,6 +2632,33 @@ impl QiCutOpenFilmImporter {
             .into_iter()
             .map(|(layer, _)| layer)
             .collect::<Vec<_>>();
+        let mut layers = layers;
+        if !page.script_text_truncated
+            && let Some(field) = qicut_openfilm_particles::qicut_parse_snow_field(
+                &page.script_text,
+                page_width,
+                page_height,
+                &page_root_custom_properties,
+            )
+        {
+            layers.push(QiCutLayer {
+                id: qicut_unique_id(
+                    "layer",
+                    &format!("particles_{page_relative_path}"),
+                    used_ids,
+                ),
+                name: "Snow particles".to_owned(),
+                content: QiCutLayerContent::Particles { field },
+                visual: QiCutLayerVisual::default(),
+                animations: Vec::new(),
+                text_animation: None,
+            });
+            page.diagnostics.retain(|d| {
+                d.code != "film_script_not_executed"
+                    && !(d.code == "dynamic_page_element_not_imported"
+                        && d.message.contains("<canvas>"))
+            });
+        }
         let layers = qicut_openfilm_staggered_text::qicut_expand_staggered_text(
             layers,
             staggered_text.as_ref(),

@@ -159,6 +159,10 @@ pub(super) fn qicut_openfilm_static_composition_asset_ids(
                     .as_deref()
                     .is_none_or(qicut_openfilm_page_gradient_fill_is_supported)
                 && !(text_fill_color.is_some() && text_gradient_fill.is_some()) => {}
+            QiCutLayerContent::Particles { field }
+                if composition.layers.len() == 1
+                    && layer.visual == Default::default()
+                    && field.validate().is_ok() => {}
             QiCutLayerContent::Shape { fill, .. }
                 if qicut_openfilm_page_color_is_supported(fill) => {}
             QiCutLayerContent::Asset { asset_id } => {
@@ -180,7 +184,9 @@ pub(super) fn qicut_openfilm_static_composition_asset_ids(
                     continue;
                 }
             }
-            QiCutLayerContent::Composition { .. } => return None,
+            QiCutLayerContent::Composition { .. } | QiCutLayerContent::Particles { .. } => {
+                return None;
+            }
             _ => return None,
         }
     }
@@ -250,7 +256,14 @@ pub(super) fn qicut_openfilm_static_composition_page_estimated_bytes(
                 }
                 bytes
             }
-            QiCutLayerContent::Composition { .. } => return None,
+            QiCutLayerContent::Particles { field } => serde_json::to_string(field)
+                .ok()?
+                .len()
+                .saturating_mul(2)
+                .saturating_add(2048),
+            QiCutLayerContent::Composition { .. } => {
+                return None;
+            }
         };
         let mask_bytes = layer.visual.custom_mask_css.as_ref().map_or(0, |mask| {
             mask.image.len()
@@ -580,13 +593,33 @@ pub(super) fn qicut_openfilm_static_composition_page(
                     qicut_openfilm_page_escape_attribute(&styles.join(";"))
                 ));
             }
+            QiCutLayerContent::Particles { field } => {
+                let json = serde_json::to_string(field).ok()?;
+                page.push_str(&format!(
+                    "<canvas id=\"qicut-particles\" width=\"{}\" height=\"{}\"></canvas>`n",
+                    field.width, field.height
+                ));
+                page.push_str(&format!(r#"<script>const qicutParticleField = {json};
+window.film = {{ duration: {}, width: {}, height: {}, frame(t) {{
+const f=qicutParticleField, c=document.getElementById("qicut-particles").getContext("2d");
+c.clearRect(0,0,f.width,f.height); c.fillStyle=f.color;
+const ramp=(v,s)=>s>0?Math.max(0,Math.min(1,v/s)):1;
+const alpha=ramp(t,f.fade_in_seconds)*ramp((f.fade_end_seconds??{})-t,f.fade_out_seconds);
+for(const p of f.particles) {{ let x=p.x*f.width+Math.sin(t*f.sway_frequency+p.phase)*p.sway_px;
+if(f.wrap_x) x=((x%f.width)+f.width)%f.width;
+const y=(((p.y+t*p.fall_per_second)%1+1)%1)*(f.height+2*f.vertical_padding_px)-f.vertical_padding_px;
+c.globalAlpha=p.opacity*alpha; c.beginPath(); c.arc(x,y,p.radius_px,0,Math.PI*2); c.fill(); }}
+c.globalAlpha=1; }} }};</script>`n"#, composition.duration_us as f64 / 1_000_000.0, field.width, field.height, composition.duration_us as f64 / 1_000_000.0));
+            }
             QiCutLayerContent::Svg { svg } => {
                 let markup =
                     qicut_openfilm_svg_prepare_page_markup(svg, index, &styles.join(";")).ok()?;
                 page.push_str(&markup);
                 page.push('\n');
             }
-            QiCutLayerContent::Composition { .. } => return None,
+            QiCutLayerContent::Composition { .. } => {
+                return None;
+            }
         }
         if page.len() > QICUT_OPENFILM_PAGE_MAX_BYTES {
             return None;

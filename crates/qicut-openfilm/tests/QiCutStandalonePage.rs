@@ -764,3 +764,151 @@ async fn qicut_imports_standalone_page_without_executing_scripts() {
             .any(|d| d.code == "no_native_media_clips")
     );
 }
+
+#[tokio::test]
+async fn qicut_imports_deterministic_canvas_particles() {
+    let root = tempfile::tempdir().unwrap();
+    let film = root.path().join("film.html");
+    std::fs::write(
+        &film,
+        "<section><iframe src=\"page.html#t=0,6\"></iframe></section>",
+    )
+    .unwrap();
+    std::fs::write(root.path().join("page.html"), r##"<html><head>
+    <meta name="viewport" content="width=320,height=180"></head><body><canvas id="c"></canvas><script>
+    const c = document.getElementById('c');
+    const g = c.getContext('2d');
+    let seed = 7;
+    const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+    const flakes = Array.from({ length: 20 }, () => ({ x: rnd(), y: rnd(), r: 1 + rnd() * 3, v: 0.05 + rnd() * 0.15, w: rnd() * 6.28 }));
+    window.film = {duration:6,width:320,height:180,frame(t) {
+      const fade = Math.min(1, t / 0.5) * Math.min(1, (6 - t) / 0.5);
+      g.fillStyle = `rgba(255,255,255,${0.9 * fade})`;
+      for (const f of flakes) {
+        const y = ((f.y + f.v * t) % 1) * H;
+        const x = (f.x * W + Math.sin(f.w + t * 1.3) * 30 + W) % W;
+        g.beginPath(); g.arc(x,y,f.r,0,6.2832); g.fill();
+      }
+    }};
+    </script></body></html>"##).unwrap();
+    let result = QiCutOpenFilmImporter::from_environment()
+        .import_file(&film, "test", "Test")
+        .await
+        .unwrap();
+    let field = result.project.compositions[0]
+        .layers
+        .iter()
+        .find_map(|layer| match &layer.content {
+            qicut_project::QiCutLayerContent::Particles { field } => Some(field),
+            _ => None,
+        })
+        .expect("particle field");
+    assert_eq!(field.particles.len(), 20);
+    assert_eq!((field.width, field.height), (320, 180));
+    assert!(field.wrap_x);
+    assert_eq!(field.opacity_at(0.0, 6.0), 0.0);
+    assert_eq!(field.opacity_at(3.0, 6.0), 1.0);
+    assert_eq!(field.opacity_at(6.0, 6.0), 0.0);
+    assert_ne!(
+        field.position(&field.particles[0], 0.0),
+        field.position(&field.particles[0], 1.0)
+    );
+    field.validate().unwrap();
+}
+
+#[tokio::test]
+async fn qicut_particle_page_round_trips_through_openfilm() {
+    use qicut_project::{QiCutLayerContent, QiCutParticle, QiCutParticleField};
+    use std::collections::BTreeMap;
+    let root = tempfile::tempdir().unwrap();
+    let film = root.path().join("film.html");
+    std::fs::write(
+        &film,
+        "<section><iframe src=\"page.html#t=0,2\"></iframe></section>",
+    )
+    .unwrap();
+    std::fs::write(root.path().join("page.html"), "<html><head><meta name=\"viewport\" content=\"width=320,height=180\"></head><body><div style=\"position:absolute;width:20px;height:20px;background-color:#ffffff\"></div></body></html>").unwrap();
+    let mut result = QiCutOpenFilmImporter::from_environment()
+        .import_file(&film, "test", "Test")
+        .await
+        .unwrap();
+    let field = QiCutParticleField {
+        width: 320,
+        height: 180,
+        color: "#abcdef".into(),
+        sway_frequency: 1.3,
+        vertical_padding_px: 0.0,
+        wrap_x: true,
+        fade_in_seconds: 0.5,
+        fade_out_seconds: 0.5,
+        fade_end_seconds: Some(2.0),
+        particles: vec![QiCutParticle {
+            x: 0.5,
+            y: 0.25,
+            radius_px: 3.0,
+            fall_per_second: 0.1,
+            sway_px: 10.0,
+            phase: 0.2,
+            opacity: 0.9,
+        }],
+    };
+    assert!(
+        !result.project.compositions.is_empty(),
+        "{:?}",
+        result.diagnostics
+    );
+    let composition = &mut result.project.compositions[0];
+    composition.width = 320;
+    composition.height = 180;
+    composition.layers.clear();
+    composition.layers.push(qicut_project::QiCutLayer {
+        id: "particles".into(),
+        name: "Particles".into(),
+        content: QiCutLayerContent::Particles {
+            field: field.clone(),
+        },
+        visual: Default::default(),
+        animations: Vec::new(),
+        text_animation: None,
+    });
+    composition.layers[0].content = QiCutLayerContent::Particles {
+        field: field.clone(),
+    };
+    composition.layers[0].visual = Default::default();
+    composition.layers[0].animations.clear();
+    composition.layers[0].text_animation = None;
+    let sequence_id = result.project.sequences[0].id.clone();
+    let composition_id = composition.id.clone();
+    let paths = BTreeMap::from([(composition_id, "page.html".to_owned())]);
+    let draft = qicut_openfilm::qicut_export_openfilm_sequence_with_compositions(
+        &result.project,
+        &sequence_id,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &paths,
+    )
+    .unwrap();
+    assert!(draft.diagnostics.is_empty(), "{:?}", draft.diagnostics);
+    let page = draft
+        .companion_files
+        .iter()
+        .find(|f| f.relative_path == "page.html")
+        .unwrap();
+    std::fs::write(root.path().join("page.html"), &page.contents).unwrap();
+    std::fs::write(&film, draft.film_html).unwrap();
+    let imported = QiCutOpenFilmImporter::from_environment()
+        .import_file(&film, "again", "Again")
+        .await
+        .unwrap();
+    let recovered = imported
+        .project
+        .compositions
+        .iter()
+        .flat_map(|c| &c.layers)
+        .find_map(|l| match &l.content {
+            QiCutLayerContent::Particles { field } => Some(field),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(recovered, &field);
+}

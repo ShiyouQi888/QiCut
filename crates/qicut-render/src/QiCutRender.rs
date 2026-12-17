@@ -57,6 +57,8 @@ mod qicut_loudness;
 mod qicut_mask;
 #[path = "QiCutOpenFilmFilter.rs"]
 mod qicut_openfilm_filter;
+#[path = "QiCutParticleRender.rs"]
+mod qicut_particle_render;
 #[path = "QiCutPngSequenceExport.rs"]
 mod qicut_png_sequence_export;
 #[path = "QiCutProxy.rs"]
@@ -5592,6 +5594,53 @@ impl QiCutRenderEngine {
                         index,
                     ),
                 ),
+                QiCutLayerContent::Particles { field } => {
+                    let rendered = Builder::new()
+                        .prefix(&format!("QiCut-particles-{index:04}-"))
+                        .suffix(".mov")
+                        .tempfile_in(workspace)?
+                        .into_temp_path();
+                    let (width, height) = timeout(
+                        self.timeout,
+                        qicut_particle_render::qicut_render_particles(
+                            field,
+                            composition.duration_us,
+                            frame_rate,
+                            &self.ffmpeg_executable,
+                            &rendered,
+                        ),
+                    )
+                    .await
+                    .map_err(|_| QiCutRenderError::Timeout {
+                        timeout_ms: self.timeout.as_millis().try_into().unwrap_or(u64::MAX),
+                    })?
+                    .map_err(QiCutRenderError::Media)?;
+                    let path = rendered.to_path_buf();
+                    rendered_svg_layers.push(rendered);
+                    let input_index = next_input_index;
+                    next_input_index += 1;
+                    input_args.extend([OsString::from("-i"), path.as_os_str().to_owned()]);
+                    let (width_px, height_px) = qicut_layer_dimensions(
+                        &layer.visual,
+                        composition.width,
+                        composition.height,
+                        width,
+                        height,
+                    );
+                    let fit = qicut_object_fit_filter(
+                        layer.visual.fit,
+                        layer.visual.object_position,
+                        width_px,
+                        height_px,
+                    );
+                    (
+                        width_px,
+                        height_px,
+                        format!(
+                            "[{input_index}:v:0]trim=duration={duration},setpts=PTS-STARTPTS,fps={rate},{fit},setsar=1,format=rgba[qicut_layer_source_{index}]"
+                        ),
+                    )
+                }
                 QiCutLayerContent::Svg { svg } => {
                     let trim_track = layer.animations.iter().find(|track| {
                         track.property == QiCutAnimatedProperty::StrokeTrimPercent

@@ -1,0 +1,251 @@
+//! Recognize OpenFilm's deterministic DOM snow field without executing JavaScript.
+use qicut_project::{QiCutParticle, QiCutParticleField};
+
+fn number_after(source: &str, marker: &str, end: char) -> Option<f64> {
+    let value = source
+        .split_once(marker)?
+        .1
+        .split_once(end)?
+        .0
+        .parse::<f64>()
+        .ok()?;
+    value.is_finite().then_some(value)
+}
+
+pub(super) fn qicut_parse_snow_field(
+    script: &str,
+    width: u32,
+    height: u32,
+    properties: &[(String, String)],
+) -> Option<QiCutParticleField> {
+    // QiCut's own OpenFilm export embeds a validated data-only field.
+    if let Some(rest) = script
+        .split_once("const qicutParticleField = ")
+        .map(|(_, r)| r)
+    {
+        let json = rest.split_once(';')?.0;
+        let field: QiCutParticleField = serde_json::from_str(json).ok()?;
+        field.validate().ok()?;
+        if field.width == width && field.height == height {
+            return Some(field);
+        }
+        return None;
+    }
+    let s: String = script.chars().filter(|c| !c.is_whitespace()).collect();
+    if let Some(field) = qicut_canvas_particles(&s, width, height) {
+        return Some(field);
+    }
+    // Require the specific deterministic hash, field construction and frame equations.
+    for pattern in [
+        "Math.sin(n*127.1+311.7)*43758.5453",
+        "Array.from({length:N},(_,i)=>",
+        "x:hash(i+0.7)",
+        "y:hash(i+0.9)",
+        "((f.y+t*f.fall*speed)%1)*(h+40)-20",
+        "f.x*w+Math.sin(t*1.3+f.phase)*f.sway",
+        "f.order>amount",
+        "f.el.style.transform=",
+        "el.style.width=el.style.height=",
+    ] {
+        if !s.contains(pattern) {
+            return None;
+        }
+    }
+    let count = number_after(&s, "constN=", ';')?;
+    if count.fract() != 0.0 || !(1.0..=4096.0).contains(&count) {
+        return None;
+    }
+    // Parse the supported numeric parameters; reject changed expressions.
+    let size_base = number_after(&s, "constsize=", '+')?;
+
+    let size_expr = s.split_once("constsize=")?.1.split_once(';')?.0;
+    let size_factor = size_expr
+        .strip_prefix(&format!("{size_base}+"))?
+        .strip_prefix("near*near*")?
+        .parse::<f64>()
+        .ok()?;
+    let fall_base = number_after(&s, "fall:", '+')?;
+    let fall_factor = s
+        .split_once("fall:")?
+        .1
+        .split_once(',')?
+        .0
+        .strip_prefix(&format!("{fall_base}+"))?
+        .strip_prefix("near*")?
+        .parse::<f64>()
+        .ok()?;
+    let sway_base = number_after(&s, "sway:", '+')?;
+    let sway_factor = s
+        .split_once("sway:")?
+        .1
+        .split_once(',')?
+        .0
+        .strip_prefix(&format!("{sway_base}+hash(i+0.5)*"))?
+        .parse::<f64>()
+        .ok()?;
+    let alpha_base = number_after(&s, "String(", '+')?;
+    let alpha_factor = s
+        .split_once("String(")?
+        .1
+        .split_once(')')?
+        .0
+        .strip_prefix(&format!("{alpha_base}+"))?
+        .strip_prefix("near*")?
+        .parse::<f64>()
+        .ok()?;
+    let prop = |name: &str| {
+        properties
+            .iter()
+            .rev()
+            .find(|(key, _)| key == name)
+            .map(|(_, v)| v.trim())
+    };
+    let color = prop("--color").unwrap_or("#ffffff").to_owned();
+    let amount = prop("--amount")
+        .unwrap_or("1")
+        .parse::<f64>()
+        .ok()?
+        .clamp(0.0, 1.0);
+    let speed = prop("--speed").unwrap_or("1").parse::<f64>().ok()?;
+    if !speed.is_finite() {
+        return None;
+    }
+    let hash = |n: f64| {
+        let x = (n * 127.1 + 311.7).sin() * 43758.5453;
+        x - x.floor()
+    };
+    let mut particles = Vec::new();
+    for i in 0..count as usize {
+        let i = i as f64;
+        if hash(i + 0.2) > amount {
+            continue;
+        }
+        let near = hash(i + 0.3);
+        particles.push(QiCutParticle {
+            x: hash(i + 0.7),
+            y: hash(i + 0.9),
+            radius_px: (size_base + near * near * size_factor) / 2.0,
+            fall_per_second: (fall_base + near * fall_factor) * speed,
+            sway_px: sway_base + hash(i + 0.5) * sway_factor,
+            phase: hash(i + 0.1) * (6283.0 / 1000.0),
+            opacity: (alpha_base + near * alpha_factor).clamp(0.0, 1.0),
+        });
+    }
+    if particles.is_empty() {
+        return None;
+    }
+    let field = QiCutParticleField {
+        width,
+        height,
+        color,
+        sway_frequency: 1.3,
+        vertical_padding_px: 20.0,
+        wrap_x: false,
+        fade_in_seconds: 0.0,
+        fade_out_seconds: 0.0,
+        fade_end_seconds: None,
+        particles,
+    };
+    field.validate().ok()?;
+    Some(field)
+}
+
+// Recognize the bounded canvas particle loop used by OpenFilm snow scenes.
+fn qicut_canvas_particles(s: &str, width: u32, height: u32) -> Option<QiCutParticleField> {
+    for pattern in [
+        "c.getContext('2d')",
+        "seed=(seed*16807)%2147483647",
+        "returnseed/2147483647",
+        "Array.from({length:",
+        "x:rnd(),y:rnd(),r:",
+        "v:",
+        "w:rnd()",
+        "((f.y+f.v*t)%1)*H",
+        "Math.sin(f.w+t*",
+        "g.arc(x,y,f.r,0,6.2832)",
+        "g.fill()",
+        "g.fillStyle=`rgba(255,255,255,",
+        "for(constfofflakes)",
+    ] {
+        if !s.contains(pattern) {
+            return None;
+        }
+    }
+    let seed = number_after(s, "letseed=", ';')?;
+    let count = number_after(s, "Array.from({length:", '}')?;
+    if seed.fract() != 0.0
+        || !(1.0..2147483647.0).contains(&seed)
+        || count.fract() != 0.0
+        || !(1.0..=4096.0).contains(&count)
+    {
+        return None;
+    }
+    let radius = s.split_once("y:rnd(),r:")?.1.split_once(",v:")?.0;
+    let (rbase, rscale) = radius.split_once("+rnd()*")?;
+    let (vbase, vscale) = s
+        .split_once(",v:")?
+        .1
+        .split_once(",w:rnd()")?
+        .0
+        .split_once("+rnd()*")?;
+    let rbase: f64 = rbase.parse().ok()?;
+    let rscale: f64 = rscale.parse().ok()?;
+    let vbase: f64 = vbase.parse().ok()?;
+    let vscale: f64 = vscale.parse().ok()?;
+    let phase_scale: f64 = s
+        .split_once(",w:rnd()*")?
+        .1
+        .split_once('}')?
+        .0
+        .parse()
+        .ok()?;
+    let (frequency, rest) = s.split_once("Math.sin(f.w+t*")?.1.split_once(")*")?;
+    let frequency: f64 = frequency.parse().ok()?;
+    let (amplitude, _) = rest.split_once("+W)%W")?;
+    let amplitude: f64 = amplitude.parse().ok()?;
+    let fade = s.split_once("constfade=Math.min(1,t/")?.1;
+    let (fade_in, fade) = fade.split_once(")*Math.min(1,(")?;
+    let (duration, fade_out) = fade.split_once("-t)/")?;
+    let fade_out = fade_out.split_once(')')?.0;
+    let fade_in: f64 = fade_in.parse().ok()?;
+    let fade_out: f64 = fade_out.parse().ok()?;
+    let duration: f64 = duration.parse().ok()?;
+    let alpha: f64 = s
+        .split_once(",${")?
+        .1
+        .split_once("*fade}")?
+        .0
+        .parse()
+        .ok()?;
+    let mut state = seed as u64;
+    let mut random = || {
+        state = state * 16807 % 2147483647;
+        state as f64 / 2147483647.0
+    };
+    let mut particles = Vec::with_capacity(count as usize);
+    for _ in 0..count as usize {
+        particles.push(QiCutParticle {
+            x: random(),
+            y: random(),
+            radius_px: rbase + random() * rscale,
+            fall_per_second: vbase + random() * vscale,
+            phase: random() * phase_scale,
+            sway_px: amplitude,
+            opacity: alpha,
+        });
+    }
+    let field = QiCutParticleField {
+        width,
+        height,
+        color: "#ffffff".into(),
+        sway_frequency: frequency,
+        vertical_padding_px: 0.0,
+        wrap_x: true,
+        fade_in_seconds: fade_in,
+        fade_out_seconds: fade_out,
+        fade_end_seconds: Some(duration),
+        particles,
+    };
+    field.validate().ok()?;
+    Some(field)
+}
