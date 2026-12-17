@@ -261,3 +261,13 @@ AI Workspace accepts PDF text attachments and dropped-folder PDFs. PDF input is 
 Asynchronous video jobs use qicut video-jobs submit|list|status|take with provider fal, volcengine or openrouter. Submit requires --approve-cost. Status and take never submit a new generation. Fal and Volcengine use operation IDs; OpenRouter uses its provider task ID.
 Fal image jobs use qicut image-jobs submit|list|status|take. Submit requires a stable --operation-id and --approve-cost. Take imports the completed image with --asset-id and an optional --import-operation-id.
 Use qicut web search brave|keenable|tavily --project . --service-id SERVICE --query QUERY --approve-cost for external search. Use qicut web fetch --project . --url URL for public page retrieval.
+
+### 桌面截图验收
+
+使用 PowerShell 7 运行 QiCut-Capture-Desktop.ps1，可打开指定测试工程并保存原生窗口截图。脚本会短暂显示窗口而不主动获取键盘焦点，截图后关闭自身启动的进程。请使用测试工程副本，编辑器会正常读取和保存该工程的工作区状态。
+
+```powershell
+./QiCut-Capture-Desktop.ps1 -Project "E:/QiCut-Test/QiCut.project.json" -Output "E:/QiCut-Test/QiCut-Desktop.png"
+```
+
+默认使用本地 debug 可执行文件及 1440 × 900 窗口。可通过 Executable、Width、Height 和 SettleSeconds 参数调整。截图检查只拒绝空白图像，布局与功能是否正确仍需人工查看和交互验证。

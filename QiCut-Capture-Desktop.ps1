@@ -1,0 +1,87 @@
+# Run with PowerShell 7. Opens a temporary editor window, captures it and closes it.
+[CmdletBinding()]
+param(
+ [Parameter(Mandatory)][string]$Project,
+ [Parameter(Mandatory)][string]$Output,
+ [string]$Executable = "$PSScriptRoot\target\debug\qicut-desktop.exe",
+ [ValidateRange(960,7680)][int]$Width = 1440,
+ [ValidateRange(640,4320)][int]$Height = 900,
+ [ValidateRange(1,60)][int]$SettleSeconds = 12
+)
+$ErrorActionPreference = 'Stop'
+$Project = (Resolve-Path -LiteralPath $Project).Path
+$Executable = (Resolve-Path -LiteralPath $Executable).Path
+$Output = [IO.Path]::GetFullPath($Output)
+Add-Type -AssemblyName System.Drawing
+if (-not ('QiCutCapture' -as [type])) {
+Add-Type @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public static class QiCutCapture {
+ delegate bool Callback(IntPtr w,IntPtr p);
+ [DllImport("user32.dll")] static extern bool EnumWindows(Callback c,IntPtr p);
+ [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr w,out uint p);
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr w,StringBuilder s,int n);
+ [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr w,int x,int y,int width,int height,bool paint);
+ [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr w,int c);
+ [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr w,IntPtr d,uint f);
+ public static IntPtr Find(int id) {
+  IntPtr result=IntPtr.Zero;
+  EnumWindows((w,p)=>{uint process;GetWindowThreadProcessId(w,out process);
+   var name=new StringBuilder(256);GetClassName(w,name,256);
+   if(process==id && name.ToString()=="QiCutDesktopWindow"){result=w;return false;} return true;
+  },IntPtr.Zero);
+  return result;
+ }
+}
+'@
+}
+$start = [Diagnostics.ProcessStartInfo]::new($Executable)
+$start.UseShellExecute = $false
+$start.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
+$start.ArgumentList.Add($Project)
+$start.Environment['QICUT_DESKTOP_BACKGROUND'] = '1'
+$process = [Diagnostics.Process]::Start($start)
+try {
+ $deadline = [DateTime]::UtcNow.AddSeconds(30)
+ do {
+  if ($process.HasExited) { throw "QiCut exited before creating its window." }
+  $window = [QiCutCapture]::Find($process.Id)
+  if ($window -ne [IntPtr]::Zero) { break }
+  Start-Sleep -Milliseconds 100
+ } while ([DateTime]::UtcNow -lt $deadline)
+ if ($window -eq [IntPtr]::Zero) { throw "QiCut did not create its window." }
+ [void][QiCutCapture]::MoveWindow($window,0,0,$Width,$Height,$true)
+ # SW_SHOWNOACTIVATE permits painting without taking keyboard focus.
+ [void][QiCutCapture]::ShowWindow($window,4)
+ Start-Sleep -Seconds $SettleSeconds
+ $bitmap = [Drawing.Bitmap]::new($Width,$Height,[Drawing.Imaging.PixelFormat]::Format24bppRgb)
+ try {
+  $graphics = [Drawing.Graphics]::FromImage($bitmap)
+  try {
+   $dc = $graphics.GetHdc()
+   try {
+    if (-not [QiCutCapture]::PrintWindow($window,$dc,2)) { throw "Windows capture failed." }
+   } finally { $graphics.ReleaseHdc($dc) }
+  } finally { $graphics.Dispose() }
+  $content = $false
+  for ($y=10; $y -lt $Height; $y+=23) {
+   for ($x=10; $x -lt $Width; $x+=23) {
+    $pixel = $bitmap.GetPixel($x,$y)
+    if (($pixel.R+$pixel.G+$pixel.B) -gt 60) { $content=$true; break }
+   }
+   if ($content) { break }
+  }
+  if (-not $content) { throw "QiCut capture is blank. No screenshot was saved." }
+  $bitmap.Save($Output,[Drawing.Imaging.ImageFormat]::Png)
+ } finally { $bitmap.Dispose() }
+ Get-Item -LiteralPath $Output
+} finally {
+ if (-not $process.HasExited) {
+  [void]$process.CloseMainWindow()
+  if (-not $process.WaitForExit(3000)) { $process.Kill(); $process.WaitForExit() }
+ }
+ $process.Dispose()
+}
+
