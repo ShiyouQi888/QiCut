@@ -4166,11 +4166,79 @@ fn atomic_write_project(path: &Path, project: &QiCutProject) -> Result<(), QiCut
     qicut_atomic_write_json(path, project)
 }
 
+// Batch the serializer's token-sized writes before syncing and replacing the file.
+// Explicit flushing propagates delayed I/O failures to the transaction caller.
+fn qicut_write_json_buffered<T: Serialize>(
+    sink: impl Write,
+    value: &T,
+) -> Result<(), QiCutCoreError> {
+    let mut writer = std::io::BufWriter::with_capacity(128 * 1024, sink);
+    serde_json::to_writer_pretty(&mut writer, value)?;
+    writer.write_all(b"\n")?;
+    writer.flush()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod qicut_storage_tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct QiCutSink {
+        bytes: Vec<u8>,
+        writes: usize,
+        fail_flush: bool,
+    }
+
+    impl Write for QiCutSink {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            self.writes += 1;
+            self.bytes.extend_from_slice(data);
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            if self.fail_flush {
+                return Err(std::io::Error::other("flush failed"));
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn qicut_large_history_batches_writes_without_changing_bytes() {
+        let history = vec![serde_json::json!({"name":"剪辑", "frames":[1,2,3]}); 10000];
+        let mut original = QiCutSink::default();
+        serde_json::to_writer_pretty(&mut original, &history).unwrap();
+        original.write_all(b"\n").unwrap();
+        let mut buffered = QiCutSink::default();
+        qicut_write_json_buffered(&mut buffered, &history).unwrap();
+        assert_eq!(original.bytes, buffered.bytes);
+        assert!(buffered.writes > 1 && buffered.writes * 100 < original.writes);
+        println!(
+            "{} bytes, {} writes reduced to {}",
+            buffered.bytes.len(),
+            original.writes,
+            buffered.writes
+        );
+    }
+
+    #[test]
+    fn qicut_storage_propagates_flush_errors_before_commit() {
+        let sink = QiCutSink {
+            fail_flush: true,
+            ..Default::default()
+        };
+        assert!(matches!(
+            qicut_write_json_buffered(sink, &42),
+            Err(QiCutCoreError::Io(_))
+        ));
+    }
+}
+
 fn qicut_atomic_write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), QiCutCoreError> {
     let parent = path.parent().ok_or(QiCutCoreError::InvalidManifestName)?;
     let mut temporary = NamedTempFile::new_in(parent)?;
-    serde_json::to_writer_pretty(temporary.as_file_mut(), value)?;
-    temporary.as_file_mut().write_all(b"\n")?;
+    qicut_write_json_buffered(temporary.as_file_mut(), value)?;
     temporary.as_file().sync_all()?;
     temporary
         .persist(path)
