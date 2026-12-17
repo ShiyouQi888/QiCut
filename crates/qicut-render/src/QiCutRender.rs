@@ -3784,7 +3784,7 @@ impl QiCutRenderEngine {
                 composition,
                 frame_rate,
                 &rendered_compositions,
-                &composition_output,
+                (&composition_output, None),
             )
             .await?;
             rendered_compositions.insert(current_id.clone(), composition_output);
@@ -4004,6 +4004,7 @@ impl QiCutRenderEngine {
             .unwrap_or_default();
 
         let mut composition_roots = Vec::new();
+        let mut preview_source_time = None;
         for track in &sequence.tracks {
             for clip in &track.clips {
                 if !clip.enabled || !track.enabled {
@@ -4019,6 +4020,14 @@ impl QiCutRenderEngine {
                     && let QiCutClipSource::Composition { composition_id } = &clip.source
                 {
                     composition_roots.push(composition_id.clone());
+                    if let QiCutVideoCutoutPlanMode::FramePreview(time) = cutout_mode
+                        && clip.playback_rate.numerator == clip.playback_rate.denominator
+                        && clip.visual.effects.is_empty()
+                        && motion_blur_samples == 1
+                    {
+                        preview_source_time =
+                            Some(clip.source_in_us.saturating_add(time - clip.start_us));
+                    }
                 }
             }
         }
@@ -4032,6 +4041,7 @@ impl QiCutRenderEngine {
                     &composition_roots,
                     sampling_frame_rate,
                     matches!(cutout_mode, QiCutVideoCutoutPlanMode::FramePreview(_)),
+                    preview_source_time,
                 )
                 .await?;
             (Some(directory), paths)
@@ -5347,6 +5357,7 @@ impl QiCutRenderEngine {
         roots: &[String],
         frame_rate: QiCutRational,
         preview: bool,
+        preview_source_time: Option<u64>,
     ) -> Result<(TempDir, HashMap<String, PathBuf>), QiCutRenderError> {
         let order = qicut_composition_order(project, roots)?;
         let directory = Builder::new().prefix("QiCut-compositions-").tempdir()?;
@@ -5360,12 +5371,28 @@ impl QiCutRenderEngine {
             let output = directory
                 .path()
                 .join(format!("QiCut-composition-{index:04}.mov"));
+            // Never truncate a shared intermediate or a nested composition.
+            let frame_limit = if roots.len() == 1
+                && order.len() == 1
+                && composition.timeline_sequence_id.is_none()
+            {
+                preview_source_time.and_then(|time| {
+                    qicut_composition_cache::prefix_frames(
+                        time,
+                        composition.duration_us,
+                        frame_rate,
+                    )
+                })
+            } else {
+                None
+            };
             let key = if preview {
                 qicut_composition_cache::key(
                     composition,
                     frame_rate,
                     &self.ffmpeg_executable,
                     project,
+                    frame_limit,
                 )
             } else {
                 None
@@ -5379,7 +5406,7 @@ impl QiCutRenderEngine {
                     composition,
                     frame_rate,
                     &paths,
-                    &output,
+                    (&output, frame_limit),
                 )
                 .await?;
                 if let Some(key) = key {
@@ -5398,7 +5425,7 @@ impl QiCutRenderEngine {
         composition: &QiCutComposition,
         frame_rate: QiCutRational,
         rendered_compositions: &HashMap<String, PathBuf>,
-        output: &std::path::Path,
+        (output, frame_limit): (&std::path::Path, Option<u64>),
     ) -> Result<(), QiCutRenderError> {
         let workspace = output.parent().ok_or_else(|| {
             QiCutRenderError::Media("composition output has no parent directory".to_owned())
@@ -5854,6 +5881,9 @@ impl QiCutRenderEngine {
                 );
         } else {
             command.arg("-an");
+        }
+        if let Some(limit) = frame_limit {
+            command.arg("-frames:v").arg(limit.to_string());
         }
         command
             .args(["-t"])

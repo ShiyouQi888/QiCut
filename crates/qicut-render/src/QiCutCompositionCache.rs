@@ -17,6 +17,7 @@ pub(super) fn key(
     rate: QiCutRational,
     ffmpeg: &Path,
     project: &QiCutProject,
+    frame_limit: Option<u64>,
 ) -> Option<Key> {
     // File-backed assets, nested sequences and custom fonts can change independently.
     if composition.timeline_sequence_id.is_some()
@@ -28,7 +29,7 @@ pub(super) fn key(
     {
         return None;
     }
-    let data = serde_json::to_vec(&(composition, rate, ffmpeg)).ok()?;
+    let data = serde_json::to_vec(&(composition, rate, ffmpeg, frame_limit)).ok()?;
     Some(Sha256::digest(data).into())
 }
 
@@ -78,4 +79,26 @@ fn qicut_preview_cache_replaces_and_evicts_within_budget() {
     assert_eq!(cache.len(), 2);
     assert_eq!(cache[0].0, [3; 32]);
     assert_eq!(cache[1].1.as_ref(), &[2, 2, 2]);
+}
+
+/// Preserve the original composition clock and duration for animation evaluation.
+/// Leave lookahead for rate conversion, then round up to reuse nearby scrub frames.
+pub(super) fn prefix_frames(time: u64, duration: u64, rate: QiCutRational) -> Option<u64> {
+    let total = super::qicut_render_frame_count(duration, rate).ok()?;
+    let elapsed = super::qicut_render_frame_count(time.max(1), rate).ok()?;
+    let frames = elapsed.checked_add(3)?.checked_next_multiple_of(8)?;
+    (frames < total).then_some(frames)
+}
+
+#[test]
+fn qicut_prefix_preserves_lookahead_and_full_tail() {
+    let rate = QiCutRational {
+        numerator: 30000,
+        denominator: 1001,
+    };
+    assert_eq!(prefix_frames(0, 5_000_000, rate), Some(8));
+    assert_eq!(prefix_frames(100_000, 5_000_000, rate), Some(8));
+    assert_eq!(prefix_frames(1_000_000, 5_000_000, rate), Some(40));
+    assert_eq!(prefix_frames(4_999_999, 5_000_000, rate), None);
+    assert_eq!(prefix_frames(0, 100_000, rate), None);
 }
