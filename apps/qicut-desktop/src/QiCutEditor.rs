@@ -2068,6 +2068,7 @@ pub(super) struct QiCutPreviewFrame {
     pub(super) height: u32,
     pub(super) bgra_pixels: Vec<u8>,
     pub(super) rendered_at_us: Option<u64>,
+    pub(super) program_source: Option<(u64, String)>,
 }
 
 struct QiCutPlaybackState {
@@ -2334,6 +2335,59 @@ fn qicut_accept_external_project(
     true
 }
 
+fn qicut_program_frame_context(
+    state: &QiCutDesktopState,
+    revision: u64,
+) -> Option<serde_json::Value> {
+    let frame = state.preview.as_ref()?;
+    let (frame_revision, sequence) = frame.program_source.as_ref()?;
+    let time = frame.rendered_at_us?;
+    Some(serde_json::json!({
+        "project_revision": frame_revision,
+        "sequence_id": sequence,
+        "time_us": time,
+        "width": frame.width,
+        "height": frame.height,
+        "matches_playhead": *frame_revision == revision
+            && state.selected_sequence_id.as_ref() == Some(sequence)
+            && state.playhead_us == time
+            && state.playback.is_none()
+            && state.timeline_skim_preview.is_none()
+            && state.color_style_hover_preview.is_none()
+            && !state.canvas_panel_open
+    }))
+}
+
+#[test]
+fn qicut_program_frame_requires_matching_revision_sequence_and_time() {
+    let mut state = QiCutDesktopState {
+        selected_sequence_id: Some("main".into()),
+        playhead_us: 42,
+        ..Default::default()
+    };
+    assert!(qicut_program_frame_context(&state, 3).is_none());
+    state.preview = Some(QiCutPreviewFrame {
+        width: 1,
+        height: 1,
+        bgra_pixels: vec![0; 4],
+        rendered_at_us: Some(42),
+        program_source: Some((3, "main".into())),
+    });
+    let matches = |s: &QiCutDesktopState, rev| {
+        qicut_program_frame_context(s, rev).unwrap()["matches_playhead"] == true
+    };
+    assert!(matches(&state, 3));
+    assert!(!matches(&state, 4));
+    state.playhead_us = 43;
+    assert!(!matches(&state, 3));
+    state.playhead_us = 42;
+    state.selected_sequence_id = Some("other".into());
+    assert!(!matches(&state, 3));
+    state.selected_sequence_id = Some("main".into());
+    state.canvas_panel_open = true;
+    assert!(!matches(&state, 3));
+}
+
 pub(super) fn qicut_publish_desktop_context() {
     let now_ms = qicut_unix_time_ms();
     let Some(mut state) = qicut_lock_state() else {
@@ -2438,6 +2492,7 @@ pub(super) fn qicut_publish_desktop_context() {
         "product": "QiCut",
         "schema_version": 1,
         "project_id": project.project_id,
+        "program_frame": qicut_program_frame_context(&state, project.revision),
         "project_revision": project.revision,
         "workspace": if state.canvas_panel_open { "canvas" } else if state.review_panel_open { "review" } else { "edit" },
         "sequence": sequence_context,
@@ -30169,6 +30224,7 @@ fn qicut_playback_worker(job: QiCutPlaybackJob) {
                     width: next_frame.width,
                     height: next_frame.height,
                     rendered_at_us: Some(next_frame.presentation_time_us),
+                    program_source: None,
                     bgra_pixels: next_frame.bgra_pixels,
                 },
             };
@@ -30422,13 +30478,14 @@ fn qicut_render_preview(
     sequence_id: &str,
     time_us: u64,
 ) -> Result<QiCutUiOperationResult, String> {
-    let (preview, _) = qicut_render_preview_frame(
+    let (mut preview, _) = qicut_render_preview_frame(
         store,
         project,
         sequence_id,
         time_us,
         "exports/qicut-desktop-preview.png",
     )?;
+    preview.program_source = Some((project.revision, sequence_id.to_owned()));
     Ok(QiCutUiOperationResult {
         status: format!(
             "Preview rendered at {:.3} seconds",
@@ -31846,6 +31903,7 @@ fn qicut_load_preview(
         height,
         bgra_pixels,
         rendered_at_us,
+        program_source: None,
     })
 }
 
@@ -31877,6 +31935,7 @@ fn qicut_load_thumbnail_preview(path: &Path) -> Result<QiCutPreviewFrame, String
         height,
         bgra_pixels,
         rendered_at_us: None,
+        program_source: None,
     })
 }
 
@@ -31910,6 +31969,7 @@ fn qicut_load_thumbnail_preview_bytes(bytes: &[u8]) -> Result<QiCutPreviewFrame,
         height,
         bgra_pixels,
         rendered_at_us: None,
+        program_source: None,
     })
 }
 

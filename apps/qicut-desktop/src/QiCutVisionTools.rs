@@ -421,6 +421,7 @@ pub(super) fn qicut_preview_background_cutout(
         height: frame.height,
         bgra_pixels,
         rendered_at_us: None,
+        program_source: None,
     };
     Ok(QiCutDesktopVisionCutoutPreview {
         status: format!(

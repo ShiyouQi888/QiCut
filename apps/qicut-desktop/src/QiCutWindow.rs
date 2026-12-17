@@ -528,7 +528,7 @@ pub(super) fn qicut_run(manifest_path: Option<PathBuf>) -> Result<(), String> {
             0,
             QICUT_CLASS_NAME.as_ptr(),
             title.as_ptr(),
-            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            WS_OVERLAPPEDWINDOW,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             1440,
@@ -541,7 +541,11 @@ pub(super) fn qicut_run(manifest_path: Option<PathBuf>) -> Result<(), String> {
         if window.is_null() {
             return Err("QiCut could not create its native editor window".to_owned());
         }
-        ShowWindow(window, SW_SHOWMAXIMIZED);
+        if std::env::var_os("QICUT_DESKTOP_BACKGROUND").as_deref()
+            != Some(std::ffi::OsStr::new("1"))
+        {
+            ShowWindow(window, SW_SHOWMAXIMIZED);
+        }
         if let Some(path) = manifest_path {
             qicut_editor::qicut_open_project(path)?;
         }

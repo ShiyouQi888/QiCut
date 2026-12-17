@@ -8452,7 +8452,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "desktop.selection_context",
-        description = "Read the live native QiCut desktop workspace, playhead, selected sequence, clip, caption, review note, media asset, and Canvas nodes. The context is read-only and is fresh for three seconds while the desktop is active."
+        description = "Read the live native QiCut desktop workspace, playhead, selected sequence, clip, caption, review note, media asset, and Canvas nodes. The optional program_frame identifies a rendered still by revision, sequence, timestamp and dimensions. Check fresh, project_revision_matches and program_frame.matches_playhead before using it. The context is read-only and is fresh for three seconds while the desktop is active."
     )]
     fn desktop_selection_context(
         &self,
