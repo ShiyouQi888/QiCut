@@ -121,9 +121,9 @@ use windows_sys::Win32::{
             GetMessageW, GetWindowTextLengthW, GetWindowTextW, HMENU, IDC_ARROW, IDYES, KillTimer,
             LoadCursorW, MB_ICONWARNING, MB_YESNO, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR,
             MF_STRING, MSG, MessageBoxW, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW,
-            SW_HIDE, SW_SHOW, SendMessageW, SetTimer, SetWindowTextW, ShowWindow, TPM_RETURNCMD,
-            TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_CAPTURECHANGED, WM_CHAR,
-            WM_COMMAND, WM_CREATE, WM_DESTROY, WM_DRAWITEM, WM_DROPFILES, WM_KEYDOWN,
+            SW_HIDE, SW_SHOW, SW_SHOWMAXIMIZED, SendMessageW, SetTimer, SetWindowTextW, ShowWindow,
+            TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_CAPTURECHANGED,
+            WM_CHAR, WM_COMMAND, WM_CREATE, WM_DESTROY, WM_DRAWITEM, WM_DROPFILES, WM_KEYDOWN,
             WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
             WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSW,
             WS_BORDER, WS_CHILD, WS_EX_CLIENTEDGE, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
@@ -520,7 +520,7 @@ pub(super) fn qicut_run(manifest_path: Option<PathBuf>) -> Result<(), String> {
         if window.is_null() {
             return Err("QiCut could not create its native editor window".to_owned());
         }
-        ShowWindow(window, SW_SHOW);
+        ShowWindow(window, SW_SHOWMAXIMIZED);
         UpdateWindow(window);
 
         let mut message = MSG::default();
@@ -13566,6 +13566,31 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
         .map(|state| state.inspector_mode)
         .unwrap_or_default();
     if mode == qicut_editor::QiCutDesktopInspectorMode::Transform && visual_properties {
+        use qicut_editor::QiCutDesktopColorProperty as Property;
+        let rows = [
+            (Property::Exposure, 4.0),
+            (Property::Contrast, 100.0),
+            (Property::Saturation, 100.0),
+            (Property::Temperature, 100.0),
+        ];
+        if (329..=425).contains(&y) {
+            let row = ((y - 329) / 24) as usize;
+            let start = left + 100;
+            let end = (right - 74).max(start + 8);
+            if let Some((property, limit)) = rows.get(row)
+                && (start - 6..end + 6).contains(&x)
+            {
+                let fraction = f64::from(x.clamp(start, end) - start) / f64::from(end - start);
+                if let Err(error) = qicut_editor::qicut_set_selected_clip_color(
+                    *property,
+                    (fraction * 2.0 - 1.0) * limit,
+                ) {
+                    qicut_set_status(format!("Color edit failed: {error}"));
+                }
+                unsafe { InvalidateRect(hwnd, null(), 0) };
+                return true;
+            }
+        }
         let slider = if (234..=255).contains(&y) {
             Some(true)
         } else if (258..=279).contains(&y) {

@@ -23,22 +23,30 @@ pub(super) fn qicut_draw_item(id: u16, item: *const DRAWITEMSTRUCT) -> bool {
     let pressed = item.itemState & ODS_SELECTED != 0;
     let accent = id == super::QICUT_BUTTON_EXPORT || id == super::QICUT_BUTTON_PLAY_PAUSE;
     let background = if pressed {
-        0x00E39981
+        super::qicut_workspace_layout::QICUT_ACCENT_PRESSED
     } else if accent {
-        0x00FF8071
+        super::qicut_workspace_layout::QICUT_ACCENT
     } else if (super::QICUT_MENU_BUTTON_BASE..super::QICUT_MENU_BUTTON_BASE + 7).contains(&id) {
-        0x0017191B
+        super::qicut_workspace_layout::QICUT_PANEL
     } else {
         0x0023262A
     };
     unsafe {
-        let surface = CreateSolidBrush(0x0017191B);
+        let surface = CreateSolidBrush(super::qicut_workspace_layout::QICUT_PANEL);
         if !surface.is_null() {
             FillRect(item.hDC, &rect, surface);
             DeleteObject(surface.cast());
         }
         let brush = CreateSolidBrush(background);
-        let pen = CreatePen(PS_SOLID, 1, if accent { background } else { 0x0036312E });
+        let pen = CreatePen(
+            PS_SOLID,
+            1,
+            if accent {
+                background
+            } else {
+                super::qicut_workspace_layout::QICUT_BORDER
+            },
+        );
         if !brush.is_null() && !pen.is_null() {
             let previous_brush = SelectObject(item.hDC, brush.cast());
             let previous_pen = SelectObject(item.hDC, pen.cast());
