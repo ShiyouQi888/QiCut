@@ -14,6 +14,9 @@ mod qicut_openfilm_clip_path;
 mod qicut_openfilm_composition_export;
 #[path = "QiCutOpenFilmCssLayout.rs"]
 mod qicut_openfilm_css_layout;
+#[path = "QiCutOpenFilmPageBox.rs"]
+mod qicut_openfilm_page_box;
+use qicut_openfilm_page_box::{qicut_page_containing_dimensions, qicut_page_resolve_box};
 #[path = "QiCutOpenFilmCssVariables.rs"]
 mod qicut_openfilm_css_variables;
 #[path = "QiCutOpenFilmExport.rs"]
@@ -57,8 +60,8 @@ pub use qicut_openfilm_animation_export::{
 };
 use qicut_openfilm_clip_path::{QiCutOpenFilmClipPath, qicut_parse_openfilm_clip_path};
 use qicut_openfilm_css_layout::{
-    qicut_page_computed_font_size_px, qicut_page_parse_font_size, qicut_page_pseudo_font_size_px,
-    qicut_parse_page_css_drop_shadow,
+    qicut_expand_page_font_shorthand, qicut_page_computed_font_size_px, qicut_page_parse_font_size,
+    qicut_page_pseudo_font_size_px, qicut_parse_page_css_drop_shadow,
 };
 use qicut_openfilm_css_variables::qicut_resolve_css_custom_properties;
 pub use qicut_openfilm_export::{
@@ -1746,8 +1749,19 @@ impl QiCutOpenFilmImporter {
             } = match qicut_parse_page_layer_visual(
                 element,
                 declarations,
-                (page_width, page_height),
+                qicut_page_containing_dimensions(
+                    node_index,
+                    &page.nodes,
+                    &css_node_styles,
+                    (page_width, page_height),
+                ),
                 text_font_size_px,
+                has_text.then_some(
+                    node.replacement_text
+                        .as_deref()
+                        .or(custom_qicut_text.map(String::as_str))
+                        .unwrap_or(&node.text),
+                ),
                 &mut page.diagnostics,
             ) {
                 Ok(visual) => visual,
@@ -2143,7 +2157,7 @@ impl QiCutOpenFilmImporter {
                     continue;
                 };
                 let (page_relative_image, image_path) =
-                    match qicut_resolve_openfilm_media(page_dir, image_source) {
+                    match qicut_resolve_openfilm_page_media(root, page_dir, image_source) {
                         Ok(value) => value,
                         Err(message) => {
                             qicut_push_diagnostic(
@@ -4143,6 +4157,7 @@ fn qicut_parse_page_layer_visual(
     declarations: &[(String, String)],
     viewport_dimensions: (u32, u32),
     text_font_size_px: f64,
+    text: Option<&str>,
     diagnostics: &mut Vec<QiCutDiagnostic>,
 ) -> Result<QiCutOpenFilmPageLayerVisual, String> {
     let position = qicut_page_css_value(declarations, "position").ok_or_else(|| {
@@ -4155,20 +4170,12 @@ fn qicut_parse_page_layer_visual(
                 .to_owned(),
         );
     }
-    let required_length = |property: &str| {
-        qicut_page_css_value(declarations, property)
-            .ok_or_else(|| format!("page node is missing an explicit {property} pixel value"))
-            .and_then(qicut_parse_css_length)
-    };
-    let x_px = required_length("left")?;
-    let y_px = required_length("top")?;
-    let mut width_px = qicut_parse_css_dimension(
-        qicut_page_css_value(declarations, "width")
-            .ok_or_else(|| "page node is missing an explicit width pixel value".to_owned())?,
-    )?;
-    let mut height_px = qicut_parse_css_dimension(
-        qicut_page_css_value(declarations, "height")
-            .ok_or_else(|| "page node is missing an explicit height pixel value".to_owned())?,
+    let (x_px, y_px, mut width_px, mut height_px) = qicut_page_resolve_box(
+        element,
+        declarations,
+        viewport_dimensions,
+        text_font_size_px,
+        text,
     )?;
     let transform_reference_dimensions = (width_px, height_px);
     let mut visual = QiCutLayerVisual {
@@ -4470,9 +4477,11 @@ fn qicut_parse_page_layer_visual(
                 "normal" | "stroke fill"
             ),
             "text-shadow" => !qicut_page_text_shadow_syntax_is_supported(value),
-            "right" | "bottom" | "margin" | "padding" | "border" | "box-shadow" | "overflow"
-            | "font" | "background-image" => true,
-            "left"
+            "margin" | "padding" | "border" | "box-shadow" | "overflow" | "font"
+            | "background-image" => true,
+            "right"
+            | "bottom"
+            | "left"
             | "top"
             | "width"
             | "height"
@@ -11106,6 +11115,7 @@ fn qicut_css_page_node_styles(
         declarations.extend(qicut_css_page_node_local_declarations(
             node_index, nodes, rules,
         ));
+        declarations = qicut_expand_page_font_shorthand(declarations);
         qicut_resolve_css_custom_properties(&mut declarations);
         styles.push(declarations);
     }
@@ -11316,6 +11326,7 @@ fn qicut_append_static_page_pseudo_layers(
                 &declarations,
                 viewport_dimensions,
                 text_font_size_px,
+                None,
                 diagnostics,
             ) {
                 Ok(visual) => visual,
@@ -12142,6 +12153,42 @@ fn qicut_gcd(mut left: u32, mut right: u32) -> u32 {
         right = remainder;
     }
     left.max(1)
+}
+
+/// Resolve a page-relative URL while keeping the canonical file inside the film root.
+fn qicut_resolve_openfilm_page_media(
+    root: &Path,
+    page_dir: &Path,
+    source: &str,
+) -> Result<(String, PathBuf), String> {
+    let path_part = source.split(['#', '?']).next().unwrap_or_default();
+    let decoded = qicut_percent_decode(path_part)?;
+    let relative = Path::new(&decoded);
+    if decoded.is_empty()
+        || decoded.contains([':', '\\'])
+        || relative.is_absolute()
+        || relative.components().any(|c| {
+            !matches!(
+                c,
+                Component::Normal(_) | Component::ParentDir | Component::CurDir
+            )
+        })
+    {
+        return Err("page media source must be a relative local path".to_owned());
+    }
+    let canonical = fs::canonicalize(page_dir.join(relative))
+        .map_err(|_| format!("media file does not exist: {decoded}"))?;
+    if !canonical.starts_with(root) || !canonical.is_file() {
+        return Err("page media resolves outside the OpenFilm project or is not a file".to_owned());
+    }
+    let path = canonical
+        .strip_prefix(root)
+        .map_err(|_| "media source resolves outside the OpenFilm project".to_owned())?
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/");
+    Ok((path, canonical))
 }
 
 fn qicut_resolve_openfilm_media(root: &Path, source: &str) -> Result<(String, PathBuf), String> {

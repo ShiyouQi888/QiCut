@@ -29,6 +29,18 @@ $project = Get-Content -LiteralPath $manifest -Raw -Encoding utf8 | ConvertFrom-
 if ($project.assets.Count -lt 3 -or $project.sequences.Count -lt 1) { throw 'Imported project is missing timeline media or sequences' }
 $clips = @($project.sequences | ForEach-Object { $_.tracks } | ForEach-Object { $_.clips })
 if ($clips.Count -lt 8) { throw 'Imported benchmark is missing timeline clips' }
+$third = @($project.compositions | Where-Object name -eq 'scenes/third.html')
+if ($third.Count -ne 1) { throw 'Imported benchmark is missing the lower-third composition' }
+$layers = @($third[0].layers)
+if (-not ($layers | Where-Object name -eq 'km')) { throw 'Lower-third counter is missing' }
+if (-not ($layers | Where-Object name -eq 'dot')) { throw 'Lower-third route marker is missing' }
+$svg = @($layers | Where-Object { $_.content.kind -eq 'svg' })
+if ($svg.Count -lt 1 -or -not ($svg[0].animations | Where-Object property -eq 'stroke_trim_percent')) {
+    throw 'Lower-third SVG stroke animation is missing'
+}
+if (-not ($project.assets | Where-Object relative_path -eq 'assets/strip.jpg')) {
+    throw 'Page-relative lower-third image is missing'
+}
 & $cli validate --project $manifest | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Imported project validation failed' }
 if ($Preview -or $Render) {

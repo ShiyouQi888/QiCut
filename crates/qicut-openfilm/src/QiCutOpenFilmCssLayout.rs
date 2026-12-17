@@ -6,6 +6,55 @@ use super::{
 };
 use qicut_project::QiCutEffect;
 
+/// Expand the supported CSS font shorthand in declaration order.
+pub(super) fn qicut_expand_page_font_shorthand(
+    declarations: Vec<(String, String)>,
+) -> Vec<(String, String)> {
+    let mut expanded = Vec::new();
+    for (property, value) in declarations {
+        if property == "font" {
+            let tokens = super::qicut_css_whitespace_tokens(&value);
+            let size_index = tokens.iter().position(|token| {
+                let size = token.split('/').next().unwrap_or_default();
+                size.ends_with("px")
+                    || size.ends_with("pt")
+                    || size.ends_with("em")
+                    || size.ends_with("rem")
+            });
+            if let Some(index) = size_index {
+                let mut family_index = index + 1;
+                let mut parts = tokens[index].splitn(2, '/');
+                let size = parts.next().unwrap_or_default();
+                if family_index < tokens.len() && tokens[family_index].starts_with('/') {
+                    family_index += 1;
+                }
+                if family_index < tokens.len() {
+                    expanded.push(("font-style".to_owned(), "normal".to_owned()));
+                    expanded.push(("font-weight".to_owned(), "400".to_owned()));
+                    for token in &tokens[..index] {
+                        if super::qicut_parse_page_font_weight(token).is_some() {
+                            expanded.push(("font-weight".to_owned(), (*token).to_owned()));
+                        } else if matches!(*token, "italic" | "oblique") {
+                            expanded.push(("font-style".to_owned(), (*token).to_owned()));
+                        }
+                    }
+                    expanded.push(("font-size".to_owned(), size.to_owned()));
+                    let line_height = parts
+                        .next()
+                        .or_else(|| tokens.get(index + 1).and_then(|v| v.strip_prefix('/')));
+                    if let Some(height) = line_height.filter(|h| !h.is_empty()) {
+                        expanded.push(("line-height".to_owned(), height.to_owned()));
+                    }
+                    expanded.push(("font-family".to_owned(), tokens[family_index..].join(" ")));
+                    continue;
+                }
+            }
+        }
+        expanded.push((property, value));
+    }
+    expanded
+}
+
 /// Resolve CSS font-size against the parent size and the selected fixed canvas.
 pub(super) fn qicut_page_parse_font_size(
     value: &str,

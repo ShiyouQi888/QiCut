@@ -3,6 +3,56 @@ use qicut_openfilm::QiCutOpenFilmImporter;
 use qicut_project::QiCutClipSource;
 
 #[tokio::test]
+async fn qicut_resolves_intrinsic_svg_and_positioned_text() {
+    let root = tempfile::tempdir().unwrap();
+    let film = root.path().join("film.html");
+    std::fs::write(
+        &film,
+        "<section><iframe src=\"page.html#t=0,2\"></iframe></section>",
+    )
+    .unwrap();
+    std::fs::write(root.path().join("page.html"), r##"<html><head><style>
+      #card {position:absolute;left:0;top:0;width:600px;height:240px;background:#fff}
+      svg {position:absolute;right:36px;top:30px}
+      #label {position:absolute;left:44px;bottom:12px;font:500 22px/1 monospace;letter-spacing:.3em;color:#777}
+      </style></head><body><div id="card"><div id="label">DISTANCE</div>
+      <svg width="200" height="100" viewBox="0 0 200 100"><path d="M0 0 L100 100" stroke="red"/></svg>
+      </div></body></html>"##).unwrap();
+    let result = QiCutOpenFilmImporter::from_environment()
+        .import_file(&film, "test", "Test")
+        .await
+        .unwrap();
+    let layers = &result.project.compositions[0].layers;
+    let svg = layers
+        .iter()
+        .find(|layer| matches!(layer.content, qicut_project::QiCutLayerContent::Svg { .. }))
+        .unwrap();
+    assert_eq!(
+        (
+            svg.visual.x_px,
+            svg.visual.y_px,
+            svg.visual.width_px,
+            svg.visual.height_px
+        ),
+        (364.0, 30.0, Some(200), Some(100))
+    );
+    let label = layers.iter().find(|layer| layer.name == "label").unwrap();
+    let qicut_project::QiCutLayerContent::Text {
+        font_size_px,
+        font_weight,
+        letter_spacing_px,
+        ..
+    } = &label.content
+    else {
+        panic!("expected text")
+    };
+    assert_eq!(*font_size_px, 22.0);
+    assert_eq!(*font_weight, 500.0);
+    assert_eq!(*letter_spacing_px, Some(6.6));
+    assert_eq!(label.visual.y_px, 201.0);
+}
+
+#[tokio::test]
 async fn qicut_follows_curved_svg_with_parent_motion() {
     let root = tempfile::tempdir().unwrap();
     let film = root.path().join("film.html");
