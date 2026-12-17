@@ -7754,11 +7754,64 @@ fn qicut_text_layer_filter(
         let lines = segment_text.split('\n').collect::<Vec<_>>();
         let line_y_positions =
             qicut_text_line_y_positions(&lines, line_height, paragraph_spacing_px.unwrap_or(0.0));
+        let spacing = letter_spacing_px.unwrap_or(0.0);
+        let metrics = if spacing != 0.0 {
+            Some(
+                qicut_text_font_metrics(
+                    font_family,
+                    &segment_text,
+                    *font_size_px,
+                    spacing,
+                    0.0,
+                    *font_weight,
+                    *font_style,
+                    font_file,
+                )
+                .ok_or_else(|| QiCutRenderError::InvalidEffect {
+                    clip_id: layer.id.clone(),
+                    message: format!(
+                        "the system font database could not measure spaced text in `{font_family}`"
+                    ),
+                })?,
+            )
+        } else {
+            None
+        };
+        let mut runs = Vec::new();
         for (line_index, line) in lines.into_iter().enumerate() {
             let line = line.trim_end_matches('\r');
-            if line.is_empty() {
-                continue;
+            if let Some(metrics) = &metrics {
+                let glyphs = qicut_project::qicut_text_graphemes(line);
+                let widths = glyphs
+                    .iter()
+                    .map(|glyph| {
+                        let mut glyph_metrics = metrics.clone();
+                        glyph_metrics.letter_spacing_px = 0.0;
+                        glyph_metrics.measure(glyph)
+                    })
+                    .collect::<Vec<_>>();
+                let total =
+                    widths.iter().sum::<f64>() + spacing * glyphs.len().saturating_sub(1) as f64;
+                let mut x = match text_align {
+                    QiCutTextAlign::Left => 0.0,
+                    QiCutTextAlign::Center => (f64::from(width) - total) / 2.0,
+                    QiCutTextAlign::Right => f64::from(width) - total,
+                };
+                for (glyph, advance) in glyphs.into_iter().zip(widths) {
+                    if !glyph.trim().is_empty() {
+                        runs.push((glyph, qicut_decimal(x), line_y_positions[line_index]));
+                    }
+                    x += advance + spacing;
+                }
+            } else if !line.is_empty() {
+                runs.push((
+                    line.to_owned(),
+                    qicut_text_alignment_x_expression(*text_align).to_owned(),
+                    line_y_positions[line_index],
+                ));
             }
+        }
+        for (line_index, (line, x_expression, y_position)) in runs.iter().enumerate() {
             let mut text_file = Builder::new()
                 .prefix(&format!("QiCut-text-{index}-{segment_index}-{line_index}-"))
                 .suffix(".txt")
@@ -7772,8 +7825,8 @@ fn qicut_text_layer_filter(
                 .ok_or_else(|| {
                     QiCutRenderError::Media("temporary text filename is not valid UTF-8".to_owned())
                 })?;
-            let x_expression = qicut_text_alignment_x_expression(*text_align);
-            let y_expression = qicut_decimal(line_y_positions[line_index]);
+            let x_expression = x_expression.as_str();
+            let y_expression = qicut_decimal(*y_position);
             let mut shadow_base = active_label.clone();
             if separate_shadows {
                 let mut shadow_input = shadow_base
@@ -7814,11 +7867,10 @@ fn qicut_text_layer_filter(
                 format!("qicut_text_foreground_{index}_{segment_index}_{line_index}");
             if let Some(gradient_fill) = text_gradient_fill {
                 let text_draw = format!(
-                    "drawtext={}:textfile='{}':fontsize={}:spacing={}:x='{}':y={}:fix_bounds=1{}",
+                    "drawtext={}:textfile='{}':fontsize={}:x='{}':y={}:fix_bounds=1{}",
                     font_options,
                     qicut_escape_filter_option(file_name),
                     qicut_decimal(*font_size_px),
-                    qicut_decimal(letter_spacing_px.unwrap_or(0.0)),
                     qicut_escape_filter_expression(x_expression),
                     y_expression,
                     enable
@@ -7849,12 +7901,11 @@ fn qicut_text_layer_filter(
                 active_label = Some(foreground_label);
             } else if separate_shadows {
                 filter.push_str(&format!(
-                    ";[{}]drawtext={}:textfile='{}':fontsize={}:spacing={}:borderw={}:bordercolor='{}':fontcolor='{}':x='{}':y={}:fix_bounds=1{}[{foreground_label}]",
+                    ";[{}]drawtext={}:textfile='{}':fontsize={}:borderw={}:bordercolor='{}':fontcolor='{}':x='{}':y={}:fix_bounds=1{}[{foreground_label}]",
                     shadow_base.as_deref().expect("shadow layer has an explicit label"),
                     font_options,
                     qicut_escape_filter_option(file_name),
                     qicut_decimal(*font_size_px),
-                    qicut_decimal(letter_spacing_px.unwrap_or(0.0)),
                     qicut_decimal(text_outline_width_px.unwrap_or(0.0)),
                     qicut_escape_filter_option(text_outline_color.as_deref().unwrap_or(color)),
                     qicut_escape_filter_option(text_fill_color.as_deref().unwrap_or(color)),
@@ -7865,11 +7916,10 @@ fn qicut_text_layer_filter(
                 active_label = Some(foreground_label);
             } else {
                 filter.push_str(&format!(
-                    ",drawtext={}:textfile='{}':fontsize={}:spacing={}:borderw={}:bordercolor='{}':fontcolor='{}':x='{}':y={}:fix_bounds=1{}",
+                    ",drawtext={}:textfile='{}':fontsize={}:borderw={}:bordercolor='{}':fontcolor='{}':x='{}':y={}:fix_bounds=1{}",
                     font_options,
                     file_name,
                     qicut_decimal(*font_size_px),
-                    qicut_decimal(letter_spacing_px.unwrap_or(0.0)),
                     qicut_decimal(text_outline_width_px.unwrap_or(0.0)),
                     qicut_escape_filter_option(
                         text_outline_color.as_deref().unwrap_or(color),
@@ -7977,7 +8027,7 @@ fn qicut_append_blurred_text_shadow(
     text_file: &str,
     font_options: &str,
     font_size_px: f64,
-    letter_spacing_px: f64,
+    _letter_spacing_px: f64,
     x_expression: &str,
     y_expression: &str,
     alpha_expression: Option<&str>,
@@ -8013,11 +8063,10 @@ fn qicut_append_blurred_text_shadow(
     let width = size.0;
     let height = size.1;
     graph.push_str(&format!(
-        ";color=c=black@0:s={width}x{height}:r={rate}:d={duration},format=rgba,drawtext={}:textfile='{}':fontsize={}:spacing={}:fontcolor=white:x='{x}':y='{y}'{alpha_clause}:fix_bounds=1{enable_clause}[{mask_rgba}];[{mask_rgba}]alphaextract,format=gray{blur_filter}[{blurred_mask}];color=c='{}':s={width}x{height}:r={rate}:d={duration},format=rgba[{color_source}];[{color_source}][{blurred_mask}]alphamerge,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*({shadow_opacity})'[{shadow}];[{base_label}][{shadow}]overlay=x=0:y=0:eof_action=pass:shortest=1:format=auto,format=rgba[{output_label}]",
+        ";color=c=black@0:s={width}x{height}:r={rate}:d={duration},format=rgba,drawtext={}:textfile='{}':fontsize={}:fontcolor=white:x='{x}':y='{y}'{alpha_clause}:fix_bounds=1{enable_clause}[{mask_rgba}];[{mask_rgba}]alphaextract,format=gray{blur_filter}[{blurred_mask}];color=c='{}':s={width}x{height}:r={rate}:d={duration},format=rgba[{color_source}];[{color_source}][{blurred_mask}]alphamerge,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*({shadow_opacity})'[{shadow}];[{base_label}][{shadow}]overlay=x=0:y=0:eof_action=pass:shortest=1:format=auto,format=rgba[{output_label}]",
         font_options,
         qicut_escape_filter_option(text_file),
         qicut_decimal(font_size_px),
-        qicut_decimal(letter_spacing_px),
         shadow_color,
     ));
 }
@@ -8237,11 +8286,10 @@ fn qicut_text_split_animation_segment_filter(
         let font_selector = qicut_text_font_selector(font_family, font_weight, font_style);
         let font_options = qicut_text_draw_font_options(&font_selector, font_file);
         let draw_text_base = format!(
-            "drawtext={}:textfile='{}':fontsize={}:spacing={}",
+            "drawtext={}:textfile='{}':fontsize={}",
             font_options,
             qicut_escape_filter_option(&file_name),
             qicut_decimal(font_size_px),
-            qicut_decimal(letter_spacing_px.unwrap_or(0.0)),
         );
         let escaped_alpha = qicut_escape_filter_expression(&alpha_expression);
         let draw_text_position = format!(
@@ -9661,7 +9709,7 @@ fn qicut_layer_visual_geometry(
         .animations
         .iter()
         .find(|animation| animation.property == QiCutAnimatedProperty::Opacity)
-        .and_then(|track| qicut_animation_expression(track, time, QiCutAnimationComponent::Scalar));
+        .and_then(|track| qicut_animation_expression(track, "T", QiCutAnimationComponent::Scalar));
     if let Some(opacity) = opacity {
         filters.push(QiCutVisualFilter::Chain(qicut_escape_filter_expression(
             &format!("geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*({opacity})'",),
@@ -9807,6 +9855,17 @@ fn qicut_animated_visual_transform(
 }
 
 fn qicut_escape_filter_option(value: &str) -> String {
+    // FFmpeg accepts six/eight digit hex colors. CSS also permits short forms.
+    let expanded;
+    let value = if let Some(hex) = value.strip_prefix('#')
+        && matches!(hex.len(), 3 | 4)
+        && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        expanded = format!("#{}", hex.chars().flat_map(|c| [c, c]).collect::<String>());
+        expanded.as_str()
+    } else {
+        value
+    };
     value
         .replace('\\', "\\\\")
         .replace('\'', "\\'")
@@ -12535,34 +12594,37 @@ fn qicut_animation_expression(
         })
     };
     let first = track.keyframes.first()?;
-    let mut expression = value(&track.keyframes.last()?.value)?;
-    for pair in track.keyframes.windows(2).rev() {
+    let fallback = value(&track.keyframes.last()?.value)?;
+    let mut branches = Vec::new();
+    for pair in track.keyframes.windows(2) {
         let left = &pair[0];
         let right = &pair[1];
         let left_value = value(&left.value)?;
         let right_value = value(&right.value)?;
-        let segment = match left.easing {
-            qicut_project::QiCutEasing::Hold => left_value,
-            qicut_project::QiCutEasing::Linear => {
-                let start = qicut_seconds(left.at_us);
-                let end = qicut_seconds(right.at_us);
-                let progress = format!("(({time}-{start})/({end}-{start}))");
-                format!("({left_value}+({right_value}-{left_value})*{progress})")
-            }
-            qicut_project::QiCutEasing::Bezier => {
-                let start = qicut_seconds(left.at_us);
-                let end = qicut_seconds(right.at_us);
-                let progress = format!("(({time}-{start})/({end}-{start}))");
-                let easing =
-                    qicut_bezier_easing_expression(&progress, left.bezier.unwrap_or_default());
-                format!("({left_value}+({right_value}-{left_value})*({easing}))")
+        let segment = if left_value == right_value {
+            left_value.clone()
+        } else {
+            match left.easing {
+                qicut_project::QiCutEasing::Hold => left_value,
+                qicut_project::QiCutEasing::Linear => {
+                    let start = qicut_seconds(left.at_us);
+                    let end = qicut_seconds(right.at_us);
+                    let progress = format!("(({time}-{start})/({end}-{start}))");
+                    format!("({left_value}+({right_value}-{left_value})*{progress})")
+                }
+                qicut_project::QiCutEasing::Bezier => {
+                    let start = qicut_seconds(left.at_us);
+                    let end = qicut_seconds(right.at_us);
+                    let progress = format!("(({time}-{start})/({end}-{start}))");
+                    let easing =
+                        qicut_bezier_easing_expression(&progress, left.bezier.unwrap_or_default());
+                    format!("({left_value}+({right_value}-{left_value})*({easing}))")
+                }
             }
         };
-        expression = format!(
-            "if(lt({time},{}),{segment},{expression})",
-            qicut_seconds(right.at_us)
-        );
+        branches.push((qicut_seconds(right.at_us), segment));
     }
+    let expression = qicut_balanced_expression(time, &branches, &fallback);
     let expression = format!(
         "if(lt({time},{}),{first_value},{expression})",
         qicut_seconds(first.at_us),
@@ -12577,6 +12639,23 @@ fn qicut_animation_expression(
             expression
         },
     )
+}
+
+// FFmpeg's expression parser has a finite nesting depth. Balanced branches keep
+// long imported animation tracks usable while preserving their time boundaries.
+fn qicut_balanced_expression(time: &str, branches: &[(String, String)], fallback: &str) -> String {
+    if branches.is_empty() {
+        return fallback.to_owned();
+    }
+    let middle = branches.len() / 2;
+    let (boundary, segment) = &branches[middle];
+    let left = if middle == 0 {
+        segment.clone()
+    } else {
+        qicut_balanced_expression(time, &branches[..middle], segment)
+    };
+    let right = qicut_balanced_expression(time, &branches[middle + 1..], fallback);
+    format!("if(lt({time},{boundary}),{left},{right})")
 }
 
 fn qicut_animation_component_value(
@@ -12638,8 +12717,8 @@ fn qicut_animation_component_value(
 
 fn qicut_bezier_easing_expression(progress: &str, curve: QiCutBezierCurve) -> String {
     const SEGMENTS: u32 = 32;
-    let mut expression = format!("{:.8}", curve.sample(1.0));
-    for index in (0..SEGMENTS).rev() {
+    let mut branches = Vec::new();
+    for index in 0..SEGMENTS {
         let start = f64::from(index) / f64::from(SEGMENTS);
         let end = f64::from(index + 1) / f64::from(SEGMENTS);
         let start_value = curve.sample(start);
@@ -12648,9 +12727,9 @@ fn qicut_bezier_easing_expression(progress: &str, curve: QiCutBezierCurve) -> St
             "({start_value:.8}+({end_value:.8}-{start_value:.8})*(({progress}-{start:.8})/{span:.8}))",
             span = end - start,
         );
-        expression = format!("if(lt({progress},{end:.8}),{segment},{expression})");
+        branches.push((format!("{end:.8}"), segment));
     }
-    expression
+    qicut_balanced_expression(progress, &branches, &format!("{:.8}", curve.sample(1.0)))
 }
 
 fn qicut_anchor_offset_expressions(
@@ -13263,4 +13342,39 @@ fn qicut_face_retouch_settings_at(
         }
     }
     qicut_face_retouch_settings(&sampled_effect)
+}
+
+#[cfg(test)]
+mod qicut_expression_regression_tests {
+    use super::{qicut_balanced_expression, qicut_escape_filter_option};
+
+    #[test]
+    fn qicut_long_tracks_have_bounded_expression_depth() {
+        let branches = (0..1024)
+            .map(|index| (index.to_string(), format!("value_{index}")))
+            .collect::<Vec<_>>();
+        let expression = qicut_balanced_expression("t", &branches, "last");
+        let mut depth = 0_i32;
+        let mut maximum = 0;
+        for character in expression.chars() {
+            match character {
+                '(' => {
+                    depth += 1;
+                    maximum = maximum.max(depth);
+                }
+                ')' => depth -= 1,
+                _ => {}
+            }
+        }
+        assert_eq!(depth, 0);
+        assert!(maximum <= 24, "expression depth {maximum}");
+        assert!(expression.contains("last"));
+    }
+
+    #[test]
+    fn qicut_css_short_colors_are_accepted_by_ffmpeg() {
+        assert_eq!(qicut_escape_filter_option("#abc"), "#aabbcc");
+        assert_eq!(qicut_escape_filter_option("#abcd"), "#aabbccdd");
+        assert_eq!(qicut_escape_filter_option("#123456"), "#123456");
+    }
 }

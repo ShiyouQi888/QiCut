@@ -2927,7 +2927,8 @@ fn qicut_push_static_text_unit(units: &mut Vec<QiCutTextUnit>, text: String) {
     });
 }
 
-fn qicut_text_graphemes(text: &str) -> Vec<String> {
+/// Split text into the same grapheme units used by text animation.
+pub fn qicut_text_graphemes(text: &str) -> Vec<String> {
     let mut graphemes: Vec<String> = Vec::new();
     let mut join_next = false;
     let mut regional_indicator_pending = false;

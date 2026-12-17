@@ -581,6 +581,12 @@ unsafe extern "system" fn qicut_window_proc(
                 qicut_layout_keyframe_controls(hwnd);
                 qicut_layout_text_animation_controls(hwnd);
                 qicut_sync_text_animation_controls(hwnd);
+                let has_sequence = qicut_editor::qicut_lock_state().is_some_and(|state| {
+                    state.project.is_some() && state.selected_sequence_id.is_some()
+                });
+                if has_sequence && let Err(error) = qicut_editor::qicut_spawn_preview(hwnd) {
+                    qicut_set_status(format!("Preview unavailable: {error}"));
+                }
                 0
             }
             WM_DROPFILES => {
@@ -6668,7 +6674,15 @@ unsafe fn qicut_handle_command(hwnd: HWND, command: u16) {
             .unwrap_or(Ok(())),
         QICUT_BUTTON_OPEN => {
             unsafe { qicut_choose_file(hwnd, QiCutFileDialogPurpose::OpenProject) }
-                .map(qicut_editor::qicut_open_project)
+                .map(|path| {
+                    qicut_editor::qicut_open_project(path)?;
+                    let has_sequence = qicut_editor::qicut_lock_state()
+                        .is_some_and(|state| state.selected_sequence_id.is_some());
+                    if has_sequence && let Err(error) = qicut_editor::qicut_spawn_preview(hwnd) {
+                        qicut_set_status(format!("Preview unavailable: {error}"));
+                    }
+                    Ok(())
+                })
                 .unwrap_or(Ok(()))
         }
         QICUT_BUTTON_PROJECT_PACKAGE => qicut_show_project_package_menu(hwnd),
@@ -13578,9 +13592,8 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
             (Property::Exposure, 4.0),
             (Property::Contrast, 100.0),
             (Property::Saturation, 100.0),
-            (Property::Temperature, 100.0),
         ];
-        if (329..=425).contains(&y) {
+        if (329..401).contains(&y) {
             let row = ((y - 329) / 24) as usize;
             let start = left + 100;
             let end = (right - 74).max(start + 8);

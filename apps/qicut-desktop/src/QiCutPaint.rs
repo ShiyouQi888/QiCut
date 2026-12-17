@@ -2454,9 +2454,9 @@ unsafe fn qicut_draw_inspector(
                 .map_or(&clip.visual.color_adjust, |layer| &layer.grade.color_adjust);
             for (index, (label, value, limit)) in [
                 ("Exposure", color.exposure, 4.0),
-                ("Contrast", clip.visual.color_adjust.contrast, 100.0),
-                ("Saturation", clip.visual.color_adjust.saturation, 100.0),
-                ("Temperature", clip.visual.color_adjust.temperature, 100.0),
+                ("Contrast", color.contrast, 100.0),
+                ("Saturation", color.saturation, 100.0),
+                ("Temperature", color.temperature, 100.0),
                 ("Tint", color.tint, 100.0),
                 ("Highlights", color.highlights, 100.0),
                 ("Shadows", color.shadows, 100.0),
@@ -2524,11 +2524,12 @@ unsafe fn qicut_draw_inspector(
                 QICUT_BORDER,
             );
             qicut_draw_text(hdc, left + 16, 306, "Color correction", QICUT_TEXT);
+            let color = qicut_editor::qicut_inspector_shared_color_grade_layer(state)
+                .map_or(&clip.visual.color_adjust, |layer| &layer.grade.color_adjust);
             for (index, (label, value, limit)) in [
-                ("Exposure", clip.visual.color_adjust.exposure, 4.0),
-                ("Contrast", clip.visual.color_adjust.contrast, 100.0),
-                ("Saturation", clip.visual.color_adjust.saturation, 100.0),
-                ("Temperature", clip.visual.color_adjust.temperature, 100.0),
+                ("Exposure", color.exposure, 4.0),
+                ("Contrast", color.contrast, 100.0),
+                ("Saturation", color.saturation, 100.0),
             ]
             .into_iter()
             .enumerate()

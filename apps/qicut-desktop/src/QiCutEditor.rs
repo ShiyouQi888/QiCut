@@ -4508,12 +4508,36 @@ fn qicut_open_project_state(path: PathBuf) -> Result<QiCutDesktopState, String> 
         .first()
         .and_then(|sequence| sequence.tracks.first())
         .map(|track| track.id.clone());
+    let initial_clip = project.sequences.first().and_then(|sequence| {
+        sequence
+            .tracks
+            .iter()
+            .filter(|track| {
+                track.enabled
+                    && matches!(track.kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay)
+            })
+            .find_map(|track| {
+                track
+                    .clips
+                    .iter()
+                    .filter(|clip| clip.enabled && clip.start_us == 0)
+                    .min_by_key(|clip| &clip.id)
+                    .map(|clip| (track.id.clone(), clip.id.clone()))
+            })
+    });
+    let selected_track_id = initial_clip
+        .as_ref()
+        .map(|(track, _)| track.clone())
+        .or(selected_track_id);
+    let selected_clip_id = initial_clip.map(|(_, clip)| clip);
     let selected_canvas_board_id = project.canvases.first().map(|board| board.id.clone());
     Ok(QiCutDesktopState {
         store: Some(store),
         project: Some(project),
         manifest_path: Some(manifest_path),
         selected_sequence_id,
+        selected_clip_id: selected_clip_id.clone(),
+        selected_clip_ids: selected_clip_id.into_iter().collect(),
         selected_track_id,
         selected_canvas_board_id,
         timeline_snap_enabled: true,
