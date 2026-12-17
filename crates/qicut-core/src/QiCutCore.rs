@@ -1474,9 +1474,7 @@ impl QiCutProjectStore {
         manifest_path: PathBuf,
         _project_lock: fs::File,
     ) -> Result<Self, QiCutCoreError> {
-        qicut_migrate_legacy_project_files(&manifest_path)?;
-        qicut_recover_pending_transaction(&manifest_path)?;
-        let project = qicut_read_project(&manifest_path)?;
+        let project = qicut_load_current_project(&manifest_path)?;
         let history = qicut_load_history(&manifest_path, &project)?;
 
         Ok(Self {
@@ -1689,9 +1687,7 @@ impl QiCutProjectStore {
     }
 
     fn refresh_state_from_disk(&self, state: &mut QiCutStoreState) -> Result<(), QiCutCoreError> {
-        qicut_migrate_legacy_project_files(&self.manifest_path)?;
-        qicut_recover_pending_transaction(&self.manifest_path)?;
-        let project = qicut_read_project(&self.manifest_path)?;
+        let project = qicut_load_current_project(&self.manifest_path)?;
         if state.needs_recovery || state.project != project {
             let history = qicut_load_history(&self.manifest_path, &project)?;
             state.project = project;
@@ -3202,16 +3198,16 @@ impl QiCutProjectStore {
             schema_version: QICUT_HISTORY_SCHEMA_VERSION,
             project_id: candidate.project_id.clone(),
             project_revision: candidate.revision,
-            undo_stack: undo_stack.clone(),
-            redo_stack: redo_stack.clone(),
-            receipts: receipts.clone(),
-            receipt_order: receipt_order.clone(),
+            undo_stack,
+            redo_stack,
+            receipts,
+            receipt_order,
         };
         let journal = QiCutTransactionJournal {
             schema_version: QICUT_TRANSACTION_SCHEMA_VERSION,
             base_project: current_project,
-            candidate_project: candidate.clone(),
-            history: history.clone(),
+            candidate_project: candidate,
+            history,
         };
 
         if qicut_read_project(&self.manifest_path)? != journal.base_project {
@@ -3220,15 +3216,15 @@ impl QiCutProjectStore {
 
         state.needs_recovery = true;
         qicut_atomic_write_json(&qicut_transaction_path(&self.manifest_path), &journal)?;
-        atomic_write_project(&self.manifest_path, &candidate)?;
-        qicut_atomic_write_json(&qicut_history_path(&self.manifest_path), &history)?;
+        atomic_write_project(&self.manifest_path, &journal.candidate_project)?;
+        qicut_atomic_write_json(&qicut_history_path(&self.manifest_path), &journal.history)?;
         fs::remove_file(qicut_transaction_path(&self.manifest_path))?;
 
-        state.project = candidate;
-        state.undo_stack = undo_stack;
-        state.redo_stack = redo_stack;
-        state.receipts = receipts;
-        state.receipt_order = receipt_order;
+        state.project = journal.candidate_project;
+        state.undo_stack = journal.history.undo_stack;
+        state.redo_stack = journal.history.redo_stack;
+        state.receipts = journal.history.receipts;
+        state.receipt_order = journal.history.receipt_order;
         state.needs_recovery = false;
         Ok(result)
     }
@@ -3272,13 +3268,25 @@ fn qicut_transaction_path(manifest_path: &Path) -> PathBuf {
         .join(QICUT_TRANSACTION_FILE_NAME)
 }
 
-fn qicut_migrate_legacy_project_files(manifest_path: &Path) -> Result<(), QiCutCoreError> {
+/// Caller holds the project lock. Reuse the decoded manifest unless recovery rewrites it.
+fn qicut_load_current_project(manifest_path: &Path) -> Result<QiCutProject, QiCutCoreError> {
+    let project = qicut_migrate_legacy_project_files(manifest_path)?;
+    if qicut_state_file_exists(&qicut_transaction_path(manifest_path))? {
+        qicut_recover_pending_transaction(manifest_path)?;
+        return qicut_read_project(manifest_path);
+    }
+    Ok(project)
+}
+
+fn qicut_migrate_legacy_project_files(
+    manifest_path: &Path,
+) -> Result<QiCutProject, QiCutCoreError> {
     let manifest_bytes = fs::read(manifest_path)?;
     let (project, manifest_source_version, mut changes) =
         qicut_migrate_legacy_project_bytes(&manifest_bytes)?;
     let manifest_changed = !changes.is_empty();
     if !manifest_changed {
-        return Ok(());
+        return Ok(project);
     }
     let history_path = qicut_history_path(manifest_path);
     let mut history_value = if qicut_state_file_exists(&history_path)? {
@@ -3316,7 +3324,7 @@ fn qicut_migrate_legacy_project_files(manifest_path: &Path) -> Result<(), QiCutC
     }
     let history_changed = migrated_history_snapshots > 0;
     if !manifest_changed && !history_changed {
-        return Ok(());
+        return Ok(project);
     }
 
     validate_project(&project)?;
@@ -3382,12 +3390,17 @@ fn qicut_migrate_legacy_project_files(manifest_path: &Path) -> Result<(), QiCutC
         qicut_atomic_write_json(&history_path, &history)?;
     }
     atomic_write_project(manifest_path, &project)?;
-    Ok(())
+    Ok(project)
 }
 
 fn qicut_migrate_legacy_project_bytes(
     bytes: &[u8],
 ) -> Result<(QiCutProject, u32, Vec<String>), QiCutCoreError> {
+    if let Ok(project) = serde_json::from_slice::<QiCutProject>(bytes)
+        && project.schema_version == QICUT_SCHEMA_VERSION
+    {
+        return Ok((project, QICUT_SCHEMA_VERSION, Vec::new()));
+    }
     let value: Value = serde_json::from_slice(bytes)?;
     qicut_migrate_legacy_project_value(value)
 }
@@ -4171,9 +4184,14 @@ fn atomic_write_project(path: &Path, project: &QiCutProject) -> Result<(), QiCut
 fn qicut_write_json_buffered<T: Serialize>(
     sink: impl Write,
     value: &T,
+    compact: bool,
 ) -> Result<(), QiCutCoreError> {
     let mut writer = std::io::BufWriter::with_capacity(128 * 1024, sink);
-    serde_json::to_writer_pretty(&mut writer, value)?;
+    if compact {
+        serde_json::to_writer(&mut writer, value)?;
+    } else {
+        serde_json::to_writer_pretty(&mut writer, value)?;
+    }
     writer.write_all(b"\n")?;
     writer.flush()?;
     Ok(())
@@ -4182,6 +4200,54 @@ fn qicut_write_json_buffered<T: Serialize>(
 #[cfg(test)]
 mod qicut_storage_tests {
     use super::*;
+
+    #[test]
+    fn qicut_recovery_replaces_previously_decoded_manifest() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("QiCut.project.json");
+        let base = QiCutProject::empty("test", "Before");
+        atomic_write_project(&path, &base).unwrap();
+        let mut candidate = base.clone();
+        candidate.name = "After".into();
+        candidate.revision += 1;
+        let mut history = qicut_load_history(&path, &candidate).unwrap();
+        history.undo_stack.push(base.clone());
+        let journal = QiCutTransactionJournal {
+            schema_version: QICUT_TRANSACTION_SCHEMA_VERSION,
+            base_project: base,
+            candidate_project: candidate.clone(),
+            history,
+        };
+        let transaction = qicut_transaction_path(&path);
+        qicut_atomic_write_json(&transaction, &journal).unwrap();
+        assert_eq!(fs::read_to_string(&transaction).unwrap().lines().count(), 1);
+        let store = QiCutProjectStore::open(&path).unwrap();
+        assert_eq!(store.snapshot().unwrap(), candidate);
+        assert!(!transaction.exists());
+        assert_eq!(store.history_state().unwrap().undo_depth, 1);
+        assert_eq!(
+            fs::read_to_string(qicut_history_path(&path))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+        assert!(fs::read_to_string(path).unwrap().lines().count() > 1);
+    }
+
+    #[test]
+    fn qicut_legacy_and_future_schema_checks_survive_direct_decode() {
+        let mut value = serde_json::to_value(QiCutProject::empty("test", "Legacy")).unwrap();
+        value["schema_version"] = serde_json::json!(QICUT_SCHEMA_VERSION + 1);
+        assert!(qicut_migrate_legacy_project_bytes(&serde_json::to_vec(&value).unwrap()).is_err());
+        value.as_object_mut().unwrap().remove("schema_version");
+        value.as_object_mut().unwrap().remove("revision");
+        let (project, version, changes) =
+            qicut_migrate_legacy_project_bytes(&serde_json::to_vec(&value).unwrap()).unwrap();
+        assert_eq!(version, 0);
+        assert_eq!(project.revision, 0);
+        assert!(!changes.is_empty());
+    }
 
     #[derive(Default)]
     struct QiCutSink {
@@ -4211,7 +4277,7 @@ mod qicut_storage_tests {
         serde_json::to_writer_pretty(&mut original, &history).unwrap();
         original.write_all(b"\n").unwrap();
         let mut buffered = QiCutSink::default();
-        qicut_write_json_buffered(&mut buffered, &history).unwrap();
+        qicut_write_json_buffered(&mut buffered, &history, false).unwrap();
         assert_eq!(original.bytes, buffered.bytes);
         assert!(buffered.writes > 1 && buffered.writes * 100 < original.writes);
         println!(
@@ -4229,7 +4295,7 @@ mod qicut_storage_tests {
             ..Default::default()
         };
         assert!(matches!(
-            qicut_write_json_buffered(sink, &42),
+            qicut_write_json_buffered(sink, &42, true),
             Err(QiCutCoreError::Io(_))
         ));
     }
@@ -4238,7 +4304,13 @@ mod qicut_storage_tests {
 fn qicut_atomic_write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), QiCutCoreError> {
     let parent = path.parent().ok_or(QiCutCoreError::InvalidManifestName)?;
     let mut temporary = NamedTempFile::new_in(parent)?;
-    qicut_write_json_buffered(temporary.as_file_mut(), value)?;
+    // Journals and undo stacks duplicate large snapshots. Only the editable
+    // manifest and human-readable reports need pretty printing.
+    let compact = matches!(
+        path.file_name().and_then(|name| name.to_str()),
+        Some(QICUT_HISTORY_FILE_NAME | QICUT_TRANSACTION_FILE_NAME)
+    );
+    qicut_write_json_buffered(temporary.as_file_mut(), value, compact)?;
     temporary.as_file().sync_all()?;
     temporary
         .persist(path)
