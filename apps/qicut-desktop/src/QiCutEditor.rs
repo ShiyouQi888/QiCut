@@ -1071,6 +1071,7 @@ pub(super) struct QiCutDesktopState {
     waveform_completed: HashSet<(PathBuf, String, String, u64, u64)>,
     pub(super) status: String,
     pub(super) busy: bool,
+    external_preview_pending: bool,
     last_external_sync_ms: u128,
     external_sync_pending: Option<Receiver<QiCutProject>>,
     external_sync_stamp: Option<(std::time::SystemTime, u64)>,
@@ -2315,6 +2316,19 @@ fn qicut_accept_external_project(
     state.project = Some(project);
     qicut_prune_playback_solo_track_ids(&mut state);
     qicut_prune_marked_timeline_range(&mut state);
+    qicut_clamp_timeline_track_scroll(&mut state);
+    let duration = state
+        .project
+        .as_ref()
+        .and_then(|project| {
+            project
+                .sequences
+                .iter()
+                .find(|sequence| Some(&sequence.id) == state.selected_sequence_id.as_ref())
+        })
+        .map_or(0, super::qicut_timeline::qicut_sequence_duration_us);
+    state.playhead_us = state.playhead_us.min(duration.saturating_sub(1));
+    state.external_preview_pending = duration > 0;
     state.preview = None;
     state.status = "Project updated by another QiCut client".to_owned();
     true
@@ -29467,18 +29481,64 @@ fn qicut_media_kind(path: &Path, media: &qicut_media::QiCutMediaInfo) -> QiCutAs
     }
 }
 
+/// Coalesce incoming MCP revisions while a render or import is still running.
+pub(super) fn qicut_refresh_external_preview(hwnd: HWND) {
+    let ready = qicut_lock_state().is_some_and(|mut state| {
+        if state.busy || state.playback.is_some() || state.canvas_panel_open {
+            return false;
+        }
+        std::mem::take(&mut state.external_preview_pending)
+    });
+    if ready
+        && let Err(error) = qicut_spawn_preview(hwnd)
+        && let Some(mut state) = qicut_lock_state()
+    {
+        state.status = format!("Preview unavailable: {error}");
+    }
+}
+
 pub(super) fn qicut_spawn_preview(hwnd: HWND) -> Result<(), String> {
     qicut_clear_timeline_skim_preview();
     qicut_stop_playback();
-    let (store, project, sequence_id) = qicut_operation_context()?;
-    let time_us = qicut_lock_state()
-        .map(|state| state.playhead_us)
-        .unwrap_or(0);
+    // Use the same revision as the displayed timeline, without blocking on the file lock.
+    let (store, project, sequence_id, time_us) = {
+        let state = qicut_lock_state().ok_or("QiCut editor state is unavailable")?;
+        (
+            state.store.clone().ok_or("Open a project first")?,
+            state.project.clone().ok_or("Open a project first")?,
+            state
+                .selected_sequence_id
+                .clone()
+                .ok_or("Select a sequence first")?,
+            state.playhead_us,
+        )
+    };
     qicut_mark_busy("Rendering preview frame…")?;
     let hwnd_token = hwnd as usize;
     thread::spawn(move || {
         let result = qicut_render_preview(&store, &project, &sequence_id, time_us);
-        qicut_finish_operation(hwnd_token as HWND, result);
+        if let Some(mut state) = qicut_lock_state() {
+            state.busy = false;
+            if state.manifest_path.as_deref() == Some(store.manifest_path())
+                && state
+                    .project
+                    .as_ref()
+                    .is_some_and(|current| current.revision == project.revision)
+                && state.selected_sequence_id.as_ref() == Some(&sequence_id)
+                && state.playhead_us == time_us
+            {
+                match result {
+                    Ok(frame) => {
+                        state.preview = frame.preview;
+                        state.status = frame.status;
+                    }
+                    Err(error) => state.status = format!("Preview failed: {error}"),
+                }
+            }
+        }
+        unsafe {
+            PostMessageW(hwnd_token as HWND, QICUT_WM_REFRESH, 0, 0);
+        }
     });
     Ok(())
 }

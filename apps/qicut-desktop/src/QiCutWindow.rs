@@ -717,6 +717,7 @@ unsafe extern "system" fn qicut_window_proc(
                     return 0;
                 }
                 let external_project_changed = qicut_editor::qicut_poll_external_project();
+                qicut_editor::qicut_refresh_external_preview(hwnd);
                 qicut_editor::qicut_publish_desktop_context();
                 let was_playing = qicut_editor::qicut_playback_active();
                 let changed = qicut_editor::qicut_playback_tick();
@@ -733,6 +734,7 @@ unsafe extern "system" fn qicut_window_proc(
                     qicut_layout_media_controls(hwnd);
                 }
                 if external_project_changed {
+                    qicut_layout_preview_controls(hwnd);
                     qicut_sync_review_button(hwnd);
                     qicut_sync_canvas_button(hwnd);
                     qicut_layout_track_state_controls(hwnd);
