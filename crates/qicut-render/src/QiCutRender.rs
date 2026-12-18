@@ -3392,11 +3392,28 @@ impl QiCutRenderEngine {
         start_us: u64,
         end_us: u64,
     ) -> Result<QiCutAudioPcmStream, QiCutRenderError> {
+        self.render_session_audio_stream_at_rate(session, start_us, end_us, QiCutRational::ONE)
+            .await
+    }
+
+    /// Stream sequence audio as pitch-preserving PCM at a positive timeline playback rate.
+    pub async fn render_session_audio_stream_at_rate(
+        &self,
+        session: &QiCutRenderSession,
+        start_us: u64,
+        end_us: u64,
+        playback_rate: QiCutRational,
+    ) -> Result<QiCutAudioPcmStream, QiCutRenderError> {
         if start_us >= session.plan.duration_us || end_us > session.plan.duration_us {
             return Err(QiCutRenderError::PreviewOutOfRange {
                 requested_us: end_us.max(start_us),
                 duration_us: session.plan.duration_us,
             });
+        }
+        if !playback_rate.is_valid_playback_rate() {
+            return Err(QiCutRenderError::Media(
+                "QiCut audio playback rate must be between 0.1× and 100×".to_owned(),
+            ));
         }
         if start_us >= end_us {
             return Err(QiCutRenderError::Media(
@@ -3404,12 +3421,21 @@ impl QiCutRenderEngine {
             ));
         }
         let remaining_us = end_us - start_us;
-        let audio_graph = format!(
-            "{};[aout]atrim=start={}:end={},asetpts=PTS-STARTPTS[qicut_audio_playback]",
+        let output_duration_us = (u128::from(remaining_us) * u128::from(playback_rate.denominator))
+            .div_ceil(u128::from(playback_rate.numerator))
+            .min(u128::from(u64::MAX)) as u64;
+        let mut audio_graph = format!(
+            "{};[aout]atrim=start={}:end={},asetpts=PTS-STARTPTS",
             session.plan.audio_filter_graph,
             qicut_seconds(start_us),
             qicut_seconds(end_us),
         );
+        for factor in qicut_atempo_factors(playback_rate) {
+            if (factor - 1.0).abs() > f64::EPSILON {
+                audio_graph.push_str(&format!(",atempo={factor:.8}"));
+            }
+        }
+        audio_graph.push_str("[qicut_audio_playback]");
         let mut filter_file = NamedTempFile::new()?;
         filter_file.write_all(audio_graph.as_bytes())?;
         filter_file.as_file().sync_all()?;
@@ -3421,7 +3447,7 @@ impl QiCutRenderEngine {
             .arg("-filter_complex_script")
             .arg(filter_file.path())
             .args(["-map", "[qicut_audio_playback]", "-t"])
-            .arg(qicut_seconds(remaining_us))
+            .arg(qicut_seconds(output_duration_us))
             .args(["-vn", "-ar"])
             .arg(QICUT_PLAYBACK_SAMPLE_RATE.to_string())
             .args(["-ac", "2", "-c:a", "pcm_f32le", "-f", "f32le", "pipe:1"])

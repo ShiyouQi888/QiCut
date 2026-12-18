@@ -2129,6 +2129,7 @@ struct QiCutPlaybackState {
     cancel: Arc<AtomicBool>,
     clock_us: Arc<AtomicU64>,
     audio_started: Arc<AtomicBool>,
+    playback_rate: u8,
 }
 
 struct QiCutPlaybackFrame {
@@ -2141,8 +2142,20 @@ struct QiCutPlaybackJob {
     sequence_id: String,
     start_us: u64,
     duration_us: u64,
+    playback_rate: u8,
     frame_rate: QiCutRational,
     preview_scale: Option<f64>,
+    cancel: Arc<AtomicBool>,
+    clock_us: Arc<AtomicU64>,
+    audio_started: Arc<AtomicBool>,
+    sender: SyncSender<Result<QiCutPlaybackFrame, String>>,
+}
+
+struct QiCutPlaybackAudioJob {
+    session: Arc<QiCutRenderSession>,
+    start_us: u64,
+    duration_us: u64,
+    playback_rate: u8,
     cancel: Arc<AtomicBool>,
     clock_us: Arc<AtomicU64>,
     audio_started: Arc<AtomicBool>,
@@ -30227,8 +30240,28 @@ pub(super) fn qicut_start_playback() -> Result<bool, String> {
     qicut_start_playback_with_range(None)
 }
 
+pub(super) fn qicut_start_playback_at_rate(
+    playback_rate: u8,
+    honor_marked_range: bool,
+) -> Result<bool, String> {
+    if !matches!(playback_rate, 1 | 2 | 4) {
+        return Err("Native playback supports 1×, 2×, or 4× audio rates".to_owned());
+    }
+    let marked_range = honor_marked_range
+        .then(qicut_marked_timeline_range)
+        .flatten();
+    qicut_start_playback_with_rate(marked_range, playback_rate)
+}
+
 fn qicut_start_playback_with_range(
     marked_range: Option<QiCutPlaybackRange>,
+) -> Result<bool, String> {
+    qicut_start_playback_with_rate(marked_range, 1)
+}
+
+fn qicut_start_playback_with_rate(
+    marked_range: Option<QiCutPlaybackRange>,
+    playback_rate: u8,
 ) -> Result<bool, String> {
     let (store, mut project, sequence_id) = qicut_operation_context()?;
     let preview_quality = qicut_lock_state()
@@ -30316,9 +30349,11 @@ fn qicut_start_playback_with_range(
             cancel: Arc::clone(&cancel),
             clock_us: Arc::clone(&clock_us),
             audio_started: Arc::clone(&audio_started),
+            playback_rate,
         });
         state.status = format!(
-            "Preparing native A/V playback at {:.3} seconds",
+            "Preparing native {}× A/V playback at {:.3} seconds",
+            playback_rate,
             start_us as f64 / 1_000_000.0
         );
     }
@@ -30330,6 +30365,7 @@ fn qicut_start_playback_with_range(
             sequence_id,
             start_us,
             duration_us: playback_end_us,
+            playback_rate,
             frame_rate: sequence_frame_rate,
             preview_scale,
             cancel,
@@ -30405,7 +30441,8 @@ pub(super) fn qicut_playback_tick() -> bool {
     } else {
         let status = if playback.audio_started.load(Ordering::Acquire) {
             format!(
-                "Playing: {:.3} seconds",
+                "Playing at {}×: {:.3} seconds",
+                playback.playback_rate,
                 playback_time_us as f64 / 1_000_000.0
             )
         } else {
@@ -30686,6 +30723,7 @@ fn qicut_playback_worker(job: QiCutPlaybackJob) {
         sequence_id,
         start_us,
         duration_us,
+        playback_rate,
         frame_rate,
         preview_scale,
         cancel,
@@ -30731,15 +30769,16 @@ fn qicut_playback_worker(job: QiCutPlaybackJob) {
     let audio_job_started = Arc::clone(&audio_started);
     let audio_job_sender = sender.clone();
     thread::spawn(move || {
-        qicut_playback_audio_worker(
-            audio_job_session,
+        qicut_playback_audio_worker(QiCutPlaybackAudioJob {
+            session: audio_job_session,
             start_us,
             duration_us,
-            audio_job_cancel,
-            audio_job_clock,
-            audio_job_started,
-            audio_job_sender,
-        );
+            playback_rate,
+            cancel: audio_job_cancel,
+            clock_us: audio_job_clock,
+            audio_started: audio_job_started,
+            sender: audio_job_sender,
+        });
     });
     let mut video_stream =
         match runtime.block_on(renderer.render_session_video_stream(session.as_ref())) {
@@ -30829,15 +30868,17 @@ fn qicut_playback_worker(job: QiCutPlaybackJob) {
     }
 }
 
-fn qicut_playback_audio_worker(
-    session: Arc<QiCutRenderSession>,
-    start_us: u64,
-    duration_us: u64,
-    cancel: Arc<AtomicBool>,
-    clock_us: Arc<AtomicU64>,
-    audio_started: Arc<AtomicBool>,
-    sender: SyncSender<Result<QiCutPlaybackFrame, String>>,
-) {
+fn qicut_playback_audio_worker(job: QiCutPlaybackAudioJob) {
+    let QiCutPlaybackAudioJob {
+        session,
+        start_us,
+        duration_us,
+        playback_rate,
+        cancel,
+        clock_us,
+        audio_started,
+        sender,
+    } = job;
     if cancel.load(Ordering::Acquire) {
         return;
     }
@@ -30859,10 +30900,14 @@ fn qicut_playback_audio_worker(
         }
     };
     let renderer = QiCutRenderEngine::from_environment();
-    let mut stream = match runtime.block_on(renderer.render_session_audio_stream(
+    let mut stream = match runtime.block_on(renderer.render_session_audio_stream_at_rate(
         session.as_ref(),
         start_us,
         duration_us,
+        QiCutRational {
+            numerator: u32::from(playback_rate),
+            denominator: 1,
+        },
     )) {
         Ok(stream) => stream,
         Err(error) => {
@@ -30891,8 +30936,13 @@ fn qicut_playback_audio_worker(
             }
         };
         if output_started
-            && let Err(error) =
-                qicut_update_playback_audio_clock(&output, start_us, duration_us, &clock_us)
+            && let Err(error) = qicut_update_playback_audio_clock(
+                &output,
+                start_us,
+                duration_us,
+                playback_rate,
+                &clock_us,
+            )
         {
             qicut_playback_audio_failure(&cancel, &sender, error);
             return;
@@ -30984,6 +31034,7 @@ fn qicut_playback_audio_worker(
                 &output,
                 start_us,
                 duration_us,
+                playback_rate,
                 &clock_us,
             ) {
                 Ok(frames) => frames,
@@ -31036,11 +31087,13 @@ fn qicut_update_playback_audio_clock(
     output: &QiCutWaveAudioOutput,
     start_us: u64,
     duration_us: u64,
+    playback_rate: u8,
     clock_us: &AtomicU64,
 ) -> Result<u64, String> {
     let played_frames = output.played_sample_frames()?;
-    let elapsed_us = (u128::from(played_frames) * 1_000_000 / u128::from(QICUT_AUDIO_SAMPLE_RATE))
-        .min(u128::from(u64::MAX)) as u64;
+    let elapsed_us = (u128::from(played_frames) * 1_000_000 * u128::from(playback_rate)
+        / u128::from(QICUT_AUDIO_SAMPLE_RATE))
+    .min(u128::from(u64::MAX)) as u64;
     clock_us.store(
         start_us.saturating_add(elapsed_us).min(duration_us),
         Ordering::Release,

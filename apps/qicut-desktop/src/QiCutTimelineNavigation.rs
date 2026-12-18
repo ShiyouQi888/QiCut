@@ -40,8 +40,8 @@ pub(super) fn qicut_shuttle_label() -> Option<&'static str> {
         -4 => Some("REV 4× · MUTED"),
         -2 => Some("REV 2× · MUTED"),
         -1 => Some("REV 1× · MUTED"),
-        2 => Some("2× · MUTED"),
-        4 => Some("4× · MUTED"),
+        2 => Some("2×"),
+        4 => Some("4×"),
         _ => None,
     }
 }
@@ -120,21 +120,30 @@ pub(super) fn qicut_set_shuttle_rate(rate: i8) -> Result<(), String> {
     let (project_id, revision, sequence_id) = qicut_shuttle_context()?;
     qicut_editor::qicut_clear_timeline_skim_preview();
     qicut_editor::qicut_clear_color_style_hover_preview();
-    if rate == 1 {
-        if qicut_editor::qicut_lock_state().is_some_and(|state| state.busy)
-            && !qicut_editor::qicut_native_playback_active()
-        {
+    if rate > 0 {
+        let resume_from_current_playhead =
+            qicut_shuttle_active() || qicut_editor::qicut_native_playback_active();
+        if qicut_editor::qicut_lock_state().is_some_and(|state| state.busy) {
             return Err(
-                "Wait for the shuttle preview frame to finish before returning to 1×".to_owned(),
+                "Wait for the shuttle preview frame to finish before starting audio playback"
+                    .to_owned(),
             );
         }
-        qicut_cancel_shuttle();
-        if !qicut_editor::qicut_native_playback_active() && !qicut_editor::qicut_start_playback()? {
-            return Err("Native A/V playback did not start".to_owned());
+        if qicut_shuttle_rate() == Some(rate) && qicut_editor::qicut_native_playback_active() {
+            return Ok(());
         }
-        qicut_set_shuttle(1, project_id, revision, sequence_id);
+        qicut_cancel_shuttle();
+        qicut_editor::qicut_stop_playback();
+        if !qicut_editor::qicut_start_playback_at_rate(rate as u8, !resume_from_current_playhead)? {
+            return Err("Native A/V shuttle playback did not start".to_owned());
+        }
+        qicut_set_shuttle(rate, project_id, revision, sequence_id);
         if let Some(mut state) = qicut_editor::qicut_lock_state() {
-            state.status = "Playing at 1× with native audio".to_owned();
+            state.status = if rate == 1 {
+                "Playing at 1× with native audio".to_owned()
+            } else {
+                format!("Playing at {rate}× · pitch preserved")
+            };
         }
         return Ok(());
     }
@@ -265,7 +274,7 @@ pub(super) fn qicut_shuttle_tick(hwnd: HWND) -> bool {
         qicut_cancel_shuttle();
         return true;
     }
-    if rate == 1 {
+    if rate > 0 {
         let native_playing = qicut_editor::qicut_native_playback_active();
         if !native_playing {
             qicut_cancel_shuttle();
