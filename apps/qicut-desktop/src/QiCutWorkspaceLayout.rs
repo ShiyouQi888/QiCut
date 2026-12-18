@@ -13,6 +13,7 @@ pub(super) const QICUT_BORDER: COLORREF = 0x0032_2C29;
 pub(super) const QICUT_TEXT: COLORREF = 0x00EB_E8E6;
 pub(super) const QICUT_TEXT_MUTED: COLORREF = 0x009C_908B;
 pub(super) const QICUT_PREVIEW_CONTROLS_MIN_PREVIEW_WIDTH: i32 = 480;
+pub(super) const QICUT_WORKSPACE_FONT_HEIGHT: i32 = -16;
 
 /// Format a timeline timestamp using the sequence's rational frame rate.
 pub(super) fn qicut_timecode(time_us: u64, rate: (u32, u32)) -> String {

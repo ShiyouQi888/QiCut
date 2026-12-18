@@ -23,7 +23,7 @@ use super::qicut_editor::{QiCutDesktopState, QiCutPreviewFrame};
 
 use super::qicut_workspace_layout::{
     QICUT_ACCENT, QICUT_BORDER, QICUT_CANVAS, QICUT_PANEL, QICUT_PANEL_ALT, QICUT_TEXT,
-    QICUT_TEXT_MUTED,
+    QICUT_TEXT_MUTED, QICUT_WORKSPACE_FONT_HEIGHT,
 };
 const QICUT_CLIP_SELECTED: COLORREF = QICUT_ACCENT;
 const QICUT_CAPTION: COLORREF = 0x003C7468;
@@ -166,7 +166,7 @@ pub(super) unsafe fn qicut_draw_workspace(
     state: &QiCutDesktopState,
 ) {
     let mut font = LOGFONTW {
-        lfHeight: -15,
+        lfHeight: QICUT_WORKSPACE_FONT_HEIGHT,
         lfWeight: 400,
         ..LOGFONTW::default()
     };
