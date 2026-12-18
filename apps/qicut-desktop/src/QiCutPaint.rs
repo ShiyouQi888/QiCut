@@ -7246,17 +7246,19 @@ unsafe fn qicut_draw_timeline(
             );
             return;
         };
-        qicut_draw_text(
-            hdc,
-            (right / 2 - 70).max(330),
-            top + 10,
-            &qicut_canvas_truncate(&sequence.name, 20),
-            QICUT_TEXT,
-        );
         let has_range = state
             .timeline_range
             .as_ref()
             .is_some_and(|(range_sequence_id, _)| range_sequence_id == &sequence.id);
+        if right < 1000 {
+            qicut_draw_text(
+                hdc,
+                (right / 2 - 70).max(330),
+                top + 10,
+                &qicut_canvas_truncate(&sequence.name, 20),
+                QICUT_TEXT,
+            );
+        }
         if has_range {
             qicut_fill_rect(
                 hdc,
@@ -7326,13 +7328,15 @@ unsafe fn qicut_draw_timeline(
                 sequence.tracks.len()
             );
             let summary_width = summary.chars().count() as i32 * 7;
-            qicut_draw_text(
-                hdc,
-                (right / 2 - summary_width / 2).max(570),
-                top + 10,
-                &summary,
-                QICUT_TEXT_MUTED,
+            let summary_left_bound = if has_range { 830 } else { track_left + 60 };
+            let summary_right_bound = super::qicut_workspace_layout::QiCutZoomBar::new(right, top)
+                .map_or(right - 12, |bar| bar.left - 12);
+            let summary_center = (summary_left_bound + summary_right_bound).saturating_div(2);
+            let summary_left = (summary_center - summary_width / 2).clamp(
+                summary_left_bound,
+                (summary_right_bound - summary_width).max(summary_left_bound),
             );
+            qicut_draw_text(hdc, summary_left, top + 10, &summary, QICUT_TEXT_MUTED);
         }
         let duration_us = super::qicut_timeline::qicut_timeline_display_duration_us(sequence);
         let timeline_width = (right - track_left - 12).max(1) as f64;
