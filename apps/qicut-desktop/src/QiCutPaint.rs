@@ -2203,7 +2203,7 @@ unsafe fn qicut_draw_inspector(
     };
     let saved = unsafe { SaveDC(hdc) };
     unsafe {
-        IntersectClipRect(hdc, left, 112, right, bottom);
+        IntersectClipRect(hdc, left, 90, right, bottom);
         SetWindowOrgEx(hdc, 0, scroll, std::ptr::null_mut());
     }
     unsafe { qicut_draw_inspector_content(hdc, state, left, right, bottom) };

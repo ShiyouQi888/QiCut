@@ -16378,14 +16378,14 @@ unsafe fn qicut_handle_inspector_wheel(
     let mode = state.inspector_mode;
     if mode == qicut_editor::QiCutDesktopInspectorMode::Transform
         && point.x >= left
-        && point.y >= 112
+        && point.y >= 90
         && point.y < timeline_top
     {
         drop(state);
         let delta = ((wparam >> 16) as i16) as i32;
         let steps = qicut_editor::qicut_inspector_effect_wheel_steps(delta);
         if steps != 0 {
-            let visible = timeline_top.saturating_sub(118).max(1);
+            let visible = timeline_top.saturating_sub(96).max(1);
             let current = qicut_editor::QICUT_INSPECTOR_CONTENT_SCROLL
                 .load(std::sync::atomic::Ordering::Relaxed);
             qicut_editor::QICUT_INSPECTOR_CONTENT_SCROLL.store(
