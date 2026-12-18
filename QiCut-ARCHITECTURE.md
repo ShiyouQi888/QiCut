@@ -298,7 +298,7 @@ OpenAI GPT Image uses the fixed protected api.openai.com image route and imports
 
 ## Native timeline audio waveforms
 
-`QiCutTimelineWaveform.rs` scales waveform peak height from the visible row height. `qicut_request_audio_waveforms` analyzes visible Audio and Video track source ranges through the existing bounded background queue and project cache, filtering out clips whose resolved source has no audio stream. The painter maps trimmed clip source ranges to the cached min/max samples; Audio lanes use the full clip body, while Video clips place the waveform in the lower audio band shared with the gain line and leave the picture thumbnails above it. Gain-line painting and pointer hit testing use the same audio-band geometry.
+`QiCutTimelineWaveform.rs` scales waveform peak height from the visible row height. `qicut_request_audio_waveforms` analyzes visible Audio and Video track source ranges through the existing bounded background queue and project cache, filtering out clips whose resolved source has no audio stream. The painter maps trimmed clip source ranges to cached min/max samples, uses each bin's absolute peak, and draws the envelope upward from the bottom of the audio band as in OpenFilm. Peak height reflects the clip's effective linear gain, including the value being previewed during a gain-line drag, and caps at full scale; a silent clip retains a one-pixel baseline. Audio lanes use the full clip body, while Video clips place the waveform in the lower audio band shared with the gain line and leave picture thumbnails above it. Gain-line painting and pointer hit testing use the same audio-band geometry.
 
 ## Native track organization
 

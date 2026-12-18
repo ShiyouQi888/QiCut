@@ -11,6 +11,7 @@
 - 960 × 720 下，预览栏保留当前时间码。检查器滚动至锚点控件后点击 Y+，截图显示 Y 值增加 10 px，状态栏也确认该修改；同步重绘后菜单、播放按钮和轨道按钮可见。
 - 2026-12-18 当前源码 1440 × 900 截图验证了 Media 搜索占位文字与放大镜、`+ Import`、选中视频后的 X/Y/W/H 深色可编辑字段、温度滑杆，以及预览和时间线的主布局。期间发现变换字段误用了合成文字检查器的子控件 ID；改为独立的 5401–5404 后，四个字段都由正确的 Edit 控件绘制。截图为 `target\QiCut-Workspace-Transform-Fixed-v2.png`，使用两轨 smoke 项目，黑色节目画面和两条轨道不代表目标示例素材或五轨视觉已验收。
 - 2026-12-18 新版原生窗口 1440 × 900 截图验证了按参考图重新排布的 X/Y/W/H、Rotation、Opacity、四项 Color correction 和 Stabilization 区域；通过右侧开关可给选中视频添加可撤销的 `VideoStabilization` 效果，截图确认节目监视器随时间线片段实际渲染。截图为 `target\QiCut-Workspace-Stabilization-On-v5.png`，使用彩条视频与两轨 smoke 工程；该素材只能确认窗口交互与渲染启动，不能证明真实抖动画面的稳定质量。
+- 2026-12-18 对照 OpenFilm `BlockWaveform.tsx` 后，音频峰值改为在轨道底部向上绘制，并随片段增益变化；1440 × 900 原生截图 `target\QiCut-Workspace-Waveform-v6.png` 确认音频轨有底部波形。smoke 音频是近似稳定音调，动态形状、语音和音乐素材的视觉验收仍未完成。
 - 截图使用 QiCut-Capture-Desktop.ps1。脚本只检查空白图像，不能自动判断按钮功能或布局是否正确。
 
 ## 尚未通过的项目

@@ -8650,6 +8650,8 @@ unsafe fn qicut_draw_track_row(
                         row_height_px: clip_audio_bottom.saturating_sub(audio_band_top),
                         source_in_us,
                         source_out_us,
+                        volume: qicut_editor::qicut_timeline_audio_gain_preview(state, &clip.id)
+                            .unwrap_or(clip.audio_gain),
                     },
                     points,
                 );
@@ -9514,6 +9516,7 @@ struct QiCutAudioWaveformLayout {
     row_height_px: i32,
     source_in_us: u64,
     source_out_us: u64,
+    volume: f64,
 }
 
 unsafe fn qicut_draw_audio_waveform(
@@ -9542,21 +9545,28 @@ unsafe fn qicut_draw_audio_waveform(
             DeleteObject(pen as _);
             return;
         }
-        let center_y = layout.row_y + layout.row_height_px / 2;
         let peak_height = super::qicut_timeline_waveform::qicut_timeline_waveform_peak_height(
             layout.row_height_px,
         );
+        let volume = if layout.volume.is_finite() {
+            layout.volume.clamp(0.0, 100.0) as f32
+        } else {
+            1.0
+        };
+        let bottom_y = layout.row_y + layout.row_height_px - 4;
         for (index, bounds) in columns.into_iter().enumerate() {
             let Some((low, high)) = bounds else {
                 continue;
             };
-            let top = (center_y - (high * peak_height).round() as i32)
-                .clamp(layout.row_y + 4, layout.row_y + layout.row_height_px - 4);
-            let bottom = (center_y - (low * peak_height).round() as i32)
-                .clamp(layout.row_y + 4, layout.row_y + layout.row_height_px - 4);
+            let amplitude = low.abs().max(high.abs()).clamp(0.0, 1.0);
+            let level = amplitude * volume;
+            let bar_height = (level.min(1.0) * peak_height).round() as i32;
+            let top = bottom_y
+                .saturating_sub(bar_height.max(1))
+                .clamp(layout.row_y + 4, bottom_y);
             let x = layout.left + index as i32;
-            let _ = MoveToEx(hdc, x, top.min(bottom), std::ptr::null_mut());
-            let _ = LineTo(hdc, x, top.max(bottom) + 1);
+            let _ = MoveToEx(hdc, x, top, std::ptr::null_mut());
+            let _ = LineTo(hdc, x, bottom_y + 1);
         }
         SelectObject(hdc, previous);
         DeleteObject(pen as _);
