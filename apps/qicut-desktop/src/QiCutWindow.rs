@@ -83,7 +83,7 @@ use std::{
     process::Command,
     ptr::{null, null_mut},
     sync::{
-        Mutex,
+        Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -93,8 +93,8 @@ use qicut_project::qicut_timeline_marker_position_us;
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::Gdi::{
-        BeginPaint, ClientToScreen, DC_BRUSH, EndPaint, GetStockObject, HDC, InvalidateRect,
-        PAINTSTRUCT, ScreenToClient, SetBkColor, SetDCBrushColor, SetTextColor, UpdateWindow,
+        BeginPaint, ClientToScreen, CreateSolidBrush, EndPaint, HDC, InvalidateRect, PAINTSTRUCT,
+        ScreenToClient, SetBkColor, SetTextColor, UpdateWindow,
     },
     System::{Com::CoTaskMemFree, LibraryLoader::GetModuleHandleW},
     UI::{
@@ -120,9 +120,9 @@ use windows_sys::Win32::{
             AppendMenuW, CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL, CBN_SELCHANGE,
             CBN_SELENDCANCEL, CBN_SELENDOK, CBS_DROPDOWNLIST, CBS_HASSTRINGS, CS_DBLCLKS,
             CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreatePopupMenu, CreateWindowExW,
-            DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW, EN_CHANGE,
-            ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_WANTRETURN, EnumChildWindows,
-            GetClientRect, GetCursorPos, GetDlgCtrlID, GetDlgItem, GetMessageW,
+            DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW, EN_CHANGE, EN_KILLFOCUS,
+            EN_SETFOCUS, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_WANTRETURN,
+            EnumChildWindows, GetClientRect, GetCursorPos, GetDlgCtrlID, GetDlgItem, GetMessageW,
             GetWindowTextLengthW, GetWindowTextW, HMENU, HTCAPTION, HTCLIENT, IDC_ARROW, IDYES,
             IsZoomed, KillTimer, LoadCursorW, MB_ICONWARNING, MB_YESNO, MF_CHECKED, MF_GRAYED,
             MF_POPUP, MF_SEPARATOR, MF_STRING, MSG, MessageBoxW, MoveWindow, PostMessageW,
@@ -176,6 +176,8 @@ const QICUT_MENU_ROLL_START_LATER: u32 = 0xD513;
 const QICUT_MENU_ROLL_END_EARLIER: u32 = 0xD514;
 const QICUT_MENU_ROLL_END_LATER: u32 = 0xD515;
 static QICUT_MOUSE_LEAVE_TRACKED: AtomicBool = AtomicBool::new(false);
+static QICUT_MEDIA_SEARCH_PLACEHOLDER: AtomicBool = AtomicBool::new(false);
+static QICUT_EDIT_BACKGROUND_BRUSH: OnceLock<isize> = OnceLock::new();
 static QICUT_PREVIEW_FULLSCREEN_RESTORE_MAXIMIZED: AtomicBool = AtomicBool::new(false);
 pub(super) const QICUT_WM_REFRESH: u32 = 0x8000 + 41;
 pub(super) const QICUT_WM_CAPTION_BATCH_SELECTION: u32 = 0x8000 + 48;
@@ -404,7 +406,6 @@ const QICUT_CONTROL_CAPTION_SETTINGS_LABEL: u16 = 4441;
 const QICUT_CONTROL_CAPTION_VISUAL_SHADOW_LAYERS: u16 = 4452;
 const QICUT_CONTROL_CAPTION_VISUAL_SHADOW_LAYERS_LABEL: u16 = 4453;
 const QICUT_EM_SETLIMITTEXT: u32 = 0x00c5;
-const QICUT_EM_SETCUEBANNER: u32 = 0x1501;
 const QICUT_CAPTION_STYLES_TEXT_LIMIT: usize = 65_536;
 const QICUT_CAPTION_SHADOW_LAYERS_TEXT_LIMIT: usize = 8_192;
 const QICUT_CONTROL_KEYFRAME_PROPERTY: u16 = 4210;
@@ -879,8 +880,31 @@ unsafe extern "system" fn qicut_window_proc(
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
                 }
+                if command == QICUT_CONTROL_MEDIA_SEARCH && notification == EN_SETFOCUS as u16 {
+                    if QICUT_MEDIA_SEARCH_PLACEHOLDER.swap(false, Ordering::Relaxed) {
+                        SetWindowTextW(
+                            GetDlgItem(hwnd, i32::from(QICUT_CONTROL_MEDIA_SEARCH)),
+                            qicut_wide("").as_ptr(),
+                        );
+                    }
+                    return 0;
+                }
+                if command == QICUT_CONTROL_MEDIA_SEARCH && notification == EN_KILLFOCUS as u16 {
+                    let search_is_empty = qicut_read_control_text(hwnd, QICUT_CONTROL_MEDIA_SEARCH)
+                        .is_ok_and(|search| search.is_empty());
+                    if search_is_empty {
+                        QICUT_MEDIA_SEARCH_PLACEHOLDER.store(true, Ordering::Relaxed);
+                        SetWindowTextW(
+                            GetDlgItem(hwnd, i32::from(QICUT_CONTROL_MEDIA_SEARCH)),
+                            qicut_wide("Search clips, folders...").as_ptr(),
+                        );
+                    }
+                    return 0;
+                }
                 if command == QICUT_CONTROL_MEDIA_SEARCH && notification == EN_CHANGE as u16 {
-                    if let Ok(search) = qicut_read_control_text(hwnd, command) {
+                    if !QICUT_MEDIA_SEARCH_PLACEHOLDER.load(Ordering::Relaxed)
+                        && let Ok(search) = qicut_read_control_text(hwnd, command)
+                    {
                         qicut_editor::qicut_update_media_search(search);
                     }
                     qicut_layout_media_controls(hwnd);
@@ -1042,10 +1066,20 @@ unsafe extern "system" fn qicut_window_proc(
             }
             WM_CTLCOLOREDIT => {
                 let dc = wparam as HDC;
-                SetTextColor(dc, qicut_workspace_layout::QICUT_TEXT);
+                let is_placeholder = lparam as HWND
+                    == GetDlgItem(hwnd, i32::from(QICUT_CONTROL_MEDIA_SEARCH))
+                    && QICUT_MEDIA_SEARCH_PLACEHOLDER.load(Ordering::Relaxed);
+                SetTextColor(
+                    dc,
+                    if is_placeholder {
+                        qicut_workspace_layout::QICUT_TEXT_MUTED
+                    } else {
+                        qicut_workspace_layout::QICUT_TEXT
+                    },
+                );
                 SetBkColor(dc, qicut_workspace_layout::QICUT_CANVAS);
-                SetDCBrushColor(dc, qicut_workspace_layout::QICUT_CANVAS);
-                GetStockObject(DC_BRUSH) as LRESULT
+                *QICUT_EDIT_BACKGROUND_BRUSH
+                    .get_or_init(|| CreateSolidBrush(qicut_workspace_layout::QICUT_CANVAS) as isize)
             }
             WM_DRAWITEM => {
                 if qicut_toolbar::qicut_draw_item(wparam as u16, lparam as *const DRAWITEMSTRUCT)
@@ -1089,6 +1123,12 @@ unsafe extern "system" fn qicut_window_proc(
                 }
                 if qicut_editor::qicut_clear_timeline_skim_preview() {
                     InvalidateRect(hwnd, null(), 0);
+                }
+                let click_x = (lparam as i16) as i32;
+                let click_y = ((lparam >> 16) as i16) as i32;
+                if (16..48).contains(&click_x) && (94..126).contains(&click_y) {
+                    SetFocus(GetDlgItem(hwnd, i32::from(QICUT_CONTROL_MEDIA_SEARCH)));
+                    return 0;
                 }
                 SetFocus(hwnd);
                 if qicut_color_white_balance_view::qicut_handle_preview_point_click(
@@ -3878,13 +3918,9 @@ unsafe fn qicut_create_media_controls(hwnd: HWND) {
     }
     let search = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_MEDIA_SEARCH)) };
     let search_placeholder = qicut_wide("Search clips, folders...");
+    QICUT_MEDIA_SEARCH_PLACEHOLDER.store(true, Ordering::Relaxed);
     unsafe {
-        SendMessageW(
-            search,
-            QICUT_EM_SETCUEBANNER,
-            0,
-            search_placeholder.as_ptr() as LPARAM,
-        );
+        SetWindowTextW(search, search_placeholder.as_ptr());
     }
     unsafe {
         CreateWindowExW(
@@ -4363,7 +4399,7 @@ unsafe fn qicut_layout_media_controls(hwnd: HWND) {
             })
             .as_ptr(),
         );
-        MoveWindow(search, 42, 100, (controls_width - 124).max(1), 20, 1);
+        MoveWindow(search, 48, 100, (controls_width - 143).max(1), 20, 1);
         MoveWindow(stop_preview, 8 + controls_width - 44, 184, 40, 24, 1);
         MoveWindow(pause_preview, 8 + controls_width - 92, 184, 44, 24, 1);
         SetWindowTextW(

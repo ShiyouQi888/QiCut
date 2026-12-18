@@ -10,10 +10,11 @@ use windows_sys::Win32::{
     Foundation::{COLORREF, POINT, RECT},
     Graphics::Gdi::{
         BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateFontIndirectW, CreatePen, CreateSolidBrush,
-        DIB_RGB_COLORS, DeleteObject, FillRect, GM_ADVANCED, GetStockObject, IntersectClipRect,
-        LOGFONTW, LineTo, MoveToEx, NULL_BRUSH, PS_DOT, PS_SOLID, Polygon, RestoreDC, RoundRect,
-        SRCCOPY, SaveDC, SelectObject, SetBkMode, SetGraphicsMode, SetTextColor, SetWindowOrgEx,
-        SetWorldTransform, StretchDIBits, TRANSPARENT, TextOutW, XFORM,
+        DIB_RGB_COLORS, DeleteObject, Ellipse, FillRect, GM_ADVANCED, GetStockObject,
+        IntersectClipRect, LOGFONTW, LineTo, MoveToEx, NULL_BRUSH, PS_DOT, PS_SOLID, Polygon,
+        RestoreDC, RoundRect, SRCCOPY, SaveDC, SelectObject, SetBkMode, SetGraphicsMode,
+        SetTextColor, SetWindowOrgEx, SetWorldTransform, StretchDIBits, TRANSPARENT, TextOutW,
+        XFORM,
     },
 };
 
@@ -1513,7 +1514,7 @@ unsafe fn qicut_draw_media_panel(
         };
         qicut_fill_rect(hdc, search, QICUT_CANVAS);
         qicut_draw_panel_border(hdc, search);
-        qicut_draw_text(hdc, 24, 101, "⌕", QICUT_TEXT_MUTED);
+        qicut_draw_search_icon(hdc, 24, 101, QICUT_TEXT_MUTED);
         if let Some(project) = state.project.as_ref() {
             let filter = state.media_search.trim().to_lowercase();
             let assets: Vec<_> = project
@@ -10210,6 +10211,28 @@ unsafe fn qicut_fill_rect(
             FillRect(hdc, &rect, brush);
             DeleteObject(brush.cast());
         }
+    }
+}
+
+unsafe fn qicut_draw_search_icon(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    x: i32,
+    y: i32,
+    color: COLORREF,
+) {
+    let pen = unsafe { CreatePen(PS_SOLID, 2, color) };
+    if pen.is_null() {
+        return;
+    }
+    let previous_pen = unsafe { SelectObject(hdc, pen.cast()) };
+    let previous_brush = unsafe { SelectObject(hdc, GetStockObject(NULL_BRUSH)) };
+    unsafe {
+        Ellipse(hdc, x, y, x + 9, y + 9);
+        MoveToEx(hdc, x + 7, y + 7, std::ptr::null_mut());
+        LineTo(hdc, x + 12, y + 12);
+        SelectObject(hdc, previous_brush);
+        SelectObject(hdc, previous_pen);
+        DeleteObject(pen.cast());
     }
 }
 
