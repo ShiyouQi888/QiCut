@@ -100,6 +100,8 @@ mod qicut_openai_service;
 mod qicut_openai_speech;
 #[path = "QiCutOpenFilmJobs.rs"]
 mod qicut_openfilm_jobs;
+#[path = "QiCutOpenFilmModelForm.rs"]
+mod qicut_openfilm_model_form;
 #[path = "QiCutOpenFilmRuntime.rs"]
 mod qicut_openfilm_runtime;
 #[path = "QiCutOpenRouterImage.rs"]
@@ -2177,6 +2179,21 @@ pub struct QiCutOpenFilmModelsInput {
     /// Stable service ID returned by service.list. Its configured base URL must be the exact https://openfilm.dev origin.
     #[schemars(length(min = 1, max = 64))]
     pub service_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutOpenFilmModelFormInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+    /// Stable service ID returned by service.list, configured for exactly https://openfilm.dev.
+    #[schemars(length(min = 1, max = 64))]
+    pub service_id: String,
+    /// OpenFilm generation operation: tts, voice, sfx, music, asr, image-search, image, or video.
+    #[schemars(length(min = 1, max = 24))]
+    pub verb: String,
+    /// Exact live model ID from media.openfilm_models; voice uses the tts model catalog.
+    #[schemars(length(min = 1, max = 512))]
+    pub model_id: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -7440,6 +7457,7 @@ impl QiCutMcpServer {
                 "clip.apply_community_page",
                 "clip.apply_community_template",
                 "media.openfilm_models",
+                "media.openfilm_model_form",
                 "media.openfilm_run",
                 "media.openfilm_run_status",
                 "media.openfilm_run_take",
@@ -7706,12 +7724,12 @@ impl QiCutMcpServer {
             ],
             "partially_available": [{
                 "feature": "media.openfilm_account_backed_provider",
-                "available_tools": ["media.openfilm_models", "media.openfilm_run", "media.openfilm_run_status", "media.openfilm_run_take", "media.openfilm_run_place"],
+                "available_tools": ["media.openfilm_models", "media.openfilm_model_form", "media.openfilm_run", "media.openfilm_run_status", "media.openfilm_run_take", "media.openfilm_run_place"],
                 "account_key": "ofk_ keys are stored in QiCut's DPAPI-protected service settings; browser sign-in is not required",
                 "model_kinds": ["tts", "sfx", "music", "asr", "image-search", "image", "video"],
-                "implemented": ["live model discovery", "cost-approved idempotent run reservation", "registered project-asset upload", "async recovery and status polling", "signed result download without forwarding account credentials", "generated image/audio/video import", "bounded text transcript return", "post-import run acknowledgement", "optional revision-checked idempotent timeline placement with durable plan recovery"],
+                "implemented": ["live model discovery", "host-renderable bounded argument forms generated from a selected live model specification", "cost-approved idempotent run reservation", "registered project-asset upload", "async recovery and status polling", "signed result download without forwarding account credentials", "generated image/audio/video import", "bounded text transcript return", "post-import run acknowledgement", "optional revision-checked idempotent timeline placement with durable plan recovery"],
                 "limits": {"input_assets": 32, "input_file_bytes": 209715200, "input_total_bytes": 1073741824, "legacy_inline_upload_total_bytes": 50331648, "outputs": 32, "audio_or_image_output_bytes": 67108864, "video_output_bytes": 209715200},
-                "not_yet_available": ["live provider-model argument form generation from model specs"]
+                "not_yet_available": ["browser OAuth", "native desktop rendering of provider-model forms"]
             }, {
                 "feature": "masks.custom_css",
                 "openfilm_round_trip": "static clip/page declarations are retained and re-emitted",
@@ -17893,6 +17911,63 @@ impl QiCutMcpServer {
                 "omitted_oversized_specs": catalog.omitted_oversized_specs,
                 "models": catalog.models
             })),
+            Ok(Err(QiCutServiceError::InvalidOpenFilmModelCatalog(message))) => {
+                Self::response_error("INVALID_OPENFILM_MODEL_CATALOG", message)
+            }
+            Ok(Err(error)) => Self::response_error("OPENFILM_MODELS_FAILED", error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "media.openfilm_model_form",
+        description = "Build a bounded, host-renderable request form for one exact model in the live OpenFilm catalog. Supply the verb and model ID returned by media.openfilm_models; voice uses the tts catalog. The result describes provider argument fields, model-supported choices and required QiCut asset input kinds, plus how to map selections into media.openfilm_run. This is a read-only catalog request and does not submit work or incur generation cost. New runs still require explicit user cost approval.",
+        annotations(read_only_hint = true)
+    )]
+    async fn media_openfilm_model_form(
+        &self,
+        Parameters(input): Parameters<QiCutOpenFilmModelFormInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let catalog_kind = match input.verb.as_str() {
+            "tts" | "voice" => "tts",
+            "sfx" | "music" | "asr" | "image-search" | "image" | "video" => input.verb.as_str(),
+            _ => {
+                return Self::response_error(
+                    "OPENFILM_VERB_UNSUPPORTED",
+                    "verb must be one of tts, voice, sfx, music, asr, image-search, image, or video",
+                );
+            }
+        };
+        let service_id = input.service_id.clone();
+        let model_id = input.model_id.clone();
+        let task = tokio::task::spawn_blocking(move || {
+            QiCutServiceStore::for_current_user()?.openfilm_models(&service_id)
+        });
+        match task.await {
+            Ok(Ok(catalog)) => {
+                let Some(model) = catalog
+                    .models
+                    .get(catalog_kind)
+                    .and_then(|models| models.iter().find(|model| model.id == model_id))
+                else {
+                    return Self::response_error(
+                        "OPENFILM_MODEL_UNAVAILABLE",
+                        format!(
+                            "model `{}` is not currently offered by OpenFilm for `{catalog_kind}`",
+                            input.model_id
+                        ),
+                    );
+                };
+                Self::response_ok(json!({
+                    "project_id": input.project_id,
+                    "service_id": input.service_id,
+                    "origin": "https://openfilm.dev",
+                    "form": qicut_openfilm_model_form::qicut_openfilm_model_form(&input.verb, model)
+                }))
+            }
             Ok(Err(QiCutServiceError::InvalidOpenFilmModelCatalog(message))) => {
                 Self::response_error("INVALID_OPENFILM_MODEL_CATALOG", message)
             }
