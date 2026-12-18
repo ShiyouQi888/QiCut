@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 
+use serde::{Deserialize, Serialize};
+
 use qicut_project::{
     QiCutAssetKind, QiCutClip, QiCutClipSource, QiCutProject, QiCutRational, QiCutTrackKind,
     qicut_snap_clip_start_for_duration,
@@ -22,7 +24,7 @@ pub struct QiCutMediaImportPlacementOptions {
 }
 
 /// Placement information for one imported asset.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct QiCutMediaImportPlacement {
     pub asset_id: String,
     pub clip_id: String,

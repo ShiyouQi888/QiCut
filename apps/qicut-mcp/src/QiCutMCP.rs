@@ -214,7 +214,9 @@ use qicut_openfilm::{
     qicut_openfilm_export_editable_composition_ids, qicut_openfilm_export_lut_ids,
     qicut_openfilm_export_role_lut_ctf,
 };
-use qicut_openfilm_jobs::{QiCutOpenFilmJob, QiCutOpenFilmJobs};
+use qicut_openfilm_jobs::{
+    QiCutOpenFilmJob, QiCutOpenFilmJobs, QiCutOpenFilmTimelinePlacement, QiCutOpenFilmTimelinePlan,
+};
 use qicut_openfilm_runtime::{
     QiCutOpenFilmInputRef, QiCutOpenFilmRemoteFile, QiCutOpenFilmSubmitRequest,
     qicut_openfilm_acknowledge, qicut_openfilm_download_file, qicut_openfilm_job_summary,
@@ -346,6 +348,210 @@ fn qicut_openfilm_import_operation_id(operation_id: &str, output_index: usize) -
         let _ = write!(&mut hex, "{byte:02x}");
     }
     format!("qicut-openfilm-import-{hex}")
+}
+
+fn qicut_openfilm_placement_digest(operation_id: &str) -> String {
+    let mut digest = Sha256::new();
+    digest.update(b"QiCut OpenFilm timeline placement\0");
+    digest.update(operation_id.as_bytes());
+    digest
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn qicut_openfilm_placement_operation_id(operation_id: &str) -> String {
+    format!(
+        "qicut-openfilm-placement-{}",
+        qicut_openfilm_placement_digest(operation_id)
+    )
+}
+
+fn qicut_openfilm_placement_clip_id_prefix(operation_id: &str) -> String {
+    let digest = qicut_openfilm_placement_digest(operation_id);
+    format!("qicut_openfilm_{}", &digest[..32])
+}
+
+fn qicut_openfilm_place_outputs(
+    store: &QiCutProjectStore,
+    jobs: &QiCutOpenFilmJobs,
+    project: &QiCutProject,
+    input: QiCutOpenFilmPlaceInput,
+) -> Result<Value, (String, String)> {
+    let job = jobs
+        .get(&project.project_id, &input.operation_id)
+        .map_err(|error| ("OPENFILM_JOB_ERROR".to_owned(), error.to_owned()))?
+        .ok_or_else(|| {
+            (
+                "JOB_NOT_FOUND".to_owned(),
+                format!(
+                    "OpenFilm operation `{}` was not found in this project",
+                    input.operation_id
+                ),
+            )
+        })?;
+    if job.status != "imported" || !job.acknowledged {
+        return Err((
+            "OPENFILM_OUTPUTS_PENDING".to_owned(),
+            "take and acknowledge the completed OpenFilm run before placing its media".to_owned(),
+        ));
+    }
+    let placement = QiCutOpenFilmTimelinePlacement {
+        sequence_id: input.sequence_id.clone(),
+        track_id: input.track_id.clone(),
+        start_us: input.start_us,
+    };
+    if job
+        .timeline_placement
+        .as_ref()
+        .is_some_and(|saved| saved != &placement)
+    {
+        return Err((
+            "PLACEMENT_CONFLICT".to_owned(),
+            "this OpenFilm run already has a different durable timeline placement request"
+                .to_owned(),
+        ));
+    }
+    if job.timeline_placement_completed {
+        return Ok(json!({
+            "operation_id": job.operation_id,
+            "timeline_placement": placement,
+            "timeline_placement_completed": true,
+            "already_placed": true,
+            "placements": job.timeline_plan.as_ref().map(|plan| &plan.placements),
+            "project_revision": project.revision
+        }));
+    }
+    if project.revision != input.expected_revision {
+        return Err((
+            "REVISION_CONFLICT".to_owned(),
+            format!(
+                "expected project revision {}, current revision is {}",
+                input.expected_revision, project.revision
+            ),
+        ));
+    }
+
+    let proposed_plan = if let Some(saved_plan) = job.timeline_plan.clone() {
+        saved_plan
+    } else {
+        let mut entries = Vec::new();
+        for (index, output) in job.outputs.iter().enumerate() {
+            if output.text_content.is_some() {
+                continue;
+            }
+            if !output.imported {
+                return Err((
+                    "OPENFILM_OUTPUTS_PENDING".to_owned(),
+                    format!("OpenFilm output `{}` has not been imported", output.path),
+                ));
+            }
+            let kind = output
+                .imported_kind
+                .or_else(|| qicut_openfilm_kind(output.content_type.as_deref(), &output.path))
+                .ok_or_else(|| {
+                    (
+                        "OPENFILM_OUTPUT_KIND_UNSUPPORTED".to_owned(),
+                        format!(
+                            "QiCut cannot place OpenFilm output `{}` on a timeline",
+                            output.path
+                        ),
+                    )
+                })?;
+            let asset = project
+                .assets
+                .iter()
+                .find(|asset| asset.id == output.asset_id)
+                .ok_or_else(|| {
+                    (
+                        "ASSET_NOT_FOUND".to_owned(),
+                        format!("imported OpenFilm asset `{}` is missing", output.asset_id),
+                    )
+                })?;
+            if !qicut_openfilm_imported_asset_matches(asset, &job, index, kind) {
+                return Err((
+                    "OPENFILM_ASSET_ID_CONFLICT".to_owned(),
+                    format!(
+                        "asset `{}` no longer matches this OpenFilm run output",
+                        output.asset_id
+                    ),
+                ));
+            }
+            entries.push(QiCutMediaImportBatchEntry {
+                asset_id: asset.id.clone(),
+                source_path: asset.relative_path.clone(),
+                kind,
+                duration_us: asset.duration_us,
+                media_dimensions: asset.media_dimensions,
+                media_probe: asset.media_probe.clone(),
+                provenance: asset.provenance.clone(),
+            });
+        }
+        if entries.is_empty() {
+            return Err((
+                "OPENFILM_NO_MEDIA_OUTPUTS".to_owned(),
+                "this OpenFilm run contains only text outputs and has no media to place".to_owned(),
+            ));
+        }
+        let options = QiCutMediaImportPlacementOptions {
+            track_id: input.track_id.clone(),
+            start_us: Some(input.start_us),
+            require_track: input.track_id.is_some(),
+            snap_tolerance_us: None,
+        };
+        let plan = qicut_plan_media_import_timeline(
+            project,
+            &input.sequence_id,
+            &entries,
+            0,
+            &qicut_openfilm_placement_clip_id_prefix(&input.operation_id),
+            &options,
+        )
+        .map_err(|message| ("INVALID_OPERATION".to_owned(), message))?;
+        QiCutOpenFilmTimelinePlan {
+            clip_batches: plan.batches,
+            placements: plan.placements,
+        }
+    };
+    let durable_plan = jobs
+        .reserve_timeline_placement(
+            &project.project_id,
+            &input.operation_id,
+            placement.clone(),
+            proposed_plan,
+        )
+        .map_err(|error| {
+            let code = if error == "PLACEMENT_CONFLICT" {
+                "PLACEMENT_CONFLICT"
+            } else {
+                "OPENFILM_JOB_ERROR"
+            };
+            (code.to_owned(), error.to_owned())
+        })?;
+    let mutation = store
+        .apply(
+            &qicut_openfilm_placement_operation_id(&input.operation_id),
+            input.expected_revision,
+            QiCutEditCommand::AddTimelineContentToTracks {
+                sequence_id: placement.sequence_id.clone(),
+                clip_batches: durable_plan.clip_batches.clone(),
+                caption_batches: Vec::new(),
+                transition_batches: Vec::new(),
+            },
+        )
+        .map_err(|error| (error.code().to_owned(), error.to_string()))?;
+    jobs.mark_timeline_placement_completed(&project.project_id, &input.operation_id)
+        .map_err(|error| ("OPENFILM_JOB_ERROR".to_owned(), error.to_owned()))?;
+    Ok(json!({
+        "operation_id": job.operation_id,
+        "timeline_placement": placement,
+        "timeline_placement_completed": true,
+        "already_placed": false,
+        "project_revision": mutation.revision_after,
+        "placements": durable_plan.placements,
+        "mutation": mutation
+    }))
 }
 
 fn qicut_openfilm_asset_provenance(
@@ -2030,6 +2236,24 @@ pub struct QiCutOpenFilmTakeInput {
     pub operation_id: String,
     /// Required current revision before QiCut imports generated media into the project.
     pub expected_revision: u64,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutOpenFilmPlaceInput {
+    pub project_id: String,
+    /// Stable operation ID returned by `media.openfilm_run`.
+    #[schemars(length(min = 1, max = 128))]
+    pub operation_id: String,
+    /// Current project revision from `project.inspect`.
+    pub expected_revision: u64,
+    /// Destination sequence ID.
+    #[schemars(length(min = 1, max = 128))]
+    pub sequence_id: String,
+    /// Optional strict media track. When omitted, QiCut selects the first enabled compatible track per media kind.
+    #[schemars(length(min = 1, max = 128))]
+    pub track_id: Option<String>,
+    /// Timeline insertion start in integer microseconds. Outputs on each track are placed sequentially from here.
+    pub start_us: u64,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -7219,6 +7443,7 @@ impl QiCutMcpServer {
                 "media.openfilm_run",
                 "media.openfilm_run_status",
                 "media.openfilm_run_take",
+                "media.openfilm_run_place",
                 "media.provider_catalog",
                 "media.thumbnail",
                 "media.waveform",
@@ -7481,12 +7706,12 @@ impl QiCutMcpServer {
             ],
             "partially_available": [{
                 "feature": "media.openfilm_account_backed_provider",
-                "available_tools": ["media.openfilm_models", "media.openfilm_run", "media.openfilm_run_status", "media.openfilm_run_take"],
+                "available_tools": ["media.openfilm_models", "media.openfilm_run", "media.openfilm_run_status", "media.openfilm_run_take", "media.openfilm_run_place"],
                 "account_key": "ofk_ keys are stored in QiCut's DPAPI-protected service settings; browser sign-in is not required",
                 "model_kinds": ["tts", "sfx", "music", "asr", "image-search", "image", "video"],
-                "implemented": ["live model discovery", "cost-approved idempotent run reservation", "registered project-asset upload", "async recovery and status polling", "signed result download without forwarding account credentials", "generated image/audio/video import", "bounded text transcript return", "post-import run acknowledgement"],
+                "implemented": ["live model discovery", "cost-approved idempotent run reservation", "registered project-asset upload", "async recovery and status polling", "signed result download without forwarding account credentials", "generated image/audio/video import", "bounded text transcript return", "post-import run acknowledgement", "optional revision-checked idempotent timeline placement with durable plan recovery"],
                 "limits": {"input_assets": 32, "input_file_bytes": 209715200, "input_total_bytes": 1073741824, "legacy_inline_upload_total_bytes": 50331648, "outputs": 32, "audio_or_image_output_bytes": 67108864, "video_output_bytes": 209715200},
-                "not_yet_available": ["automatic insertion of generated assets into a timeline", "live provider-model argument form generation from model specs"]
+                "not_yet_available": ["live provider-model argument form generation from model specs"]
             }, {
                 "feature": "masks.custom_css",
                 "openfilm_round_trip": "static clip/page declarations are retained and re-emitted",
@@ -17936,6 +18161,7 @@ impl QiCutMcpServer {
                 &project.project_id,
                 &input.operation_id,
                 index,
+                kind,
             ) {
                 return Self::response_error("OPENFILM_JOB_ERROR", error);
             }
@@ -17986,6 +18212,32 @@ impl QiCutMcpServer {
         let mut summary = qicut_openfilm_job_summary(&job);
         summary["project_revision"] = json!(project.revision);
         Self::response_ok(summary)
+    }
+
+    #[tool(
+        name = "media.openfilm_run_place",
+        description = "Optionally place media already imported by media.openfilm_run_take into one sequence. Supply the latest project revision, destination sequence ID, integer start_us, and optionally a strict compatible track_id. Without track_id QiCut selects the first enabled compatible track per media kind; outputs are arranged sequentially on each track. The exact clip plan is journaled before one undoable AddTimelineContentToTracks transaction, so repeating the same request or recovering after a process interruption cannot insert duplicate clips. A completed placement is a no-op on retry. This tool does not contact OpenFilm, generate media, or incur provider cost.",
+        annotations(destructive_hint = true)
+    )]
+    async fn media_openfilm_run_place(
+        &self,
+        Parameters(input): Parameters<QiCutOpenFilmPlaceInput>,
+    ) -> Json<QiCutToolResponse> {
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        let store = self.store.clone();
+        let jobs = self.openfilm_jobs.clone();
+        match tokio::task::spawn_blocking(move || {
+            qicut_openfilm_place_outputs(&store, &jobs, &project, input)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err((code, message))) => Self::response_error(code, message),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
     }
 
     #[tool(

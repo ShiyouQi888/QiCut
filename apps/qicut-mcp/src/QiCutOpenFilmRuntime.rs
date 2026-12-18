@@ -120,6 +120,9 @@ pub(super) fn qicut_openfilm_submit(
         files_unavailable: false,
         acknowledged: false,
         acknowledgement_supported: None,
+        timeline_placement: None,
+        timeline_plan: None,
+        timeline_placement_completed: false,
         created_at_unix_ms: qicut_openfilm_now_ms(),
         updated_at_unix_ms: qicut_openfilm_now_ms(),
     };
@@ -506,6 +509,7 @@ fn qicut_openfilm_apply_remote_response(
             asset_id: format!("{}-{:02}", job.asset_id_prefix, index + 1),
             content_type: file.content_type.clone(),
             text_content: None,
+            imported_kind: None,
             imported: false,
         })
         .collect::<Vec<_>>();
@@ -1346,11 +1350,14 @@ pub(super) fn qicut_openfilm_job_summary(job: &QiCutOpenFilmJob) -> Value {
             "asset_id": output.asset_id,
             "content_type": output.content_type,
             "imported": output.imported,
+            "kind": output.imported_kind,
             "text_content": output.text_content
         })).collect::<Vec<_>>(),
         "receipt": job.receipt,
         "acknowledged": job.acknowledged,
-        "acknowledgement_supported": job.acknowledgement_supported
+        "acknowledgement_supported": job.acknowledgement_supported,
+        "timeline_placement": job.timeline_placement,
+        "timeline_placement_completed": job.timeline_placement_completed
     })
 }
 

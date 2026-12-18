@@ -9,6 +9,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use qicut_core::{QiCutMediaImportPlacement, QiCutTrackClipBatch};
+use qicut_project::QiCutAssetKind;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tempfile::Builder;
@@ -21,6 +23,7 @@ const QICUT_OPENFILM_JOURNAL_LIMIT_BYTES: u64 = 16 << 20;
 const QICUT_OPENFILM_ARGUMENT_LIMIT_BYTES: usize = 64 << 10;
 const QICUT_OPENFILM_RECEIPT_LIMIT_BYTES: usize = 1 << 20;
 const QICUT_OPENFILM_OUTPUT_LIMIT: usize = 32;
+const QICUT_OPENFILM_PLACEMENT_LIMIT_BYTES: usize = 1 << 20;
 
 #[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
 pub(super) struct QiCutOpenFilmInputFile {
@@ -38,8 +41,23 @@ pub(super) struct QiCutOpenFilmOutput {
     pub(super) content_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) text_content: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) imported_kind: Option<QiCutAssetKind>,
     #[serde(default)]
     pub(super) imported: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub(super) struct QiCutOpenFilmTimelinePlacement {
+    pub(super) sequence_id: String,
+    pub(super) track_id: Option<String>,
+    pub(super) start_us: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(super) struct QiCutOpenFilmTimelinePlan {
+    pub(super) clip_batches: Vec<QiCutTrackClipBatch>,
+    pub(super) placements: Vec<QiCutMediaImportPlacement>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -64,6 +82,12 @@ pub(super) struct QiCutOpenFilmJob {
     pub(super) acknowledged: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) acknowledgement_supported: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) timeline_placement: Option<QiCutOpenFilmTimelinePlacement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) timeline_plan: Option<QiCutOpenFilmTimelinePlan>,
+    #[serde(default)]
+    pub(super) timeline_placement_completed: bool,
     pub(super) created_at_unix_ms: u128,
     pub(super) updated_at_unix_ms: u128,
 }
@@ -257,6 +281,7 @@ impl QiCutOpenFilmJobs {
         project_id: &str,
         operation_id: &str,
         output_index: usize,
+        kind: QiCutAssetKind,
     ) -> Result<(), &'static str> {
         self.update(project_id, operation_id, |job| {
             if job.status != "completed" {
@@ -264,6 +289,7 @@ impl QiCutOpenFilmJobs {
             }
             let output = job.outputs.get_mut(output_index).ok_or("JOB_NOT_FOUND")?;
             output.imported = true;
+            output.imported_kind = Some(kind);
             job.updated_at_unix_ms = qicut_openfilm_now_ms();
             Ok(())
         })
@@ -309,6 +335,78 @@ impl QiCutOpenFilmJobs {
             job.acknowledgement_supported = Some(acknowledgement_supported);
             job.status = "imported".to_owned();
             job.updated_at_unix_ms = qicut_openfilm_now_ms();
+            Ok(())
+        })
+    }
+
+    pub(super) fn reserve_timeline_placement(
+        &self,
+        project_id: &str,
+        operation_id: &str,
+        placement: QiCutOpenFilmTimelinePlacement,
+        plan: QiCutOpenFilmTimelinePlan,
+    ) -> Result<QiCutOpenFilmTimelinePlan, &'static str> {
+        if placement.sequence_id.is_empty()
+            || placement.sequence_id.len() > 128
+            || placement.sequence_id.chars().any(char::is_control)
+            || placement.track_id.as_ref().is_some_and(|track_id| {
+                track_id.is_empty()
+                    || track_id.len() > 128
+                    || track_id.chars().any(char::is_control)
+            })
+        {
+            return Err("INVALID_PLACEMENT");
+        }
+        if plan.placements.is_empty()
+            || plan.placements.len() > QICUT_OPENFILM_OUTPUT_LIMIT
+            || plan.clip_batches.is_empty()
+            || plan.clip_batches.len() > QICUT_OPENFILM_OUTPUT_LIMIT
+            || !serde_json::to_vec(&plan)
+                .is_ok_and(|bytes| bytes.len() <= QICUT_OPENFILM_PLACEMENT_LIMIT_BYTES)
+        {
+            return Err("INVALID_PLACEMENT");
+        }
+        let mut reserved_plan = None;
+        self.update(project_id, operation_id, |job| {
+            if job.status != "imported" || !job.acknowledged {
+                return Err("JOB_STATE_CONFLICT");
+            }
+            match &job.timeline_placement {
+                Some(existing) if existing != &placement => return Err("PLACEMENT_CONFLICT"),
+                Some(_) => {
+                    let saved = job.timeline_plan.as_ref().ok_or("JOB_JOURNAL_ERROR")?;
+                    reserved_plan = Some(saved.clone());
+                    return Ok(());
+                }
+                None => {
+                    job.timeline_placement = Some(placement);
+                    job.timeline_plan = Some(plan.clone());
+                    reserved_plan = Some(plan.clone());
+                }
+            }
+            job.updated_at_unix_ms = qicut_openfilm_now_ms();
+            Ok(())
+        })?;
+        reserved_plan.ok_or("JOB_JOURNAL_ERROR")
+    }
+
+    pub(super) fn mark_timeline_placement_completed(
+        &self,
+        project_id: &str,
+        operation_id: &str,
+    ) -> Result<(), &'static str> {
+        self.update(project_id, operation_id, |job| {
+            if job.status != "imported"
+                || !job.acknowledged
+                || job.timeline_placement.is_none()
+                || job.timeline_plan.is_none()
+            {
+                return Err("JOB_STATE_CONFLICT");
+            }
+            if !job.timeline_placement_completed {
+                job.timeline_placement_completed = true;
+                job.updated_at_unix_ms = qicut_openfilm_now_ms();
+            }
             Ok(())
         })
     }
@@ -457,6 +555,7 @@ fn qicut_openfilm_job_is_valid(job: &QiCutOpenFilmJob) -> bool {
                     .content_type
                     .as_deref()
                     .is_none_or(|content_type| printable(content_type, 128))
+                && (output.imported_kind.is_none() || output.imported)
                 && output.text_content.as_ref().is_none_or(|text| {
                     text.len() <= QICUT_OPENFILM_RECEIPT_LIMIT_BYTES
                         && !text.chars().any(|character| {
@@ -471,6 +570,28 @@ fn qicut_openfilm_job_is_valid(job: &QiCutOpenFilmJob) -> bool {
             || (job.status == "imported" && job.acknowledgement_supported.is_some()))
         && (job.status != "imported"
             || (job.acknowledged && job.outputs.iter().all(|output| output.imported)))
+        && job.timeline_placement.as_ref().is_none_or(|placement| {
+            printable(&placement.sequence_id, 128)
+                && placement
+                    .track_id
+                    .as_deref()
+                    .is_none_or(|track_id| printable(track_id, 128))
+                && job.status == "imported"
+                && job.acknowledged
+        })
+        && job.timeline_plan.as_ref().is_none_or(|plan| {
+            !plan.placements.is_empty()
+                && plan.placements.len() <= QICUT_OPENFILM_OUTPUT_LIMIT
+                && !plan.clip_batches.is_empty()
+                && plan.clip_batches.len() <= QICUT_OPENFILM_OUTPUT_LIMIT
+                && serde_json::to_vec(plan)
+                    .is_ok_and(|bytes| bytes.len() <= QICUT_OPENFILM_PLACEMENT_LIMIT_BYTES)
+                && job.timeline_placement.is_some()
+                && job.status == "imported"
+                && job.acknowledged
+        })
+        && (!job.timeline_placement_completed
+            || (job.timeline_placement.is_some() && job.timeline_plan.is_some()))
         && job.created_at_unix_ms > 0
         && job.updated_at_unix_ms >= job.created_at_unix_ms
 }
