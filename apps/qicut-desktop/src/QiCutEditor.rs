@@ -987,6 +987,8 @@ pub(super) struct QiCutDesktopState {
     pub(super) sequence_settings_open: bool,
     pub(super) media_search: String,
     pub(super) library_tab: usize,
+    pub(super) library_catalog_search: String,
+    pub(super) library_effect_scroll_rows: usize,
     pub(super) library_transition_scroll_rows: usize,
     pub(super) media_asset_scroll: usize,
     pub(super) media_wheel_remainder: i32,
@@ -1116,8 +1118,88 @@ pub(super) struct QiCutDesktopState {
 
 pub(super) fn qicut_set_library_tab(tab: usize) {
     if let Some(mut state) = qicut_lock_state() {
-        state.library_tab = tab.min(4);
+        let next_tab = tab.min(4);
+        if state.library_tab != next_tab {
+            state.library_tab = next_tab;
+            state.media_search.clear();
+            state.library_catalog_search.clear();
+            state.media_asset_scroll = 0;
+            state.library_effect_scroll_rows = 0;
+            state.library_transition_scroll_rows = 0;
+        }
     }
+}
+
+pub(super) fn qicut_update_library_search(search: String) {
+    let search: String = search.chars().take(256).collect();
+    if let Some(mut state) = qicut_lock_state() {
+        state.library_catalog_search = search;
+        state.library_effect_scroll_rows = 0;
+        state.library_transition_scroll_rows = 0;
+    }
+}
+
+pub(super) fn qicut_library_effects(query: &str) -> Vec<&'static QiCutOpenFilmFilterSearchResult> {
+    let query = query.trim().to_lowercase();
+    qicut_color_style_catalog()
+        .iter()
+        .filter(|filter| {
+            query.is_empty()
+                || filter.id.to_lowercase().contains(query.as_str())
+                || filter.group.to_lowercase().contains(query.as_str())
+                || filter.kind.to_lowercase().contains(query.as_str())
+                || filter
+                    .names
+                    .values()
+                    .any(|name| name.to_lowercase().contains(query.as_str()))
+                || filter
+                    .tags
+                    .iter()
+                    .any(|tag| tag.to_lowercase().contains(query.as_str()))
+                || filter
+                    .about
+                    .as_ref()
+                    .is_some_and(|about| about.to_lowercase().contains(query.as_str()))
+        })
+        .collect()
+}
+
+pub(super) fn qicut_library_transitions(
+    query: &str,
+) -> Vec<qicut_project::QiCutTimelineMovePreset> {
+    let query = query.trim().to_lowercase();
+    qicut_project::QiCutTimelineMovePreset::ALL
+        .into_iter()
+        .filter(|preset| {
+            query.is_empty()
+                || preset.label().to_lowercase().contains(query.as_str())
+                || preset
+                    .catalog_name()
+                    .to_lowercase()
+                    .contains(query.as_str())
+                || preset.catalog_id().to_lowercase().contains(query.as_str())
+        })
+        .collect()
+}
+
+pub(super) fn qicut_scroll_effect_library(steps: i32, visible_rows: usize, matching_count: usize) {
+    if steps == 0 {
+        return;
+    }
+    let Some(mut state) = qicut_lock_state() else {
+        return;
+    };
+    let row_count = matching_count.div_ceil(2);
+    let next = if steps > 0 {
+        state
+            .library_effect_scroll_rows
+            .saturating_add(steps as usize)
+    } else {
+        state
+            .library_effect_scroll_rows
+            .saturating_sub(steps.unsigned_abs() as usize)
+    };
+    state.library_effect_scroll_rows = next.min(row_count.saturating_sub(visible_rows));
 }
 
 pub(super) fn qicut_scroll_transition_library(steps: i32, visible_rows: usize) {
@@ -1127,7 +1209,7 @@ pub(super) fn qicut_scroll_transition_library(steps: i32, visible_rows: usize) {
     let Some(mut state) = qicut_lock_state() else {
         return;
     };
-    let row_count = qicut_project::QiCutTimelineMovePreset::ALL
+    let row_count = qicut_library_transitions(&state.library_catalog_search)
         .len()
         .div_ceil(2);
     let next = if steps > 0 {

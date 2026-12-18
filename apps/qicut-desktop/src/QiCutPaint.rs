@@ -1486,6 +1486,10 @@ unsafe fn qicut_draw_media_panel(
             }
         }
         if state.library_tab != 0 {
+            if state.library_tab == 1 {
+                qicut_draw_effect_library(hdc, state, panel_width, bottom);
+                return;
+            }
             if state.library_tab == 2 {
                 qicut_draw_transition_library(hdc, state, panel_width, bottom);
                 return;
@@ -1888,38 +1892,46 @@ unsafe fn qicut_draw_transition_library(
                 } else {
                     0
                 });
-        qicut_draw_text(hdc, 16, 96, "Motion transitions · 26", QICUT_TEXT);
+        qicut_draw_search_icon(hdc, 24, 101, QICUT_TEXT_MUTED);
+        let presets = qicut_editor::qicut_library_transitions(&state.library_catalog_search);
         qicut_draw_text(
             hdc,
             16,
-            116,
+            136,
+            &format!("Transitions · {}", presets.len()),
+            QICUT_TEXT,
+        );
+        qicut_draw_text(
+            hdc,
+            16,
+            156,
             if selected_count == 2 {
-                "Two clips selected · click a preset to apply"
+                "Two clips selected · choose a transition"
             } else {
-                "Select two clips on the timeline to apply"
+                "Select two clips, then choose a transition"
             },
             QICUT_TEXT_MUTED,
         );
         qicut_draw_inspector_button(
             hdc,
             RECT {
-                left: 12,
-                top: 136,
+                left: panel_width - 76,
+                top: 132,
                 right: panel_width - 12,
                 bottom: 164,
             },
-            "Transitions & clip motion…",
+            "More…",
             QICUT_ACCENT,
         );
 
         let content_bottom = bottom - super::qicut_workspace_layout::QICUT_MEDIA_BOTTOM_RESERVE;
-        let row_height = super::qicut_workspace_layout::QICUT_TRANSITION_CARD_HEIGHT
-            + super::qicut_workspace_layout::QICUT_TRANSITION_CARD_GAP;
+        let row_height = super::qicut_workspace_layout::QICUT_LIBRARY_CARD_HEIGHT
+            + super::qicut_workspace_layout::QICUT_LIBRARY_CARD_GAP;
         let visible_rows =
-            ((content_bottom - super::qicut_workspace_layout::QICUT_TRANSITION_CARD_TOP).max(0)
+            ((content_bottom - super::qicut_workspace_layout::QICUT_LIBRARY_CARD_TOP).max(0)
                 / row_height) as usize;
-        let first = state.library_transition_scroll_rows * 2;
-        let presets = QiCutTimelineMovePreset::ALL;
+        let first = state.library_transition_scroll_rows
+            * super::qicut_workspace_layout::QICUT_LIBRARY_CARD_COLUMNS;
         for slot in 0..visible_rows * 2 {
             let Some(preset) = first
                 .checked_add(slot)
@@ -1927,10 +1939,7 @@ unsafe fn qicut_draw_transition_library(
             else {
                 break;
             };
-            let card = super::qicut_workspace_layout::qicut_transition_preset_card_bounds(
-                panel_width,
-                slot,
-            );
+            let card = super::qicut_workspace_layout::qicut_library_card_bounds(panel_width, slot);
             if card.bottom > content_bottom {
                 continue;
             }
@@ -2015,6 +2024,188 @@ unsafe fn qicut_draw_transition_library(
                 &format!("{range_start}–{range_end} / {}", presets.len()),
                 QICUT_TEXT_MUTED,
             );
+        }
+    }
+}
+
+unsafe fn qicut_draw_effect_library(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    state: &QiCutDesktopState,
+    panel_width: i32,
+    bottom: i32,
+) {
+    unsafe {
+        qicut_draw_search_icon(hdc, 24, 101, QICUT_TEXT_MUTED);
+        let filters = qicut_editor::qicut_library_effects(&state.library_catalog_search);
+        let selected_count =
+            state
+                .selected_clip_ids
+                .len()
+                .max(if state.selected_clip_id.is_some() {
+                    1
+                } else {
+                    0
+                });
+        qicut_draw_text(
+            hdc,
+            16,
+            136,
+            &format!("Effects · {} presets", filters.len()),
+            QICUT_TEXT,
+        );
+        qicut_draw_text(
+            hdc,
+            16,
+            156,
+            if selected_count > 0 {
+                "Click a look to apply it to the selection"
+            } else {
+                "Select a clip, then choose a look"
+            },
+            QICUT_TEXT_MUTED,
+        );
+        qicut_draw_inspector_button(
+            hdc,
+            RECT {
+                left: panel_width - 76,
+                top: 132,
+                right: panel_width - 12,
+                bottom: 164,
+            },
+            "More…",
+            QICUT_ACCENT,
+        );
+
+        let content_bottom = bottom - super::qicut_workspace_layout::QICUT_MEDIA_BOTTOM_RESERVE;
+        let row_height = super::qicut_workspace_layout::QICUT_LIBRARY_CARD_HEIGHT
+            + super::qicut_workspace_layout::QICUT_LIBRARY_CARD_GAP;
+        let visible_rows =
+            ((content_bottom - super::qicut_workspace_layout::QICUT_LIBRARY_CARD_TOP).max(0)
+                / row_height) as usize;
+        let first = state.library_effect_scroll_rows
+            * super::qicut_workspace_layout::QICUT_LIBRARY_CARD_COLUMNS;
+        for slot in 0..visible_rows * 2 {
+            let Some(filter) = first.checked_add(slot).and_then(|index| filters.get(index)) else {
+                break;
+            };
+            let card = super::qicut_workspace_layout::qicut_library_card_bounds(panel_width, slot);
+            if card.bottom > content_bottom {
+                continue;
+            }
+            qicut_fill_rect(hdc, card, QICUT_PANEL_ALT);
+            qicut_draw_panel_border(hdc, card);
+
+            let preview = RECT {
+                left: card.left + 7,
+                top: card.top + 7,
+                right: card.left + 55,
+                bottom: card.bottom - 7,
+            };
+            qicut_fill_rect(hdc, preview, QICUT_CANVAS);
+            let [shadow, midtone, highlight] = qicut_library_effect_palette(filter);
+            let strip_height = ((preview.bottom - preview.top - 6) / 3).max(1);
+            for (index, color) in [shadow, midtone, highlight].into_iter().enumerate() {
+                let top = preview.top + 3 + index as i32 * strip_height;
+                qicut_fill_rect(
+                    hdc,
+                    RECT {
+                        left: preview.left + 3,
+                        top,
+                        right: preview.right - 3,
+                        bottom: (top + strip_height - 1).min(preview.bottom - 3),
+                    },
+                    color,
+                );
+            }
+
+            let text_left = preview.right + 8;
+            let text_width = ((card.right - text_left - 6) / 7).max(5) as usize;
+            let name = filter
+                .names
+                .get("en")
+                .or_else(|| filter.names.values().next())
+                .unwrap_or(&filter.id);
+            qicut_draw_text(
+                hdc,
+                text_left,
+                card.top + 13,
+                &qicut_canvas_truncate(name, text_width),
+                QICUT_TEXT,
+            );
+            qicut_draw_text(
+                hdc,
+                text_left,
+                card.top + 37,
+                &format!("{} · {}", filter.group.to_uppercase(), filter.kind),
+                QICUT_TEXT_MUTED,
+            );
+        }
+        let range_start = first + if filters.is_empty() { 0 } else { 1 };
+        let range_end = (first + visible_rows * 2).min(filters.len());
+        if visible_rows > 0 && !filters.is_empty() {
+            qicut_draw_text(
+                hdc,
+                panel_width - 88,
+                content_bottom - 18,
+                &format!("{range_start}–{range_end} / {}", filters.len()),
+                QICUT_TEXT_MUTED,
+            );
+        } else if filters.is_empty() {
+            qicut_draw_text(
+                hdc,
+                16,
+                190,
+                "No effects match this search.",
+                QICUT_TEXT_MUTED,
+            );
+        }
+    }
+}
+
+fn qicut_library_effect_palette(
+    filter: &qicut_media::QiCutOpenFilmFilterSearchResult,
+) -> [COLORREF; 3] {
+    let metadata = format!(
+        "{} {} {} {}",
+        filter.id,
+        filter.group,
+        filter.names.values().cloned().collect::<Vec<_>>().join(" "),
+        filter.tags.join(" ")
+    )
+    .to_lowercase();
+    if ["mono", "black and white", "noir", "silver", "gray", "grey"]
+        .iter()
+        .any(|word| metadata.contains(word))
+    {
+        [0x00303030, 0x00787878, 0x00C8C8C8]
+    } else if ["pink", "rose", "portra", "skin", "blush", "romantic"]
+        .iter()
+        .any(|word| metadata.contains(word))
+    {
+        [0x00724C79, 0x00B582B5, 0x00D8BCE5]
+    } else if ["gold", "warm", "sun", "orange", "autumn", "sepia"]
+        .iter()
+        .any(|word| metadata.contains(word))
+    {
+        [0x003A6AB8, 0x006BA9E5, 0x00AEE0F2]
+    } else if ["green", "nature", "forest", "fresh", "mint", "fuji"]
+        .iter()
+        .any(|word| metadata.contains(word))
+    {
+        [0x00355E25, 0x006DAA40, 0x00C7D58A]
+    } else if ["cool", "cold", "blue", "ocean", "winter", "storm", "night"]
+        .iter()
+        .any(|word| metadata.contains(word))
+    {
+        [0x00933B25, 0x00D06D45, 0x00E5AF78]
+    } else {
+        match filter.group.as_str() {
+            "cinema" => [0x00365B2B, 0x007AA36A, 0x00C7D2A2],
+            "food" => [0x003C518D, 0x006C88D4, 0x00AFC8F0],
+            "scenery" => [0x002D5E42, 0x006CA27A, 0x00B3D4C2],
+            "city" => [0x0077476C, 0x00B563A2, 0x00DBA6D2],
+            "vintage" => [0x003F4E78, 0x007F93BF, 0x00B9C9E5],
+            _ => [0x005C3974, 0x009973B2, 0x00C4A6D7],
         }
     }
 }
