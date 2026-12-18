@@ -34,6 +34,7 @@ const QICUT_CAPTION_TRACK: COLORREF = 0x003C7468;
 const QICUT_CLIP_IMAGE: COLORREF = 0x00705229;
 const QICUT_CLIP_COMPOSITION: COLORREF = 0x006B4A83;
 const QICUT_CLIP_DISABLED: COLORREF = 0x003B3936;
+const QICUT_SAVED_STATUS: COLORREF = 0x00A5D42D;
 
 const QICUT_PANEL_EDGE: COLORREF = QICUT_BORDER;
 const QICUT_COLOR_SCOPE_SIDECAR_WIDTH: i32 = 232;
@@ -236,7 +237,46 @@ unsafe fn qicut_draw_workspace_contents(
             && width >= 1150
         {
             let title = qicut_canvas_truncate(&project.name, 42);
-            qicut_draw_text(hdc, (width / 2 - 60).max(680), 15, &title, QICUT_TEXT);
+            let title_x = (width / 2 - 60).max(680);
+            qicut_draw_text(hdc, title_x, 15, &title, QICUT_TEXT);
+            let title_width = title
+                .chars()
+                .map(|character| if character.is_ascii() { 8 } else { 15 })
+                .sum::<i32>();
+            let status_x = title_x + title_width + 16;
+            if status_x + 96 < width - 208 {
+                let status_color = if state.busy {
+                    QICUT_ACCENT
+                } else {
+                    QICUT_SAVED_STATUS
+                };
+                let status_brush = CreateSolidBrush(status_color);
+                let status_pen = CreatePen(PS_SOLID, 1, status_color);
+                if !status_brush.is_null() && !status_pen.is_null() {
+                    let old_brush = SelectObject(hdc, status_brush.cast());
+                    let old_pen = SelectObject(hdc, status_pen.cast());
+                    RoundRect(hdc, status_x, 19, status_x + 8, 27, 8, 8);
+                    SelectObject(hdc, old_pen);
+                    SelectObject(hdc, old_brush);
+                }
+                if !status_brush.is_null() {
+                    DeleteObject(status_brush.cast());
+                }
+                if !status_pen.is_null() {
+                    DeleteObject(status_pen.cast());
+                }
+                qicut_draw_text(
+                    hdc,
+                    status_x + 14,
+                    15,
+                    if state.busy {
+                        "Working…"
+                    } else {
+                        "Auto-saved"
+                    },
+                    QICUT_TEXT_MUTED,
+                );
+            }
         }
         qicut_fill_rect(
             hdc,

@@ -962,6 +962,7 @@ pub(super) struct QiCutDesktopState {
     pub(super) local_media_grid_items: Vec<QiCutLocalMediaIndexSearchResult>,
     pub(super) local_media_grid_active: bool,
     pub(super) local_media_grid_scroll: usize,
+    local_media_grid_hovered_path: Option<PathBuf>,
     pub(super) local_media_grid_thumbnail_cache: HashMap<PathBuf, QiCutPreviewFrame>,
     local_media_grid_thumbnail_order: VecDeque<PathBuf>,
     local_media_grid_thumbnail_pending: HashSet<PathBuf>,
@@ -1482,6 +1483,7 @@ struct QiCutLocalMediaThumbnailJob {
 #[derive(Default)]
 struct QiCutLocalMediaThumbnailQueue {
     jobs: VecDeque<QiCutLocalMediaThumbnailJob>,
+    active: Option<(PathBuf, u64, PathBuf)>,
     worker_running: bool,
 }
 
@@ -2872,6 +2874,7 @@ pub(super) fn qicut_publish_local_media_results(
     state.local_media_grid_items = items;
     state.local_media_grid_active = true;
     state.local_media_grid_scroll = 0;
+    state.local_media_grid_hovered_path = None;
     state.local_media_grid_thumbnail_cache.clear();
     state.local_media_grid_thumbnail_order.clear();
     state.local_media_grid_thumbnail_pending.clear();
@@ -2888,6 +2891,7 @@ pub(super) fn qicut_clear_local_media_results(hwnd: HWND) {
         state.local_media_grid_items.clear();
         state.local_media_grid_active = false;
         state.local_media_grid_scroll = 0;
+        state.local_media_grid_hovered_path = None;
         state.local_media_grid_thumbnail_cache.clear();
         state.local_media_grid_thumbnail_order.clear();
         state.local_media_grid_thumbnail_pending.clear();
@@ -2914,25 +2918,67 @@ pub(super) fn qicut_scroll_local_media_grid(steps: i32, visible_rows: usize) {
     }
 }
 
-pub(super) fn qicut_request_local_media_grid_thumbnails(hwnd: HWND) {
-    let mut client = RECT::default();
-    unsafe { GetClientRect(hwnd, &mut client) };
-    let list_bottom = {
-        let canvas_open = qicut_lock_state().is_some_and(|state| state.canvas_panel_open);
-        if canvas_open {
-            client.bottom - super::QICUT_MEDIA_BOTTOM_RESERVE
-        } else {
-            super::qicut_timeline::qicut_timeline_top(client.bottom)
-                - super::QICUT_MEDIA_BOTTOM_RESERVE
-        }
+fn qicut_local_media_grid_visible_range(
+    state: &QiCutDesktopState,
+    client_bottom: i32,
+) -> std::ops::Range<usize> {
+    if !state.local_media_grid_active {
+        return 0..0;
+    }
+    let list_bottom = if state.canvas_panel_open {
+        client_bottom - super::QICUT_MEDIA_BOTTOM_RESERVE
+    } else {
+        super::qicut_timeline::qicut_timeline_top(client_bottom) - super::QICUT_MEDIA_BOTTOM_RESERVE
     };
     let visible_rows = ((list_bottom - super::QICUT_LOCAL_MEDIA_GRID_TOP).max(0)
         / super::QICUT_LOCAL_MEDIA_GRID_TILE_HEIGHT) as usize;
-    if visible_rows == 0 {
-        return;
-    }
-    let (project_path, generation, mut jobs) = {
+    let start = state
+        .local_media_grid_scroll
+        .saturating_mul(super::QICUT_LOCAL_MEDIA_GRID_COLUMNS)
+        .min(state.local_media_grid_items.len());
+    let count = visible_rows.saturating_mul(super::QICUT_LOCAL_MEDIA_GRID_COLUMNS);
+    start
+        ..start
+            .saturating_add(count)
+            .min(state.local_media_grid_items.len())
+}
+
+pub(super) fn qicut_set_local_media_grid_hovered_path(hwnd: HWND, path: Option<PathBuf>) -> bool {
+    let mut client = RECT::default();
+    unsafe { GetClientRect(hwnd, &mut client) };
+    let changed = {
         let Some(mut state) = qicut_lock_state() else {
+            return false;
+        };
+        let visible_range = qicut_local_media_grid_visible_range(&state, client.bottom);
+        let path = path.filter(|path| {
+            state
+                .local_media_grid_items
+                .get(visible_range)
+                .is_some_and(|items| {
+                    items.iter().any(|item| {
+                        item.path == *path && !item.stale && item.kind != QiCutAssetKind::Audio
+                    })
+                })
+        });
+        if state.local_media_grid_hovered_path == path {
+            false
+        } else {
+            state.local_media_grid_hovered_path = path;
+            true
+        }
+    };
+    if changed {
+        qicut_request_local_media_grid_thumbnails(hwnd);
+    }
+    changed
+}
+
+pub(super) fn qicut_request_local_media_grid_thumbnails(hwnd: HWND) {
+    let mut client = RECT::default();
+    unsafe { GetClientRect(hwnd, &mut client) };
+    let (project_path, generation, visible_items, visible_paths) = {
+        let Some(state) = qicut_lock_state() else {
             return;
         };
         if !state.local_media_grid_active {
@@ -2941,41 +2987,112 @@ pub(super) fn qicut_request_local_media_grid_thumbnails(hwnd: HWND) {
         let Some(project_path) = state.manifest_path.clone() else {
             return;
         };
-        let start = state
-            .local_media_grid_scroll
-            .saturating_mul(super::QICUT_LOCAL_MEDIA_GRID_COLUMNS);
-        let visible_count = visible_rows.saturating_mul(super::QICUT_LOCAL_MEDIA_GRID_COLUMNS);
-        let mut jobs = Vec::new();
-        let visible_items = state
+        let visible_range = qicut_local_media_grid_visible_range(&state, client.bottom);
+        let mut visible_items = state
             .local_media_grid_items
+            .get(visible_range)
+            .unwrap_or_default()
             .iter()
-            .skip(start)
-            .take(visible_count)
+            .filter(|item| !item.stale && item.kind != QiCutAssetKind::Audio)
             .cloned()
             .collect::<Vec<_>>();
-        for item in visible_items {
-            if item.stale || item.kind == QiCutAssetKind::Audio {
-                continue;
-            }
-            let path = item.path.clone();
-            if state.local_media_grid_thumbnail_cache.contains_key(&path)
-                || state.local_media_grid_thumbnail_pending.contains(&path)
-                || state.local_media_grid_thumbnail_failed.contains(&path)
-            {
-                continue;
-            }
-            state.local_media_grid_thumbnail_pending.insert(path);
-            jobs.push(QiCutLocalMediaThumbnailJob {
-                project_path: project_path.clone(),
-                generation: state.local_media_grid_generation,
-                item,
-            });
+        if let Some(hovered_path) = state.local_media_grid_hovered_path.as_ref()
+            && let Some(index) = visible_items
+                .iter()
+                .position(|item| &item.path == hovered_path)
+        {
+            visible_items.swap(0, index);
         }
-        (project_path, state.local_media_grid_generation, jobs)
+        let visible_paths = visible_items
+            .iter()
+            .map(|item| item.path.clone())
+            .collect::<HashSet<_>>();
+        (
+            project_path,
+            state.local_media_grid_generation,
+            visible_items,
+            visible_paths,
+        )
     };
-    if jobs.is_empty() {
-        return;
-    }
+
+    let (dropped, active) = {
+        let queue = QICUT_LOCAL_MEDIA_THUMBNAIL_QUEUE
+            .get_or_init(|| Mutex::new(QiCutLocalMediaThumbnailQueue::default()));
+        let Ok(mut queue) = queue.lock() else {
+            return;
+        };
+        let mut retained = VecDeque::new();
+        let mut dropped = Vec::new();
+        let mut seen = HashSet::new();
+        while let Some(job) = queue.jobs.pop_front() {
+            if job.project_path == project_path
+                && job.generation == generation
+                && visible_paths.contains(&job.item.path)
+                && seen.insert(job.item.path.clone())
+            {
+                retained.push_back(job);
+            } else {
+                dropped.push(job.item.path);
+            }
+        }
+        let priority = visible_items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| (item.path.clone(), index))
+            .collect::<HashMap<_, _>>();
+        retained
+            .make_contiguous()
+            .sort_by_key(|job| priority.get(&job.item.path).copied().unwrap_or(usize::MAX));
+        queue.jobs = retained;
+        (dropped, queue.active.clone())
+    };
+
+    let priority = visible_items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| (item.path.clone(), index))
+        .collect::<HashMap<_, _>>();
+    let jobs = {
+        let Some(mut state) = qicut_lock_state() else {
+            return;
+        };
+        if state.manifest_path.as_ref() != Some(&project_path)
+            || state.local_media_grid_generation != generation
+        {
+            return;
+        }
+        for path in dropped {
+            let is_active =
+                active
+                    .as_ref()
+                    .is_some_and(|(active_project, active_generation, active_path)| {
+                        active_project == &project_path
+                            && *active_generation == generation
+                            && active_path == &path
+                    });
+            if !is_active {
+                state.local_media_grid_thumbnail_pending.remove(&path);
+            }
+        }
+        visible_items
+            .into_iter()
+            .filter_map(|item| {
+                let path = item.path.clone();
+                if state.local_media_grid_thumbnail_cache.contains_key(&path)
+                    || state.local_media_grid_thumbnail_pending.contains(&path)
+                    || state.local_media_grid_thumbnail_failed.contains(&path)
+                {
+                    return None;
+                }
+                state.local_media_grid_thumbnail_pending.insert(path);
+                Some(QiCutLocalMediaThumbnailJob {
+                    project_path: project_path.clone(),
+                    generation,
+                    item,
+                })
+            })
+            .collect::<Vec<_>>()
+    };
 
     let mut dropped = Vec::new();
     let start_worker = {
@@ -2983,7 +3100,7 @@ pub(super) fn qicut_request_local_media_grid_thumbnails(hwnd: HWND) {
             .get_or_init(|| Mutex::new(QiCutLocalMediaThumbnailQueue::default()));
         let Ok(mut queue) = queue.lock() else {
             if let Some(mut state) = qicut_lock_state() {
-                for job in &jobs {
+                for job in jobs {
                     state
                         .local_media_grid_thumbnail_pending
                         .remove(&job.item.path);
@@ -2991,14 +3108,14 @@ pub(super) fn qicut_request_local_media_grid_thumbnails(hwnd: HWND) {
             }
             return;
         };
+        let room = QICUT_LOCAL_MEDIA_THUMBNAIL_QUEUE_LIMIT.saturating_sub(queue.jobs.len());
+        let mut jobs = jobs.into_iter();
+        queue.jobs.extend(jobs.by_ref().take(room));
+        dropped.extend(jobs);
         queue
             .jobs
-            .retain(|job| job.project_path == project_path && job.generation == generation);
-        let room = QICUT_LOCAL_MEDIA_THUMBNAIL_QUEUE_LIMIT.saturating_sub(queue.jobs.len());
-        if jobs.len() > room {
-            dropped = jobs.split_off(room);
-        }
-        queue.jobs.extend(jobs);
+            .make_contiguous()
+            .sort_by_key(|job| priority.get(&job.item.path).copied().unwrap_or(usize::MAX));
         if queue.worker_running || queue.jobs.is_empty() {
             false
         } else {
@@ -3008,6 +3125,8 @@ pub(super) fn qicut_request_local_media_grid_thumbnails(hwnd: HWND) {
     };
     if !dropped.is_empty()
         && let Some(mut state) = qicut_lock_state()
+        && state.manifest_path.as_ref() == Some(&project_path)
+        && state.local_media_grid_generation == generation
     {
         for job in dropped {
             state
@@ -4486,6 +4605,23 @@ fn qicut_run_color_shot_thumbnail_worker(hwnd_token: usize) {
     }
 }
 
+fn qicut_finish_local_media_thumbnail_job(job: &QiCutLocalMediaThumbnailJob) {
+    let queue = QICUT_LOCAL_MEDIA_THUMBNAIL_QUEUE
+        .get_or_init(|| Mutex::new(QiCutLocalMediaThumbnailQueue::default()));
+    if let Ok(mut queue) = queue.lock()
+        && queue
+            .active
+            .as_ref()
+            .is_some_and(|(project_path, generation, path)| {
+                project_path == &job.project_path
+                    && *generation == job.generation
+                    && path == &job.item.path
+            })
+    {
+        queue.active = None;
+    }
+}
+
 fn qicut_run_local_media_thumbnail_worker(hwnd_token: usize) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -4499,22 +4635,50 @@ fn qicut_run_local_media_thumbnail_worker(hwnd_token: usize) {
                 return;
             };
             let Some(job) = queue.jobs.pop_front() else {
+                queue.active = None;
                 queue.worker_running = false;
                 return;
             };
+            queue.active = Some((
+                job.project_path.clone(),
+                job.generation,
+                job.item.path.clone(),
+            ));
             job
         };
 
-        let still_current = qicut_lock_state().is_some_and(|state| {
-            state.manifest_path.as_ref() == Some(&job.project_path)
-                && state.local_media_grid_active
+        let mut client = RECT::default();
+        unsafe { GetClientRect(hwnd_token as HWND, &mut client) };
+        let still_current = qicut_lock_state().is_some_and(|mut state| {
+            let visible_range = qicut_local_media_grid_visible_range(&state, client.bottom);
+            let visible = state.manifest_path.as_ref() == Some(&job.project_path)
                 && state.local_media_grid_generation == job.generation
                 && state
                     .local_media_grid_items
-                    .iter()
-                    .any(|item| item.path == job.item.path && !item.stale)
+                    .get(visible_range)
+                    .is_some_and(|items| {
+                        items.iter().any(|item| {
+                            item.path == job.item.path
+                                && item.kind == job.item.kind
+                                && !item.stale
+                                && item.kind != QiCutAssetKind::Audio
+                        })
+                    });
+            if !visible
+                && state.manifest_path.as_ref() == Some(&job.project_path)
+                && state.local_media_grid_generation == job.generation
+            {
+                state
+                    .local_media_grid_thumbnail_pending
+                    .remove(&job.item.path);
+            }
+            visible
         });
         if !still_current {
+            qicut_finish_local_media_thumbnail_job(&job);
+            unsafe {
+                PostMessageW(hwnd_token as HWND, QICUT_WM_REFRESH, 0, 0);
+            }
             continue;
         }
 
@@ -4569,11 +4733,12 @@ fn qicut_run_local_media_thumbnail_worker(hwnd_token: usize) {
                     Err(_) => {
                         state
                             .local_media_grid_thumbnail_failed
-                            .insert(job.item.path);
+                            .insert(job.item.path.clone());
                     }
                 }
             }
         }
+        qicut_finish_local_media_thumbnail_job(&job);
         unsafe {
             PostMessageW(hwnd_token as HWND, QICUT_WM_REFRESH, 0, 0);
         }

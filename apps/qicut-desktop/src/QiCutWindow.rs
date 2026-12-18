@@ -1576,6 +1576,10 @@ unsafe extern "system" fn qicut_window_proc(
                     }
                     InvalidateRect(hwnd, null(), 0);
                 }
+                let hovered_media_path = qicut_local_media_grid_item_at(hwnd, lparam)
+                    .filter(|item| !item.stale)
+                    .map(|item| item.path);
+                qicut_editor::qicut_set_local_media_grid_hovered_path(hwnd, hovered_media_path);
                 let x = (lparam as i16) as i32;
                 let y = ((lparam >> 16) as i16) as i32;
                 let can_skim = qicut_editor::qicut_timeline_skim_preview_enabled()
@@ -1597,6 +1601,7 @@ unsafe extern "system" fn qicut_window_proc(
             }
             WM_MOUSELEAVE => {
                 QICUT_MOUSE_LEAVE_TRACKED.store(false, Ordering::Release);
+                qicut_editor::qicut_set_local_media_grid_hovered_path(hwnd, None);
                 if qicut_editor::qicut_clear_timeline_hover_pointer() {
                     InvalidateRect(hwnd, null(), 0);
                 }
