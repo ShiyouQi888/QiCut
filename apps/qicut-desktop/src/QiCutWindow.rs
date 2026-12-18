@@ -58,6 +58,8 @@ mod qicut_timeline;
 mod qicut_timeline_audio_gain;
 #[path = "QiCutTimelineMarkerDialog.rs"]
 mod qicut_timeline_marker_dialog;
+#[path = "QiCutTimelineNavigation.rs"]
+mod qicut_timeline_navigation;
 #[path = "QiCutTimelineSelection.rs"]
 mod qicut_timeline_selection;
 #[path = "QiCutTimelineWaveform.rs"]
@@ -111,8 +113,9 @@ use windows_sys::Win32::{
         },
         Input::KeyboardAndMouse::{
             EnableWindow, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE,
-            TRACKMOUSEEVENT, TrackMouseEvent, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_LEFT,
-            VK_MENU, VK_OEM_MINUS, VK_OEM_PLUS, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_UP,
+            TRACKMOUSEEVENT, TrackMouseEvent, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE,
+            VK_HOME, VK_LEFT, VK_MENU, VK_OEM_MINUS, VK_OEM_PLUS, VK_RETURN, VK_RIGHT, VK_SHIFT,
+            VK_SPACE, VK_UP,
         },
         Shell::{
             BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOW, DragAcceptFiles, HDROP,
@@ -17372,6 +17375,33 @@ unsafe fn qicut_handle_key(hwnd: HWND, key: u32, key_repeat: bool) {
     let shift_down = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
     let alt_down = unsafe { GetKeyState(VK_MENU as i32) } < 0;
     let canvas_open = qicut_editor::qicut_lock_state().is_some_and(|state| state.canvas_panel_open);
+    if !canvas_open && !control_down && !shift_down && !alt_down {
+        let edge = if key == u32::from(VK_HOME) {
+            Some(false)
+        } else if key == u32::from(VK_END) {
+            Some(true)
+        } else {
+            None
+        };
+        if let Some(edge) = edge {
+            if let Err(error) = qicut_timeline_navigation::qicut_seek_sequence_edge(hwnd, edge) {
+                qicut_set_status(error);
+            }
+            return;
+        }
+    }
+    if !canvas_open
+        && !control_down
+        && !alt_down
+        && shift_down
+        && (key == u32::from(VK_LEFT) || key == u32::from(VK_RIGHT))
+    {
+        let direction = if key == u32::from(VK_LEFT) { -1 } else { 1 };
+        if let Err(error) = qicut_timeline_navigation::qicut_step_frames(hwnd, direction, 10) {
+            qicut_set_status(error);
+        }
+        return;
+    }
     if canvas_open
         && !alt_down
         && ((control_down && key == u32::from(b'0'))
@@ -17459,6 +17489,28 @@ unsafe fn qicut_handle_key(hwnd: HWND, key: u32, key_repeat: bool) {
                 qicut_set_status(error);
                 return;
             }
+        }
+    }
+    if !canvas_open && !control_down && !shift_down && !alt_down {
+        if (key == u32::from(VK_LEFT) || key == u32::from(VK_RIGHT))
+            && qicut_editor::qicut_lock_state()
+                .is_some_and(|state| state.selected_clip_id.is_none())
+        {
+            let direction = if key == u32::from(VK_LEFT) { -1 } else { 1 };
+            if let Err(error) = qicut_timeline_navigation::qicut_step_frames(hwnd, direction, 1) {
+                qicut_set_status(error);
+            }
+            return;
+        }
+        if (key == u32::from(VK_UP) || key == u32::from(VK_DOWN))
+            && qicut_editor::qicut_lock_state()
+                .is_some_and(|state| state.selected_clip_id.is_none())
+        {
+            let direction = if key == u32::from(VK_UP) { -1 } else { 1 };
+            if let Err(error) = qicut_timeline_navigation::qicut_jump_to_cut(hwnd, direction) {
+                qicut_set_status(error);
+            }
+            return;
         }
     }
     if !control_down && !shift_down && key == u32::from(b'I') {
