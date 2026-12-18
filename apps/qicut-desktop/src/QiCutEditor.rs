@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, OnceLock,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering},
         mpsc::{Receiver, SyncSender, TryRecvError, sync_channel},
     },
     thread,
@@ -156,6 +156,7 @@ pub(super) use qicut_motion_graph::{
 };
 
 pub(super) static QICUT_STATE: OnceLock<Mutex<QiCutDesktopState>> = OnceLock::new();
+pub(super) static QICUT_INSPECTOR_CONTENT_SCROLL: AtomicI32 = AtomicI32::new(0);
 static QICUT_DESKTOP_IPC: OnceLock<QiCutDesktopIpcEndpoint> = OnceLock::new();
 static QICUT_WAVEFORM_QUEUE: OnceLock<Mutex<QiCutWaveformQueue>> = OnceLock::new();
 static QICUT_MEDIA_THUMBNAIL_QUEUE: OnceLock<Mutex<QiCutMediaThumbnailQueue>> = OnceLock::new();
@@ -1038,7 +1039,6 @@ pub(super) struct QiCutDesktopState {
     pub(super) color_scope_attempted_key: Option<QiCutDesktopColorScopeKey>,
     pub(super) color_scope_error: Option<String>,
     pub(super) inspector_blend_scroll: usize,
-    pub(super) inspector_content_scroll: i32,
     pub(super) inspector_mode: QiCutDesktopInspectorMode,
     pub(super) inspector_mask_radius_target: QiCutDesktopMaskRadiusTarget,
     pub(super) playhead_us: u64,

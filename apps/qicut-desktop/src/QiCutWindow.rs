@@ -13513,7 +13513,10 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
             .filter(|state| {
                 state.inspector_mode == qicut_editor::QiCutDesktopInspectorMode::Transform
             })
-            .map_or(0, |state| state.inspector_content_scroll),
+            .map_or(0, |_| {
+                qicut_editor::QICUT_INSPECTOR_CONTENT_SCROLL
+                    .load(std::sync::atomic::Ordering::Relaxed)
+            }),
     );
     if qicut_editor::qicut_lock_state()
         .is_some_and(|state| state.inspector_mode == qicut_editor::QiCutDesktopInspectorMode::Color)
@@ -16375,18 +16378,20 @@ unsafe fn qicut_handle_inspector_wheel(
     let mode = state.inspector_mode;
     if mode == qicut_editor::QiCutDesktopInspectorMode::Transform
         && point.x >= left
-        && point.y >= 82
+        && point.y >= 112
         && point.y < timeline_top
     {
         drop(state);
         let delta = ((wparam >> 16) as i16) as i32;
         let steps = qicut_editor::qicut_inspector_effect_wheel_steps(delta);
-        if steps != 0
-            && let Some(mut state) = qicut_editor::qicut_lock_state()
-        {
-            let visible = timeline_top.saturating_sub(88).max(1);
-            state.inspector_content_scroll =
-                (state.inspector_content_scroll - steps * 48).clamp(0, (900 - visible).max(0));
+        if steps != 0 {
+            let visible = timeline_top.saturating_sub(118).max(1);
+            let current = qicut_editor::QICUT_INSPECTOR_CONTENT_SCROLL
+                .load(std::sync::atomic::Ordering::Relaxed);
+            qicut_editor::QICUT_INSPECTOR_CONTENT_SCROLL.store(
+                (current - steps * 48).clamp(0, (900 - visible).max(0)),
+                std::sync::atomic::Ordering::Relaxed,
+            );
         }
         return true;
     }

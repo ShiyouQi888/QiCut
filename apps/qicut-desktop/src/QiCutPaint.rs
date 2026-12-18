@@ -12,7 +12,7 @@ use windows_sys::Win32::{
         BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateFontIndirectW, CreatePen, CreateSolidBrush,
         DIB_RGB_COLORS, DeleteObject, FillRect, GM_ADVANCED, GetStockObject, IntersectClipRect,
         LOGFONTW, LineTo, MoveToEx, NULL_BRUSH, PS_DOT, PS_SOLID, Polygon, RestoreDC, RoundRect,
-        SRCCOPY, SaveDC, SelectObject, SetBkMode, SetGraphicsMode, SetTextColor, SetViewportOrgEx,
+        SRCCOPY, SaveDC, SelectObject, SetBkMode, SetGraphicsMode, SetTextColor, SetWindowOrgEx,
         SetWorldTransform, StretchDIBits, TRANSPARENT, TextOutW, XFORM,
     },
 };
@@ -2195,14 +2195,16 @@ unsafe fn qicut_draw_inspector(
     bottom: i32,
 ) {
     let scroll = if state.inspector_mode == qicut_editor::QiCutDesktopInspectorMode::Transform {
-        state.inspector_content_scroll.clamp(0, 900)
+        qicut_editor::QICUT_INSPECTOR_CONTENT_SCROLL
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .clamp(0, 900)
     } else {
         0
     };
     let saved = unsafe { SaveDC(hdc) };
     unsafe {
-        IntersectClipRect(hdc, left, 82, right, bottom);
-        SetViewportOrgEx(hdc, 0, -scroll, std::ptr::null_mut());
+        IntersectClipRect(hdc, left, 112, right, bottom);
+        SetWindowOrgEx(hdc, 0, scroll, std::ptr::null_mut());
     }
     unsafe { qicut_draw_inspector_content(hdc, state, left, right, bottom) };
     if saved != 0 {
