@@ -6,7 +6,12 @@ param(
  [string]$Executable = "$PSScriptRoot\target\debug\qicut-desktop.exe",
  [ValidateRange(960,7680)][int]$Width = 1440,
  [ValidateRange(640,4320)][int]$Height = 900,
+ [ValidateRange(0,30)][int]$StartupDelaySeconds = 5,
  [ValidateRange(1,60)][int]$SettleSeconds = 12,
+ [ValidateRange(-1,32767)][int]$PreClickClientX = -1,
+ [ValidateRange(-1,32767)][int]$PreClickClientY = -1,
+ [ValidateRange(-1,32767)][int]$ClickClientX = -1,
+ [ValidateRange(-1,32767)][int]$ClickClientY = -1,
  [ValidateRange(0,20)][int]$InspectorWheelSteps = 0
 )
 $ErrorActionPreference = 'Stop'
@@ -55,13 +60,25 @@ try {
   Start-Sleep -Milliseconds 100
  } while ([DateTime]::UtcNow -lt $deadline)
  if ($window -eq [IntPtr]::Zero) { throw "QiCut did not create its window." }
+ if (-not $process.WaitForInputIdle(30000)) { throw "QiCut did not finish project startup before capture." }
  [void][QiCutCapture]::MoveWindow($window,0,0,$Width,$Height,$true)
  # SW_SHOWNOACTIVATE permits painting without taking keyboard focus.
  [void][QiCutCapture]::ShowWindow($window,4)
+ if ($StartupDelaySeconds -gt 0) { Start-Sleep -Seconds $StartupDelaySeconds }
+ if ($PreClickClientX -ge 0 -and $PreClickClientY -ge 0) {
+  $prePoint = ($PreClickClientY -shl 16) -bor $PreClickClientX
+  [void][QiCutCapture]::SendMessage($window,0x0201,[IntPtr]1,[IntPtr]$prePoint)
+  [void][QiCutCapture]::SendMessage($window,0x0202,[IntPtr]0,[IntPtr]$prePoint)
+ }
  if ($InspectorWheelSteps -gt 0) {
   $screenPoint = (200 -shl 16) -bor ($Width - 30)
   $wheel = [IntPtr]((-120 * $InspectorWheelSteps) -shl 16)
   [void][QiCutCapture]::SendMessage($window,0x020A,$wheel,[IntPtr]$screenPoint)
+ }
+ if ($ClickClientX -ge 0 -and $ClickClientY -ge 0) {
+  $clientPoint = ($ClickClientY -shl 16) -bor $ClickClientX
+  [void][QiCutCapture]::SendMessage($window,0x0201,[IntPtr]1,[IntPtr]$clientPoint)
+  [void][QiCutCapture]::SendMessage($window,0x0202,[IntPtr]0,[IntPtr]$clientPoint)
  }
  Start-Sleep -Seconds $SettleSeconds
  # Invalidate the workspace and its child controls, then paint synchronously.

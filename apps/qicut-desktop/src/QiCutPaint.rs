@@ -4099,6 +4099,9 @@ unsafe fn qicut_draw_inspector_anchor(
         QICUT_INSPECTOR_ANCHOR_LIST_TOP, QICUT_INSPECTOR_ANCHOR_ROW_HEIGHT,
         QICUT_INSPECTOR_PANEL_TOP,
     };
+    let scroll = qicut_editor::QICUT_INSPECTOR_CONTENT_SCROLL
+        .load(std::sync::atomic::Ordering::Relaxed)
+        .clamp(0, 900);
 
     unsafe {
         qicut_draw_text(
@@ -4120,7 +4123,7 @@ unsafe fn qicut_draw_inspector_anchor(
             QICUT_TEXT_MUTED,
         );
         let rows = [("X", anchor.x_offset_px), ("Y", anchor.y_offset_px)];
-        let visible_rows = (timeline_top - 10 - QICUT_INSPECTOR_ANCHOR_LIST_TOP).max(0)
+        let visible_rows = (timeline_top + scroll - 10 - QICUT_INSPECTOR_ANCHOR_LIST_TOP).max(0)
             / QICUT_INSPECTOR_ANCHOR_ROW_HEIGHT;
         for (row, (label, value)) in rows.iter().take(visible_rows as usize).enumerate() {
             let row_top =

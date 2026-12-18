@@ -14116,7 +14116,10 @@ fn qicut_handle_anchor_inspector_click(x: i32, y: i32, right: i32, client_height
         QICUT_INSPECTOR_PANEL_TOP,
     };
 
-    let timeline_top = qicut_timeline::qicut_timeline_top(client_height);
+    let scroll = qicut_editor::QICUT_INSPECTOR_CONTENT_SCROLL
+        .load(std::sync::atomic::Ordering::Relaxed)
+        .clamp(0, 900);
+    let timeline_top = qicut_timeline::qicut_timeline_top(client_height).saturating_add(scroll);
     if (QICUT_INSPECTOR_PANEL_TOP - 3..QICUT_INSPECTOR_PANEL_TOP + 18).contains(&y) {
         if (right - 56..right - 12).contains(&x) {
             if let Err(error) = qicut_editor::qicut_reset_selected_clip_anchor() {
