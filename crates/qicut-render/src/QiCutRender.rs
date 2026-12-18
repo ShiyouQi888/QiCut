@@ -10875,6 +10875,17 @@ fn qicut_visual_geometry(
     {
         filters.push(QiCutVisualFilter::Chain(filter));
     }
+    if visual
+        .effects
+        .iter()
+        .any(|effect| matches!(effect, QiCutEffect::VideoStabilization {}))
+    {
+        // Bound the block search for predictable interactive previews while
+        // retaining FFmpeg's mirrored edge fill on translated frames.
+        filters.push(QiCutVisualFilter::Chain(
+            "deshake=rx=32:ry=32:edge=mirror:search=less".to_owned(),
+        ));
+    }
     for effect in &visual.effects {
         if let QiCutEffect::ChromaKey {
             color,
@@ -11235,7 +11246,9 @@ fn qicut_visual_geometry(
                     )),
                     QiCutChromaKeyAlgorithm::OpenFilmRgb => None,
                 },
-                QiCutEffect::VideoCutout { .. } | QiCutEffect::FaceRetouch { .. } => None,
+                QiCutEffect::VideoCutout { .. }
+                | QiCutEffect::FaceRetouch { .. }
+                | QiCutEffect::VideoStabilization { .. } => None,
                 QiCutEffect::CssGlow { .. } | QiCutEffect::CssDropShadow { .. } => None,
                 QiCutEffect::RgbCurves {
                     master,

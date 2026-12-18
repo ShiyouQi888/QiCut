@@ -244,7 +244,8 @@ pub(super) const QICUT_INSPECTOR_CROP_ROW_HEIGHT: i32 = 24;
 pub(super) const QICUT_INSPECTOR_MASK_LIST_TOP: i32 = 468;
 pub(super) const QICUT_INSPECTOR_MASK_ROW_HEIGHT: i32 = 24;
 pub(super) const QICUT_INSPECTOR_MASK_ROW_COUNT: usize = 7;
-pub(super) const QICUT_INSPECTOR_ANCHOR_LIST_TOP: i32 = 468;
+pub(super) const QICUT_INSPECTOR_ANCHOR_SECTION_TOP: i32 = 552;
+pub(super) const QICUT_INSPECTOR_ANCHOR_LIST_TOP: i32 = 578;
 pub(super) const QICUT_INSPECTOR_ANCHOR_ROW_HEIGHT: i32 = 24;
 pub(super) const QICUT_CANVAS_ORIGIN_X: i32 = 236;
 pub(super) const QICUT_CANVAS_ORIGIN_Y: i32 = 96;
@@ -20736,6 +20737,38 @@ pub(super) fn qicut_add_selected_clip_effect(effect: QiCutEffect) -> Result<(), 
     }
     Ok(())
 }
+
+pub(super) fn qicut_toggle_selected_video_stabilization() -> Result<(), String> {
+    let (clip, _, _, track_kind) = qicut_selected_clip_context()?;
+    qicut_require_visual_track(track_kind)?;
+    let is_video_asset = qicut_lock_state()
+        .and_then(|state| {
+            let project = state.project.as_ref()?;
+            let QiCutClipSource::Asset { asset_id } = &clip.source else {
+                return Some(false);
+            };
+            Some(
+                project
+                    .assets
+                    .iter()
+                    .any(|asset| asset.id == *asset_id && asset.kind == QiCutAssetKind::Video),
+            )
+        })
+        .unwrap_or(false);
+    if !is_video_asset {
+        return Err("Motion stabilization requires a registered video asset".to_owned());
+    }
+    if let Some(index) = clip
+        .visual
+        .effects
+        .iter()
+        .position(|effect| matches!(effect, QiCutEffect::VideoStabilization {}))
+    {
+        qicut_remove_selected_clip_effect(index)
+    } else {
+        qicut_add_selected_clip_effect(QiCutEffect::VideoStabilization {})
+    }
+}
 pub(super) fn qicut_apply_selected_clip_lut(lut_id: String) -> Result<(), String> {
     qicut_add_selected_clip_effect(QiCutEffect::Lut3d { lut_id })
 }
@@ -23693,7 +23726,8 @@ pub(super) fn qicut_adjust_selected_clip_effect(
         }
         QiCutEffect::Lut3d { .. }
         | QiCutEffect::ColorInputTransform { .. }
-        | QiCutEffect::ColorOutputTransform { .. } => false,
+        | QiCutEffect::ColorOutputTransform { .. }
+        | QiCutEffect::VideoStabilization {} => false,
     };
     if !changed {
         return Ok(());
@@ -27019,6 +27053,7 @@ fn qicut_effect_name(effect: &QiCutEffect) -> &'static str {
         QiCutEffect::ChromaKey { .. } => "Chroma key",
         QiCutEffect::VideoCutout { .. } => "AI video cutout",
         QiCutEffect::FaceRetouch { .. } => "AI face retouch",
+        QiCutEffect::VideoStabilization {} => "motion stabilization",
         QiCutEffect::RgbCurves { .. } => "RGB curves",
         QiCutEffect::HueCurves { .. } => "Hue curves",
         QiCutEffect::ColorMatch { .. } => "Color match",

@@ -14183,9 +14183,18 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
         return true;
     }
     if visual_properties {
-        if (qicut_editor::QICUT_INSPECTOR_MODE_TOP..qicut_editor::QICUT_INSPECTOR_MODE_TOP + 20)
-            .contains(&y)
-        {
+        let in_transform_header = qicut_editor::qicut_lock_state().is_some_and(|state| {
+            state.inspector_mode == qicut_editor::QiCutDesktopInspectorMode::Transform
+                && (96..=124).contains(&y)
+                && (right - 40..right - 8).contains(&x)
+        });
+        let in_secondary_mode_menu = qicut_editor::qicut_lock_state().is_some_and(|state| {
+            state.inspector_mode != qicut_editor::QiCutDesktopInspectorMode::Transform
+                && (qicut_editor::QICUT_INSPECTOR_MODE_TOP
+                    ..qicut_editor::QICUT_INSPECTOR_MODE_TOP + 20)
+                    .contains(&y)
+        });
+        if in_transform_header || in_secondary_mode_menu {
             let menu = unsafe { CreatePopupMenu() };
             if menu.is_null() {
                 qicut_set_status("Could not open inspector menu".to_owned());
@@ -14288,7 +14297,14 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
                 qicut_handle_mask_inspector_click(x, y, right, client.bottom)
             }
             qicut_editor::QiCutDesktopInspectorMode::Transform => {
-                qicut_handle_anchor_inspector_click(x, y, right, client.bottom)
+                if (478..=502).contains(&y) && (right - 58..right - 10).contains(&x) {
+                    if let Err(error) = qicut_editor::qicut_toggle_selected_video_stabilization() {
+                        qicut_set_status(format!("Stabilization update failed: {error}"));
+                    }
+                    true
+                } else {
+                    qicut_handle_anchor_inspector_click(x, y, right, client.bottom)
+                }
             }
         };
         if handled {
@@ -14307,10 +14323,7 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
             (Property::Saturation, 100.0),
             (Property::Temperature, 100.0),
         ];
-        if (qicut_workspace_layout::QICUT_TRANSFORM_COLOR_SLIDER_TOP
-            ..qicut_editor::QICUT_INSPECTOR_MODE_TOP)
-            .contains(&y)
-        {
+        if (qicut_workspace_layout::QICUT_TRANSFORM_COLOR_SLIDER_TOP..446).contains(&y) {
             let row = ((y - qicut_workspace_layout::QICUT_TRANSFORM_COLOR_SLIDER_TOP)
                 / qicut_workspace_layout::QICUT_TRANSFORM_COLOR_SLIDER_ROW_HEIGHT)
                 as usize;
@@ -14330,9 +14343,9 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
                 return true;
             }
         }
-        let slider = if (234..=255).contains(&y) {
+        let slider = if (212..=239).contains(&y) {
             Some(true)
-        } else if (258..=279).contains(&y) {
+        } else if (244..=271).contains(&y) {
             Some(false)
         } else {
             None
@@ -14371,8 +14384,8 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
             .then_some(qicut_editor::QiCutDesktopClipProperty::PlaybackRate)
     } else if mode == qicut_editor::QiCutDesktopInspectorMode::Transform && visual_properties {
         match y {
-            234..=251 => Some(qicut_editor::QiCutDesktopClipProperty::Rotation),
-            258..=275 => Some(qicut_editor::QiCutDesktopClipProperty::Opacity),
+            212..=239 => Some(qicut_editor::QiCutDesktopClipProperty::Rotation),
+            244..=271 => Some(qicut_editor::QiCutDesktopClipProperty::Opacity),
             _ => None,
         }
     } else if visual_properties {
@@ -14728,14 +14741,16 @@ fn qicut_handle_mask_inspector_click(x: i32, y: i32, right: i32, client_height: 
 fn qicut_handle_anchor_inspector_click(x: i32, y: i32, right: i32, client_height: i32) -> bool {
     use qicut_editor::{
         QICUT_INSPECTOR_ANCHOR_LIST_TOP, QICUT_INSPECTOR_ANCHOR_ROW_HEIGHT,
-        QICUT_INSPECTOR_PANEL_TOP,
+        QICUT_INSPECTOR_ANCHOR_SECTION_TOP,
     };
 
     let scroll = qicut_editor::QICUT_INSPECTOR_CONTENT_SCROLL
         .load(std::sync::atomic::Ordering::Relaxed)
         .clamp(0, 900);
     let timeline_top = qicut_timeline::qicut_timeline_top(client_height).saturating_add(scroll);
-    if (QICUT_INSPECTOR_PANEL_TOP - 3..QICUT_INSPECTOR_PANEL_TOP + 18).contains(&y) {
+    if (QICUT_INSPECTOR_ANCHOR_SECTION_TOP - 3..QICUT_INSPECTOR_ANCHOR_SECTION_TOP + 18)
+        .contains(&y)
+    {
         if (right - 56..right - 12).contains(&x) {
             if let Err(error) = qicut_editor::qicut_reset_selected_clip_anchor() {
                 qicut_set_status(format!("Anchor reset failed: {error}"));

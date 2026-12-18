@@ -7958,6 +7958,17 @@ impl QiCutMcpServer {
             "fidelity_limit": "QiCut implements local landmark masks, optional pinned 19-class semantic segmentation, glasses-aware eye/nose warp attenuation, luminance-preserving pigments, and bounded face-shape warps. OpenFilm uses WebGL and different mask/compositing paths; pixel-exact parity is not claimed. Frame preview runs only for the requested source frame; continuous playback/export use cached source-range proxies.",
             "atomicity": "Effect edits are revision-checked and undoable."
         });
+        capabilities["timeline_video_stabilization"] = json!({
+            "available": true,
+            "effect": {"kind": "video_stabilization"},
+            "edit_tools": ["clip.set_effects", "clip.effect.append", "clip.effect.replace", "clip.effect.remove"],
+            "target": "one registered video asset on a Video or Overlay track",
+            "algorithm": "FFmpeg deshake with a bounded 32x32 motion search and mirrored edge fill",
+            "native_preview_and_export": "shared_render_graph",
+            "processing_scope": "each selected clip's trimmed source range",
+            "limitations": ["translational motion only", "no rolling-shutter correction", "no optical-flow tracking", "no automatic crop reframing"],
+            "atomicity": "Effect edits are revision-checked and undoable."
+        });
         capabilities["caption_css_animations"] = json!({
             "style_tool": "caption.set_styles",
             "preset_tool": "caption.animation.apply_preset",

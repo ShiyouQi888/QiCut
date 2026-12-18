@@ -1758,6 +1758,9 @@ pub enum QiCutEffect {
         #[serde(default = "qicut_default_face_texture_retention")]
         texture_retention: f64,
     },
+    /// Frame-to-frame motion stabilization for registered video assets.
+    /// The shared renderer applies a bounded deshake pass to the source range.
+    VideoStabilization {},
     /// OpenFilm's four monotone RGB tone curves. Coordinates are normalized to 0..1.
     RgbCurves {
         master: Vec<[f64; 2]>,
@@ -4760,6 +4763,25 @@ impl QiCutProject {
                                 "FaceRetouch only applies to registered video assets on video or overlay tracks.",
                             );
                         }
+                        if matches!(effect, QiCutEffect::VideoStabilization {})
+                            && (!matches!(
+                                track.kind,
+                                QiCutTrackKind::Video | QiCutTrackKind::Overlay
+                            ) || !matches!(
+                                &clip.source,
+                                QiCutClipSource::Asset { asset_id }
+                                    if self.assets.iter().any(|asset| {
+                                        asset.id == *asset_id && asset.kind == QiCutAssetKind::Video
+                                    })
+                            ))
+                        {
+                            push_diagnostic(
+                                &mut diagnostics,
+                                "video_stabilization_requires_video_asset",
+                                &format!("{clip_path}.visual.effects[{effect_index}]"),
+                                "Video stabilization only applies to registered video assets on video or overlay tracks.",
+                            );
+                        }
                         if let QiCutEffect::Lut3d { lut_id }
                         | QiCutEffect::ColorInputTransform { lut_id }
                         | QiCutEffect::ColorOutputTransform { lut_id } = effect
@@ -6096,7 +6118,9 @@ fn qicut_layer_visual_effect_is_valid(effect: &QiCutEffect) -> bool {
             | QiCutEffect::FilterInvert { .. }
     ) && !matches!(
         effect,
-        QiCutEffect::VideoCutout { .. } | QiCutEffect::FaceRetouch { .. }
+        QiCutEffect::VideoCutout { .. }
+            | QiCutEffect::FaceRetouch { .. }
+            | QiCutEffect::VideoStabilization { .. }
     ) && qicut_effect_is_valid(effect)
 }
 
@@ -6506,6 +6530,7 @@ pub fn qicut_effect_is_valid(effect: &QiCutEffect) -> bool {
                     .into_iter()
                     .all(|color| qicut_face_retouch_color_is_valid(color))
         }
+        QiCutEffect::VideoStabilization {} => true,
         QiCutEffect::RgbCurves {
             master,
             red,

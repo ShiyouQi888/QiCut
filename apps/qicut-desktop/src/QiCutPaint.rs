@@ -2673,7 +2673,8 @@ unsafe fn qicut_draw_inspector_content(
         if state.inspector_mode == qicut_editor::QiCutDesktopInspectorMode::Transform
             && matches!(track.kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay)
         {
-            qicut_draw_text(hdc, left + 16, 98, "Transform", QICUT_TEXT);
+            qicut_draw_text(hdc, left + 16, 108, "Transform", QICUT_TEXT);
+            qicut_draw_text(hdc, right - 28, 108, "⌄", QICUT_TEXT_MUTED);
             for (index, label) in ["X", "Y", "W", "H"].into_iter().enumerate() {
                 let field =
                     super::qicut_workspace_layout::qicut_transform_field_bounds(left, right, index);
@@ -2684,7 +2685,7 @@ unsafe fn qicut_draw_inspector_content(
             qicut_draw_inspector_slider(
                 hdc,
                 (left, right),
-                238,
+                216,
                 "Rotation",
                 clip.visual.rotation_deg,
                 (-180.0, 180.0),
@@ -2693,7 +2694,7 @@ unsafe fn qicut_draw_inspector_content(
             qicut_draw_inspector_slider(
                 hdc,
                 (left, right),
-                262,
+                248,
                 "Opacity",
                 clip.visual.opacity,
                 (0.0, 1.0),
@@ -2703,13 +2704,13 @@ unsafe fn qicut_draw_inspector_content(
                 hdc,
                 RECT {
                     left: left + 12,
-                    top: 298,
+                    top: 280,
                     right: right - 12,
-                    bottom: 299,
+                    bottom: 281,
                 },
                 QICUT_BORDER,
             );
-            qicut_draw_text(hdc, left + 16, 306, "Color correction", QICUT_TEXT);
+            qicut_draw_text(hdc, left + 16, 294, "Color correction", QICUT_TEXT);
             let color = qicut_editor::qicut_inspector_shared_color_grade_layer(state)
                 .map_or(&clip.visual.color_adjust, |layer| &layer.grade.color_adjust);
             for (index, (label, value, limit, display)) in [
@@ -2753,7 +2754,24 @@ unsafe fn qicut_draw_inspector_content(
                     &display,
                 );
             }
-            qicut_draw_inspector_mode_tabs(hdc, state, left, right);
+            qicut_fill_rect(
+                hdc,
+                RECT {
+                    left: left + 12,
+                    top: 446,
+                    right: right - 12,
+                    bottom: 447,
+                },
+                QICUT_BORDER,
+            );
+            qicut_draw_text(hdc, left + 16, 458, "Stabilization", QICUT_TEXT);
+            qicut_draw_text(hdc, right - 28, 458, "⌄", QICUT_TEXT_MUTED);
+            let stabilized = clip
+                .visual
+                .effects
+                .iter()
+                .any(|effect| matches!(effect, QiCutEffect::VideoStabilization {}));
+            qicut_draw_inspector_switch(hdc, left, right, 486, "Motion stabilizer", stabilized);
             qicut_draw_inspector_anchor(hdc, left, right, bottom, clip.visual.anchor);
             return;
         }
@@ -4245,7 +4263,7 @@ unsafe fn qicut_draw_inspector_anchor(
 ) {
     use super::qicut_editor::{
         QICUT_INSPECTOR_ANCHOR_LIST_TOP, QICUT_INSPECTOR_ANCHOR_ROW_HEIGHT,
-        QICUT_INSPECTOR_PANEL_TOP,
+        QICUT_INSPECTOR_ANCHOR_SECTION_TOP,
     };
     let scroll = qicut_editor::QICUT_INSPECTOR_CONTENT_SCROLL
         .load(std::sync::atomic::Ordering::Relaxed)
@@ -4255,7 +4273,7 @@ unsafe fn qicut_draw_inspector_anchor(
         qicut_draw_text(
             hdc,
             left + 16,
-            QICUT_INSPECTOR_PANEL_TOP,
+            QICUT_INSPECTOR_ANCHOR_SECTION_TOP,
             "ANCHOR OFFSET · BOX CENTER (PX)",
             QICUT_TEXT,
         );
@@ -4263,9 +4281,9 @@ unsafe fn qicut_draw_inspector_anchor(
             hdc,
             RECT {
                 left: right - 56,
-                top: QICUT_INSPECTOR_PANEL_TOP - 3,
+                top: QICUT_INSPECTOR_ANCHOR_SECTION_TOP - 3,
                 right: right - 12,
-                bottom: QICUT_INSPECTOR_PANEL_TOP + 17,
+                bottom: QICUT_INSPECTOR_ANCHOR_SECTION_TOP + 17,
             },
             "Reset",
             QICUT_TEXT_MUTED,
@@ -6925,6 +6943,7 @@ fn qicut_effect_inspector_label(
             };
             format!("AI face · {label} {value:+.2}")
         }
+        QiCutEffect::VideoStabilization {} => "Motion stabilization".to_owned(),
         QiCutEffect::RgbCurves {
             master,
             red,
@@ -7221,6 +7240,56 @@ unsafe fn qicut_draw_inspector_toggle_row(
                 QICUT_TEXT_MUTED
             },
         );
+    }
+}
+
+unsafe fn qicut_draw_inspector_switch(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    left: i32,
+    right: i32,
+    y: i32,
+    label: &str,
+    enabled: bool,
+) {
+    let switch = RECT {
+        left: right - 50,
+        top: y - 8,
+        right: right - 18,
+        bottom: y + 10,
+    };
+    let background = unsafe { CreateSolidBrush(if enabled { QICUT_ACCENT } else { QICUT_BORDER }) };
+    let knob = unsafe { CreateSolidBrush(QICUT_TEXT) };
+    unsafe {
+        qicut_draw_text(hdc, left + 16, y - 2, label, QICUT_TEXT_MUTED);
+        if !background.is_null() {
+            let previous = SelectObject(hdc, background.cast());
+            RoundRect(
+                hdc,
+                switch.left,
+                switch.top,
+                switch.right,
+                switch.bottom,
+                18,
+                18,
+            );
+            if !previous.is_null() && previous as isize != -1 {
+                SelectObject(hdc, previous);
+            }
+            DeleteObject(background.cast());
+        }
+        if !knob.is_null() {
+            let knob_x = if enabled {
+                switch.right - 10
+            } else {
+                switch.left + 10
+            };
+            let previous = SelectObject(hdc, knob.cast());
+            Ellipse(hdc, knob_x - 6, y - 6, knob_x + 6, y + 6);
+            if !previous.is_null() && previous as isize != -1 {
+                SelectObject(hdc, previous);
+            }
+            DeleteObject(knob.cast());
+        }
     }
 }
 

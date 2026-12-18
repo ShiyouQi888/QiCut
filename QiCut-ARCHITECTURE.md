@@ -2,6 +2,8 @@
 
 **Status: full OpenFilm feature-parity program; implementation in progress.** QiCut recreates OpenFilm user workflows with a native Rust product. It does not execute browser pages; see QiCut-OPENFILM-PARITY.md for native equivalents and the HTML import boundary.
 
+Video stabilization is a typed `QiCutEffect::VideoStabilization` on registered video clips. The shared FFmpeg graph runs bounded `deshake` analysis after source-range trim and before clip compositing; frame preview, playback, and export therefore use the same transformation. MCP exposes it through the generic revision-checked clip-effect tools and `engine.capabilities.timeline_video_stabilization`. It handles translation only; optical flow, rolling-shutter correction, and automatic crop reframing remain unsupported.
+
 Selected media clips can be moved, resized, and rotated directly in the preview while the Animation inspector is active. `QiCutLayerInteraction.rs` maps pointer coordinates through the preview viewport and rotated clip bounds, draws the shared transform handles and temporary geometry, then commits static transforms or playhead-local Position/Scale/Rotation keyframes through existing revision-checked undo commands. Static scale is stored as pixel dimensions; animated scale remains relative to the clip's fitted dimensions. The gesture uses existing MCP `clip.set_visual` and `clip.keyframe.set` operations as its AI-facing counterparts; no new MCP method is required. Escape and lost mouse capture cancel the preview transaction.
 
 ## Runtime boundaries
