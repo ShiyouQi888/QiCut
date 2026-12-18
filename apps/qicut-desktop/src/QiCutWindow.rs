@@ -64,6 +64,8 @@ mod qicut_timeline_waveform;
 mod qicut_toolbar;
 #[path = "QiCutTranscriptDialog.rs"]
 mod qicut_transcript_dialog;
+#[path = "QiCutTransformInspector.rs"]
+mod qicut_transform_inspector;
 #[path = "QiCutVideoExportDialog.rs"]
 mod qicut_video_export_dialog;
 #[path = "QiCutVisionTools.rs"]
@@ -106,7 +108,7 @@ use windows_sys::Win32::{
             WM_MOUSELEAVE,
         },
         Input::KeyboardAndMouse::{
-            EnableWindow, GetFocus, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE,
+            EnableWindow, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE,
             TRACKMOUSEEVENT, TrackMouseEvent, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_LEFT,
             VK_MENU, VK_OEM_MINUS, VK_OEM_PLUS, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_UP,
         },
@@ -118,21 +120,20 @@ use windows_sys::Win32::{
             AppendMenuW, CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL, CBN_SELCHANGE,
             CBN_SELENDCANCEL, CBN_SELENDOK, CBS_DROPDOWNLIST, CBS_HASSTRINGS, CS_DBLCLKS,
             CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreatePopupMenu, CreateWindowExW,
-            DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW, EN_CHANGE, EN_KILLFOCUS,
-            ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_RIGHT, ES_WANTRETURN,
-            EnumChildWindows, GetClientRect, GetCursorPos, GetDlgCtrlID, GetDlgItem, GetMessageW,
+            DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW, EN_CHANGE,
+            ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_WANTRETURN, EnumChildWindows,
+            GetClientRect, GetCursorPos, GetDlgCtrlID, GetDlgItem, GetMessageW,
             GetWindowTextLengthW, GetWindowTextW, HMENU, HTCAPTION, HTCLIENT, IDC_ARROW, IDYES,
-            IsWindowVisible, IsZoomed, KillTimer, LoadCursorW, MB_ICONWARNING, MB_YESNO,
-            MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MSG, MessageBoxW, MoveWindow,
-            PostMessageW, PostQuitMessage, RegisterClassW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE,
-            SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, SendMessageW, SetTimer, SetWindowTextW,
-            ShowWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage,
-            WM_CAPTURECHANGED, WM_CHAR, WM_COMMAND, WM_CREATE, WM_CTLCOLOREDIT, WM_DESTROY,
-            WM_DRAWITEM, WM_DROPFILES, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
-            WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST,
-            WM_NCLBUTTONDOWN, WM_PAINT, WM_RBUTTONDOWN, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER,
-            WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_CLIENTEDGE, WS_OVERLAPPEDWINDOW,
-            WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+            IsZoomed, KillTimer, LoadCursorW, MB_ICONWARNING, MB_YESNO, MF_CHECKED, MF_GRAYED,
+            MF_POPUP, MF_SEPARATOR, MF_STRING, MSG, MessageBoxW, MoveWindow, PostMessageW,
+            PostQuitMessage, RegisterClassW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
+            SW_SHOW, SW_SHOWMAXIMIZED, SendMessageW, SetTimer, SetWindowTextW, ShowWindow,
+            TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_CAPTURECHANGED,
+            WM_CHAR, WM_COMMAND, WM_CREATE, WM_CTLCOLOREDIT, WM_DESTROY, WM_DRAWITEM, WM_DROPFILES,
+            WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL,
+            WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_PAINT,
+            WM_RBUTTONDOWN, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSW, WS_BORDER, WS_CAPTION,
+            WS_CHILD, WS_EX_CLIENTEDGE, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
         },
     },
 };
@@ -465,16 +466,6 @@ const QICUT_CONTROL_PREVIEW_QUALITY: u16 = 4461;
 const QICUT_CONTROL_PREVIEW_FULLSCREEN: u16 = 4462;
 const QICUT_MENU_PREVIEW_ZOOM_BASE: u16 = 4470;
 const QICUT_MENU_PREVIEW_QUALITY_BASE: u16 = 4480;
-const QICUT_CONTROL_TRANSFORM_X: u16 = 4490;
-const QICUT_CONTROL_TRANSFORM_Y: u16 = 4491;
-const QICUT_CONTROL_TRANSFORM_WIDTH: u16 = 4492;
-const QICUT_CONTROL_TRANSFORM_HEIGHT: u16 = 4493;
-const QICUT_TRANSFORM_FIELD_CONTROLS: [u16; 4] = [
-    QICUT_CONTROL_TRANSFORM_X,
-    QICUT_CONTROL_TRANSFORM_Y,
-    QICUT_CONTROL_TRANSFORM_WIDTH,
-    QICUT_CONTROL_TRANSFORM_HEIGHT,
-];
 const QICUT_CONTROL_CANVAS_BOARD: u16 = 4250;
 const QICUT_CONTROL_CANVAS_NEW_BOARD: u16 = 4251;
 const QICUT_CONTROL_CANVAS_NEW_NOTE: u16 = 4252;
@@ -675,7 +666,7 @@ unsafe extern "system" fn qicut_window_proc(
                 qicut_create_text_animation_controls(hwnd);
                 qicut_composition_workspace::qicut_create_controls(hwnd);
                 qicut_create_media_controls(hwnd);
-                qicut_create_transform_controls(hwnd);
+                qicut_transform_inspector::qicut_create_controls(hwnd);
                 qicut_create_track_state_controls(hwnd);
                 qicut_layout_media_controls(hwnd);
                 qicut_sync_media_name_control(hwnd);
@@ -828,7 +819,8 @@ unsafe extern "system" fn qicut_window_proc(
             WM_COMMAND => {
                 let notification = (wparam >> 16) as u16;
                 let command = (wparam & 0xffff) as u16;
-                if qicut_handle_transform_field_notification(hwnd, command, notification) {
+                if qicut_transform_inspector::qicut_handle_notification(hwnd, command, notification)
+                {
                     return 0;
                 }
                 if notification == 0 {
@@ -2787,7 +2779,7 @@ unsafe extern "system" fn qicut_window_proc(
             }
             WM_PAINT => {
                 qicut_apply_preview_fullscreen_child_visibility(hwnd);
-                qicut_layout_transform_fields(hwnd);
+                qicut_transform_inspector::qicut_layout_controls(hwnd);
                 qicut_editor::qicut_request_media_thumbnails(hwnd);
                 qicut_editor::qicut_request_color_shot_thumbnails(hwnd);
                 qicut_editor::qicut_request_local_media_grid_thumbnails(hwnd);
@@ -4208,238 +4200,6 @@ unsafe fn qicut_show_track_menu(hwnd: HWND, visible_row: usize) -> Result<(), St
         17 => qicut_editor::qicut_close_visible_track_gaps(visible_row),
         18 => qicut_editor::qicut_organize_timeline_tracks(),
         _ => Err("Windows returned an unknown track menu command".to_owned()),
-    }
-}
-
-unsafe fn qicut_create_transform_controls(hwnd: HWND) {
-    let edit_class = qicut_wide("EDIT");
-    let empty = qicut_wide("");
-    for id in QICUT_TRANSFORM_FIELD_CONTROLS {
-        unsafe {
-            CreateWindowExW(
-                0,
-                edit_class.as_ptr(),
-                empty.as_ptr(),
-                WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL as u32 | ES_RIGHT as u32,
-                0,
-                0,
-                0,
-                0,
-                hwnd,
-                id as usize as *mut _,
-                GetModuleHandleW(null()),
-                null(),
-            );
-        }
-    }
-}
-
-unsafe fn qicut_layout_transform_fields(hwnd: HWND) {
-    let mut client = RECT::default();
-    unsafe { GetClientRect(hwnd, &mut client) };
-    let right = client.right;
-    let left = (right - qicut_editor::qicut_inspector_panel_width(right)).max(390);
-    let (mut visible, scroll) = qicut_editor::qicut_lock_state().map_or((false, 0), |state| {
-        let visible = state.inspector_mode == qicut_editor::QiCutDesktopInspectorMode::Transform
-            && !state.canvas_panel_open
-            && !state.preview_fullscreen
-            && !state.sequence_settings_open
-            && !state.review_panel_open
-            && state.project.is_some();
-        let scroll = if state.inspector_mode == qicut_editor::QiCutDesktopInspectorMode::Transform {
-            qicut_editor::QICUT_INSPECTOR_CONTENT_SCROLL
-                .load(Ordering::Relaxed)
-                .clamp(0, 900)
-        } else {
-            0
-        };
-        (visible, scroll)
-    });
-    visible &= qicut_editor::qicut_selected_clip_transform_fields().is_some();
-    let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
-    let values = qicut_transform_field_values();
-    unsafe {
-        for (index, id) in QICUT_TRANSFORM_FIELD_CONTROLS.into_iter().enumerate() {
-            let control = GetDlgItem(hwnd, i32::from(id));
-            let mut field =
-                qicut_workspace_layout::qicut_transform_field_bounds(left, right, index);
-            field.top -= scroll;
-            field.bottom -= scroll;
-            let value_bounds = qicut_workspace_layout::qicut_transform_field_value_bounds(field);
-            MoveWindow(
-                control,
-                value_bounds.left,
-                value_bounds.top,
-                value_bounds.right - value_bounds.left,
-                value_bounds.bottom - value_bounds.top,
-                0,
-            );
-            let field_visible = visible && field.top >= 90 && field.bottom <= timeline_top;
-            if !field_visible {
-                if IsWindowVisible(control) != 0 {
-                    ShowWindow(control, SW_HIDE);
-                }
-                continue;
-            }
-            if IsWindowVisible(control) == 0 {
-                ShowWindow(control, SW_SHOW);
-            }
-            if GetFocus() != control
-                && let Some(value) = values.as_ref().and_then(|values| values.get(index))
-            {
-                let current = qicut_read_control_text(hwnd, id).unwrap_or_default();
-                if current != *value {
-                    SetWindowTextW(control, qicut_wide(value).as_ptr());
-                }
-            }
-        }
-    }
-}
-
-fn qicut_handle_transform_field_notification(hwnd: HWND, id: u16, notification: u16) -> bool {
-    if !QICUT_TRANSFORM_FIELD_CONTROLS.contains(&id) || notification != EN_KILLFOCUS as u16 {
-        return false;
-    }
-    let index = QICUT_TRANSFORM_FIELD_CONTROLS
-        .iter()
-        .position(|control_id| *control_id == id);
-    let text = unsafe { qicut_read_control_text(hwnd, id) }.unwrap_or_default();
-    if index
-        .and_then(|index| {
-            qicut_transform_field_values().and_then(|values| values.get(index).cloned())
-        })
-        .is_some_and(|current| current == text.trim())
-    {
-        return true;
-    }
-    let result = qicut_apply_transform_field(hwnd, id);
-    if let Err(error) = result {
-        qicut_set_status(format!("Transform field edit failed: {error}"));
-    }
-    unsafe {
-        qicut_layout_transform_fields(hwnd);
-        InvalidateRect(hwnd, null(), 0);
-    }
-    true
-}
-
-fn qicut_apply_transform_field(hwnd: HWND, id: u16) -> Result<(), String> {
-    let text = unsafe { qicut_read_control_text(hwnd, id)? };
-    let fields = qicut_editor::qicut_selected_clip_transform_fields()
-        .ok_or_else(|| "Select a visual clip to edit its transform".to_owned())?;
-    let text = text.trim();
-    let has_pixels = text.ends_with("px");
-    let has_percent = text.ends_with('%');
-    if matches!(id, QICUT_CONTROL_TRANSFORM_X | QICUT_CONTROL_TRANSFORM_Y) && has_percent {
-        return Err("Position fields use canvas pixels, without a percent sign".to_owned());
-    }
-    let numeric_text = text
-        .strip_suffix("px")
-        .or_else(|| text.strip_suffix('%'))
-        .unwrap_or(text)
-        .trim();
-    let value = numeric_text
-        .parse::<f64>()
-        .map_err(|_| "Enter a finite number".to_owned())?;
-    if !value.is_finite() {
-        return Err("Transform values must be finite".to_owned());
-    }
-    use qicut_project::QiCutAnimatedProperty;
-    let position_value = |next_x, next_y| {
-        format!(
-            "{:.6}, {:.6}",
-            next_x - f64::from(fields.sequence_width) / 2.0,
-            next_y - f64::from(fields.sequence_height) / 2.0
-        )
-    };
-    match id {
-        QICUT_CONTROL_TRANSFORM_X => qicut_set_transform_value(
-            QiCutAnimatedProperty::Position,
-            &position_value(value, fields.y_px),
-            &position_value(value, fields.y_px),
-        ),
-        QICUT_CONTROL_TRANSFORM_Y => qicut_set_transform_value(
-            QiCutAnimatedProperty::Position,
-            &position_value(fields.x_px, value),
-            &position_value(fields.x_px, value),
-        ),
-        QICUT_CONTROL_TRANSFORM_WIDTH => {
-            let desired_width = if has_pixels {
-                value
-            } else {
-                value / 100.0 * f64::from(fields.sequence_width)
-            };
-            qicut_set_transform_value(
-                QiCutAnimatedProperty::Scale,
-                &format!(
-                    "{:.6}, {:.6}",
-                    desired_width / f64::from(fields.sequence_width.max(1)),
-                    fields.height_percent / 100.0
-                ),
-                &format!(
-                    "{:.6}, {:.6}",
-                    desired_width / f64::from(fields.base_width_px.max(1)),
-                    fields.height_percent / 100.0 * f64::from(fields.sequence_height.max(1))
-                        / f64::from(fields.base_height_px.max(1))
-                ),
-            )
-        }
-        QICUT_CONTROL_TRANSFORM_HEIGHT => {
-            let desired_height = if has_pixels {
-                value
-            } else {
-                value / 100.0 * f64::from(fields.sequence_height)
-            };
-            qicut_set_transform_value(
-                QiCutAnimatedProperty::Scale,
-                &format!(
-                    "{:.6}, {:.6}",
-                    fields.width_percent / 100.0,
-                    desired_height / f64::from(fields.sequence_height.max(1))
-                ),
-                &format!(
-                    "{:.6}, {:.6}",
-                    fields.width_percent / 100.0 * f64::from(fields.sequence_width.max(1))
-                        / f64::from(fields.base_width_px.max(1)),
-                    desired_height / f64::from(fields.base_height_px.max(1))
-                ),
-            )
-        }
-        _ => Err("Unknown transform field".to_owned()),
-    }
-}
-
-fn qicut_transform_field_values() -> Option<[String; 4]> {
-    let fields = qicut_editor::qicut_selected_clip_transform_fields()?;
-    let format_percentage = |value: f64| {
-        if (value - value.round()).abs() < 0.05 {
-            format!("{value:.0}%")
-        } else {
-            format!("{value:.1}%")
-        }
-    };
-    Some([
-        format!("{:.1}", fields.x_px),
-        format!("{:.1}", fields.y_px),
-        format_percentage(fields.width_percent),
-        format_percentage(fields.height_percent),
-    ])
-}
-
-fn qicut_set_transform_value(
-    property: qicut_project::QiCutAnimatedProperty,
-    static_value: &str,
-    keyframe_value: &str,
-) -> Result<(), String> {
-    if qicut_editor::qicut_selected_clip_has_animation(property) {
-        qicut_editor::qicut_set_selected_clip_keyframe(
-            property,
-            keyframe_value,
-            qicut_editor::qicut_selected_clip_keyframe_easing(property)
-                .unwrap_or(qicut_project::QiCutEasing::Linear),
-        )
-    } else {
-        qicut_editor::qicut_set_selected_clip_static_transform(property, static_value)
     }
 }
 
