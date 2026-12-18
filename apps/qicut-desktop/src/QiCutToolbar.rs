@@ -21,6 +21,7 @@ pub(super) fn qicut_draw_item(id: u16, item: *const DRAWITEMSTRUCT) -> bool {
         && id != super::QICUT_CONTROL_PREVIEW_PREV_FRAME
         && id != super::QICUT_CONTROL_PREVIEW_NEXT_FRAME
         && id != super::QICUT_BUTTON_MORE_COMMANDS
+        && id != super::QICUT_BUTTON_SHARE
         && !(super::QICUT_TRACK_CONTROL_BASE
             ..super::QICUT_TRACK_CONTROL_BASE + super::QICUT_TRACK_CONTROL_COUNT)
             .contains(&id)

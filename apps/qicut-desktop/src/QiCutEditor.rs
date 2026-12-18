@@ -2930,7 +2930,9 @@ fn qicut_local_media_grid_visible_range(
     } else {
         super::qicut_timeline::qicut_timeline_top(client_bottom) - super::QICUT_MEDIA_BOTTOM_RESERVE
     };
-    let visible_rows = ((list_bottom - super::QICUT_LOCAL_MEDIA_GRID_TOP).max(0)
+    let media_list_top = super::qicut_media_list_top(state.library_preview_title.is_some());
+    let local_grid_top = super::qicut_local_media_grid_top(media_list_top);
+    let visible_rows = ((list_bottom - local_grid_top).max(0)
         / super::QICUT_LOCAL_MEDIA_GRID_TILE_HEIGHT) as usize;
     let start = state
         .local_media_grid_scroll
@@ -3359,7 +3361,8 @@ pub(super) fn qicut_request_media_thumbnails(hwnd: HWND) {
         };
         let media_list_bottom = media_panel_bottom - super::QICUT_MEDIA_BOTTOM_RESERVE;
         if !state.local_media_grid_active {
-            let visible_media_rows = ((media_list_bottom - super::QICUT_MEDIA_LIST_TOP).max(0)
+            let media_list_top = super::qicut_media_list_top(state.library_preview_title.is_some());
+            let visible_media_rows = ((media_list_bottom - media_list_top).max(0)
                 / super::qicut_media_row_height()) as usize;
             let media_start = state.media_asset_scroll.min(project.assets.len());
             let media_filter = state.media_search.trim().to_lowercase();

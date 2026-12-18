@@ -1435,9 +1435,9 @@ unsafe fn qicut_draw_media_panel(
             return;
         }
         let search = RECT {
-            left: 8,
+            left: 16,
             top: 94,
-            right: panel_width - 98,
+            right: panel_width - 95,
             bottom: 126,
         };
         qicut_fill_rect(hdc, search, QICUT_CANVAS);
@@ -1450,17 +1450,19 @@ unsafe fn qicut_draw_media_panel(
                 .filter(|asset| super::qicut_editor::qicut_asset_matches_search(asset, &filter))
                 .collect();
             let filtered_count = assets.len();
-            qicut_draw_text(hdc, 16, 178, "Project bin", QICUT_TEXT);
+            let media_list_top = super::qicut_media_list_top(state.library_preview_title.is_some());
             qicut_draw_text(
                 hdc,
                 16,
-                198,
-                &format!(
-                    "{} / {} items · {}",
-                    filtered_count,
-                    project.assets.len(),
-                    project.name
-                ),
+                media_list_top - 19,
+                &format!("Project bin · {filtered_count} items"),
+                QICUT_TEXT,
+            );
+            qicut_draw_text(
+                hdc,
+                panel_width - 88,
+                media_list_top - 19,
+                "Sort: Name",
                 QICUT_TEXT_MUTED,
             );
             if let Some(title) = state.library_preview_title.as_deref() {
@@ -1582,22 +1584,24 @@ unsafe fn qicut_draw_media_panel(
                 }
             }
             let list_bottom = bottom - super::QICUT_MEDIA_BOTTOM_RESERVE;
+            let media_list_top = super::qicut_media_list_top(state.library_preview_title.is_some());
             if state.local_media_grid_active {
                 qicut_draw_text(
                     hdc,
                     12,
-                    super::QICUT_MEDIA_LIST_TOP + 1,
+                    media_list_top + 1,
                     &format!("LOCAL MEDIA · {} ITEMS", state.local_media_grid_items.len()),
                     QICUT_ACCENT,
                 );
                 qicut_draw_text(
                     hdc,
                     12,
-                    super::QICUT_MEDIA_LIST_TOP + 15,
+                    media_list_top + 15,
                     "Click preview · double-click import",
                     QICUT_TEXT_MUTED,
                 );
-                let visible_rows = ((list_bottom - super::QICUT_LOCAL_MEDIA_GRID_TOP).max(0)
+                let local_grid_top = super::qicut_local_media_grid_top(media_list_top);
+                let visible_rows = ((list_bottom - local_grid_top).max(0)
                     / super::QICUT_LOCAL_MEDIA_GRID_TILE_HEIGHT)
                     as usize;
                 let start = state
@@ -1616,8 +1620,8 @@ unsafe fn qicut_draw_media_panel(
                         + column as i32
                             * (super::QICUT_LOCAL_MEDIA_GRID_TILE_WIDTH
                                 + super::QICUT_LOCAL_MEDIA_GRID_GAP);
-                    let top = super::QICUT_LOCAL_MEDIA_GRID_TOP
-                        + row as i32 * super::QICUT_LOCAL_MEDIA_GRID_TILE_HEIGHT;
+                    let top =
+                        local_grid_top + row as i32 * super::QICUT_LOCAL_MEDIA_GRID_TILE_HEIGHT;
                     let tile = RECT {
                         left,
                         top,
@@ -1678,16 +1682,16 @@ unsafe fn qicut_draw_media_panel(
                     qicut_draw_text(
                         hdc,
                         12,
-                        super::QICUT_LOCAL_MEDIA_GRID_TOP + 12,
+                        local_grid_top + 12,
                         "No local media matches.",
                         QICUT_TEXT_MUTED,
                     );
                 }
             } else {
-                let visible_rows = ((list_bottom - super::QICUT_MEDIA_LIST_TOP).max(0)
+                let visible_rows = ((list_bottom - media_list_top).max(0)
                     / super::qicut_media_row_height()) as usize;
                 let start = state.media_asset_scroll.min(assets.len());
-                let cell_width = (panel_width - 20) / super::QICUT_MEDIA_GRID_COLUMNS as i32;
+                let cell_width = (panel_width - 16) / super::QICUT_MEDIA_GRID_COLUMNS as i32;
                 for (index, asset) in assets
                     .iter()
                     .skip(start)
@@ -1696,15 +1700,14 @@ unsafe fn qicut_draw_media_panel(
                 {
                     let column = index % super::QICUT_MEDIA_GRID_COLUMNS;
                     let row = index / super::QICUT_MEDIA_GRID_COLUMNS;
-                    let x = 10 + column as i32 * cell_width;
-                    let y =
-                        super::QICUT_MEDIA_LIST_TOP + row as i32 * super::qicut_media_row_height();
+                    let x = 17 + column as i32 * cell_width;
+                    let y = media_list_top + row as i32 * super::qicut_media_row_height();
                     let selected = state.selected_asset_ids.contains(&asset.id)
                         || state.selected_asset_id.as_ref() == Some(&asset.id);
                     let image = RECT {
                         left: x + 2,
                         top: y + 2,
-                        right: x + cell_width - 5,
+                        right: x + cell_width - 8,
                         bottom: y + 2 + super::qicut_media_image_height(panel_width),
                     };
                     qicut_fill_rect(
@@ -1770,7 +1773,7 @@ unsafe fn qicut_draw_media_panel(
                     qicut_draw_text(
                         hdc,
                         16,
-                        super::QICUT_MEDIA_LIST_TOP + 6,
+                        media_list_top + 6,
                         if project.assets.is_empty() {
                             "Use Add Media to import footage."
                         } else {

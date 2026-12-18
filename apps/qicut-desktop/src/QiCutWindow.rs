@@ -207,6 +207,7 @@ const QICUT_BUTTON_AI_WORKSPACE: u16 = 4125;
 const QICUT_BUTTON_PROJECT_PACKAGE: u16 = 4126;
 const QICUT_BUTTON_MORE_COMMANDS: u16 = 4129;
 const QICUT_MENU_BUTTON_BASE: u16 = 4130;
+const QICUT_BUTTON_SHARE: u16 = 4137;
 const QICUT_MENU_BUTTON_LABELS: [&str; 7] =
     ["File", "Edit", "Clip", "Sequence", "View", "Window", "Help"];
 const QICUT_BUTTON_UNDO: u16 = 4140;
@@ -333,7 +334,6 @@ const QICUT_MENU_OPEN_SAVED_MEDIA: u32 = 6_209;
 const QICUT_MENU_LOCAL_INDEX_PREVIEW_BASE: u32 = 8_000;
 const QICUT_MENU_LOCAL_INDEX_ITEM_BASE: u32 = 9_000;
 const QICUT_LOCAL_INDEX_PAGE_SIZE: usize = 30;
-pub(super) const QICUT_LOCAL_MEDIA_GRID_TOP: i32 = 248;
 pub(super) const QICUT_LOCAL_MEDIA_GRID_COLUMNS: usize = 3;
 pub(super) const QICUT_LOCAL_MEDIA_GRID_TILE_WIDTH: i32 = 64;
 pub(super) const QICUT_LOCAL_MEDIA_GRID_TILE_HEIGHT: i32 = 78;
@@ -489,9 +489,23 @@ fn qicut_update_workspace_width(hwnd: HWND) {
     }
 }
 pub(super) const QICUT_TIMELINE_CONTENT_LEFT: i32 = 240;
-pub(super) const QICUT_MEDIA_LIST_TOP: i32 = 230;
+const QICUT_MEDIA_LIST_TOP: i32 = 164;
+const QICUT_MEDIA_PREVIEW_LIST_TOP: i32 = 230;
+pub(super) fn qicut_media_list_top(preview_card_visible: bool) -> i32 {
+    if preview_card_visible {
+        QICUT_MEDIA_PREVIEW_LIST_TOP
+    } else {
+        QICUT_MEDIA_LIST_TOP
+    }
+}
+pub(super) fn qicut_local_media_grid_top(media_list_top: i32) -> i32 {
+    media_list_top + 36
+}
+pub(super) fn qicut_media_grid_column_divider(panel_width: i32) -> i32 {
+    14 + (panel_width - 16).max(0) / QICUT_MEDIA_GRID_COLUMNS as i32
+}
 pub(super) fn qicut_media_image_height(panel_width: i32) -> i32 {
-    (((panel_width - 20) / QICUT_MEDIA_GRID_COLUMNS as i32 - 7).max(1) * 9 / 16).max(48)
+    (((panel_width - 20) / QICUT_MEDIA_GRID_COLUMNS as i32 - 7).max(1) / 2).max(48)
 }
 pub(super) fn qicut_media_row_height() -> i32 {
     qicut_media_image_height(qicut_media_panel_width()) + 29
@@ -2916,6 +2930,7 @@ unsafe fn qicut_create_toolbar(hwnd: HWND) {
         (QICUT_BUTTON_LIBRARY, "Library"),
         (QICUT_BUTTON_PREVIEW, "Preview Frame"),
         (QICUT_BUTTON_AI_WORKSPACE, "AI Workspace"),
+        (QICUT_BUTTON_SHARE, "Share"),
         (QICUT_BUTTON_EXPORT, "Export…"),
         (QICUT_BUTTON_TRANSITIONS, "Transitions"),
         (QICUT_BUTTON_LINKS, "Clip Tools"),
@@ -4173,7 +4188,7 @@ unsafe fn qicut_layout_media_controls(hwnd: HWND) {
             })
             .as_ptr(),
         );
-        MoveWindow(search, 16, 100, (controls_width - 106).max(1), 20, 1);
+        MoveWindow(search, 19, 100, (controls_width - 98).max(1), 20, 1);
         MoveWindow(stop_preview, 8 + controls_width - 44, 184, 40, 24, 1);
         MoveWindow(pause_preview, 8 + controls_width - 92, 184, 44, 24, 1);
         SetWindowTextW(
@@ -6397,20 +6412,24 @@ unsafe fn qicut_layout_toolbar(hwnd: HWND) {
         }
     }
     unsafe {
-        let ai = GetDlgItem(hwnd, i32::from(QICUT_BUTTON_AI_WORKSPACE));
-        MoveWindow(ai, (client.right - 200).max(left + 4), 8, 96, 30, 1);
         ShowWindow(
-            ai,
-            if client.right > left + 300 {
+            GetDlgItem(hwnd, i32::from(QICUT_BUTTON_AI_WORKSPACE)),
+            SW_HIDE,
+        );
+        let has_project =
+            qicut_editor::qicut_lock_state().is_some_and(|state| state.project.is_some());
+        let share = GetDlgItem(hwnd, i32::from(QICUT_BUTTON_SHARE));
+        MoveWindow(share, (client.right - 188).max(left + 4), 8, 82, 30, 1);
+        ShowWindow(
+            share,
+            if has_project && client.right > left + 280 {
                 SW_SHOW
             } else {
                 SW_HIDE
             },
         );
-        let has_project =
-            qicut_editor::qicut_lock_state().is_some_and(|state| state.project.is_some());
         let import = GetDlgItem(hwnd, i32::from(QICUT_BUTTON_IMPORT));
-        MoveWindow(import, qicut_media_panel_width() - 90, 94, 82, 28, 1);
+        MoveWindow(import, qicut_media_panel_width() - 87, 94, 80, 28, 1);
         let media_tab = qicut_editor::qicut_lock_state()
             .is_some_and(|state| state.library_tab == 0 && !state.canvas_panel_open);
         ShowWindow(
@@ -6492,6 +6511,7 @@ fn qicut_show_toolbar_commands(hwnd: HWND) -> Result<(), String> {
         (QICUT_BUTTON_LIBRARY, "Library"),
         (QICUT_BUTTON_PREVIEW, "Preview frame"),
         (QICUT_BUTTON_AI_WORKSPACE, "AI Workspace"),
+        (QICUT_BUTTON_SHARE, "Share as portable QiCut package"),
         (QICUT_BUTTON_EXPORT, "Export"),
         (QICUT_BUTTON_TRANSITIONS, "Transitions"),
         (QICUT_BUTTON_LINKS, "Clip tools"),
@@ -6887,6 +6907,7 @@ unsafe fn qicut_handle_command(hwnd: HWND, command: u16) {
         QICUT_CONTROL_PREVIEW_PREV_FRAME => qicut_step_preview_frame(hwnd, -1),
         QICUT_CONTROL_PREVIEW_NEXT_FRAME => qicut_step_preview_frame(hwnd, 1),
         QICUT_BUTTON_EXPORT => qicut_show_export_menu(hwnd),
+        QICUT_BUTTON_SHARE => qicut_share_project(hwnd),
         QICUT_BUTTON_TRANSITIONS => qicut_show_transition_menu(hwnd),
         QICUT_BUTTON_LINKS => qicut_show_link_menu(hwnd),
         QICUT_BUTTON_SPLIT => qicut_editor::qicut_split_selected_clip(),
@@ -9211,6 +9232,18 @@ fn qicut_show_export_menu(hwnd: HWND) -> Result<(), String> {
     }
 }
 
+fn qicut_share_project(hwnd: HWND) -> Result<(), String> {
+    if !qicut_editor::qicut_lock_state().is_some_and(|state| state.project.is_some()) {
+        return Err("Open a QiCut project before creating a share package".to_owned());
+    }
+    let Some(path) =
+        (unsafe { qicut_choose_file(hwnd, QiCutFileDialogPurpose::SaveProjectPackage) })
+    else {
+        return Ok(());
+    };
+    qicut_editor::qicut_spawn_project_package_export(hwnd, path)
+}
+
 fn qicut_show_project_package_menu(hwnd: HWND) -> Result<(), String> {
     let (plugins, plugin_listing_error) = match qicut_editor::qicut_project_plugin_menu_items() {
         Ok(plugins) => (plugins, None),
@@ -10816,9 +10849,16 @@ unsafe fn qicut_handle_media_context_click(hwnd: HWND, lparam: LPARAM) -> bool {
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
     let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
-    let (canvas_open, local_grid_active) = qicut_editor::qicut_lock_state()
-        .map(|state| (state.canvas_panel_open, state.local_media_grid_active))
+    let (canvas_open, local_grid_active, preview_card_visible) = qicut_editor::qicut_lock_state()
+        .map(|state| {
+            (
+                state.canvas_panel_open,
+                state.local_media_grid_active,
+                state.library_preview_title.is_some(),
+            )
+        })
         .unwrap_or_default();
+    let media_list_top = qicut_media_list_top(preview_card_visible);
     let list_bottom = if canvas_open {
         client.bottom - QICUT_MEDIA_BOTTOM_RESERVE
     } else {
@@ -10826,18 +10866,17 @@ unsafe fn qicut_handle_media_context_click(hwnd: HWND, lparam: LPARAM) -> bool {
     };
     if local_grid_active
         || !(8..qicut_media_panel_width() - 8).contains(&x)
-        || !(QICUT_MEDIA_LIST_TOP..list_bottom).contains(&y)
+        || !(media_list_top..list_bottom).contains(&y)
     {
         return false;
     }
-    let row = ((y - QICUT_MEDIA_LIST_TOP) / qicut_media_row_height()) as usize;
-    let visible_rows =
-        ((list_bottom - QICUT_MEDIA_LIST_TOP).max(0) / qicut_media_row_height()) as usize;
+    let row = ((y - media_list_top) / qicut_media_row_height()) as usize;
+    let visible_rows = ((list_bottom - media_list_top).max(0) / qicut_media_row_height()) as usize;
     if row >= visible_rows {
         return false;
     }
     let scroll = qicut_editor::qicut_lock_state().map_or(0, |state| state.media_asset_scroll);
-    let column = usize::from(x >= qicut_media_panel_width() / 2);
+    let column = usize::from(x >= qicut_media_grid_column_divider(qicut_media_panel_width()));
     let Some(asset) = qicut_editor::qicut_visible_media_assets()
         .into_iter()
         .nth(scroll.saturating_add(row * QICUT_MEDIA_GRID_COLUMNS + column))
@@ -11031,16 +11070,23 @@ unsafe fn qicut_handle_media_click(hwnd: HWND, lparam: LPARAM) -> bool {
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
     let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
-    let (canvas_open, local_grid_active) = qicut_editor::qicut_lock_state()
-        .map(|state| (state.canvas_panel_open, state.local_media_grid_active))
+    let (canvas_open, local_grid_active, preview_card_visible) = qicut_editor::qicut_lock_state()
+        .map(|state| {
+            (
+                state.canvas_panel_open,
+                state.local_media_grid_active,
+                state.library_preview_title.is_some(),
+            )
+        })
         .unwrap_or_default();
+    let media_list_top = qicut_media_list_top(preview_card_visible);
     let list_bottom = if canvas_open {
         client.bottom - QICUT_MEDIA_BOTTOM_RESERVE
     } else {
         timeline_top - QICUT_MEDIA_BOTTOM_RESERVE
     };
     if !(8..qicut_media_panel_width() - 8).contains(&x)
-        || !(QICUT_MEDIA_LIST_TOP..list_bottom).contains(&y)
+        || !(media_list_top..list_bottom).contains(&y)
     {
         return false;
     }
@@ -11062,14 +11108,13 @@ unsafe fn qicut_handle_media_click(hwnd: HWND, lparam: LPARAM) -> bool {
         }
         return true;
     }
-    let row = ((y - QICUT_MEDIA_LIST_TOP) / qicut_media_row_height()) as usize;
-    let visible_rows =
-        ((list_bottom - QICUT_MEDIA_LIST_TOP).max(0) / qicut_media_row_height()) as usize;
+    let row = ((y - media_list_top) / qicut_media_row_height()) as usize;
+    let visible_rows = ((list_bottom - media_list_top).max(0) / qicut_media_row_height()) as usize;
     if row >= visible_rows {
         return false;
     }
     let scroll = qicut_editor::qicut_lock_state().map_or(0, |state| state.media_asset_scroll);
-    let column = usize::from(x >= qicut_media_panel_width() / 2);
+    let column = usize::from(x >= qicut_media_grid_column_divider(qicut_media_panel_width()));
     let Some(asset) = qicut_editor::qicut_visible_media_assets()
         .into_iter()
         .nth(scroll.saturating_add(row * QICUT_MEDIA_GRID_COLUMNS + column))
@@ -11104,8 +11149,10 @@ unsafe fn qicut_local_media_grid_item_at(
     } else {
         timeline_top - QICUT_MEDIA_BOTTOM_RESERVE
     };
+    let media_list_top = qicut_media_list_top(state.library_preview_title.is_some());
+    let local_grid_top = qicut_local_media_grid_top(media_list_top);
     if !(8..qicut_media_panel_width() - 8).contains(&x)
-        || !(QICUT_LOCAL_MEDIA_GRID_TOP..list_bottom).contains(&y)
+        || !(local_grid_top..list_bottom).contains(&y)
     {
         return None;
     }
@@ -11121,7 +11168,7 @@ unsafe fn qicut_local_media_grid_item_at(
     {
         return None;
     }
-    let row = ((y - QICUT_LOCAL_MEDIA_GRID_TOP) / QICUT_LOCAL_MEDIA_GRID_TILE_HEIGHT) as usize;
+    let row = ((y - local_grid_top) / QICUT_LOCAL_MEDIA_GRID_TILE_HEIGHT) as usize;
     let visible_index = state
         .local_media_grid_scroll
         .saturating_add(row)
@@ -11677,9 +11724,16 @@ unsafe fn qicut_handle_media_wheel(
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
     let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
-    let (canvas_open, local_grid_active) = qicut_editor::qicut_lock_state()
-        .map(|state| (state.canvas_panel_open, state.local_media_grid_active))
+    let (canvas_open, local_grid_active, preview_card_visible) = qicut_editor::qicut_lock_state()
+        .map(|state| {
+            (
+                state.canvas_panel_open,
+                state.local_media_grid_active,
+                state.library_preview_title.is_some(),
+            )
+        })
         .unwrap_or_default();
+    let media_list_top = qicut_media_list_top(preview_card_visible);
     let list_bottom = if canvas_open {
         client.bottom - QICUT_MEDIA_BOTTOM_RESERVE
     } else {
@@ -11687,20 +11741,21 @@ unsafe fn qicut_handle_media_wheel(
     };
     if point.x < 0
         || point.x >= qicut_media_panel_width()
-        || !(QICUT_MEDIA_LIST_TOP..list_bottom).contains(&point.y)
+        || !(media_list_top..list_bottom).contains(&point.y)
     {
         return false;
     }
     let delta = ((wparam >> 16) as i16) as i32;
     let steps = qicut_editor::qicut_media_wheel_steps(delta);
     if local_grid_active {
-        let visible_rows = ((list_bottom - QICUT_LOCAL_MEDIA_GRID_TOP).max(0)
-            / QICUT_LOCAL_MEDIA_GRID_TILE_HEIGHT) as usize;
-        if point.y >= QICUT_LOCAL_MEDIA_GRID_TOP {
+        let local_grid_top = qicut_local_media_grid_top(media_list_top);
+        let visible_rows =
+            ((list_bottom - local_grid_top).max(0) / QICUT_LOCAL_MEDIA_GRID_TILE_HEIGHT) as usize;
+        if point.y >= local_grid_top {
             qicut_editor::qicut_scroll_local_media_grid(-steps, visible_rows);
         }
     } else {
-        let visible_rows = ((list_bottom - QICUT_MEDIA_LIST_TOP).max(0) / qicut_media_row_height())
+        let visible_rows = ((list_bottom - media_list_top).max(0) / qicut_media_row_height())
             as usize
             * QICUT_MEDIA_GRID_COLUMNS;
         qicut_editor::qicut_scroll_media_assets(-steps, visible_rows);
