@@ -50,6 +50,9 @@ pub use qicut_face_parser_model_fetch::qicut_fetch_openfilm_face_parser_model;
 #[path = "QiCutServiceModels.rs"]
 mod qicut_service_models;
 pub use qicut_service_models::{QiCutServiceModel, QiCutServiceModelCatalog};
+#[path = "QiCutOpenFilmModels.rs"]
+mod qicut_openfilm_models;
+pub use qicut_openfilm_models::{QiCutOpenFilmModel, QiCutOpenFilmModelCatalog};
 #[path = "QiCutMcpStdioStore.rs"]
 mod qicut_mcp_stdio_store;
 pub use qicut_mcp_stdio_store::{
@@ -84,6 +87,8 @@ pub enum QiCutServiceError {
     Request(String),
     #[error("invalid QiCut service model catalog: {0}")]
     InvalidModelCatalog(String),
+    #[error("invalid OpenFilm account model catalog: {0}")]
+    InvalidOpenFilmModelCatalog(String),
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -166,6 +171,19 @@ struct QiCutServiceRequestControl<'borrow, 'callbacks> {
     response_completion: Option<QiCutServiceResponseCompletion>,
     timeout: Duration,
     stream: Option<&'borrow mut QiCutServiceResponseStream<'callbacks>>,
+}
+
+struct QiCutServiceRequestOptions<'borrow, 'callbacks> {
+    timeout: Duration,
+    stream: Option<&'borrow mut QiCutServiceResponseStream<'callbacks>>,
+    credential_mode: QiCutServiceCredentialMode,
+}
+
+#[derive(Clone, Copy)]
+enum QiCutServiceCredentialMode {
+    Saved,
+    Anonymous,
+    RequiredPrefix(&'static str),
 }
 
 pub struct QiCutServiceConfigInput {
@@ -639,6 +657,116 @@ impl QiCutServiceStore {
         qicut_service_models::qicut_parse_service_model_catalog(&response.body)
     }
 
+    /// Discover OpenFilm's public dynamic model catalog without decrypting or sending a saved account key.
+    pub fn openfilm_models(
+        &self,
+        id: &str,
+    ) -> Result<QiCutOpenFilmModelCatalog, QiCutServiceError> {
+        const RESPONSE_LIMIT: u64 = 2 << 20;
+        let response = self.call_openfilm_catalog_bounded(
+            id,
+            QiCutServiceRequest {
+                method: "GET",
+                path: "/v1/media/models",
+                headers: &[],
+                content_type: None,
+                body: None,
+                response_completion: None,
+            },
+            RESPONSE_LIMIT,
+            Duration::from_secs(5),
+        )?;
+        if response.status != 200 {
+            return Err(QiCutServiceError::Request(format!(
+                "OpenFilm account service returned HTTP {} for its model catalog",
+                response.status
+            )));
+        }
+        let content_type = response
+            .content_type
+            .as_deref()
+            .unwrap_or_default()
+            .split(';')
+            .next()
+            .unwrap_or_default()
+            .trim();
+        if !content_type.eq_ignore_ascii_case("application/json")
+            && !content_type.to_ascii_lowercase().ends_with("+json")
+        {
+            return Err(QiCutServiceError::InvalidOpenFilmModelCatalog(format!(
+                "the service declared unexpected content type {content_type}"
+            )));
+        }
+        qicut_openfilm_models::qicut_parse_openfilm_model_catalog(&response.body)
+    }
+
+    /// Send one bounded request through the fixed OpenFilm account API using a validated `ofk_` key.
+    pub fn call_openfilm_bounded(
+        &self,
+        id: &str,
+        request: QiCutServiceRequest<'_>,
+        response_limit: u64,
+        timeout: Duration,
+    ) -> Result<QiCutServiceCallResponse, QiCutServiceError> {
+        const OPENFILM_ORIGIN: &str = "https://openfilm.dev";
+        if !request.path.starts_with("/v1/media/")
+            || request.path.len() > 8192
+            || request.path.chars().any(char::is_control)
+            || request
+                .headers
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+        {
+            return Err(QiCutServiceError::InvalidConfiguration(
+                "OpenFilm account requests must use a media API route and QiCut-managed authorization"
+                    .to_owned(),
+            ));
+        }
+        self.call_bounded_with_origin_stream(
+            id,
+            request,
+            Some(OPENFILM_ORIGIN),
+            response_limit,
+            QiCutServiceRequestOptions {
+                timeout,
+                stream: None,
+                credential_mode: QiCutServiceCredentialMode::RequiredPrefix("ofk_"),
+            },
+        )
+    }
+
+    /// Fetch OpenFilm's public model catalog without decrypting or transmitting any configured service key.
+    pub fn call_openfilm_catalog_bounded(
+        &self,
+        id: &str,
+        request: QiCutServiceRequest<'_>,
+        response_limit: u64,
+        timeout: Duration,
+    ) -> Result<QiCutServiceCallResponse, QiCutServiceError> {
+        const OPENFILM_ORIGIN: &str = "https://openfilm.dev";
+        if request.method != "GET"
+            || request.path != "/v1/media/models"
+            || !request.headers.is_empty()
+            || request.content_type.is_some()
+            || request.body.is_some()
+        {
+            return Err(QiCutServiceError::InvalidConfiguration(
+                "anonymous OpenFilm requests are limited to GET /v1/media/models".to_owned(),
+            ));
+        }
+        self.call_bounded_with_origin_stream(
+            id,
+            request,
+            Some(OPENFILM_ORIGIN),
+            response_limit,
+            QiCutServiceRequestOptions {
+                timeout,
+                stream: None,
+                credential_mode: QiCutServiceCredentialMode::Anonymous,
+            },
+        )
+    }
+
     pub fn call(
         &self,
         id: &str,
@@ -715,8 +843,11 @@ impl QiCutServiceStore {
             request,
             None,
             response_limit,
-            QICUT_SERVICE_TIMEOUT,
-            Some(&mut stream),
+            QiCutServiceRequestOptions {
+                timeout: QICUT_SERVICE_TIMEOUT,
+                stream: Some(&mut stream),
+                credential_mode: QiCutServiceCredentialMode::Saved,
+            },
         )
     }
 
@@ -762,8 +893,11 @@ impl QiCutServiceStore {
             request,
             expected_origin,
             response_limit,
-            timeout,
-            None,
+            QiCutServiceRequestOptions {
+                timeout,
+                stream: None,
+                credential_mode: QiCutServiceCredentialMode::Saved,
+            },
         )
     }
 
@@ -773,9 +907,13 @@ impl QiCutServiceStore {
         request: QiCutServiceRequest<'_>,
         expected_origin: Option<&str>,
         response_limit: u64,
-        timeout: Duration,
-        stream: Option<&mut QiCutServiceResponseStream<'_>>,
+        options: QiCutServiceRequestOptions<'_, '_>,
     ) -> Result<QiCutServiceCallResponse, QiCutServiceError> {
+        let QiCutServiceRequestOptions {
+            timeout,
+            stream,
+            credential_mode,
+        } = options;
         let QiCutServiceRequest {
             method,
             path,
@@ -808,6 +946,15 @@ impl QiCutServiceStore {
             .iter()
             .find(|service| service.id == id)
             .ok_or_else(|| QiCutServiceError::ServiceNotFound(id.to_owned()))?;
+        if matches!(
+            credential_mode,
+            QiCutServiceCredentialMode::RequiredPrefix(_)
+        ) && !service.auth_header.eq_ignore_ascii_case(QICUT_DEFAULT_AUTH)
+        {
+            return Err(QiCutServiceError::InvalidConfiguration(
+                "OpenFilm account credentials must use Authorization: Bearer {key}".to_owned(),
+            ));
+        }
         if let Some(expected_origin) = expected_origin {
             let expected = Url::parse(expected_origin).map_err(|error| {
                 QiCutServiceError::InvalidConfiguration(format!(
@@ -834,13 +981,24 @@ impl QiCutServiceStore {
                 )));
             }
         }
-        let key = service
-            .protected_key
-            .as_deref()
-            .map(qicut_unprotect_key)
-            .transpose()?;
+        let key = if !matches!(credential_mode, QiCutServiceCredentialMode::Anonymous) {
+            service
+                .protected_key
+                .as_deref()
+                .map(qicut_unprotect_key)
+                .transpose()?
+        } else {
+            None
+        };
         let key = key.map(Zeroizing::new);
         let key_ref = key.as_deref().map(String::as_str);
+        if let QiCutServiceCredentialMode::RequiredPrefix(required_key_prefix) = credential_mode
+            && !key_ref.is_some_and(|key| key.starts_with(required_key_prefix))
+        {
+            return Err(QiCutServiceError::InvalidConfiguration(
+                "OpenFilm account keys must start with ofk_".to_owned(),
+            ));
+        }
         let has_placeholder =
             path.contains("{key}") || headers.iter().any(|(_, value)| value.contains("{key}"));
         if has_placeholder && key_ref.is_none() {

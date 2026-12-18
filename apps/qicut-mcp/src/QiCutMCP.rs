@@ -1882,6 +1882,15 @@ pub struct QiCutServiceModelsInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutOpenFilmModelsInput {
+    /// Project ID returned by project.inspect.
+    pub project_id: String,
+    /// Stable service ID returned by service.list. Its configured base URL must be the exact https://openfilm.dev origin.
+    #[schemars(length(min = 1, max = 64))]
+    pub service_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutProjectPluginInspectInput {
     /// Project ID returned by project.inspect.
     pub project_id: String,
@@ -7062,6 +7071,7 @@ impl QiCutMcpServer {
                 "media.community_take",
                 "clip.apply_community_page",
                 "clip.apply_community_template",
+                "media.openfilm_models",
                 "media.provider_catalog",
                 "media.thumbnail",
                 "media.waveform",
@@ -7323,6 +7333,12 @@ impl QiCutMcpServer {
                 "render.cancel"
             ],
             "partially_available": [{
+                "feature": "media.openfilm_account_backed_provider",
+                "available_tools": ["media.openfilm_models"],
+                "account_key": "ofk_ keys are stored in QiCut's DPAPI-protected service settings; browser sign-in is not required",
+                "model_kinds": ["tts", "sfx", "music", "asr", "image-search", "image", "video"],
+                "not_yet_available": ["paid run submission", "project-input upload", "async run recovery and polling", "signed result download and import", "run acknowledgement"]
+            }, {
                 "feature": "masks.custom_css",
                 "openfilm_round_trip": "static clip/page declarations are retained and re-emitted",
                 "native_rendering": "supported_gradient_and_layout_subset; unsupported declarations remain retained and produce diagnostics",
@@ -7348,7 +7364,6 @@ impl QiCutMcpServer {
                 "caption.full_css_visual_workbench",
                 "masks.arbitrary_css_mask_runtime_and_compositing",
                 "media.remote_search_additional_providers",
-                "media.openfilm_account_backed_provider",
                 "media.video_generation_external_video_audio_references",
                 "media.video_generation_other_providers",
                 "plugin.sdk",
@@ -17473,6 +17488,43 @@ impl QiCutMcpServer {
             "truncated": catalog.truncated,
             "models": models
         }))
+    }
+
+    #[tool(
+        name = "media.openfilm_models",
+        description = "Discover the live OpenFilm media model catalog without opening a browser or making a paid generation request. Configure a QiCut service whose base URL is exactly https://openfilm.dev. QiCut fetches /v1/media/models once with redirects disabled and a 2 MiB response cap; the public catalog request does not decrypt or send a saved account key. Returns bounded model IDs, names, input specs, voice-clone flags, and dialogue support by TTS/SFX/music/ASR/image-search/image/video kind. No project files are changed. Account-backed run submission, file upload, result polling, and media import remain separate capabilities.",
+        annotations(read_only_hint = true)
+    )]
+    async fn media_openfilm_models(
+        &self,
+        Parameters(input): Parameters<QiCutOpenFilmModelsInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        let service_id = input.service_id;
+        let request_service_id = service_id.clone();
+        let task = tokio::task::spawn_blocking(move || {
+            let services = QiCutServiceStore::for_current_user()?;
+            services.openfilm_models(&request_service_id)
+        });
+        match task.await {
+            Ok(Ok(catalog)) => Self::response_ok(json!({
+                "project_id": input.project_id,
+                "service_id": service_id,
+                "origin": "https://openfilm.dev",
+                "model_count": catalog.model_count,
+                "truncated": catalog.truncated,
+                "omitted_invalid_models": catalog.omitted_invalid_models,
+                "omitted_oversized_specs": catalog.omitted_oversized_specs,
+                "models": catalog.models
+            })),
+            Ok(Err(QiCutServiceError::InvalidOpenFilmModelCatalog(message))) => {
+                Self::response_error("INVALID_OPENFILM_MODEL_CATALOG", message)
+            }
+            Ok(Err(error)) => Self::response_error("OPENFILM_MODELS_FAILED", error.to_string()),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
     }
 
     #[tool(
