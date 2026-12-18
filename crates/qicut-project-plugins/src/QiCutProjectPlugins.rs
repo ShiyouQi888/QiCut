@@ -44,6 +44,108 @@ pub struct QiCutProjectPluginPackage<'a> {
     pub trusted_local_servers: &'a [QiCutMcpStdioServer],
 }
 
+/// Validate an OpenFilm-shaped plugin manifest without installing it or resolving external files.
+pub fn qicut_validate_project_plugin_manifest_json(
+    plugin_id: &str,
+    manifest_json: &str,
+) -> Result<Value, String> {
+    if !qicut_plugin_id_is_valid(plugin_id) {
+        return Err("plugin_id must be a lowercase slug of 1 through 32 characters".to_owned());
+    }
+    if manifest_json.len() > QICUT_PROJECT_PLUGIN_FILE_MAX_BYTES as usize {
+        return Err("plugin manifest exceeds the 64 KiB limit".to_owned());
+    }
+    let manifest: Value = serde_json::from_str(manifest_json)
+        .map_err(|error| format!("plugin manifest is invalid JSON: {error}"))?;
+    if !manifest.is_object() {
+        return Err("plugin manifest must be a JSON object".to_owned());
+    }
+    let title = qicut_localized_strings(manifest.get("title"), 300);
+    if title.is_empty() {
+        return Err("plugin manifest requires at least one localized title".to_owned());
+    }
+    let requires = qicut_plugin_requires(manifest.get("requires"))?;
+    let native_workbench =
+        qicut_declarative_workbench::QiCutDeclarativeWorkbench::qicut_parse(&manifest)?;
+    let native_workbench_actions = native_workbench.as_ref().map_or_else(Vec::new, |workbench| {
+        workbench
+            .actions
+            .iter()
+            .map(|action| {
+                json!({
+                    "id": action.id,
+                    "title": action.title,
+                    "effect_count": action.effects.len(),
+                    "animation_properties": action.animations.iter().map(|animation| animation.property).collect::<Vec<_>>()
+                })
+            })
+            .collect()
+    });
+    Ok(json!({
+        "valid": true,
+        "plugin_id": plugin_id,
+        "manifest_sha256": qicut_manifest_sha256(manifest_json.as_bytes()),
+        "manifest_bytes": manifest_json.len(),
+        "title": title,
+        "category": qicut_trimmed_string(manifest.get("category"), 64),
+        "workbench": manifest.get("workbench").and_then(Value::as_str),
+        "requires": requires,
+        "declared_skills": qicut_slug_array(manifest.get("skills")),
+        "native_workbench_version": native_workbench.as_ref().map(|workbench| workbench.version),
+        "native_workbench_actions": native_workbench_actions,
+        "manifest_only": true,
+        "package_install_still_checks_skills_and_mcp_bindings": true,
+        "executable_code_supported": false
+    }))
+}
+
+/// Read and validate a bounded plugin manifest from an explicit local developer path.
+pub fn qicut_validate_project_plugin_manifest_file(
+    plugin_id: &str,
+    manifest_path: &Path,
+) -> Result<Value, String> {
+    let file = fs::File::open(manifest_path).map_err(|error| error.to_string())?;
+    if !file
+        .metadata()
+        .map_err(|error| error.to_string())?
+        .is_file()
+    {
+        return Err("plugin manifest path must name a regular file".to_owned());
+    }
+    let mut manifest_json = String::new();
+    file.take(QICUT_PROJECT_PLUGIN_FILE_MAX_BYTES + 1)
+        .read_to_string(&mut manifest_json)
+        .map_err(|error| format!("plugin manifest could not be read as UTF-8: {error}"))?;
+    qicut_validate_project_plugin_manifest_json(plugin_id, &manifest_json)
+}
+
+/// Return the stable, data-only authoring contract used by MCP and the native plugin loader.
+pub fn qicut_project_plugin_sdk_schema() -> Result<Value, String> {
+    let workbench_schema = serde_json::to_value(schemars::schema_for!(
+        qicut_declarative_workbench::QiCutDeclarativeWorkbench
+    ))
+    .map_err(|error| format!("native workbench schema could not be serialized: {error}"))?;
+    Ok(json!({
+        "sdk_schema_version": 1,
+        "manifest_file": "openfilm.json",
+        "plugin_id": {"format": "lowercase-slug", "min_bytes": 1, "max_bytes": QICUT_PLUGIN_ID_MAX_BYTES},
+        "manifest_max_bytes": QICUT_PROJECT_PLUGIN_FILE_MAX_BYTES,
+        "required_manifest_fields": ["title"],
+        "native_workbench": {
+            "manifest_field": "native_workbench",
+            "json_schema": workbench_schema,
+            "supported_versions": [1, 2, 3],
+            "max_actions": 32,
+            "max_effects_per_action": 16,
+            "max_animation_tracks_per_action": 16,
+            "max_keyframes_per_track": 128
+        },
+        "validation_scope": "manifest_json_only; installation also validates package skills and MCP bindings",
+        "executable_code_supported": false,
+        "browser_runtime_required": false
+    }))
+}
+
 /// Install a project-local package without running plugin-provided code.
 pub fn qicut_install_project_plugin(
     project_root: &Path,
@@ -225,16 +327,9 @@ fn qicut_write_project_plugin_package(
     if replace_existing && !expected_manifest_sha256.is_some_and(qicut_sha256_is_valid) {
         return Err("expected_manifest_sha256 must be a 64-character lowercase SHA-256".to_owned());
     }
-    if manifest_json.len() > QICUT_PROJECT_PLUGIN_FILE_MAX_BYTES as usize {
-        return Err("plugin manifest exceeds the 64 KiB limit".to_owned());
-    }
+    qicut_validate_project_plugin_manifest_json(plugin_id, manifest_json)?;
     let manifest: Value = serde_json::from_str(manifest_json)
         .map_err(|error| format!("plugin manifest is invalid JSON: {error}"))?;
-    if qicut_localized_strings(manifest.get("title"), 300).is_empty() {
-        return Err("plugin manifest requires at least one localized title".to_owned());
-    }
-    qicut_plugin_requires(manifest.get("requires"))?;
-    qicut_declarative_workbench::QiCutDeclarativeWorkbench::qicut_parse(&manifest)?;
 
     let declared_skills = qicut_slug_array(manifest.get("skills"));
     if nested_skills.len() > QICUT_PROJECT_PLUGIN_SKILL_MAX_COUNT {

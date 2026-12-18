@@ -68,6 +68,8 @@ mod qicut_transcript_dialog;
 mod qicut_video_export_dialog;
 #[path = "QiCutVisionTools.rs"]
 pub(super) mod qicut_vision_tools;
+#[path = "QiCutWindowChrome.rs"]
+mod qicut_window_chrome;
 #[path = "QiCutWorkspaceLayout.rs"]
 mod qicut_workspace_layout;
 
@@ -116,17 +118,19 @@ use windows_sys::Win32::{
             AppendMenuW, CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL, CBN_SELCHANGE,
             CBN_SELENDCANCEL, CBN_SELENDOK, CBS_DROPDOWNLIST, CBS_HASSTRINGS, CS_DBLCLKS,
             CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreatePopupMenu, CreateWindowExW,
-            DefWindowProcW, DestroyMenu, DispatchMessageW, EN_CHANGE, ES_AUTOHSCROLL,
-            ES_AUTOVSCROLL, ES_MULTILINE, ES_WANTRETURN, GetClientRect, GetCursorPos, GetDlgItem,
-            GetMessageW, GetWindowTextLengthW, GetWindowTextW, HMENU, IDC_ARROW, IDYES, KillTimer,
-            LoadCursorW, MB_ICONWARNING, MB_YESNO, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR,
-            MF_STRING, MSG, MessageBoxW, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW,
-            SW_HIDE, SW_SHOW, SW_SHOWMAXIMIZED, SendMessageW, SetTimer, SetWindowTextW, ShowWindow,
-            TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_CAPTURECHANGED,
-            WM_CHAR, WM_COMMAND, WM_CREATE, WM_CTLCOLOREDIT, WM_DESTROY, WM_DRAWITEM, WM_DROPFILES,
-            WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL,
-            WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN, WM_SIZE, WM_SYSKEYDOWN,
-            WM_TIMER, WNDCLASSW, WS_BORDER, WS_CHILD, WS_EX_CLIENTEDGE, WS_OVERLAPPEDWINDOW,
+            DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW, EN_CHANGE,
+            ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_WANTRETURN, GetClientRect,
+            GetCursorPos, GetDlgItem, GetMessageW, GetWindowTextLengthW, GetWindowTextW, HMENU,
+            HTCAPTION, HTCLIENT, IDC_ARROW, IDYES, IsZoomed, KillTimer, LoadCursorW,
+            MB_ICONWARNING, MB_YESNO, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING,
+            MSG, MessageBoxW, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW, SW_HIDE,
+            SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, SendMessageW,
+            SetTimer, SetWindowTextW, ShowWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
+            TranslateMessage, WM_CAPTURECHANGED, WM_CHAR, WM_COMMAND, WM_CREATE, WM_CTLCOLOREDIT,
+            WM_DESTROY, WM_DRAWITEM, WM_DROPFILES, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
+            WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST,
+            WM_NCLBUTTONDOWN, WM_PAINT, WM_RBUTTONDOWN, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER,
+            WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_CLIENTEDGE, WS_OVERLAPPEDWINDOW,
             WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
         },
     },
@@ -207,6 +211,9 @@ const QICUT_MENU_BUTTON_LABELS: [&str; 7] =
     ["File", "Edit", "Clip", "Sequence", "View", "Window", "Help"];
 const QICUT_BUTTON_UNDO: u16 = 4140;
 const QICUT_BUTTON_REDO: u16 = 4141;
+const QICUT_BUTTON_WINDOW_CLOSE: u16 = 4170;
+const QICUT_BUTTON_WINDOW_MINIMIZE: u16 = 4171;
+const QICUT_BUTTON_WINDOW_MAXIMIZE: u16 = 4172;
 const QICUT_MENU_LUT_IMPORT: u32 = 1;
 const QICUT_MENU_LUT_EXPORT: u32 = 19;
 const QICUT_MENU_ADD_CSS_GLOW: u32 = 2;
@@ -528,7 +535,7 @@ pub(super) fn qicut_run(manifest_path: Option<PathBuf>) -> Result<(), String> {
             0,
             QICUT_CLASS_NAME.as_ptr(),
             title.as_ptr(),
-            WS_OVERLAPPEDWINDOW,
+            WS_OVERLAPPEDWINDOW & !WS_CAPTION,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             1440,
@@ -698,6 +705,24 @@ unsafe extern "system" fn qicut_window_proc(
                 qicut_layout_text_animation_controls(hwnd);
                 0
             }
+            WM_NCCALCSIZE => 0,
+            WM_NCHITTEST => {
+                let mut point = POINT {
+                    x: lparam as i16 as i32,
+                    y: (lparam >> 16) as i16 as i32,
+                };
+                ScreenToClient(hwnd, &mut point);
+                let mut client = RECT::default();
+                GetClientRect(hwnd, &mut client);
+                qicut_window_chrome::qicut_resize_hit_test(
+                    point.x,
+                    point.y,
+                    client.right,
+                    client.bottom,
+                    IsZoomed(hwnd) != 0,
+                )
+                .unwrap_or(HTCLIENT as LRESULT)
+            }
             WM_TIMER if wparam == QICUT_PLAYBACK_TIMER => {
                 if let Some(result) = qicut_editor::qicut_poll_open_project() {
                     match result {
@@ -763,6 +788,30 @@ unsafe extern "system" fn qicut_window_proc(
             WM_COMMAND => {
                 let notification = (wparam >> 16) as u16;
                 let command = (wparam & 0xffff) as u16;
+                if notification == 0 {
+                    match command {
+                        QICUT_BUTTON_WINDOW_CLOSE => {
+                            DestroyWindow(hwnd);
+                            return 0;
+                        }
+                        QICUT_BUTTON_WINDOW_MINIMIZE => {
+                            ShowWindow(hwnd, SW_MINIMIZE);
+                            return 0;
+                        }
+                        QICUT_BUTTON_WINDOW_MAXIMIZE => {
+                            ShowWindow(
+                                hwnd,
+                                if IsZoomed(hwnd) != 0 {
+                                    SW_RESTORE
+                                } else {
+                                    SW_MAXIMIZE
+                                },
+                            );
+                            return 0;
+                        }
+                        _ => {}
+                    }
+                }
                 if command == QICUT_CONTROL_MEDIA_PREVIEW_STOP && notification == 0 {
                     qicut_editor::qicut_stop_library_preview();
                     qicut_layout_media_controls(hwnd);
@@ -956,6 +1005,12 @@ unsafe extern "system" fn qicut_window_proc(
                 }
             }
             WM_LBUTTONDOWN => {
+                let y = (lparam >> 16) as i16 as i32;
+                if qicut_window_chrome::qicut_is_chrome_drag_point(y) {
+                    ReleaseCapture();
+                    SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as WPARAM, 0);
+                    return 0;
+                }
                 if qicut_zoom_bar_input(hwnd, lparam, false) {
                     return 0;
                 }
@@ -2241,6 +2296,18 @@ unsafe extern "system" fn qicut_window_proc(
                 DefWindowProcW(hwnd, message, wparam, lparam)
             }
             WM_LBUTTONDBLCLK => {
+                let y = (lparam >> 16) as i16 as i32;
+                if qicut_window_chrome::qicut_is_chrome_drag_point(y) {
+                    ShowWindow(
+                        hwnd,
+                        if IsZoomed(hwnd) != 0 {
+                            SW_RESTORE
+                        } else {
+                            SW_MAXIMIZE
+                        },
+                    );
+                    return 0;
+                }
                 if let Some(item) = qicut_local_media_grid_item_at(hwnd, lparam) {
                     if item.stale {
                         qicut_set_status(
@@ -2899,6 +2966,28 @@ unsafe fn qicut_create_toolbar(hwnd: HWND) {
                 0,
                 hwnd,
                 (usize::from(QICUT_MENU_BUTTON_BASE) + index) as *mut _,
+                GetModuleHandleW(null()),
+                null(),
+            );
+        }
+    }
+    for (id, label) in [
+        (QICUT_BUTTON_WINDOW_CLOSE, "Close window"),
+        (QICUT_BUTTON_WINDOW_MINIMIZE, "Minimize window"),
+        (QICUT_BUTTON_WINDOW_MAXIMIZE, "Maximize or restore window"),
+    ] {
+        unsafe {
+            CreateWindowExW(
+                0,
+                qicut_wide("BUTTON").as_ptr(),
+                qicut_wide(label).as_ptr(),
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | 11,
+                0,
+                0,
+                0,
+                0,
+                hwnd,
+                id as usize as *mut _,
                 GetModuleHandleW(null()),
                 null(),
             );
@@ -6280,8 +6369,15 @@ unsafe fn qicut_confirm_delete_canvas_board(hwnd: HWND) -> Result<(), String> {
 unsafe fn qicut_layout_toolbar(hwnd: HWND) {
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
-    let mut left = 86;
+    let mut left = 176;
     unsafe {
+        for (id, x) in [
+            (QICUT_BUTTON_WINDOW_CLOSE, 14),
+            (QICUT_BUTTON_WINDOW_MINIMIZE, 34),
+            (QICUT_BUTTON_WINDOW_MAXIMIZE, 54),
+        ] {
+            MoveWindow(GetDlgItem(hwnd, i32::from(id)), x, 8, 20, 30, 1);
+        }
         for id in [QICUT_BUTTON_NEW, QICUT_BUTTON_OPEN] {
             ShowWindow(GetDlgItem(hwnd, i32::from(id)), SW_HIDE);
         }

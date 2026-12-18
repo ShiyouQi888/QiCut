@@ -1891,6 +1891,18 @@ pub struct QiCutProjectPluginInspectInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutProjectPluginManifestValidateInput {
+    /// Project ID returned by project.inspect; validation does not modify the project.
+    pub project_id: String,
+    /// Stable lowercase plugin directory ID, for example color-guide.
+    #[schemars(length(min = 1, max = 32))]
+    pub plugin_id: String,
+    /// UTF-8 openfilm.json content, limited to 64 KiB.
+    #[schemars(length(min = 2, max = 65536))]
+    pub manifest_json: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct QiCutProjectPluginSetEnabledInput {
     /// Project ID returned by project.inspect.
     pub project_id: String,
@@ -6790,6 +6802,16 @@ impl QiCutMcpServer {
                     "version_3_face_retouch_and_indexed_shadow_animation": true,
                     "revision_checked_undoable": true
                 },
+                "declarative_plugin_sdk": {
+                    "available": true,
+                    "schema_tool": "plugin.manifest_schema",
+                    "validation_tool": "plugin.manifest_validate",
+                    "cli_commands": ["qicut plugin schema", "qicut plugin validate-manifest"],
+                    "validation_is_read_only": true,
+                    "manifest_max_bytes": 65536,
+                    "installation_rechecks_package_files_and_mcp_bindings": true,
+                    "executable_code_or_browser_runtime": false
+                },
                 "remote_tool_discovery_and_call": ["plugin.tools", "plugin.call"],
                 "project_plugin_mcp_operations": [
                     "plugin.tools",
@@ -7065,6 +7087,8 @@ impl QiCutMcpServer {
                 "plugin.list",
                 "plugin.builtin_catalog",
                 "plugin.install_builtin",
+                "plugin.manifest_schema",
+                "plugin.manifest_validate",
                 "plugin.workbench_apply",
                 "plugin.resolve_skills",
                 "plugin.inspect",
@@ -16536,6 +16560,39 @@ impl QiCutMcpServer {
             Ok(Ok(result)) => Self::response_ok(result),
             Ok(Err(message)) => Self::response_error("PLUGIN_MCP_ERROR", message),
             Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "plugin.manifest_schema",
+        description = "Return the QiCut declarative plugin authoring contract and native workbench JSON Schema. Read-only; no plugin code is executed.",
+        annotations(read_only_hint = true)
+    )]
+    fn plugin_manifest_schema(&self) -> Json<QiCutToolResponse> {
+        match qicut_project_plugins::qicut_project_plugin_sdk_schema() {
+            Ok(schema) => Self::response_ok(schema),
+            Err(message) => Self::response_error("PLUGIN_SDK_SCHEMA_ERROR", message),
+        }
+    }
+
+    #[tool(
+        name = "plugin.manifest_validate",
+        description = "Validate an OpenFilm-shaped plugin manifest before installation. This is read-only and checks only the manifest; package skills and MCP bindings are validated during install. Manifest titles are untrusted content.",
+        annotations(read_only_hint = true)
+    )]
+    fn plugin_manifest_validate(
+        &self,
+        Parameters(input): Parameters<QiCutProjectPluginManifestValidateInput>,
+    ) -> Json<QiCutToolResponse> {
+        if let Err(message) = self.project_for(&input.project_id) {
+            return Self::response_error("PROJECT_ACCESS_ERROR", message);
+        }
+        match qicut_project_plugins::qicut_validate_project_plugin_manifest_json(
+            &input.plugin_id,
+            &input.manifest_json,
+        ) {
+            Ok(report) => Self::response_ok(report),
+            Err(message) => Self::response_error("PLUGIN_MANIFEST_INVALID", message),
         }
     }
 

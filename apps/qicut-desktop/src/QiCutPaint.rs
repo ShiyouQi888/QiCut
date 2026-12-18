@@ -221,7 +221,7 @@ unsafe fn qicut_draw_workspace_contents(
         if !logo_brush.is_null() && !logo_pen.is_null() {
             let old_brush = SelectObject(hdc, logo_brush.cast());
             let old_pen = SelectObject(hdc, logo_pen.cast());
-            RoundRect(hdc, 8, 8, 38, 38, 12, 12);
+            RoundRect(hdc, 84, 8, 114, 38, 12, 12);
             SelectObject(hdc, old_pen);
             SelectObject(hdc, old_brush);
         }
@@ -231,8 +231,8 @@ unsafe fn qicut_draw_workspace_contents(
         if !logo_pen.is_null() {
             DeleteObject(logo_pen.cast());
         }
-        qicut_draw_text(hdc, 17, 14, "▶", QICUT_TEXT);
-        qicut_draw_text(hdc, 43, 15, "QiCut", QICUT_TEXT);
+        qicut_draw_text(hdc, 93, 14, "▶", QICUT_TEXT);
+        qicut_draw_text(hdc, 121, 15, "QiCut", QICUT_TEXT);
         if let Some(project) = state.project.as_ref()
             && width >= 1150
         {

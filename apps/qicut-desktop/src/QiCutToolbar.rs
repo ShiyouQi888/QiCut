@@ -2,13 +2,20 @@
 
 use windows_sys::Win32::{
     Graphics::Gdi::{
-        CreateFontIndirectW, CreatePen, CreateSolidBrush, DeleteObject, FillRect, LOGFONTW,
-        PS_SOLID, RoundRect, SelectObject, SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
+        CreateFontIndirectW, CreatePen, CreateSolidBrush, DeleteObject, Ellipse, FillRect,
+        LOGFONTW, PS_SOLID, RoundRect, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+        TextOutW,
     },
     UI::Controls::{DRAWITEMSTRUCT, ODS_DISABLED, ODS_SELECTED},
 };
 
 pub(super) fn qicut_draw_item(id: u16, item: *const DRAWITEMSTRUCT) -> bool {
+    let is_window_control = matches!(
+        id,
+        super::QICUT_BUTTON_WINDOW_CLOSE
+            | super::QICUT_BUTTON_WINDOW_MINIMIZE
+            | super::QICUT_BUTTON_WINDOW_MAXIMIZE
+    );
     if !(4101..=4118).contains(&id)
         && !(4119..=4128).contains(&id)
         && id != super::QICUT_CONTROL_PREVIEW_PREV_FRAME
@@ -18,6 +25,7 @@ pub(super) fn qicut_draw_item(id: u16, item: *const DRAWITEMSTRUCT) -> bool {
             ..super::QICUT_TRACK_CONTROL_BASE + super::QICUT_TRACK_CONTROL_COUNT)
             .contains(&id)
         && !(super::QICUT_MENU_BUTTON_BASE..super::QICUT_MENU_BUTTON_BASE + 7).contains(&id)
+        && !is_window_control
         || item.is_null()
     {
         return false;
@@ -26,12 +34,47 @@ pub(super) fn qicut_draw_item(id: u16, item: *const DRAWITEMSTRUCT) -> bool {
     let item = unsafe { &*item };
     let rect = item.rcItem;
     let pressed = item.itemState & ODS_SELECTED != 0;
+    if is_window_control {
+        let color = match id {
+            super::QICUT_BUTTON_WINDOW_CLOSE => 0x0056_5EFF,
+            super::QICUT_BUTTON_WINDOW_MINIMIZE => 0x002E_BFFF,
+            _ => 0x004D_CB29,
+        };
+        unsafe {
+            let surface = CreateSolidBrush(super::qicut_workspace_layout::QICUT_PANEL);
+            if !surface.is_null() {
+                FillRect(item.hDC, &rect, surface);
+                DeleteObject(surface.cast());
+            }
+            let brush = CreateSolidBrush(color);
+            let pen = CreatePen(PS_SOLID, 1, color);
+            if !brush.is_null() && !pen.is_null() {
+                let previous_brush = SelectObject(item.hDC, brush.cast());
+                let previous_pen = SelectObject(item.hDC, pen.cast());
+                let diameter = if pressed { 14 } else { 12 };
+                let left = rect.left + (rect.right - rect.left - diameter) / 2;
+                let top = rect.top + (rect.bottom - rect.top - diameter) / 2;
+                Ellipse(item.hDC, left, top, left + diameter, top + diameter);
+                SelectObject(item.hDC, previous_pen);
+                SelectObject(item.hDC, previous_brush);
+            }
+            if !brush.is_null() {
+                DeleteObject(brush.cast());
+            }
+            if !pen.is_null() {
+                DeleteObject(pen.cast());
+            }
+        }
+        return true;
+    }
+    let is_menu_button =
+        (super::QICUT_MENU_BUTTON_BASE..super::QICUT_MENU_BUTTON_BASE + 7).contains(&id);
     let accent = id == super::QICUT_BUTTON_EXPORT || id == super::QICUT_BUTTON_PLAY_PAUSE;
     let background = if pressed {
         super::qicut_workspace_layout::QICUT_ACCENT_PRESSED
     } else if accent {
         super::qicut_workspace_layout::QICUT_ACCENT
-    } else if (super::QICUT_MENU_BUTTON_BASE..super::QICUT_MENU_BUTTON_BASE + 7).contains(&id) {
+    } else if is_menu_button {
         super::qicut_workspace_layout::QICUT_PANEL
     } else {
         0x0024201F
@@ -42,41 +85,43 @@ pub(super) fn qicut_draw_item(id: u16, item: *const DRAWITEMSTRUCT) -> bool {
             FillRect(item.hDC, &rect, surface);
             DeleteObject(surface.cast());
         }
-        let brush = CreateSolidBrush(background);
-        let pen = CreatePen(
-            PS_SOLID,
-            1,
-            if accent {
-                background
-            } else {
-                super::qicut_workspace_layout::QICUT_BORDER
-            },
-        );
-        if !brush.is_null() && !pen.is_null() {
-            let previous_brush = SelectObject(item.hDC, brush.cast());
-            let previous_pen = SelectObject(item.hDC, pen.cast());
-            let diameter = if id == super::QICUT_BUTTON_PLAY_PAUSE {
-                40
-            } else {
-                10
-            };
-            RoundRect(
-                item.hDC,
-                rect.left,
-                rect.top,
-                rect.right,
-                rect.bottom,
-                diameter,
-                diameter,
+        if !is_menu_button || pressed {
+            let brush = CreateSolidBrush(background);
+            let pen = CreatePen(
+                PS_SOLID,
+                1,
+                if accent {
+                    background
+                } else {
+                    super::qicut_workspace_layout::QICUT_BORDER
+                },
             );
-            SelectObject(item.hDC, previous_pen);
-            SelectObject(item.hDC, previous_brush);
-        }
-        if !brush.is_null() {
-            DeleteObject(brush.cast());
-        }
-        if !pen.is_null() {
-            DeleteObject(pen.cast());
+            if !brush.is_null() && !pen.is_null() {
+                let previous_brush = SelectObject(item.hDC, brush.cast());
+                let previous_pen = SelectObject(item.hDC, pen.cast());
+                let diameter = if id == super::QICUT_BUTTON_PLAY_PAUSE {
+                    40
+                } else {
+                    10
+                };
+                RoundRect(
+                    item.hDC,
+                    rect.left,
+                    rect.top,
+                    rect.right,
+                    rect.bottom,
+                    diameter,
+                    diameter,
+                );
+                SelectObject(item.hDC, previous_pen);
+                SelectObject(item.hDC, previous_brush);
+            }
+            if !brush.is_null() {
+                DeleteObject(brush.cast());
+            }
+            if !pen.is_null() {
+                DeleteObject(pen.cast());
+            }
         }
         let mut font = LOGFONTW {
             lfHeight: -15,

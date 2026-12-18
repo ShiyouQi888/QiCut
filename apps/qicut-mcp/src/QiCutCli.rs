@@ -967,6 +967,15 @@ enum QiCutStockKind {
 
 #[derive(Debug, Subcommand)]
 enum QiCutPluginCliCommand {
+    /// Print the declarative QiCut plugin authoring contract and native workbench JSON Schema.
+    Schema,
+    /// Validate one openfilm.json manifest without installing or executing it.
+    ValidateManifest {
+        #[arg(long)]
+        plugin_id: String,
+        #[arg(long)]
+        manifest: PathBuf,
+    },
     /// List bundled native workbench IDs.
     Catalog,
     /// List installed project plugins.
@@ -1603,7 +1612,33 @@ fn qicut_run(cli: QiCutCli) -> Pin<Box<dyn Future<Output = anyhow::Result<ExitCo
 }
 
 fn qicut_plugin_cli(command: QiCutPluginCliCommand) -> anyhow::Result<ExitCode> {
+    let mut exit_code = ExitCode::SUCCESS;
     let result = match command {
+        QiCutPluginCliCommand::Schema => {
+            qicut_project_plugins::qicut_project_plugin_sdk_schema().map_err(anyhow::Error::msg)?
+        }
+        QiCutPluginCliCommand::ValidateManifest {
+            plugin_id,
+            manifest,
+        } => {
+            match qicut_project_plugins::qicut_validate_project_plugin_manifest_file(
+                &plugin_id, &manifest,
+            ) {
+                Ok(report) => report,
+                Err(message) => {
+                    exit_code = ExitCode::FAILURE;
+                    json!({
+                        "valid": false,
+                        "plugin_id": plugin_id,
+                        "manifest_path": manifest,
+                        "error": {
+                            "code": "PLUGIN_MANIFEST_INVALID",
+                            "message": message
+                        }
+                    })
+                }
+            }
+        }
         QiCutPluginCliCommand::Catalog => {
             json!({"workbenches": qicut_project_plugins::QICUT_BUILTIN_WORKBENCHES})
         }
@@ -1627,7 +1662,7 @@ fn qicut_plugin_cli(command: QiCutPluginCliCommand) -> anyhow::Result<ExitCode> 
         }
     };
     println!("{}", serde_json::to_string_pretty(&result)?);
-    Ok(ExitCode::SUCCESS)
+    Ok(exit_code)
 }
 
 fn qicut_canvas_cli(command: QiCutCanvasCliCommand) -> anyhow::Result<ExitCode> {

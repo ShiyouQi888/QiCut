@@ -1633,6 +1633,12 @@ desktop.playback_control also accepts action open_workbench with workbench set t
 
 `plugin.builtin_catalog` lists the bundled native workbenches. `plugin.install_builtin` accepts `project_id` and `plugin_id` and installs the corresponding project package without overwriting existing content. The CLI also supports `qicut plugin catalog`, `qicut plugin list --project <path>` and `qicut plugin install-builtin --project <path> --plugin-id <id>`.
 
+### Native plugin authoring tools
+
+`plugin.manifest_schema` returns QiCut's data-only plugin authoring contract, native workbench JSON Schema, and limits. `plugin.manifest_validate` accepts `project_id`, `plugin_id`, and UTF-8 `manifest_json`, validates a manifest of at most 65,536 bytes, and returns its SHA-256, localized title, declared skills, and native workbench action IDs. Both calls are read-only. Manifest validation does not install files or validate the complete package; `plugin.install` and local folder installation repeat validation and also verify declared skill files, `.mcp.json` bindings, service references, package limits and paths. CLI equivalents are `qicut plugin schema` and `qicut plugin validate-manifest --plugin-id <id> --manifest <path>`; validation errors print JSON and return a nonzero exit status.
+
+The native plugin authoring profile is documented in [QiCut-PLUGIN-SDK.md](QiCut-PLUGIN-SDK.md). It supports typed clip effect and animation actions through `native_workbench`; it does not provide arbitrary plugin code, custom UI components, or a browser runtime. The existing `plugin.sdk` unavailable capability refers to the general executable plugin SDK, not this data-only native authoring path.
+
 ### Declarative native plugin workbenches
 
 A project plugin may include a `native_workbench` object in its `openfilm.json`. This is a data-only extension for clip effect actions. For example

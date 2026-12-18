@@ -86,10 +86,10 @@ pub(super) fn qicut_inspector_tab_bounds(left: i32, right: i32, index: usize) ->
 
 pub(super) fn qicut_program_frame(left: i32, right: i32, top: i32, bottom: i32) -> RECT {
     RECT {
-        left: left + 18,
-        top: top + 60,
-        right: (right - 18).max(left + 40),
-        bottom: (bottom - 52).max(top + 100),
+        left: left + 56,
+        top: top + 72,
+        right: (right - 56).max(left + 40),
+        bottom: (bottom - 80).max(top + 100),
     }
 }
 
