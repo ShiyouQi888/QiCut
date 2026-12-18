@@ -25,6 +25,7 @@ public static class QiCutCapture {
  [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr w,StringBuilder s,int n);
  [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr w,int x,int y,int width,int height,bool paint);
  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr w,int c);
+ [DllImport("user32.dll")] public static extern bool RedrawWindow(IntPtr w,IntPtr rect,IntPtr region,uint flags);
  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr w,IntPtr d,uint f);
  public static IntPtr Find(int id) {
   IntPtr result=IntPtr.Zero;
@@ -56,6 +57,10 @@ try {
  # SW_SHOWNOACTIVATE permits painting without taking keyboard focus.
  [void][QiCutCapture]::ShowWindow($window,4)
  Start-Sleep -Seconds $SettleSeconds
+ # Invalidate the workspace and its child controls, then paint synchronously.
+ if (-not [QiCutCapture]::RedrawWindow($window,[IntPtr]::Zero,[IntPtr]::Zero,0x185)) {
+  throw "QiCut could not redraw before capture."
+ }
  $bitmap = [Drawing.Bitmap]::new($Width,$Height,[Drawing.Imaging.PixelFormat]::Format24bppRgb)
  try {
   $graphics = [Drawing.Graphics]::FromImage($bitmap)
