@@ -1513,6 +1513,7 @@ unsafe fn qicut_draw_media_panel(
         };
         qicut_fill_rect(hdc, search, QICUT_CANVAS);
         qicut_draw_panel_border(hdc, search);
+        qicut_draw_text(hdc, 24, 101, "⌕", QICUT_TEXT_MUTED);
         if let Some(project) = state.project.as_ref() {
             let filter = state.media_search.trim().to_lowercase();
             let assets: Vec<_> = project
@@ -1846,7 +1847,7 @@ unsafe fn qicut_draw_media_panel(
                         16,
                         media_list_top + 6,
                         if project.assets.is_empty() {
-                            "Use Add Media to import footage."
+                            "Use Import to add footage."
                         } else {
                             "No assets match this filter."
                         },

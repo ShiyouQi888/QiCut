@@ -401,6 +401,7 @@ const QICUT_CONTROL_CAPTION_SETTINGS_LABEL: u16 = 4441;
 const QICUT_CONTROL_CAPTION_VISUAL_SHADOW_LAYERS: u16 = 4452;
 const QICUT_CONTROL_CAPTION_VISUAL_SHADOW_LAYERS_LABEL: u16 = 4453;
 const QICUT_EM_SETLIMITTEXT: u32 = 0x00c5;
+const QICUT_EM_SETCUEBANNER: u32 = 0x1501;
 const QICUT_CAPTION_STYLES_TEXT_LIMIT: usize = 65_536;
 const QICUT_CAPTION_SHADOW_LAYERS_TEXT_LIMIT: usize = 8_192;
 const QICUT_CONTROL_KEYFRAME_PROPERTY: u16 = 4210;
@@ -3034,7 +3035,7 @@ unsafe fn qicut_create_toolbar(hwnd: HWND) {
         (QICUT_BUTTON_NEW, "New"),
         (QICUT_BUTTON_OPEN, "Open"),
         (QICUT_BUTTON_PROJECT_PACKAGE, "Package…"),
-        (QICUT_BUTTON_IMPORT, "Add Media"),
+        (QICUT_BUTTON_IMPORT, "Import"),
         (QICUT_BUTTON_LIBRARY, "Library"),
         (QICUT_BUTTON_PREVIEW, "Preview Frame"),
         (QICUT_BUTTON_AI_WORKSPACE, "AI Workspace"),
@@ -3823,6 +3824,16 @@ unsafe fn qicut_create_media_controls(hwnd: HWND) {
             null(),
         );
     }
+    let search = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_MEDIA_SEARCH)) };
+    let search_placeholder = qicut_wide("Search clips, folders...");
+    unsafe {
+        SendMessageW(
+            search,
+            QICUT_EM_SETCUEBANNER,
+            0,
+            search_placeholder.as_ptr() as LPARAM,
+        );
+    }
     unsafe {
         CreateWindowExW(
             WS_EX_CLIENTEDGE,
@@ -4300,7 +4311,7 @@ unsafe fn qicut_layout_media_controls(hwnd: HWND) {
             })
             .as_ptr(),
         );
-        MoveWindow(search, 19, 100, (controls_width - 98).max(1), 20, 1);
+        MoveWindow(search, 42, 100, (controls_width - 124).max(1), 20, 1);
         MoveWindow(stop_preview, 8 + controls_width - 44, 184, 40, 24, 1);
         MoveWindow(pause_preview, 8 + controls_width - 92, 184, 44, 24, 1);
         SetWindowTextW(
@@ -6520,6 +6531,7 @@ unsafe fn qicut_layout_toolbar(hwnd: HWND) {
         );
         let import = GetDlgItem(hwnd, i32::from(QICUT_BUTTON_IMPORT));
         MoveWindow(import, qicut_media_panel_width() - 87, 94, 80, 28, 1);
+        SetWindowTextW(import, qicut_wide("+ Import").as_ptr());
         let media_tab = qicut_editor::qicut_lock_state()
             .is_some_and(|state| state.library_tab == 0 && !state.canvas_panel_open);
         ShowWindow(
@@ -6602,7 +6614,7 @@ fn qicut_show_toolbar_commands(hwnd: HWND) -> Result<(), String> {
         (QICUT_BUTTON_NEW, "New project"),
         (QICUT_BUTTON_OPEN, "Open project"),
         (QICUT_BUTTON_PROJECT_PACKAGE, "Package"),
-        (QICUT_BUTTON_IMPORT, "Add media"),
+        (QICUT_BUTTON_IMPORT, "Import media"),
         (QICUT_BUTTON_LIBRARY, "Library"),
         (QICUT_BUTTON_PREVIEW, "Preview frame"),
         (QICUT_BUTTON_AI_WORKSPACE, "AI Workspace"),
