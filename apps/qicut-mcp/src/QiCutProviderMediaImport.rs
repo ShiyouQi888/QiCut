@@ -139,14 +139,28 @@ fn qicut_provider_media_extension(
     content_type: &str,
     expected_kind: QiCutAssetKind,
 ) -> Option<&'static str> {
-    match (expected_kind, content_type) {
+    let content_type = content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    match (expected_kind, content_type.as_str()) {
         (QiCutAssetKind::Image, "image/jpeg") => Some(".jpg"),
         (QiCutAssetKind::Image, "image/png") => Some(".png"),
         (QiCutAssetKind::Image, "image/webp") => Some(".webp"),
         (QiCutAssetKind::Image, "image/gif") => Some(".gif"),
         (QiCutAssetKind::Image, "image/svg+xml") => Some(".svg"),
         (QiCutAssetKind::Video, "video/mp4") => Some(".mp4"),
+        (QiCutAssetKind::Video, "video/webm") => Some(".webm"),
+        (QiCutAssetKind::Video, "video/quicktime") => Some(".mov"),
         (QiCutAssetKind::Audio, "audio/wav" | "audio/wave" | "audio/x-wav") => Some(".wav"),
+        (QiCutAssetKind::Audio, "audio/mpeg" | "audio/mp3") => Some(".mp3"),
+        (QiCutAssetKind::Audio, "audio/mp4") => Some(".m4a"),
+        (QiCutAssetKind::Audio, "audio/aac" | "audio/x-aac") => Some(".aac"),
+        (QiCutAssetKind::Audio, "audio/ogg" | "audio/opus") => Some(".ogg"),
+        (QiCutAssetKind::Audio, "audio/flac" | "audio/x-flac") => Some(".flac"),
+        (QiCutAssetKind::Audio, "audio/webm") => Some(".webm"),
         _ => None,
     }
 }

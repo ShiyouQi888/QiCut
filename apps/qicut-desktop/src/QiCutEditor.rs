@@ -5017,7 +5017,7 @@ pub(super) fn qicut_create_sequence() -> Result<(), String> {
         tracks: vec![
             QiCutTrack {
                 id: format!("track_video_{stamp:x}"),
-                name: "Video 1".to_owned(),
+                name: "Main video".to_owned(),
                 kind: QiCutTrackKind::Video,
                 enabled: true,
                 muted: false,

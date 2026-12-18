@@ -201,6 +201,12 @@ pub struct QiCutOpenFilmLibraryFile {
     pub bytes: Vec<u8>,
 }
 
+pub struct QiCutOpenFilmTransferResponse {
+    pub status: u16,
+    pub content_type: Option<String>,
+    pub body: Vec<u8>,
+}
+
 /// Download one catalog-addressed OpenFilm audio, cover, Fluent Emoji image, or pinned local vision
 /// model with fixed-origin HTTPS, no redirects, and an explicit response limit.
 pub fn qicut_fetch_openfilm_library_file(
@@ -765,6 +771,89 @@ impl QiCutServiceStore {
                 credential_mode: QiCutServiceCredentialMode::Anonymous,
             },
         )
+    }
+
+    /// Upload registered project media to a short-lived URL returned by OpenFilm.
+    /// The URL is never caller-selected through MCP, credentials are never attached, and redirects are disabled.
+    pub fn openfilm_upload_signed_file(
+        &self,
+        id: &str,
+        target_url: &str,
+        headers: &[(String, String)],
+        body: Vec<u8>,
+        timeout: Duration,
+    ) -> Result<u16, QiCutServiceError> {
+        const MAX_UPLOAD_BYTES: usize = 200 << 20;
+        const MAX_RESPONSE_BYTES: u64 = 1 << 20;
+        qicut_openfilm_require_saved_service(self, id)?;
+        if body.is_empty() || body.len() > MAX_UPLOAD_BYTES {
+            return Err(QiCutServiceError::InvalidConfiguration(
+                "OpenFilm signed uploads must contain 1 to 200 MiB".to_owned(),
+            ));
+        }
+        let target = qicut_openfilm_signed_target(target_url)?;
+        let request_headers = qicut_openfilm_signed_headers(headers)?;
+        if timeout < Duration::from_millis(1) || timeout > QICUT_SERVICE_TIMEOUT {
+            return Err(QiCutServiceError::InvalidConfiguration(format!(
+                "request timeout must be between 1 ms and {} seconds",
+                QICUT_SERVICE_TIMEOUT.as_secs()
+            )));
+        }
+        let response = qicut_send_service_request_with_timeout(
+            "PUT",
+            target,
+            request_headers.as_slice(),
+            body,
+            MAX_RESPONSE_BYTES,
+            QiCutServiceRequestControl {
+                response_completion: None,
+                timeout,
+                stream: None,
+            },
+        )?;
+        Ok(response.status)
+    }
+
+    /// Download one provider-created result from the HTTPS link returned by an OpenFilm run.
+    /// No account key is sent and redirects are disabled to prevent credential or URL forwarding.
+    pub fn openfilm_download_signed_file(
+        &self,
+        id: &str,
+        target_url: &str,
+        response_limit: u64,
+        timeout: Duration,
+    ) -> Result<QiCutOpenFilmTransferResponse, QiCutServiceError> {
+        qicut_openfilm_require_saved_service(self, id)?;
+        if response_limit == 0 || response_limit > QICUT_SERVICE_RESPONSE_LIMIT {
+            return Err(QiCutServiceError::InvalidConfiguration(format!(
+                "OpenFilm result limit must be between 1 byte and {} MiB",
+                QICUT_SERVICE_RESPONSE_LIMIT >> 20
+            )));
+        }
+        if timeout < Duration::from_millis(1) || timeout > QICUT_SERVICE_TIMEOUT {
+            return Err(QiCutServiceError::InvalidConfiguration(format!(
+                "request timeout must be between 1 ms and {} seconds",
+                QICUT_SERVICE_TIMEOUT.as_secs()
+            )));
+        }
+        let target = qicut_openfilm_signed_target(target_url)?;
+        let response = qicut_send_service_request_with_timeout(
+            "GET",
+            target,
+            &[],
+            Vec::new(),
+            response_limit,
+            QiCutServiceRequestControl {
+                response_completion: None,
+                timeout,
+                stream: None,
+            },
+        )?;
+        Ok(QiCutOpenFilmTransferResponse {
+            status: response.status,
+            content_type: response.content_type,
+            body: response.body,
+        })
     }
 
     pub fn call(
@@ -1506,6 +1595,109 @@ fn qicut_send_community_request(
             "native QiCut service requests are currently supported on Windows only".to_owned(),
         ))
     }
+}
+
+fn qicut_openfilm_require_saved_service(
+    services: &QiCutServiceStore,
+    id: &str,
+) -> Result<(), QiCutServiceError> {
+    let registry = services.load_registry()?;
+    let service = registry
+        .services
+        .iter()
+        .find(|service| service.id == id)
+        .ok_or_else(|| QiCutServiceError::ServiceNotFound(id.to_owned()))?;
+    let configured = Url::parse(&service.base_url).map_err(|error| {
+        QiCutServiceError::InvalidConfiguration(format!(
+            "saved OpenFilm service URL is invalid: {error}"
+        ))
+    })?;
+    if configured.scheme() != "https"
+        || configured.host_str() != Some("openfilm.dev")
+        || configured.port().is_some()
+        || configured.path() != "/"
+        || configured.query().is_some()
+        || configured.fragment().is_some()
+        || !service.auth_header.eq_ignore_ascii_case(QICUT_DEFAULT_AUTH)
+    {
+        return Err(QiCutServiceError::InvalidConfiguration(
+            "OpenFilm media transfers require the exact https://openfilm.dev service with QiCut-managed bearer credentials"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn qicut_openfilm_signed_target(target: &str) -> Result<Url, QiCutServiceError> {
+    if target.is_empty() || target.len() > 16_384 || target.chars().any(char::is_control) {
+        return Err(QiCutServiceError::InvalidConfiguration(
+            "OpenFilm signed transfer URL is empty or exceeds 16 KiB".to_owned(),
+        ));
+    }
+    let target = Url::parse(target).map_err(|error| {
+        QiCutServiceError::InvalidConfiguration(format!(
+            "OpenFilm signed transfer URL is invalid: {error}"
+        ))
+    })?;
+    let Some(host) = target.host_str() else {
+        return Err(QiCutServiceError::InvalidConfiguration(
+            "OpenFilm signed transfer URL must have a public HTTPS host".to_owned(),
+        ));
+    };
+    let host_is_ip = host.parse::<std::net::IpAddr>().is_ok();
+    let host_is_local = !host.contains('.')
+        || host.ends_with('.')
+        || host.eq_ignore_ascii_case("localhost")
+        || host.to_ascii_lowercase().ends_with(".localhost")
+        || host.to_ascii_lowercase().ends_with(".local");
+    if target.scheme() != "https"
+        || target.username() != ""
+        || target.password().is_some()
+        || target.fragment().is_some()
+        || target.port().is_some_and(|port| port != 443)
+        || host_is_ip
+        || host_is_local
+    {
+        return Err(QiCutServiceError::InvalidConfiguration(
+            "OpenFilm signed transfers require a public HTTPS URL without user info, a non-standard port, or a fragment"
+                .to_owned(),
+        ));
+    }
+    Ok(target)
+}
+
+fn qicut_openfilm_signed_headers(
+    headers: &[(String, String)],
+) -> Result<Vec<(String, String)>, QiCutServiceError> {
+    if headers.len() > 32 {
+        return Err(QiCutServiceError::InvalidConfiguration(
+            "OpenFilm signed upload returned more than 32 request headers".to_owned(),
+        ));
+    }
+    let mut clean_headers = Vec::with_capacity(headers.len());
+    for (name, value) in headers {
+        let name = qicut_clean_header_name(name)?.to_ascii_lowercase();
+        if matches!(
+            name.as_str(),
+            "authorization"
+                | "cookie"
+                | "host"
+                | "content-length"
+                | "connection"
+                | "transfer-encoding"
+                | "proxy-authorization"
+        ) || value.len() > 8192
+        {
+            return Err(QiCutServiceError::InvalidConfiguration(format!(
+                "OpenFilm signed upload returned a forbidden or oversized {name} header"
+            )));
+        }
+        qicut_validate_header_value(value)?;
+        HeaderName::try_from(name.as_str())
+            .map_err(|error| QiCutServiceError::InvalidConfiguration(error.to_string()))?;
+        clean_headers.push((name, value.clone()));
+    }
+    Ok(clean_headers)
 }
 
 #[cfg(windows)]

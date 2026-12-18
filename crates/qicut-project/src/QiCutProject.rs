@@ -4001,7 +4001,7 @@ impl QiCutProject {
                 tracks: vec![
                     QiCutTrack {
                         id: "track_video_1".to_owned(),
-                        name: "Video 1".to_owned(),
+                        name: "Main video".to_owned(),
                         kind: QiCutTrackKind::Video,
                         enabled: true,
                         muted: false,

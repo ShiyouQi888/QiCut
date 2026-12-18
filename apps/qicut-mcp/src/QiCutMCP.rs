@@ -98,6 +98,10 @@ mod qicut_openai_image;
 mod qicut_openai_service;
 #[path = "QiCutOpenAiSpeech.rs"]
 mod qicut_openai_speech;
+#[path = "QiCutOpenFilmJobs.rs"]
+mod qicut_openfilm_jobs;
+#[path = "QiCutOpenFilmRuntime.rs"]
+mod qicut_openfilm_runtime;
 #[path = "QiCutOpenRouterImage.rs"]
 mod qicut_openrouter_image;
 #[path = "QiCutOpenRouterVideo.rs"]
@@ -209,6 +213,13 @@ use qicut_openfilm::{
     qicut_openfilm_export_asset_ids, qicut_openfilm_export_composition_ids,
     qicut_openfilm_export_editable_composition_ids, qicut_openfilm_export_lut_ids,
     qicut_openfilm_export_role_lut_ctf,
+};
+use qicut_openfilm_jobs::{QiCutOpenFilmJob, QiCutOpenFilmJobs};
+use qicut_openfilm_runtime::{
+    QiCutOpenFilmInputRef, QiCutOpenFilmRemoteFile, QiCutOpenFilmSubmitRequest,
+    qicut_openfilm_acknowledge, qicut_openfilm_download_file, qicut_openfilm_job_summary,
+    qicut_openfilm_kind, qicut_openfilm_refresh_for_take, qicut_openfilm_status,
+    qicut_openfilm_submit, qicut_openfilm_text_type,
 };
 use qicut_openrouter_image::{
     QiCutOpenRouterImageRequest, qicut_openrouter_image_generate,
@@ -322,6 +333,77 @@ const QICUT_GENERATED_IMAGE_JSON_MAX_BYTES: usize = 96 << 20;
 const QICUT_GENERATED_AUDIO_MAX_BYTES: usize = 64 << 20;
 const QICUT_GENERATED_AUDIO_JSON_MAX_BYTES: usize = 96 << 20;
 const QICUT_TIMELINE_CLIPBOARD_JSON_MAX_BYTES: usize = 16 << 20;
+
+fn qicut_openfilm_import_operation_id(operation_id: &str, output_index: usize) -> String {
+    let mut digest = Sha256::new();
+    digest.update(operation_id.as_bytes());
+    digest.update(b"\0");
+    digest.update(output_index.to_le_bytes());
+    let bytes = digest.finalize();
+    let mut hex = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    format!("qicut-openfilm-import-{hex}")
+}
+
+fn qicut_openfilm_asset_provenance(
+    job: &QiCutOpenFilmJob,
+    output_index: usize,
+) -> QiCutAssetProvenance {
+    let mut parameters = BTreeMap::new();
+    parameters.insert("qicut_operation_id".to_owned(), job.operation_id.clone());
+    parameters.insert("qicut_output_index".to_owned(), output_index.to_string());
+    parameters.insert("verb".to_owned(), job.verb.clone());
+    if let Some(arguments) = job.arguments.as_object() {
+        for (index, (_name, value)) in arguments.iter().take(29).enumerate() {
+            if let Ok(encoded) = serde_json::to_string(value)
+                && encoded.chars().count() <= 8192
+            {
+                parameters.insert(format!("arg_{index:02}"), encoded);
+            }
+        }
+    }
+    let prompt = job
+        .arguments
+        .get("prompt")
+        .or_else(|| job.arguments.get("text"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|prompt| !prompt.is_empty() && prompt.chars().count() <= 8192)
+        .map(str::to_owned);
+    QiCutAssetProvenance {
+        source: "OpenFilm".to_owned(),
+        license: None,
+        attribution: None,
+        generation: Some(QiCutAssetGeneration {
+            provider: "openfilm".to_owned(),
+            model: (!job.model.is_empty()).then(|| job.model.clone()),
+            prompt,
+            parameters,
+        }),
+    }
+}
+
+fn qicut_openfilm_imported_asset_matches(
+    asset: &QiCutAsset,
+    job: &QiCutOpenFilmJob,
+    output_index: usize,
+    expected_kind: QiCutAssetKind,
+) -> bool {
+    let output_index = output_index.to_string();
+    asset.kind == expected_kind
+        && asset.provenance.as_ref().is_some_and(|provenance| {
+            provenance.source == "OpenFilm"
+                && provenance.generation.as_ref().is_some_and(|generation| {
+                    generation.provider == "openfilm"
+                        && generation.parameters.get("qicut_operation_id")
+                            == Some(&job.operation_id)
+                        && generation.parameters.get("qicut_output_index") == Some(&output_index)
+                })
+        })
+}
 
 fn qicut_language_tag_is_valid(language: &str) -> bool {
     !language.is_empty()
@@ -443,6 +525,7 @@ pub struct QiCutMcpServer {
     fal_image_jobs: QiCutFalImageJobs,
     fal_video_jobs: QiCutFalVideoJobs,
     volcengine_video_jobs: QiCutVolcengineVideoJobs,
+    openfilm_jobs: QiCutOpenFilmJobs,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1888,6 +1971,65 @@ pub struct QiCutOpenFilmModelsInput {
     /// Stable service ID returned by service.list. Its configured base URL must be the exact https://openfilm.dev origin.
     #[schemars(length(min = 1, max = 64))]
     pub service_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutOpenFilmInputAssetRef {
+    /// Logical path used by the OpenFilm model's file argument, such as `assets/reference.png`.
+    /// This is not a local filesystem path.
+    #[schemars(length(min = 1, max = 512))]
+    pub path: String,
+    /// Existing asset ID returned by QiCut's project media tools.
+    #[schemars(length(min = 1, max = 128))]
+    pub asset_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutOpenFilmRunInput {
+    pub project_id: String,
+    /// Service ID configured for the exact OpenFilm API origin.
+    #[schemars(length(min = 1, max = 64))]
+    pub service_id: String,
+    /// OpenFilm model verb: `tts`, `voice`, `sfx`, `music`, `asr`, `image-search`, `image`, or `video`.
+    #[schemars(length(min = 1, max = 24))]
+    pub verb: String,
+    /// Exact model ID from `media.openfilm_models`; omit to use the service default.
+    #[schemars(length(min = 1, max = 512))]
+    pub model: Option<String>,
+    /// Provider arguments as a JSON object. File flags contain the logical paths listed in `inputs`.
+    pub arguments: Value,
+    /// Registered project assets referenced by the verb's supported file flags.
+    #[serde(default)]
+    #[schemars(length(max = 32))]
+    pub inputs: Vec<QiCutOpenFilmInputAssetRef>,
+    /// Stable prefix for generated media asset IDs. Outputs append a deterministic ordinal.
+    #[schemars(length(min = 1, max = 48))]
+    pub output_asset_id_prefix: String,
+    /// Required current project revision when creating the durable run reservation.
+    pub expected_revision: u64,
+    /// Set true only after the user has approved a potentially billable OpenFilm generation.
+    pub cost_approved_by_user: bool,
+    /// Stable unique operation ID. Reusing it with different request data is rejected.
+    #[schemars(length(min = 1, max = 128))]
+    pub operation_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutOpenFilmOperationInput {
+    pub project_id: String,
+    /// Stable operation ID returned by `media.openfilm_run`.
+    #[schemars(length(min = 1, max = 128))]
+    pub operation_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QiCutOpenFilmTakeInput {
+    pub project_id: String,
+    /// Stable operation ID returned by `media.openfilm_run`.
+    #[schemars(length(min = 1, max = 128))]
+    pub operation_id: String,
+    /// Required current revision before QiCut imports generated media into the project.
+    pub expected_revision: u64,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -6288,6 +6430,7 @@ impl QiCutMcpServer {
         let fal_video_jobs = QiCutFalVideoJobs::open(&project_root, &project.project_id)?;
         let volcengine_video_jobs =
             QiCutVolcengineVideoJobs::open(&project_root, &project.project_id)?;
+        let openfilm_jobs = QiCutOpenFilmJobs::open(&project_root, &project.project_id)?;
         let _ = QiCutRecentProjectStore::for_current_user().and_then(|recent_projects| {
             recent_projects.record(store.manifest_path(), &project.project_id, &project.name)
         });
@@ -6301,6 +6444,7 @@ impl QiCutMcpServer {
             fal_image_jobs,
             fal_video_jobs,
             volcengine_video_jobs,
+            openfilm_jobs,
         })
     }
 
@@ -7072,6 +7216,9 @@ impl QiCutMcpServer {
                 "clip.apply_community_page",
                 "clip.apply_community_template",
                 "media.openfilm_models",
+                "media.openfilm_run",
+                "media.openfilm_run_status",
+                "media.openfilm_run_take",
                 "media.provider_catalog",
                 "media.thumbnail",
                 "media.waveform",
@@ -7334,10 +7481,12 @@ impl QiCutMcpServer {
             ],
             "partially_available": [{
                 "feature": "media.openfilm_account_backed_provider",
-                "available_tools": ["media.openfilm_models"],
+                "available_tools": ["media.openfilm_models", "media.openfilm_run", "media.openfilm_run_status", "media.openfilm_run_take"],
                 "account_key": "ofk_ keys are stored in QiCut's DPAPI-protected service settings; browser sign-in is not required",
                 "model_kinds": ["tts", "sfx", "music", "asr", "image-search", "image", "video"],
-                "not_yet_available": ["paid run submission", "project-input upload", "async run recovery and polling", "signed result download and import", "run acknowledgement"]
+                "implemented": ["live model discovery", "cost-approved idempotent run reservation", "registered project-asset upload", "async recovery and status polling", "signed result download without forwarding account credentials", "generated image/audio/video import", "bounded text transcript return", "post-import run acknowledgement"],
+                "limits": {"input_assets": 32, "input_file_bytes": 209715200, "input_total_bytes": 1073741824, "legacy_inline_upload_total_bytes": 50331648, "outputs": 32, "audio_or_image_output_bytes": 67108864, "video_output_bytes": 209715200},
+                "not_yet_available": ["automatic insertion of generated assets into a timeline", "live provider-model argument form generation from model specs"]
             }, {
                 "feature": "masks.custom_css",
                 "openfilm_round_trip": "static clip/page declarations are retained and re-emitted",
@@ -17492,7 +17641,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "media.openfilm_models",
-        description = "Discover the live OpenFilm media model catalog without opening a browser or making a paid generation request. Configure a QiCut service whose base URL is exactly https://openfilm.dev. QiCut fetches /v1/media/models once with redirects disabled and a 2 MiB response cap; the public catalog request does not decrypt or send a saved account key. Returns bounded model IDs, names, input specs, voice-clone flags, and dialogue support by TTS/SFX/music/ASR/image-search/image/video kind. No project files are changed. Account-backed run submission, file upload, result polling, and media import remain separate capabilities.",
+        description = "Discover the live OpenFilm media model catalog without opening a browser or making a paid generation request. Configure a QiCut service whose base URL is exactly https://openfilm.dev. QiCut fetches /v1/media/models once with redirects disabled and a 2 MiB response cap; the public catalog request does not decrypt or send a saved account key. Returns bounded model IDs, names, input specs, voice-clone flags, and dialogue support by TTS/SFX/music/ASR/image-search/image/video kind. Account-backed submission, upload, recovery, validated output import, and acknowledgement are available through media.openfilm_run, media.openfilm_run_status, and media.openfilm_run_take; new runs require explicit user cost approval.",
         annotations(read_only_hint = true)
     )]
     async fn media_openfilm_models(
@@ -17525,6 +17674,318 @@ impl QiCutMcpServer {
             Ok(Err(error)) => Self::response_error("OPENFILM_MODELS_FAILED", error.to_string()),
             Err(error) => Self::response_error("INTERNAL", error.to_string()),
         }
+    }
+
+    #[tool(
+        name = "media.openfilm_run",
+        description = "Submit or recover one OpenFilm account-backed generation. Requires an exact configured OpenFilm service, a live model ID when specified, a current project revision, explicit user cost approval for a new run, and a stable operation_id. Arguments are provider-native JSON; file flags must map to registered QiCut assets in inputs. QiCut durably reserves the idempotency key before the paid request, uploads only referenced assets to OpenFilm's short-lived signed destinations, and returns a one-shot async status. Repeating the same operation resumes the same run; changing any request field under that operation_id is rejected. No signed URL or account credential is returned.",
+        annotations(destructive_hint = true)
+    )]
+    async fn media_openfilm_run(
+        &self,
+        Parameters(input): Parameters<QiCutOpenFilmRunInput>,
+    ) -> Json<QiCutToolResponse> {
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        let store = self.store.clone();
+        let jobs = self.openfilm_jobs.clone();
+        let request = QiCutOpenFilmSubmitRequest {
+            service_id: input.service_id,
+            operation_id: input.operation_id,
+            verb: input.verb,
+            model: input.model,
+            arguments: input.arguments,
+            inputs: input
+                .inputs
+                .into_iter()
+                .map(|reference| QiCutOpenFilmInputRef {
+                    path: reference.path,
+                    asset_id: reference.asset_id,
+                })
+                .collect(),
+            asset_id_prefix: input.output_asset_id_prefix,
+            expected_revision: input.expected_revision,
+            cost_approved_by_user: input.cost_approved_by_user,
+        };
+        match tokio::task::spawn_blocking(move || {
+            qicut_openfilm_submit(&store, &jobs, &project, request)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err((code, message))) => Self::response_error(code, message),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "media.openfilm_run_status",
+        description = "Refresh one durable OpenFilm run by its QiCut operation_id. This performs at most one bounded status request and never creates a new paid run. A missing remote run can be safely recovered by calling media.openfilm_run again with the identical request; QiCut will reuse the saved idempotency key. Result URLs and credentials are never returned.",
+        annotations(read_only_hint = true)
+    )]
+    async fn media_openfilm_run_status(
+        &self,
+        Parameters(input): Parameters<QiCutOpenFilmOperationInput>,
+    ) -> Json<QiCutToolResponse> {
+        let project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        let jobs = self.openfilm_jobs.clone();
+        match tokio::task::spawn_blocking(move || {
+            qicut_openfilm_status(&jobs, &project, &input.operation_id)
+        })
+        .await
+        {
+            Ok(Ok(result)) => Self::response_ok(result),
+            Ok(Err((code, message))) => Self::response_error(code, message),
+            Err(error) => Self::response_error("INTERNAL", error.to_string()),
+        }
+    }
+
+    #[tool(
+        name = "media.openfilm_run_take",
+        description = "Collect an already completed OpenFilm run. Requires the current project revision before generated image, audio, or video assets are imported. Signed results are fetched without forwarding account credentials; supported media is validated through FFprobe and imported with durable idempotency/provenance. Bounded VTT/plain-text outputs are retained in the job result. QiCut acknowledges the provider run only after every output is imported or retained for return. This tool never starts or repeats generation.",
+        annotations(destructive_hint = true)
+    )]
+    async fn media_openfilm_run_take(
+        &self,
+        Parameters(input): Parameters<QiCutOpenFilmTakeInput>,
+    ) -> Json<QiCutToolResponse> {
+        let mut project = match self.project_for(&input.project_id) {
+            Ok(project) => project,
+            Err(message) => return Self::response_error("PROJECT_ACCESS_ERROR", message),
+        };
+        let jobs = self.openfilm_jobs.clone();
+        let status_project = project.clone();
+        let operation_id = input.operation_id.clone();
+        let refreshed = match tokio::task::spawn_blocking(move || {
+            qicut_openfilm_refresh_for_take(&jobs, &status_project, &operation_id)
+        })
+        .await
+        {
+            Ok(Ok(refreshed)) => refreshed,
+            Ok(Err((code, message))) => return Self::response_error(code, message),
+            Err(error) => return Self::response_error("INTERNAL", error.to_string()),
+        };
+        if refreshed.unknown_run {
+            let mut summary = qicut_openfilm_job_summary(&refreshed.job);
+            summary["remote_status"] = json!("unknown");
+            summary["recovery"] = json!(
+                "Call media.openfilm_run with the identical request to recover using the saved idempotency key."
+            );
+            return Self::response_ok(summary);
+        }
+        if refreshed.job.files_unavailable {
+            return Self::response_error(
+                "OPENFILM_FILES_UNAVAILABLE",
+                "OpenFilm completed this run but no longer has its result files. QiCut kept the run key and did not generate again.",
+            );
+        }
+        let Some(remote_files) = refreshed.remote_files else {
+            return Self::response_ok(qicut_openfilm_job_summary(&refreshed.job));
+        };
+        if refreshed.job.status != "completed" {
+            return Self::response_ok(qicut_openfilm_job_summary(&refreshed.job));
+        }
+        if refreshed.job.outputs.iter().any(|output| !output.imported)
+            && project.revision != input.expected_revision
+        {
+            return Self::response_error(
+                "REVISION_CONFLICT",
+                format!(
+                    "expected project revision {}, current revision is {}; no output was imported",
+                    input.expected_revision, project.revision
+                ),
+            );
+        }
+        if remote_files.len() != refreshed.job.outputs.len() {
+            return Self::response_error(
+                "OPENFILM_RESULT_INVALID",
+                "OpenFilm result file list does not match the durable output journal",
+            );
+        }
+
+        for (index, remote_file) in remote_files.iter().enumerate() {
+            let Some(output) = refreshed.job.outputs.get(index) else {
+                return Self::response_error(
+                    "OPENFILM_RESULT_INVALID",
+                    "result output index is invalid",
+                );
+            };
+            if output.imported {
+                continue;
+            }
+            let service_id = refreshed.job.service_id.clone();
+            let remote_file: QiCutOpenFilmRemoteFile = remote_file.clone();
+            let downloaded = match tokio::task::spawn_blocking(move || {
+                qicut_openfilm_download_file(&service_id, &remote_file)
+            })
+            .await
+            {
+                Ok(Ok(downloaded)) => downloaded,
+                Ok(Err((code, message))) => return Self::response_error(code, message),
+                Err(error) => return Self::response_error("INTERNAL", error.to_string()),
+            };
+            let content_type = downloaded
+                .content_type
+                .as_deref()
+                .or(output.content_type.as_deref());
+            let lower_path = output.path.to_ascii_lowercase();
+            let text_output = content_type.is_some_and(qicut_openfilm_text_type)
+                || lower_path.ends_with(".vtt")
+                || lower_path.ends_with(".srt")
+                || lower_path.ends_with(".txt");
+            if text_output {
+                let text = match String::from_utf8(downloaded.bytes) {
+                    Ok(text) => text,
+                    Err(error) => {
+                        return Self::response_error(
+                            "OPENFILM_TEXT_RESULT_INVALID",
+                            format!("OpenFilm text result is not UTF-8: {error}"),
+                        );
+                    }
+                };
+                if text.len() > (1 << 20) {
+                    return Self::response_error(
+                        "OPENFILM_RESULT_TOO_LARGE",
+                        "text output exceeds 1 MiB",
+                    );
+                }
+                if let Err(error) = self.openfilm_jobs.mark_output_text_returned(
+                    &project.project_id,
+                    &input.operation_id,
+                    index,
+                    text,
+                ) {
+                    return Self::response_error("OPENFILM_JOB_ERROR", error);
+                }
+                continue;
+            }
+            let Some(kind) = qicut_openfilm_kind(content_type, &output.path) else {
+                return Self::response_error(
+                    "OPENFILM_OUTPUT_KIND_UNSUPPORTED",
+                    format!(
+                        "QiCut cannot import OpenFilm output `{}` as image, audio, or video",
+                        output.path
+                    ),
+                );
+            };
+            if let Some(existing) = project
+                .assets
+                .iter()
+                .find(|asset| asset.id == output.asset_id)
+            {
+                if !qicut_openfilm_imported_asset_matches(existing, &refreshed.job, index, kind) {
+                    return Self::response_error(
+                        "OPENFILM_ASSET_ID_CONFLICT",
+                        format!(
+                            "asset ID `{}` is already used by different project content",
+                            output.asset_id
+                        ),
+                    );
+                }
+            } else {
+                let provenance = qicut_openfilm_asset_provenance(&refreshed.job, index);
+                let import = match qicut_provider_media_import::qicut_import_provider_media(
+                    self.store.clone(),
+                    qicut_provider_media_import::QiCutProviderMediaImportRequest {
+                        bytes: downloaded.bytes,
+                        content_type: content_type
+                            .unwrap_or("application/octet-stream")
+                            .to_owned(),
+                        expected_kind: kind,
+                        asset_id: output.asset_id.clone(),
+                        expected_revision: project.revision,
+                        operation_id: qicut_openfilm_import_operation_id(
+                            &refreshed.job.operation_id,
+                            index,
+                        ),
+                        provenance,
+                        provider: "OpenFilm".to_owned(),
+                    },
+                )
+                .await
+                {
+                    Ok(import) => import,
+                    Err(qicut_provider_media_import::QiCutProviderMediaImportError::Media(
+                        message,
+                    )) => {
+                        return Self::response_error("OPENFILM_MEDIA_IMPORT_FAILED", message);
+                    }
+                    Err(qicut_provider_media_import::QiCutProviderMediaImportError::Project(
+                        error,
+                    )) => {
+                        return Self::response_error(error.code(), error.to_string());
+                    }
+                    Err(qicut_provider_media_import::QiCutProviderMediaImportError::Worker(
+                        message,
+                    )) => {
+                        return Self::response_error("OPENFILM_MEDIA_IMPORT_FAILED", message);
+                    }
+                };
+                project = match self.store.snapshot() {
+                    Ok(project) => project,
+                    Err(error) => return Self::response_error(error.code(), error.to_string()),
+                };
+                let _ = import;
+            }
+            if let Err(error) = self.openfilm_jobs.mark_output_imported(
+                &project.project_id,
+                &input.operation_id,
+                index,
+            ) {
+                return Self::response_error("OPENFILM_JOB_ERROR", error);
+            }
+        }
+
+        let mut job = match self
+            .openfilm_jobs
+            .get(&project.project_id, &input.operation_id)
+        {
+            Ok(Some(job)) => job,
+            Ok(None) => return Self::response_error("JOB_NOT_FOUND", "OpenFilm job disappeared"),
+            Err(error) => return Self::response_error("OPENFILM_JOB_ERROR", error),
+        };
+        if job.outputs.iter().any(|output| !output.imported) {
+            return Self::response_error(
+                "OPENFILM_OUTPUTS_PENDING",
+                "OpenFilm result outputs still need to be imported or returned before acknowledgement",
+            );
+        }
+        if !job.acknowledged {
+            let ack_job = job.clone();
+            let acknowledged =
+                match tokio::task::spawn_blocking(move || qicut_openfilm_acknowledge(&ack_job))
+                    .await
+                {
+                    Ok(Ok(supported)) => supported,
+                    Ok(Err((code, message))) => return Self::response_error(code, message),
+                    Err(error) => return Self::response_error("INTERNAL", error.to_string()),
+                };
+            if let Err(error) = self.openfilm_jobs.mark_acknowledged(
+                &project.project_id,
+                &input.operation_id,
+                acknowledged,
+            ) {
+                return Self::response_error("OPENFILM_JOB_ERROR", error);
+            }
+            job = match self
+                .openfilm_jobs
+                .get(&project.project_id, &input.operation_id)
+            {
+                Ok(Some(job)) => job,
+                Ok(None) => {
+                    return Self::response_error("JOB_NOT_FOUND", "OpenFilm job disappeared");
+                }
+                Err(error) => return Self::response_error("OPENFILM_JOB_ERROR", error),
+            };
+        }
+        let mut summary = qicut_openfilm_job_summary(&job);
+        summary["project_revision"] = json!(project.revision);
+        Self::response_ok(summary)
     }
 
     #[tool(
