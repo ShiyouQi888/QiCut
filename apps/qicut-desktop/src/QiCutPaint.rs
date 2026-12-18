@@ -1956,6 +1956,9 @@ unsafe fn qicut_draw_preview_panel(
         if skim_target_us.is_some() || style_hover_active {
             qicut_draw_text(hdc, left + 18, top + 42, &preview_label, QICUT_TEXT_MUTED);
         }
+        if let Some(shuttle_label) = super::qicut_timeline_navigation::qicut_shuttle_label() {
+            qicut_draw_text(hdc, left + 18, top + 42, shuttle_label, QICUT_ACCENT);
+        }
         let timecode = super::qicut_workspace_layout::qicut_timecode(
             state.playhead_us,
             sequence

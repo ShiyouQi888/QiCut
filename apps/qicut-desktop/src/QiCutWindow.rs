@@ -804,13 +804,15 @@ unsafe extern "system" fn qicut_window_proc(
                 qicut_editor::qicut_publish_desktop_context();
                 let was_playing = qicut_editor::qicut_playback_active();
                 let changed = qicut_editor::qicut_playback_tick();
+                let shuttle_changed = qicut_timeline_navigation::qicut_shuttle_tick(hwnd);
                 let library_preview_changed = qicut_editor::qicut_library_preview_tick();
                 qicut_color_scopes_view::qicut_request_color_scopes(hwnd);
                 let is_playing = qicut_editor::qicut_playback_active();
                 if was_playing != is_playing {
                     qicut_sync_playback_button(hwnd);
                 }
-                if changed || external_project_changed || library_preview_changed {
+                if changed || shuttle_changed || external_project_changed || library_preview_changed
+                {
                     InvalidateRect(hwnd, null(), 0);
                 }
                 if library_preview_changed {
@@ -2892,6 +2894,7 @@ unsafe extern "system" fn qicut_window_proc(
             }
             WM_DESTROY => {
                 qicut_editor::qicut_cancel_font_preview(hwnd);
+                qicut_timeline_navigation::qicut_cancel_shuttle();
                 qicut_editor::qicut_stop_playback();
                 qicut_editor::qicut_stop_library_preview();
                 KillTimer(hwnd, QICUT_PLAYBACK_TIMER);
@@ -17375,6 +17378,17 @@ unsafe fn qicut_handle_key(hwnd: HWND, key: u32, key_repeat: bool) {
     let shift_down = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
     let alt_down = unsafe { GetKeyState(VK_MENU as i32) } < 0;
     let canvas_open = qicut_editor::qicut_lock_state().is_some_and(|state| state.canvas_panel_open);
+    if !canvas_open
+        && !control_down
+        && !shift_down
+        && !alt_down
+        && let Some(result) = qicut_timeline_navigation::qicut_shuttle_key(key as u8)
+    {
+        if let Err(error) = result {
+            qicut_set_status(error);
+        }
+        return;
+    }
     if !canvas_open && !control_down && !shift_down && !alt_down {
         let edge = if key == u32::from(VK_HOME) {
             Some(false)

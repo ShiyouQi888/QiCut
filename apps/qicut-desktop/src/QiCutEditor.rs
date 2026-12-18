@@ -422,15 +422,22 @@ fn qicut_apply_desktop_playback_control(
     let (sequence_id, duration_us, playing, busy) = (
         sequence_id.clone(),
         *duration_us,
-        identity.as_ref().is_some_and(|identity| identity.4),
+        identity.as_ref().is_some_and(|identity| identity.4)
+            || super::qicut_timeline_navigation::qicut_shuttle_active(),
         identity.as_ref().is_some_and(|identity| identity.5),
     );
     let command_result = match &request.action {
         QiCutPlaybackAction::Play if busy => {
             Err("Wait for the current render or import to finish".to_owned())
         }
+        QiCutPlaybackAction::Play if super::qicut_timeline_navigation::qicut_shuttle_active() => {
+            super::qicut_timeline_navigation::qicut_set_shuttle_rate(1)
+        }
         QiCutPlaybackAction::Play if !playing => qicut_toggle_playback().map(|_| ()),
         QiCutPlaybackAction::Play => Ok(()),
+        QiCutPlaybackAction::Pause if super::qicut_timeline_navigation::qicut_shuttle_active() => {
+            super::qicut_timeline_navigation::qicut_set_shuttle_rate(0)
+        }
         QiCutPlaybackAction::Pause if busy && playing => {
             Err("Wait for the current render or import to finish".to_owned())
         }
@@ -442,6 +449,9 @@ fn qicut_apply_desktop_playback_control(
         QiCutPlaybackAction::Seek { time_us } => {
             qicut_set_playhead(*time_us);
             Ok(())
+        }
+        QiCutPlaybackAction::SetShuttle { rate } => {
+            super::qicut_timeline_navigation::qicut_set_shuttle_rate(*rate)
         }
         QiCutPlaybackAction::SetSoloTracks { track_ids } => {
             qicut_set_playback_solo_tracks(&sequence_id, track_ids.clone()).map(|_| ())
@@ -485,7 +495,9 @@ fn qicut_apply_desktop_playback_control(
         project_id: request.project_id.clone(),
         sequence_id: Some(sequence_id.clone()),
         ok: true,
-        playing: state.as_ref().is_some_and(|state| state.playback.is_some()),
+        playing: state.as_ref().is_some_and(|state| state.playback.is_some())
+            || super::qicut_timeline_navigation::qicut_shuttle_active(),
+        shuttle_rate: super::qicut_timeline_navigation::qicut_shuttle_rate(),
         playhead_us: state.as_ref().map_or(0, |state| state.playhead_us),
         solo_track_ids: state.as_ref().map_or_else(Vec::new, |state| {
             qicut_ordered_playback_solo_track_ids(state)
@@ -514,7 +526,9 @@ fn qicut_playback_control_error(
             .as_ref()
             .and_then(|state| state.selected_sequence_id.clone()),
         ok: false,
-        playing: state.as_ref().is_some_and(|state| state.playback.is_some()),
+        playing: state.as_ref().is_some_and(|state| state.playback.is_some())
+            || super::qicut_timeline_navigation::qicut_shuttle_active(),
+        shuttle_rate: super::qicut_timeline_navigation::qicut_shuttle_rate(),
         playhead_us: state.as_ref().map_or(0, |state| state.playhead_us),
         solo_track_ids: state.as_ref().map_or_else(Vec::new, |state| {
             qicut_ordered_playback_solo_track_ids(state)
@@ -2538,7 +2552,8 @@ pub(super) fn qicut_publish_desktop_context() {
         "sequence": sequence_context,
         "playhead_us": state.playhead_us,
         "playback": {
-            "playing": state.playback.is_some(),
+            "playing": state.playback.is_some() || super::qicut_timeline_navigation::qicut_shuttle_active(),
+            "shuttle_rate": super::qicut_timeline_navigation::qicut_shuttle_rate(),
             "solo_track_ids": qicut_ordered_playback_solo_track_ids(&state),
             "marked_range": sequence.and_then(|sequence| {
                 state
@@ -9311,6 +9326,7 @@ fn qicut_switch_sequence_by_id(sequence_id: &str) -> Result<(), String> {
 }
 
 pub(super) fn qicut_set_playhead(playhead_us: u64) {
+    super::qicut_timeline_navigation::qicut_cancel_shuttle();
     if let Some(mut state) = qicut_lock_state() {
         qicut_stop_playback_locked(&mut state);
         qicut_clear_timeline_skim_preview_locked(&mut state);
@@ -30076,6 +30092,17 @@ pub(super) fn qicut_refresh_external_preview(hwnd: HWND) {
 }
 
 pub(super) fn qicut_spawn_preview(hwnd: HWND) -> Result<(), String> {
+    qicut_spawn_preview_with_policy(hwnd, false)
+}
+
+pub(super) fn qicut_spawn_shuttle_preview(hwnd: HWND) -> Result<(), String> {
+    qicut_spawn_preview_with_policy(hwnd, true)
+}
+
+fn qicut_spawn_preview_with_policy(
+    hwnd: HWND,
+    allow_shuttle_frame_lag: bool,
+) -> Result<(), String> {
     qicut_clear_timeline_skim_preview();
     qicut_stop_playback();
     // Use the same revision as the displayed timeline, without blocking on the file lock.
@@ -30092,7 +30119,11 @@ pub(super) fn qicut_spawn_preview(hwnd: HWND) -> Result<(), String> {
             state.preview_quality,
         )
     };
-    qicut_mark_busy("Rendering preview frame…")?;
+    qicut_mark_busy(if allow_shuttle_frame_lag {
+        "Rendering shuttle preview frame…"
+    } else {
+        "Rendering preview frame…"
+    })?;
     let hwnd_token = hwnd as usize;
     thread::spawn(move || {
         let result = qicut_render_preview(&store, &project, &sequence_id, time_us, preview_quality);
@@ -30104,7 +30135,9 @@ pub(super) fn qicut_spawn_preview(hwnd: HWND) -> Result<(), String> {
                     .as_ref()
                     .is_some_and(|current| current.revision == project.revision)
                 && state.selected_sequence_id.as_ref() == Some(&sequence_id)
-                && state.playhead_us == time_us
+                && (state.playhead_us == time_us
+                    || (allow_shuttle_frame_lag
+                        && super::qicut_timeline_navigation::qicut_shuttle_active()))
             {
                 match result {
                     Ok(frame) => {
@@ -30149,17 +30182,27 @@ pub(super) fn qicut_spawn_freeze_frame(
 
 /// Toggle asynchronous native audio and continuous video playback in the preview panel.
 pub(super) fn qicut_toggle_playback() -> Result<bool, String> {
+    let shuttle_was_active = super::qicut_timeline_navigation::qicut_cancel_shuttle();
     qicut_clear_timeline_skim_preview();
     qicut_clear_color_style_hover_preview();
     let marked_range = {
         let mut state =
             qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
         if state.busy {
+            if shuttle_was_active {
+                qicut_stop_playback_locked(&mut state);
+                state.status = "Shuttle stopped".to_owned();
+                return Ok(false);
+            }
             return Err("Wait for the current render or import to finish".to_owned());
         }
         if state.playback.is_some() {
             qicut_stop_playback_locked(&mut state);
             state.status = "Playback paused".to_owned();
+            return Ok(false);
+        }
+        if shuttle_was_active {
+            state.status = "Shuttle stopped".to_owned();
             return Ok(false);
         }
         state
@@ -30180,7 +30223,7 @@ pub(super) fn qicut_toggle_playback() -> Result<bool, String> {
     }
 }
 
-fn qicut_start_playback() -> Result<bool, String> {
+pub(super) fn qicut_start_playback() -> Result<bool, String> {
     qicut_start_playback_with_range(None)
 }
 
@@ -30300,10 +30343,15 @@ fn qicut_start_playback_with_range(
 
 pub(super) fn qicut_playback_active() -> bool {
     qicut_lock_state().is_some_and(|state| state.playback.is_some())
+        || super::qicut_timeline_navigation::qicut_shuttle_active()
 }
 
 pub(super) fn qicut_playback_active_for_state(state: &QiCutDesktopState) -> bool {
-    state.playback.is_some()
+    state.playback.is_some() || super::qicut_timeline_navigation::qicut_shuttle_active()
+}
+
+pub(super) fn qicut_native_playback_active() -> bool {
+    qicut_lock_state().is_some_and(|state| state.playback.is_some())
 }
 
 pub(super) fn qicut_stop_playback() {
@@ -30609,6 +30657,7 @@ pub(super) fn qicut_clear_marked_timeline_range(sequence_id: &str) {
 }
 
 pub(super) fn qicut_play_marked_timeline_range() -> Result<bool, String> {
+    super::qicut_timeline_navigation::qicut_cancel_shuttle();
     let range = {
         let state =
             qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;

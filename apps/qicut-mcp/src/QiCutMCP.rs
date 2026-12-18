@@ -764,10 +764,12 @@ pub struct QiCutDesktopPlaybackControlInput {
     pub project_id: String,
     /// Optional sequence ID; when provided it must be the sequence selected in the desktop.
     pub sequence_id: Option<String>,
-    /// One of `play`, `pause`, `seek`, `solo_tracks`, `set_range`, `clear_range`, or `play_range`.
+    /// One of `play`, `pause`, `seek`, `set_shuttle`, `solo_tracks`, `set_range`, `clear_range`, or `play_range`.
     pub action: String,
     /// Required for `seek`; forbidden for other actions. Integer microseconds.
     pub time_us: Option<u64>,
+    /// Required for `set_shuttle`: one of -4, -2, -1, 0, 1, 2, or 4. Zero stops playback.
+    pub rate: Option<i8>,
     /// Complete playback-only solo set for `solo_tracks`; an empty list clears solo. Maximum 96 IDs.
     #[serde(default)]
     #[schemars(length(max = 96))]
@@ -7054,7 +7056,7 @@ impl QiCutMcpServer {
                 "audio": "streamed stereo 48 kHz PCM through WinMM; uses the shared export true-peak limiter and pitch-preserving atempo chain for clip playback rates",
                 "clock": "waveOut device sample position",
                 "video": "one long-lived FFmpeg process streams raw BGRA frames from the shared timeline graph, synchronized to the native audio clock; frames may lag under heavy render load",
-                "controls": "native Play/Pause and Space key; desktop.playback_control exposes play, pause, seek, playback-only audio track solo, marked timeline range set/clear, and range playback over authenticated loopback IPC while the desktop context heartbeat is fresh; solo and marked ranges never change the project or exports"
+                "controls": "native Play/Pause and Space key; desktop.playback_control exposes play, pause, seek, transient shuttle rates -4/-2/-1/0/1/2/4, playback-only audio track solo, marked timeline range set/clear, and range playback over authenticated loopback IPC while the desktop context heartbeat is fresh; shuttle, solo, and marked ranges never change the project or exports"
             },
             "canvas_generation": {
                 "implemented_image_providers": ["openai_compatible", "openai", "google_gemini", "fal", "openrouter", "volcengine"],
@@ -8909,7 +8911,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "desktop.playback_control",
-        description = "Control native playback or open a built-in workspace in the open QiCut desktop project. Actions are play, pause, seek, solo_tracks, set_range, clear_range, play_range and open_workbench. seek requires time_us; set_range requires start_us and exclusive end_us. solo_tracks replaces track_ids. open_workbench requires workbench canvas, screening, color or edit. The tool requires a fresh desktop heartbeat and does not modify the project."
+        description = "Control native playback or open a built-in workspace in the open QiCut desktop project. Actions are play, pause, seek, set_shuttle, solo_tracks, set_range, clear_range, play_range and open_workbench. seek requires time_us; set_shuttle requires rate -4, -2, -1, 0, 1, 2 or 4; set_range requires start_us and exclusive end_us. solo_tracks replaces track_ids. open_workbench requires workbench canvas, screening, color or edit. The tool requires a fresh desktop heartbeat and does not modify the project."
     )]
     async fn desktop_playback_control(
         &self,
@@ -8918,6 +8920,12 @@ impl QiCutMcpServer {
         let has_no_range = input.start_us.is_none() && input.end_us.is_none();
         let has_no_time = input.time_us.is_none();
         let has_no_tracks = input.track_ids.is_empty();
+        if input.action != "set_shuttle" && input.rate.is_some() {
+            return Self::response_error(
+                "INVALID_PLAYBACK_CONTROL",
+                "rate is only accepted for set_shuttle",
+            );
+        }
         if input.action != "open_workbench" && input.workbench.is_some() {
             return Self::response_error(
                 "INVALID_PLAYBACK_CONTROL",
@@ -8936,6 +8944,23 @@ impl QiCutMcpServer {
                     }
                 }
             }
+            "set_shuttle" if has_no_time && has_no_tracks && has_no_range => match input.rate {
+                Some(rate) if matches!(rate, -4 | -2 | -1 | 0 | 1 | 2 | 4) => {
+                    QiCutPlaybackAction::SetShuttle { rate }
+                }
+                Some(_) => {
+                    return Self::response_error(
+                        "INVALID_PLAYBACK_CONTROL",
+                        "set_shuttle rate must be one of -4, -2, -1, 0, 1, 2, or 4",
+                    );
+                }
+                None => {
+                    return Self::response_error(
+                        "INVALID_PLAYBACK_CONTROL",
+                        "set_shuttle requires rate",
+                    );
+                }
+            },
             "play" if has_no_time && has_no_tracks && has_no_range => QiCutPlaybackAction::Play,
             "pause" if has_no_time && has_no_tracks && has_no_range => QiCutPlaybackAction::Pause,
             "seek" if has_no_tracks && has_no_range => match input.time_us {
@@ -9013,7 +9038,7 @@ impl QiCutMcpServer {
             _ => {
                 return Self::response_error(
                     "INVALID_PLAYBACK_CONTROL",
-                    "action must be play, pause, seek, solo_tracks, set_range, clear_range, play_range, or open_workbench; each action accepts only its documented fields",
+                    "action must be play, pause, seek, set_shuttle, solo_tracks, set_range, clear_range, play_range, or open_workbench; each action accepts only its documented fields",
                 );
             }
         };
