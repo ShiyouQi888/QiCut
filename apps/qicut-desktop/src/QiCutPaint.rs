@@ -1494,6 +1494,10 @@ unsafe fn qicut_draw_media_panel(
                 qicut_draw_transition_library(hdc, state, panel_width, bottom);
                 return;
             }
+            if state.library_tab == 4 {
+                qicut_draw_audio_library(hdc, state, panel_width, bottom);
+                return;
+            }
             let (heading, action) = match state.library_tab {
                 1 => ("Effects", "Open clip effects inspector"),
                 3 => ("Titles", "Create a title at the playhead"),
@@ -2156,6 +2160,132 @@ unsafe fn qicut_draw_effect_library(
                 16,
                 190,
                 "No effects match this search.",
+                QICUT_TEXT_MUTED,
+            );
+        }
+    }
+}
+
+unsafe fn qicut_draw_audio_library(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    state: &QiCutDesktopState,
+    panel_width: i32,
+    bottom: i32,
+) {
+    unsafe {
+        qicut_draw_search_icon(hdc, 24, 101, QICUT_TEXT_MUTED);
+        let sounds = qicut_editor::qicut_library_sounds(&state.library_catalog_search);
+        qicut_draw_text(
+            hdc,
+            16,
+            136,
+            &format!("CC0 sound effects · {}", sounds.len()),
+            QICUT_TEXT,
+        );
+        qicut_draw_text(
+            hdc,
+            16,
+            156,
+            if state.project.is_some() {
+                "Click a sound to add it at the playhead"
+            } else {
+                "Open a project to add a sound"
+            },
+            QICUT_TEXT_MUTED,
+        );
+        qicut_draw_inspector_button(
+            hdc,
+            RECT {
+                left: panel_width - 76,
+                top: 132,
+                right: panel_width - 12,
+                bottom: 164,
+            },
+            "More…",
+            QICUT_ACCENT,
+        );
+
+        let content_bottom = bottom - super::qicut_workspace_layout::QICUT_MEDIA_BOTTOM_RESERVE;
+        let row_height = super::qicut_workspace_layout::QICUT_LIBRARY_CARD_HEIGHT
+            + super::qicut_workspace_layout::QICUT_LIBRARY_CARD_GAP;
+        let visible_rows =
+            ((content_bottom - super::qicut_workspace_layout::QICUT_LIBRARY_CARD_TOP).max(0)
+                / row_height) as usize;
+        let first = state.library_audio_scroll_rows
+            * super::qicut_workspace_layout::QICUT_LIBRARY_CARD_COLUMNS;
+        for slot in 0..visible_rows * super::qicut_workspace_layout::QICUT_LIBRARY_CARD_COLUMNS {
+            let Some(sound) = first.checked_add(slot).and_then(|index| sounds.get(index)) else {
+                break;
+            };
+            let card = super::qicut_workspace_layout::qicut_library_card_bounds(panel_width, slot);
+            if card.bottom > content_bottom {
+                continue;
+            }
+            qicut_fill_rect(hdc, card, QICUT_PANEL_ALT);
+            qicut_draw_panel_border(hdc, card);
+
+            let icon = RECT {
+                left: card.left + 7,
+                top: card.top + 7,
+                right: card.left + 45,
+                bottom: card.bottom - 7,
+            };
+            let icon_color = match sound.collection {
+                "ambience" => QICUT_AUDIO_TRACK,
+                "foley" => QICUT_OVERLAY_TRACK,
+                "music" => QICUT_CLIP_COMPOSITION,
+                _ => QICUT_ACCENT,
+            };
+            qicut_fill_rect(hdc, icon, icon_color);
+            qicut_draw_text(hdc, icon.left + 7, icon.top + 13, "SFX", QICUT_TEXT);
+
+            let text_left = icon.right + 8;
+            let text_width = ((card.right - text_left - 6) / 7).max(5) as usize;
+            qicut_draw_text(
+                hdc,
+                text_left,
+                card.top + 8,
+                &qicut_canvas_truncate(sound.title, text_width),
+                QICUT_TEXT,
+            );
+            qicut_draw_text(
+                hdc,
+                text_left,
+                card.top + 29,
+                &qicut_canvas_truncate(sound.title_zh, text_width),
+                QICUT_TEXT_MUTED,
+            );
+            qicut_draw_text(
+                hdc,
+                text_left,
+                card.top + 44,
+                &qicut_canvas_truncate(
+                    &format!(
+                        "{} · CC0 · {:.1}s",
+                        sound.collection.to_uppercase(),
+                        sound.duration_us as f64 / 1_000_000.0
+                    ),
+                    text_width,
+                ),
+                QICUT_TEXT_MUTED,
+            );
+        }
+        if sounds.is_empty() {
+            qicut_draw_text(
+                hdc,
+                16,
+                super::qicut_workspace_layout::QICUT_LIBRARY_CARD_TOP + 8,
+                "No bundled sound matches this search.",
+                QICUT_TEXT_MUTED,
+            );
+        } else if visible_rows > 0 {
+            let range_start = first + 1;
+            let range_end = (first + visible_rows * 2).min(sounds.len());
+            qicut_draw_text(
+                hdc,
+                panel_width - 88,
+                content_bottom - 18,
+                &format!("{range_start}–{range_end} / {}", sounds.len()),
                 QICUT_TEXT_MUTED,
             );
         }

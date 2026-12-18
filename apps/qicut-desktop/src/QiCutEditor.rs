@@ -990,6 +990,7 @@ pub(super) struct QiCutDesktopState {
     pub(super) library_catalog_search: String,
     pub(super) library_effect_scroll_rows: usize,
     pub(super) library_transition_scroll_rows: usize,
+    pub(super) library_audio_scroll_rows: usize,
     pub(super) media_asset_scroll: usize,
     pub(super) media_wheel_remainder: i32,
     pub(super) local_media_grid_items: Vec<QiCutLocalMediaIndexSearchResult>,
@@ -1126,6 +1127,7 @@ pub(super) fn qicut_set_library_tab(tab: usize) {
             state.media_asset_scroll = 0;
             state.library_effect_scroll_rows = 0;
             state.library_transition_scroll_rows = 0;
+            state.library_audio_scroll_rows = 0;
         }
     }
 }
@@ -1136,6 +1138,7 @@ pub(super) fn qicut_update_library_search(search: String) {
         state.library_catalog_search = search;
         state.library_effect_scroll_rows = 0;
         state.library_transition_scroll_rows = 0;
+        state.library_audio_scroll_rows = 0;
     }
 }
 
@@ -1182,6 +1185,19 @@ pub(super) fn qicut_library_transitions(
         .collect()
 }
 
+pub(super) fn qicut_library_sounds(query: &str) -> Vec<qicut_media::QiCutBuiltinSoundSearchResult> {
+    let mut sounds =
+        qicut_media::qicut_search_builtin_sounds(query.trim(), 100).unwrap_or_default();
+    if query.trim().is_empty() {
+        sounds.sort_by(|left, right| {
+            left.collection
+                .cmp(right.collection)
+                .then_with(|| left.title.cmp(right.title))
+        });
+    }
+    sounds
+}
+
 pub(super) fn qicut_scroll_effect_library(steps: i32, visible_rows: usize, matching_count: usize) {
     if steps == 0 {
         return;
@@ -1222,6 +1238,26 @@ pub(super) fn qicut_scroll_transition_library(steps: i32, visible_rows: usize) {
             .saturating_sub(steps.unsigned_abs() as usize)
     };
     state.library_transition_scroll_rows = next.min(row_count.saturating_sub(visible_rows));
+}
+
+pub(super) fn qicut_scroll_audio_library(steps: i32, visible_rows: usize, matching_count: usize) {
+    if steps == 0 {
+        return;
+    }
+    let Some(mut state) = qicut_lock_state() else {
+        return;
+    };
+    let row_count = matching_count.div_ceil(2);
+    let next = if steps > 0 {
+        state
+            .library_audio_scroll_rows
+            .saturating_add(steps as usize)
+    } else {
+        state
+            .library_audio_scroll_rows
+            .saturating_sub(steps.unsigned_abs() as usize)
+    };
+    state.library_audio_scroll_rows = next.min(row_count.saturating_sub(visible_rows));
 }
 
 fn qicut_record_project_color_activity(

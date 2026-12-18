@@ -4488,7 +4488,7 @@ unsafe fn qicut_layout_media_controls(hwnd: HWND) {
         );
         ShowWindow(
             search,
-            if has_project && library_tab <= 2 {
+            if has_project && matches!(library_tab, 0 | 1 | 2 | 4) {
                 SW_SHOW
             } else {
                 SW_HIDE
@@ -4513,6 +4513,7 @@ fn qicut_library_search_placeholder(tab: usize) -> &'static str {
     match tab {
         1 => "Search effects, looks, tags...",
         2 => "Search transitions...",
+        4 => "Search sound effects, tags...",
         _ => "Search clips, folders...",
     }
 }
@@ -11504,14 +11505,18 @@ unsafe fn qicut_handle_library_tabs(hwnd: HWND, lparam: LPARAM) -> bool {
     if tab == 2 && unsafe { qicut_handle_transition_library_card(hwnd, x, y) } {
         return true;
     }
-    if matches!(tab, 1 | 2)
+    if tab == 4 && unsafe { qicut_handle_audio_library_card(hwnd, x, y) } {
+        return true;
+    }
+    if matches!(tab, 1 | 2 | 4)
         && (12..qicut_media_panel_width() - 12).contains(&x)
         && (132..164).contains(&y)
     {
-        let result = if tab == 1 {
-            qicut_show_library_effects(hwnd)
-        } else {
-            qicut_show_transition_menu(hwnd)
+        let result = match tab {
+            1 => qicut_show_library_effects(hwnd),
+            2 => qicut_show_transition_menu(hwnd),
+            4 => qicut_show_sound_library_menu(hwnd),
+            _ => unreachable!(),
         };
         if let Err(error) = result {
             qicut_set_status(format!("Library action failed: {error}"));
@@ -11650,6 +11655,57 @@ unsafe fn qicut_handle_effect_library_card(hwnd: HWND, x: i32, y: i32) -> bool {
                     qicut_set_status(format!("Applied effect: {name}"));
                 }
                 Err(error) => qicut_set_status(format!("Could not apply effect: {error}")),
+            }
+            unsafe {
+                qicut_layout_timeline_dependent_controls(hwnd);
+                InvalidateRect(hwnd, null(), 0);
+            }
+            return true;
+        }
+    }
+    false
+}
+
+unsafe fn qicut_handle_audio_library_card(hwnd: HWND, x: i32, y: i32) -> bool {
+    if !(12..qicut_media_panel_width() - 12).contains(&x) {
+        return false;
+    }
+    let mut client = RECT::default();
+    unsafe { GetClientRect(hwnd, &mut client) };
+    let (canvas_open, scroll_rows, query) = qicut_editor::qicut_lock_state()
+        .map(|state| {
+            (
+                state.canvas_panel_open,
+                state.library_audio_scroll_rows,
+                state.library_catalog_search.clone(),
+            )
+        })
+        .unwrap_or_default();
+    let content_bottom = if canvas_open {
+        client.bottom
+    } else {
+        qicut_timeline::qicut_timeline_top(client.bottom)
+    } - QICUT_MEDIA_BOTTOM_RESERVE;
+    let row_height = qicut_workspace_layout::QICUT_LIBRARY_CARD_HEIGHT
+        + qicut_workspace_layout::QICUT_LIBRARY_CARD_GAP;
+    let visible_rows = ((content_bottom - qicut_workspace_layout::QICUT_LIBRARY_CARD_TOP).max(0)
+        / row_height) as usize;
+    if !(qicut_workspace_layout::QICUT_LIBRARY_CARD_TOP..content_bottom).contains(&y) {
+        return false;
+    }
+    let first = scroll_rows * qicut_workspace_layout::QICUT_LIBRARY_CARD_COLUMNS;
+    let sounds = qicut_editor::qicut_library_sounds(&query);
+    for slot in 0..visible_rows * qicut_workspace_layout::QICUT_LIBRARY_CARD_COLUMNS {
+        let bounds =
+            qicut_workspace_layout::qicut_library_card_bounds(qicut_media_panel_width(), slot);
+        if (bounds.left..bounds.right).contains(&x)
+            && (bounds.top..bounds.bottom).contains(&y)
+            && let Some(sound) = sounds.get(first + slot)
+        {
+            let title = sound.title.to_owned();
+            match qicut_editor::qicut_spawn_builtin_sound(hwnd, sound.id.to_owned()) {
+                Ok(()) => qicut_set_status(format!("Adding CC0 sound: {title}")),
+                Err(error) => qicut_set_status(format!("Could not add sound: {error}")),
             }
             unsafe {
                 qicut_layout_timeline_dependent_controls(hwnd);
@@ -12393,7 +12449,7 @@ unsafe fn qicut_handle_media_wheel(
                 )
             })
             .unwrap_or_default();
-    let media_list_top = if matches!(library_tab, 1 | 2) {
+    let media_list_top = if matches!(library_tab, 1 | 2 | 4) {
         qicut_workspace_layout::QICUT_LIBRARY_CARD_TOP
     } else {
         qicut_media_list_top(preview_card_visible)
@@ -12411,7 +12467,8 @@ unsafe fn qicut_handle_media_wheel(
     }
     let delta = ((wparam >> 16) as i16) as i32;
     let steps = qicut_editor::qicut_media_wheel_steps(delta);
-    if matches!(library_tab, 1 | 2) && point.y >= qicut_workspace_layout::QICUT_LIBRARY_CARD_TOP {
+    if matches!(library_tab, 1 | 2 | 4) && point.y >= qicut_workspace_layout::QICUT_LIBRARY_CARD_TOP
+    {
         let row_height = qicut_workspace_layout::QICUT_LIBRARY_CARD_HEIGHT
             + qicut_workspace_layout::QICUT_LIBRARY_CARD_GAP;
         let visible_rows = ((list_bottom - qicut_workspace_layout::QICUT_LIBRARY_CARD_TOP).max(0)
@@ -12421,8 +12478,13 @@ unsafe fn qicut_handle_media_wheel(
                 .map_or_else(String::new, |state| state.library_catalog_search.clone());
             let matching_count = qicut_editor::qicut_library_effects(&query).len();
             qicut_editor::qicut_scroll_effect_library(-steps, visible_rows, matching_count);
-        } else {
+        } else if library_tab == 2 {
             qicut_editor::qicut_scroll_transition_library(-steps, visible_rows);
+        } else {
+            let query = qicut_editor::qicut_lock_state()
+                .map_or_else(String::new, |state| state.library_catalog_search.clone());
+            let matching_count = qicut_editor::qicut_library_sounds(&query).len();
+            qicut_editor::qicut_scroll_audio_library(-steps, visible_rows, matching_count);
         }
         return true;
     }
