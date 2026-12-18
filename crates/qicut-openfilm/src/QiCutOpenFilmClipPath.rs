@@ -154,12 +154,12 @@ fn qicut_parse_css_path(
     if box_dimensions.0 == 0 || box_dimensions.1 == 0 {
         return Err("path() needs a non-empty reference box".to_owned());
     }
-    let points = qicut_flatten_closed_svg_path(value)?;
+    let points = qicut_flatten_svg_path(value)?;
     let mask = qicut_mask_from_path_points(&points, box_dimensions)?;
     Ok(QiCutOpenFilmClipPath::ApproximatedPath(mask))
 }
 
-fn qicut_flatten_closed_svg_path(value: &str) -> Result<Vec<(f64, f64)>, String> {
+fn qicut_flatten_svg_path(value: &str) -> Result<Vec<(f64, f64)>, String> {
     let bytes = value.as_bytes();
     let mut cursor = 0;
     let mut active_command = None;
@@ -203,10 +203,8 @@ fn qicut_flatten_closed_svg_path(value: &str) -> Result<Vec<(f64, f64)>, String>
             continue;
         }
 
-        if !matches!(command, 'M' | 'L' | 'H' | 'V' | 'C' | 'S' | 'Q' | 'T') {
-            return Err(format!(
-                "path() command '{raw_command}' is unsupported; arc and multi-subpath paths are not imported"
-            ));
+        if !matches!(command, 'M' | 'L' | 'H' | 'V' | 'C' | 'S' | 'Q' | 'T' | 'A') {
+            return Err(format!("path() command '{raw_command}' is unsupported"));
         }
 
         let mut group_count = 0usize;
@@ -321,6 +319,29 @@ fn qicut_flatten_closed_svg_path(value: &str) -> Result<Vec<(f64, f64)>, String>
                     last_quadratic_control = Some(control);
                     last_cubic_control = None;
                 }
+                'A' => {
+                    let radius_x = qicut_read_path_number(bytes, &mut cursor)?.abs();
+                    let radius_y = qicut_read_path_number(bytes, &mut cursor)?.abs();
+                    let axis_rotation_deg = qicut_read_path_number(bytes, &mut cursor)?;
+                    let large_arc = qicut_read_path_flag(bytes, &mut cursor)?;
+                    let sweep = qicut_read_path_flag(bytes, &mut cursor)?;
+                    let target_x = qicut_read_path_number(bytes, &mut cursor)?;
+                    let target_y = qicut_read_path_number(bytes, &mut cursor)?;
+                    let target = qicut_path_point(target_x, target_y, prior, relative)?;
+                    qicut_push_svg_arc(
+                        &mut points,
+                        prior,
+                        target,
+                        radius_x,
+                        radius_y,
+                        axis_rotation_deg,
+                        large_arc,
+                        sweep,
+                    )?;
+                    current = target;
+                    last_cubic_control = None;
+                    last_quadratic_control = None;
+                }
                 _ => unreachable!("path command was validated above"),
             }
             previous_command = Some(effective_command);
@@ -334,7 +355,8 @@ fn qicut_flatten_closed_svg_path(value: &str) -> Result<Vec<(f64, f64)>, String>
     }
 
     if !closed {
-        return Err("path() must close its single subpath with Z".to_owned());
+        let start = start.ok_or_else(|| "path() has no starting point".to_owned())?;
+        qicut_push_path_point(&mut points, start)?;
     }
     if points.len() > 1 && qicut_points_nearly_equal(points[0], *points.last().unwrap()) {
         points.pop();
@@ -461,7 +483,109 @@ fn qicut_push_quadratic(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
+fn qicut_push_svg_arc(
+    points: &mut Vec<(f64, f64)>,
+    start: (f64, f64),
+    end: (f64, f64),
+    mut radius_x: f64,
+    mut radius_y: f64,
+    axis_rotation_deg: f64,
+    large_arc: bool,
+    sweep: bool,
+) -> Result<(), String> {
+    if !axis_rotation_deg.is_finite() {
+        return Err("path() arc rotation must be finite".to_owned());
+    }
+    if radius_x > 65_536.0 || radius_y > 65_536.0 {
+        return Err("path() arc radii exceed 65,536 px".to_owned());
+    }
+    if qicut_points_nearly_equal(start, end) {
+        return Ok(());
+    }
+    if radius_x == 0.0 || radius_y == 0.0 {
+        return qicut_push_path_point(points, end);
+    }
+
+    let rotation = axis_rotation_deg.rem_euclid(360.0).to_radians();
+    let (sin_rotation, cos_rotation) = rotation.sin_cos();
+    let half_delta_x = (start.0 - end.0) / 2.0;
+    let half_delta_y = (start.1 - end.1) / 2.0;
+    let start_prime = (
+        cos_rotation * half_delta_x + sin_rotation * half_delta_y,
+        -sin_rotation * half_delta_x + cos_rotation * half_delta_y,
+    );
+    let radii_ratio =
+        start_prime.0.powi(2) / radius_x.powi(2) + start_prime.1.powi(2) / radius_y.powi(2);
+    if radii_ratio > 1.0 {
+        let scale = radii_ratio.sqrt();
+        radius_x *= scale;
+        radius_y *= scale;
+    }
+
+    let numerator = (radius_x.powi(2) * radius_y.powi(2)
+        - radius_x.powi(2) * start_prime.1.powi(2)
+        - radius_y.powi(2) * start_prime.0.powi(2))
+    .max(0.0);
+    let denominator =
+        radius_x.powi(2) * start_prime.1.powi(2) + radius_y.powi(2) * start_prime.0.powi(2);
+    if denominator <= f64::EPSILON {
+        return Err("path() arc geometry is degenerate".to_owned());
+    }
+    let sign = if large_arc == sweep { -1.0 } else { 1.0 };
+    let coefficient = sign * (numerator / denominator).sqrt();
+    let center_prime = (
+        coefficient * radius_x * start_prime.1 / radius_y,
+        coefficient * -radius_y * start_prime.0 / radius_x,
+    );
+    let center = (
+        cos_rotation * center_prime.0 - sin_rotation * center_prime.1 + (start.0 + end.0) / 2.0,
+        sin_rotation * center_prime.0 + cos_rotation * center_prime.1 + (start.1 + end.1) / 2.0,
+    );
+    let start_vector = (
+        (start_prime.0 - center_prime.0) / radius_x,
+        (start_prime.1 - center_prime.1) / radius_y,
+    );
+    let end_vector = (
+        (-start_prime.0 - center_prime.0) / radius_x,
+        (-start_prime.1 - center_prime.1) / radius_y,
+    );
+    let start_angle = start_vector.1.atan2(start_vector.0);
+    let cross = start_vector.0 * end_vector.1 - start_vector.1 * end_vector.0;
+    let dot = start_vector.0 * end_vector.0 + start_vector.1 * end_vector.1;
+    let mut sweep_angle = cross.atan2(dot);
+    if !sweep && sweep_angle > 0.0 {
+        sweep_angle -= std::f64::consts::TAU;
+    } else if sweep && sweep_angle < 0.0 {
+        sweep_angle += std::f64::consts::TAU;
+    }
+
+    let samples = (sweep_angle.abs() / (std::f64::consts::PI / 8.0))
+        .ceil()
+        .max(1.0) as usize;
+    for step in 1..=samples {
+        if step == samples {
+            qicut_push_path_point(points, end)?;
+            continue;
+        }
+        let amount = step as f64 / samples as f64;
+        let angle = start_angle + sweep_angle * amount;
+        let ellipse_point = (radius_x * angle.cos(), radius_y * angle.sin());
+        qicut_push_path_point(
+            points,
+            (
+                cos_rotation * ellipse_point.0 - sin_rotation * ellipse_point.1 + center.0,
+                sin_rotation * ellipse_point.0 + cos_rotation * ellipse_point.1 + center.1,
+            ),
+        )?;
+    }
+    Ok(())
+}
+
 fn qicut_push_path_point(points: &mut Vec<(f64, f64)>, point: (f64, f64)) -> Result<(), String> {
+    if !point.0.is_finite() || !point.1.is_finite() {
+        return Err("path() coordinates must be finite".to_owned());
+    }
     if point.0.abs() > 65_536.0 || point.1.abs() > 65_536.0 {
         return Err("path() coordinates exceed ±65,536 px".to_owned());
     }
@@ -579,6 +703,17 @@ fn qicut_read_path_number(bytes: &[u8], cursor: &mut usize) -> Result<f64, Strin
         .filter(|value| value.is_finite())
         .ok_or_else(|| "path() contains a non-finite number".to_owned())?;
     Ok(number)
+}
+
+fn qicut_read_path_flag(bytes: &[u8], cursor: &mut usize) -> Result<bool, String> {
+    qicut_skip_path_separators(bytes, cursor);
+    let flag = bytes
+        .get(*cursor)
+        .copied()
+        .filter(|byte| matches!(byte, b'0' | b'1'))
+        .ok_or_else(|| "path() arc flags must be 0 or 1".to_owned())?;
+    *cursor += 1;
+    Ok(flag == b'1')
 }
 
 fn qicut_parse_css_polygon(

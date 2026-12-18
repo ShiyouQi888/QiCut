@@ -11841,7 +11841,7 @@ fn qicut_apply_static_css_clip_path(
         }
     };
     Ok(approximated_path.then_some(
-        "path() curves are sampled into a bounded native polygon (four samples per curve)",
+        "path() curves and arcs are sampled into a bounded native polygon (four samples per curve and up to four per arc quadrant)",
     ))
 }
 

@@ -13,7 +13,7 @@ Selected media clips can be moved, resized, and rotated directly in the preview 
 
 The source of truth is a portable QiCut project manifest plus referenced assets. The first manifest is named QiCut.project.json and declares schema version 1.
 
-Static OpenFilm `clip-path: path()` uses a bounded browserless parser for one closed SVG subpath. `M/L/H/V/C/S/Q/T/Z` are supported; cubic and quadratic curves flatten to four samples per segment, then use the common native polygon validation/render path. Arc commands, extra subpaths, invalid geometry, or results above 32 vertices are diagnosed.
+Static OpenFilm `clip-path: path()` uses a bounded browserless parser for one SVG subpath. `M/L/H/V/C/S/Q/T/A/Z` are supported, and an open contour closes using SVG fill semantics. Cubic and quadratic curves flatten to four samples per segment; arcs use up to four samples per quadrant. The result uses the common native polygon validation/render path; extra subpaths, invalid geometry, or results above 32 vertices are diagnosed.
 
 ## QiCut source identity
 
