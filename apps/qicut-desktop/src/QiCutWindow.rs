@@ -4418,17 +4418,21 @@ unsafe fn qicut_layout_sequence_controls(hwnd: HWND) {
                     .position(|sequence| Some(&sequence.id) == state.selected_sequence_id.as_ref())
             })
             .unwrap_or(0);
+        let sequence_count = labels.len();
         (
             !state.canvas_panel_open && project.is_some(),
             labels,
             selected_index,
             state.timeline_snap_enabled,
+            sequence_count,
         )
     });
     unsafe {
         SendMessageW(combo, CB_RESETCONTENT, 0, 0);
-        let has_timeline =
-            if let Some((has_timeline, labels, selected_index, snap_enabled)) = sequence_data {
+        let (has_timeline, has_multiple_sequences) =
+            if let Some((has_timeline, labels, selected_index, snap_enabled, sequence_count)) =
+                sequence_data
+            {
                 for label in labels {
                     let wide = qicut_wide(&label);
                     SendMessageW(combo, CB_ADDSTRING, 0, wide.as_ptr() as LPARAM);
@@ -4443,13 +4447,10 @@ unsafe fn qicut_layout_sequence_controls(hwnd: HWND) {
                     })
                     .as_ptr(),
                 );
-                has_timeline
+                (has_timeline, sequence_count > 1)
             } else {
-                false
+                (false, false)
             };
-        for control in [add, delete, settings, magnet, linkage] {
-            ShowWindow(control, SW_HIDE);
-        }
         MoveWindow(
             combo,
             316,
@@ -4460,12 +4461,15 @@ unsafe fn qicut_layout_sequence_controls(hwnd: HWND) {
         );
         ShowWindow(
             combo,
-            if has_timeline && client.right >= 520 {
+            if has_timeline && has_multiple_sequences && client.right >= 520 {
                 SW_SHOW
             } else {
                 SW_HIDE
             },
         );
+        for control in [add, delete, settings, magnet, linkage] {
+            ShowWindow(control, SW_HIDE);
+        }
         ShowWindow(
             snap,
             if has_timeline && client.right >= 800 {
