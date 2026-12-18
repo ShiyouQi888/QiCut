@@ -2075,17 +2075,33 @@ unsafe fn qicut_draw_preview_panel(
                 QICUT_TEXT_MUTED,
             );
         } else {
-            qicut_draw_text(
-                hdc,
-                frame_rect.left + 20,
-                frame_rect.top + 30,
-                if state.status.starts_with("Preparing native audio preview") {
-                    "Preparing native audio preview…"
-                } else {
-                    "Render a frame to preview the current edit."
-                },
-                QICUT_TEXT_MUTED,
-            );
+            let empty_sequence = qicut_selected_sequence(state).is_some_and(|sequence| {
+                sequence
+                    .tracks
+                    .iter()
+                    .all(|track| track.clips.is_empty() && track.captions.is_empty())
+            });
+            if empty_sequence {
+                qicut_draw_text(
+                    hdc,
+                    frame_rect.left + 20,
+                    frame_rect.top + 30,
+                    "Import media, then add a clip to the timeline.",
+                    QICUT_TEXT_MUTED,
+                );
+            } else {
+                qicut_draw_text(
+                    hdc,
+                    frame_rect.left + 20,
+                    frame_rect.top + 30,
+                    if state.status.starts_with("Preparing native audio preview") {
+                        "Preparing native audio preview…"
+                    } else {
+                        "Render a frame to preview the current edit."
+                    },
+                    QICUT_TEXT_MUTED,
+                );
+            }
         }
         if let Some((strip_left, strip_top, strip_right, strip_bottom)) = filmstrip_bounds {
             qicut_draw_preview_color_shot_filmstrip(
@@ -2562,19 +2578,12 @@ unsafe fn qicut_draw_inspector_content(
                     .map(|clip| (sequence, track, clip))
             })
         }) else {
-            qicut_draw_text(hdc, left + 16, 92, "CAPTIONS", QICUT_TEXT_MUTED);
+            qicut_draw_text(hdc, left + 16, 92, "NOTHING SELECTED", QICUT_TEXT_MUTED);
             qicut_draw_text(
                 hdc,
                 left + 16,
                 114,
-                "Add a cue at the current playhead.",
-                QICUT_TEXT_MUTED,
-            );
-            qicut_draw_text(
-                hdc,
-                left + 16,
-                180,
-                "QiCut creates a caption track when needed.",
+                "Select a timeline clip to edit it.",
                 QICUT_TEXT_MUTED,
             );
             return;
