@@ -4488,7 +4488,7 @@ unsafe fn qicut_layout_media_controls(hwnd: HWND) {
         );
         ShowWindow(
             search,
-            if has_project && matches!(library_tab, 0 | 1 | 2 | 4) {
+            if has_project && matches!(library_tab, 0..=4) {
                 SW_SHOW
             } else {
                 SW_HIDE
@@ -4513,6 +4513,7 @@ fn qicut_library_search_placeholder(tab: usize) -> &'static str {
     match tab {
         1 => "Search effects, looks, tags...",
         2 => "Search transitions...",
+        3 => "Search title styles and animations...",
         4 => "Search sound effects, tags...",
         _ => "Search clips, folders...",
     }
@@ -11508,6 +11509,9 @@ unsafe fn qicut_handle_library_tabs(hwnd: HWND, lparam: LPARAM) -> bool {
     if tab == 4 && unsafe { qicut_handle_audio_library_card(hwnd, x, y) } {
         return true;
     }
+    if tab == 3 && unsafe { qicut_handle_title_library_card(hwnd, x, y) } {
+        return true;
+    }
     if matches!(tab, 1 | 2 | 4)
         && (12..qicut_media_panel_width() - 12).contains(&x)
         && (132..164).contains(&y)
@@ -11717,13 +11721,66 @@ unsafe fn qicut_handle_audio_library_card(hwnd: HWND, x: i32, y: i32) -> bool {
     false
 }
 
-fn qicut_add_title_at_playhead(hwnd: HWND) -> Result<(), String> {
-    qicut_editor::qicut_create_title_composition_at_playhead()
-        .and_then(|()| {
-            qicut_editor::qicut_add_selected_composition_layer(
-                qicut_editor::QiCutDesktopCompositionLayerKind::Text,
+unsafe fn qicut_handle_title_library_card(hwnd: HWND, x: i32, y: i32) -> bool {
+    if !(12..qicut_media_panel_width() - 12).contains(&x) {
+        return false;
+    }
+    let mut client = RECT::default();
+    unsafe { GetClientRect(hwnd, &mut client) };
+    let (canvas_open, scroll_rows, query) = qicut_editor::qicut_lock_state()
+        .map(|state| {
+            (
+                state.canvas_panel_open,
+                state.library_title_scroll_rows,
+                state.library_catalog_search.clone(),
             )
         })
+        .unwrap_or_default();
+    let content_bottom = if canvas_open {
+        client.bottom
+    } else {
+        qicut_timeline::qicut_timeline_top(client.bottom)
+    } - QICUT_MEDIA_BOTTOM_RESERVE;
+    let row_height = qicut_workspace_layout::QICUT_LIBRARY_CARD_HEIGHT
+        + qicut_workspace_layout::QICUT_LIBRARY_CARD_GAP;
+    let visible_rows = ((content_bottom - qicut_workspace_layout::QICUT_LIBRARY_CARD_TOP).max(0)
+        / row_height) as usize;
+    if !(qicut_workspace_layout::QICUT_LIBRARY_CARD_TOP..content_bottom).contains(&y) {
+        return false;
+    }
+    let first = scroll_rows * qicut_workspace_layout::QICUT_LIBRARY_CARD_COLUMNS;
+    let presets = qicut_editor::qicut_library_title_presets(&query);
+    for slot in 0..visible_rows * qicut_workspace_layout::QICUT_LIBRARY_CARD_COLUMNS {
+        let bounds =
+            qicut_workspace_layout::qicut_library_card_bounds(qicut_media_panel_width(), slot);
+        if (bounds.left..bounds.right).contains(&x)
+            && (bounds.top..bounds.bottom).contains(&y)
+            && let Some((preset, name, _)) = presets.get(first + slot).copied()
+        {
+            match qicut_add_title_preset_at_playhead(hwnd, preset) {
+                Ok(()) => qicut_set_status(format!("Added {name} at the playhead")),
+                Err(error) => qicut_set_status(format!("Could not add title: {error}")),
+            }
+            unsafe {
+                qicut_layout_timeline_dependent_controls(hwnd);
+                InvalidateRect(hwnd, null(), 0);
+            }
+            return true;
+        }
+    }
+    false
+}
+
+fn qicut_add_title_at_playhead(hwnd: HWND) -> Result<(), String> {
+    qicut_add_title_preset_at_playhead(hwnd, None)
+}
+
+fn qicut_add_title_preset_at_playhead(
+    hwnd: HWND,
+    preset: Option<qicut_project::QiCutTextPreset>,
+) -> Result<(), String> {
+    qicut_editor::qicut_create_title_composition_at_playhead()
+        .and_then(|()| qicut_editor::qicut_add_selected_title_layer(preset))
         .and_then(|()| unsafe { qicut_composition_workspace::qicut_open_text_editor(hwnd) })
 }
 
@@ -12449,7 +12506,7 @@ unsafe fn qicut_handle_media_wheel(
                 )
             })
             .unwrap_or_default();
-    let media_list_top = if matches!(library_tab, 1 | 2 | 4) {
+    let media_list_top = if matches!(library_tab, 1..=4) {
         qicut_workspace_layout::QICUT_LIBRARY_CARD_TOP
     } else {
         qicut_media_list_top(preview_card_visible)
@@ -12467,8 +12524,7 @@ unsafe fn qicut_handle_media_wheel(
     }
     let delta = ((wparam >> 16) as i16) as i32;
     let steps = qicut_editor::qicut_media_wheel_steps(delta);
-    if matches!(library_tab, 1 | 2 | 4) && point.y >= qicut_workspace_layout::QICUT_LIBRARY_CARD_TOP
-    {
+    if matches!(library_tab, 1..=4) && point.y >= qicut_workspace_layout::QICUT_LIBRARY_CARD_TOP {
         let row_height = qicut_workspace_layout::QICUT_LIBRARY_CARD_HEIGHT
             + qicut_workspace_layout::QICUT_LIBRARY_CARD_GAP;
         let visible_rows = ((list_bottom - qicut_workspace_layout::QICUT_LIBRARY_CARD_TOP).max(0)
@@ -12480,6 +12536,11 @@ unsafe fn qicut_handle_media_wheel(
             qicut_editor::qicut_scroll_effect_library(-steps, visible_rows, matching_count);
         } else if library_tab == 2 {
             qicut_editor::qicut_scroll_transition_library(-steps, visible_rows);
+        } else if library_tab == 3 {
+            let query = qicut_editor::qicut_lock_state()
+                .map_or_else(String::new, |state| state.library_catalog_search.clone());
+            let matching_count = qicut_editor::qicut_library_title_presets(&query).len();
+            qicut_editor::qicut_scroll_title_library(-steps, visible_rows, matching_count);
         } else {
             let query = qicut_editor::qicut_lock_state()
                 .map_or_else(String::new, |state| state.library_catalog_search.clone());

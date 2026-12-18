@@ -1494,6 +1494,10 @@ unsafe fn qicut_draw_media_panel(
                 qicut_draw_transition_library(hdc, state, panel_width, bottom);
                 return;
             }
+            if state.library_tab == 3 {
+                qicut_draw_title_library(hdc, state, panel_width, bottom);
+                return;
+            }
             if state.library_tab == 4 {
                 qicut_draw_audio_library(hdc, state, panel_width, bottom);
                 return;
@@ -2286,6 +2290,132 @@ unsafe fn qicut_draw_audio_library(
                 panel_width - 88,
                 content_bottom - 18,
                 &format!("{range_start}–{range_end} / {}", sounds.len()),
+                QICUT_TEXT_MUTED,
+            );
+        }
+    }
+}
+
+unsafe fn qicut_draw_title_library(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    state: &QiCutDesktopState,
+    panel_width: i32,
+    bottom: i32,
+) {
+    unsafe {
+        qicut_draw_search_icon(hdc, 24, 101, QICUT_TEXT_MUTED);
+        let presets = qicut_editor::qicut_library_title_presets(&state.library_catalog_search);
+        qicut_draw_text(
+            hdc,
+            16,
+            136,
+            &format!("Title presets · {}", presets.len()),
+            QICUT_TEXT,
+        );
+        qicut_draw_text(
+            hdc,
+            16,
+            156,
+            if state.project.is_some() {
+                "Choose a title to add and edit at the playhead"
+            } else {
+                "Open a project to add a title"
+            },
+            QICUT_TEXT_MUTED,
+        );
+        qicut_draw_inspector_button(
+            hdc,
+            RECT {
+                left: panel_width - 100,
+                top: 132,
+                right: panel_width - 12,
+                bottom: 164,
+            },
+            "New title",
+            QICUT_ACCENT,
+        );
+
+        let content_bottom = bottom - super::qicut_workspace_layout::QICUT_MEDIA_BOTTOM_RESERVE;
+        let row_height = super::qicut_workspace_layout::QICUT_LIBRARY_CARD_HEIGHT
+            + super::qicut_workspace_layout::QICUT_LIBRARY_CARD_GAP;
+        let visible_rows =
+            ((content_bottom - super::qicut_workspace_layout::QICUT_LIBRARY_CARD_TOP).max(0)
+                / row_height) as usize;
+        let first = state.library_title_scroll_rows
+            * super::qicut_workspace_layout::QICUT_LIBRARY_CARD_COLUMNS;
+        for slot in 0..visible_rows * super::qicut_workspace_layout::QICUT_LIBRARY_CARD_COLUMNS {
+            let Some((preset, name, description)) = first
+                .checked_add(slot)
+                .and_then(|index| presets.get(index).copied())
+            else {
+                break;
+            };
+            let card = super::qicut_workspace_layout::qicut_library_card_bounds(panel_width, slot);
+            if card.bottom > content_bottom {
+                continue;
+            }
+            qicut_fill_rect(hdc, card, QICUT_PANEL_ALT);
+            qicut_draw_panel_border(hdc, card);
+
+            let icon = RECT {
+                left: card.left + 7,
+                top: card.top + 7,
+                right: card.left + 45,
+                bottom: card.bottom - 7,
+            };
+            qicut_fill_rect(
+                hdc,
+                icon,
+                if preset.is_some() {
+                    QICUT_CLIP_COMPOSITION
+                } else {
+                    QICUT_ACCENT
+                },
+            );
+            let symbol = match preset {
+                None => "T",
+                Some(qicut_project::QiCutTextPreset::Fade) => "F",
+                Some(qicut_project::QiCutTextPreset::Rise) => "↑",
+                Some(qicut_project::QiCutTextPreset::Pop) => "●",
+                Some(qicut_project::QiCutTextPreset::Blur) => "◌",
+                Some(qicut_project::QiCutTextPreset::Typewriter) => "A→",
+                Some(qicut_project::QiCutTextPreset::Drop) => "↓",
+            };
+            qicut_draw_text(hdc, icon.left + 12, icon.top + 12, symbol, QICUT_TEXT);
+
+            let text_left = icon.right + 8;
+            let text_width = ((card.right - text_left - 6) / 8).max(5) as usize;
+            qicut_draw_text(
+                hdc,
+                text_left,
+                card.top + 9,
+                &qicut_canvas_truncate(name, text_width),
+                QICUT_TEXT,
+            );
+            qicut_draw_text(
+                hdc,
+                text_left,
+                card.top + 34,
+                &qicut_canvas_truncate(description, text_width),
+                QICUT_TEXT_MUTED,
+            );
+        }
+        if presets.is_empty() {
+            qicut_draw_text(
+                hdc,
+                16,
+                super::qicut_workspace_layout::QICUT_LIBRARY_CARD_TOP + 8,
+                "No title preset matches this search.",
+                QICUT_TEXT_MUTED,
+            );
+        } else if visible_rows > 0 {
+            let range_start = first + 1;
+            let range_end = (first + visible_rows * 2).min(presets.len());
+            qicut_draw_text(
+                hdc,
+                panel_width - 88,
+                content_bottom - 18,
+                &format!("{range_start}–{range_end} / {}", presets.len()),
                 QICUT_TEXT_MUTED,
             );
         }

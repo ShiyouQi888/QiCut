@@ -64,7 +64,8 @@ use qicut_project::{
     QiCutLutSourceFormat, QiCutMask, QiCutMaskFade, QiCutMaskPoint, QiCutMaskShape,
     QiCutMaskStroke, QiCutMaskStrokePosition, QiCutProject, QiCutRational, QiCutReviewAnnotation,
     QiCutReviewRegion, QiCutReviewReply, QiCutSequence, QiCutTextAlign, QiCutTextAnimation,
-    QiCutTextTransform, QiCutTimelineMarker, QiCutTimelineMarkerAnchor, QiCutTimelineMarkerColor,
+    QiCutTextDirection, QiCutTextOrder, QiCutTextPreset, QiCutTextSplit, QiCutTextTransform,
+    QiCutTimelineMarker, QiCutTimelineMarkerAnchor, QiCutTimelineMarkerColor,
     QiCutTimelineMovePreset, QiCutTimelineTransitionEdge, QiCutTimelineTransitionKind, QiCutTrack,
     QiCutTrackKind, QiCutTransformAnchor, QiCutValue, qicut_animated_property_value_is_valid,
     qicut_auto_time_caption_words, qicut_build_canvas_template, qicut_builtin_input_transform,
@@ -991,6 +992,7 @@ pub(super) struct QiCutDesktopState {
     pub(super) library_effect_scroll_rows: usize,
     pub(super) library_transition_scroll_rows: usize,
     pub(super) library_audio_scroll_rows: usize,
+    pub(super) library_title_scroll_rows: usize,
     pub(super) media_asset_scroll: usize,
     pub(super) media_wheel_remainder: i32,
     pub(super) local_media_grid_items: Vec<QiCutLocalMediaIndexSearchResult>,
@@ -1128,6 +1130,7 @@ pub(super) fn qicut_set_library_tab(tab: usize) {
             state.library_effect_scroll_rows = 0;
             state.library_transition_scroll_rows = 0;
             state.library_audio_scroll_rows = 0;
+            state.library_title_scroll_rows = 0;
         }
     }
 }
@@ -1139,6 +1142,7 @@ pub(super) fn qicut_update_library_search(search: String) {
         state.library_effect_scroll_rows = 0;
         state.library_transition_scroll_rows = 0;
         state.library_audio_scroll_rows = 0;
+        state.library_title_scroll_rows = 0;
     }
 }
 
@@ -1196,6 +1200,34 @@ pub(super) fn qicut_library_sounds(query: &str) -> Vec<qicut_media::QiCutBuiltin
         });
     }
     sounds
+}
+
+pub(super) const QICUT_TITLE_PRESETS: [(Option<QiCutTextPreset>, &str, &str); 7] = [
+    (None, "Basic title", "Editable text · 5 s"),
+    (Some(QiCutTextPreset::Fade), "Fade", "Word fade · 0.50 s"),
+    (Some(QiCutTextPreset::Rise), "Rise", "Word rise · 0.50 s"),
+    (Some(QiCutTextPreset::Pop), "Pop", "Word scale · 0.45 s"),
+    (Some(QiCutTextPreset::Blur), "Blur", "Word blur · 0.60 s"),
+    (
+        Some(QiCutTextPreset::Typewriter),
+        "Typewriter",
+        "Character reveal · 0.01 s",
+    ),
+    (Some(QiCutTextPreset::Drop), "Drop", "Word drop · 0.50 s"),
+];
+
+pub(super) fn qicut_library_title_presets(
+    query: &str,
+) -> Vec<(Option<QiCutTextPreset>, &'static str, &'static str)> {
+    let query = query.trim().to_lowercase();
+    QICUT_TITLE_PRESETS
+        .into_iter()
+        .filter(|(_, name, description)| {
+            query.is_empty()
+                || name.to_lowercase().contains(query.as_str())
+                || description.to_lowercase().contains(query.as_str())
+        })
+        .collect()
 }
 
 pub(super) fn qicut_scroll_effect_library(steps: i32, visible_rows: usize, matching_count: usize) {
@@ -1258,6 +1290,26 @@ pub(super) fn qicut_scroll_audio_library(steps: i32, visible_rows: usize, matchi
             .saturating_sub(steps.unsigned_abs() as usize)
     };
     state.library_audio_scroll_rows = next.min(row_count.saturating_sub(visible_rows));
+}
+
+pub(super) fn qicut_scroll_title_library(steps: i32, visible_rows: usize, matching_count: usize) {
+    if steps == 0 {
+        return;
+    }
+    let Some(mut state) = qicut_lock_state() else {
+        return;
+    };
+    let row_count = matching_count.div_ceil(2);
+    let next = if steps > 0 {
+        state
+            .library_title_scroll_rows
+            .saturating_add(steps as usize)
+    } else {
+        state
+            .library_title_scroll_rows
+            .saturating_sub(steps.unsigned_abs() as usize)
+    };
+    state.library_title_scroll_rows = next.min(row_count.saturating_sub(visible_rows));
 }
 
 fn qicut_record_project_color_activity(
@@ -26017,6 +26069,35 @@ pub(super) fn qicut_active_project_id() -> Option<String> {
 pub(super) fn qicut_add_selected_composition_layer(
     kind: QiCutDesktopCompositionLayerKind,
 ) -> Result<(), String> {
+    qicut_add_selected_composition_layer_with_text_animation(kind, None)
+}
+
+pub(super) fn qicut_add_selected_title_layer(
+    preset: Option<QiCutTextPreset>,
+) -> Result<(), String> {
+    let text_animation = preset.map(|preset| QiCutTextAnimation {
+        split: if preset == QiCutTextPreset::Typewriter {
+            QiCutTextSplit::Character
+        } else {
+            QiCutTextSplit::Word
+        },
+        preset,
+        duration_us: 0,
+        start_us: 0,
+        stagger_us: None,
+        order: QiCutTextOrder::Forward,
+        direction: QiCutTextDirection::In,
+    });
+    qicut_add_selected_composition_layer_with_text_animation(
+        QiCutDesktopCompositionLayerKind::Text,
+        text_animation,
+    )
+}
+
+fn qicut_add_selected_composition_layer_with_text_animation(
+    kind: QiCutDesktopCompositionLayerKind,
+    text_animation: Option<QiCutTextAnimation>,
+) -> Result<(), String> {
     let token = qicut_desktop_ipc_token()?;
     let (composition_id, width, height, content, name) = {
         let state =
@@ -26114,7 +26195,7 @@ pub(super) fn qicut_add_selected_composition_layer(
                 content,
                 visual,
                 animations: Vec::new(),
-                text_animation: None,
+                text_animation,
             },
         },
         format!("Added QiCut composition layer {layer_id}"),
