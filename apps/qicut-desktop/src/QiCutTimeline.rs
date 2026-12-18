@@ -29,10 +29,30 @@ static QICUT_TIMELINE_HEIGHT_CUSTOM: AtomicBool = AtomicBool::new(false);
 /// Keep the initial workspace proportions while retaining a user's splitter adjustment.
 pub(super) fn qicut_resize_timeline_for_window(client_height: i32) {
     if !QICUT_TIMELINE_HEIGHT_CUSTOM.load(Ordering::Relaxed) {
-        // Five expanded tracks, including the taller first video row, plus controls.
-        // Limit the minimum to 45% on smaller windows so the preview stays usable.
-        let five_track_height = 68 + 4 * 52 + 86;
-        let minimum = five_track_height.min(client_height * 45 / 100);
+        // Fit the current sequence's first five expanded rows plus the toolbar and ruler.
+        // Fall back to five medium rows before a project is loaded, and cap the reservation
+        // at 45% on small windows so the preview remains usable.
+        let track_rows_height = qicut_lock_state()
+            .and_then(|state| {
+                let project = state.project.as_ref()?;
+                let sequence = project
+                    .sequences
+                    .iter()
+                    .find(|sequence| Some(&sequence.id) == state.selected_sequence_id.as_ref())?;
+                Some(
+                    sequence
+                        .tracks
+                        .iter()
+                        .take(5)
+                        .enumerate()
+                        .map(|(index, track)| i32::from(track.timeline_height_px(index)))
+                        .sum::<i32>(),
+                )
+            })
+            .unwrap_or(5 * 52);
+        let minimum = track_rows_height
+            .saturating_add(86)
+            .min(client_height * 45 / 100);
         let height = (client_height * 38 / 100).max(minimum).clamp(150, 720);
         QICUT_TIMELINE_PANEL_HEIGHT_PX.store(height, Ordering::Relaxed);
     }
