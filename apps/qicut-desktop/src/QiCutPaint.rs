@@ -2651,7 +2651,7 @@ unsafe fn qicut_draw_inspector_content(
                         / f64::from(clip.playback_rate.denominator.max(1))
                 ),
             );
-            qicut_draw_text(hdc, left + 16, 198, "Common rates", QICUT_TEXT_MUTED);
+            qicut_draw_text(hdc, left + 16, 198, "Presets", QICUT_TEXT_MUTED);
             qicut_draw_speed_preset_buttons(hdc, left, right, clip.playback_rate);
             return;
         }

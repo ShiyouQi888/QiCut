@@ -92,9 +92,9 @@ pub(super) fn qicut_inspector_tab_bounds(left: i32, right: i32, index: usize) ->
 
 pub(super) fn qicut_speed_preset_bounds(left: i32, right: i32, index: usize) -> RECT {
     const COUNT: i32 = 4;
-    const GAP: i32 = 6;
-    let inner_left = left + 16;
-    let inner_right = right - 16;
+    const GAP: i32 = 4;
+    let inner_left = left + 12;
+    let inner_right = right - 12;
     let button_width = ((inner_right - inner_left - GAP * (COUNT - 1)) / COUNT).max(1);
     let index = (index.min((COUNT - 1) as usize)) as i32;
     let button_left = inner_left + index * (button_width + GAP);
