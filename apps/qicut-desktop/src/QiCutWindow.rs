@@ -38,6 +38,8 @@ mod qicut_font_picker;
 mod qicut_library_preview;
 #[path = "QiCutMediaLocationManager.rs"]
 mod qicut_media_location_manager;
+#[path = "QiCutOpenFilmGenerationDialog.rs"]
+mod qicut_openfilm_generation_dialog;
 #[path = "QiCutPaint.rs"]
 mod qicut_paint;
 #[path = "QiCutSavedMediaNameDialog.rs"]
@@ -202,6 +204,7 @@ const QICUT_BUTTON_SEQUENCE_SETTINGS: u16 = 4117;
 const QICUT_BUTTON_TOGGLE_SNAP: u16 = 4118;
 const QICUT_BUTTON_TOGGLE_MAGNET: u16 = 4127;
 const QICUT_BUTTON_TOGGLE_LINKAGE: u16 = 4128;
+const QICUT_BUTTON_OPENFILM_GENERATION: u16 = 4901;
 const QICUT_BUTTON_PLAY_PAUSE: u16 = 4119;
 const QICUT_BUTTON_REVIEW: u16 = 4120;
 const QICUT_BUTTON_CANVAS: u16 = 4121;
@@ -6797,6 +6800,7 @@ fn qicut_show_workspace_menu(hwnd: HWND, index: usize) -> Result<(), String> {
             (QICUT_BUTTON_NEW, "New project"),
             (QICUT_BUTTON_OPEN, "Open project"),
             (QICUT_BUTTON_IMPORT, "Import media"),
+            (QICUT_BUTTON_OPENFILM_GENERATION, "Generate with OpenFilm…"),
             (QICUT_BUTTON_PROJECT_PACKAGE, "Project package"),
             (QICUT_BUTTON_EXPORT, "Export"),
         ],
@@ -7350,6 +7354,10 @@ unsafe fn qicut_handle_command(hwnd: HWND, command: u16) {
         QICUT_BUTTON_IMPORT => unsafe { qicut_choose_media_files(hwnd) }
             .map(|paths| qicut_editor::qicut_spawn_import_files(hwnd, paths))
             .unwrap_or(Ok(())),
+        QICUT_BUTTON_OPENFILM_GENERATION => {
+            unsafe { qicut_openfilm_generation_dialog::qicut_open(hwnd) };
+            Ok(())
+        }
         QICUT_BUTTON_LIBRARY => qicut_show_sound_library_menu(hwnd),
         QICUT_BUTTON_PREVIEW => qicut_editor::qicut_spawn_preview(hwnd),
         QICUT_BUTTON_PLAY_PAUSE => qicut_editor::qicut_toggle_playback().map(|_| ()),

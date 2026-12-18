@@ -76,6 +76,14 @@ pub(super) fn qicut_canvas_generation_call(
     qicut_agent_runtime::qicut_agent_run_canvas_tool(manifest_path, tool_name, arguments)
 }
 
+pub(super) fn qicut_openfilm_tool_call(
+    manifest_path: &Path,
+    tool_name: &str,
+    arguments: &Value,
+) -> Result<Value, String> {
+    qicut_agent_runtime::qicut_agent_run_openfilm_tool(manifest_path, tool_name, arguments)
+}
+
 const QICUT_AGENT_CLASS_NAME: &[u16] = &[
     81, 105, 67, 117, 116, 65, 103, 101, 110, 116, 87, 111, 114, 107, 115, 112, 97, 99, 101, 0,
 ];

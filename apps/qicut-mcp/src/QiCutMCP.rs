@@ -7727,9 +7727,9 @@ impl QiCutMcpServer {
                 "available_tools": ["media.openfilm_models", "media.openfilm_model_form", "media.openfilm_run", "media.openfilm_run_status", "media.openfilm_run_take", "media.openfilm_run_place"],
                 "account_key": "ofk_ keys are stored in QiCut's DPAPI-protected service settings; browser sign-in is not required",
                 "model_kinds": ["tts", "sfx", "music", "asr", "image-search", "image", "video"],
-                "implemented": ["live model discovery", "host-renderable bounded argument forms generated from a selected live model specification", "cost-approved idempotent run reservation", "registered project-asset upload", "async recovery and status polling", "signed result download without forwarding account credentials", "generated image/audio/video import", "bounded text transcript return", "post-import run acknowledgement", "optional revision-checked idempotent timeline placement with durable plan recovery"],
+                "implemented": ["live model discovery", "host-renderable bounded argument forms generated from a selected live model specification", "native Win32 model forms with registered-asset selectors and operation-ID recovery", "explicit per-run cost confirmation in the desktop editor", "cost-approved idempotent run reservation", "registered project-asset upload", "async recovery and status polling", "signed result download without forwarding account credentials", "generated image/audio/video import", "bounded text transcript return", "post-import run acknowledgement", "optional revision-checked idempotent timeline placement with durable plan recovery"],
                 "limits": {"input_assets": 32, "input_file_bytes": 209715200, "input_total_bytes": 1073741824, "legacy_inline_upload_total_bytes": 50331648, "outputs": 32, "audio_or_image_output_bytes": 67108864, "video_output_bytes": 209715200},
-                "not_yet_available": ["browser OAuth", "native desktop rendering of provider-model forms"]
+                "not_yet_available": ["browser OAuth"]
             }, {
                 "feature": "masks.custom_css",
                 "openfilm_round_trip": "static clip/page declarations are retained and re-emitted",
