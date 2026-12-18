@@ -29599,6 +29599,7 @@ pub(super) fn qicut_spawn_openfilm_library_preview(
         title: title.clone(),
         audio_path,
         local_audio_path: None,
+        inline_audio_data: None,
         image_path,
         animated_sticker_id,
         duration_us: item.duration_us,
@@ -29651,6 +29652,7 @@ pub(super) fn qicut_spawn_local_media_preview(
         } else {
             None
         },
+        inline_audio_data: None,
         image_path: None,
         animated_sticker_id: None,
         duration_us: None,
@@ -29679,6 +29681,58 @@ pub(super) fn qicut_spawn_local_media_preview(
         PostMessageW(hwnd, QICUT_WM_REFRESH, 0, 0);
     }
     Ok(())
+}
+
+pub(super) fn qicut_spawn_builtin_sound_preview(
+    hwnd: HWND,
+    library_asset_id: String,
+) -> Result<(), String> {
+    let sound = qicut_builtin_sound(&library_asset_id)
+        .copied()
+        .ok_or_else(|| "The selected CC0 library sound no longer exists".to_owned())?;
+    qicut_stop_playback();
+    qicut_stop_library_preview();
+    let title = sound.title.to_owned();
+    let asset_id = format!("qicut://library/cc0/{}", sound.id);
+    let preview = QiCutLibraryPreview::start(QiCutLibraryPreviewRequest {
+        asset_id: asset_id.clone(),
+        title: title.clone(),
+        audio_path: None,
+        local_audio_path: None,
+        inline_audio_data: Some(sound.data.to_vec()),
+        image_path: None,
+        animated_sticker_id: None,
+        duration_us: Some(sound.duration_us),
+        local_visual_path: None,
+    })?;
+    let mut state =
+        qicut_lock_state().ok_or_else(|| "QiCut editor state is unavailable".to_owned())?;
+    state.library_preview_asset_id = Some(asset_id);
+    state.library_preview_title = Some(title.clone());
+    state.library_preview_image = None;
+    state.library_preview_position_us = 0;
+    state.library_preview_duration_us = preview.duration_us();
+    state.library_preview_is_audio = true;
+    state.library_preview_is_animated = false;
+    state.library_preview_is_local = false;
+    state.library_preview_has_transport = preview.duration_us() > 0;
+    state.library_preview_paused = false;
+    state.library_preview_seeking = false;
+    state.library_preview = Some(preview);
+    state.status = format!("Loading QiCut CC0 sound preview: {title}");
+    unsafe {
+        PostMessageW(hwnd, QICUT_WM_REFRESH, 0, 0);
+    }
+    Ok(())
+}
+
+pub(super) fn qicut_previewed_builtin_sound_id() -> Option<String> {
+    let state = qicut_lock_state()?;
+    state
+        .library_preview_asset_id
+        .as_deref()?
+        .strip_prefix("qicut://library/cc0/")
+        .map(str::to_owned)
 }
 
 pub(super) fn qicut_library_preview_active() -> bool {
@@ -29721,6 +29775,12 @@ pub(super) fn qicut_toggle_library_preview_pause() -> Result<(), String> {
         .is_some_and(|asset_id| asset_id.starts_with("local:"))
     {
         "local audio"
+    } else if state
+        .library_preview_asset_id
+        .as_deref()
+        .is_some_and(|asset_id| asset_id.starts_with("qicut://library/cc0/"))
+    {
+        "QiCut CC0 audio"
     } else {
         "OpenFilm media"
     };
@@ -29770,6 +29830,12 @@ pub(super) fn qicut_finish_library_preview_seek() -> Result<(), String> {
         .is_some_and(|asset_id| asset_id.starts_with("local:"))
     {
         "Seeking local audio preview".to_owned()
+    } else if state
+        .library_preview_asset_id
+        .as_deref()
+        .is_some_and(|asset_id| asset_id.starts_with("qicut://library/cc0/"))
+    {
+        "Seeking QiCut CC0 audio preview".to_owned()
     } else {
         "Seeking OpenFilm media preview".to_owned()
     };
@@ -29786,6 +29852,8 @@ pub(super) fn qicut_stop_library_preview() -> bool {
     let title = preview.title.clone();
     let source = if preview.asset_id.starts_with("local:") {
         "local media"
+    } else if preview.asset_id.starts_with("qicut://library/cc0/") {
+        "QiCut CC0 audio"
     } else {
         "OpenFilm"
     };
@@ -29805,6 +29873,7 @@ pub(super) fn qicut_library_preview_tick() -> bool {
     };
     let asset_id = preview.asset_id.clone();
     let is_local_preview = asset_id.starts_with("local:");
+    let is_builtin_sound_preview = asset_id.starts_with("qicut://library/cc0/");
     let title = preview.title.clone();
     let position_us = preview.position_us();
     let duration_us = preview.duration_us();
@@ -29865,6 +29934,9 @@ pub(super) fn qicut_library_preview_tick() -> bool {
                 || format!("QiCut local media preview ready: {title}"),
                 |error| format!("QiCut local media preview unavailable: {error}"),
             ),
+            Ok(()) if is_builtin_sound_preview => {
+                format!("QiCut CC0 audio preview finished: {title}")
+            }
             Ok(()) if duration_us > 0 => cover_error.map_or_else(
                 || format!("OpenFilm media preview stopped: {title}"),
                 |error| format!("OpenFilm media preview stopped; cover unavailable: {error}"),
@@ -30397,6 +30469,9 @@ fn qicut_spawn_preview_with_policy(
                     Ok(frame) => {
                         state.preview = frame.preview;
                         state.status = frame.status;
+                    }
+                    Err(error) if error == "sequence has no renderable clips" => {
+                        state.status.clear();
                     }
                     Err(error) => state.status = format!("Preview failed: {error}"),
                 }

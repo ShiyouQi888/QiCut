@@ -66,6 +66,7 @@ pub(super) const QICUT_LIBRARY_CARD_TOP: i32 = 176;
 pub(super) const QICUT_LIBRARY_CARD_HEIGHT: i32 = 66;
 pub(super) const QICUT_LIBRARY_CARD_GAP: i32 = 8;
 pub(super) const QICUT_LIBRARY_CARD_COLUMNS: usize = 2;
+pub(super) const QICUT_LIBRARY_CARD_PREVIEW_TOP: i32 = 230;
 pub(super) const QICUT_MEDIA_BOTTOM_RESERVE: i32 = 36;
 pub(super) const QICUT_TRANSFORM_COLOR_SLIDER_TOP: i32 = 326;
 pub(super) const QICUT_TRANSFORM_COLOR_SLIDER_ROW_HEIGHT: i32 = 31;
@@ -85,14 +86,25 @@ pub(super) fn qicut_library_tab_bounds(right: i32, index: usize) -> RECT {
 }
 
 pub(super) fn qicut_library_card_bounds(right: i32, slot: usize) -> RECT {
+    qicut_library_card_bounds_at(right, slot, QICUT_LIBRARY_CARD_TOP)
+}
+
+pub(super) fn qicut_audio_library_card_top(preview_active: bool) -> i32 {
+    if preview_active {
+        QICUT_LIBRARY_CARD_PREVIEW_TOP
+    } else {
+        QICUT_LIBRARY_CARD_TOP
+    }
+}
+
+pub(super) fn qicut_library_card_bounds_at(right: i32, slot: usize, top: i32) -> RECT {
     let width = (right - 24).max(0);
     let gap = QICUT_LIBRARY_CARD_GAP;
     let column_width = ((width - gap) / QICUT_LIBRARY_CARD_COLUMNS as i32).max(1);
     let column = slot % QICUT_LIBRARY_CARD_COLUMNS;
     let row = slot / QICUT_LIBRARY_CARD_COLUMNS;
     let left = 12 + column as i32 * (column_width + gap);
-    let top =
-        QICUT_LIBRARY_CARD_TOP + row as i32 * (QICUT_LIBRARY_CARD_HEIGHT + QICUT_LIBRARY_CARD_GAP);
+    let top = top + row as i32 * (QICUT_LIBRARY_CARD_HEIGHT + QICUT_LIBRARY_CARD_GAP);
     RECT {
         left,
         top,

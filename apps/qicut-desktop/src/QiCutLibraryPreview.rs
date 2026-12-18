@@ -30,6 +30,7 @@ const QICUT_LIBRARY_COVER_MAX_BYTES: u64 = 8 << 20;
 const QICUT_LIBRARY_COVER_WIDTH: u32 = 256;
 const QICUT_LIBRARY_COVER_HEIGHT: u32 = 144;
 const QICUT_LIBRARY_COVER_MAX_DECODE_BYTES: u64 = 64 << 20;
+const QICUT_LIBRARY_PREVIEW_MAX_AUDIO_BYTES: usize = 16 << 20;
 const QICUT_LIBRARY_PREVIEW_MAX_DURATION_US: u64 = 300_000_000;
 const QICUT_LIBRARY_PREVIEW_DEFAULT_DURATION_US: u64 = 120_000_000;
 const QICUT_LIBRARY_PREVIEW_STDERR_MAX_BYTES: usize = 64 << 10;
@@ -45,6 +46,7 @@ pub(super) struct QiCutLibraryPreviewRequest {
     pub(super) title: String,
     pub(super) audio_path: Option<String>,
     pub(super) local_audio_path: Option<PathBuf>,
+    pub(super) inline_audio_data: Option<Vec<u8>>,
     pub(super) image_path: Option<String>,
     pub(super) animated_sticker_id: Option<String>,
     pub(super) duration_us: Option<u64>,
@@ -75,6 +77,7 @@ impl QiCutLibraryPreview {
             title,
             audio_path,
             local_audio_path,
+            inline_audio_data,
             image_path,
             animated_sticker_id,
             duration_us,
@@ -82,14 +85,25 @@ impl QiCutLibraryPreview {
         } = request;
         if audio_path.is_none()
             && local_audio_path.is_none()
+            && inline_audio_data.is_none()
             && image_path.is_none()
             && animated_sticker_id.is_none()
             && local_visual_path.is_none()
         {
-            return Err("The selected OpenFilm item has no previewable media".to_owned());
+            return Err("The selected QiCut library item has no previewable media".to_owned());
+        }
+        if inline_audio_data.as_ref().is_some_and(|audio| {
+            audio.is_empty() || audio.len() > QICUT_LIBRARY_PREVIEW_MAX_AUDIO_BYTES
+        }) {
+            return Err("Bundled QiCut audio preview exceeds the 16 MiB size limit".to_owned());
         }
         let duration_us = if local_visual_path.is_some() || local_audio_path.is_some() {
             0
+        } else if inline_audio_data.is_some() {
+            duration_us
+                .filter(|duration| *duration > 0)
+                .unwrap_or(QICUT_LIBRARY_PREVIEW_DEFAULT_DURATION_US)
+                .min(QICUT_LIBRARY_PREVIEW_MAX_DURATION_US)
         } else if audio_path.is_some() || animated_sticker_id.is_some() {
             duration_us
                 .filter(|duration| *duration > 0)
@@ -109,6 +123,7 @@ impl QiCutLibraryPreview {
             title: title.clone(),
             audio_path,
             local_audio_path,
+            inline_audio_data,
             image_path,
             animated_sticker_id,
             local_visual_path,
@@ -121,8 +136,8 @@ impl QiCutLibraryPreview {
             sender,
         };
         thread::Builder::new()
-            .name("qicut-openfilm-preview".to_owned())
-            .spawn(move || qicut_run_openfilm_library_preview(job))
+            .name("qicut-library-preview".to_owned())
+            .spawn(move || qicut_run_library_preview(job))
             .map_err(|error| format!("QiCut could not start the library preview: {error}"))?;
         Ok(Self {
             asset_id,
@@ -195,6 +210,7 @@ struct QiCutLibraryPreviewJob {
     title: String,
     audio_path: Option<String>,
     local_audio_path: Option<PathBuf>,
+    inline_audio_data: Option<Vec<u8>>,
     image_path: Option<String>,
     animated_sticker_id: Option<String>,
     local_visual_path: Option<PathBuf>,
@@ -207,12 +223,13 @@ struct QiCutLibraryPreviewJob {
     sender: Sender<QiCutLibraryPreviewUpdate>,
 }
 
-fn qicut_run_openfilm_library_preview(job: QiCutLibraryPreviewJob) {
+fn qicut_run_library_preview(job: QiCutLibraryPreviewJob) {
     let QiCutLibraryPreviewJob {
         asset_id,
         title,
         audio_path,
         local_audio_path,
+        inline_audio_data,
         image_path,
         animated_sticker_id,
         local_visual_path,
@@ -237,6 +254,21 @@ fn qicut_run_openfilm_library_preview(job: QiCutLibraryPreviewJob) {
             |error| {
                 format!("QiCut animated sticker preview for {title} ({asset_id}) failed: {error}")
             },
+        )));
+        return;
+    }
+    if let Some(audio_data) = inline_audio_data {
+        let result = qicut_run_inline_audio_preview(
+            &audio_data,
+            &duration_state,
+            &cancel,
+            &child,
+            &clock_us,
+            &control,
+            &sender,
+        );
+        let _ = sender.send(QiCutLibraryPreviewUpdate::Finished(result.map_err(
+            |error| format!("QiCut bundled audio preview for {title} ({asset_id}) failed: {error}"),
         )));
         return;
     }
@@ -508,6 +540,35 @@ fn qicut_run_local_audio_preview(
         active_child,
         clock_us,
         control,
+    )
+}
+
+fn qicut_run_inline_audio_preview(
+    audio_data: &[u8],
+    duration_state: &AtomicU64,
+    cancel: &AtomicBool,
+    active_child: &Arc<Mutex<Option<Child>>>,
+    clock_us: &AtomicU64,
+    control: &Arc<Mutex<QiCutLibraryPreviewControl>>,
+    sender: &Sender<QiCutLibraryPreviewUpdate>,
+) -> Result<(), String> {
+    let mut temporary = Builder::new()
+        .prefix("QiCut-Library-Preview-")
+        .suffix(".m4a")
+        .tempfile()
+        .map_err(|error| format!("Could not create a temporary QiCut preview file: {error}"))?;
+    temporary
+        .write_all(audio_data)
+        .and_then(|()| temporary.as_file().sync_all())
+        .map_err(|error| format!("Could not prepare the bundled audio preview: {error}"))?;
+    qicut_run_local_audio_preview(
+        temporary.path(),
+        duration_state,
+        cancel,
+        active_child,
+        clock_us,
+        control,
+        sender,
     )
 }
 

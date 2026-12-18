@@ -2179,6 +2179,12 @@ unsafe fn qicut_draw_audio_library(
     unsafe {
         qicut_draw_search_icon(hdc, 24, 101, QICUT_TEXT_MUTED);
         let sounds = qicut_editor::qicut_library_sounds(&state.library_catalog_search);
+        let preview_visible =
+            state.library_preview_title.is_some() && state.library_preview_is_audio;
+        let previewed_builtin_sound = state
+            .library_preview_asset_id
+            .as_deref()
+            .and_then(|asset_id| asset_id.strip_prefix("qicut://library/cc0/"));
         qicut_draw_text(
             hdc,
             16,
@@ -2191,12 +2197,29 @@ unsafe fn qicut_draw_audio_library(
             16,
             156,
             if state.project.is_some() {
-                "Click a sound to add it at the playhead"
+                if previewed_builtin_sound.is_some() {
+                    "Preview the sound, then add it at the playhead"
+                } else {
+                    "Click a sound to preview it"
+                }
             } else {
-                "Open a project to add a sound"
+                "Preview a sound · open a project to add it"
             },
             QICUT_TEXT_MUTED,
         );
+        if state.project.is_some() && previewed_builtin_sound.is_some() {
+            qicut_draw_inspector_button(
+                hdc,
+                RECT {
+                    left: panel_width - 154,
+                    top: 132,
+                    right: panel_width - 82,
+                    bottom: 164,
+                },
+                "Add",
+                QICUT_ACCENT,
+            );
+        }
         qicut_draw_inspector_button(
             hdc,
             RECT {
@@ -2209,24 +2232,143 @@ unsafe fn qicut_draw_audio_library(
             QICUT_ACCENT,
         );
 
+        if preview_visible && let Some(title) = state.library_preview_title.as_deref() {
+            let preview_card = RECT {
+                left: 10,
+                top: 174,
+                right: panel_width - 10,
+                bottom: 222,
+            };
+            qicut_fill_rect(hdc, preview_card, QICUT_PANEL);
+            let audio_badge = RECT {
+                left: 14,
+                top: 180,
+                right: 56,
+                bottom: 216,
+            };
+            qicut_fill_rect(hdc, audio_badge, QICUT_CANVAS);
+            qicut_draw_text(hdc, 17, 191, "AUDIO", QICUT_ACCENT);
+            let title_capacity = ((panel_width - 176).max(28) / 7) as usize;
+            qicut_draw_text(
+                hdc,
+                62,
+                182,
+                &qicut_canvas_truncate(title, title_capacity),
+                QICUT_TEXT,
+            );
+            let seconds = state.library_preview_position_us / 1_000_000;
+            let duration = state.library_preview_duration_us / 1_000_000;
+            let detail = format!(
+                "{}{:02}:{:02} / {:02}:{:02}",
+                if state.library_preview_paused {
+                    "PAUSED · "
+                } else {
+                    "AUDIO · "
+                },
+                seconds / 60,
+                seconds % 60,
+                duration / 60,
+                duration % 60
+            );
+            qicut_draw_text(hdc, 62, 201, &detail, QICUT_TEXT_MUTED);
+            let left = 62;
+            let right = (panel_width - 16).max(left + 1);
+            let progress = if state.library_preview_duration_us == 0 {
+                0
+            } else {
+                (u128::from((right - left) as u32)
+                    * u128::from(
+                        state
+                            .library_preview_position_us
+                            .min(state.library_preview_duration_us),
+                    )
+                    / u128::from(state.library_preview_duration_us)) as i32
+            };
+            qicut_fill_rect(
+                hdc,
+                RECT {
+                    left,
+                    top: 216,
+                    right,
+                    bottom: 220,
+                },
+                QICUT_CANVAS,
+            );
+            if progress > 0 {
+                qicut_fill_rect(
+                    hdc,
+                    RECT {
+                        left,
+                        top: 216,
+                        right: left + progress,
+                        bottom: 220,
+                    },
+                    QICUT_ACCENT,
+                );
+            }
+        }
+
+        let card_top = super::qicut_workspace_layout::qicut_audio_library_card_top(preview_visible);
         let content_bottom = bottom - super::qicut_workspace_layout::QICUT_MEDIA_BOTTOM_RESERVE;
         let row_height = super::qicut_workspace_layout::QICUT_LIBRARY_CARD_HEIGHT
             + super::qicut_workspace_layout::QICUT_LIBRARY_CARD_GAP;
-        let visible_rows =
-            ((content_bottom - super::qicut_workspace_layout::QICUT_LIBRARY_CARD_TOP).max(0)
-                / row_height) as usize;
+        let visible_rows = ((content_bottom - card_top).max(0) / row_height) as usize;
         let first = state.library_audio_scroll_rows
             * super::qicut_workspace_layout::QICUT_LIBRARY_CARD_COLUMNS;
         for slot in 0..visible_rows * super::qicut_workspace_layout::QICUT_LIBRARY_CARD_COLUMNS {
             let Some(sound) = first.checked_add(slot).and_then(|index| sounds.get(index)) else {
                 break;
             };
-            let card = super::qicut_workspace_layout::qicut_library_card_bounds(panel_width, slot);
+            let card = super::qicut_workspace_layout::qicut_library_card_bounds_at(
+                panel_width,
+                slot,
+                card_top,
+            );
             if card.bottom > content_bottom {
                 continue;
             }
-            qicut_fill_rect(hdc, card, QICUT_PANEL_ALT);
-            qicut_draw_panel_border(hdc, card);
+            let selected = previewed_builtin_sound == Some(sound.id);
+            qicut_fill_rect(
+                hdc,
+                card,
+                if selected {
+                    QICUT_PANEL
+                } else {
+                    QICUT_PANEL_ALT
+                },
+            );
+            if selected {
+                for border in [
+                    RECT {
+                        left: card.left,
+                        top: card.top,
+                        right: card.right,
+                        bottom: card.top + 1,
+                    },
+                    RECT {
+                        left: card.left,
+                        top: card.bottom - 1,
+                        right: card.right,
+                        bottom: card.bottom,
+                    },
+                    RECT {
+                        left: card.left,
+                        top: card.top,
+                        right: card.left + 1,
+                        bottom: card.bottom,
+                    },
+                    RECT {
+                        left: card.right - 1,
+                        top: card.top,
+                        right: card.right,
+                        bottom: card.bottom,
+                    },
+                ] {
+                    qicut_fill_rect(hdc, border, QICUT_ACCENT);
+                }
+            } else {
+                qicut_draw_panel_border(hdc, card);
+            }
 
             let icon = RECT {
                 left: card.left + 7,
@@ -2244,7 +2386,7 @@ unsafe fn qicut_draw_audio_library(
             qicut_draw_text(hdc, icon.left + 7, icon.top + 13, "SFX", QICUT_TEXT);
 
             let text_left = icon.right + 8;
-            let text_width = ((card.right - text_left - 6) / 7).max(5) as usize;
+            let text_width = ((card.right - text_left - 6) / 8).max(5) as usize;
             qicut_draw_text(
                 hdc,
                 text_left,
@@ -2265,7 +2407,7 @@ unsafe fn qicut_draw_audio_library(
                 card.top + 44,
                 &qicut_canvas_truncate(
                     &format!(
-                        "{} · CC0 · {:.1}s",
+                        "{} · {:.1}s",
                         sound.collection.to_uppercase(),
                         sound.duration_us as f64 / 1_000_000.0
                     ),
@@ -2278,7 +2420,7 @@ unsafe fn qicut_draw_audio_library(
             qicut_draw_text(
                 hdc,
                 16,
-                super::qicut_workspace_layout::QICUT_LIBRARY_CARD_TOP + 8,
+                card_top + 8,
                 "No bundled sound matches this search.",
                 QICUT_TEXT_MUTED,
             );

@@ -4488,7 +4488,7 @@ unsafe fn qicut_layout_media_controls(hwnd: HWND) {
         );
         ShowWindow(
             search,
-            if has_project && matches!(library_tab, 0..=4) {
+            if (has_project && matches!(library_tab, 0..=4)) || library_tab == 4 {
                 SW_SHOW
             } else {
                 SW_HIDE
@@ -11509,6 +11509,23 @@ unsafe fn qicut_handle_library_tabs(hwnd: HWND, lparam: LPARAM) -> bool {
     if tab == 4 && unsafe { qicut_handle_audio_library_card(hwnd, x, y) } {
         return true;
     }
+    if tab == 4
+        && (qicut_media_panel_width() - 158..qicut_media_panel_width() - 82).contains(&x)
+        && (132..164).contains(&y)
+        && qicut_editor::qicut_lock_state().is_some_and(|state| state.project.is_some())
+        && let Some(sound_id) = qicut_editor::qicut_previewed_builtin_sound_id()
+    {
+        qicut_editor::qicut_stop_library_preview();
+        match qicut_editor::qicut_spawn_builtin_sound(hwnd, sound_id) {
+            Ok(()) => qicut_set_status("Adding previewed CC0 sound at the playhead".to_owned()),
+            Err(error) => qicut_set_status(format!("Could not add sound: {error}")),
+        }
+        unsafe {
+            qicut_layout_timeline_dependent_controls(hwnd);
+            InvalidateRect(hwnd, null(), 0);
+        }
+        return true;
+    }
     if tab == 3 && unsafe { qicut_handle_title_library_card(hwnd, x, y) } {
         return true;
     }
@@ -11676,10 +11693,11 @@ unsafe fn qicut_handle_audio_library_card(hwnd: HWND, x: i32, y: i32) -> bool {
     }
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
-    let (canvas_open, scroll_rows, query) = qicut_editor::qicut_lock_state()
+    let (canvas_open, preview_visible, scroll_rows, query) = qicut_editor::qicut_lock_state()
         .map(|state| {
             (
                 state.canvas_panel_open,
+                state.library_preview_title.is_some() && state.library_preview_is_audio,
                 state.library_audio_scroll_rows,
                 state.library_catalog_search.clone(),
             )
@@ -11692,24 +11710,27 @@ unsafe fn qicut_handle_audio_library_card(hwnd: HWND, x: i32, y: i32) -> bool {
     } - QICUT_MEDIA_BOTTOM_RESERVE;
     let row_height = qicut_workspace_layout::QICUT_LIBRARY_CARD_HEIGHT
         + qicut_workspace_layout::QICUT_LIBRARY_CARD_GAP;
-    let visible_rows = ((content_bottom - qicut_workspace_layout::QICUT_LIBRARY_CARD_TOP).max(0)
-        / row_height) as usize;
-    if !(qicut_workspace_layout::QICUT_LIBRARY_CARD_TOP..content_bottom).contains(&y) {
+    let card_top = qicut_workspace_layout::qicut_audio_library_card_top(preview_visible);
+    let visible_rows = ((content_bottom - card_top).max(0) / row_height) as usize;
+    if !(card_top..content_bottom).contains(&y) {
         return false;
     }
     let first = scroll_rows * qicut_workspace_layout::QICUT_LIBRARY_CARD_COLUMNS;
     let sounds = qicut_editor::qicut_library_sounds(&query);
     for slot in 0..visible_rows * qicut_workspace_layout::QICUT_LIBRARY_CARD_COLUMNS {
-        let bounds =
-            qicut_workspace_layout::qicut_library_card_bounds(qicut_media_panel_width(), slot);
+        let bounds = qicut_workspace_layout::qicut_library_card_bounds_at(
+            qicut_media_panel_width(),
+            slot,
+            card_top,
+        );
         if (bounds.left..bounds.right).contains(&x)
             && (bounds.top..bounds.bottom).contains(&y)
             && let Some(sound) = sounds.get(first + slot)
         {
             let title = sound.title.to_owned();
-            match qicut_editor::qicut_spawn_builtin_sound(hwnd, sound.id.to_owned()) {
-                Ok(()) => qicut_set_status(format!("Adding CC0 sound: {title}")),
-                Err(error) => qicut_set_status(format!("Could not add sound: {error}")),
+            match qicut_editor::qicut_spawn_builtin_sound_preview(hwnd, sound.id.to_owned()) {
+                Ok(()) => qicut_set_status(format!("Previewing CC0 sound: {title}")),
+                Err(error) => qicut_set_status(format!("Could not preview sound: {error}")),
             }
             unsafe {
                 qicut_layout_timeline_dependent_controls(hwnd);
@@ -12495,18 +12516,26 @@ unsafe fn qicut_handle_media_wheel(
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
     let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
-    let (canvas_open, local_grid_active, preview_card_visible, library_tab) =
-        qicut_editor::qicut_lock_state()
-            .map(|state| {
-                (
-                    state.canvas_panel_open,
-                    state.local_media_grid_active,
-                    state.library_preview_title.is_some(),
-                    state.library_tab,
-                )
-            })
-            .unwrap_or_default();
-    let media_list_top = if matches!(library_tab, 1..=4) {
+    let (
+        canvas_open,
+        local_grid_active,
+        preview_card_visible,
+        library_audio_preview_visible,
+        library_tab,
+    ) = qicut_editor::qicut_lock_state()
+        .map(|state| {
+            (
+                state.canvas_panel_open,
+                state.local_media_grid_active,
+                state.library_preview_title.is_some(),
+                state.library_preview_title.is_some() && state.library_preview_is_audio,
+                state.library_tab,
+            )
+        })
+        .unwrap_or_default();
+    let media_list_top = if library_tab == 4 {
+        qicut_workspace_layout::qicut_audio_library_card_top(library_audio_preview_visible)
+    } else if matches!(library_tab, 1..=4) {
         qicut_workspace_layout::QICUT_LIBRARY_CARD_TOP
     } else {
         qicut_media_list_top(preview_card_visible)
@@ -12524,11 +12553,15 @@ unsafe fn qicut_handle_media_wheel(
     }
     let delta = ((wparam >> 16) as i16) as i32;
     let steps = qicut_editor::qicut_media_wheel_steps(delta);
-    if matches!(library_tab, 1..=4) && point.y >= qicut_workspace_layout::QICUT_LIBRARY_CARD_TOP {
+    let library_card_top = if library_tab == 4 {
+        qicut_workspace_layout::qicut_audio_library_card_top(library_audio_preview_visible)
+    } else {
+        qicut_workspace_layout::QICUT_LIBRARY_CARD_TOP
+    };
+    if matches!(library_tab, 1..=4) && point.y >= library_card_top {
         let row_height = qicut_workspace_layout::QICUT_LIBRARY_CARD_HEIGHT
             + qicut_workspace_layout::QICUT_LIBRARY_CARD_GAP;
-        let visible_rows = ((list_bottom - qicut_workspace_layout::QICUT_LIBRARY_CARD_TOP).max(0)
-            / row_height) as usize;
+        let visible_rows = ((list_bottom - library_card_top).max(0) / row_height) as usize;
         if library_tab == 1 {
             let query = qicut_editor::qicut_lock_state()
                 .map_or_else(String::new, |state| state.library_catalog_search.clone());
