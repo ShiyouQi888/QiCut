@@ -76,7 +76,8 @@ pub fn qicut_validate_project_plugin_manifest_json(
                     "id": action.id,
                     "title": action.title,
                     "effect_count": action.effects.len(),
-                    "animation_properties": action.animations.iter().map(|animation| animation.property).collect::<Vec<_>>()
+                    "animation_properties": action.animations.iter().map(|animation| animation.property).collect::<Vec<_>>(),
+                    "has_transform": action.transform.is_some()
                 })
             })
             .collect()
@@ -126,7 +127,7 @@ pub fn qicut_project_plugin_sdk_schema() -> Result<Value, String> {
     ))
     .map_err(|error| format!("native workbench schema could not be serialized: {error}"))?;
     Ok(json!({
-        "sdk_schema_version": 1,
+        "sdk_schema_version": 2,
         "manifest_file": "openfilm.json",
         "plugin_id": {"format": "lowercase-slug", "min_bytes": 1, "max_bytes": QICUT_PLUGIN_ID_MAX_BYTES},
         "manifest_max_bytes": QICUT_PROJECT_PLUGIN_FILE_MAX_BYTES,
@@ -134,11 +135,12 @@ pub fn qicut_project_plugin_sdk_schema() -> Result<Value, String> {
         "native_workbench": {
             "manifest_field": "native_workbench",
             "json_schema": workbench_schema,
-            "supported_versions": [1, 2, 3],
+            "supported_versions": [1, 2, 3, 4],
             "max_actions": 32,
             "max_effects_per_action": 16,
             "max_animation_tracks_per_action": 16,
-            "max_keyframes_per_track": 128
+            "max_keyframes_per_track": 128,
+            "max_transform_patches_per_action": 1
         },
         "validation_scope": "manifest_json_only; installation also validates package skills and MCP bindings",
         "executable_code_supported": false,

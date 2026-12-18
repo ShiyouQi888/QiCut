@@ -1025,6 +1025,8 @@ pub enum QiCutEditCommand {
         clip_id: String,
         effects: Vec<QiCutEffect>,
         animations: Vec<QiCutAnimationTrack>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        visual: Option<QiCutClipVisual>,
     },
     SetClipInputColorTransform {
         clip_id: String,
@@ -7142,13 +7144,23 @@ fn apply_command(
             clip_id,
             effects,
             animations,
+            visual,
         } => {
-            if effects.is_empty() && animations.is_empty() {
+            if effects.is_empty() && animations.is_empty() && visual.is_none() {
                 return Err(QiCutCoreError::InvalidOperation(
                     "workbench action is empty".to_owned(),
                 ));
             }
             let mut changed = Vec::new();
+            if let Some(visual) = visual {
+                changed.extend(apply_command(
+                    project,
+                    QiCutEditCommand::SetClipVisual {
+                        clip_id: clip_id.clone(),
+                        visual,
+                    },
+                )?);
+            }
             if !effects.is_empty() {
                 changed.extend(apply_command(
                     project,

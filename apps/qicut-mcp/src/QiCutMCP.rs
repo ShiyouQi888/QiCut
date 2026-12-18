@@ -6797,9 +6797,10 @@ impl QiCutMcpServer {
                 "declarative_workbench": {
                     "inspect": "plugin.workbench_inspect",
                     "apply": "plugin.workbench_apply",
-                    "versions": [1, 2, 3],
+                    "versions": [1, 2, 3, 4],
                     "version_3_native_effects": true,
                     "version_3_face_retouch_and_indexed_shadow_animation": true,
+                    "version_4_static_clip_transform": true,
                     "revision_checked_undoable": true
                 },
                 "declarative_plugin_sdk": {
@@ -16643,7 +16644,7 @@ impl QiCutMcpServer {
 
     #[tool(
         name = "plugin.workbench_apply",
-        description = "Apply one declared native workbench action to a clip. Appends validated effects and replaces specified animation tracks in a revision-checked undoable transaction. Version 3 supports native project effects and face retouch channels. Requires an enabled project plugin and approval."
+        description = "Apply one declared native workbench action to a clip. Appends validated effects, replaces specified animation tracks, and applies bounded static transform patches in one revision-checked undoable transaction. Version 3 adds native effects and face-retouch animation; version 4 adds position, size, rotation, opacity, anchor, and fit patches. Requires an enabled project plugin and approval."
     )]
     async fn plugin_workbench_apply(
         &self,

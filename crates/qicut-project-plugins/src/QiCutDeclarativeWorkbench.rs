@@ -3,7 +3,8 @@
 
 use qicut_core::{QiCutEditCommand, QiCutMutationResult, QiCutProjectStore};
 use qicut_project::{
-    QiCutAnimatedProperty, QiCutAnimationTrack, QiCutChromaKeyAlgorithm, QiCutEasing, QiCutEffect,
+    QiCutAnimatedProperty, QiCutAnimationTrack, QiCutChromaKeyAlgorithm, QiCutClipVisual,
+    QiCutEasing, QiCutEffect, QiCutObjectFit, QiCutTrackKind,
     qicut_animated_property_value_is_valid, qicut_effect_is_valid,
 };
 use schemars::JsonSchema;
@@ -127,6 +128,136 @@ pub struct QiCutWorkbenchAction {
     /// Version 2 replaces the specified clip animation tracks atomically.
     #[serde(default)]
     pub animations: Vec<QiCutAnimationTrack>,
+    /// Version 4 applies selected static visual fields without replacing unrelated clip state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transform: Option<QiCutWorkbenchTransform>,
+}
+
+/// A bounded patch for the inspector's static clip transform controls.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QiCutWorkbenchTransform {
+    /// Horizontal center position in composition pixels.
+    #[schemars(range(min = -65_536.0, max = 65_536.0))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x_px: Option<f64>,
+    /// Vertical center position in composition pixels.
+    #[schemars(range(min = -65_536.0, max = 65_536.0))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y_px: Option<f64>,
+    /// Explicit width in composition pixels.
+    #[schemars(range(min = 1, max = 16_384))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width_px: Option<u32>,
+    /// Explicit height in composition pixels.
+    #[schemars(range(min = 1, max = 16_384))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height_px: Option<u32>,
+    /// Clear both explicit dimensions so source dimensions determine the fitted size.
+    #[schemars(
+        description = "When true, clear width_px and height_px; cannot be combined with either field."
+    )]
+    #[serde(default)]
+    pub reset_size: bool,
+    /// In-plane rotation in degrees.
+    #[schemars(range(min = -36_000.0, max = 36_000.0))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation_deg: Option<f64>,
+    /// Clip opacity from fully transparent (0) to fully opaque (1).
+    #[schemars(range(min = 0.0, max = 1.0))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f64>,
+    /// Horizontal rotation/scale anchor offset from the fitted box center, in pixels.
+    #[schemars(range(min = -65_536.0, max = 65_536.0))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor_x_offset_px: Option<f64>,
+    /// Vertical rotation/scale anchor offset from the fitted box center, in pixels.
+    #[schemars(range(min = -65_536.0, max = 65_536.0))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor_y_offset_px: Option<f64>,
+    /// Native source fitting mode: contain, cover, or fill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fit: Option<QiCutObjectFit>,
+}
+
+impl QiCutWorkbenchTransform {
+    fn qicut_apply_to(&self, current: &QiCutClipVisual) -> Result<QiCutClipVisual, String> {
+        let in_range =
+            |value: f64, min: f64, max: f64| value.is_finite() && (min..=max).contains(&value);
+        if self
+            .x_px
+            .is_some_and(|value| !in_range(value, -65_536.0, 65_536.0))
+            || self
+                .y_px
+                .is_some_and(|value| !in_range(value, -65_536.0, 65_536.0))
+            || self
+                .rotation_deg
+                .is_some_and(|value| !in_range(value, -36_000.0, 36_000.0))
+            || self.opacity.is_some_and(|value| !in_range(value, 0.0, 1.0))
+            || self
+                .anchor_x_offset_px
+                .is_some_and(|value| !in_range(value, -65_536.0, 65_536.0))
+            || self
+                .anchor_y_offset_px
+                .is_some_and(|value| !in_range(value, -65_536.0, 65_536.0))
+            || self
+                .width_px
+                .is_some_and(|value| !(1..=16_384).contains(&value))
+            || self
+                .height_px
+                .is_some_and(|value| !(1..=16_384).contains(&value))
+            || (self.reset_size && (self.width_px.is_some() || self.height_px.is_some()))
+            || (self.x_px.is_none()
+                && self.y_px.is_none()
+                && self.width_px.is_none()
+                && self.height_px.is_none()
+                && !self.reset_size
+                && self.rotation_deg.is_none()
+                && self.opacity.is_none()
+                && self.anchor_x_offset_px.is_none()
+                && self.anchor_y_offset_px.is_none()
+                && self.fit.is_none())
+        {
+            return Err(
+                "workbench transform is empty or outside the native inspector limits".to_owned(),
+            );
+        }
+
+        let mut visual = current.clone();
+        if let Some(x_px) = self.x_px {
+            visual.x_px = x_px;
+        }
+        if let Some(y_px) = self.y_px {
+            visual.y_px = y_px;
+        }
+        if self.reset_size {
+            visual.width_px = None;
+            visual.height_px = None;
+        } else {
+            if let Some(width_px) = self.width_px {
+                visual.width_px = Some(width_px);
+            }
+            if let Some(height_px) = self.height_px {
+                visual.height_px = Some(height_px);
+            }
+        }
+        if let Some(rotation_deg) = self.rotation_deg {
+            visual.rotation_deg = rotation_deg;
+        }
+        if let Some(opacity) = self.opacity {
+            visual.opacity = opacity;
+        }
+        if let Some(x_offset_px) = self.anchor_x_offset_px {
+            visual.anchor.x_offset_px = x_offset_px;
+        }
+        if let Some(y_offset_px) = self.anchor_y_offset_px {
+            visual.anchor.y_offset_px = y_offset_px;
+        }
+        if let Some(fit) = self.fit {
+            visual.fit = fit;
+        }
+        Ok(visual)
+    }
 }
 
 /// A deliberately typed subset of the native renderer's effects.
@@ -263,11 +394,11 @@ impl QiCutDeclarativeWorkbench {
         };
         let workbench: Self = serde_json::from_value(value.clone())
             .map_err(|e| format!("invalid native workbench: {e}"))?;
-        if !matches!(workbench.version, 1..=3)
+        if !matches!(workbench.version, 1..=4)
             || workbench.actions.is_empty()
             || workbench.actions.len() > 32
         {
-            return Err("native workbench requires version 1, 2 or 3 and 1–32 actions".to_owned());
+            return Err("native workbench requires version 1–4 and 1–32 actions".to_owned());
         }
         let mut ids = std::collections::HashSet::new();
         for action in &workbench.actions {
@@ -281,13 +412,16 @@ impl QiCutDeclarativeWorkbench {
                 || action.title.trim().is_empty()
                 || action.title.len() > 120
                 || action.title.chars().any(char::is_control)
-                || (action.effects.is_empty() && action.animations.is_empty())
+                || (action.effects.is_empty()
+                    && action.animations.is_empty()
+                    && action.transform.is_none())
                 || action.effects.len() > 16
                 || action.animations.len() > 16
                 || (workbench.version == 1 && !action.animations.is_empty())
+                || (workbench.version < 4 && action.transform.is_some())
             {
                 return Err(
-                    "native workbench action has invalid ID, title or effect count".to_owned(),
+                    "native workbench action has invalid ID, title or field count".to_owned(),
                 );
             }
             for effect in &action.effects {
@@ -364,6 +498,9 @@ impl QiCutDeclarativeWorkbench {
                     }
                 }
             }
+            if let Some(transform) = &action.transform {
+                transform.qicut_apply_to(&QiCutClipVisual::default())?;
+            }
         }
         Ok(Some(workbench))
     }
@@ -373,17 +510,29 @@ impl QiCutDeclarativeWorkbench {
         action_id: &str,
         clip_id: &str,
     ) -> Result<QiCutEditCommand, String> {
+        self.qicut_command_with_visual(action_id, clip_id, None)
+    }
+
+    fn qicut_command_with_visual(
+        &self,
+        action_id: &str,
+        clip_id: &str,
+        visual: Option<QiCutClipVisual>,
+    ) -> Result<QiCutEditCommand, String> {
         let action = self
             .actions
             .iter()
             .find(|a| a.id == action_id)
             .ok_or_else(|| "unknown workbench action".to_owned())?;
+        if action.transform.is_some() && visual.is_none() {
+            return Err("clip transform action requires a current project visual".to_owned());
+        }
         let effects = action
             .effects
             .iter()
             .map(QiCutWorkbenchEffect::qicut_effect)
             .collect::<Result<Vec<_>, _>>()?;
-        if action.animations.is_empty() {
+        if action.animations.is_empty() && visual.is_none() {
             Ok(QiCutEditCommand::AppendClipEffects {
                 clip_id: clip_id.to_owned(),
                 effects,
@@ -393,6 +542,7 @@ impl QiCutDeclarativeWorkbench {
                 clip_id: clip_id.to_owned(),
                 effects,
                 animations: action.animations.clone(),
+                visual,
             })
         }
     }
@@ -438,5 +588,34 @@ pub fn qicut_resolve_workbench_action(
     let manifest: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     let workbench = QiCutDeclarativeWorkbench::qicut_parse(&manifest)?
         .ok_or_else(|| "plugin has no declarative workbench".to_owned())?;
-    workbench.qicut_command(action_id, clip_id)
+    let action = workbench
+        .actions
+        .iter()
+        .find(|action| action.id == action_id)
+        .ok_or_else(|| "unknown workbench action".to_owned())?;
+    let visual = if let Some(transform) = &action.transform {
+        let project = store.snapshot().map_err(|error| error.to_string())?;
+        let mut selected = None;
+        for sequence in &project.sequences {
+            for track in &sequence.tracks {
+                if let Some(clip) = track.clips.iter().find(|clip| clip.id == clip_id) {
+                    if !matches!(track.kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay) {
+                        return Err(
+                            "static workbench transforms require a video or overlay clip"
+                                .to_owned(),
+                        );
+                    }
+                    selected = Some(transform.qicut_apply_to(&clip.visual)?);
+                    break;
+                }
+            }
+            if selected.is_some() {
+                break;
+            }
+        }
+        Some(selected.ok_or_else(|| format!("clip not found: {clip_id}"))?)
+    } else {
+        None
+    };
+    workbench.qicut_command_with_visual(action_id, clip_id, visual)
 }

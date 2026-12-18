@@ -1,6 +1,6 @@
 # QiCut Native Plugin SDK
 
-The QiCut plugin SDK is a data-only authoring contract for OpenFilm-shaped `openfilm.json` project plugins. It lets a plugin declare bounded native clip effects and animation actions, then apply them through the same QiCut project transaction used by the editor and MCP.
+The QiCut plugin SDK is a data-only authoring contract for OpenFilm-shaped `openfilm.json` project plugins. It lets a plugin declare bounded native clip effects, animation actions, and static transform patches, then apply them through the same QiCut project transaction used by the editor and MCP.
 
 This SDK does not load plugin binaries, JavaScript, HTML workbenches, package scripts, or arbitrary processes. A plugin's `workbench` field can route to one of QiCut's built-in native workspaces (`canvas`, `screening`, `color`, or `edit`); it does not register a custom UI. Remote HTTP MCP services must match a user-configured QiCut service, and local stdio servers must refer to a server trusted by the current Windows user.
 
@@ -8,7 +8,7 @@ This SDK does not load plugin binaries, JavaScript, HTML workbenches, package sc
 
 Each project plugin has a lowercase directory ID of 1–32 ASCII characters (`a-z`, `0-9`, and `-`) and an `openfilm.json` manifest no larger than 64 KiB. The manifest requires at least one localized `title`. Existing OpenFilm fields are preserved; QiCut validates the fields it consumes, including `requires` and the optional `native_workbench` extension.
 
-The native workbench supports versions 1–3, 1–32 actions, up to 16 effects and 16 animation tracks per action, and up to 128 ordered keyframes per track. Version 1 accepts effect-only actions. Version 2 adds clip animation tracks. Version 3 adds complete typed QiCut effects and FaceRetouch/indexed drop-shadow animation channels. All effect values use the project model's validators; the target clip, duration, mask, LUT and other project constraints are checked again when the action is applied.
+The native workbench supports versions 1–4, 1–32 actions, up to 16 effects and 16 animation tracks per action, and up to 128 ordered keyframes per track. Version 1 accepts effect-only actions. Version 2 adds clip animation tracks. Version 3 adds complete typed QiCut effects and FaceRetouch/indexed drop-shadow animation channels. Version 4 adds one bounded static transform patch per action for video and overlay clips. All effect values use the project model's validators; the target clip, duration, mask, LUT and other project constraints are checked again when the action is applied.
 
 Example manifest:
 
@@ -45,7 +45,29 @@ Example manifest:
 }
 ```
 
-Effects in one action append in order. Animation tracks in that action replace only the named clip property tracks. Effects and animation changes are committed together as one revision-checked, undoable operation.
+Effects in one action append in order. Animation tracks in that action replace only the named clip property tracks. Transform patches preserve unspecified visual fields. Effects, animation and transform changes are committed together as one revision-checked, undoable operation.
+
+A version 4 action may specify the inspector's static transform fields:
+
+```json
+{
+  "id": "center-frame",
+  "title": "Center and soften",
+  "transform": {
+    "x_px": 960,
+    "y_px": 540,
+    "width_px": 1920,
+    "height_px": 1080,
+    "rotation_deg": 0,
+    "opacity": 0.92,
+    "anchor_x_offset_px": 0,
+    "anchor_y_offset_px": 0,
+    "fit": "contain"
+  }
+}
+```
+
+Every field is optional, but the transform object must set at least one. Position and anchor offsets allow -65,536..65,536 px, size allows 1..16,384 px, rotation allows -36,000..36,000 degrees, and opacity allows 0..1. `reset_size: true` clears the explicit width and height and cannot be combined with either size field. `fit` uses the native `QiCutObjectFit` enum. A patch starts from the clip's latest visual state and changes only supplied fields.
 
 ## Validate before installation
 
@@ -73,4 +95,4 @@ The desktop exposes enabled actions under **Plugin Clip Actions**. MCP agents an
 
 ## Runtime boundary
 
-The declarative SDK provides native clip effect and animation actions. Arbitrary custom workbench components, JavaScript/HTML execution, native plugin DLL loading, and general local plugin runtimes are not supported. For external capabilities, package a normal MCP server separately and bind it through a user-configured HTTP service or trusted local stdio server ID. QiCut does not treat a manifest as authority to launch commands or access credentials.
+The declarative SDK provides native clip effect, animation, and static transform actions. Arbitrary custom workbench components, JavaScript/HTML execution, native plugin DLL loading, and general local plugin runtimes are not supported. For external capabilities, package a normal MCP server separately and bind it through a user-configured HTTP service or trusted local stdio server ID. QiCut does not treat a manifest as authority to launch commands or access credentials.
