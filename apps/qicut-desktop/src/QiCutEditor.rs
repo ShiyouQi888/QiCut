@@ -884,6 +884,15 @@ pub(super) enum QiCutDesktopFadeEdge {
     Out,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum QiCutDesktopPreviewQuality {
+    #[default]
+    Full,
+    Half,
+    Quarter,
+    Auto,
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum QiCutDesktopColorProperty {
     Temperature,
@@ -950,6 +959,12 @@ pub(super) struct QiCutDesktopState {
     pub(super) review_reply_scroll: usize,
     pub(super) review_reply_wheel_remainder: i32,
     pub(super) review_region_preview: Option<(String, QiCutReviewRegion)>,
+    pub(super) preview_zoom_percent: u16,
+    pub(super) preview_pan_x: i32,
+    pub(super) preview_pan_y: i32,
+    pub(super) preview_pan_drag: Option<QiCutPreviewPanDrag>,
+    pub(super) preview_quality: QiCutDesktopPreviewQuality,
+    pub(super) preview_fullscreen: bool,
     review_region_drag: Option<QiCutReviewRegionDrag>,
     pub(super) selected_asset_id: Option<String>,
     pub(super) selected_asset_ids: Vec<String>,
@@ -1845,6 +1860,16 @@ pub(super) struct QiCutTimelineHandPan {
     timeline_width_px: i32,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct QiCutPreviewPanDrag {
+    start_x: i32,
+    start_y: i32,
+    origin_x: i32,
+    origin_y: i32,
+    max_x: i32,
+    max_y: i32,
+}
+
 pub(super) struct QiCutTimelineKeyframeDrag {
     sequence_id: String,
     anchor_track_id: String,
@@ -2102,6 +2127,7 @@ struct QiCutPlaybackJob {
     start_us: u64,
     duration_us: u64,
     frame_rate: QiCutRational,
+    preview_scale: Option<f64>,
     cancel: Arc<AtomicBool>,
     clock_us: Arc<AtomicU64>,
     audio_started: Arc<AtomicBool>,
@@ -9295,6 +9321,130 @@ pub(super) fn qicut_set_playhead(playhead_us: u64) {
         state.selected_caption_id = None;
         state.status = format!("Playhead: {:.3} seconds", playhead_us as f64 / 1_000_000.0);
     }
+}
+
+pub(super) fn qicut_set_preview_zoom_percent(percent: u16) {
+    if let Some(mut state) = qicut_lock_state() {
+        state.preview_zoom_percent = if percent == 0 {
+            0
+        } else {
+            percent.clamp(25, 200)
+        };
+        state.preview_pan_x = 0;
+        state.preview_pan_y = 0;
+        state.preview_pan_drag = None;
+        state.status = if state.preview_zoom_percent == 0 {
+            "Program monitor zoom: Fit".to_owned()
+        } else {
+            format!("Program monitor zoom: {}%", state.preview_zoom_percent)
+        };
+    }
+}
+
+pub(super) fn qicut_set_preview_quality(quality: QiCutDesktopPreviewQuality) {
+    if let Some(mut state) = qicut_lock_state() {
+        state.preview_quality = quality;
+        state.status = format!("Program monitor quality: {}", quality.label());
+    }
+}
+
+impl QiCutDesktopPreviewQuality {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Full => "Full",
+            Self::Half => "Half",
+            Self::Quarter => "Quarter",
+            Self::Auto => "Auto",
+        }
+    }
+}
+
+fn qicut_preview_quality_scale(
+    project: &QiCutProject,
+    sequence_id: &str,
+    quality: QiCutDesktopPreviewQuality,
+) -> Option<f64> {
+    match quality {
+        QiCutDesktopPreviewQuality::Full => Some(1.0),
+        QiCutDesktopPreviewQuality::Half => Some(0.5),
+        QiCutDesktopPreviewQuality::Quarter => Some(0.25),
+        QiCutDesktopPreviewQuality::Auto => project
+            .sequences
+            .iter()
+            .find(|sequence| sequence.id == sequence_id)
+            .map(|sequence| {
+                (1280.0 / f64::from(sequence.width))
+                    .min(720.0 / f64::from(sequence.height))
+                    .clamp(0.1, 1.0)
+            })
+            .filter(|scale| *scale < 1.0),
+    }
+}
+
+pub(super) fn qicut_preview_fullscreen_active() -> bool {
+    qicut_lock_state().is_some_and(|state| state.preview_fullscreen)
+}
+
+pub(super) fn qicut_set_preview_fullscreen(active: bool) {
+    if let Some(mut state) = qicut_lock_state() {
+        state.preview_fullscreen = active;
+        state.preview_pan_drag = None;
+    }
+}
+
+pub(super) fn qicut_begin_preview_pan(
+    cursor_x: i32,
+    cursor_y: i32,
+    max_pan_x: i32,
+    max_pan_y: i32,
+) -> bool {
+    let Some(mut state) = qicut_lock_state() else {
+        return false;
+    };
+    if state.preview_zoom_percent == 0 || state.preview.is_none() {
+        return false;
+    }
+    state.preview_pan_drag = Some(QiCutPreviewPanDrag {
+        start_x: cursor_x,
+        start_y: cursor_y,
+        origin_x: state.preview_pan_x,
+        origin_y: state.preview_pan_y,
+        max_x: max_pan_x.max(0),
+        max_y: max_pan_y.max(0),
+    });
+    true
+}
+
+pub(super) fn qicut_update_preview_pan(cursor_x: i32, cursor_y: i32) {
+    if let Some(mut state) = qicut_lock_state()
+        && let Some(drag) = state.preview_pan_drag
+    {
+        state.preview_pan_x = drag
+            .origin_x
+            .saturating_add(cursor_x.saturating_sub(drag.start_x))
+            .clamp(-drag.max_x, drag.max_x);
+        state.preview_pan_y = drag
+            .origin_y
+            .saturating_add(cursor_y.saturating_sub(drag.start_y))
+            .clamp(-drag.max_y, drag.max_y);
+    }
+}
+
+pub(super) fn qicut_finish_preview_pan(cursor_x: i32, cursor_y: i32) {
+    qicut_update_preview_pan(cursor_x, cursor_y);
+    if let Some(mut state) = qicut_lock_state() {
+        state.preview_pan_drag = None;
+    }
+}
+
+pub(super) fn qicut_cancel_preview_pan() {
+    if let Some(mut state) = qicut_lock_state() {
+        state.preview_pan_drag = None;
+    }
+}
+
+pub(super) fn qicut_preview_pan_active() -> bool {
+    qicut_lock_state().is_some_and(|state| state.preview_pan_drag.is_some())
 }
 
 pub(super) fn qicut_set_timeline_hand_tool(enabled: bool) {
@@ -29825,7 +29975,7 @@ pub(super) fn qicut_spawn_preview(hwnd: HWND) -> Result<(), String> {
     qicut_clear_timeline_skim_preview();
     qicut_stop_playback();
     // Use the same revision as the displayed timeline, without blocking on the file lock.
-    let (store, project, sequence_id, time_us) = {
+    let (store, project, sequence_id, time_us, preview_quality) = {
         let state = qicut_lock_state().ok_or("QiCut editor state is unavailable")?;
         (
             state.store.clone().ok_or("Open a project first")?,
@@ -29835,12 +29985,13 @@ pub(super) fn qicut_spawn_preview(hwnd: HWND) -> Result<(), String> {
                 .clone()
                 .ok_or("Select a sequence first")?,
             state.playhead_us,
+            state.preview_quality,
         )
     };
     qicut_mark_busy("Rendering preview frame…")?;
     let hwnd_token = hwnd as usize;
     thread::spawn(move || {
-        let result = qicut_render_preview(&store, &project, &sequence_id, time_us);
+        let result = qicut_render_preview(&store, &project, &sequence_id, time_us, preview_quality);
         if let Some(mut state) = qicut_lock_state() {
             state.busy = false;
             if state.manifest_path.as_deref() == Some(store.manifest_path())
@@ -29933,6 +30084,10 @@ fn qicut_start_playback_with_range(
     marked_range: Option<QiCutPlaybackRange>,
 ) -> Result<bool, String> {
     let (store, mut project, sequence_id) = qicut_operation_context()?;
+    let preview_quality = qicut_lock_state()
+        .map(|state| state.preview_quality)
+        .unwrap_or_default();
+    let preview_scale = qicut_preview_quality_scale(&project, &sequence_id, preview_quality);
     let solo_track_ids = qicut_lock_state()
         .map(|state| state.playback_solo_track_ids.clone())
         .unwrap_or_default();
@@ -30029,6 +30184,7 @@ fn qicut_start_playback_with_range(
             start_us,
             duration_us: playback_end_us,
             frame_rate: sequence_frame_rate,
+            preview_scale,
             cancel,
             clock_us,
             audio_started,
@@ -30378,6 +30534,7 @@ fn qicut_playback_worker(job: QiCutPlaybackJob) {
         start_us,
         duration_us,
         frame_rate,
+        preview_scale,
         cancel,
         clock_us,
         audio_started,
@@ -30395,15 +30552,22 @@ fn qicut_playback_worker(job: QiCutPlaybackJob) {
         }
     };
     let renderer = QiCutRenderEngine::from_environment();
-    let session =
-        match runtime.block_on(renderer.prepare_render_session(&store, &project, &sequence_id)) {
-            Ok(session) => session,
-            Err(error) => {
-                cancel.store(true, Ordering::Release);
-                let _ = sender.send(Err(error.to_string()));
-                return;
-            }
-        };
+    let session = match runtime.block_on(renderer.prepare_render_session_with_options(
+        &store,
+        &project,
+        &sequence_id,
+        QiCutRenderOptions {
+            scale: preview_scale,
+            ..QiCutRenderOptions::default()
+        },
+    )) {
+        Ok(session) => session,
+        Err(error) => {
+            cancel.store(true, Ordering::Release);
+            let _ = sender.send(Err(error.to_string()));
+            return;
+        }
+    };
     if cancel.load(Ordering::Acquire) {
         return;
     }
@@ -30746,13 +30910,15 @@ fn qicut_render_preview(
     project: &QiCutProject,
     sequence_id: &str,
     time_us: u64,
+    quality: QiCutDesktopPreviewQuality,
 ) -> Result<QiCutUiOperationResult, String> {
-    let (mut preview, _) = qicut_render_preview_frame(
+    let (mut preview, _) = qicut_render_preview_frame_with_quality(
         store,
         project,
         sequence_id,
         time_us,
         "exports/qicut-desktop-preview.png",
+        quality,
     )?;
     preview.program_source = Some((project.revision, sequence_id.to_owned()));
     Ok(QiCutUiOperationResult {
@@ -30775,21 +30941,29 @@ fn qicut_render_preview_frame(
     time_us: u64,
     output_relative_path: &str,
 ) -> Result<(QiCutPreviewFrame, PathBuf), String> {
+    qicut_render_preview_frame_with_quality(
+        store,
+        project,
+        sequence_id,
+        time_us,
+        output_relative_path,
+        QiCutDesktopPreviewQuality::Auto,
+    )
+}
+
+fn qicut_render_preview_frame_with_quality(
+    store: &QiCutProjectStore,
+    project: &QiCutProject,
+    sequence_id: &str,
+    time_us: u64,
+    output_relative_path: &str,
+    quality: QiCutDesktopPreviewQuality,
+) -> Result<(QiCutPreviewFrame, PathBuf), String> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .map_err(|error| error.to_string())?;
-    // Keep interactive frames bounded while preserving the sequence coordinate system.
-    let scale = project
-        .sequences
-        .iter()
-        .find(|sequence| sequence.id == sequence_id)
-        .map(|sequence| {
-            (1280.0 / f64::from(sequence.width))
-                .min(720.0 / f64::from(sequence.height))
-                .clamp(0.1, 1.0)
-        })
-        .filter(|scale| *scale < 1.0);
+    let scale = qicut_preview_quality_scale(project, sequence_id, quality);
     let result = runtime
         .block_on(
             QiCutRenderEngine::from_environment().render_frame_with_scale(

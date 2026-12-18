@@ -190,12 +190,83 @@ unsafe fn qicut_draw_workspace_contents(
     client: &RECT,
     state: &QiCutDesktopState,
 ) {
+    let width = client.right.max(0);
+    let height = client.bottom.max(0);
+    if state.preview_fullscreen {
+        let viewer = RECT {
+            left: 0,
+            top: 0,
+            right: width,
+            bottom: (height - 72).max(1),
+        };
+        unsafe {
+            SetBkMode(hdc, TRANSPARENT as i32);
+            qicut_fill_rect(hdc, *client, QICUT_CANVAS);
+            if let Some(preview) = state.preview.as_ref() {
+                let image_rect =
+                    super::qicut_workspace_layout::qicut_program_image_bounds_for_zoom(
+                        viewer,
+                        preview.width,
+                        preview.height,
+                        state.preview_zoom_percent,
+                        state.preview_pan_x,
+                        state.preview_pan_y,
+                    )
+                    .unwrap_or(viewer);
+                let saved_dc = SaveDC(hdc);
+                if saved_dc != 0 {
+                    IntersectClipRect(hdc, viewer.left, viewer.top, viewer.right, viewer.bottom);
+                }
+                qicut_draw_frame(hdc, preview, &image_rect);
+                qicut_draw_title_safe_guide(
+                    hdc,
+                    super::qicut_workspace_layout::qicut_title_safe_bounds(image_rect),
+                );
+                if saved_dc != 0 {
+                    RestoreDC(hdc, saved_dc);
+                }
+            } else {
+                qicut_draw_text(
+                    hdc,
+                    28,
+                    32,
+                    "Render a frame to preview the current edit.",
+                    QICUT_TEXT_MUTED,
+                );
+            }
+            qicut_fill_rect(
+                hdc,
+                RECT {
+                    left: 0,
+                    top: height.saturating_sub(72),
+                    right: width,
+                    bottom: height,
+                },
+                QICUT_PANEL,
+            );
+            qicut_draw_text(
+                hdc,
+                20,
+                height.saturating_sub(42),
+                "Esc  Exit full screen",
+                QICUT_TEXT_MUTED,
+            );
+            if let Some(sequence) = qicut_selected_sequence(state) {
+                qicut_draw_text(
+                    hdc,
+                    width.saturating_sub(220),
+                    24,
+                    &format!("{} · {}×{}", sequence.name, sequence.width, sequence.height),
+                    QICUT_TEXT_MUTED,
+                );
+            }
+        }
+        return;
+    }
     if state.canvas_panel_open {
         unsafe { qicut_draw_canvas_workspace(hdc, client, state) };
         return;
     }
-    let width = client.right.max(0);
-    let height = client.bottom.max(0);
     let left_width = super::qicut_media_panel_width();
     let right_width = super::qicut_editor::qicut_inspector_panel_width(width);
     let toolbar_bottom = 46;
@@ -1919,17 +1990,30 @@ unsafe fn qicut_draw_preview_panel(
         );
         qicut_fill_rect(hdc, frame_rect, QICUT_CANVAS);
         if let Some(preview) = preview {
-            qicut_draw_frame(hdc, preview, &frame_rect);
-            if let Some(image) = super::qicut_workspace_layout::qicut_program_image_bounds(
+            let image_rect = super::qicut_workspace_layout::qicut_program_image_bounds_for_zoom(
                 frame_rect,
                 preview.width,
                 preview.height,
-            ) {
-                qicut_draw_title_safe_guide(
+                state.preview_zoom_percent,
+                state.preview_pan_x,
+                state.preview_pan_y,
+            )
+            .unwrap_or(frame_rect);
+            let saved_dc = SaveDC(hdc);
+            if saved_dc != 0 {
+                IntersectClipRect(
                     hdc,
-                    super::qicut_workspace_layout::qicut_title_safe_bounds(image),
+                    frame_rect.left,
+                    frame_rect.top,
+                    frame_rect.right,
+                    frame_rect.bottom,
                 );
             }
+            qicut_draw_frame(hdc, preview, &image_rect);
+            qicut_draw_title_safe_guide(
+                hdc,
+                super::qicut_workspace_layout::qicut_title_safe_bounds(image_rect),
+            );
             if skim_target_us.is_some()
                 && let Some(error) = state.timeline_skim_error.as_deref()
             {
@@ -1946,13 +2030,13 @@ unsafe fn qicut_draw_preview_panel(
                     .or_else(|| qicut_editor::qicut_selected_composition_layer_overlay(state))
                     .or_else(|| qicut_editor::qicut_selected_clip_transform_overlay(state));
                 if let Some(overlay) = layer_overlay {
-                    qicut_draw_composition_layer_overlay(hdc, preview, &frame_rect, overlay);
+                    qicut_draw_composition_layer_overlay(hdc, preview, &image_rect, overlay);
                 }
                 if let Some(overlay) = qicut_editor::qicut_selected_clip_crop_overlay(state) {
-                    qicut_draw_clip_crop_overlay(hdc, preview, &frame_rect, overlay);
+                    qicut_draw_clip_crop_overlay(hdc, preview, &image_rect, overlay);
                 }
                 if let Some(overlay) = qicut_editor::qicut_selected_clip_mask_overlay(state) {
-                    qicut_draw_clip_mask_overlay(hdc, preview, &frame_rect, overlay);
+                    qicut_draw_clip_mask_overlay(hdc, preview, &image_rect, overlay);
                 }
                 let selected_note_id = state.selected_review_annotation_id.as_ref();
                 let selected_region = state
@@ -1972,8 +2056,11 @@ unsafe fn qicut_draw_preview_panel(
                 if state.review_panel_open
                     && let Some(region) = selected_region
                 {
-                    qicut_draw_review_region(hdc, preview, &frame_rect, region);
+                    qicut_draw_review_region(hdc, preview, &image_rect, region);
                 }
+            }
+            if saved_dc != 0 {
+                RestoreDC(hdc, saved_dc);
             }
         } else if state.project.is_none() {
             qicut_draw_welcome_monitor(hdc, frame_rect);

@@ -119,19 +119,19 @@ use windows_sys::Win32::{
             CBN_SELENDCANCEL, CBN_SELENDOK, CBS_DROPDOWNLIST, CBS_HASSTRINGS, CS_DBLCLKS,
             CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreatePopupMenu, CreateWindowExW,
             DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW, EN_CHANGE,
-            ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_WANTRETURN, GetClientRect,
-            GetCursorPos, GetDlgItem, GetMessageW, GetWindowTextLengthW, GetWindowTextW, HMENU,
-            HTCAPTION, HTCLIENT, IDC_ARROW, IDYES, IsZoomed, KillTimer, LoadCursorW,
-            MB_ICONWARNING, MB_YESNO, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING,
-            MSG, MessageBoxW, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW, SW_HIDE,
-            SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, SendMessageW,
-            SetTimer, SetWindowTextW, ShowWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
-            TranslateMessage, WM_CAPTURECHANGED, WM_CHAR, WM_COMMAND, WM_CREATE, WM_CTLCOLOREDIT,
-            WM_DESTROY, WM_DRAWITEM, WM_DROPFILES, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-            WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST,
-            WM_NCLBUTTONDOWN, WM_PAINT, WM_RBUTTONDOWN, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER,
-            WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_CLIENTEDGE, WS_OVERLAPPEDWINDOW,
-            WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+            ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_WANTRETURN, EnumChildWindows,
+            GetClientRect, GetCursorPos, GetDlgCtrlID, GetDlgItem, GetMessageW,
+            GetWindowTextLengthW, GetWindowTextW, HMENU, HTCAPTION, HTCLIENT, IDC_ARROW, IDYES,
+            IsZoomed, KillTimer, LoadCursorW, MB_ICONWARNING, MB_YESNO, MF_CHECKED, MF_GRAYED,
+            MF_POPUP, MF_SEPARATOR, MF_STRING, MSG, MessageBoxW, MoveWindow, PostMessageW,
+            PostQuitMessage, RegisterClassW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
+            SW_SHOW, SW_SHOWMAXIMIZED, SendMessageW, SetTimer, SetWindowTextW, ShowWindow,
+            TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_CAPTURECHANGED,
+            WM_CHAR, WM_COMMAND, WM_CREATE, WM_CTLCOLOREDIT, WM_DESTROY, WM_DRAWITEM, WM_DROPFILES,
+            WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL,
+            WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_PAINT,
+            WM_RBUTTONDOWN, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSW, WS_BORDER, WS_CAPTION,
+            WS_CHILD, WS_EX_CLIENTEDGE, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
         },
     },
 };
@@ -174,6 +174,7 @@ const QICUT_MENU_ROLL_START_LATER: u32 = 0xD513;
 const QICUT_MENU_ROLL_END_EARLIER: u32 = 0xD514;
 const QICUT_MENU_ROLL_END_LATER: u32 = 0xD515;
 static QICUT_MOUSE_LEAVE_TRACKED: AtomicBool = AtomicBool::new(false);
+static QICUT_PREVIEW_FULLSCREEN_RESTORE_MAXIMIZED: AtomicBool = AtomicBool::new(false);
 pub(super) const QICUT_WM_REFRESH: u32 = 0x8000 + 41;
 pub(super) const QICUT_WM_CAPTION_BATCH_SELECTION: u32 = 0x8000 + 48;
 const QICUT_WM_CANVAS_GENERATION_FINISHED: u32 = 0x8000 + 42;
@@ -457,6 +458,11 @@ const QICUT_CONTROL_REVIEW_REPLY_ADD: u16 = 4261;
 const QICUT_CONTROL_REVIEW_REPLY_DELETE: u16 = 4262;
 const QICUT_CONTROL_PREVIEW_PREV_FRAME: u16 = 4247;
 const QICUT_CONTROL_PREVIEW_NEXT_FRAME: u16 = 4248;
+const QICUT_CONTROL_PREVIEW_FIT: u16 = 4460;
+const QICUT_CONTROL_PREVIEW_QUALITY: u16 = 4461;
+const QICUT_CONTROL_PREVIEW_FULLSCREEN: u16 = 4462;
+const QICUT_MENU_PREVIEW_ZOOM_BASE: u16 = 4470;
+const QICUT_MENU_PREVIEW_QUALITY_BASE: u16 = 4480;
 const QICUT_CONTROL_CANVAS_BOARD: u16 = 4250;
 const QICUT_CONTROL_CANVAS_NEW_BOARD: u16 = 4251;
 const QICUT_CONTROL_CANVAS_NEW_NOTE: u16 = 4252;
@@ -720,10 +726,14 @@ unsafe extern "system" fn qicut_window_proc(
                 qicut_layout_canvas_controls(hwnd);
                 qicut_layout_keyframe_controls(hwnd);
                 qicut_layout_text_animation_controls(hwnd);
+                qicut_apply_preview_fullscreen_child_visibility(hwnd);
                 0
             }
             WM_NCCALCSIZE => 0,
             WM_NCHITTEST => {
+                if qicut_editor::qicut_preview_fullscreen_active() {
+                    return HTCLIENT as LRESULT;
+                }
                 let mut point = POINT {
                     x: lparam as i16 as i32,
                     y: (lparam >> 16) as i16 as i32,
@@ -992,6 +1002,7 @@ unsafe extern "system" fn qicut_window_proc(
                 qicut_layout_canvas_controls(hwnd);
                 qicut_layout_keyframe_controls(hwnd);
                 qicut_layout_text_animation_controls(hwnd);
+                qicut_apply_preview_fullscreen_child_visibility(hwnd);
                 qicut_sync_playback_button(hwnd);
                 qicut_sync_review_button(hwnd);
                 qicut_sync_canvas_button(hwnd);
@@ -1023,6 +1034,14 @@ unsafe extern "system" fn qicut_window_proc(
                 }
             }
             WM_LBUTTONDOWN => {
+                if qicut_editor::qicut_preview_fullscreen_active() {
+                    if GetKeyState(VK_SHIFT as i32) < 0 && qicut_begin_preview_pan_at(hwnd, lparam)
+                    {
+                        SetCapture(hwnd);
+                        InvalidateRect(hwnd, null(), 0);
+                    }
+                    return 0;
+                }
                 let y = (lparam >> 16) as i16 as i32;
                 if qicut_window_chrome::qicut_is_chrome_drag_point(y) {
                     ReleaseCapture();
@@ -1033,6 +1052,11 @@ unsafe extern "system" fn qicut_window_proc(
                     return 0;
                 }
                 if qicut_begin_timeline_hand_pan_at(hwnd, lparam) {
+                    SetCapture(hwnd);
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
+                if GetKeyState(VK_SHIFT as i32) < 0 && qicut_begin_preview_pan_at(hwnd, lparam) {
                     SetCapture(hwnd);
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
@@ -1164,9 +1188,11 @@ unsafe extern "system" fn qicut_window_proc(
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
                 }
-                if let Some(image_rect) = qicut_review_image_rect(hwnd) {
-                    let screen_x = (lparam as i16) as i32;
-                    let screen_y = ((lparam >> 16) as i16) as i32;
+                let screen_x = (lparam as i16) as i32;
+                let screen_y = ((lparam >> 16) as i16) as i32;
+                if qicut_preview_viewport_contains(hwnd, screen_x, screen_y)
+                    && let Some(image_rect) = qicut_review_image_rect(hwnd)
+                {
                     match qicut_editor::qicut_begin_selected_clip_crop_drag(
                         image_rect, screen_x, screen_y,
                     ) {
@@ -1279,7 +1305,9 @@ unsafe extern "system" fn qicut_window_proc(
                         }
                     }
                 }
-                if qicut_begin_review_region_drag(hwnd, lparam) {
+                if qicut_preview_viewport_contains(hwnd, screen_x, screen_y)
+                    && qicut_begin_review_region_drag(hwnd, lparam)
+                {
                     SetCapture(hwnd);
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
@@ -1390,6 +1418,16 @@ unsafe extern "system" fn qicut_window_proc(
                 0
             }
             WM_MOUSEMOVE => {
+                if qicut_editor::qicut_preview_fullscreen_active() {
+                    if qicut_editor::qicut_preview_pan_active() {
+                        qicut_editor::qicut_update_preview_pan(
+                            (lparam as i16) as i32,
+                            ((lparam >> 16) as i16) as i32,
+                        );
+                        InvalidateRect(hwnd, null(), 0);
+                    }
+                    return 0;
+                }
                 if QICUT_ZOOM_DRAG.load(Ordering::Relaxed) {
                     qicut_zoom_bar_input(hwnd, lparam, true);
                     return 0;
@@ -1397,6 +1435,14 @@ unsafe extern "system" fn qicut_window_proc(
                 qicut_track_mouse_leave(hwnd);
                 let mut client = RECT::default();
                 GetClientRect(hwnd, &mut client);
+                if qicut_editor::qicut_preview_pan_active() {
+                    qicut_editor::qicut_update_preview_pan(
+                        (lparam as i16) as i32,
+                        ((lparam >> 16) as i16) as i32,
+                    );
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
                 if qicut_editor::qicut_timeline_hand_pan_active() {
                     qicut_editor::qicut_update_timeline_hand_pan((lparam as i16) as i32);
                     InvalidateRect(hwnd, null(), 0);
@@ -1728,6 +1774,10 @@ unsafe extern "system" fn qicut_window_proc(
                     qicut_editor::qicut_cancel_timeline_hand_pan();
                     InvalidateRect(hwnd, null(), 0);
                 }
+                if qicut_editor::qicut_preview_pan_active() {
+                    qicut_editor::qicut_cancel_preview_pan();
+                    InvalidateRect(hwnd, null(), 0);
+                }
                 if qicut_canvas_viewport::qicut_cancel_canvas_minimap_drag() {
                     InvalidateRect(hwnd, null(), 0);
                 }
@@ -1841,9 +1891,29 @@ unsafe extern "system" fn qicut_window_proc(
                 0
             }
             WM_LBUTTONUP => {
+                if qicut_editor::qicut_preview_fullscreen_active() {
+                    if qicut_editor::qicut_preview_pan_active() {
+                        qicut_editor::qicut_finish_preview_pan(
+                            (lparam as i16) as i32,
+                            ((lparam >> 16) as i16) as i32,
+                        );
+                        ReleaseCapture();
+                        InvalidateRect(hwnd, null(), 0);
+                    }
+                    return 0;
+                }
                 if QICUT_ZOOM_DRAG.swap(false, Ordering::Relaxed) {
                     qicut_zoom_bar_input(hwnd, lparam, true);
                     ReleaseCapture();
+                    return 0;
+                }
+                if qicut_editor::qicut_preview_pan_active() {
+                    qicut_editor::qicut_finish_preview_pan(
+                        (lparam as i16) as i32,
+                        ((lparam >> 16) as i16) as i32,
+                    );
+                    ReleaseCapture();
+                    InvalidateRect(hwnd, null(), 0);
                     return 0;
                 }
                 if qicut_editor::qicut_timeline_hand_pan_active() {
@@ -2304,6 +2374,9 @@ unsafe extern "system" fn qicut_window_proc(
                 0
             }
             WM_RBUTTONDOWN => {
+                if qicut_editor::qicut_preview_fullscreen_active() {
+                    return 0;
+                }
                 if qicut_editor::qicut_clear_timeline_skim_preview() {
                     InvalidateRect(hwnd, null(), 0);
                 }
@@ -2466,6 +2539,12 @@ unsafe extern "system" fn qicut_window_proc(
                 0
             }
             WM_KEYDOWN => {
+                if wparam as u32 == u32::from(VK_ESCAPE)
+                    && qicut_editor::qicut_preview_fullscreen_active()
+                {
+                    qicut_toggle_preview_fullscreen(hwnd);
+                    return 0;
+                }
                 if wparam as u32 == u32::from(VK_ESCAPE)
                     && qicut_editor::qicut_cancel_canvas_node_resize()
                 {
@@ -2691,6 +2770,7 @@ unsafe extern "system" fn qicut_window_proc(
                 DefWindowProcW(hwnd, message, wparam, lparam)
             }
             WM_PAINT => {
+                qicut_apply_preview_fullscreen_child_visibility(hwnd);
                 qicut_editor::qicut_request_media_thumbnails(hwnd);
                 qicut_editor::qicut_request_color_shot_thumbnails(hwnd);
                 qicut_editor::qicut_request_local_media_grid_thumbnails(hwnd);
@@ -2873,6 +2953,9 @@ unsafe fn qicut_create_preview_controls(hwnd: HWND) {
     for (id, label) in [
         (QICUT_CONTROL_PREVIEW_PREV_FRAME, "Prev frame"),
         (QICUT_CONTROL_PREVIEW_NEXT_FRAME, "Next frame"),
+        (QICUT_CONTROL_PREVIEW_FIT, "Fit"),
+        (QICUT_CONTROL_PREVIEW_QUALITY, "Full"),
+        (QICUT_CONTROL_PREVIEW_FULLSCREEN, "⛶"),
     ] {
         unsafe {
             CreateWindowExW(
@@ -6799,6 +6882,57 @@ unsafe fn qicut_fit_canvas_in_window(hwnd: HWND) {
     unsafe { InvalidateRect(hwnd, null(), 0) };
 }
 
+unsafe extern "system" fn qicut_hide_non_preview_child(child: HWND, _data: LPARAM) -> i32 {
+    let id = unsafe { GetDlgCtrlID(child) } as u16;
+    if !matches!(
+        id,
+        QICUT_BUTTON_PLAY_PAUSE
+            | QICUT_CONTROL_PREVIEW_PREV_FRAME
+            | QICUT_CONTROL_PREVIEW_NEXT_FRAME
+            | QICUT_CONTROL_PREVIEW_FIT
+            | QICUT_CONTROL_PREVIEW_QUALITY
+            | QICUT_CONTROL_PREVIEW_FULLSCREEN
+    ) {
+        unsafe { ShowWindow(child, SW_HIDE) };
+    }
+    1
+}
+
+unsafe fn qicut_apply_preview_fullscreen_child_visibility(hwnd: HWND) {
+    if qicut_editor::qicut_preview_fullscreen_active() {
+        unsafe { EnumChildWindows(hwnd, Some(qicut_hide_non_preview_child), 0) };
+    }
+}
+
+unsafe fn qicut_toggle_preview_fullscreen(hwnd: HWND) {
+    if qicut_editor::qicut_preview_fullscreen_active() {
+        qicut_editor::qicut_set_preview_fullscreen(false);
+        let restore_maximized = QICUT_PREVIEW_FULLSCREEN_RESTORE_MAXIMIZED.load(Ordering::Acquire);
+        unsafe {
+            ShowWindow(
+                hwnd,
+                if restore_maximized {
+                    SW_MAXIMIZE
+                } else {
+                    SW_RESTORE
+                },
+            );
+        }
+    } else {
+        QICUT_PREVIEW_FULLSCREEN_RESTORE_MAXIMIZED
+            .store(unsafe { IsZoomed(hwnd) } != 0, Ordering::Release);
+        qicut_editor::qicut_set_preview_fullscreen(true);
+        unsafe { ShowWindow(hwnd, SW_MAXIMIZE) };
+    }
+    unsafe {
+        SetFocus(hwnd);
+        qicut_layout_toolbar(hwnd);
+        qicut_layout_preview_controls(hwnd);
+        qicut_apply_preview_fullscreen_child_visibility(hwnd);
+        InvalidateRect(hwnd, null(), 0);
+    }
+}
+
 unsafe fn qicut_layout_preview_controls(hwnd: HWND) {
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
@@ -6816,20 +6950,166 @@ unsafe fn qicut_layout_preview_controls(hwnd: HWND) {
     let prev = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_PREVIEW_PREV_FRAME)) };
     let next = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_PREVIEW_NEXT_FRAME)) };
     let play = unsafe { GetDlgItem(hwnd, i32::from(QICUT_BUTTON_PLAY_PAUSE)) };
+    let fit = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_PREVIEW_FIT)) };
+    let quality = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_PREVIEW_QUALITY)) };
+    let fullscreen = unsafe { GetDlgItem(hwnd, i32::from(QICUT_CONTROL_PREVIEW_FULLSCREEN)) };
     let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
     let left = qicut_media_panel_width();
-    let center = ((left + preview_right) / 2)
-        .max(left + 290)
-        .min(preview_right - 80);
+    let preview_fullscreen = qicut_editor::qicut_preview_fullscreen_active();
+    let center = if preview_fullscreen {
+        client.right / 2
+    } else {
+        ((left + preview_right) / 2)
+            .max(left + 290)
+            .min(preview_right - 80)
+    };
+    let controls_y = if preview_fullscreen {
+        client.bottom - 60
+    } else {
+        timeline_top - 39
+    };
+    let controls_right = if preview_fullscreen {
+        client.right
+    } else {
+        preview_right
+    };
+    let quality_label = qicut_editor::qicut_lock_state()
+        .map(|state| state.preview_quality.label())
+        .unwrap_or("Full");
+    let zoom_label = qicut_editor::qicut_lock_state().map_or(0, |state| state.preview_zoom_percent);
+    let fit_label = if zoom_label == 0 {
+        "Fit ▾".to_owned()
+    } else {
+        format!("{zoom_label}% ▾")
+    };
     unsafe {
-        MoveWindow(prev, center - 68, timeline_top - 39, 32, 30, 1);
-        MoveWindow(play, center - 20, timeline_top - 44, 40, 40, 1);
-        MoveWindow(next, center + 36, timeline_top - 39, 32, 30, 1);
+        MoveWindow(prev, center - 68, controls_y, 32, 30, 1);
+        MoveWindow(play, center - 20, controls_y - 5, 40, 40, 1);
+        MoveWindow(next, center + 36, controls_y, 32, 30, 1);
+        MoveWindow(fit, controls_right - 278, controls_y + 3, 72, 28, 1);
+        MoveWindow(quality, controls_right - 198, controls_y + 3, 78, 28, 1);
+        MoveWindow(fullscreen, controls_right - 112, controls_y + 3, 34, 28, 1);
+        SetWindowTextW(fit, qicut_wide(&fit_label).as_ptr());
+        SetWindowTextW(quality, qicut_wide(&format!("{quality_label} ▾")).as_ptr());
+        SetWindowTextW(fullscreen, qicut_wide("⛶").as_ptr());
         let visibility = if has_sequence { SW_SHOW } else { SW_HIDE };
         ShowWindow(prev, visibility);
         ShowWindow(next, visibility);
         ShowWindow(play, visibility);
+        let viewer_controls_visible =
+            if has_sequence && (preview_fullscreen || preview_right - left >= 820) {
+                SW_SHOW
+            } else {
+                SW_HIDE
+            };
+        ShowWindow(fit, viewer_controls_visible);
+        ShowWindow(quality, viewer_controls_visible);
+        ShowWindow(fullscreen, viewer_controls_visible);
     }
+}
+
+fn qicut_show_preview_zoom_menu(hwnd: HWND) -> Result<(), String> {
+    let current = qicut_editor::qicut_lock_state().map_or(0, |state| state.preview_zoom_percent);
+    let choices = [
+        (0, "Fit"),
+        (50, "50%"),
+        (75, "75%"),
+        (100, "100%"),
+        (125, "125%"),
+        (150, "150%"),
+        (200, "200%"),
+    ];
+    let menu = unsafe { CreatePopupMenu() };
+    if menu.is_null() {
+        return Err("Windows could not create the preview zoom menu".to_owned());
+    }
+    for (index, (percent, label)) in choices.into_iter().enumerate() {
+        let flags = MF_STRING | if current == percent { MF_CHECKED } else { 0 };
+        unsafe {
+            AppendMenuW(
+                menu,
+                flags,
+                usize::from(QICUT_MENU_PREVIEW_ZOOM_BASE) + index,
+                qicut_wide(label).as_ptr(),
+            );
+        }
+    }
+    let mut point = POINT::default();
+    unsafe { GetCursorPos(&mut point) };
+    let choice = unsafe {
+        TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON,
+            point.x,
+            point.y,
+            0,
+            hwnd,
+            null(),
+        )
+    };
+    unsafe { DestroyMenu(menu) };
+    let index = choice
+        .checked_sub(i32::from(QICUT_MENU_PREVIEW_ZOOM_BASE))
+        .and_then(|index| usize::try_from(index).ok());
+    if let Some((percent, _)) = index.and_then(|index| choices.get(index)) {
+        qicut_editor::qicut_set_preview_zoom_percent(*percent);
+        unsafe { InvalidateRect(hwnd, null(), 0) };
+    }
+    Ok(())
+}
+
+fn qicut_show_preview_quality_menu(hwnd: HWND) -> Result<(), String> {
+    let current = qicut_editor::qicut_lock_state().map(|state| state.preview_quality);
+    let choices = [
+        (qicut_editor::QiCutDesktopPreviewQuality::Full, "Full"),
+        (qicut_editor::QiCutDesktopPreviewQuality::Half, "Half"),
+        (qicut_editor::QiCutDesktopPreviewQuality::Quarter, "Quarter"),
+        (qicut_editor::QiCutDesktopPreviewQuality::Auto, "Auto"),
+    ];
+    let menu = unsafe { CreatePopupMenu() };
+    if menu.is_null() {
+        return Err("Windows could not create the preview quality menu".to_owned());
+    }
+    for (index, (quality, label)) in choices.into_iter().enumerate() {
+        let flags = MF_STRING
+            | if current == Some(quality) {
+                MF_CHECKED
+            } else {
+                0
+            };
+        unsafe {
+            AppendMenuW(
+                menu,
+                flags,
+                usize::from(QICUT_MENU_PREVIEW_QUALITY_BASE) + index,
+                qicut_wide(label).as_ptr(),
+            );
+        }
+    }
+    let mut point = POINT::default();
+    unsafe { GetCursorPos(&mut point) };
+    let choice = unsafe {
+        TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON,
+            point.x,
+            point.y,
+            0,
+            hwnd,
+            null(),
+        )
+    };
+    unsafe { DestroyMenu(menu) };
+    let index = choice
+        .checked_sub(i32::from(QICUT_MENU_PREVIEW_QUALITY_BASE))
+        .and_then(|index| usize::try_from(index).ok());
+    if let Some((quality, _)) = index.and_then(|index| choices.get(index)) {
+        qicut_editor::qicut_set_preview_quality(*quality);
+        if !qicut_editor::qicut_playback_active() {
+            qicut_editor::qicut_spawn_preview(hwnd)?;
+        }
+    }
+    Ok(())
 }
 
 unsafe fn qicut_sync_playback_button(hwnd: HWND) {
@@ -6938,6 +7218,12 @@ unsafe fn qicut_handle_command(hwnd: HWND, command: u16) {
         QICUT_BUTTON_PLAY_PAUSE => qicut_editor::qicut_toggle_playback().map(|_| ()),
         QICUT_CONTROL_PREVIEW_PREV_FRAME => qicut_step_preview_frame(hwnd, -1),
         QICUT_CONTROL_PREVIEW_NEXT_FRAME => qicut_step_preview_frame(hwnd, 1),
+        QICUT_CONTROL_PREVIEW_FIT => qicut_show_preview_zoom_menu(hwnd),
+        QICUT_CONTROL_PREVIEW_QUALITY => qicut_show_preview_quality_menu(hwnd),
+        QICUT_CONTROL_PREVIEW_FULLSCREEN => {
+            unsafe { qicut_toggle_preview_fullscreen(hwnd) };
+            Ok(())
+        }
         QICUT_BUTTON_EXPORT => qicut_show_export_menu(hwnd),
         QICUT_BUTTON_SHARE => qicut_share_project(hwnd),
         QICUT_BUTTON_TRANSITIONS => qicut_show_transition_menu(hwnd),
@@ -14372,12 +14658,56 @@ fn qicut_handle_anchor_inspector_click(x: i32, y: i32, right: i32, client_height
     true
 }
 
-unsafe fn qicut_review_image_rect(hwnd: HWND) -> Option<(i32, i32, i32, i32)> {
+unsafe fn qicut_preview_viewport_rect(hwnd: HWND) -> Option<RECT> {
     let mut client = RECT::default();
     unsafe { GetClientRect(hwnd, &mut client) };
-    let (image_source_width, image_source_height) =
+    let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
+    let preview_right =
+        (client.right - qicut_editor::qicut_inspector_panel_width(client.right)).max(400);
+    qicut_editor::qicut_lock_state().and_then(|state| {
+        if state.preview_fullscreen {
+            return Some(RECT {
+                left: 0,
+                top: 0,
+                right: client.right,
+                bottom: (client.bottom - 72).max(1),
+            });
+        }
+        if state.canvas_panel_open {
+            return None;
+        }
+        Some({
+            let filmstrip_top = if qicut_editor::qicut_color_desk_mode(state.inspector_mode) {
+                qicut_editor::qicut_preview_color_shot_filmstrip_bounds(client.right, client.bottom)
+                    .map(|(_, top, _, _)| top - 8)
+                    .unwrap_or(timeline_top)
+            } else {
+                timeline_top
+            };
+            let scope_right =
+                qicut_paint::qicut_color_scope_sidecar_bounds(&state, client.right, client.bottom)
+                    .map_or(preview_right, |bounds| bounds.left - 14);
+            qicut_workspace_layout::qicut_program_frame(
+                qicut_media_panel_width(),
+                scope_right,
+                46,
+                filmstrip_top,
+            )
+        })
+    })
+}
+
+unsafe fn qicut_preview_viewport_contains(hwnd: HWND, x: i32, y: i32) -> bool {
+    unsafe { qicut_preview_viewport_rect(hwnd) }.is_some_and(|bounds| {
+        (bounds.left..bounds.right).contains(&x) && (bounds.top..bounds.bottom).contains(&y)
+    })
+}
+
+unsafe fn qicut_review_image_rect(hwnd: HWND) -> Option<(i32, i32, i32, i32)> {
+    let target = unsafe { qicut_preview_viewport_rect(hwnd) }?;
+    let (image_source_width, image_source_height, zoom, pan_x, pan_y) =
         qicut_editor::qicut_lock_state().and_then(|state| {
-            state
+            let (width, height) = state
                 .preview
                 .as_ref()
                 .map(|preview| (preview.width, preview.height))
@@ -14387,32 +14717,55 @@ unsafe fn qicut_review_image_rect(hwnd: HWND) -> Option<(i32, i32, i32, i32)> {
                         Some(&sequence.id) == state.selected_sequence_id.as_ref()
                     })?;
                     Some((sequence.width, sequence.height))
-                })
+                })?;
+            Some((
+                width,
+                height,
+                state.preview_zoom_percent,
+                state.preview_pan_x,
+                state.preview_pan_y,
+            ))
         })?;
-    if image_source_width == 0 || image_source_height == 0 {
-        return None;
+    let image = qicut_workspace_layout::qicut_program_image_bounds_for_zoom(
+        target,
+        image_source_width,
+        image_source_height,
+        zoom,
+        pan_x,
+        pan_y,
+    )?;
+    Some((image.left, image.top, image.right, image.bottom))
+}
+
+unsafe fn qicut_begin_preview_pan_at(hwnd: HWND, lparam: LPARAM) -> bool {
+    let x = (lparam as i16) as i32;
+    let y = ((lparam >> 16) as i16) as i32;
+    let Some(viewport) = (unsafe { qicut_preview_viewport_rect(hwnd) }) else {
+        return false;
+    };
+    if !(viewport.left..viewport.right).contains(&x)
+        || !(viewport.top..viewport.bottom).contains(&y)
+    {
+        return false;
     }
-    let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
-    let preview_right =
-        (client.right - qicut_editor::qicut_inspector_panel_width(client.right)).max(400);
-    let target = qicut_workspace_layout::qicut_program_frame(
-        qicut_media_panel_width(),
-        preview_right,
-        46,
-        timeline_top,
-    );
-    let target_width = (target.right - target.left).max(1);
-    let target_height = (target.bottom - target.top).max(1);
-    let scale = (target_width as f64 / image_source_width as f64)
-        .min(target_height as f64 / image_source_height as f64);
-    let image_width = (image_source_width as f64 * scale).round() as i32;
-    let image_height = (image_source_height as f64 * scale).round() as i32;
-    let left = target.left + (target_width - image_width) / 2;
-    let top = target.top + (target_height - image_height) / 2;
-    Some((left, top, left + image_width, top + image_height))
+    let Some(image) = (unsafe { qicut_review_image_rect(hwnd) }) else {
+        return false;
+    };
+    let max_pan_x = ((image.2 - image.0) - (viewport.right - viewport.left)).max(0) / 2;
+    let max_pan_y = ((image.3 - image.1) - (viewport.bottom - viewport.top)).max(0) / 2;
+    qicut_editor::qicut_begin_preview_pan(x, y, max_pan_x, max_pan_y)
 }
 
 unsafe fn qicut_begin_review_region_drag(hwnd: HWND, lparam: LPARAM) -> bool {
+    if !unsafe {
+        qicut_preview_viewport_contains(
+            hwnd,
+            (lparam as i16) as i32,
+            ((lparam >> 16) as i16) as i32,
+        )
+    } {
+        return false;
+    }
     let Some(image_rect) = (unsafe { qicut_review_image_rect(hwnd) }) else {
         return false;
     };

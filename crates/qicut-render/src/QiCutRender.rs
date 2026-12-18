@@ -3360,14 +3360,24 @@ impl QiCutRenderEngine {
         project: &QiCutProject,
         sequence_id: &str,
     ) -> Result<QiCutRenderSession, QiCutRenderError> {
+        self.prepare_render_session_with_options(
+            store,
+            project,
+            sequence_id,
+            QiCutRenderOptions::default(),
+        )
+        .await
+    }
+
+    pub async fn prepare_render_session_with_options(
+        &self,
+        store: &QiCutProjectStore,
+        project: &QiCutProject,
+        sequence_id: &str,
+        options: QiCutRenderOptions,
+    ) -> Result<QiCutRenderSession, QiCutRenderError> {
         let plan = self
-            .qicut_build_plan(
-                store,
-                project,
-                sequence_id,
-                QiCutRenderOptions::default(),
-                true,
-            )
+            .qicut_build_plan(store, project, sequence_id, options, true)
             .await?;
         Ok(QiCutRenderSession {
             project: project.clone(),

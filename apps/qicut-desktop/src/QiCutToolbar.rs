@@ -20,6 +20,9 @@ pub(super) fn qicut_draw_item(id: u16, item: *const DRAWITEMSTRUCT) -> bool {
         && !(4119..=4128).contains(&id)
         && id != super::QICUT_CONTROL_PREVIEW_PREV_FRAME
         && id != super::QICUT_CONTROL_PREVIEW_NEXT_FRAME
+        && id != super::QICUT_CONTROL_PREVIEW_FIT
+        && id != super::QICUT_CONTROL_PREVIEW_QUALITY
+        && id != super::QICUT_CONTROL_PREVIEW_FULLSCREEN
         && id != super::QICUT_BUTTON_MORE_COMMANDS
         && id != super::QICUT_BUTTON_SHARE
         && id != super::QICUT_BUTTON_UNDO
@@ -157,6 +160,7 @@ pub(super) fn qicut_draw_item(id: u16, item: *const DRAWITEMSTRUCT) -> bool {
         let icon = match id {
             super::QICUT_CONTROL_PREVIEW_PREV_FRAME => Some("◀"),
             super::QICUT_CONTROL_PREVIEW_NEXT_FRAME => Some("▶"),
+            super::QICUT_CONTROL_PREVIEW_FULLSCREEN => Some("⛶"),
             super::QICUT_BUTTON_TIMELINE_SELECT => Some("↖"),
             super::QICUT_BUTTON_SPLIT => Some("✂"),
             super::QICUT_BUTTON_TIMELINE_HAND => Some("✋"),

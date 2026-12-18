@@ -113,6 +113,39 @@ pub(super) fn qicut_program_image_bounds(target: RECT, width: u32, height: u32) 
     })
 }
 
+pub(super) fn qicut_program_image_bounds_for_zoom(
+    target: RECT,
+    width: u32,
+    height: u32,
+    zoom_percent: u16,
+    pan_x: i32,
+    pan_y: i32,
+) -> Option<RECT> {
+    if zoom_percent == 0 {
+        return qicut_program_image_bounds(target, width, height);
+    }
+    if width == 0 || height == 0 || target.right <= target.left || target.bottom <= target.top {
+        return None;
+    }
+    let scale = f64::from(zoom_percent.clamp(25, 200)) / 100.0;
+    let image_width = (f64::from(width) * scale)
+        .round()
+        .clamp(1.0, f64::from(i32::MAX / 4)) as i32;
+    let image_height = (f64::from(height) * scale)
+        .round()
+        .clamp(1.0, f64::from(i32::MAX / 4)) as i32;
+    let target_width = target.right - target.left;
+    let target_height = target.bottom - target.top;
+    let left = target.left + (target_width - image_width) / 2 + pan_x;
+    let top = target.top + (target_height - image_height) / 2 + pan_y;
+    Some(RECT {
+        left,
+        top,
+        right: left.saturating_add(image_width),
+        bottom: top.saturating_add(image_height),
+    })
+}
+
 pub(super) fn qicut_title_safe_bounds(image: RECT) -> RECT {
     let dx = (image.right - image.left) / 20;
     let dy = (image.bottom - image.top) / 20;
