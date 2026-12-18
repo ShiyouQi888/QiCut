@@ -2711,10 +2711,31 @@ unsafe fn qicut_draw_inspector_content(
             qicut_draw_text(hdc, left + 16, 306, "Color correction", QICUT_TEXT);
             let color = qicut_editor::qicut_inspector_shared_color_grade_layer(state)
                 .map_or(&clip.visual.color_adjust, |layer| &layer.grade.color_adjust);
-            for (index, (label, value, limit)) in [
-                ("Exposure", color.exposure, 4.0),
-                ("Contrast", color.contrast, 100.0),
-                ("Saturation", color.saturation, 100.0),
+            for (index, (label, value, limit, display)) in [
+                (
+                    "Exposure",
+                    color.exposure,
+                    4.0,
+                    format!("{:+.2}", color.exposure),
+                ),
+                (
+                    "Contrast",
+                    color.contrast,
+                    100.0,
+                    format!("{:+.0}", color.contrast),
+                ),
+                (
+                    "Saturation",
+                    color.saturation,
+                    100.0,
+                    format!("{:+.0}", color.saturation),
+                ),
+                (
+                    "Temp.",
+                    color.temperature,
+                    100.0,
+                    format!("{:+.0}", color.temperature),
+                ),
             ]
             .into_iter()
             .enumerate()
@@ -2722,11 +2743,13 @@ unsafe fn qicut_draw_inspector_content(
                 qicut_draw_inspector_slider(
                     hdc,
                     (left, right),
-                    332 + index as i32 * 24,
+                    super::qicut_workspace_layout::QICUT_TRANSFORM_COLOR_SLIDER_TOP
+                        + index as i32
+                            * super::qicut_workspace_layout::QICUT_TRANSFORM_COLOR_SLIDER_ROW_HEIGHT,
                     label,
                     value,
                     (-limit, limit),
-                    &format!("{value:+.1}"),
+                    &display,
                 );
             }
             qicut_draw_inspector_mode_tabs(hdc, state, left, right);

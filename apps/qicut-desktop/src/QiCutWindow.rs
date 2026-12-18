@@ -14225,9 +14225,15 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
             (Property::Exposure, 4.0),
             (Property::Contrast, 100.0),
             (Property::Saturation, 100.0),
+            (Property::Temperature, 100.0),
         ];
-        if (329..401).contains(&y) {
-            let row = ((y - 329) / 24) as usize;
+        if (qicut_workspace_layout::QICUT_TRANSFORM_COLOR_SLIDER_TOP
+            ..qicut_editor::QICUT_INSPECTOR_MODE_TOP)
+            .contains(&y)
+        {
+            let row = ((y - qicut_workspace_layout::QICUT_TRANSFORM_COLOR_SLIDER_TOP)
+                / qicut_workspace_layout::QICUT_TRANSFORM_COLOR_SLIDER_ROW_HEIGHT)
+                as usize;
             let start = left + 100;
             let end = (right - 74).max(start + 8);
             if let Some((property, limit)) = rows.get(row)

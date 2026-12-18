@@ -60,6 +60,8 @@ pub(super) const QICUT_INSPECTOR_TABS: &[(&str, QiCutDesktopInspectorMode)] = &[
 
 pub(super) const QICUT_LIBRARY_TABS: [&str; 5] =
     ["Media", "Effects", "Transitions", "Titles", "Audio"];
+pub(super) const QICUT_TRANSFORM_COLOR_SLIDER_TOP: i32 = 330;
+pub(super) const QICUT_TRANSFORM_COLOR_SLIDER_ROW_HEIGHT: i32 = 22;
 
 pub(super) fn qicut_library_tab_bounds(right: i32, index: usize) -> RECT {
     let width = (right - 16).max(0);
