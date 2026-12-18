@@ -8427,7 +8427,7 @@ unsafe fn qicut_draw_track_row(
             badge,
             QICUT_TEXT,
         );
-        let track_label = qicut_timeline_elide_label(&track.name, 9);
+        let track_label = qicut_timeline_elide_label(&track.name, 10);
         qicut_draw_text(
             hdc,
             52,

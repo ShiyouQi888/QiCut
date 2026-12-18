@@ -502,7 +502,7 @@ fn qicut_update_workspace_width(hwnd: HWND) {
         QICUT_MEDIA_PANEL_WIDTH.store(preferred.min(available), Ordering::Relaxed);
     }
 }
-pub(super) const QICUT_TIMELINE_CONTENT_LEFT: i32 = 240;
+pub(super) const QICUT_TIMELINE_CONTENT_LEFT: i32 = 180;
 const QICUT_MEDIA_LIST_TOP: i32 = 164;
 const QICUT_MEDIA_PREVIEW_LIST_TOP: i32 = 230;
 pub(super) fn qicut_media_list_top(preview_card_visible: bool) -> i32 {
@@ -2451,6 +2451,9 @@ unsafe extern "system" fn qicut_window_proc(
                 if qicut_handle_canvas_context_click(hwnd, lparam) {
                     return 0;
                 }
+                if qicut_handle_track_context_click(hwnd, lparam) {
+                    return 0;
+                }
                 if qicut_handle_timeline_context_click(hwnd, lparam) {
                     return 0;
                 }
@@ -4150,6 +4153,16 @@ unsafe fn qicut_show_track_menu(hwnd: HWND, visible_row: usize) -> Result<(), St
         {
             return Err("Windows could not populate the track layout menu".to_owned());
         }
+        let quick_state_labels =
+            [(19, "Toggle mute"), (20, "Toggle solo")].map(|(id, label)| (id, qicut_wide(label)));
+        for (id, label) in &quick_state_labels {
+            if unsafe { AppendMenuW(menu, MF_STRING, *id, label.as_ptr()) } == 0 {
+                return Err("Windows could not populate the track state menu".to_owned());
+            }
+        }
+        if unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) } == 0 {
+            return Err("Windows could not populate the track layout menu".to_owned());
+        }
         for (index, label) in labels.iter().enumerate() {
             if unsafe { AppendMenuW(menu, MF_STRING, index + 2, label.as_ptr()) } == 0 {
                 return Err("Windows could not populate the track height menu".to_owned());
@@ -4279,6 +4292,11 @@ unsafe fn qicut_show_track_menu(hwnd: HWND, visible_row: usize) -> Result<(), St
         }
         17 => qicut_editor::qicut_close_visible_track_gaps(visible_row),
         18 => qicut_editor::qicut_organize_timeline_tracks(),
+        19 => qicut_editor::qicut_toggle_visible_track_state(
+            visible_row,
+            qicut_editor::QiCutDesktopTrackState::Muted,
+        ),
+        20 => qicut_editor::qicut_toggle_solo_track(visible_row, false),
         _ => Err("Windows returned an unknown track menu command".to_owned()),
     }
 }
@@ -4322,7 +4340,7 @@ unsafe fn qicut_layout_track_state_controls(hwnd: HWND) {
         }
         Some(controls)
     });
-    let lefts = [120, 143, 166, 189, 212];
+    let lefts = [124, 0, 148, 0, 0];
     for row in 0..5_usize {
         let track_state = visible_tracks.as_ref().and_then(|tracks| tracks.get(row));
         let (row_offset, row_height) = visible_tracks
@@ -4335,20 +4353,20 @@ unsafe fn qicut_layout_track_state_controls(hwnd: HWND) {
             let button = unsafe { GetDlgItem(hwnd, i32::from(id)) };
             let top = timeline_top + 54 + row_offset + ((row_height - 24).max(0) / 2);
             let label = match (column, track_state) {
-                (0, Some((true, _, _, _, _, _, _))) => Some("V"),
-                (0, Some((false, _, _, _, _, _, _))) => Some("–"),
-                (1, Some((_, true, _, _, _, _, _))) => Some("M"),
-                (1, Some((_, false, _, _, _, _, _))) => Some("♪"),
-                (2, Some((_, _, true, _, _, _, _))) => Some("L"),
-                (2, Some((_, _, false, _, _, _, _))) => Some("○"),
+                (0, Some((true, _, _, _, _, _, _))) => Some("Track visible"),
+                (0, Some((false, _, _, _, _, _, _))) => Some("Track hidden"),
+                (1, Some((_, true, _, _, _, _, _))) => Some("Track muted"),
+                (1, Some((_, false, _, _, _, _, _))) => Some("Track audio enabled"),
+                (2, Some((_, _, true, _, _, _, _))) => Some("Track locked"),
+                (2, Some((_, _, false, _, _, _, _))) => Some("Track unlocked"),
                 (3, Some((_, _, _, true, true, _, _))) => Some("S*"),
                 (3, Some((_, _, _, false, true, _, _))) => Some("S"),
-                (4, Some(_)) => Some("…"),
+                (4, Some(_)) => Some("Track options"),
                 _ => None,
             };
             unsafe {
                 MoveWindow(button, left, top, 22, 24, 1);
-                if let Some(label) = label {
+                if let Some(label) = label.filter(|_| left > 0) {
                     SetWindowTextW(button, qicut_wide(label).as_ptr());
                     ShowWindow(button, SW_SHOW);
                 } else {
@@ -12263,7 +12281,7 @@ unsafe fn qicut_begin_track_height_resize(hwnd: HWND, lparam: LPARAM) -> bool {
 unsafe fn qicut_begin_track_reorder(hwnd: HWND, lparam: LPARAM) -> bool {
     let x = (lparam as i16) as i32;
     let y = ((lparam >> 16) as i16) as i32;
-    if !(48..205).contains(&x) {
+    if !(48..QICUT_TIMELINE_CONTENT_LEFT).contains(&x) {
         return false;
     }
     let mut client = RECT::default();
@@ -13547,6 +13565,54 @@ fn qicut_timeline_skim_time_at_client(hwnd: HWND, x: i32, y: i32) -> Option<u64>
         sequence.frame_rate,
         display_duration_us,
     ))
+}
+
+unsafe fn qicut_handle_track_context_click(hwnd: HWND, lparam: LPARAM) -> bool {
+    let x = (lparam as i16) as i32;
+    let y = ((lparam >> 16) as i16) as i32;
+    if !(48..QICUT_TIMELINE_CONTENT_LEFT).contains(&x) {
+        return false;
+    }
+    let mut client = RECT::default();
+    unsafe { GetClientRect(hwnd, &mut client) };
+    let timeline_top = qicut_timeline::qicut_timeline_top(client.bottom);
+    let track_area_top = timeline_top + 54;
+    if !(track_area_top..track_area_top + qicut_timeline::qicut_timeline_track_viewport_height_px())
+        .contains(&y)
+    {
+        return false;
+    }
+    let Some(state) = qicut_editor::qicut_lock_state() else {
+        return false;
+    };
+    if state.canvas_panel_open || state.review_panel_open {
+        return false;
+    }
+    let Some(sequence) = state.project.as_ref().and_then(|project| {
+        project
+            .sequences
+            .iter()
+            .find(|sequence| Some(&sequence.id) == state.selected_sequence_id.as_ref())
+    }) else {
+        return false;
+    };
+    let Some((_, visible_row)) = qicut_timeline::qicut_track_index_at_y_for_state(
+        sequence,
+        state.timeline_track_scroll,
+        &state,
+        y - track_area_top,
+    ) else {
+        return false;
+    };
+    drop(state);
+    if let Err(error) = unsafe { qicut_show_track_menu(hwnd, visible_row) } {
+        qicut_set_status(format!("Could not open track menu: {error}"));
+    }
+    unsafe {
+        qicut_layout_track_state_controls(hwnd);
+        InvalidateRect(hwnd, null(), 0);
+    }
+    true
 }
 
 unsafe fn qicut_handle_timeline_context_click(hwnd: HWND, lparam: LPARAM) -> bool {

@@ -3,11 +3,112 @@
 use windows_sys::Win32::{
     Graphics::Gdi::{
         CreateFontIndirectW, CreatePen, CreateSolidBrush, DeleteObject, Ellipse, FillRect,
-        LOGFONTW, PS_SOLID, RoundRect, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
-        TextOutW,
+        GetStockObject, LOGFONTW, LineTo, MoveToEx, NULL_BRUSH, PS_SOLID, RoundRect, SelectObject,
+        SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
     },
     UI::Controls::{DRAWITEMSTRUCT, ODS_DISABLED, ODS_SELECTED},
 };
+
+unsafe fn qicut_draw_track_control_icon(item: &DRAWITEMSTRUCT, id: u16, label: &str) -> bool {
+    let column = (id - super::QICUT_TRACK_CONTROL_BASE) % 5;
+    if !matches!(column, 0 | 2) {
+        return false;
+    }
+    let rect = item.rcItem;
+    let center_x = (rect.left + rect.right) / 2;
+    let center_y = (rect.top + rect.bottom) / 2;
+    let color = if label == "Track hidden" {
+        super::qicut_workspace_layout::QICUT_TEXT_MUTED
+    } else {
+        super::qicut_workspace_layout::QICUT_TEXT
+    };
+    unsafe {
+        let pen = CreatePen(PS_SOLID, 1, color);
+        if pen.is_null() {
+            return false;
+        }
+        let previous_pen = SelectObject(item.hDC, pen.cast());
+        let previous_brush = SelectObject(item.hDC, GetStockObject(NULL_BRUSH));
+        match column {
+            0 => {
+                let _ = MoveToEx(item.hDC, center_x - 6, center_y, std::ptr::null_mut());
+                let _ = LineTo(item.hDC, center_x - 2, center_y - 4);
+                let _ = LineTo(item.hDC, center_x + 2, center_y - 4);
+                let _ = LineTo(item.hDC, center_x + 6, center_y);
+                let _ = LineTo(item.hDC, center_x + 2, center_y + 4);
+                let _ = LineTo(item.hDC, center_x - 2, center_y + 4);
+                let _ = LineTo(item.hDC, center_x - 6, center_y);
+                if label == "Track hidden" {
+                    let _ = MoveToEx(item.hDC, center_x - 5, center_y + 5, std::ptr::null_mut());
+                    let _ = LineTo(item.hDC, center_x + 5, center_y - 5);
+                } else {
+                    let pupil = CreateSolidBrush(color);
+                    if !pupil.is_null() {
+                        let previous = SelectObject(item.hDC, pupil.cast());
+                        Ellipse(
+                            item.hDC,
+                            center_x - 2,
+                            center_y - 2,
+                            center_x + 2,
+                            center_y + 2,
+                        );
+                        SelectObject(item.hDC, previous);
+                        DeleteObject(pupil.cast());
+                    }
+                }
+            }
+            2 => {
+                let unlocked = label != "Track locked";
+                let _ = MoveToEx(item.hDC, center_x - 3, center_y - 1, std::ptr::null_mut());
+                let _ = LineTo(item.hDC, center_x - 3, center_y - 4);
+                let _ = LineTo(item.hDC, center_x - 2, center_y - 5);
+                let _ = LineTo(item.hDC, center_x + 2, center_y - 5);
+                let _ = LineTo(item.hDC, center_x + 3, center_y - 4);
+                if !unlocked {
+                    let _ = LineTo(item.hDC, center_x + 3, center_y - 1);
+                }
+                RoundRect(
+                    item.hDC,
+                    center_x - 5,
+                    center_y - 1,
+                    center_x + 5,
+                    center_y + 7,
+                    2,
+                    2,
+                );
+                let keyhole = CreateSolidBrush(color);
+                if !keyhole.is_null() {
+                    let previous = SelectObject(item.hDC, keyhole.cast());
+                    Ellipse(
+                        item.hDC,
+                        center_x - 1,
+                        center_y + 1,
+                        center_x + 2,
+                        center_y + 4,
+                    );
+                    SelectObject(item.hDC, previous);
+                    DeleteObject(keyhole.cast());
+                }
+            }
+            4 => {
+                let dots = CreateSolidBrush(color);
+                if !dots.is_null() {
+                    let previous = SelectObject(item.hDC, dots.cast());
+                    for x in [center_x - 4, center_x, center_x + 4] {
+                        Ellipse(item.hDC, x - 1, center_y - 1, x + 2, center_y + 2);
+                    }
+                    SelectObject(item.hDC, previous);
+                    DeleteObject(dots.cast());
+                }
+            }
+            _ => {}
+        }
+        SelectObject(item.hDC, previous_brush);
+        SelectObject(item.hDC, previous_pen);
+        DeleteObject(pen.cast());
+    }
+    true
+}
 
 pub(super) fn qicut_draw_item(id: u16, item: *const DRAWITEMSTRUCT) -> bool {
     let is_window_control = matches!(
@@ -136,6 +237,23 @@ pub(super) fn qicut_draw_item(id: u16, item: *const DRAWITEMSTRUCT) -> bool {
             }
             if !pen.is_null() {
                 DeleteObject(pen.cast());
+            }
+        }
+        let is_track_control = (super::QICUT_TRACK_CONTROL_BASE
+            ..super::QICUT_TRACK_CONTROL_BASE + super::QICUT_TRACK_CONTROL_COUNT)
+            .contains(&id);
+        if is_track_control {
+            let length =
+                windows_sys::Win32::UI::WindowsAndMessaging::GetWindowTextLengthW(item.hwndItem);
+            let mut label = vec![0u16; length.max(0) as usize + 1];
+            let count = windows_sys::Win32::UI::WindowsAndMessaging::GetWindowTextW(
+                item.hwndItem,
+                label.as_mut_ptr(),
+                label.len() as i32,
+            );
+            let label = String::from_utf16_lossy(&label[..count.max(0) as usize]);
+            if qicut_draw_track_control_icon(item, id, &label) {
+                return true;
             }
         }
         let mut font = LOGFONTW {
