@@ -3,8 +3,8 @@ use std::{ffi::c_void, mem::size_of, path::Path};
 use qicut_project::{
     QiCutAnimatedProperty, QiCutAssetKind, QiCutCanvasBoard, QiCutCanvasNode, QiCutCanvasNodeKind,
     QiCutClip, QiCutClipSource, QiCutEffect, QiCutFaceRetouchParameter, QiCutProject,
-    QiCutRational, QiCutReviewRegion, QiCutSequence, QiCutTimelineMarkerColor, QiCutTrack,
-    QiCutTrackKind, qicut_timeline_marker_position_us,
+    QiCutRational, QiCutReviewRegion, QiCutSequence, QiCutTimelineMarkerColor,
+    QiCutTimelineMovePreset, QiCutTrack, QiCutTrackKind, qicut_timeline_marker_position_us,
 };
 use windows_sys::Win32::{
     Foundation::{COLORREF, POINT, RECT},
@@ -1486,9 +1486,12 @@ unsafe fn qicut_draw_media_panel(
             }
         }
         if state.library_tab != 0 {
+            if state.library_tab == 2 {
+                qicut_draw_transition_library(hdc, state, panel_width, bottom);
+                return;
+            }
             let (heading, action) = match state.library_tab {
                 1 => ("Effects", "Open clip effects inspector"),
-                2 => ("Transitions", "Browse transitions and motion presets"),
                 3 => ("Titles", "Create a title at the playhead"),
                 _ => ("Audio", "Browse sound library"),
             };
@@ -1863,6 +1866,153 @@ unsafe fn qicut_draw_media_panel(
                 16,
                 116,
                 "Create or open a QiCut project.",
+                QICUT_TEXT_MUTED,
+            );
+        }
+    }
+}
+
+unsafe fn qicut_draw_transition_library(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    state: &QiCutDesktopState,
+    panel_width: i32,
+    bottom: i32,
+) {
+    unsafe {
+        let selected_count =
+            state
+                .selected_clip_ids
+                .len()
+                .max(if state.selected_clip_id.is_some() {
+                    1
+                } else {
+                    0
+                });
+        qicut_draw_text(hdc, 16, 96, "Motion transitions · 26", QICUT_TEXT);
+        qicut_draw_text(
+            hdc,
+            16,
+            116,
+            if selected_count == 2 {
+                "Two clips selected · click a preset to apply"
+            } else {
+                "Select two clips on the timeline to apply"
+            },
+            QICUT_TEXT_MUTED,
+        );
+        qicut_draw_inspector_button(
+            hdc,
+            RECT {
+                left: 12,
+                top: 136,
+                right: panel_width - 12,
+                bottom: 164,
+            },
+            "Transitions & clip motion…",
+            QICUT_ACCENT,
+        );
+
+        let content_bottom = bottom - super::qicut_workspace_layout::QICUT_MEDIA_BOTTOM_RESERVE;
+        let row_height = super::qicut_workspace_layout::QICUT_TRANSITION_CARD_HEIGHT
+            + super::qicut_workspace_layout::QICUT_TRANSITION_CARD_GAP;
+        let visible_rows =
+            ((content_bottom - super::qicut_workspace_layout::QICUT_TRANSITION_CARD_TOP).max(0)
+                / row_height) as usize;
+        let first = state.library_transition_scroll_rows * 2;
+        let presets = QiCutTimelineMovePreset::ALL;
+        for slot in 0..visible_rows * 2 {
+            let Some(preset) = first
+                .checked_add(slot)
+                .and_then(|index| presets.get(index).copied())
+            else {
+                break;
+            };
+            let card = super::qicut_workspace_layout::qicut_transition_preset_card_bounds(
+                panel_width,
+                slot,
+            );
+            if card.bottom > content_bottom {
+                continue;
+            }
+            qicut_fill_rect(hdc, card, QICUT_PANEL_ALT);
+            qicut_draw_panel_border(hdc, card);
+            let preview = RECT {
+                left: card.left + 7,
+                top: card.top + 7,
+                right: card.left + 45,
+                bottom: card.bottom - 7,
+            };
+            qicut_fill_rect(hdc, preview, QICUT_CANVAS);
+            let inset = RECT {
+                left: preview.left + 5,
+                top: preview.top + 6,
+                right: preview.right - 5,
+                bottom: preview.bottom - 6,
+            };
+            qicut_fill_rect(
+                hdc,
+                inset,
+                if slot.is_multiple_of(2) {
+                    QICUT_ACCENT
+                } else {
+                    QICUT_OVERLAY_TRACK
+                },
+            );
+            let direction = match preset {
+                QiCutTimelineMovePreset::PushLeft
+                | QiCutTimelineMovePreset::SlideLeft
+                | QiCutTimelineMovePreset::RevealLeft
+                | QiCutTimelineMovePreset::WipeLeft => "←",
+                QiCutTimelineMovePreset::PushRight
+                | QiCutTimelineMovePreset::SlideRight
+                | QiCutTimelineMovePreset::WipeRight => "→",
+                QiCutTimelineMovePreset::PushUp
+                | QiCutTimelineMovePreset::SlideUp
+                | QiCutTimelineMovePreset::WipeUp => "↑",
+                QiCutTimelineMovePreset::PushDown
+                | QiCutTimelineMovePreset::SlideDown
+                | QiCutTimelineMovePreset::WipeDown => "↓",
+                QiCutTimelineMovePreset::Iris => "◎",
+                QiCutTimelineMovePreset::Diamond => "◇",
+                QiCutTimelineMovePreset::Flip | QiCutTimelineMovePreset::Spin => "↻",
+                QiCutTimelineMovePreset::ZoomIn => "↗",
+                QiCutTimelineMovePreset::ZoomOut => "↙",
+                QiCutTimelineMovePreset::FlashDissolve => "✦",
+                QiCutTimelineMovePreset::BlurDissolve | QiCutTimelineMovePreset::BlurRush => "»",
+                _ => "↔",
+            };
+            qicut_draw_text(
+                hdc,
+                preview.left + 9,
+                preview.top + 6,
+                direction,
+                QICUT_TEXT,
+            );
+            let text_left = preview.right + 8;
+            let text_width = ((card.right - text_left - 6) / 7).max(5) as usize;
+            qicut_draw_text(
+                hdc,
+                text_left,
+                card.top + 13,
+                &qicut_canvas_truncate(preset.label(), text_width),
+                QICUT_TEXT,
+            );
+            qicut_draw_text(
+                hdc,
+                text_left,
+                card.top + 37,
+                &format!("MOVE · {} ms", preset.default_duration_us() / 1_000),
+                QICUT_TEXT_MUTED,
+            );
+        }
+        let range_start = first + 1;
+        let range_end = (first + visible_rows * 2).min(presets.len());
+        if visible_rows > 0 {
+            qicut_draw_text(
+                hdc,
+                panel_width - 88,
+                content_bottom - 18,
+                &format!("{range_start}–{range_end} / {}", presets.len()),
                 QICUT_TEXT_MUTED,
             );
         }

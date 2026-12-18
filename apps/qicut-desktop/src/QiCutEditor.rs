@@ -987,6 +987,7 @@ pub(super) struct QiCutDesktopState {
     pub(super) sequence_settings_open: bool,
     pub(super) media_search: String,
     pub(super) library_tab: usize,
+    pub(super) library_transition_scroll_rows: usize,
     pub(super) media_asset_scroll: usize,
     pub(super) media_wheel_remainder: i32,
     pub(super) local_media_grid_items: Vec<QiCutLocalMediaIndexSearchResult>,
@@ -1117,6 +1118,28 @@ pub(super) fn qicut_set_library_tab(tab: usize) {
     if let Some(mut state) = qicut_lock_state() {
         state.library_tab = tab.min(4);
     }
+}
+
+pub(super) fn qicut_scroll_transition_library(steps: i32, visible_rows: usize) {
+    if steps == 0 {
+        return;
+    }
+    let Some(mut state) = qicut_lock_state() else {
+        return;
+    };
+    let row_count = qicut_project::QiCutTimelineMovePreset::ALL
+        .len()
+        .div_ceil(2);
+    let next = if steps > 0 {
+        state
+            .library_transition_scroll_rows
+            .saturating_add(steps as usize)
+    } else {
+        state
+            .library_transition_scroll_rows
+            .saturating_sub(steps.unsigned_abs() as usize)
+    };
+    state.library_transition_scroll_rows = next.min(row_count.saturating_sub(visible_rows));
 }
 
 fn qicut_record_project_color_activity(

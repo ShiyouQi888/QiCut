@@ -396,6 +396,8 @@
 2026-12-05 调色检查器曲线图改为复用 RGB/色相 OpenColorIO 样条拟合器并以 96 个区间、97 个采样点绘制，使控制点图与实际渲染曲线一致；修正对照表中淡入淡出端点拖动及曲线切线能力的过时描述。OpenFilm 曲线 UI 只编辑点并自动拟合斜率；当前无自由切线手柄功能差异。cargo fmt --all -- --check、cargo check --workspace --offline --locked 与 cargo clippy --workspace --offline -- -D warnings 通过；未运行测试或真实媒体画面对比，完整复刻继续推进。
 
 # QiCut：OpenFilm 完整复刻对照表
+
+2026-12-18 原生工作区 Transitions 标签不再是单一占位按钮：显示 OpenFilm 对应的 26 个运动转场预设卡片，支持滚轮分页和起止条目提示；点击卡片通过现有 revision 校验、双片段约束和单笔撤销事务应用 Move 转场，完整转场/片段动画菜单保留其余类型。卡片绘制和命中共用 `QiCutWorkspaceLayout` 几何，时间线分隔与素材区保留边界一致。离线 desktop/MCP 编译和严格 Clippy 通过；卡片滚动、实际双片段应用及视觉验收仍待运行桌面手工确认。
 2026-12-05 原生字幕时间线拖拽：字幕 cue 现在可在原生时间线上直接移动，并拖动左右边缘修剪起止时间；拖动显示实时范围预览，吸附开启时对齐序列帧、片段/字幕边界与标记，松开后按开始时 revision 以单笔可撤销命令提交，Escape 或鼠标捕获丢失取消。锁定轨道不允许拖动。cargo fmt --all、离线 locked workspace 检查和严格 Clippy 通过；未运行测试或手工 UI 交互验收，完整复刻继续推进。
 
 2026-12-05 静态 CSS 媒体组继续扩展：film.html 与静态 iframe 页面会展开 `@media all`、`@media screen`、`@media only screen`、`@media only all` 与 `@media not print`；支持最多 8 层嵌套，组内样式和 `@keyframes` 按原顺序参与同一解析流程。像素 `min/max/exact-width`、`min/max/exact-height`、orientation、`color` 与 aspect-ratio 条件按实际 page viewport 或 film sequence 尺寸判定；print-only 组在本机屏幕渲染下排除，设备状态、分辨率及非像素单位等未知条件逐项诊断。格式检查、离线 workspace 编译与严格 Clippy 通过；本轮未运行测试或真实项目画面对比，完整复刻继续推进。
