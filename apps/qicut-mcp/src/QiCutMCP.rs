@@ -7348,7 +7348,7 @@ impl QiCutMcpServer {
                 "caption.full_css_visual_workbench",
                 "masks.arbitrary_css_mask_runtime_and_compositing",
                 "media.remote_search_additional_providers",
-                "media.additional_music_sfx_providers_and_cutout_modes",
+                "media.openfilm_account_backed_provider",
                 "media.video_generation_external_video_audio_references",
                 "media.video_generation_other_providers",
                 "plugin.sdk",
