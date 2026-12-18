@@ -2673,19 +2673,12 @@ unsafe fn qicut_draw_inspector_content(
             && matches!(track.kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay)
         {
             qicut_draw_text(hdc, left + 16, 98, "Transform", QICUT_TEXT);
-            for (y, label) in [
-                (166, format!("Position X: {:.1}px", clip.visual.x_px)),
-                (190, format!("Position Y: {:.1}px", clip.visual.y_px)),
-                (
-                    214,
-                    format!(
-                        "Size: {} × {}px",
-                        clip.visual.width_px.unwrap_or(sequence.width),
-                        clip.visual.height_px.unwrap_or(sequence.height)
-                    ),
-                ),
-            ] {
-                qicut_draw_inspector_step_row(hdc, left, right, y, &label);
+            for (index, label) in ["X", "Y", "W", "H"].into_iter().enumerate() {
+                let field =
+                    super::qicut_workspace_layout::qicut_transform_field_bounds(left, right, index);
+                qicut_fill_rect(hdc, field, QICUT_CANVAS);
+                qicut_draw_panel_border(hdc, field);
+                qicut_draw_text(hdc, field.left + 8, field.top + 6, label, QICUT_TEXT_MUTED);
             }
             qicut_draw_inspector_slider(
                 hdc,

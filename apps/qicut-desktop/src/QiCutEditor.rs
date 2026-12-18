@@ -25328,6 +25328,75 @@ fn qicut_selected_clip_context() -> Result<(QiCutClip, u32, u32, QiCutTrackKind)
     Ok((clip.clone(), sequence.width, sequence.height, track.kind))
 }
 
+pub(super) struct QiCutDesktopTransformFields {
+    pub(super) x_px: f64,
+    pub(super) y_px: f64,
+    pub(super) width_percent: f64,
+    pub(super) height_percent: f64,
+    pub(super) base_width_px: u32,
+    pub(super) base_height_px: u32,
+    pub(super) sequence_width: u32,
+    pub(super) sequence_height: u32,
+}
+
+pub(super) fn qicut_selected_clip_transform_fields() -> Option<QiCutDesktopTransformFields> {
+    let (clip, sequence_width, sequence_height, track_kind) = qicut_selected_clip_context().ok()?;
+    if !matches!(track_kind, QiCutTrackKind::Video | QiCutTrackKind::Overlay) {
+        return None;
+    }
+    let base_width_px = clip.visual.width_px.unwrap_or(sequence_width);
+    let base_height_px = clip.visual.height_px.unwrap_or(sequence_height);
+    let playhead_us = qicut_lock_state()?.playhead_us;
+    let at_us = clip
+        .animation_offset_us
+        .saturating_add(playhead_us.saturating_sub(clip.start_us));
+    let position = clip
+        .animations
+        .iter()
+        .find(|track| track.property == QiCutAnimatedProperty::Position)
+        .and_then(|track| track.sample(at_us))
+        .unwrap_or(QiCutValue::Vector2 {
+            x: clip.visual.x_px,
+            y: clip.visual.y_px,
+        });
+    let scale = clip
+        .animations
+        .iter()
+        .find(|track| track.property == QiCutAnimatedProperty::Scale)
+        .and_then(|track| track.sample(at_us))
+        .unwrap_or(QiCutValue::Vector2 { x: 1.0, y: 1.0 });
+    let QiCutValue::Vector2 { x, y } = position else {
+        return None;
+    };
+    let QiCutValue::Vector2 {
+        x: scale_x,
+        y: scale_y,
+    } = scale
+    else {
+        return None;
+    };
+    Some(QiCutDesktopTransformFields {
+        x_px: f64::from(sequence_width) / 2.0 + x,
+        y_px: f64::from(sequence_height) / 2.0 + y,
+        width_percent: f64::from(base_width_px) * scale_x / f64::from(sequence_width.max(1))
+            * 100.0,
+        height_percent: f64::from(base_height_px) * scale_y / f64::from(sequence_height.max(1))
+            * 100.0,
+        base_width_px,
+        base_height_px,
+        sequence_width,
+        sequence_height,
+    })
+}
+
+pub(super) fn qicut_selected_clip_has_animation(property: QiCutAnimatedProperty) -> bool {
+    qicut_selected_clip_context().is_ok_and(|(clip, _, _, _)| {
+        clip.animations
+            .iter()
+            .any(|track| track.property == property && !track.keyframes.is_empty())
+    })
+}
+
 pub(super) fn qicut_selected_composition_text_layers() -> Vec<(String, String)> {
     let Some(state) = qicut_lock_state() else {
         return Vec::new();

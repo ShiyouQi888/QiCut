@@ -84,6 +84,30 @@ pub(super) fn qicut_inspector_tab_bounds(left: i32, right: i32, index: usize) ->
     }
 }
 
+pub(super) fn qicut_transform_field_bounds(left: i32, right: i32, index: usize) -> RECT {
+    let gap = 12;
+    let column_width = ((right - left - 36) / 2).max(48);
+    let column = (index % 2) as i32;
+    let row = (index / 2) as i32;
+    let field_left = left + 12 + column * (column_width + gap);
+    let top = 132 + row * 32;
+    RECT {
+        left: field_left,
+        top,
+        right: (field_left + column_width).min(right - 12),
+        bottom: top + 28,
+    }
+}
+
+pub(super) fn qicut_transform_field_value_bounds(field: RECT) -> RECT {
+    RECT {
+        left: field.left + 38,
+        top: field.top + 3,
+        right: field.right - 8,
+        bottom: field.bottom - 3,
+    }
+}
+
 pub(super) fn qicut_program_frame(left: i32, right: i32, top: i32, bottom: i32) -> RECT {
     RECT {
         left: left + 56,
