@@ -6,7 +6,8 @@ param(
  [string]$Executable = "$PSScriptRoot\target\debug\qicut-desktop.exe",
  [ValidateRange(960,7680)][int]$Width = 1440,
  [ValidateRange(640,4320)][int]$Height = 900,
- [ValidateRange(1,60)][int]$SettleSeconds = 12
+ [ValidateRange(1,60)][int]$SettleSeconds = 12,
+ [ValidateRange(0,20)][int]$InspectorWheelSteps = 0
 )
 $ErrorActionPreference = 'Stop'
 $Project = (Resolve-Path -LiteralPath $Project).Path
@@ -25,6 +26,7 @@ public static class QiCutCapture {
  [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr w,StringBuilder s,int n);
  [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr w,int x,int y,int width,int height,bool paint);
  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr w,int c);
+ [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr w,uint m,IntPtr wp,IntPtr lp);
  [DllImport("user32.dll")] public static extern bool RedrawWindow(IntPtr w,IntPtr rect,IntPtr region,uint flags);
  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr w,IntPtr d,uint f);
  public static IntPtr Find(int id) {
@@ -56,6 +58,11 @@ try {
  [void][QiCutCapture]::MoveWindow($window,0,0,$Width,$Height,$true)
  # SW_SHOWNOACTIVATE permits painting without taking keyboard focus.
  [void][QiCutCapture]::ShowWindow($window,4)
+ if ($InspectorWheelSteps -gt 0) {
+  $screenPoint = (200 -shl 16) -bor ($Width - 30)
+  $wheel = [IntPtr]((-120 * $InspectorWheelSteps) -shl 16)
+  [void][QiCutCapture]::SendMessage($window,0x020A,$wheel,[IntPtr]$screenPoint)
+ }
  Start-Sleep -Seconds $SettleSeconds
  # Invalidate the workspace and its child controls, then paint synchronously.
  if (-not [QiCutCapture]::RedrawWindow($window,[IntPtr]::Zero,[IntPtr]::Zero,0x185)) {
