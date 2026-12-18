@@ -14410,6 +14410,39 @@ unsafe fn qicut_handle_inspector_click(hwnd: HWND, lparam: LPARAM) -> bool {
     let mode = qicut_editor::qicut_lock_state()
         .map(|state| state.inspector_mode)
         .unwrap_or_default();
+    if mode == qicut_editor::QiCutDesktopInspectorMode::Speed
+        && (qicut_workspace_layout::QICUT_SPEED_PRESET_TOP
+            ..qicut_workspace_layout::QICUT_SPEED_PRESET_TOP
+                + qicut_workspace_layout::QICUT_SPEED_PRESET_HEIGHT)
+            .contains(&y)
+    {
+        let rates = [
+            qicut_project::QiCutRational {
+                numerator: 1,
+                denominator: 2,
+            },
+            qicut_project::QiCutRational::ONE,
+            qicut_project::QiCutRational {
+                numerator: 2,
+                denominator: 1,
+            },
+            qicut_project::QiCutRational {
+                numerator: 4,
+                denominator: 1,
+            },
+        ];
+        if let Some(rate) = rates.iter().enumerate().find_map(|(index, rate)| {
+            let bounds = qicut_workspace_layout::qicut_speed_preset_bounds(left, right, index);
+            ((bounds.left..bounds.right).contains(&x) && (bounds.top..bounds.bottom).contains(&y))
+                .then_some(*rate)
+        }) {
+            if let Err(error) = qicut_editor::qicut_set_selected_clip_playback_rate(rate) {
+                qicut_set_status(format!("Speed preset update failed: {error}"));
+            }
+            unsafe { InvalidateRect(hwnd, null(), 0) };
+            return true;
+        }
+    }
     if mode == qicut_editor::QiCutDesktopInspectorMode::Transform && visual_properties {
         use qicut_editor::QiCutDesktopColorProperty as Property;
         let rows = [

@@ -64,6 +64,8 @@ pub(super) const QICUT_LIBRARY_TABS: [&str; 5] =
     ["Media", "Effects", "Transitions", "Titles", "Audio"];
 pub(super) const QICUT_TRANSFORM_COLOR_SLIDER_TOP: i32 = 326;
 pub(super) const QICUT_TRANSFORM_COLOR_SLIDER_ROW_HEIGHT: i32 = 31;
+pub(super) const QICUT_SPEED_PRESET_TOP: i32 = 216;
+pub(super) const QICUT_SPEED_PRESET_HEIGHT: i32 = 28;
 
 pub(super) fn qicut_library_tab_bounds(right: i32, index: usize) -> RECT {
     let width = (right - 16).max(0);
@@ -85,6 +87,22 @@ pub(super) fn qicut_inspector_tab_bounds(left: i32, right: i32, index: usize) ->
         right: left + 12 + width * (index as i32 + 1) / count,
         top: 54,
         bottom: 82,
+    }
+}
+
+pub(super) fn qicut_speed_preset_bounds(left: i32, right: i32, index: usize) -> RECT {
+    const COUNT: i32 = 4;
+    const GAP: i32 = 6;
+    let inner_left = left + 16;
+    let inner_right = right - 16;
+    let button_width = ((inner_right - inner_left - GAP * (COUNT - 1)) / COUNT).max(1);
+    let index = (index.min((COUNT - 1) as usize)) as i32;
+    let button_left = inner_left + index * (button_width + GAP);
+    RECT {
+        left: button_left,
+        top: QICUT_SPEED_PRESET_TOP,
+        right: (button_left + button_width).min(inner_right),
+        bottom: QICUT_SPEED_PRESET_TOP + QICUT_SPEED_PRESET_HEIGHT,
     }
 }
 

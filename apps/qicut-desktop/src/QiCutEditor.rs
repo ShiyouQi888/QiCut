@@ -19000,22 +19000,7 @@ pub(super) fn qicut_adjust_selected_clip_property(
             numerator,
             denominator: 100,
         };
-        if u64::from(playback_rate.numerator) * u64::from(clip.playback_rate.denominator)
-            == u64::from(clip.playback_rate.numerator) * u64::from(playback_rate.denominator)
-        {
-            return Ok(());
-        }
-        let magnet = qicut_timeline_magnet_applies_to_clip(&clip.id);
-        let linkage = qicut_lock_state().is_some_and(|state| state.timeline_linkage_enabled);
-        return qicut_apply_command(
-            QiCutEditCommand::SetClipPlaybackRate {
-                clip_id: clip.id,
-                playback_rate,
-                magnet,
-                linkage,
-            },
-            format!("Set clip playback rate to {next:.2}×"),
-        );
+        return qicut_apply_clip_playback_rate(clip.id, clip.playback_rate, playback_rate);
     }
     if matches!(
         property,
@@ -19193,6 +19178,40 @@ pub(super) fn qicut_adjust_selected_clip_property(
             visual,
         },
         status,
+    )
+}
+
+pub(super) fn qicut_set_selected_clip_playback_rate(
+    playback_rate: QiCutRational,
+) -> Result<(), String> {
+    let (clip, _, _, _) = qicut_selected_clip_context()?;
+    qicut_apply_clip_playback_rate(clip.id, clip.playback_rate, playback_rate)
+}
+
+fn qicut_apply_clip_playback_rate(
+    clip_id: String,
+    current_rate: QiCutRational,
+    playback_rate: QiCutRational,
+) -> Result<(), String> {
+    if !playback_rate.is_valid_playback_rate() {
+        return Err("Clip playback rate must be between 0.1× and 100×".to_owned());
+    }
+    if u64::from(playback_rate.numerator) * u64::from(current_rate.denominator)
+        == u64::from(current_rate.numerator) * u64::from(playback_rate.denominator)
+    {
+        return Ok(());
+    }
+    let rate = f64::from(playback_rate.numerator) / f64::from(playback_rate.denominator);
+    let magnet = qicut_timeline_magnet_applies_to_clip(&clip_id);
+    let linkage = qicut_lock_state().is_some_and(|state| state.timeline_linkage_enabled);
+    qicut_apply_command(
+        QiCutEditCommand::SetClipPlaybackRate {
+            clip_id,
+            playback_rate,
+            magnet,
+            linkage,
+        },
+        format!("Set clip playback rate to {rate:.2}×"),
     )
 }
 

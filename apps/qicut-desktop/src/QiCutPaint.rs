@@ -3,8 +3,8 @@ use std::{ffi::c_void, mem::size_of, path::Path};
 use qicut_project::{
     QiCutAnimatedProperty, QiCutAssetKind, QiCutCanvasBoard, QiCutCanvasNode, QiCutCanvasNodeKind,
     QiCutClip, QiCutClipSource, QiCutEffect, QiCutFaceRetouchParameter, QiCutProject,
-    QiCutReviewRegion, QiCutSequence, QiCutTimelineMarkerColor, QiCutTrack, QiCutTrackKind,
-    qicut_timeline_marker_position_us,
+    QiCutRational, QiCutReviewRegion, QiCutSequence, QiCutTimelineMarkerColor, QiCutTrack,
+    QiCutTrackKind, qicut_timeline_marker_position_us,
 };
 use windows_sys::Win32::{
     Foundation::{COLORREF, POINT, RECT},
@@ -2651,6 +2651,8 @@ unsafe fn qicut_draw_inspector_content(
                         / f64::from(clip.playback_rate.denominator.max(1))
                 ),
             );
+            qicut_draw_text(hdc, left + 16, 198, "Common rates", QICUT_TEXT_MUTED);
+            qicut_draw_speed_preset_buttons(hdc, left, right, clip.playback_rate);
             return;
         }
         if state.inspector_mode == qicut_editor::QiCutDesktopInspectorMode::Color {
@@ -7176,6 +7178,51 @@ unsafe fn qicut_draw_inspector_step_row(
                 QICUT_BORDER,
             );
             qicut_draw_text(hdc, button_left + 8, y - 1, symbol, QICUT_ACCENT);
+        }
+    }
+}
+
+unsafe fn qicut_draw_speed_preset_buttons(
+    hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    left: i32,
+    right: i32,
+    current_rate: QiCutRational,
+) {
+    let presets = [
+        (
+            "0.5×",
+            QiCutRational {
+                numerator: 1,
+                denominator: 2,
+            },
+        ),
+        ("1×", QiCutRational::ONE),
+        (
+            "2×",
+            QiCutRational {
+                numerator: 2,
+                denominator: 1,
+            },
+        ),
+        (
+            "4×",
+            QiCutRational {
+                numerator: 4,
+                denominator: 1,
+            },
+        ),
+    ];
+    for (index, (label, rate)) in presets.into_iter().enumerate() {
+        let bounds = super::qicut_workspace_layout::qicut_speed_preset_bounds(left, right, index);
+        let selected = u64::from(rate.numerator) * u64::from(current_rate.denominator)
+            == u64::from(current_rate.numerator) * u64::from(rate.denominator);
+        unsafe {
+            if selected {
+                qicut_fill_rect(hdc, bounds, QICUT_ACCENT);
+                qicut_draw_text(hdc, bounds.left + 6, bounds.top + 2, label, QICUT_TEXT);
+            } else {
+                qicut_draw_inspector_button(hdc, bounds, label, QICUT_TEXT);
+            }
         }
     }
 }
